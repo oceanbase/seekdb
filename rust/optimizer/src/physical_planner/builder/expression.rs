@@ -57,7 +57,6 @@ struct GroupProjection {
 pub struct PhysicalExprBuilder<'a> {
     standalone: bool,
     set_width: usize,
-    next_site: usize,
     grouped: Option<GroupProjection>,
     inputs: Vec<&'a [u64]>,
     outer_ends: Vec<usize>,
@@ -79,7 +78,7 @@ impl<'a> PhysicalExprBuilder<'a> {
     }
 
     pub fn join(inputs: Vec<&'a [u64]>) -> Self {
-        Self { inputs, standalone: false, set_width: 0, next_site: 0, grouped: None, outer_ends: Vec::new(), scalar_ids: Vec::new(), parameter_types: BTreeMap::new() }
+        Self { inputs, standalone: false, set_width: 0, grouped: None, outer_ends: Vec::new(), scalar_ids: Vec::new(), parameter_types: BTreeMap::new() }
     }
 
     pub(crate) fn correlated(parents: &[&'a [Vec<u64>]], local: &'a [Vec<u64>]) -> Self {
@@ -234,12 +233,6 @@ impl<'a> PhysicalExprBuilder<'a> {
         Ok(PhysicalExpr::try_new(kind, result_type)?)
     }
 
-    fn call(&mut self, function: Arc<FunctionInfo>, volatility: sql_types::postgres::routines::Volatility, arguments: Box<[Arc<PhysicalExpr>]>) -> PhysicalExprKind {
-        let site = self.next_site;
-        self.next_site += 1;
-        PhysicalExprKind::Call { function, arguments, site, volatility }
-    }
-
     fn compare(
         &mut self, operator: query::ComparisonOperator, comparison_type: ComparisonType,
         left: Arc<PhysicalExpr>, right: Arc<PhysicalExpr>,
@@ -256,7 +249,7 @@ impl<'a> PhysicalExprBuilder<'a> {
         Ok(match prepare_comparison(operator, comparison_type, &left, &right)? {
             PreparedComparison::Catalog(function) => {
                 let query::ComparisonOperator::Catalog(procedure) = operator else { unreachable!() };
-                self.call(function, procedure.volatility, Box::new([left, right]))
+                PhysicalExprKind::Call { function, arguments: Box::new([left, right]), volatility: procedure.volatility }
             }
             PreparedComparison::UserComparison(oid) => PhysicalExprKind::SessionCall { fields: Box::default(),
                 function: sql_types::postgres::routines::SessionFunction::UserComparison {
@@ -344,7 +337,7 @@ impl<'a> PhysicalExprBuilder<'a> {
         if matches!(operands, [Expr::Column(_) | Expr::OuterColumn { .. }]) {
             Arc::make_mut(&mut function).set_stored_input();
         }
-        Ok(self.call(function, procedure.volatility, arguments))
+        Ok(PhysicalExprKind::Call { function, arguments, volatility: procedure.volatility })
     }
 
     /// Build scalar operations above the aggregate, replacing each group

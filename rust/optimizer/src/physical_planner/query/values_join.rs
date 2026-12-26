@@ -113,7 +113,6 @@ fn rebind(expr: &PhysicalExpr, width: usize, keys: usize) -> Option<Arc<Physical
     let Kind::Call {
         function,
         arguments,
-        site,
         volatility,
     } = expr.kind()
     else {
@@ -130,7 +129,6 @@ fn rebind(expr: &PhysicalExpr, width: usize, keys: usize) -> Option<Arc<Physical
     PhysicalExpr::try_new(
         Kind::Call {
             function: function.clone(),
-            site: *site,
             volatility: *volatility,
             arguments: Box::new([
                 PhysicalExpr::input(InputSlot(keys + l), lhs.result_type().clone()),

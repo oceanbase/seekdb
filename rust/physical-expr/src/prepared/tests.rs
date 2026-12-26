@@ -24,7 +24,7 @@ fn prepared_comparisons_preserve_null_short_circuiting_and_error_order() {
     use sql_types::postgres::Comparison;
     let ty = Oid::INT4.sql_type();
     let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
-    let divide = call(0, procedure::INT4DIV, [param(1), param(2)]);
+    let divide = call(procedure::INT4DIV, [param(1), param(2)]);
     let comparison = |op| {
         let expr = PhysicalExpr::try_new(
             Kind::NativeCompare(op, None, param(0), divide.clone()),
@@ -56,9 +56,9 @@ fn prepared_projection_shares_a_value_only_within_one_evaluation() {
     let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
     let int = ScalarValue::integer;
     for slot in [0, 62, 63, 64, 128] {
-        let twice = call(0, procedure::INT4PL, [param(0), param(0)]).with_memo_slot(slot);
-        let divide = call(1, procedure::INT4DIV, [twice.clone(), param(1)]);
-        let total = call(2, procedure::INT4PL, [divide, twice]);
+        let twice = call(procedure::INT4PL, [param(0), param(0)]).with_memo_slot(slot);
+        let divide = call(procedure::INT4DIV, [twice.clone(), param(1)]);
+        let total = call(procedure::INT4PL, [divide, twice]);
         assert!(PreparedExpression::prepare_projection(&total, &types, slot).is_none());
         let plan = PreparedExpression::prepare_projection(&total, &types, slot + 1).unwrap();
         with_test_context(|context| {
@@ -89,7 +89,7 @@ fn skipping_a_shared_expression_does_not_publish_a_null_result() {
     let flag = Oid::BOOL.sql_type();
     let param = |slot, ty| PhysicalExpr::try_new(Kind::Parameter { slot }, ty).unwrap();
     let x = param(1, int.clone());
-    let shared = call(0, procedure::INT4PL, [x.clone(), x]).with_memo_slot(0);
+    let shared = call(procedure::INT4PL, [x.clone(), x]).with_memo_slot(0);
     let case = PhysicalExpr::try_new(
         Kind::Case {
             selector: None,
@@ -99,7 +99,7 @@ fn skipping_a_shared_expression_does_not_publish_a_null_result() {
         },
         int.clone(),
     ).unwrap();
-    let root = call(1, procedure::INT4PL, [case, shared]);
+    let root = call(procedure::INT4PL, [case, shared]);
     let plan = PreparedExpression::prepare_projection(&root, &[Some(flag), Some(int)], 1).unwrap();
     with_test_context(|context| {
         for (selected, expected) in [(false, 7), (true, 12)] {
@@ -200,7 +200,7 @@ fn prepared_sql_comparisons_rebind_subjects_without_evaluating_dead_arms() {
             input: param(0), comparisons: vec![operator.into()].into(),
         }),
         arms: vec![(literal(2), literal(7))],
-        otherwise: Some(call(0, procedure::INT4DIV, [literal(30), param(1)])),
+        otherwise: Some(call(procedure::INT4DIV, [literal(30), param(1)])),
         text_type: None,
     };
     let case = prepare(choice(eq.clone()), ty.clone()).unwrap();
@@ -313,7 +313,7 @@ fn least_and_greatest_ignore_nulls_but_evaluate_all_operands() {
     let args = [Some(ty.clone()), Some(ty.clone()), Some(ty.clone())];
     with_test_context(|context| {
         for greatest in [false, true] {
-            let quotient = call(0, procedure::INT4DIV, [param(1), param(2)]);
+            let quotient = call(procedure::INT4DIV, [param(1), param(2)]);
             let expr = PhysicalExpr::try_new(Kind::MinMax {
                 inputs: vec![param(0), param(1), quotient], greatest, collation: None,
             }, ty.clone()).unwrap();
@@ -337,7 +337,7 @@ fn a_nested_case_consumes_only_the_selected_branch() {
     };
     let int = ScalarValue::integer;
     let literal = |v| PhysicalExpr::constant(int(v), ty.clone());
-    let divide = call(0, procedure::INT4DIV, [literal(60), param(2)]);
+    let divide = call(procedure::INT4DIV, [literal(60), param(2)]);
     let assign = |input| {
         PhysicalExpr::try_new(
             Kind::AssignSqlValue { input, target: ty.clone() },
@@ -353,7 +353,7 @@ fn a_nested_case_consumes_only_the_selected_branch() {
         },
         ty.clone(),
     ).unwrap();
-    let expr = call(1, procedure::INT4PL, [literal(3), case]);
+    let expr = call(procedure::INT4PL, [literal(3), case]);
     let plan = PreparedExpression::prepare(&expr, &types.map(Some)).unwrap();
     let yes = ScalarValue::boolean(true);
     let no = ScalarValue::boolean(false);
@@ -445,7 +445,7 @@ fn prepared_comparisons_enforce_both_input_declarations_before_calling_the_opera
     let arg = |slot: usize| PhysicalExpr::try_new(
         Kind::Parameter { slot }, types[slot].clone(),
     ).unwrap();
-    let expr = call(0, procedure::INT24LT, [arg(0), arg(1)]);
+    let expr = call(procedure::INT24LT, [arg(0), arg(1)]);
     let plan = PreparedExpression::prepare(&expr, &types.map(Some)).unwrap();
     with_test_context(|context| {
         let check = |a, b, expected| {
@@ -585,7 +585,7 @@ fn prepared_case_rebinds_the_guard_before_evaluating_the_selected_arm() {
     let ty = Oid::INT4.sql_type();
     let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
     let guard = PhysicalExpr::try_new(Kind::IsNull(param(0)), Oid::BOOL.sql_type()).unwrap();
-    let divide = call(0, procedure::INT4DIV, [param(1), param(2)]);
+    let divide = call(procedure::INT4DIV, [param(1), param(2)]);
     let expr = PhysicalExpr::try_new(
         Kind::Case {
             selector: None,
@@ -699,9 +699,9 @@ fn prepared_calls_rebind_values_and_recover_after_errors() {
     let param = |slot| PhysicalExpr::try_new(
         Kind::Parameter { slot }, ty.clone(),
     ).unwrap();
-    let sum = call(0, procedure::INT4PL, [param(1), param(1)]);
-    let nested = call(1, procedure::INT4DIV, [sum, param(0)]);
-    let direct = call(0, procedure::INT4DIV, [param(0), param(1)]);
+    let sum = call(procedure::INT4PL, [param(1), param(1)]);
+    let nested = call(procedure::INT4DIV, [sum, param(0)]);
+    let direct = call(procedure::INT4DIV, [param(0), param(1)]);
     let types = [Some(ty.clone()), Some(ty.clone())];
     assert!(PreparedExpression::prepare(&nested, &types[..1]).is_none());
     assert!(PreparedExpression::prepare(&PhysicalExpr::input(InputSlot(0), ty), &types).is_none());
@@ -747,7 +747,7 @@ fn prepared_arguments_keep_sql_order_and_literals_between_calls() {
             ([param(1), param(1)], [1, 1]),
             ([value, param(0)], [5, 10]),
         ] {
-            let expr = call(0, procedure::INT4DIV, args);
+            let expr = call(procedure::INT4DIV, args);
             let plan = PreparedExpression::prepare(&expr, &types).unwrap();
             for (values, result) in [[int(6), int(12)], [int(3), int(9)]].iter().zip(expected) {
                 assert_eq!(plan.evaluate_lazy(&|i| values.get(i), &context), Ok(int(result)));
@@ -765,7 +765,7 @@ fn nested_right_operands_keep_live_inputs_across_branches_and_errors() {
         PhysicalExpr::try_new(Kind::Parameter { slot }, types[slot].clone()).unwrap()
     };
     // A / (B / (CASE WHEN flag THEN C / D ELSE E END))
-    let inner = call(0, procedure::INT4DIV, [param(3), param(4)]);
+    let inner = call(procedure::INT4DIV, [param(3), param(4)]);
     let choice = PhysicalExpr::try_new(
         Kind::Case {
             selector: None,
@@ -775,8 +775,8 @@ fn nested_right_operands_keep_live_inputs_across_branches_and_errors() {
         },
         ty,
     ).unwrap();
-    let right = call(1, procedure::INT4DIV, [param(1), choice]);
-    let expr = call(2, procedure::INT4DIV, [param(0), right]);
+    let right = call(procedure::INT4DIV, [param(1), choice]);
+    let expr = call(procedure::INT4DIV, [param(0), right]);
     let plan = PreparedExpression::prepare(&expr, &types.map(Some)).unwrap();
     with_test_context(|context| {
         let int = ScalarValue::integer;
@@ -802,8 +802,8 @@ fn nested_right_operands_keep_live_inputs_across_branches_and_errors() {
 fn nested_calls_read_the_right_operand_after_the_left_result() {
     let ty = Oid::INT4.sql_type();
     let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
-    let left = call(0, procedure::INT4DIV, [param(0), param(1)]);
-    let expr = call(1, procedure::INT4DIV, [left, param(2)]);
+    let left = call(procedure::INT4DIV, [param(0), param(1)]);
+    let expr = call(procedure::INT4DIV, [left, param(2)]);
     let types = [Some(ty.clone()), Some(ty.clone()), Some(ty)];
     let plan = PreparedExpression::prepare(&expr, &types).unwrap();
     let int = ScalarValue::integer;
@@ -824,8 +824,8 @@ fn borrowed_text_arguments_use_current_values_after_an_error() {
     let param = |slot: usize| {
         PhysicalExpr::try_new(Kind::Parameter { slot }, types[slot].clone()).unwrap()
     };
-    let lower = call(0, procedure::LOWER, [param(0)]);
-    let substring = call(1, procedure::SUBSTR_TEXT_INT4_INT4, [param(0), param(1), param(2)]);
+    let lower = call(procedure::LOWER, [param(0)]);
+    let substring = call(procedure::SUBSTR_TEXT_INT4_INT4, [param(0), param(1), param(2)]);
     let types = types.map(Some);
     let lower = PreparedExpression::prepare(&lower, &types[..1]).unwrap();
     let substring = PreparedExpression::prepare(&substring, &types).unwrap();

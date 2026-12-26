@@ -200,6 +200,14 @@ impl Program {
         }
     }
 
+    pub(super) fn scratch_width(&self) -> usize {
+        match self {
+            Self::Steps(steps) => steps.width,
+            Self::Call(call, _) | Self::AssignCall(call, _) => call.arguments.len(),
+            Self::Load(_) => 0,
+        }
+    }
+
     #[inline(always)]
     pub(super) fn run<'a, V: InputValue>(
         &'a self,
@@ -245,9 +253,9 @@ impl Call {
             [] => Ok(self.function.invoke(&[], functions)?),
             [one] => Ok(self.function.invoke(std::slice::from_ref(&*input(one)?), functions)?),
             [a, b] => Ok(self.function.invoke_binary(&*input(a)?, &*input(b)?, functions)?),
-            args => context.state.with_arguments(0, |values| {
-                for arg in args {
-                    values.push(input(arg)?.materialize());
+            args => context.state.scratch.run(args.len(), context, |values| {
+                for (slot, arg) in values.iter_mut().zip(args) {
+                    *slot = input(arg)?.materialize();
                 }
                 Ok(self.function.invoke(values, functions)?)
             }),

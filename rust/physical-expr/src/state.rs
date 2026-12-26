@@ -12,54 +12,65 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A site's arguments live only during one invocation. Take the empty buffer
-//! out before descending so a nested call can borrow its own slots freely.
+//! Execution-local temporary values. A program has at most one live range
+//! of result slots. Reentrant SQL borrows another empty buffer, with no
+//! outstanding RefCell borrow across a callback.
 
-use crate::{Error, EvalContext, PhysicalExpr, ScalarValue};
-use sql_function::FunctionInfo;
-use std::{cell::RefCell, sync::Arc};
+use crate::{Error, EvalContext, ScalarValue};
+use sql_function::ExecutionControl;
+use std::cell::{Cell, RefCell};
 
 #[derive(Default)]
 pub struct ExpressionState {
     pub(super) array_membership: crate::postgres::ArrayMembership,
-    arguments: RefCell<Vec<Vec<ScalarValue>>>,
+    pub(super) scratch: Scratch,
+    live_bytes: Cell<usize>,
 }
 
-impl ExpressionState {
-    pub(super) fn invoke<'a>(
-        &self,
-        site: usize,
-        function: &FunctionInfo,
-        arguments: &'a [Arc<PhysicalExpr>],
-        evaluate: impl Fn(&'a Arc<PhysicalExpr>) -> Result<ScalarValue, Error>,
-        context: EvalContext<'_>,
-    ) -> Result<ScalarValue, Error> {
-        self.with_arguments(site, |values| {
-            values.reserve(arguments.len());
-            for (index, argument) in arguments.iter().enumerate() {
-                context.check_iteration(index)?;
-                values.push(evaluate(argument)?);
-            }
-            Ok(function.invoke(values, &context.functions)?)
-        })
+#[derive(Default)]
+pub(super) struct Scratch {
+    values: RefCell<Vec<ScalarValue>>,
+    capacity_hint: usize,
+}
+
+impl Scratch {
+    pub(super) fn new(capacity_hint: usize) -> Self {
+        Self {
+            capacity_hint,
+            ..Self::default()
+        }
     }
 
-    pub(super) fn with_arguments(
+    pub(super) fn run(
         &self,
-        site: usize,
-        run: impl FnOnce(&mut Vec<ScalarValue>) -> Result<ScalarValue, Error>,
+        width: usize,
+        context: &EvalContext<'_>,
+        run: impl FnOnce(&mut [ScalarValue]) -> Result<ScalarValue, Error>,
     ) -> Result<ScalarValue, Error> {
-        let mut values = {
-            let mut slots = self.arguments.borrow_mut();
-            if slots.len() <= site {
-                slots.resize_with(site + 1, Vec::new);
-            }
-            std::mem::take(&mut slots[site])
+        let live = &context.state.live_bytes;
+        let prior = live.get();
+        let available =
+            context.control.memory_budget_bytes().saturating_sub(prior) / size_of::<ScalarValue>();
+        if width > available {
+            return Err(Error::SpillMemory);
+        }
+        // Never fail a narrow expression solely because an unreached one
+        // in the same projection would require a larger allocation.
+        let mut values = self.values.take();
+        let reserve = if self.capacity_hint <= available {
+            width.max(self.capacity_hint)
+        } else {
+            width
         };
+        values
+            .try_reserve_exact(reserve)
+            .map_err(|_| Error::SpillMemory)?;
+        values.resize_with(width, || ScalarValue::NULL);
+        live.set(prior + width * size_of::<ScalarValue>());
         let result = run(&mut values);
-        // Drop owned strings and decimals on both success and failure.
+        live.set(prior);
         values.clear();
-        self.arguments.borrow_mut()[site] = values;
+        self.values.replace(values);
         result
     }
 }
@@ -67,7 +78,9 @@ impl ExpressionState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{tests::bound_call as call, with_test_context, InputSlot, PhysicalExprKind};
+    use crate::{
+        tests::bound_call as call, with_test_context, InputSlot, PhysicalExpr, PhysicalExprKind,
+    };
     use sql_function::test_support::{counts, reset_counts, Counts};
     use sql_types::{postgres::builtins::procedure, Oid};
 
@@ -77,7 +90,7 @@ mod tests {
             PhysicalExpr::try_new(PhysicalExprKind::Parameter { slot }, Oid::INT4.sql_type())
                 .unwrap()
         };
-        let divide = |a, b| call(0, procedure::INT4DIV, [parameter(a), parameter(b)]);
+        let divide = |a, b| call(procedure::INT4DIV, [parameter(a), parameter(b)]);
         let quotient = divide(1, 2);
         let int = ScalarValue::integer;
         with_test_context(|context| {
@@ -111,7 +124,7 @@ mod tests {
             Oid::TEXT.sql_type(),
         )
         .unwrap();
-        let lower = call(0, procedure::LOWER, [parameter]);
+        let lower = call(procedure::LOWER, [parameter]);
         with_test_context(|context| {
             let control = ExecControl::default().with_cancellation_probe(&|_| true);
             let result =
@@ -123,16 +136,10 @@ mod tests {
         });
     }
 
-    fn buffers(state: &ExpressionState) -> Vec<(*const ScalarValue, usize)> {
-        state
-            .arguments
-            .borrow()
-            .iter()
-            .map(|arguments| {
-                assert!(arguments.is_empty());
-                (arguments.as_ptr(), arguments.capacity())
-            })
-            .collect()
+    fn scratch(state: &ExpressionState) -> (*const ScalarValue, usize) {
+        let buffer = state.scratch.values.borrow();
+        assert!(buffer.is_empty());
+        (buffer.as_ptr(), buffer.capacity())
     }
 
     #[test]
@@ -141,12 +148,10 @@ mod tests {
         let text = Oid::TEXT.sql_type();
         let integer = Oid::INT4.sql_type();
         let lower = call(
-            0,
             procedure::LOWER,
             [PhysicalExpr::input(InputSlot(0), text.clone())],
         );
         let plus = call(
-            1,
             procedure::INT4PL,
             [
                 PhysicalExpr::input(InputSlot(1), integer.clone()),
@@ -184,9 +189,9 @@ mod tests {
                 );
             };
             evaluate(&row);
-            let first = buffers(context.state);
+            let first = scratch(context.state);
             // Both short calls can borrow every argument from the input.
-            assert!(first.is_empty());
+            assert_eq!(first.1, 0);
             assert_eq!(counts().invoke, 2);
             for _ in 1..1024 {
                 evaluate(&row);
@@ -196,7 +201,7 @@ mod tests {
                 lower.evaluate_with_context(&row, context),
                 Ok(ScalarValue::NULL)
             );
-            assert_eq!(buffers(context.state), first);
+            assert_eq!(scratch(context.state), first);
             assert_eq!(
                 counts(),
                 Counts {
@@ -214,7 +219,6 @@ mod tests {
         let integer = Oid::INT4.sql_type();
         let start = PhysicalExpr::constant(ScalarValue::integer(2), integer.clone());
         let substring = call(
-            0,
             procedure::SUBSTR_TEXT_INT4_INT4,
             [
                 PhysicalExpr::input(InputSlot(0), text.clone()),
@@ -222,7 +226,7 @@ mod tests {
                 PhysicalExpr::input(InputSlot(1), integer),
             ],
         );
-        let lower = call(1, procedure::LOWER, [substring]);
+        let lower = call(procedure::LOWER, [substring]);
         let short = ScalarValue::from_bytes(&text, b"ABCD").unwrap();
         let long = ScalarValue::from_bytes(&text, &vec![b'X'; 4096]).unwrap();
         with_test_context(|first| {
@@ -234,7 +238,7 @@ mod tests {
                     evaluate(first, short.clone(), -1),
                     Err(Error::NegativeSubstringLength)
                 );
-                let first_buffers = buffers(first.state);
+                let first_buffers = scratch(first.state);
                 assert_eq!(
                     evaluate(second, long, 4095)
                         .unwrap()
@@ -243,13 +247,65 @@ mod tests {
                         .unwrap(),
                     vec![b'x'; 4095]
                 );
-                assert_ne!(first_buffers, buffers(second.state));
+                assert_ne!(first_buffers, scratch(second.state));
                 assert_eq!(
                     evaluate(first, short, 2).unwrap().as_bytes().unwrap(),
                     Some(&b"bc"[..])
                 );
-                assert_eq!(buffers(first.state), first_buffers);
+                assert_eq!(scratch(first.state), first_buffers);
             })
+        });
+    }
+
+    #[test]
+    fn nested_input_readers_share_a_budget_and_recover_after_exhaustion() {
+        let text = Oid::TEXT.sql_type();
+        let number = |n| PhysicalExpr::constant(ScalarValue::integer(n), Oid::INT4.sql_type());
+        let substring = call(
+            procedure::SUBSTR_TEXT_INT4_INT4,
+            [
+                PhysicalExpr::input(InputSlot(0), text.clone()),
+                number(2),
+                number(3),
+            ],
+        );
+        let value = |bytes: &[u8]| ScalarValue::from_bytes(&text, bytes).unwrap();
+        let source = [value(b"ABCDE")];
+        with_test_context(|context| {
+            let eval = |slots| {
+                let control = crate::ExecControl::default()
+                    .with_memory_budget_bytes(slots * size_of::<ScalarValue>());
+                let context = context.with_control(&control);
+                substring.evaluate_with_input(
+                    |_| substring.evaluate_with_context(&source, context),
+                    &[],
+                    context,
+                )
+            };
+            assert_eq!(eval(5), Err(Error::SpillMemory));
+            assert_eq!(eval(6), Ok(value(b"CD")));
+            assert_eq!(eval(2), Err(Error::SpillMemory));
+            assert_eq!(eval(6), Ok(value(b"CD")));
+        });
+    }
+
+    #[test]
+    fn deepest_legal_expression_executes_and_rebinds() {
+        let text = Oid::TEXT.sql_type();
+        let mut expr = PhysicalExpr::input(InputSlot(0), text.clone());
+        for _ in 1..crate::expression::MAX_DEPTH {
+            expr = call(procedure::LOWER, [expr]);
+        }
+        with_test_context(|context| {
+            let value = |bytes: &[u8]| ScalarValue::from_bytes(&text, bytes).unwrap();
+            assert_eq!(
+                expr.evaluate_with_context(&[value(b"ABC")], context),
+                Ok(value(b"abc"))
+            );
+            assert_eq!(
+                expr.evaluate_with_context(&[ScalarValue::NULL], context),
+                Ok(ScalarValue::NULL)
+            );
         });
     }
 }

@@ -112,7 +112,6 @@ pub fn test_call<T, const N: usize>(oid: sql_types::Oid, arguments: [T; N]) -> P
     PhysicalExprKind::Call {
         function: std::sync::Arc::new(function),
         arguments: Box::new(arguments),
-        site: 0,
         volatility: signature.volatility,
     }
 }

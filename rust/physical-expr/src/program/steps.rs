@@ -573,7 +573,7 @@ impl Builder {
 
 pub(crate) struct Steps {
     code: Box<[Step]>,
-    width: usize,
+    pub(super) width: usize,
 }
 
 impl Steps {
@@ -783,10 +783,11 @@ impl Steps {
         let result = if width <= 2 {
             run(&mut [const { ScalarValue::NULL }; 2])
         } else {
-            context.state.with_arguments(0, |slots| {
-                slots.resize_with(width, || ScalarValue::NULL);
-                run(slots)
-            })
+            let scratch = match frame {
+                Frame::Row(workspace) => &workspace.scratch,
+                _ => &context.state.scratch,
+            };
+            scratch.run(width, context, run)
         };
         result.map_err(|error| arrays.iter().rev().fold(error, |e, array| array.element_error(e)))
     }

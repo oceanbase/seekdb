@@ -12,26 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Bind each expression to the consumer of its result, including lazy CASE branches.
+//! Bind root results to consumers. Intermediate slots belong to the compiled program.
 
-use super::{PhysicalExpr, PhysicalExprKind};
-use std::{convert::Infallible, ops::Deref, sync::Arc};
+use super::PhysicalExpr;
+use std::{ops::Deref, sync::Arc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResultTarget {
-    /// A special form consumes the return value on the evaluation stack.
+    /// The caller consumes a standalone result.
     Value,
     OutputColumn(usize),
-    FunctionArgument {
-        site: usize,
-        position: usize,
-    },
     Predicate,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct WorkspaceLayout {
-    arities: Vec<usize>,
+    pub(crate) width: usize,
 }
 
 impl WorkspaceLayout {
@@ -43,76 +39,22 @@ impl WorkspaceLayout {
         self.bind(expression, ResultTarget::OutputColumn(column))
     }
 
-    fn bind(&mut self, expression: Arc<PhysicalExpr>, target: ResultTarget) -> Arc<PhysicalExpr> {
-        use PhysicalExprKind::*;
-        // A shared expression may have several consumers. Bind each incoming edge
-        // independently while preserving the original lazy projection memo index.
-        let mut expression = Arc::unwrap_or_clone(expression);
-        expression.target = target;
-        let site = self.arities.len();
-        let mut position = 0;
-        // Keep the original site for standalone evaluation and EXPLAIN.
-        // Bound calls use the destination on each of their arguments.
-        let call = match &expression.kind {
-            Call { arguments, .. } => Some(arguments.len()),
-            SqlCall { arguments, .. } | SessionCall { arguments, .. } => Some(arguments.len()),
-            _ => None,
-        };
-        if let Some(arity) = call {
-            self.arities.push(arity);
+    fn bind(
+        &mut self,
+        mut expression: Arc<PhysicalExpr>,
+        target: ResultTarget,
+    ) -> Arc<PhysicalExpr> {
+        // Only the root has a destination outside the program. Output
+        // aliases can share all steps, including jumps and memo indices.
+        self.width = self.width.max(expression.program().scratch_width());
+        if expression.target != target {
+            Arc::make_mut(&mut expression).target = target;
         }
-        expression.kind = match expression.kind {
-            Case {
-                selector,
-                arms,
-                otherwise,
-                text_type,
-            } => Case {
-                selector: selector.map(|mut selector| {
-                    selector.input = self.bind(selector.input, ResultTarget::Value);
-                    selector
-                }),
-                arms: arms
-                    .into_iter()
-                    .map(|(condition, result)| {
-                        (
-                            self.bind(condition, ResultTarget::Value),
-                            self.bind(result, target),
-                        )
-                    })
-                    .collect(),
-                otherwise: otherwise.map(|result| self.bind(result, target)),
-                text_type,
-            },
-            kind => {
-                let result = kind.try_map_children(|child| {
-                    let destination = if call.is_some() {
-                        ResultTarget::FunctionArgument { site, position }
-                    } else {
-                        ResultTarget::Value
-                    };
-                    position += 1;
-                    Ok::<_, Infallible>(self.bind(child, destination))
-                });
-                let Ok(kind) = result;
-                kind
-            }
-        };
-        Arc::new(expression)
+        expression
     }
 
-    /// Groups that run sequentially can reuse each other's argument storage.
     pub fn include(&mut self, other: &Self) {
-        if other.arities.len() > self.arities.len() {
-            self.arities.resize(other.arities.len(), 0);
-        }
-        for (width, arity) in self.arities.iter_mut().zip(&other.arities) {
-            *width = (*width).max(*arity);
-        }
-    }
-
-    pub(crate) fn arities(&self) -> &[usize] {
-        &self.arities
+        self.width = self.width.max(other.width);
     }
 }
 
@@ -158,8 +100,6 @@ impl ExpressionGroup {
             .push(self.layout.bind(expression, ResultTarget::Predicate));
     }
 
-    /// The source group's argument sites start at zero. Rebind them after the
-    /// existing predicates without changing any already assigned sites.
     pub fn append_predicates(&mut self, other: &mut Self) {
         for predicate in std::mem::take(other) {
             self.push_predicate(predicate);
@@ -187,7 +127,7 @@ impl ExpressionGroup {
         &self.expressions
     }
 
-    /// Rewrites may change call arities or destinations. Bind the rewritten trees again.
+    /// Rewrites may change program width or output destinations.
     pub fn into_expressions(self) -> Vec<Arc<PhysicalExpr>> {
         self.expressions
     }

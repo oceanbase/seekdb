@@ -21,20 +21,17 @@ use std::sync::Arc;
 use values::{Decimal, DecimalError, OverflowPolicy};
 
 pub(super) fn bound_call<const N: usize>(
-    site: usize,
     oid: Oid,
     arguments: [Arc<PhysicalExpr>; N],
 ) -> Arc<PhysicalExpr> {
-    let mut node = test_call(oid, arguments);
+    let node = test_call(oid, arguments);
     let PhysicalExprKind::Call {
-        site: index,
         function,
         ..
-    } = &mut node
+    } = &node
     else {
         unreachable!()
     };
-    *index = site;
     let result = function.description().return_type.clone();
     PhysicalExpr::try_new(node, result).unwrap()
 }
@@ -1041,7 +1038,7 @@ fn character_count_checks_cancellation_after_retrieving_the_operand() {
 
 #[test]
 fn values_reuse_nested_argument_slots_without_reusing_values() {
-    // One row has two binary calls. A second row has just a unary call at site zero.
+    // A row of nested binary calls shares a workspace with a row containing only a unary call.
     let expressions = prepare_expressions([
         Node::Parameter { slot: 0 },
         Node::Parameter { slot: 1 },
@@ -1232,8 +1229,8 @@ fn mixed_row_outer_and_parameter_inputs_are_bound_only_when_reached() {
     let local = PhysicalExpr::input(InputSlot(0), ty.clone());
     let outer = PhysicalExpr::try_new(PhysicalExprKind::OuterInput(InputSlot(0)), ty.clone()).unwrap();
     let parameter = PhysicalExpr::try_new(PhysicalExprKind::Parameter { slot: 0 }, ty.clone()).unwrap();
-    let sum = bound_call(0, procedure::INT4PL, [local, outer]);
-    let result = bound_call(1, procedure::INT4PL, [sum, parameter]);
+    let sum = bound_call(procedure::INT4PL, [local, outer]);
+    let result = bound_call(procedure::INT4PL, [sum, parameter]);
     let int = ScalarValue::integer;
     with_test_context(|context| {
         assert_eq!(result.evaluate_with_values(&[int(1)], &[int(5)], context), Err(Error::MissingInput));
@@ -1275,7 +1272,7 @@ fn selector_coercion_precedes_the_arm_and_keeps_the_original_subject() {
         otherwise: None,
         text_type: None,
     }, ty.clone()).unwrap();
-    let abs = bound_call(0, procedure::ABS_INT4, [input(0)]);
+    let abs = bound_call(procedure::ABS_INT4, [input(0)]);
     with_test_context(|context| {
         let run = |row: &[ScalarValue], expected: &[usize]| {
             let reads = std::cell::RefCell::new(Vec::new());

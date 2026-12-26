@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Each active operator owns its argument buffers and its current row's projection memo.
+//! Each operator owns its reusable slot buffer and the current row's projection memo.
 
-use crate::expression::ResultTarget;
 use super::{
-    evaluate::ProjectionMemo, program::Frame,
-    Error, EvalContext, ExpressionGroup, InputSlot, PhysicalExpr, WorkspaceLayout,
+    evaluate::ProjectionMemo, program::Frame, state::Scratch, Error, EvalContext, ExpressionGroup,
+    InputSlot, PhysicalExpr, WorkspaceLayout,
 };
+use crate::expression::ResultTarget;
 use sql_types::SqlType;
 use std::{borrow::Cow, cell::RefCell};
 use values::{ScalarValue, ScalarValueView, Truth};
@@ -26,11 +26,7 @@ use values::{ScalarValue, ScalarValueView, Truth};
 impl WorkspaceLayout {
     pub fn workspace(&self, memo_slots: usize) -> ExpressionWorkspace {
         ExpressionWorkspace {
-            arguments: self
-                .arities()
-                .iter()
-                .map(|&arity| RefCell::new(vec![ScalarValue::NULL; arity].into_boxed_slice()))
-                .collect(),
+            scratch: Scratch::new(self.width),
             memo: (memo_slots != 0).then(|| RefCell::new(vec![None; memo_slots])),
         }
     }
@@ -97,7 +93,9 @@ impl ExpressionGroup {
         workspace: &ExpressionWorkspace,
     ) -> Result<bool, Error> {
         self.test(
-            |slot, declaration| input(slot, declaration).map(|value| Cow::Owned(value.into_owned())),
+            |slot, declaration| {
+                input(slot, declaration).map(|value| Cow::Owned(value.into_owned()))
+            },
             parameters,
             context,
             workspace,
@@ -156,13 +154,12 @@ impl ExpressionGroup {
 
 #[derive(Default)]
 pub struct ExpressionWorkspace {
-    // The initialized prefix belongs to one invocation, independent of nullability.
-    arguments: Vec<RefCell<Box<[ScalarValue]>>>,
+    pub(super) scratch: Scratch,
     pub(super) memo: Option<ProjectionMemo>,
 }
 
 impl ExpressionWorkspace {
-    /// VALUES evaluates one row at a time. Reserve each site once for its widest row.
+    /// Sequential VALUES rows share one buffer sized for the widest program.
     pub fn for_groups<'a>(groups: impl Iterator<Item = &'a ExpressionGroup>) -> Self {
         let mut layout = WorkspaceLayout::default();
         for group in groups {
@@ -225,7 +222,6 @@ impl ExpressionWorkspace {
         }
         Ok(())
     }
-
 }
 
 /// Shared expressions are valid only until this input row succeeds or fails.
