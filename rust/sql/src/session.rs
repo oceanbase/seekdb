@@ -193,9 +193,8 @@ fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZ
 
 pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
 
-/// Ordinary prepared statements rebind under current relation locks on
-/// every execution. Only parameter and result types survive across DDL.
-/// Literal and generic point plans rebind by OID and catalog revision.
+/// Prepared statements retain their type contract across DDL. A reusable
+/// generic read must reopen under current locks, settings and grants.
 #[derive(Clone)]
 pub struct PreparedMetadata {
     pub parameters: Vec<Option<SqlType>>,
@@ -221,14 +220,15 @@ type ReadPlan = crate::CompiledQuery<crate::rows::BindingId, catalog::Oid>;
 
 enum ReadExecution {
     Ordinary(ReadPlan, Vec<ScalarValue>),
-    Prepared(ReadPlan, Vec<ScalarValue>, prepared::PlanChoice),
+    Prepared(Arc<ReadPlan>, Vec<ScalarValue>, prepared::PlanChoice),
     Point(Arc<ReadPlan>, ScalarValue),
 }
 
 impl ReadExecution {
     fn parts(&self) -> (&ReadPlan, &[ScalarValue]) {
         match self {
-            Self::Ordinary(plan, values) | Self::Prepared(plan, values, _) => (plan, values),
+            Self::Ordinary(plan, values) => (plan, values),
+            Self::Prepared(plan, values, _) => (plan, values),
             Self::Point(plan, value) => (plan, std::slice::from_ref(value)),
         }
     }
@@ -1267,8 +1267,20 @@ impl Session {
                             };
                             return self.emit_rows(rows, &mut emit);
                         }
+                        let generic = self.can_reuse_read() && (values.is_empty() || self.force_generic_plan());
                         self.execute_read(&mut emit, |access, _| {
-                            let (plan, _, choice) = prepared::plan(access, query, &statement.metadata, &values, false)?;
+                            let metadata = &statement.metadata;
+                            let cached = if generic { metadata.reopen_read(access, query)? } else { None };
+                            let (plan, choice) = if let Some(plan) = cached {
+                                (plan, prepared::PlanChoice::reused(metadata))
+                            } else {
+                                let (plan, _, choice) = prepared::plan(access, query, metadata, &values, false)?;
+                                let plan = Arc::new(plan);
+                                if generic && choice.generic {
+                                    metadata.save_read(access, query, &plan)?;
+                                }
+                                (plan, choice)
+                            };
                             let values = crate::relation_names::bind(access, types, &values)?.into_owned();
                             Ok(ReadExecution::Prepared(plan, values, choice))
                         }).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
@@ -1445,6 +1457,7 @@ impl Session {
         let Some(Setting::Text(mode)) = self.settings.get(Key::PlanCacheMode) else { unreachable!() };
         let generic = mode == "force_generic_plan";
         let custom = mode == "force_custom_plan";
+        let reusable = prepared.filter(|_| generic && self.can_reuse_read()).map(|(metadata, _)| metadata);
         self.execute_read(emit, |access, cache| {
             if let Some(point) = point {
                 return cache.compile(access, point, Some(query), settings);
@@ -1457,6 +1470,18 @@ impl Session {
                     return cache.generic(access, query, metadata, value);
                 }
             }
+            if let Some(metadata) = reusable {
+                let plan = if let Some(plan) = metadata.reopen_read(access, query)? {
+                    plan
+                } else {
+                    let plan = Arc::new(plan_read(access, query, types, ScanParameters::Execute(parameters))?);
+                    metadata.validate_result(plan.columns())?;
+                    metadata.save_read(access, query, &plan)?;
+                    plan
+                };
+                let values = crate::relation_names::bind(access, types, parameters)?.into_owned();
+                return Ok(ReadExecution::Prepared(plan, values, prepared::PlanChoice::reused(metadata)));
+            }
             let mut plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;
             let parameters = crate::relation_names::bind(access, types, parameters)?.into_owned();
             if custom && !parameters.is_empty() {
@@ -1464,6 +1489,10 @@ impl Session {
             }
             Ok(ReadExecution::Ordinary(plan, parameters))
         })
+    }
+
+    fn can_reuse_read(&self) -> bool {
+        self.worker.is_none() && self.temporary.get().is_none()
     }
 
     fn sort_target(&self) -> usize {

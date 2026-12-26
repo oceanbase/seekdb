@@ -615,6 +615,12 @@ impl PhysicalExpr {
         &self.result_type
     }
 
+    /// Resolve the immutable program before charging a retained plan.
+    /// This does not read input values or invoke SQL functions.
+    pub fn prepare_program(&self) {
+        self.program();
+    }
+
     pub(super) fn program(&self) -> &Arc<crate::program::Program> {
         self.compiled.get(self)
     }

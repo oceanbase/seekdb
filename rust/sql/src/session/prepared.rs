@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Named statements outlive transactions. Every execution
-//! binds against the current catalog snapshot and checks the result shape.
+//! Named statements outlive transactions. Validate reusable generic plans
+//! on the current snapshot and check the result shape on every binding.
 mod scan;
 mod scope;
+mod template;
 pub(super) use scope::ReadScope;
 pub(super) use scan::{plan, PlanChoice};
 use super::{PreparedMetadata, Session, Statement};
@@ -24,6 +25,7 @@ use std::sync::{Arc, atomic::{AtomicI64, Ordering}};
 
 #[derive(Default)]
 pub(super) struct PlanUsage {
+    read: template::GenericRead,
     generic: AtomicI64,
     custom: AtomicI64,
     custom_cost: AtomicI64,
