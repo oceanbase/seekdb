@@ -361,8 +361,10 @@ def run_error_fields(binary, work):
             assert cursor.fetchone() == ("infinity",)
             cursor.execute("SELECT CAST('2026-02-28' AS DATE) IS NULL")
             assert cursor.fetchone() == (False,)
-            for literal in ("TIME '24:00:00'", "CAST(NULL AS DATETIME(3))"):
-                expect_error(cursor, f"SELECT {literal} IS NULL", "0A000")
+            cursor.execute("SELECT TIME '24:00:00'::text")
+            assert cursor.fetchone() == ("24:00:00",)
+            expect_error(cursor, "SELECT TIME '24:00:00.01' IS NULL", "22008")
+            expect_error(cursor, "SELECT CAST(NULL AS DATETIME(3)) IS NULL", "0A000")
             for text in ("not-a-date", "2000-01-01", None):
                 try:
                     cursor.execute("SELECT CAST(%s AS DATETIME) IS NULL", (text,), prepare=True)
@@ -463,7 +465,10 @@ def run_database_login(binary, work):
 
 def check_type_metadata(client):
     # pgtest catalog.row_description covers text results. Check binary values and Parse/Describe here.
-    types = dict(client.execute("SELECT oid,typlen FROM pg_type WHERE typtype='b'"))
+    # pg_attribute.attmissingval and pg_statistic.stavalues* use the anyarray pseudo-type.
+    types = dict(client.execute(
+        "SELECT oid,typlen FROM pg_type WHERE typtype='b' OR (typtype='p' AND typname='anyarray')"))
+    assert types[2277] == -1
 
     def check_fields(result):
         assert result.nfields > 0
@@ -1210,8 +1215,8 @@ def run_utf8_collations(binary, work):
                 "CREATE TABLE bad(id INT PRIMARY KEY, s VARCHAR(4) CHARACTER SET binary)",
             ]:
                 expect_error(first, statement, "42601")
-            assert first.execute("SELECT COLLATION('a'), 'straße' = 'STRASSE'").fetchone() == (
-                "C", 0,
+            assert first.execute("SELECT COLLATION FOR ('a'::text), 'straße' = 'STRASSE'").fetchone() == (
+                '"default"', False,
             )
             first.execute("CREATE DATABASE words")
             # The qualifier in a two-part name is now a schema. Open the
@@ -1226,12 +1231,13 @@ def run_utf8_collations(binary, work):
 
     with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, password, "words")) as client:
-            raw = client.execute(r"SELECT b, CHARSET(b), COLLATION(b) FROM raw_bytes WHERE b = '\xff00'::bytea")
-            assert raw.fetchall() == [(b"\xff\x00", None, "binary")]
+            raw = client.execute(r"SELECT b, pg_typeof(b)::text, COLLATION FOR (b) "
+                                 r"FROM raw_bytes WHERE b = '\xff00'::bytea")
+            assert raw.fetchall() == [(b"\xff\x00", "bytea", None)]
             rows = client.execute("SELECT id FROM items WHERE name = 'strasse' ORDER BY id")
             assert rows.fetchall() == []
             assert client.execute("SELECT id FROM items WHERE name = 'straße'").fetchall() == [(1,)]
-            assert client.execute("SELECT COLLATION('a')").fetchone() == ("C",)
+            assert client.execute("SELECT COLLATION FOR ('a'::text)").fetchone() == ('"default"',)
             assert client.execute("SELECT id FROM items WHERE code = 'a'").fetchall() == [(2,)]
             expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) CHARACTER SET binary", "42601")
             expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) COLLATE utf8_bin", "42704")
@@ -1244,9 +1250,9 @@ def run_utf8_collations(binary, work):
             assert client.execute("SELECT id FROM labels WHERE code = 'a'").fetchall() == [(2,)]
             assert client.execute("SELECT id * 2 FROM labels WHERE name = 'strasse' ORDER BY id").fetchall() == []
             assert client.execute("SELECT id * 2 FROM labels WHERE name = 'STRASSE'").fetchall() == [(4,)]
-            assert client.execute("SELECT CHARSET(code), COLLATION(code), COLLATION(name) FROM labels WHERE id=1").fetchone() == (
-                "utf8mb4", "C", "C",
-            )
+            assert client.execute("SHOW server_encoding").fetchone() == ("UTF8",)
+            assert client.execute("SELECT COLLATION FOR (code), COLLATION FOR (name) "
+                                  "FROM labels WHERE id=1").fetchone() == ('"default"', '"C"')
 
 
 def run_c_ordering(binary, work):
@@ -1282,8 +1288,8 @@ def run_c_ordering(binary, work):
                 assert result.fetchall() == ([] if s is None else [(s,), (s,)])
             client.execute('CREATE TABLE letters(id INT PRIMARY KEY, a CHAR(2), b CHAR(6), t VARCHAR(10) COLLATE "C")')
             client.execute("INSERT INTO letters VALUES (1,'a','a   ','a '),(2,'a','a\t ','a'),(3,'a','a\u00a0','a')")
-            assert client.execute("SELECT a=b,a=t,COLLATION(t) FROM letters ORDER BY id").fetchall() == [
-                (True, True, "C"), (False, True, "C"), (False, True, "C"),
+            assert client.execute("SELECT a=b,a=t,COLLATION FOR (t) FROM letters ORDER BY id").fetchall() == [
+                (True, True, '"C"'), (False, True, '"C"'), (False, True, '"C"'),
             ]
 
 
