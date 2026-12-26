@@ -186,7 +186,7 @@ impl Steps {
         let projection = match frame {
             Frame::Local(0) => None,
             Frame::Local(count) => {
-                local = super::ProjectionMemo::open(count, None, context)?;
+                local = super::ProjectionMemo::open(count, context)?;
                 local.as_ref()
             }
             Frame::Projection(memo) => Some(memo),

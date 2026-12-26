@@ -24,6 +24,9 @@ use std::cell::{Cell, RefCell};
 pub struct ExpressionState {
     pub(super) array_membership: crate::postgres::ArrayMembership,
     pub(super) scratch: Scratch,
+    // Prepared expressions and row projections borrow the same empty buffer.
+    // Only the current evaluation owns its initialized results.
+    memo: RefCell<Vec<Option<ScalarValue>>>,
     live_bytes: Cell<usize>,
 }
 
@@ -50,7 +53,7 @@ impl Scratch {
         let mut slots = Slots::acquire(
             width,
             self.capacity_hint,
-            Some(&self.values),
+            &self.values,
             context,
             || ScalarValue::NULL,
         )?;
@@ -65,7 +68,7 @@ pub(super) type ProjectionMemo<'a> = Slots<'a, Option<ScalarValue>>;
 /// Charge live slots even when an existing allocation can be reused.
 pub(super) struct Slots<'a, T> {
     values: RefCell<Vec<T>>,
-    pool: Option<&'a RefCell<Vec<T>>>,
+    pool: &'a RefCell<Vec<T>>,
     live: &'a Cell<usize>,
 }
 
@@ -73,13 +76,12 @@ impl<'a> ProjectionMemo<'a> {
     #[inline]
     pub(super) fn open(
         count: usize,
-        pool: Option<&'a RefCell<Vec<Option<ScalarValue>>>>,
         context: &EvalContext<'a>,
     ) -> Result<Option<Self>, Error> {
         if count == 0 {
             return Ok(None);
         }
-        Self::acquire(count, count, pool, context, || None).map(Some)
+        Self::acquire(count, count, &context.state.memo, context, || None).map(Some)
     }
 
     pub(super) fn recall(&self, slot: usize) -> Result<Option<ScalarValue>, Error> {
@@ -104,7 +106,7 @@ impl<'a, T> Slots<'a, T> {
     fn acquire(
         width: usize,
         hint: usize,
-        pool: Option<&'a RefCell<Vec<T>>>,
+        pool: &'a RefCell<Vec<T>>,
         context: &EvalContext<'a>,
         initial: impl Fn() -> T,
     ) -> Result<Self, Error> {
@@ -118,7 +120,7 @@ impl<'a, T> Slots<'a, T> {
             return Err(Error::SpillMemory);
         }
         // A narrower program must work even if another program cannot fit.
-        let mut values = pool.map(RefCell::take).unwrap_or_default();
+        let mut values = pool.take();
         let reserve = if hint <= available {
             width.max(hint)
         } else {
@@ -142,10 +144,8 @@ impl<T> Drop for Slots<'_, T> {
         let values = self.values.get_mut();
         self.live
             .set(self.live.get() - size_of_val(values.as_slice()));
-        if let Some(pool) = self.pool {
-            values.clear();
-            pool.replace(std::mem::take(values));
-        }
+        values.clear();
+        self.pool.replace(std::mem::take(values));
     }
 }
 

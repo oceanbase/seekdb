@@ -352,7 +352,7 @@ impl PhysicalExpr {
         context: EvalContext<'a>,
         mut write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let memo = ProjectionMemo::open(slots, None, &context)?;
+        let memo = ProjectionMemo::open(slots, &context)?;
         let evaluation = memo.as_ref().map_or(Frame::Local(0), Frame::Projection);
         for (index, expression) in expressions {
             context.check_iteration(index)?;

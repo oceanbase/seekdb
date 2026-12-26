@@ -21,7 +21,7 @@ use super::{
 };
 use crate::expression::ResultTarget;
 use sql_types::SqlType;
-use std::{borrow::Cow, cell::RefCell};
+use std::borrow::Cow;
 use values::{ScalarValue, ScalarValueView, Truth};
 
 impl WorkspaceLayout {
@@ -29,7 +29,6 @@ impl WorkspaceLayout {
         ExpressionWorkspace {
             scratch: Scratch::new(self.width),
             memo_slots,
-            memo: RefCell::default(),
         }
     }
 }
@@ -155,7 +154,6 @@ impl ExpressionGroup {
 pub struct ExpressionWorkspace {
     scratch: Scratch,
     memo_slots: usize,
-    memo: RefCell<Vec<Option<ScalarValue>>>,
 }
 
 impl ExpressionWorkspace {
@@ -172,7 +170,7 @@ impl ExpressionWorkspace {
     pub fn row<'a>(&'a self, context: EvalContext<'a>) -> Result<ExpressionRow<'a>, Error> {
         Ok(ExpressionRow {
             scratch: &self.scratch,
-            memo: ProjectionMemo::open(self.memo_slots, Some(&self.memo), &context)?,
+            memo: ProjectionMemo::open(self.memo_slots, &context)?,
         })
     }
 

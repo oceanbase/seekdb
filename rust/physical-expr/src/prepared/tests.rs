@@ -917,3 +917,33 @@ fn every_shared_parameter_is_fetched_once_even_across_word_boundaries() {
         });
     }
 }
+
+#[test]
+fn shared_parameter_values_are_local_to_each_evaluation() {
+    let ty = Oid::INT4.sql_type();
+    let parameter = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
+    let shared = parameter(0).with_memo_slot(0);
+    let quotient = call(procedure::INT4DIV, [shared.clone(), parameter(1)]);
+    let expression = call(procedure::INT4PL, [quotient, shared]);
+    let plan = PreparedExpression::prepare_projection(
+        &expression, &[Some(ty.clone()), Some(ty)], 1,
+    ).unwrap();
+    let int = ScalarValue::integer;
+    let values = [int(18), int(3)];
+    with_test_context(|context| {
+        let reads = std::cell::Cell::new(0);
+        let result = plan.evaluate_lazy(&|slot| {
+            if slot == 0 {
+                reads.set(reads.get() + 1);
+            } else {
+                assert_eq!(plan.evaluate(&[int(5), int(0)], &context), Err(Error::DivisionByZero));
+                assert_eq!(plan.evaluate(&[int(10), int(2)], &context), Ok(int(15)));
+            }
+            values.get(slot)
+        }, &context);
+        assert_eq!(result, Ok(int(24)));
+        assert_eq!(reads.get(), 1);
+        assert_eq!(plan.evaluate(&[ScalarValue::NULL, int(1)], &context), Ok(ScalarValue::NULL));
+        assert_eq!(plan.evaluate(&[int(7), int(1)], &context), Ok(int(14)));
+    });
+}
