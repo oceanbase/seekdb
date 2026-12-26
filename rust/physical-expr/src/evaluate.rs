@@ -83,11 +83,21 @@ pub(super) fn decimal_operand(value: ScalarValueView<'_>) -> Result<std::borrow:
 }
 
 impl PreparedComparison {
-    pub(super) fn test(&self, left: &ScalarValue, right: ScalarValue, left_type: &SqlType, right_type: &SqlType, context: EvalContext<'_>) -> Result<Truth, Error> {
+    #[inline]
+    pub(super) fn test(
+        &self,
+        left: &ScalarValue,
+        right: &ScalarValue,
+        left_type: &SqlType,
+        right_type: &SqlType,
+        context: &EvalContext<'_>,
+    ) -> Result<Truth, Error> {
         match self {
-            Self::UserComparison(oid) => Ok(context.functions.services
-                .call(SessionFunction::UserComparison { procedure: *oid, operator: None }, &[left.clone(), right])?.truth()?),
-            Self::Catalog(function) => Ok(function.invoke_binary(left, &right, &context.functions)?.truth()?),
+            Self::UserComparison(oid) => Ok(context.functions.services.call(
+                SessionFunction::UserComparison { procedure: *oid, operator: None },
+                &[left.clone(), right.clone()],
+            )?.truth()?),
+            Self::Catalog(function) => Ok(function.invoke_binary(left, right, &context.functions)?.truth()?),
             Self::Native(operation, collation) => {
                 if left.is_null() || right.is_null() {
                     return Ok(if *operation == Comparison::NullSafeEq {

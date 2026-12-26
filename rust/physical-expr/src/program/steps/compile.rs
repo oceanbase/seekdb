@@ -16,7 +16,7 @@
 //! child nodes. Every emitted branch targets an instruction boundary, and
 //! sibling expressions share slots only after the previous value is dead.
 
-use super::{ComparisonTest, Step, Steps};
+use super::{ComparisonInput, ComparisonTest, Step, Steps};
 use crate::program::{
     array::Constructor,
     coercion::{Action, Coercion},
@@ -72,6 +72,16 @@ impl Builder {
         }
     }
 
+    /// An unshared leaf can be borrowed at comparison time. Lower a
+    /// computed operand first, after any cast of the left argument.
+    fn comparison_input(&mut self, expr: &PhysicalExpr, slot: usize) -> ComparisonInput {
+        if let Some(input) = Operand::bind(expr) {
+            return ComparisonInput::Leaf(input);
+        }
+        self.lower(expr, slot);
+        ComparisonInput::Slot(slot)
+    }
+
     fn compare(
         &mut self,
         predicate: &PreparedSubjectComparison,
@@ -92,12 +102,13 @@ impl Builder {
         } else {
             (subject.0, subject.1, output)
         };
-        self.lower(right, argument);
+        self.width = self.width.max(output + 1);
+        let input = self.comparison_input(right, argument);
         self.code.push(Step::Compare {
             left,
-            right: argument,
             output,
             test: Box::new(ComparisonTest {
+                input,
                 comparison: predicate.comparison.clone(),
                 left: ty.clone(),
                 right: right.result_type().clone(),
@@ -737,15 +748,14 @@ impl Builder {
                     self.code.push(Step::Jump(0));
                     guard
                 });
-                self.lower(right, base + 1);
                 let test = ComparisonTest {
+                    input: self.comparison_input(right, base + 1),
                     comparison: crate::PreparedComparison::Native(*op, *collation),
                     left: left.result_type().clone(),
                     right: right.result_type().clone(),
                 };
                 self.code.push(Step::Compare {
                     left: base,
-                    right: base + 1,
                     output: base,
                     test: Box::new(test),
                 });
@@ -759,8 +769,8 @@ impl Builder {
             }
             Kind::NullIf(comparison, left, right) => {
                 self.lower(left, base);
-                self.lower(right, base + 1);
                 let test = ComparisonTest {
+                    input: self.comparison_input(right, base + 1),
                     comparison: comparison.clone(),
                     left: left.result_type().clone(),
                     right: right.result_type().clone(),

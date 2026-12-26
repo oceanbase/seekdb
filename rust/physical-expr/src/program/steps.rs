@@ -28,16 +28,50 @@ use crate::SubjectCast;
 use std::sync::Arc;
 use values::Truth;
 
+enum ComparisonInput {
+    Slot(usize),
+    Leaf(Operand),
+}
+
 struct ComparisonTest {
+    input: ComparisonInput,
     comparison: crate::PreparedComparison,
     left: SqlType,
     right: SqlType,
 }
 
+impl ComparisonTest {
+    #[inline]
+    fn check<'a, V: InputValue<'a>>(
+        &'a self,
+        left: usize,
+        slots: &mut [ScalarValue],
+        input: &impl Fn(&'a Operand) -> Result<V, Error>,
+        context: &EvalContext<'_>,
+        skip_nulls: bool,
+    ) -> Result<Truth, Error> {
+        let (computed, leaf);
+        let right = match &self.input {
+            ComparisonInput::Slot(index) => {
+                computed = std::mem::replace(&mut slots[*index], ScalarValue::NULL);
+                &computed
+            }
+            ComparisonInput::Leaf(operand) => {
+                leaf = input(operand)?;
+                &*leaf
+            }
+        };
+        let left = &slots[left];
+        if skip_nulls && (left.is_null() || right.is_null()) {
+            return Ok(Truth::Unknown);
+        }
+        self.comparison.test(left, right, &self.left, &self.right, context)
+    }
+}
+
 enum Step {
     Compare {
         left: usize,
-        right: usize,
         output: usize,
         test: Box<ComparisonTest>,
     },
@@ -161,7 +195,12 @@ impl Steps {
                     Step::Direct(_, call) => call.retained_bytes(),
                     Step::Load(_, arg) | Step::Apply(_, _, arg) => arg.retained_bytes(),
                     Step::Convert(..) => size_of::<Coercion>(),
-                    Step::Compare { .. } | Step::NullIf { .. } => size_of::<ComparisonTest>(),
+                    Step::Compare { test, .. } | Step::NullIf { test, .. } => {
+                        size_of::<ComparisonTest>() + match &test.input {
+                            ComparisonInput::Leaf(arg) => arg.retained_bytes(),
+                            ComparisonInput::Slot(_) => 0,
+                        }
+                    }
                     Step::Fail(..) => size_of::<Error>(),
                     Step::BeginArray(plan) => {
                         size_of::<Constructor>() + size_of_val(plan.inputs.as_ref())
@@ -211,17 +250,8 @@ impl Steps {
                             values.remember(*memo, &slots[*slot])?;
                         }
                     }
-                    Step::Compare {
-                        left,
-                        right,
-                        output,
-                        test,
-                    } => {
-                        let right = std::mem::replace(&mut slots[*right], ScalarValue::NULL);
-                        slots[*output] = test
-                            .comparison
-                            .test(&slots[*left], right, &test.left, &test.right, *context)?
-                            .into();
+                    Step::Compare { left, output, test } => {
+                        slots[*output] = test.check(*left, slots, &input, context, false)?.into();
                     }
                     Step::CastSubject {
                         source,
@@ -244,18 +274,7 @@ impl Steps {
                     }
                     Step::NullIf { slot, test } => {
                         // NULL prevents the equality call, never either input.
-                        let right = std::mem::replace(&mut slots[*slot + 1], ScalarValue::NULL);
-                        let left = &slots[*slot];
-                        if !left.is_null()
-                            && !right.is_null()
-                            && test.comparison.test(
-                                left,
-                                right,
-                                &test.left,
-                                &test.right,
-                                *context,
-                            )? == Truth::True
-                        {
+                        if test.check(*slot, slots, &input, context, true)? == Truth::True {
                             slots[*slot] = ScalarValue::NULL;
                         }
                     }

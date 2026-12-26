@@ -52,7 +52,7 @@ impl IntegerMembership {
         let mut result = Truth::from(all);
         for (index, offset) in candidates.enumerate() {
             context.check_iteration(index)?;
-            let equal = operator.test(value, self.keys[offset].clone(), &ty, &ty, *context)?;
+            let equal = operator.test(value, &self.keys[offset], &ty, &ty, context)?;
             let matched = if all { equal.negated() } else { equal };
             if matched == Truth::Unknown {
                 result = Truth::Unknown;
