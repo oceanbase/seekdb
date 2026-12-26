@@ -34,6 +34,11 @@
 | `5eb5df5441`、`528e4e2dcb`、`8a604a3983` | [事务快照与目录校验](../../../rust/transaction/tests/transactions.rs) | 26 项通过。覆盖当前或过期的读版本、其他引擎、事务私有目录、只改行、读已提交、可重复读及结束后的事务。删除所有者检查、跳过读版本有效性或漏掉已提交的目录变化均被检出 |
 | `732bf30327`、`fdb3c4d35c`、`f506009941` | [按实际参数绑定标量函数](../../../tests/pgtest/cases/ddl/t/routine_expression_inputs.test) | 6.13.153.80 上的正式 Release 和原生直连各通过 55 项 pgtest，无跳过或重试。正式构建输入与 `f506009941` 归档一致。直连版另与引入此优化前的行为和诊断做 58 + 102 项比较 |
 | `d02cf1a2c4` | 保留定义、角色和目录校验，内联小型访问器 | SQL 库测试 40 项，表达式、执行器和 SPI 库测试 165 项通过 |
+| `63c683535a` | [语句内多次调用](../../../tests/pgtest/cases/ddl/t/routine_expression_inputs.test)，包括同一行内改变设置及同名类型重新解析 | 167 项执行相关库测试、40 项 SQL 测试、61 项 pgtest 和 160 项跨版本比较通过。忽略搜索路径变更的实验漏报域约束错误 `23514` |
+| `81c1766307`、`9e75f4bc10` | [隐式事务读函数](../../../rust/sql/src/session/tests/plpgsql.rs)的写入、异常回滚及读取表列作为参数 | 去掉表绑定限制被新用例检出。在首次规划和接手计划之间由另一连接发起 DDL、更新或撤权。跳过快照校验会出现旧结果或 `XX000` |
+| `8ff76be39d` | [只读事务和语言权限](../../../tests/pgtest/cases/ddl/t/language_privileges.test) | 起点的 `ddl.nested_read_only` 在只读事务执行 DO 时误报 `25006`。修复后产品和原生直连各 21 项通过。省略 USAGE 校验会漏报 `42501`。PG 19 撤权和重新授权分别报错、成功 |
+| `05d775d912` | 参数读取在消费指令处转换错误，行读取仍能传递完整诊断 | 167 项库、41 项 SQL 测试通过。缺参、类型不符及跳过检查的三个变异分别触发 9、3、4 个失败，恢复后 31 项预备表达式测试通过 |
+| `d01aa9009f`、`f9d896831c` | [同名重载的目录可见性](../../../tests/pgtest/cases/catalog/t/cache_invalidation.test)，含两个数据库、写入者和并发读者 | 13 项目录测试、167 项执行相关库测试、41 项 SQL 测试及 12 项原生 pgtest 通过。漏掉签名前缀失效时，新用例误报 `42883`，`ddl.function_defaults` 漏报 `42725`。PG 19 复核了带默认参数的重载、替换和保存点回滚 |
 
 按 `b314a81aaa` 的 Rust 源码构建隔离原生 Release，复测了输出列绑定后的行为。3 个 worker 共运行 60 项 pgtest，全部通过，没有跳过、重试或启动失败。用同一个 libpq 客户端分别连接该构建与 PG 19。18 个操作的列名、类型 OID、长度、类型修饰符、返回值和选取的诊断字段全部一致。
 
@@ -73,6 +78,7 @@ work=$(mktemp -d)
 cargo build --locked --release -p server --bin seekdb
 python3 extensions/build_plpgsql.py "$work/plugins"
 export SEEKDB_PLUGIN_DIR="$work/plugins"
+cargo test --locked --lib -p catalog -- cache races::
 cargo test --locked --lib -p physical-expr -p executor -p physical-plan -p sql-function -p sql-spi
 cargo test --locked --lib -p sql -- tests::execution:: session::tests::plpgsql:: \
   select::scalar:: session::prepared::template:: session::point_reads::
