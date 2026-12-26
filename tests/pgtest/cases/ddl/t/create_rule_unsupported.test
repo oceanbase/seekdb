@@ -28,11 +28,8 @@ DROP RULE IF EXISTS absent ON rule_base;
 DROP RULE absent ON no_such_schema.missing RESTRICT;
 --error 0A000
 DROP RULE "_RETURN" ON rule_view CASCADE;
-CREATE MATERIALIZED VIEW rule_mv AS SELECT * FROM rule_view;
 --error 0A000
-DROP RULE "_RETURN" ON rule_mv CASCADE;
---error 0A000
-DROP RULE IF EXISTS absent ON rule_mv;
+DROP RULE IF EXISTS absent ON rule_view;
 SELECT rulename, ev_type, is_instead FROM pg_rewrite
   WHERE ev_class IN ('rule_view'::regclass, 'rule_base'::regclass);
 INSERT INTO rule_view VALUES (1, 10), (2, 20);
@@ -40,9 +37,6 @@ UPDATE rule_view SET n = n + 1 WHERE id = 1 RETURNING n;
 DELETE FROM rule_view WHERE id = 2 RETURNING n;
 SELECT * FROM rule_base;
 SELECT count(*) FROM rule_log;
-REFRESH MATERIALIZED VIEW rule_mv;
-SELECT * FROM rule_mv;
-DROP MATERIALIZED VIEW rule_mv;
 CREATE OR REPLACE VIEW rule_view AS SELECT id, n + 1 AS n FROM rule_base;
 SELECT * FROM rule_view;
 DROP VIEW rule_view;

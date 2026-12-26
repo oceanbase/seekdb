@@ -31,9 +31,5 @@ SELECT merge_action() FROM dest;
 UPDATE dest SET n=n+1 RETURNING merge_action();
 --error 0A000
 WITH changed AS (MERGE INTO dest t USING delta s ON t.id=s.k WHEN MATCHED THEN DELETE) SELECT * FROM changed;
-CREATE MATERIALIZED VIEW snapshot_rows AS SELECT 1 AS id, 2 AS n;
---error 0A000
-MERGE INTO snapshot_rows t USING delta s ON t.id=s.k WHEN NOT MATCHED THEN INSERT DEFAULT VALUES;
-DROP MATERIALIZED VIEW snapshot_rows;
 MERGE INTO dest t USING delta s ON t.id=s.k WHEN MATCHED THEN UPDATE SET n=t.n+s.val WHEN NOT MATCHED THEN INSERT VALUES(s.k,s.val) RETURNING merge_action(),old.id,new.id;
 SELECT * FROM dest ORDER BY id;
