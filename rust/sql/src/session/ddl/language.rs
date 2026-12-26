@@ -33,7 +33,7 @@ use sql_types::{
     postgres::routines::{RoutineLanguage, Volatility},
     Oid, SqlType,
 };
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 pub(super) use types::Schema;
 use values::ScalarValue;
 
@@ -44,7 +44,7 @@ pub(super) fn stack_bounds() -> parser::StackBounds {
 /// Statement-local function entry, like the resolved call information at
 /// a SQL call site. No frame, arguments, access, or transaction are retained.
 struct Routine {
-    projection: std::sync::OnceLock<Option<statement::Projection>>,
+    projection: OnceCell<Option<statement::Projection>>,
     types: types::TypeNames,
     name: String,
     signature: Arc<str>,
@@ -58,14 +58,16 @@ struct Entry {
     oid: Oid,
     generation: u64,
     settings: variables::PlanSettings,
-    routine: Arc<Routine>,
+    routine: Routine,
 }
 
 #[derive(Default)]
 pub(in crate::session) struct StatementRoutines {
-    definitions: RefCell<Vec<Entry>>,
+    // Entries are published in order and live until the statement ends.
+    // An executing call can borrow one while a later slot is populated.
+    definitions: [OnceCell<Box<Entry>>; 16],
     interrupt_poll: physical_expr::InterruptPoll,
-    frontend_probe: std::cell::OnceCell<Box<dyn Fn(std::time::Instant) -> bool + Send + Sync>>,
+    frontend_probe: OnceCell<Box<dyn Fn(std::time::Instant) -> bool + Send + Sync>>,
 }
 
 impl Routine {
@@ -83,29 +85,26 @@ impl StatementRoutines {
     fn lookup(
         &self, oid: Oid, language: RoutineLanguage, generation: u64,
         caller: &variables::SessionSettings,
-    ) -> Option<Arc<Routine>> {
-        self.definitions.borrow().iter().find(|entry| {
+    ) -> Option<&Routine> {
+        self.definitions.iter().map_while(OnceCell::get).find(|entry| {
             entry.oid == oid && entry.generation == generation
                 && entry.routine.block.definition.language == language
                 && entry.routine.block.role == Oid(caller.current_role())
                 && entry.settings.matches(caller)
-        }).map(|entry| entry.routine.clone())
+        }).map(|entry| &entry.routine)
     }
 
-    fn remember(
-        &self, oid: Oid, generation: u64, caller: &variables::SessionSettings,
-        routine: &Arc<Routine>,
-    ) {
-        if !routine.scoped() && !routine.block.definition.returns_set
-            && routine.block.source.len() <= 4096 && routine.block.role == Oid(caller.current_role())
+    fn vacant(
+        &self,
+        routine: &Routine,
+        caller: &variables::SessionSettings,
+    ) -> Option<&OnceCell<Box<Entry>>> {
+        if routine.scoped() || routine.block.definition.returns_set
+            || routine.block.source.len() > 4096 || routine.block.role != Oid(caller.current_role())
         {
-            let mut definitions = self.definitions.borrow_mut();
-            if definitions.len() < 16 {
-                definitions.push(Entry {
-                    oid, generation, settings: caller.plan_settings(), routine: routine.clone(),
-                });
-            }
+            return None;
         }
+        self.definitions.iter().find(|slot| slot.get().is_none())
     }
 }
 
@@ -131,7 +130,7 @@ struct Invocation<'a, 'tx> {
     expression_epoch: std::cell::Cell<u64>,
     casts: statement::BoundCasts,
     interrupt_poll: &'a physical_expr::InterruptPoll,
-    expression_context: std::cell::OnceCell<physical_expr::EvalContext<'a>>,
+    expression_context: OnceCell<physical_expr::EvalContext<'a>>,
     ddl: &'a Ddl<'tx>,
     run: spi::Run<'a>,
     pending: RefCell<Option<&'a mut DeferredChecks>>,
@@ -187,7 +186,7 @@ impl Session {
             let cached = bound.and_then(|(entries, generation)| {
                 entries.lookup(oid, language, generation, caller)
             });
-            let projection = cached.as_deref().and_then(|routine| {
+            let projection = cached.and_then(|routine| {
                 let plan = routine.projection.get()?.as_ref()?;
                 // Let the handler enter a different execution identity.
                 (routine.block.role == Oid(self.execution_settings().current_role()))
@@ -217,6 +216,7 @@ impl Session {
                 }
             }
             let resolver = access.resolver_for(self.path_for(active))?;
+            let local;
             let routine = if let Some(routine) = cached {
                 routine
             } else {
@@ -231,20 +231,28 @@ impl Session {
                         .specialize(polymorphic, |oid| resolver.function_type(oid))?;
                 }
                 let handler = self.instance.languages.handler(resolver, language)?;
-                let routine = Arc::new(Routine {
+                let routine = Routine {
                     name, block, signature, handler, types: Default::default(), projection: Default::default(),
+                };
+                let vacant = bound.and_then(|(entries, generation)| {
+                    entries.vacant(&routine, caller).map(|slot| (slot, generation))
                 });
-                if let Some((entries, generation)) = bound {
-                    entries.remember(oid, generation, caller, &routine);
+                if let Some((slot, generation)) = vacant {
+                    let entry = slot.get_or_init(|| Box::new(Entry {
+                        oid, generation, settings: caller.plan_settings(), routine,
+                    }));
+                    &entry.routine
+                } else {
+                    local = routine;
+                    &local
                 }
-                routine
             };
             let services = caller_services.filter(|_| {
                 cache.is_some() && !routine.scoped() && !routine.block.definition.returns_set
                     && routine.block.role == Oid(caller.current_role())
             });
             let site = CallSite { oid, access, owner, resolver, active, settings, services };
-            self.run_handler(&routine, site, args, set, pending)
+            self.run_handler(routine, site, args, set, pending)
         })
     }
 
