@@ -71,6 +71,11 @@ impl RowStore {
         }
     }
 
+    /// SQL and system components share compilation, never execution stores.
+    pub fn set_wasm_runtime(&mut self, runtime: std::sync::Arc<wasm_runtime::Runtime>) {
+        self.wasm = runtime;
+    }
+
     pub fn validate_recovery(&self, following: bool) -> error::Result<()> {
         ClusterCatalog.validate_storage(self.engine().as_ref(), Some(super::compile_row_expression))?;
         if following && !ClusterCatalog.unlogged_relations(self.engine().as_ref())?.is_empty() {

@@ -96,7 +96,7 @@ fn run(config: Arc<Config>, instance_lock: &mut InstanceLock, job: Option<&Path>
     };
     shutdown::install()?;
     let data_directory = Path::new(settings.effective.text(Key::DataDirectory));
-    let packages = extension_host::Packages::load(env::var_os("SEEKDB_PACKAGES").as_deref().map(Path::new))?;
+    let packages = recovery::Packages::load(env::var_os("SEEKDB_PACKAGES").as_deref().map(Path::new))?;
     let Some(mut service) = recovery::open(data_directory, job, &packages)? else { return Ok(()); };
     let database = &service.instance.main.clone();
     let running = if service.passive {

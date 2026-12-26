@@ -17,12 +17,10 @@ use super::{
     control::{Cut, History},
     db_error, invalid,
 };
-use extension_api::{Provider, Remote, CHUNK};
 use serde::{Deserialize, Serialize};
 use sql::RowStore;
 use std::{
     io::{self, BufReader, BufWriter, Read, Write},
-    path::Path,
     time::{Duration, Instant},
 };
 
@@ -32,6 +30,8 @@ struct Envelope {
     history: History,
     from: Option<[u64; 5]>,
 }
+
+const CHUNK: usize = 256 * 1024;
 
 struct Limited<W> {
     inner: W,
@@ -112,34 +112,4 @@ pub(super) fn receive(
         history: envelope.history,
         position: install(&mut stream)?,
     })
-}
-
-pub(super) fn object(
-    provider: Provider,
-    path: &Path,
-    op: u32,
-    run: impl FnOnce(&mut Remote<'_>) -> io::Result<Cut>,
-) -> io::Result<Cut> {
-    let full = std::path::absolute(path)?;
-    let name = full
-        .to_str()
-        .ok_or_else(|| invalid("expected UTF-8 backup path"))?;
-    let mut result = None;
-    let mut task = Some(run);
-    provider.call(
-        op,
-        name.as_bytes(),
-        |code, _, _, stream: &mut Remote<'_>| {
-            if code != op {
-                return Err(invalid("invalid object capability"));
-            }
-            result = Some(task
-                .take()
-                .ok_or_else(|| invalid("closed object capability"))?(
-                stream
-            )?);
-            Ok(0)
-        },
-    )?;
-    result.ok_or_else(|| invalid("provider did not transfer the object"))
 }

@@ -129,16 +129,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "backup-provider"
-version = "0.1.0"
-dependencies = [
- "extension-api",
- "serde",
- "serde_json",
- "sha2 0.10.9",
-]
-
-[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -786,21 +776,6 @@ dependencies = [
  "sql-function",
  "sql-types",
  "values",
-]
-
-[[package]]
-name = "extension-api"
-version = "0.1.0"
-
-[[package]]
-name = "extension-host"
-version = "0.1.0"
-dependencies = [
- "extension-api",
- "libc",
- "serde",
- "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]
@@ -2003,15 +1978,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
-name = "replication-provider"
-version = "0.1.0"
-dependencies = [
- "extension-api",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "rewrite"
 version = "0.1.0"
 dependencies = [
@@ -2060,10 +2026,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "rpc-provider"
+name = "rpc-transport"
 version = "0.1.0"
 dependencies = [
- "extension-api",
  "prost",
  "serde",
  "serde_json",
@@ -2238,8 +2203,6 @@ dependencies = [
  "charset",
  "chrono",
  "error",
- "extension-api",
- "extension-host",
  "fallible-iterator",
  "file-io",
  "futures-channel",
@@ -2255,6 +2218,7 @@ dependencies = [
  "postgres-protocol",
  "postgres-types",
  "ring",
+ "rpc-transport",
  "rustix",
  "serde",
  "serde_json",
@@ -2269,6 +2233,8 @@ dependencies = [
  "tracing",
  "values",
  "variables",
+ "wasm-runtime",
+ "wasmtime",
  "windows-sys 0.61.2",
 ]
 
@@ -2394,7 +2360,6 @@ dependencies = [
  "engine",
  "error",
  "executor",
- "extension-api",
  "fulltext",
  "json",
  "kv",
@@ -2425,6 +2390,7 @@ dependencies = [
  "values",
  "variables",
  "wal",
+ "wasm-runtime",
  "windows-sys 0.61.2",
 ]
 
@@ -3115,14 +3081,6 @@ dependencies = [
  "indexmap",
  "wasm-encoder",
  "wasmparser",
-]
-
-[[package]]
-name = "wasm-provider"
-version = "0.1.0"
-dependencies = [
- "extension-api",
- "wasm-runtime",
 ]
 
 [[package]]

@@ -9,8 +9,9 @@ name = "seekdb"
 path = "src/main.rs"
 
 [dependencies]
-extension-api.workspace = true
-extension-host.workspace = true
+wasm-runtime.workspace = true
+wasmtime.workspace = true
+rpc-transport.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

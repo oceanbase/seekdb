@@ -34,14 +34,8 @@ type Name = &'static str;
 #[rustfmt::skip]
 const CRATES: &[Crate] = &[
     member("server"),
-    member("extension_api").used_and_exposed_by(&["sql", "extension_host"])
-        .used_by(&["server", "backup_provider", "wasm_provider", "rpc_provider", "replication_provider"]),
-    member("extension_host").used_by(&["server"]),
-    member("backup_provider"),
-    member("rpc_provider"),
-    member("replication_provider"),
-    member("wasm_provider"),
-    member("wasm_runtime").used_by(&["wasm_provider"]),
+    member("wasm_runtime").used_and_exposed_by(&["sql"]).used_by(&["server"]),
+    member("rpc_transport").used_by(&["server"]),
     member("plpgsql").used_by(&["server"]),
     member("sql_spi").used_and_exposed_by(&["plpgsql", "sql"]).used_by(&["server"]),
     member("parser").used_by(&["plpgsql", "sql"]).used_and_exposed_by(&["binding", "ddl"]),

@@ -12,16 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A configured job owns its provider calls. Shutdown cancels and joins it
+//! A configured job owns its component invocations. Shutdown cancels and joins it
 //! before storage is released. SQL-only instances never start this thread.
 use super::{
-    db_error, invalid, objects, required, sync, Cut, History, Job, Packages, Provider, RowStore,
+    backup, db_error, invalid, plugins, replication, sync, Cut, History, Job, Packages, RowStore,
 };
+use rpc_transport::Client;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::{
-    fs,
-    io::{self, Write},
+    fs, io,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -30,6 +29,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+use wasm_runtime::{Execution, Output};
 
 pub(crate) struct Worker {
     stop: Arc<AtomicBool>,
@@ -48,7 +48,7 @@ impl Drop for Worker {
 fn cancelled(stop: &AtomicBool) -> bool {
     stop.load(Ordering::Acquire) || crate::shutdown::requested()
 }
-fn pause(stop: &AtomicBool, ms: u64) -> bool {
+pub(super) fn pause(stop: &AtomicBool, ms: u64) -> bool {
     let end = Instant::now() + Duration::from_millis(ms);
     while !cancelled(stop) {
         let remaining = end.saturating_duration_since(Instant::now());
@@ -69,143 +69,30 @@ pub(super) struct Workflow {
     grant: String,
 }
 
-// A workflow can return one bounded delay. It never receives a stream,
-// credentials, an instance path, or the authority to change roles.
-struct Schedule {
-    provider: Provider,
-    owner: u64,
-    handle: u64,
-}
-impl Schedule {
-    fn bind(config: Workflow, packages: &Packages) -> io::Result<Self> {
-        if config.grant != "follow_delay" || fs::metadata(&config.module)?.len() > 8 << 20 {
+impl Workflow {
+    fn bind(self, packages: &Packages) -> io::Result<Execution> {
+        if self.grant != "follow_delay" {
             return Err(invalid("invalid scheduling grant"));
         }
-        let bytes = fs::read(config.module)?;
-        if format!("{:x}", Sha256::digest(&bytes)) != config.sha256 {
-            return Err(invalid("workflow digest mismatch"));
-        }
-        let provider = required(packages.wasm)?;
-        let mut schedule = Self {
-            provider,
-            owner: provider.request(1, &[])?,
-            handle: 0,
-        };
-        let mut request = Vec::new();
-        for field in [schedule.owner, 1, 0, config.export.len() as u64] {
-            request.extend(field.to_be_bytes());
-        }
-        request.extend(config.export.as_bytes());
-        request.extend(bytes);
-        schedule.handle = provider.request(3, &request)?;
-        Ok(schedule)
-    }
-    fn delay(&self, bytes: u64) -> io::Result<u64> {
-        let fields = [
-            self.owner.to_be_bytes(),
-            self.handle.to_be_bytes(),
-            (bytes as f64).to_be_bytes(),
-        ];
-        let ms = f64::from_bits(self.provider.request(4, &fields.concat())?);
-        if !(100.0..=60_000.0).contains(&ms) {
-            return Err(invalid("invalid workflow delay"));
-        }
-        Ok(ms as u64)
-    }
-}
-impl Drop for Schedule {
-    fn drop(&mut self) {
-        let _ = self.provider.request(2, &self.owner.to_be_bytes());
+        let bytes = plugins::read(&self.module, &self.sha256)?;
+        packages
+            .runtime
+            .bind(&bytes, &self.export, 1, false)
+            .map_err(plugins::failure)
     }
 }
 
-struct Link {
-    rpc: Provider,
-    protocol: Provider,
-    config: Vec<u8>,
-}
-impl Link {
-    fn open(packages: &Packages, path: &Path) -> io::Result<Self> {
-        Ok(Self {
-            rpc: required(packages.rpc)?,
-            protocol: required(packages.replication)?,
-            config: fs::read(path)?,
-        })
+fn delay(workflow: &mut Option<Execution>, bytes: u64, default: u64) -> io::Result<u64> {
+    let Some(workflow) = workflow else {
+        return Ok(default);
+    };
+    match workflow
+        .invoke([Some(bytes as f64)].into_iter())
+        .map_err(plugins::failure)?
+    {
+        Output::Double(ms) if (100.0..=60_000.0).contains(&ms) => Ok(ms as u64),
+        _ => Err(invalid("workflow returned invalid delay")),
     }
-    fn encode(&self, cut: Option<Cut>, stream: &mut dyn Write) -> io::Result<()> {
-        let bytes = match cut {
-            None => vec![],
-            Some(c) => serde_json::to_vec(&c)?,
-        };
-        self.protocol.call(1, &bytes, |code, b: &[u8], _, _| {
-            if code != extension_api::WRITE {
-                return Err(invalid("invalid protocol operation"));
-            }
-            stream.write_all(b)?;
-            Ok(b.len() as u64)
-        })?;
-        Ok(())
-    }
-    fn source(
-        &self,
-        db: &RowStore,
-        history: History,
-        stop: &AtomicBool,
-        ready: &mpsc::Sender<io::Result<()>>,
-    ) -> io::Result<()> {
-        self.rpc.call(
-            1,
-            &self.config,
-            |op, b: &[u8], _, stream: &mut extension_api::Remote<'_>| match op {
-                1 => {
-                    let _ = ready.send(Ok(()));
-                    Ok(0)
-                }
-                2 => self.protocol.call(2, b, |method, body: &[u8], _, _| {
-                    let from = match method {
-                        1 => None,
-                        2 => Some(serde_json::from_slice(body)?),
-                        _ => return Err(invalid("invalid fetch method")),
-                    };
-                    if cancelled(stop) {
-                        return Err(invalid("source shutdown"));
-                    }
-                    objects::send(db, history, from, stream)?;
-                    Ok(0)
-                }),
-                3 => Ok(cancelled(stop).into()),
-                _ => Err(invalid("invalid source capability")),
-            },
-        )?;
-        Ok(())
-    }
-}
-
-pub(super) fn seed(
-    packages: &Packages,
-    path: &Path,
-    install: impl FnOnce(&mut dyn io::Read) -> io::Result<Cut>,
-) -> io::Result<Cut> {
-    let link = Link::open(packages, path)?;
-    let mut run = Some(install);
-    let mut result = None;
-    link.rpc.call(
-        2,
-        &link.config,
-        |op, _, _, stream: &mut extension_api::Remote<'_>| {
-            match op {
-                4 => link.encode(None, stream)?,
-                5 => {
-                    result = Some(run.take().ok_or_else(|| invalid("duplicate seed"))?(
-                        stream,
-                    )?)
-                }
-                _ => return Err(invalid("invalid seed operation")),
-            }
-            Ok(0)
-        },
-    )?;
-    result.ok_or_else(|| invalid("missing seed image"))
 }
 
 fn progress(data: &Path, db: &RowStore, error: Option<&str>) -> io::Result<()> {
@@ -221,109 +108,82 @@ fn progress(data: &Path, db: &RowStore, error: Option<&str>) -> io::Result<()> {
     Ok(())
 }
 
-struct Follower {
-    link: Link,
+struct Follower<'a> {
+    program: &'a replication::Program,
     db: RowStore,
     history: History,
     data: PathBuf,
     interval: u64,
-    schedule: Option<Schedule>,
+    workflow: Option<Execution>,
+    config: Vec<u8>,
 }
-impl Follower {
-    fn run(&self, stop: &AtomicBool) -> io::Result<()> {
-        let mut delay = 0;
+
+impl Follower<'_> {
+    fn run(mut self, stop: &Arc<AtomicBool>, client: Client) -> io::Result<()> {
+        let mut connection = Some(client);
+        let mut failures = 0_u32;
+        let mut pending = 0_u64;
         let mut checkpoint = Instant::now();
-        let mut changed = 0_u64;
-        let mut fatal = None;
-        self.link.protocol.call(
-            3,
-            &[],
-            |cmd, b: &[u8], _, notice: &mut extension_api::Remote<'_>| {
-                if cmd == 4 {
-                    if fatal.is_some() {
-                        return Ok(1);
-                    }
-                    return Ok(
-                        pause(stop, u64::from_be_bytes(b.try_into().map_err(db_error)?)).into(),
-                    );
-                }
-                if cmd != 3 {
-                    return Err(invalid("invalid follow operation"));
-                }
-                if cancelled(stop) {
-                    return Ok(0);
-                }
-                let mut next = None;
-                let result = self.link.rpc.call(
-                    2,
-                    &self.link.config,
-                    |op, _, _, stream: &mut extension_api::Remote<'_>| match op {
-                        4 => {
-                            if changed >= 128 << 20 {
-                                self.db.checkpoint().map_err(db_error)?;
-                                changed = 0;
-                                checkpoint = Instant::now();
-                            }
-                            if pause(stop, delay) {
-                                return Ok(0);
-                            }
-                            let start = Cut {
-                                history: self.history,
-                                position: self.db.physical_position().map_err(db_error)?,
-                            };
-                            self.link.encode(Some(start), stream)?;
-                            next = Some(start);
-                            Ok(1)
-                        }
-                        5 => {
-                            let start =
-                                next.take().ok_or_else(|| invalid("unexpected response"))?;
-                            let end = objects::receive(stream, Some(start), |input| {
-                                self.db.follow_wal(input).map_err(db_error)
-                            })?;
-                            let bytes = end.position[0] - start.position[0];
-                            changed = changed.saturating_add(bytes);
-                            if changed >= 16 << 20
-                                || (changed != 0 && checkpoint.elapsed() >= Duration::from_secs(30))
-                            {
-                                match self.db.checkpoint() {
-                                    Ok(_) => {
-                                        changed = 0;
-                                        checkpoint = Instant::now();
-                                    }
-                                    Err(error) => {
-                                        tracing::warn!(?error, "follower checkpoint deferred");
-                                        if changed >= 128 << 20 {
-                                            return Err(invalid(
-                                                "checkpoint backlog limit reached",
-                                            ));
-                                        }
-                                    }
-                                }
-                            }
-                            delay = if let Some(workflow) = &self.schedule {
-                                workflow
-                                    .delay(bytes)
-                                    .inspect_err(|e| fatal = Some(e.to_string()))?
-                            } else {
-                                self.interval
-                            };
-                            progress(&self.data, &self.db, None)?;
-                            notice.call(1, &[], extension_api::reject)?;
-                            Ok(0)
-                        }
-                        _ => Err(invalid("invalid follow channel")),
-                    },
+        let mut next = self.interval;
+        while !cancelled(stop) {
+            // Even a custom scheduling policy cannot bypass this bound.
+            if pending < 128 << 20 {
+                let start = Cut {
+                    history: self.history,
+                    position: self.db.physical_position().map_err(db_error)?,
+                };
+                let client = match connection.take() {
+                    Some(client) => client,
+                    None => Client::open(&self.config)?,
+                };
+                let result = self.program.pull(
+                    client,
+                    replication::Destination::Follow(self.db.clone(), start),
                 );
-                if let Err(e) = &result {
-                    let _ = progress(&self.data, &self.db, Some(&e.to_string()));
-                    tracing::warn!(%e,"physical replication paused");
+                // A disconnected response may have installed a complete prefix.
+                let current = self.db.physical_position().map_err(db_error)?;
+                let bytes = current[0]
+                    .checked_sub(start.position[0])
+                    .ok_or_else(|| invalid("regressed WAL"))?;
+                pending = pending.saturating_add(bytes);
+                match result {
+                    Ok((client, cut)) => {
+                        if cut.position != current {
+                            return Err(invalid("inconsistent replication progress"));
+                        }
+                        connection = Some(client);
+                        failures = 0;
+                        next = delay(&mut self.workflow, bytes, self.interval)?;
+                        progress(&self.data, &self.db, None)?;
+                    }
+                    Err(e) => {
+                        failures = failures.saturating_add(1);
+                        progress(&self.data, &self.db, Some(&e.to_string()))?;
+                        tracing::warn!(%e,"physical replication paused");
+                    }
                 }
-                result
-            },
-        )?;
-        if let Some(message) = fatal {
-            return Err(io::Error::other(message));
+            } else {
+                progress(
+                    &self.data,
+                    &self.db,
+                    Some("checkpoint backlog limit reached"),
+                )?;
+            }
+            let (stopped, flushed) = self.program.schedule(
+                &self.db,
+                stop,
+                next,
+                failures,
+                pending,
+                checkpoint.elapsed().as_millis() as u64,
+            )?;
+            if stopped {
+                break;
+            }
+            if flushed {
+                pending = 0;
+                checkpoint = Instant::now()
+            }
         }
         Ok(())
     }
@@ -332,13 +192,13 @@ impl Follower {
 fn archive(
     db: &RowStore,
     history: History,
-    provider: Provider,
+    program: &backup::Program,
     path: &Path,
     interval: u64,
     stop: &AtomicBool,
 ) -> io::Result<()> {
     let base = path.join("base");
-    let mut cut = objects::object(provider, &base, 1, |w| objects::send(db, history, None, w))?;
+    let mut cut = program.save(db, history, None, &base)?;
     let mut entries = vec![("base".to_owned(), cut)];
     loop {
         let mut temp = tempfile::NamedTempFile::new_in(path)?;
@@ -352,9 +212,7 @@ fn archive(
                 continue;
             }
             let name = format!("wal-{:016x}", cut.position[0]);
-            cut = objects::object(provider, &path.join(&name), 1, |w| {
-                objects::send(db, history, Some(cut), w)
-            })?;
+            cut = program.save(db, history, Some(cut), &path.join(&name))?;
             entries.push((name, cut));
             break;
         }
@@ -383,36 +241,47 @@ pub(super) fn start(
             let result = (|| -> io::Result<()> {
                 match job {
                     Job::Source { rpc } => {
-                        Link::open(&packages, &rpc)?.source(&db, history, &flag, &ready)
+                        let program = packages.replication()?;
+                        rpc_transport::serve(
+                            &fs::read(rpc)?,
+                            || {
+                                let _ = ready.send(Ok(()));
+                            },
+                            || cancelled(&flag),
+                            |header, reply| program.serve(&db, history, header, reply),
+                        )
                     }
                     Job::Follow {
                         rpc,
                         interval_ms,
                         workflow,
                     } => {
-                        let link = Link::open(&packages, &rpc)?;
-                        link.rpc.request(3, &link.config)?;
-                        let schedule =
-                            workflow.map(|w| Schedule::bind(w, &packages)).transpose()?;
+                        let config = fs::read(rpc)?;
+                        let client = Client::open(&config)?;
+                        let program = packages.replication()?;
+                        let workflow = workflow.map(|s| s.bind(&packages)).transpose()?;
                         let worker = Follower {
-                            db,
-                            link,
+                            program,
+                            db: db.clone(),
                             history,
-                            data,
+                            data: data.clone(),
                             interval: interval_ms,
-                            schedule,
+                            workflow,
+                            config,
                         };
                         let _ = ready.send(Ok(()));
-                        worker.run(&flag)
+                        worker.run(&flag, client).inspect_err(|e| {
+                            let _ = progress(&data, &db, Some(&e.to_string()));
+                        })
                     }
                     Job::ContinuousArchive {
                         directory,
                         interval_ms,
                     } => {
-                        let provider = required(packages.backup)?;
+                        let program = packages.backup()?;
                         fs::create_dir(&directory)?;
                         let _ = ready.send(Ok(()));
-                        archive(&db, history, provider, &directory, interval_ms, &flag)
+                        archive(&db, history, program, &directory, interval_ms, &flag)
                     }
                     _ => Err(invalid("unsupported background job")),
                 }

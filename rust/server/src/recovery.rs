@@ -14,13 +14,16 @@
 
 //! Role selection and exclusive offline jobs. Called under the instance
 //! lock, before any writer or SQL maintenance is admitted.
+mod backup;
 mod control;
+mod files;
 mod live;
 mod objects;
+mod plugins;
+mod replication;
 use crate::instance::Instance;
 use control::{sync, Control, Cut, Handoff, History, Intent, Proof};
-use extension_api::Provider;
-use extension_host::Packages;
+pub(crate) use plugins::Packages;
 use serde::Deserialize;
 use sql::{RowDirectory, RowStore};
 use std::{
@@ -35,10 +38,6 @@ fn invalid(s: &str) -> io::Error {
 fn db_error(e: impl std::fmt::Debug) -> io::Error {
     io::Error::other(format!("{e:?}"))
 }
-fn required(package: Option<Provider>) -> io::Result<Provider> {
-    package.ok_or_else(|| invalid("missing explicitly enabled native package"))
-}
-
 #[derive(Deserialize, Default)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Job {
@@ -136,29 +135,17 @@ fn install(
     let stage = control.stage(root)?;
     let directory = RowDirectory::open(&stage.join("2"), true).map_err(db_error)?;
     let metadata = kv_api::Store::new(kv::KVStore::open(stage.join("1")).map_err(db_error)?);
-    let restore = |input: &mut dyn io::Read| {
-        objects::receive(input, None, |r| {
-            directory.install_image(metadata, r).map_err(db_error)
-        })
-    };
-    let provider = required(packages.backup)?;
-    let mut cut = if online {
-        live::seed(packages, base, restore)?
+    let cut = if online {
+        let client = rpc_transport::Client::open(&fs::read(base)?)?;
+        packages
+            .replication()?
+            .pull(client, replication::Destination::Seed(directory, metadata))?
+            .1
     } else {
-        objects::object(provider, base, 2, |input| restore(input))?
+        packages
+            .backup()?
+            .restore(directory, metadata, base, archives, target)?
     };
-    for (i, archive) in archives.iter().enumerate() {
-        let bound = if i + 1 == archives.len() {
-            target
-        } else {
-            None
-        };
-        cut = objects::object(provider, archive, 2, |input| {
-            objects::receive(input, Some(cut), |r| {
-                directory.install_wal(r, bound).map_err(db_error)
-            })
-        })?;
-    }
     if target.is_some_and(|scn| scn != cut.position[2]) {
         return Err(invalid(&format!(
             "target is not an exact group boundary, staged SCN {}",
@@ -201,6 +188,24 @@ pub(super) fn open(
     } else {
         Job::default()
     };
+    // Validate required grants before touching the installation or writer state.
+    match &job {
+        Job::Seed { .. } | Job::Follow { .. } | Job::Source { .. } => {
+            packages.replication()?;
+        }
+        Job::Restore { .. }
+        | Job::Apply { .. }
+        | Job::Backup { .. }
+        | Job::Archive { .. }
+        | Job::ContinuousArchive { .. }
+        | Job::Fence {
+            final_archive: Some(_),
+            ..
+        } => {
+            packages.backup()?;
+        }
+        _ => {}
+    }
     if let Job::Seed { rpc } = &job {
         if current.is_some_and(|r| r.intent != Intent::Installing) {
             return Err(invalid("seed requires empty storage"));
@@ -291,9 +296,7 @@ pub(super) fn open(
         control.intent = Intent::Writable;
         control.save(root)?;
     }
-    if let Some(wasm) = packages.wasm {
-        instance.main.enable_wasm(wasm)?
-    }
+    instance.main.set_wasm_runtime(packages.runtime.clone());
     let db = &instance.main;
     let current_cut = || -> io::Result<Cut> {
         Ok(Cut {
@@ -302,9 +305,9 @@ pub(super) fn open(
         })
     };
     let export = |destination: &Path, from: Option<Cut>| {
-        objects::object(required(packages.backup)?, destination, 1, |out| {
-            objects::send(db, control.history, from, out)
-        })
+        packages
+            .backup()?
+            .save(db, control.history, from, destination)
     };
     match job {
         Job::Serve | Job::Follow { .. } | Job::Source { .. } | Job::ContinuousArchive { .. } => {
@@ -327,11 +330,7 @@ pub(super) fn open(
             export(&destination, Some(from))?;
         }
         Job::Apply { archive } => {
-            objects::object(required(packages.backup)?, &archive, 2, |r| {
-                objects::receive(r, Some(current_cut()?), |input| {
-                    db.follow_wal(input).map_err(db_error)
-                })
-            })?;
+            packages.backup()?.replay(db, current_cut()?, &archive)?;
             db.validate_recovery(true).map_err(db_error)?;
         }
         Job::Fence {

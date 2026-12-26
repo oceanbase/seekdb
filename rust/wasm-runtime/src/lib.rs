@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Compiled components are shared per database server. Stores, fuel, memory
-//! and function handles are private to one statement execution.
+//! and function handles belong to one statement or system invocation.
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -47,7 +47,7 @@ impl Runtime {
         Sha256::digest(bytes).into()
     }
 
-    fn component(&self, bytes: &[u8]) -> Result<Component> {
+    pub fn component(&self, bytes: &[u8]) -> Result<Component> {
         let key = Self::digest(bytes);
         let mut cache = self
             .cache
@@ -56,13 +56,14 @@ impl Runtime {
         if let Some((_, compiled)) = cache.iter().find(|(digest, _)| *digest == key) {
             return Ok(compiled.clone());
         }
-        drop(cache);
+        // Serialize first use, then compile without holding the cache lock.
         if self.engine.get().is_none() {
             let mut config = Config::new();
             config.wasm_component_model(true).consume_fuel(true);
             self.engine.set(Engine::new(&config)?).ok();
         }
         let engine = self.engine.get().context("engine unavailable")?;
+        drop(cache);
         let component = Component::from_binary(engine, bytes)?;
         cache = self
             .cache
@@ -84,19 +85,12 @@ impl Runtime {
     ) -> Result<Execution> {
         let component = self.component(bytes)?;
         let engine = component.engine();
-        let limits = StoreLimitsBuilder::new()
-            .memory_size(16 << 20)
-            .memories(1)
-            .instances(16)
-            .tables(4)
-            .table_elements(16384)
-            .build();
+        let limits = Self::limits();
         let mut store = Store::new(engine, limits);
         store.limiter(|limits| limits);
         store.set_fuel(1_000_000)?;
         let mut linker = Linker::new(engine);
-        // Rust WASIp2 components can declare ambient imports even for pure
-        // computation. Never provide WASI, filesystem or network access.
+        // SQL has no access to system resources, including recovery streams.
         linker.define_unknown_imports_as_traps(&component)?;
         let instance = linker.instantiate(&mut store, &component)?;
         let function = instance
@@ -115,6 +109,16 @@ impl Runtime {
             function,
             inputs: vec![Val::Float64(0.0); arity],
         })
+    }
+
+    pub fn limits() -> StoreLimits {
+        StoreLimitsBuilder::new()
+            .memory_size(16 << 20)
+            .memories(1)
+            .instances(16)
+            .tables(4)
+            .table_elements(16384)
+            .build()
     }
 }
 

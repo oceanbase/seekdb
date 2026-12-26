@@ -12,12 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! One mutually authenticated gRPC endpoint per enabled service. Only the
-//! caller thread touches the package callback. Tokio tasks own bounded frames.
-use extension_api::{CHUNK, READ, RPC, Remote, WRITE, package};
+//! Authenticated server streams. A request owns its response channel.
+//! Only the caller thread drives storage, outside the transport runtime.
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{fs, io, net::SocketAddr, path::PathBuf, sync::mpsc, time::Duration};
+use std::{
+    fs,
+    io::{self, Read, Write},
+    net::SocketAddr,
+    path::PathBuf,
+    sync::mpsc,
+    time::Duration,
+};
 use tokio::{
     runtime::{Builder, Runtime},
     sync::mpsc as queue,
@@ -29,14 +35,21 @@ use tonic::{
     transport::{Certificate, ClientTlsConfig, Endpoint, Identity, Server, ServerTlsConfig},
 };
 
-#[derive(Clone, PartialEq, prost::Message)]
-pub struct Frame {
-    #[prost(bytes = "vec", tag = "1")]
-    pub data: Vec<u8>,
+mod wire {
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct Frame {
+        #[prost(bytes = "vec", tag = "1")]
+        pub data: Vec<u8>,
+    }
+    include!(concat!(env!("OUT_DIR"), "/physical.v1.Transfer.rs"));
 }
-include!(concat!(env!("OUT_DIR"), "/physical.v1.Transfer.rs"));
-use transfer_client::TransferClient;
-use transfer_server::{Transfer, TransferServer};
+use wire::{
+    Frame,
+    transfer_client::TransferClient,
+    transfer_server::{Transfer, TransferServer},
+};
+
+const CHUNK: usize = 256 * 1024;
 
 const WAIT: Duration = Duration::from_secs(10);
 #[derive(Deserialize)]
@@ -79,13 +92,51 @@ impl Transfer for Service {
     }
 }
 
-fn serve(
-    rt: &Runtime,
-    config: Config,
-    identity: Identity,
-    ca: Certificate,
-    peer: &mut Remote<'_>,
-) -> io::Result<u64> {
+fn credentials(bytes: &[u8]) -> io::Result<(Config, Identity, Certificate)> {
+    let cfg: Config = serde_json::from_slice(bytes)?;
+    let ca = Certificate::from_pem(fs::read(&cfg.ca)?);
+    let identity = Identity::from_pem(fs::read(&cfg.cert)?, fs::read(&cfg.key)?);
+    Ok((cfg, identity, ca))
+}
+
+fn runtime() -> io::Result<Runtime> {
+    Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(2)
+        .enable_all()
+        .build()
+}
+
+pub struct Reply {
+    handle: tokio::runtime::Handle,
+    stream: Output,
+}
+impl Write for Reply {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        let size = bytes.len().min(CHUNK);
+        let frame = Frame {
+            data: bytes[..size].to_vec(),
+        };
+        self.handle
+            .block_on(timeout_send(&self.stream, Ok(frame)))?;
+        Ok(size)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub fn serve(
+    config: &[u8],
+    ready: impl FnOnce(),
+    cancelled: impl Fn() -> bool,
+    mut respond: impl FnMut(&[u8], Reply) -> io::Result<()>,
+) -> io::Result<()> {
+    let (config, identity, ca) = credentials(config)?;
+    let rt = runtime()?;
     let pin = config
         .peer_sha256
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -113,20 +164,18 @@ fn serve(
             .serve_with_incoming(TcpListenerStream::new(listener))
             .await
     });
-    peer.call(1, &[], extension_api::reject)?;
-    while peer.call(3, &[], extension_api::reject)? == 0 {
+    ready();
+    while !cancelled() {
         let (request, stream) = match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(item) => item,
             Err(mpsc::RecvTimeoutError::Timeout) if !server.is_finished() => continue,
             Err(_) => return Err(err("RPC server stopped")),
         };
-        let result = peer.call(2, &request, |op, b: &[u8], _, _| {
-            if op != WRITE {
-                return Err(err("source channel is write-only"));
-            }
-            rt.block_on(timeout_send(&stream, Ok(Frame { data: b.to_vec() })))?;
-            Ok(b.len() as u64)
-        });
+        let reply = Reply {
+            handle: rt.handle().clone(),
+            stream: stream.clone(),
+        };
+        let result = respond(&request, reply);
         if let Err(error) = result {
             let _ = rt.block_on(timeout_send(
                 &stream,
@@ -136,7 +185,7 @@ fn serve(
     }
     server.abort();
     let _ = rt.block_on(server);
-    Ok(0)
+    Ok(())
 }
 async fn timeout_send(stream: &Output, value: Result<Frame, Status>) -> io::Result<()> {
     timeout(WAIT, stream.send(value))
@@ -162,88 +211,85 @@ fn endpoint(config: Config, identity: Identity, ca: Certificate) -> io::Result<E
         .timeout(WAIT);
     Ok(channel)
 }
-fn fetch(
-    rt: &Runtime,
-    config: Config,
-    identity: Identity,
-    ca: Certificate,
-    peer: &mut Remote<'_>,
-) -> io::Result<u64> {
-    let channel = endpoint(config, identity, ca)?;
-    let channel = rt
-        .block_on(channel.connect())
-        .map_err(|e| err(format!("connect to source {e:?}")))?;
-    let mut client = TransferClient::new(channel)
-        .max_decoding_message_size(CHUNK + 16)
-        .max_encoding_message_size(8192);
-    loop {
-        let mut request = vec![];
-        let more = peer.call(4, &[], |op, b: &[u8], _, _| {
-            if op != WRITE || b.len() + request.len() > 8000 {
-                return Err(err("invalid request frame"));
-            }
-            request.extend_from_slice(b);
-            Ok(b.len() as u64)
-        })?;
-        if request.is_empty() {
-            return Ok(0);
+
+/// The caller drops the client on a transport error. No task outlives it.
+pub struct Client {
+    endpoint: Endpoint,
+    connection: Option<TransferClient<tonic::transport::Channel>>,
+    rt: Runtime,
+}
+
+impl Client {
+    pub fn open(bytes: &[u8]) -> io::Result<Self> {
+        let (config, identity, ca) = credentials(bytes)?;
+        Ok(Self {
+            endpoint: endpoint(config, identity, ca)?,
+            connection: None,
+            rt: runtime()?,
+        })
+    }
+
+    pub fn fetch(&mut self, request: Vec<u8>) -> io::Result<Input> {
+        if request.is_empty() || request.len() > 8000 {
+            return Err(err("invalid request frame"));
         }
-        let mut stream = rt
+        if self.connection.is_none() {
+            let channel = self
+                .rt
+                .block_on(self.endpoint.connect())
+                .map_err(|e| err(format!("connect to source {e:?}")))?;
+            self.connection = Some(
+                TransferClient::new(channel)
+                    .max_decoding_message_size(CHUNK + 16)
+                    .max_encoding_message_size(8192),
+            );
+        }
+        let client = self.connection.as_mut().unwrap();
+        let stream = self
+            .rt
             .block_on(client.fetch(Frame { data: request }))
             .map_err(err)?
             .into_inner();
-        let mut buf = vec![];
-        let mut pos = 0;
-        let mut eof = false;
-        peer.call(5, &[], |op, _, out: &mut [u8], _| {
-            if op != READ {
-                return Err(err("destination channel is read-only"));
-            }
-            if pos == buf.len() && !eof {
-                match rt
-                    .block_on(async { timeout(WAIT, stream.message()).await })
-                    .map_err(err)?
-                    .map_err(err)?
-                {
-                    Some(frame) if !frame.data.is_empty() && frame.data.len() <= CHUNK => {
-                        buf = frame.data;
-                        pos = 0;
-                    }
-                    None => eof = true,
-                    _ => return Err(err("invalid response frame")),
-                }
-            }
-            let n = out.len().min(buf.len() - pos);
-            out[..n].copy_from_slice(&buf[pos..pos + n]);
-            pos += n;
-            Ok(n as u64)
-        })?;
-        if !eof {
-            return Err(err("unfinished response"));
-        }
-        if more == 0 {
-            return Ok(0);
-        }
+        Ok(Input {
+            handle: self.rt.handle().clone(),
+            stream,
+            buf: vec![],
+            pos: 0,
+            eof: false,
+        })
     }
 }
 
-fn run(op: u32, bytes: &[u8], _: &mut [u8], peer: &mut Remote<'_>) -> io::Result<u64> {
-    let cfg: Config = serde_json::from_slice(bytes)?;
-    let ca = Certificate::from_pem(fs::read(&cfg.ca)?);
-    let identity = Identity::from_pem(fs::read(&cfg.cert)?, fs::read(&cfg.key)?);
-    if op == 3 {
-        endpoint(cfg, identity, ca)?;
-        return Ok(0);
-    }
-    let rt = Builder::new_multi_thread()
-        .worker_threads(2)
-        .max_blocking_threads(2)
-        .enable_all()
-        .build()?;
-    match op {
-        1 => serve(&rt, cfg, identity, ca, peer),
-        2 => fetch(&rt, cfg, identity, ca, peer),
-        _ => Err(err("unsupported RPC capability")),
+pub struct Input {
+    handle: tokio::runtime::Handle,
+    stream: tonic::Streaming<Frame>,
+    buf: Vec<u8>,
+    pos: usize,
+    eof: bool,
+}
+impl Read for Input {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if self.pos == self.buf.len() && !self.eof {
+            match self
+                .handle
+                .block_on(async { timeout(WAIT, self.stream.message()).await })
+                .map_err(err)?
+                .map_err(err)?
+            {
+                Some(frame) if !frame.data.is_empty() && frame.data.len() <= CHUNK => {
+                    self.buf = frame.data;
+                    self.pos = 0;
+                }
+                None => self.eof = true,
+                _ => return Err(err("invalid response frame")),
+            }
+        }
+        let n = out.len().min(self.buf.len() - self.pos);
+        out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
     }
 }
-package!(RPC, run);
