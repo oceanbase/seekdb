@@ -244,8 +244,7 @@ pub(crate) fn execute(
                         let invalid = match (method, number) {
                             (catalog::IndexMethod::Hash, 1) if !unary => Some("hash function 1 must have one argument"),
                             (catalog::IndexMethod::Hash, 1) if result != Oid::INT4 => Some("hash function 1 must return integer"),
-                            (catalog::IndexMethod::Hash, 2) if unary => Some("hash function 2 must have two arguments"),
-                            (catalog::IndexMethod::Hash, 2) if result != Oid::INT8 => Some("hash function 2 must return bigint"),
+                            (catalog::IndexMethod::Hash, 2) => return Err(sql_error::unsupported()),
                             (catalog::IndexMethod::Btree, 1) if unary => Some("ordering comparison functions must have two arguments"),
                             (catalog::IndexMethod::Btree, 1) if result != Oid::INT4 => Some("ordering comparison functions must return integer"),
                             _ => None,
@@ -342,25 +341,24 @@ pub(crate) fn execute(
                                 )
                             })?;
                     }
-                    MemberObject::Function(function) if support.is_none() => {
-                        let (number, arguments, _) = method
-                            .partition_support(input.builtin().ok_or_else(sql_error::unsupported)?);
-                        if member.number != number || right.builtin() != Some(arguments[1]) {
+                    MemberObject::Function(function) if method == catalog::IndexMethod::Btree && support.is_none() => {
+                        let ty = input.builtin().ok_or_else(sql_error::unsupported)?;
+                        if member.number != 1 || right.builtin() != Some(ty) {
                             return Err(sql_error::unsupported());
                         }
                         let function = object_name(&function)?;
                         let schema = (!function.schema.is_empty()).then_some(function.schema);
                         support = Some(
                             resolver
-                                .function_oid(schema, function.table, &arguments)?
+                                .function_oid(schema, function.table, &[ty, ty])?
                                 .ok_or_else(|| {
                                     Diagnostic::error(
                                         SqlState::UNDEFINED_FUNCTION,
                                         format!(
                                             "function {}({}, {}) does not exist",
                                             function.table,
-                                            arguments[0].display_name(),
-                                            arguments[1].display_name()
+                                            ty.display_name(),
+                                            ty.display_name()
                                         ),
                                     )
                                 })?,

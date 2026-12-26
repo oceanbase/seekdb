@@ -417,7 +417,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
         let Some(class) = self.reader.all::<OperatorClass>()?.into_iter().find(|c|
             c.opcintype == ty && c.opcmethod == crate::opclass::HASH && c.opcdefault != 0
         ) else { return Ok(None) };
-        let Some(member) = class.hash_member(self.reader)? else { return Ok(None) };
+        let Some(member) = class.support_member(self.reader)? else { return Ok(None) };
         let eq = self.reader.require::<Operator>(class.operator(self.reader, 1)?.amopopr)?;
         let selected = if negated {
             if eq.oprnegate == Oid::INVALID { return Ok(None); }

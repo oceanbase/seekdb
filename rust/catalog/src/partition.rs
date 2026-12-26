@@ -42,37 +42,33 @@ enum KeyOrder {
     Int4Range,
     Record(RecordOrder),
     Sql(std::sync::Arc<row_store::RowExpression>),
-    Hash(std::sync::Arc<row_store::RowExpression>),
 }
 
 impl KeyOrder {
     fn load(reader: Reader<'_>, class: &OperatorClass, input: Oid) -> Result<Self> {
-        if class.opcintype == Oid::ANY_RANGE && input == Oid::INT4_RANGE {
-            return Ok(Self::Int4Range);
-        }
-        if class.opcintype == Oid::ANYARRAY {
-            return Ok(Self::Array(input));
-        }
         if class.oid >= Oid(crate::FIRST) {
-            let method = IndexMethod::from_oid(class.opcmethod)?;
+            if IndexMethod::from_oid(class.opcmethod)? != IndexMethod::Btree {
+                return Err(Error::UnsupportedConstraint);
+            }
             let support = class.support(reader)?;
-            if method == IndexMethod::Btree && IndexMethod::native_integer_order(support.amproc) {
+            if IndexMethod::native_integer_order(support.amproc) {
                 return Ok(Self::Native);
             }
-            let (_, arguments, result) = method.partition_support(input);
             let def = reader.resolver().load_function(reader.require::<Proc>(support.amproc)?)?;
-            if def.args.iter().map(|t| t.builtin()).ne(arguments.iter().copied().map(Some)) || def.result.oid() != result || def.returns_set {
+            if def.args.iter().map(|t| t.builtin()).ne([Some(input); 2]) || def.result.oid() != Oid::INT4 || def.returns_set {
                 return Err(Error::InvalidCatalog);
             }
             let query::FunctionBody::Expression(expr) = &def.body else {
                 return Err(Error::UnsupportedConstraint);
             };
             let code = reader.compiler.ok_or(Error::UnsupportedConstraint)?(expr, &[1, 2])?;
-            let code = std::sync::Arc::new(code);
-            return Ok(match method {
-                IndexMethod::Btree => Self::Sql(code),
-                IndexMethod::Hash => Self::Hash(code),
-            });
+            return Ok(Self::Sql(std::sync::Arc::new(code)));
+        }
+        if class.opcintype == Oid::ANY_RANGE && input == Oid::INT4_RANGE {
+            return Ok(Self::Int4Range);
+        }
+        if class.opcintype == Oid::ANYARRAY {
+            return Ok(Self::Array(input));
         }
         if input == Oid::BPCHAR {
             return Ok(Self::BlankPadded);
@@ -281,19 +277,6 @@ fn hash_key(values: &[Datum], orders: &[KeyOrder]) -> Result<u64> {
     for (value, order) in values.iter().zip(orders) {
         let part = match (order, value) {
             (_, Datum::Null | Datum::Min | Datum::Max) => continue,
-            (KeyOrder::Hash(program), _) => {
-                let input = match value {
-                    Datum::Number(n) => ScalarValue::bigint(*n),
-                    Datum::Text(bytes) => {
-                        ScalarValue::binary(bytes.as_slice().into())
-                    }
-                    _ => return Err(Error::InvalidPartition),
-                };
-                let value = program.evaluate(&[input, ScalarValue::bigint(HASH_PARTITION_SEED as i64)])
-                    .map_err(Error::PartitionComparison)?;
-                let Ok(Some(n)) = value.as_i64() else { return Err(Error::InvalidPartition) };
-                n as u64
-            }
             (_, Datum::Numeric(_) | Datum::Float(_)) => return Err(Error::InvalidPartition),
             (_, Datum::Number(n)) => {
                 let high = (n >> 32) as u32;

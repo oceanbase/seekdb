@@ -219,36 +219,24 @@ impl CatalogEdit<'_> {
                 return Err(Error::MemberExists("default operator class", ty.typname));
             }
         }
-        let support = if let Some(id) = def.support {
+        if let Some(id) = def.support {
             if id >= Oid(crate::FIRST) {
                 self.lock_procedure(id, ObjectLockMode::AccessShare)?;
             }
             let function = w.read.require::<Proc>(id)?;
-            if def.method.accepts_hash(input, &function) {
-                Some((id, 1))
-            } else {
-                let valid = match def.method {
-                    IndexMethod::Btree => matches!(input, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::INT4_ARRAY),
-                    IndexMethod::Hash => matches!(input, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::TEXT),
-                };
-                if !valid || !def.method.accepts_support(input, &function) {
+            if !def.method.accepts_support(input, &function) {
+                return Err(Error::UnsupportedConstraint);
+            }
+            // Partition comparison cannot enter a procedural block.
+            if def.method == IndexMethod::Btree && function.prolang == Proc::PLPGSQL {
+                let routine = w.read.resolver().load_function(function)?;
+                if !routine.notices.is_empty() || !matches!(routine.body, query::FunctionBody::Expression(_)) {
                     return Err(Error::UnsupportedConstraint);
                 }
-                // Partition routing can run bound expressions without an
-                // interpreter, but cannot enter a procedural block.
-                if function.prolang == Proc::PLPGSQL {
-                    let routine = w.read.resolver().load_function(function)?;
-                    if !routine.notices.is_empty() || !matches!(routine.body, query::FunctionBody::Expression(_)) {
-                        return Err(Error::UnsupportedConstraint);
-                    }
-                }
-                Some((id, def.method.partition_support(input).0))
             }
-        } else if def.method == IndexMethod::Hash {
-            None
-        } else {
+        } else if def.method == IndexMethod::Btree {
             return Err(Error::UnsupportedConstraint);
-        };
+        }
         let family = if let Some(id) = def.family {
             if id < Oid(crate::FIRST) { return Err(Error::UnsupportedConstraint); }
             self.lock_operator_family(id, ObjectLockMode::AccessExclusive)?;
@@ -333,14 +321,14 @@ impl CatalogEdit<'_> {
                 DependencyKind::Internal,
             )?;
         }
-        let Some((function, support_number)) = support else { return Ok(()); };
+        let Some(function) = def.support else { return Ok(()); };
         let id = w.oid()?;
         w.insert(&AccessProcedure {
             oid: id,
             amprocfamily: family,
             amproclefttype: input,
             amprocrighttype: input,
-            amprocnum: support_number as i64,
+            amprocnum: 1,
             amproc: function,
         })?;
         let support = ObjectAddress::whole(AccessProcedure::DEF.oid, id);
