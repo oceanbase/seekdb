@@ -8,7 +8,7 @@ publish = false
 file-io = { workspace = true }
 charset = { workspace = true }
 catalog-storage = { workspace = true }
-serde = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 error = { workspace = true }
@@ -23,7 +23,7 @@ sql-types = { workspace = true }
 engine = { workspace = true }
 kv-api = { workspace = true }
 kv = { workspace = true }
-tempfile = "3"
+tempfile = { workspace = true }
 
 [features]
 catalog-test = []

@@ -5,11 +5,11 @@ edition = "2021"
 publish = false
 
 [dependencies]
-base64 = "0.22"
+base64 = { workspace = true }
 ring = "0.17"
 stringprep = "0.1"
-wasm-runtime = { path = "../wasm-runtime" }
-pg_interval = { version = "0.6", default-features = false }
+wasm-runtime = { workspace = true }
+pg_interval = { workspace = true }
 json = { workspace = true }
 sql-spi = { workspace = true }
 charset = { workspace = true }
@@ -33,7 +33,7 @@ row-store = { workspace = true }
 catalog = { workspace = true }
 optimizer = { workspace = true }
 parser = { workspace = true }
-stacker = "=0.1.25"
+stacker = { workspace = true }
 rewrite = { workspace = true }
 values = { workspace = true }
 sql-error = { workspace = true }
@@ -44,10 +44,10 @@ storage-row = { workspace = true }
 variables = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 physical-expr = { workspace = true, features = ["test-support"] }
@@ -55,7 +55,7 @@ ddl = { workspace = true, features = ["test-support"] }
 plpgsql = { workspace = true }
 engine = { workspace = true, features = ["test-support"] }
 catalog = { workspace = true, features = ["catalog-test"] }
-tempfile = "3"
+tempfile = { workspace = true }
 kv = { workspace = true }
 wal = { workspace = true }
 

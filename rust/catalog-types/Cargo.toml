@@ -6,5 +6,5 @@ publish = false
 
 [dependencies]
 charset = { workspace = true }
-serde = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
 sql-types = { workspace = true }

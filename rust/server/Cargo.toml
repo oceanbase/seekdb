@@ -13,7 +13,7 @@ file-io = { workspace = true }
 plpgsql = { workspace = true }
 charset = { workspace = true }
 kv-api = { workspace = true }
-pg_interval = "0.6"
+pg_interval = { workspace = true, features = ["default"] }
 logger = { workspace = true }
 tracing = { workspace = true }
 error = { workspace = true }
@@ -28,22 +28,22 @@ postgres-types = "0.2"
 postgres-protocol = "0.6"
 fallible-iterator = "0.2"
 socket2 = "0.6"
-tokio = { version = "1", features = ["net", "rt", "time"] }
+tokio = { workspace = true, features = ["default", "net", "rt", "time"] }
 sql = { workspace = true }
 values = { workspace = true }
 sql-error = { workspace = true }
 sql-types = { workspace = true }
 
-tempfile = "3"
+tempfile = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = { workspace = true }
 # Windows uses the system allocator. The bundled jemalloc build requires Unix.
 tikv-jemallocator = { version = "0.7", optional = true }
-rustix = { version = "1", features = ["fs"] }
+rustix = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { workspace = true, features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Win32_Foundation",

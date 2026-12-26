@@ -26,7 +26,7 @@ A top-level `member("B")` grants no other crate access to B.
 | `.used_and_exposed_by(&["A"])` | A may depend on B and use B's types in its public API, subject to the caller check below. |
 | `.private(&[member("C")])` | B owns C and may depend on it. B cannot expose C's types. |
 
-For example, Engine owns three implementation crates. Transaction can return
+For example, Engine owns four implementation crates. Transaction can return
 `wal::BaseInfo` to Engine because WAL explicitly grants Transaction both permissions.
 
 ```rust
@@ -119,6 +119,24 @@ and the operations exposed by wrappers separately. A hidden re-export can
 escape rustdoc-based checks. Review macro-generated types as well because
 RefPact checks source without expanding macros.
 
-Development dependencies are exempt. Direct `cargo build`, `cargo check` and
+Development dependencies are exempt from the caller checks. Direct `cargo build`, `cargo check` and
 `cargo test` skip the architecture tool. It has its own workspace and lockfile
 so its dependencies stay out of the product graph.
+
+## Where to declare dependencies
+
+List a new package explicitly in the root workspace. Register its Rust name
+and callers in the architecture checker. A package directory can coexist with
+ignored build directories such as `rust/target`.
+
+Use `[workspace.dependencies]` in the root manifest for paths to workspace
+packages and for dependencies shared by two or more workspace packages.
+Inherit the declaration with `workspace = true` in every consumer. Keep
+target conditions and additional features in the consumer. For example,
+`pg_interval` is used for arithmetic without driver support in SQL, while
+the server also enables its default features. A library used by only one
+package can keep its version there.
+
+The architecture check reads Cargo's resolved dependency names and the
+original declarations, including target, build and development tables.
+The latter are checked even when their code is absent on the current host.

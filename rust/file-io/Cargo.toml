@@ -7,8 +7,8 @@ description = "Owned file operations and platform I/O backends"
 
 [dependencies]
 io-types = { workspace = true }
-tokio = { version = "=1.52.3", default-features = false, features = ["rt"] }
-libc = "0.2"
+tokio = { workspace = true, features = ["rt"] }
+libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Globalization"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Globalization"] }

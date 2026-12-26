@@ -6,6 +6,6 @@ publish = false
 description = "Physical layouts and logical SQL declarations"
 
 [dependencies]
-uuid = "1.29"
+uuid = { workspace = true }
 charset = { workspace = true }
-serde = { workspace = true, features = ["rc"] }
+serde = { workspace = true, features = ["derive", "rc"] }
