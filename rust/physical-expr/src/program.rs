@@ -23,8 +23,11 @@ use std::{borrow::Cow, ops::{Deref, Range}, sync::{Arc, OnceLock}};
 mod array;
 mod coercion;
 mod comparison;
+mod composition;
 mod operation;
 mod steps;
+
+use composition::Composition;
 
 /// Only roots that are actually executed need a program. Keep the cache
 /// off the debug representation so running a query does not change EXPLAIN.
@@ -102,6 +105,7 @@ pub(super) enum Program {
     Load(Operand),
     Call(Call, Option<Range<usize>>),
     AssignCall(Call, ValueCheck),
+    Compose(Box<Composition>, Option<ValueCheck>),
     Steps(steps::Steps),
 }
 
@@ -177,23 +181,33 @@ impl Program {
         if let Some(leaf) = Operand::bind(root) {
             return Self::Load(leaf);
         }
-        if root.projection_slot().is_none() {
-            let input = match root.kind() {
-                Kind::AssignSqlValue { input, target } if input.result_type() == target => input.as_ref(),
-                _ => root,
-            };
-            if let Kind::Call { arguments, function, .. } = input.kind() {
-                if input.projection_slot().is_none() && arguments.len() <= EvalContext::CHECK_INTERVAL {
-                    if let Some(call) = Call::bind(function, arguments) {
-                        return match root.kind() {
-                            Kind::AssignSqlValue { target, .. } => Self::AssignCall(call, ValueCheck::bind(target)),
-                            _ => Self::Call(call, PhysicalExpr::parameter_range(arguments)),
-                        };
-                    }
-                }
-            }
+        Self::short_call(root).unwrap_or_else(|| Self::Steps(steps::Steps::compile(root)))
+    }
+
+    fn short_call(root: &PhysicalExpr) -> Option<Self> {
+        if root.projection_slot().is_some() {
+            return None;
         }
-        Self::Steps(steps::Steps::compile(root))
+        let (input, assignment) = match root.kind() {
+            Kind::AssignSqlValue { input, target } if input.result_type() == target => {
+                (input.as_ref(), Some(ValueCheck::bind(target)))
+            }
+            _ => (root, None),
+        };
+        let Kind::Call { arguments, function, .. } = input.kind() else {
+            return None;
+        };
+        if input.projection_slot().is_some() || arguments.len() > EvalContext::CHECK_INTERVAL {
+            return None;
+        }
+        if let Some(call) = Call::bind(function, arguments) {
+            return Some(match assignment {
+                Some(target) => Self::AssignCall(call, target),
+                None => Self::Call(call, PhysicalExpr::parameter_range(arguments)),
+            });
+        }
+        let pair = Composition::bind(function, arguments)?;
+        Some(Self::Compose(Box::new(pair), assignment))
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
@@ -201,6 +215,7 @@ impl Program {
             Self::Call(call, _) | Self::AssignCall(call, _) => call.retained_bytes(),
             Self::Steps(program) => program.retained_bytes(),
             Self::Load(operand) => operand.retained_bytes(),
+            Self::Compose(pair, _) => pair.retained_bytes(),
         }
     }
 
@@ -209,6 +224,7 @@ impl Program {
             Self::Steps(steps) => steps.width,
             Self::Call(call, _) | Self::AssignCall(call, _) => call.arguments.len(),
             Self::Load(_) => 0,
+            Self::Compose(_, _) => 2,
         }
     }
 
@@ -226,6 +242,13 @@ impl Program {
                 Ok(call.function.invoke(&parameters[range.clone()], &context.functions)?),
             Self::Call(call, _) => call.invoke(read, context),
             Self::AssignCall(call, target) => target.assign(call.invoke(read, context)?, context),
+            Self::Compose(op, target) => {
+                let result = op.invoke(read, context)?;
+                match target {
+                    Some(check) => check.assign(result, context),
+                    None => Ok(result),
+                }
+            }
             Self::Steps(steps) => steps.run(read, context, frame),
         }
     }
