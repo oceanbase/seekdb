@@ -361,7 +361,7 @@ pub(super) enum ExpressionServices<'a> {
     Borrowed(
         &'a functions::Calls<'a>,
         &'a physical_expr::ExecControl<'a>,
-        &'a std::cell::OnceCell<Projection>,
+        &'a std::cell::OnceCell<cache::CapturedProjection>,
     ),
     Local(&'a Access<'a>, &'a std::cell::OnceCell<Box<functions::Calls<'a>>>),
 }

@@ -85,7 +85,7 @@ struct SavedScalar {
 
 #[derive(Clone, Copy)]
 pub(super) struct Scope<'a> {
-    pub(super) capture: Option<&'a std::cell::OnceCell<Projection>>,
+    pub(super) capture: Option<&'a std::cell::OnceCell<CapturedProjection>>,
     plans: &'a ScalarPlans,
     settings: &'a variables::SessionSettings,
     generation: u64,
@@ -259,6 +259,10 @@ impl PlanSet {
 /// successful call. Eviction releases its charge and stops further reuse.
 pub(in crate::session::ddl::language) struct Projection {
     scalar: std::sync::Weak<SavedScalar>,
+}
+
+pub(in crate::session::ddl::language) struct CapturedProjection {
+    projection: Projection,
     settings: variables::PlanSettings,
     generation: u64,
 }
@@ -268,8 +272,8 @@ impl Scope<'_> {
     // invocation with the same routine and SQL need not have opted in.
     fn capture(&self, entry: &Arc<SavedScalar>) {
         if let Some(slot) = self.capture {
-            slot.get_or_init(|| Projection {
-                scalar: Arc::downgrade(entry),
+            slot.get_or_init(|| CapturedProjection {
+                projection: Projection { scalar: Arc::downgrade(entry) },
                 settings: self.settings.plan_settings(),
                 generation: self.generation,
             });
@@ -277,31 +281,39 @@ impl Scope<'_> {
     }
 }
 
-impl Projection {
-    pub(in crate::session::ddl::language) fn accepts(
-        &self,
+impl CapturedProjection {
+    // A volatile call can bind under a newer snapshot than its caller.
+    // Publish only if both match. StatementRoutines checks the definition's
+    // generation and settings on each subsequent lookup.
+    pub(in crate::session::ddl::language) fn bind(
+        self,
+        generation: Option<u64>,
+        settings: &variables::SessionSettings,
         args: &[SqlType],
         result: &SqlType,
-    ) -> bool {
+    ) -> Option<Projection> {
+        if generation != Some(self.generation) || !self.settings.matches(settings) {
+            return None;
+        }
         // The language still owns casts, domains and constrained results.
         let plain = |ty: &SqlType| ty.builtin().is_some_and(|oid| !oid.pseudo())
             && ty.typmod() < 0 && !ty.is_domain();
-        let Some(saved) = self.scalar.upgrade() else { return false };
+        let saved = self.projection.scalar.upgrade()?;
         let plan = &saved.plan;
-        plain(result) && args.iter().all(plain)
+        let matches = plain(result) && args.iter().all(plain)
             && matches!(&*plan.columns, [(_, ty)] if ty == result)
             && plan.ids.len() == saved.parameters.len()
             && plan.ids.iter().zip(&saved.parameters).all(|(&index, expected)|
-                args.get(index).is_some_and(|ty| expected.as_ref() == Some(ty)))
+                args.get(index).is_some_and(|ty| expected.as_ref() == Some(ty)));
+        matches.then_some(self.projection)
     }
+}
 
+impl Projection {
+    #[inline]
     pub(in crate::session::ddl::language) fn run(
         &self, args: &[ScalarValue], context: &physical_expr::EvalContext<'_>,
-        generation: u64, settings: &variables::SessionSettings,
     ) -> Option<Result<ScalarValue, physical_expr::Error>> {
-        if self.generation != generation || !self.settings.matches(settings) {
-            return None;
-        }
         let saved = self.scalar.upgrade()?;
         let plan = &saved.plan;
         Some(plan.expression.evaluate_lazy(&|i| args.get(*plan.ids.get(i)?), context))

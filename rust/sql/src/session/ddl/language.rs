@@ -205,7 +205,7 @@ impl Session {
                         interrupt_poll: Some(&entries.interrupt_poll),
                         ..calls.value_context(&execution)
                     };
-                    if let Some(result) = plan.run(args, &context, generation, active) {
+                    if let Some(result) = plan.run(args, &context) {
                         return result.map_err(|e| spi::annotate(calls.execution_error(e.into()), |report| {
                             if let Some(site) = routine.handler.return_context(
                                 routine.signature.to_string(), routine.block.source.to_string(),
@@ -388,7 +388,9 @@ impl Session {
             && def.notices.is_empty() && def.assertions.is_empty()
         {
             routine.projection.get_or_init(|| {
-                projection.into_inner().filter(|plan| plan.accepts(&def.args, &def.result))
+                projection.into_inner()?.bind(
+                    access.snapshot.catalog_generation(), active, &def.args, &def.result,
+                )
             });
         }
         if scoped {
