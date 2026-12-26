@@ -1,4 +1,4 @@
-"""Compare hot PL/pgSQL calls in disposable databases with PL/pgSQL installed.
+"""Compare PL/pgSQL calls in disposable databases with PL/pgSQL installed.
 
 Each argument names a libpq service. The first service is the reference.
 Use .pgpass for credentials. Requires psql and permission to create routines.
@@ -42,9 +42,13 @@ ROW_FUNCTIONS = {
 }
 
 # Keep the six primary cases at the same scale as the executor baseline.
-EXECUTOR_CASES = [
+CORE_CASES = [
     ("sum", 100000), ("scalar", 1000000), ("multiply", 100000), ("branch", 40000),
     ("sql", 12000), ("row", 4000),
+]
+
+EXECUTOR_CASES = [
+    *CORE_CASES,
     ("scan", 4096), ("point", 100), ("nonkey", 10), ("nested", 100), ("recover", 10),
 ]
 
@@ -202,19 +206,24 @@ def measure(run, prefix, case):
     return elapsed
 
 
-def compare(clients, cases, rounds, seed):
-    rng = random.Random(seed)
-    reference = next(iter(clients))
+@contextmanager
+def fixtures(clients, cases):
     prefix = "plbench_" + secrets.token_hex(5)
-    samples = {(key, case): [] for key in clients for case in cases}
     functions = sorted({name for name, _ in cases if name in LOOPS or name in ROW_FUNCTIONS})
-    with ExitStack() as fixtures:
-        for key, run in clients.items():
+    with ExitStack() as stack:
+        for run in clients.values():
             prepare(run, prefix, functions)
-            fixtures.callback(cleanup, run, prefix, functions)
+            stack.callback(cleanup, run, prefix, functions)
             if any(name == "scan" for name, _ in cases):
                 prepare_executor(run, prefix)
-                fixtures.callback(cleanup_executor, run, prefix)
+                stack.callback(cleanup_executor, run, prefix)
+        yield prefix
+
+
+def compare(clients, cases, rounds, seed):
+    rng = random.Random(seed)
+    samples = {(key, case): [] for key in clients for case in cases}
+    with fixtures(clients, cases) as prefix:
         for trial in range(-1, rounds):
             for case in rng.sample(cases, len(cases)):
                 order = rng.sample(list(clients), len(clients))
@@ -224,6 +233,31 @@ def compare(clients, cases, rounds, seed):
                     if trial >= 0:
                         samples[key, case].append(elapsed)
                         print("sample", trial, key, *case, elapsed, flush=True)
+    report(samples, next(iter(clients)), rounds)
+
+
+def compare_first_use(clients, rounds, seed):
+    """Use a fresh routine OID for each pass. DDL is outside the timed SQL."""
+    rng = random.Random(seed)
+    cases = [(name, 1) for name, _ in CORE_CASES]
+    samples = {}
+    for trial in range(-1, rounds):
+        order = [(case, rng.sample(list(clients), len(clients)))
+                 for case in rng.sample(cases, len(cases))]
+        for direction in (1, -1):
+            with fixtures(clients, cases) as prefix:
+                for case, keys in order:
+                    for key in keys[::direction]:
+                        for phase in ("first", "repeat"):
+                            elapsed = measure(clients[key], prefix, case)
+                            if trial >= 0:
+                                label = (f"{phase}_{case[0]}", case[1])
+                                samples.setdefault((key, label), []).append(elapsed)
+                                print("sample", trial, key, *label, elapsed, flush=True)
+    report(samples, next(iter(clients)), rounds)
+
+
+def report(samples, reference, rounds):
     paired = {
         key: [statistics.mean(times[i:i + 2]) for i in range(0, len(times), 2)]
         for key, times in samples.items()
@@ -234,30 +268,45 @@ def compare(clients, cases, rounds, seed):
               "wins", f"{wins}/{rounds}" if key != reference else "reference")
 
 
+def hot_cases(args, parser):
+    if args.profile == "core":
+        return [("sum", 0), *CORE_CASES]
+    loops = args.loops or [0, 1000, 10000, 100000]
+    if len(set(loops)) != len(loops) or not all(0 <= n <= 2147483647 for n in loops):
+        parser.error("loop counts must be distinct nonnegative int4 values")
+    cases = [("sum", n) for n in loops]
+    if args.controls:
+        cases.extend([("copy", 100000), ("row", 1000), ("sql", 1000)])
+    if args.expressions:
+        cases.extend(("scalar", n) for n in loops)
+        cases.extend((name, 100000 if name == "multiply" else 10000)
+                     for name in LOOPS if name != "scalar")
+        cases.extend((name, 1000) for name in ROW_FUNCTIONS)
+    if args.executor:
+        cases.extend(case for case in EXECUTOR_CASES if case not in cases)
+    return cases
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("services", nargs="+")
     parser.add_argument("--rounds", type=int, default=11)
     parser.add_argument("--seed", type=int, default=703)
-    parser.add_argument("--loops", type=int, nargs="+", default=[0, 1000, 10000, 100000])
+    parser.add_argument("--profile", choices=("core", "first"),
+                        help="run the six hot cases plus zero-loop CALL, or compare first and second use at size one")
+    parser.add_argument("--loops", type=int, nargs="+")
     parser.add_argument("--controls", action="store_true", help="include copy, row calls and plain SQL")
     parser.add_argument("--executor", action="store_true", help="include common SQL and PL cases, table reads and recovery")
     parser.add_argument("--expressions", action="store_true", help="include pure loops, conditions, casts and row calls with locals")
     args = parser.parse_args()
     if args.rounds < 1 or len(set(args.services)) != len(args.services):
         parser.error("specify positive rounds and distinct services")
-    if len(set(args.loops)) != len(args.loops) or not all(0 <= n <= 2147483647 for n in args.loops):
-        parser.error("loop counts must be distinct nonnegative int4 values")
-    cases = [("sum", n) for n in args.loops]
-    if args.controls:
-        cases.extend([("copy", 100000), ("row", 1000), ("sql", 1000)])
-    if args.expressions:
-        cases.extend(("scalar", n) for n in args.loops)
-        cases.extend((name, 100000 if name == "multiply" else 10000)
-                     for name in LOOPS if name != "scalar")
-        cases.extend((name, 1000) for name in ROW_FUNCTIONS)
-    if args.executor:
-        cases.extend(case for case in EXECUTOR_CASES if case not in cases)
+    if args.profile and (args.loops or args.controls or args.executor or args.expressions):
+        parser.error("--profile selects a fixed set of cases")
+    cases = hot_cases(args, parser) if args.profile != "first" else None
     with ExitStack() as stack:
-        compare({key: stack.enter_context(connect(key)) for key in args.services},
-                cases, args.rounds, args.seed)
+        clients = {key: stack.enter_context(connect(key)) for key in args.services}
+        if cases is None:
+            compare_first_use(clients, args.rounds, args.seed)
+        else:
+            compare(clients, cases, args.rounds, args.seed)

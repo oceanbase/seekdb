@@ -90,8 +90,16 @@
 
 ```sh
 python3 tests/pgtest/plpgsql_bench.py pg19 baseline candidate \
+  --profile first --rounds 17 --seed 27909
+python3 tests/pgtest/plpgsql_bench.py pg19 baseline candidate \
+  --profile core --rounds 31 --seed 27909
+python3 tests/pgtest/plpgsql_bench.py pg19 baseline candidate \
   --loops 0 1000 100000 1000000 --rounds 17 --seed 27909 --controls --expressions --executor
 ```
+
+`--profile first` 将六项的输入都设为 1。每轮正向、反向各新建一组函数和过程，在同一连接上连续执行两次，分别输出 `first_*` 和 `repeat_*`。计时包含完整调用，建表、定义函数和核对写入在计时窗口外。两次的差值还包括缓存预热等因素，无法直接当作纯编译时间。普通 SQL 用作对照，两次都提交相同的 SQL 文本。分支场景在这个规模只会进入 ELSE。
+
+`--profile core` 在同一组对象上预热后，按表中的规模复测六项，并额外测零轮 CALL。每组保留原始计时，先取同轮正反两次的均值，再计算各轮中位数和相对于第一个服务的配对胜数。
 
 `--executor` 补齐表中规模和真实表扫描、SPI 主键读与非主键读、嵌套调用、异常恢复。`--expressions` 覆盖复杂条件、重复子表达式、短路和类型转换。零轮 CALL 用于观察固定开销，不能从完整 CALL 验收值中扣除。
 
