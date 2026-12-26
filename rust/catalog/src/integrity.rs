@@ -1192,7 +1192,12 @@ impl Reader<'_> {
                 // Checked as a pair against the owning relation above.
                 continue;
             }
-            let attributes = self.attributes(id)?;
+            let mut attributes = self.attributes(id)?;
+            // Older indexes copied grants at creation. Ignore that stale copy
+            // when comparing the index layout, without changing table privileges.
+            for attribute in &mut attributes {
+                attribute.attacl = None;
+            }
             let keys = attributes.get(..usize::try_from(entry.indnkeyatts)?).ok_or(Error::InvalidCatalog)?;
             let access = self.index_access(idx.relam, &entry)?;
             let crate::index_keys::StoredKeys { parts, refs, .. } = self.index_parts(&entry)?;
