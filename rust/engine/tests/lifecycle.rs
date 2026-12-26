@@ -1348,10 +1348,26 @@ fn idle_retirement_batches_share_a_completion_checkpoint() {
     assert!(db.live_tablets().unwrap().is_empty());
 }
 
+#[derive(Default)]
+struct MetadataCalls {
+    begins: AtomicUsize,
+    snapshots: AtomicUsize,
+}
+
 struct CountingMetadata {
-    begins: Arc<AtomicUsize>,
     store: kv_api::Store,
-    snapshots: Arc<AtomicUsize>,
+    calls: Arc<MetadataCalls>,
+}
+
+fn open_counted(root: &Path) -> (DatabaseStore, Arc<MetadataCalls>) {
+    let directory = StorageDirectory::open(root, true).unwrap();
+    let calls = Arc::new(MetadataCalls::default());
+    let metadata = CountingMetadata {
+        store: kv_api::Store::new(KVStore::open(root.join("kv")).unwrap()),
+        calls: calls.clone(),
+    };
+    let db = DatabaseStore::open_rows(directory, kv_api::Store::new(metadata)).unwrap();
+    (db, calls)
 }
 
 impl kv_api::Backend for CountingMetadata {
@@ -1360,12 +1376,12 @@ impl kv_api::Backend for CountingMetadata {
     }
 
     fn snapshot(&self) -> kv_api::Result<kv_api::Snapshot> {
-        self.snapshots.fetch_add(1, Ordering::Relaxed);
+        self.calls.snapshots.fetch_add(1, Ordering::Relaxed);
         self.store.snapshot()
     }
 
     fn begin(&self) -> kv_api::Result<kv_api::Transaction<'_>> {
-        self.begins.fetch_add(1, Ordering::Relaxed);
+        self.calls.begins.fetch_add(1, Ordering::Relaxed);
         self.store.begin()
     }
 }
@@ -1373,20 +1389,10 @@ impl kv_api::Backend for CountingMetadata {
 #[test]
 fn private_tablet_reads_and_inserts_do_not_reopen_metadata() {
     let dir = tempdir().unwrap();
-    let snapshots = Arc::new(AtomicUsize::new(0));
-    let begins = Arc::new(AtomicUsize::new(0));
-    let metadata = CountingMetadata {
-        begins: begins.clone(),
-        store: kv_api::Store::new(KVStore::open(dir.path().join("kv")).unwrap()),
-        snapshots: snapshots.clone(),
-    };
-    let db = DatabaseStore::open_rows(
-        StorageDirectory::open(dir.path(), true).unwrap(),
-        kv_api::Store::new(metadata),
-    ).unwrap();
+    let (db, calls) = open_counted(dir.path());
     let tx = begin(&db);
     let id = db.stage_create_tablet(&tx).unwrap().id();
-    let before = snapshots.load(Ordering::Relaxed);
+    let before = calls.snapshots.load(Ordering::Relaxed);
     db.write(&tx, id, Mutation::insert(b"k", b"private")).unwrap();
     for i in 0u64..32 {
         db.write(&tx, id, Mutation::insert(&i.to_be_bytes(), b"data")).unwrap();
@@ -1398,28 +1404,28 @@ fn private_tablet_reads_and_inserts_do_not_reopen_metadata() {
             TxFailure::DuplicateKey { .. }
         )))
     ));
-    assert_eq!(snapshots.load(Ordering::Relaxed) - before, 0);
+    assert_eq!(calls.snapshots.load(Ordering::Relaxed), before);
     assert!(matches!(
         db.read(id, &db.snapshot(None).unwrap(), None),
         Err(engine::TabletError::UnregisteredTablet(_))
     ));
-    let kv_before = begins.load(Ordering::Relaxed);
+    let kv_before = calls.begins.load(Ordering::Relaxed);
     db.commit(&tx).unwrap();
-    assert_eq!(begins.load(Ordering::Relaxed), kv_before);
+    assert_eq!(calls.begins.load(Ordering::Relaxed), kv_before);
     let reservation = begin(&db);
     let ids = db.reserve_row_ids(&reservation, id, NonZeroU64::MIN, None).unwrap();
     assert_eq!(ids, 1..2);
-    assert_eq!(begins.load(Ordering::Relaxed), kv_before);
+    assert_eq!(calls.begins.load(Ordering::Relaxed), kv_before);
     db.abort(&reservation).unwrap();
     assert_eq!(latest(&db, id).unwrap(), b"private");
 
     // A warmed, published tablet also reuses its view across ordinary inserts.
     let tx = begin(&db);
-    let before = snapshots.load(Ordering::Relaxed);
+    let before = calls.snapshots.load(Ordering::Relaxed);
     for i in 32u64..64 {
         db.write(&tx, id, Mutation::insert(&i.to_be_bytes(), b"data")).unwrap();
     }
-    assert_eq!(snapshots.load(Ordering::Relaxed) - before, 0);
+    assert_eq!(calls.snapshots.load(Ordering::Relaxed), before);
     db.commit(&tx).unwrap();
 }
 
@@ -1694,6 +1700,15 @@ fn losing_a_published_root_must_not_turn_a_tablet_into_an_empty_one() {
     assert!(try_open(dir.path(), false).is_err());
 }
 
+// Both instances bootstrap locally. Transfer the complete WAL before
+// recycling without copying the source KV or its SSTables.
+fn recover_from_wal_only(source: &Path, dest: &Path) -> DatabaseStore {
+    drop(open(dest, true));
+    fs::rename(dest.join("wal"), dest.join("pristine")).unwrap();
+    fs::rename(source.join("wal"), dest.join("wal")).unwrap();
+    open(dest, false)
+}
+
 #[test]
 fn row_wal_from_origin_recovers_metadata_with_an_independent_local_store() {
     let source = tempdir().unwrap();
@@ -1712,12 +1727,7 @@ fn row_wal_from_origin_recovers_metadata_with_an_independent_local_store() {
     let live = db.live_tablets().unwrap();
     drop(db);
 
-    // Both stores bootstrap locally. Transfer only the complete Row WAL,
-    // before recycling. Neither the source KV nor its SSTables move.
-    drop(open(dest.path(), true));
-    fs::rename(dest.path().join("wal"), dest.path().join("pristine")).unwrap();
-    fs::rename(source.path().join("wal"), dest.path().join("wal")).unwrap();
-    let db = open(dest.path(), false);
+    let db = recover_from_wal_only(source.path(), dest.path());
     assert_eq!(db.live_tablets().unwrap(), live);
     assert_eq!(latest(&db, id).unwrap(), b"replicated");
     assert!(test_support::flush_coverage(&db, id).is_none());
@@ -1789,10 +1799,7 @@ fn hidden_row_lease_replays_to_an_independent_store_before_promotion() {
     db.end_statement(&tx, &stmt, false).unwrap();
     db.abort(&tx).unwrap();
     drop(db);
-    drop(open(dest.path(), true));
-    fs::rename(dest.path().join("wal"), dest.path().join("pristine")).unwrap();
-    fs::rename(source.path().join("wal"), dest.path().join("wal")).unwrap();
-    let db = open(dest.path(), false);
+    let db = recover_from_wal_only(source.path(), dest.path());
     let tx = begin(&db);
     let stmt = db.begin_statement(&tx).unwrap();
     let first = db.statement_writes(&tx, &stmt).reserve_row_id(METADATA_TABLET).unwrap();
@@ -1917,22 +1924,16 @@ fn hidden_leases_survive_process_exit_with_an_open_statement() {
 fn cached_hidden_ids_need_no_kv_reads_or_writes_even_across_block_boundaries() {
     use storage_row::StatementWrite;
     let dir = tempdir().unwrap();
-    let snapshots = Arc::new(AtomicUsize::new(0));
-    let begins = Arc::new(AtomicUsize::new(0));
-    let metadata = CountingMetadata {
-        begins: begins.clone(),
-        store: kv_api::Store::new(KVStore::open(dir.path().join("kv")).unwrap()),
-        snapshots: snapshots.clone(),
-    };
-    let db = DatabaseStore::open_rows(
-        StorageDirectory::open(dir.path(), true).unwrap(),
-        kv_api::Store::new(metadata),
-    ).unwrap();
+    let (db, calls) = open_counted(dir.path());
     let tx = begin(&db);
     let stmt = db.begin_statement(&tx).unwrap();
     let writer = db.statement_writes(&tx, &stmt);
     let first = writer.reserve_row_id(METADATA_TABLET).unwrap();
-    let io = || (db.current_wal_lsn().unwrap(), begins.load(Ordering::Relaxed), snapshots.load(Ordering::Relaxed));
+    let io = || (
+        db.current_wal_lsn().unwrap(),
+        calls.begins.load(Ordering::Relaxed),
+        calls.snapshots.load(Ordering::Relaxed),
+    );
     let after_lease = io();
     for offset in 1..4096 {
         assert_eq!(writer.reserve_row_id(METADATA_TABLET).unwrap(), first + offset);
@@ -2003,17 +2004,7 @@ fn database_counters_are_isolated_and_cached_reservations_are_memory_only() {
     use storage_row::StatementWrite;
     let root = tempdir().unwrap();
     let other = tempdir().unwrap();
-    let snapshots = Arc::new(AtomicUsize::new(0));
-    let begins = Arc::new(AtomicUsize::new(0));
-    let metadata = CountingMetadata {
-        begins: begins.clone(),
-        store: kv_api::Store::new(KVStore::open(root.path().join("kv")).unwrap()),
-        snapshots: snapshots.clone(),
-    };
-    let main = DatabaseStore::open_rows(
-        StorageDirectory::open(root.path(), true).unwrap(),
-        kv_api::Store::new(metadata),
-    ).unwrap();
+    let (main, calls) = open_counted(root.path());
     let independent = open(other.path(), true);
     let key = SequenceKey { database: 5, oid: 16385, generation: 16385 };
     for engine in [&main, &independent] {
@@ -2047,8 +2038,8 @@ fn database_counters_are_isolated_and_cached_reservations_are_memory_only() {
     let io = || (
         db.snapshot(None).unwrap().version(),
         db.current_wal_lsn().unwrap(),
-        begins.load(Ordering::Relaxed),
-        snapshots.load(Ordering::Relaxed),
+        calls.begins.load(Ordering::Relaxed),
+        calls.snapshots.load(Ordering::Relaxed),
     );
     let before = io();
     assert!(before.0 > initial);
