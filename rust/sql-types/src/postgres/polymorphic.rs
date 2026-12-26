@@ -58,6 +58,7 @@ pub struct FamilyTypes {
 }
 
 impl Default for FamilyTypes {
+    #[inline]
     fn default() -> Self {
         Self { element: Oid::INVALID, array: Oid::INVALID, range: Oid::INVALID }
     }

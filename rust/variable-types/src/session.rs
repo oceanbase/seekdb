@@ -46,6 +46,7 @@ struct RoleSetting {
 }
 
 impl RoleSetting {
+    #[inline]
     fn get(&self) -> Option<&(u32, Value, bool)> {
         self.local.as_ref().unwrap_or(&self.session).as_ref()
     }

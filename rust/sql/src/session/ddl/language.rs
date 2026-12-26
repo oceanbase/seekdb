@@ -77,6 +77,7 @@ impl Routine {
 }
 
 impl StatementRoutines {
+    #[inline]
     fn probe(&self, session: &Session) -> &(dyn Fn(std::time::Instant) -> bool + Sync) {
         self.frontend_probe.get_or_init(|| Box::new(session.cancellation_probe())).as_ref()
     }
