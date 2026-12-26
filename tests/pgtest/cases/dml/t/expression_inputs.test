@@ -33,4 +33,18 @@ execute scan_sum(0);
 deallocate scan_sum;
 deallocate arg_sum;
 drop function expr_sum(int,int,int);
+-- The expression reads locals and arguments out of order and skips a text slot.
+--delimiter //
+create function expr_slots(a int, unused text, b int) returns int language plpgsql as $$
+declare s int := 0;
+begin
+  for i in 1..3 loop
+    s := s + (b - a) * i + b;
+  end loop;
+  return s;
+end $$//
+--delimiter ;
+select expr_slots(2,'x',5) as first_run, expr_slots(5,null,2) as rebound;
+select expr_slots(null,'x',5) as with_null, expr_slots(2,'y',5) as after_null;
+drop function expr_slots(int,text,int);
 reset plan_cache_mode;

@@ -25,3 +25,7 @@ NULL	8
 total
 8
 NULL
+first_run	rebound
+33	-12
+with_null	after_null
+NULL	33
