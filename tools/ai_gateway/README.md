@@ -132,9 +132,13 @@ cost = cache_hit_tokens  * cache_hit_input_price  / 1,000,000
      + completion_tokens * output_price           / 1,000,000
 ```
 
-If a compatible provider returns only `prompt_tokens`, all prompt tokens are
-conservatively counted as cache misses and `cache_breakdown_inferred` is set. If
-the request model has no price entry, the usage remains visible and
+When neither DeepSeek cache counter is present, the gateway uses
+`usage.prompt_tokens_details.cached_tokens` from Chat Completions as the hit
+count and subtracts it from `prompt_tokens` to get misses. If the cached count
+is missing or is not an integer between zero and the prompt token count, all
+prompt tokens count as misses and `cache_breakdown_inferred` is set.
+
+If the request model has no price entry, the usage remains visible and
 `unpriced_upstream_calls` increments, but no cost is invented.
 
 The SQLite database persists across gateway restarts. To print it from the
