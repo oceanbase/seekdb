@@ -437,8 +437,8 @@ struct SnapshotPins {
 }
 
 impl SnapshotReservations {
-    fn reserve(self: &Arc<Self>, version: u64) -> Arc<SnapshotReservation> {
-        Arc::new(self.reserve_before(version, None).expect("unlimited reservation"))
+    fn reserve(self: &Arc<Self>, version: u64) -> SnapshotReservation {
+        self.reserve_before(version, None).expect("unlimited reservation")
     }
 
     fn reserve_before(
@@ -468,6 +468,7 @@ impl SnapshotReservations {
             version,
             deadline,
             current: AtomicBool::new(false),
+            catalog_generation: 0,
             xids: OnceLock::new(),
         }
     }
@@ -492,6 +493,8 @@ impl SnapshotReservations {
 struct SnapshotReservation {
     xids: OnceLock<Arc<xid::Frontier>>,
     current: AtomicBool,
+    // Valid only while current is true. Published with the shared pin.
+    catalog_generation: u64,
     reservations: Arc<SnapshotReservations>,
     shard: usize,
     version: u64,
@@ -683,6 +686,11 @@ impl Snapshot {
     /// Whole plans can depend on several catalog keys, including overloads.
     /// Data-only commits leave the catalog generation unchanged.
     pub fn catalog_generation(&self) -> Option<u64> {
+        // A commit retires current pins before publishing the new
+        // frontier. Past views still check for a newer invalidation.
+        if !self.private_catalog && self._reservation.current.load(Ordering::Acquire) {
+            return Some(self._reservation.catalog_generation);
+        }
         self.visible_generation(|live| live.last_invalidation)
     }
 
@@ -2500,7 +2508,7 @@ impl Reader {
         let pin = if view.version == state.latest_version {
             self.current_pin(state)
         } else {
-            self.snapshots.reserve(view.version)
+            Arc::new(self.snapshots.reserve(view.version))
         };
         self.pinned_snapshot(view, transaction, pin)
     }
@@ -4955,7 +4963,7 @@ impl Engine {
             {
                 return Err(Error::SnapshotNotYetReadable);
             }
-            Some(self.reader.snapshots.reserve(version))
+            Some(Arc::new(self.reader.snapshots.reserve(version)))
         } else {
             None
         };

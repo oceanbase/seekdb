@@ -120,9 +120,10 @@ impl Reader {
     pub(super) fn current_pin(&self, state: &State) -> Arc<SnapshotReservation> {
         let shard = super::SNAPSHOT_SHARD.with(|shard| *shard);
         Arc::clone(state.live.current_read_pins[shard].get_or_init(|| {
-            let pin = self.snapshots.reserve(state.latest_version);
-            pin.current.store(true, Ordering::Relaxed);
-            pin
+            let mut pin = self.snapshots.reserve(state.latest_version);
+            pin.catalog_generation = state.live.last_invalidation;
+            *pin.current.get_mut() = true;
+            Arc::new(pin)
         }))
     }
 }
