@@ -48,23 +48,30 @@ impl Bound<'_> {
 }
 
 impl Execution<'_> {
-    /// Only scalar SQL sites have bindings. Invalidation precedes
-    /// evaluation. A reported SQL error must never retry the expression.
     #[inline(always)]
     pub(super) fn try_scalar(
         &mut self,
         expr: &Expression,
     ) -> error::Result<Option<Evaluated<ScalarValue>>> {
-        let Some(Some(bound)) = self.frame.expressions.get(expr.site) else {
-            return Ok(None);
-        };
-        match bound.evaluate(&self.frame.slots)
-            .map_err(|error| self.expression_error(expr, error))?
-        {
-            Some(value) => Ok(Some(bound.result(value))),
-            None => {
+        self.with_scalar(expr, |_, scalar| Ok(scalar)).transpose()
+    }
+
+    /// Consume a bound result before materializing a PL datum. Only an
+    /// unbound or invalidated plan returns None. Errors from evaluation
+    /// and assignment must propagate without retrying either operation.
+    #[inline(always)]
+    pub(super) fn with_scalar<T>(
+        &mut self,
+        expr: &Expression,
+        consume: impl FnOnce(&mut Self, Evaluated<ScalarValue>) -> error::Result<T>,
+    ) -> Option<error::Result<T>> {
+        let bound = self.frame.expressions.get(expr.site)?.as_ref()?;
+        match bound.evaluate(&self.frame.slots) {
+            Ok(Some(value)) => Some(consume(self, bound.result(value))),
+            Err(error) => Some(Err(self.expression_error(expr, error))),
+            Ok(None) => {
                 self.frame.expressions[expr.site] = None;
-                Ok(None)
+                None
             }
         }
     }

@@ -143,7 +143,7 @@ impl<'p> Frame<'p> {
 
     // A converted non-null value can replace a scalar in place. Keep
     // NULL constraints and image tracking in the ordinary store.
-    #[inline]
+    #[inline(always)]
     fn store_scalar(&mut self, slot: usize, ty: Oid, value: ScalarValue) -> error::Result<()> {
         if !value.is_null() && self.images.is_none() {
             if let Datum::Scalar(current, old) = &mut self.slots[slot] {
@@ -486,7 +486,7 @@ impl Execution<'_> {
     }
 
     /// IF, WHILE and ASSERT require a true value. NULL never satisfies the test.
-    #[inline]
+    #[inline(always)]
     pub(super) fn evaluate_boolean(
         &mut self,
         expr: &Expression,
@@ -830,27 +830,31 @@ impl Execution<'_> {
         expr: &Expression,
         scope: Scope,
     ) -> error::Result<()> {
-        let (value, prefix) = match path {
-            Some(key) => (self.assign_part(slot, key, expr, scope)?, None),
-            None => {
-                if let Some((source, None)) = expr.variable {
-                    let value = &self.frame.slots[source];
-                    if matches!(value, Datum::Scalar(ty, _) if Some(*ty) == identity) {
-                        return self.frame.store(slot, value.clone());
-                    }
-                }
-                let result = match self.try_scalar(expr)? {
-                    Some(scalar) if identity == Some(scalar.ty) => {
-                        return self.frame.store_scalar(slot, scalar.ty, scalar.value);
-                    }
-                    Some(scalar) => scalar.into_datum(),
-                    None => self.evaluate_unbound(expr, scope)?,
-                };
-                let prefix = expr.assignment.as_deref().filter(|_| !result.parameterized);
-                (result.value, prefix)
+        if let Some(path) = path {
+            let value = self.assign_part(slot, path, expr, scope)?;
+            return self.assign_result(slot, expr, value, None);
+        }
+        if let Some((source, None)) = expr.variable {
+            let value = &self.frame.slots[source];
+            if matches!(value, Datum::Scalar(ty, _) if Some(*ty) == identity) {
+                return self.frame.store(slot, value.clone());
             }
+        }
+        let finish = |this: &mut Self, result: Evaluated| {
+            let prefix = expr.assignment.as_deref().filter(|_| !result.parameterized);
+            this.assign_result(slot, expr, result.value, prefix)
         };
-        self.assign_result(slot, expr, value, prefix)
+        if let Some(result) = self.with_scalar(expr, |this, scalar| {
+            if identity == Some(scalar.ty) {
+                this.frame.store_scalar(slot, scalar.ty, scalar.value)
+            } else {
+                finish(this, scalar.into_datum())
+            }
+        }) {
+            return result;
+        }
+        let result = self.evaluate_unbound(expr, scope)?;
+        finish(self, result)
     }
 
     fn assign_result(
