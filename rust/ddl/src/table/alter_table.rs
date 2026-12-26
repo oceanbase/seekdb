@@ -152,7 +152,6 @@ pub(crate) fn execute(
         }
         [Cmd::SetSchema(schema)] => return ddl.transfer(catalog::SchemaObject::Table(owner, expected), schema),
         [Cmd::Owner(name)] => return ddl.change_owner(owner, expected, text(name)?),
-        [Cmd::Cluster(index)] => return ddl.set_cluster_index(owner, expected, *index),
         [Cmd::SetPersistence(unlogged)] => return ddl.set_persistence(owner, *unlogged),
         [Cmd::Options(..)] if relation.is_partitioned_table() => {
             return Err(crate::table::options::partition_options_error());

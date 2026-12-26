@@ -141,10 +141,6 @@ impl<'sql> Command<'sql> {
                 OnCommit::register(runtime, created, action);
                 "CREATE TABLE"
             }
-            ClusterTable(table, index) => {
-                ddl.cluster_table(ddl.lookup_name(table)?, index)?;
-                "CLUSTER"
-            }
             AttachIndex { parent, child, if_exists } => {
                 index::attach(ddl, parent, child, if_exists, notices)?;
                 "ALTER INDEX"

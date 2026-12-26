@@ -47,7 +47,6 @@ pub(crate) enum AlterTableCmd<'a> {
     Attribute(catalog::AttributeChange<'a>),
     Owner(&'a [u8]),
     Exclude(crate::index::CreateIndex<'a>),
-    Cluster(Option<&'a str>),
     TriggerMode(catalog::TriggerChange<'a>),
     SetPersistence(bool),
     SetSchema(&'a str),
@@ -98,7 +97,7 @@ impl AlterTableCmd<'_> {
             Self::Validate(_) | Self::Properties(..) => Pass::Validate,
             Self::Attribute(_) => Pass::Attributes,
             Self::Rename { .. } | Self::RenameConstraint { .. }
-            | Self::TriggerMode(_) | Self::Cluster(_) | Self::Owner(_) | Self::SetPersistence(_) | Self::SetSchema(_)
+            | Self::TriggerMode(_) | Self::Owner(_) | Self::SetPersistence(_) | Self::SetSchema(_)
             | Self::Partition { .. } | Self::Inheritance { .. }
             | Self::Options(..) => Pass::Misc,
         }
@@ -135,7 +134,7 @@ impl<'a> AlterTable<'a> {
         self.commands
             .iter()
             .map(|command| match command {
-                AlterTableCmd::TriggerMode(_) | AlterTableCmd::Attribute(_) | AlterTableCmd::Validate(_) | AlterTableCmd::Options(..) | AlterTableCmd::Cluster(_) => AlterMode::Validate,
+                AlterTableCmd::TriggerMode(_) | AlterTableCmd::Attribute(_) | AlterTableCmd::Validate(_) | AlterTableCmd::Options(..) => AlterMode::Validate,
                 AlterTableCmd::AddForeignKey(_) => AlterMode::ForeignKey,
                 AlterTableCmd::Properties(..)
                 | AlterTableCmd::Column(_)
@@ -222,12 +221,10 @@ fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Res
         index.only = only;
         return Ok(Exclude(index));
     }
-    if matches!(action.kind(), parser::NodeKind::PgReplicaIdentity | parser::NodeKind::UnsupportedTypedTable) {
+    if matches!(action.kind(),
+        parser::NodeKind::PgReplicaIdentity | parser::NodeKind::UnsupportedTypedTable | parser::NodeKind::UnsupportedCluster
+    ) {
         return Err(sql_error::unsupported());
-    }
-    if action.kind() == parser::NodeKind::PgCluster {
-        let index = std::str::from_utf8(action.as_text())?;
-        return Ok(Cluster((!index.is_empty()).then_some(index)));
     }
     if let Some((name, method)) = action.alter_column_compression() {
         return Ok(Column(ColumnChange::Compression { name, method, only }));

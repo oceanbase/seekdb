@@ -42,7 +42,7 @@ pub(crate) fn plan(
         let mut local_notices = Notices::default();
         for command in &actions.commands {
             match *command {
-                Cmd::TriggerMode(_) | Cmd::SetSchema(_) | Cmd::Attribute(_) | Cmd::Rename { .. } | Cmd::RenameConstraint { .. } | Cmd::Exclude(_) | Cmd::Cluster(_) | Cmd::Owner(_) | Cmd::Partition { .. } | Cmd::Inheritance { .. } => {
+                Cmd::TriggerMode(_) | Cmd::SetSchema(_) | Cmd::Attribute(_) | Cmd::Rename { .. } | Cmd::RenameConstraint { .. } | Cmd::Exclude(_) | Cmd::Owner(_) | Cmd::Partition { .. } | Cmd::Inheritance { .. } => {
                     return Err(sql_error::unsupported());
                 }
                 // Rows never have implicit OIDs. This command still requires

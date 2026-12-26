@@ -35,7 +35,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     fn rebuild_table_indexes(&self, catalog: &CatalogEdit<'_>, edit: TableEdit) -> error::Result<()> {
         if edit.table().has_clustered_primary() {
             // The primary index is the row store. Rebuild all roots in one pass.
-            return self.rewrite_table(catalog, edit, None);
+            return self.rewrite_table(catalog, edit);
         }
         let ids: Vec<_> = edit.table().indexes.iter().map(|index| index.oid).collect();
         if ids.is_empty() {

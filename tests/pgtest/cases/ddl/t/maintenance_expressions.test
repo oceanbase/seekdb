@@ -19,7 +19,6 @@ reindex table items;
 analyze items;
 select reltuples from pg_class where oid = 'by_value'::regclass;
 vacuum full items;
-cluster items using by_value;
 select v from items order by _rowid;
 show search_path;
 drop table items;

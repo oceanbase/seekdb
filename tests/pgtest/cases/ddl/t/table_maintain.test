@@ -14,8 +14,6 @@ VACUUM maint_heap;
 ANALYZE maint_heap;
 VACUUM (ANALYZE) maint_heap;
 --error 42501
-CLUSTER maint_heap USING heap_idx;
---error 42501
 REINDEX TABLE maint_heap;
 --error 42501
 REINDEX INDEX heap_idx;
@@ -24,7 +22,6 @@ REINDEX SCHEMA maint_s;
 RESET ROLE;
 SET ROLE maint_one;
 VACUUM (ANALYZE) maint_heap;
-CLUSTER maint_heap USING heap_idx;
 REINDEX INDEX heap_idx;
 --error 42501
 REINDEX SCHEMA maint_s;

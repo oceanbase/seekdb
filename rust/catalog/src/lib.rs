@@ -503,10 +503,6 @@ pub enum Error {
     MissingTableIndex(String, String),
     #[error(r#""{0}" is not an index for table "{1}""#)]
     WrongTableIndex(String, String),
-    #[error(r#"cannot cluster on partial index "{0}""#)]
-    PartialClusterIndex(String),
-    #[error(r#"there is no previously clustered index for table "{0}""#)]
-    NoClusterIndex(String),
     #[error(r#"constraint "{0}" for domain "{1}" already exists"#)]
     DuplicateDomainConstraint(String, String),
     #[error(r#"constraint "{0}" of domain "{1}" does not exist"#)]

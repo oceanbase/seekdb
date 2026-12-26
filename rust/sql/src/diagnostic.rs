@@ -252,8 +252,6 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::PrimaryNullsNotDistinct => Some(SqlState::INVALID_TABLE_DEFINITION),
             Catalog::PartitionedIndexAdoption => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::IndexNotUnique(_) | Catalog::IndexNonDefaultOrder(..) | Catalog::WrongTableIndex(..) => Some(SqlState::WRONG_OBJECT_TYPE),
-            Catalog::NoClusterIndex(_) => Some(SqlState::UNDEFINED_OBJECT),
-            Catalog::PartialClusterIndex(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::MissingTableIndex(..) | Catalog::IndexNotFound | Catalog::RoleNotFound
             | Catalog::ConcurrentRoleDrop(_) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::TableNotFound => Some(SqlState::UNDEFINED_TABLE),

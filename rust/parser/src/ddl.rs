@@ -157,12 +157,6 @@ impl Node {
         ))
     }
 
-    pub fn cluster_table(&self) -> Option<(TableNameSyntax<'_>, Option<&[u8]>)> {
-        (self.kind == Kind::ClusterTable).then(|| (
-            TableNameSyntax::from_relation(&self.children[0]), self.children.get(1).map(Node::as_text)
-        ))
-    }
-
     pub fn reindex_relation(&self) -> Option<(TableNameSyntax<'_>, bool)> {
         matches!(self.kind, Kind::ReindexIndex | Kind::ReindexTable)
             .then(|| (TableNameSyntax::from_relation(&self.children[0]), self.value != 0))

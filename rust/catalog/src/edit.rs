@@ -112,7 +112,6 @@ mod transfer;
 mod support;
 pub use support::SupportKind;
 mod adopt_index;
-mod index_selection;
 pub(crate) mod toast;
 pub use transfer::SchemaObject;
 pub use database::DatabaseDrop;

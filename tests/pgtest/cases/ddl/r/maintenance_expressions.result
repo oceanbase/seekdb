@@ -16,13 +16,8 @@ reltuples
 Warnings:
 NOTICE	00000	1 in pg_catalog, pg_temp
 NOTICE	00000	2 in pg_catalog, pg_temp
-Warnings:
-NOTICE	00000	1 in pg_catalog, pg_temp
-NOTICE	00000	2 in pg_catalog, pg_temp
-NOTICE	00000	2 in pg_catalog, pg_temp
-NOTICE	00000	1 in pg_catalog, pg_temp
 v
-2
 1
+2
 search_path
 public

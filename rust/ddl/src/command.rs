@@ -56,7 +56,6 @@ pub(crate) enum Operation<'sql> {
     Support(parser::SupportSyntax<'sql>),
     Maintenance(TableMaintenance<'sql>),
     Sequence(Sequence<'sql>),
-    ClusterTable(TableReference<'sql>, Option<&'sql str>),
     ReindexRelation { name: TableReference<'sql>, table: bool, concurrently: bool },
     ReindexSchema(&'sql str),
     AttachIndex { parent: TableReference<'sql>, child: TableReference<'sql>, if_exists: bool },
@@ -281,7 +280,7 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
             }
             Operation::Function(functions, drop_behavior(node))
         }
-        NodeKind::UnsupportedTypedTable => return Err(sql_error::unsupported()),
+        NodeKind::UnsupportedTypedTable | NodeKind::UnsupportedCluster => return Err(sql_error::unsupported()),
         NodeKind::AlterView => {
             use ::catalog::ViewChange;
             let (name, column, dest, schema) = node.alter_view().ok_or_else(sql_error::syntax)?;
@@ -338,10 +337,6 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
             }
         }
         NodeKind::AlterTable => alter::prepare(node)?,
-        NodeKind::ClusterTable => {
-            let (name, index) = node.cluster_table().ok_or_else(sql_error::syntax)?;
-            Operation::ClusterTable(TableReference::from(name), index.map(std::str::from_utf8).transpose()?)
-        }
         NodeKind::AttachIndex => {
             let (names, if_exists) = node.attach_index().ok_or_else(sql_error::syntax)?;
             let [parent, child] = TableReference::from_relations(names).try_into().map_err(|_| sql_error::syntax())?;

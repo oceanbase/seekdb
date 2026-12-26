@@ -2374,11 +2374,8 @@ peg::parser! {
                 / kw("using") kw("index") idx:ident() {
                     Node::new(Kind::PgReplicaIdentity, vec![Node::name(idx)]).text("i".into())
                 }) { action }
-            / kw("cluster") kw("on") index:ident() {
-                Node::name(index).with_kind(Kind::PgCluster)
-            }
-            / kw("set") kw("without") kw("cluster") {
-                Node::new(Kind::PgCluster, vec![])
+            / (kw("cluster") kw("on") ident() / kw("set") kw("without") kw("cluster")) {
+                Node::new(Kind::UnsupportedCluster, vec![])
             }
             / kw("alter") kw("column")? name:ident() kw("set") storage:pg_storage() {
                 Node::new(storage.kind(),vec![storage]).text(name.text)
@@ -2995,11 +2992,8 @@ peg::parser! {
               (kw("with") kw("no")? kw("data"))? {
                 Node::new(Kind::UnsupportedMaterializedView, vec![])
             }
-            / kw("cluster") name:relation_name()
-              index:(kw("using") idx:ident() { Node::name(idx) })? {?
-                let mut children = vec![Node::relation(name)?];
-                children.extend(index);
-                Ok(Node::new(Kind::ClusterTable, children))
+            / kw("cluster") (relation_name() (kw("using") ident())?)? {
+                Node::new(Kind::UnsupportedCluster, vec![])
             }
             / kw("reindex") reindex:(
                 kind:(kw("index") { Kind::ReindexIndex } / kw("table") { Kind::ReindexTable })

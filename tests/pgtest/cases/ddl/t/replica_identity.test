@@ -5,15 +5,8 @@ create index cc_non on cc(a);
 create unique index cc_b on cc(b);
 create unique index cc_a on cc(a);
 create unique index cc_part on cc(a) where a>1;
---error 42704
-cluster cc;
 --error 0A000
 alter table cc replica identity using index cc_a;
-cluster cc using cc_pkey;
-cluster cc;
-begin;
-alter table cc set without cluster;
-rollback;
 select relname, indisclustered, indisreplident from pg_class c join pg_index i on c.oid=i.indexrelid where c.relname in ('cc_pkey','cc_a') order by relname;
 drop index cc_a;
 select relreplident from pg_class where relname='cc';

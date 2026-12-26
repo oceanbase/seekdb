@@ -1,10 +1,10 @@
 relname	indisclustered	indisreplident
 cc_a	f	f
-cc_pkey	t	f
+cc_pkey	f	f
 relreplident
 d
 relname	indisclustered	indisreplident
-cc_pkey	t	f
+cc_pkey	f	f
 id	a	b
 1	10	NULL
 2	11	z
