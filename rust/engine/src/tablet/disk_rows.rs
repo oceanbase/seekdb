@@ -20,8 +20,16 @@ use transaction::{FrozenRowVersion, Outcome, PhysicalReadLease, TxId, VisibleVer
 use super::{PinnedTable, Error, PhysicalRow, TabletView};
 
 pub(crate) struct CommittedRows {
-    streams: Vec<Peekable<storage::sstable::Rows<PinnedTable>>>,
+    streams: Vec<storage::sstable::Rows<PinnedTable>>,
     reverse: bool,
+    snapshot: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum VersionSelection {
+    All,
+    Before(u64, u64),
+    Snapshot(super::ScanWindow),
 }
 
 fn projection(include_values: bool, columns: Option<Arc<[u32]>>) -> storage::sstable::Projection {
@@ -35,7 +43,7 @@ impl TabletView {
     ) -> Result<Option<PhysicalRow>, Error> {
         let range = super::point_range(self.tablet, key, upper);
         if self.tables.iter().any(|table| table.needs_sequence_merge()) {
-            return self.project_disk_rows(range, false, None, None, include_values, columns)
+            return self.project_disk_rows(range, false, None, VersionSelection::All, include_values, columns)
                 .next().transpose();
         }
         // Versions descend within one key. Keep the newest candidate across
@@ -55,15 +63,15 @@ impl TabletView {
     }
 
     pub(crate) fn disk_rows(&self, range: crate::kv::Range, reverse: bool) -> Rows {
-        self.project_disk_rows(range, reverse, None, None, true, None)
+        self.project_disk_rows(range, reverse, None, VersionSelection::All, true, None)
     }
 
-    pub(crate) fn project_disk_rows(
+    pub(super) fn project_disk_rows(
         &self,
         range: crate::kv::Range,
         reverse: bool,
         lease: Option<&Arc<PhysicalReadLease>>,
-        before: Option<(u64, u64)>,
+        versions: VersionSelection,
         include_values: bool,
         columns: Option<Arc<[u32]>>,
     ) -> Rows {
@@ -80,6 +88,10 @@ impl TabletView {
                     raw.end = Bound::Excluded(super::row_end(self.tablet, &key));
                 }
             }
+            let before = match versions {
+                VersionSelection::Before(version, sequence) => Some((version, sequence)),
+                _ => None,
+            };
             return Rows::Mixed(MixedRows { streams: self.tables.iter().map(|table| {
                 let rows = storage::sstable::VersionRows::new(table.clone(), raw.clone(), reverse, projection.clone());
                 (table.clone(), rows.peekable())
@@ -91,11 +103,17 @@ impl TabletView {
                 .tables
                 .iter()
                 .map(|table| {
-                    let rows = storage::sstable::Rows::new(table.clone(), range.clone(), reverse, projection.clone());
-                    rows.peekable()
+                    use storage::sstable::Rows;
+                    match versions {
+                        VersionSelection::Snapshot(window) => Rows::for_snapshot(
+                            table.clone(), range.clone(), reverse, projection.clone(), window.after, window.through,
+                        ),
+                        _ => Rows::new(table.clone(), range.clone(), reverse, projection.clone()),
+                    }
                 })
                 .collect(),
             reverse,
+            snapshot: matches!(versions, VersionSelection::Snapshot(_)),
         })
     }
 }
@@ -107,35 +125,44 @@ impl Iterator for CommittedRows {
         if let [stream] = self.streams.as_mut_slice() {
             return stream.next().map(|row| row.map_err(Error::sstable));
         }
-        let mut selected = None;
-        for (index, stream) in self.streams.iter_mut().enumerate() {
-            let Some(row) = stream.peek() else {
-                continue;
-            };
-            let Ok(row) = row else {
-                return stream.next().map(|row| row.map_err(Error::sstable));
-            };
-            if selected
-                .as_ref()
-                .is_none_or(|(_, prior): &(usize, &PhysicalRow)| {
-                    let order = row
-                        .key
-                        .cmp(&prior.key)
-                        .then_with(|| prior.version.cmp(&row.version));
-                    if self.reverse {
-                        order.is_gt()
-                    } else {
-                        order.is_lt()
-                    }
-                })
-            {
-                selected = Some((index, row));
-            }
+        match self.next_batch().transpose()? {
+            Ok(mut batch) => batch.next().map(|r| r.map_err(Error::sstable)),
+            Err(e) => Some(Err(e)),
         }
-        let (index, _) = selected?;
-        self.streams[index]
-            .next()
-            .map(|row| row.map_err(Error::sstable))
+    }
+}
+
+impl CommittedRows {
+    fn next_batch(&mut self) -> Result<Option<storage::sstable::RowBatch<'_>>, Error> {
+        let mut selected: Option<(storage::sstable::RowBatch<'_>, u64)> = None;
+        for stream in &mut self.streams {
+            let mut batch = stream.batch().map_err(Error::sstable)?;
+            let Some((key, version)) = batch.head() else { continue };
+            let version = match version {
+                FrozenRowVersion::Committed { version } | FrozenRowVersion::Resolved { version, .. } => version,
+                _ => return Err(Error::Corrupt),
+            };
+            if let Some((prior, previous)) = &mut selected {
+                let other = prior.head().unwrap().0;
+                if self.snapshot && key == other {
+                    // Both versions passed the same snapshot window. Drop the
+                    // older head before either stream fetches its overflow data.
+                    if version <= *previous {
+                        batch.discard();
+                        continue;
+                    }
+                    prior.discard();
+                } else {
+                    let order = key.cmp(other).then_with(|| (*previous).cmp(&version));
+                    let order = if self.reverse { order.reverse() } else { order };
+                    if !order.is_lt() {
+                        continue;
+                    }
+                }
+            }
+            selected = Some((batch, version));
+        }
+        Ok(selected.map(|(batch, _)| batch))
     }
 }
 

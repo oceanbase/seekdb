@@ -48,7 +48,7 @@ pub struct PhysicalRow<V = u64> {
 }
 
 mod rows;
-pub use rows::{Projection, RowWriter, Rows, VersionRows};
+pub use rows::{Projection, RowBatch, RowWriter, Rows, VersionRows};
 
 // A row index repeats the escaped end key inside both the microblock and its
 // macroblock. An exceptional wide key can span several physical blocks.

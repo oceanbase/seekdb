@@ -663,6 +663,51 @@ fn bounded_reads_preserve_snapshot_versions_and_range_edges_after_reopen() {
 }
 
 #[test]
+fn snapshot_scans_skip_superseded_overflow_values_across_tables() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let old_value = vec![42; 512 * 1024];
+    put(&db, id, &old_value);
+    let old = db.snapshot(None).unwrap();
+    flush(&db, id);
+    put(&db, id, b"replacement");
+    flush(&db, id);
+    let current = db.snapshot(None).unwrap();
+    let tx = begin(&db);
+    db.write(&tx, id, Mutation::delete_row(b"k", Some(b"k"), b"replacement")).unwrap();
+    db.commit(&tx).unwrap();
+    flush(&db, id);
+    let deleted = db.snapshot(None).unwrap();
+
+    for reverse in [false, true] {
+        for (snapshot, expected) in [
+            (&current, Some(b"replacement".as_slice())),
+            (&deleted, None),
+            (&old, Some(old_value.as_slice())),
+        ] {
+            let view = db.read(id, snapshot, None).unwrap();
+            let before = engine::thread_block_reads();
+            let mut rows = view.scan(ScanRange {
+                lower: Bound::Unbounded,
+                upper: Bound::Unbounded,
+                reverse,
+                limit: 1,
+            }).unwrap();
+            if let Some(value) = expected {
+                let (key, row) = rows.next().unwrap().unwrap();
+                assert_eq!(key, b"k");
+                assert_eq!(&*row.value, value);
+            }
+            assert!(rows.next().is_none());
+            let pages = engine::thread_block_reads() - before;
+            // The 512 KiB value alone occupies at least 64 counted 8 KiB pages.
+            assert_eq!(pages >= 64, expected == Some(old_value.as_slice()), "{pages} pages");
+        }
+    }
+}
+
+#[test]
 fn a_late_merge_preserves_newer_writes_deletions_and_old_readers() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);

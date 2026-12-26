@@ -463,6 +463,7 @@ impl TabletRead {
             reverse: range.reverse,
             limit: range.limit,
             disk_row: None,
+            single_version: matches!(self.physical.tables.as_slice(), [only] if only.is_single_version()),
             disk_done: window.through <= window.after,
             overlay_done: window.base_only,
             done: !live,
@@ -517,9 +518,12 @@ impl TabletRead {
         if self.physical.tables.iter().all(|table| !table.needs_sequence_merge()) {
             return self.physical_row_projection(key, change.base_version.checked_sub(1).unwrap_or(self.version), include_values);
         }
-        let before = (if change.base_version == 0 { u64::MAX } else { change.base_version }, change.base_sequence);
+        let before = disk_rows::VersionSelection::Before(
+            if change.base_version == 0 { u64::MAX } else { change.base_version },
+            change.base_sequence,
+        );
         let bounds = self.physical.key_range(Bound::Included(key), Bound::Included(key));
-        self.physical.project_disk_rows(bounds, false, Some(&self.overlay), Some(before), include_values, self.columns.clone())
+        self.physical.project_disk_rows(bounds, false, Some(&self.overlay), before, include_values, self.columns.clone())
             .find(|row| row.as_ref().map_or(true, |row| row.version == u64::MAX || row.version <= self.version))
             .transpose()
     }
@@ -632,7 +636,9 @@ impl TabletRead {
             return self.physical.point_row(key, upper, include_values, self.columns.clone());
         }
         let range = self.physical.key_range(Bound::Included(key), Bound::Included(key));
-        self.physical.project_disk_rows(range, false, Some(&self.overlay), None, include_values, self.columns.clone()).find(|row| {
+        self.physical.project_disk_rows(
+            range, false, Some(&self.overlay), disk_rows::VersionSelection::All, include_values, self.columns.clone(),
+        ).find(|row| {
             row.as_ref().map_or(true, |row| row.version <= upper || (upper == self.version && row.version == u64::MAX))
         }).transpose()
     }
@@ -655,6 +661,7 @@ pub struct TabletScan {
     reverse: bool,
     limit: usize,
     disk_row: Option<PhysicalRow>,
+    single_version: bool,
     disk_done: bool,
     overlay_done: bool,
     done: bool,
@@ -679,7 +686,8 @@ impl TabletScan {
                 self.upper.as_ref().map(Vec::as_slice),
             );
             self.read.physical.project_disk_rows(
-                bounds, self.reverse, Some(&self.read.overlay), None, self.include_values, self.read.columns.clone(),
+                bounds, self.reverse, Some(&self.read.overlay), disk_rows::VersionSelection::Snapshot(self.window),
+                self.include_values, self.read.columns.clone(),
             ).peekable()
         });
         while let Some(row) = disk.next().transpose()? {
@@ -689,7 +697,7 @@ impl TabletScan {
             // Select the latest eligible version of this key in either
             // traversal direction before merging it with the memtable.
             let mut latest = row;
-            while disk.peek().is_some_and(|next| {
+            while !self.single_version && disk.peek().is_some_and(|next| {
                 next.as_ref().is_ok_and(|next| next.key == latest.key)
             }) {
                 let row = disk.next().unwrap()?;

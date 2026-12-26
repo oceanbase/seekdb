@@ -286,8 +286,12 @@ impl StoredValue {
 }
 
 impl StoredRow {
+    #[inline]
     fn decode(self, opaque_projection: Option<&[u32]>) -> Result<PhysicalRow<FrozenRowVersion>> {
-        let payload = self.payload.read()?;
+        let payload = match self.payload {
+            StoredValue::Inline(bytes) => bytes,
+            value => value.read()?,
+        };
         let data = if self.deleted {
             FrozenTabletData::Delete(payload)
         } else if let Some(ids) = opaque_projection {
@@ -348,7 +352,14 @@ struct ReadPlan {
     bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
     traversal: Traversal,
     selection: ReadSelection,
-    pending_only: bool,
+    versions: Versions,
+}
+
+#[derive(Clone, Copy)]
+enum Versions {
+    All,
+    Pending,
+    Committed { after: u64, through: u64 },
 }
 
 enum Children {
@@ -407,7 +418,7 @@ impl Sstable {
 
     pub fn pending_rows(&self) -> VersionRows<&Self> {
         let mut rows = self.version_rows((Bound::Unbounded, Bound::Unbounded), false);
-        rows.cursor.plan.pending_only = true;
+        rows.cursor.plan.versions = Versions::Pending;
         rows
     }
 
@@ -458,7 +469,7 @@ impl RowCursor {
                 bounds,
                 traversal: if reverse { Traversal::Reverse } else { Traversal::Forward },
                 selection,
-                pending_only: false,
+                versions: Versions::All,
             },
             blocks: None,
             window: None,
@@ -591,8 +602,25 @@ impl ReadPlan {
                 return Err(micro_block::Error::InvalidData.into());
             }
             let (key, version) = decode_key(key).map_err(|_| micro_block::Error::InvalidData)?;
-            if self.pending_only && !matches!(version, FrozenRowVersion::Pending { .. }) {
-                continue;
+            match self.versions {
+                Versions::All => {}
+                Versions::Pending => {
+                    if !matches!(version, FrozenRowVersion::Pending { .. }) {
+                        continue;
+                    }
+                }
+                Versions::Committed { after, through } => {
+                    let FrozenRowVersion::Committed { version } = version else {
+                        return Err(InvalidData.into());
+                    };
+                    // Physical order is newest first, even when drained backwards.
+                    // Adjacent batches may still contain versions of the same key.
+                    if version <= after || version > through
+                        || rows.back().is_some_and(|prior| prior.key == key)
+                    {
+                        continue;
+                    }
+                }
             }
             let tag = row.cell(1)?.bytes()?;
             let deleted = match (tag, table.layout.as_deref()) {
@@ -637,20 +665,12 @@ impl ReadPlan {
         }
         Ok(())
     }
-
 }
 
 impl RowCursor {
-    fn advance(&mut self, table: &Sstable) -> Result<Option<StoredRow>> {
-        loop {
-            let row = if self.plan.traversal == Traversal::Reverse {
-                self.batch.rows.pop_back()
-            } else {
-                self.batch.rows.pop_front()
-            };
-            if let Some(row) = row {
-                return Ok(Some(row));
-            }
+    #[inline(never)]
+    fn fill(&mut self, table: &Sstable) -> Result<()> {
+        while self.batch.rows.is_empty() {
             if self.plan.refill(table, &mut self.batch)? {
                 continue;
             }
@@ -665,16 +685,74 @@ impl RowCursor {
                 blocks.next()
             };
             let Some(block) = block else {
-                return Ok(None);
+                break;
             };
             let boundary = initial || blocks.start == blocks.end;
             let mut pin = self.window.take();
             let (_, entry) = table.macros.entry(block, &mut pin)?;
-            if !self.plan.pending_only || entry.single_through == u64::MAX {
+            if !matches!(self.plan.versions, Versions::Pending) || entry.single_through == u64::MAX {
                 self.plan.load(table, boundary, &entry, &mut self.batch)?;
             }
             self.window = pin;
         }
+        Ok(())
+    }
+
+    #[inline]
+    fn batch(&mut self, table: &Sstable) -> Result<RowBatch<'_>> {
+        if !self.failed && self.batch.rows.is_empty() {
+            if let Err(error) = self.fill(table) {
+                self.failed = true;
+                self.batch.rows.clear();
+                return Err(error);
+            }
+        }
+        Ok(RowBatch {
+            failed: &mut self.failed,
+            rows: &mut self.batch.rows,
+            reverse: self.plan.traversal == Traversal::Reverse,
+            framed: match &self.plan.selection {
+                ReadSelection::Framed(ids) => Some(ids),
+                _ => None,
+            },
+        })
+    }
+}
+
+/// A bounded view over the remaining rows of one microblock. The cursor
+/// cannot refill its scratch buffers while the view is in use.
+pub struct RowBatch<'a> {
+    failed: &'a mut bool,
+    rows: &'a mut VecDeque<StoredRow>,
+    reverse: bool,
+    framed: Option<&'a [u32]>,
+}
+
+impl RowBatch<'_> {
+    #[inline]
+    fn pop(&mut self) -> Option<StoredRow> {
+        if self.reverse { self.rows.pop_back() } else { self.rows.pop_front() }
+    }
+
+    #[inline]
+    pub fn head(&self) -> Option<(&[u8], FrozenRowVersion)> {
+        let row = if self.reverse { self.rows.back()? } else { self.rows.front()? };
+        Some((&row.key, row.version))
+    }
+
+    /// Discard a shadowed version without following LOBs or building a row image.
+    pub fn discard(&mut self) {
+        self.pop();
+    }
+
+    #[inline]
+    fn next_version(&mut self) -> Option<Result<PhysicalRow<FrozenRowVersion>>> {
+        let result = self.pop()?.decode(self.framed);
+        if result.is_err() {
+            self.rows.clear();
+            *self.failed = true;
+        }
+        Some(result)
     }
 }
 
@@ -703,19 +781,12 @@ impl<T: AsRef<Sstable>> VersionRows<T> {
 impl<T: AsRef<Sstable>> Iterator for VersionRows<T> {
     type Item = Result<PhysicalRow<FrozenRowVersion>>;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if self.cursor.failed {
-            return None;
+        match self.cursor.batch(self.table.as_ref()) {
+            Ok(mut batch) => batch.next_version(),
+            Err(error) => Some(Err(error)),
         }
-        let next = self.cursor.advance(self.table.as_ref()).and_then(|row| {
-            let ids = match &self.cursor.plan.selection {
-                ReadSelection::Framed(ids) => Some(ids.as_ref()),
-                _ => None,
-            };
-            row.map(|row| row.decode(ids)).transpose()
-        });
-        self.cursor.failed = next.is_err();
-        next.transpose()
     }
 }
 
@@ -728,17 +799,53 @@ impl<T: AsRef<Sstable>> Rows<T> {
     ) -> Self {
         Self(VersionRows::new(table, bounds, reverse, projection))
     }
+
+    /// Push down a committed snapshot window only after the caller has
+    /// excluded tables that need transaction or statement resolution.
+    pub fn for_snapshot(
+        table: T, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>,
+        reverse: bool, projection: Projection, after: u64, through: u64,
+    ) -> Self {
+        let mut rows = Self::new(table, bounds, reverse, projection);
+        let table = rows.0.table.as_ref();
+        if after != 0 || table.single_through > through {
+            rows.0.cursor.plan.versions = Versions::Committed { after, through };
+        }
+        rows
+    }
+
+    #[inline]
+    pub fn batch(&mut self) -> Result<RowBatch<'_>> {
+        self.0.cursor.batch(self.0.table.as_ref())
+    }
 }
 
 impl<T: AsRef<Sstable>> Iterator for Rows<T> {
     type Item = Result<PhysicalRow>;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        self.0.next().map(|row| {
+        match self.batch() {
+            Ok(mut batch) => batch.next(),
+            Err(error) => Some(Err(error)),
+        }
+    }
+}
+
+impl Iterator for RowBatch<'_> {
+    type Item = Result<PhysicalRow>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_version().map(|row| {
             let PhysicalRow { key, version, data } = row?;
             match version {
                 FrozenRowVersion::Committed { version } | FrozenRowVersion::Resolved { version, .. } => Ok(PhysicalRow { key, version, data }),
-                FrozenRowVersion::Pending { .. } => Err(micro_block::Error::InvalidData.into()),
+                FrozenRowVersion::Pending { .. } => {
+                    self.rows.clear();
+                    *self.failed = true;
+                    Err(InvalidData.into())
+                }
             }
         })
     }
