@@ -182,22 +182,13 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Node::Projection {
-        input,
-        expressions:
-            Projection::Expressions {
-                items: targets,
-                memo_slots: 0,
-                ..
-            },
-    } = input.as_ref()
-    else {
+    let Some((input, targets)) = shape::projection(input) else {
         return Ok(());
     };
-    let [Item::Compute { expr, result_type }] = targets.as_slice() else {
+    let [Item::Compute { expr, result_type }] = targets else {
         return Ok(());
     };
-    let Node::Filter { input, predicates } = input.as_ref() else {
+    let Node::Filter { input, predicates } = input else {
         return Ok(());
     };
     let [test] = predicates.as_slice() else {
@@ -265,12 +256,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Node::Projection { input, expressions } = &q.root else {
         return Ok(());
     };
-    let Projection::Expressions {
-        items,
-        memo_slots: 0,
-        ..
-    } = expressions
-    else {
+    let Some(items) = shape::unmemoized_items(expressions) else {
         return Ok(());
     };
     let Some(Item::Forward(join_key)) = items.get(key) else {

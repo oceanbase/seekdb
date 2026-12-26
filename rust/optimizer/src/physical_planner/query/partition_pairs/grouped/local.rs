@@ -138,14 +138,7 @@ fn distribute<T, I>(node: &mut Node<T, I>, hash: bool) -> Option<SortKey> {
     else {
         return None;
     };
-    let Projection::Expressions {
-        items,
-        memo_slots: 0,
-        ..
-    } = projection
-    else {
-        return None;
-    };
+    let items = shape::unmemoized_items(projection)?;
     let ProjectionItem::Forward(slot) = items.get(key.slot.0)? else {
         return None;
     };

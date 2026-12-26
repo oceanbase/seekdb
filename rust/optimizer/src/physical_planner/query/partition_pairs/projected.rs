@@ -126,14 +126,7 @@ impl<'a, T> Scan<'a, T> {
         else {
             return None;
         };
-        let Projection::Expressions {
-            items,
-            memo_slots: 0,
-            ..
-        } = projection
-        else {
-            return None;
-        };
+        let items = shape::unmemoized_items(projection)?;
         if !matches!(items.get(slot)?, ProjectionItem::Forward(_))
             || items
                 .iter()

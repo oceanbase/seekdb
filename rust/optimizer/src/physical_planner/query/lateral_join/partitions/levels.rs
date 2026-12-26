@@ -101,12 +101,7 @@ pub(super) fn probes<C: PlanCatalog>(
     let Node::Projection { input, expressions } = &q.root else {
         return Ok(false);
     };
-    let Projection::Expressions {
-        items,
-        memo_slots: 0,
-        ..
-    } = expressions
-    else {
+    let Some(items) = shape::unmemoized_items(expressions) else {
         return Ok(false);
     };
     if !items.iter().all(|i| matches!(i, Item::Forward(_))) {
@@ -350,12 +345,7 @@ impl Groups {
         let Node::Projection { input, expressions } = &q.root else {
             return Ok(());
         };
-        let Projection::Expressions {
-            items,
-            memo_slots: 0,
-            ..
-        } = expressions
-        else {
+        let Some(items) = shape::unmemoized_items(expressions) else {
             return Ok(());
         };
         let Node::BindOuter { input } = input.as_ref() else {

@@ -124,19 +124,8 @@ pub(in super::super) fn flatten<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>])
     {
         return None;
     }
-    let Node::Projection {
-        input,
-        expressions:
-            Projection::Expressions {
-                items,
-                memo_slots: 0,
-                ..
-            },
-    } = &plan.root
-    else {
-        return None;
-    };
-    let Node::BindOuter { input } = input.as_ref() else {
+    let (input, items) = shape::projection(&plan.root)?;
+    let Node::BindOuter { input } = input else {
         return None;
     };
     if items.len() != output.len() || !items.iter().all(|item| matches!(item, Item::Forward(_))) {
@@ -230,22 +219,11 @@ pub(in super::super) fn startup<T, I>(
     if !probe.fixed_for_scan() || !matches!(probe.kind, ProbeKind::Scalar(_)) {
         return None;
     }
-    let Node::Projection {
-        input,
-        expressions:
-            Projection::Expressions {
-                items,
-                memo_slots: 0,
-                ..
-            },
-    } = &probe.input
-    else {
-        return None;
-    };
-    if !matches!(input.as_ref(),Node::BindOuter{input} if matches!(**input,Node::OneRow)) {
+    let (input, items) = shape::projection(&probe.input)?;
+    if !matches!(input,Node::BindOuter{input} if matches!(**input,Node::OneRow)) {
         return None;
     }
-    let [Item::Compute { expr, .. }] = items.as_slice() else {
+    let [Item::Compute { expr, .. }] = items else {
         return None;
     };
     let (_, a, b) = product::operands(expr)?;

@@ -17,7 +17,6 @@
 //! its lateral consumer, keeping their evaluation in the supplying loop.
 use super::*;
 use physical_plan::{ProbeKind, ScalarProbe};
-use restrict::projection;
 use sql_types::ColumnDesc;
 
 fn nested<T, I>(
@@ -50,7 +49,7 @@ fn limited<T, I>(node: &Node<T, I>) -> Option<(&Node<T, I>, &Item)> {
     else {
         return None;
     };
-    let (input, [field]) = projection(input)? else {
+    let (input, [field]) = shape::projection(input)? else {
         return None;
     };
     Some((input, field))
@@ -86,7 +85,7 @@ struct Binding {
 }
 
 fn inspect<T, I>(node: &Node<T, I>, width: usize, columns: &[ColumnDesc]) -> Option<Binding> {
-    let (filtered, targets) = projection(node)?;
+    let (filtered, targets) = shape::projection(node)?;
     let (chain, where_clause) = filter(filtered)?;
     local(where_clause, width)?;
     let (right, consumer, c) = nested(chain)?;
@@ -112,7 +111,7 @@ fn inspect<T, I>(node: &Node<T, I>, width: usize, columns: &[ColumnDesc]) -> Opt
     {
         return None;
     }
-    let (Node::OneRow, [Item::Constant(unit)]) = projection(&unit.root)? else {
+    let (Node::OneRow, [Item::Constant(unit)]) = shape::projection(&unit.root)? else {
         return None;
     };
     let (scan, source, c) = nested(pair)?;
@@ -120,7 +119,7 @@ fn inspect<T, I>(node: &Node<T, I>, width: usize, columns: &[ColumnDesc]) -> Opt
     if c.lateral || c.output != JoinOutput::Matches || c.left_nulls.is_some() {
         return None;
     }
-    let (Node::ScalarApply { outer, probes }, [Item::Forward(scalar)]) = projection(&source.root)?
+    let (Node::ScalarApply { outer, probes }, [Item::Forward(scalar)]) = shape::projection(&source.root)?
     else {
         return None;
     };
@@ -192,12 +191,6 @@ fn inspect<T, I>(node: &Node<T, I>, width: usize, columns: &[ColumnDesc]) -> Opt
         gate,
         forwarded: InputSlot(carried + field.0),
     })
-}
-fn project<T, I>(node: Node<T, I>, items: Vec<Item>) -> Node<T, I> {
-    Node::Projection {
-        input: Box::new(node),
-        expressions: Projection::from_items(items, 0),
-    }
 }
 fn join<T, I>(
     left: Node<T, I>,

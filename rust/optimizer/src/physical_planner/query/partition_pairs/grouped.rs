@@ -91,12 +91,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     else {
         return Ok(());
     };
-    let Projection::Expressions {
-        items,
-        memo_slots: 0,
-        ..
-    } = projection
-    else {
+    let Some(items) = shape::unmemoized_items(projection) else {
         return Ok(());
     };
     let (input, filters) = match input.as_ref() {

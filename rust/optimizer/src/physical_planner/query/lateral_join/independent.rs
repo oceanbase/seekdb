@@ -119,19 +119,10 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Some(base) = shape::full_scan(outer) else {
         return Ok(());
     };
-    let Node::Projection {
-        input,
-        expressions:
-            Projection::Expressions {
-                items,
-                memo_slots: 0,
-                ..
-            },
-    } = &q.root
-    else {
+    let Some((input, items)) = shape::projection(&q.root) else {
         return Ok(());
     };
-    let Node::BindOuter { input } = input.as_ref() else {
+    let Node::BindOuter { input } = input else {
         return Ok(());
     };
     let Node::Join {

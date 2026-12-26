@@ -50,12 +50,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Node::Projection { input, expressions } = &q.root else {
         return Ok(());
     };
-    let Projection::Expressions {
-        items,
-        memo_slots: 0,
-        ..
-    } = expressions
-    else {
+    let Some(items) = shape::unmemoized_items(expressions) else {
         return Ok(());
     };
     if !items
@@ -216,12 +211,7 @@ pub(in super::super) fn count<C: PlanCatalog>(
     let Node::Projection { input, expressions } = projection else {
         return Ok(());
     };
-    let Projection::Expressions {
-        items,
-        memo_slots: 0,
-        ..
-    } = expressions
-    else {
+    let Some(items) = shape::unmemoized_items(expressions) else {
         return Ok(());
     };
     if !items.iter().all(|i| matches!(i, Item::Forward(_))) {
@@ -358,12 +348,7 @@ pub(in super::super) fn chain<C: PlanCatalog>(
     let Node::Projection { input, expressions } = &q.root else {
         return Ok(());
     };
-    let Projection::Expressions {
-        items,
-        memo_slots: 0,
-        ..
-    } = expressions
-    else {
+    let Some(items) = shape::unmemoized_items(expressions) else {
         return Ok(());
     };
     let Node::BindOuter { input } = input.as_ref() else {

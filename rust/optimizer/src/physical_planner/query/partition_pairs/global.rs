@@ -329,19 +329,16 @@ fn sources<T, I>(mut node: &Node<T, I>, x: usize, y: usize) -> Option<(&T, &T)> 
     while let Node::Filter { input, .. } = node {
         node = input
     }
-    let (node, swap) = match node {
-        Node::Projection {
-            input,
-            expressions: Projection::Expressions { items, memo_slots: 0, .. },
-        } if items.len() == x + y
+    let (node, swap) = match shape::projection(node) {
+        Some((input, items)) if items.len() == x + y
             && items
                 .iter()
                 .zip((y..y + x).chain(0..y))
                 .all(|(v, i)| matches!(v,ProjectionItem::Forward(s) if s.0==i)) =>
         {
-            (input.as_ref(), true)
+            (input, true)
         }
-        n => (n, false),
+        _ => (node, false),
     };
     let (l, r) = computed::chain::split(node)?;
     let l = shape::full_scan(l)?;

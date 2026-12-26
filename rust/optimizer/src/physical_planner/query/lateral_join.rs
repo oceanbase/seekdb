@@ -50,6 +50,13 @@ mod array;
 
 type Keys = (InputSlot, InputSlot);
 
+fn project<T, I>(input: Node<T, I>, items: Vec<Item>) -> Node<T, I> {
+    Node::Projection {
+        input: Box::new(input),
+        expressions: Projection::from_items(items, 0),
+    }
+}
+
 pub(super) fn equality<T, I>(condition: &JoinCondition<T, I>, width: usize) -> Option<Keys> {
     if !condition.on_probes.is_empty()
         || condition.left_nulls.is_some()
@@ -166,19 +173,8 @@ impl Shape {
             }
             _ => return None,
         };
-        let Node::Projection {
-            input,
-            expressions:
-                Projection::Expressions {
-                    items,
-                    memo_slots: 0,
-                    ..
-                },
-        } = &derived.root
-        else {
-            return None;
-        };
-        if !matches!(&**input,Node::BindOuter{input} if matches!(&**input,Node::Scan{..})) {
+        let (input, items) = shape::projection(&derived.root)?;
+        if !matches!(input,Node::BindOuter{input} if matches!(&**input,Node::Scan{..})) {
             return None;
         }
         let (head, local) = items.split_first()?;

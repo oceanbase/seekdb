@@ -139,22 +139,6 @@ fn parts<T, I>(n: &Node<T, I>) -> Option<(&Node<T, I>, &PhysicalPlan<T, I>, &Joi
     };
     plain(condition).then_some((outer, plan, condition))
 }
-pub(super) fn projection<T, I>(n: &Node<T, I>) -> Option<(&Node<T, I>, &[Item])> {
-    let Node::Projection {
-        input,
-        expressions:
-            Projection::Expressions {
-                items,
-                memo_slots: 0,
-                ..
-            },
-    } = n
-    else {
-        return None;
-    };
-    Some((input, items))
-}
-
 fn restriction<T, I>(node: &Node<T, I>, width: usize) -> Option<Arc<PhysicalExpr>> {
     let Node::Filter { input, predicates } = node else {
         return None;
@@ -172,9 +156,9 @@ fn restriction<T, I>(node: &Node<T, I>, width: usize) -> Option<Arc<PhysicalExpr
     if c.lateral || !unit::constant(unit) {
         return None;
     }
-    let (_, driver) = projection(unit)?;
+    let (_, driver) = shape::projection(unit)?;
     let offset = driver.len();
-    let (scan, items) = projection(&product.root)?;
+    let (scan, items) = shape::projection(&product.root)?;
     if !items.iter().all(|item| match item {
         Item::Constant(_) => true,
         Item::Forward(slot) => slot.0 < width,
@@ -210,7 +194,7 @@ fn restriction<T, I>(node: &Node<T, I>, width: usize) -> Option<Arc<PhysicalExpr
     {
         return None;
     }
-    let (bound, [Item::Forward(parameter)]) = projection(&lateral.root)? else {
+    let (bound, [Item::Forward(parameter)]) = shape::projection(&lateral.root)? else {
         return None;
     };
     let Node::BindOuter { input } = bound else {
