@@ -24,10 +24,11 @@ struct Child {
     filter: std::ops::Range<u32>,
 }
 
-#[derive(Default)]
 struct Entries {
     keys: Vec<u8>,
     children: Vec<Child>,
+    shared_len: usize,
+    heads: Vec<u64>,
 }
 
 pub(super) struct Directory {
@@ -36,18 +37,54 @@ pub(super) struct Directory {
     _charge: IndexCharge,
 }
 
+fn head(bytes: &[u8]) -> u64 {
+    let mut prefix = [0; 8];
+    let n = bytes.len().min(prefix.len());
+    prefix[..n].copy_from_slice(&bytes[..n]);
+    u64::from_be_bytes(prefix)
+}
+
 impl Entries {
+    // The decoder rejects empty or unsorted directories, so every key
+    // shares the common prefix of the first and last keys.
+    fn new(keys: Vec<u8>, children: Vec<Child>) -> Self {
+        let key = |child: &Child| &keys[child.key.start as usize..child.key.end as usize];
+        let first = key(&children[0]);
+        let last = key(children.last().unwrap());
+        let shared_len = first.iter().zip(last).take_while(|(a, b)| a == b).count();
+        let heads = children
+            .iter()
+            .map(|child| head(&key(child)[shared_len..]))
+            .collect();
+        Self {
+            keys,
+            children,
+            shared_len,
+            heads,
+        }
+    }
+
+    fn lower_bound(&self, key: &[u8]) -> usize {
+        let shared = &self.key(&self.children[0])[..self.shared_len];
+        let Some(rest) = key.strip_prefix(shared) else {
+            return if key < shared { 0 } else { self.children.len() };
+        };
+        // Big-endian heads preserve order, but truncation and zero padding
+        // can both produce ties. Only full keys can resolve these.
+        let target = head(rest);
+        let start = self.heads.partition_point(|&h| h < target);
+        if self.heads.get(start) != Some(&target) {
+            return start;
+        }
+        start + self.children[start..].partition_point(|child| self.key(child) < key)
+    }
+
     fn key(&self, child: &Child) -> &[u8] {
         &self.keys[child.key.start as usize..child.key.end as usize]
     }
 
-    fn read(
-        &self,
-        reader: &SpanReader,
-        lo: &[u8],
-        probe: Probe<'_>,
-    ) -> Result<Read> {
-        let first = self.children.partition_point(|child| self.key(child) < lo);
+    fn read(&self, reader: &SpanReader, lo: &[u8], probe: Probe<'_>) -> Result<Read> {
+        let first = self.lower_bound(lo);
         if first == self.children.len() {
             return Ok(Read::Done);
         }
@@ -120,11 +157,7 @@ pub(super) enum Read {
     Done,
 }
 
-pub(super) fn read(
-    item: &Entry<'_>,
-    lo: &[u8],
-    probe: Probe<'_>,
-) -> Result<Read> {
+pub(super) fn read(item: &Entry<'_>, lo: &[u8], probe: Probe<'_>) -> Result<Read> {
     if let Some(dir) = item.directory.get() {
         return dir.entries.read(&dir.reader, lo, probe);
     }
@@ -134,25 +167,28 @@ pub(super) fn read(
     let Some(suffix) = reader.read_suffix()? else {
         return Ok(Read::Whole);
     };
-    let mut entries = Entries::default();
+    let mut keys = Vec::new();
+    let mut children = Vec::new();
     macro_block::directory(
         &suffix,
         item.object.reference().length.get() as usize,
         |key, span, filter| {
-            let start = entries.keys.len() as u32;
-            entries.keys.extend_from_slice(key);
-            let end = entries.keys.len() as u32;
-            entries.keys.extend_from_slice(filter);
-            entries.children.push(Child {
+            let start = keys.len() as u32;
+            keys.extend_from_slice(key);
+            let end = keys.len() as u32;
+            keys.extend_from_slice(filter);
+            children.push(Child {
                 key: start..end,
-                filter: end..entries.keys.len() as u32,
+                filter: end..keys.len() as u32,
                 span,
             });
         },
     )?;
-    entries.children.shrink_to_fit();
-    entries.keys.shrink_to_fit();
+    children.shrink_to_fit();
+    keys.shrink_to_fit();
+    let entries = Entries::new(keys, children);
     let bytes = size_of::<Directory>()
+        + entries.heads.capacity() * size_of::<u64>()
         + entries.keys.capacity()
         + entries.children.capacity() * size_of::<Child>();
     // A failed reservation cannot make subsequent probes read the whole macroblock.
@@ -165,4 +201,57 @@ pub(super) fn read(
         }));
     }
     Ok(result)
+}
+
+#[test]
+fn directory_seek_matches_byte_order_across_equal_and_truncated_keys() {
+    let keys: &[&[u8]] = &[
+        b"prefix",
+        b"prefix\0",
+        b"prefix\0\0",
+        b"prefix\0\xff",
+        b"prefix\x01",
+        b"prefix12345678",
+        b"prefix12345678a",
+        b"prefix12345678a",
+        b"prefix12345678z",
+        b"prefix\xff",
+    ];
+    // Exercise different common prefix lengths, including the single-child case.
+    for start in 0..keys.len() {
+        for end in start + 1..=keys.len() {
+            let slice = &keys[start..end];
+            let mut bytes = Vec::new();
+            let mut children = Vec::new();
+            for &key in slice {
+                let offset = bytes.len() as u32;
+                bytes.extend_from_slice(key);
+                children.push(Child {
+                    key: offset..bytes.len() as u32,
+                    span: VerifiedSpan {
+                        offset,
+                        length: key.len() as u32,
+                        checksum: 0,
+                    },
+                    filter: 0..0,
+                });
+            }
+            let entries = Entries::new(bytes, children);
+            let probes: &[&[u8]] = &[
+                b"",
+                b"pref",
+                b"prefiy",
+                b"prefix\0\x01",
+                b"prefix1",
+                b"prefix12345678b",
+                b"prefix\xff\0",
+                b"prefiyz",
+                b"z",
+            ];
+            for &probe in keys.iter().chain(probes) {
+                let expected = slice.iter().take_while(|&&key| key < probe).count();
+                assert_eq!(entries.lower_bound(probe), expected);
+            }
+        }
+    }
 }
