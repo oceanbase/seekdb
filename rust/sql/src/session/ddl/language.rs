@@ -49,9 +49,18 @@ struct Routine {
     handler: crate::languages::Handler,
 }
 
+// block_function checked EXECUTE with exactly this role, catalog and
+// settings image. Never retain a resolver or a caller's Access.
+struct Entry {
+    oid: Oid,
+    generation: u64,
+    settings: variables::PlanSettings,
+    routine: Arc<Routine>,
+}
+
 #[derive(Default)]
 pub(in crate::session) struct StatementRoutines {
-    definitions: RefCell<Vec<(Oid, u64, Arc<Routine>)>>,
+    definitions: RefCell<Vec<Entry>>,
     interrupt_poll: physical_expr::InterruptPoll,
     frontend_probe: std::cell::OnceCell<Box<dyn Fn(std::time::Instant) -> bool + Send + Sync>>,
 }
@@ -63,32 +72,49 @@ impl Routine {
 }
 
 impl StatementRoutines {
-    fn resolve(
-        &self,
-        oid: Oid,
-        role: Oid,
-        generation: u64,
-        language: RoutineLanguage,
-        load: impl FnOnce() -> error::Result<Routine>,
-    ) -> error::Result<Arc<Routine>> {
-        for (id, version, routine) in self.definitions.borrow().iter() {
-            if *id == oid && *version == generation && routine.block.role == role
-                && routine.block.definition.language == language
-            {
-                return Ok(routine.clone());
-            }
-        }
-        let routine = Arc::new(load()?);
+    fn probe(&self, session: &Session) -> &(dyn Fn(std::time::Instant) -> bool + Sync) {
+        self.frontend_probe.get_or_init(|| Box::new(session.cancellation_probe())).as_ref()
+    }
+
+    fn lookup(
+        &self, oid: Oid, language: RoutineLanguage, generation: u64,
+        caller: &variables::SessionSettings,
+    ) -> Option<Arc<Routine>> {
+        self.definitions.borrow().iter().find(|entry| {
+            entry.oid == oid && entry.generation == generation
+                && entry.routine.block.definition.language == language
+                && entry.routine.block.role == Oid(caller.current_role())
+                && entry.settings.matches(caller)
+        }).map(|entry| entry.routine.clone())
+    }
+
+    fn remember(
+        &self, oid: Oid, generation: u64, caller: &variables::SessionSettings,
+        routine: &Arc<Routine>,
+    ) {
         if !routine.scoped() && !routine.block.definition.returns_set
-            && routine.block.source.len() <= 4096 && routine.block.role == role
+            && routine.block.source.len() <= 4096 && routine.block.role == Oid(caller.current_role())
         {
             let mut definitions = self.definitions.borrow_mut();
             if definitions.len() < 16 {
-                definitions.push((oid, generation, routine.clone()));
+                definitions.push(Entry {
+                    oid, generation, settings: caller.plan_settings(), routine: routine.clone(),
+                });
             }
         }
-        Ok(routine)
     }
+}
+
+// Borrowed for one invocation. Never store a resolver, execution services,
+// caller settings or a transaction in a statement routine.
+struct CallSite<'a> {
+    oid: Oid,
+    access: &'a Access<'a>,
+    owner: &'a engine::Transaction,
+    resolver: catalog::Resolver<'a, 'a>,
+    active: &'a variables::SessionSettings,
+    settings: &'a functions::AttemptSettings,
+    services: Option<&'a functions::Calls<'a>>,
 }
 
 struct Invocation<'a, 'tx> {
@@ -164,8 +190,22 @@ impl Session {
             let current = settings.borrow().clone();
             let caller = access.settings.map_or_else(|| self.execution_settings(), |(_, settings)| settings);
             let active = current.as_deref().unwrap_or(caller);
+            // Only an unmodified top-level caller can reuse authorization
+            // and search-path decisions from this statement's snapshot.
+            let routines = self.statement.as_ref().map(|s| &s.routines);
+            let cache = routines.filter(|_| {
+                set.is_none() && current.is_none() && polymorphic == Default::default()
+                    && self.routine_stack.borrow().is_empty() && self.worker.is_none()
+                    && self.temporary.get().is_none()
+            });
+            let bound = cache.and_then(|c| Some((c, access.snapshot.catalog_generation()?)));
+            let cached = bound.and_then(|(entries, generation)| {
+                entries.lookup(oid, language, generation, caller)
+            });
             let resolver = access.resolver_for(self.path_for(active))?;
-            let load = || -> error::Result<Routine> {
+            let routine = if let Some(routine) = cached {
+                routine
+            } else {
                 let name = resolver.function_scan_name(oid, false)?;
                 let mut block = resolver.block_function(oid)?;
                 if block.definition.language != language {
@@ -177,147 +217,153 @@ impl Session {
                         .specialize(polymorphic, |oid| resolver.function_type(oid))?;
                 }
                 let handler = self.instance.languages.handler(resolver, language)?;
-                Ok(Routine { name, block, signature, handler, types: Default::default() })
+                let routine = Arc::new(Routine {
+                    name, block, signature, handler, types: Default::default(),
+                });
+                if let Some((entries, generation)) = bound {
+                    entries.remember(oid, generation, caller, &routine);
+                }
+                routine
             };
-            // Only an unmodified top-level caller can reuse authorization
-            // and search-path decisions from this statement's snapshot.
-            let routines = self.statement.as_ref().map(|s| &s.routines);
-            let cache = routines.filter(|_| {
-                set.is_none() && current.is_none() && polymorphic == Default::default()
-                    && self.routine_stack.borrow().is_empty() && self.worker.is_none()
-                    && self.temporary.get().is_none()
+            let services = caller_services.filter(|_| {
+                cache.is_some() && !routine.scoped() && !routine.block.definition.returns_set
+                    && routine.block.role == Oid(caller.current_role())
             });
-            let routine = match cache.and_then(|c| Some((c, access.snapshot.catalog_generation()?))) {
-                Some((entries, generation)) => {
-                    resolver.require_execute(oid)?;
-                    entries.resolve(oid, Oid(caller.current_role()), generation, language, load)?
-                }
-                None => Arc::new(load()?),
-            };
-            let Routine { name, signature, block, handler, .. } = routine.as_ref();
-            let local;
-            let (schemas, user);
-            let parent = settings;
-            let scoped = routine.scoped();
-            let (settings, schema) = if scoped {
-                // Resolve declarations in the function's entry environment.
-                // SPI can change the active settings while the handler runs.
-                let initial = self.invocation_settings(access, block, active)?;
-                schemas = initial.search_path().to_vec();
-                user = initial.current_user().to_owned();
-                let path = self.path_for_user(&schemas, &user);
-                let schema = Schema::new(resolver.with_search_path(path));
-                local = RefCell::new(Some(Box::new(initial)));
-                (&local, schema)
-            } else {
-                (settings, Schema::new(resolver).with_names(&routine.types, active))
-            };
-            let role = block.role;
-            let def = &block.definition;
-            let types = &def.args;
-            let (outputs, bindings) = match &def.body {
-                query::FunctionBody::Block {
-                    outputs, bindings, ..
-                } if !def.result.is_composite() => (outputs.as_slice(), bindings.as_slice()),
-                _ => (&[][..], &[][..]),
-            };
-
-            let notice = |message| self.function_notice(message);
-            let ddl = self.ddl_as_role(owner, role)?.with_notice(&notice);
-            let mut notices = Notices::default();
-            // Use the statement's single rate-limited frontend probe on every row.
-            let local_probe;
-            let probe: &(dyn Fn(std::time::Instant) -> bool + Sync) = match routines {
-                Some(routines) => routines.frontend_probe
-                    .get_or_init(|| Box::new(self.cancellation_probe())).as_ref(),
-                None => {
-                    local_probe = self.cancellation_probe();
-                    &local_probe
-                }
-            };
-            // Restarting the poll counter would read the clock at every
-            // function entry. Keep the worker's stop interval local.
-            let local_poll = physical_expr::InterruptPoll::default();
-            let interrupt_poll = match routines {
-                Some(routines) if self.worker.is_none() => &routines.interrupt_poll,
-                _ => &local_poll,
-            };
-            let control = self.read_control(probe);
-            let scalar_control = control.execution();
-            // Only an ordinary top-level scalar can borrow the caller's SQL
-            // services. The control remains the one chosen for this call.
-            let local_calls = std::cell::OnceCell::new();
-            let expression_services = match caller_services {
-                Some(calls) if cache.is_some() && !scoped && !def.returns_set
-                    && role == Oid(caller.current_role()) =>
-                    statement::ExpressionServices::Borrowed(calls, &scalar_control),
-                _ => statement::ExpressionServices::Local(access, &local_calls),
-            };
-            let host = Invocation {
-                session: self,
-                expression_services,
-                expression_context: Default::default(),
-                routine: (!scoped && set.is_none() && !def.returns_set &&
-                    self.routine_stack.borrow().is_empty()).then_some((oid, role)),
-                saved_read: Default::default(),
-                expression_epoch: Default::default(),
-                casts: Default::default(),
-                interrupt_poll,
-                ddl: &ddl,
-                run: spi::Run {
-                    control,
-                    settings,
-                },
-                pending: RefCell::new(pending),
-                notices: RefCell::new(&mut notices),
-                transitions: Vec::new(),
-                caller_snapshot: (def.volatility != Volatility::Volatile).then_some(&access.snapshot),
-            };
-            let _entry = self.enter_language(handler, signature.clone());
-            let reuse = self.wasm_instance.as_ref().and_then(|slot| {
-                if scoped || set.is_some() || def.returns_set || self.routine_stack.borrow().len() != 1 {
-                    slot.clear();
-                    None
-                } else {
-                    Some((slot, role))
-                }
-            });
-            let result = self.with_execution_role(owner, role, || handler.call(
-                host.budget(),
-                &host,
-                sql_spi::Invocation::Function(
-                    Call {
-                        oid,
-                        signature,
-                        types: &schema,
-                        arguments: args,
-                        definition: Definition {
-                            name,
-                            source: block.source.as_bytes(),
-                            names: &block.names,
-                            args: types,
-                            result: &def.result,
-                            returns_set: def.returns_set,
-                            outputs,
-                            bindings,
-                        },
-                    },
-                    set,
-                ),
-                reuse,
-            ));
-            self.notices.borrow_mut().extend(notices.0);
-            let result = result?;
-            if scoped {
-                let mut updated = settings.take().ok_or_else(sql_error::invalid_row)?;
-                updated.exit_function();
-                parent.replace(Some(updated));
-            }
-            match result {
-                sql_spi::Returned::Value(value) => Ok(value),
-                sql_spi::Returned::Trigger(_) => Err(sql_error::invalid_row()),
-            }
+            let site = CallSite { oid, access, owner, resolver, active, settings, services };
+            self.run_handler(&routine, site, args, set, pending)
         })
+    }
+
+    fn run_handler(
+        &self,
+        routine: &Routine,
+        site: CallSite<'_>,
+        args: &[ScalarValue],
+        set: Option<Set<'_>>,
+        pending: Option<&mut DeferredChecks>,
+    ) -> error::Result<ScalarValue> {
+        let CallSite { oid, access, owner, resolver, active, settings, services } = site;
+        let Routine { name, signature, block, handler, .. } = routine;
+        let routines = self.statement.as_ref().map(|s| &s.routines);
+        let local;
+        let (schemas, user);
+        let parent = settings;
+        let scoped = routine.scoped();
+        let (settings, schema) = if scoped {
+            // Resolve declarations in the function's entry environment.
+            // SPI can change the active settings while the handler runs.
+            let initial = self.invocation_settings(access, block, active)?;
+            schemas = initial.search_path().to_vec();
+            user = initial.current_user().to_owned();
+            let path = self.path_for_user(&schemas, &user);
+            let schema = Schema::new(resolver.with_search_path(path));
+            local = RefCell::new(Some(Box::new(initial)));
+            (&local, schema)
+        } else {
+            (settings, Schema::new(resolver).with_names(&routine.types, active))
+        };
+        let role = block.role;
+        let def = &block.definition;
+        let types = &def.args;
+        let (outputs, bindings) = match &def.body {
+            query::FunctionBody::Block {
+                outputs, bindings, ..
+            } if !def.result.is_composite() => (outputs.as_slice(), bindings.as_slice()),
+            _ => (&[][..], &[][..]),
+        };
+
+        let notice = |message| self.function_notice(message);
+        let ddl = self.ddl_as_role(owner, role)?.with_notice(&notice);
+        let mut notices = Notices::default();
+        // Use the statement's single rate-limited frontend probe on every row.
+        let local_probe;
+        let probe: &(dyn Fn(std::time::Instant) -> bool + Sync) = match routines {
+            Some(routines) => routines.probe(self),
+            None => {
+                local_probe = self.cancellation_probe();
+                &local_probe
+            }
+        };
+        // Restarting the poll counter would read the clock at every
+        // function entry. Keep the worker's stop interval local.
+        let local_poll = physical_expr::InterruptPoll::default();
+        let interrupt_poll = match routines {
+            Some(routines) if self.worker.is_none() => &routines.interrupt_poll,
+            _ => &local_poll,
+        };
+        let control = self.read_control(probe);
+        let scalar_control = control.execution();
+        // Only an ordinary top-level scalar can borrow the caller's SQL
+        // services. The control remains the one chosen for this call.
+        let local_calls = std::cell::OnceCell::new();
+        let expression_services = match services {
+            Some(calls) => statement::ExpressionServices::Borrowed(calls, &scalar_control),
+            None => statement::ExpressionServices::Local(access, &local_calls),
+        };
+        let host = Invocation {
+            session: self,
+            expression_services,
+            expression_context: Default::default(),
+            routine: (!scoped && set.is_none() && !def.returns_set &&
+                self.routine_stack.borrow().is_empty()).then_some((oid, role)),
+            saved_read: Default::default(),
+            expression_epoch: Default::default(),
+            casts: Default::default(),
+            interrupt_poll,
+            ddl: &ddl,
+            run: spi::Run {
+                control,
+                settings,
+            },
+            pending: RefCell::new(pending),
+            notices: RefCell::new(&mut notices),
+            transitions: Vec::new(),
+            caller_snapshot: (def.volatility != Volatility::Volatile).then_some(&access.snapshot),
+        };
+        let _entry = self.enter_language(handler, signature.clone());
+        let reuse = self.wasm_instance.as_ref().and_then(|slot| {
+            if scoped || set.is_some() || def.returns_set || self.routine_stack.borrow().len() != 1 {
+                slot.clear();
+                None
+            } else {
+                Some((slot, role))
+            }
+        });
+        let result = self.with_execution_role(owner, role, || handler.call(
+            host.budget(),
+            &host,
+            sql_spi::Invocation::Function(
+                Call {
+                    oid,
+                    signature,
+                    types: &schema,
+                    arguments: args,
+                    definition: Definition {
+                        name,
+                        source: block.source.as_bytes(),
+                        names: &block.names,
+                        args: types,
+                        result: &def.result,
+                        returns_set: def.returns_set,
+                        outputs,
+                        bindings,
+                    },
+                },
+                set,
+            ),
+            reuse,
+        ));
+        self.notices.borrow_mut().extend(notices.0);
+        let result = result?;
+        if scoped {
+            let mut updated = settings.take().ok_or_else(sql_error::invalid_row)?;
+            updated.exit_function();
+            parent.replace(Some(updated));
+        }
+        match result {
+            sql_spi::Returned::Value(value) => Ok(value),
+            sql_spi::Returned::Trigger(_) => Err(sql_error::invalid_row()),
+        }
     }
 
     pub(super) fn run_inline(
