@@ -549,23 +549,39 @@ impl BlockObject {
         Ok((len != 0).then_some(suffix))
     }
 
-    pub fn read_span(&self, span: &VerifiedSpan) -> Result<Vec<u8>, BlockError> {
-        if self.deferred_end != 0
-            || self.hold.members().len() != 1
-            || span.length == 0
-            || u64::from(span.offset) + u64::from(span.length) > self.length.get()
-        {
-            return Err(BlockError::InvalidHeader);
+    /// Adjacent children share one aligned read. Only expose each child after
+    /// checking its own checksum, and keep slices within the lifetime of the I/O buffer.
+    pub(crate) fn visit_spans<'a, E: From<BlockError>>(
+        &self,
+        spans: impl Iterator<Item = &'a VerifiedSpan> + Clone,
+        mut visit: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let first = spans.clone().next().ok_or(BlockError::InvalidHeader)?;
+        if self.deferred_end != 0 || self.hold.members().len() != 1 {
+            return Err(BlockError::InvalidHeader.into());
         }
-        let start = HEADER + span.offset as usize;
-        let end = start + span.length as usize;
+        let mut end = first.offset;
+        for span in spans.clone() {
+            if span.offset != end || span.length == 0 {
+                return Err(BlockError::InvalidHeader.into());
+            }
+            end = end.checked_add(span.length).ok_or(BlockError::InvalidHeader)?;
+        }
+        if u64::from(end) > self.length.get() {
+            return Err(BlockError::InvalidHeader.into());
+        }
+        let start = HEADER + first.offset as usize;
         let aligned = start / HEADER_PAGE_SIZE * HEADER_PAGE_SIZE;
-        let buf = self.read_pages(aligned, end.next_multiple_of(HEADER_PAGE_SIZE))?;
-        let data = &buf.as_slice()[start - aligned..end - aligned];
-        if VerifiedSpan::checksum(data) != span.checksum {
-            return Err(BlockError::ChecksumMismatch);
+        let buf = self.read_pages(aligned, (HEADER + end as usize).next_multiple_of(HEADER_PAGE_SIZE))?;
+        for span in spans {
+            let offset = HEADER + span.offset as usize - aligned;
+            let data = &buf.as_slice()[offset..offset + span.length as usize];
+            if VerifiedSpan::checksum(data) != span.checksum {
+                return Err(BlockError::ChecksumMismatch.into());
+            }
+            visit(data)?;
         }
-        Ok(data.to_vec())
+        Ok(())
     }
 }
 

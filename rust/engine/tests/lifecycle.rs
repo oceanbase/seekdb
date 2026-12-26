@@ -329,6 +329,74 @@ fn durable_snapshot_keeps_a_retired_tablet_readable_until_release() {
 }
 
 #[test]
+fn bounded_reads_preserve_snapshot_versions_and_range_edges_after_reopen() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    // Incompressible values keep the short ranges inside a large macroblock
+    // while forcing both the range and the history of one key across children.
+    let mut seed = 253u64;
+    let values: Vec<[u8; 128]> = (0..1024).map(|_| {
+        std::array::from_fn(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as u8
+        })
+    }).collect();
+    let keys: Vec<_> = (0u32..1024).map(u32::to_be_bytes).collect();
+    let tx = begin(&db);
+    let batch: Vec<_> = keys.iter().zip(&values).map(|(k, v)| Mutation::put(k, v)).collect();
+    write(&db, &tx, id, &batch);
+    db.commit(&tx).unwrap();
+    drop(tx);
+    let tag = NonZeroU64::new(77).unwrap();
+    for (i, value) in values.iter().take(96).enumerate() {
+        let version = put(&db, id, value);
+        if i == 37 {
+            let tx = begin(&db);
+            test_support::hold_snapshot(&db, &tx, tag, version);
+            db.commit(&tx).unwrap();
+        }
+    }
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let db = open(dir.path(), false);
+    let held = test_support::held_snapshot(&db, tag).unwrap();
+    assert_eq!(read(&db, id, &held).unwrap(), values[37]);
+    assert_eq!(latest(&db, id).unwrap(), values[95]);
+    let reader = db.read(id, &held, None).unwrap();
+    let result = reader.get_many(&[&keys[34], b"k\0", &keys[1010]]).unwrap();
+    assert_eq!(&*result[0].as_ref().unwrap().value, values[34]);
+    assert!(result[1].is_none());
+    assert_eq!(&*result[2].as_ref().unwrap().value, values[1010]);
+    for (lo, hi) in [(31, 95), (339, 600), (4, 1000)] {
+        for reverse in [false, true] {
+            let before = engine::thread_block_reads();
+            let mut rows = reader.scan(ScanRange {
+                lower: Bound::Excluded(&keys[lo]),
+                upper: Bound::Included(&keys[hi]),
+                reverse,
+                limit: usize::MAX,
+            }).unwrap();
+            for i in 0..hi - lo {
+                let j = if reverse { hi - i } else { lo + 1 + i };
+                let (key, row) = rows.next().unwrap().unwrap();
+                assert_eq!(key, keys[j]);
+                assert_eq!(&*row.value, values[j]);
+            }
+            assert!(rows.next().is_none());
+            if lo == 31 {
+                let pages = engine::thread_block_reads() - before;
+                assert!((1..8).contains(&pages), "short scan read {pages} pages");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_late_merge_preserves_newer_writes_deletions_and_old_readers() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);

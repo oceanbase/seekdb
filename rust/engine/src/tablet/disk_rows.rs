@@ -24,7 +24,32 @@ pub(crate) struct CommittedRows {
     reverse: bool,
 }
 
+fn projection(include_values: bool, columns: Option<Arc<[u32]>>) -> storage::sstable::Projection {
+    use storage::sstable::Projection;
+    if include_values { columns.map_or(Projection::All, Projection::Columns) } else { Projection::Keys }
+}
+
 impl TabletView {
+    pub(super) fn point_row(
+        &self, key: &[u8], upper: u64, include_values: bool, columns: Option<Arc<[u32]>>,
+    ) -> Result<Option<PhysicalRow>, Error> {
+        let range = super::point_range(self.tablet, key, upper);
+        if self.tables.iter().any(|table| table.needs_sequence_merge()) {
+            return self.project_disk_rows(range, false, None, None, include_values, columns)
+                .next().transpose();
+        }
+        // Versions descend within one key. Keep the newest candidate across
+        // all tables, including tombstones, without buffering a scan per table.
+        let projection = projection(include_values, columns);
+        let mut best: Option<PhysicalRow> = None;
+        for table in &self.tables {
+            let row = table.first_row(range.clone(), projection.clone()).map_err(Error::sstable)?;
+            if let Some(row) = row.filter(|row| best.as_ref().is_none_or(|prior| row.version > prior.version)) {
+                best = Some(row);
+            }
+        }
+        Ok(best)
+    }
 
     pub(crate) fn disk_rows(&self, range: crate::kv::Range, reverse: bool) -> Rows {
         self.project_disk_rows(range, reverse, None, None, true, None)
@@ -39,11 +64,7 @@ impl TabletView {
         include_values: bool,
         columns: Option<Arc<[u32]>>,
     ) -> Rows {
-        let projection = if include_values {
-            columns.map_or(storage::sstable::Projection::All, storage::sstable::Projection::Columns)
-        } else {
-            storage::sstable::Projection::Keys
-        };
+        let projection = projection(include_values, columns);
         if self.tables.iter().any(|table| table.needs_sequence_merge()) {
             let mut raw = range.clone();
             if let Bound::Included(start) | Bound::Excluded(start) = &range.start {

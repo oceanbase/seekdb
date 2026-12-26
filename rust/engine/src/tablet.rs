@@ -627,8 +627,7 @@ impl TabletRead {
         }
         if !self.physical.tables.iter().any(|table| table.has_pending()) {
             if upper == 0 { return Ok(None); }
-            return self.physical.project_disk_rows(point_range(self.physical.tablet, key, upper), false, None, None, include_values, self.columns.clone())
-                .next().transpose();
+            return self.physical.point_row(key, upper, include_values, self.columns.clone());
         }
         let range = self.physical.key_range(Bound::Included(key), Bound::Included(key));
         self.physical.project_disk_rows(range, false, Some(&self.overlay), None, include_values, self.columns.clone()).find(|row| {
@@ -1314,7 +1313,7 @@ impl TabletView {
         if upper == 0 {
             return Ok(None);
         }
-        self.disk_rows(point_range(self.tablet, key, upper), false).next().transpose()
+        self.point_row(key, upper, true, None)
     }
 
     fn check_history(&self, version: u64) -> Result<(), Error> {

@@ -39,25 +39,51 @@ impl Entries {
         &self.keys[child.key.start as usize..child.key.end as usize]
     }
 
-    fn read(&self, item: &Entry<'_>, lo: &[u8], hi: &[u8]) -> Result<Option<Vec<u8>>> {
-        let i = self.children.partition_point(|child| self.key(child) < lo);
-        let Some(child) = self.children.get(i) else {
-            return Ok(None);
-        };
-        // Equality can continue into the next child for a repeated physical key.
-        if hi >= self.key(child) {
-            return Ok(None);
+    fn visit(
+        &self,
+        item: &Entry<'_>,
+        lo: &[u8],
+        probe: Probe<'_>,
+        visit: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<bool> {
+        let first = self.children.partition_point(|child| self.key(child) < lo);
+        if first == self.children.len() {
+            return Ok(true);
         }
-        Ok(Some(item.object.read_span(&child.span)?))
+        let end = match probe {
+            Probe::First => first + 1,
+            // Include the following child when a repeated physical key spans a fence.
+            Probe::Through(hi) => {
+                let last = self.children.partition_point(|child| self.key(child) <= hi);
+                (last + 1).min(self.children.len())
+            }
+        };
+        if first == 0 && end == self.children.len() {
+            return Ok(false);
+        }
+        let spans = self.children[first..end].iter().map(|child| &child.span);
+        item.object.visit_spans(spans, visit)?;
+        Ok(true)
     }
 }
 
-pub(super) fn read(item: &Entry<'_>, lo: &[u8], hi: &[u8]) -> Result<Option<Vec<u8>>> {
+pub(super) enum Probe<'a> {
+    First,
+    Through(&'a [u8]),
+}
+
+/// False requests the regular whole-block path. No child has been visited in that case.
+pub(super) fn visit(
+    item: &Entry<'_>,
+    lo: &[u8],
+    probe: Probe<'_>,
+    visit: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<bool> {
     if let Some(dir) = item.directory.get() {
-        return dir.entries.read(item, lo, hi);
+        return dir.entries.visit(item, lo, probe, visit);
     }
     let Some(suffix) = item.object.read_suffix()? else {
-        return Ok(None);
+        return Ok(false);
     };
     let mut entries = Entries::default();
     macro_block::directory(
@@ -77,7 +103,7 @@ pub(super) fn read(item: &Entry<'_>, lo: &[u8], hi: &[u8]) -> Result<Option<Vec<
     let bytes =
         size_of::<Directory>() + entries.keys.capacity() + entries.children.capacity() * size_of::<Child>();
     // A failed reservation cannot make subsequent probes read the whole macroblock.
-    let result = entries.read(item, lo, hi)?;
+    let result = entries.visit(item, lo, probe, visit)?;
     if let Some(charge) = item.object.charge_index(bytes, INDEX_BUDGET) {
         let _ = item.directory.set(Box::new(Directory {
             entries,

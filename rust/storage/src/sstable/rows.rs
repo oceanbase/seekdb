@@ -325,12 +325,19 @@ enum ReadSelection {
     Framed(Arc<[u32]>),
 }
 
+#[derive(PartialEq)]
+enum Traversal {
+    Forward,
+    Reverse,
+    First,
+}
+
 struct RowCursor {
     bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
     blocks: Option<std::ops::Range<usize>>,
     window: Option<crate::sstable::index::Window>,
     rows: std::vec::IntoIter<StoredRow>,
-    reverse: bool,
+    traversal: Traversal,
     selection: ReadSelection,
     pending_only: bool,
     failed: bool,
@@ -340,6 +347,25 @@ impl Sstable {
     /// Scan physical versions over encoded composite keys (key ascending, version descending).
     pub fn rows(&self, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> Rows<&Self> {
         Rows::new(self, bounds, reverse, Projection::All)
+    }
+
+    /// With an inclusive lower bound, the first fence at or above it must
+    /// contain the first candidate. A later child cannot improve that result.
+    pub fn first_row(
+        &self,
+        bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>,
+        projection: Projection,
+    ) -> Result<Option<PhysicalRow>> {
+        let mut rows = Rows::new(self, bounds, false, projection);
+        let cursor = &mut rows.0.cursor;
+        if let Bound::Included(lo) = &cursor.bounds.0 {
+            let Some(index) = self.macros.seek(lo, &mut cursor.window)? else {
+                return Ok(None);
+            };
+            cursor.traversal = Traversal::First;
+            cursor.blocks = Some(index..index + 1);
+        }
+        rows.next().transpose()
     }
 
     pub fn version_rows(&self, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> VersionRows<&Self> {
@@ -399,7 +425,7 @@ impl RowCursor {
             blocks: None,
             window: None,
             rows: Vec::new().into_iter(),
-            reverse,
+            traversal: if reverse { Traversal::Reverse } else { Traversal::Forward },
             selection,
             pending_only: false,
             failed: false,
@@ -409,7 +435,7 @@ impl RowCursor {
     fn load(
         &self,
         table: &Sstable,
-        macro_end: &[u8],
+        boundary: bool,
         item: &crate::sstable::index::Entry<'_>,
     ) -> Result<Vec<StoredRow>> {
         let owner = row_namespace(table.tablet);
@@ -424,18 +450,20 @@ impl RowCursor {
             _ => None,
         };
         let mut scratch = Vec::new();
+        // Interior macroblocks need every child. Only consult the directory on
+        // the two edges, even for a reverse scan spanning many macroblocks.
         let narrow = match bounds {
             (Bound::Included(lo) | Bound::Excluded(lo), Bound::Included(hi) | Bound::Excluded(hi))
-                if lo <= hi && hi < macro_end && table.inline.is_none() =>
-            {
-                Some((lo, hi))
-            }
+                if boundary && lo <= hi && table.inline.is_none() => Some((lo, hi)),
             _ => None,
         };
         if let Some((lo, hi)) = narrow {
-            if let Some(data) = crate::sstable::directory::read(item, lo, hi)? {
-                let micro = crate::sstable::Micro::open(&data, &mut scratch, columns, bounds)?;
-                self.collect_rows(table, &micro, columns, &bounds, &owner, &mut rows)?;
+            use super::directory::{self, Probe};
+            let probe = if self.traversal == Traversal::First { Probe::First } else { Probe::Through(hi) };
+            if directory::visit(item, lo, probe, |data| {
+                let micro = crate::sstable::Micro::open(data, &mut scratch, columns, bounds)?;
+                self.collect_rows(table, &micro, columns, &bounds, &owner, &mut rows)
+            })? {
                 return Ok(rows);
             }
         }
@@ -447,6 +475,7 @@ impl RowCursor {
             Bound::Included(key) | Bound::Excluded(key) => block.lower_bound(key)?.unwrap_or(count),
         };
         let end = match bounds.1 {
+            _ if self.traversal == Traversal::First => (first + 1).min(count),
             Bound::Unbounded => count,
             Bound::Included(key) | Bound::Excluded(key) => block.lower_bound(key)?.map_or(count, |i| i + 1),
         };
@@ -520,13 +549,14 @@ impl RowCursor {
                 deleted,
                 payload,
             });
+            if self.traversal == Traversal::First { break; }
         }
         Ok(())
     }
 
     fn advance(&mut self, table: &Sstable) -> Result<Option<StoredRow>> {
         loop {
-            let row = if self.reverse {
+            let row = if self.traversal == Traversal::Reverse {
                 self.rows.next_back()
             } else {
                 self.rows.next()
@@ -534,11 +564,12 @@ impl RowCursor {
             if let Some(row) = row {
                 return Ok(Some(row));
             }
-            if self.blocks.is_none() {
+            let initial = self.blocks.is_none();
+            if initial {
                 self.blocks = Some(table.block_range(&self.bounds.0, &self.bounds.1, &mut self.window)?);
             }
             let blocks = self.blocks.as_mut().unwrap();
-            let block = if self.reverse {
+            let block = if self.traversal == Traversal::Reverse {
                 blocks.next_back()
             } else {
                 blocks.next()
@@ -546,10 +577,11 @@ impl RowCursor {
             let Some(block) = block else {
                 return Ok(None);
             };
+            let boundary = initial || blocks.start == blocks.end;
             let mut pin = self.window.take();
-            let (end, entry) = table.macros.entry(block, &mut pin)?;
+            let (_, entry) = table.macros.entry(block, &mut pin)?;
             if !self.pending_only || entry.single_through == u64::MAX {
-                self.rows = self.load(table, end, &entry)?.into_iter();
+                self.rows = self.load(table, boundary, &entry)?.into_iter();
             }
             self.window = pin;
         }
