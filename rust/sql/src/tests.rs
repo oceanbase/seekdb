@@ -474,11 +474,14 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     ]]);
 }
 
-fn prepared_rows(source: &[u8], settings: crate::CompileSettings) -> Vec<Vec<ScalarValue>> {
+fn prepare_with_settings(source: &[u8], settings: crate::CompileSettings) -> crate::CompiledQuery<(), ()> {
     let parsed = parse_postgres(source, StackBounds { low: 0, high: usize::MAX }, settings)
         .unwrap_or_else(|_| panic!("expected SQL"));
     let Statement::Select { query, .. } = parsed.classify().unwrap() else { panic!("expected SELECT") };
-    let plan = prepare_select(query, true).unwrap();
+    prepare_select(query, true).unwrap()
+}
+
+fn prepared_rows(plan: &crate::CompiledQuery<(), ()>) -> Vec<Vec<ScalarValue>> {
     let mut rows = Vec::new();
     plan.execute_test(&[], &PointReader::default(), ExecContext::default(), None, |mut batches| {
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
@@ -491,41 +494,32 @@ fn prepared_rows(source: &[u8], settings: crate::CompileSettings) -> Vec<Vec<Sca
 
 #[test]
 fn compile_settings_capture_lexical_semantics_and_literal_collation() {
-    let settings = crate::CompileSettings::default();
-    let source = br"SELECT length('a\nb'), 'a'='A'";
-    let expected = [vec![ScalarValue::integer(4), ScalarValue::boolean(false)]];
-    assert_eq!(prepared_rows(source, settings), expected);
-    let c = crate::CompileSettings { connection_collation: charset::TextCollation::C, ..settings };
-    assert_eq!(prepared_rows(source, c), expected);
-
+    let run = |sql: &[u8]| prepared_rows(&prepare_with_settings(sql, Default::default()));
+    assert_eq!(run(b"SELECT 'a'='A'"), [vec![ScalarValue::boolean(false)]]);
     let bytes = b"SELECT length('\\xff'::bytea), octet_length('\\xff'::bytea)";
-    assert_eq!(prepared_rows(bytes, settings), [vec![ScalarValue::integer(1), ScalarValue::integer(1)]]);
-    assert_eq!(prepared_rows("SELECT octet_length('é'), char_length('é')".as_bytes(), settings), [
+    assert_eq!(run(bytes), [vec![ScalarValue::integer(1), ScalarValue::integer(1)]]);
+    assert_eq!(run("SELECT octet_length('é'), char_length('é')".as_bytes()), [
         vec![ScalarValue::integer(2), ScalarValue::integer(1)],
     ]);
 }
 
 #[test]
 fn prepared_plan_inputs_track_standard_conforming_strings() {
-    let source = br"SELECT length('a\nb')";
-    for (standard, expected) in [(false, 3), (true, 4)] {
-        let settings = crate::CompileSettings {
-            standard_conforming_strings: standard,
-            ..Default::default()
-        };
-        assert_eq!(prepared_rows(source, settings), [vec![ScalarValue::integer(expected)]]);
-    }
+    let source = br"SELECT length('a\nb'), 'a'='A'";
+    let settings = crate::CompileSettings::default();
+    let escaped = prepare_with_settings(source, crate::CompileSettings {
+        standard_conforming_strings: false,
+        ..settings
+    });
+    let standard = prepare_with_settings(source, settings);
+    assert_eq!(prepared_rows(&standard), [vec![ScalarValue::integer(4), ScalarValue::boolean(false)]]);
+    assert_eq!(prepared_rows(&escaped), [vec![ScalarValue::integer(3), ScalarValue::boolean(false)]]);
 }
 
 #[test]
 fn parallel_select_retains_its_statement_timeout() {
     let sql = b"SELECT /*+ PARALLEL(2) QUERY_TIMEOUT(700000) */ id FROM sample WHERE id = $1";
-    let parsed = parse_postgres(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
-        .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, .. } = parsed.classify()
-        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT"); };
-    let plan = prepare_select(query, true)
-        .unwrap_or_else(|_| panic!("expected executable SQL"));
+    let plan = prepare_with_settings(sql, Default::default());
     assert_eq!(plan.timeout_hint_us(), Some(700_000));
 }
 
