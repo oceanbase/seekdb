@@ -26,47 +26,50 @@ pub(super) struct Bound<'a> {
 
 impl Bound<'_> {
     #[inline]
-    fn evaluate(&self, frame: &[Datum]) -> error::Result<Option<Evaluated>> {
-        let value = self.plan.try_evaluate_with(&|index| {
+    fn evaluate(&self, frame: &[Datum]) -> error::Result<Option<ScalarValue>> {
+        self.plan.try_evaluate_with(&|index| {
             static NULL: ScalarValue = ScalarValue::NULL;
             match frame.get(index)? {
                 Datum::Null => Some(&NULL),
                 Datum::Scalar(_, value) => Some(value),
                 _ => None,
             }
-        })?;
-        Ok(value.map(|value| self.result(value)))
+        })
     }
 
     #[inline]
-    fn result(&self, value: ScalarValue) -> Evaluated {
+    fn result(&self, value: ScalarValue) -> Evaluated<ScalarValue> {
         Evaluated {
             ty: self.result_type,
-            value: Datum::from_scalar(self.result_type, value),
+            value,
             parameterized: self.parameterized,
         }
     }
 }
 
 impl Execution<'_> {
-    #[inline]
-    pub(super) fn query_expression(
+    /// Only scalar SQL sites have bindings. Invalidation precedes
+    /// evaluation. A reported SQL error must never retry the expression.
+    #[inline(always)]
+    pub(super) fn try_scalar(
         &mut self,
         expr: &Expression,
-        scope: Scope,
-    ) -> error::Result<Evaluated> {
-        if let Some(Some(bound)) = self.frame.expressions.get(expr.site) {
-            if let Some(result) = bound.evaluate(&self.frame.slots)? {
-                return Ok(result);
+    ) -> error::Result<Option<Evaluated<ScalarValue>>> {
+        let Some(Some(bound)) = self.frame.expressions.get(expr.site) else {
+            return Ok(None);
+        };
+        match bound.evaluate(&self.frame.slots)
+            .map_err(|error| self.expression_error(expr, error))?
+        {
+            Some(value) => Ok(Some(bound.result(value))),
+            None => {
+                self.frame.expressions[expr.site] = None;
+                Ok(None)
             }
-            // Invalidation is reported before SQL executes. An execution
-            // error above is propagated, never retried.
-            self.frame.expressions[expr.site] = None;
         }
-        self.prepare_expression(expr, scope)
     }
 
-    fn prepare_expression(
+    pub(super) fn prepare_expression(
         &mut self,
         expr: &Expression,
         scope: Scope,
@@ -100,7 +103,7 @@ impl Execution<'_> {
                     parameterized: plan.parameterized(),
                     plan,
                 };
-                let result = bound.result(value);
+                let result = bound.result(value).into_datum();
                 if self.frame.expressions.is_empty() {
                     self.frame.expressions.resize_with(self.frame.program.expression_count, || None);
                 }

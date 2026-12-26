@@ -197,10 +197,21 @@ impl Datum {
     }
 }
 
-struct Evaluated {
+struct Evaluated<T = Datum> {
     ty: Oid,
-    value: Datum,
+    value: T,
     parameterized: bool,
+}
+
+impl Evaluated<ScalarValue> {
+    #[inline]
+    fn into_datum(self) -> Evaluated {
+        Evaluated {
+            ty: self.ty,
+            value: Datum::from_scalar(self.ty, self.value),
+            parameterized: self.parameterized,
+        }
+    }
 }
 
 pub(super) struct Execution<'a> {
@@ -389,8 +400,8 @@ impl Execution<'_> {
                 self.frame.statement_offset = Some(stmt.offset);
             }
             let result = match &stmt.action {
-                Action::Assign { slot, path, value } => {
-                    self.assign_expression(*slot, path.as_deref(), value, stmt.scope)
+                Action::Assign { slot, path, value, identity } => {
+                    self.assign_expression(*slot, *identity, path.as_deref(), value, stmt.scope)
                         .map_err(|error| self.context(error, stmt, stmt.action.label()))?;
                     continue;
                 }
@@ -455,11 +466,19 @@ impl Execution<'_> {
         expr: &Expression,
         scope: Scope,
     ) -> error::Result<bool> {
-        let value = match self.evaluate(expr, scope)? {
-            Datum::Null => return Ok(false),
-            Datum::Scalar(Oid::BOOL, value) => value,
-            other => other.cast(self.host.types(), Oid::BOOL)?.scalar()?,
+        let datum = match self.try_scalar(expr)? {
+            Some(scalar) if scalar.ty == Oid::BOOL => return Self::is_true(&scalar.value),
+            Some(scalar) => scalar.into_datum().value,
+            None => self.evaluate_unbound(expr, scope)?.value,
         };
+        match datum {
+            Datum::Null => Ok(false),
+            Datum::Scalar(Oid::BOOL, value) => Self::is_true(&value),
+            other => Self::is_true(&other.cast(self.host.types(), Oid::BOOL)?.scalar()?),
+        }
+    }
+
+    fn is_true(value: &ScalarValue) -> error::Result<bool> {
         Ok(value.as_i64().map_err(|_| sql_error::invalid_row())? == Some(1))
     }
 
@@ -482,6 +501,14 @@ impl Execution<'_> {
 
     #[inline]
     fn evaluate_typed(&mut self, expr: &Expression, scope: Scope) -> error::Result<Evaluated> {
+        match self.try_scalar(expr)? {
+            Some(scalar) => Ok(scalar.into_datum()),
+            None => self.evaluate_unbound(expr, scope),
+        }
+    }
+
+    #[inline(always)]
+    fn evaluate_unbound(&mut self, expr: &Expression, scope: Scope) -> error::Result<Evaluated> {
         match &expr.variable {
             Some((slot, None)) => Ok(Evaluated {
                 ty: self.frame.program.namespace.types[*slot],
@@ -489,7 +516,7 @@ impl Execution<'_> {
                 parameterized: true,
             }),
             Some((slot, Some(field))) => self.evaluate_field(expr, *slot, field),
-            None => self.query_expression(expr, scope)
+            None => self.prepare_expression(expr, scope)
                 .map_err(|error| self.expression_error(expr, error)),
         }
     }
@@ -768,9 +795,11 @@ impl Execution<'_> {
         self.assign_row(into, row, count != 0)
     }
 
+    #[inline(never)]
     fn assign_expression(
         &mut self,
         slot: usize,
+        identity: Option<Oid>,
         path: Option<&super::compile::AssignmentPath>,
         expr: &Expression,
         scope: Scope,
@@ -778,11 +807,33 @@ impl Execution<'_> {
         let (value, prefix) = match path {
             Some(key) => (self.assign_part(slot, key, expr, scope)?, None),
             None => {
-                let result = self.evaluate_typed(expr, scope)?;
+                if let Some((source, None)) = expr.variable {
+                    let value = &self.frame.slots[source];
+                    if matches!(value, Datum::Scalar(ty, _) if Some(*ty) == identity) {
+                        return self.frame.store(slot, value.clone());
+                    }
+                }
+                let result = match self.try_scalar(expr)? {
+                    Some(scalar) if identity == Some(scalar.ty) => {
+                        return self.frame.store(slot, scalar.into_datum().value);
+                    }
+                    Some(scalar) => scalar.into_datum(),
+                    None => self.evaluate_unbound(expr, scope)?,
+                };
                 let prefix = expr.assignment.as_deref().filter(|_| !result.parameterized);
                 (result.value, prefix)
             }
         };
+        self.assign_result(slot, expr, value, prefix)
+    }
+
+    fn assign_result(
+        &mut self,
+        slot: usize,
+        expr: &Expression,
+        value: Datum,
+        prefix: Option<&str>,
+    ) -> error::Result<()> {
         if matches!(value, Datum::Row(..))
             && self.frame.program.namespace.types[slot]
                 .as_builtin()

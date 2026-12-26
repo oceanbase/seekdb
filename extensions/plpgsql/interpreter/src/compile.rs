@@ -218,6 +218,9 @@ pub(super) enum Action {
     },
     Assign {
         slot: usize,
+        // A matching scalar can be stored without conversion. The frame
+        // still enforces NOT NULL before publishing any new value.
+        identity: Option<Oid>,
         path: Option<Box<AssignmentPath>>,
         value: Expression,
     },
@@ -640,7 +643,13 @@ impl Compiler<'_, '_> {
                     let lhs = std::str::from_utf8(&self.source[offset..value.expr.span.start])?;
                     let mut value = self.expression(value.expr, scope);
                     value.assignment = Some(lhs.into());
-                    Action::Assign { slot, path, value }
+                    // The compiler finishes resolving user-defined argument
+                    // types after compiling the body, including domains.
+                    let ty = self.namespace.types[slot];
+                    let identity = (ty.as_builtin().is_some()
+                        && !self.namespace.declared.contains_key(&slot))
+                        .then_some(ty);
+                    Action::Assign { slot, path, value, identity }
                 }
                 BlockAction::Sql { into, source } => Action::Sql {
                     into: into.map(destination).transpose()?,
