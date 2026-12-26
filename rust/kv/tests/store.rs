@@ -170,6 +170,8 @@ fn limits_abort_the_whole_transaction() {
     let directory = tempdir().unwrap();
     let store = KVStore::open(directory.path()).unwrap();
     write(&store, b"existing", b"old");
+    drop(store);
+    let store = KVStore::open_existing(directory.path()).unwrap();
     let snapshot = store.snapshot().unwrap();
     let mut transaction = store.begin().unwrap();
     transaction.put(b"existing", b"new").unwrap();
@@ -205,12 +207,6 @@ fn maximum_key_and_value_survive_reopen() {
     drop(store);
     let store = KVStore::open_existing(directory.path()).unwrap();
     assert_eq!(store.get(&key).unwrap().as_deref(), Some(&value[..]));
-    let mut tx = store.begin().unwrap();
-    assert!(matches!(
-        tx.put(b"oversized", &vec![0; MAX_VALUE_SIZE + 1]),
-        Err(Error::ValueTooLarge)
-    ));
-    assert!(matches!(tx.commit(), Err(Error::TransactionAborted)));
 }
 
 #[test]
