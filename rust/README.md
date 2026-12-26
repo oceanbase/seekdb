@@ -12,44 +12,6 @@ Extend an existing scenario when its setup already reaches the affected path.
 | Connections and wire protocol | Native server drivers under `tests/recovery/` | `native_server.py`, `postgres_copy.py` |
 | Embedded storage, WAL and transaction APIs | A crate's `tests/` target using real collaborating components | `local/tests/persistence.rs`, `transaction/tests/checkpoint_recovery.rs` |
 
-### Select local checks
-
-Run from the repository root. Start with a preview to see which existing
-scenarios reach the change. Without paths, the comparison includes staged,
-unstaged and non-ignored untracked files. The base defaults to HEAD.
-
-```sh
-./build.py test --list
-./build.py test --list --since HEAD^
-./build.py test --list rust/sql/src/session/savepoint.rs
-./build.py test --offline rust/local/src/records.rs
-./build.py test -j 4 --seekdb target/release/seekdb rust/sql/src/session/savepoint.rs
-```
-
-Explicit paths replace Git discovery. Use repository-relative files. Run
-`./build.py build --release` first for server changes and point `--seekdb` at
-that build. The selector never rebuilds the server. Use `--pgtest PATH` for a
-prebuilt sqltest runner or let Go run the checked-out source. `--offline`
-requires cached dependencies. Use `--case-timeout 30m` to allow more time
-per pgtest attempt on a loaded host. The default comes from the Go runner.
-The preview needs no running server. Recovery
-drivers use the same Python interpreter as build.py and require psycopg 3.
-
-Cargo selects external targets of affected packages and their consumers.
-Direct pgtest edits select their cases, including readers of shared scripts.
-For server code, the [local selector](../tests/rust_integration.py) matches
-case names and script text. Unknown server paths, ambiguous includes and
-shared build changes expand the SQL selection to all cases. A clean tree or
-a Markdown-only change runs nothing.
-
-Treat the preview as a starting point. Verify the changed contract in the
-selected assertions, especially for generated SQL, protocol messages and
-crashes. Run the separate Go protocol check or other recovery drivers
-directly when relevant. This command does not replace the full CI jobs,
-architecture checks, public examples or downstream regression.
-
-### Run the Cargo suites
-
 Run from the repository root with a populated Cargo cache.
 
 ```sh
