@@ -290,19 +290,21 @@ impl Call {
         std::mem::size_of_val(self.arguments.as_ref()) + self.arguments.iter().map(Operand::retained_bytes).sum::<usize>()
     }
 
-    #[inline]
+    #[inline(always)]
     fn invoke<'a, V: InputValue<'a>>(
         &'a self,
         input: impl Fn(&'a Operand) -> Result<V, Error>,
         context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
-        self.invoke_inputs(&input, context)
+        if let [a, b] = self.arguments.as_ref() {
+            return self.function.invoke_binary(&*input(a)?, &*input(b)?, &context.functions)
+                .map_err(Into::into);
+        }
+        self.invoke_slice(&input, context)
     }
 
-    // Sibling calls share one reader. Inline the borrowed entry so each
-    // nested call can reach that reader without another Fn adapter.
-    #[inline(always)]
-    fn invoke_inputs<'a, V: InputValue<'a>>(
+    #[inline]
+    fn invoke_slice<'a, V: InputValue<'a>>(
         &'a self,
         input: &impl Fn(&'a Operand) -> Result<V, Error>,
         context: &EvalContext<'_>,
@@ -311,7 +313,6 @@ impl Call {
         match self.arguments.as_ref() {
             [] => Ok(self.function.invoke(&[], functions)?),
             [one] => Ok(self.function.invoke(std::slice::from_ref(&*input(one)?), functions)?),
-            [a, b] => self.function.invoke_binary(&*input(a)?, &*input(b)?, functions).map_err(Into::into),
             args => context.state.scratch.run(args.len(), context, |values| {
                 for (slot, arg) in values.iter_mut().zip(args) {
                     *slot = input(arg)?.materialize();

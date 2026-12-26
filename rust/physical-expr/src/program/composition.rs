@@ -77,30 +77,52 @@ impl Composition {
         read: impl Fn(&'a Operand) -> Result<V, Error>,
         context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
-        // Like the instruction stream, check before entering a nonempty
-        // right call after the left input or function could have run code.
-        let invoke_right = |child: &'a Call| {
-            if !child.arguments.is_empty() {
-                context.check_iteration(0)?;
-            }
-            child.invoke_inputs(&read, context)
+        let invoke = |a: &ScalarValue, b: &ScalarValue| {
+            self.function.invoke_binary(a, b, &context.functions).map_err(Into::into)
         };
-        let functions = &context.functions;
         match &self.arguments {
-            Pair::Left(left, right) => self.function.invoke_binary(
-                &left.invoke_inputs(&read, context)?,
-                &*read(right)?,
-                functions,
-            ),
+            Pair::Left(left, right) => left.with_value(&read, context, |a| invoke(a, &*read(right)?)),
             Pair::Right(left, right) => {
-                self.function
-                    .invoke_binary(&*read(left)?, &invoke_right(right)?, functions)
+                let a = read(left)?;
+                right.with_right(&read, context, |b| invoke(&*a, b))
             }
-            Pair::Both(left, right) => self.function.invoke_binary(
-                &left.invoke_inputs(&read, context)?,
-                &invoke_right(right)?,
-                functions,
-            ),
-        }.map_err(Into::into)
+            Pair::Both(left, right) => left.with_value(&read, context, |a| {
+                right.with_right(&read, context, |b| invoke(a, b))
+            }),
+        }
+    }
+}
+
+impl Call {
+    // Match the checkpoint in the instruction stream. Evaluating the left
+    // operand may have run user code before a nonempty right call starts.
+    #[inline(always)]
+    fn with_right<'a, V: InputValue<'a>>(
+        &'a self,
+        read: &impl Fn(&'a Operand) -> Result<V, Error>,
+        context: &EvalContext<'_>,
+        consume: impl FnOnce(&ScalarValue) -> Result<ScalarValue, Error>,
+    ) -> Result<ScalarValue, Error> {
+        if !self.arguments.is_empty() {
+            context.check_iteration(0)?;
+        }
+        self.with_value(read, context, consume)
+    }
+
+    // Allow the parent to borrow the child's successful return in place.
+    #[inline(always)]
+    fn with_value<'a, V: InputValue<'a>>(
+        &'a self,
+        read: &impl Fn(&'a Operand) -> Result<V, Error>,
+        context: &EvalContext<'_>,
+        consume: impl FnOnce(&ScalarValue) -> Result<ScalarValue, Error>,
+    ) -> Result<ScalarValue, Error> {
+        if let [a, b] = self.arguments.as_ref() {
+            return match self.function.invoke_binary(&*read(a)?, &*read(b)?, &context.functions) {
+                Ok(ref result) => consume(result),
+                Err(error) => Err(error.into()),
+            };
+        }
+        consume(&self.invoke_slice(read, context)?)
     }
 }

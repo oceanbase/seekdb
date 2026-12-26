@@ -451,7 +451,7 @@ impl Steps {
                     }
                     Step::Check(index) => context.check_iteration(*index)?,
                     Step::Load(slot, operand) => slots[*slot] = input(operand)?.materialize(),
-                    Step::Direct(slot, call) => slots[*slot] = call.invoke_inputs(&input, context)?,
+                    Step::Direct(slot, call) => slots[*slot] = call.invoke(&input, context)?,
                     Step::Compose(slot, pair) => slots[*slot] = pair.invoke(&input, context)?,
                     Step::Apply(slot, function, right) => {
                         let left = &mut slots[*slot];
