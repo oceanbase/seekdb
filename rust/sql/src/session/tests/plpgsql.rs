@@ -680,6 +680,22 @@ fn many_routines_rebind_their_arguments_and_casts_when_revisited() {
             let sql = format!("SELECT sum(offset_{i}(x))::bigint FROM generate_series(1,3) t(x)");
             assert_eq!(query(session, &sql).unwrap()[0][0].as_i64().unwrap(), Some(6 + i * 3));
         }
+
+        // Reach more definitions in one statement than can be retained.
+        // Revisit both ends with different arguments before starting the next row.
+        let columns = (1..=40)
+            .map(|i| format!("offset_{i}(x)"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!("SELECT {columns}, offset_1(x+100), offset_40(x+100)
+                           FROM generate_series(1,3) t(x) ORDER BY x");
+        let rows = query(session, &sql).unwrap();
+        assert_eq!(rows.len(), 3);
+        for (x, row) in (1..=3).zip(rows) {
+            let got: Vec<_> = row.iter().map(|v| v.as_i64().unwrap()).collect();
+            let expected: Vec<_> = (1..=40).chain([101, 140]).map(|i| Some(x + i)).collect();
+            assert_eq!(got, expected);
+        }
     });
 }
 
