@@ -779,17 +779,6 @@ fn enum_array_input(
     })))
 }
 
-pub(crate) fn cast_type_oid(catalog: &dyn Builtins, schema: Option<&str>, name: &str) -> error::Result<Oid> {
-    let canonical = match name {
-        "char" if schema.is_none() => "bpchar",
-        "\"char\"" => "char",
-        _ => name,
-    };
-    catalog.type_oid(schema, canonical)?.ok_or_else(|| {
-        Diagnostic::error(SqlState::UNDEFINED_OBJECT, format!("type \"{name}\" does not exist")).into()
-    })
-}
-
 /// Validate immutable built-in input functions, even for dead branches.
 /// Keep the original expression for deparsing and dependency tracking.
 pub(crate) fn validate_literal(
@@ -828,92 +817,6 @@ pub(crate) fn validate_literal(
     }
 }
 
-pub(crate) fn builtin_declaration(builtin: Oid, name: &str, sizes: &[i32]) -> error::Result<SqlType> {
-    let invalid = || Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "invalid type modifier");
-    match (builtin, sizes) {
-        (Oid::INTERVAL, [n]) => builtin.declared(*n as u32),
-        (Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ, [n]) if (0..=6).contains(n) => SqlType::from_catalog(builtin, *n, builtin.default_collation()),
-        (Oid::BIT, []) if name == "bit" => builtin.declared(1),
-        (Oid::BIT | Oid::VARBIT, [n]) => {
-            if !(1..=SqlType::MAX_BITS).contains(n) {
-                let limit = if *n < 1 { "must be at least 1".into() }
-                    else { format!("cannot exceed {}", SqlType::MAX_BITS) };
-                return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
-                    format!("length for type {} {limit}", builtin.name())).into());
-            }
-            builtin.declared(*n as u32)
-        }
-        (Oid::BPCHAR, []) if name == "char" => builtin.declared(1),
-        (_, []) => Some(builtin.sql_type()),
-        (Oid::VARCHAR | Oid::BPCHAR | Oid::VARCHAR_ARRAY | Oid::BPCHAR_ARRAY, [n]) => {
-            let label = if matches!(builtin, Oid::BPCHAR | Oid::BPCHAR_ARRAY) { "char" } else { "varchar" };
-            if !(1..=SqlType::MAX_CHARACTERS).contains(n) {
-                let limit = if *n < 1 { "must be at least 1".into() }
-                    else { format!("cannot exceed {}", SqlType::MAX_CHARACTERS) };
-                return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
-                    format!("length for type {label} {limit}")).into());
-            }
-            builtin.declared(*n as u32)
-        }
-        (Oid::NUMERIC | Oid::NUMERIC_ARRAY, [p] | [p, _]) => {
-            let scale = sizes.get(1).copied().unwrap_or(0);
-            if !(1..=1000).contains(p) {
-                return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
-                    format!("NUMERIC precision {p} must be between 1 and 1000")).into());
-            }
-            if !(-1000..=1000).contains(&scale) {
-                return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
-                    format!("NUMERIC scale {scale} must be between -1000 and 1000")).into());
-            }
-            SqlType::numeric(*p as u16, scale as i16).and_then(|number| {
-                SqlType::from_catalog(builtin, number.typmod(), builtin.default_collation())
-            })
-        }
-        (Oid::NUMERIC | Oid::NUMERIC_ARRAY, _) => return Err(Diagnostic::error(
-            SqlState::INVALID_PARAMETER_VALUE, "invalid NUMERIC type modifier").into()),
-        _ => None,
-    }.ok_or_else(|| invalid().into())
-}
-
-/// Resolve the target before evaluating the input function. An unknown
-/// type or invalid modifier is a statement error, not a rejected value.
-pub fn input_type(catalog: &dyn Builtins, raw: &str) -> error::Result<(Oid, i32)> {
-    let spec = parser::postgres_type_name(raw).map_err(|span| {
-        if raw.trim().is_empty() {
-            return Diagnostic::error(SqlState::SYNTAX_ERROR, format!(r#"invalid type name "{raw}""#));
-        }
-        let token = raw.get(span.start..span.end).unwrap_or_default();
-        let message = if token.is_empty() { "syntax error at end of input".to_owned() }
-            else { format!(r#"syntax error at or near "{token}""#) };
-        let mut report = Diagnostic::error(SqlState::SYNTAX_ERROR, message);
-        report.context = Some(format!(r#"invalid type name "{raw}""#));
-        report.position = raw.get(..span.start).map(|prefix| prefix.chars().count() + 1);
-        report
-    })?;
-    let schema = spec.schema.as_deref();
-    let oid = cast_type_oid(catalog, schema, &spec.name)?;
-    // Only the SQL keyword BIT implies length one. A quoted or qualified
-    // catalog name denotes the underlying type without a length modifier.
-    let modifier = if oid == Oid::BIT && spec.modifiers.is_empty()
-        && (schema.is_some() || raw.trim_start().starts_with('"'))
-    {
-        -1
-    } else if let Some(builtin) = Oid::as_builtin(oid) {
-        builtin_declaration(builtin, &spec.name, &spec.modifiers)?.typmod()
-    } else if spec.modifiers.is_empty() {
-        -1
-    } else {
-        return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "invalid type modifier").into());
-    };
-    if !spec.array {
-        return Ok((oid, modifier));
-    }
-    let array = catalog.array_type_oid(oid)?.ok_or_else(|| {
-        Diagnostic::error(SqlState::UNDEFINED_OBJECT, format!(r#"type "{raw}" does not exist"#))
-    })?;
-    Ok((array, modifier))
-}
-
 // Array and record text input can invoke a domain's checks while decoding
 // individual fields. Only an input literal owns this error position.
 pub(crate) fn container_input(
@@ -938,16 +841,14 @@ pub(crate) fn container_input(
 pub(crate) fn explicit(
     catalog: &dyn Builtins,
     value: Expr,
-    schema: Option<&str>,
-    name: &str,
-    modifiers: &[parser::Node],
+    target: crate::declaration::input::CastTarget<'_>,
     offset: usize,
     type_offset: Option<usize>,
     temporal: Option<&dyn crate::TemporalConverter>,
 ) -> error::Result<Expr> {
-    let oid = cast_type_oid(catalog, schema, name)?;
+    let oid = target.oid;
     let Some(builtin) = Oid::as_builtin(oid) else {
-        if !modifiers.is_empty() {
+        if !target.unmodified() {
             return Err(sql_error::unsupported());
         }
         if let Some(ty) = catalog.range_type(oid)? {
@@ -999,35 +900,27 @@ pub(crate) fn explicit(
     };
     // A polymorphic scalar cast preserves the concrete input type. Never
     // manufacture a physical value whose type is the pseudo-type itself.
-    if modifiers.is_empty() && matches!(builtin, Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) {
+    if target.unmodified() && matches!(builtin, Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) {
         return Ok(value);
     }
-    if builtin == Oid::RECORD && modifiers.is_empty() && matches!(value, Expr::Null) {
+    if builtin == Oid::RECORD && target.unmodified() && matches!(value, Expr::Null) {
         let record = SqlType::anonymous_record(Vec::new()).ok_or_else(sql_error::unsupported)?;
         return call(Function::Cast, vec![value], record);
     }
-    if builtin == Oid::RECORD && modifiers.is_empty()
+    if builtin == Oid::RECORD && target.unmodified()
         && value.sql_type().is_some_and(|ty| ty.record_fields().is_some() || ty.is_composite())
     {
         return Ok(value);
     }
     // An explicit unknown literal is still awaiting its surrounding
     // type context, including the final text coercion of view outputs.
-    if builtin == Oid::UNKNOWN && modifiers.is_empty() && value.argument_type().oid() == Oid::UNKNOWN {
+    if builtin == Oid::UNKNOWN && target.unmodified() && value.argument_type().oid() == Oid::UNKNOWN {
         return Ok(value);
     }
     if builtin.pseudo() {
         return Err(sql_error::unsupported());
     }
-    let invalid = || Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "invalid type modifier");
-    let sizes = modifiers
-        .iter()
-        .map(|m| {
-            std::str::from_utf8(m.as_text()).ok().and_then(|s| s.parse::<i32>().ok()).ok_or_else(invalid)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let target = builtin_declaration(builtin, name, &sizes)
-        .map_err(|err| crate::diagnostic::locate(err, type_offset))?;
+    let target = target.builtin(type_offset)?;
     if let Expr::Literal(literal) = &value {
         if target.oid() == Oid::ACLITEM && literal.form == LiteralForm::Text {
             let raw = std::str::from_utf8(&literal.bytes).map_err(|_| sql_error::invalid_row())?;

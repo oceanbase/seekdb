@@ -14,6 +14,7 @@
 
 //! Names and type properties shared by declarations and conflict inference.
 mod datatype;
+pub(crate) mod input;
 mod routine;
 pub use datatype::{
     declaration_type, declared_type_oid, identity_type, resolve_named_type, signature_type,
