@@ -267,13 +267,9 @@ impl Program {
                 Ok(call.function.invoke(&parameters[range.clone()], &context.functions)?),
             Self::Call(call, _) => call.invoke(read, context),
             Self::AssignCall(call, target) => target.assign(call.invoke(read, context)?, context),
-            Self::Compose(op, target) => {
-                let result = op.invoke(read, context)?;
-                match target {
-                    Some(check) => check.assign(result, context),
-                    None => Ok(result),
-                }
-            }
+            // As with a single call, forward an unassigned result directly.
+            Self::Compose(op, None) => op.invoke(read, context),
+            Self::Compose(op, Some(target)) => target.assign(op.invoke(read, context)?, context),
             Self::Steps(steps) => steps.run(read, context, frame),
         }
     }
