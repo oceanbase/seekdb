@@ -54,17 +54,48 @@ pub(super) fn publish<E>(
 struct Stream<E> {
     channel: Receiver<Batch<E>>,
     rows: std::vec::IntoIter<Row>,
+    retained: Reservation,
 }
 
-impl<E> Stream<E> {
+impl<E: From<MemoryLimit>> Stream<E> {
     fn fill(&mut self, unavailable: fn() -> E) -> Result<bool, E> {
         while self.rows.len() == 0 {
             let Some(batch) = self.channel.recv().map_err(|_| unavailable())?? else {
                 return Ok(false);
             };
+            if batch.is_empty() {
+                continue;
+            }
+            // A worker may already have released its sort reservation. Account
+            // for every row held by the leader, including restored payloads.
+            let slots = batch.capacity().saturating_mul(size_of::<Row>());
+            let bytes = batch.iter().try_fold(slots, |n, row| {
+                n.checked_add(row_bytes(row)).ok_or(MemoryLimit)
+            })?;
+            self.retained.resize(bytes)?;
             self.rows = batch.into_iter();
         }
         Ok(true)
+    }
+
+    fn pop(&mut self) -> Result<Row, Error> {
+        let row = self.rows.next().ok_or(Error::InvalidRow)?;
+        if self.rows.len() == 0 {
+            self.rows = Default::default();
+            self.retained.release(self.retained.bytes());
+        } else {
+            self.retained.release(row_bytes(&row));
+        }
+        Ok(row)
+    }
+
+    fn take(&mut self, max: usize) -> Result<Vec<Row>, Error> {
+        if self.rows.len() <= max {
+            self.retained.release(self.retained.bytes());
+            Ok(std::mem::take(&mut self.rows).collect())
+        } else {
+            (0..max).map(|_| self.pop()).collect()
+        }
     }
 }
 
@@ -75,7 +106,6 @@ struct Merge<'a, E> {
     heap: Vec<usize>,
     compare: &'a Compare<'a>,
     unavailable: fn() -> E,
-    retained: Reservation,
 }
 
 impl<E: From<Error> + From<MemoryLimit>> Merge<'_, E> {
@@ -109,18 +139,9 @@ impl<E: From<Error> + From<MemoryLimit>> Merge<'_, E> {
         Ok(())
     }
 
-    fn refill(&mut self, slot: usize) -> Result<bool, E> {
-        let stream = &mut self.streams[slot];
-        if !stream.fill(self.unavailable)? {
-            return Ok(false);
-        }
-        self.retained.grow(row_bytes(&stream.rows.as_slice()[0]))?;
-        Ok(true)
-    }
-
     fn start(&mut self) -> Result<(), E> {
         for slot in 0..self.streams.len() {
-            if self.refill(slot)? {
+            if self.streams[slot].fill(self.unavailable)? {
                 self.heap.push(slot);
             }
         }
@@ -134,7 +155,7 @@ impl<E: From<Error> + From<MemoryLimit>> Merge<'_, E> {
     // row. A LIMIT must be able to drop the receivers immediately.
     fn advance(&mut self) -> Result<(), E> {
         if let Some(&winner) = self.heap.first() {
-            if !self.refill(winner)? {
+            if !self.streams[winner].fill(self.unavailable)? {
                 self.heap.swap_remove(0);
             }
             self.sift(0)?;
@@ -153,7 +174,8 @@ pub(super) fn combine<E: From<Error> + From<MemoryLimit> + From<ReadInterruption
 ) -> Result<(), E> {
     let streams = channels.into_iter().map(|channel| Stream {
         channel,
-        rows: Vec::new().into_iter(),
+        rows: Default::default(),
+        retained: memory.reserve(),
     });
     let Some(compare) = compare else {
         // Unordered Gather drains one worker at a time, without polling
@@ -163,10 +185,7 @@ pub(super) fn combine<E: From<Error> + From<MemoryLimit> + From<ReadInterruption
             while let Some(stream) = streams.peek_mut() {
                 control.check()?;
                 if stream.fill(unavailable)? {
-                    if stream.rows.len() <= max.get() {
-                        return Ok(Some(std::mem::take(&mut stream.rows).collect()));
-                    }
-                    return Ok(Some(stream.rows.by_ref().take(max.get()).collect()));
+                    return Ok(Some(stream.take(max.get())?));
                 }
                 streams.next();
             }
@@ -178,7 +197,6 @@ pub(super) fn combine<E: From<Error> + From<MemoryLimit> + From<ReadInterruption
         streams: streams.collect(),
         compare,
         unavailable,
-        retained: memory.reserve(),
     };
     let mut started = false;
     run(&mut |max| {
@@ -194,9 +212,7 @@ pub(super) fn combine<E: From<Error> + From<MemoryLimit> + From<ReadInterruption
             let Some(&winner) = merge.heap.first() else {
                 break;
             };
-            let row = merge.streams[winner].rows.next().ok_or(Error::InvalidRow)?;
-            merge.retained.release(row_bytes(&row));
-            out.push(row);
+            out.push(merge.streams[winner].pop()?);
         }
         Ok((!out.is_empty()).then_some(out))
     })
@@ -226,6 +242,36 @@ mod tests {
 
     fn compare(a: &[ScalarValue], b: &[ScalarValue]) -> Result<Ordering, Error> {
         Ok(a[0].as_i64()?.cmp(&b[0].as_i64()?))
+    }
+
+    #[test]
+    fn wide_rows_behind_a_small_head_count_toward_the_budget() {
+        let memory = MemoryBudget::new(4096, None);
+        for ordered in [true, false] {
+            let (send, receive) = channel();
+            let rows = vec![
+                vec![ScalarValue::bigint(1)],
+                vec![
+                    ScalarValue::bigint(3),
+                    ScalarValue::binary(vec![0; 8192].into()),
+                ],
+            ];
+            send.send(Ok(Some(rows))).unwrap();
+            let result = combine(
+                vec![receive, worker(1, &[2])],
+                if ordered { Some(&compare) } else { None },
+                unavailable,
+                &memory,
+                ExecContext::default(),
+                &mut |pull| pull(NonZeroUsize::MIN).map(|_| ()),
+            );
+            let failure = result
+                .unwrap_err()
+                .downcast::<sql_error::Diagnostic>()
+                .unwrap();
+            assert_eq!(failure.state, sql_error::SqlState::OUT_OF_MEMORY);
+            memory.reserve().grow(4096).unwrap();
+        }
     }
 
     #[test]
