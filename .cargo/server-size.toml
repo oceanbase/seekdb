@@ -13,6 +13,13 @@ rustflags = [
     "-Cllvm-args=-inlinehint-threshold=50",
 ]
 
+# In the standalone build, keep repeated generic code together in the three
+# largest crates. Ordinary releases keep two parallel units per crate here.
+[profile.release.package]
+sql = { codegen-units = 1 }
+catalog = { codegen-units = 1 }
+cranelift-codegen = { codegen-units = 1 }
+
 # The only server writer is the SSTable block codec. Level 1 selects ZSTD_fast
 # for every input size in the pinned zstd version. Keep all frame decoders.
 # Revisit these flags if the writer changes or accepts other levels.

@@ -37,8 +37,9 @@ instructions in a shared function, so a stack trace may include an
 
 This configuration uses direct addressing for the non-PIE server and limits
 inlining across the target build, including code compiled at optimization
-level 3. These choices can affect throughput. Recheck the LLVM options when
-upgrading Rust.
+level 3. These choices can affect throughput. The SQL, catalog and Cranelift
+codegen crates each use one code generation unit, which limits parallelism
+within those crates. Recheck the LLVM options when upgrading Rust.
 
 Use this configuration only for the server. Its SSTable writer always uses
 Zstd level 1. The configuration omits unused higher-level block encoders and
