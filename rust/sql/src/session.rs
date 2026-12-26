@@ -277,13 +277,6 @@ impl Notice {
     }
 }
 
-struct RoutineLocation {
-    language: std::sync::Arc<wasm_runtime::language::LanguageComponent>,
-    signature: std::sync::Arc<str>,
-    line: usize,
-    label: String,
-}
-
 impl From<sql_error::Diagnostic> for Notice {
     fn from(d: sql_error::Diagnostic) -> Self {
         Self { severity: d.severity.as_str(), state: d.state, message: d.message,
@@ -308,7 +301,7 @@ pub struct Session {
     leader: std::cell::Cell<bool>,
     portals: portal::Portals,
     sql_source_depth: std::cell::Cell<usize>,
-    routine_stack: RefCell<Vec<RoutineLocation>>,
+    routine_stack: ddl::RoutineStack,
     state: sql_session::SessionState,
     instance: RowStore,
     disconnected: Arc<dyn Fn() -> bool + Send + Sync>,

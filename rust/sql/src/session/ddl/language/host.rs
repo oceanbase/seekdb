@@ -39,21 +39,11 @@ impl Diagnostics for Invocation<'_, '_> {
     }
 
     fn location(&self, line: usize, statement: &str) {
-        if let Some(current) = self.session.routine_stack.borrow_mut().last_mut() {
-            current.line = line;
-            statement.clone_into(&mut current.label);
-        }
+        self.session.routine_stack.location(line, statement);
     }
 
     fn context(&self) -> String {
-        self.session
-            .routine_stack
-            .borrow()
-            .iter()
-            .rev()
-            .map(|p| p.language.context(&p.signature, p.line, &p.label))
-            .collect::<Vec<_>>()
-            .join("\n")
+        self.session.routine_stack.context()
     }
 }
 
@@ -74,6 +64,11 @@ impl Host for Invocation<'_, '_> {
     }
     fn types(&self) -> &dyn Types {
         self
+    }
+    fn begin_statement(&self, line: usize, label: &'static str) -> error::Result<()> {
+        self.check()?;
+        self.session.routine_stack.mark(line, label);
+        Ok(())
     }
     fn check(&self) -> error::Result<()> {
         Ok(self.run.control.check_with_poll(Some(self.interrupt_poll))?)

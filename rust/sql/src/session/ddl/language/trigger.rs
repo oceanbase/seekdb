@@ -89,7 +89,7 @@ impl Session {
                 caller_snapshot: None,
             };
             let name = resolver.function_scan_name(action.function, false)?;
-            let _entry = self.enter_language(&handler, format!("{name}()").into());
+            let _entry = self.routine_stack.enter(&handler, format!("{name}()").into());
             if let Some(slot) = &self.wasm_instance { slot.clear(); }
             let result = handler.call(
                 host.budget(),

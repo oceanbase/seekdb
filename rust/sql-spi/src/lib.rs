@@ -49,6 +49,15 @@ pub trait Host: Statements + Cursors + Diagnostics {
     fn nested(&self, body: &mut dyn FnMut() -> Result<()>) -> Result<()>;
     fn types(&self) -> &dyn Types;
     fn check(&self) -> Result<()>;
+
+    /// Poll before publishing a new diagnostic location. A repeated
+    /// statement at the same location still calls check on every visit.
+    fn begin_statement(&self, line: usize, label: &'static str) -> Result<()> {
+        self.check()?;
+        self.location(line, label);
+        Ok(())
+    }
+
     fn setting(&self, name: &str) -> Option<Setting>;
     fn assign_element(
         &self,

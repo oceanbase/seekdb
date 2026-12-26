@@ -15,7 +15,9 @@
 //! Session-side adapter for Wasm procedural languages.
 mod cursor;
 mod host;
+mod stack;
 mod statement;
+pub(in crate::session) use stack::RoutineStack;
 pub(in crate::session) use statement::ScalarPlans;
 use std::sync::Arc;
 mod trigger;
@@ -152,26 +154,7 @@ impl Invocation<'_, '_> {
     }
 }
 
-struct StackEntry<'a>(&'a Session);
-impl Drop for StackEntry<'_> {
-    fn drop(&mut self) {
-        self.0.routine_stack.borrow_mut().pop();
-    }
-}
-
 impl Session {
-    fn enter_language(&self, language: &crate::languages::Handler, signature: Arc<str>) -> StackEntry<'_> {
-        self.routine_stack
-            .borrow_mut()
-            .push(crate::session::RoutineLocation {
-                language: language.component.clone(),
-                signature,
-                line: 0,
-                label: "statement block".into(),
-            });
-        StackEntry(self)
-    }
-
     fn with_block_depth<T>(&self, run: impl FnOnce() -> error::Result<T>) -> error::Result<T> {
         Self::with_routine_depth(&self.block_depth, run)
     }
@@ -197,7 +180,7 @@ impl Session {
             let routines = self.statement.as_ref().map(|s| &s.routines);
             let cache = routines.filter(|_| {
                 set.is_none() && current.is_none() && polymorphic == Default::default()
-                    && self.routine_stack.borrow().is_empty() && self.worker.is_none()
+                    && self.routine_stack.is_empty() && self.worker.is_none()
                     && self.temporary.get().is_none()
             });
             let bound = cache.and_then(|c| Some((c, access.snapshot.catalog_generation()?)));
@@ -337,7 +320,7 @@ impl Session {
             expression_services,
             expression_context: Default::default(),
             routine: (!scoped && set.is_none() && !def.returns_set &&
-                self.routine_stack.borrow().is_empty()).then_some((oid, role)),
+                self.routine_stack.is_empty()).then_some((oid, role)),
             saved_read: Default::default(),
             expression_epoch: Default::default(),
             casts: Default::default(),
@@ -352,9 +335,9 @@ impl Session {
             transitions: Vec::new(),
             caller_snapshot: (def.volatility != Volatility::Volatile).then_some(&access.snapshot),
         };
-        let _entry = self.enter_language(handler, signature.clone());
+        let _entry = self.routine_stack.enter(handler, signature.clone());
         let reuse = self.wasm_instance.as_ref().and_then(|slot| {
-            if scoped || set.is_some() || def.returns_set || self.routine_stack.borrow().len() != 1 {
+            if scoped || set.is_some() || def.returns_set || !self.routine_stack.is_top_level() {
                 slot.clear();
                 None
             } else {
@@ -443,7 +426,7 @@ impl Session {
             transitions: Vec::new(),
             caller_snapshot: None,
         };
-        let _entry = self.enter_language(&handler, "inline_code_block".into());
+        let _entry = self.routine_stack.enter(&handler, "inline_code_block".into());
         if let Some(slot) = &self.wasm_instance { slot.clear(); }
         handler.inline(host.budget(), &host, source)
     }
