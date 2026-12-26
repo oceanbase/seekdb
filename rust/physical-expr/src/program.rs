@@ -275,6 +275,17 @@ impl Call {
         input: impl Fn(&'a Operand) -> Result<V, Error>,
         context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
+        self.invoke_inputs(&input, context)
+    }
+
+    // Sibling calls share one reader. Inline the borrowed entry so each
+    // nested call can reach that reader without another Fn adapter.
+    #[inline(always)]
+    fn invoke_inputs<'a, V: InputValue<'a>>(
+        &'a self,
+        input: &impl Fn(&'a Operand) -> Result<V, Error>,
+        context: &EvalContext<'_>,
+    ) -> Result<ScalarValue, Error> {
         let functions = &context.functions;
         match self.arguments.as_ref() {
             [] => Ok(self.function.invoke(&[], functions)?),

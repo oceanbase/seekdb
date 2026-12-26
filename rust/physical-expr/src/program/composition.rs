@@ -83,12 +83,12 @@ impl Composition {
             if !child.arguments.is_empty() {
                 context.check_iteration(0)?;
             }
-            child.invoke(&read, context)
+            child.invoke_inputs(&read, context)
         };
         let functions = &context.functions;
         Ok(match &self.arguments {
             Pair::Left(left, right) => self.function.invoke_binary(
-                &left.invoke(&read, context)?,
+                &left.invoke_inputs(&read, context)?,
                 &*read(right)?,
                 functions,
             )?,
@@ -97,7 +97,7 @@ impl Composition {
                     .invoke_binary(&*read(left)?, &invoke_right(right)?, functions)?
             }
             Pair::Both(left, right) => self.function.invoke_binary(
-                &left.invoke(&read, context)?,
+                &left.invoke_inputs(&read, context)?,
                 &invoke_right(right)?,
                 functions,
             )?,
