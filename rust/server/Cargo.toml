@@ -21,10 +21,9 @@ kv = { workspace = true }
 variables = { workspace = true }
 async-trait = "0.1"
 bytes = "1"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
 futures-util = "0.3"
 futures-channel = "0.3"
-pgwire = { version = "=0.42.2", default-features = false, features = ["server-api-ring", "pg-type-chrono"] }
+pgwire = { version = "=0.42.2", default-features = false, features = ["server-api-ring"] }
 postgres-types = "0.2"
 postgres-protocol = "0.6"
 fallible-iterator = "0.2"
