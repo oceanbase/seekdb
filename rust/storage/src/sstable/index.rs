@@ -193,6 +193,7 @@ pub(super) struct Leaf {
     through: usize,
     disk: BlockObject,
     reservations: Mutex<Option<BlockBatch>>,
+    cached: RwLock<Option<Window>>,
     bytes: u64,
     high: u64,
 }
@@ -205,6 +206,7 @@ impl Leaf {
             through: start.checked_add(page.len()).ok_or(INVALID)?,
             bytes: page.bytes() + disk.reference().length.get(),
             high: page.high().max(disk.physical_end()),
+            cached: RwLock::default(),
             reservations: Mutex::new(Some(BlockBatch::pin(page.iter().map(|m| &m.object))?)),
             disk,
         })
@@ -259,78 +261,84 @@ impl Leaf {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct Window {
-    pub first: usize,
-    page: Arc<Page<(BlockObjectRef, u64)>>,
+pub(super) type Window = Arc<IndexPage>;
+
+pub(super) struct IndexPage {
+    first: usize,
+    page: Page<(BlockObjectRef, u64)>,
     leaf: usize,
+    referenced: AtomicBool,
+    // Eviction unlinks the page. Keep charging until its last reader leaves.
+    charge: Option<IndexCharge>,
 }
-impl Window {
-    pub fn covers(&self, i: usize) -> bool {
+
+impl IndexPage {
+    fn covers(&self, i: usize) -> bool {
         i >= self.first && i - self.first < self.page.len()
     }
 }
 
-struct CachedWindow {
-    window: Window,
-    referenced: AtomicBool,
-    _charge: IndexCharge,
+impl Leaf {
+    fn cached(&self) -> Option<Window> {
+        let slot = self.cached.read().unwrap();
+        let page = slot.as_ref()?;
+        if !page.referenced.load(Ordering::Relaxed) {
+            page.referenced.store(true, Ordering::Relaxed);
+        }
+        Some(page.clone())
+    }
 }
 
 pub(super) struct Tree {
     high: u64,
     leaves: Box<[Leaf]>,
-    cache: RwLock<std::collections::VecDeque<CachedWindow>>,
+    // Only admission and eviction need the queue. Take this lock before
+    // locking a slot, and never hold either lock while loading a leaf.
+    clock: Mutex<std::collections::VecDeque<usize>>,
 }
 
 impl Tree {
     fn load(&self, i: usize) -> Result<Window> {
-        let first = if i == 0 { 0 } else { self.leaves[i - 1].through };
-        // Hits only take a shared latch. Defer queue edits until eviction
-        // so readers of unrelated leaves do not serialize on recency updates.
-        let hit = |cache: &std::collections::VecDeque<CachedWindow>| {
-            let item = cache.iter().find(|item| item.window.leaf == i)?;
-            if !item.referenced.load(Ordering::Relaxed) {
-                item.referenced.store(true, Ordering::Relaxed);
-            }
-            Some(item.window.clone())
-        };
-        if let Some(window) = hit(&self.cache.read().unwrap()) {
+        let leaf = &self.leaves[i];
+        if let Some(window) = leaf.cached() {
             return Ok(window);
         }
-        // No mutex spans disk I/O. A concurrent fill wins on the second check.
-        let leaf = &self.leaves[i];
+        let first = if i == 0 { 0 } else { self.leaves[i - 1].through };
         let page = leaf.load(first)?;
-        let bytes = size_of_val(&page)
+        let bytes = size_of::<IndexPage>()
             + page.keys.len()
             + size_of_val(page.entries.as_ref())
-            + 2 * size_of::<usize>()
-            + size_of::<CachedWindow>();
-        let window = Window {
-            first,
-            page: Arc::new(page),
-            leaf: i,
-        };
-        let mut cache = self.cache.write().unwrap();
-        if let Some(existing) = hit(&cache) {
-            return Ok(existing);
+            + 3 * size_of::<usize>(); // Arc counters and one clock slot
+        let mut clock = self.clock.lock().unwrap();
+        if let Some(window) = leaf.cached() {
+            return Ok(window);
         }
-        // Evict from this table before falling back to an uncached cursor.
-        loop {
+        // A reader can mark a page between passes. Bound second chances
+        // to one turn so admission cannot starve under sustained traffic.
+        let mut chances = clock.len();
+        let charge = loop {
             if let Some(charge) = leaf.disk.charge_index(bytes, directory::INDEX_BUDGET) {
-                cache.push_front(CachedWindow {
-                    window: window.clone(),
-                    referenced: AtomicBool::new(false),
-                    _charge: charge,
-                });
-                break;
+                break Some(charge);
             }
-            // Give a recently used leaf one more turn. No reader can set
-            // the bit under this exclusive latch, even if all leaves are hot.
-            let Some(mut victim) = cache.pop_back() else { break };
-            if std::mem::take(victim.referenced.get_mut()) {
-                cache.push_front(victim);
+            let Some(victim) = clock.pop_back() else { break None };
+            let mut slot = self.leaves[victim].cached.write().unwrap();
+            if chances > 0 && slot.as_ref().unwrap().referenced.swap(false, Ordering::Relaxed) {
+                clock.push_front(victim);
+            } else {
+                slot.take();
             }
+            chances = chances.saturating_sub(1);
+        };
+        let window = Arc::new(IndexPage {
+            first,
+            page,
+            leaf: i,
+            referenced: AtomicBool::new(false),
+            charge,
+        });
+        if window.charge.is_some() {
+            *leaf.cached.write().unwrap() = Some(window.clone());
+            clock.push_front(i);
         }
         Ok(window)
     }
@@ -349,7 +357,7 @@ impl Index {
         Self::Paged(Box::new(Tree {
             high: leaves.iter().map(|l| l.high).max().unwrap(),
             leaves: leaves.into_boxed_slice(),
-            cache: RwLock::default(),
+            clock: Mutex::default(),
         }))
     }
     pub fn len(&self) -> usize {
@@ -518,6 +526,7 @@ impl Index {
                     high,
                     through,
                     last: key.into(),
+                    cached: RwLock::default(),
                     reservations: Mutex::new(None),
                 });
                 continue;

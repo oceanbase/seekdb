@@ -2823,3 +2823,38 @@ fn competing_single_inserts_share_one_chain_and_recover_one_winner() {
     drop(db);
     assert_eq!(latest(&open(dir.path(), false), id).unwrap(), winners[0]);
 }
+
+#[test]
+fn concurrent_points_find_wide_keys_after_recovery() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    // Wide end keys spread this small data set over multiple index pages.
+    let keys: Vec<_> = (1..=128u8).map(|i| vec![i; 4096]).collect();
+    let batch: Vec<_> = keys.iter().map(|key| Mutation::put(key, &key[..1])).collect();
+    let tx = begin(&db);
+    write(&db, &tx, id, &batch);
+    db.commit(&tx).unwrap();
+    drop(tx);
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let db = open(dir.path(), false);
+    let start = std::sync::Barrier::new(4);
+    thread::scope(|scope| {
+        for stride in [1, 17, 31, 127] {
+            let (db, keys, start) = (&db, &keys, &start);
+            scope.spawn(move || {
+                let snapshot = db.snapshot(None).unwrap();
+                let reader = db.read(id, &snapshot, None).unwrap();
+                start.wait();
+                for i in 0..keys.len() {
+                    let key = &keys[i * stride % keys.len()];
+                    let rows = reader.get_many(&[key]).unwrap();
+                    assert_eq!(&*rows[0].as_ref().unwrap().value, &key[..1]);
+                }
+            });
+        }
+    });
+}
