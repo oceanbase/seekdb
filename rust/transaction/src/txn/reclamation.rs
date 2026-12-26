@@ -62,7 +62,8 @@ impl PhysicalReadPins {
 
 #[derive(Clone, Copy)]
 enum Eviction {
-    SnapshotFloor { no_pending_sstables: bool },
+    SnapshotFloor,
+    Resume,
     DurableHistory,
     PublishedHistory { floor: u64 },
 }
@@ -78,6 +79,9 @@ pub(super) struct DeferredEviction {
     installed: TabletPublication,
     position: wal::BaseInfo,
     ready_after: u64,
+    // A complete export is certified for this publication only. A restart
+    // or a different cutoff must fall back to the ordinary snapshot floor.
+    published_floor: Option<u64>,
     full_pass: bool,
 }
 
@@ -88,11 +92,15 @@ pub(super) struct PendingPublication {
 }
 
 impl State {
-    fn defer_eviction(&mut self, installed: TabletPublication, position: wal::BaseInfo, ready_after: u64) {
+    fn defer_eviction(
+        &mut self, installed: TabletPublication, position: wal::BaseInfo,
+        ready_after: u64, published_floor: Option<u64>,
+    ) {
         let entry = self.live.deferred_evictions.entry(installed.tablet).or_insert(DeferredEviction {
-            installed, position, ready_after, full_pass: false,
+            installed, position, ready_after, published_floor: None, full_pass: false,
         });
         if installed.covers(entry.installed) {
+            entry.published_floor = published_floor;
             entry.installed = installed;
             entry.position = position;
             entry.ready_after = entry.ready_after.max(ready_after);
@@ -244,7 +252,7 @@ impl Engine {
         installed: TabletPublication,
         budget: NonZeroUsize,
     ) -> Result<(usize, bool)> {
-        self.evict_published_rows(boundary, installed, budget, Eviction::SnapshotFloor { no_pending_sstables: false })
+        self.evict_published_rows(boundary, installed, budget, Eviction::SnapshotFloor)
     }
 
     /// The installed root contains committed history down to `floor`. Readers
@@ -304,7 +312,7 @@ impl Engine {
         installed: TabletPublication,
         budget: NonZeroUsize,
     ) -> Result<(usize, bool)> {
-        self.evict_at_applied_position(installed, budget, None, Eviction::SnapshotFloor { no_pending_sstables: false })
+        self.evict_at_applied_position(installed, budget, None, Eviction::Resume)
     }
 
     /// Release rows after their complete committed MVCC history has been
@@ -326,8 +334,13 @@ impl Engine {
             return Vec::new();
         }
         let floor = self.reader.snapshots.oldest().unwrap_or(u64::MAX);
+        let readable = (state.live.undecided.load(Ordering::Relaxed) == 0)
+            .then(|| state.read_floor(&self.reader.snapshots));
         state.live.deferred_evictions.iter().filter_map(|(&id, work)| {
-            (work.ready_after <= floor && !self.reader.physical_read_pins.shard(id).read().unwrap().blocks(work.installed) && !state.rows.tablet_images_are_borrowed(id)).then_some(id)
+            let covered = work.published_floor.zip(readable).is_some_and(|(from, oldest)| from <= oldest);
+            ((work.ready_after <= floor || covered)
+                && !self.reader.physical_read_pins.shard(id).read().unwrap().blocks(work.installed)
+                && !state.rows.tablet_images_are_borrowed(id)).then_some(id)
         }).collect()
     }
 
@@ -377,14 +390,20 @@ impl Engine {
             // progressing if a writer entered after the flush was staged.
             let snapshot_limit = || target.min(self.reader.snapshots.oldest().unwrap_or(u64::MAX));
             let no_writers = || state.live.undecided.load(Ordering::Relaxed) == 0;
-            let (through, no_pending_sstables) = match policy {
-                Eviction::PublishedHistory { floor } => {
-                    let covered = no_writers() && floor <= state.read_floor(&self.reader.snapshots);
-                    (if covered { target } else { snapshot_limit() }, false)
-                }
-                Eviction::DurableHistory if no_writers() => (target, false),
+            let published_floor = match policy {
+                Eviction::PublishedHistory { floor } => Some(floor),
+                Eviction::Resume => state.live.deferred_evictions.get(&installed.tablet)
+                    .filter(|work| work.installed == installed)
+                    .and_then(|work| work.published_floor),
+                _ => None,
+            };
+            let through = match policy {
+                Eviction::DurableHistory if no_writers() => target,
                 Eviction::DurableHistory => return Ok((0, false)),
-                Eviction::SnapshotFloor { no_pending_sstables } => (snapshot_limit(), no_pending_sstables),
+                _ if no_writers() && published_floor.is_some_and(|floor| {
+                    floor <= state.read_floor(&self.reader.snapshots)
+                }) => target,
+                _ => snapshot_limit(),
             };
             // Publication and eviction run under different locks. A later
             // publisher may have already reclaimed against a newer root.
@@ -396,7 +415,7 @@ impl Engine {
             require_coverage(required.as_ref(), Some(installed))?;
             let mut pins = self.reader.physical_read_pins.shard(installed.tablet).write().unwrap();
             if pins.blocks(installed) || state.rows.tablet_images_are_borrowed(installed.tablet) {
-                state.defer_eviction(installed, position, through);
+                state.defer_eviction(installed, position, through, published_floor);
                 return Ok((0, false));
             }
             let at_start = !state.rows.has_pending_committed_reclaim(installed);
@@ -433,7 +452,7 @@ impl Engine {
             };
             tablet_rows = index.as_ref().map(|index| index.reclaim());
             let mut result = if let Some(tablet_rows) = tablet_rows.as_mut() {
-                rows.reclaim_versions(tablet_rows, installed, through, budget, transactions, no_pending_sstables)
+                rows.reclaim_versions(tablet_rows, installed, through, budget, transactions, false)
             } else {
                 // The entire interval is still protected; leave the index untouched.
                 crate::mvcc::CommittedReclaim {
@@ -456,7 +475,7 @@ impl Engine {
             result.images.append(&mut pending_images);
             let more = more_pending || rows.has_pending_committed_reclaim(installed);
             if result.protected_through > through {
-                state.defer_eviction(installed, position, result.protected_through);
+                state.defer_eviction(installed, position, result.protected_through, published_floor);
             } else if let Some(entry) = state.live.deferred_evictions.get_mut(&installed.tablet) {
                 if at_start {
                     entry.full_pass = through >= entry.ready_after && installed.covers(entry.installed);

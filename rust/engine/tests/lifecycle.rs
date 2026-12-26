@@ -158,24 +158,57 @@ fn a_logical_snapshot_can_use_published_history_after_resident_eviction() {
 }
 
 #[test]
+fn releasing_physical_readers_reclaims_published_rows_under_an_old_snapshot() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"old");
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    let initial = test_support::resident_bytes(&db);
+    let old = db.snapshot(None).unwrap();
+    put(&db, id, &[42; 8192]);
+    let latest_reader = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    flush(&db, id);
+    db.maintain(0).unwrap();
+    assert!(test_support::resident_bytes(&db) > initial);
+    let rows = latest_reader.get_many(&[b"k"]).unwrap();
+    assert_eq!(&*rows[0].as_ref().unwrap().value, [42; 8192]);
+    drop(rows);
+    drop(latest_reader);
+    db.maintain(0).unwrap();
+    assert_eq!(test_support::resident_bytes(&db), initial);
+    assert_eq!(read(&db, id, &old).unwrap(), b"old");
+    assert_eq!(latest(&db, id).unwrap(), [42; 8192]);
+}
+
+#[test]
 fn published_history_keeps_conflict_checks_for_an_active_transaction() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
     let id = create(&db);
     put(&db, id, b"old");
     flush(&db, id);
+    db.checkpoint().unwrap();
+    let initial = test_support::resident_bytes(&db);
+    let held = db.snapshot(None).unwrap();
     let reader = db.begin(Isolation::RepeatableRead, false).unwrap();
     let old = db.snapshot(Some(&reader)).unwrap();
     assert_eq!(read(&db, id, &old).unwrap(), b"old");
     put(&db, id, b"new");
     flush(&db, id);
     assert_eq!(read(&db, id, &old).unwrap(), b"old");
+    db.maintain(0).unwrap();
+    assert!(test_support::resident_bytes(&db) > initial);
     let result = db.write(&reader, id, Mutation::put(b"k", b"conflict"));
     assert!(matches!(
         result,
         Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::StaleWrite)))
     ), "{result:?}");
     db.abort(&reader).unwrap();
+    db.maintain(0).unwrap();
+    assert_eq!(test_support::resident_bytes(&db), initial);
+    assert_eq!(read(&db, id, &held).unwrap(), b"old");
     assert_eq!(latest(&db, id).unwrap(), b"new");
 }
 
