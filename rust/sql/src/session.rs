@@ -224,6 +224,8 @@ pub(crate) fn parse(source: &[u8], settings: crate::CompileSettings) -> error::R
 }
 
 type ReadPlan = crate::CompiledQuery<crate::rows::BindingId, catalog::Oid>;
+type RowEmitter<'a> =
+    dyn FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()> + 'a;
 
 enum ReadExecution {
     Ordinary(ReadPlan, Vec<ScalarValue>),
@@ -1449,7 +1451,7 @@ impl Session {
     // result or session changes from a discarded snapshot.
     fn locking_read(
         &mut self,
-        emit: &mut dyn FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+        emit: &mut RowEmitter<'_>,
         compile: &mut dyn FnMut(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
