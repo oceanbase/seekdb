@@ -163,3 +163,46 @@ fn integer_blocks_preserve_packing_across_unaligned_null_maps() {
         }
     }
 }
+
+#[test]
+fn projected_strings_preserve_null_nop_and_odd_widths() {
+    let config = WriterConfig::new(vec![ColumnSpec::variable(22); 4], 1);
+    let mut writer = BlockWriter::new(config).unwrap();
+    let values = |i: u8| {
+        [
+            i.to_be_bytes().to_vec(),
+            (0..11).map(|n| b'a' + ((i + n) % 15)).collect(),
+            format!("region-{i:03}-end").into_bytes(),
+            vec![i % 3 + b'a'; 15],
+        ]
+    };
+    for id in 0..37 {
+        let data = values(id);
+        let mut row = data.each_ref().map(|s| BorrowedDatum::Bytes(s));
+        if id == 3 {
+            row[1..].fill(BorrowedDatum::Null);
+        } else if id == 31 {
+            row[1..].fill(BorrowedDatum::Nop);
+        }
+        assert!(!writer.append_borrowed_row(&row).unwrap().is_full);
+    }
+    let bytes = writer.finish().unwrap();
+    assert_eq!(
+        (bytes.len(), ::checksum::crc64(&bytes)),
+        (644, 0x8d628996ca408b9b)
+    );
+    let block = Block::new(&bytes).unwrap();
+    let rows = (0..37).rev().collect::<Vec<_>>();
+    let result = block.project(&rows, &[1, 2, 3]).unwrap();
+    for (i, id) in rows.into_iter().enumerate() {
+        let data = values(id as u8);
+        for col in 0..3 {
+            let expected = match id {
+                3 => Cell::Null,
+                31 => Cell::Nop,
+                _ => Cell::Bytes(&data[col + 1]),
+            };
+            assert_eq!(result.get(i, col), Ok(expected));
+        }
+    }
+}
