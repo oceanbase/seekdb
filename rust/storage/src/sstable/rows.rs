@@ -457,6 +457,13 @@ impl RowCursor {
                 if boundary && lo <= hi && table.inline.is_none() => Some((lo, hi)),
             _ => None,
         };
+        // Only the outer children can straddle a bound. Equal keys may span
+        // a fence, so collect_rows still applies the exact inclusivity rules.
+        let child_bounds = |offset: usize, count: usize| {
+            let lo = if offset == 0 { bounds.0 } else { Bound::Unbounded };
+            let hi = if offset + 1 == count { bounds.1 } else { Bound::Unbounded };
+            (lo, hi)
+        };
         if let Some((lo, hi)) = narrow {
             use super::directory::{self, Probe};
             let probe = if self.traversal == Traversal::First {
@@ -467,11 +474,11 @@ impl RowCursor {
             } else {
                 Probe::Through(hi)
             };
-            if directory::visit(item, lo, probe, |data| {
+            if directory::visit(item, lo, probe, |data, offset, count| {
                 let selection = if self.traversal == Traversal::First {
                     super::codec::Selection::First(lo)
                 } else {
-                    super::codec::Selection::Range(bounds)
+                    super::codec::Selection::Range(child_bounds(offset, count))
                 };
                 let micro = crate::sstable::Micro::open(data, &mut scratch, columns, selection)?;
                 self.collect_rows(table, &micro, columns, &bounds, &owner, &mut rows)
@@ -492,7 +499,8 @@ impl RowCursor {
             Bound::Included(key) | Bound::Excluded(key) => block.lower_bound(key)?.map_or(count, |i| i + 1),
         };
         for position in first..end {
-            let micro = block.projected_range(position, &mut scratch, columns, bounds)?;
+            let selected = child_bounds(position - first, end - first);
+            let micro = block.projected_range(position, &mut scratch, columns, selected)?;
             self.collect_rows(table, &micro, columns, &bounds, &owner, &mut rows)?;
         }
         Ok(rows)

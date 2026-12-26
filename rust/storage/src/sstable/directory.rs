@@ -46,7 +46,7 @@ impl Entries {
         reader: &SpanReader,
         lo: &[u8],
         probe: Probe<'_>,
-        visit: impl FnMut(&[u8]) -> Result<()>,
+        mut visit: impl FnMut(&[u8], usize, usize) -> Result<()>,
     ) -> Result<bool> {
         let first = self.children.partition_point(|child| self.key(child) < lo);
         if first == self.children.len() {
@@ -64,7 +64,7 @@ impl Entries {
                     return Ok(true);
                 }
                 if point.is_some() {
-                    visit_point(reader, &self.children[first].span, visit)?;
+                    visit_point(reader, &self.children[first].span, |data| visit(data, 0, 1))?;
                     return Ok(true);
                 }
                 first + 1
@@ -79,7 +79,12 @@ impl Entries {
             return Ok(false);
         }
         let spans = self.children[first..end].iter().map(|child| &child.span);
-        reader.visit_spans(spans, visit)?;
+        let mut offset = 0;
+        reader.visit_spans(spans, |data| {
+            let result = visit(data, offset, end - first);
+            offset += 1;
+            result
+        })?;
         Ok(true)
     }
 }
@@ -113,12 +118,13 @@ pub(super) enum Probe<'a> {
     Through(&'a [u8]),
 }
 
+/// Visit each contiguous child with its zero-based offset and the number selected.
 /// False requests the regular whole-block path. No child has been visited in that case.
 pub(super) fn visit(
     item: &Entry<'_>,
     lo: &[u8],
     probe: Probe<'_>,
-    visit: impl FnMut(&[u8]) -> Result<()>,
+    visit: impl FnMut(&[u8], usize, usize) -> Result<()>,
 ) -> Result<bool> {
     if let Some(dir) = item.directory.get() {
         return dir.entries.visit(&dir.reader, lo, probe, visit);
