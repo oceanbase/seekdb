@@ -20,6 +20,31 @@ use sql_types::{postgres::builtins::procedure, Oid};
 use std::sync::Arc;
 
 #[test]
+fn prepared_comparisons_account_for_their_literal_payloads() {
+    use sql_types::postgres::Comparison;
+
+    let ty = Oid::BYTEA.sql_type();
+    let value = |length| ScalarValue::binary(vec![42; length].into());
+    let prepare = |length| {
+        let input = PhysicalExpr::try_new(Kind::Parameter { slot: 0 }, ty.clone()).unwrap();
+        let literal = PhysicalExpr::constant(value(length), ty.clone());
+        let test = Kind::NativeCompare(Comparison::Eq, None, input, literal);
+        let expr = PhysicalExpr::try_new(test, Oid::BOOL.sql_type()).unwrap();
+        PreparedExpression::prepare(&expr, &[Some(ty.clone())]).unwrap()
+    };
+
+    let short = prepare(64);
+    let long = prepare(4096);
+    assert!(long.retained_bytes() >= short.retained_bytes() + (4096 - 64));
+    with_test_context(|context| {
+        let input = [value(4096)];
+        assert_eq!(short.evaluate(&input, &context), Ok(ScalarValue::boolean(false)));
+        assert_eq!(long.evaluate(&input, &context), Ok(ScalarValue::boolean(true)));
+        assert_eq!(long.evaluate(&[ScalarValue::NULL], &context), Ok(ScalarValue::NULL));
+    });
+}
+
+#[test]
 fn prepared_comparisons_preserve_null_short_circuiting_and_error_order() {
     use sql_types::postgres::Comparison;
     let ty = Oid::INT4.sql_type();
