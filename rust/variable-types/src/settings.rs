@@ -12,12 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod unit;
+
 use crate::TimeZone;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use unit::Unit;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Mode {
@@ -36,13 +39,10 @@ struct Definition {
     kind: Kind,
     description: &'static str,
     report: bool,
-    unit: Option<&'static str>,
 }
 
 macro_rules! settings {
-    (@unit) => { None };
-    (@unit $unit:literal) => { Some($unit) };
-    ($($key:ident => $name:ident $(.$suffix:ident)?: $mode:ident, $ty:ident($value:expr) $({ $($field:ident: $arg:expr),+ })?, $description:literal $(, report = $report:literal)? $(, unit = $unit:literal)?;)+) => {
+    ($($key:ident => $name:ident $(.$suffix:ident)?: $mode:ident, $ty:ident($value:expr) $({ $($field:ident: $arg:expr),+ })?, $description:literal $(, report = $report:literal)?;)+) => {
         #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
         pub enum Key { $($key,)+ }
 
@@ -50,7 +50,6 @@ macro_rules! settings {
             key: Key::$key,
             description: $description,
             report: false $(|| $report)?,
-            unit: settings!(@unit $($unit)?),
             name: concat!(stringify!($name) $(, ".", stringify!($suffix))?),
             mode: Mode::$mode,
             default: Value::$ty($value),
@@ -101,7 +100,7 @@ settings! {
     DataDirectory => data_directory: Bootstrap, Text(Cow::Borrowed("store")), "data directory for the instance";
     DateStyle => datestyle: SessionDefault, Text(Cow::Borrowed("ISO, MDY")), "date format and field order", report = true;
     DebugParallelQuery => debug_parallel_query: SessionDefault, Text(Cow::Borrowed("off")), "parallel query testing mode";
-    DefaultStatisticsTarget => default_statistics_target: SessionDefault, Integer(100) { min: 1, max: 10000, bytes: false }, "default number of statistics entries per column";
+    DefaultStatisticsTarget => default_statistics_target: SessionDefault, Integer(100) { min: 1, max: 10000, unit: Unit::Plain }, "default number of statistics entries per column";
     DefaultTextSearchConfig => default_text_search_config: SessionDefault, Text(Cow::Borrowed("pg_catalog.english")), "default text search configuration";
     DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
     DefaultReadOnly => default_transaction_read_only: SessionDefault, Bool(false), "read-only default for new transactions", report = true;
@@ -121,24 +120,24 @@ settings! {
     EnableSeqscan => enable_seqscan: SessionDefault, Bool(true), "enable sequential scan plans";
     EnableSort => enable_sort: SessionDefault, Bool(true), "enable explicit sort steps";
     ExtraFloatDigits => extra_float_digits: SessionDefault, Signed(1), "adjust the number of digits displayed for floating-point values";
-    FromCollapseLimit => from_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, bytes: false }, "Sets the FROM-list size beyond which subqueries are not collapsed.";
+    FromCollapseLimit => from_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, unit: Unit::Plain }, "Sets the FROM-list size beyond which subqueries are not collapsed.";
     Geqo => geqo: SessionDefault, Bool(true), "Enables genetic query optimization.";
-    GeqoThreshold => geqo_threshold: SessionDefault, Integer(12) { min: 2, max: i32::MAX as u64, bytes: false }, "Sets the threshold of FROM items beyond which GEQO is used.";
+    GeqoThreshold => geqo_threshold: SessionDefault, Integer(12) { min: 2, max: i32::MAX as u64, unit: Unit::Plain }, "Sets the threshold of FROM items beyond which GEQO is used.";
     IntegerDatetimes => integer_datetimes: ReadOnly, Bool(true), "integer date and time storage", report = true;
     IntervalStyle => intervalstyle: SessionDefault, Text(Cow::Borrowed("postgres")), "interval display format", report = true;
     Ipv6 => ipv6: Restart, Bool(false), "listen on IPv6 only";
     IsSuperuser => is_superuser: ReadOnly, Bool(true), "session superuser status", report = true;
-    JoinCollapseLimit => join_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, bytes: false }, "Sets the FROM-list size beyond which JOIN constructs are not flattened.";
+    JoinCollapseLimit => join_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, unit: Unit::Plain }, "Sets the FROM-list size beyond which JOIN constructs are not flattened.";
     LoCompatPrivileges => lo_compat_privileges: SessionDefault, Bool(false), "legacy large object access checks";
-    LockTimeout => lock_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "maximum time for an individual lock wait", unit = "ms";
-    MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false }, "storage maintenance interval in milliseconds";
-    MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, bytes: false }, "number of storage maintenance workers";
-    MaxParallelWorkersPerGather => max_parallel_workers_per_gather: SessionDefault, Integer(2) { min: 0, max: 1024, bytes: false }, "maximum parallel workers per gather";
-    MaxStackDepth => max_stack_depth: SessionDefault, Integer(2048) { min: 100, max: i32::MAX as u64, bytes: false }, "maximum stack depth for nested operations", unit = "kB";
-    MaxSyslogFileCount => max_syslog_file_count: Restart, Integer(2) { min: 0, max: u64::MAX, bytes: false }, "maximum number of server log files";
-    MaxSyslogFileSize => max_syslog_file_size: Restart, Integer(256 << 20) { min: 1, max: u64::MAX, bytes: true }, "maximum server log file size in bytes";
-    MinParallelIndexScanSize => min_parallel_index_scan_size: SessionDefault, Integer(64) { min: 0, max: i32::MAX as u64, bytes: false }, "minimum index size for a parallel scan", unit = "8kB";
-    MinParallelTableScanSize => min_parallel_table_scan_size: SessionDefault, Integer(1024) { min: 0, max: i32::MAX as u64, bytes: false }, "minimum table size for a parallel scan", unit = "8kB";
+    LockTimeout => lock_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, unit: Unit::Milliseconds }, "maximum time for an individual lock wait";
+    MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, unit: Unit::Plain }, "storage maintenance interval in milliseconds";
+    MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, unit: Unit::Plain }, "number of storage maintenance workers";
+    MaxParallelWorkersPerGather => max_parallel_workers_per_gather: SessionDefault, Integer(2) { min: 0, max: 1024, unit: Unit::Plain }, "maximum parallel workers per gather";
+    MaxStackDepth => max_stack_depth: SessionDefault, Integer(2048) { min: 100, max: i32::MAX as u64, unit: Unit::Kilobytes }, "maximum stack depth for nested operations";
+    MaxSyslogFileCount => max_syslog_file_count: Restart, Integer(2) { min: 0, max: u64::MAX, unit: Unit::Plain }, "maximum number of server log files";
+    MaxSyslogFileSize => max_syslog_file_size: Restart, Integer(256 << 20) { min: 1, max: u64::MAX, unit: Unit::Bytes }, "maximum server log file size in bytes";
+    MinParallelIndexScanSize => min_parallel_index_scan_size: SessionDefault, Integer(64) { min: 0, max: i32::MAX as u64, unit: Unit::Blocks }, "minimum index size for a parallel scan";
+    MinParallelTableScanSize => min_parallel_table_scan_size: SessionDefault, Integer(1024) { min: 0, max: i32::MAX as u64, unit: Unit::Blocks }, "minimum table size for a parallel scan";
     ParallelLeaderParticipation => parallel_leader_participation: SessionDefault, Bool(true), "allow the gather leader to participate in parallel scans";
     ParallelSetupCost => parallel_setup_cost: SessionDefault, Text(Cow::Borrowed("1000")), "cost of starting a parallel query";
     ParallelTupleCost => parallel_tuple_cost: SessionDefault, Text(Cow::Borrowed("0.1")), "cost of transferring a tuple from a worker";
@@ -148,26 +147,26 @@ settings! {
     PlpgsqlExtraWarnings => plpgsql.extra_warnings: SessionDefault, Text(Cow::Borrowed("none")), "PL/pgSQL extra warning checks";
     PlpgsqlPrintStrictParams => plpgsql.print_strict_params: SessionDefault, Bool(false), "show PL/pgSQL parameters on STRICT violations";
     PlpgsqlVariableConflict => plpgsql.variable_conflict: SessionDefault, Text(Cow::Borrowed("error")), "resolve conflicting PL/pgSQL and SQL names";
-    Port => port: Restart, Integer(5432) { min: 0, max: 65535, bytes: false }, "PostgreSQL port (0 lets the OS choose)";
+    Port => port: Restart, Integer(5432) { min: 0, max: 65535, unit: Unit::Plain }, "PostgreSQL port (0 lets the OS choose)";
     RestrictNonsystemRelationKind => restrict_nonsystem_relation_kind: SessionDefault, Text(Cow::Borrowed("")), "restrict access to non-system views and foreign tables";
     Role => role: ReadOnly, Text(Cow::Borrowed("none")), "active role";
-    ScramIterations => scram_iterations: SessionDefault, Integer(4096) { min: 1, max: 1000000, bytes: false }, "SCRAM password iteration count";
+    ScramIterations => scram_iterations: SessionDefault, Integer(4096) { min: 1, max: 1000000, unit: Unit::Plain }, "SCRAM password iteration count";
     SearchPath => search_path: SessionDefault, Text(Cow::Borrowed(r#""$user", public"#)), "schema search order";
     ServerEncoding => server_encoding: ReadOnly, Text(Cow::Borrowed("UTF8")), "database encoding", report = true;
     ServerVersion => server_version: ReadOnly, Text(Cow::Borrowed("19.0 (seekdb)")), "PostgreSQL compatibility version", report = true;
-    ServerVersionNum => server_version_num: ReadOnly, Integer(190000) { min: 190000, max: 190000, bytes: false }, "numeric PostgreSQL compatibility version";
+    ServerVersionNum => server_version_num: ReadOnly, Integer(190000) { min: 190000, max: 190000, unit: Unit::Plain }, "numeric PostgreSQL compatibility version";
     SessionAuthorization => session_authorization: ReadOnly, Text(Cow::Borrowed("root")), "login role", report = true;
     SessionReplicationRole => session_replication_role: SessionDefault, Text(Cow::Borrowed("origin")), "control firing of replication-related triggers and rules";
     StandardStrings => standard_conforming_strings: SessionDefault, Bool(true), "treat backslashes literally in ordinary SQL strings", report = true;
-    StatementTimeout => statement_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "statement execution deadline", unit = "ms";
+    StatementTimeout => statement_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, unit: Unit::Milliseconds }, "statement execution deadline";
     SynchronousCommit => synchronous_commit: SessionDefault, Text(Cow::Borrowed("on")), "allow deferred group submission when off";
     SyslogLevel => syslog_level: Dynamic, Text(Cow::Borrowed("INFO")), "server log level";
     TimeZone => timezone: SessionDefault, TimeZone(TimeZone::DEFAULT), "session time zone (name, hours east or POSIX offset)", report = true;
     TrackActivities => track_activities: SessionDefault, Bool(true), "report backend query activity";
     TransactionIsolation => transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "transaction isolation level";
     TransactionReadOnly => transaction_read_only: SessionDefault, Bool(false), "start transactions in read-only mode";
-    TransactionTimeout => transaction_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "maximum duration of a transaction", unit = "ms";
-    WorkMem => work_mem: SessionDefault, Integer(4096) { min: 64, max: i32::MAX as u64, bytes: false }, "memory target per sort before spilling row data", unit = "kB";
+    TransactionTimeout => transaction_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, unit: Unit::Milliseconds }, "maximum duration of a transaction";
+    WorkMem => work_mem: SessionDefault, Integer(4096) { min: 64, max: i32::MAX as u64, unit: Unit::Kilobytes }, "memory target per sort before spilling row data";
 }
 
 impl Key {
@@ -240,7 +239,10 @@ impl Key {
     }
 
     pub fn unit(self) -> Option<&'static str> {
-        self.definition().unit
+        match self.definition().kind {
+            Kind::Integer { unit, .. } => unit.label(),
+            _ => None,
+        }
     }
 
     pub fn raw(self, value: &Value) -> String {
@@ -332,27 +334,10 @@ impl Key {
 
     pub fn show(self, value: &Value) -> String {
         match value {
-            Value::Integer(n) if self.unit() == Some("8kB") && *n != 0 => {
-                Self::WorkMem.show(&Value::Integer(n * 8))
-            }
-            Value::Integer(n) if matches!(self, Self::WorkMem | Self::MaxStackDepth) => {
-                for (scale, suffix) in [(1 << 30, "TB"), (1 << 20, "GB"), (1 << 10, "MB")] {
-                    if n % scale == 0 {
-                        return format!("{}{suffix}", n / scale);
-                    }
-                }
-                format!("{n}kB")
-            }
-            Value::Integer(n) if self.unit() == Some("ms") && *n != 0 => {
-                for (scale, suffix) in
-                    [(86400000, "d"), (3600000, "h"), (60000, "min"), (1000, "s")]
-                {
-                    if n % scale == 0 {
-                        return format!("{}{suffix}", n / scale);
-                    }
-                }
-                format!("{n}ms")
-            }
+            Value::Integer(n) => match self.definition().kind {
+                Kind::Integer { unit, .. } => unit.show(*n),
+                _ => value.to_string(),
+            },
             Value::Bool(true) => "on".into(),
             Value::Bool(false) => "off".into(),
             Value::Isolation(i) => i.name().replace('-', " ").to_ascii_lowercase(),
@@ -391,16 +376,6 @@ impl Key {
                     format!(r#"{value} is outside the valid range for parameter "extra_float_digits" (-15 .. 3)"#)));
             }
             return Ok(Value::Signed(value));
-        }
-        if matches!(self, Self::WorkMem | Self::MaxStackDepth) {
-            let min = if self == Self::WorkMem { 64. } else { 100. };
-            return parse_size(text, 1., min).map(Value::Integer).ok_or_else(invalid);
-        }
-        if self.unit() == Some("8kB") {
-            return parse_size(text, 8., 0.).map(Value::Integer).ok_or_else(invalid);
-        }
-        if self.unit() == Some("ms") {
-            return parse_millis(text).map(Value::Integer).ok_or_else(invalid);
         }
         if matches!(self, Self::PlpgsqlExtraErrors | Self::PlpgsqlExtraWarnings) {
             let valid = |entry: &str| {
@@ -578,77 +553,10 @@ impl fmt::Display for Value {
     }
 }
 
-fn parse_size(text: &str, unit_kb: f64, min: f64) -> Option<u64> {
-    let text = text.trim();
-    let text = text.strip_prefix('+').unwrap_or(text);
-    let end = text.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(text.len());
-    let amount = text[..end].parse::<f64>().ok()?;
-    let scale = match text[end..].trim() {
-        "B" => 1. / 1024.,
-        "" => unit_kb,
-        "kB" => 1.,
-        "MB" => 1024.,
-        "GB" => 1024. * 1024.,
-        "TB" => 1024. * 1024. * 1024.,
-        _ => return None,
-    };
-    let units = (amount * scale / unit_kb).round_ties_even();
-    (min..=i32::MAX as f64).contains(&units).then_some(units as u64)
-}
-
-fn parse_millis(text: &str) -> Option<u64> {
-    let text = text.trim();
-    let end = text
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .unwrap_or(text.len());
-    let amount = text[..end].parse::<f64>().ok()?;
-    let scale = match text[end..].trim() {
-        "us" => 0.001,
-        "" | "ms" => 1.,
-        "s" => 1000.,
-        "min" => 60000.,
-        "h" => 3600000.,
-        "d" => 86400000.,
-        _ => return None,
-    };
-    let millis = (amount * scale).round_ties_even();
-    (millis <= i32::MAX as f64).then_some(millis as u64)
-}
-
-const CAPACITY_UNITS: &[(&str, u64)] = &[
-    ("", 1),
-    ("b", 1),
-    ("byte", 1),
-    ("k", 1 << 10),
-    ("kb", 1 << 10),
-    ("m", 1 << 20),
-    ("mb", 1 << 20),
-    ("g", 1 << 30),
-    ("gb", 1 << 30),
-    ("t", 1 << 40),
-    ("tb", 1 << 40),
-    ("p", 1 << 50),
-    ("pb", 1 << 50),
-];
-
-fn parse_capacity(text: &str) -> Option<u64> {
-    let text = text.trim();
-    let text = text.strip_prefix('+').unwrap_or(text);
-    let end = text
-        .find(|ch: char| !ch.is_ascii_digit())
-        .unwrap_or(text.len());
-    let (digits, suffix) = text.split_at(end);
-    let amount = digits.parse::<u64>().ok()?;
-    let (_, multiplier) = CAPACITY_UNITS
-        .iter()
-        .find(|(unit, _)| unit.eq_ignore_ascii_case(suffix))?;
-    amount.checked_mul(*multiplier)
-}
-
 enum Kind {
     Bool,
     Signed,
-    Integer { min: u64, max: u64, bytes: bool },
+    Integer { min: u64, max: u64, unit: Unit },
     Isolation,
     TimeZone,
     Text,
@@ -663,12 +571,8 @@ impl Kind {
                 _ => return None,
             }),
             Self::Signed => Value::Signed(text.parse().ok()?),
-            Self::Integer { min, max, bytes } => {
-                let value = if bytes {
-                    parse_capacity(text)?
-                } else {
-                    text.parse().ok()?
-                };
+            Self::Integer { min, max, unit } => {
+                let value = unit.parse(text)?;
                 Value::Integer((min..=max).contains(&value).then_some(value)?)
             }
             Self::Isolation => {
