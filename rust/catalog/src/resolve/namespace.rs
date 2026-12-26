@@ -543,6 +543,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
             table.virtual_columns().expand_row(&mut expr);
             Ok(Some(self.reader.compiler.ok_or(Error::UnsupportedConstraint)?(&expr, &slots)?))
         };
+        // Filtering the (polrelid, polname) scan preserves policy name order.
         for policy in self.reader.children::<Policy>(Oid(3258), table.oid())? {
             if policy.polcmd != "*" && policy.polcmd != command { continue; }
             let mut applies = false;
@@ -565,7 +566,6 @@ impl<'s, 'p> Resolver<'s, 'p> {
                 });
             }
         }
-        policies.sort_by(|a, b| a.name.cmp(&b.name));
         table.policies = Some(policies.into());
         Ok(table)
     }
