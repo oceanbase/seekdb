@@ -18,7 +18,6 @@
 
 use crate::{program::{Program, ValueCheck}, workspace::Evaluation};
 use crate::{Error, EvalContext, PhysicalExpr, PhysicalExprKind as Kind, ScalarValue};
-use sql_types::postgres::routines::{routine, Volatility};
 use sql_types::SqlType;
 use std::sync::Arc;
 
@@ -34,84 +33,27 @@ pub struct PreparedExpression {
 }
 
 impl PreparedExpression {
-    /// Accept only immutable, row-independent operations over built-in types.
+    /// Bind a row-independent scalar to a parameter contract. Callers decide
+    /// whether it is safe to bypass a complete query or to cache this binding.
     pub fn prepare(root: &Arc<PhysicalExpr>, types: &[Option<SqlType>]) -> Option<Self> {
         Self::prepare_projection(root, types, 0)
     }
 
-    /// A one-column projection may contain shared immutable subexpressions.
+    /// A one-column projection may contain shared subexpressions.
     /// Its layout belongs to the plan. Cached values belong to a single row.
     pub fn prepare_projection(
         root: &Arc<PhysicalExpr>, types: &[Option<SqlType>], memo_slots: usize,
     ) -> Option<Self> {
-        // A comparison can hide a procedure and an implicit cast. Admit
-        // only built-ins whose volatility is known without a session.
-        fn immutable(function: &sql_function::FunctionInfo) -> bool {
-            routine(function.oid())
-                .is_some_and(|routine| routine.volatility == Volatility::Immutable)
-        }
-        fn comparison(operator: &crate::PreparedComparison) -> bool {
-            match operator {
-                crate::PreparedComparison::Native(..) => true,
-                crate::PreparedComparison::Catalog(function) => immutable(function),
-                crate::PreparedComparison::UserComparison(_) => false,
-            }
-        }
-        fn subject(operator: &crate::PreparedSubjectComparison) -> bool {
-            comparison(&operator.comparison) && operator.cast.as_ref().is_none_or(|cast| {
-                cast.target.builtin().is_some() && cast.function.as_deref().is_none_or(immutable)
-            })
-        }
-        fn supported(
-            node: &PhysicalExpr,
-            types: &[Option<SqlType>],
-            memo_slots: usize,
-        ) -> bool {
-            if node.projection_slot().is_some_and(|slot| slot >= memo_slots)
-                || node.result_type().builtin().is_none()
-            {
+        if memo_slots > crate::expression::MAX_EVALUATION_NODES || !root.all_nodes(&|node| {
+            if node.projection_slot().is_some_and(|slot| slot >= memo_slots) || node.returns_set() {
                 return false;
             }
             match node.kind() {
-                Kind::Parameter { slot } => {
-                    return types.get(*slot).and_then(Option::as_ref) == Some(node.result_type());
-                }
-                Kind::Call {
-                    volatility: Volatility::Immutable,
-                    ..
-                } if !node.returns_set() => {}
-                Kind::Case { selector: Some(selector), .. }
-                    if selector.comparisons.iter().all(subject) => {}
-                Kind::Between { operators, .. } if operators.iter().all(subject) => {}
-                Kind::NullIf(operator, ..) | Kind::In { index: None, operator, .. }
-                    if comparison(operator) => {}
-                Kind::AssignSqlValue { input, target } if input.result_type() == target => {}
-                Kind::Constant(_)
-                | Kind::NativeCompare(..)
-                | Kind::MinMax { .. }
-                | Kind::Case { selector: None, .. }
-                | Kind::FirstNonNull { .. }
-                | Kind::And(_)
-                | Kind::Or(_)
-                | Kind::Not(_)
-                | Kind::Truth(_)
-                | Kind::IsTruth { .. }
-                | Kind::IsNull(_)
-                | Kind::IsNotNull(_)
-                | Kind::BinaryCast { .. }
-                | Kind::CastInteger { .. } => {}
-                _ => return false,
+                Kind::Parameter { slot } => types.get(*slot).and_then(Option::as_ref) == Some(node.result_type()),
+                Kind::Input(_) | Kind::OuterInput(_) => false,
+                _ => true,
             }
-            let mut valid = true;
-            node.kind().visit_children(|child| {
-                valid = valid && supported(child, types, memo_slots);
-            });
-            valid
-        }
-
-        // PhysicalExpr already bounds depth and total nodes. A polling
-        // interval is not a limit on the number of branches in a scalar.
-        if memo_slots > crate::expression::MAX_EVALUATION_NODES || !supported(root, types, memo_slots) {
+        }) {
             return None;
         }
         Some(Self {

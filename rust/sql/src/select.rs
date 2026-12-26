@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod scalar;
+pub(crate) use scalar::prepare_scalar;
 mod query_catalog;
 use query_catalog::QueryCatalog;
 use optimizer::physical_planner::join;
@@ -279,13 +281,13 @@ impl<T, I> CompiledQuery<T, I> {
         match items.as_slice() {
             [physical_plan::ProjectionItem::Compute { expr, result_type }]
                 if expr.result_type() == result_type =>
-                    physical_expr::PreparedExpression::prepare_projection(expr, types, *memo_slots),
+                    prepare_scalar(expr, types, *memo_slots),
             [physical_plan::ProjectionItem::Constant(value)] if types.is_empty() => {
                 let [column] = self.columns.as_slice() else { return None };
                 let expr = physical_expr::PhysicalExpr::constant(
                     value.clone(), column.descriptor.sql_type.clone(),
                 );
-                physical_expr::PreparedExpression::prepare(&expr, types)
+                prepare_scalar(&expr, types, 0)
             }
             _ => None,
         }

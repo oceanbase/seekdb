@@ -652,6 +652,19 @@ impl PhysicalExpr {
         bytes
     }
 
+    /// Inspect one expression scope, stopping at the first rejected node.
+    /// A called SQL function's body has its own independent input contract.
+    pub fn all_nodes(&self, accepts: &impl Fn(&Self) -> bool) -> bool {
+        if !accepts(self) {
+            return false;
+        }
+        let mut valid = true;
+        self.kind.visit_children(|child| {
+            valid = valid && child.all_nodes(accepts);
+        });
+        valid
+    }
+
     /// Report the bound scalar routines, without exposing runtime function
     /// pointers, parameter values or the contents of evaluation caches.
     pub fn visit_functions(&self, visit: &mut impl FnMut(Oid)) {

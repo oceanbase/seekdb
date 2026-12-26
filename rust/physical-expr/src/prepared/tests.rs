@@ -204,16 +204,10 @@ fn prepared_sql_comparisons_rebind_subjects_without_evaluating_dead_arms() {
         text_type: None,
     };
     let case = prepare(choice(eq.clone()), ty.clone()).unwrap();
-    assert!(prepare(choice(PreparedComparison::UserComparison(Oid(99_999))), ty.clone()).is_none());
     let null_if = prepare(Kind::NullIf(eq.clone(), param(0), param(1)), ty.clone()).unwrap();
     let member = prepare(Kind::In {
-        index: None, operator: eq.clone(), input: param(0), members: vec![literal(3), param(1)], all: false,
+        index: None, operator: eq, input: param(0), members: vec![literal(3), param(1)], all: false,
     }, Oid::BOOL.sql_type()).unwrap();
-    let members = vec![literal(3)];
-    let index = crate::IntegerMembership::prepare(Oid(99_999), &members).unwrap();
-    assert!(prepare(Kind::In {
-        index: Some(index), operator: eq, input: param(0), members, all: false,
-    }, Oid::BOOL.sql_type()).is_none());
     with_test_context(|context| {
         let run = |plan: &PreparedExpression, args: &[ScalarValue]| {
             plan.evaluate_lazy(&|i| args.get(i), &context)
