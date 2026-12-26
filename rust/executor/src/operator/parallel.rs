@@ -106,7 +106,9 @@ fn partial<T, I, E: From<Error> + From<MemoryLimit> + From<ReadInterruption>>(
             memory,
             control,
             || Ok(control.check()?),
-            |child| partial(input, source, params, eval, memory, control, None, child),
+            |consumer| consumer.read_batches(|child| {
+                partial(input, source, params, eval, memory, control, None, child)
+            }),
             run,
         )
     };

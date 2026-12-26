@@ -1202,6 +1202,28 @@ pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
     })
 }
 
+/// A plain aggregate produces one row, even without inputs. Each argument
+/// row is consumed before the next one can trigger a side effect or error.
+pub(super) fn plain<E: From<Error> + From<MemoryLimit>>(
+    expressions: &[AggregateExpr], layout: &RowLayout,
+    parameters: &[ScalarValue], eval: physical_expr::EvalContext<'_>,
+    check: &dyn Fn() -> Result<(), E>, memory: &MemoryBudget,
+    consume: impl FnOnce(&mut dyn FnMut(&[ScalarValue]) -> Result<(), E>) -> Result<(), E>,
+) -> Result<Vec<ScalarValue>, E> {
+    let mut group = Group::new(&[], &[], expressions)?;
+    let mut reservation = memory.reserve();
+    let mut first = true;
+    consume(&mut |row| {
+        check()?;
+        if first {
+            reservation.grow(group.bytes())?;
+            first = false;
+        }
+        group.accumulate(row, expressions, layout, eval, &mut reservation)
+    })?;
+    group.finish(&mut reservation, parameters, eval, &[], expressions, layout, check)
+}
+
 pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
     keys: &[SortKey],
@@ -1231,12 +1253,6 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
                     continue;
                 }
                 end = true;
-                if group.is_none() && keys.is_empty() {
-                    group = Some(Group {
-                        key: Vec::new(),
-                        states: std::iter::repeat_with(State::default).take(exprs.len()).collect(),
-                    });
-                }
                 if let Some(last) = group.take() {
                     out.push(last.finish(&mut memory, params, eval, keys, exprs, layout, check)?);
                 }

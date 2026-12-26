@@ -213,6 +213,8 @@ pub(super) fn send_rows<E>(
 }
 
 mod batch;
+mod consume;
+use consume::InputConsumer;
 pub use batch::{QueryBatches, RowBatch};
 
 pub fn execute<R: StatementReader>(
@@ -1121,11 +1123,11 @@ fn instantiate_node<R: StatementReader>(
         Operator::Sort { input, .. } | Operator::Distinct { input, .. }
         | Operator::SetOp { input, .. }
         | Operator::Aggregate { input, .. } =>
-            unary(node, params, eval, memory, control, check, |child| {
+            unary(node, params, eval, memory, control, check, |consumer| {
                 let child_control = if matches!(node, Operator::Sort { .. }) {
                     control.with_sort_bound(None)
                 } else {control};
-                instantiate(input, inputs, reader, child_control, eval, memory, child)
+                consumer.read(input, Context { inputs, reader, control: child_control, eval, memory })
             }, run),
 
     }
@@ -1135,8 +1137,23 @@ fn instantiate_node<R: StatementReader>(
 pub(super) fn unary<T, I, E: From<Error> + From<crate::operator::MemoryLimit>>(
     node: &Operator<T, I>, params: &[ScalarValue], eval: EvalContext<'_>,
     memory: &MemoryBudget, control: ExecContext<'_>, check: impl Fn() -> Result<(), E>,
-    open: impl FnOnce(&mut Run<'_, E>) -> Result<(), E>, run: &mut Run<'_, E>,
+    open: impl FnOnce(InputConsumer<'_, '_, E>) -> Result<(), E>, run: &mut Run<'_, E>,
 ) -> Result<(), E> {
+    if let Operator::Aggregate { input_layout, keys, sets, expressions, hashed: false, .. } = node {
+        if keys.is_empty() && sets.is_empty() {
+            let mut input = Some(open);
+            return run(&mut |_| {
+                let Some(input) = input.take() else { return Ok(None) };
+                check()?;
+                let row = crate::operator::groups::plain(
+                    expressions, input_layout, params, eval, &check, memory,
+                    |consume| input(InputConsumer::Rows(consume)),
+                )?;
+                Ok(Some(vec![row]))
+            });
+        }
+    }
+    let open = |child: &mut Run<'_, E>| open(InputConsumer::Batches(child));
     match node {
         Operator::Filter { predicates, .. } => {
             let state = state::FilterState::start(node, params, eval, control, &check)?;

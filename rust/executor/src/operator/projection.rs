@@ -130,11 +130,30 @@ pub(super) fn project_slots<'v>(
     eval: EvalContext<'_>,
     workspace: &ExpressionWorkspace,
 ) -> Result<Vec<ScalarValue>, Error> {
+    let mut result = Vec::new();
+    project_into(projection, get, params, eval, workspace, &mut result)?;
+    Ok(result)
+}
+
+/// The caller may reuse the output storage after consuming all its values.
+/// Keep the input row live until every computed output has been evaluated.
+pub(super) fn project_into<'v>(
+    projection: &Projection,
+    get: impl Fn(usize) -> Result<&'v ScalarValue, Error>,
+    params: &[ScalarValue],
+    eval: EvalContext<'_>,
+    workspace: &ExpressionWorkspace,
+    result: &mut Vec<ScalarValue>,
+) -> Result<(), Error> {
+    result.clear();
     let items = match projection {
-        Projection::Prefix(width) => return (0..*width).map(|i| get(i).cloned()).collect(),
+        Projection::Prefix(width) => {
+            for i in 0..*width { result.push(get(i)?.clone()); }
+            return Ok(());
+        }
         Projection::Expressions { items, .. } => items,
     };
-    let mut result = Vec::with_capacity(items.len());
+    result.reserve(items.len());
     for item in items {
         result.push(match item {
             ProjectionItem::Forward(slot) => get(slot.0)?.clone(),
@@ -159,7 +178,7 @@ pub(super) fn project_slots<'v>(
             Ok(())
         },
     )?;
-    Ok(result)
+    Ok(())
 }
 
 pub(super) fn filter(
