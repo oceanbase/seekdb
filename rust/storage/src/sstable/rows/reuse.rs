@@ -157,7 +157,7 @@ impl RowWriter<'_> {
                     writer.table.pending_through = writer.table.pending_through.max(source.single_through);
                 } else {
                     writer.boundary()?;
-                    writer.table.link_macro(fence.to_vec(), source.object.clone(), source.single_through)?;
+                    writer.table.link_macro(fence.to_vec(), source.object.as_ref().clone(), source.single_through)?;
                     writer.last_key = Some(fence.to_vec());
                 }
             }

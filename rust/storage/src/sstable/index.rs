@@ -17,6 +17,7 @@ use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use crate::io::{BlockBatch, IndexCharge};
+use std::borrow::Cow;
 use std::ops::Range;
 use std::mem::size_of_val;
 
@@ -25,7 +26,9 @@ pub(super) struct Entry<'a> {
     /// inspection for pending rows, repeated keys or unclassified blocks.
     pub single_through: u64,
     pub directory: &'a OnceLock<Box<directory::Directory>>,
-    pub object: BlockObject,
+    // A page or its published directory already holds the block lease.
+    // Acquire a new one only when resolving an uncached on-disk reference.
+    pub object: Cow<'a, BlockObject>,
 }
 
 pub(super) struct Macro<T> {
@@ -388,7 +391,7 @@ impl Index {
                 Entry {
                     single_through: page[i].single_through,
                     directory: &page[i].directory,
-                    object: page[i].object.clone(),
+                    object: Cow::Borrowed(&page[i].object),
                 },
             ),
             Self::Paged(tree) => {
@@ -404,8 +407,8 @@ impl Index {
                         single_through: m.single_through,
                         directory: &m.directory,
                         object: match m.directory.get() {
-                            Some(dir) => dir.reader.object.clone(),
-                            None => tree.leaves[window.leaf].disk.related(m.object.0, m.object.1)?,
+                            Some(dir) => Cow::Borrowed(&dir.reader.object),
+                            None => Cow::Owned(tree.leaves[window.leaf].disk.related(m.object.0, m.object.1)?),
                         },
                     },
                 )
