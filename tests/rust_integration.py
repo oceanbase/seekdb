@@ -30,7 +30,8 @@ RULES = (
     (r"sql/src/session/(cursor|portal|prepared)", r"cursor|portal|prepare|current of|fetch "),
     (r"sql/src/session/(authorization|ddl/(role|grant))", r"grant|revoke|privilege|owner|role|acl"),
     (r"sql/src/session/trigger", r"trigger"),
-    (COPY, r"\bcopy\b|copy_"),
+    # COPY can also name an alias, a table or a PL/pgSQL variable.
+    (COPY, r"(?m)(?:^|;)\s*(?:--(?:eval|send|send_eval)\s+)?copy\b(?!\s*[:=])"),
     (r"(variables|variable-types)/|sql/src/(settings|session/environment)",
      r"^settings\.|setting|current_setting|set_config|reset |set local|input"),
     (r"plpgsql/", r"plpgsql|pl/pgsql"),
