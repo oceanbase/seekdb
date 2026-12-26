@@ -608,6 +608,36 @@ fn bounded_reads_preserve_snapshot_versions_and_range_edges_after_reopen() {
     assert_eq!(&*result[0].as_ref().unwrap().value, values[34]);
     assert!(result[1].is_none());
     assert_eq!(&*result[2].as_ref().unwrap().value, values[1010]);
+    // The versions of k straddle several microblocks. A limit counts the
+    // visible keys, even when the reverse cursor visits old versions first.
+    for (snapshot, version) in [(&held, 37), (&db.snapshot(None).unwrap(), 95)] {
+        let view = db.read(id, snapshot, None).unwrap();
+        for reverse in [false, true] {
+            let mut expected = [
+                (keys[1022].as_slice(), 1022),
+                (keys[1023].as_slice(), 1023),
+                (b"k".as_slice(), version),
+            ];
+            if reverse {
+                expected.reverse();
+            }
+            for limit in [0, 1, 2, 3, 4] {
+                let mut rows = view.scan(ScanRange {
+                    lower: Bound::Excluded(&keys[1021]),
+                    upper: Bound::Included(b"k"),
+                    reverse,
+                    limit,
+                }).unwrap();
+                for &(key, index) in expected.iter().take(limit) {
+                    let (actual, row) = rows.next().unwrap().unwrap();
+                    assert_eq!(actual, key);
+                    assert_eq!(&*row.value, values[index]);
+                }
+                assert!(rows.next().is_none());
+                assert!(rows.next().is_none());
+            }
+        }
+    }
     for (lo, hi) in [(31, 95), (339, 600), (4, 1000)] {
         for reverse in [false, true] {
             let before = engine::thread_block_reads();
