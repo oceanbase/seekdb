@@ -10,3 +10,6 @@ create cast (ticket as int4) without function;
 --kill
 --start
 select tickethash(42::ticket), hashint4(42), tickethash(null::ticket);
+--disable_warnings
+drop type ticket cascade;
+--enable_warnings
