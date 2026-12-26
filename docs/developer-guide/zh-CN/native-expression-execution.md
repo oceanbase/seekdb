@@ -1,0 +1,77 @@
+# 原生 SQL 表达式如何编译、执行和复用
+
+这份说明对应[统一执行目标](native-expression-goal.md)的 P0 至 P5。起点为 `c7d64e3b5c`。性能验收单独进行。下面的过程调用跟踪使用隔离的原生实验入口，产品语言入口保持不变。
+
+## 从三处调用同一个加法
+
+1. `SELECT a + b FROM t WHERE a > $1` 的物理投影和过滤各自持有表达式。扫描节点提供当前行，执行时另传参数。过滤只接受真，投影把结果写到目标列。
+2. `PREPARE p(int,int) AS SELECT $1 + $2` 从参数切片读取两个值。若两个实参连续，函数可以直接借用这段切片。
+3. 过程中的 `s := s + i` 先由 SQL 解析并选择重载。SPI 把 SQL 参数号映射到调用方提供的绑定编号。每次求值才读取当前调用帧里的值。赋值目标的转换和约束仍然生效。
+
+三处的加法都是 [PhysicalExprKind::Call](../../../rust/physical-expr/src/expression.rs)，使用绑定好的 [FunctionInfo](../../../rust/sql-function/src/call.rs)。例如整数重载由 [numeric.rs](../../../rust/sql-function/src/builtins/numeric.rs) 检查溢出。严格函数也要先求完所有实参才能执行 NULL 规则。SQL 中的短路由表达式控制流决定，未选中的分支不取参数。
+
+| PostgreSQL 19 中的参照 | SeekDB 的位置 | 边界 |
+|---|---|---|
+| `execExpr.c` 的 `ExecInitExprRec` | [Program](../../../rust/physical-expr/src/program.rs) 和[编译步骤](../../../rust/physical-expr/src/program/steps.rs) | 为根表达式确定取值位置、调用、结果槽和跳转。建树和编译时可以递归 |
+| `execExprInterp.c` 的 `ExecReadyInterpretedExpr`、`ExecJust*` 和解释循环 | `Program::run`、`Call::invoke`、`Steps::run` | 编译时可选直接取值、直接调用和带赋值检查的调用。其余表达式按步骤执行。没有按 SQL 文本匹配的入口 |
+| `ExecBuildProjectionInfo`、`ExecInitQual` | [工作区](../../../rust/physical-expr/src/workspace.rs)、[投影](../../../rust/executor/src/operator/projection.rs) | 共享表达式只有到达时才计算。结果只存活一行。过滤保留第一个拒绝位置 |
+| `ExecInitExprWithParams`、`plpgsql_param_compile` | [PreparedExpression](../../../rust/physical-expr/src/prepared.rs)、[SPI Plan](../../../rust/sql-spi/src/statement.rs) | 当前输入由调用方提供。连续参数、逐个借用和行访问器共用已绑定的函数 |
+| `pl_exec.c` 的 `exec_eval_simple_expr`、`exec_run_select` | [简单标量准入](../../../rust/sql/src/select/scalar.rs)、[完整语句](../../../rust/sql/src/session/ddl/language/statement.rs) | 选择能否独立执行单个标量。读表、锁、目录、快照和副作用仍服从 SQL 语句的约束 |
+| `nodeAgg.c` 和 `ExecBuildAggTrans` | [顺序输入](../../../rust/executor/src/operator/query/consume.rs)、[聚合](../../../rust/executor/src/operator/groups.rs) | 无分组键的普通聚合可以借用当前投影结果。上一行的转移结束后再读取下一行。可暂停的算子仍遵循拉取协议 |
+
+## 生命周期和失效
+
+- **计划**持有只读程序、声明类型、函数、常量和工作区宽度。只在实际执行的根上建立程序。参数、当前行、语言调用帧和会话服务由执行时提供。预留计划空间时需计入已保留的程序。
+- **语句或算子**拥有 [ExpressionState 与工作区](../../../rust/physical-expr/src/state.rs)。外层在用的向量暂时从池中取走。重入求值拿到独立槽，所有同时存活的动态槽共同占用预算。成功、出错和提前退出都通过析构归还。小型步骤可以直接用固定栈槽。
+- **行**拥有共享表达式的有效期。只有显式的共享槽会记值。第二次访问可复用 SQL NULL。没有被访问的分支不会产生值。新行遇到的第一个引用可以与上一行不同。
+- **调用**绑定当前服务、检查点和执行代次。只有未改变权限和设置的普通顶层标量调用可以借用语句服务。定义者权限、递归、工作线程和修改过的执行环境单独处理。每个工作线程切换停止信号后立即检查。前端连接探测可以按间隔共享，详见[中断控制](../../../rust/physical-expr/src/control.rs)。
+- **会话**保留有限的[简单计划](../../../rust/sql/src/session/ddl/language/statement/cache.rs)。跨调用必须检查目录代次、执行身份、环境、源文本、名称解析及类型，包含先前未找到的名字。没有跨调用复用返回值。已执行的 SQL 报错直接上报，不能再规划后重放。
+- **预备语句**的[通用读模板](../../../rust/sql/src/session/prepared/template.rs)使用[共享校验](../../../rust/sql/src/session/prepared/scope.rs)。适用范围受计划模式、参数、串行读和实际表绑定限制。分区、继承、临时表及行级安全等情况不进入该单表模板。复用时重新获得关系、锁和访问权限。检查失效发生在取行之前。自定义计划仍按实际参数规划。
+
+例如，`nextval` 可以出现在已编译的程序里，每次到达都必须执行。即使整个查询必须走完整执行计划，其中的标量仍可编译。能否共享某个中间结果、能否跳过完整查询、能否跨调用复用计划，分别有自己的条件。
+
+## 表达式覆盖
+
+在隔离副本中记录进入 `Program::compile`、`Operand::bind` 或步骤编译器的物理变体和当前测试名。以 `fcdf5c2c6e` 的 86 个表达式测试和 27 个执行器测试为输入，45 个变体均有记录。这里记录每组的代表行为。编译命中只说明该变体到过编译器，求值顺序、结果与错误另由断言验证。
+
+| 物理变体 | 迁移提交 | 代表测试或行为 |
+|---|---|---|
+| `Input`、`OuterInput`、`Parameter`、`Constant` | `7d1224c493`、`01f01e04ed` | `mixed_row_outer_and_parameter_inputs_are_bound_only_when_reached`，只读取选中分支的输入 |
+| `Call` | `7d1224c493`、`01f01e04ed` | `multiply_reports_first_overflow_and_keeps_nulls`，连续和非连续实参、错误后重新绑定 |
+| `Convert`、`AssignFloating`、`AssignDecimal`、`CastInteger`、`AssignSqlValue` | `6997c95438` | 数值精度、目标宽度、溢出策略、嵌套 CASE 的赋值转换 |
+| `AssignCharacter`、`AssignText`、`AssignBinary`、`ConvertCharset` | `6997c95438` | 定长补空格、字符和字节上限、原始二进制、非法编码告警 |
+| `BinaryCast`、`Collate`、`ToBinary` | `6997c95438` | `bit_cast_binary_output_and_collation_have_distinct_meanings` |
+| `NativeCompare`、`NullIf`、`Between`、`In` | `2787888cfb`、`b34428f55f` | 比较前转换、三值逻辑、比较次序、常量集合、可取消的查找 |
+| `And`、`Or`、`Not`、`IsNull`、`IsNotNull`、`IsTruth` | `2787888cfb` | 决定性真值前的 NULL、逻辑否定及未执行分支 |
+| `Xor`、`Truth`、`InvalidAttribute` | `2787888cfb`、`dcf502288f` | `invalid_attributes_are_reported_only_for_reached_operands`，检查 SQLSTATE 和属性号 |
+| `FirstNonNull`、`Case`、`MinMax` | `2787888cfb`、`b34428f55f` | 宽条件、未进入分支、相同值的类型和忽略 NULL 时其余实参的求值 |
+| `SqlCall`、`SessionCall`、`StatementTimestamp` | `dcf502288f` | SQL 函数体的独立输入、跨次切换会话服务和语句时间 |
+| `Like`、`ArrayComparison` | `dcf502288f` | 每行改变模式和转义符，ANY 的未知、空数组和后续命中 |
+| `Field`、`Record`、`RecordNull`、`Range` | `dcf502288f` | 引号与空字段、复合值判空、区间边界标志与错误后恢复 |
+| `Array`、`ArrayAccess`、`Subscript` | `dcf502288f`、`614940d709` | 嵌套构造失败后清理、重新绑定、NULL 下标和求值顺序 |
+
+具体断言见[基础行为](../../../rust/physical-expr/src/tests.rs)、[复合与会话操作](../../../rust/physical-expr/src/tests/operations.rs)、[预备表达式](../../../rust/physical-expr/src/prepared/tests.rs)和[状态隔离](../../../rust/physical-expr/src/state.rs)。其中 7 项补充测试也在 `c7d64e3b5c` 的旧执行器上通过。区间构造测试保留 SeekDB 现有边界表示，不推断其他数据库的输出格式。
+
+## 调用方清单
+
+| 入口 | 标量由谁执行 | 代表验证 |
+|---|---|---|
+| 实表、索引、位图复查、相关输入、过滤及投影 | `ExpressionGroup`、`ExpressionWorkspace` 和 `PhysicalExpr::execute` | `dml.expression_inputs`、`dml.predicate_inputs`、`dml.fixed_outer_expression` |
+| VALUES、预备语句和独立值 | `evaluate_values`、`evaluate_without_row` 或绑定的参数程序 | `dml.values_parameters`、`dml.expression_rebind`、`settings.plan_cache_mode` |
+| 连接、嵌套查询、递归、排序与分组键 | 计算列由投影或行求值入口产生。连接与排序仍由执行节点处理 | `dml.expression_self_join`、`dml.full_expression_keys`、`ddl.block_order_alias` |
+| 聚合参数、FILTER、窗口、有序聚合 | 标量投影和普通过滤。聚合状态由分组与窗口节点持有 | `dml.aggregate_filter`、`dml.aggregate_expression_order`、`dml.physical_aggregate`、`dml.aggregate_parallel_combine` |
+| 函数扫描、集合列及其参数 | [集合入口](../../../rust/physical-expr/src/evaluate.rs)准备当前标量实参，集合迭代由算子拉取 | `dml.generate_subscripts`、`dml.series_parameter_cache`、`dml.aggregate_unnest_view` |
+| 写入、冲突处理、RETURNING 和触发器 | [写执行](../../../rust/sql/src/session/write/)、[触发条件](../../../rust/sql/src/session/trigger/condition.rs)传递输入与参数。更新、约束和可见性仍由 SQL 管理 | `dml.update_assignment_snapshot`、`dml.conflict_expression`、`dml.returning_parameters`、`ddl.conditional_trigger` |
+| 默认值、域、分区键、目录表达式与独立行检查 | 便捷入口组装独立上下文或当前关系的服务，最终都执行标量程序 | `ddl.default_range`、`ddl.domain_branch`、`ddl.partition_list`、`dml.physical_sdefault` |
+| 语言变量、赋值、条件、嵌套 SQL | [语言绑定](../../../extensions/plpgsql/interpreter/src/exec/expressions.rs)提供当前值，SQL 负责简单计划或完整查询 | `ddl.block_assignment_cast`、`ddl.block_integer_for`、`ddl.block_exceptions`、`ddl.function_volatility` |
+
+`f9af278773` 删除了 `EvaluationPlan::Tree`、`evaluate_tree` 和递归 `eval_kind`。保留的 `evaluate_*` 接口负责输入形态、结果和服务适配。`7716a74bf8` 移除逐调用编号和独立参数区。`9043aff9d2` 补齐重入时的共享槽和预算隔离。嵌套 SQL 的函数体有自己的根程序和作用域。集合迭代和记录字段解码仍是独立职责。
+
+## 如何修改
+
+- **新增普通算子**。先接入 SQL 解析、目录和重载选择，在 `sql-function` 中实现绑定签名与语义。若能表示为 `Call`，不需要新增表达式种类。用行输入、预备参数、过程变量覆盖相同类型、NULL、溢出和诊断。
+- **新增输入来源**。优先给既有槽提供当前值。确实需要新寻址方式时，补充物理变体、遍历、操作数绑定、求值入口和预备计划准入检查。计划只能记如何取值，不能保存某一行或某次调用的地址。
+- **新增控制表达式**。在通用编译器中显式处理新变体。先决定从左到右的求值顺序、未命中分支的跳转点及结果槽，再处理错误、内存、共享和中断。用会报错或递增序列的子表达式证明跳过和执行次数。
+- **扩大计划复用**。分别检查声明类型、权限、目录、名称、相关会话设置、快照及函数可变性。覆盖命中、失效、出错、回滚及下一次执行。不得在出现执行错误后改用另一条路径重放。
+
+在仓库根目录运行 `cargo test --locked --lib -p physical-expr -p executor` 可复核上述内部测试。SQL 的验收用例位于 [pgtest](../../../tests/pgtest/cases/)。定向执行应区分带插件的产品构建与仅用于测试的原生直连构建。
