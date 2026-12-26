@@ -181,8 +181,6 @@ pub(super) fn open(
     path: Option<&Path>,
     packages: &Packages,
 ) -> io::Result<Option<Service>> {
-    let owner = Instance::lock(root)?;
-    let current = Control::load(root)?;
     let job = if let Some(p) = path {
         serde_json::from_slice(&fs::read(p)?)?
     } else {
@@ -206,6 +204,8 @@ pub(super) fn open(
         }
         _ => {}
     }
+    let owner = Instance::lock(root)?;
+    let current = Control::load(root)?;
     if let Job::Seed { rpc } = &job {
         if current.is_some_and(|r| r.intent != Intent::Installing) {
             return Err(invalid("seed requires empty storage"));

@@ -28,6 +28,7 @@ class Deployment:
         self.env = os.environ.copy()
         self.env.pop("SEEKDB_ROOT_PASSWORD", None)
         self.env.pop("SEEKDB_PACKAGES", None)
+        self.env.pop("SEEKDB_PLUGIN_DIR", None)
         if policy:
             self.env["SEEKDB_PACKAGES"] = str(policy)
 
