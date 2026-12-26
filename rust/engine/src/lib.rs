@@ -207,6 +207,11 @@ impl StorageEngine {
         &self.tablets
     }
 
+    /// True while the recovery driver owns this store and SQL is passive.
+    pub fn is_follower(&self) -> bool {
+        self.follower.is_some()
+    }
+
     /// Select a durable transaction checkpoint before advancing WAL retention.
     pub fn checkpoint(&self) -> Result<u64, Error> {
         // Imported groups are durable before they are applied. Freeze and

@@ -829,6 +829,10 @@ impl<'s, 'p> Resolver<'s, 'p> {
 }
 
 impl<'n> ResolvedRelation<'_, 'n> {
+    pub fn is_unlogged(&self) -> bool {
+        self.class.relpersistence == "u"
+    }
+
     pub fn is_temporary(&self) -> bool {
         temporary_schema(self.name.schema)
     }

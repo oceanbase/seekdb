@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 import time
 
+import psycopg
+
 from physical_packages import Deployment, check_rows, initialize, port, write_rejected
 
 
@@ -109,6 +111,20 @@ def streaming(binary, policy, root, workflow):
                 return (track["durable_lsn"] == track["applied_lsn"] > disconnected["durable_lsn"]
                         and track["error"] is None)
             wait_until(published, "progress did not advance after reconnect")
+            main.execute("create unlogged table local_only(i int primary key)")
+            main.execute("insert into local_only values(567)")
+            main.execute("update events set value=22 where id=1")
+            wait_until(lambda: replica.execute("select value from events where id=1").fetchone() == (22,),
+                       "post-DDL commit not visible")
+            for query in ("select * from local_only", "select i from local_only where i=567"):
+                try:
+                    replica.execute(query)
+                except psycopg.Error as exc:
+                    assert exc.sqlstate == "0A000", exc
+                else:
+                    raise AssertionError("standby exposed an unlogged relation created after seeding")
+            check_rows(replica, 22)
+            print("unlogged reads blocked while logged tables remain visible", flush=True)
     print("restart, disconnected reads, durable reconnect and catch-up passed", flush=True)
 
 

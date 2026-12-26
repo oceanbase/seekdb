@@ -437,6 +437,14 @@ impl Access<'_> {
         read: impl FnOnce(catalog::ResolvedRelation<'_, '_>, &Snapshot) -> error::Result<T>,
     ) -> error::Result<Option<T>> {
         let engine = self.instance.engine();
+        // A primary can create or alter an unlogged table after the seed.
+        // Check the relation from the final snapshot, including plan rebinds.
+        let read = |relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot| {
+            if engine.is_follower() && (relation.is_unlogged() || relation.is_temporary()) {
+                return Err(sql_error::unsupported());
+            }
+            read(relation, snapshot)
+        };
         let catalog = self.instance.catalog()?;
         let path = self.path;
         let Some(tx) = self.owner else {
