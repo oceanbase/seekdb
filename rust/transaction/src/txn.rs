@@ -736,13 +736,10 @@ impl Snapshot {
         if self.view_for(tablet).transaction.is_none_or(|own| own.tx != position.owner) {
             return Err(Error::Finished);
         }
-        let memory = {
-            let reader = self.reader();
-            let state = reader.state.read().unwrap();
-            reader.validate_snapshot(&state, self)?;
-            state.rows.tablets.clone()
-        };
-        Ok(memory.changed_by_owner(tablet, key, position.owner, position.sequence, matches))
+        let reader = self.reader();
+        let state = reader.state.read().unwrap();
+        reader.validate_snapshot(&state, self)?;
+        Ok(state.rows.changed_by_owner(tablet, key, position.owner, position.sequence, matches))
     }
 
     pub fn has_transaction_writes(&self) -> bool {
@@ -2556,6 +2553,10 @@ impl Reader {
         Ok(state.read_floor(&self.snapshots))
     }
 
+    pub fn frozen_count(&self, tablet: TabletId) -> usize {
+        self.state.read().unwrap().rows.frozen_count(tablet)
+    }
+
     /// Estimated bytes in resident MVCC keys, indexes, chains and row payloads.
     /// The count excludes allocator rounding, spare capacity and temporary exports.
     pub fn retained_row_bytes(&self) -> usize {
@@ -3719,7 +3720,7 @@ impl Engine {
         let watermark = self.pressure.threshold();
         let pressure = || {
             let bytes = self.pressure.bytes.load(Ordering::Relaxed);
-            if bytes < watermark || self.reader.state.read().unwrap().rows.tablets.frozen_count(tablet) < 2 {
+            if bytes < watermark || self.reader.frozen_count(tablet) < 2 {
                 return 0;
             }
             bytes / watermark

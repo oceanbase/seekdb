@@ -182,7 +182,6 @@ impl TabletStore {
 }
 
 pub(crate) struct TabletStore {
-    pub(crate) memory: transaction::TabletMemory,
     store: crate::kv::Store,
     recovery_publisher: Mutex<()>,
     retirement_epoch: AtomicU64,
@@ -920,7 +919,6 @@ impl TabletStore {
         )?;
         Ok(Self {
             store,
-            memory: Default::default(),
             recovery_publisher: Mutex::new(()),
             retirement_epoch: AtomicU64::new(0),
             layout,

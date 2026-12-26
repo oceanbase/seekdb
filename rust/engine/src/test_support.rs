@@ -195,7 +195,7 @@ pub fn write_statement_batch(
 }
 
 pub fn frozen_count(db: &StorageEngine, id: TabletId) -> usize {
-    db.tablets.memory.frozen_count(id)
+    db.engine.reader().frozen_count(id)
 }
 
 pub fn resident_bytes(db: &StorageEngine) -> usize {

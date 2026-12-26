@@ -2882,3 +2882,27 @@ fn point_batches_distinguish_published_rows_and_own_writes() {
     check(&db.snapshot(None).unwrap(), b"mine");
     check(&old, b"base");
 }
+
+#[test]
+fn owner_changes_follow_flush_and_savepoint_rollback() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let tx = begin(&db);
+    db.write(&tx, id, Mutation::put(b"k", b"first")).unwrap();
+    let snapshot = db.snapshot(Some(&tx)).unwrap();
+    let start = snapshot.current_write_position().unwrap();
+    db.savepoint_named(&tx, b"keep").unwrap();
+    db.write(&tx, id, Mutation::delete_row(b"k", Some(b"k"), b"first")).unwrap();
+    flush(&db, id);
+    assert!(snapshot.changed_since(id, b"k", start).unwrap());
+    assert!(snapshot.deleted_since(id, b"k", start).unwrap());
+    db.rollback_to_named(&tx, b"keep").unwrap();
+    assert!(!snapshot.changed_since(id, b"k", start).unwrap());
+    db.write(&tx, id, Mutation::put(b"k", b"last")).unwrap();
+    assert!(snapshot.changed_since(id, b"k", start).unwrap());
+    assert!(!snapshot.deleted_since(id, b"k", start).unwrap());
+    assert_eq!(read(&db, id, &snapshot).unwrap(), b"first");
+    db.commit(&tx).unwrap();
+    assert_eq!(latest(&db, id).unwrap(), b"last");
+}

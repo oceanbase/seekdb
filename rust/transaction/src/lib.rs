@@ -22,7 +22,6 @@ mod log;
 mod metadata;
 pub use metadata::MetadataKey;
 mod redo;
-pub use mvcc::TabletMemory;
 mod mvcc;
 mod recovery;
 mod txn;

@@ -160,7 +160,7 @@ fn replay(
 ) -> Result<Recovery, Error> {
     let log = RecoveryLog::open(stream).map_err(Error::wal)?;
     let mut recovery = Recovery::open_paged(
-        stream.clone(), directory, tablets.checkpoint_source(), tablets.memory.clone(), crate::METADATA_TABLET,
+        stream.clone(), directory, tablets.checkpoint_source(), crate::METADATA_TABLET,
     )
         .map_err(Error::transaction)?;
     tablets.restore_topology(&recovery).map_err(Error::Tablet)?;
