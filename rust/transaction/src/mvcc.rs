@@ -1553,9 +1553,17 @@ impl Rows {
         &self, tablet: TabletId, view: ReadView, keys: &[&[u8]], coverage: Option<crate::TabletPublication>,
         project: impl for<'a> Fn(&'a Version, &mut dyn Iterator<Item=&'a Version>, VisibleVersion) -> Result<Option<T>>,
     ) -> Result<Vec<Option<T>>> {
+        let empty = || std::iter::repeat_with(|| None).take(keys.len()).collect();
+        // All visible commits are in the pinned root. Own writes are
+        // outside every commit range and still need the resident chains.
+        if view.transaction.is_none()
+            && coverage.is_some_and(|root| root.from_exclusive == 0 && root.through >= view.version)
+        {
+            return Ok(empty());
+        }
         let tablets = self.tablets.0.read().unwrap();
         let Some(table) = tablets.get(&tablet) else {
-            return Ok(std::iter::repeat_with(|| None).take(keys.len()).collect());
+            return Ok(empty());
         };
         let rows = table.read();
         if keys.len() >= 8 && keys.is_sorted() {

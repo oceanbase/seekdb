@@ -2858,3 +2858,27 @@ fn concurrent_points_find_wide_keys_after_recovery() {
         }
     });
 }
+
+#[test]
+fn point_batches_distinguish_published_rows_and_own_writes() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"base");
+    flush(&db, id);
+    let old = db.snapshot(None).unwrap();
+    let check = |snapshot: &Snapshot, expected: &[u8]| {
+        let reader = db.read(id, snapshot, None).unwrap();
+        let rows = reader.get_many(&[b"k", b"gap", b"k"]).unwrap();
+        assert_eq!(&*rows[0].as_ref().unwrap().value, expected);
+        assert!(rows[1].is_none());
+        assert_eq!(&*rows[2].as_ref().unwrap().value, expected);
+    };
+    let tx = begin(&db);
+    db.write(&tx, id, Mutation::put(b"k", b"mine")).unwrap();
+    check(&db.snapshot(Some(&tx)).unwrap(), b"mine");
+    check(&old, b"base");
+    db.commit(&tx).unwrap();
+    check(&db.snapshot(None).unwrap(), b"mine");
+    check(&old, b"base");
+}
