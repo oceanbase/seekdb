@@ -58,7 +58,7 @@ fn bind_columns_with_default<'a>(
     inherited: TextCollation,
 ) -> Result<Vec<ColumnDefinition>, ColumnError> {
     bind_column_definitions(
-        &mut elements.into_iter(), allow_lobs, inherited, 1, false, None, Vec::new(), &mut std::iter::empty(),
+        &mut elements.into_iter(), allow_lobs, inherited, false, None, Vec::new(), &mut std::iter::empty(),
     )
 }
 
@@ -85,7 +85,6 @@ pub(crate) fn bind_create_columns<'a>(
         &mut elements.into_iter(),
         allow_lobs,
         TextCollation::DEFAULT,
-        1,
         true,
         Some(constraints),
         Vec::new(),
@@ -103,7 +102,6 @@ pub(crate) fn bind_expanded_columns<'a>(
         &mut elements.into_iter(),
         true,
         TextCollation::DEFAULT,
-        1,
         true,
         Some(constraints),
         inherited,
@@ -180,7 +178,6 @@ fn bind_column_definitions<'a>(
     elements: &mut dyn Iterator<Item = &'a Node>,
     allow_lobs: bool,
     inherited: TextCollation,
-    primary_keys: usize,
     case_sensitive: bool,
     mut constraints: Option<&mut InlineConstraints<'a>>,
     mut columns: Vec<ColumnDefinition>,
@@ -396,8 +393,8 @@ fn bind_column_definitions<'a>(
             }
         }
     }
-    if columns.iter().filter(|column| column.key_position != 0).count() > primary_keys {
-        return Err(if primary_keys == 0 { ColumnError::Unsupported } else { ColumnError::MultiplePrimaryKeys });
+    if columns.iter().filter(|column| column.key_position != 0).nth(1).is_some() {
+        return Err(ColumnError::MultiplePrimaryKeys);
     }
     for (column, explicit_null) in columns.iter_mut().zip(explicit_nullable) {
         if column.storage.autoincrement && (column.key_position != 1 || column.storage.has_current_default) {
