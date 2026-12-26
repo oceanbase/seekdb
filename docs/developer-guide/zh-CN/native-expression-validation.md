@@ -22,8 +22,12 @@
 | `01c8780f1e`、`deb3169942` | 首行 NULL、浮点统计初始状态、数值状态增长、窗口和并行聚合 | 初始状态漏记账的测试先在改前失败。修复后 159 项库测试通过，原生 Release 的 25 个聚合相关 pgtest 通过。故意跳过增长记账或错误后的释放，测试均失败，恢复后通过 |
 | `33b514ec4e` | 角色和路径、授权与撤销、定义者权限、保存点后的设置、触发器和嵌套调用 | 原生 Release 38/38 通过，包括 [plpgsql_attempt_settings](../../../tests/pgtest/cases/ddl/t/plpgsql_attempt_settings.test)、[guarded_definer](../../../tests/pgtest/cases/ddl/t/guarded_definer.test)、[expression_rebind](../../../tests/pgtest/cases/dml/t/expression_rebind.test) |
 | `9da0e46914`、`b314a81aaa` | 两个不同宽度的输出、转发列、跨类型 NULL、常量的声明兼容性和错误后复用 | 7 个投影用例改前改后均通过。用源列范围替代目标范围、取消类型兼容检查、拒绝跨类型 NULL 均触发断言。恢复后通过。正式实现通过 physical-expr 88、executor 31、physical-plan 2、sql-function 40 项库测试及 `cargo check -p sql` |
+| `d8a467e956` | 同一表达式取参时重入，内外各保留一个共享值 | 6 项测试通过。总预算刚好能容纳两个槽时，内层能报告除零并在下一次返回 15。少一个字节时报告内存不足。漏计外层、错误拒绝预算相等、失败后不释放这三个变异都被检出 |
+| `1b87d74e49`、`c1e7526f7e` | 单列投影交给聚合器。核对空集、NULL、重复引用、表达式与转移函数的错误顺序 | 161 项内部测试和 60 项定向 pgtest 通过。扩展后的 [aggregate_expression_order](../../../tests/pgtest/cases/dml/t/aggregate_expression_order.test) 在改前、改后均通过。另将两次构建分别与 PG 19 对照，各 56 个返回值一致 |
 
 按 `b314a81aaa` 的 Rust 源码构建隔离原生 Release，复测了输出列绑定后的行为。3 个 worker 共运行 60 项 pgtest，全部通过，没有跳过、重试或启动失败。用同一个 libpq 客户端分别连接该构建与 PG 19。18 个操作的列名、类型 OID、长度、类型修饰符、返回值和选取的诊断字段全部一致。
+
+单列结果对照使用 `generate_series(1, n)`，行数取 0、1、2、3、64、65、12000。每个规模测重复引用与 NULL、整数加法、长文本最大值、非空计数、宽整数求和、数值精度转换、过滤聚合及三列输出。测试连接关闭并行。65 行时，`sum(NULLIF(i%3, 0) + i%3 + 1)` 应为 176。最后的加一使错把 NULL 当作零的实现得到 197，能区分这两种行为。
 
 ### 重要边界
 
