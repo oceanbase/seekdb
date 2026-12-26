@@ -31,6 +31,7 @@ mod codec;
 pub mod micro_block;
 pub mod macro_block;
 pub use codec::{BlockPolicy, Compression, Micro, RowStoreType};
+mod bloom;
 mod directory;
 mod key;
 mod relocation;

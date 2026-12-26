@@ -459,7 +459,14 @@ impl RowCursor {
         };
         if let Some((lo, hi)) = narrow {
             use super::directory::{self, Probe};
-            let probe = if self.traversal == Traversal::First { Probe::First } else { Probe::Through(hi) };
+            let probe = if self.traversal == Traversal::First {
+                Probe::First(match bounds.1 {
+                    Bound::Excluded(end) => super::bloom::point_prefix(lo, end),
+                    _ => None,
+                })
+            } else {
+                Probe::Through(hi)
+            };
             if directory::visit(item, lo, probe, |data| {
                 let micro = crate::sstable::Micro::open(data, &mut scratch, columns, bounds)?;
                 self.collect_rows(table, &micro, columns, &bounds, &owner, &mut rows)

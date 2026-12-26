@@ -21,9 +21,9 @@ use crate::sstable::micro_block::{
 
 use crate::io::VerifiedSpan;
 
-const MAGIC: &[u8; 8] = b"STMACRO2";
+const MAGIC: &[u8; 8] = b"STMACRO3";
 const FOOTER_SIZE: usize = 16;
-const INDEX_COLUMNS: usize = 4;
+const INDEX_COLUMNS: usize = 5;
 
 pub struct Writer {
     limit: usize,
@@ -57,6 +57,8 @@ impl Writer {
         if self.index.row_count() > 0 && first < self.last_key.as_slice() {
             return Err(Error::InvalidArgument);
         }
+        let mut filter = super::bloom::Builder::new(block.row_count());
+        filter.add(first);
         let mut key = first;
         for row in 1..block.row_count() {
             let following = key_cell(&block, row)?;
@@ -64,11 +66,12 @@ impl Writer {
                 return Err(Error::InvalidArgument);
             }
             key = following;
+            filter.add(key);
         }
-        self.append_encoded(key, bytes)
+        self.append_encoded(key, bytes, filter.bytes())
     }
 
-    pub(crate) fn append_encoded(&mut self, key: &[u8], bytes: &[u8]) -> Result<bool> {
+    pub(crate) fn append_encoded(&mut self, key: &[u8], bytes: &[u8], filter: &[u8]) -> Result<bool> {
         let available = self.limit - FOOTER_SIZE - self.data.len();
         let Some(index_limit) = available
             .checked_sub(bytes.len())
@@ -85,17 +88,18 @@ impl Writer {
         self.last_key
             .try_reserve(key.len().saturating_sub(self.last_key.len()))
             .map_err(|_| Error::SizeOverflow)?;
-        let accepted = append_index(
+        let mut append = |filter: &[u8]| append_index(
             &mut self.index,
             &[
                 FlatDatum::RawBytes(key),
                 FlatDatum::Bytes(&offset.to_le_bytes()),
                 FlatDatum::Bytes(&length.to_le_bytes()),
                 FlatDatum::Bytes(&checksum.to_le_bytes()),
+                FlatDatum::RawBytes(filter),
             ],
             index_limit,
-        )?;
-        if !accepted {
+        );
+        if !append(filter)? && (filter.is_empty() || !append(&[])?) {
             return Ok(false);
         }
         self.last_key.clear();
@@ -201,7 +205,7 @@ pub(crate) fn suffix_len(bytes: &[u8]) -> Result<u32> {
 pub(crate) fn directory<'a>(
     suffix: &'a [u8],
     total: usize,
-    mut visit: impl FnMut(&'a [u8], VerifiedSpan),
+    mut visit: impl FnMut(&'a [u8], VerifiedSpan, &'a [u8]),
 ) -> Result<FlatBlock<'a>> {
     let offset = index_start(suffix)?;
     if offset.checked_add(suffix.len()) != Some(total) {
@@ -225,7 +229,7 @@ pub(crate) fn directory<'a>(
         }
         prior_key = key;
         end = next;
-        visit(key, extent);
+        visit(key, extent, index.cell(row, 4)?.bytes()?);
     }
     if end as usize != offset {
         return Err(Error::InvalidData);
@@ -237,12 +241,16 @@ impl<'a> Block<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Self> {
         let offset = index_start(bytes)?;
         let (data, suffix) = bytes.split_at_checked(offset).ok_or(Error::InvalidData)?;
-        let index = directory(suffix, bytes.len(), |_, _| {})?;
+        let index = directory(suffix, bytes.len(), |_, _, _| {})?;
         Ok(Self { data, index })
     }
 
     pub(crate) fn child_end(&self, index: usize) -> Result<&[u8]> {
         key_cell(&self.index, index)
+    }
+
+    pub(crate) fn child_filter(&self, index: usize) -> Result<&[u8]> {
+        self.index.cell(index, 4)?.bytes()
     }
 
     pub(crate) fn child_range(&self, index: usize) -> Result<(usize, usize)> {

@@ -21,6 +21,7 @@ pub(super) const INDEX_BUDGET: usize = 4 << 20;
 struct Child {
     key: std::ops::Range<u32>,
     span: VerifiedSpan,
+    filter: std::ops::Range<u32>,
 }
 
 #[derive(Default)]
@@ -51,7 +52,15 @@ impl Entries {
             return Ok(true);
         }
         let end = match probe {
-            Probe::First => first + 1,
+            Probe::First(point) => {
+                let filter = &self.children[first].filter;
+                if point.is_some_and(|row| !super::bloom::may_contain(
+                    &self.keys[filter.start as usize..filter.end as usize], row,
+                )) {
+                    return Ok(true);
+                }
+                first + 1
+            }
             // Include the following child when a repeated physical key spans a fence.
             Probe::Through(hi) => {
                 let last = self.children.partition_point(|child| self.key(child) <= hi);
@@ -68,7 +77,7 @@ impl Entries {
 }
 
 pub(super) enum Probe<'a> {
-    First,
+    First(Option<&'a [u8]>),
     Through(&'a [u8]),
 }
 
@@ -89,11 +98,14 @@ pub(super) fn visit(
     macro_block::directory(
         &suffix,
         item.object.reference().length.get() as usize,
-        |key, span| {
+        |key, span, filter| {
             let start = entries.keys.len() as u32;
             entries.keys.extend_from_slice(key);
+            let end = entries.keys.len() as u32;
+            entries.keys.extend_from_slice(filter);
             entries.children.push(Child {
-                key: start..entries.keys.len() as u32,
+                key: start..end,
+                filter: end..entries.keys.len() as u32,
                 span,
             });
         },

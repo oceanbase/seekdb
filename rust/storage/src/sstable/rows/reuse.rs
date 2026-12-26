@@ -93,11 +93,11 @@ impl RowWriter<'_> {
             .seal_macroblock(macro_block::Writer::new(self.table.normal_limit)?)
     }
 
-    fn copy_child(&mut self, end: &[u8], bytes: &[u8]) -> Result<()> {
+    fn copy_child(&mut self, end: &[u8], bytes: &[u8], filter: &[u8]) -> Result<()> {
         self.seal_microblock()?;
-        if !self.table.pending.append_encoded(end, bytes)? {
+        if !self.table.pending.append_encoded(end, bytes, filter)? {
             self.boundary()?;
-            if !self.table.pending.append_encoded(end, bytes)? {
+            if !self.table.pending.append_encoded(end, bytes, filter)? {
                 return Err(InvalidData.into());
             }
         }
@@ -139,7 +139,7 @@ impl RowWriter<'_> {
         let mut visit = |writer: &mut Self,
                          cursor: Option<Vec<u8>>,
                          dirty: bool,
-                         child: Option<(&[u8], &[u8])>,
+                         child: Option<(&[u8], &[u8], &[u8])>,
                          fence: &[u8],
                          source: &crate::sstable::index::Entry<'_>|
          -> std::result::Result<(), E> {
@@ -152,8 +152,8 @@ impl RowWriter<'_> {
                     merge(writer, lower(&start), Bound::Included(cursor.as_deref().unwrap()))?;
                 }
                 writer.table.single_through = writer.table.single_through.max(source.single_through);
-                if let Some((key, bytes)) = child {
-                    writer.copy_child(key, bytes)?;
+                if let Some((key, bytes, filter)) = child {
+                    writer.copy_child(key, bytes, filter)?;
                     writer.table.pending_through = writer.table.pending_through.max(source.single_through);
                 } else {
                     writer.boundary()?;
@@ -183,7 +183,8 @@ impl RowWriter<'_> {
                 let (a, b) = block.child_range(n).map_err(crate::sstable::Error::from)?;
                 let end = logical(key)?;
                 let dirty = changes.iter().any(|c| c.overlaps(cursor.as_deref(), &end));
-                visit(self, cursor, dirty, Some((key, &data.0[a..b])), fence, &source)?;
+                let filter = block.child_filter(n).map_err(crate::sstable::Error::from)?;
+                visit(self, cursor, dirty, Some((key, &data.0[a..b], filter)), fence, &source)?;
                 cursor = Some(end);
             }
         }

@@ -2465,3 +2465,35 @@ fn only_the_surviving_sequence_generation_publishes_its_private_lease() {
     let position = db.sequence_position(key).unwrap().unwrap();
     assert_eq!((position.value, position.called, position.log_cnt), (3, true, 0));
 }
+
+#[test]
+fn point_lookups_skip_absent_binary_keys_after_recovery() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let values = random_values(512);
+    let keys: Vec<_> = (0u32..512).map(|i| (i * 2).to_be_bytes()).collect();
+    let tx = begin(&db);
+    let batch: Vec<_> = keys.iter().zip(&values).map(|(k, v)| Mutation::put(k, v)).collect();
+    write(&db, &tx, id, &batch);
+    db.commit(&tx).unwrap();
+    drop(tx);
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let db = open(dir.path(), false);
+    let snapshot = db.snapshot(None).unwrap();
+    let reader = db.read(id, &snapshot, None).unwrap();
+    let before = engine::thread_block_reads();
+    for i in 0u32..511 {
+        let key = (2 * i + 1).to_be_bytes();
+        assert!(reader.get_many(&[&key]).unwrap()[0].is_none());
+    }
+    let pages = engine::thread_block_reads() - before;
+    assert!(pages < 128, "511 absent keys read {pages} pages");
+    for (key, expected) in keys.iter().zip(&values) {
+        let rows = reader.get_many(&[key]).unwrap();
+        assert_eq!(&*rows[0].as_ref().unwrap().value, expected.as_slice());
+    }
+}
