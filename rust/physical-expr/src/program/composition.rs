@@ -84,14 +84,25 @@ impl Composition {
         let invoke = |a: &ScalarValue, b: &ScalarValue| {
             self.function.invoke_binary(a, b, &context.functions).map_err(Into::into)
         };
+        // Inline the consumers so the parent can use a borrowed child
+        // result without sending it through another call boundary.
         match &self.arguments {
-            Pair::Left(left, right) => left.with_value(&read, context, |a| invoke(a, &*read(right)?)),
+            Pair::Left(left, right) => left.with_value(&read, context, {
+                #[inline(always)]
+                |a| invoke(a, &*read(right)?)
+            }),
             Pair::Right(left, right) => {
                 let a = read(left)?;
-                right.with_right(&read, context, |b| invoke(&*a, b))
+                right.with_right(&read, context, {
+                    #[inline(always)]
+                    |b| invoke(&*a, b)
+                })
             }
             Pair::Both(left, right) => left.with_value(&read, context, |a| {
-                right.with_right(&read, context, |b| invoke(a, b))
+                right.with_right(&read, context, {
+                    #[inline(always)]
+                    |b| invoke(a, b)
+                })
             }),
         }
     }

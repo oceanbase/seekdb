@@ -259,7 +259,7 @@ impl Program {
         }
     }
 
-    #[inline(always)]
+    #[inline]
     pub(super) fn run<'a, V: InputValue<'a>, E>(
         &'a self,
         read: impl Fn(&'a Operand) -> Result<V, E>,

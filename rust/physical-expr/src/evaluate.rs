@@ -537,12 +537,17 @@ impl PhysicalExpr {
         if !matches!(program, Program::Load(_)) {
             context.check_iteration(0)?;
         }
-        let read = |source: &'a Operand| match source {
-            Operand::Input(slot, ty) => input(*slot, ty),
-            Operand::Outer(slot) => context.outer.and_then(|row| row.get(slot.0))
-                .map(V::borrowed).ok_or(Error::MissingInput),
-            Operand::Literal(value) => Ok(V::borrowed(value)),
-            Operand::Parameter(param) => parameters.get(param.slot).map(V::borrowed).ok_or(Error::MissingInput),
+        // Keep the row accessor at the point of use. The compiler can
+        // decide independently whether to inline the program dispatch.
+        let read = {
+            #[inline(always)]
+            |source: &'a Operand| match source {
+                Operand::Input(slot, ty) => input(*slot, ty),
+                Operand::Outer(slot) => context.outer.and_then(|row| row.get(slot.0))
+                    .map(V::borrowed).ok_or(Error::MissingInput),
+                Operand::Literal(value) => Ok(V::borrowed(value)),
+                Operand::Parameter(param) => parameters.get(param.slot).map(V::borrowed).ok_or(Error::MissingInput),
+            }
         };
         program.run(read, parameters, context, frame)
     }
