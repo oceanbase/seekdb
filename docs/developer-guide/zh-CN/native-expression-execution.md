@@ -10,6 +10,8 @@
 
 三处的加法都是 [PhysicalExprKind::Call](../../../rust/physical-expr/src/expression.rs)，使用绑定好的 [FunctionInfo](../../../rust/sql-function/src/call.rs)。例如整数重载由 [numeric.rs](../../../rust/sql-function/src/builtins/numeric.rs) 检查溢出。严格函数也要先求完所有实参才能执行 NULL 规则。SQL 中的短路由表达式控制流决定，未选中的分支不取参数。
 
+[函数注册表](../../../rust/sql-function/src/registry.rs)决定调用约定。固定二元函数可以注册为 `binary`，让两处不相邻的输入直接借给函数。连续切片也会进入同一个处理函数，实参数量不对时报告 `InvalidProgram`。普通函数仍接收切片。若调用方提供两个独立的值，适配器按原顺序组成切片，沿用普通函数的严格性和变参规则。新增函数只需要实现一种约定。
+
 | PostgreSQL 19 中的参照 | SeekDB 的位置 | 边界 |
 |---|---|---|
 | `execExpr.c` 的 `ExecInitExprRec` | [Program](../../../rust/physical-expr/src/program.rs) 和[指令编译器](../../../rust/physical-expr/src/program/steps/compile.rs) | 为根表达式确定取值位置、调用、结果槽和跳转。建树和编译时可以递归 |
@@ -40,6 +42,8 @@
 ## 过程变量如何接收结果
 
 [表达式绑定](../../../extensions/plpgsql/interpreter/src/exec/expressions.rs)把 SQL 标量值、实际结果类型和参数化标志一起交给解释器。IF、WHILE 和 ASSERT 可以直接读取布尔结果。NULL 不满足条件，其他类型仍走布尔转换。计划失效时先清除绑定，再按当前作用域准备。SQL 已经执行并返回错误时，解释器只补充位置，不能再求值一次。
+
+`with_scalar` 让赋值语句直接接收已绑定的结果。外层的 `None` 表示尚未绑定或已失效，允许重新准备。`Some(Ok(...))` 包括正常返回 SQL NULL 的情况。`Some(Err(...))` 表示求值或赋值失败，必须原样向上传播。需要拿到完整标量的调用方通过 `try_scalar` 复用这个判定。
 
 [编译赋值语句](../../../extensions/plpgsql/interpreter/src/compile.rs)时，只有已知无额外声明约束的内置类型可以记录直接接收的类型。用户定义的参数类型可能在编译完函数体后才补齐。运行时，整变量赋值还要比对实际结果类型。字段、数组元素、域、长度和精度限制仍按原规则赋值。[Frame::store_scalar](../../../extensions/plpgsql/interpreter/src/exec.rs) 只在新值非 NULL、原槽是标量且无需跟踪触发器记录时直接替换槽内容。其他赋值经过 `Frame::store`，先检查 NOT NULL，再更新触发器状态和变量。转换或检查失败后，异常处理器仍能读到上一次成功赋的值。
 
