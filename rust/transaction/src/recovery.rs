@@ -592,6 +592,19 @@ impl Recovery {
         Ok(())
     }
 
+    /// Consume a verified cut and keep its WAL permanently fenced. The SQL
+    /// adapter uses local session IDs outside the replicated transaction space.
+    pub fn follow(mut self) -> Result<(Self, Engine)> {
+        if self.sealed_lsn.is_none() || self.wal.check_local_append_enabled() != Err(wal::Error::LocalAppendDisabled) {
+            return Err(Error::ReplayIncomplete);
+        }
+        let engine = Engine::open(self.wal.clone(), self.reader.clone(), true)?;
+        self.sealed_lsn = None;
+        Ok((self, engine))
+    }
+
+    pub fn applied_position(&self) -> (u64, u64) { (self.next_lsn, self.applied_scn()) }
+
     pub fn check_promotion(&self) -> Result<()> {
         let sealed_lsn = self.sealed_lsn.ok_or(Error::ReplayIncomplete)?;
         self.wal.check_local_append_enabled().map_err(Error::Wal)?;
@@ -688,7 +701,7 @@ fn apply(state: &mut State, scn: u64, id: TxId, part: u64, event: Decoded<'_>) -
         return Ok(());
     }
     if let Decoded::ReserveIds(through) = event {
-        if through <= state.reserved_until {
+        if through <= state.reserved_until || through >= crate::txn::PASSIVE_IDS {
             return Err(Error::InvalidLog);
         }
         state.reserved_until = through;

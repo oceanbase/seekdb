@@ -2289,3 +2289,39 @@ fn cancelled_export_releases_locks_and_bounded_restore_excludes_later_commits() 
         }
     }
 }
+
+#[test]
+fn follower_reads_across_batches_without_reserving_writer_ids() {
+    let source = tempdir().unwrap();
+    let writer = open(source.path(), true);
+    let id = create(&writer);
+    put(&writer, id, b"base");
+    let mut image = vec![];
+    let cut = writer.export_image(&mut image).unwrap();
+    let target = tempdir().unwrap();
+    let dir = StorageDirectory::open(target.path(), true).unwrap();
+    let metadata = KVStore::open(target.path().join("kv")).unwrap();
+    let kv = kv_api::Store::new(metadata);
+    dir.install_image(kv.clone(), &image[..]).unwrap();
+    let reader = DatabaseStore::open_follower(dir, kv).unwrap();
+    let old = reader.snapshot(None).unwrap();
+    let mut tx = begin(&reader);
+    assert!(tx.is_read_only());
+    assert!(reader.try_set_mode(&mut tx, Isolation::ReadCommitted, false).is_err());
+    assert!(reader.write(&tx, id, Mutation::put(b"k", b"bad")).is_err());
+    reader.abort(&tx).unwrap();
+    for _ in 0..1030 {
+        let tx = begin(&reader);
+        reader.commit(&tx).unwrap();
+    }
+    assert_eq!(reader.durable_position().unwrap(), cut);
+    put(&writer, id, b"later");
+    let mut batch = vec![];
+    let end = writer.export_wal(cut, &mut batch).unwrap();
+    assert_eq!(reader.follow_wal(&batch[..]).unwrap(), end);
+    assert_eq!(read(&reader, id, &old).unwrap(), b"base");
+    assert_eq!(latest(&reader, id).unwrap(), b"later");
+    drop(old);
+    drop(reader);
+    assert_eq!(latest(&open(target.path(), false), id).unwrap(), b"later");
+}

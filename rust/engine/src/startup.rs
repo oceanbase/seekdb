@@ -163,6 +163,18 @@ impl RecoveredStore {
         self.tablets.pin_read(tablet, &snapshot).map_err(Error::Tablet)
     }
 
+    pub fn into_follower(self) -> Result<StorageEngine, Error> {
+        let Self { recovery, tablets, stream, wal } = self;
+        let checkpoint = CheckpointStore::new(recovery.checkpoint_scn());
+        let (recovery, engine) = recovery.follow().map_err(Error::transaction)?;
+        Ok(StorageEngine {
+            engine: Arc::new(engine),
+            follower: Some(Box::new(Mutex::new(recovery))),
+            maintenance: Mutex::new(Default::default()),
+            tablets: Arc::new(tablets), stream, wal, checkpoint,
+        })
+    }
+
     /// Consume the recovered state exactly once, retaining any pinned views.
     pub fn into_writable(self) -> Result<StorageEngine, Error> {
         let Self { recovery, tablets, stream, wal } = self;
@@ -172,6 +184,7 @@ impl RecoveredStore {
         engine.set_resident_pressure(std::num::NonZeroUsize::new(crate::maintenance::RESIDENT_PRESSURE).unwrap());
         tracing::info!(checkpoint_scn, "storage recovery complete");
         Ok(StorageEngine {
+            follower: None,
             engine: Arc::new(engine),
             maintenance: Mutex::new(Default::default()),
             tablets: Arc::new(tablets),
@@ -204,6 +217,12 @@ fn replay(
         .validate_physical_coverage(&coverage)
         .map_err(|error| Error::Tablet(crate::tablet::Error::transaction(error)))?;
     recovery.enable_history_retention();
+    apply_log(tablets, &mut recovery)?;
+    recovery.seal().map_err(Error::transaction)?;
+    Ok(recovery)
+}
+
+pub(super) fn apply_log(tablets: &TabletStore, recovery: &mut Recovery) -> Result<(), Error> {
     recovery.replay(|pending| {
         tablet_lifecycle::install_effects(
             tablets, &pending.effects, pending.version, pending.lsn,
@@ -215,7 +234,5 @@ fn replay(
         EffectCommitError::Transaction(error) => Error::transaction(error),
     })?;
     tablets.bind_pending_transactions(recovery.reader()).map_err(Error::Tablet)?;
-    recovery.seal().map_err(Error::transaction)?;
-    tablets.validate_live_tablets(&recovery).map_err(Error::Tablet)?;
-    Ok(recovery)
+    tablets.validate_live_tablets(recovery).map_err(Error::Tablet)
 }

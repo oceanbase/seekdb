@@ -251,3 +251,26 @@ fn import(
     }
     Ok(token(end))
 }
+
+impl StorageEngine {
+    pub fn recovery_progress(&self) -> Result<(u64, u64), Error> {
+        let driver = self.follower.as_ref().ok_or_else(invalid)?;
+        let recovery = driver.lock().map_err(|_| invalid())?;
+        Ok(recovery.applied_position())
+    }
+
+    /// Import is serialized with replay and passive checkpoint capture.
+    pub fn follow_wal(&self, mut input: impl Read) -> Result<[u64; 5], Error> {
+        let driver = self.follower.as_ref().ok_or_else(invalid)?;
+        let mut recovery = driver.lock().map_err(|_| invalid())?;
+        let (size, start, end) = header(&mut input, LOG)?;
+        if self.stream.segment_size() != size {
+            return Err(invalid());
+        }
+        let result = import(&self.stream, &mut input, start, end, None);
+        // A disconnect may have left complete groups on disk. Apply those
+        // before issuing the next durable resume token.
+        super::startup::apply_log(&self.tablets, &mut recovery)?;
+        result
+    }
+}

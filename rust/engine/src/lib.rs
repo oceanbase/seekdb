@@ -177,6 +177,7 @@ pub fn transaction_failure(error: &error::Error) -> Option<error::transaction::F
 
 pub struct StorageEngine {
     engine: Arc<Engine>,
+    follower: Option<Box<Mutex<transaction::Recovery>>>,
     tablets: Arc<TabletStore>,
     stream: Stream,
     wal: Env,

@@ -3138,6 +3138,7 @@ impl CommitPublisher {
 }
 
 pub struct Engine {
+    passive: bool,
     reader: Arc<Reader>,
     wal: Stream,
     append_lifetime: Arc<RwLock<()>>,
@@ -3154,6 +3155,8 @@ pub struct Engine {
     deferred: SyncSender<DeferredCommit>,
     deferred_count: Arc<AtomicUsize>,
 }
+
+pub(crate) const PASSIVE_IDS: u64 = 1 << 63;
 
 impl Drop for Engine {
     fn drop(&mut self) {
@@ -3739,11 +3742,16 @@ impl Engine {
     }
 
     pub(crate) fn start(wal: Stream, reader: Arc<Reader>) -> Result<Self> {
+        Self::open(wal, reader, false)
+    }
+
+    pub(crate) fn open(wal: Stream, reader: Arc<Reader>, passive: bool) -> Result<Self> {
         let (deferred, receiver) = mpsc::sync_channel(1024);
         let (spills, spill_rx) = mpsc::sync_channel(128);
         let deadlines = Arc::new(DeadlineQueue::default());
         let resident_bytes = reader.state.read().unwrap().rows.retained_bytes.clone();
         let engine = Self {
+            passive,
             resident_bytes,
             publisher: Arc::new(CommitPublisher {
                 reader: reader.clone(),
@@ -3766,6 +3774,15 @@ impl Engine {
             deferred,
             deferred_count: Arc::default(),
         };
+        if passive {
+            // Local SQL activity needs session and snapshot bookkeeping, but
+            // must never consume replicated reservations or abort open writers.
+            let state = engine.reader.state.read().unwrap();
+            if state.reserved_until >= PASSIVE_IDS { return Err(Error::Exhausted); }
+            state.live.last_id.store(PASSIVE_IDS, Ordering::Relaxed);
+            drop(state);
+            return Ok(engine);
+        }
         if let Err(error) = engine.finish_replay() {
             engine.reader.fence();
             return Err(error);
@@ -3847,10 +3864,11 @@ impl Engine {
         client_id: u32,
         explicit: bool,
     ) -> Result<Transaction> {
+        let read_only = read_only || self.passive;
         loop {
             let state = self.reader.state.read().unwrap();
             state.accepting()?;
-            self.wal.check_local_append_enabled().map_err(Error::Wal)?;
+            if !self.passive { self.wal.check_local_append_enabled().map_err(Error::Wal)?; }
             if let Some(id) = Self::take_reserved_id(&state) {
                 let id = TxId(id.get());
                 let entry = TxEntry {
@@ -3962,6 +3980,14 @@ impl Engine {
             if last < state.transactions.admission_limit() { return Ok(()); }
             (last, state.reserved_until)
         };
+        if self.passive {
+            let limit = last.checked_add(ADMISSION_PAGE).ok_or(Error::Exhausted)?;
+            let mut state = self.reader.state.write().unwrap();
+            let retired = state.transactions.reserve_admissions(directory::Admissions::new(last, limit));
+            drop(state);
+            drop(retired);
+            return Ok(());
+        }
         let through = if last == reserved { reserved.saturating_add(DURABLE_ID_BLOCK) } else { reserved };
         if through <= last { return Err(Error::Exhausted); }
         let admissions = directory::Admissions::new(last, through.min(last.saturating_add(ADMISSION_PAGE)));
@@ -4023,6 +4049,7 @@ impl Engine {
     /// pristine transaction.
     /// Keep the client handle and activity metadata in sync under the operation lock.
     pub fn try_set_mode(&self, tx: &mut Transaction, isolation: Isolation, read_only: bool) -> Result<bool> {
+        if self.passive && !read_only { return Err(TxFailure::ReadOnly.into()); }
         self.reader.check_owner(&tx.owner)?;
         let operation = self.lock_active_operation(tx)?;
         let mut state = self.reader.state.write().unwrap();
@@ -4889,6 +4916,12 @@ impl Engine {
         Ok(())
     }
 
+    // Only the two decision paths that provably have no WAL or effects
+    // can finish without local append admission.
+    fn check_read_finish(&self) -> std::result::Result<(), wal::Error> {
+        if self.passive { Ok(()) } else { self.wal.check_local_append_enabled() }
+    }
+
     pub fn commit(&self, tx: &Transaction) -> Result<u64> {
         match self.decide(tx, Decision::Commit)? {
             Outcome::Committed { version } => Ok(version),
@@ -5230,7 +5263,7 @@ impl Engine {
                     && !entry.visibility.exposed.load(Ordering::Acquire)
                     && !state.live.lock_waits.needs_finish(tx.id)
                 {
-                    if let Err(error) = self.wal.check_local_append_enabled() {
+                    if let Err(error) = self.check_read_finish() {
                         drop(state);
                         return Err(self.handle_append_error(error));
                     }
@@ -5414,10 +5447,20 @@ impl Engine {
             match (decision, entry.outcome()) {
                 (Decision::Commit, Outcome::Committed { .. })
                 | (Decision::Abort, Outcome::Aborted) => return Ok(entry.outcome()),
+                (Decision::Abort, Outcome::Active) if self.passive && state.last_part(id) == 0 => {
+                    if entry.visibility.exposed.load(Ordering::Acquire) {
+                        state.finish_xid(id, Outcome::Aborted);
+                    }
+                    state.transactions.decide(id, 0, Outcome::Aborted, None);
+                    let retired = release_decision_resources(&self.deadlines, &mut state, id, Outcome::Aborted, wait_end);
+                    drop(state);
+                    drop(retired);
+                    return Ok(Outcome::Aborted);
+                }
                 (Decision::Commit, Outcome::Active) if state.last_part(id) == 0 => {
                     // No WAL record or staged effect depends on this decision.
                     // Keep the live handle idempotent without advancing either frontier.
-                    if let Err(error) = self.wal.check_local_append_enabled() {
+                    if let Err(error) = self.check_read_finish() {
                         drop(state);
                         return Err(self.handle_append_error(error));
                     }

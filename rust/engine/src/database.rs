@@ -106,6 +106,16 @@ impl DatabaseTransaction {
 }
 
 impl DatabaseStore {
+    pub fn open_follower(directory: StorageDirectory, metadata: crate::kv::Store) -> Result<Self, Error> {
+        let options = crate::StorageOptions {
+            wal_segment_size: crate::SegmentSize::Standard,
+            table_layout: crate::TableLayout::default().with_root(crate::METADATA_TABLET, None),
+            directory_durability: crate::DirectoryDurability::Required,
+        };
+        let recovered = directory.recover(options, metadata, &mut Default::default())?;
+        Ok(Self::new(recovered.into_follower()?))
+    }
+
     pub fn open_rows(
         directory: StorageDirectory,
         metadata: crate::kv::Store,
