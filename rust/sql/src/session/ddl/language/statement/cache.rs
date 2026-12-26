@@ -316,7 +316,7 @@ impl Projection {
     ) -> Option<Result<ScalarValue, physical_expr::Error>> {
         let saved = self.scalar.upgrade()?;
         let plan = &saved.plan;
-        Some(plan.expression.evaluate_lazy(&|i| args.get(*plan.ids.get(i)?), context))
+        Some(plan.expression.evaluate_lazy(&|i| args.get(i), context))
     }
 }
 

@@ -542,7 +542,7 @@ impl PhysicalExpr {
             Operand::Outer(slot) => context.outer.and_then(|row| row.get(slot.0))
                 .map(V::borrowed).ok_or(Error::MissingInput),
             Operand::Literal(value) => Ok(V::borrowed(value)),
-            Operand::Parameter(slot, _) => parameters.get(*slot).map(V::borrowed).ok_or(Error::MissingInput),
+            Operand::Parameter(param) => parameters.get(param.slot).map(V::borrowed).ok_or(Error::MissingInput),
         };
         program.run(read, parameters, context, frame)
     }

@@ -250,7 +250,7 @@ pub(super) fn prepare_assignment(
     if !assigned.exceeds_volatility(Volatility::Immutable)
         && assigned.called_functions().iter().all(|oid| *oid < catalog::Oid::FIRST_USER)
     {
-        if let Some(plan) = crate::select::prepare_scalar(&program, &[Some(source.sql_type())], 0) {
+        if let Some(plan) = crate::select::prepare_scalar(&program, &[Some(source.sql_type())], 0, &[]) {
             return Ok(Assignment::Scalar(plan));
         }
     }

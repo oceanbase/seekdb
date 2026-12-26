@@ -16,7 +16,7 @@
 //! Keep only the program and its parameter contract. Services, interrupt
 //! probes and scratch space belong to the execution that supplies the values.
 
-use crate::program::{Frame, Program, ValueCheck};
+use crate::program::{Frame, Parameter, Program, ValueCheck};
 use crate::{Error, EvalContext, PhysicalExpr, PhysicalExprKind as Kind, ScalarValue};
 use sql_types::SqlType;
 use std::sync::Arc;
@@ -35,14 +35,23 @@ impl PreparedExpression {
     /// Bind a row-independent scalar to a parameter contract. Callers decide
     /// whether it is safe to bypass a complete query or to cache this binding.
     pub fn prepare(root: &Arc<PhysicalExpr>, types: &[Option<SqlType>]) -> Option<Self> {
-        Self::prepare_projection(root, types, 0)
+        Self::prepare_projection(root, types, 0, &[])
     }
 
     /// A one-column projection may contain shared subexpressions.
     /// Its layout belongs to the plan. Cached values belong to a single row.
+    ///
+    /// For lazy reads, `sources` maps each SQL parameter to a caller's input ID.
+    /// An empty slice uses positional IDs. Eager values stay in SQL order.
     pub fn prepare_projection(
-        root: &Arc<PhysicalExpr>, types: &[Option<SqlType>], memo_slots: usize,
+        root: &Arc<PhysicalExpr>,
+        types: &[Option<SqlType>],
+        memo_slots: usize,
+        sources: &[usize],
     ) -> Option<Self> {
+        if !sources.is_empty() && sources.len() != types.len() {
+            return None;
+        }
         if memo_slots > crate::expression::MAX_EVALUATION_NODES || !root.all_nodes(&|node| {
             if node.projection_slot().is_some_and(|slot| slot >= memo_slots) || node.returns_set() {
                 return false;
@@ -57,18 +66,22 @@ impl PreparedExpression {
         }
         Some(Self {
             parameters: types.iter().map(|ty| ty.as_ref().map(ValueCheck::bind)).collect::<Option<_>>()?,
-            program: root.program().clone(),
+            // Never install a caller's input IDs in the shared expression.
+            program: if sources.iter().copied().eq(0..sources.len()) {
+                root.program().clone()
+            } else {
+                Arc::new(Program::compile(root, sources))
+            },
             memo_slots,
         })
     }
-
 
     pub fn retained_bytes(&self) -> usize {
         size_of::<Program>() + 2 * size_of::<usize>() + self.program.retained_bytes()
             + std::mem::size_of_val(self.parameters.as_ref())
     }
 
-    /// Fetch and validate parameters as the ordinary executor reaches them.
+    /// Fetch by the bound source ID and validate only parameters reached at runtime.
     #[inline]
     pub fn evaluate_lazy<'a>(
         &self,
@@ -76,9 +89,9 @@ impl PreparedExpression {
         context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
         context.check_iteration(0)?;
-        let input = move |slot, check: &ValueCheck| -> Result<&ScalarValue, values::Error> {
-            let value = fetch(slot).ok_or(values::Error::MissingInput)?;
-            check.validate(value)?;
+        let input = move |parameter: &Parameter| -> Result<&ScalarValue, values::Error> {
+            let value = fetch(parameter.source).ok_or(values::Error::MissingInput)?;
+            parameter.check.validate(value)?;
             Ok(value)
         };
 
@@ -102,7 +115,10 @@ impl PreparedExpression {
         }
 
         self.program.run(
-            |leaf| leaf.parameter(|i, _| Ok(&values[i])), values, context, Frame::Local(self.memo_slots),
+            |leaf| leaf.parameter(|parameter| Ok(&values[parameter.slot])),
+            values,
+            context,
+            Frame::Local(self.memo_slots),
         )
     }
 }

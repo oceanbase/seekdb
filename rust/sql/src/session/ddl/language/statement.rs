@@ -184,8 +184,7 @@ impl Plan for ScalarExecution<'_, '_> {
         if self.epoch != self.generation.get() {
             return Ok(None);
         }
-        let ids = self.plan.ids.as_slice();
-        self.plan.expression.evaluate_lazy(&move |slot| fetch(*ids.get(slot)?), self.context)
+        self.plan.expression.evaluate_lazy(fetch, self.context)
             .map(Some).map_err(|error| self.calls.execution_error(error.into()))
     }
 
@@ -782,7 +781,7 @@ impl Statements for Invocation<'_, '_> {
             bindings, snapshot, ..
         } = access;
         if reusable && bindings.borrow().is_empty() {
-            if let Some(expression) = plan.prepare_expression(&args.types) {
+            if let Some(expression) = plan.prepare_expression(&args.types, &ids) {
                 if ids.is_empty() {
                     ids.extend(0..args.types.len());
                 }

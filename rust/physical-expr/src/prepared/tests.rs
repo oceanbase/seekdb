@@ -84,8 +84,8 @@ fn prepared_projection_shares_a_value_only_within_one_evaluation() {
         let twice = call(procedure::INT4PL, [param(0), param(0)]).with_memo_slot(slot);
         let divide = call(procedure::INT4DIV, [twice.clone(), param(1)]);
         let total = call(procedure::INT4PL, [divide, twice]);
-        assert!(PreparedExpression::prepare_projection(&total, &types, slot).is_none());
-        let plan = PreparedExpression::prepare_projection(&total, &types, slot + 1).unwrap();
+        assert!(PreparedExpression::prepare_projection(&total, &types, slot, &[]).is_none());
+        let plan = PreparedExpression::prepare_projection(&total, &types, slot + 1, &[]).unwrap();
         with_test_context(|context| {
             let run = |x: ScalarValue, divisor: i32| {
                 let values = [x, int(divisor)];
@@ -125,7 +125,7 @@ fn skipping_a_shared_expression_does_not_publish_a_null_result() {
         int.clone(),
     ).unwrap();
     let root = call(procedure::INT4PL, [case, shared]);
-    let plan = PreparedExpression::prepare_projection(&root, &[Some(flag), Some(int)], 1).unwrap();
+    let plan = PreparedExpression::prepare_projection(&root, &[Some(flag), Some(int)], 1, &[]).unwrap();
     with_test_context(|context| {
         for (selected, expected) in [(false, 7), (true, 12)] {
             let args = [ScalarValue::boolean(selected), ScalarValue::integer(3)];
@@ -856,6 +856,65 @@ fn nested_right_operands_keep_live_inputs_across_branches_and_errors() {
 }
 
 #[test]
+fn external_bindings_keep_parameter_order_and_fetch_only_reached_inputs() {
+    let ty = Oid::INT4.sql_type();
+    let flag = Oid::BOOL.sql_type();
+    let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
+    let quotient = call(procedure::INT4DIV, [param(0), param(1)]);
+    let sum = call(procedure::INT4PL, [quotient.clone(), param(1)]);
+    let condition = PhysicalExpr::try_new(Kind::Parameter { slot: 2 }, flag.clone()).unwrap();
+    let choice = PhysicalExpr::try_new(
+        Kind::Case {
+            selector: None,
+            arms: vec![(condition, sum.clone())],
+            otherwise: Some(param(0)),
+            text_type: None,
+        },
+        ty.clone(),
+    ).unwrap();
+    let types = [Some(ty.clone()), Some(ty.clone()), Some(flag)];
+    let int = ScalarValue::integer;
+    let row = [int(24), int(3), ScalarValue::boolean(true)];
+    let sources = [usize::MAX, 16, 7];
+    with_test_context(|context| {
+        for (root, expected) in [(param(0), 24), (quotient, 8), (sum, 11), (choice.clone(), 11)] {
+            let plan = PreparedExpression::prepare_projection(&root, &types, 0, &sources).unwrap();
+            let ordinary = PreparedExpression::prepare(&root, &types).unwrap();
+            let fetch = |id| sources.iter().position(|&source| source == id).map(|i| &row[i]);
+            assert_eq!(plan.evaluate_lazy(&fetch, &context), Ok(int(expected)));
+            assert_eq!(plan.evaluate(&row, &context), Ok(int(expected)));
+            assert_eq!(ordinary.evaluate_lazy(&|i| row.get(i), &context), Ok(int(expected)));
+        }
+
+        assert!(PreparedExpression::prepare_projection(&choice, &types, 0, &[2, 1]).is_none());
+        let plan = PreparedExpression::prepare_projection(&choice, &types, 0, &sources).unwrap();
+        let run = |flag: &ScalarValue| {
+            plan.evaluate_lazy(&|id| match id {
+                usize::MAX => Some(&row[0]),
+                7 => Some(flag),
+                _ => None,
+            }, &context)
+        };
+        assert_eq!(run(&ScalarValue::boolean(true)), Err(Error::MissingInput));
+        assert_eq!(run(&int(2)), Err(Error::TypeMismatch));
+        assert_eq!(run(&ScalarValue::NULL), Ok(int(24)));
+
+        let shared = param(1).with_memo_slot(0);
+        let double = call(procedure::INT4PL, [shared.clone(), shared]);
+        let total = call(procedure::INT4PL, [double, param(0)]);
+        let plan = PreparedExpression::prepare_projection(&total, &types, 1, &[7, 7, 9]).unwrap();
+        let reads = std::cell::Cell::new(0);
+        let fetch = |id| {
+            reads.set(reads.get() + 1);
+            (id == 7).then_some(&row[1])
+        };
+        assert_eq!(plan.evaluate_lazy(&fetch, &context), Ok(int(9)));
+        assert_eq!(reads.get(), 2);
+        assert_eq!(plan.evaluate(&row, &context), Ok(int(30)));
+    });
+}
+
+#[test]
 fn nested_calls_read_the_right_operand_after_the_left_result() {
     let ty = Oid::INT4.sql_type();
     let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
@@ -1000,7 +1059,7 @@ fn every_shared_parameter_is_fetched_once_even_across_word_boundaries() {
             }).collect();
         }
         let plan = PreparedExpression::prepare_projection(
-            &terms[0], &vec![Some(ty.clone()); width], width,
+            &terms[0], &vec![Some(ty.clone()); width], width, &[],
         ).unwrap();
         let values = (1..=width as i32).map(ScalarValue::integer).collect::<Vec<_>>();
         with_test_context(|context| {
@@ -1029,7 +1088,7 @@ fn shared_parameter_values_are_local_to_each_evaluation() {
     let quotient = call(procedure::INT4DIV, [shared.clone(), parameter(1)]);
     let expression = call(procedure::INT4PL, [quotient, shared]);
     let plan = PreparedExpression::prepare_projection(
-        &expression, &[Some(ty.clone()), Some(ty)], 1,
+        &expression, &[Some(ty.clone()), Some(ty)], 1, &[],
     ).unwrap();
     let int = ScalarValue::integer;
     let values = [int(18), int(3)];

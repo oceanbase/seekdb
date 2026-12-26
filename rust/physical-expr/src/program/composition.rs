@@ -34,8 +34,9 @@ impl Composition {
     pub(super) fn bind(
         function: &Arc<sql_function::FunctionInfo>,
         arguments: &[Arc<PhysicalExpr>],
+        sources: &[usize],
     ) -> Option<Self> {
-        fn child(expr: &PhysicalExpr) -> Option<Call> {
+        fn child(expr: &PhysicalExpr, sources: &[usize]) -> Option<Call> {
             let Kind::Call {
                 arguments,
                 function,
@@ -47,13 +48,13 @@ impl Composition {
             if expr.projection_slot().is_some() || arguments.len() > 2 {
                 return None;
             }
-            Call::bind(function, arguments)
+            Call::bind(function, arguments, sources)
         }
         let [a, b] = arguments else { return None };
-        let arguments = match (child(a), child(b)) {
+        let arguments = match (child(a, sources), child(b, sources)) {
             (None, None) => return None,
-            (Some(left), None) => Pair::Left(left, Operand::bind(b)?),
-            (None, Some(right)) => Pair::Right(Operand::bind(a)?, right),
+            (Some(left), None) => Pair::Left(left, Operand::bind(b, sources)?),
+            (None, Some(right)) => Pair::Right(Operand::bind(a, sources)?, right),
             (Some(left), Some(right)) => Pair::Both(left, right),
         };
         Some(Self {

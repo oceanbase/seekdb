@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Compile a physical scalar once. Programs are independent of the
-//! operator, row, parameter bindings and expression scratch space.
+//! operator, row, parameter values and expression scratch space.
 
 use crate::state::ProjectionMemo;
 use crate::{Error, EvalContext, InputSlot, PhysicalExpr, PhysicalExprKind as Kind, ScalarValue};
@@ -43,7 +43,7 @@ impl std::fmt::Debug for Compiled {
 
 impl Compiled {
     pub(super) fn get<'a>(&'a self, root: &PhysicalExpr) -> &'a Arc<Program> {
-        self.0.get_or_init(|| Arc::new(Program::compile(root)))
+        self.0.get_or_init(|| Arc::new(Program::compile(root, &[])))
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
@@ -112,8 +112,16 @@ pub(super) enum Program {
     Steps(steps::Steps),
 }
 
+// Eager parameter slices use SQL order. A lazy provider can number the
+// same inputs differently. Bind both positions, never the provider or value.
+pub(super) struct Parameter {
+    pub(super) slot: usize,
+    pub(super) source: usize,
+    pub(super) check: ValueCheck,
+}
+
 pub(super) enum Operand {
-    Parameter(usize, ValueCheck),
+    Parameter(Parameter),
     Input(InputSlot, SqlType),
     Outer(InputSlot),
     Literal(ScalarValue),
@@ -127,13 +135,18 @@ impl Operand {
         }
     }
 
-    fn bind(expr: &PhysicalExpr) -> Option<Self> {
+    fn bind_parameter(slot: usize, ty: &SqlType, sources: &[usize]) -> Self {
+        let source = sources.get(slot).copied().unwrap_or(slot);
+        Self::Parameter(Parameter { slot, source, check: ValueCheck::bind(ty) })
+    }
+
+    fn bind(expr: &PhysicalExpr, sources: &[usize]) -> Option<Self> {
         if expr.projection_slot().is_some() {
             return None;
         }
         match expr.kind() {
             Kind::Parameter { slot } => {
-                Some(Self::Parameter(*slot, ValueCheck::bind(expr.result_type())))
+                Some(Self::bind_parameter(*slot, expr.result_type(), sources))
             }
             Kind::Input(slot) => Some(Self::Input(*slot, expr.result_type().clone())),
             Kind::OuterInput(slot) => Some(Self::Outer(*slot)),
@@ -147,10 +160,10 @@ impl Operand {
     #[inline]
     pub(super) fn parameter<'a>(
         &'a self,
-        input: impl FnOnce(usize, &ValueCheck) -> Result<&'a ScalarValue, values::Error>,
+        input: impl FnOnce(&Parameter) -> Result<&'a ScalarValue, values::Error>,
     ) -> Result<&'a ScalarValue, values::Error> {
         match self {
-            Self::Parameter(slot, check) => input(*slot, check),
+            Self::Parameter(param) => input(param),
             Self::Literal(value) => Ok(value),
             Self::Input(..) | Self::Outer(_) => Err(values::Error::MissingInput),
         }
@@ -181,14 +194,14 @@ pub(super) struct Call {
 }
 
 impl Program {
-    fn compile(root: &PhysicalExpr) -> Self {
-        if let Some(leaf) = Operand::bind(root) {
+    pub(super) fn compile(root: &PhysicalExpr, sources: &[usize]) -> Self {
+        if let Some(leaf) = Operand::bind(root, sources) {
             return Self::Load(leaf);
         }
-        Self::short_call(root).unwrap_or_else(|| Self::Steps(steps::Steps::compile(root)))
+        Self::short_call(root, sources).unwrap_or_else(|| Self::Steps(steps::Steps::compile(root, sources)))
     }
 
-    fn short_call(root: &PhysicalExpr) -> Option<Self> {
+    fn short_call(root: &PhysicalExpr, sources: &[usize]) -> Option<Self> {
         if root.projection_slot().is_some() {
             return None;
         }
@@ -197,7 +210,7 @@ impl Program {
         if let Kind::SessionCall { function, arguments, .. } = root.kind() {
             let argument = match arguments.as_slice() {
                 [] => None,
-                [one] => Some(Operand::bind(one)?),
+                [one] => Some(Operand::bind(one, sources)?),
                 _ => return None,
             };
             let call = SessionCall { function: *function, result: root.result_type().clone() };
@@ -215,13 +228,13 @@ impl Program {
         if input.projection_slot().is_some() || arguments.len() > EvalContext::CHECK_INTERVAL {
             return None;
         }
-        if let Some(call) = Call::bind(function, arguments) {
+        if let Some(call) = Call::bind(function, arguments, sources) {
             return Some(match assignment {
                 Some(target) => Self::AssignCall(call, target),
                 None => Self::Call(call, PhysicalExpr::parameter_range(arguments)),
             });
         }
-        let pair = Composition::bind(function, arguments)?;
+        let pair = Composition::bind(function, arguments, sources)?;
         Some(Self::Compose(Box::new(pair), assignment))
     }
 
@@ -281,8 +294,11 @@ impl Call {
     fn bind(
         function: &Arc<sql_function::FunctionInfo>,
         arguments: &[Arc<PhysicalExpr>],
+        sources: &[usize],
     ) -> Option<Self> {
-        let arguments = arguments.iter().map(|arg| Operand::bind(arg)).collect::<Option<Box<[_]>>>()?;
+        let arguments = arguments.iter()
+            .map(|arg| Operand::bind(arg, sources))
+            .collect::<Option<Box<[_]>>>()?;
         Some(Self { function: function.clone(), arguments })
     }
 

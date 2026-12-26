@@ -32,12 +32,13 @@ use sql_types::{postgres::Comparison, SqlType};
 use std::sync::Arc;
 
 #[derive(Default)]
-struct Builder {
+struct Builder<'a> {
+    sources: &'a [usize],
     code: Vec<Step>,
     width: usize,
 }
 
-impl Builder {
+impl Builder<'_> {
     // Entry checks precede the first operation. An uninterrupted chain
     // of child calls also needs just one check. Keep periodic checks
     // inside wide expressions even when the caller throttles probes.
@@ -75,7 +76,7 @@ impl Builder {
     /// An unshared leaf can be borrowed at comparison time. Lower a
     /// computed operand first, after any cast of the left argument.
     fn comparison_input(&mut self, expr: &PhysicalExpr, slot: usize) -> ComparisonInput {
-        if let Some(input) = Operand::bind(expr) {
+        if let Some(input) = Operand::bind(expr, self.sources) {
             return ComparisonInput::Leaf(input);
         }
         self.lower(expr, slot);
@@ -251,7 +252,7 @@ impl Builder {
                 .push(Step::Load(base, Operand::Literal(value.clone()))),
             Kind::Parameter { slot } => self.code.push(Step::Load(
                 base,
-                Operand::Parameter(*slot, ValueCheck::bind(expr.result_type())),
+                Operand::bind_parameter(*slot, expr.result_type(), self.sources),
             )),
             Kind::Call {
                 arguments,
@@ -264,7 +265,7 @@ impl Builder {
                 // Short leaf calls can borrow all their inputs. Only
                 // the result needs a slot in the enclosing expression.
                 if arguments.len() <= 2 {
-                    if let Some(call) = Call::bind(function, arguments) {
+                    if let Some(call) = Call::bind(function, arguments, self.sources) {
                         self.code.push(Step::Direct(base, call));
                         return;
                     }
@@ -272,7 +273,7 @@ impl Builder {
                 // Finish the left expression before fetching a simple
                 // right operand. No copy or extra stack slot is needed.
                 if let [left, right] = arguments.as_ref() {
-                    if let Some(operand) = Operand::bind(right) {
+                    if let Some(operand) = Operand::bind(right, self.sources) {
                         self.lower(left, base);
                         self.code.push(Step::Apply(base, function.clone(), operand));
                         return;
@@ -280,7 +281,7 @@ impl Builder {
                 }
                 // Keep short calls inside branches in one result slot too.
                 // The widest branch determines scratch space even when skipped.
-                if let Some(pair) = crate::program::Composition::bind(function, arguments) {
+                if let Some(pair) = crate::program::Composition::bind(function, arguments, self.sources) {
                     self.code.push(Step::Compose(base, Box::new(pair)));
                     return;
                 }
@@ -904,8 +905,8 @@ impl Builder {
 }
 
 impl Steps {
-    pub(in crate::program) fn compile(root: &PhysicalExpr) -> Self {
-        let mut builder = Builder::default();
+    pub(in crate::program) fn compile(root: &PhysicalExpr, sources: &[usize]) -> Self {
+        let mut builder = Builder { sources, ..Builder::default() };
         builder.lower(root, 0);
         Self {
             code: builder.code.into_boxed_slice(),
