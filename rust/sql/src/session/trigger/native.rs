@@ -66,7 +66,7 @@ impl Session {
             let (state, message) = rest.split_first_chunk::<5>().ok_or_else(protocol_error)?;
             let state = std::str::from_utf8(state)
                 .ok()
-                .and_then(SqlState::from_condition)
+                .and_then(SqlState::from_code)
                 .filter(|s| *s != SqlState::SUCCESSFUL_COMPLETION)
                 .ok_or_else(protocol_error)?;
             return Err(Diagnostic::error(
