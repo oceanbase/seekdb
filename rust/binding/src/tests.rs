@@ -361,14 +361,14 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
 fn generated_source_names_skip_visible_aliases_and_share_the_supplied_sequence() {
     use crate::sources::GeneratedSourceKind;
 
-    let (id, function) = GeneratedSourceKind::Function.allocate(0, |candidate| {
-        candidate.eq_ignore_ascii_case(b"func_table1")
+    let (id, view) = GeneratedSourceKind::AnonymousView.allocate(0, |candidate| {
+        candidate.eq_ignore_ascii_case(b"anonymous_view1")
     }).unwrap();
-    assert_eq!((id, function.as_slice()), (2, b"FUNC_TABLE2".as_slice()));
+    assert_eq!((id, view.as_slice()), (2, b"ANONYMOUS_VIEW2".as_slice()));
 
     let (id, values) = GeneratedSourceKind::Values.allocate(id, |_| false).unwrap();
     assert_eq!((id, values.as_slice()), (3, b"VALUES_TABLE3".as_slice()));
-    assert!(GeneratedSourceKind::View.allocate(i64::MAX, |_| false).is_none());
+    assert!(GeneratedSourceKind::AnonymousView.allocate(i64::MAX, |_| false).is_none());
 }
 
 #[test]
