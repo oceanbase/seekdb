@@ -157,24 +157,36 @@ pub(super) fn project_into<'v>(
     // The input operator owns any work needed to supply forwarded
     // columns. Append all outputs in a single pass over the target list.
     let row = workspace.row(eval)?;
-    for item in items {
-        let value = match item {
-            ProjectionItem::Forward(slot) => get(slot.0)?.clone(),
-            ProjectionItem::Constant(value) => value.clone(),
-            ProjectionItem::Compute { expr, .. } => {
-                let (slot, value) = row.evaluate_output_with_values(
-                    expr, |slot| get(slot.0), params, eval,
-                )?;
-                if slot != result.len() {
-                    return Err(Error::InvalidProgram);
-                }
-                expr.validate_output(&value)?;
-                value
-            }
-        };
-        result.push(value);
+    for (index, item) in items.iter().enumerate() {
+        result.push(project_item(item, index, &get, params, eval, &row)?);
     }
     Ok(())
+}
+
+/// Evaluate an output under the current row's memo and interruption policy.
+#[inline]
+pub(super) fn project_item<'v>(
+    item: &ProjectionItem,
+    index: usize,
+    get: impl Fn(usize) -> Result<&'v ScalarValue, Error>,
+    params: &[ScalarValue],
+    eval: &EvalContext<'_>,
+    row: &physical_expr::ExpressionRow<'_>,
+) -> Result<ScalarValue, Error> {
+    Ok(match item {
+        ProjectionItem::Forward(slot) => get(slot.0)?.clone(),
+        ProjectionItem::Constant(value) => value.clone(),
+        ProjectionItem::Compute { expr, .. } => {
+            let (slot, value) = row.evaluate_output_with_values(
+                expr, |slot| get(slot.0), params, eval,
+            )?;
+            if slot != index {
+                return Err(Error::InvalidProgram);
+            }
+            expr.validate_output(&value)?;
+            value
+        }
+    })
 }
 
 pub(super) fn filter(

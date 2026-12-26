@@ -19,7 +19,7 @@ use super::{
     function_rows, instantiate, Context, Error, NonZeroUsize, Operator, ProjectionExt, Run,
     ScalarValue, StatementReader,
 };
-use crate::operator::projection::project_into;
+use crate::operator::projection::{project_into, project_item};
 
 type Receive<'a, E> = dyn FnMut(&[ScalarValue]) -> Result<(), E> + 'a;
 
@@ -79,13 +79,27 @@ fn projected_rows<R: StatementReader>(
     };
     let eval = ctx.eval;
     let params = ctx.inputs.parameters;
+    if let Some(width) = expressions.prefix_width() {
+        return rows(input, ctx, &mut |row| {
+            consume(row.get(..width).ok_or(Error::InvalidRow)?)
+        });
+    }
     let workspace = expressions.workspace();
-    let prefix = expressions.prefix_width();
+    // A consumer that finishes a scalar row synchronously can borrow
+    // the result itself. Drop row-local expression state before calling it.
+    if let physical_plan::Projection::Expressions { items, .. } = expressions {
+        if let [item] = items.as_slice() {
+            return rows(input, ctx, &mut |row| {
+                let value = project_item(
+                    item, 0, |slot| row.get(slot).ok_or(Error::MissingInput),
+                    params, &eval, &workspace.row(&eval)?,
+                )?;
+                consume(std::slice::from_ref(&value))
+            });
+        }
+    }
     let mut output = Vec::new();
     rows(input, ctx, &mut |row| {
-        if let Some(width) = prefix {
-            return consume(row.get(..width).ok_or(Error::InvalidRow)?);
-        }
         project_into(
             expressions,
             |slot| row.get(slot).ok_or(Error::MissingInput),
