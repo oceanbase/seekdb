@@ -12,17 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{errors, ClientInfo, Login, PgWireError, PgWireResult, Session};
+use super::{errors, ClientInfo, Login, PgWireError, PgWireResult, ProtocolSession, Session};
 use pgwire::api::auth::ServerParameterProvider;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 pub(crate) struct Provider;
 
 impl ServerParameterProvider for Provider {
     fn server_parameters<C: ClientInfo>(&self, client: &C) -> Option<HashMap<String, String>> {
-        let session = client.session_extensions().get::<Arc<Mutex<Session>>>()?;
-        let params = session.lock().unwrap().parameter_changes();
+        let session = client.session_extensions().get::<Arc<ProtocolSession>>()?;
+        let params = session.lock().parameter_changes();
         Some(
             params
                 .into_iter()
@@ -35,7 +35,7 @@ impl ServerParameterProvider for Provider {
 impl Login {
     pub(super) fn admit(&self, client: &impl ClientInfo, role: &sql::LoginRole) -> PgWireResult<()> {
         let metadata = client.metadata();
-        let mut session = self.session.lock().unwrap();
+        let mut session = self.session.lock();
         session
             .start_login(metadata.get("database").map(String::as_str), Some(role))
             .map_err(fatal)?;

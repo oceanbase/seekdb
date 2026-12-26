@@ -28,7 +28,6 @@ use std::thread::{self, JoinHandle};
 
 use variables::{instance::Config, Key};
 use instance::{Instance, InstanceLock};
-use sql::RowStore;
 
 #[cfg(all(unix, feature = "jemalloc"))]
 #[global_allocator]
@@ -102,7 +101,7 @@ fn run(config: Arc<Config>, instance_lock: &mut InstanceLock) -> io::Result<()> 
     database.discard_orphan_namespaces()
         .map_err(|error| io::Error::other(format!("discard temporary schemas: {error:?}")))?;
     let running = unlogged::Running::start(data_directory, database)?;
-    let authentication = postgres::authentication(database.clone())?;
+    let server = Arc::new(postgres::Server::new(database.clone(), config.clone())?);
     drop(password);
     let listener = listen(address)?;
     let settings = Arc::clone(&config);
@@ -118,7 +117,7 @@ fn run(config: Arc<Config>, instance_lock: &mut InstanceLock) -> io::Result<()> 
     // Process supervisors consume this readiness notification.
     eprintln!("listening on {address}");
     let mut connections = Connections(Vec::new());
-    let result = connections.accept(&listener, database, &config, &authentication);
+    let result = connections.accept(&listener, server);
     tracing::info!("stopping listener");
     drop(listener);
     let admission = database.close_admission();
@@ -156,20 +155,14 @@ fn listen(address: SocketAddr) -> io::Result<TcpListener> {
 }
 
 struct WorkerConnection {
-    socket: TcpStream,
+    socket: Arc<TcpStream>,
     worker: JoinHandle<()>,
 }
 
 struct Connections(Vec<WorkerConnection>);
 
 impl Connections {
-    fn accept(
-        &mut self,
-        listener: &TcpListener,
-        instance: &RowStore,
-        config: &Arc<Config>,
-        authentication: &Arc<postgres::Authentication>,
-    ) -> io::Result<()> {
+    fn accept(&mut self, listener: &TcpListener, server: Arc<postgres::Server>) -> io::Result<()> {
         let mut next_id = 1_u32;
         while !shutdown::requested() {
             for connection in self.0.extract_if(.., |item| item.worker.is_finished()) {
@@ -191,17 +184,11 @@ impl Connections {
                 }
                 Err(error) => return Err(error),
             };
-            if !authentication.allows_peer(peer.ip()) {
+            if !server.allows_peer(peer.ip()) {
                 continue;
             }
             if self.0.len() < MAX_CONNECTIONS {
-                if let Err(error) = self.spawn(
-                    stream,
-                    instance.clone(),
-                    Arc::clone(config),
-                    Arc::clone(authentication),
-                    next_id,
-                ) {
+                if let Err(error) = self.spawn(stream, Arc::clone(&server), next_id) {
                     tracing::error!(session_id = next_id, %error, "failed to start connection");
                 }
                 next_id = next_id.wrapping_add(1).max(1);
@@ -212,20 +199,15 @@ impl Connections {
         Ok(())
     }
 
-    fn spawn(
-        &mut self,
-        stream: TcpStream,
-        instance: RowStore,
-        config: Arc<Config>,
-        authentication: Arc<postgres::Authentication>,
-        id: u32,
-    ) -> io::Result<()> {
-        let socket = stream.try_clone()?;
+    fn spawn(&mut self, stream: TcpStream, server: Arc<postgres::Server>, id: u32) -> io::Result<()> {
+        // The listener can interrupt a worker without waiting for its SQL session.
+        let socket = Arc::new(stream);
+        let stream = Arc::clone(&socket);
         let worker = thread::Builder::new().name("seekdb-client".into()).spawn(move || {
             let _session = tracing::error_span!("session", session_id = id).entered();
             tracing::debug!("connection opened");
-            let result = postgres::serve(&stream, instance, config, id, authentication);
-            // The cancellation descriptor can still be open until the accept loop reaps it.
+            let result = server.serve(Arc::clone(&stream), id);
+            // The listener may hold its reference until the next accept cycle.
             let _ = stream.shutdown(Shutdown::Both);
             if let Err(error) = result {
                 if !shutdown::requested() {

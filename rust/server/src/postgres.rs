@@ -20,65 +20,132 @@ mod numeric;
 mod native_trigger;
 mod output;
 mod parameters;
+mod session;
 mod types;
 
-use futures_channel::oneshot;
-use pgwire::api::cancel::{CancelHandler, DefaultCancelHandler};
-use pgwire::api::{ConnectionGuard, ConnectionHandle, ConnectionManager};
 use std::io;
 use std::net::{IpAddr, TcpStream};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
-static CANCELLATIONS: LazyLock<Arc<ConnectionManager>> = LazyLock::new(Arc::default);
-type CancelSignal = Arc<Mutex<Option<oneshot::Receiver<()>>>>;
-
 use async_trait::async_trait;
+use futures_channel::oneshot;
 use futures_util::{SinkExt, StreamExt};
 use pgwire::api::auth::sasl::scram::{ScramAuth, ScramSecret};
 use pgwire::api::auth::sasl::SASLAuthStartupHandler;
-use pgwire::api::auth::{
-    self, AuthSource, LoginInfo, Password, StartupHandler,
-};
+use pgwire::api::auth::{self, AuthSource, LoginInfo, Password, StartupHandler};
+use pgwire::api::cancel::DefaultCancelHandler;
 use pgwire::api::portal::{Format, Portal, PortalExecutionState};
 use pgwire::api::query::{ExtendedQueryHandler, SimpleQueryHandler};
-use pgwire::api::results::{FieldInfo, Response, Tag};
+use pgwire::api::results::{Response, Tag};
 use pgwire::api::stmt::{QueryParser, StoredStatement};
 use pgwire::api::store::{Entry, PortalStore};
 use pgwire::api::{
-    ClientInfo, ClientPortalStore, ErrorHandler, PidSecretKeyGenerator, RandomPidSecretKeyGenerator, PgWireServerHandlers, Type, DEFAULT_NAME,
+    ClientInfo, ClientPortalStore, ConnectionGuard, ConnectionHandle, ConnectionManager,
+    ErrorHandler, PidSecretKeyGenerator, RandomPidSecretKeyGenerator, DEFAULT_NAME,
 };
 use pgwire::error::{PgWireError, PgWireResult};
 use pgwire::messages::extendedquery::{
-    Bind, BindComplete, Close, CloseComplete, Describe, Execute, Parse, ParseComplete, Sync as PgSync, TARGET_TYPE_BYTE_PORTAL,
-    TARGET_TYPE_BYTE_STATEMENT,
+    Bind, BindComplete, Close, CloseComplete, Describe, Execute, Parse, ParseComplete, Sync as PgSync,
+    TARGET_TYPE_BYTE_PORTAL, TARGET_TYPE_BYTE_STATEMENT,
 };
 use pgwire::messages::response::TransactionStatus;
 use pgwire::messages::simplequery::Query;
 use pgwire::messages::{PgWireBackendMessage, PgWireFrontendMessage};
-use values::ScalarValue;
-use sql::RowStore;
+use sql::{Reply, RowStore, Session};
 use sql_error::SqlState;
-use variables::instance::Config;
+use values::ScalarValue;
+use variables::instance::Configuration;
 
-use sql::{PreparedStatement, Reply, Session};
-use ::sql_types::Oid;
+use session::{Prepared, ProtocolSession};
 
-pub(crate) struct Authentication {
+type CancelSignal = Arc<Mutex<Option<oneshot::Receiver<()>>>>;
+
+/// Listener-wide state. Login challenges, cancellation handles and SQL state
+/// belong to individual connections.
+pub(crate) struct Server {
     instance: RowStore,
+    config: Arc<dyn Configuration>,
     local_only: bool,
+    cancellations: Arc<ConnectionManager>,
 }
 
-impl Authentication {
+impl Server {
+    pub(crate) fn new(instance: RowStore, config: Arc<dyn Configuration>) -> io::Result<Self> {
+        let root = instance
+            .login_role("root")
+            .map_err(|_| io::Error::other("cannot read bootstrap role"))?
+            .ok_or_else(|| io::Error::other("missing bootstrap login"))?;
+        Ok(Self {
+            instance,
+            config,
+            local_only: !root.has_password(),
+            cancellations: Arc::default(),
+        })
+    }
+
     pub(crate) fn allows_peer(&self, peer: IpAddr) -> bool {
         !self.local_only || peer.is_loopback()
     }
-}
 
-pub(crate) fn authentication(instance: RowStore) -> io::Result<Arc<Authentication>> {
-    let root = instance.login_role("root")
-        .map_err(|_| io::Error::other("cannot read bootstrap role"))?
-        .ok_or_else(|| io::Error::other("missing bootstrap login"))?;
-    Ok(Arc::new(Authentication { instance, local_only: !root.has_password() }))
+    pub(crate) fn serve(&self, stream: Arc<TcpStream>, id: u32) -> io::Result<()> {
+        stream.set_nonblocking(true)?;
+        stream.set_nodelay(true)?;
+        // Tokio takes ownership of one descriptor. Synchronous writes, disconnect
+        // probes and listener shutdown all share the original socket.
+        let reader = stream.try_clone()?;
+        let peer = Arc::clone(&stream);
+        let signal: CancelSignal = Arc::default();
+        let interrupted = Arc::clone(&signal);
+        #[cfg(unix)]
+        let trigger_host = native_trigger::configured();
+        #[cfg(windows)]
+        let trigger_host = None;
+        let session = Session::new(
+            self.instance.clone(),
+            Arc::clone(&self.config),
+            move || {
+                crate::shutdown::requested()
+                    || closed(&peer)
+                    || interrupted
+                        .lock()
+                        .unwrap()
+                        .as_mut()
+                        .is_some_and(|rx| !matches!(rx.try_recv(), Ok(None)))
+            },
+            id,
+        )
+        .with_trigger_host(trigger_host);
+        let query = Arc::new(QueryHandler {
+            input: Mutex::default(),
+            cancellations: Arc::clone(&self.cancellations),
+            registration: OnceLock::new(),
+            signal,
+            session: Arc::new(ProtocolSession::new(session)),
+            output: stream,
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let stream = tokio::net::TcpStream::from_std(reader)?;
+            query.run(stream, self).await
+        })
+    }
+
+    fn startup_handler(&self, session: Arc<ProtocolSession>) -> Arc<Login> {
+        let account = Arc::new(Account {
+            instance: self.instance.clone(),
+            role: OnceLock::new(),
+        });
+        Arc::new(Login {
+            local_only: self.local_only,
+            handler: SASLAuthStartupHandler::new(Arc::new(parameters::Provider))
+                .with_scram(ScramAuth::new(account.clone())),
+            account,
+            session,
+            scram_challenge: Default::default(),
+        })
+    }
 }
 
 // Each startup handler owns its challenge. Never share a pending login across sockets.
@@ -121,67 +188,16 @@ impl AuthSource for Account {
     }
 }
 
-pub(crate) fn serve(
-    stream: &TcpStream,
-    instance: RowStore,
-    config: Arc<Config>,
-    id: u32,
-    authentication: Arc<Authentication>,
-) -> io::Result<()> {
-    stream.set_nonblocking(true)?;
-    stream.set_nodelay(true)?;
-    let peer = stream.try_clone()?;
-    let signal: CancelSignal = Arc::default();
-    // The optional native C host uses a Unix socket pair for cancellable IPC.
-    #[cfg(unix)]
-    let trigger_host = native_trigger::configured();
-    #[cfg(windows)]
-    let trigger_host = None;
-    let query = Arc::new(QueryHandler {
-        input: Arc::default(),
-        signal: signal.clone(),
-        registration: Arc::default(),
-        session: Arc::new(Mutex::new(Session::new(
-            instance,
-            config,
-            move || {
-                crate::shutdown::requested()
-                    || closed(&peer)
-                    || signal
-                        .lock()
-                        .unwrap()
-                        .as_mut()
-                        .is_some_and(|rx| !matches!(rx.try_recv(), Ok(None)))
-            },
-            id,
-        ).with_trigger_host(trigger_host))),
-        output: Arc::new(stream.try_clone()?),
-
-    });
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    runtime.block_on(async {
-        let stream = tokio::net::TcpStream::from_std(stream.try_clone()?)?;
-        Connection { authentication, query }.serve(stream).await
-    })
-}
-
 enum Batch {
     Complete(Tag),
     Input(pgwire::api::results::CopyResponse),
-}
-
-struct Connection {
-    authentication: Arc<Authentication>,
-    query: Arc<QueryHandler>,
 }
 
 struct Login {
     account: Arc<Account>,
     local_only: bool,
     handler: SASLAuthStartupHandler<parameters::Provider>,
-    session: Arc<Mutex<Session>>,
+    session: Arc<ProtocolSession>,
     scram_challenge: std::sync::atomic::AtomicBool,
 }
 
@@ -226,10 +242,19 @@ impl StartupHandler for Login {
     }
 }
 
-impl Connection {
+struct QueryHandler {
+    input: Mutex<Option<copy::Input>>,
+    cancellations: Arc<ConnectionManager>,
+    registration: OnceLock<(Arc<ConnectionHandle>, ConnectionGuard)>,
+    signal: CancelSignal,
+    session: Arc<ProtocolSession>,
+    output: Arc<TcpStream>,
+}
+
+impl QueryHandler {
     // pgwire normally ends a simple query on CopyDone. A COPY in a batch
     // must resume its remaining statements before sending ReadyForQuery.
-    async fn serve(self, stream: tokio::net::TcpStream) -> io::Result<()> {
+    async fn run(self: Arc<Self>, stream: tokio::net::TcpStream, server: &Server) -> io::Result<()> {
         use pgwire::api::PgWireConnectionState as State;
         use pgwire::tokio::server::{negotiate_tls, process_error, process_message};
         use tokio::time::{Duration, Instant, timeout_at};
@@ -238,16 +263,18 @@ impl Connection {
         let Ok(socket) = timeout_at(deadline, negotiate_tls::<Prepared>(stream, None)).await else {
             return Ok(());
         };
-        let Some(mut socket) = socket? else { return Ok(()) };
-        let startup = self.startup_handler();
-        let cancel = self.cancel_handler();
+        let Some(mut socket) = socket? else {
+            return Ok(());
+        };
+        let startup = server.startup_handler(Arc::clone(&self.session));
+        let cancel = Arc::new(DefaultCancelHandler::new(Arc::clone(&self.cancellations)));
         loop {
             let next = match socket.state() {
                 State::AwaitingStartup | State::AuthenticationInProgress => {
                     timeout_at(deadline, socket.next()).await.unwrap_or(None)
                 }
                 _ => {
-                    let end = self.query.session.lock().unwrap().transaction_deadline();
+                    let end = self.session.lock().transaction_deadline();
                     if let Some(end) = end {
                         let next = timeout_at(Instant::from_std(end), socket.next()).await;
                         // A buffered command can win the poll even after expiry.
@@ -274,7 +301,7 @@ impl Connection {
                     | PgWireFrontendMessage::Describe(_) | PgWireFrontendMessage::Execute(_))
             {
                 let database = socket.metadata().get("database").map(String::as_str);
-                self.query.session.lock().unwrap().start_extended_command(database).map_err(errors::query_error)
+                self.session.lock().start_extended_command(database).map_err(errors::query_error)
             } else {
                 Ok(())
             };
@@ -285,7 +312,7 @@ impl Connection {
             let resume = if matches!(socket.state(), State::CopyInProgress(false))
                 && matches!(message, PgWireFrontendMessage::CopyDone(_))
             {
-                self.query.take_remainder()
+                self.take_remainder()
             } else {
                 None
             };
@@ -293,15 +320,23 @@ impl Connection {
                 Err(error)
             } else if let Some(rest) = resume {
                 socket.set_state(State::QueryInProgress);
-                let pending = self.query.complete_input().map(Some);
+                let pending = self.complete_input().map(Some);
                 let statements: Vec<_> = rest.iter().map(String::as_str).collect();
-                self.query.run_batch(&mut socket, &statements, pending).await
+                self.run_batch(&mut socket, &statements, pending).await
             } else {
-                process_message(message, &mut socket, startup.clone(), self.query.clone(),
-                    self.query.clone(), self.query.clone(), cancel.clone()).await
+                process_message(
+                    message,
+                    &mut socket,
+                    Arc::clone(&startup),
+                    Arc::clone(&self),
+                    Arc::clone(&self),
+                    Arc::clone(&self),
+                    Arc::clone(&cancel),
+                )
+                .await
             };
             if let Err(mut error) = result {
-                self.query.on_error(&socket, &mut error);
+                self.on_error(&socket, &mut error);
                 let fatal = error.is_fatal();
                 // A fatal error closes the socket without ReadyForQuery.
                 process_error(&mut socket, error, extended || fatal).await?;
@@ -313,53 +348,6 @@ impl Connection {
     }
 }
 
-impl PgWireServerHandlers for Connection {
-    fn error_handler(&self) -> Arc<impl ErrorHandler> {
-        Arc::clone(&self.query)
-    }
-
-    fn cancel_handler(&self) -> Arc<impl CancelHandler> {
-        Arc::new(DefaultCancelHandler::new(CANCELLATIONS.clone()))
-    }
-
-    fn startup_handler(&self) -> Arc<impl StartupHandler> {
-        let account = Arc::new(Account {
-            instance: self.authentication.instance.clone(),
-            role: OnceLock::new(),
-        });
-        Arc::new(Login {
-            local_only: self.authentication.local_only,
-            handler: SASLAuthStartupHandler::new(Arc::new(parameters::Provider))
-                .with_scram(ScramAuth::new(account.clone())),
-            account,
-            session: self.query.session.clone(),
-            scram_challenge: Default::default(),
-        })
-    }
-
-    fn copy_handler(&self) -> Arc<impl pgwire::api::copy::CopyHandler> {
-        Arc::clone(&self.query)
-    }
-
-    fn simple_query_handler(&self) -> Arc<impl SimpleQueryHandler> {
-        Arc::clone(&self.query)
-    }
-
-    fn extended_query_handler(&self) -> Arc<impl ExtendedQueryHandler> {
-        Arc::clone(&self.query)
-    }
-}
-
-struct QueryHandler {
-    input: Arc<Mutex<Option<copy::Input>>>,
-    registration: Arc<OnceLock<(Arc<ConnectionHandle>, ConnectionGuard)>>,
-    signal: CancelSignal,
-    session: Arc<Mutex<Session>>,
-    output: Arc<TcpStream>,
-}
-
-type Prepared = Arc<PreparedStatement>;
-
 fn portal_name(name: &str) -> &str {
     if name == DEFAULT_NAME { "" } else { name }
 }
@@ -367,11 +355,11 @@ fn portal_name(name: &str) -> &str {
 impl ErrorHandler for QueryHandler {
     fn on_error<C: ClientInfo>(&self, client: &C, error: &mut PgWireError) {
         if client.transaction_status() == TransactionStatus::Idle {
-            if let Err(failure) = self.session.lock().unwrap().finish_extended_block(false) {
+            if let Err(failure) = self.session.lock().finish_extended_block(false) {
                 *error = errors::query_error(failure);
             }
         } else if client.transaction_status() == TransactionStatus::Transaction {
-            let mut session = self.session.lock().unwrap();
+            let mut session = self.session.lock();
             if let Err(failure) = session.abort_failed_scope() {
                 *error = errors::query_error(failure);
             }
@@ -390,8 +378,8 @@ impl QueryHandler {
     async fn start_query(&self, client: &impl ClientInfo) {
         let (handle, _) = self.registration.get_or_init(|| {
             let (pid, secret) = client.pid_and_secret_key();
-            self.session.lock().unwrap().register_backend(pid);
-            CANCELLATIONS.register(pid, secret)
+            self.session.lock().register_backend(pid);
+            self.cancellations.register(pid, secret)
         });
         let signal = handle.start_query().await;
         *self.signal.lock().unwrap() = Some(signal);
@@ -410,7 +398,7 @@ impl QueryHandler {
         C::PortalStore: PortalStore,
     {
         if result.is_err() && client.transaction_status() == TransactionStatus::Transaction
-            && self.session.lock().unwrap().ended_transaction(sql.as_bytes())
+            && self.session.lock().ended_transaction(sql.as_bytes())
         {
             client.set_transaction_status(TransactionStatus::Idle);
             client.portal_store().clear_portals();
@@ -422,11 +410,7 @@ impl QueryHandler {
 
     fn resume_transaction(&self, client: &mut impl ClientInfo, sql: &str) {
         if client.transaction_status() == TransactionStatus::Error
-            && self
-                .session
-                .lock()
-                .unwrap()
-                .resumes_transaction(sql.as_bytes())
+            && self.session.lock().resumes_transaction(sql.as_bytes())
         {
             // pgwire preserves the failed state when processing TransactionStart.
             // An invalid savepoint returns an error and moves the client back to it.
@@ -439,7 +423,7 @@ impl QueryHandler {
     fn publish_named(&self, store: &impl PortalStore<Statement = Prepared>, name: Option<&str>) {
         let Some(name) = name else { return };
         if store.get_statement(name).is_none() {
-            if let Some(statement) = self.session.lock().unwrap().named_statement(name) {
+            if let Some(statement) = self.session.lock().named_statement(name) {
                 store.put_statement(Arc::new(StoredStatement::new(
                     name.to_owned(), statement, Vec::new(),
                 )));
@@ -464,7 +448,7 @@ impl QueryHandler {
             self.resume_transaction(client, sql);
             let status = client.transaction_status();
             if status != TransactionStatus::Error {
-                self.session.lock().unwrap()
+                self.session.lock()
                     .start_simple_statement(sql, status == TransactionStatus::Idle)
                     .map_err(errors::query_error)?;
             }
@@ -507,7 +491,7 @@ impl QueryHandler {
             return pgwire::api::copy::send_copy_in_response(client, response).await;
         }
         if client.transaction_status() == TransactionStatus::Idle {
-            let mut session = self.session.lock().unwrap();
+            let mut session = self.session.lock();
             session.finish_simple_block(result.is_ok()).map_err(errors::query_error)?;
             output::Rows::new(&self.output, &Format::UnifiedText, None)
                 .report(&mut session).map_err(errors::query_error)?;
@@ -530,7 +514,7 @@ impl QueryHandler {
     ) -> PgWireResult<Response> {
         let expected = prepared.map(|(portal, _)| portal.statement.statement.metadata.columns.as_slice());
         let mut output = output::Rows::new(&self.output, format, expected);
-        let mut session = self.session.lock().unwrap();
+        let mut session = self.session.lock();
         session.start(database).map_err(errors::query_error)?;
         output.set_format(&session);
         let parameters = prepared.map(|(portal, values)| (&portal.statement.statement.metadata, values));
@@ -627,9 +611,9 @@ impl SimpleQueryHandler for QueryHandler {
             return Err(PgWireError::NotReadyForQuery);
         }
         client.portal_store().rm_portal(DEFAULT_NAME);
-        self.session.lock().unwrap().forget_portal("");
+        self.session.lock().forget_portal("");
         let batch = if query.query.contains(';') {
-            let mut session = self.session.lock().unwrap();
+            let mut session = self.session.lock();
             session.start(client.metadata().get("database").map(String::as_str))
                 .map_err(errors::query_error)?;
             session.simple_batch(&query.query).map_err(errors::query_error)?
@@ -677,80 +661,12 @@ impl SimpleQueryHandler for QueryHandler {
 }
 
 #[async_trait]
-impl QueryParser for QueryHandler {
-    type Statement = Prepared;
-
-    async fn parse_sql<C>(
-        &self,
-        client: &C,
-        sql: &str,
-        supplied: &[Option<Type>],
-    ) -> PgWireResult<Option<Prepared>>
-    where
-        C: ClientInfo + Unpin + Send + Sync,
-    {
-        let database = client.metadata().get("database").map(String::as_str);
-        let mut session = self.session.lock().unwrap();
-        session.start(database).map_err(errors::query_error)?;
-        if sql.contains(';') && session.simple_batch(sql).map_err(errors::query_error)?
-            .is_some_and(|batch| batch.len() > 1)
-        {
-            return Err(errors::error(SqlState::SYNTAX_ERROR,
-                "cannot insert multiple commands into a prepared statement"));
-        }
-        let hints = supplied
-            .iter()
-            .map(|ty| {
-                ty.as_ref()
-                    .and_then(|ty| Oid(ty.oid()).as_builtin())
-                    .map(Oid::sql_type)
-            })
-            .collect::<Vec<_>>();
-        let Some(metadata) = session.describe_prepared(sql.as_bytes(), &hints).map_err(errors::query_error)? else {
-            return Ok(None);
-        };
-        if supplied.len() > metadata.parameters.len() {
-            return Err(errors::error(SqlState::PROTOCOL_VIOLATION, "too many parameter types"));
-        }
-        Ok(Some(Arc::new(PreparedStatement::protocol(sql.to_owned(), metadata))))
-    }
-
-    fn get_parameter_types(&self, statement: &Prepared) -> PgWireResult<Vec<Type>> {
-        statement
-            .metadata
-            .parameters
-            .iter()
-            .map(|ty| types::parameter_type(ty.as_ref()))
-            .collect()
-    }
-
-    fn get_result_schema(
-        &self,
-        statement: &Prepared,
-        format: Option<&Format>,
-    ) -> PgWireResult<Vec<FieldInfo>> {
-        types::fields(
-            &statement.metadata.columns,
-            format.unwrap_or(&Format::UnifiedText),
-        )
-        .map_err(errors::query_error)
-    }
-}
-
-#[async_trait]
 impl ExtendedQueryHandler for QueryHandler {
     type Statement = Prepared;
-    type QueryParser = Self;
+    type QueryParser = ProtocolSession;
 
     fn query_parser(&self) -> Arc<Self::QueryParser> {
-        Arc::new(Self {
-input: self.input.clone(),
-            session: Arc::clone(&self.session),
-            signal: self.signal.clone(),
-            registration: self.registration.clone(),
-            output: Arc::clone(&self.output),
-
-        })
+        Arc::clone(&self.session)
     }
 
     async fn on_parse<C>(&self, client: &mut C, message: Parse) -> PgWireResult<()>
@@ -768,17 +684,17 @@ input: self.input.clone(),
         self.start_query(client).await;
         let supplied = types::check_parameter_oids(&message.type_oids)?;
         if client.transaction_status() == TransactionStatus::Error {
-            self.session.lock().unwrap().check_transaction_exit(message.query.as_bytes(), true)
+            self.session.lock().check_transaction_exit(message.query.as_bytes(), true)
                 .map_err(errors::query_error)?;
         }
-        let parsed = self.parse_sql(client, &message.query, &supplied).await?
+        let parsed = self.session.parse_sql(client, &message.query, &supplied).await?
             .map(|statement| StoredStatement::new(
                 message.name.clone().unwrap_or_else(|| DEFAULT_NAME.to_owned()),
                 statement,
                 supplied,
             ));
         if let Some(name) = &message.name {
-            self.session.lock().unwrap().register_statement(name,
+            self.session.lock().register_statement(name,
                 parsed.as_ref().map(|stmt| Arc::clone(&stmt.statement))).map_err(errors::query_error)?;
         }
         let name = message.name.unwrap_or_else(|| DEFAULT_NAME.to_owned());
@@ -840,7 +756,7 @@ input: self.input.clone(),
                 Entry::Value(stmt) => stmt.statement.sql.as_bytes(),
                 Entry::Empty => &[],
             };
-            self.session.lock().unwrap().check_transaction_exit(sql, false).map_err(errors::query_error)?;
+            self.session.lock().check_transaction_exit(sql, false).map_err(errors::query_error)?;
         }
         if let Some(portal) = &message.portal_name {
             if store.get_portal(portal).is_some() {
@@ -850,13 +766,13 @@ input: self.input.clone(),
         match statement {
             Entry::Value(statement) => {
                 let portal = Portal::try_new(&message, statement)?;
-                self.session.lock().unwrap().bind_portal(
+                self.session.lock().bind_portal(
                     portal_name(&portal.name), portal.statement.statement.sql.as_bytes(),
                 ).map_err(errors::query_error)?;
                 store.put_portal(Arc::new(portal));
             }
             Entry::Empty => {
-                self.session.lock().unwrap().bind_portal(message.portal_name.as_deref().unwrap_or(""), &[])
+                self.session.lock().bind_portal(message.portal_name.as_deref().unwrap_or(""), &[])
                     .map_err(errors::query_error)?;
                 store.put_empty_portal(message.portal_name.as_deref().unwrap_or(DEFAULT_NAME));
             }
@@ -876,7 +792,7 @@ input: self.input.clone(),
         // portal may be bound before Sync and executed afterwards.
         let status = client.transaction_status();
         if status == TransactionStatus::Idle {
-            let mut session = self.session.lock().unwrap();
+            let mut session = self.session.lock();
             session.clear_bound_portals();
             client.portal_store().clear_portals();
             session.finish_extended_block(true).map_err(errors::query_error)?;
@@ -900,10 +816,10 @@ input: self.input.clone(),
         match message.target_type {
             TARGET_TYPE_BYTE_STATEMENT => {
                 client.portal_store().rm_statement(name);
-                self.session.lock().unwrap().close_statement(name);
+                self.session.lock().close_statement(name);
             }
             TARGET_TYPE_BYTE_PORTAL => {
-                self.session.lock().unwrap().forget_portal(portal_name(name));
+                self.session.lock().forget_portal(portal_name(name));
                 client.portal_store().rm_portal(name);
             }
             _ => return Err(errors::error(SqlState::PROTOCOL_VIOLATION, "invalid Close target")),
@@ -960,7 +876,7 @@ input: self.input.clone(),
             ));
         }
         let statement = &portal.statement.statement;
-        let clock = self.session.lock().unwrap().statement_clock();
+        let clock = self.session.lock().statement_clock();
         let parameters = types::parameters(portal, Some(&clock))?;
         client.flush().await?;
         let response = self.execute(
