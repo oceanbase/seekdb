@@ -16,7 +16,7 @@
 //! bound is only a necessary condition on a nullable input. If its
 //! predecessor can be null-extended, keep the join equality as well.
 use super::{
-    access, input, outer_node, ColumnOrigin, LogicalPlan, PlanCatalog, ProjectionSpec, Unsupported,
+    access, input, outer_node, shape, ColumnOrigin, LogicalPlan, PlanCatalog, ProjectionSpec, Unsupported,
 };
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput,
@@ -89,14 +89,7 @@ impl<'a, 'sql> Proof<'a, 'sql> {
     // missing predecessor cannot match any later point, even if present.
     fn visit(&mut self, node: &'a LogicalPlan<'sql>) -> Option<()> {
         match node {
-            LogicalPlan::Scan {
-                table,
-                relation,
-                lock: None,
-            } if relation.0 == self.scans.len()
-                && table.sampling.is_none()
-                && table.index_hints.is_none() =>
-            {
+            LogicalPlan::Scan { table, .. } if shape::scan_at(node, self.scans.len()) => {
                 self.scans.push(table)
             }
             LogicalPlan::Join {
@@ -222,8 +215,7 @@ impl Chain {
         }
         let ids = vec![a.catalog_id()?.0, b];
         for (i, n) in [left, right].into_iter().enumerate() {
-            if !matches!(n.as_ref(),LogicalPlan::Scan{relation,table,lock:None} if relation.0==i && table.sampling.is_none() && table.index_hints.is_none())
-            {
+            if !shape::scan_at(n, i) {
                 return None;
             }
         }
@@ -820,8 +812,16 @@ fn filtered_key(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> bool {
     let [eq] = conditions.as_slice() else {
         return false;
     };
-    if spec.filter.is_empty()||!on_probes.is_empty()||!spec.having.is_empty()||!spec.group_keys.is_empty()||!spec.group_sets.is_empty() || spec.lock.is_some()
-        || ![left,right].iter().all(|n|matches!(n.as_ref(),LogicalPlan::Scan{table,lock:None,..} if table.sampling.is_none() && table.index_hints.is_none())){return false}
+    if spec.filter.is_empty()
+        || !on_probes.is_empty()
+        || !spec.having.is_empty()
+        || !spec.group_keys.is_empty()
+        || !spec.group_sets.is_empty()
+        || spec.lock.is_some()
+        || ![left, right].into_iter().all(|n| shape::logical_scan(n).is_some())
+    {
+        return false;
+    }
     let Some((a, key)) = access::join_equality(eq, query::RelationIndex(1)) else {
         return false;
     };
@@ -1240,23 +1240,12 @@ fn composite_driver(spec: &ProjectionSpec<'_>, mut node: &LogicalPlan<'_>) -> Op
         lock: None,
     } = node
     {
-        let LogicalPlan::Scan {
-            table,
-            relation,
-            lock: None,
-        } = &**right
-        else {
-            return None;
-        };
-        if table.sampling.is_some()
-            || table.index_hints.is_some()
-            || !on_probes.is_empty()
-            || conditions.len() < 2
-        {
+        let (relation, _) = shape::logical_scan(right)?;
+        if !on_probes.is_empty() || conditions.len() < 2 {
             return None;
         }
         for p in conditions {
-            let (var, id) = access::join_equality(p, *relation)?;
+            let (var, id) = access::join_equality(p, relation)?;
             if var.relation.0 != 0 || !var.column_type.sql_type.is_signed_integer() {
                 return None;
             }
@@ -1265,11 +1254,7 @@ fn composite_driver(spec: &ProjectionSpec<'_>, mut node: &LogicalPlan<'_>) -> Op
         joined = true;
         node = left;
     }
-    (joined
-        && outputs.is_empty()
-        && matches!(node,LogicalPlan::Scan{table,lock:None,..}
-        if table.sampling.is_none() && table.index_hints.is_none()))
-    .then_some(driver)
+    (joined && outputs.is_empty() && shape::logical_scan(node).is_some()).then_some(driver)
 }
 
 pub(super) fn composite<C: PlanCatalog>(

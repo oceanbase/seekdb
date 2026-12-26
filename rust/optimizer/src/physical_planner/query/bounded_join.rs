@@ -124,17 +124,9 @@ pub(super) fn choose<C: PlanCatalog>(
         }
         return Ok(None);
     }
-    let LogicalPlan::Scan {
-        table: b,
-        lock: None,
-        ..
-    } = right
-    else {
+    let Some((_, b)) = super::shape::logical_scan(right) else {
         return Ok(None);
     };
-    if b.sampling.is_some() || b.index_hints.is_some() {
-        return Ok(None);
-    }
     let Some(r) = catalog.estimated_rows(b)?.filter(|n| super::scan_cost::cheap_rescan(*n)) else {
         return Ok(None);
     };

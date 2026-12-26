@@ -140,7 +140,7 @@ pub(super) fn inherited(
     node: &crate::LogicalPlan<'_>,
     filters: &[Predicate],
 ) -> Option<Inherited> {
-    use crate::LogicalPlan::{Join, Scan};
+    use crate::LogicalPlan::Join;
     let Join {
         kind: query::JoinKind::Left,
         left,
@@ -163,7 +163,12 @@ pub(super) fn inherited(
     else {
         return None;
     };
-    if !on_probes.is_empty() || !lower.is_empty() || ![a,b,right].iter().all(|s|matches!(s.as_ref(),Scan{lock:None,table,..} if table.sampling.is_none()&&table.index_hints.is_none())) {return None;}
+    if !on_probes.is_empty()
+        || !lower.is_empty()
+        || ![a, b, right].into_iter().all(|n| super::shape::logical_scan(n).is_some())
+    {
+        return None;
+    }
     let [join] = first.as_slice() else {
         return None;
     };

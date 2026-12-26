@@ -27,10 +27,6 @@ pub(super) struct Path {
     pub(super) columns: Vec<ColumnDesc>,
 }
 
-fn scan(n: &LogicalPlan<'_>) -> bool {
-    matches!(n,LogicalPlan::Scan{table,lock:None,..} if table.sampling.is_none() && table.index_hints.is_none())
-}
-
 pub(super) fn request(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> Option<Path> {
     let [Predicate::NullTest { row_width: None,
         operand: Expr::Column(ColumnRef::Column(key)),
@@ -63,7 +59,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> Opti
     let [test] = conditions.as_slice() else {
         return None;
     };
-    if !scan(right)
+    if super::shape::logical_scan(right).is_none()
         || !on_probes.is_empty()
         || access::join_equality(test, RelationIndex(2))?.0.relation.0 != 0
     {
@@ -84,8 +80,8 @@ pub(super) fn request(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> Opti
         return None;
     };
     let (a, b) = access::join_equality(test, RelationIndex(1))?;
-    if !scan(left)
-        || !scan(right)
+    if super::shape::logical_scan(left).is_none()
+        || super::shape::logical_scan(right).is_none()
         || !on_probes.is_empty()
         || !a.column_type.sql_type.is_signed_integer()
     {

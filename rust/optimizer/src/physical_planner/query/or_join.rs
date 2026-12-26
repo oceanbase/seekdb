@@ -134,15 +134,9 @@ impl Path {
         }
         let mut costs = [0.0; 2];
         for (i, (child, terms)) in [(left, &a), (right, &b)].into_iter().enumerate() {
-            let LogicalPlan::Scan {
-                table, lock: None, ..
-            } = &**child
-            else {
+            let Some((_, table)) = super::shape::logical_scan(child) else {
                 return Ok(None);
             };
-            if table.sampling.is_some() || table.index_hints.is_some() {
-                return Ok(None);
-            }
             let rows = catalog.estimated_rows(table)?.unwrap_or(1000.0);
             let mut fraction = if terms.is_empty() { 1.0 } else { 0.0f32 };
             for term in terms {

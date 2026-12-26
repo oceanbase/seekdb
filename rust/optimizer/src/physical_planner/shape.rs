@@ -15,10 +15,31 @@
 //! Borrow operator shapes without traversing filters, samples or bindings.
 //! Only the calling rewrite knows which wrappers it can preserve.
 
+use crate::LogicalPlan;
 use physical_plan::{
     Operator as Node, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem as Item,
     ScanAccess,
 };
+use query::{RelationIndex, RelationRef};
+
+/// An unlocked logical scan without TABLESAMPLE or index hints.
+/// Rules requiring a particular snapshot, partition set or ONLY check those separately.
+pub(super) fn logical_scan<'a, 'sql>(
+    node: &'a LogicalPlan<'sql>,
+) -> Option<(RelationIndex, &'a RelationRef<'sql>)> {
+    match node {
+        LogicalPlan::Scan {
+            table,
+            relation,
+            lock: None,
+        } if table.sampling.is_none() && table.index_hints.is_none() => Some((*relation, table)),
+        _ => None,
+    }
+}
+
+pub(super) fn scan_at(node: &LogicalPlan<'_>, index: usize) -> bool {
+    logical_scan(node).is_some_and(|(relation, _)| relation.0 == index)
+}
 
 /// A serial scan of the entire table, with no range or point selection.
 pub(super) fn full_scan<T, I>(node: &Node<T, I>) -> Option<&T> {

@@ -52,10 +52,7 @@ pub(super) fn candidate(
     {
         return false;
     }
-    fn table(n: &LogicalPlan<'_>) -> bool {
-        matches!(n,LogicalPlan::Scan{table,lock:None,..} if table.sampling.is_none() && table.index_hints.is_none())
-    }
-    if !table(head) || on.len() < 2 || !on.iter().all(Predicate::is_immutable) {
+    if super::shape::logical_scan(head).is_none() || on.len() < 2 || !on.iter().all(Predicate::is_immutable) {
         return false;
     }
     match tail {
@@ -67,12 +64,12 @@ pub(super) fn candidate(
             on_probes,
             conditions,
         } => {
-            table(left)
-                && table(right)
+            super::shape::logical_scan(left).is_some()
+                && super::shape::logical_scan(right).is_some()
                 && on_probes.is_empty()
                 && conditions.iter().all(Predicate::is_immutable)
         }
-        n => table(n),
+        n => super::shape::logical_scan(n).is_some(),
     }
 }
 

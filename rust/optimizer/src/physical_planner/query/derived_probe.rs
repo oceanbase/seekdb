@@ -28,10 +28,6 @@ pub(super) struct Request {
     inner: u64,
 }
 
-fn scan(node: &LogicalPlan<'_>) -> bool {
-    matches!(node,LogicalPlan::Scan {table,lock:None,..} if table.sampling.is_none() && table.index_hints.is_none())
-}
-
 pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Request> {
     let LogicalPlan::Join {
         left,
@@ -44,7 +40,16 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Opti
     else {
         return None;
     };
-    if !scan(left) || !on_probes.is_empty() || !spec.filter.iter().any(|p|matches!(p,Predicate::Compare{left:Expr::Column(ColumnRef::Column(v)),operator,right,..} if v.relation.0==0 && !right.depends_on_row() && access::key_comparison(*operator)==Some(Comparison::Eq))) {return None}
+    super::shape::logical_scan(left)?;
+    if !on_probes.is_empty()
+        || !spec.filter.iter().any(|p| {
+            matches!(p, Predicate::Compare { left: Expr::Column(ColumnRef::Column(v)), operator, right, .. }
+                if v.relation.0 == 0 && !right.depends_on_row()
+                    && access::key_comparison(*operator) == Some(Comparison::Eq))
+        })
+    {
+        return None;
+    }
     let [Predicate::Compare {
         left: Expr::Column(ColumnRef::Column(a)),
         right: Expr::Column(ColumnRef::Column(b)),
@@ -95,7 +100,7 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Opti
     else {
         return None;
     };
-    if !scan(left) || !on_probes.is_empty() || conditions.iter().any(|p| !p.is_immutable()) {
+    if super::shape::logical_scan(left).is_none() || !on_probes.is_empty() || conditions.iter().any(|p| !p.is_immutable()) {
         return None;
     }
     let LogicalPlan::Inline {
@@ -208,7 +213,7 @@ impl Reverse {
         else {
             return None;
         };
-        if !scan(left)
+        if super::shape::logical_scan(left).is_none()
             || !on_probes.is_empty()
             || spec.filter.len() != 2
             || spec.lock.is_some()
@@ -228,7 +233,7 @@ impl Reverse {
         let LogicalPlan::Project { input, columns, .. } = &**input else {
             return None;
         };
-        if !scan(input)
+        if super::shape::logical_scan(input).is_none()
             || !columns.iter().all(|p| {
                 matches!(
                     p.expression,
@@ -419,7 +424,7 @@ impl RangeProbe {
         let LogicalPlan::Scan { relation, .. } = &**right else {
             return None;
         };
-        if !scan(right)
+        if super::shape::logical_scan(right).is_none()
             || !on_probes.is_empty()
             || !spec.filter.is_empty()
             || !spec.group_keys.is_empty()

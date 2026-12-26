@@ -55,7 +55,7 @@ pub(in super::super) fn candidate(node: &LogicalPlan<'_>, spec: &ProjectionSpec<
         }
         current = left;
     }
-    matches!(current,LogicalPlan::Scan{table,lock:None,..} if table.sampling.is_none()&&table.index_hints.is_none())
+    shape::logical_scan(current).is_some()
 }
 
 fn scalar<T, I>(mut n: &Node<T, I>) -> bool {
