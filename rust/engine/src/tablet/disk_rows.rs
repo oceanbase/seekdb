@@ -133,6 +133,7 @@ impl Iterator for CommittedRows {
 }
 
 impl CommittedRows {
+    #[inline]
     fn next_batch(&mut self) -> Result<Option<storage::sstable::RowBatch<'_>>, Error> {
         let mut selected: Option<(storage::sstable::RowBatch<'_>, u64)> = None;
         for stream in &mut self.streams {
@@ -144,7 +145,8 @@ impl CommittedRows {
             };
             if let Some((prior, previous)) = &mut selected {
                 let other = prior.head().unwrap().0;
-                if self.snapshot && key == other {
+                let order = key.cmp(other);
+                if self.snapshot && order.is_eq() {
                     // Both versions passed the same snapshot window. Drop the
                     // older head before either stream fetches its overflow data.
                     if version <= *previous {
@@ -153,7 +155,7 @@ impl CommittedRows {
                     }
                     prior.discard();
                 } else {
-                    let order = key.cmp(other).then_with(|| (*previous).cmp(&version));
+                    let order = order.then_with(|| (*previous).cmp(&version));
                     let order = if self.reverse { order.reverse() } else { order };
                     if !order.is_lt() {
                         continue;

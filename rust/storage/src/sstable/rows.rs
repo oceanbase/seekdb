@@ -707,36 +707,35 @@ impl RowCursor {
                 return Err(error);
             }
         }
-        Ok(RowBatch {
-            failed: &mut self.failed,
-            rows: &mut self.batch.rows,
-            reverse: self.plan.traversal == Traversal::Reverse,
-            framed: match &self.plan.selection {
-                ReadSelection::Framed(ids) => Some(ids),
-                _ => None,
-            },
-        })
+        Ok(RowBatch { cursor: self })
     }
 }
 
-/// A bounded view over the remaining rows of one microblock. The cursor
-/// cannot refill its scratch buffers while the view is in use.
+/// Borrow the remaining rows of one microblock. Only advancing the parent
+/// cursor may refill the batch or replace its scratch buffers.
 pub struct RowBatch<'a> {
-    failed: &'a mut bool,
-    rows: &'a mut VecDeque<StoredRow>,
-    reverse: bool,
-    framed: Option<&'a [u32]>,
+    cursor: &'a mut RowCursor,
 }
 
 impl RowBatch<'_> {
     #[inline]
     fn pop(&mut self) -> Option<StoredRow> {
-        if self.reverse { self.rows.pop_back() } else { self.rows.pop_front() }
+        let rows = &mut self.cursor.batch.rows;
+        if self.cursor.plan.traversal == Traversal::Reverse {
+            rows.pop_back()
+        } else {
+            rows.pop_front()
+        }
     }
 
     #[inline]
     pub fn head(&self) -> Option<(&[u8], FrozenRowVersion)> {
-        let row = if self.reverse { self.rows.back()? } else { self.rows.front()? };
+        let rows = &self.cursor.batch.rows;
+        let row = if self.cursor.plan.traversal == Traversal::Reverse {
+            rows.back()?
+        } else {
+            rows.front()?
+        };
         Some((&row.key, row.version))
     }
 
@@ -745,12 +744,21 @@ impl RowBatch<'_> {
         self.pop();
     }
 
+    fn fail(&mut self) {
+        self.cursor.batch.rows.clear();
+        self.cursor.failed = true;
+    }
+
     #[inline]
     fn next_version(&mut self) -> Option<Result<PhysicalRow<FrozenRowVersion>>> {
-        let result = self.pop()?.decode(self.framed);
+        let row = self.pop()?;
+        let framed = match &self.cursor.plan.selection {
+            ReadSelection::Framed(ids) => Some(ids.as_ref()),
+            _ => None,
+        };
+        let result = row.decode(framed);
         if result.is_err() {
-            self.rows.clear();
-            *self.failed = true;
+            self.fail();
         }
         Some(result)
     }
@@ -842,8 +850,7 @@ impl Iterator for RowBatch<'_> {
             match version {
                 FrozenRowVersion::Committed { version } | FrozenRowVersion::Resolved { version, .. } => Ok(PhysicalRow { key, version, data }),
                 FrozenRowVersion::Pending { .. } => {
-                    self.rows.clear();
-                    *self.failed = true;
+                    self.fail();
                     Err(InvalidData.into())
                 }
             }
