@@ -321,7 +321,9 @@ pub enum Projection {
 /// Resolve physical IDs once for each SSTable, including older generations.
 enum ReadSelection {
     All,
-    Keys,
+    // Keep the empty payload local to this cursor. Arc::default() shares
+    // one reference count across concurrent scans of unrelated tables.
+    Keys(Arc<[u8]>),
     Ordinals(Vec<u32>),
     Framed(Arc<[u32]>),
 }
@@ -544,8 +546,8 @@ impl RowCursor {
                 ([1], _) => true,
                 _ => return Err(InvalidData.into()),
             };
-            let payload = if matches!(self.selection, ReadSelection::Keys) {
-                StoredValue::Inline(Arc::default())
+            let payload = if let ReadSelection::Keys(empty) = &self.selection {
+                StoredValue::Inline(Arc::clone(empty))
             } else if let (false, Some(layout)) = (deleted, &table.layout) {
                 let generation = u32::from_le_bytes(tag[1..5].try_into().unwrap());
                 let writer = tag.get(5..9).map(|bytes| bytes.try_into().unwrap());
@@ -622,7 +624,7 @@ impl<T: AsRef<Sstable>> VersionRows<T> {
     ) -> Self {
         let selection = match (projection, &table.as_ref().layout) {
             (Projection::All, _) => ReadSelection::All,
-            (Projection::Keys, _) => ReadSelection::Keys,
+            (Projection::Keys, _) => ReadSelection::Keys(Arc::new([])),
             (Projection::Columns(ids), None) => ReadSelection::Framed(ids),
             (Projection::Columns(ids), Some(layout)) => {
                 let mut positions = Vec::new();
