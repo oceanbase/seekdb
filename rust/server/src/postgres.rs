@@ -25,7 +25,7 @@ mod types;
 
 use std::io;
 use std::net::{IpAddr, TcpStream};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
 use futures_channel::oneshot;
@@ -67,6 +67,7 @@ pub(crate) struct Server {
     config: Arc<dyn Configuration>,
     local_only: bool,
     cancellations: Arc<ConnectionManager>,
+    backend_ids: Arc<RandomPidSecretKeyGenerator>,
 }
 
 impl Server {
@@ -80,6 +81,7 @@ impl Server {
             config,
             local_only: !root.has_password(),
             cancellations: Arc::default(),
+            backend_ids: Arc::default(),
         })
     }
 
@@ -139,7 +141,11 @@ impl Server {
         });
         Arc::new(Login {
             local_only: self.local_only,
+            // Challenges are per login, but both login paths must allocate
+            // unique PIDs in the listener's cancellation registry.
+            backend_ids: Arc::clone(&self.backend_ids),
             handler: SASLAuthStartupHandler::new(Arc::new(parameters::Provider))
+                .with_pid_secret_key_generator(self.backend_ids.clone())
                 .with_scram(ScramAuth::new(account.clone())),
             account,
             session,
@@ -196,6 +202,7 @@ enum Batch {
 struct Login {
     account: Arc<Account>,
     local_only: bool,
+    backend_ids: Arc<RandomPidSecretKeyGenerator>,
     handler: SASLAuthStartupHandler<parameters::Provider>,
     session: Arc<ProtocolSession>,
     scram_challenge: std::sync::atomic::AtomicBool,
@@ -225,8 +232,7 @@ impl StartupHandler for Login {
                     auth::protocol_negotiation(client, startup).await?;
                     auth::save_startup_parameters_to_metadata(client, startup);
                     self.admit(client, &role)?;
-                    static GENERATOR: LazyLock<RandomPidSecretKeyGenerator> = LazyLock::new(Default::default);
-                    let (pid, secret) = GENERATOR.generate(client);
+                    let (pid, secret) = self.backend_ids.generate(client);
                     client.set_pid_and_secret_key(pid, secret);
                     return auth::finish_authentication(client, &parameters::Provider).await;
                 }

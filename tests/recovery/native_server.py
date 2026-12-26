@@ -1453,6 +1453,9 @@ def run_row_lock_waits(binary, work):
     with server(binary, work / "row-locks", password, work / "row-locks.log", stop=signal.SIGTERM) as port:
         with ExitStack() as resources:
             connections = [resources.enter_context(closing(connect(port, password))) for _ in range(3)]
+            pids = [c.info.backend_pid for c in connections]
+            assert len(set(pids)) == len(connections), pids
+            assert [c.execute("SELECT pg_backend_pid()").fetchone()[0] for c in connections] == pids
             holder, waiter, observer = [resources.enter_context(c.cursor()) for c in connections]
             connections[1].prepare_threshold = 5
             pool = resources.enter_context(ThreadPoolExecutor(max_workers=1))
