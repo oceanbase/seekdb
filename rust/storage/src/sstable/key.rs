@@ -33,6 +33,13 @@ pub fn row_prefix(tablet: TabletId, row: &[u8]) -> Vec<u8> {
     key
 }
 
+/// The exclusive upper bound of all physical versions of a logical row.
+pub fn row_end(tablet: TabletId, row: &[u8]) -> Vec<u8> {
+    let mut end = row_prefix(tablet, row);
+    *end.last_mut().unwrap() = 1;
+    end
+}
+
 pub fn append_pending_identity(key: &mut Vec<u8>, transaction: storage_row::TxId, sequence: u64) {
     key.extend_from_slice(&[0; 8]);
     key.extend_from_slice(&transaction.0.to_be_bytes());

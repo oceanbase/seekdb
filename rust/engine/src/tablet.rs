@@ -37,7 +37,7 @@ mod counter;
 mod disk_rows;
 use storage::sstable::PhysicalRow;
 pub const MAX_ROW_BYTES: usize = storage::sstable::MAX_ROW_BYTES;
-use storage::sstable::{append_pending_identity, decode_key, row_namespace, row_prefix};
+use storage::sstable::{append_pending_identity, decode_key, row_end, row_namespace, row_prefix};
 mod sstable_manifest;
 mod checkpoint_records;
 pub(crate) use publication::{Backfill, TabletRestorePoint};
@@ -1418,12 +1418,6 @@ fn point_range(tablet: TabletId, key: &[u8], version: u64) -> crate::kv::Range {
         start: Bound::Included(start),
         end,
     }
-}
-
-fn row_end(tablet: TabletId, row: &[u8]) -> Vec<u8> {
-    let mut end = row_prefix(tablet, row);
-    *end.last_mut().unwrap() = 1;
-    end
 }
 
 #[derive(Default, PartialEq)]
