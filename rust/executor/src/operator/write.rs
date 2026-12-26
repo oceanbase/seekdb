@@ -88,7 +88,7 @@ fn evaluate_assignment<W: StatementWriter>(
             expr,
             |input| before.and_then(|row| row.values().get(input.0)).ok_or(Error::MissingInput),
             parameters,
-            context,
+            &context,
         )?;
         if slot != assignment.slot.0 {
             return Err(Error::InvalidProgram);
@@ -192,7 +192,7 @@ impl<W: StatementWriter> WriteState<'_, W> {
                 for (index, before) in rows.into_iter().enumerate() {
                     control.check()?;
                     if !before_update(writer, &before)? { continue; }
-                    let expressions = workspace.row(eval)?;
+                    let expressions = workspace.row(&eval)?;
                     let mut after = before.clone();
                     for (assignment, &column) in assignments.iter().zip(&columns) {
                         let assignment_site = Some(AssignmentSite { column, row: (offset + index) as u64 + 1 });
@@ -237,7 +237,7 @@ fn insert_rows<W: StatementWriter>(
     writer.prepare_insert(storage, rows.len())?;
     for (index, assignments) in rows.iter().enumerate() {
         control.check()?;
-        let expressions = workspace.row(eval)?;
+        let expressions = workspace.row(&eval)?;
         let mut row = Row::nulls(layout);
         for assignment in assignments {
             let assignment_site = Some(AssignmentSite { column: W::column_id(storage, assignment.slot.0), row: (offset + index) as u64 + 1 });

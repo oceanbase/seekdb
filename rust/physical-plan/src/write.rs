@@ -109,10 +109,10 @@ fn partial_assignment_binds_the_index_and_value_to_the_destination_column() {
     };
     let workspace = layout.workspace(0);
     physical_expr::with_standalone_context(|context| {
-        let row = workspace.row(context).unwrap();
+        let row = workspace.row(&context).unwrap();
         for (expr, expected) in [(index, 2), (&changes[0].value, 42)] {
             assert_eq!(
-                row.evaluate_output(expr, |_, _| unreachable!(), &[], context),
+                row.evaluate_output(expr, |_, _| unreachable!(), &[], &context),
                 Ok((3, ScalarValue::bigint(expected))),
             );
         }

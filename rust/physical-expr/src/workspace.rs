@@ -109,7 +109,7 @@ impl ExpressionGroup {
         workspace: &ExpressionWorkspace,
         mut rejected: impl FnMut(usize),
     ) -> Result<bool, Error> {
-        let row = workspace.row(context)?;
+        let row = workspace.row(&context)?;
         for (position, expression) in self.iter().enumerate() {
             if expression.target() != ResultTarget::Predicate {
                 return Err(Error::InvalidProgram);
@@ -167,10 +167,10 @@ impl ExpressionWorkspace {
     }
 
     #[inline]
-    pub fn row<'a>(&'a self, context: EvalContext<'a>) -> Result<ExpressionRow<'a>, Error> {
+    pub fn row<'a>(&'a self, context: &EvalContext<'a>) -> Result<ExpressionRow<'a>, Error> {
         Ok(ExpressionRow {
             scratch: &self.scratch,
-            memo: ProjectionMemo::open(self.memo_slots, &context)?,
+            memo: ProjectionMemo::open(self.memo_slots, context)?,
         })
     }
 
@@ -182,9 +182,9 @@ impl ExpressionWorkspace {
         context: EvalContext<'a>,
         mut write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let row = self.row(context)?;
+        let row = self.row(&context)?;
         for expression in expressions {
-            let (column, value) = row.evaluate_output(expression, &input, parameters, context)?;
+            let (column, value) = row.evaluate_output(expression, &input, parameters, &context)?;
             write(column, value)?;
         }
         Ok(())
@@ -204,13 +204,13 @@ impl ExpressionRow<'_> {
         expression: &'a PhysicalExpr,
         input: impl Fn(InputSlot, &'a SqlType) -> Result<ScalarValueView<'a>, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'a>,
+        context: &EvalContext<'a>,
     ) -> Result<(usize, ScalarValue), Error> {
         self.output(
             expression,
             &|slot, ty| input(slot, ty).map(|value| Cow::Owned(value.into_owned())),
             parameters,
-            &context,
+            context,
         )
     }
 
@@ -221,13 +221,13 @@ impl ExpressionRow<'_> {
         expression: &'a PhysicalExpr,
         input: impl Fn(InputSlot) -> Result<&'a ScalarValue, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'a>,
+        context: &EvalContext<'a>,
     ) -> Result<(usize, ScalarValue), Error> {
         self.output(
             expression,
             &|slot, _| input(slot),
             parameters,
-            &context,
+            context,
         )
     }
 
