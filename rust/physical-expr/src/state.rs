@@ -47,31 +47,104 @@ impl Scratch {
         context: &EvalContext<'_>,
         run: impl FnOnce(&mut [ScalarValue]) -> Result<ScalarValue, Error>,
     ) -> Result<ScalarValue, Error> {
+        let mut slots = Slots::acquire(
+            width,
+            self.capacity_hint,
+            Some(&self.values),
+            context,
+            || ScalarValue::NULL,
+        )?;
+        run(slots.values.get_mut())
+    }
+}
+
+pub(super) type ProjectionMemo<'a> = Slots<'a, Option<ScalarValue>>;
+
+/// A row takes an empty vector, never another row's initialized values.
+/// A nested call can take a second buffer without borrowing the first.
+/// Charge live slots even when an existing allocation can be reused.
+pub(super) struct Slots<'a, T> {
+    values: RefCell<Vec<T>>,
+    pool: Option<&'a RefCell<Vec<T>>>,
+    live: &'a Cell<usize>,
+}
+
+impl<'a> ProjectionMemo<'a> {
+    pub(super) fn open(
+        count: usize,
+        pool: Option<&'a RefCell<Vec<Option<ScalarValue>>>>,
+        context: &EvalContext<'a>,
+    ) -> Result<Option<Self>, Error> {
+        if count == 0 {
+            return Ok(None);
+        }
+        Self::acquire(count, count, pool, context, || None).map(Some)
+    }
+
+    pub(super) fn recall(&self, slot: usize) -> Result<Option<ScalarValue>, Error> {
+        self.values
+            .borrow()
+            .get(slot)
+            .cloned()
+            .ok_or(Error::InvalidRow)
+    }
+
+    pub(super) fn remember(&self, slot: usize, value: &ScalarValue) -> Result<(), Error> {
+        *self
+            .values
+            .borrow_mut()
+            .get_mut(slot)
+            .ok_or(Error::InvalidRow)? = Some(value.clone());
+        Ok(())
+    }
+}
+
+impl<'a, T> Slots<'a, T> {
+    fn acquire(
+        width: usize,
+        hint: usize,
+        pool: Option<&'a RefCell<Vec<T>>>,
+        context: &EvalContext<'a>,
+        initial: impl Fn() -> T,
+    ) -> Result<Self, Error> {
         let live = &context.state.live_bytes;
-        let prior = live.get();
-        let available =
-            context.control.memory_budget_bytes().saturating_sub(prior) / size_of::<ScalarValue>();
+        let available = context
+            .control
+            .memory_budget_bytes()
+            .saturating_sub(live.get())
+            / size_of::<T>();
         if width > available {
             return Err(Error::SpillMemory);
         }
-        // Never fail a narrow expression solely because an unreached one
-        // in the same projection would require a larger allocation.
-        let mut values = self.values.take();
-        let reserve = if self.capacity_hint <= available {
-            width.max(self.capacity_hint)
+        // A narrower program must work even if another program cannot fit.
+        let mut values = pool.map(RefCell::take).unwrap_or_default();
+        let reserve = if hint <= available {
+            width.max(hint)
         } else {
             width
         };
         values
             .try_reserve_exact(reserve)
             .map_err(|_| Error::SpillMemory)?;
-        values.resize_with(width, || ScalarValue::NULL);
-        live.set(prior + width * size_of::<ScalarValue>());
-        let result = run(&mut values);
-        live.set(prior);
-        values.clear();
-        self.values.replace(values);
-        result
+        values.resize_with(width, initial);
+        live.set(live.get() + width * size_of::<T>());
+        Ok(Self {
+            values: RefCell::new(values),
+            pool,
+            live,
+        })
+    }
+}
+
+impl<T> Drop for Slots<'_, T> {
+    fn drop(&mut self) {
+        let values = self.values.get_mut();
+        self.live
+            .set(self.live.get() - size_of_val(values.as_slice()));
+        if let Some(pool) = self.pool {
+            values.clear();
+            pool.replace(std::mem::take(values));
+        }
     }
 }
 

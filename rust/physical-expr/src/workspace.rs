@@ -15,8 +15,9 @@
 //! Each operator owns its reusable slot buffer and the current row's projection memo.
 
 use super::{
-    evaluate::ProjectionMemo, program::Frame, state::Scratch, Error, EvalContext, ExpressionGroup,
-    InputSlot, PhysicalExpr, WorkspaceLayout,
+    program::Frame,
+    state::{ProjectionMemo, Scratch},
+    Error, EvalContext, ExpressionGroup, InputSlot, PhysicalExpr, WorkspaceLayout,
 };
 use crate::expression::ResultTarget;
 use sql_types::SqlType;
@@ -27,7 +28,8 @@ impl WorkspaceLayout {
     pub fn workspace(&self, memo_slots: usize) -> ExpressionWorkspace {
         ExpressionWorkspace {
             scratch: Scratch::new(self.width),
-            memo: (memo_slots != 0).then(|| RefCell::new(vec![None; memo_slots])),
+            memo_slots,
+            memo: RefCell::default(),
         }
     }
 }
@@ -111,13 +113,13 @@ impl ExpressionGroup {
         workspace: &ExpressionWorkspace,
         mut rejected: impl FnMut(usize),
     ) -> Result<bool, Error> {
-        let _row = workspace.row();
+        let row = workspace.row(context)?;
         for (position, expression) in self.iter().enumerate() {
             if expression.target() != ResultTarget::Predicate {
                 return Err(Error::InvalidProgram);
             }
             if expression
-                .execute(&input, parameters, &context, Frame::Row(workspace))?
+                .execute(&input, parameters, &context, Frame::Row(&row))?
                 .truth()?
                 != Truth::True
             {
@@ -154,8 +156,9 @@ impl ExpressionGroup {
 
 #[derive(Default)]
 pub struct ExpressionWorkspace {
-    pub(super) scratch: Scratch,
-    pub(super) memo: Option<ProjectionMemo>,
+    scratch: Scratch,
+    memo_slots: usize,
+    memo: RefCell<Vec<Option<ScalarValue>>>,
 }
 
 impl ExpressionWorkspace {
@@ -168,8 +171,11 @@ impl ExpressionWorkspace {
         layout.workspace(0)
     }
 
-    pub fn row(&self) -> ExpressionRow<'_> {
-        ExpressionRow(self)
+    pub fn row<'a>(&'a self, context: EvalContext<'a>) -> Result<ExpressionRow<'a>, Error> {
+        Ok(ExpressionRow {
+            scratch: &self.scratch,
+            memo: ProjectionMemo::open(self.memo_slots, Some(&self.memo), &context)?,
+        })
     }
 
     pub fn evaluate_projection_into<'a>(
@@ -215,7 +221,7 @@ impl ExpressionWorkspace {
         context: EvalContext<'_>,
         mut write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let row = self.row();
+        let row = self.row(context)?;
         for expression in expressions {
             let (column, value) = row.output(expression, &input, parameters, context)?;
             write(column, value)?;
@@ -225,7 +231,10 @@ impl ExpressionWorkspace {
 }
 
 /// Shared expressions are valid only until this input row succeeds or fails.
-pub struct ExpressionRow<'a>(&'a ExpressionWorkspace);
+pub struct ExpressionRow<'a> {
+    pub(super) scratch: &'a Scratch,
+    pub(super) memo: Option<ProjectionMemo<'a>>,
+}
 
 impl ExpressionRow<'_> {
     pub fn evaluate_output<'a>(
@@ -269,15 +278,7 @@ impl ExpressionRow<'_> {
             return Err(Error::InvalidProgram);
         };
         context.check_iteration(column)?;
-        let value = expression.execute(input, parameters, &context, Frame::Row(self.0))?;
+        let value = expression.execute(input, parameters, &context, Frame::Row(self))?;
         Ok((column, value))
-    }
-}
-
-impl Drop for ExpressionRow<'_> {
-    fn drop(&mut self) {
-        if let Some(memo) = &self.0.memo {
-            memo.borrow_mut().fill(None);
-        }
     }
 }

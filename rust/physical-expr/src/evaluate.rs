@@ -14,6 +14,7 @@
 
 //! Evaluate expressions using the current row, execution services and call arguments.
 
+use crate::state::ProjectionMemo;
 use super::{
     diagnostic_value, postgres, record,
     with_standalone_context, program::{Frame, Operand, Program}, Error, EvalContext, FunctionAssertion,
@@ -313,8 +314,6 @@ impl FunctionNotice {
     }
 }
 
-pub(super) type ProjectionMemo = std::cell::RefCell<Vec<Option<ScalarValue>>>;
-
 impl PhysicalExpr {
     pub fn evaluate_projection<'a>(
         expressions: &'a [Arc<Self>],
@@ -353,7 +352,7 @@ impl PhysicalExpr {
         context: EvalContext<'_>,
         mut write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let memo = (slots != 0).then(|| std::cell::RefCell::new(vec![None; slots]));
+        let memo = ProjectionMemo::open(slots, None, &context)?;
         let evaluation = memo.as_ref().map_or(Frame::Local(0), Frame::Projection);
         for (index, expression) in expressions {
             context.check_iteration(index)?;

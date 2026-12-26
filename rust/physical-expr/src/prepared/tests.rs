@@ -842,3 +842,41 @@ fn borrowed_text_arguments_use_current_values_after_an_error() {
         assert_eq!(substring.evaluate_lazy(&|i| values.get(i), &context), Ok(string(b"han")));
     });
 }
+
+#[test]
+fn every_shared_parameter_is_fetched_once_even_across_word_boundaries() {
+    let ty = Oid::INT4.sql_type();
+    for width in [63, 64, 65, 129] {
+        let mut terms = (0..width).map(|slot| {
+            let value = PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone())
+                .unwrap().with_memo_slot(slot);
+            call(procedure::INT4PL, [value.clone(), value])
+        }).collect::<Vec<_>>();
+        while terms.len() > 1 {
+            terms = terms.chunks(2).map(|pair| match pair {
+                [one] => one.clone(),
+                [a, b] => call(procedure::INT4PL, [a.clone(), b.clone()]),
+                _ => unreachable!(),
+            }).collect();
+        }
+        let plan = PreparedExpression::prepare_projection(
+            &terms[0], &vec![Some(ty.clone()); width], width,
+        ).unwrap();
+        let values = (1..=width as i32).map(ScalarValue::integer).collect::<Vec<_>>();
+        with_test_context(|context| {
+            let control = ExecControl::default()
+                .with_memory_budget_bytes(width * size_of::<Option<ScalarValue>>() - 1);
+            assert_eq!(
+                plan.evaluate(&values, &context.with_control(&control)),
+                Err(Error::SpillMemory)
+            );
+            let reads = vec![std::cell::Cell::new(0); width];
+            let result = plan.evaluate_lazy(&|slot| {
+                reads[slot].set(reads[slot].get() + 1);
+                values.get(slot)
+            }, &context);
+            assert_eq!(result, Ok(ScalarValue::integer((width * (width + 1)) as i32)));
+            assert!(reads.iter().all(|n| n.get() == 1));
+        });
+    }
+}

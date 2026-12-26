@@ -15,7 +15,7 @@
 //! Compile a physical scalar once. Programs are independent of the
 //! operator, row, parameter bindings and expression scratch space.
 
-use crate::evaluate::ProjectionMemo;
+use crate::state::ProjectionMemo;
 use crate::{Error, EvalContext, InputSlot, PhysicalExpr, PhysicalExprKind as Kind, ScalarValue};
 use sql_types::SqlType;
 use std::{borrow::Cow, ops::{Deref, Range}, sync::{Arc, OnceLock}};
@@ -94,8 +94,8 @@ impl ValueCheck {
 #[derive(Clone, Copy)]
 pub(super) enum Frame<'a> {
     Local(usize),
-    Projection(&'a ProjectionMemo),
-    Row(&'a crate::ExpressionWorkspace),
+    Projection(&'a ProjectionMemo<'a>),
+    Row(&'a crate::ExpressionRow<'a>),
 }
 
 pub(super) enum Program {

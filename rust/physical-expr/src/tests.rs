@@ -1360,3 +1360,49 @@ fn null_subscripts_stop_and_failed_array_elements_leave_no_partial_dimensions() 
         assert_eq!(item.evaluate_with_context(&input, context), Ok(ScalarValue::integer(3)));
     });
 }
+
+#[test]
+fn a_reentrant_projection_has_its_own_shared_values_and_live_budget() {
+    let mut layout = WorkspaceLayout::default();
+    let shared = PhysicalExpr::input(InputSlot(0), BIGINT).with_memo_slot(0);
+    let expressions = [
+        layout.bind_output(shared.clone(), 0),
+        layout.bind_output(shared, 1),
+    ];
+    let workspace = layout.workspace(1);
+    with_test_context(|context| {
+        let evaluate = |slots: usize| {
+            let control = crate::ExecControl::default()
+                .with_memory_budget_bytes(slots * size_of::<Option<ScalarValue>>());
+            let context = context.with_control(&control);
+            let outer = ScalarValue::bigint(11);
+            let inner = ScalarValue::bigint(22);
+            let mut result = Vec::new();
+            workspace.evaluate_projection_with_values_into(
+                expressions.iter().map(AsRef::as_ref),
+                |_| Ok(&outer),
+                &[],
+                context,
+                |column, value| {
+                    result.push(value);
+                    if column == 0 {
+                        workspace.evaluate_projection_with_values_into(
+                            expressions.iter().map(AsRef::as_ref),
+                            |_| Ok(&inner),
+                            &[],
+                            context,
+                            |_, value| {
+                                result.push(value);
+                                Ok(())
+                            },
+                        )?;
+                    }
+                    Ok(())
+                },
+            )?;
+            Ok(result)
+        };
+        assert_eq!(evaluate(1), Err(Error::SpillMemory));
+        assert_eq!(evaluate(2), Ok([11, 22, 22, 11].map(ScalarValue::bigint).to_vec()));
+    });
+}

@@ -608,11 +608,11 @@ impl Steps {
         let projection = match frame {
             Frame::Local(0) => None,
             Frame::Local(count) => {
-                local = std::cell::RefCell::new(vec![None; count]);
-                Some(&local)
+                local = super::ProjectionMemo::open(count, None, context)?;
+                local.as_ref()
             }
             Frame::Projection(memo) => Some(memo),
-            Frame::Row(workspace) => workspace.memo.as_ref(),
+            Frame::Row(row) => row.memo.as_ref(),
         };
         let mut arrays = Vec::new();
         let mut run = |slots: &mut [ScalarValue]| {
@@ -622,16 +622,15 @@ impl Steps {
                 match step {
                     Step::Recall { slot, memo, target } => {
                         if let Some(values) = projection {
-                            let values = values.borrow();
-                            if let Some(value) = values.get(*memo).ok_or(Error::InvalidRow)? {
-                                slots[*slot] = value.clone();
+                            if let Some(value) = values.recall(*memo)? {
+                                slots[*slot] = value;
                                 pc = *target;
                             }
                         }
                     }
                     Step::Remember { slot, memo } => {
                         if let Some(values) = projection {
-                            values.borrow_mut()[*memo] = Some(slots[*slot].clone());
+                            values.remember(*memo, &slots[*slot])?;
                         }
                     }
                     Step::Compare { left, right, output, test } => {
@@ -784,7 +783,7 @@ impl Steps {
             run(&mut [const { ScalarValue::NULL }; 2])
         } else {
             let scratch = match frame {
-                Frame::Row(workspace) => &workspace.scratch,
+                Frame::Row(row) => row.scratch,
                 _ => &context.state.scratch,
             };
             scratch.run(width, context, run)
