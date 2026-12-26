@@ -25,3 +25,7 @@ tempfile = { workspace = true }
 [features]
 test-support = []
 catalog-test = ["transaction/catalog-test"]
+
+[[bench]]
+name = "hidden-ids"
+harness = false
