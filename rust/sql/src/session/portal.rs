@@ -27,7 +27,6 @@ pub(in crate::session) struct Portals {
     serial: Cell<u64>,
     unnamed: Cell<u64>,
     used: Cell<usize>,
-    savepoints: Vec<(Vec<u8>, u64)>,
 }
 
 struct Entry {
@@ -262,20 +261,6 @@ impl Portals {
     pub(in crate::session) fn clear(&mut self) {
         self.entries.get_mut().clear();
         self.used.set(0);
-        self.savepoints.clear();
-    }
-
-    pub(in crate::session) fn savepoint(&mut self, name: &[u8]) {
-        self.savepoints.push((name.into(), self.mark()));
-    }
-
-    pub(in crate::session) fn restore(&mut self, name: &[u8], rollback: bool) {
-        if let Some(index) = self.savepoints.iter().rposition(|(saved, _)| saved == name) {
-            if rollback {
-                self.rollback(self.savepoints[index].1);
-            }
-            self.savepoints.truncate(index + usize::from(rollback));
-        }
     }
 }
 

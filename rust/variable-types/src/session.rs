@@ -391,6 +391,12 @@ impl SessionSettings {
         self.savepoints.push((name.to_vec(), self.values.clone()));
     }
 
+    /// Number of live named scopes, including shadowed names. Session resources
+    /// follow this depth after rollback (target retained) and release (removed).
+    pub fn savepoint_depth(&self) -> usize {
+        self.savepoints.len()
+    }
+
     pub fn last_savepoint(&self) -> Option<&[u8]> {
         self.savepoints.last().map(|(name, _)| name.as_slice())
     }

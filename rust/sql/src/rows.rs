@@ -34,7 +34,7 @@ pub(crate) mod references;
 mod recheck;
 pub(crate) use recheck::IndexRecheck;
 mod deferred;
-pub(crate) use deferred::{ConstraintEvents, DeferredChecks};
+pub(crate) use deferred::{ConstraintEvents, DeferredCheckpoint, DeferredChecks};
 pub(crate) use write::Writer;
 
 /// A relation version identifies a catalog object. Its separate scan

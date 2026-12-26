@@ -271,7 +271,6 @@ impl Portal {
 pub(crate) struct Portals {
     entries: std::collections::BTreeMap<String, Portal>,
     serial: u64,
-    savepoints: Vec<(Vec<u8>, u64)>,
     closed_wire: Vec<String>,
 }
 
@@ -339,29 +338,18 @@ impl Portals {
                 _ => false,
             }
         });
-        self.savepoints.clear();
         self.closed_wire.clear();
         self.serial = 0;
         for portal in self.entries.values_mut() { portal.serial = 0; }
     }
 
-    pub(super) fn savepoint(&mut self, name: &[u8]) {
-        self.savepoints.push((name.to_vec(), self.serial));
+    pub(super) fn mark(&self) -> u64 {
+        self.serial
     }
 
-    pub(super) fn release(&mut self, name: &[u8]) {
-        if let Some(i) = self.savepoints.iter().rposition(|(key, _)| key == name) {
-            self.savepoints.truncate(i);
-        }
-    }
-
-    pub(super) fn rollback_to(&mut self, name: &[u8]) {
-        if let Some(i) = self.savepoints.iter().rposition(|(key, _)| key == name) {
-            self.savepoints.truncate(i + 1);
-            let serial = self.savepoints[i].1;
-            // Rollback discards new portals but never reverses FETCH or CLOSE.
-            self.remove_where(|portal| portal.serial > serial);
-        }
+    pub(super) fn rollback(&mut self, serial: u64) {
+        // Rollback discards new portals but never reverses FETCH or CLOSE.
+        self.remove_where(|portal| portal.serial > serial);
     }
 
     fn remove_where(&mut self, drop: impl Fn(&Portal) -> bool) {
@@ -559,7 +547,7 @@ impl Session {
         let control = self.read_control(&probe).with_sort_target(self.sort_target());
         let checks = std::cell::RefCell::default();
         let changes = self.start_cursor(name, &self.read_access()?, control, Some(&checks))?;
-        self.deferred.finish_command(checks.into_inner(), &self.activity.constraints);
+        self.finish_command(checks.into_inner());
         self.publish_read(changes, control)
     }
 
@@ -618,8 +606,7 @@ impl Session {
                 None,
                 Some(&checks),
             )?;
-            self.deferred
-                .finish_command(checks.into_inner(), &self.activity.constraints);
+            self.finish_command(checks.into_inner());
             None
         } else if locking {
             self.locking_read(&mut |fields, batch, _| {

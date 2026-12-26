@@ -59,8 +59,7 @@ impl Session {
             self.publish_settings(Some(committed))?;
         }
         *settings = attempt.into_inner();
-        self.deferred
-            .finish_command(checks, &self.activity.constraints);
+        self.finish_command(checks);
         result
     }
 }
@@ -105,7 +104,7 @@ impl Invocation<'_, '_> {
                     self.run.settings.replace(Some(settings));
                 }
                 session.detach_cursor(&name)?;
-                pending.finish_command(cursor_checks.into_inner(), &session.activity.constraints);
+                pending.append(cursor_checks.into_inner());
             }
             let actions =
                 pending.validate(session, &session.instance, old, session.search_path())?;
