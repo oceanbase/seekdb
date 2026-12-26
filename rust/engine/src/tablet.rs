@@ -18,7 +18,6 @@ mod backfill_log;
 pub(crate) mod effects;
 mod committed_scan;
 mod flush;
-mod fork;
 use backfill_log::BackfillAttempt;
 mod history;
 pub(crate) use history::HistoryPlan;
@@ -40,7 +39,9 @@ pub const MAX_ROW_BYTES: usize = storage::sstable::MAX_ROW_BYTES;
 use storage::sstable::{append_pending_identity, decode_key, row_namespace, row_prefix};
 mod sstable_manifest;
 mod checkpoint_records;
-pub(crate) use publication::{Backfill, TabletRestorePoint};
+pub(crate) use publication::Backfill;
+#[cfg(feature = "test-support")]
+use publication::TabletRestorePoint;
 
 use std::{
     cmp::Ordering,
@@ -566,7 +567,7 @@ impl TabletRead {
                     | transaction::FrozenRowVersion::Resolved { version, .. })) => window.contains(version),
                 _ => true,
             };
-            starts = self.physical.native_estimate(&bounds, keep)?.split_keys;
+            starts = self.physical.sample_block_starts(&bounds, keep)?;
             let lower = bounds.start.as_ref().map(Vec::as_slice);
             let upper = bounds.end.as_ref().map(Vec::as_slice);
             starts.retain(|key| {
@@ -1234,65 +1235,6 @@ impl TabletView {
         self.coverage
     }
 
-    /// Plan a range from the physical root. Split rows are only boundary
-    /// hints. Query workers still read all rows at their statement snapshot.
-    pub fn estimate_scan(
-        &self,
-        lower: Bound<&[u8]>,
-        upper: Bound<&[u8]>,
-        parts: usize,
-        key_columns: &[u32],
-    ) -> Result<(u64, Vec<Vec<u8>>), Error> {
-        let bounds = self.key_range(lower, upper);
-        let estimate = self.estimate_disk(&bounds, parts.min(128))?;
-        let mut key_columns = key_columns.to_vec();
-        key_columns.sort_unstable();
-        key_columns.dedup();
-        let mut split_rows = Vec::new();
-        let mut previous = None;
-        for encoded in estimate.split_keys {
-            let (key, _) = decode_key(&encoded).map_err(|_| Error::Corrupt)?;
-            if previous.as_ref() == Some(&key)
-                || matches!(lower, Bound::Included(bound) | Bound::Excluded(bound) if key.as_slice() <= bound)
-                || matches!(upper, Bound::Included(bound) | Bound::Excluded(bound) if key.as_slice() >= bound)
-            {
-                continue;
-            }
-            if let Some(PhysicalRow { data: FrozenTabletData::Value(value), .. }) =
-                self.read_version_at(&key, self.flushed_through())?
-            {
-                split_rows.push(transaction::project_column_row(&value, &key_columns)
-                    .map_err(Error::transaction)?);
-            }
-            previous = Some(key);
-        }
-        Ok((estimate.bytes, split_rows))
-    }
-
-    /// Keep the original range order and any overlapping ranges in one task.
-    /// Task ends are exclusive indices into the caller's range list.
-    pub fn estimate_scan_ranges(
-        &self,
-        ranges: &[(Bound<&[u8]>, Bound<&[u8]>)],
-        parts: usize,
-    ) -> Result<(u64, Vec<usize>), Error> {
-        if ranges.is_empty() || ranges.len() > 256 {
-            return Ok((0, Vec::new()));
-        }
-        let ranges = ranges.iter().map(|&(lower, upper)| self.key_range(lower, upper)).collect::<Vec<_>>();
-        let mut weights = Vec::with_capacity(ranges.len());
-        for range in &ranges {
-            weights.push(self.estimate_disk(range, 1)?.bytes);
-        }
-        let bytes = weights.iter().copied().fold(0, u64::saturating_add);
-        let ends = if parts > 1 {
-            scan_task_ends(&ranges, &weights, parts.min(128))
-        } else {
-            Vec::new()
-        };
-        Ok((bytes, ends))
-    }
-
     /// Binds the overlay to the exact pinned root. A stale root must be
     /// acquired again using the same statement snapshot.
     pub fn pin_overlay(
@@ -1351,62 +1293,6 @@ impl TabletView {
         };
         range
     }
-}
-
-fn scan_task_ends(ranges: &[crate::kv::Range], weights: &[u64], parts: usize) -> Vec<usize> {
-    // Tablet key ranges are half-open and have finite bounds after encoding.
-    let mut intervals = ranges.iter().enumerate().filter_map(|(index, range)| {
-        match (&range.start, &range.end) {
-            (Bound::Included(start), Bound::Excluded(end)) if start < end => {
-                Some((start, end, index))
-            }
-            _ => None,
-        }
-    }).collect::<Vec<_>>();
-    intervals.sort_unstable();
-
-    let mut blocked_through = vec![0; ranges.len()];
-    let mut component = 0;
-    while let Some(&(_, mut upper, mut first)) = intervals.get(component) {
-        let mut last = first;
-        component += 1;
-        while let Some(&(lower, end, index)) = intervals.get(component) {
-            if lower >= upper {
-                break;
-            }
-            upper = upper.max(end);
-            first = first.min(index);
-            last = last.max(index);
-            component += 1;
-        }
-        blocked_through[first] = blocked_through[first].max(last);
-    }
-
-    let mut groups = Vec::new();
-    let mut blocked = 0;
-    let mut total = 0_u128;
-    for (index, (&weight, through)) in weights.iter().zip(blocked_through).enumerate() {
-        total += u128::from(weight.max(1));
-        blocked = blocked.max(through);
-        if index >= blocked {
-            groups.push((index + 1, total));
-        }
-    }
-    let parts = parts.min(groups.len());
-    let mut ends = Vec::with_capacity(parts);
-    let mut start = 0;
-    let mut consumed = 0;
-    for remaining in (2..=parts).rev() {
-        let limit = groups.len() - remaining;
-        let target = consumed + (total - consumed).div_ceil(remaining as u128);
-        let selected = start + groups[start..limit].partition_point(|&(_, weight)| weight < target);
-        let (end, weight) = groups[selected];
-        ends.push(end);
-        start = selected + 1;
-        consumed = weight;
-    }
-    ends.push(ranges.len());
-    ends
 }
 
 fn point_range(tablet: TabletId, key: &[u8], version: u64) -> crate::kv::Range {

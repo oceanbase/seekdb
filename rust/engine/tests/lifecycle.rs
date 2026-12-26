@@ -2174,3 +2174,43 @@ fn only_the_surviving_sequence_generation_publishes_its_private_lease() {
     let position = db.sequence_position(key).unwrap().unwrap();
     assert_eq!((position.value, position.called, position.log_cnt), (3, true, 0));
 }
+
+#[test]
+fn block_sample_ranges_cover_a_flushed_interval_once_in_key_order() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let keys: Vec<_> = (0u32..256).map(u32::to_be_bytes).collect();
+    let value = [42; 256];
+    let rows: Vec<_> = keys.iter().map(|key| Mutation::put(key, &value)).collect();
+    let tx = begin(&db);
+    write(&db, &tx, id, &rows);
+    db.commit(&tx).unwrap();
+    flush(&db, id);
+
+    let read = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    let ranges = read
+        .block_sample_ranges(
+            Bound::Included(&keys[16]),
+            Bound::Excluded(&keys[240]),
+            100.0,
+            42,
+        )
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(ranges.len() > 1);
+    let mut next = keys[16].as_slice();
+    for range in &ranges {
+        assert_eq!(
+            range.lower.as_ref().map(Vec::as_slice),
+            Bound::Included(next)
+        );
+        let Bound::Excluded(end) = &range.upper else {
+            panic!("each range must have an exclusive upper bound");
+        };
+        assert!(next < end.as_slice());
+        next = end;
+    }
+    assert_eq!(next, keys[240]);
+}
