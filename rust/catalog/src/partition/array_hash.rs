@@ -14,26 +14,25 @@
 
 //! PostgreSQL hash_array_extended for partition routing.
 use super::{hash_bytes, Error, Result, HASH_PARTITION_SEED};
-use values::order_key::{ArrayElement, ArrayOrder};
+use sql_types::{postgres::Array, Oid};
 use values::Decimal;
 
-pub(super) fn hash(order: ArrayOrder, value: &[u8]) -> Result<u64> {
-    let array = order.parse(value).map_err(|_| Error::InvalidPartition)?;
+pub(super) fn hash(ty: Oid, value: &[u8]) -> Result<u64> {
+    let text = std::str::from_utf8(value).map_err(|_| Error::InvalidPartition)?;
     let mut result = 1u64;
-    for item in array.elements {
-        let element = item
-            .as_deref()
-            .map(|s| order.element(s))
-            .transpose()
-            .map_err(|_| Error::InvalidPartition)?;
-        let part = match element {
-            None => 0,
-            Some(ArrayElement::Numeric(n)) => numeric(&n),
-            Some(ArrayElement::Float(n)) => floating(n),
-            _ => return Err(Error::InvalidPartition),
+    // Dimensions affect ordering, but only the flattened elements contribute to the hash.
+    Array::visit(text, ty, |item| {
+        let part = match (ty, item) {
+            (_, None) => 0,
+            (Oid::NUMERIC_ARRAY, Some(s)) => numeric(&Decimal::postgres_input(s).ok()?),
+            (Oid::FLOAT4_ARRAY, Some(s)) => floating(f64::from(s.trim().parse::<f32>().ok()?)),
+            (Oid::FLOAT8_ARRAY, Some(s)) => floating(s.trim().parse().ok()?),
+            _ => return None,
         };
         result = result.wrapping_mul(31).wrapping_add(part);
-    }
+        Some(())
+    })
+    .ok_or(Error::InvalidPartition)?;
     Ok(result)
 }
 

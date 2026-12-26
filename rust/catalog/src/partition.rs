@@ -19,6 +19,8 @@ mod array_hash;
 mod attributes;
 mod conflict;
 mod tree;
+#[cfg(test)]
+mod tests;
 mod join;
 pub use join::JoinRestriction;
 pub(crate) use tree::Dispatch;
@@ -86,15 +88,8 @@ impl KeyOrder {
                 let parse = |v: &[u8]| sql_types::postgres::Int4Range::from_bytes(v).ok_or(Error::InvalidCatalog);
                 parse(a)?.cmp(&parse(b)?)
             }
-            (Self::Array(Oid::NUMERIC_ARRAY), Datum::Text(a), Datum::Text(b)) => {
-                let order = values::order_key::ArrayOrder::new(Oid::NUMERIC_ARRAY).ok_or(Error::InvalidCatalog)?;
-                order.compare(a, b).map_err(|_| Error::InvalidCatalog)?
-            }
             (Self::Array(ty), Datum::Text(a), Datum::Text(b)) => {
-                let parse = |bytes: &[u8]| std::str::from_utf8(bytes).ok()
-                    .and_then(|s| sql_types::postgres::Array::parse(s, *ty))
-                    .ok_or(Error::InvalidCatalog);
-                parse(a)?.compare(&parse(b)?, *ty).ok_or(Error::InvalidCatalog)?
+                values::array::compare(&ty.sql_type(), a, b).ok_or(Error::InvalidCatalog)?
             }
             (Self::Sql(program), Datum::Number(a), Datum::Number(b)) => {
                 let value = program.evaluate(&[ScalarValue::bigint(*a), ScalarValue::bigint(*b)])
@@ -253,10 +248,13 @@ impl Bound {
                 !key.contains(&Datum::Null)
                     && !map.compare(a, key)?.is_gt() && map.compare(key, b)?.is_lt()
             }
-            Self::Hash { modulus, remainder } => {
-                hash_key(key, &map.orders)? % u64::from(*modulus) == u64::from(*remainder)
-            }
+            Self::Hash { .. } => self.contains_hash(hash_key(key, &map.orders)?),
         })
+    }
+
+    fn contains_hash(&self, hash: u64) -> bool {
+        matches!(self, Self::Hash { modulus, remainder }
+            if hash % u64::from(*modulus) == u64::from(*remainder))
     }
 }
 
@@ -285,8 +283,7 @@ fn hash_key(values: &[Datum], orders: &[KeyOrder]) -> Result<u64> {
             }
             (KeyOrder::BlankPadded, Datum::Text(value)) => hash_bytes(unpad(value)),
             (KeyOrder::Array(ty @ (Oid::NUMERIC_ARRAY | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY)), Datum::Text(value)) => {
-                let order = values::order_key::ArrayOrder::new(*ty).ok_or(Error::InvalidCatalog)?;
-                array_hash::hash(order, value)?
+                array_hash::hash(*ty, value)?
             }
             (_, Datum::Text(value)) => hash_bytes(value),
         };
@@ -452,6 +449,11 @@ impl PartitionMap {
     }
 
     fn matching_index(&self, key: &[Datum]) -> Result<Option<usize>> {
+        if self.strategy == Strategy::Hash && !self.items.is_empty() {
+            // Every child uses the same hash even when the moduli differ.
+            let hash = hash_key(key, &self.orders)?;
+            return Ok(self.items.iter().position(|(_, bound)| bound.contains_hash(hash)));
+        }
         for (index, (_, bound)) in self.items.iter().enumerate() {
             if bound.contains(self, key)? { return Ok(Some(index)); }
         }
