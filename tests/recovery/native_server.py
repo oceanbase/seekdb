@@ -378,6 +378,20 @@ def run_error_fields(binary, work):
                 with client.cursor(binary=binary) as numeric:
                     numeric.execute("SELECT 3.50, -3.50, 0.00")
                     assert [str(v) for v in numeric.fetchone()] == ["3.50", "-3.50", "0.00"]
+            # The wire reports character positions, even after multibyte text.
+            for query, state, token in (
+                ("DO $tag$begin; end;$TAG$", "42601", "$tag$"),
+                (r"SELECT E'a\'", "42601", "E'"),
+                (r"SELECT E'\uD800\u0041'", "42601", r"\u0041"),
+                (r"SELECT E'\uD800'", "42601", "'"),
+                (r"SELECT '中文', E'\u123g'", "22025", r"\u123"),
+                (r"CREATE FUNCTION f() RETURNS int AS E'\u0000' LANGUAGE plpgsql", "42601", r"\u0000"),
+                ("SELECT $1$tag$open", "42601", "$tag$"),
+            ):
+                diag = expect_error(cursor, query, state)
+                assert diag.statement_position == str(query.rindex(token) + 1), (query, diag.statement_position)
+            diag = expect_error(cursor, r"SELECT E'\400'", "22021")
+            assert diag.statement_position is None
             query = "   SELECT '测试', )"
             diag = expect_error(cursor, query, "42601")
             assert diag.statement_position == str(query.index(")") + 1)
@@ -1053,6 +1067,24 @@ def run_prepared_statements(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "prepared", password, work / "prepared.log", stop=signal.SIGTERM) as port:
         with closing(connect(port, password)) as connection, closing(connect(port, password)) as observer:
+            # Quoted semicolons stay in the first result. The second statement
+            # joins the two UTF-8 octets before decoding the string.
+            batch = connection.execute(
+                r"SELECT $外层$inside $x; $1$外层$, E'quote \'a; $1 -- text\''; "
+                "SELECT E'\\303'\n'\\251', E'abc\\041' --comment\n  '\\101\\102'"
+            )
+            assert batch.fetchall() == [("inside $x; $1", "quote 'a; $1 -- text'")]
+            assert batch.nextset() and batch.fetchall() == [("é", "abc!AB")]
+            assert not batch.nextset()
+
+            # Only the final two placeholders consume wire parameters.
+            result = connection.pgconn.exec_params(
+                b"SELECT $tag$one $TAG$ ' $1; $$ /*$tag$ AS col$x$, $2::int, $1::int", [b"2", b"3"]
+            )
+            assert result.status == ExecStatus.TUPLES_OK, result.error_message
+            assert result.fname(0) == b"col$x$"
+            assert [result.get_value(0, i) for i in range(3)] == [b"one $TAG$ ' $1; $$ /*", b"3", b"2"]
+
             connection.prepare_threshold = 5
             # Use libpq names directly so driver-side caching cannot mask a
             # server that acknowledges DEALLOCATE without releasing anything.
