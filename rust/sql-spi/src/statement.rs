@@ -105,6 +105,17 @@ pub trait Plan {
             .collect::<Result<Row>>()?;
         self.try_evaluate(&values)
     }
+    /// Read the first evaluation with the original parameters. Only valid
+    /// for a reusable expression (expression_parameters returned Some).
+    /// A proxy can use the ordinary row protocol. The SQL planner guarantees
+    /// exactly one row and one column, including for a SQL NULL.
+    fn read_scalar(&self) -> Result<ScalarValue> {
+        let Output { processed: 1, first: Some(row) } = self.read(Demand::CheckMany)? else {
+            return Err(sql_error::invalid_row());
+        };
+        let [value] = <[_; 1]>::try_from(row).map_err(|_| sql_error::invalid_row())?;
+        Ok(value)
+    }
     fn read(&self, demand: Demand) -> Result<Output>;
     /// Return false to stop pulling. A loop can execute nested SQL per row.
     fn stream(&self, mode: StreamMode, receive: &mut dyn FnMut(Row) -> Result<bool>) -> Result<()>;

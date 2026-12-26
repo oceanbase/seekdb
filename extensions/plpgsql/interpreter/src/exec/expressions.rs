@@ -93,8 +93,8 @@ impl Execution<'_> {
             if let (true, Some(result_type)) = (reusable, result_type) {
                 // The first result has the same scalar contract as later
                 // evaluations. Avoid constructing a temporary record for it.
-                let rows = self.read_rows(&expr.sql, destination, &*plan)?;
-                let value = rows.first.into_iter().flatten().next().unwrap_or(ScalarValue::NULL);
+                let value = plan.read_scalar()
+                    .map_err(|err| self.read_error(&expr.sql, destination, &*plan, err))?;
                 let bound = Bound {
                     result_type,
                     parameterized: plan.parameterized(),

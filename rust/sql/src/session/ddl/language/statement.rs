@@ -195,8 +195,12 @@ impl Plan for ScalarExecution<'_, '_> {
         self.evaluate(values).map(Some)
     }
 
+    fn read_scalar(&self) -> error::Result<ScalarValue> {
+        self.evaluate(&self.initial)
+    }
+
     fn read(&self, demand: Demand) -> error::Result<Output> {
-        let value = self.evaluate(&self.initial)?;
+        let value = self.read_scalar()?;
         Ok(Output {
             processed: 1,
             first: (!matches!(demand, Demand::Discard)).then(|| vec![value]),

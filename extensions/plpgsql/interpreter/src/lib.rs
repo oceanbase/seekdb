@@ -335,25 +335,34 @@ impl Execution<'_> {
                 read::check_subscript(self.host.types(), column.1.oid())?;
             }
         }
-        let rows = plan.read(destination.demand()).map_err(|err| {
-            let Destination::Expression(prefix) = destination else {
-                return err;
-            };
-            if !plan.constant() {
-                return err;
-            }
-            exec::annotate(self.host, err, |report| {
-                if report.context.is_none() && report.position.is_none() {
-                    let body = String::from_utf8_lossy(&source[b"SELECT ".len()..]);
-                    report.context = Some(match prefix {
-                        Some(lhs) => format!(r#"PL/pgSQL assignment "{lhs}{body}""#),
-                        None => format!(r#"PL/pgSQL expression "{body}""#),
-                    });
-                }
-            })
-        })?;
+        let rows = plan.read(destination.demand())
+            .map_err(|err| self.read_error(source, destination, plan, err))?;
         read::check_cardinality(destination, rows.processed)?;
         Ok(rows)
+    }
+
+    fn read_error(
+        &self,
+        source: &[u8],
+        destination: Destination<'_>,
+        plan: &dyn sql_spi::Plan,
+        err: error::Error,
+    ) -> error::Error {
+        let Destination::Expression(prefix) = destination else {
+            return err;
+        };
+        if !plan.constant() {
+            return err;
+        }
+        exec::annotate(self.host, err, |report| {
+            if report.context.is_none() && report.position.is_none() {
+                let body = String::from_utf8_lossy(&source[b"SELECT ".len()..]);
+                report.context = Some(match prefix {
+                    Some(lhs) => format!(r#"PL/pgSQL assignment "{lhs}{body}""#),
+                    None => format!(r#"PL/pgSQL expression "{body}""#),
+                });
+            }
+        })
     }
 
     fn read_plan(
