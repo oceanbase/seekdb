@@ -81,6 +81,47 @@ mod tests {
     }
 
     #[test]
+    fn floating_average_reserves_its_initial_state_once_per_group() {
+        use super::super::{plain, AggregateExpr, Group, RowLayout};
+        let average = AggregateCall::with_arguments(
+            AggregateDefinition {
+                transition: procedure::FLOAT8_ACCUM,
+                transition_strict: true,
+                final_function: procedure::FLOAT8_AVG,
+                state_type: Oid::FLOAT8_ARRAY,
+                result_type: Oid::FLOAT8,
+                initial_value: Some("{0,0,0}".into()),
+            },
+            InputSlot(0),
+            1,
+        )
+        .unwrap();
+        let payload = average.function().initial.retained_bytes();
+        let expressions = [AggregateExpr::Call(average)];
+        let layout = RowLayout::new(vec![sql_types::ColumnDesc::new(Oid::FLOAT8.sql_type(), true)]);
+        let base = Group::new(&[], &[], &expressions).unwrap().bytes();
+        let run = |budget: &MemoryBudget| {
+            physical_expr::with_test_context(|context| {
+                plain::<GroupError>(
+                    &expressions, &layout, &[], context, &|| Ok(()), budget,
+                    |receive| {
+                        receive(&[ScalarValue::NULL])?;
+                        receive(&[ScalarValue::double(3.0)])?;
+                        receive(&[ScalarValue::double(5.0)])
+                    },
+                )
+            })
+        };
+        let short = MemoryBudget::new(base, None);
+        assert!(matches!(run(&short), Err(GroupError::Memory(_))));
+        assert!(short.reserve().grow(base).is_ok());
+        let exact = MemoryBudget::new(base + payload, None);
+        for _ in 0..2 {
+            assert_eq!(run(&exact).ok(), Some(vec![ScalarValue::double(4.0)]));
+        }
+    }
+
+    #[test]
     fn count_checks_overflow_on_each_row() {
         let mut memory = MemoryBudget::new(usize::MAX, None).reserve();
         for (transition, seed) in [

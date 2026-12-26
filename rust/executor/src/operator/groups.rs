@@ -617,6 +617,9 @@ impl Group {
                 }
                 AggregateExpr::Call(call) => {
                     if matches!(state, State::Empty) {
+                        // The group reserves the state slots. A nonempty seed
+                        // can also own heap storage before the first input.
+                        memory.grow(call.function().initial.retained_bytes())?;
                         *state = State::Call(call::Accumulator::new(call));
                     }
                     let State::Call(accumulator) = state else { return Err(Error::InvalidProgram.into()) };
