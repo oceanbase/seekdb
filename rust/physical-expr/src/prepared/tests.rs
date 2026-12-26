@@ -861,16 +861,28 @@ fn nested_calls_read_the_right_operand_after_the_left_result() {
     let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
     let left = call(procedure::INT4DIV, [param(0), param(1)]);
     let expr = call(procedure::INT4DIV, [left, param(2)]);
+    let assigned = PhysicalExpr::try_new(
+        Kind::AssignSqlValue { input: expr.clone(), target: ty.clone() },
+        ty.clone(),
+    ).unwrap();
     let types = [Some(ty.clone()), Some(ty.clone()), Some(ty)];
-    let plan = PreparedExpression::prepare(&expr, &types).unwrap();
     let int = ScalarValue::integer;
     with_test_context(|context| {
-        let run = |values: &[ScalarValue]| plan.evaluate_lazy(&|i| values.get(i), &context);
-        assert_eq!(run(&[int(24), int(0)]), Err(Error::DivisionByZero));
-        assert_eq!(run(&[ScalarValue::NULL, int(2)]), Err(Error::MissingInput));
-        assert_eq!(run(&[int(24), int(2), int(3)]), Ok(int(4)));
-        assert_eq!(run(&[int(24), int(3), int(0)]), Err(Error::DivisionByZero));
-        assert_eq!(run(&[int(12), int(3), int(2)]), Ok(int(2)));
+        for root in [&expr, &assigned] {
+            let plan = PreparedExpression::prepare(root, &types).unwrap();
+            let run = |values: &[ScalarValue]| plan.evaluate_lazy(&|i| values.get(i), &context);
+            assert_eq!(run(&[int(24), int(0)]), Err(Error::DivisionByZero));
+            assert_eq!(run(&[ScalarValue::NULL, int(2)]), Err(Error::MissingInput));
+            for (values, expected) in [
+                ([int(24), int(2), int(3)], Ok(int(4))),
+                ([int(24), int(3), int(0)], Err(Error::DivisionByZero)),
+                ([ScalarValue::NULL, int(2), int(3)], Ok(ScalarValue::NULL)),
+                ([int(12), int(3), int(2)], Ok(int(2))),
+            ] {
+                assert_eq!(run(&values), expected);
+                assert_eq!(plan.evaluate(&values, &context), expected);
+            }
+        }
     });
 }
 
