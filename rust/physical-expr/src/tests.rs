@@ -20,6 +20,8 @@ use sql_types::{postgres::{builtins::procedure, routines::Arithmetic, Comparison
 use std::sync::Arc;
 use values::{Decimal, DecimalError, OverflowPolicy};
 
+mod operations;
+
 pub(super) fn bound_call<const N: usize>(
     oid: Oid,
     arguments: [Arc<PhysicalExpr>; N],
