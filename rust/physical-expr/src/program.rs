@@ -149,17 +149,21 @@ impl Operand {
     }
 }
 
-// Parameter frames can always lend values. A storage reader can instead
-// supply an owned value, in which case a load moves it directly into a slot.
-pub(super) trait InputValue: Deref<Target = ScalarValue> {
+// Parameters and materialized rows lend values. Only an input adapter
+// that can produce owned values (e.g. a storage view) needs Cow. Constants
+// and outer slots are borrowed in both cases.
+pub(super) trait InputValue<'a>: Deref<Target = ScalarValue> {
+    fn borrowed(value: &'a ScalarValue) -> Self;
     fn materialize(self) -> ScalarValue;
 }
 
-impl InputValue for &ScalarValue {
+impl<'a> InputValue<'a> for &'a ScalarValue {
+    fn borrowed(value: &'a ScalarValue) -> Self { value }
     fn materialize(self) -> ScalarValue { self.clone() }
 }
 
-impl InputValue for Cow<'_, ScalarValue> {
+impl<'a> InputValue<'a> for Cow<'a, ScalarValue> {
+    fn borrowed(value: &'a ScalarValue) -> Self { Cow::Borrowed(value) }
     fn materialize(self) -> ScalarValue { self.into_owned() }
 }
 
@@ -209,7 +213,7 @@ impl Program {
     }
 
     #[inline(always)]
-    pub(super) fn run<'a, V: InputValue>(
+    pub(super) fn run<'a, V: InputValue<'a>>(
         &'a self,
         read: impl Fn(&'a Operand) -> Result<V, Error>,
         parameters: &[ScalarValue],
@@ -243,7 +247,7 @@ impl Call {
     }
 
     #[inline]
-    fn invoke<'a, V: InputValue>(
+    fn invoke<'a, V: InputValue<'a>>(
         &'a self,
         input: impl Fn(&'a Operand) -> Result<V, Error>,
         context: &EvalContext<'_>,

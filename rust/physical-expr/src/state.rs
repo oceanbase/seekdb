@@ -70,6 +70,7 @@ pub(super) struct Slots<'a, T> {
 }
 
 impl<'a> ProjectionMemo<'a> {
+    #[inline]
     pub(super) fn open(
         count: usize,
         pool: Option<&'a RefCell<Vec<Option<ScalarValue>>>>,

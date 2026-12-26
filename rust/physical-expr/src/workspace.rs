@@ -15,7 +15,7 @@
 //! Each operator owns its reusable slot buffer and the current row's projection memo.
 
 use super::{
-    program::Frame,
+    program::{Frame, InputValue},
     state::{ProjectionMemo, Scratch},
     Error, EvalContext, ExpressionGroup, InputSlot, PhysicalExpr, WorkspaceLayout,
 };
@@ -60,10 +60,7 @@ impl ExpressionGroup {
         rejected: impl FnMut(usize),
     ) -> Result<bool, Error> {
         self.test(
-            |slot, _| {
-                let value = row.get(slot.0).ok_or(Error::MissingInput)?;
-                Ok(Cow::Borrowed(value))
-            },
+            |slot, _| row.get(slot.0).ok_or(Error::MissingInput),
             parameters,
             context,
             workspace,
@@ -75,11 +72,11 @@ impl ExpressionGroup {
         &'a self,
         input: impl Fn(InputSlot) -> Result<&'a ScalarValue, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: EvalContext<'a>,
         workspace: &ExpressionWorkspace,
     ) -> Result<bool, Error> {
         self.test(
-            |slot, _| Ok(Cow::Borrowed(input(slot)?)),
+            |slot, _| input(slot),
             parameters,
             context,
             workspace,
@@ -91,7 +88,7 @@ impl ExpressionGroup {
         &'a self,
         input: impl Fn(InputSlot, &'a SqlType) -> Result<ScalarValueView<'a>, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: EvalContext<'a>,
         workspace: &ExpressionWorkspace,
     ) -> Result<bool, Error> {
         self.test(
@@ -105,11 +102,11 @@ impl ExpressionGroup {
         )
     }
 
-    fn test<'a>(
+    fn test<'a, V: InputValue<'a>>(
         &'a self,
-        input: impl Fn(InputSlot, &'a SqlType) -> Result<Cow<'a, ScalarValue>, Error>,
+        input: impl Fn(InputSlot, &'a SqlType) -> Result<V, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: EvalContext<'a>,
         workspace: &ExpressionWorkspace,
         mut rejected: impl FnMut(usize),
     ) -> Result<bool, Error> {
@@ -171,6 +168,7 @@ impl ExpressionWorkspace {
         layout.workspace(0)
     }
 
+    #[inline]
     pub fn row<'a>(&'a self, context: EvalContext<'a>) -> Result<ExpressionRow<'a>, Error> {
         Ok(ExpressionRow {
             scratch: &self.scratch,
@@ -183,7 +181,7 @@ impl ExpressionWorkspace {
         expressions: impl Iterator<Item = &'a PhysicalExpr>,
         input: impl Fn(InputSlot, &'a SqlType) -> Result<ScalarValueView<'a>, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: EvalContext<'a>,
         write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.project(
@@ -201,24 +199,24 @@ impl ExpressionWorkspace {
         expressions: impl Iterator<Item = &'a PhysicalExpr>,
         input: impl Fn(InputSlot) -> Result<&'a ScalarValue, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: EvalContext<'a>,
         write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.project(
             expressions,
-            |slot, _| Ok(Cow::Borrowed(input(slot)?)),
+            |slot, _| input(slot),
             parameters,
             context,
             write,
         )
     }
 
-    fn project<'a>(
+    fn project<'a, V: InputValue<'a>>(
         &self,
         expressions: impl Iterator<Item = &'a PhysicalExpr>,
-        input: impl Fn(InputSlot, &'a SqlType) -> Result<Cow<'a, ScalarValue>, Error>,
+        input: impl Fn(InputSlot, &'a SqlType) -> Result<V, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: EvalContext<'a>,
         mut write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let row = self.row(context)?;
@@ -242,7 +240,7 @@ impl ExpressionRow<'_> {
         expression: &'a PhysicalExpr,
         input: impl Fn(InputSlot, &'a SqlType) -> Result<ScalarValueView<'a>, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: EvalContext<'a>,
     ) -> Result<(usize, ScalarValue), Error> {
         self.output(
             expression,
@@ -257,22 +255,22 @@ impl ExpressionRow<'_> {
         expression: &'a PhysicalExpr,
         input: impl Fn(InputSlot) -> Result<&'a ScalarValue, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: EvalContext<'a>,
     ) -> Result<(usize, ScalarValue), Error> {
         self.output(
             expression,
-            &|slot, _| Ok(Cow::Borrowed(input(slot)?)),
+            &|slot, _| input(slot),
             parameters,
             context,
         )
     }
 
-    fn output<'a>(
+    fn output<'a, V: InputValue<'a>>(
         &self,
         expression: &'a PhysicalExpr,
-        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<Cow<'a, ScalarValue>, Error>,
+        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<V, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: EvalContext<'a>,
     ) -> Result<(usize, ScalarValue), Error> {
         let ResultTarget::OutputColumn(column) = expression.target() else {
             return Err(Error::InvalidProgram);

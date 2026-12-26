@@ -598,7 +598,7 @@ impl Steps {
         }).sum::<usize>()
     }
 
-    pub(super) fn run<'a, V: InputValue>(
+    pub(super) fn run<'a, V: InputValue<'a>>(
         &'a self,
         input: impl Fn(&'a Operand) -> Result<V, Error>,
         context: &EvalContext<'_>,

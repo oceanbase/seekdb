@@ -17,7 +17,7 @@
 use crate::state::ProjectionMemo;
 use super::{
     diagnostic_value, postgres, record,
-    with_standalone_context, program::{Frame, Operand, Program}, Error, EvalContext, FunctionAssertion,
+    with_standalone_context, program::{Frame, InputValue, Operand, Program}, Error, EvalContext, FunctionAssertion,
     FunctionNotice, InputSlot, PhysicalExpr, PhysicalExprKind, PreparedComparison,
     Warning,
 };
@@ -320,7 +320,7 @@ impl PhysicalExpr {
         slots: usize,
         input: impl Fn(InputSlot, &'a SqlType) -> Result<ScalarValueView<'a>, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: EvalContext<'a>,
     ) -> Result<Vec<ScalarValue>, Error> {
         let mut values = Vec::with_capacity(expressions.len());
         Self::project(expressions.iter().enumerate().map(|(i, e)| (i, e.as_ref())),
@@ -335,21 +335,21 @@ impl PhysicalExpr {
         slots: usize,
         input: impl Fn(InputSlot) -> Result<&'a ScalarValue, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: EvalContext<'a>,
         write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
     ) -> Result<(), Error> {
         // Owned rows can contain a per-value descriptor that cannot be
         // reconstructed from a byte view and the column type alone.
-        Self::project(expressions, slots, |slot, _| Ok(Cow::Borrowed(input(slot)?)),
+        Self::project(expressions, slots, |slot, _| input(slot),
             parameters, context, write)
     }
 
-    fn project<'a>(
+    fn project<'a, V: InputValue<'a>>(
         expressions: impl Iterator<Item = (usize, &'a Self)>,
         slots: usize,
-        input: impl Fn(InputSlot, &'a SqlType) -> Result<Cow<'a, ScalarValue>, Error>,
+        input: impl Fn(InputSlot, &'a SqlType) -> Result<V, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: EvalContext<'a>,
         mut write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let memo = ProjectionMemo::open(slots, None, &context)?;
@@ -375,10 +375,7 @@ impl PhysicalExpr {
 
     pub fn evaluate_with_values(&self, inputs: &[ScalarValue], parameters: &[ScalarValue], context: EvalContext<'_>) -> Result<ScalarValue, Error> {
         self.execute(
-            &|slot, _| {
-                let value = inputs.get(slot.0).ok_or(Error::MissingInput)?;
-                Ok(Cow::Borrowed(value))
-            },
+            &|slot, _| inputs.get(slot.0).ok_or(Error::MissingInput),
             parameters,
             &context,
             Frame::Local(0),
@@ -415,7 +412,7 @@ impl PhysicalExpr {
         &'a self,
         input: impl Fn(InputSlot, &'a SqlType) -> Result<ScalarValueView<'a>, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: EvalContext<'a>,
     ) -> Result<ScalarValue, Error> {
         self.execute(&|slot, declaration| input(slot, declaration).map(|value| Cow::Owned(value.into_owned())), parameters, &context, Frame::Local(0))
     }
@@ -496,7 +493,7 @@ impl PhysicalExpr {
     }
 
     pub fn evaluate_without_row(&self, parameters: &[ScalarValue], context: EvalContext<'_>) -> Result<ScalarValue, Error> {
-        self.execute(&|_, _| Err(Error::MissingInput), parameters, &context, Frame::Local(0))
+        self.execute(&|_, _| Err::<&ScalarValue, _>(Error::MissingInput), parameters, &context, Frame::Local(0))
     }
 
     // Calls over consecutive slots can borrow their arguments from the caller.
@@ -517,11 +514,11 @@ impl PhysicalExpr {
         Some(first..end)
     }
 
-    pub(super) fn execute<'a>(
+    pub(super) fn execute<'a, V: InputValue<'a>>(
         &'a self,
-        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<Cow<'a, ScalarValue>, Error>,
+        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<V, Error>,
         parameters: &'a [ScalarValue],
-        context: &EvalContext<'_>,
+        context: &EvalContext<'a>,
         frame: Frame<'_>,
     ) -> Result<ScalarValue, Error> {
         let program = self.program().as_ref();
@@ -531,9 +528,9 @@ impl PhysicalExpr {
         let read = |source: &'a Operand| match source {
             Operand::Input(slot, ty) => input(*slot, ty),
             Operand::Outer(slot) => context.outer.and_then(|row| row.get(slot.0))
-                .map(Cow::Borrowed).ok_or(Error::MissingInput),
-            Operand::Literal(value) => Ok(Cow::Borrowed(value)),
-            Operand::Parameter(slot, _) => parameters.get(*slot).map(Cow::Borrowed).ok_or(Error::MissingInput),
+                .map(V::borrowed).ok_or(Error::MissingInput),
+            Operand::Literal(value) => Ok(V::borrowed(value)),
+            Operand::Parameter(slot, _) => parameters.get(*slot).map(V::borrowed).ok_or(Error::MissingInput),
         };
         program.run(read, parameters, context, frame)
     }
