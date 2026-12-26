@@ -198,6 +198,7 @@ pub struct ExpressionRow<'a> {
 }
 
 impl ExpressionRow<'_> {
+    #[inline]
     pub fn evaluate_output<'a>(
         &self,
         expression: &'a PhysicalExpr,
@@ -209,11 +210,12 @@ impl ExpressionRow<'_> {
             expression,
             &|slot, ty| input(slot, ty).map(|value| Cow::Owned(value.into_owned())),
             parameters,
-            context,
+            &context,
         )
     }
 
     /// Borrow the complete value, including descriptors such as record array fields.
+    #[inline]
     pub fn evaluate_output_with_values<'a>(
         &self,
         expression: &'a PhysicalExpr,
@@ -225,22 +227,23 @@ impl ExpressionRow<'_> {
             expression,
             &|slot, _| input(slot),
             parameters,
-            context,
+            &context,
         )
     }
 
+    #[inline]
     fn output<'a, V: InputValue<'a>>(
         &self,
         expression: &'a PhysicalExpr,
         input: &dyn Fn(InputSlot, &'a SqlType) -> Result<V, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'a>,
+        context: &EvalContext<'a>,
     ) -> Result<(usize, ScalarValue), Error> {
         let ResultTarget::OutputColumn(column) = expression.target() else {
             return Err(Error::InvalidProgram);
         };
         context.check_iteration(column)?;
-        let value = expression.execute(input, parameters, &context, Frame::Row(self))?;
+        let value = expression.execute(input, parameters, context, Frame::Row(self))?;
         Ok((column, value))
     }
 }

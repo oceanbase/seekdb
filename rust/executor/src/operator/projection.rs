@@ -131,7 +131,7 @@ pub(super) fn project_slots<'v>(
     workspace: &ExpressionWorkspace,
 ) -> Result<Vec<ScalarValue>, Error> {
     let mut result = Vec::new();
-    project_into(projection, get, params, eval, workspace, &mut result)?;
+    project_into(projection, get, params, &eval, workspace, &mut result)?;
     Ok(result)
 }
 
@@ -141,7 +141,7 @@ pub(super) fn project_into<'v>(
     projection: &Projection,
     get: impl Fn(usize) -> Result<&'v ScalarValue, Error>,
     params: &[ScalarValue],
-    eval: EvalContext<'_>,
+    eval: &EvalContext<'_>,
     workspace: &ExpressionWorkspace,
     result: &mut Vec<ScalarValue>,
 ) -> Result<(), Error> {
@@ -156,14 +156,14 @@ pub(super) fn project_into<'v>(
     result.reserve(items.len());
     // The input operator owns any work needed to supply forwarded
     // columns. Append all outputs in a single pass over the target list.
-    let row = workspace.row(eval)?;
+    let row = workspace.row(*eval)?;
     for item in items {
         let value = match item {
             ProjectionItem::Forward(slot) => get(slot.0)?.clone(),
             ProjectionItem::Constant(value) => value.clone(),
             ProjectionItem::Compute { expr, result_type } => {
                 let (slot, value) = row.evaluate_output_with_values(
-                    expr, |slot| get(slot.0), params, eval,
+                    expr, |slot| get(slot.0), params, *eval,
                 )?;
                 if slot != result.len() {
                     return Err(Error::InvalidProgram);

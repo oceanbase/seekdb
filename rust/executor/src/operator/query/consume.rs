@@ -90,7 +90,7 @@ fn projected_rows<R: StatementReader>(
             expressions,
             |slot| row.get(slot).ok_or(Error::MissingInput),
             params,
-            eval,
+            &eval,
             &workspace,
             &mut output,
         )?;
