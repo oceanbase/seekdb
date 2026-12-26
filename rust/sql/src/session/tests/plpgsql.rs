@@ -934,6 +934,18 @@ fn saved_scalar_plans_follow_date_style_and_rollback() {
         };
         assert_eq!(read(session), Some(12));
         query(session, "BEGIN").unwrap();
+        // The same statement may change the binding environment after a
+        // routine has already run. Revisit it on both sides of each change.
+        let rows = query(session,
+            "SELECT read_month(i),
+                    set_config('DateStyle', CASE WHEN i % 2 = 1 THEN 'ISO, DMY' ELSE 'ISO, MDY' END, true),
+                    read_month(i)
+               FROM generate_series(1, 3) AS g(i) ORDER BY i"
+        ).unwrap();
+        let months = rows.iter().map(|row| {
+            (row[0].as_i64().unwrap(), row[2].as_i64().unwrap())
+        }).collect::<Vec<_>>();
+        assert_eq!(months, [(Some(3), Some(4)), (Some(5), Some(4)), (Some(5), Some(6))]);
         query(session, "SET LOCAL DateStyle = 'ISO, DMY'").unwrap();
         assert_eq!(read(session), Some(13));
         query(session, "ROLLBACK").unwrap();
