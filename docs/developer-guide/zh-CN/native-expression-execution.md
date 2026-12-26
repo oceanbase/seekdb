@@ -12,8 +12,8 @@
 
 | PostgreSQL 19 中的参照 | SeekDB 的位置 | 边界 |
 |---|---|---|
-| `execExpr.c` 的 `ExecInitExprRec` | [Program](../../../rust/physical-expr/src/program.rs) 和[编译步骤](../../../rust/physical-expr/src/program/steps.rs) | 为根表达式确定取值位置、调用、结果槽和跳转。建树和编译时可以递归 |
-| `execExprInterp.c` 的 `ExecReadyInterpretedExpr`、`ExecJust*` 和解释循环 | `Program::run`、`Call::invoke`、`Steps::run` | 编译时可选直接取值、直接调用和带赋值检查的调用。其余表达式按步骤执行。没有按 SQL 文本匹配的入口 |
+| `execExpr.c` 的 `ExecInitExprRec` | [Program](../../../rust/physical-expr/src/program.rs) 和[指令编译器](../../../rust/physical-expr/src/program/steps/compile.rs) | 为根表达式确定取值位置、调用、结果槽和跳转。建树和编译时可以递归 |
+| `execExprInterp.c` 的 `ExecReadyInterpretedExpr`、`ExecJust*` 和解释循环 | [指令执行](../../../rust/physical-expr/src/program/steps.rs)、[短调用组合](../../../rust/physical-expr/src/program/composition.rs) | 编译时可选直接取值、直接调用及其赋值检查。二元调用的子项若只读取叶子参数且不需要共享槽，可按原顺序直接传递子调用结果。其余表达式按步骤执行。没有按 SQL 文本匹配的入口 |
 | `ExecBuildProjectionInfo`、`ExecInitQual` | [工作区](../../../rust/physical-expr/src/workspace.rs)、[投影](../../../rust/executor/src/operator/projection.rs) | 共享表达式只有到达时才计算。结果只存活一行。过滤保留第一个拒绝位置 |
 | `ExecInitExprWithParams`、`plpgsql_param_compile` | [PreparedExpression](../../../rust/physical-expr/src/prepared.rs)、[SPI Plan](../../../rust/sql-spi/src/statement.rs) | 当前输入由调用方提供。连续参数、逐个借用和行访问器共用已绑定的函数 |
 | `pl_exec.c` 的 `exec_eval_simple_expr`、`exec_run_select` | [简单标量准入](../../../rust/sql/src/select/scalar.rs)、[完整语句](../../../rust/sql/src/session/ddl/language/statement.rs) | 选择能否独立执行单个标量。读表、锁、目录、快照和副作用仍服从 SQL 语句的约束 |
