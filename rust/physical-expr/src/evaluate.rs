@@ -282,7 +282,7 @@ pub(super) fn text_result(
 }
 
 impl FunctionAssertion {
-    fn check(&self, inputs: &[ScalarValue], context: EvalContext<'_>) -> Result<(), Error> {
+    pub(super) fn check(&self, inputs: &[ScalarValue], context: EvalContext<'_>) -> Result<(), Error> {
         if self.condition.evaluate_with_context(inputs, context)?.as_i64()? == Some(1) {
             return Ok(());
         }

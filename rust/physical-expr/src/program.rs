@@ -21,6 +21,7 @@ use sql_types::SqlType;
 use std::{borrow::Cow, ops::{Deref, Range}, sync::{Arc, OnceLock}};
 
 pub(super) mod coercion;
+mod operation;
 mod steps;
 
 /// Only roots that are actually executed need a program. Keep the cache

@@ -252,6 +252,10 @@ pub fn normalize<E: From<Error>>(
 }
 
 pub fn construct(values: Vec<ScalarValue>, types: &[SqlType]) -> Result<ScalarValue, Error> {
+    construct_slice(&values, types)
+}
+
+pub(super) fn construct_slice(values: &[ScalarValue], types: &[SqlType]) -> Result<ScalarValue, Error> {
     let mut result = vec![b'('];
     for (i, (v, ty)) in values.iter().zip(types).enumerate() {
         if i != 0 {

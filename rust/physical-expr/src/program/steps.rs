@@ -15,7 +15,7 @@
 //! Ordered evaluation of reusable SQL scalars. Jump destinations and
 //! scratch slots are fixed at prepare time. Values never live in the plan.
 
-use super::{coercion::Coercion, InputValue, ProjectionMemo, Call, Error, EvalContext, Kind, Operand, PhysicalExpr, ScalarValue, SqlType, ValueCheck};
+use super::{coercion::Coercion, operation::Operation, InputValue, ProjectionMemo, Call, Error, EvalContext, Kind, Operand, PhysicalExpr, ScalarValue, SqlType, ValueCheck};
 use std::sync::Arc;
 use crate::{PreparedComparison, PreparedSubjectComparison, SubjectCast};
 use values::Truth;
@@ -34,6 +34,7 @@ enum Step {
     Text(usize, SqlType, charset::TextCollation),
     Xor { slot: usize, target: usize },
     Fail(Box<Error>),
+    Operation { base: usize, count: usize, operation: Box<Operation> },
     Recall { slot: usize, memo: usize, target: usize },
     Remember { slot: usize, memo: usize },
     Load(usize, Operand),
@@ -161,6 +162,20 @@ impl Builder {
         Some(())
     }
 
+    fn arguments(&mut self, inputs: &[Arc<PhysicalExpr>], base: usize) -> Option<()> {
+        for (index, input) in inputs.iter().enumerate() {
+            if index.is_multiple_of(EvalContext::CHECK_INTERVAL) {
+                self.check(index);
+            }
+            self.lower(input, base + index)?;
+        }
+        Some(())
+    }
+
+    fn operation(&mut self, base: usize, count: usize, operation: Operation) {
+        self.code.push(Step::Operation { base, count, operation: Box::new(operation) });
+    }
+
     fn emit(&mut self, expr: &PhysicalExpr, base: usize) -> Option<()> {
         self.width = self.width.max(base + 1);
         match expr.kind() {
@@ -186,13 +201,71 @@ impl Builder {
                         return Some(());
                     }
                 }
-                for (index, child) in arguments.iter().enumerate() {
-                    if index > 0 && index.is_multiple_of(EvalContext::CHECK_INTERVAL) {
-                        self.check(index);
-                    }
-                    self.lower(child, base + index)?;
-                }
+                self.arguments(arguments, base)?;
                 self.code.push(Step::Invoke(base, function.clone(), arguments.len()));
+            }
+            Kind::SqlCall { arguments, body, strict, assertions, notices, function, procedural, .. } => {
+                self.arguments(arguments, base)?;
+                self.operation(base, arguments.len(), Operation::Sql {
+                    body: body.clone(), strict: *strict, assertions: assertions.clone().into(),
+                    notices: notices.clone().into(), function: *function, procedural: *procedural,
+                });
+            }
+            Kind::SessionCall { function, arguments, .. } => {
+                self.arguments(arguments, base)?;
+                self.operation(base, arguments.len(), Operation::Session {
+                    function: *function, result: expr.result_type().clone(),
+                });
+            }
+            Kind::StatementTimestamp { utc, precision } => {
+                self.operation(base, 0, Operation::Timestamp { utc: *utc, precision: *precision });
+            }
+            Kind::InvalidAttribute { number, current } => self.operation(base, 0, Operation::Attribute {
+                number: *number, actual: *current, expected: expr.result_type().oid(),
+            }),
+            Kind::Like { input, pattern, escape, cache, insensitive } => {
+                self.lower(input, base)?;
+                self.lower(pattern, base + 1)?;
+                self.lower(escape, base + 2)?;
+                self.operation(base, 3, Operation::Like { cache: cache.clone(), insensitive: *insensitive });
+            }
+            Kind::ArrayComparison { input, array, function, all } => {
+                self.lower(input, base)?;
+                self.lower(array, base + 1)?;
+                self.operation(base, 2, Operation::ArrayComparison {
+                    ty: array.result_type().clone(), function: function.clone(), all: *all,
+                });
+            }
+            Kind::ArrayAccess { array, key, ty, membership } => {
+                self.lower(array, base)?;
+                self.lower(key, base + 1)?;
+                // ScalarApply appends subquery results after ordinary inputs.
+                // Membership rechecks the current type and bytes on every probe.
+                let cache = match (*membership, array.kind()) {
+                    (true, Kind::Parameter { slot }) => Some(*slot),
+                    (true, Kind::Input(slot)) => Some(!slot.0),
+                    _ => None,
+                };
+                self.operation(base, 2, Operation::ArrayAccess {
+                    element: array.result_type().enum_element().cloned(), ty: *ty, membership: *membership, cache,
+                });
+            }
+            Kind::Range { inputs } => {
+                self.arguments(inputs, base)?;
+                let domain = expr.result_type().range_subtype().filter(|id| *id != sql_types::Oid::INT4);
+                self.operation(base, inputs.len(), Operation::Range { domain });
+            }
+            Kind::Record { inputs, types } => {
+                self.arguments(inputs, base)?;
+                self.operation(base, inputs.len(), Operation::Record { types: types.clone().into() });
+            }
+            Kind::Field { input, slot, ty } => {
+                self.lower(input, base)?;
+                self.operation(base, 1, Operation::Field { slot: *slot, ty: ty.clone() });
+            }
+            Kind::RecordNull { input, negated, row_width } => {
+                self.lower(input, base)?;
+                self.operation(base, 1, Operation::RecordNull { negated: *negated, row_width: *row_width });
             }
             Kind::IsNull(input) | Kind::IsNotNull(input) => {
                 self.lower(input, base)?;
@@ -397,6 +470,7 @@ impl Steps {
             Step::Convert(..) => size_of::<Coercion>(),
             Step::Compare { .. } | Step::NullIf { .. } => size_of::<ComparisonTest>(),
             Step::Fail(..) => size_of::<Error>(),
+            Step::Operation { operation, .. } => operation.retained_bytes(),
             _ => 0,
         }).sum::<usize>()
     }
@@ -467,6 +541,9 @@ impl Steps {
                         }
                     }
                     Step::Fail(error) => return Err(*error.clone()),
+                    Step::Operation { base, count, operation } => {
+                        slots[*base] = operation.apply(&mut slots[*base..*base + *count], context)?;
+                    }
                     Step::Jump(target) => pc = *target,
                     Step::JumpUnlessTrue { slot, target } => {
                         if slots[*slot].as_i64()?.unwrap_or(0) == 0 {
