@@ -208,7 +208,7 @@ struct ExceptionMeta<'a> {
 
 impl<'a> StringDiffMeta<'a> {
     fn packed_width(self) -> usize {
-        string_diff_width(self.diff_size, &self.alphabet)
+        string_diff_width(self.diff_size, self.alphabet)
     }
 }
 
