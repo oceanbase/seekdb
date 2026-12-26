@@ -184,7 +184,8 @@ impl Plan for ScalarExecution<'_, '_> {
         if self.epoch != self.generation.get() {
             return Ok(None);
         }
-        self.plan.expression.evaluate_lazy(&|slot| fetch(*self.plan.ids.get(slot)?), self.context)
+        let ids = self.plan.ids.as_slice();
+        self.plan.expression.evaluate_lazy(&move |slot| fetch(*ids.get(slot)?), self.context)
             .map(Some).map_err(|error| self.calls.execution_error(error.into()))
     }
 

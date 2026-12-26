@@ -68,6 +68,7 @@ impl RoutineStack {
         Entry(self)
     }
 
+    #[inline]
     pub(super) fn mark(&self, line: usize, label: &'static str) {
         self.pending.set(Some((line, label)));
     }

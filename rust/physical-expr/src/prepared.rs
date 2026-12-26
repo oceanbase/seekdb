@@ -76,13 +76,13 @@ impl PreparedExpression {
         context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
         context.check_iteration(0)?;
-        let input = |slot, check: &ValueCheck| -> Result<&ScalarValue, values::Error> {
+        let input = move |slot, check: &ValueCheck| -> Result<&ScalarValue, values::Error> {
             let value = fetch(slot).ok_or(values::Error::MissingInput)?;
             check.validate(value)?;
             Ok(value)
         };
 
-        self.program.run(|leaf| leaf.parameter(input), &[], context, Frame::Local(self.memo_slots))
+        self.program.run(move |leaf| leaf.parameter(input), &[], context, Frame::Local(self.memo_slots))
     }
 
     pub fn evaluate(
