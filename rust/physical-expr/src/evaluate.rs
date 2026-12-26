@@ -15,7 +15,7 @@
 //! Evaluate expressions using the current row, execution services and call arguments.
 
 use super::{
-    assignment, diagnostic, diagnostic_value, json_subscript, postgres, record, subscript,
+    diagnostic, diagnostic_value, json_subscript, postgres, record, subscript,
     with_standalone_context, workspace::Evaluation, Error, EvalContext, FunctionAssertion,
     FunctionNotice, InputSlot, PhysicalExpr, PhysicalExprKind, PreparedComparison,
     PreparedSubjectComparison, Warning,
@@ -70,7 +70,7 @@ pub(super) fn cast_integer(
     Ok(conversion::cast_integer(target, value, overflow)?)
 }
 
-fn decimal_operand(value: ScalarValueView<'_>) -> Result<std::borrow::Cow<'_, Decimal>, Error> {
+pub(super) fn decimal_operand(value: ScalarValueView<'_>) -> Result<std::borrow::Cow<'_, Decimal>, Error> {
     use std::borrow::Cow;
     match value {
         ScalarValueView::Decimal { value, .. } => Ok(Cow::Borrowed(value)),
@@ -147,7 +147,7 @@ fn checked_floating_range(
     }
 }
 
-fn assign_floating(
+pub(super) fn assign_floating(
     value: ScalarValueView<'_>,
     target: &SqlType,
     overflow: OverflowPolicy,
@@ -231,7 +231,7 @@ pub(super) fn assign_text(
 
 /// SQL text is already validated. Binary input has no source encoding and
 /// must be interpreted using the encoding requested by CONVERT USING.
-fn convert_charset(
+pub(super) fn convert_charset(
     value: ScalarValue,
     source_type: &SqlType,
     target: TextCollation,
@@ -1070,147 +1070,6 @@ impl PhysicalExpr {
                 }
                 Ok(ScalarValue::NULL)
             }
-            PhysicalExprKind::BinaryCast { input } => {
-                let value = child(input)?;
-                let source = input.result_type().base_type();
-                let target = self.result_type().base_type().oid();
-                if value.is_null() || source.oid() == target {
-                    return Ok(value);
-                }
-                use sql_types::Oid;
-                match (value.view(source)?, target) {
-                    (ScalarValueView::Signed { value, .. }, Oid::FLOAT4) if source.oid() == Oid::INT4 =>
-                        Ok(ScalarValue::float(f32::from_bits(value as u32))),
-                    (ScalarValueView::Signed { value, .. }, Oid::FLOAT8) if source.oid() == Oid::INT8 =>
-                        Ok(ScalarValue::double(f64::from_bits(value as u64))),
-                    (ScalarValueView::Float32 { value, .. }, Oid::INT4) =>
-                        Ok(ScalarValue::integer(value.to_bits() as i32)),
-                    (ScalarValueView::Float64 { value, .. }, Oid::INT8) =>
-                        Ok(ScalarValue::bigint(value.to_bits() as i64)),
-                    _ => Err(Error::TypeMismatch),
-                }
-            }
-            PhysicalExprKind::Convert { input } if self.result_type().record_fields() == Some(&[])
-                && input.result_type().record_fields().is_some() =>
-                Ok(child(input)?.with_record_type(input.result_type())?),
-            PhysicalExprKind::Convert { input } => Ok(conversion::convert_value(
-                &context.functions, child(input)?, input.result_type(), self.result_type(),
-            )?),
-            PhysicalExprKind::Collate { input, target } => {
-                let value = child(input)?;
-                if !value.is_null() && input.result_type().text_collation() != target.text_collation() {
-                    return Err(Error::TypeMismatch);
-                }
-                value.validate_type(target)?;
-                Ok(value)
-            }
-            PhysicalExprKind::AssignFloating {
-                input,
-                target,
-                overflow,
-            } => assign_floating(operand(input)?.view()?, target, *overflow),
-            PhysicalExprKind::AssignCharacter { input, target, overflow } => {
-                let value = child(input)?;
-                match value.view(input.result_type())? {
-                    ScalarValueView::Null(_) => Ok(value),
-                    ScalarValueView::Text { collation, .. }
-                        if target.text_collation().is_some_and(|r| r.charset() == collation.charset()) => {
-                        assign_character(value.into_bytes()?, target, *overflow)
-                    }
-                    _ => Err(Error::TypeMismatch),
-                }
-            }
-            PhysicalExprKind::AssignText { input, target, overflow } => match operand(input)?.view()? {
-                value @ ScalarValueView::Null(_) => Ok(value.into_owned()),
-                value @ ScalarValueView::Text { collation, .. }
-                    if target.text_collation().is_some_and(|r| r.charset() == collation.charset()) =>
-                        assign_text(value, target, *overflow),
-                _ => Err(Error::TypeMismatch),
-            },
-            PhysicalExprKind::AssignBinary {
-                input,
-                max_bytes,
-                overflow,
-            } => match operand(input)?.view()? {
-                value @ ScalarValueView::Null(_) => Ok(value.into_owned()),
-                ScalarValueView::Binary { bytes, .. } if bytes.len() <= *max_bytes as usize => {
-                    Ok(ScalarValue::binary(bytes.into()))
-                }
-                ScalarValueView::Binary { .. } if *overflow == OverflowPolicy::Error => {
-                    Err(Error::ValueTooLong)
-                }
-                ScalarValueView::Binary { bytes, .. } => {
-                    Ok(ScalarValue::binary(Arc::from(&bytes[..*max_bytes as usize])))
-                }
-                _ => Err(Error::TypeMismatch),
-            },
-            PhysicalExprKind::ToBinary(input) => {
-                let value = operand(input)?;
-                match value.view()? {
-                    ScalarValueView::Null(_) | ScalarValueView::Binary { .. } | ScalarValueView::Text { .. } => {
-                        Ok(value.into_owned())
-                    }
-                    ScalarValueView::Signed { value, .. } => Ok(ScalarValue::binary(Arc::from(
-                        value.to_string().into_bytes(),
-                    ))),
-                    ScalarValueView::Decimal { value, .. } => Ok(ScalarValue::binary(Arc::from(
-                        value.to_sql_text().into_bytes(),
-                    ))),
-                    _ => Err(Error::TypeMismatch),
-                }
-            }
-            PhysicalExprKind::ConvertCharset { input, target } => {
-                convert_charset(child(input)?, input.result_type(), *target, *context)
-            }
-            PhysicalExprKind::CastInteger {
-                input,
-                target,
-                overflow,
-            } => cast_integer(*target, operand(input)?.view()?, *overflow),
-            PhysicalExprKind::AssignSqlValue { input, target } => {
-                assignment::apply(child(input)?, input.result_type(), target, context)
-            }
-            PhysicalExprKind::AssignDecimal {
-                input,
-                target,
-                overflow,
-            } => {
-                let value = child(input)?;
-                let mode = match overflow {
-                    OverflowPolicy::Error => values::decimal::AssignmentMode::Strict,
-                    OverflowPolicy::Clamp => values::decimal::AssignmentMode::Clamp,
-                };
-                if mode == values::decimal::AssignmentMode::Strict && target.numeric_spec().is_some() {
-                    return Ok(conversion::convert_value(&context.functions, value, input.result_type(), target)?);
-                }
-                let view = value.view(input.result_type())?;
-                let source = match view {
-                    ScalarValueView::Null(_) => None,
-                    ScalarValueView::Text { .. } | ScalarValueView::Float32 { .. }
-                    | ScalarValueView::Float64 { .. } if target.is_dynamic_numeric() => {
-                        return Ok(conversion::convert_value(&context.functions, value, input.result_type(), target)?);
-                    }
-                    ScalarValueView::Float32 { .. } | ScalarValueView::Float64 { .. } => {
-                        return values::decimal::assign_floating_decimal(
-                            view.to_double()?,
-                            target,
-                            mode,
-                        )
-                        .map_err(Error::Decimal)
-                        .and_then(|value| Ok(ScalarValue::decimal_with_type(target, value)?));
-                    }
-                    _ => Some(decimal_operand(view)?),
-                };
-                let context = values::decimal::AssignmentContext {
-                    mode,
-                    warn_on_truncation: false,
-                };
-                let assignment = values::decimal::assign_decimal(source.as_deref(), target, context);
-                match assignment.value.map_err(Error::Decimal)? {
-                    Some(value) => Ok(ScalarValue::decimal_with_type(target, value)?),
-                    None => Ok(ScalarValue::NULL),
-                }
-            }
             PhysicalExprKind::Case { selector, arms, otherwise, text_type } => {
                 let subject = selector.as_ref().map(|selector| child(&selector.input)).transpose()?;
                 let mut selected = otherwise.as_ref();
@@ -1233,6 +1092,10 @@ impl PhysicalExpr {
                     Some(result) => text_result(child(result)?, result.result_type(), *text_type),
                     None => Ok(ScalarValue::NULL),
                 }
+            }
+            _ => {
+                let (input, coercion) = crate::program::coercion::Coercion::bind(self).ok_or(Error::InvalidProgram)?;
+                coercion.apply(child(input)?, context)
             }
         }
     }

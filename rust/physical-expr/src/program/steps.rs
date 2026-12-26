@@ -15,7 +15,7 @@
 //! Ordered evaluation of reusable SQL scalars. Jump destinations and
 //! scratch slots are fixed at prepare time. Values never live in the plan.
 
-use super::{InputValue, ProjectionMemo, Call, Error, EvalContext, Kind, Operand, PhysicalExpr, ScalarValue, SqlType, ValueCheck};
+use super::{coercion::Coercion, InputValue, ProjectionMemo, Call, Error, EvalContext, Kind, Operand, PhysicalExpr, ScalarValue, SqlType, ValueCheck};
 use std::sync::Arc;
 
 struct NativeTest {
@@ -30,6 +30,7 @@ enum Step {
     Remember { slot: usize, memo: usize },
     Load(usize, Operand),
     Assign(usize, ValueCheck),
+    Convert(usize, Box<Coercion>),
     NullTest { slot: usize, ty: SqlType, negated: bool },
     Not(usize),
     TestTruth { slot: usize, expected: values::Truth, negated: bool },
@@ -312,7 +313,11 @@ impl Builder {
                     self.code[exit] = Step::Jump(self.code.len());
                 }
             }
-            _ => return None,
+            _ => {
+                let (input, coercion) = Coercion::bind(expr)?;
+                self.lower(input, base)?;
+                self.code.push(Step::Convert(base, Box::new(coercion)));
+            }
         }
         Some(())
     }
@@ -333,6 +338,7 @@ impl Steps {
     pub(super) fn retained_bytes(&self) -> usize {
         std::mem::size_of_val(self.code.as_ref()) + self.code.iter().map(|step| match step {
             Step::Direct(_, call) => call.retained_bytes(),
+            Step::Convert(..) => size_of::<Coercion>(),
             Step::NativeCompare { .. } => std::mem::size_of::<NativeTest>(),
             _ => 0,
         }).sum::<usize>()
@@ -425,6 +431,10 @@ impl Steps {
                             None => slots[*slot] = ScalarValue::NULL,
                             _ => {}
                         }
+                    }
+                    Step::Convert(slot, coercion) => {
+                        let value = std::mem::replace(&mut slots[*slot], ScalarValue::NULL);
+                        slots[*slot] = coercion.apply(value, context)?;
                     }
                     Step::Assign(slot, target) => {
                         let value = std::mem::replace(&mut slots[*slot], ScalarValue::NULL);
