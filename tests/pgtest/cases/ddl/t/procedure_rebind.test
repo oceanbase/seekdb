@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE SCHEMA procedure_shadow;
+CREATE DOMAIN procedure_shadow.int4 AS integer CHECK (VALUE < 10);
+CREATE TABLE procedure_values(v integer);
+--delimiter //
+CREATE PROCEDURE put_value(n integer) LANGUAGE plpgsql AS $$
+DECLARE local_value int4 := n;
+BEGIN
+  INSERT INTO public.procedure_values VALUES (local_value);
+END $$//
+--delimiter ;
+CALL put_value(10);
+CALL put_value(11);
+BEGIN;
+-- A local type name is resolved in the calling environment.
+SAVEPOINT before_path;
+SET LOCAL search_path = procedure_shadow, pg_catalog, public;
+--error 23514
+CALL public.put_value(12);
+ROLLBACK TO before_path;
+CALL put_value(13);
+SAVEPOINT before_replace;
+--delimiter //
+CREATE OR REPLACE PROCEDURE put_value(n integer) LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO public.procedure_values VALUES (n * 10);
+END $$//
+--delimiter ;
+CALL put_value(14);
+SELECT v AS replaced FROM procedure_values ORDER BY v;
+ROLLBACK TO before_replace;
+CALL put_value(15);
+COMMIT;
+SELECT v AS restored FROM procedure_values ORDER BY v;
+DROP PROCEDURE put_value(integer);
+DROP TABLE procedure_values;
+DROP DOMAIN procedure_shadow.int4;
+DROP SCHEMA procedure_shadow;
