@@ -135,12 +135,32 @@ def local(binary, policy, root):
         check_rows(db, 10)
         write_rejected(db)
     proof = root / "fence"
+    # Fail proof publication after the old writer has durably fenced.
+    proof.write_bytes(b"occupied")
+    final = root / "last"
+    writer.job("fence", successor=info["instance"], proof=str(proof), fail=True,
+               final_archive=[str(final), info["cut"]])
+    assert proof.read_bytes() == b"occupied"
+    assert "forbids" in writer.job(None, fail=True)
+    proof.unlink()
     writer.job("fence", successor=info["instance"], proof=str(proof))
     assert "forbids" in writer.job(None, fail=True)
     assert "handoff" in follower.job("promote", proof=str(proof), fail=True)
-    applied = follower.job("apply", archive=str(wal))
+    applied = follower.job("apply", archive=str(final))
     assert applied["cut"] == end["cut"]
     assert "divergent" in follower.job("apply", archive=str(wal), fail=True)
+    other = Deployment(binary, root / "other", policy)
+    other_cut = other.job("restore", base=str(base), archives=[str(wal)], following=True)
+    assert other_cut["cut"] == applied["cut"]
+    assert "handoff" in other.job("promote", proof=str(proof), fail=True)
+    record = other.directory / "storage" / "instance.control"
+    raw = bytearray(record.read_bytes())
+    raw[-1] ^= 1
+    record.write_bytes(raw)
+    assert "corrupt control" in other.job(None, fail=True)
+    record.unlink()
+    assert "missing role" in other.job(None, fail=True)
+    print("wrong successor and damaged or absent role rejected", flush=True)
     fake = json.loads(proof.read_text())
     fake["signature"][0] ^= 1
     forged = root / "forged"
