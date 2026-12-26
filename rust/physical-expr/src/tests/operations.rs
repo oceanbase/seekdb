@@ -232,3 +232,51 @@ fn timestamp_and_session_calls_use_the_current_execution_services() {
         });
     }
 }
+
+#[test]
+fn session_calls_observe_each_row_and_respect_strictness() {
+    use sql_types::postgres::routines::{RoutineCall, RoutineLanguage};
+
+    let call = |function, arguments| {
+        PhysicalExpr::try_new(
+            Kind::SessionCall { function, arguments, fields: Box::new([]) },
+            TEXT,
+        )
+        .unwrap()
+    };
+    let no_args = call(SessionFunction::CurrentSchema, vec![]);
+    let unary = |strict| {
+        call(
+            SessionFunction::Stored(RoutineCall {
+                oid: Oid(12345),
+                language: RoutineLanguage::Sql,
+                strict,
+                returns_set: false,
+                types: Default::default(),
+            }),
+            vec![PhysicalExpr::input(InputSlot(0), TEXT)],
+        )
+    };
+    let strict = unary(true);
+    let nullable = unary(false);
+    let get = |function, args: &[ScalarValue]| match (function, args) {
+        (SessionFunction::CurrentSchema, []) => Ok(text("public")),
+        (SessionFunction::Stored(routine), [arg]) if arg.is_null() => {
+            assert!(!routine.strict);
+            Ok(text("missing"))
+        }
+        (SessionFunction::Stored(_), [arg]) => Ok(arg.clone()),
+        _ => panic!("unexpected service call {function:?} with {args:?}"),
+    };
+    sql_function::with_relation_context(None, Some(&get), |functions| {
+        let state = ExpressionState::default();
+        let ctx = EvalContext::new(functions, &state, ExecControl::default());
+        assert_eq!(no_args.evaluate_with_context(&[], ctx), Ok(text("public")));
+        for value in [text("first"), ScalarValue::NULL, text(&"表".repeat(1024))] {
+            let row = std::slice::from_ref(&value);
+            assert_eq!(strict.evaluate_with_context(row, ctx), Ok(value.clone()));
+            let expected = if value.is_null() { text("missing") } else { value.clone() };
+            assert_eq!(nullable.evaluate_with_context(row, ctx), Ok(expected));
+        }
+    });
+}
