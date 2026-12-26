@@ -1554,6 +1554,7 @@ impl Session {
             })?;
             Ok::<_, error::Error>((columns.to_vec(), functions.changes()))
         };
+        let mut initial_plan = None;
         // Even a single read can observe one side of a serialization
         // cycle. Its predicates must survive until overlapping writers end.
         if implicit && self.next_isolation() != Isolation::Serializable {
@@ -1580,7 +1581,20 @@ impl Session {
                 return self.locking_read(emit, compile);
             }
             let requires_owner = execution.as_ref().is_ok_and(|plan| plan.parts().0.requires_transaction);
-            if let Some(_locks) = if requires_owner { None } else { access.snapshot.try_statement_locks(reads.take().into_keys())? } {
+            let keys = reads.take().into_keys();
+            if requires_owner {
+                // Opening a transaction resets temporary access and replaces the
+                // binding table. Only a plan without either dependency or any
+                // pending relation locks can survive the change of owner.
+                if keys.is_empty()
+                    && access.bindings.borrow().is_empty()
+                    && self.temporary.get().is_none()
+                {
+                    if let Some(generation) = access.snapshot.catalog_generation() {
+                        initial_plan = Some((access.snapshot.version(), generation, execution?));
+                    }
+                }
+            } else if let Some(_locks) = access.snapshot.try_statement_locks(keys)? {
                 self.next = TransactionOverrides::default();
                 let (columns, changes) = run(self, &access, execution?)?;
                 emit(&columns, Vec::new(), ObjectNames::new(None))?;
@@ -1588,11 +1602,16 @@ impl Session {
                 return Ok(Reply::Rows);
             }
         }
-        // Rebind under a normal owner when a lock needs to wait. No rows
-        // have been sent. The entire query uses one post-wait data view.
-        // The transaction-bound expansion can see a newly replaced view.
-        // Switch before the first batch and rebind in a statement context.
-        let output = self.read_with_checks(&compile, |session, access, execution| {
+        // The first attempt may inherit a plan on the same snapshot. A lock
+        // wait or a retry must rebind under the owner before emitting rows.
+        let output = self.read_with_checks(|access, cache| {
+            if let Some((version, generation, execution)) = initial_plan.take() {
+                if version == access.snapshot.version() && access.snapshot.catalog_generation() == Some(generation) {
+                    return Ok(execution);
+                }
+            }
+            compile(access, cache)
+        }, |session, access, execution| {
             if execution.parts().0.locks_rows { return Ok(None); }
             run(session, access, execution).map(Some)
         }, Some(&checks))?;
@@ -1617,7 +1636,7 @@ impl Session {
 
     fn read_with_checks<P, T>(
         &mut self,
-        compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<P>,
+        mut compile: impl FnMut(&Access<'_>, &mut PointReads) -> error::Result<P>,
         mut run: impl FnMut(&Session, &Access<'_>, P) -> error::Result<T>,
         checks: Option<&RefCell<crate::rows::DeferredChecks>>,
     ) -> error::Result<T> {
