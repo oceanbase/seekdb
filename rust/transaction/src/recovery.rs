@@ -296,20 +296,21 @@ impl Recovery {
         let log = RecoveryLog::open(&wal)?;
         let end = log.replay_from(self.next_lsn, |entry| {
             if self.effect_commit.is_none() {
-                match self.apply_record_inner(entry.lsn, entry.scn, entry.payload) {
-                    Ok(()) | Err(Error::EffectsPending) => {}
-                    Err(error) => {
-                        self.fail_replay(error);
-                        return Err(Transaction(error));
-                    }
-                }
+                self.apply_record(entry.lsn, entry.scn, entry.payload).map_err(|error| {
+                    self.fail_replay(error);
+                    Transaction(error)
+                })?;
             }
             if let Some(pending) = &self.effect_commit {
                 if pending.lsn != entry.lsn || pending.version != entry.scn {
                     return Err(Transaction(Error::InvalidLog));
                 }
                 install(pending).map_err(Install)?;
-                self.acknowledge_effect_commit(entry.lsn).map_err(Transaction)?;
+                // No later record can change this decision while installation is pending.
+                self.reader.state.write().unwrap().apply_decision(
+                    pending.transaction, pending.part, Decision::Commit, pending.version, &pending.effects,
+                );
+                self.effect_commit = None;
             }
             self.last_applied = Some((entry.lsn, entry.scn));
             self.next_lsn = entry.end_lsn;
@@ -325,7 +326,7 @@ impl Recovery {
         self.redo_through != 0 && self.last_applied.is_none_or(|(_, scn)| scn < self.redo_through)
     }
 
-    fn apply_record_inner(&mut self, lsn: u64, scn: u64, payload: &[u8]) -> Result<()> {
+    fn apply_record(&mut self, lsn: u64, scn: u64, payload: &[u8]) -> Result<()> {
         if self
             .last_applied
             .is_some_and(|(last_lsn, last_scn)| lsn <= last_lsn || scn <= last_scn)
@@ -432,7 +433,7 @@ impl Recovery {
                 effects,
                 part,
             });
-            Err(Error::EffectsPending)
+            Ok(())
         } else {
             apply(&mut state, scn, id, part, event)
         }
@@ -475,24 +476,6 @@ impl Recovery {
         self.reader.snapshot_at(version)
     }
 
-    /// Acknowledge installation of the pending effects at their logged version.
-    fn acknowledge_effect_commit(&mut self, lsn: u64) -> Result<()> {
-        self.check_replay()?;
-        let commit = self
-            .effect_commit
-            .as_ref()
-            .filter(|commit| commit.lsn == lsn)
-            .ok_or(Error::InvalidHandle)?;
-        let version = commit.version;
-        // Admission validated the decision before exposing any effects. No
-        // subsequent record can change the transaction until acknowledgement.
-        self.reader.state.write().unwrap().apply_decision(
-            commit.transaction, commit.part, Decision::Commit, version, &commit.effects,
-        );
-        self.effect_commit = None;
-        Ok(())
-    }
-
     fn verify_imported_checkpoint(&mut self) -> Result<()> {
         if let Some(expected) = self.awaiting_checkpoint {
             let bounds = self.wal.recovery_bounds().map_err(Error::Wal)?;
@@ -529,13 +512,26 @@ impl Recovery {
         {
             return Err(Error::EffectsPending);
         }
-        let applied_scn = self.last_applied.map_or(self.checkpoint_scn, |(_, scn)| scn);
+        let applied_scn = self.applied_scn();
         if self.rows_pending() || replayed_scn < self.checkpoint_scn
             || replayed_scn > applied_scn || replayed_scn > bounds.durable_end_scn
         {
             return Err(Error::ReplayIncomplete);
         }
         self.reader.snapshot_at(replayed_scn)
+    }
+
+    fn applied_scn(&self) -> u64 {
+        // A checkpoint can require replaying older row images. Padding can
+        // also end the WAL without providing a transaction record.
+        self.last_applied.map_or(self.checkpoint_scn, |(_, scn)| scn.max(self.checkpoint_scn))
+    }
+
+    /// Sealing already verified the checkpoint, coverage and complete WAL prefix.
+    /// Later appends cannot change the sealed reader's snapshot.
+    pub fn sealed_snapshot(&self) -> Result<Snapshot> {
+        self.sealed_lsn.ok_or(Error::ReplayIncomplete)?;
+        self.reader.snapshot_at(self.applied_scn())
     }
 
     fn check_replay(&self) -> Result<()> {

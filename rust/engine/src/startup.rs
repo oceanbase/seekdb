@@ -22,7 +22,7 @@ use crate::tablet::{TableLayout, TabletStore};
 use transaction::{EffectCommitError, Recovery};
 use wal::{BaseInfo, Env, RecoveryLog, Stream};
 
-use crate::{Error, StorageEngine, checkpoint::CheckpointStore, tablet_lifecycle};
+use crate::{Error, StorageEngine, TabletId, TabletRead, checkpoint::CheckpointStore, tablet_lifecycle};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SegmentSize {
@@ -82,8 +82,29 @@ impl StorageEngine {
         metadata: Store,
         summary: &mut DirectorySyncSummary,
     ) -> Result<Self, Error> {
+        directory.recover(options, metadata, summary)?.into_writable()
+    }
+}
+
+/// A verified local recovery cut. It owns the storage until the caller either
+/// drops it or transfers it to the writable engine. No writer threads run yet.
+pub struct RecoveredStore {
+    recovery: Recovery,
+    tablets: TabletStore,
+    stream: Stream,
+    wal: Env,
+}
+
+impl StorageDirectory {
+    /// Open and replay local storage while keeping foreground WAL appends closed.
+    pub fn recover(
+        self,
+        options: StorageOptions,
+        metadata: Store,
+        summary: &mut DirectorySyncSummary,
+    ) -> Result<RecoveredStore, Error> {
         let durability = options.directory_durability;
-        let StorageDirectory { path: directory, allow_create, .. } = directory;
+        let StorageDirectory { path: directory, allow_create, .. } = self;
         let wal_path = directory.join("wal");
         let _recovery = tracing::error_span!("recovery", path = %directory.display()).entered();
         tracing::info!("opening storage");
@@ -118,6 +139,7 @@ impl StorageEngine {
             }
             Err(error) => return Err(Error::wal(error)),
         };
+        stream.set_local_append_enabled(false).map_err(Error::wal)?;
         match tablets.check_root(crate::METADATA_TABLET) {
             Ok(_) => {}
             Err(crate::tablet::Error::UnregisteredTablet(_))
@@ -130,11 +152,26 @@ impl StorageEngine {
             Err(error) => return Err(Error::Tablet(error)),
         }
         let recovery = replay(&tablets, &stream, checkpoint)?;
+        Ok(RecoveredStore { recovery, tablets, stream, wal })
+    }
+}
+
+impl RecoveredStore {
+    /// Pin a tablet at the sealed version, including rows recovered from WAL.
+    pub fn read(&self, tablet: TabletId) -> Result<TabletRead, Error> {
+        let snapshot = self.recovery.sealed_snapshot().map_err(Error::transaction)?;
+        self.tablets.pin_read(tablet, &snapshot).map_err(Error::Tablet)
+    }
+
+    /// Consume the recovered state exactly once, retaining any pinned views.
+    pub fn into_writable(self) -> Result<StorageEngine, Error> {
+        let Self { recovery, tablets, stream, wal } = self;
         let checkpoint_scn = recovery.checkpoint_scn();
+        stream.set_local_append_enabled(true).map_err(Error::wal)?;
         let engine = recovery.promote().map_err(Error::transaction)?;
         engine.set_resident_pressure(std::num::NonZeroUsize::new(crate::maintenance::RESIDENT_PRESSURE).unwrap());
         tracing::info!(checkpoint_scn, "storage recovery complete");
-        Ok(Self {
+        Ok(StorageEngine {
             engine: Arc::new(engine),
             maintenance: Mutex::new(Default::default()),
             tablets: Arc::new(tablets),

@@ -54,17 +54,54 @@ fn open_with_metadata(
     dir: StorageDirectory,
     metadata: kv_api::Store,
 ) -> Result<DatabaseStore, engine::Error> {
-    let options = StorageOptions {
+    DatabaseStore::open_directory(dir, row_options(), metadata, &mut Default::default())
+}
+
+fn row_options() -> StorageOptions {
+    StorageOptions {
         wal_segment_size: SegmentSize::Standard,
         table_layout: TableLayout::default().with_root(METADATA_TABLET, None),
         directory_durability: DirectoryDurability::Required,
+    }
+}
+
+#[test]
+fn local_recovery_can_read_before_starting_writers() {
+    let root = tempdir().unwrap();
+    let db = open(root.path(), true);
+    let id = create(&db);
+    put(&db, id, b"checkpoint");
+    db.checkpoint().unwrap();
+    put(&db, id, b"tail");
+    let tx = begin(&db);
+    db.write(&tx, id, Mutation::put(b"k", b"aborted")).unwrap();
+    db.abort(&tx).unwrap();
+    let end = db.current_wal_lsn().unwrap();
+    drop(db);
+
+    let recover = || {
+        let directory = StorageDirectory::open(root.path(), false).unwrap();
+        let metadata = KVStore::open_existing(root.path().join("kv")).unwrap();
+        directory.recover(row_options(), kv_api::Store::new(metadata), &mut Default::default()).unwrap()
     };
-    DatabaseStore::open_directory(
-        dir,
-        options,
-        metadata,
-        &mut Default::default(),
-    )
+    let recovered = recover();
+    let value = |view: &engine::TabletRead| {
+        view.get_many(&[b"k"]).unwrap().pop().unwrap().unwrap().value.to_vec()
+    };
+    assert_eq!(value(&recovered.read(id).unwrap()), b"tail");
+    drop(recovered);
+
+    let recovered = recover();
+    let pinned = recovered.read(id).unwrap();
+    let writable = recovered.into_writable().unwrap();
+    assert_eq!(writable.current_wal_lsn().unwrap(), end);
+    let tx = writable.begin(Isolation::ReadCommitted, false).unwrap();
+    writable.write(&tx, id, Mutation::put(b"k", b"new")).unwrap();
+    writable.commit(&tx).unwrap();
+    assert_eq!(value(&pinned), b"tail");
+    drop(pinned);
+    drop(writable);
+    assert_eq!(latest(&open(root.path(), false), id).unwrap(), b"new");
 }
 
 fn begin(db: &DatabaseStore) -> Transaction {

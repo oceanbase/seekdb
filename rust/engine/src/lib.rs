@@ -55,7 +55,7 @@ use tablet::TabletStore;
 pub use catalog_storage::METADATA_TABLET;
 pub use tablet_lifecycle::StagedTablet;
 pub use maintenance::{MaintenanceReport, DEFAULT_MAINTENANCE_INTERVAL};
-pub use startup::{StorageDirectory, StorageOptions};
+pub use startup::{RecoveredStore, StorageDirectory, StorageOptions};
 pub use file_io::DirectoryDurability;
 pub use startup::SegmentSize;
 
