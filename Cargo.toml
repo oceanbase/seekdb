@@ -4,6 +4,8 @@ resolver = "2"
 members = [
     "rust/extension-api",
     "rust/extension-host",
+    "rust/replication-provider",
+    "rust/rpc-provider",
     "rust/backup-provider",
     "rust/wasm-provider",
     "rust/binding",

@@ -35,9 +35,11 @@ type Name = &'static str;
 const CRATES: &[Crate] = &[
     member("server"),
     member("extension_api").used_and_exposed_by(&["sql", "extension_host"])
-        .used_by(&["server", "backup_provider", "wasm_provider"]),
+        .used_by(&["server", "backup_provider", "wasm_provider", "rpc_provider", "replication_provider"]),
     member("extension_host").used_by(&["server"]),
     member("backup_provider"),
+    member("rpc_provider"),
+    member("replication_provider"),
     member("wasm_provider"),
     member("wasm_runtime").used_by(&["wasm_provider"]),
     member("plpgsql").used_by(&["server"]),

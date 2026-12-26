@@ -1,0 +1,22 @@
+[package]
+name = "rpc-provider"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+extension-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tonic = { version = "=0.14.6", default-features = false, features = ["transport", "codegen", "router", "tls-ring"] }
+tonic-prost = "=0.14.6"
+prost = "=0.14.3"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "net", "time"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+
+[build-dependencies]
+tonic-build = "=0.14.6"

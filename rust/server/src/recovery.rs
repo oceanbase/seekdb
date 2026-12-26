@@ -15,6 +15,7 @@
 //! Role selection and exclusive offline jobs. Called under the instance
 //! lock, before any writer or SQL maintenance is admitted.
 mod control;
+mod live;
 mod objects;
 use crate::instance::Instance;
 use control::{sync, Control, Cut, Handoff, History, Intent, Proof};
@@ -43,6 +44,21 @@ fn required(package: Option<Provider>) -> io::Result<Provider> {
 enum Job {
     #[default]
     Serve,
+    Source {
+        rpc: PathBuf,
+    },
+    Seed {
+        rpc: PathBuf,
+    },
+    Follow {
+        rpc: PathBuf,
+        interval_ms: u64,
+        workflow: Option<live::Workflow>,
+    },
+    ContinuousArchive {
+        directory: PathBuf,
+        interval_ms: u64,
+    },
     Status,
     Backup {
         destination: PathBuf,
@@ -76,6 +92,20 @@ pub(super) struct Service {
     pub instance: Instance,
     pub data: PathBuf,
     pub passive: bool,
+    history: History,
+    job: Job,
+}
+
+impl Service {
+    pub fn start(&mut self, packages: Packages) -> io::Result<Option<live::Worker>> {
+        live::start(
+            std::mem::take(&mut self.job),
+            self.instance.main.clone(),
+            self.data.clone(),
+            self.history,
+            packages,
+        )
+    }
 }
 
 fn report(control: &Control, db: &RowStore, passive: bool) -> io::Result<()> {
@@ -96,8 +126,9 @@ fn install(
     owner: &File,
     root: &Path,
     control: &mut Control,
-    provider: Provider,
+    packages: &Packages,
     base: &Path,
+    online: bool,
     archives: &[PathBuf],
     target: Option<u64>,
     following: bool,
@@ -105,11 +136,17 @@ fn install(
     let stage = control.stage(root)?;
     let directory = RowDirectory::open(&stage.join("2"), true).map_err(db_error)?;
     let metadata = kv_api::Store::new(kv::KVStore::open(stage.join("1")).map_err(db_error)?);
-    let mut cut = objects::object(provider, base, 2, |input| {
+    let restore = |input: &mut dyn io::Read| {
         objects::receive(input, None, |r| {
             directory.install_image(metadata, r).map_err(db_error)
         })
-    })?;
+    };
+    let provider = required(packages.backup)?;
+    let mut cut = if online {
+        live::seed(packages, base, restore)?
+    } else {
+        objects::object(provider, base, 2, |input| restore(input))?
+    };
     for (i, archive) in archives.iter().enumerate() {
         let bound = if i + 1 == archives.len() {
             target
@@ -165,6 +202,23 @@ pub(super) fn open(
         Job::default()
     };
     let pristine = current.is_none();
+    if let Job::Seed { rpc } = &job {
+        if current.is_some_and(|r| r.intent != Intent::Installing) {
+            return Err(invalid("seed requires empty storage"));
+        }
+        install(
+            &owner,
+            root,
+            &mut Control::fresh()?,
+            packages,
+            rpc,
+            true,
+            &[],
+            None,
+            true,
+        )?;
+        return Ok(None);
+    }
     if let Job::Restore {
         base,
         archives,
@@ -179,17 +233,27 @@ pub(super) fn open(
             &owner,
             root,
             &mut Control::fresh()?,
-            required(packages.backup)?,
+            packages,
             &base,
+            false,
             &archives,
             target,
             following,
         )?;
         return Ok(None);
     }
+    if let Job::Follow { interval_ms, .. } | Job::ContinuousArchive { interval_ms, .. } = &job {
+        if !(100..=60_000).contains(interval_ms) {
+            return Err(invalid("interval_ms must be between 100 and 60000"));
+        }
+    }
     let mut control = match current {
         Some(c) => c,
-        None if matches!(job, Job::Serve) => {
+        None if matches!(
+            job,
+            Job::Serve | Job::Source { .. } | Job::ContinuousArchive { .. }
+        ) =>
+        {
             let c = Control::fresh()?;
             c.save(root)?;
             c
@@ -202,8 +266,8 @@ pub(super) fn open(
     let data = control.active(root);
     let writer = control.intent == Intent::Writable;
     let passive = match &job {
-        Job::Serve if writer => false,
-        Job::Serve if control.intent == Intent::Following => true,
+        Job::Serve | Job::Source { .. } | Job::ContinuousArchive { .. } if writer => false,
+        Job::Serve | Job::Follow { .. } if control.intent == Intent::Following => true,
         Job::Status => true,
         Job::Backup { .. } | Job::Archive { .. } if writer => true,
         Job::Apply { .. } if control.intent == Intent::Following => true,
@@ -232,7 +296,7 @@ pub(super) fn open(
         })
     };
     match job {
-        Job::Serve => {
+        Job::Serve | Job::Follow { .. } | Job::Source { .. } | Job::ContinuousArchive { .. } => {
             if passive {
                 db.validate_recovery(true).map_err(db_error)?
             }
@@ -240,6 +304,8 @@ pub(super) fn open(
                 instance,
                 data,
                 passive,
+                job,
+                history: control.history,
             }));
         }
         Job::Status => {}
@@ -278,7 +344,7 @@ pub(super) fn open(
             let cut = current_cut()?;
             control.promote(root, proof, cut)?;
         }
-        Job::Restore { .. } => unreachable!(),
+        Job::Restore { .. } | Job::Seed { .. } => unreachable!(),
     }
     report(&control, db, passive)?;
     Ok(None)

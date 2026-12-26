@@ -97,8 +97,8 @@ fn run(config: Arc<Config>, instance_lock: &mut InstanceLock, job: Option<&Path>
     shutdown::install()?;
     let data_directory = Path::new(settings.effective.text(Key::DataDirectory));
     let packages = extension_host::Packages::load(env::var_os("SEEKDB_PACKAGES").as_deref().map(Path::new))?;
-    let Some(service) = recovery::open(data_directory, job, &packages)? else { return Ok(()); };
-    let database = &service.instance.main;
+    let Some(mut service) = recovery::open(data_directory, job, &packages)? else { return Ok(()); };
+    let database = &service.instance.main.clone();
     let running = if service.passive {
         None
     } else {
@@ -111,6 +111,7 @@ fn run(config: Arc<Config>, instance_lock: &mut InstanceLock, job: Option<&Path>
     let authentication = postgres::authentication(database.clone())?;
     drop(password);
     let listener = listen(address)?;
+    let transfer = service.start(packages)?;
     let settings = Arc::clone(&config);
     let maintenance = (!service.passive).then(|| database.start_maintenance(move || {
         let config = settings.snapshot();
@@ -127,6 +128,7 @@ fn run(config: Arc<Config>, instance_lock: &mut InstanceLock, job: Option<&Path>
     let result = connections.accept(&listener, database, &config, &authentication);
     tracing::info!("stopping listener");
     drop(listener);
+    drop(transfer);
     let admission = database.close_admission();
     drop(connections);
     drop(maintenance);
