@@ -360,7 +360,7 @@ fn instantiate_node<R: StatementReader>(
         _ => control.with_sort_bound(None),
     };
     let params = inputs.parameters;
-    let check = || control.check().map_err(R::Error::from);
+    let check = || control.check_with_poll(eval.interrupt_poll).map_err(R::Error::from);
     // Do not read beyond a directly enclosing LIMIT. Filters, ordering and
     // DISTINCT between the nodes must see the complete input.
     let (append, mut remaining, mut skip) = match node {

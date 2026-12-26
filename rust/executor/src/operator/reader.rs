@@ -460,8 +460,8 @@ impl<'a> ExecContext<'a> {
     }
 
     #[inline]
-    pub fn check_with_poll(&self, poll: &physical_expr::InterruptPoll) -> Result<(), ReadInterruption> {
-        match self.frontend_poll(poll) {
+    pub fn check_with_poll(&self, poll: Option<&physical_expr::InterruptPoll>) -> Result<(), ReadInterruption> {
+        match poll.filter(|_| self.periodic_probe) {
             Some(poll) => poll.check(&self.execution),
             None => self.check(),
         }
