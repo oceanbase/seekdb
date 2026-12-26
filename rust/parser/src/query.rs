@@ -324,10 +324,12 @@ impl Node {
         self.recursive_exists().unwrap_or(self).with_clause()
     }
 
+    // The parser also runs inside language components without a random
+    // seed provider. CTE membership needs only byte-wise name comparison.
     // Inline planning moves each definition into one consumer. Share rows
     // for repeated reads (including later CTEs) and lateral references
     // across a join boundary. A nested WITH can shadow an outer name.
-    fn shared_cte_input<'a>(&'a self, visible: &'a [Self], seen: &mut std::collections::HashSet<&'a [u8]>) -> bool {
+    fn shared_cte_input<'a>(&'a self, visible: &'a [Self], seen: &mut std::collections::BTreeSet<&'a [u8]>) -> bool {
         self.any_cte_input(|name, lateral| {
             visible.iter().any(|cte| cte_name(cte).as_text() == name)
                 && (lateral || !seen.insert(name))
@@ -352,7 +354,7 @@ impl Node {
         if self.materialized_with_clause().is_recursive() {
             return vec![true; clause.children.len()];
         }
-        let mut referenced = std::collections::HashSet::new();
+        let mut referenced = std::collections::BTreeSet::new();
         let mut record = |name, _| {
             referenced.insert(name);
             false
@@ -424,7 +426,7 @@ impl Node {
     pub fn requires_cte_materialization(&self) -> bool {
         if self.materialized_with_clause().is_recursive() { return true; }
         let Some(clause) = self.with_clause().0 else { return false };
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = std::collections::BTreeSet::new();
         // A subquery in the write body can refer back to the outer WITH
         // definitions. They must be accessible below that query boundary.
         matches!(self.kind, Kind::Merge | Kind::Insert)
