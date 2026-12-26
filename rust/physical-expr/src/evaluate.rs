@@ -15,15 +15,15 @@
 //! Evaluate expressions using the current row, execution services and call arguments.
 
 use super::{
-    diagnostic, diagnostic_value, json_subscript, postgres, record, subscript,
-    with_standalone_context, workspace::Evaluation, Error, EvalContext, FunctionAssertion,
+    diagnostic_value, postgres, record,
+    with_standalone_context, program::{Frame, Operand, Program}, Error, EvalContext, FunctionAssertion,
     FunctionNotice, InputSlot, PhysicalExpr, PhysicalExprKind, PreparedComparison,
-    PreparedSubjectComparison, Warning,
+    Warning,
 };
 use charset::{EncodingError, TextCollation};
 use sql_function::{conversion, FunctionContext};
 use sql_types::{postgres::{routines::SessionFunction, Comparison, NoticeArgument}, IntegerWidth, Oid, SqlType};
-use std::{cmp::Ordering, sync::Arc};
+use std::{borrow::Cow, cmp::Ordering, sync::Arc};
 use values::{Decimal, OverflowPolicy, RowAccess, ScalarValue, ScalarValueView, Truth};
 
 pub(super) fn compare_with_collation(
@@ -108,26 +108,6 @@ impl PreparedComparison {
                 Ok(Truth::from(operation.test(ordering)))
             }
         }
-    }
-}
-
-impl PreparedSubjectComparison {
-    fn test(
-        &self,
-        left: &ScalarValue,
-        right: impl FnOnce() -> Result<ScalarValue, Error>,
-        left_type: &SqlType,
-        right_type: &SqlType,
-        context: EvalContext<'_>,
-    ) -> Result<Truth, Error> {
-        let Some(cast) = &self.cast else {
-            return self.comparison.test(left, right()?, left_type, right_type, context);
-        };
-        let converted = match &cast.function {
-            Some(function) => function.invoke(std::slice::from_ref(left), &context.functions)?,
-            None => conversion::convert_value(&context.functions, left.clone(), left_type, &cast.target)?,
-        };
-        self.comparison.test(&converted, right()?, &cast.target, right_type, context)
     }
 }
 
@@ -335,44 +315,6 @@ impl FunctionNotice {
 
 pub(super) type ProjectionMemo = std::cell::RefCell<Vec<Option<ScalarValue>>>;
 
-pub(super) enum EvalValue<'a> {
-    Borrowed(ScalarValueView<'a>),
-    Shared(&'a ScalarValue, &'a SqlType),
-    Owned(ScalarValue, &'a SqlType),
-}
-
-impl EvalValue<'_> {
-    pub(super) fn view(&self) -> Result<ScalarValueView<'_>, Error> {
-        Ok(match self {
-            Self::Borrowed(value) => *value,
-            Self::Shared(value, declaration) => value.view(declaration)?,
-            Self::Owned(value, declaration) => value.view(declaration)?,
-        })
-    }
-
-    fn record_array_key(&self) -> Result<(&ScalarValue, &[SqlType]), Error> {
-        let value = match self {
-            Self::Owned(value, _) => Some(value),
-            Self::Shared(value, _) => Some(*value),
-            Self::Borrowed(_) => None,
-        };
-        value.and_then(|v| Some((v, v.record_array_types()?))).ok_or_else(|| {
-            Error::Function(Box::new(sql_error::Diagnostic::error(
-                sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                "record array comparison requires element descriptors",
-            )))
-        })
-    }
-
-    fn into_owned(self) -> ScalarValue {
-        match self {
-            Self::Borrowed(value) => value.into_owned(),
-            Self::Shared(value, _) => value.clone(),
-            Self::Owned(value, _) => value,
-        }
-    }
-}
-
 impl PhysicalExpr {
     pub fn evaluate_projection<'a>(
         expressions: &'a [Arc<Self>],
@@ -383,7 +325,7 @@ impl PhysicalExpr {
     ) -> Result<Vec<ScalarValue>, Error> {
         let mut values = Vec::with_capacity(expressions.len());
         Self::project(expressions.iter().enumerate().map(|(i, e)| (i, e.as_ref())),
-            slots, |slot, ty| input(slot, ty).map(EvalValue::Borrowed),
+            slots, |slot, ty| input(slot, ty).map(|value| Cow::Owned(value.into_owned())),
             parameters, context, |_, value| { values.push(value); Ok(()) })?;
         Ok(values)
     }
@@ -399,23 +341,23 @@ impl PhysicalExpr {
     ) -> Result<(), Error> {
         // Owned rows can contain a per-value descriptor that cannot be
         // reconstructed from a byte view and the column type alone.
-        Self::project(expressions, slots, |slot, ty| Ok(EvalValue::Shared(input(slot)?, ty)),
+        Self::project(expressions, slots, |slot, _| Ok(Cow::Borrowed(input(slot)?)),
             parameters, context, write)
     }
 
     fn project<'a>(
         expressions: impl Iterator<Item = (usize, &'a Self)>,
         slots: usize,
-        input: impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
+        input: impl Fn(InputSlot, &'a SqlType) -> Result<Cow<'a, ScalarValue>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
         mut write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let memo = (slots != 0).then(|| std::cell::RefCell::new(vec![None; slots]));
-        let evaluation = memo.as_ref().map_or(Evaluation::Standalone, Evaluation::Projection);
+        let evaluation = memo.as_ref().map_or(Frame::Local(0), Frame::Projection);
         for (index, expression) in expressions {
             context.check_iteration(index)?;
-            write(index, expression.eval(&input, parameters, &context, evaluation)?)?;
+            write(index, expression.execute(&input, parameters, &context, evaluation)?)?;
         }
         Ok(())
     }
@@ -433,14 +375,14 @@ impl PhysicalExpr {
     }
 
     pub fn evaluate_with_values(&self, inputs: &[ScalarValue], parameters: &[ScalarValue], context: EvalContext<'_>) -> Result<ScalarValue, Error> {
-        self.eval(
-            &|slot, declaration| {
+        self.execute(
+            &|slot, _| {
                 let value = inputs.get(slot.0).ok_or(Error::MissingInput)?;
-                Ok(EvalValue::Shared(value, declaration))
+                Ok(Cow::Borrowed(value))
             },
             parameters,
             &context,
-            Evaluation::Standalone,
+            Frame::Local(0),
         )
     }
 
@@ -467,7 +409,7 @@ impl PhysicalExpr {
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
-        self.eval(&|slot, declaration| Ok(EvalValue::Owned(input(slot)?, declaration)), parameters, &context, Evaluation::Standalone)
+        self.execute(&|slot, _| Ok(Cow::Owned(input(slot)?)), parameters, &context, Frame::Local(0))
     }
 
     pub fn evaluate_with_borrowed_input<'a>(
@@ -476,7 +418,7 @@ impl PhysicalExpr {
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
-        self.eval(&|slot, declaration| input(slot, declaration).map(EvalValue::Borrowed), parameters, &context, Evaluation::Standalone)
+        self.execute(&|slot, declaration| input(slot, declaration).map(|value| Cow::Owned(value.into_owned())), parameters, &context, Frame::Local(0))
     }
 
     pub fn evaluate_set(
@@ -555,7 +497,7 @@ impl PhysicalExpr {
     }
 
     pub fn evaluate_without_row(&self, parameters: &[ScalarValue], context: EvalContext<'_>) -> Result<ScalarValue, Error> {
-        self.eval(&|_, _| Err(Error::MissingInput), parameters, &context, Evaluation::Standalone)
+        self.execute(&|_, _| Err(Error::MissingInput), parameters, &context, Frame::Local(0))
     }
 
     // Calls over consecutive slots can borrow their arguments from the caller.
@@ -576,528 +518,25 @@ impl PhysicalExpr {
         Some(first..end)
     }
 
-    fn operand<'a>(
+    pub(super) fn execute<'a>(
         &'a self,
-        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
+        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<Cow<'a, ScalarValue>, Error>,
         parameters: &'a [ScalarValue],
         context: &EvalContext<'_>,
-        evaluation: Evaluation<'_, '_>,
-    ) -> Result<EvalValue<'a>, Error> {
-        match self.kind() {
-            PhysicalExprKind::Input(slot) => input(*slot, self.result_type()),
-            PhysicalExprKind::Parameter { slot } => {
-                if let Evaluation::Parameters(fetch, _) = evaluation {
-                    let value = fetch(*slot).ok_or(Error::MissingInput)?;
-                    value.validate_type(self.result_type())?;
-                    return Ok(EvalValue::Owned(value.clone(), self.result_type()));
-                }
-                let value = parameters.get(*slot).ok_or(Error::MissingInput)?;
-                Ok(EvalValue::Shared(value, self.result_type()))
-            }
-            PhysicalExprKind::Constant(value) => Ok(EvalValue::Shared(value, self.result_type())),
-            _ => Ok(EvalValue::Owned(self.eval(input, parameters, context, evaluation)?, self.result_type())),
-        }
-    }
-
-    pub(super) fn eval<'a>(
-        &'a self,
-        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
-        parameters: &'a [ScalarValue],
-        context: &EvalContext<'_>,
-        evaluation: Evaluation<'_, '_>,
+        frame: Frame<'_>,
     ) -> Result<ScalarValue, Error> {
-        use crate::program::{Operand, Program};
-        use std::borrow::Cow;
         let program = self.program().as_ref();
-        if !matches!(program, Program::Tree) {
-            if !matches!(program, Program::Load(_)) {
-                context.check_iteration(0)?;
-            }
-            let read = |source: &'a Operand| match source {
-                Operand::Input(slot, ty) => Ok(match input(*slot, ty)? {
-                    EvalValue::Shared(value, _) => Cow::Borrowed(value),
-                    value => Cow::Owned(value.into_owned()),
-                }),
-                Operand::Outer(slot) => context.outer.and_then(|row| row.get(slot.0))
-                    .map(Cow::Borrowed).ok_or(Error::MissingInput),
-                Operand::Literal(value) => Ok(Cow::Borrowed(value)),
-                Operand::Parameter(slot, check) => {
-                    if let Evaluation::Parameters(fetch, _) = evaluation {
-                        let value = fetch(*slot).ok_or(Error::MissingInput)?;
-                        check.validate(value)?;
-                        Ok(Cow::Borrowed(value))
-                    } else {
-                        parameters.get(*slot).map(Cow::Borrowed).ok_or(Error::MissingInput)
-                    }
-                }
-            };
-            return program.run(read, parameters, context, evaluation.memo());
+        if !matches!(program, Program::Load(_)) {
+            context.check_iteration(0)?;
         }
-        let Some((slot, memo)) = self.projection_slot().zip(evaluation.memo()) else {
-            return self.eval_kind(input, parameters, context, evaluation);
+        let read = |source: &'a Operand| match source {
+            Operand::Input(slot, ty) => input(*slot, ty),
+            Operand::Outer(slot) => context.outer.and_then(|row| row.get(slot.0))
+                .map(Cow::Borrowed).ok_or(Error::MissingInput),
+            Operand::Literal(value) => Ok(Cow::Borrowed(value)),
+            Operand::Parameter(slot, _) => parameters.get(*slot).map(Cow::Borrowed).ok_or(Error::MissingInput),
         };
-        if let Some(value) = memo.borrow().get(slot).ok_or(Error::InvalidRow)?.as_ref() {
-            return Ok(value.clone());
-        }
-        let value = self.eval_kind(input, parameters, context, evaluation)?;
-        memo.borrow_mut()[slot] = Some(value.clone());
-        Ok(value)
-    }
-
-    fn eval_kind<'a>(
-        &'a self,
-        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
-        parameters: &'a [ScalarValue],
-        context: &EvalContext<'_>,
-        evaluation: Evaluation<'_, '_>,
-    ) -> Result<ScalarValue, Error> {
-        let operand = |expr: &'a Arc<Self>| expr.operand(input, parameters, context, evaluation);
-        let child = |expr: &'a Arc<Self>| expr.eval(input, parameters, context, evaluation);
-        let kind = self.kind();
-        match kind {
-            PhysicalExprKind::OuterInput(slot) => context.outer.and_then(|row| row.get(slot.0))
-                .cloned().ok_or(Error::MissingInput),
-            PhysicalExprKind::Input(_) | PhysicalExprKind::Parameter { .. } | PhysicalExprKind::Constant(_) =>
-                Ok(self.operand(input, parameters, context, evaluation)?.into_owned()),
-            PhysicalExprKind::InvalidAttribute { number, current } => {
-                use sql_error::{Diagnostic, SqlState};
-                let diagnostic = if let Some(actual) = current {
-                    let mut report = Diagnostic::error(SqlState::DATATYPE_MISMATCH,
-                        format!("attribute {number} of type record has wrong type"));
-                    report.detail = Some(format!("Table has type {}, but query expects {}.",
-                        actual.display_name(), self.result_type().oid().display_name()));
-                    report
-                } else {
-                    Diagnostic::error(SqlState::UNDEFINED_COLUMN,
-                        format!("attribute {number} of type record has been dropped"))
-                };
-                Err(Error::Function(Box::new(diagnostic)))
-            }
-            PhysicalExprKind::Like { input, pattern, escape, cache, insensitive } => {
-                let (input, pattern, escape) = (child(input)?, child(pattern)?, child(escape)?);
-                cache.evaluate(&input, &pattern, &escape, *insensitive).map_err(Error::from)
-            }
-            PhysicalExprKind::ArrayComparison { input, array, function, all } => {
-                let mut arguments = [child(input)?, ScalarValue::NULL];
-                let enum_type = array.result_type().enum_element();
-                let record = array.result_type().record_element().is_some();
-                let element_type = array.result_type().base_type().oid().array_element();
-                let array = child(array)?;
-                let Some(bytes) = array.as_bytes()? else { return Ok(ScalarValue::NULL) };
-                let literal = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
-                let array = sql_types::postgres::Array::parse(literal, Oid::TEXT_ARRAY).ok_or(Error::InvalidText)?;
-                let mut result = Truth::from(*all);
-                for (index, element) in array.elements.into_iter().enumerate() {
-                    context.check_iteration(index)?;
-                    arguments[1] = match (enum_type, element) {
-                        (_, None) => ScalarValue::NULL,
-                        (None, Some(text)) if record => postgres::text(text),
-                        (None, Some(text)) => match element_type.ok_or(Error::InvalidProgram)? {
-                            Oid::TEXT => postgres::text(text),
-                            ty => postgres::input(text, ty, -1)?,
-                        },
-                        (Some(ty), Some(id)) => ScalarValue::named_enum(ty,
-                            Oid(id.parse().map_err(|_| Error::InvalidText)?))?,
-                    };
-                    let matched = function.invoke(&arguments, &context.functions)?.truth()?;
-                    if matched == Truth::Unknown {
-                        result = Truth::Unknown;
-                    } else if matched != Truth::from(*all) {
-                        return Ok(matched.into());
-                    }
-                }
-                Ok(result.into())
-            }
-            PhysicalExprKind::SqlCall { arguments, body, strict, assertions, notices, function, procedural, .. } =>
-                evaluation.invoke(arguments, child, *context, |inputs| {
-                    if *strict && inputs.iter().any(|v| v.is_null()) {
-                        return Ok(ScalarValue::NULL);
-                    }
-                    for check in assertions {
-                        check.check(inputs, *context)?;
-                    }
-                    if let Some(emit) = context.notice {
-                        for notice in notices {
-                            emit(notice.render(inputs, Some(context.functions))?);
-                        }
-                    }
-                    body.evaluate_with_context(inputs, *context).map_err(|error| {
-                        if !*procedural || matches!(error, Error::Interrupted(_)) { return error; }
-                        let Some(site) = context.functions.services.pl_return_context(*function)
-                            else { return error };
-                        let mut report = diagnostic::diagnostic(error);
-                        report.context = Some(match report.context {
-                            Some(inner) => format!("{inner}\n{site}"),
-                            None => site,
-                        });
-                        Error::Function(Box::new(report))
-                    })
-                }),
-            PhysicalExprKind::SessionCall { function, arguments, .. } =>
-                evaluation.invoke(arguments, child, *context, |values| {
-                    if function.strict() && values.iter().any(ScalarValue::is_null) {
-                        return Ok(ScalarValue::NULL);
-                    }
-                    Ok(context.functions.services.call_typed(*function, values, self.result_type())?)
-                }),
-            PhysicalExprKind::Subscript { array, bounds, spec } => {
-                let value = child(array)?;
-                if value.is_null() { return Ok(ScalarValue::NULL); }
-                if array.result_type().base_type().oid() == Oid::JSONB {
-                    let [key] = bounds.as_ref() else { return Err(Error::InvalidProgram) };
-                    return json_subscript::read(&value, &child(key)?);
-                }
-                let mut keys = Vec::with_capacity(bounds.len());
-                for bound in bounds {
-                    let Some(index) = child(bound)?.as_i64()? else { return Ok(ScalarValue::NULL); };
-                    keys.push(index);
-                }
-                let ty = array.result_type().base_type().clone();
-                let storage = if ty.record_element().is_some() {
-                    self.result_type().base_type().builtin().and_then(Oid::array_type).unwrap_or(Oid::TEXT_ARRAY)
-                } else { ty.oid() };
-                subscript::read(&value, storage, spec, &keys)
-            }
-            PhysicalExprKind::ArrayAccess { array, key, ty, membership } => {
-                let value = child(array)?;
-                let item = child(key)?;
-                if let Some(element) = array.result_type().enum_element() {
-                    let (Some(raw), Some(n)) = (value.as_bytes()?, item.as_i64()?) else {
-                        return Ok(ScalarValue::NULL);
-                    };
-                    let literal = std::str::from_utf8(raw).map_err(|_| Error::InvalidText)?;
-                    let parsed = sql_types::postgres::Array::parse(literal, Oid::TEXT_ARRAY)
-                        .ok_or(Error::InvalidText)?;
-                    if parsed.dimensions.len() != 1 { return Ok(ScalarValue::NULL); }
-                    let Some(id) = n.checked_sub(i64::from(parsed.lower()))
-                        .and_then(|offset| usize::try_from(offset).ok())
-                        .and_then(|i| parsed.elements.get(i)).and_then(Option::as_ref)
-                    else { return Ok(ScalarValue::NULL) };
-                    return Ok(ScalarValue::named_enum(element, Oid(id.parse().map_err(|_| Error::InvalidText)?))?);
-                }
-                match (*membership, array.kind()) {
-                    (true, PhysicalExprKind::Parameter { slot }) =>
-                        context.state.array_membership.lookup(*slot, *ty, &value, &item),
-                    // ScalarApply supplies array subplans as additional input
-                    // slots. The cache rechecks the type and source bytes on
-                    // each invocation, including correlated rescans.
-                    (true, PhysicalExprKind::Input(slot)) =>
-                        context.state.array_membership.lookup(!slot.0, *ty, &value, &item),
-                    _ => postgres::array_access(*ty, &value, &item, *membership),
-                }
-            }
-            PhysicalExprKind::StatementTimestamp { utc, precision } => {
-                let timestamp = context.statement_timestamp.ok_or(Error::MissingInput)?;
-                let offset=if *utc {0} else {context.functions.services.time_zone().map(|zone|zone.offset_at_utc(timestamp.div_euclid(1_000_000))).transpose()?.unwrap_or(0)};
-                let micros=timestamp.checked_add(i64::from(offset)*1_000_000).ok_or(Error::TemporalFieldOverflow)?;
-                sql_types::postgres::timestamp::from_unix(micros)
-                    .and_then(|n| sql_types::postgres::timestamp::round(n, i32::from(precision.digits())))
-                    .map(ScalarValue::bigint).ok_or(Error::TemporalFieldOverflow)
-            }
-            PhysicalExprKind::MinMax { inputs, greatest, collation } => {
-                let prefer = if *greatest { Ordering::Greater } else { Ordering::Less };
-                let mut best: Option<EvalValue<'_>> = None;
-                for (index, id) in inputs.iter().enumerate() {
-                    context.check_iteration(index)?;
-                    let current = operand(id)?;
-                    let value = current.view()?;
-                    if value.is_null() {
-                        continue;
-                    }
-                    if let Some(prior) = &best {
-                        let order = if self.result_type().oid() == Oid::RECORD_ARRAY {
-                            record::array_order(current.record_array_key()?, prior.record_array_key()?)
-                                .map_err(|e| match e {
-                                    Error::TypeMismatch => Error::Function(Box::new(sql_error::Diagnostic::error(
-                                        sql_error::SqlState::DATATYPE_MISMATCH,
-                                        "cannot compare record arrays with incompatible element types",
-                                    ))),
-                                    other => other,
-                                })?
-                        } else {
-                            compare_choice(value, prior.view()?, *collation)?
-                        };
-                        if order != prefer {
-                            continue;
-                        }
-                    }
-                    best = Some(current);
-                }
-                Ok(best.map_or(ScalarValue::NULL, EvalValue::into_owned))
-            }
-            PhysicalExprKind::Field { input, slot, ty } => record::field(child(input)?, *slot, ty.clone()),
-            PhysicalExprKind::Array { inputs, element } => {
-                if element.is_true_array() {
-                    use sql_types::postgres::{Array, ArrayDimension};
-                    let mut elements = Vec::new();
-                    let mut dimensions = Vec::new();
-                    for (i, expr) in inputs.iter().enumerate() {
-                        let value = child(expr)?;
-                        let bytes = value.as_bytes()?.ok_or(Error::InvalidText)?;
-                        let part = Array::parse(std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?, *element)
-                            .ok_or(Error::InvalidText)?;
-                        if i == 0 {
-                            dimensions = part.dimensions;
-                        } else if dimensions != part.dimensions {
-                            return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
-                                sql_error::SqlState::ARRAY_SUBSCRIPT_ERROR,
-                                "multidimensional arrays must have array expressions with matching dimensions",
-                            ))));
-                        }
-                        elements.extend(part.elements);
-                    }
-                    if dimensions.len() >= Array::MAX_DIMENSIONS { return Err(Error::ProgramLimit); }
-                    if !elements.is_empty() {
-                        dimensions.insert(0, ArrayDimension { lower: 1, len: inputs.len() as i32 });
-                    }
-                    return Ok(postgres::text(Array { dimensions, elements }.to_string()));
-                }
-                // Object identity arrays store OIDs. Resolve display names only at output.
-                let stored = match *element {
-                    Oid::REGTYPE | Oid::REGCLASS => Oid::OID,
-                    ty => ty,
-                };
-                let elements = inputs.iter().map(|expr| {
-                    let value = child(expr).map_err(|error| {
-                        let base = expr.result_type().base_type();
-                        if matches!(error, Error::StringTooLong | Error::ValueTooLong) {
-                            if let Some(width) = base.max_chars() {
-                                return Error::Function(Box::new(sql_error::Diagnostic::error(
-                                    sql_error::SqlState::STRING_DATA_RIGHT_TRUNCATION,
-                                    format!("value too long for type {}({width})", base.oid().display_name()),
-                                )));
-                            }
-                        }
-                        error
-                    })?;
-                    (!value.is_null()).then(|| postgres::type_output(&value, stored)).transpose()
-                }).collect::<Result<Vec<_>, _>>()?;
-                let target = self.result_type().oid();
-                if matches!(target, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
-                    if elements.is_empty() || elements.iter().any(Option::is_none) {
-                        return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
-                            sql_error::SqlState::DATATYPE_MISMATCH,
-                            format!("array is not a valid {}", target.name()),
-                        ))));
-                    }
-                    return Ok(postgres::text(elements.into_iter().flatten().collect::<Vec<_>>().join(" ")));
-                }
-                let text = sql_types::postgres::Array::vector(1, elements).to_string();
-                if target == Oid::RECORD_ARRAY {
-                    let layouts = inputs.iter().map(|expr| expr.result_type().clone()).collect();
-                    return Ok(ScalarValue::record_array(text.into_bytes().into(), layouts));
-                }
-                Ok(postgres::text(text))
-            }
-            PhysicalExprKind::Range { inputs } => {
-                let arguments = inputs.iter().map(child).collect::<Result<Vec<_>, _>>()?;
-                let (lo, hi, bounds) = match arguments.as_slice() {
-                    [] => return Ok(postgres::text("empty".into())),
-                    [lo, hi] => (lo, hi, &b"[)"[..]),
-                    [lo, hi, flags] => (lo, hi, flags.as_bytes()?.ok_or(Error::InvalidText)?),
-                    _ => return Err(Error::InvalidText),
-                };
-                // Query execution can check a domain before constructing even an
-                // empty range. Standalone row programs use the relation's checks.
-                if let Some(domain) = self.result_type().range_subtype().filter(|id| *id != Oid::INT4) {
-                    let function = sql_types::postgres::routines::SessionFunction::DomainInput(domain, None);
-                    for value in [lo, hi] {
-                        context.functions.services.session_value(function, std::slice::from_ref(value)).transpose()?;
-                    }
-                }
-                let text = sql_types::postgres::make_integer_range(lo.as_i64()?, hi.as_i64()?, bounds)
-                    .map_err(|message| Error::Function(Box::new(sql_error::Diagnostic::error(
-                        sql_error::SqlState::INVALID_PARAMETER_VALUE, message))))?;
-                Ok(postgres::text(text))
-            }
-            PhysicalExprKind::Record { inputs, types } => record::construct(
-                inputs.iter().map(child).collect::<Result<Vec<_>, _>>()?,
-                types,
-            ),
-            PhysicalExprKind::Call { function, arguments, site, .. } => match evaluation {
-                Evaluation::Bound(workspace) => workspace.invoke(arguments, child, *context,
-                    |values| Ok(function.invoke(values, &context.functions)?)),
-                _ => context.state.invoke(*site, function, arguments, child, *context),
-            },
-            PhysicalExprKind::NativeCompare(operation, collation, left, right) => {
-                if let (PhysicalExprKind::Record { inputs: a, .. }, PhysicalExprKind::Record { inputs: b, .. }) =
-                    (left.kind(), right.kind())
-                {
-                    if left.result_type().record_fields().is_some() && right.result_type().record_fields().is_some() {
-                        return record::compare(*operation, a, b, operand);
-                    }
-                    // Named composites compare fields by value, with two
-                    // null fields considered equal (unlike anonymous ROW).
-                    if left.result_type().is_composite() && left.result_type() == right.result_type()
-                        && matches!(operation, Comparison::Eq | Comparison::Ne)
-                    {
-                        let equal = record::compare(Comparison::NullSafeEq, a, b, operand)?;
-                        return Ok(ScalarValue::boolean((equal.truth()? == Truth::True) == (*operation == Comparison::Eq)));
-                    }
-                }
-                let comparison = PreparedComparison::Native(*operation, *collation);
-                let value = child(left)?;
-                if value.is_null() && *operation != Comparison::NullSafeEq {
-                    return Ok(ScalarValue::NULL);
-                }
-                Ok(comparison.test(&value, child(right)?, left.result_type(), right.result_type(), *context)?.into())
-            }
-            PhysicalExprKind::NullIf(comparison, left, right) => {
-                let value = child(left)?;
-                // Both operands run, but even a non-strict equality operator
-                // must not be called when either operand is NULL.
-                let other = child(right)?;
-                if value.is_null() || other.is_null() { return Ok(value); }
-                let equal = comparison.test(&value, other, left.result_type(), right.result_type(), *context)?;
-                Ok(if equal == Truth::True { ScalarValue::NULL } else { value })
-            }
-            PhysicalExprKind::And(children) | PhysicalExprKind::Or(children) => {
-                let conjunction = matches!(kind, PhysicalExprKind::And(_));
-                let decisive = Truth::from(!conjunction);
-                let mut unknown = false;
-                for (index, id) in children.iter().enumerate() {
-                    context.check_iteration(index)?;
-                    match operand(id)?.view()?.truth()? {
-                        value if value == decisive => return Ok(value.into()),
-                        Truth::Unknown => unknown = true,
-                        _ => {}
-                    }
-                }
-                Ok(if unknown {
-                    Truth::Unknown
-                } else {
-                    Truth::from(conjunction)
-                }
-                .into())
-            }
-            PhysicalExprKind::Xor(children) => {
-                let mut parity = false;
-                for (index, id) in children.iter().enumerate() {
-                    context.check_iteration(index)?;
-                    match operand(id)?.view()?.truth()? {
-                        Truth::Unknown => return Ok(Truth::Unknown.into()),
-                        Truth::True => parity = !parity,
-                        Truth::False => {}
-                    }
-                }
-                Ok(Truth::from(parity).into())
-            }
-            PhysicalExprKind::Not(id) => Ok(operand(id)?.view()?.truth()?.negated().into()),
-            PhysicalExprKind::Truth(id) => Ok(operand(id)?.view()?.truth()?.into()),
-            PhysicalExprKind::IsNull(id) => Ok(Truth::from(operand(id)?.view()?.is_null()).into()),
-            PhysicalExprKind::IsNotNull(id) => Ok(Truth::from(!operand(id)?.view()?.is_null()).into()),
-            PhysicalExprKind::RecordNull { input, negated, row_width } => {
-                let value = operand(input)?;
-                Ok(Truth::from(record::null_test(value.view()?.as_bytes()?, *negated, *row_width)?).into())
-            }
-            PhysicalExprKind::IsTruth { input, expected, negated } => {
-                let matches = operand(input)?.view()?.truth()? == *expected;
-                Ok(Truth::from(matches ^ *negated).into())
-            }
-            PhysicalExprKind::Between {
-                operators,
-                input,
-                lower,
-                upper,
-                negated,
-            } => {
-                let value = child(input)?;
-                let compare = |index: usize, bound: &'a Arc<Self>| {
-                    operators[index].test(&value, || child(bound), input.result_type(), bound.result_type(), *context)
-                };
-                // BETWEEN uses >= AND <=, NOT BETWEEN uses < OR >. NULL is
-                // undecided until the other bound has been evaluated.
-                let decisive = Truth::from(*negated);
-                let first = compare(0, lower)?;
-                if first == decisive {
-                    return Ok(first.into());
-                }
-                let second = compare(1, upper)?;
-                Ok(if second == decisive || first != Truth::Unknown {
-                    second
-                } else {
-                    Truth::Unknown
-                }.into())
-            }
-            PhysicalExprKind::In { index, operator, input, members, all } => {
-                let value = child(input)?;
-                // User operators need not be strict. Let the resolved
-                // function decide which null arguments it accepts.
-                if value.is_null() && !matches!(operator, PreparedComparison::UserComparison(_)) {
-                    return Ok(Truth::Unknown.into());
-                }
-                // A non-strict equality can match a null subject to any key.
-                // For other subjects probe one bucket, then the null key.
-                let probe = match index {
-                    Some(table) if !value.is_null() => {
-                        let word = i32::try_from(value.as_i64()?.ok_or(Error::TypeMismatch)?)
-                            .map_err(|_| Error::TypeMismatch)?;
-                        let hash = sql_types::postgres::hash_int4(word);
-                        Some((table.buckets.get(&hash), table.null))
-                    }
-                    _ => None,
-                };
-                let linear = if probe.is_none() { 0..members.len() } else { 0..0 };
-                let (bucket, null) = probe.unwrap_or_default();
-                let candidates = linear.chain(bucket.into_iter().flatten().copied()).chain(null);
-                let mut result = Truth::from(*all);
-                for (step, offset) in candidates.enumerate() {
-                    context.check_iteration(step)?;
-                    let member = &members[offset];
-                    let test = |op: &PreparedComparison| op.test(
-                        &value, child(member)?, input.result_type(), member.result_type(), *context);
-                    let matched = if let Some(table) = index {
-                        let equal = test(&PreparedComparison::UserComparison(table.equality))?;
-                        if *all { equal.negated() } else { equal }
-                    } else {
-                        test(operator)?
-                    };
-                    if matched == Truth::Unknown {
-                        result = Truth::Unknown;
-                    } else if matched != Truth::from(*all) {
-                        return Ok(matched.into());
-                    }
-                }
-                Ok(result.into())
-            }
-            PhysicalExprKind::FirstNonNull { inputs, text_type } => {
-                for (index, id) in inputs.iter().enumerate() {
-                    context.check_iteration(index)?;
-                    let value = child(id)?;
-                    if !value.is_null() {
-                        return text_result(value, id.result_type(), *text_type);
-                    }
-                }
-                Ok(ScalarValue::NULL)
-            }
-            PhysicalExprKind::Case { selector, arms, otherwise, text_type } => {
-                let subject = selector.as_ref().map(|selector| child(&selector.input)).transpose()?;
-                let mut selected = otherwise.as_ref();
-                for (index, (condition, value)) in arms.iter().enumerate() {
-                    context.check_iteration(index)?;
-                    let matches = match selector.as_ref().zip(subject.as_ref()) {
-                        None => operand(condition)?.view()?.truth()? == Truth::True,
-                        Some((selector, subject)) => {
-                            let comparison = selector.comparisons.get(index).ok_or(Error::InvalidProgram)?;
-                            comparison.test(subject, || child(condition), selector.input.result_type(),
-                                condition.result_type(), *context)? == Truth::True
-                        }
-                    };
-                    if matches {
-                        selected = Some(value);
-                        break;
-                    }
-                }
-                match selected {
-                    Some(result) => text_result(child(result)?, result.result_type(), *text_type),
-                    None => Ok(ScalarValue::NULL),
-                }
-            }
-            _ => {
-                let (input, coercion) = crate::program::coercion::Coercion::bind(self).ok_or(Error::InvalidProgram)?;
-                coercion.apply(child(input)?, context)
-            }
-        }
+        program.run(read, parameters, context, frame)
     }
 }
 

@@ -21,7 +21,7 @@ use crate::{
         assign_character, assign_floating, assign_text, cast_integer, convert_charset,
         decimal_operand,
     },
-    Error, EvalContext, PhysicalExpr, PhysicalExprKind as Kind, ScalarValue,
+    Error, EvalContext, ScalarValue,
 };
 use charset::TextCollation;
 use sql_function::conversion;
@@ -29,12 +29,12 @@ use sql_types::{IntegerWidth, SqlType};
 use std::sync::Arc;
 use values::{OverflowPolicy, ScalarValueView};
 
-pub(crate) struct Coercion {
-    source: SqlType,
-    action: Action,
+pub(super) struct Coercion {
+    pub(super) source: SqlType,
+    pub(super) action: Action,
 }
 
-enum Action {
+pub(super) enum Action {
     BinaryCast(SqlType),
     Convert(SqlType),
     Collate(SqlType),
@@ -50,58 +50,7 @@ enum Action {
 }
 
 impl Coercion {
-    pub(crate) fn bind(expr: &PhysicalExpr) -> Option<(&Arc<PhysicalExpr>, Self)> {
-        let (input, action) = match expr.kind() {
-            Kind::BinaryCast { input } => (input, Action::BinaryCast(expr.result_type().clone())),
-            Kind::Convert { input } => (input, Action::Convert(expr.result_type().clone())),
-            Kind::Collate { input, target } => (input, Action::Collate(target.clone())),
-            Kind::AssignFloating {
-                input,
-                target,
-                overflow,
-            } => (input, Action::AssignFloating(target.clone(), *overflow)),
-            Kind::AssignCharacter {
-                input,
-                target,
-                overflow,
-            } => (input, Action::AssignCharacter(target.clone(), *overflow)),
-            Kind::AssignText {
-                input,
-                target,
-                overflow,
-            } => (input, Action::AssignText(target.clone(), *overflow)),
-            Kind::AssignBinary {
-                input,
-                max_bytes,
-                overflow,
-            } => (input, Action::AssignBinary(*max_bytes, *overflow)),
-            Kind::ToBinary(input) => (input, Action::ToBinary),
-            Kind::ConvertCharset { input, target } => (input, Action::ConvertCharset(*target)),
-            Kind::CastInteger {
-                input,
-                target,
-                overflow,
-            } => (input, Action::CastInteger(*target, *overflow)),
-            Kind::AssignSqlValue { input, target } => {
-                (input, Action::AssignSqlValue(target.clone()))
-            }
-            Kind::AssignDecimal {
-                input,
-                target,
-                overflow,
-            } => (input, Action::AssignDecimal(target.clone(), *overflow)),
-            _ => return None,
-        };
-        Some((
-            input,
-            Self {
-                source: input.result_type().clone(),
-                action,
-            },
-        ))
-    }
-
-    pub(crate) fn apply(
+    pub(super) fn apply(
         &self,
         value: ScalarValue,
         context: &EvalContext<'_>,

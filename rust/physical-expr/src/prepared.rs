@@ -13,10 +13,10 @@
 // limitations under the License.
 
 //! Repeated evaluation of a bound SQL scalar without an input row.
-//! Keep only the expression and its parameter contract. Services, interrupt
+//! Keep only the program and its parameter contract. Services, interrupt
 //! probes and scratch space belong to the execution that supplies the values.
 
-use crate::{program::{Program, ValueCheck}, workspace::Evaluation};
+use crate::program::{Frame, Program, ValueCheck};
 use crate::{Error, EvalContext, PhysicalExpr, PhysicalExprKind as Kind, ScalarValue};
 use sql_types::SqlType;
 use std::sync::Arc;
@@ -25,7 +25,6 @@ use std::sync::Arc;
 mod tests;
 
 pub struct PreparedExpression {
-    root: Arc<PhysicalExpr>,
     // Eager callers must validate all supplied slots, including unused ones.
     parameters: Box<[ValueCheck]>,
     program: Arc<Program>,
@@ -57,7 +56,6 @@ impl PreparedExpression {
             return None;
         }
         Some(Self {
-            root: root.clone(),
             parameters: types.iter().map(|ty| ty.as_ref().map(ValueCheck::bind)).collect::<Option<_>>()?,
             program: root.program().clone(),
             memo_slots,
@@ -66,17 +64,8 @@ impl PreparedExpression {
 
 
     pub fn retained_bytes(&self) -> usize {
-        self.root.retained_bytes() + std::mem::size_of_val(self.parameters.as_ref())
-    }
-
-    fn with_memo(
-        &self,
-        run: impl FnOnce(Option<&crate::evaluate::ProjectionMemo>) -> Result<ScalarValue, Error>,
-    ) -> Result<ScalarValue, Error> {
-        if self.memo_slots == 0 {
-            return run(None);
-        }
-        run(Some(&std::cell::RefCell::new(vec![None; self.memo_slots])))
+        size_of::<Program>() + 2 * size_of::<usize>() + self.program.retained_bytes()
+            + std::mem::size_of_val(self.parameters.as_ref())
     }
 
     /// Fetch and validate parameters as the ordinary executor reaches them.
@@ -92,28 +81,7 @@ impl PreparedExpression {
             Ok(value)
         };
 
-        if matches!(self.program.as_ref(), Program::Tree) {
-            return self.evaluate_tree(self.memo_slots, &[], Some(fetch), context);
-        }
-        self.with_memo(|memo| self.program.run(|leaf| leaf.parameter(input), &[], context, memo))
-    }
-
-    fn evaluate_tree<'a>(
-        &self,
-        memo_slots: usize,
-        values: &[ScalarValue],
-        fetch: Option<&'a dyn Fn(usize) -> Option<&'a ScalarValue>>,
-        context: &EvalContext<'_>,
-    ) -> Result<ScalarValue, Error> {
-        if let Kind::Constant(value) = self.root.kind() {
-            return Ok(value.clone());
-        }
-        let memo = (memo_slots != 0).then(|| std::cell::RefCell::new(vec![None; memo_slots]));
-        let evaluation = match fetch {
-            Some(fetch) => Evaluation::Parameters(fetch, memo.as_ref()),
-            None => memo.as_ref().map_or(Evaluation::Standalone, Evaluation::Projection),
-        };
-        self.root.eval(&|_, _| Err(Error::MissingInput), values, context, evaluation)
+        self.program.run(|leaf| leaf.parameter(input), &[], context, Frame::Local(self.memo_slots))
     }
 
     pub fn evaluate(
@@ -132,11 +100,8 @@ impl PreparedExpression {
             check.validate(value)?;
         }
 
-        if matches!(self.program.as_ref(), Program::Tree) {
-            return self.evaluate_tree(self.memo_slots, values, None, context);
-        }
-        self.with_memo(|memo| {
-            self.program.run(|leaf| leaf.parameter(|i, _| Ok(&values[i])), values, context, memo)
-        })
+        self.program.run(
+            |leaf| leaf.parameter(|i, _| Ok(&values[i])), values, context, Frame::Local(self.memo_slots),
+        )
     }
 }

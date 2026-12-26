@@ -15,7 +15,7 @@
 //! PostgreSQL record text I/O. An empty field is NULL. A quoted empty
 //! string is a non-NULL field. Types come from the snapshot's descriptor.
 use super::{postgres, Error, ScalarValue};
-use sql_types::{postgres::Comparison, Oid, SqlType};
+use sql_types::{Oid, SqlType};
 
 fn parse(bytes: &[u8]) -> Result<Vec<Option<Vec<u8>>>, Error> {
     values::record::parse(bytes).map_err(|_| Error::InvalidText)
@@ -272,42 +272,6 @@ pub(super) fn construct_slice(values: &[ScalarValue], types: &[SqlType]) -> Resu
     Ok(postgres::text(
         String::from_utf8(result).map_err(|_| Error::InvalidText)?,
     ))
-}
-
-/// Row ordering stops at the first unequal pair, including an indeterminate
-/// pair. Equality can still be disproved by a later pair after a NULL.
-pub(super) fn compare<'a, T>(
-    operator: Comparison,
-    left: &'a [T],
-    right: &'a [T],
-    evaluate: impl Fn(&'a T) -> Result<super::evaluate::EvalValue<'a>, Error>,
-) -> Result<ScalarValue, Error> {
-    use values::Truth;
-    use std::cmp::Ordering;
-    if left.len() != right.len() {
-        return Err(Error::TypeMismatch);
-    }
-    let mut unknown = false;
-    for (l, r) in left.iter().zip(right) {
-        let left = evaluate(l)?;
-        let a = left.view()?;
-        let right = evaluate(r)?;
-        let b = right.view()?;
-        if a.is_null() || b.is_null() {
-            match operator {
-                Comparison::Eq | Comparison::Ne => unknown = true,
-                Comparison::NullSafeEq if a.is_null() != b.is_null() => return Ok(Truth::from(false).into()),
-                Comparison::NullSafeEq => {}
-                _ => return Ok(Truth::Unknown.into()),
-            }
-            continue;
-        }
-        let order = super::evaluate::compare_choice(a, b, None)?;
-        if order != Ordering::Equal {
-            return Ok(Truth::from(operator.test(order)).into());
-        }
-    }
-    Ok(if unknown { Truth::Unknown } else { Truth::from(operator.test(Ordering::Equal)) }.into())
 }
 
 /// A stored row check can render an input record without opening a nested

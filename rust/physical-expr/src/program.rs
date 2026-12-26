@@ -21,7 +21,7 @@ use sql_types::SqlType;
 use std::{borrow::Cow, ops::{Deref, Range}, sync::{Arc, OnceLock}};
 
 mod array;
-pub(super) mod coercion;
+mod coercion;
 mod comparison;
 mod operation;
 mod steps;
@@ -89,12 +89,20 @@ impl ValueCheck {
 }
 
 
+/// Row scopes share their explicit projection memo. Standalone and
+/// parameterized calls allocate a memo only when the program needs one.
+#[derive(Clone, Copy)]
+pub(super) enum Frame<'a> {
+    Local(usize),
+    Projection(&'a ProjectionMemo),
+    Row(&'a crate::ExpressionWorkspace),
+}
+
 pub(super) enum Program {
     Load(Operand),
     Call(Call, Option<Range<usize>>),
     AssignCall(Call, ValueCheck),
     Steps(steps::Steps),
-    Tree,
 }
 
 pub(super) enum Operand {
@@ -105,11 +113,17 @@ pub(super) enum Operand {
 }
 
 impl Operand {
-    fn bind(expr: &PhysicalExpr) -> Option<Self> {
-        expr.projection_slot().is_none().then(|| Self::leaf(expr)).flatten()
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Literal(value) => value.retained_payload_bytes(),
+            _ => 0,
+        }
     }
 
-    fn leaf(expr: &PhysicalExpr) -> Option<Self> {
+    fn bind(expr: &PhysicalExpr) -> Option<Self> {
+        if expr.projection_slot().is_some() {
+            return None;
+        }
         match expr.kind() {
             Kind::Parameter { slot } => {
                 Some(Self::Parameter(*slot, ValueCheck::bind(expr.result_type())))
@@ -175,24 +189,24 @@ impl Program {
                 }
             }
         }
-        steps::Steps::compile(root).map_or(Self::Tree, Self::Steps)
+        Self::Steps(steps::Steps::compile(root))
     }
 
-    fn retained_bytes(&self) -> usize {
+    pub(super) fn retained_bytes(&self) -> usize {
         match self {
             Self::Call(call, _) | Self::AssignCall(call, _) => call.retained_bytes(),
             Self::Steps(program) => program.retained_bytes(),
-            Self::Load(_) | Self::Tree => 0,
+            Self::Load(operand) => operand.retained_bytes(),
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn run<'a, V: InputValue>(
         &'a self,
         read: impl Fn(&'a Operand) -> Result<V, Error>,
         parameters: &[ScalarValue],
         context: &EvalContext<'_>,
-        memo: Option<&ProjectionMemo>,
+        frame: Frame<'_>,
     ) -> Result<ScalarValue, Error> {
         match self {
             Self::Load(leaf) => Ok(read(leaf)?.materialize()),
@@ -200,8 +214,7 @@ impl Program {
                 Ok(call.function.invoke(&parameters[range.clone()], &context.functions)?),
             Self::Call(call, _) => call.invoke(read, context),
             Self::AssignCall(call, target) => target.assign(call.invoke(read, context)?, context),
-            Self::Steps(steps) => steps.run(read, context, memo),
-            Self::Tree => Err(Error::InvalidProgram),
+            Self::Steps(steps) => steps.run(read, context, frame),
         }
     }
 }
@@ -218,7 +231,7 @@ impl Call {
     }
 
     fn retained_bytes(&self) -> usize {
-        std::mem::size_of_val(self.arguments.as_ref())
+        std::mem::size_of_val(self.arguments.as_ref()) + self.arguments.iter().map(Operand::retained_bytes).sum::<usize>()
     }
 
     #[inline]
