@@ -439,7 +439,9 @@ impl Group {
         memory: &mut crate::operator::memory::Reservation,
         retained: &[bool],
     ) -> Result<(), GroupError> {
-        for (index,(expr, state)) in expressions.iter().zip(&mut self.states).enumerate() {
+        for index in 0..expressions.len().min(self.states.len()) {
+            let expr = &expressions[index];
+            let state = &mut self.states[index];
             if retained.get(index) == Some(&true) {continue;}
             let value = match expr {
                 AggregateExpr::SharedFinal { .. } => continue,
