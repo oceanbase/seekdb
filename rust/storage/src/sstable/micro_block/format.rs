@@ -59,6 +59,77 @@ pub(super) const COLUMN_EQUAL_META_HEADER_SIZE: usize = 3;
 pub(super) const COLUMN_SUBSTR_META_HEADER_SIZE: usize = 8;
 pub(super) const EXCEPTION_META_HEADER_SIZE: usize = 4;
 
+pub(super) const EXTEND_NULL: u64 = 1;
+pub(super) const EXTEND_NOP: u64 = 2;
+
+pub(super) fn is_string_type(obj_type: u8) -> bool {
+    matches!(obj_type, 22..=24 | 27..=30 | 36..=38 | 40)
+}
+
+pub(super) fn string_diff_width(size: usize, alphabet: &[u8]) -> usize {
+    if alphabet.is_empty() { size } else { size.div_ceil(2) }
+}
+
+pub(super) fn byte_width(value: u64) -> usize {
+    if value <= u8::MAX as u64 {
+        1
+    } else if value <= u16::MAX as u64 {
+        2
+    } else if value <= u32::MAX as u64 {
+        4
+    } else {
+        8
+    }
+}
+
+pub(super) fn normalize_integer(value: u64, store_size: usize, signed: bool) -> u64 {
+    if store_size == 8 {
+        return value;
+    }
+    let bits = store_size * 8;
+    let mask = (1u64 << bits) - 1;
+    let value = value & mask;
+    if signed && value & (1u64 << (bits - 1)) != 0 {
+        value | !mask
+    } else {
+        value
+    }
+}
+
+/// A fixed PAX column starts with optional NULL/NOP bits. Packed values
+/// follow the last bit immediately. Byte-aligned values start at the next byte.
+#[derive(Clone, Copy)]
+pub(super) struct FixedColumn {
+    rows: usize,
+    pub(super) extend_width: usize,
+    pub(super) extend_bits: usize,
+}
+
+impl FixedColumn {
+    pub(super) fn new(rows: usize, extend_width: usize, has_extend: bool) -> Result<Self> {
+        let width = if has_extend { extend_width } else { 0 };
+        let extend_bits = rows.checked_mul(width).ok_or(Error::SizeOverflow)?;
+        Ok(Self { rows, extend_width: width, extend_bits })
+    }
+
+    pub(super) fn extend_bytes(self) -> usize {
+        self.extend_bits.div_ceil(8)
+    }
+
+    pub(super) fn data_size(self, width: usize, bit_packed: bool) -> Result<usize> {
+        let values = self.rows.checked_mul(width).ok_or(Error::SizeOverflow)?;
+        if bit_packed {
+            self.extend_bits
+                .checked_add(values)
+                .and_then(|bits| bits.checked_add(7))
+                .map(|bits| bits / 8)
+                .ok_or(Error::SizeOverflow)
+        } else {
+            self.extend_bytes().checked_add(values).ok_or(Error::SizeOverflow)
+        }
+    }
+}
+
 pub(crate) fn is_signed_store_type(obj_type: u8) -> bool {
     matches!(obj_type, 1..=5 | 17..=20 | 31..=34 | 41 | 42)
 }
