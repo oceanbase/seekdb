@@ -379,6 +379,14 @@ enum Versions {
     Committed { after: u64, through: u64 },
 }
 
+/// Use the directory fences to narrow the physical search. Check each
+/// candidate against the complete query bounds and version window.
+struct RowFilter<'a> {
+    search: Selection<'a>,
+    bounds: (Bound<&'a [u8]>, Bound<&'a [u8]>),
+    versions: Versions,
+}
+
 enum Children {
     Whole(super::macro_block::OwnedBlock),
     Partial(crate::io::SpanBatch),
@@ -455,7 +463,8 @@ impl Sstable {
         let select = |micro: Reader<'_>, scratch: &mut Scratch| -> Result<Option<PhysicalRow>> {
             let selection = ReadSelection::new(projection, self);
             let mut first = None;
-            selection.collect(self, &micro, scratch, &bounds, Selection::First(lo), Versions::All, &[], &mut first)?;
+            let filter = RowFilter { search: Selection::First(lo), bounds, versions: Versions::All };
+            selection.collect(self, &micro, scratch, filter, &[], &mut first)?;
             first.map(|row| row.decode(&[], selection.framed())?.committed()).transpose()
         };
         if self.inline.is_none() {
@@ -632,9 +641,8 @@ impl ReadPlan {
         batch.position = position;
         // Rows refer to this read only until the queue is drained or discarded.
         let source = batch.children.as_ref().unwrap().source(position);
-        self.selection.collect(
-            table, &micro, &mut batch.scratch, &bounds, selection, self.versions, source, &mut batch.rows,
-        )?;
+        let filter = RowFilter { search: selection, bounds, versions: self.versions };
+        self.selection.collect(table, &micro, &mut batch.scratch, filter, source, &mut batch.rows)?;
         Ok(true)
     }
 }
@@ -692,9 +700,7 @@ impl ReadSelection {
         table: &Sstable,
         micro: &Reader<'_>,
         scratch: &mut Scratch,
-        bounds: &(Bound<&[u8]>, Bound<&[u8]>),
-        selection: Selection<'_>,
-        versions: Versions,
+        filter: RowFilter<'_>,
         source: &[u8],
         rows: &mut impl RowSink,
     ) -> Result<()> {
@@ -707,21 +713,21 @@ impl ReadSelection {
             _ => None,
         };
         scratch.reset();
-        let positions = micro.positions(selection)?;
+        let positions = micro.positions(filter.search)?;
         if matches!(micro, Reader::Encoded(_)) {
             rows.prepare(positions.len());
         }
         for position in positions {
             let mut row = micro.row(position, scratch)?;
             let key = row.cell(0)?.bytes()?;
-            if !RangeBounds::<[u8]>::contains(bounds, key) {
+            if !RangeBounds::<[u8]>::contains(&filter.bounds, key) {
                 continue;
             }
             if !key.starts_with(&owner) {
                 return Err(micro_block::Error::InvalidData.into());
             }
             let (key, version) = decode_key(key).map_err(|_| micro_block::Error::InvalidData)?;
-            match versions {
+            match filter.versions {
                 Versions::All => {}
                 Versions::Pending => {
                     if !matches!(version, FrozenRowVersion::Pending { .. }) {
