@@ -967,12 +967,12 @@ fn shared_parameter_values_are_local_to_each_evaluation() {
             if slot == 0 {
                 reads.set(reads.get() + 1);
             } else {
-                assert_eq!(
-                    plan.evaluate(&[int(10), int(2)], &context.with_control(&short)),
-                    Err(Error::SpillMemory),
-                );
+                let short_run = || plan.evaluate(&[int(10), int(2)], &context.with_control(&short));
+                assert_eq!(short_run(), Err(Error::SpillMemory));
                 assert_eq!(plan.evaluate(&[int(5), int(0)], &context), Err(Error::DivisionByZero));
+                assert_eq!(short_run(), Err(Error::SpillMemory));
                 assert_eq!(plan.evaluate(&[int(10), int(2)], &context), Ok(int(15)));
+                assert_eq!(short_run(), Err(Error::SpillMemory));
             }
             values.get(slot)
         }, &context);
