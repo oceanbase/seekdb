@@ -41,20 +41,18 @@ impl TabletView {
     pub(super) fn point_row(
         &self, key: &[u8], upper: u64, include_values: bool, columns: Option<Arc<[u32]>>,
     ) -> Result<Option<PhysicalRow>, Error> {
-        let range = super::point_range(self.tablet, key, upper);
         if self.tables.iter().any(|table| table.needs_sequence_merge()) {
+            let range = super::point_range(self.tablet, key, upper);
             return self.project_disk_rows(range, false, None, VersionSelection::All, include_values, columns)
                 .next().transpose();
         }
         // Versions descend within one key. Keep the newest candidate across
         // all tables, including tombstones, without buffering a scan per table.
         let projection = projection(include_values, columns);
-        if let [table] = self.tables.as_slice() {
-            return table.first_row(range, projection).map_err(Error::sstable);
-        }
+        let (lo, end) = storage::sstable::row_point_bounds(self.tablet, key, upper);
         let mut best: Option<PhysicalRow> = None;
         for table in &self.tables {
-            let row = table.first_row(range.clone(), projection.clone()).map_err(Error::sstable)?;
+            let row = table.first_from(&lo, Bound::Excluded(&end), &projection).map_err(Error::sstable)?;
             if let Some(row) = row.filter(|row| best.as_ref().is_none_or(|prior| row.version > prior.version)) {
                 best = Some(row);
             }

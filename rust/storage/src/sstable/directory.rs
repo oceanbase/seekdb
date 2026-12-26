@@ -46,14 +46,13 @@ impl Entries {
         reader: &SpanReader,
         lo: &[u8],
         probe: Probe<'_>,
-        visit: impl FnOnce(&[u8]) -> Result<()>,
     ) -> Result<Read> {
         let first = self.children.partition_point(|child| self.key(child) < lo);
         if first == self.children.len() {
             return Ok(Read::Done);
         }
         let end = match probe {
-            Probe::First(point) => {
+            Probe::First(point, visit) => {
                 let filter = &self.children[first].filter;
                 if point.is_some_and(|row| {
                     !super::bloom::may_contain(
@@ -110,7 +109,7 @@ fn visit_point(
 }
 
 pub(super) enum Probe<'a> {
-    First(Option<&'a [u8]>),
+    First(Option<&'a [u8]>, &'a mut dyn FnMut(&[u8]) -> Result<()>),
     Through(&'a [u8]),
 }
 
@@ -125,10 +124,9 @@ pub(super) fn read(
     item: &Entry<'_>,
     lo: &[u8],
     probe: Probe<'_>,
-    visit: impl FnOnce(&[u8]) -> Result<()>,
 ) -> Result<Read> {
     if let Some(dir) = item.directory.get() {
-        return dir.entries.read(&dir.reader, lo, probe, visit);
+        return dir.entries.read(&dir.reader, lo, probe);
     }
     let Some(reader) = item.object.span_reader()? else {
         return Ok(Read::Whole);
@@ -158,7 +156,7 @@ pub(super) fn read(
         + entries.keys.capacity()
         + entries.children.capacity() * size_of::<Child>();
     // A failed reservation cannot make subsequent probes read the whole macroblock.
-    let result = entries.read(&reader, lo, probe, visit)?;
+    let result = entries.read(&reader, lo, probe)?;
     if let Some(charge) = reader.cache_charge(bytes, INDEX_BUDGET) {
         let _ = item.directory.set(Box::new(Directory {
             entries,

@@ -253,6 +253,8 @@ impl OwnedBlock {
         Ok(Self { bytes: data.0, offset, layout })
     }
 
+    pub(super) fn bytes(&self) -> &[u8] { &self.bytes }
+
     pub(super) fn view(&self) -> Block<'_> {
         let (data, suffix) = self.bytes.split_at(self.offset);
         let index = FlatBlock::from_pinned_layout(&suffix[..suffix.len() - FOOTER_SIZE], self.layout);

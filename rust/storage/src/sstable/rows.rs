@@ -241,44 +241,71 @@ struct StoredRow {
     payload: StoredValue,
 }
 
-/// A pinned value which defers overflow I/O until the caller needs its bytes.
+/// Spans borrow the enclosing read, never decoder scratch that can move as
+/// later cells are reconstructed. Other cells own their bytes or an I/O pin.
+/// Keep the larger, uncommon descriptors outside the per-row queue.
 enum StoredValue {
+    Span(std::range::Range<usize>),
     Inline(Arc<[u8]>),
-    Overflow(crate::io::BlockObject),
-    Columns(u32, Option<[u8; 4]>, Vec<(u32, Option<StoredValue>)>),
+    Number([u8; 8]),
+    Overflow(Box<crate::io::BlockObject>),
+    Columns(Box<Columns>),
+}
+
+struct Columns {
+    generation: u32,
+    writer: Option<[u8; 4]>,
+    fields: Vec<(u32, Option<StoredValue>)>,
 }
 
 impl StoredValue {
-    fn cell(table: &Sstable, cell: Cell<'_>) -> Result<Self> {
+    #[inline]
+    fn cell(table: &Sstable, cell: Cell<'_>, source: &[u8]) -> Result<Self> {
         Ok(match cell {
-            Cell::Bytes(bytes) => Self::Inline(Arc::from(bytes)),
-            Cell::UInt(value) => Self::Inline(Arc::from(value.to_le_bytes())),
+            Cell::Bytes(bytes) => match source.subslice_range(bytes) {
+                Some(span) => Self::Span(span),
+                None => Self::Inline(Arc::from(bytes)),
+            },
+            Cell::UInt(value) => Self::Number(value.to_le_bytes()),
             Cell::Outrow(bytes) => {
                 let raw = bytes.try_into().map_err(|_| InvalidData)?;
                 let ordinal = usize::try_from(u64::from_le_bytes(raw)).map_err(|_| InvalidData)?;
-                Self::Overflow(table.overflow.get(ordinal).ok_or(InvalidData)?.clone())
+                Self::Overflow(Box::new(table.overflow.get(ordinal).ok_or(InvalidData)?.clone()))
             }
             _ => return Err(InvalidData.into()),
         })
     }
 
-    fn read(self) -> Result<Arc<[u8]>> {
+    #[inline]
+    fn read(self, source: &[u8]) -> Result<Arc<[u8]>> {
         match self {
-            StoredValue::Columns(generation, writer, fields) => {
+            StoredValue::Columns(columns) => {
+                let Columns { generation, writer, fields } = *columns;
                 let mut row = Encoder::with_capacity(20 + fields.len() * 16);
                 let mut size = storage_row::IMAGE_HEADER_BYTES
                     + writer.as_ref().map_or(0, |id| storage_row::field_size(Some(id)));
                 for (id, value) in fields {
-                    let bytes = value.map(Self::read).transpose()?;
-                    size += storage_row::field_size(bytes.as_deref());
+                    let owned;
+                    let bytes = match value {
+                        None => None,
+                        Some(Self::Span(span)) => Some(&source[span]),
+                        Some(Self::Number(ref number)) => Some(number.as_slice()),
+                        Some(other) => {
+                            owned = other.read(source)?;
+                            Some(owned.as_ref())
+                        }
+                    };
+                    size += storage_row::field_size(bytes);
                     if size > crate::sstable::MAX_STORED_VALUE_BYTES { return Err(InvalidData.into()); }
-                    row.push(id, bytes.as_deref()).ok_or(InvalidData)?;
+                    row.push(id, bytes).ok_or(InvalidData)?;
                 }
                 if let Some(xid) = writer {
                     row.push(Layout::WRITER_XID, Some(&xid)).ok_or(InvalidData)?;
                 }
                 Ok(Arc::from(row.finish_image(generation).ok_or(InvalidData)?))
             }
+            StoredValue::Span(span) => Ok(Arc::from(&source[span])),
+            StoredValue::Number(bytes) => Ok(Arc::from(bytes)),
             StoredValue::Inline(bytes) => Ok(bytes),
             StoredValue::Overflow(object) => Ok(Arc::from(super::read_object(&object)?)),
         }
@@ -287,11 +314,8 @@ impl StoredValue {
 
 impl StoredRow {
     #[inline]
-    fn decode(self, opaque_projection: Option<&[u32]>) -> Result<PhysicalRow<FrozenRowVersion>> {
-        let payload = match self.payload {
-            StoredValue::Inline(bytes) => bytes,
-            value => value.read()?,
-        };
+    fn decode(self, source: &[u8], opaque_projection: Option<&[u32]>) -> Result<PhysicalRow<FrozenRowVersion>> {
+        let payload = self.payload.read(source)?;
         let data = if self.deleted {
             FrozenTabletData::Delete(payload)
         } else if let Some(ids) = opaque_projection {
@@ -333,13 +357,6 @@ enum ReadSelection {
     Framed(Arc<[u32]>),
 }
 
-#[derive(PartialEq)]
-enum Traversal {
-    Forward,
-    Reverse,
-    First,
-}
-
 struct RowCursor {
     plan: ReadPlan,
     blocks: Option<Range<usize>>,
@@ -350,7 +367,7 @@ struct RowCursor {
 
 struct ReadPlan {
     bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
-    traversal: Traversal,
+    reverse: bool,
     selection: ReadSelection,
     versions: Versions,
 }
@@ -376,9 +393,23 @@ struct BlockCursor {
     buffer: Vec<u8>,
     scratch: Scratch,
     rows: VecDeque<StoredRow>,
+    position: usize,
+}
+
+impl Children {
+    fn source(&self, position: usize) -> &[u8] {
+        match self {
+            Self::Whole(data) => data.bytes(),
+            Self::Partial(spans) => spans.get(position),
+        }
+    }
 }
 
 impl BlockCursor {
+    fn source(&self) -> &[u8] {
+        self.children.as_ref().unwrap().source(self.position)
+    }
+
     fn start(&mut self, children: Children, range: Range<usize>) {
         self.first = range.start;
         self.end = range.end;
@@ -400,16 +431,60 @@ impl Sstable {
         bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>,
         projection: Projection,
     ) -> Result<Option<PhysicalRow>> {
-        let mut rows = Rows::new(self, bounds, false, projection);
-        let cursor = &mut rows.0.cursor;
-        if let Bound::Included(lo) = &cursor.plan.bounds.0 {
-            let Some(index) = self.macros.seek(lo, &mut cursor.window)? else {
-                return Ok(None);
-            };
-            cursor.plan.traversal = Traversal::First;
-            cursor.blocks = Some(index..index + 1);
+        let bounds = bounds.into();
+        if let Bound::Included(lo) = &bounds.0 {
+            self.first_from(lo, bounds.1.as_ref().map(Vec::as_slice), &projection)
+        } else {
+            Rows::new(self, bounds, false, projection).next().transpose()
         }
-        rows.next().transpose()
+    }
+
+    /// Borrow the same physical bounds for all candidate tables. Only open
+    /// a decoder on a filter hit, while the directory still pins the child.
+    pub fn first_from(
+        &self,
+        lo: &[u8],
+        end: Bound<&[u8]>,
+        projection: &Projection,
+    ) -> Result<Option<PhysicalRow>> {
+        use super::directory::{self, Probe, Read};
+        let mut pin = None;
+        let Some(index) = self.macros.seek(lo, &mut pin)? else { return Ok(None) };
+        let (_, item) = self.macros.entry(index, &mut pin)?;
+        let bounds = (Bound::Included(lo), end);
+        let select = |micro: Reader<'_>, scratch: &mut Scratch| -> Result<Option<PhysicalRow>> {
+            let selection = ReadSelection::new(projection, self);
+            let mut first = None;
+            selection.collect(self, &micro, scratch, &bounds, Selection::First(lo), Versions::All, &[], &mut first)?;
+            first.map(|row| row.decode(&[], selection.framed())?.committed()).transpose()
+        };
+        if self.inline.is_none() {
+            let point = match end {
+                Bound::Excluded(hi) => super::bloom::point_prefix(lo, hi),
+                _ => None,
+            };
+            let mut result = None;
+            let open = |data: &[u8]| {
+                let mut scratch = Scratch::default();
+                let mut buffer = Vec::new();
+                select(Reader::open(data, &mut buffer, &mut scratch)?, &mut scratch)
+            };
+            let mut visit = |data: &[u8]| {
+                result = open(data)?;
+                Ok(())
+            };
+            match directory::read(&item, lo, Probe::First(point, &mut visit))? {
+                Read::Done => return Ok(result),
+                Read::Children(spans) => return open(spans.get(0)),
+                Read::Whole => {}
+            }
+        }
+        let data = self.read_entry(&item)?;
+        let block = data.open()?;
+        let Some(position) = block.lower_bound(lo)? else { return Ok(None) };
+        let mut scratch = Scratch::default();
+        let mut buffer = Vec::new();
+        select(block.reader(position, &mut buffer, &mut scratch)?, &mut scratch)
     }
 
     pub fn version_rows(&self, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> VersionRows<&Self> {
@@ -467,7 +542,7 @@ impl RowCursor {
         Self {
             plan: ReadPlan {
                 bounds,
-                traversal: if reverse { Traversal::Reverse } else { Traversal::Forward },
+                reverse,
                 selection,
                 versions: Versions::All,
             },
@@ -504,18 +579,7 @@ impl ReadPlan {
         };
         if let Some((lo, hi)) = narrow {
             use super::directory::{self, Probe};
-            let probe = if self.traversal == Traversal::First {
-                Probe::First(match bounds.1 {
-                    Bound::Excluded(end) => super::bloom::point_prefix(lo, end),
-                    _ => None,
-                })
-            } else {
-                Probe::Through(hi)
-            };
-            match directory::read(item, lo, probe, |data| {
-                let micro = Reader::open(data, &mut batch.buffer, &mut batch.scratch)?;
-                self.collect_rows(table, &micro, Selection::First(lo), &bounds, &mut batch.scratch, &mut batch.rows)
-            })? {
+            match directory::read(item, lo, Probe::Through(hi))? {
                 directory::Read::Done => return Ok(()),
                 directory::Read::Children(spans) => {
                     let count = spans.len();
@@ -533,7 +597,6 @@ impl ReadPlan {
             Bound::Included(key) | Bound::Excluded(key) => block.lower_bound(key)?.unwrap_or(count),
         };
         let end = match bounds.1 {
-            _ if self.traversal == Traversal::First => (first + 1).min(count),
             Bound::Unbounded => count,
             Bound::Included(key) | Bound::Excluded(key) => block.lower_bound(key)?.map_or(count, |i| i + 1),
         };
@@ -542,7 +605,7 @@ impl ReadPlan {
     }
 
     fn refill(&self, table: &Sstable, batch: &mut BlockCursor) -> Result<bool> {
-        let next = if self.traversal == Traversal::Reverse {
+        let next = if self.reverse {
             batch.pending.next_back()
         } else {
             batch.pending.next()
@@ -566,31 +629,87 @@ impl ReadPlan {
                 Reader::open(spans.get(position), &mut batch.buffer, &mut batch.scratch)?
             }
         };
-        self.collect_rows(table, &micro, selection, &bounds, &mut batch.scratch, &mut batch.rows)?;
+        batch.position = position;
+        // Rows refer to this read only until the queue is drained or discarded.
+        let source = batch.children.as_ref().unwrap().source(position);
+        self.selection.collect(
+            table, &micro, &mut batch.scratch, &bounds, selection, self.versions, source, &mut batch.rows,
+        )?;
         Ok(true)
     }
+}
 
-    fn collect_rows(
+trait RowSink {
+    fn prepare(&mut self, _count: usize) {}
+    fn last_key(&self) -> Option<&[u8]> { None }
+    /// Return false when the caller has enough rows.
+    fn push(&mut self, row: StoredRow) -> bool;
+}
+
+impl RowSink for Option<StoredRow> {
+    fn push(&mut self, row: StoredRow) -> bool {
+        *self = Some(row);
+        false
+    }
+}
+
+impl RowSink for VecDeque<StoredRow> {
+    fn prepare(&mut self, count: usize) { self.reserve(count); }
+    fn last_key(&self) -> Option<&[u8]> { self.back().map(|row| row.key.as_slice()) }
+    #[inline(always)]
+    fn push(&mut self, row: StoredRow) -> bool {
+        self.push_back(row);
+        true
+    }
+}
+
+impl ReadSelection {
+    fn new(projection: &Projection, table: &Sstable) -> Self {
+        match (projection, &table.layout) {
+            (Projection::All, _) => ReadSelection::All,
+            (Projection::Keys, _) => ReadSelection::Keys(Arc::new([])),
+            (Projection::Columns(ids), None) => ReadSelection::Framed(ids.clone()),
+            (Projection::Columns(ids), Some(layout)) => {
+                let mut positions = Vec::new();
+                for (index, column) in layout.columns()[1..].iter().enumerate() {
+                    if ids.contains(&column.id) { positions.push(index as u32 + 2); }
+                }
+                ReadSelection::Ordinals(positions)
+            }
+        }
+    }
+
+    fn framed(&self) -> Option<&[u32]> {
+        match self {
+            Self::Framed(ids) => Some(ids),
+            _ => None,
+        }
+    }
+
+    #[inline(never)]
+    fn collect(
         &self,
         table: &Sstable,
         micro: &Reader<'_>,
-        selection: Selection<'_>,
-        bounds: &(Bound<&[u8]>, Bound<&[u8]>),
         scratch: &mut Scratch,
-        rows: &mut VecDeque<StoredRow>,
+        bounds: &(Bound<&[u8]>, Bound<&[u8]>),
+        selection: Selection<'_>,
+        versions: Versions,
+        source: &[u8],
+        rows: &mut impl RowSink,
     ) -> Result<()> {
         if micro.column_count() != width(table.layout.as_deref()) {
-            return Err(micro_block::Error::InvalidData.into());
+            return Err(InvalidData.into());
         }
         let owner = row_namespace(table.tablet);
-        let columns = match &self.selection {
+        let columns = match self {
             ReadSelection::Ordinals(positions) => Some(positions.as_slice()),
             _ => None,
         };
         scratch.reset();
         let positions = micro.positions(selection)?;
         if matches!(micro, Reader::Encoded(_)) {
-            rows.reserve(positions.len());
+            rows.prepare(positions.len());
         }
         for position in positions {
             let mut row = micro.row(position, scratch)?;
@@ -602,7 +721,7 @@ impl ReadPlan {
                 return Err(micro_block::Error::InvalidData.into());
             }
             let (key, version) = decode_key(key).map_err(|_| micro_block::Error::InvalidData)?;
-            match self.versions {
+            match versions {
                 Versions::All => {}
                 Versions::Pending => {
                     if !matches!(version, FrozenRowVersion::Pending { .. }) {
@@ -616,7 +735,7 @@ impl ReadPlan {
                     // Physical order is newest first, even when drained backwards.
                     // Adjacent batches may still contain versions of the same key.
                     if version <= after || version > through
-                        || rows.back().is_some_and(|prior| prior.key == key)
+                        || rows.last_key() == Some(key.as_slice())
                     {
                         continue;
                     }
@@ -629,7 +748,7 @@ impl ReadPlan {
                 ([1], _) => true,
                 _ => return Err(InvalidData.into()),
             };
-            let payload = if let ReadSelection::Keys(empty) = &self.selection {
+            let payload = if let ReadSelection::Keys(empty) = self {
                 StoredValue::Inline(Arc::clone(empty))
             } else if let (false, Some(layout)) = (deleted, &table.layout) {
                 let generation = u32::from_le_bytes(tag[1..5].try_into().unwrap());
@@ -647,21 +766,17 @@ impl ReadPlan {
                     }
                     let value = match row.cell(ordinal)? {
                         Cell::Null if col.nullable => None,
-                        cell => Some(StoredValue::cell(table, cell)?),
+                        cell => Some(StoredValue::cell(table, cell, source)?),
                     };
                     fields.push((col.id, value));
                 }
-                StoredValue::Columns(generation, writer, fields)
+                StoredValue::Columns(Box::new(Columns { generation, writer, fields }))
             } else {
-                StoredValue::cell(table, row.cell(2)?)?
+                StoredValue::cell(table, row.cell(2)?, source)?
             };
-            rows.push_back(StoredRow {
-                key,
-                version,
-                deleted,
-                payload,
-            });
-            if self.traversal == Traversal::First { break; }
+            if !rows.push(StoredRow { key, version, deleted, payload }) {
+                break;
+            }
         }
         Ok(())
     }
@@ -679,7 +794,7 @@ impl RowCursor {
                 self.blocks = Some(table.block_range(&self.plan.bounds.0, &self.plan.bounds.1, &mut self.window)?);
             }
             let blocks = self.blocks.as_mut().unwrap();
-            let block = if self.plan.traversal == Traversal::Reverse {
+            let block = if self.plan.reverse {
                 blocks.next_back()
             } else {
                 blocks.next()
@@ -721,7 +836,7 @@ impl RowBatch<'_> {
     #[inline]
     fn pop(&mut self) -> Option<StoredRow> {
         let rows = &mut self.cursor.batch.rows;
-        if self.cursor.plan.traversal == Traversal::Reverse {
+        if self.cursor.plan.reverse {
             rows.pop_back()
         } else {
             rows.pop_front()
@@ -731,12 +846,38 @@ impl RowBatch<'_> {
     #[inline]
     pub fn head(&self) -> Option<(&[u8], FrozenRowVersion)> {
         let rows = &self.cursor.batch.rows;
-        let row = if self.cursor.plan.traversal == Traversal::Reverse {
+        let row = if self.cursor.plan.reverse {
             rows.back()?
         } else {
             rows.front()?
         };
         Some((&row.key, row.version))
+    }
+
+    /// Consume the next committed row while its microblock is pinned.
+    /// None in the callback denotes a tombstone, including a delete with an image.
+    #[inline]
+    pub fn next_with<T>(
+        &mut self,
+        visit: impl FnOnce(&[u8], u64, Option<&[u8]>) -> T,
+    ) -> Option<Result<T>> {
+        let row = self.pop()?;
+        let result = (|| {
+            let version = version_number(row.version)?;
+            if row.deleted {
+                return Ok(visit(&row.key, version, None));
+            }
+            let source = self.cursor.batch.source();
+            let framed = self.cursor.plan.selection.framed();
+            if let (StoredValue::Span(span), None) = (&row.payload, framed) {
+                return Ok(visit(&row.key, version, Some(&source[*span])));
+            }
+            let row = row.decode(source, framed)?;
+            let FrozenTabletData::Value(value) = row.data else { unreachable!() };
+            Ok(visit(&row.key, version, Some(&value)))
+        })();
+        if result.is_err() { self.fail(); }
+        Some(result)
     }
 
     /// Discard a shadowed version without following LOBs or building a row image.
@@ -752,11 +893,7 @@ impl RowBatch<'_> {
     #[inline]
     fn next_version(&mut self) -> Option<Result<PhysicalRow<FrozenRowVersion>>> {
         let row = self.pop()?;
-        let framed = match &self.cursor.plan.selection {
-            ReadSelection::Framed(ids) => Some(ids.as_ref()),
-            _ => None,
-        };
-        let result = row.decode(framed);
+        let result = row.decode(self.cursor.batch.source(), self.cursor.plan.selection.framed());
         if result.is_err() {
             self.fail();
         }
@@ -769,18 +906,7 @@ impl<T: AsRef<Sstable>> VersionRows<T> {
         table: T, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>,
         reverse: bool, projection: Projection,
     ) -> Self {
-        let selection = match (projection, &table.as_ref().layout) {
-            (Projection::All, _) => ReadSelection::All,
-            (Projection::Keys, _) => ReadSelection::Keys(Arc::new([])),
-            (Projection::Columns(ids), None) => ReadSelection::Framed(ids),
-            (Projection::Columns(ids), Some(layout)) => {
-                let mut positions = Vec::new();
-                for (index, column) in layout.columns()[1..].iter().enumerate() {
-                    if ids.contains(&column.id) { positions.push(index as u32 + 2); }
-                }
-                ReadSelection::Ordinals(positions)
-            }
-        };
+        let selection = ReadSelection::new(&projection, table.as_ref());
         let cursor = RowCursor::new(bounds.into(), reverse, selection);
         Self { table, cursor }
     }
@@ -846,15 +972,28 @@ impl Iterator for RowBatch<'_> {
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         self.next_version().map(|row| {
-            let PhysicalRow { key, version, data } = row?;
-            match version {
-                FrozenRowVersion::Committed { version } | FrozenRowVersion::Resolved { version, .. } => Ok(PhysicalRow { key, version, data }),
-                FrozenRowVersion::Pending { .. } => {
-                    self.fail();
-                    Err(InvalidData.into())
-                }
+            let result = row?.committed();
+            if result.is_err() {
+                self.fail();
             }
+            result
         })
+    }
+}
+
+impl PhysicalRow<FrozenRowVersion> {
+    #[inline]
+    fn committed(self) -> Result<PhysicalRow> {
+        let version = version_number(self.version)?;
+        Ok(PhysicalRow { key: self.key, version, data: self.data })
+    }
+}
+
+#[inline]
+fn version_number(version: FrozenRowVersion) -> Result<u64> {
+    match version {
+        FrozenRowVersion::Committed { version } | FrozenRowVersion::Resolved { version, .. } => Ok(version),
+        FrozenRowVersion::Pending { .. } => Err(InvalidData.into()),
     }
 }
 
