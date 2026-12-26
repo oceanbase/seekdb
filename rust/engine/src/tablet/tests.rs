@@ -80,10 +80,11 @@ fn published_tablet_image_preserves_column_sums_and_rejects_a_conflicting_finish
     // Coverage, history floor, sequence, baseline and published snapshot.
     image.extend(words(&[TABLET.0, 50, 120, 10, 1, 8, 7, 10]));
     image.extend([0; 32]); // No pending attempt.
-    for version in [30, 10] {
+    let sums = [(30, 3_u32, (1_u128 << 90) + 30), (10, 3, 300)];
+    for (version, column, sum) in sums {
         image.extend(words(&[version]));
-        image.extend(3_u32.to_be_bytes());
-        image.extend(((1_u128 << 90) + u128::from(version)).to_be_bytes());
+        image.extend(column.to_be_bytes());
+        image.extend(sum.to_be_bytes());
     }
     image.extend(words(&[0]));
     image.push(2);
@@ -95,10 +96,18 @@ fn published_tablet_image_preserves_column_sums_and_rejects_a_conflicting_finish
         replay(&db, 9, &words(&[TABLET.0, 7, 11, 1, 50, 120])),
         Err(Error::StaleRoot)
     ));
-    let mut exported = Vec::new();
-    db.pin(TABLET)
+    let pinned = db.pin(TABLET).unwrap();
+    // A byte swap in both writes can cancel out during a round trip.
+    let restored = pinned
+        .major_sums(50)
         .unwrap()
-        .write_image(&mut exported, 50, 120)
-        .unwrap();
+        .map(|row| {
+            let row = row.unwrap();
+            (row.version, row.column, row.sum)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(restored, sums);
+    let mut exported = Vec::new();
+    pinned.write_image(&mut exported, 50, 120).unwrap();
     assert_eq!(exported, image);
 }
