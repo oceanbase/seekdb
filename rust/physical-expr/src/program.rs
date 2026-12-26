@@ -20,6 +20,7 @@ use crate::{Error, EvalContext, InputSlot, PhysicalExpr, PhysicalExprKind as Kin
 use sql_types::SqlType;
 use std::{borrow::Cow, ops::{Deref, Range}, sync::{Arc, OnceLock}};
 
+mod array;
 pub(super) mod coercion;
 mod comparison;
 mod operation;

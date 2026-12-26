@@ -15,7 +15,7 @@
 //! Ordered evaluation of reusable SQL scalars. Jump destinations and
 //! scratch slots are fixed at prepare time. Values never live in the plan.
 
-use super::{comparison::{Choice, RowPair}, coercion::Coercion, operation::Operation, InputValue, ProjectionMemo, Call, Error, EvalContext, Kind, Operand, PhysicalExpr, ScalarValue, SqlType, ValueCheck};
+use super::{array::{Constructor, PartialArray}, comparison::{Choice, RowPair}, coercion::Coercion, operation::Operation, InputValue, ProjectionMemo, Call, Error, EvalContext, Kind, Operand, PhysicalExpr, ScalarValue, SqlType, ValueCheck};
 use std::sync::Arc;
 use crate::{PreparedComparison, PreparedSubjectComparison, SubjectCast};
 use values::Truth;
@@ -39,6 +39,12 @@ enum Step {
     Text(usize, SqlType, charset::TextCollation),
     Xor { slot: usize, target: usize },
     Fail(Box<Error>),
+    BeginArray(Box<Constructor>),
+    Append(usize),
+    FinishArray(usize),
+    Bound { array: usize, key: usize, target: usize },
+    Subscript { array: usize, keys: usize, storage: sql_types::Oid, spec: sql_types::postgres::ArraySubscripts },
+    JsonSubscript(usize),
     Operation { base: usize, count: usize, operation: Box<Operation> },
     Recall { slot: usize, memo: usize, target: usize },
     Remember { slot: usize, memo: usize },
@@ -261,6 +267,49 @@ impl Builder {
                 self.lower(pattern, base + 1)?;
                 self.lower(escape, base + 2)?;
                 self.operation(base, 3, Operation::Like { cache: cache.clone(), insensitive: *insensitive });
+            }
+            Kind::Array { inputs, element } => {
+                self.code.push(Step::BeginArray(Box::new(Constructor {
+                    element: *element, target: expr.result_type().oid(),
+                    inputs: inputs.iter().map(|input| input.result_type().clone()).collect(),
+                })));
+                for (index, input) in inputs.iter().enumerate() {
+                    if index.is_multiple_of(EvalContext::CHECK_INTERVAL) {
+                        self.check(index);
+                    }
+                    self.lower(input, base)?;
+                    self.code.push(Step::Append(base));
+                }
+                self.code.push(Step::FinishArray(base));
+            }
+            Kind::Subscript { array, bounds, spec } => {
+                self.lower(array, base)?;
+                let skip = self.code.len();
+                self.code.push(Step::Jump(0));
+                let ty = array.result_type().base_type();
+                if ty.oid() == sql_types::Oid::JSONB {
+                    if let [key] = bounds.as_ref() {
+                        self.lower(key, base + 1)?;
+                        self.code.push(Step::JsonSubscript(base));
+                    } else {
+                        self.code.push(Step::Fail(Box::new(Error::InvalidProgram)));
+                    }
+                } else {
+                    let mut exits = Vec::with_capacity(bounds.len());
+                    for (index, key) in bounds.iter().enumerate() {
+                        self.lower(key, base + 1 + index)?;
+                        exits.push(self.code.len());
+                        self.code.push(Step::Jump(0));
+                    }
+                    let storage = if ty.record_element().is_some() {
+                        expr.result_type().base_type().builtin().and_then(sql_types::Oid::array_type).unwrap_or(sql_types::Oid::TEXT_ARRAY)
+                    } else { ty.oid() };
+                    self.code.push(Step::Subscript { array: base, keys: bounds.len(), storage, spec: *spec });
+                    for (index, exit) in exits.into_iter().enumerate() {
+                        self.code[exit] = Step::Bound { array: base, key: base + 1 + index, target: self.code.len() };
+                    }
+                }
+                self.code[skip] = Step::JumpNull { slot: base, negated: false, target: self.code.len() };
             }
             Kind::ArrayComparison { input, array, function, all } => {
                 self.lower(input, base)?;
@@ -532,6 +581,7 @@ impl Steps {
             Step::Convert(..) => size_of::<Coercion>(),
             Step::Compare { .. } | Step::NullIf { .. } => size_of::<ComparisonTest>(),
             Step::Fail(..) => size_of::<Error>(),
+            Step::BeginArray(plan) => size_of::<Constructor>() + size_of_val(plan.inputs.as_ref()),
             Step::RowPair { .. } => size_of::<RowPair>(),
             Step::Choose { op, index: 0, .. } => size_of::<Choice>() + size_of_val(op.types.as_ref()),
             Step::Operation { operation, .. } => operation.retained_bytes(),
@@ -545,7 +595,8 @@ impl Steps {
         context: &EvalContext<'_>,
         projection: Option<&ProjectionMemo>,
     ) -> Result<ScalarValue, Error> {
-        let run = |slots: &mut [ScalarValue]| {
+        let mut arrays = Vec::new();
+        let mut run = |slots: &mut [ScalarValue]| {
             let mut pc = 0;
             while let Some(step) = self.code.get(pc) {
                 pc += 1;
@@ -615,6 +666,28 @@ impl Steps {
                         }
                     }
                     Step::Fail(error) => return Err(*error.clone()),
+                    Step::BeginArray(plan) => arrays.push(PartialArray::new(plan)),
+                    Step::Append(slot) => arrays.last_mut().ok_or(Error::InvalidProgram)?.push(&slots[*slot])?,
+                    Step::FinishArray(slot) => {
+                        slots[*slot] = arrays.pop().ok_or(Error::InvalidProgram)?.finish()?;
+                    }
+                    Step::JsonSubscript(slot) => {
+                        slots[*slot] = crate::json_subscript::read(&slots[*slot], &slots[*slot + 1])?;
+                    }
+                    Step::Bound { array, key, target } => {
+                        if slots[*key].as_i64()?.is_none() {
+                            slots[*array] = ScalarValue::NULL;
+                            pc = *target;
+                        }
+                    }
+                    Step::Subscript { array, keys, storage, spec } => {
+                        let mut values = [0; 2 * sql_types::postgres::Array::MAX_DIMENSIONS];
+                        let values = values.get_mut(..*keys).ok_or(Error::InvalidProgram)?;
+                        for (i, value) in values.iter_mut().enumerate() {
+                            *value = slots[*array + 1 + i].as_i64()?.ok_or(Error::InvalidProgram)?;
+                        }
+                        slots[*array] = crate::subscript::read(&slots[*array], *storage, spec, values)?;
+                    }
                     Step::Operation { base, count, operation } => {
                         slots[*base] = operation.apply(&mut slots[*base..*base + *count], context)?;
                     }
@@ -688,12 +761,14 @@ impl Steps {
         // One binary call's worth of scratch fits on the stack. Wider
         // plans borrow execution-local storage, including on error paths.
         let width = self.width;
-        if width <= 2 {
-            return run(&mut [const { ScalarValue::NULL }; 2]);
-        }
-        context.state.with_arguments(0, |slots| {
-            slots.resize_with(width, || ScalarValue::NULL);
-            run(slots)
-        })
+        let result = if width <= 2 {
+            run(&mut [const { ScalarValue::NULL }; 2])
+        } else {
+            context.state.with_arguments(0, |slots| {
+                slots.resize_with(width, || ScalarValue::NULL);
+                run(slots)
+            })
+        };
+        result.map_err(|error| arrays.iter().rev().fold(error, |e, array| array.element_error(e)))
     }
 }

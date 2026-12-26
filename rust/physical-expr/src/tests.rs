@@ -1332,3 +1332,34 @@ fn row_comparisons_stop_at_the_first_decisive_pair() {
         assert_eq!(null_safe.evaluate_with_context(&tie, context), Ok(flag(true)));
     });
 }
+
+#[test]
+fn null_subscripts_stop_and_failed_array_elements_leave_no_partial_dimensions() {
+    use sql_types::postgres::{ArrayAxis, ArraySubscripts};
+    let array_type = Oid::INT4_ARRAY.sql_type();
+    let arrays = |slot| PhysicalExpr::input(InputSlot(slot), array_type.clone());
+    let matrix = PhysicalExpr::try_new(PhysicalExprKind::Array {
+        inputs: vec![arrays(0), arrays(1), arrays(2)], element: Oid::INT4_ARRAY,
+    }, array_type.clone()).unwrap();
+    let axes = ArraySubscripts::new(&[ArrayAxis::Index, ArrayAxis::Index]).unwrap();
+    let index = |slot| PhysicalExpr::input(InputSlot(slot), Oid::INT4.sql_type());
+    let item = PhysicalExpr::try_new(PhysicalExprKind::Subscript {
+        array: arrays(0), bounds: Box::new([index(1), index(2)]), spec: axes,
+    }, Oid::INT4.sql_type()).unwrap();
+    let text = |s: &str| postgres::text(s.to_owned());
+    with_test_context(|context| {
+        let null = ScalarValue::NULL;
+        assert_eq!(item.evaluate_with_context(&[null.clone()], context), Ok(null.clone()));
+        let data = [text("{{1,2},{3,4}}"), null.clone()];
+        assert_eq!(item.evaluate_with_context(&data, context), Ok(null));
+        let mismatch = [text("{1,2}"), text("{3}")];
+        let Error::Function(error) = matrix.evaluate_with_context(&mismatch, context).unwrap_err() else {
+            panic!("the dimension mismatch must precede a read of the missing third element")
+        };
+        assert_eq!(error.state, sql_error::SqlState::ARRAY_SUBSCRIPT_ERROR);
+        let rows = [text("{1,2}"), text("{3,4}"), text("{5,6}")];
+        let values = matrix.evaluate_with_context(&rows, context).unwrap();
+        let input = [values, ScalarValue::integer(2), ScalarValue::integer(1)];
+        assert_eq!(item.evaluate_with_context(&input, context), Ok(ScalarValue::integer(3)));
+    });
+}
