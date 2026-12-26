@@ -58,7 +58,7 @@ fn new_engine() -> (TempDir, Engine) {
     (directory, recover(wal))
 }
 
-fn empty_base(rows: &[BaseRow]) -> InsertBase<'_> {
+fn unversioned_base(rows: &[BaseRow]) -> InsertBase<'_> {
     InsertBase {
         upper_version: 0,
         physical_after: 0,
@@ -79,7 +79,7 @@ fn insert(
         &stmt,
         tablet,
         rows,
-        empty_base(&vec![BaseRow::Absent; rows.len()]),
+        unversioned_base(&vec![BaseRow::Absent; rows.len()]),
     );
     engine.end_statement(tx, &stmt, result.is_err())?;
     result
@@ -122,6 +122,9 @@ fn row_writes_preserve_catalog_cache_visibility_until_catalog_changes() {
     let now = engine.snapshot(None).unwrap();
     assert!(now.cache_generation(7).unwrap() > generation);
     assert_eq!(after_dml.cache_generation(8), now.cache_generation(8));
+    let read = |view| engine.reader().read_batch(view, TabletId(20), &[b"k"]).unwrap();
+    assert_eq!(read(&initial), [None]);
+    assert_eq!(read(&now), [Some(b"v".to_vec())]);
 }
 
 #[test]
@@ -144,6 +147,11 @@ fn pinned_decisions_are_stable_at_an_applied_boundary() {
         assert!(after.scn() > before.scn());
         assert_eq!(pin.outcome_at(before), Outcome::Active);
         assert_eq!(pin.outcome_at(after), expected);
+        let snapshot = engine.snapshot(None).unwrap();
+        assert_eq!(
+            snapshot.reader().read_batch(&snapshot, TabletId(20), &[b"k"]).unwrap(),
+            [commit.then(|| b"v".to_vec())]
+        );
     }
 }
 
@@ -191,19 +199,14 @@ fn statement_rolls_back_all_tablets_on_duplicate() {
     let index_row = Mutation::insert(b"unique", b"id");
     let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
     let abandoned = engine.begin_statement(&writer).unwrap();
-    let base = InsertBase {
-        upper_version: 0,
-        physical_after: 0,
-        physical_through: 0,
-        rows: &[BaseRow::Present],
-    };
+    let base = unversioned_base(&[BaseRow::Present]);
     engine
         .insert_statement_batch(
             &writer,
             &abandoned,
             table,
             &[row],
-            empty_base(&[BaseRow::Absent]),
+            unversioned_base(&[BaseRow::Absent]),
         )
         .unwrap();
     assert_eq!(
@@ -217,7 +220,7 @@ fn statement_rolls_back_all_tablets_on_duplicate() {
             &abandoned,
             table,
             &[row],
-            empty_base(&[BaseRow::Absent])
+            unversioned_base(&[BaseRow::Absent])
         ),
         Err(Error::InvalidStatement)
     );
@@ -234,7 +237,7 @@ fn statement_rolls_back_all_tablets_on_duplicate() {
             &accepted,
             table,
             &[row],
-            empty_base(&[BaseRow::Absent]),
+            unversioned_base(&[BaseRow::Absent]),
         )
         .unwrap();
     engine
@@ -243,7 +246,7 @@ fn statement_rolls_back_all_tablets_on_duplicate() {
             &accepted,
             index,
             &[index_row],
-            empty_base(&[BaseRow::Absent]),
+            unversioned_base(&[BaseRow::Absent]),
         )
         .unwrap();
     engine.end_statement(&writer, &accepted, false).unwrap();
@@ -253,7 +256,7 @@ fn statement_rolls_back_all_tablets_on_duplicate() {
             &accepted,
             table,
             &[row],
-            empty_base(&[BaseRow::Absent])
+            unversioned_base(&[BaseRow::Absent])
         ),
         Err(Error::InvalidStatement)
     );
@@ -618,7 +621,7 @@ fn change_stream_reopens_after_an_acknowledged_commit_with_an_older_writer() {
                 &statement,
                 destination,
                 &[Mutation::insert(&row.key, &value)],
-                empty_base(&[BaseRow::Absent]),
+                unversioned_base(&[BaseRow::Absent]),
             )
             .unwrap();
     }
@@ -907,7 +910,7 @@ fn overlapping_freezes_keep_their_writer_cut_and_one_ordered_key_stream() {
 
 #[test]
 fn rejected_first_reservation_does_not_nominate_an_empty_tablet() {
-    let (_dir, engine) = new_engine();
+    let (dir, engine) = new_engine();
     let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
     let statement = engine.begin_statement(&tx).unwrap();
     let tablet = TabletId(23);
@@ -916,13 +919,26 @@ fn rejected_first_reservation_does_not_nominate_an_empty_tablet() {
         &statement,
         tablet,
         &[Mutation::insert(b"existing", b"fail")],
-        empty_base(&[BaseRow::Present]),
+        unversioned_base(&[BaseRow::Present]),
     );
     assert_eq!(result, Err(Error::Outcome(TxFailure::DuplicateKey { row: 0 })));
     engine.end_statement(&tx, &statement, true).unwrap();
     engine.abort(&tx).unwrap();
     assert!(engine.tablets_for_publication().unwrap().is_empty());
     assert_eq!(engine.reader().retained_row_bytes(), 0);
+
+    let retry = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    insert(&engine, &retry, tablet, &[Mutation::insert(b"fresh", b"ok")]).unwrap();
+    engine.commit(&retry).unwrap();
+    assert_eq!(engine.tablets_for_publication().unwrap(), [tablet]);
+    drop((tx, retry, engine));
+
+    let recovered = recover(Stream::open(dir.path()).unwrap());
+    let snapshot = recovered.snapshot(None).unwrap();
+    assert_eq!(
+        snapshot.reader().read_batch(&snapshot, tablet, &[b"existing", b"fresh"]).unwrap(),
+        [None, Some(b"ok".to_vec())]
+    );
 }
 
 #[test]
