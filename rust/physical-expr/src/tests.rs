@@ -1208,20 +1208,13 @@ fn bound_projection_preserves_record_array_layouts() {
         PhysicalExpr::input(InputSlot(0), Oid::RECORD_ARRAY.sql_type()),
     ]);
     with_test_context(|context| {
-        let mut written = 0;
-        group.workspace().evaluate_projection_with_values_into(
-            group.iter().map(AsRef::as_ref),
-            |_| Ok(&array),
-            &[],
-            context,
-            |column, value| {
-                assert_eq!(column, 0);
-                assert_eq!(value.record_array_types(), array.record_array_types());
-                written += 1;
-                Ok(())
-            },
-        ).unwrap();
-        assert_eq!(written, 1);
+        let workspace = group.workspace();
+        let row = workspace.row(context).unwrap();
+        let (column, value) = row
+            .evaluate_output_with_values(&group[0], |_| Ok(&array), &[], context)
+            .unwrap();
+        assert_eq!(column, 0);
+        assert_eq!(value.record_array_types(), array.record_array_types());
     });
 }
 
@@ -1380,28 +1373,22 @@ fn a_reentrant_projection_has_its_own_shared_values_and_live_budget() {
             let outer = ScalarValue::bigint(11);
             let inner = ScalarValue::bigint(22);
             let mut result = Vec::new();
-            workspace.evaluate_projection_with_values_into(
-                expressions.iter().map(AsRef::as_ref),
-                |_| Ok(&outer),
-                &[],
-                context,
-                |column, value| {
-                    result.push(value);
-                    if column == 0 {
-                        workspace.evaluate_projection_with_values_into(
-                            expressions.iter().map(AsRef::as_ref),
-                            |_| Ok(&inner),
-                            &[],
-                            context,
-                            |_, value| {
-                                result.push(value);
-                                Ok(())
-                            },
+            let row = workspace.row(context)?;
+            for expression in &expressions {
+                let (column, value) = row.evaluate_output_with_values(
+                    expression, |_| Ok(&outer), &[], context,
+                )?;
+                result.push(value);
+                if column == 0 {
+                    let nested = workspace.row(context)?;
+                    for expression in &expressions {
+                        let (_, value) = nested.evaluate_output_with_values(
+                            expression, |_| Ok(&inner), &[], context,
                         )?;
+                        result.push(value);
                     }
-                    Ok(())
-                },
-            )?;
+                }
+            }
             Ok(result)
         };
         assert_eq!(evaluate(1), Err(Error::SpillMemory));

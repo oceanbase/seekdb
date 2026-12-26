@@ -154,30 +154,26 @@ pub(super) fn project_into<'v>(
         Projection::Expressions { items, .. } => items,
     };
     result.reserve(items.len());
+    // A forwarded slot can run a lazy scalar subquery. Visit it at its
+    // column position so the first failing target determines the SQL error.
+    let row = workspace.row(eval)?;
     for item in items {
-        result.push(match item {
+        let value = match item {
             ProjectionItem::Forward(slot) => get(slot.0)?.clone(),
             ProjectionItem::Constant(value) => value.clone(),
-            ProjectionItem::Compute { .. } => ScalarValue::NULL,
-        });
+            ProjectionItem::Compute { expr, result_type } => {
+                let (slot, value) = row.evaluate_output_with_values(
+                    expr, |slot| get(slot.0), params, eval,
+                )?;
+                if slot != result.len() {
+                    return Err(Error::InvalidProgram);
+                }
+                validate_projection_result(&value, expr.result_type(), result_type)?;
+                value
+            }
+        };
+        result.push(value);
     }
-    workspace.evaluate_projection_with_values_into(
-        items.iter().filter_map(|item| match item {
-            ProjectionItem::Compute { expr, .. } => Some(expr.as_ref()),
-            _ => None,
-        }),
-        |slot| get(slot.0),
-        params,
-        eval,
-        |slot, value| {
-            let Some(ProjectionItem::Compute { expr, result_type }) = items.get(slot) else {
-                return Err(Error::InvalidProgram);
-            };
-            validate_projection_result(&value, expr.result_type(), result_type)?;
-            result[slot] = value;
-            Ok(())
-        },
-    )?;
     Ok(())
 }
 

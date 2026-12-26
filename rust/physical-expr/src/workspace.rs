@@ -180,46 +180,11 @@ impl ExpressionWorkspace {
         input: impl Fn(InputSlot, &'a SqlType) -> Result<ScalarValueView<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'a>,
-        write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        self.project(
-            expressions,
-            |slot, ty| input(slot, ty).map(|value| Cow::Owned(value.into_owned())),
-            parameters,
-            context,
-            write,
-        )
-    }
-
-    /// Preserve per-value descriptors such as the fields of an anonymous record array.
-    pub fn evaluate_projection_with_values_into<'a>(
-        &self,
-        expressions: impl Iterator<Item = &'a PhysicalExpr>,
-        input: impl Fn(InputSlot) -> Result<&'a ScalarValue, Error>,
-        parameters: &'a [ScalarValue],
-        context: EvalContext<'a>,
-        write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        self.project(
-            expressions,
-            |slot, _| input(slot),
-            parameters,
-            context,
-            write,
-        )
-    }
-
-    fn project<'a, V: InputValue<'a>>(
-        &self,
-        expressions: impl Iterator<Item = &'a PhysicalExpr>,
-        input: impl Fn(InputSlot, &'a SqlType) -> Result<V, Error>,
-        parameters: &'a [ScalarValue],
-        context: EvalContext<'a>,
         mut write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let row = self.row(context)?;
         for expression in expressions {
-            let (column, value) = row.output(expression, &input, parameters, context)?;
+            let (column, value) = row.evaluate_output(expression, &input, parameters, context)?;
             write(column, value)?;
         }
         Ok(())
@@ -248,6 +213,7 @@ impl ExpressionRow<'_> {
         )
     }
 
+    /// Borrow the complete value, including descriptors such as record array fields.
     pub fn evaluate_output_with_values<'a>(
         &self,
         expression: &'a PhysicalExpr,
