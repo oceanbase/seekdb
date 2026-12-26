@@ -182,6 +182,38 @@ fn projection_rows(block: &Block<'_>, bounds: (Bound<&[u8]>, Bound<&[u8]>)) -> R
     Ok(std::iter::once(0).chain(first.max(1)..end.min(last)).chain([last]).collect())
 }
 
+/// Keep the encoding tag but normalize compressed children to the plain
+/// envelope so the cache is independent of the calling query's selection.
+pub(super) fn expand<'a>(bytes: &'a [u8], scratch: &'a mut Vec<u8>) -> Result<&'a [u8]> {
+    if !bytes.starts_with(MAGIC) {
+        return Ok(bytes);
+    }
+    let body = bytes.get(HEADER..).ok_or(Error::InvalidData)?;
+    let len = u32::from_le_bytes(bytes[6..HEADER].try_into().unwrap()) as usize;
+    if !(1..=MAX_BYTES).contains(&len) || bytes[4] > 1 || body.len() > len {
+        return Err(Error::InvalidData);
+    }
+    match bytes[5] {
+        0 if len == body.len() => Ok(bytes),
+        kind @ (1 | 2) => {
+            scratch.resize(HEADER + len, 0);
+            scratch[..HEADER].copy_from_slice(&bytes[..HEADER]);
+            scratch[5] = 0;
+            let output = &mut scratch[HEADER..];
+            let actual = if kind == 1 {
+                zstd::decompress(body, output).map_err(|_| Error::InvalidData)?
+            } else {
+                zlib::zlib_decompress_complete(body, output).map_err(|_| Error::InvalidData)?
+            };
+            if actual != len {
+                return Err(Error::InvalidData);
+            }
+            Ok(scratch)
+        }
+        _ => Err(Error::InvalidData),
+    }
+}
+
 impl<'a> Micro<'a> {
     pub(super) fn open(
         bytes: &'a [u8],
@@ -189,31 +221,11 @@ impl<'a> Micro<'a> {
         selected: Option<&[u32]>,
         bounds: (Bound<&[u8]>, Bound<&[u8]>),
     ) -> Result<Self> {
+        let bytes = expand(bytes, scratch)?;
         if !bytes.starts_with(MAGIC) {
             return FlatBlock::new(bytes).map(Self::Flat);
         }
-        let body = bytes.get(HEADER..).ok_or(Error::InvalidData)?;
-        let len = u32::from_le_bytes(bytes[6..HEADER].try_into().unwrap()) as usize;
-        if !(1..=MAX_BYTES).contains(&len) || bytes[4] > 1 || body.len() > len {
-            return Err(Error::InvalidData);
-        }
-        let raw = match bytes[5] {
-            0 if len == body.len() => body,
-            kind @ (1 | 2) => {
-                scratch.resize(len, 0);
-                let actual = if kind == 1 {
-                    zstd::decompress(body, scratch.as_mut_slice())
-                        .map_err(|_| Error::InvalidData)?
-                } else {
-                    zlib::zlib_decompress_complete(body, scratch).map_err(|_| Error::InvalidData)?
-                };
-                if actual != len {
-                    return Err(Error::InvalidData);
-                }
-                scratch.as_slice()
-            }
-            _ => return Err(Error::InvalidData),
-        };
+        let raw = &bytes[HEADER..];
         if bytes[4] == 0 {
             return FlatBlock::new(raw).map(Self::Flat);
         }

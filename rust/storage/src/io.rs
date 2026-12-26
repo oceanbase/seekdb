@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod block_file;
+pub(crate) mod span_cache;
 pub mod bitmap;
 mod extents;
 mod block_object;

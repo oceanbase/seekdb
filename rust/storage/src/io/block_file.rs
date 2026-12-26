@@ -147,6 +147,7 @@ struct State {
 }
 
 struct Inner {
+    span_cache: super::span_cache::SpanCache,
     index_bytes: std::sync::atomic::AtomicUsize,
     file: Arc<ExclusiveFile>,
     path: PathBuf,
@@ -472,6 +473,7 @@ impl UnmarkedBlockFile {
             Ok(state) => Ok(Self {
                 inner: Arc::new(Inner {
                     index_bytes: Default::default(),
+                    span_cache: Default::default(),
                     file: Arc::new(file),
                     path: path.to_owned(),
                     block_size: config.block_size,
@@ -1244,6 +1246,10 @@ impl BlockRegion {
     /// Only the durable map (or a file without one) permits a long-lived pin.
     pub(crate) fn cacheable(&self) -> bool {
         self.lease.durable || self.lease.inner.lock().map.is_none()
+    }
+
+    pub(crate) fn span_cache(&self) -> &super::span_cache::SpanCache {
+        &self.lease.inner.span_cache
     }
 
     pub(crate) fn lease_bytes(&self) -> usize {

@@ -2496,4 +2496,12 @@ fn point_lookups_skip_absent_binary_keys_after_recovery() {
         let rows = reader.get_many(&[key]).unwrap();
         assert_eq!(&*rows[0].as_ref().unwrap().value, expected.as_slice());
     }
+
+    // Reusing the verified bytes must not cache a previous query's projection.
+    let before = engine::thread_block_reads();
+    for (key, expected) in keys.iter().zip(&values).rev() {
+        let rows = reader.get_many(&[key]).unwrap();
+        assert_eq!(&*rows[0].as_ref().unwrap().value, expected.as_slice());
+    }
+    assert_eq!(engine::thread_block_reads(), before);
 }

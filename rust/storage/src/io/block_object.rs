@@ -481,6 +481,7 @@ fn number(bytes: &[u8]) -> u64 {
 }
 
 /// A payload extent described by an independently verified index.
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub struct VerifiedSpan {
     pub offset: u32,
     pub length: u32,
@@ -522,6 +523,10 @@ pub(crate) struct SpanReader {
 }
 
 impl SpanReader {
+    pub(crate) fn cache(&self) -> &super::span_cache::SpanCache {
+        self.region.span_cache()
+    }
+
     pub(crate) fn cache_charge(&self, bytes: usize, limit: usize) -> Option<crate::io::IndexCharge> {
         if !self.region.cacheable() {
             return None;

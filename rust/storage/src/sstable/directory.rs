@@ -13,8 +13,8 @@
 // limitations under the License.
 
 //! Optional cache of a macroblock's independently checked on-disk directory.
-use crate::sstable::{index::Entry, macro_block, Result};
 use crate::io::{IndexCharge, SpanReader, VerifiedSpan};
+use crate::sstable::{index::Entry, macro_block, Result};
 
 pub(super) const INDEX_BUDGET: usize = 4 << 20;
 
@@ -55,9 +55,16 @@ impl Entries {
         let end = match probe {
             Probe::First(point) => {
                 let filter = &self.children[first].filter;
-                if point.is_some_and(|row| !super::bloom::may_contain(
-                    &self.keys[filter.start as usize..filter.end as usize], row,
-                )) {
+                if point.is_some_and(|row| {
+                    !super::bloom::may_contain(
+                        &self.keys[filter.start as usize..filter.end as usize],
+                        row,
+                    )
+                }) {
+                    return Ok(true);
+                }
+                if point.is_some() {
+                    visit_point(reader, &self.children[first].span, visit)?;
                     return Ok(true);
                 }
                 first + 1
@@ -74,6 +81,30 @@ impl Entries {
         let spans = self.children[first..end].iter().map(|child| &child.span);
         reader.visit_spans(spans, visit)?;
         Ok(true)
+    }
+}
+
+// Scans retain their coalesced reads and cannot displace a point working set.
+fn visit_point(
+    reader: &SpanReader,
+    span: &VerifiedSpan,
+    mut visit: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<()> {
+    use crate::io::span_cache::Lookup;
+
+    let id = reader.object.reference().first;
+    let cache = reader.cache();
+    let spans = std::iter::once(span);
+    match cache.lookup(id, span) {
+        Lookup::Hit(bytes) => visit(&bytes),
+        Lookup::Bypass => reader.visit_spans(spans, visit),
+        Lookup::Admit => reader.visit_spans(spans, |data| {
+            let mut scratch = Vec::new();
+            let plain = super::codec::expand(data, &mut scratch)?;
+            visit(plain)?;
+            cache.insert(id, span, plain);
+            Ok(())
+        }),
     }
 }
 
@@ -116,8 +147,9 @@ pub(super) fn visit(
     )?;
     entries.children.shrink_to_fit();
     entries.keys.shrink_to_fit();
-    let bytes =
-        size_of::<Directory>() + entries.keys.capacity() + entries.children.capacity() * size_of::<Child>();
+    let bytes = size_of::<Directory>()
+        + entries.keys.capacity()
+        + entries.children.capacity() * size_of::<Child>();
     // A failed reservation cannot make subsequent probes read the whole macroblock.
     let result = entries.visit(&reader, lo, probe, visit)?;
     if let Some(charge) = reader.cache_charge(bytes, INDEX_BUDGET) {
