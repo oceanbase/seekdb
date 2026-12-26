@@ -21,8 +21,11 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
 
 const SHARDS: usize = 32;
-const ENTRIES: usize = 16;
-const LIMIT: usize = (4 << 20) / SHARDS
+const SHARD_BYTES: usize = (4 << 20) / SHARDS;
+// Leave room for two spans per page before the linear lookup bound kicks in.
+// Charge the entire directory against the same budget as the pinned bytes.
+const ENTRIES: usize = SHARD_BYTES / (super::HEADER_PAGE_SIZE / 2);
+const LIMIT: usize = SHARD_BYTES
     - size_of::<Mutex<Shard>>()
     - ENTRIES * (size_of::<Entry>() + 2 * size_of::<usize>());
 
@@ -117,6 +120,28 @@ impl SpanCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shard_can_retain_a_working_set_of_subpage_spans() {
+        let cache = SpanCache::default();
+        let id = BlockId::new(1, 1).unwrap();
+        let data = vec![7; 3 << 10];
+        // Identical data at different offsets shares a checksum and a shard.
+        let spans = (0..32).map(|i| VerifiedSpan {
+            offset: i * data.len() as u32,
+            length: data.len() as u32,
+            checksum: VerifiedSpan::checksum(&data),
+        });
+        for span in spans.clone() {
+            cache.insert(id, &span, &data);
+        }
+        for span in spans {
+            let Lookup::Hit(bytes) = cache.lookup(id, &span) else {
+                panic!("evicted span at offset {}", span.offset);
+            };
+            assert_eq!(&*bytes, data);
+        }
+    }
 
     #[test]
     fn reused_addresses_and_pinned_victims_do_not_alias_or_exceed_capacity() {
