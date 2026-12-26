@@ -2839,3 +2839,6 @@ pub(crate) fn directory_is_empty(directory: &Path) -> Result<bool> {
 fn sync_directory_io(_directory: &Path) -> std::io::Result<()> {
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
