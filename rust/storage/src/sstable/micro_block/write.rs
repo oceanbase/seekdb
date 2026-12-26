@@ -13,33 +13,17 @@
 // limitations under the License.
 
 use super::format::{
-    integer_store_size, is_signed_store_type, record_header_size, prepare_record_header, PendingRecord, write_u16,
-    write_u32, ColumnHeader, Header, ALL_LOB_IN_ROW, COLUMN_BIT_PACKING, COLUMN_FIX_LENGTH,
-    COLUMN_HAS_EXTEND_VALUE, COLUMN_HEADER_SIZE, COLUMN_LAST_VAR_FIELD, ENCODING_ROW_STORE,
-    HAS_COLUMN_CHECKSUM, SELECTIVE_ENCODING_ROW_STORE,
+    integer_store_size, is_signed_store_type, prepare_record_header, record_header_size, write_u16,
+    write_u32, ColumnHeader, Header, PendingRecord, ALL_LOB_IN_ROW, COLUMN_BIT_PACKING,
+    COLUMN_EQUAL, COLUMN_EQUAL_META_HEADER_SIZE, COLUMN_FIX_LENGTH, COLUMN_HAS_EXTEND_VALUE,
+    COLUMN_HEADER_SIZE, COLUMN_LAST_VAR_FIELD, COLUMN_SUBSTR, COLUMN_SUBSTR_META_HEADER_SIZE,
+    CONST, DICT, DICT_FIX_LENGTH, DICT_META_HEADER_SIZE, ENCODING_ROW_STORE,
+    EXCEPTION_META_HEADER_SIZE, HAS_COLUMN_CHECKSUM, HEX_META_HEADER_SIZE, HEX_PACKING,
+    INTEGER_BASE_DIFF, RAW, RLE, RLE_META_HEADER_SIZE, SELECTIVE_ENCODING_ROW_STORE, STRING_DIFF,
+    STRING_DIFF_META_HEADER_SIZE, STRING_PREFIX, STRING_PREFIX_META_HEADER_SIZE,
 };
 use super::{Error, Result};
 use checksum::crc32c;
-
-const RAW: u8 = 0;
-const DICT: u8 = 1;
-const RLE: u8 = 2;
-const CONST: u8 = 3;
-const INTEGER_BASE_DIFF: u8 = 4;
-const STRING_DIFF: u8 = 5;
-const HEX_PACKING: u8 = 6;
-const STRING_PREFIX: u8 = 7;
-const COLUMN_EQUAL: u8 = 8;
-const COLUMN_SUBSTR: u8 = 9;
-const DICT_META_HEADER_SIZE: usize = 9;
-const RLE_META_HEADER_SIZE: usize = 10;
-const DICT_FIX_LENGTH: u8 = 1;
-const HEX_META_HEADER_SIZE: usize = 13;
-const STRING_DIFF_META_HEADER_SIZE: usize = 13;
-const STRING_PREFIX_META_HEADER_SIZE: usize = 15;
-const COLUMN_EQUAL_META_HEADER_SIZE: usize = 3;
-const COLUMN_SUBSTR_META_HEADER_SIZE: usize = 8;
-const EXCEPTION_META_HEADER_SIZE: usize = 4;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OwnedDatum {
@@ -510,34 +494,6 @@ impl BlockWriter {
     pub fn set_finish_options(&mut self, all_lob_in_row: bool, max_merged_trans_version: i64) {
         self.config.all_lob_in_row = all_lob_in_row;
         self.config.max_merged_trans_version = max_merged_trans_version;
-    }
-
-    pub(crate) fn configure_storage_limit(
-        &mut self,
-        micro_block_size: usize,
-        macro_block_size: usize,
-        minimum_data_limit: usize,
-        expand_percent: usize,
-        encoding_granularity: u64,
-    ) -> Result<()> {
-        let header_size = self.total_header_size()?;
-        let double_micro_size = micro_block_size.checked_mul(2).ok_or(Error::SizeOverflow)?;
-        let data_limit = match double_micro_size.checked_sub(header_size) {
-            Some(size) if size > 0 => size,
-            _ => double_micro_size,
-        };
-        let estimated_limit = data_limit
-            .max(minimum_data_limit)
-            .checked_mul(expand_percent)
-            .ok_or(Error::SizeOverflow)?
-            / 100;
-        self.config.block_size_limit = header_size
-            .checked_add(estimated_limit.min(macro_block_size))
-            .ok_or(Error::SizeOverflow)?;
-        // Storage permits one row beyond the configured granularity, up to the
-        // encoded micro-block writer's historical maximum.
-        self.config.encoding_granularity = encoding_granularity.min(u64::from(u16::MAX) - 1);
-        Ok(())
     }
 
     pub fn append_row(&mut self, row: &[OwnedDatum]) -> Result<AppendOutcome> {

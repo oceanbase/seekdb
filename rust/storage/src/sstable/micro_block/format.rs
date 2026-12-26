@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use super::checksum::{fold_u32, fold_u64};
-use super::hash_index::Buckets;
 use super::{Error, Result};
 use checksum::crc32c;
 
@@ -38,6 +37,27 @@ pub(crate) const COLUMN_FIX_LENGTH: u8 = 1;
 pub(crate) const COLUMN_HAS_EXTEND_VALUE: u8 = 2;
 pub(crate) const COLUMN_BIT_PACKING: u8 = 4;
 pub(crate) const COLUMN_LAST_VAR_FIELD: u8 = 8;
+
+// PAX column tags and fixed metadata widths shared by encoder and decoder.
+pub(super) const RAW: u8 = 0;
+pub(super) const DICT: u8 = 1;
+pub(super) const RLE: u8 = 2;
+pub(super) const CONST: u8 = 3;
+pub(super) const INTEGER_BASE_DIFF: u8 = 4;
+pub(super) const STRING_DIFF: u8 = 5;
+pub(super) const HEX_PACKING: u8 = 6;
+pub(super) const STRING_PREFIX: u8 = 7;
+pub(super) const COLUMN_EQUAL: u8 = 8;
+pub(super) const COLUMN_SUBSTR: u8 = 9;
+pub(super) const DICT_META_HEADER_SIZE: usize = 9;
+pub(super) const RLE_META_HEADER_SIZE: usize = 10;
+pub(super) const STRING_DIFF_META_HEADER_SIZE: usize = 13;
+pub(super) const DICT_FIX_LENGTH: u8 = 1;
+pub(super) const HEX_META_HEADER_SIZE: usize = 13;
+pub(super) const STRING_PREFIX_META_HEADER_SIZE: usize = 15;
+pub(super) const COLUMN_EQUAL_META_HEADER_SIZE: usize = 3;
+pub(super) const COLUMN_SUBSTR_META_HEADER_SIZE: usize = 8;
+pub(super) const EXCEPTION_META_HEADER_SIZE: usize = 4;
 
 pub(crate) fn is_signed_store_type(obj_type: u8) -> bool {
     matches!(obj_type, 1..=5 | 17..=20 | 31..=34 | 41 | 42)
@@ -71,26 +91,7 @@ pub(crate) struct Header {
     pub data_checksum: u64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ExpandedSource {
-    Unchecked,
-    CheckedStorage,
-}
-
-impl ExpandedSource {
-    pub(crate) fn check_integrity(self, bytes: &[u8], header: Header) -> Result<()> {
-        if self == Self::Unchecked {
-            header.check_expanded_record(bytes)?;
-        }
-        Ok(())
-    }
-}
-
 impl Header {
-    pub fn stored_size(self) -> u64 {
-        self.header_size as u64 + self.data_zlength as u64
-    }
-
     pub fn expanded_size(self) -> u64 {
         self.header_size as u64 + self.data_length as u64
     }
@@ -109,14 +110,6 @@ impl Header {
 
     pub fn has_min_merged_trans_version(self) -> bool {
         self.flags & HAS_MIN_MERGED_TRANS_VERSION != 0
-    }
-
-    pub fn min_merged_trans_version(self, bytes: &[u8]) -> Result<i64> {
-        if self.has_min_merged_trans_version() && !self.has_column_checksum() {
-            Ok(u64_at(bytes, 56)? as i64)
-        } else {
-            Ok(0)
-        }
     }
 
     pub fn column_checksum_count(self) -> usize {
@@ -169,22 +162,6 @@ impl Header {
         self.data_checksum = crc32c(0, payload);
         Ok(self)
     }
-}
-
-pub(crate) fn flat_hash_trailer(bytes: &[u8], index_size: u16) -> Result<&[u8]> {
-    let start = bytes
-        .len()
-        .checked_sub(index_size.into())
-        .ok_or(Error::InvalidData)?;
-    Ok(&bytes[start..])
-}
-
-pub(crate) fn validate_flat_hash_trailer(bytes: &[u8], index_size: u16, rows: usize) -> Result<()> {
-    let trailer = flat_hash_trailer(bytes, index_size)?;
-    if !trailer.is_empty() {
-        Buckets::parse(trailer)?.validate_rows(rows)?;
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -328,49 +305,6 @@ pub(crate) fn check_record_payload(
     Ok(())
 }
 
-pub(crate) fn check_stored_record(bytes: &[u8]) -> Result<Header> {
-    check_stored_record_with_trailing_bytes(bytes, false)
-}
-
-pub(crate) fn check_stored_record_prefix(bytes: &[u8]) -> Result<Header> {
-    check_stored_record_with_trailing_bytes(bytes, true)
-}
-
-fn check_stored_record_with_trailing_bytes(bytes: &[u8], allow_trailing: bool) -> Result<Header> {
-    let header = read_record_header(bytes)?;
-    header.check_header_checksum(bytes)?;
-    let payload = &bytes[header.header_size..];
-    let payload = if allow_trailing {
-        payload
-            .get(..header.data_zlength)
-            .ok_or(Error::InvalidData)?
-    } else {
-        payload
-    };
-    check_record_payload(
-        payload,
-        header.data_length,
-        header.data_zlength,
-        header.data_checksum,
-    )?;
-    if header.row_store_type == FLAT_ROW_STORE && header.data_length == header.data_zlength {
-        let record = &bytes[..header.header_size + payload.len()];
-        validate_flat_header(record, header)?;
-        validate_flat_hash_trailer(record, header.hash_index_size(), header.row_count)?;
-    }
-    Ok(header)
-}
-
-pub(crate) fn write_record_header(
-    out: &mut [u8],
-    header: &Header,
-    min_merged_trans_version: i64,
-    column_checksums: impl ExactSizeIterator<Item = Result<u64>>,
-) -> Result<u16> {
-    prepare_record_header(out, header, column_checksums)?;
-    encode_fixed_header(out, header, min_merged_trans_version)
-}
-
 pub(crate) fn prepare_record_header(
     out: &mut [u8],
     header: &Header,
@@ -404,64 +338,6 @@ impl PendingRecord {
         seal_record_prefix(prefix, self.header, self.min_merged_trans_version,
             stored_payload.unwrap_or(original))
     }
-}
-
-pub(crate) fn rewrite_record_column_checksums(
-    source_prefix: &[u8],
-    column_count: u16,
-    checksums: &[u64],
-) -> Result<(Vec<u8>, Header)> {
-    let mut header = read_record_header(source_prefix)?;
-    if usize::from(column_count) != header.column_count {
-        return Err(Error::InvalidArgument);
-    }
-    let min_version = header.min_merged_trans_version(source_prefix)?;
-    let has_column_checksum = !checksums.is_empty();
-    let next_header_size = record_header_size(column_count.into(), has_column_checksum)?;
-    // The row offset is relative to the beginning of the entire block.
-    header.row_data_offset = header
-        .row_data_offset
-        .checked_sub(header.header_size)
-        .and_then(|offset| offset.checked_add(next_header_size))
-        .ok_or(Error::InvalidData)?;
-    header.header_size = next_header_size;
-    if has_column_checksum {
-        header.flags |= HAS_COLUMN_CHECKSUM;
-    } else {
-        header.flags &= !HAS_COLUMN_CHECKSUM;
-    }
-    let mut out = Vec::new();
-    out.try_reserve_exact(next_header_size).map_err(|_| Error::SizeOverflow)?;
-    out.resize(next_header_size, 0);
-    write_record_header(&mut out, &header, min_version, checksums.iter().copied().map(Ok))?;
-    Ok((out, header))
-}
-
-pub(crate) fn accumulate_record_column_checksums(prefix: &[u8], sums: &mut [i64]) -> Result<()> {
-    let header = read_record_header(prefix)?;
-    if !header.has_column_checksum() || sums.len() < header.column_checksum_count() {
-        return Err(Error::InvalidArgument);
-    }
-    for (column, sum) in sums[..header.column_checksum_count()]
-        .iter_mut()
-        .enumerate()
-    {
-        *sum = sum.wrapping_add(header.column_checksum(prefix, column)? as i64);
-    }
-    Ok(())
-}
-
-pub(crate) fn seal_stored_record_prefix(
-    source: &[u8],
-    out: &mut [u8],
-    stored_payload: &[u8],
-) -> Result<Header> {
-    let header = read_record_header(source)?;
-    header.check_header_checksum(source)?;
-    let min_version = header.min_merged_trans_version(source)?;
-    let out = out.get_mut(..header.header_size).ok_or(Error::OutputTooSmall)?;
-    out.copy_from_slice(&source[..header.header_size]);
-    seal_record_prefix(out, header, min_version, stored_payload)
 }
 
 fn seal_record_prefix(
@@ -608,7 +484,7 @@ pub(crate) fn parse_column_header(bytes: &[u8], offset: usize) -> Result<ColumnH
     Ok(header)
 }
 
-pub(super) fn decode_column_header(bytes: &[u8; COLUMN_HEADER_SIZE]) -> ColumnHeader {
+fn decode_column_header(bytes: &[u8; COLUMN_HEADER_SIZE]) -> ColumnHeader {
     let &[_, kind, attr, obj_type, a, b, c, d, e, f, g, h, i, j, k, l] = bytes;
     ColumnHeader {
         kind,

@@ -13,34 +13,18 @@
 // limitations under the License.
 
 use super::format::{
-    checked_slice, integer_store_size, is_signed_store_type, parse_column_header, read_record_header,
-    read_uint, u16_at, u32_at, validate_pax_header, ColumnHeader, ExpandedSource, Header,
-    COLUMN_HEADER_SIZE,
+    checked_slice, integer_store_size, is_signed_store_type, parse_column_header,
+    read_record_header, read_uint, u16_at, u32_at, validate_pax_header, ColumnHeader, Header,
+    COLUMN_EQUAL, COLUMN_EQUAL_META_HEADER_SIZE, COLUMN_HEADER_SIZE, COLUMN_SUBSTR,
+    COLUMN_SUBSTR_META_HEADER_SIZE, CONST, DICT, DICT_FIX_LENGTH, DICT_META_HEADER_SIZE,
+    EXCEPTION_META_HEADER_SIZE, HEX_META_HEADER_SIZE, HEX_PACKING, INTEGER_BASE_DIFF, RAW, RLE,
+    RLE_META_HEADER_SIZE, STRING_DIFF, STRING_DIFF_META_HEADER_SIZE, STRING_PREFIX,
+    STRING_PREFIX_META_HEADER_SIZE,
 };
 use super::{Error, Result};
-use std::borrow::Cow;
 
-const RAW: u8 = 0;
-const DICT: u8 = 1;
-const RLE: u8 = 2;
-const CONST: u8 = 3;
-const INTEGER_BASE_DIFF: u8 = 4;
-const STRING_DIFF: u8 = 5;
-const HEX_PACKING: u8 = 6;
-const STRING_PREFIX: u8 = 7;
-const COLUMN_EQUAL: u8 = 8;
-const COLUMN_SUBSTR: u8 = 9;
 const CONST_META_HEADER_SIZE: usize = 6;
-const DICT_META_HEADER_SIZE: usize = 9;
-const RLE_META_HEADER_SIZE: usize = 10;
-const STRING_DIFF_META_HEADER_SIZE: usize = 13;
-const DICT_FIX_LENGTH: u8 = 1;
 const DICT_SORTED: u8 = 2;
-const HEX_META_HEADER_SIZE: usize = 13;
-const STRING_PREFIX_META_HEADER_SIZE: usize = 15;
-const COLUMN_EQUAL_META_HEADER_SIZE: usize = 3;
-const COLUMN_SUBSTR_META_HEADER_SIZE: usize = 8;
-const EXCEPTION_META_HEADER_SIZE: usize = 4;
 
 /// A decoded cell. Integer bit-packing is represented as an immediate value;
 /// every other value borrows the pinned input block without copying it.
@@ -159,10 +143,6 @@ impl<'a> Projection<'a> {
             }
         }
     }
-
-    pub(crate) fn into_parts(self) -> (Vec<ProjectionCell<'a>>, Vec<u8>) {
-        (self.cells, self.decoded)
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -174,89 +154,11 @@ pub(crate) struct RowRef<'a> {
 /// A validated, uncompressed PAX micro-block borrowing its input storage.
 pub struct Block<'a> {
     decode_limit: usize,
-    bytes: &'a [u8],
-    pub(crate) header: Header,
-    columns: Cow<'a, [ColumnHeader]>,
+    header: Header,
+    columns: Vec<ColumnHeader>,
     meta: &'a [u8],
     row_data: &'a [u8],
-    pub(super) row_content_len: usize,
     row_index_offset: usize,
-}
-
-pub(crate) struct PaxLayout {
-    address: usize,
-    size: usize,
-    pub(super) header: Header,
-    columns: Vec<ColumnHeader>,
-    meta_offset: usize,
-    row_content_len: usize,
-    row_index_offset: usize,
-}
-
-impl PaxLayout {
-    pub(crate) fn new(bytes: &[u8]) -> Result<Self> {
-        let block = Block::new(bytes)?;
-        Ok(Self {
-            address: bytes.as_ptr() as usize,
-            size: bytes.len(),
-            header: block.header,
-            columns: block.columns.into_owned(),
-            meta_offset: block.header.row_data_offset - block.meta.len(),
-            row_content_len: block.row_content_len,
-            row_index_offset: block.row_index_offset,
-        })
-    }
-
-    pub(crate) fn from_admitted(
-        bytes: &[u8],
-        header: Header,
-        row_content_len: usize,
-        mut columns: Vec<ColumnHeader>,
-    ) -> Result<Self> {
-        let columns_size = header.column_count.checked_mul(COLUMN_HEADER_SIZE)
-            .ok_or(Error::SizeOverflow)?;
-        let meta_offset = header.header_size.checked_add(columns_size)
-            .ok_or(Error::SizeOverflow)?;
-        if meta_offset > header.row_data_offset
-            || header.row_data_offset.checked_add(row_content_len).is_none_or(|end| end > bytes.len()) {
-            return Err(Error::InvalidArgument);
-        }
-        let (encoded, _) = checked_slice(bytes, header.header_size, columns_size)?
-            .as_chunks::<COLUMN_HEADER_SIZE>();
-        columns.clear();
-        columns.try_reserve_exact(encoded.len()).map_err(|_| Error::SizeOverflow)?;
-        columns.extend(encoded.iter().map(super::format::decode_column_header));
-        Ok(Self {
-            address: bytes.as_ptr() as usize,
-            size: bytes.len(),
-            header,
-            columns,
-            meta_offset,
-            row_content_len,
-            row_index_offset: row_content_len,
-        })
-    }
-
-    pub(crate) fn into_columns(self) -> Vec<ColumnHeader> {
-        self.columns
-    }
-
-    pub(crate) fn view<'a>(&'a self, bytes: &'a [u8]) -> Result<Block<'a>> {
-        if bytes.as_ptr() as usize != self.address || bytes.len() != self.size {
-            return Err(Error::InvalidArgument);
-        }
-        let (prefix, row_data) = bytes.split_at(self.header.row_data_offset);
-        Ok(Block {
-            decode_limit: usize::MAX,
-            bytes,
-            header: self.header,
-            columns: Cow::Borrowed(&self.columns),
-            meta: &prefix[self.meta_offset..],
-            row_data,
-            row_content_len: self.row_content_len,
-            row_index_offset: self.row_index_offset,
-        })
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -322,16 +224,8 @@ impl<'a> Block<'a> {
     }
 
     pub fn new(bytes: &'a [u8]) -> Result<Self> {
-        Self::open_expanded(bytes, read_record_header(bytes)?, ExpandedSource::Unchecked)
-    }
-
-    pub(super) fn open_expanded(bytes: &'a [u8], header: Header, source: ExpandedSource) -> Result<Self> {
-        let header = validate_pax_header(bytes, header)?;
-        source.check_integrity(bytes, header)?;
-        Self::from_layout(bytes, header)
-    }
-
-    pub(crate) fn from_layout(bytes: &'a [u8], header: Header) -> Result<Self> {
+        let header = validate_pax_header(bytes, read_record_header(bytes)?)?;
+        header.check_expanded_record(bytes)?;
         let column_headers_len = header
             .column_count
             .checked_mul(COLUMN_HEADER_SIZE)
@@ -361,11 +255,11 @@ impl<'a> Block<'a> {
             bytes.len() - header.row_data_offset,
         )?;
         let index_width = header.row_index_byte();
-        let (row_content_len, row_index_offset) = if index_width == 0 {
+        let row_index_offset = if index_width == 0 {
             if header.var_column_count != 0 || row_data.len() % header.row_count != 0 {
                 return Err(Error::InvalidData);
             }
-            (row_data.len(), row_data.len())
+            row_data.len()
         } else {
             if !matches!(index_width, 1 | 2 | 4) || header.var_column_count == 0 {
                 return Err(Error::InvalidData);
@@ -390,16 +284,14 @@ impl<'a> Block<'a> {
             if previous != index_offset {
                 return Err(Error::InvalidData);
             }
-            (index_offset, index_offset)
+            index_offset
         };
         let block = Self {
             decode_limit: usize::MAX,
-            bytes,
             header,
-            columns: Cow::Owned(columns),
+            columns,
             meta,
             row_data,
-            row_content_len,
             row_index_offset,
         };
         block.validate_columns()?;
@@ -418,15 +310,7 @@ impl<'a> Block<'a> {
         self.header.rowkey_column_count
     }
 
-    pub(crate) fn column_obj_type(&self, column: usize) -> Result<u8> {
-        self.columns
-            .get(column)
-            .map(|header| header.obj_type)
-            .ok_or(Error::InvalidArgument)
-    }
-
     pub fn copied_input_bytes(&self) -> usize {
-        let _ = self.bytes;
         0
     }
 
@@ -952,7 +836,7 @@ impl<'a> Block<'a> {
         }
         let width = self.header.row_index_byte();
         if width == 0 {
-            let row_size = self.row_content_len / self.header.row_count;
+            let row_size = self.row_data.len() / self.header.row_count;
             let start = row_id.checked_mul(row_size).ok_or(Error::SizeOverflow)?;
             return Ok(RowRef {
                 id: row_id,

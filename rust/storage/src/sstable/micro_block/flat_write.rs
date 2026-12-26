@@ -137,11 +137,6 @@ impl FlatWriter {
         *self.row_offsets.last().unwrap() as usize
     }
 
-    pub(crate) fn empty_block_size(column_count: usize, need_column_checksums: bool) -> Result<usize> {
-        let header_size = record_header_size(column_count, need_column_checksums)?;
-        block_size(header_size, 0, 0, 0)
-    }
-
     pub fn original_size(&self) -> Result<usize> {
         if 0 == self.row_count() {
             Ok(0)
