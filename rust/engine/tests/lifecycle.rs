@@ -2943,3 +2943,32 @@ fn overwrite_batches_preserve_conflicts_and_release_reservations() {
     let values: Vec<_> = rows.iter().map(|row| row.as_ref().unwrap().value.as_ref()).collect();
     assert_eq!(values, [b"mine".as_slice(), b"new", b"last"]);
 }
+
+#[test]
+fn mixed_batch_repeated_keys_publish_in_input_order_and_release_all_versions() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let initial = test_support::resident_bytes(&db);
+    let tx = begin(&db);
+    write(&db, &tx, id, &[Mutation::put(b"b", b"seed")]);
+    write(&db, &tx, id, &[
+        Mutation::put(b"c", b"first"),
+        Mutation::put(b"b", b"middle"),
+        Mutation::put(b"a", b"new"),
+        Mutation::put(b"c", b"last"),
+        Mutation::put(b"b", b"final"),
+    ]);
+    db.commit(&tx).unwrap();
+    for flushed in [false, true] {
+        if flushed {
+            flush(&db, id);
+            assert_eq!(test_support::resident_bytes(&db), initial);
+        }
+        let snapshot = db.snapshot(None).unwrap();
+        let reader = db.read(id, &snapshot, None).unwrap();
+        let rows = reader.get_many(&[b"a", b"b", b"c"]).unwrap();
+        let values: Vec<_> = rows.iter().map(|row| row.as_ref().unwrap().value.as_ref()).collect();
+        assert_eq!(values, [b"new".as_slice(), b"final", b"last"]);
+    }
+}
