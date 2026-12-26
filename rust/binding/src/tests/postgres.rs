@@ -890,3 +890,91 @@ fn ordered_array_aggregate_uses_the_element_type_and_preserves_sort_direction() 
         assert!(matches!(key.expression, Expr::SignedInteger { value: 2, .. }));
     }).unwrap();
 }
+
+#[test]
+fn cast_targets_preserve_typmods_across_sql_input_paths() {
+    let catalog = Catalog::default();
+    let number = SqlType::numeric(9, -2).unwrap();
+    let varchar = Oid::VARCHAR.declared(8).unwrap();
+    for (spelling, oid, typmod) in [
+        ("numeric(9,-2)", Oid::NUMERIC, number.typmod()),
+        ("numeric(9,-2)[]", Oid::NUMERIC_ARRAY, number.typmod()),
+        ("character varying(8)", Oid::VARCHAR, varchar.typmod()),
+        ("bit", Oid::BIT, 1),
+        ("pg_catalog.bit", Oid::BIT, -1),
+        (r#""bit""#, Oid::BIT, -1),
+        ("char", Oid::BPCHAR, 5),
+        (r#""char""#, Oid::CHAR, -1),
+    ] {
+        assert_eq!(
+            input_type(&catalog, spelling).unwrap(),
+            (oid, typmod),
+            "{spelling}"
+        );
+    }
+    assert_eq!(
+        declarations("SELECT NULL::numeric(9,-2), NULL::varchar(8)").unwrap(),
+        [number.clone(), varchar.clone()],
+    );
+    let array = declarations("SELECT ARRAY[]::numeric(9,-2)[]").unwrap();
+    assert_eq!(array[0].oid(), Oid::NUMERIC_ARRAY);
+    assert_eq!(array[0].typmod(), number.typmod());
+    assert_eq!(
+        declarations(
+            "SELECT n, v FROM json_to_record('{}'::json) AS x(n numeric(9,-2), v varchar(8))"
+        )
+        .unwrap(),
+        [number, varchar],
+    );
+}
+
+#[test]
+fn cast_target_errors_keep_sqlstate_and_source_position() {
+    let catalog = Catalog::default();
+    for (ty, message) in [
+        ("varchar(0)", "length for type varchar must be at least 1"),
+        (
+            "numeric(1001)",
+            "NUMERIC precision 1001 must be between 1 and 1000",
+        ),
+        (
+            "numeric(3,-1001)",
+            "NUMERIC scale -1001 must be between -1000 and 1000",
+        ),
+    ] {
+        let input = input_type(&catalog, ty).unwrap_err();
+        let cast = declarations(&format!("SELECT NULL::{ty}")).unwrap_err();
+        for failure in [&input, &cast] {
+            let report = diagnostic(failure);
+            assert_eq!(report.state, SqlState::INVALID_PARAMETER_VALUE);
+            assert_eq!(report.message, message);
+        }
+        assert_eq!(
+            cast.downcast_ref::<sql_error::LocatedDiagnostic>()
+                .unwrap()
+                .offset,
+            "SELECT NULL::".len()
+        );
+    }
+}
+
+#[test]
+fn cast_literal_validation_is_selective_and_preserves_the_literal_offset() {
+    for (raw, ty) in [("bad", "int4"), ("{1,}", "int4[]")] {
+        let sql = format!("SELECT '{raw}'::{ty}");
+        let error = declarations(&sql).unwrap_err();
+        let located = error
+            .downcast_ref::<sql_error::LocatedDiagnostic>()
+            .unwrap();
+        assert_eq!(
+            located.diagnostic.state,
+            SqlState::INVALID_TEXT_REPRESENTATION
+        );
+        assert_eq!(located.offset, "SELECT ".len());
+    }
+    // Array element conversion and date parsing without a session are deferred.
+    assert_eq!(
+        declarations("SELECT '{bad}'::int4[], 'bad'::date").unwrap(),
+        [Oid::INT4_ARRAY.sql_type(), Oid::DATE.sql_type()],
+    );
+}
