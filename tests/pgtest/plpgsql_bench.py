@@ -41,6 +41,64 @@ ROW_FUNCTIONS = {
     "rowif": ("int", "BEGIN IF v>0 THEN RETURN v+1; END IF; RETURN 0; END"),
 }
 
+# Keep the six primary cases at the same scale as the executor baseline.
+EXECUTOR_CASES = [
+    ("sum", 100000), ("scalar", 1000000), ("multiply", 100000), ("branch", 40000),
+    ("sql", 12000), ("row", 4000),
+    ("scan", 4096), ("point", 100), ("nonkey", 10), ("nested", 100), ("recover", 10),
+]
+
+
+def prepare_executor(run, prefix):
+    run(f"""
+CREATE TABLE {prefix}_input(k int PRIMARY KEY, a int, b int);
+INSERT INTO {prefix}_input
+SELECT i, i, CASE WHEN i%11=0 THEN NULL ELSE i+3 END FROM generate_series(1,4096) t(i);
+PREPARE {prefix}_scan(int) AS
+    SELECT sum(a+b) FROM {prefix}_input WHERE a > $1;
+""")
+    for name, column in (("point", "k"), ("nonkey", "a")):
+        run(f"""CREATE FUNCTION {prefix}_{name}(n int) RETURNS bigint LANGUAGE plpgsql AS $$
+        DECLARE v int; s bigint := 0;
+        BEGIN
+          FOR i IN 1..n LOOP
+            SELECT a+b INTO v FROM {prefix}_input WHERE {column}=i;
+            s := s + coalesce(v, 0);
+          END LOOP;
+          RETURN s;
+        END $$;""")
+    run(f"""
+CREATE FUNCTION {prefix}_nested(n int) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE s bigint := 0;
+BEGIN
+    FOR i IN 1..n LOOP s := s + {prefix}_inc(i); END LOOP;
+    RETURN s;
+END $$;
+CREATE FUNCTION {prefix}_recover(n int) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE s bigint := 0;
+BEGIN
+    FOR i IN 1..n LOOP
+      BEGIN
+        s := s + 1/(i-i);
+      EXCEPTION WHEN division_by_zero THEN
+        s := s + i;
+      END;
+    END LOOP;
+    RETURN s;
+END $$;
+""")
+
+
+def cleanup_executor(run, prefix):
+    run(f"DEALLOCATE {prefix}_scan;")
+    for name in ("point", "nonkey", "nested", "recover"):
+        run(f"DROP FUNCTION {prefix}_{name}(int);")
+    run(f"DROP TABLE {prefix}_input;")
+
+
+def input_sum(first, last):
+    return sum(2 * i + 3 for i in range(first, last + 1) if i % 11)
+
 
 @contextmanager
 def connect(service):
@@ -117,6 +175,15 @@ def measure(run, prefix, case):
     elif kind in LOOPS:
         sql = f"SELECT {prefix}_{kind}({n});"
         expected = LOOPS[kind][1](n)
+    elif kind == "scan":
+        sql = f"EXECUTE {prefix}_scan({n // 2});"
+        expected = input_sum(n // 2 + 1, n)
+    elif kind in ("point", "nonkey", "nested", "recover"):
+        sql = f"SELECT {prefix}_{kind}({n});"
+        if kind in ("point", "nonkey"):
+            expected = input_sum(1, n)
+        else:
+            expected = n * (n + (3 if kind == "nested" else 1)) // 2
     else:
         name = "inc" if kind == "row" else kind
         expr = "i+1" if kind == "sql" else f"{prefix}_{name}(i)"
@@ -145,6 +212,9 @@ def compare(clients, cases, rounds, seed):
         for key, run in clients.items():
             prepare(run, prefix, functions)
             fixtures.callback(cleanup, run, prefix, functions)
+            if any(name == "scan" for name, _ in cases):
+                prepare_executor(run, prefix)
+                fixtures.callback(cleanup_executor, run, prefix)
         for trial in range(-1, rounds):
             for case in rng.sample(cases, len(cases)):
                 order = rng.sample(list(clients), len(clients))
@@ -171,6 +241,7 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=703)
     parser.add_argument("--loops", type=int, nargs="+", default=[0, 1000, 10000, 100000])
     parser.add_argument("--controls", action="store_true", help="include copy, row calls and plain SQL")
+    parser.add_argument("--executor", action="store_true", help="include common SQL and PL cases, table reads and recovery")
     parser.add_argument("--expressions", action="store_true", help="include pure loops, conditions, casts and row calls with locals")
     args = parser.parse_args()
     if args.rounds < 1 or len(set(args.services)) != len(args.services):
@@ -185,6 +256,8 @@ if __name__ == "__main__":
         cases.extend((name, 100000 if name == "multiply" else 10000)
                      for name in LOOPS if name != "scalar")
         cases.extend((name, 1000) for name in ROW_FUNCTIONS)
+    if args.executor:
+        cases.extend(case for case in EXECUTOR_CASES if case not in cases)
     with ExitStack() as stack:
         compare({key: stack.enter_context(connect(key)) for key in args.services},
                 cases, args.rounds, args.seed)

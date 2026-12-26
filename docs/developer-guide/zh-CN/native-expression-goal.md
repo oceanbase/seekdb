@@ -2,7 +2,7 @@
 
 > /goal 对照 PostgreSQL 19，在 SeekDB 的 Rust SQL 内核中统一普通 SQL 与过程语言的表达式编译和求值。所有现有标量表达式都由同一套执行机制处理。迁移生产调用方，删除重复的树求值器，保持 SQL 语义、错误和资源隔离，并用同机 Release 端到端对照验证性能追平或超过 PG。
 
-**当前进度为 P0 待开始。** 实施暂停，起点是 `c7d64e3b5c`。每完成一个阶段，更新进度并附上提交、验证结果和未覆盖项。此前的[复用方案](native-expression-reuse.md)和[阶段数据](native-expression-parameters.md)保留为历史记录。
+**当前进度为 P0 基线采集。** 起点是 `c7d64e3b5c`。每完成一个阶段，更新进度并附上提交、验证结果和未覆盖项。此前的[复用方案](native-expression-reuse.md)和[阶段数据](native-expression-parameters.md)保留为历史记录。
 
 ## 最终形态
 
@@ -75,10 +75,10 @@
 
 ```sh
 python3 tests/pgtest/plpgsql_bench.py pg19 baseline candidate \
-  --loops 0 1000 100000 1000000 --rounds 17 --seed 27909 --controls --expressions
+  --loops 0 1000 100000 1000000 --rounds 17 --seed 27909 --controls --expressions --executor
 ```
 
-现有脚本的分支和逐行用例使用固定规模。P0 补齐表中规模以及表扫描投影过滤、复杂条件、重复子表达式、短路、类型转换、SPI 主键读与非主键读、嵌套和异常恢复的可复现对照。零轮 CALL 用于观察固定开销，不能从完整 CALL 验收值中扣除。
+`--executor` 补齐表中规模和真实表扫描、SPI 主键读与非主键读、嵌套调用、异常恢复。`--expressions` 覆盖复杂条件、重复子表达式、短路和类型转换。零轮 CALL 用于观察固定开销，不能从完整 CALL 验收值中扣除。
 
 ## 范围
 
