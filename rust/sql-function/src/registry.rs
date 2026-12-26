@@ -47,10 +47,12 @@ macro_rules! emit_registry {
         Some(Entry::Conversion)
     };
     (@entry scalar($handler:ident)) => {
-        Some(Entry::Scalar(ScalarFunction::General(builtins::$handler)))
+        Some(Entry::Scalar(ScalarFunction::general(builtins::$handler)))
     };
     (@entry binary($handler:ident)) => {
-        Some(Entry::Scalar(ScalarFunction::Binary(builtins::$handler)))
+        Some(Entry::Scalar(ScalarFunction::binary(|info, left, right, _| {
+            info.call_binary(builtins::$handler, left, right)
+        })))
     };
     (@entry integer_transition($handler:ident)) => {
         Some(Entry::IntegerTransition(aggregate::$handler))
@@ -103,8 +105,8 @@ impl FunctionRegistry {
         // once per call site, keeping only the typed handler in the table.
         let function: ScalarFunction = match ENTRIES[i] {
             Some(Entry::Scalar(function)) => function,
-            Some(Entry::Conversion) => ScalarFunction::General(builtins::conversion(description)),
-            Some(Entry::IntegerTransition(_)) => ScalarFunction::General(builtins::integer_step),
+            Some(Entry::Conversion) => ScalarFunction::general(builtins::conversion(description)),
+            Some(Entry::IntegerTransition(_)) => ScalarFunction::general(builtins::integer_step),
             _ => return Err(PrepareError::NoScalarEntry(oid)),
         };
         Ok(ScalarEntry {

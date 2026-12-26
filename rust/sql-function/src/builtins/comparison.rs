@@ -101,6 +101,7 @@ macro_rules! comparisons {
             pub(crate) fn $name(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
                 compare(call, Comparison::$operation)
             }
+            #[inline(always)]
             pub(crate) fn $integer(
                 info: &crate::FunctionInfo,
                 a: &ScalarValue,

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{FunctionCall, FunctionError};
+use crate::{FunctionCall, FunctionError, ScalarFunction};
 use sql_types::{postgres::routines::NullBehavior, Oid, SqlType};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
@@ -32,16 +32,6 @@ pub struct CallDescription {
 }
 
 pub(crate) type ScalarHandler = fn(&FunctionCall<'_>) -> Result<ScalarValue, FunctionError>;
-pub(crate) type BinaryHandler =
-    fn(&FunctionInfo, &ScalarValue, &ScalarValue) -> Result<ScalarValue, FunctionError>;
-
-/// The catalog selects the calling convention. A binary handler can
-/// borrow operands in separate slots and needs no execution services.
-#[derive(Clone, Copy)]
-pub(crate) enum ScalarFunction {
-    General(ScalarHandler),
-    Binary(BinaryHandler),
-}
 
 // A call site has one fixed implementation, so LIKE and regular expressions
 // can use the same single-entry cache without embedding either engine in every call.

@@ -53,7 +53,7 @@ impl ScalarEntry {
     fn validate_layout(&self, description: &CallDescription) -> Result<(), PrepareError> {
         let signature = &self.signature;
         let arguments = &description.argument_types;
-        if matches!(self.function, crate::ScalarFunction::Binary(_))
+        if self.function.requires_pair()
             && (arguments.len() != 2 || description.variadic_array)
         {
             return Err(PrepareError::ArgumentCount);

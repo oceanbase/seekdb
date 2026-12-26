@@ -119,6 +119,7 @@ fn floating(
 
 macro_rules! arithmetic_functions {
     (@integer $name:ident, $operation:ident, $width:ident) => {
+        #[inline(always)]
         pub(crate) fn $name(
             _: &crate::FunctionInfo,
             left: &ScalarValue,

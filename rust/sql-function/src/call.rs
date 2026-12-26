@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::info::{BinaryHandler, ScalarFunction, ScalarHandler};
+use crate::info::ScalarHandler;
 use crate::{FunctionContext, FunctionError, FunctionInfo};
 use charset::{EncodingError, TextCollation};
 use sql_types::{postgres::routines::NullBehavior, Oid, SqlType};
@@ -28,6 +28,39 @@ pub(crate) struct FunctionCall<'call> {
     context: &'call FunctionContext<'call>,
 }
 
+type BinaryHandler =
+    fn(&FunctionInfo, &ScalarValue, &ScalarValue) -> Result<ScalarValue, FunctionError>;
+
+type PairHandler = fn(
+    &FunctionInfo,
+    &ScalarValue,
+    &ScalarValue,
+    &FunctionContext<'_>,
+) -> Result<ScalarValue, FunctionError>;
+
+/// Resolve the two-argument calling convention at registration. A general
+/// function borrows a slice and needs an adapter for separate operands.
+/// A binary function accepts just a pair, including from the slice API.
+#[derive(Clone, Copy)]
+pub(crate) struct ScalarFunction {
+    general: Option<ScalarHandler>,
+    pair: PairHandler,
+}
+
+impl ScalarFunction {
+    pub(crate) const fn general(entry: ScalarHandler) -> Self {
+        Self { general: Some(entry), pair: FunctionInfo::invoke_general_pair }
+    }
+
+    pub(crate) const fn binary(pair: PairHandler) -> Self {
+        Self { general: None, pair }
+    }
+
+    pub(crate) fn requires_pair(self) -> bool {
+        self.general.is_none()
+    }
+}
+
 impl FunctionInfo {
     #[inline]
     pub fn invoke(
@@ -35,16 +68,13 @@ impl FunctionInfo {
         arguments: &[ScalarValue],
         context: &FunctionContext<'_>,
     ) -> Result<ScalarValue, FunctionError> {
-        let entry = match self.entry {
-            ScalarFunction::Binary(handler) => {
-                let [left, right] = arguments else {
-                    return Err(FunctionError::InvalidProgram);
-                };
-                return self.call_binary(handler, left, right);
-            }
-            ScalarFunction::General(handler) => handler,
-        };
-        self.invoke_general(entry, arguments, context)
+        if let Some(entry) = self.entry.general {
+            self.invoke_general(entry, arguments, context)
+        } else if let [left, right] = arguments {
+            self.invoke_binary(left, right, context)
+        } else {
+            Err(FunctionError::InvalidProgram)
+        }
     }
 
     fn invoke_general(
@@ -78,14 +108,23 @@ impl FunctionInfo {
         right: &ScalarValue,
         context: &FunctionContext<'_>,
     ) -> Result<ScalarValue, FunctionError> {
-        match self.entry {
-            ScalarFunction::Binary(handler) => self.call_binary(handler, left, right),
-            ScalarFunction::General(entry) => self.invoke_general(entry, &[left.clone(), right.clone()], context),
-        }
+        (self.entry.pair)(self, left, right, context)
     }
 
-    #[inline]
-    fn call_binary(
+    fn invoke_general_pair(
+        &self,
+        left: &ScalarValue,
+        right: &ScalarValue,
+        context: &FunctionContext<'_>,
+    ) -> Result<ScalarValue, FunctionError> {
+        let entry = self.entry.general.ok_or(FunctionError::InvalidProgram)?;
+        self.invoke_general(entry, &[left.clone(), right.clone()], context)
+    }
+
+    // The registry supplies the implementation at compile time. Both
+    // ways of invoking a binary function share this strictness check.
+    #[inline(always)]
+    pub(crate) fn call_binary(
         &self,
         handler: BinaryHandler,
         left: &ScalarValue,

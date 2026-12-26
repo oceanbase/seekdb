@@ -25,8 +25,7 @@ mod registry;
 pub mod resolve;
 mod set;
 
-use call::FunctionCall;
-use info::ScalarFunction;
+use call::{FunctionCall, ScalarFunction};
 use registry::FunctionRegistry;
 
 pub use builtins::cast::{bytea_output, literal_output};
