@@ -88,14 +88,15 @@ impl Handler {
             }
         }
         let program = Arc::new(compile(call.types, def)?);
-        // Only scalar declarations enter the cache. A matching entry has
-        // already passed these checks for the exact argument and result types.
+        // A void result has no output layout to resolve. Other pseudo-types
+        // can depend on the actual call. Keep the same input and local type
+        // checks for procedures as for scalar functions.
         let scalar = |ty: &SqlType| {
             ty.builtin().and_then(Oid::as_builtin).is_some_and(|oid| !oid.pseudo())
         };
         if cacheable
             && program.type_names.is_some()
-            && scalar(def.result)
+            && (def.result.builtin() == Some(Oid::VOID) || scalar(def.result))
             && def.args.iter().all(scalar)
         {
             let mut programs = self.programs.lock().unwrap();
