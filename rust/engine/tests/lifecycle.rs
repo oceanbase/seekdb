@@ -28,12 +28,10 @@ use std::{
     time::{Duration, Instant},
 };
 use engine::{
-    DirectoryDurability, SegmentSize, StorageDirectory, DatabaseStore, StorageOptions,
-    METADATA_TABLET,
+    test_support, DatabaseStore, Isolation, Mutation, ScanRange, Snapshot, StorageDirectory, TabletId,
+    Transaction, METADATA_TABLET,
 };
-use engine::TableLayout;
 use tempfile::tempdir;
-use engine::{test_support, Isolation, Mutation, ScanRange, Snapshot, TabletId, Transaction};
 
 fn open(root: &Path, create: bool) -> DatabaseStore {
     try_open(root, create).unwrap()
@@ -47,24 +45,7 @@ fn try_open(root: &Path, create: bool) -> Result<DatabaseStore, engine::Error> {
         KVStore::open_existing(root.join("kv"))
     }
     .map_err(kv_api::Error::from)?;
-    open_with_metadata(dir, kv_api::Store::new(metadata))
-}
-
-fn open_with_metadata(
-    dir: StorageDirectory,
-    metadata: kv_api::Store,
-) -> Result<DatabaseStore, engine::Error> {
-    let options = StorageOptions {
-        wal_segment_size: SegmentSize::Standard,
-        table_layout: TableLayout::default().with_root(METADATA_TABLET, None),
-        directory_durability: DirectoryDurability::Required,
-    };
-    DatabaseStore::open_directory(
-        dir,
-        options,
-        metadata,
-        &mut Default::default(),
-    )
+    DatabaseStore::open_rows(dir, kv_api::Store::new(metadata))
 }
 
 fn begin(db: &DatabaseStore) -> Transaction {
@@ -585,7 +566,7 @@ fn a_failed_manifest_publication_keeps_the_original_pending_run() {
 fn history_resolves_across_runs_without_flushing_new_writes() {
     for sweep in [false, true] {
         let dir = tempdir().unwrap();
-        let db = open(dir.path(), true);
+        let mut db = open(dir.path(), true);
         let id = create(&db);
         test_support::set_memory_budget(&db, 0);
         let old = db.snapshot(None).unwrap();
@@ -598,10 +579,15 @@ fn history_resolves_across_runs_without_flushing_new_writes() {
         let through = test_support::flush_coverage(&db, id).unwrap();
         let commit = db.commit(&tx).unwrap();
         assert!(commit > through);
-        let committed = db.snapshot(None).unwrap();
+        // Retain both views in the WAL so recovery can reopen them after each rewrite.
+        let before = NonZeroU64::MIN;
+        let after = NonZeroU64::new(2).unwrap();
         let later = begin(&db);
+        test_support::hold_snapshot(&db, &later, before, old.version());
+        test_support::hold_snapshot(&db, &later, after, commit);
         write(&db, &later, id, &[Mutation::put(b"z", b"resident")]);
         db.commit(&later).unwrap();
+        drop(old);
 
         let check = |db: &DatabaseStore, snapshot: &Snapshot, has_later: bool| {
             assert_eq!(read(db, id, snapshot).unwrap(), b"winner");
@@ -621,21 +607,27 @@ fn history_resolves_across_runs_without_flushing_new_writes() {
                 assert!(rows.next().is_none());
             }
         };
+        let check_views = |db: &DatabaseStore| {
+            let old = test_support::held_snapshot(db, before).unwrap();
+            let committed = test_support::held_snapshot(db, after).unwrap();
+            assert_eq!(test_support::flush_coverage(db, id), Some(through));
+            assert_eq!(read(db, id, &old), None);
+            check(db, &committed, false);
+            check(db, &db.snapshot(None).unwrap(), true);
+        };
         // Two individual rewrites exercise mixed Pending/Resolved reads.
         for _ in 0..if sweep { 1 } else { 2 } {
             test_support::plan_merge(&db, id, sweep).expect("unfinished decision")();
-            assert_eq!(test_support::flush_coverage(&db, id), Some(through));
-            assert_eq!(read(&db, id, &old), None);
-            check(&db, &committed, false);
-            let copy = tempdir().unwrap();
-            let metadata = kv_api::Store::new(KVStore::open(copy.path().join("kv")).unwrap());
-            let image = test_support::image_read(&db, id, copy.path(), metadata, &committed);
-            let values = image.get_many(&[b"k"]).unwrap();
-            assert_eq!(values[0].as_ref().unwrap().value.as_ref(), b"winner");
-            check(&db, &db.snapshot(None).unwrap(), true);
+            check_views(&db);
+            drop(db);
+            db = open(dir.path(), false);
+            check_views(&db);
         }
         assert!(test_support::plan_merge(&db, id, false).is_none());
-        drop((old, committed));
+        let release = begin(&db);
+        test_support::release_snapshot(&db, &release, before);
+        test_support::release_snapshot(&db, &release, after);
+        db.commit(&release).unwrap();
         test_support::compact_history(&db, id);
         drop(db);
         let db = open(dir.path(), false);
@@ -1386,7 +1378,7 @@ fn private_tablet_reads_and_inserts_do_not_reopen_metadata() {
         store: kv_api::Store::new(KVStore::open(dir.path().join("kv")).unwrap()),
         snapshots: snapshots.clone(),
     };
-    let db = open_with_metadata(
+    let db = DatabaseStore::open_rows(
         StorageDirectory::open(dir.path(), true).unwrap(),
         kv_api::Store::new(metadata),
     ).unwrap();
@@ -1977,7 +1969,7 @@ fn cached_hidden_ids_need_no_kv_reads_or_writes_even_across_block_boundaries() {
         store: kv_api::Store::new(KVStore::open(dir.path().join("kv")).unwrap()),
         snapshots: snapshots.clone(),
     };
-    let db = open_with_metadata(
+    let db = DatabaseStore::open_rows(
         StorageDirectory::open(dir.path(), true).unwrap(),
         kv_api::Store::new(metadata),
     ).unwrap();
@@ -2063,7 +2055,7 @@ fn database_counters_are_isolated_and_cached_reservations_are_memory_only() {
         store: kv_api::Store::new(KVStore::open(root.path().join("kv")).unwrap()),
         snapshots: snapshots.clone(),
     };
-    let main = open_with_metadata(
+    let main = DatabaseStore::open_rows(
         StorageDirectory::open(root.path(), true).unwrap(),
         kv_api::Store::new(metadata),
     ).unwrap();

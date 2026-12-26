@@ -16,11 +16,10 @@
 //! Keep the live transaction engine and tablet store private even in tests.
 
 use std::num::{NonZeroU64, NonZeroUsize};
-use std::path::Path;
 use std::time::Instant;
 use transaction::{SnapshotId, SnapshotPoint};
 
-use crate::{kv, Snapshot, StorageEngine, TabletId, TabletStore, Transaction};
+use crate::{Snapshot, StorageEngine, TabletId, Transaction};
 
 pub fn flush(db: &StorageEngine, id: TabletId, eviction: Option<NonZeroUsize>) -> usize {
     let evict = flush_before_eviction(db, id);
@@ -132,19 +131,6 @@ pub fn delay_wal_application(db: &StorageEngine) -> impl FnOnce() {
     };
     let receipt = db.stream.submit_for_apply(marker.payload, 0).unwrap().wait().unwrap();
     move || receipt.mark_applied().unwrap()
-}
-
-/// Read back an installed image using the same transaction snapshot as its source.
-pub fn image_read(
-    db: &StorageEngine, tablet: TabletId, destination: &Path, metadata: kv::Store, snapshot: &Snapshot,
-) -> crate::TabletRead {
-    let store = TabletStore::open_with_store(destination, metadata).unwrap();
-    let root = db.tablets.pin(tablet).unwrap();
-    let (scn, lsn) = wal_position(db);
-    let mut bytes = Vec::new();
-    root.write_image(&mut bytes, scn, lsn).unwrap();
-    store.read_image(&root, scn, bytes.as_slice()).unwrap();
-    store.pin_read(tablet, &snapshot.view).unwrap()
 }
 
 /// Keep a multi-key mutation in a single batch for backfill and merge tests.

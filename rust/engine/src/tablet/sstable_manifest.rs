@@ -272,7 +272,7 @@ impl Store {
         let _publish = self.publication()?;
         let snapshot = Arc::new(self.metadata.snapshot()?);
         let view = self.load(tablet, &snapshot)?.ok_or(super::Error::UnregisteredTablet(tablet))?;
-        Ok(PhysicalTablet { view, snapshot })
+        Ok(PhysicalTablet { view, _snapshot: snapshot })
     }
 
     // Only publications overlapping the replay suffix can suppress redo.
@@ -326,7 +326,7 @@ impl Store {
         let mut result = Vec::with_capacity(ids.len());
         for group in ids.chunks(256) {
             for view in self.batch(&snapshot,group)? {
-                result.push(PhysicalTablet { view: view.ok_or(Error::Corrupt)?, snapshot: snapshot.clone() });
+                result.push(PhysicalTablet { view: view.ok_or(Error::Corrupt)?, _snapshot: snapshot.clone() });
             }
         }
         Ok(result)
@@ -404,17 +404,8 @@ impl Store {
         self.publish_group([change])
     }
 
-    pub(crate) fn publish_group(&self, updates: impl IntoIterator<Item = Change>) -> Result<()> {
-        self.publish_with(updates, |_| Ok(()))
-    }
-
     /// The publication mutex protects both generation checks and installation.
-    /// Extra records (e.g. restored column sums) share the same durable commit.
-    pub(crate) fn publish_with(
-        &self,
-        updates: impl IntoIterator<Item = Change>,
-        extra: impl FnOnce(&mut crate::kv::Transaction<'_>) -> crate::kv::Result<()>,
-    ) -> Result<()> {
+    pub(crate) fn publish_group(&self, updates: impl IntoIterator<Item = Change>) -> Result<()> {
         let mut publish = self.publication()?;
         let mut txn = self.metadata.begin()?;
         let mut delta = Delta::default();
@@ -428,7 +419,6 @@ impl Store {
             }
             update.stage(self, &mut txn, &mut delta, &mut changes)?;
         }
-        extra(&mut txn)?;
         let dependencies = dependencies::Changes::stage(&self.metadata, &mut txn, &delta)?;
         let install = publish.prepare(&self.data, &mut txn, delta)?;
         self.commit(txn, changes, &mut publish, install, dependencies)

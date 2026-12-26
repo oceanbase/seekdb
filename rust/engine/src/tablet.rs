@@ -22,10 +22,6 @@ mod history;
 pub(crate) use history::HistoryPlan;
 mod space;
 mod metadata;
-#[cfg(feature = "test-support")]
-mod image;
-mod major_sum;
-pub(crate) use major_sum::MajorColumnSum;
 mod pinned_table;
 use pinned_table::PinnedTable;
 mod publication;
@@ -37,8 +33,6 @@ use storage::sstable::{append_pending_identity, decode_key, row_namespace, row_p
 mod sstable_manifest;
 mod checkpoint_records;
 pub(crate) use publication::Backfill;
-#[cfg(feature = "test-support")]
-use publication::TabletRestorePoint;
 
 use std::{
     cmp::Ordering,
@@ -218,7 +212,8 @@ impl InstalledFlush {
 
 /// Pins a consistent view of the physical rows and their coverage.
 pub(crate) struct PhysicalTablet {
-    snapshot: Arc<crate::kv::Snapshot>,
+    // Keep the metadata snapshot pinned for the lifetime of this generation.
+    _snapshot: Arc<crate::kv::Snapshot>,
     view: Arc<TabletView>,
 }
 
@@ -849,12 +844,6 @@ pub struct VisibleRow {
 }
 
 impl TabletStore {
-    #[cfg(feature = "test-support")]
-    /// Open the tablet files using the instance's already-open metadata store.
-    pub fn open_with_store(directory: &Path, store: crate::kv::Store) -> Result<Self, Error> {
-        Self::open_with_layout(directory, store, TableLayout::default(), file_io::DirectoryDurability::Required, &mut Default::default())
-    }
-
     pub(crate) fn open_with_layout(
         directory: &Path,
         store: crate::kv::Store,
@@ -1262,18 +1251,6 @@ impl TabletView {
         } else {
             Ok(())
         }
-    }
-
-    #[cfg(feature = "test-support")]
-    fn versions_at(
-        &self,
-        lower: Bound<&[u8]>,
-        upper: Bound<&[u8]>,
-        through: u64,
-    ) -> Result<impl Iterator<Item = Result<PhysicalRow, Error>> + '_, Error> {
-        Ok(self.disk_rows(self.key_range(lower, upper), false).filter(move |row| {
-            row.as_ref().map_or(true, |row| row.version <= through)
-        }))
     }
 
     fn key_range(&self, lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> crate::kv::Range {

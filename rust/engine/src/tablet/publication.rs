@@ -23,8 +23,8 @@ use transaction::{
 };
 
 use super::{
-    PinnedTable, BackfillAttempt, Error, InstalledFlush, PhysicalRow, PhysicalTablet, TabletView, TabletStore, sstable_manifest::Change,
-    backfill_log, metadata::Key,
+    PinnedTable, BackfillAttempt, Error, InstalledFlush, PhysicalRow, PhysicalTablet, TabletStore, sstable_manifest::Change,
+    backfill_log,
 };
 
 /// Check the SCN interval and WAL position of a publication replacing the pinned root.
@@ -135,17 +135,6 @@ impl Backfill {
     }
 }
 
-/// Coverage and history from the same pinned root as a tablet version stream.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TabletRestorePoint {
-    pub tablet: TabletId,
-    pub coverage: Option<TabletPublication>,
-    pub history_floor: u64,
-    pub backfill: Option<Backfill>,
-    pub attempt: Option<BackfillAttempt>,
-}
-
-
 impl super::TabletView {
     fn pending_delta_base(
         &self,
@@ -181,16 +170,6 @@ impl super::TabletView {
         match self.major_baseline()? {
             Some(version) => Ok(self.read_version_at(key, version)?.and_then(super::visible_row)),
             None => Ok(None),
-        }
-    }
-
-    pub fn restore_point(&self) -> TabletRestorePoint {
-        TabletRestorePoint {
-            tablet: self.tablet,
-            coverage: self.coverage,
-            history_floor: self.history_floor,
-            backfill: self.backfill,
-            attempt: self.attempt,
         }
     }
 }
@@ -420,87 +399,6 @@ impl TabletStore {
         next.coverage = Some(coverage);
         next.backfill = Some(Backfill::Published { source: attempt.source, version: attempt.base_version });
         Ok(Some(Change::Replace(old.view, next)))
-    }
-
-    /// Restore one unregistered tablet from an ordered, complete version stream.
-    /// A transport must surface a missing end marker as an iterator error.
-    /// Failed imports can be retried even after reopening the store.
-    pub fn restore_tablet(
-        &self,
-        point: TabletRestorePoint,
-        rows: impl IntoIterator<Item = Result<PhysicalRow, Error>>,
-    ) -> Result<(), Error> {
-        self.restore_tablet_image(point, 1, None, &[], rows)
-    }
-
-    pub(crate) fn restore_tablet_image(
-        &self,
-        point: TabletRestorePoint,
-        sequence: u64,
-        major_baseline: Option<u64>,
-        major_sums: &[super::MajorColumnSum],
-        rows: impl IntoIterator<Item = Result<PhysicalRow, Error>>,
-    ) -> Result<(), Error> {
-        let tablet = point.tablet;
-        let attempt = point.attempt;
-        let through = point.coverage.map_or(0, |root| root.through);
-        self.restore_tablet_tables(point, sequence, major_baseline, major_sums, || {
-            let mut writer = self.row_writer(tablet)?;
-            let mut previous: Option<(Vec<u8>, u64)> = None;
-            for row in rows {
-                let row = row?;
-                let valid = if let Some(attempt) = attempt {
-                    row.version == attempt.base_version.get() && matches!(&row.data, FrozenTabletData::Value(_))
-                } else {
-                    row.version != 0 && row.version <= through
-                };
-                if !valid || previous.as_ref().is_some_and(|(key, version)| {
-                    key > &row.key || (key == &row.key && *version <= row.version)
-                }) {
-                    return Err(Error::InvalidExport);
-                }
-                if !matches!(row.data, FrozenTabletData::Value(_) | FrozenTabletData::Delete(_)) {
-                    return Err(Error::UnsupportedRow);
-                }
-                writer.append(&row).map_err(Error::sstable)?;
-                previous = Some((row.key, row.version));
-            }
-            Ok(writer.finish().map_err(Error::sstable)?.map(PinnedTable::new).into_iter().collect())
-        })
-    }
-
-    pub(crate) fn restore_tablet_tables(
-        &self,
-        point: TabletRestorePoint,
-        sequence: u64,
-        major_baseline: Option<u64>,
-        major_sums: &[super::MajorColumnSum],
-        materialize: impl FnOnce() -> Result<Vec<PinnedTable>, Error>,
-    ) -> Result<(), Error> {
-        let TabletRestorePoint { tablet, coverage, history_floor, backfill, attempt } = point;
-        let mut view = TabletView {
-            tablet, coverage, history_floor, backfill, attempt, major_baseline, tables: Vec::new(),
-        };
-        if sequence == 0 || view.validate().is_err() {
-            return Err(Error::InvalidExport);
-        }
-        let _guard = self.lock_publisher(tablet)?;
-        // Avoid materializing a restore over an existing or retired tablet.
-        let snapshot = self.store.snapshot()?;
-        if self.tables.logical_only(tablet)? || snapshot.get(&Key::Root.for_tablet(tablet))?.is_some() || snapshot.get(&Key::Retired.for_tablet(tablet))?.is_some() {
-            return Err(Error::StaleRoot);
-        }
-        drop(snapshot);
-        view.tables = materialize()?;
-        self.tables.publish_with([Change::Create(view)], |write| {
-            let key = Key::InitialBound.for_tablet(tablet);
-            if sequence != 1 { write.put(&key, &sequence.to_be_bytes())?; }
-            for sum in major_sums {
-                write.put(&super::major_sum::sum_key(tablet, sum.version), &sum.encode())?;
-            }
-            Ok(())
-        })?;
-        Ok(())
     }
 
     pub(crate) fn lock_publisher(&self, tablet: TabletId) -> Result<MutexGuard<'_, ()>, Error> {
