@@ -1790,9 +1790,18 @@ impl<'a> Block<'a> {
             .try_reserve_exact(cell_count)
             .map_err(|_| Error::SizeOverflow)?;
         let mut decoded = Vec::new();
-        for &row in rows {
-            for &column in columns {
-                cells.push(self.project_cell(row as usize, column as usize, &mut decoded)?);
+        let mut visiting = Vec::new();
+        if !columns.is_empty() {
+            for &row in rows {
+                let source = self.row(row as usize)?;
+                for &column in columns {
+                    cells.push(self.project_cell_with_scratch(
+                        source,
+                        column as usize,
+                        &mut decoded,
+                        &mut visiting,
+                    )?);
+                }
             }
         }
         Ok(Projection {

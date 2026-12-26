@@ -291,7 +291,12 @@ impl<'a> Block<'a> {
         bounds: (std::ops::Bound<&[u8]>, std::ops::Bound<&[u8]>),
     ) -> Result<crate::sstable::Micro<'b>> {
         let (start, end) = self.child_range(position)?;
-        let block = crate::sstable::Micro::open(self.data.get(start..end).ok_or(Error::InvalidData)?, scratch, columns, bounds)?;
+        let block = crate::sstable::Micro::open(
+            self.data.get(start..end).ok_or(Error::InvalidData)?,
+            scratch,
+            columns,
+            super::codec::Selection::Range(bounds),
+        )?;
         let last = block.row_count().checked_sub(1).ok_or(Error::InvalidData)?;
         let first = block.cell(0, 0)?.bytes()?;
         let end = key_cell(&self.index, position)?;

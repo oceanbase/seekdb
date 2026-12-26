@@ -468,7 +468,12 @@ impl RowCursor {
                 Probe::Through(hi)
             };
             if directory::visit(item, lo, probe, |data| {
-                let micro = crate::sstable::Micro::open(data, &mut scratch, columns, bounds)?;
+                let selection = if self.traversal == Traversal::First {
+                    super::codec::Selection::First(lo)
+                } else {
+                    super::codec::Selection::Range(bounds)
+                };
+                let micro = crate::sstable::Micro::open(data, &mut scratch, columns, selection)?;
                 self.collect_rows(table, &micro, columns, &bounds, &owner, &mut rows)
             })? {
                 return Ok(rows);
