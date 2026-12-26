@@ -60,8 +60,17 @@ fn create(db: &DatabaseStore) -> TabletId {
     id
 }
 
-fn write(db: &DatabaseStore, tx: &Transaction, id: TabletId, rows: &[Mutation<'_>]) {
-    test_support::write_batch(db, tx, id.into(), rows);
+fn write_rows<'a>(
+    db: &DatabaseStore,
+    tx: &Transaction,
+    id: TabletId,
+    rows: impl IntoIterator<Item = Mutation<'a>>,
+) {
+    let statement = db.begin_statement(tx).unwrap();
+    for row in rows {
+        db.write_in_statement(tx, &statement, id.into(), row).unwrap();
+    }
+    db.end_statement(tx, &statement, false).unwrap();
 }
 
 fn put(db: &DatabaseStore, id: TabletId, value: &[u8]) -> u64 {
@@ -324,12 +333,9 @@ fn a_late_merge_preserves_newer_writes_deletions_and_old_readers() {
         let key = format!("item-{n:04}").into_bytes();
         original.insert(key.clone(), key.repeat(32));
     }
-    let batch: Vec<_> = original
-        .iter()
-        .map(|(key, value)| Mutation::put(key, value))
-        .collect();
+    let batch = original.iter().map(|(key, value)| Mutation::put(key, value));
     let tx = begin(&db);
-    write(&db, &tx, id, &batch);
+    write_rows(&db, &tx, id, batch);
     db.commit(&tx).unwrap();
     db.checkpoint().unwrap();
     let old = db.snapshot(None).unwrap();
@@ -337,11 +343,11 @@ fn a_late_merge_preserves_newer_writes_deletions_and_old_readers() {
     flush(&db, id);
     let merge = test_support::plan_merge(&db, id, true).unwrap();
     let tx = begin(&db);
-    write(
+    write_rows(
         &db,
         &tx,
         id,
-        &[
+        [
             Mutation::delete_row(b"a", Some(b"a"), b"remove"),
             Mutation::put(b"k", b"later"),
         ],
@@ -410,12 +416,7 @@ fn partial_column_updates_keep_absent_null_and_empty_values_distinct() {
     db.checkpoint().unwrap();
     let old = db.snapshot(None).unwrap();
     let tx = begin(&db);
-    write(
-        &db,
-        &tx,
-        id,
-        &[Mutation::patch_columns(b"k", &delta, &initial)],
-    );
+    db.write(&tx, id, Mutation::patch_columns(b"k", &delta, &initial)).unwrap();
     db.commit(&tx).unwrap();
     let verify = |db: &DatabaseStore| {
         assert_eq!(latest(db, id).unwrap(), expected);
@@ -453,11 +454,11 @@ fn unflushed_column_delta_uses_resolved_predecessor_at_the_same_commit() {
     let delta = encode(&[(2, b"last")]);
     let expected = encode(&[(1, b"keep"), (2, b"last")]);
     let tx = begin(&db);
-    write(&db, &tx, id, &[Mutation::put(b"k", &first)]);
+    db.write(&tx, id, Mutation::put(b"k", &first)).unwrap();
     flush(&db, id);
     db.checkpoint().unwrap();
     let prior = test_support::flush_coverage(&db, id);
-    write(&db, &tx, id, &[Mutation::patch_columns(b"k", &delta, &first)]);
+    db.write(&tx, id, Mutation::patch_columns(b"k", &delta, &first)).unwrap();
     db.commit(&tx).unwrap();
     test_support::plan_merge(&db, id, false).unwrap()();
     assert_eq!(test_support::flush_coverage(&db, id), prior);
@@ -479,8 +480,8 @@ fn merge_plan_keeps_later_decisions_pending_across_reopen() {
         test_support::set_memory_budget(&db, 0);
         let early = begin(&db);
         let late = begin(&db);
-        write(&db, &early, id, &[Mutation::put(b"a", b"early")]);
-        write(&db, &late, id, &[Mutation::put(b"k", b"late")]);
+        db.write(&early, id, Mutation::put(b"a", b"early")).unwrap();
+        db.write(&late, id, Mutation::put(b"k", b"late")).unwrap();
         flush(&db, id);
         db.checkpoint().unwrap();
         let through = test_support::flush_coverage(&db, id);
@@ -545,7 +546,7 @@ fn a_failed_manifest_publication_keeps_the_original_pending_run() {
     let id = create(&db);
     test_support::set_memory_budget(&db, 0);
     let tx = begin(&db);
-    write(&db, &tx, id, &[Mutation::put(b"k", &[42; 96 * 1024])]);
+    db.write(&tx, id, Mutation::put(b"k", &[42; 96 * 1024])).unwrap();
     flush(&db, id);
     db.checkpoint().unwrap();
     db.commit(&tx).unwrap();
@@ -572,7 +573,7 @@ fn history_resolves_across_runs_without_flushing_new_writes() {
         let old = db.snapshot(None).unwrap();
         let tx = begin(&db);
         for value in [b"first".as_slice(), b"winner"] {
-            write(&db, &tx, id, &[Mutation::put(b"k", value)]);
+            db.write(&tx, id, Mutation::put(b"k", value)).unwrap();
             flush(&db, id);
         }
         db.checkpoint().unwrap();
@@ -585,7 +586,7 @@ fn history_resolves_across_runs_without_flushing_new_writes() {
         let later = begin(&db);
         test_support::hold_snapshot(&db, &later, before, old.version());
         test_support::hold_snapshot(&db, &later, after, commit);
-        write(&db, &later, id, &[Mutation::put(b"z", b"resident")]);
+        db.write(&later, id, Mutation::put(b"z", b"resident")).unwrap();
         db.commit(&later).unwrap();
         drop(old);
 
@@ -650,17 +651,17 @@ fn savepoint_and_final_decision_survive_independent_flushes_and_merges() {
         db.checkpoint().unwrap();
         let old = db.snapshot(None).unwrap();
         let tx = begin(&db);
-        write(&db, &tx, id, &[Mutation::put(b"k", b"first")]);
+        db.write(&tx, id, Mutation::put(b"k", b"first")).unwrap();
         flush(&db, id);
         db.savepoint_named(&tx, b"before_discard").unwrap();
-        write(&db, &tx, id, &[Mutation::put(b"k", b"discard")]);
+        db.write(&tx, id, Mutation::put(b"k", b"discard")).unwrap();
         flush(&db, id);
         db.rollback_to_named(&tx, b"before_discard").unwrap();
-        write(&db, &tx, id, &[Mutation::put(b"k", b"winner")]);
+        db.write(&tx, id, Mutation::put(b"k", b"winner")).unwrap();
         flush(&db, id);
         // The highest sequence is undone. It must never win a partial rewrite.
         db.savepoint_named(&tx, b"keep_winner").unwrap();
-        write(&db, &tx, id, &[Mutation::put(b"k", b"discard_last")]);
+        db.write(&tx, id, Mutation::put(b"k", b"discard_last")).unwrap();
         flush(&db, id);
         db.rollback_to_named(&tx, b"keep_winner").unwrap();
         db.checkpoint().unwrap();
@@ -730,7 +731,7 @@ fn cross_tablet_commit_is_atomic_across_crashes_and_repeated_recovery() {
         test_support::set_memory_budget(&db, 0);
         let tx = begin(&db);
         for id in [left, right] {
-            write(&db, &tx, id, &[Mutation::put(b"k", &[42; 4096])]);
+            db.write(&tx, id, Mutation::put(b"k", &[42; 4096])).unwrap();
         }
         flush(&db, left);
         let phase = std::env::var(PHASE).unwrap();
@@ -996,20 +997,21 @@ fn published_pending_versions_keep_conflicts_and_savepoints_without_frozen_index
     let id = create(&db);
     test_support::set_memory_budget(&db, 0);
     let owner = begin(&db);
-    write(&db, &owner, id, &[Mutation::put(b"k", b"keep")]);
+    db.write(&owner, id, Mutation::put(b"k", b"keep")).unwrap();
     flush(&db, id);
     db.savepoint_named(&owner, b"keep").unwrap();
     for n in 1..=5 {
-        write(&db, &owner, id, &[Mutation::put(b"k", &[n; 4096])]);
+        db.write(&owner, id, Mutation::put(b"k", &[n; 4096])).unwrap();
         flush(&db, id);
         assert_eq!(test_support::frozen_count(&db, id), 0);
         assert_eq!(latest(&db, id), None);
     }
     let rival = begin(&db);
     let statement = db.begin_statement(&rival).unwrap();
-    let failure = test_support::write_statement_batch(&db, &rival, &statement, id.into(),
-        &[Mutation::put(b"k", b"conflict")]).unwrap_err();
-    assert!(matches!(failure, engine::TransactionError::Outcome(TxFailure::Conflict)));
+    assert!(matches!(
+        db.write_in_statement(&rival, &statement, id.into(), Mutation::put(b"k", b"conflict")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::Conflict)))
+    ));
     db.end_statement(&rival, &statement, true).unwrap();
     db.abort(&rival).unwrap();
     db.rollback_to_named(&owner, b"keep").unwrap();
@@ -1027,15 +1029,15 @@ fn buffered_writer_spans_physical_cuts_without_advancing_redo_coverage() {
     let db = open(dir.path(), true);
     let id = create(&db);
     let tx = begin(&db);
-    write(&db, &tx, id, &[Mutation::put(b"k", b"buffered")]);
+    db.write(&tx, id, Mutation::put(b"k", b"buffered")).unwrap();
     let other = begin(&db);
-    write(&db, &other, id, &[Mutation::put(b"other", b"durable")]);
+    db.write(&other, id, Mutation::put(b"other", b"durable")).unwrap();
     db.commit(&other).unwrap();
     flush(&db, id);
     assert_eq!(latest(&db, id), None);
     assert_eq!(read(&db, id, &db.snapshot(Some(&tx)).unwrap()).unwrap(), b"buffered");
     db.checkpoint().unwrap();
-    write(&db, &tx, id, &[Mutation::put(b"tail", b"end")]);
+    db.write(&tx, id, Mutation::put(b"tail", b"end")).unwrap();
     db.commit(&tx).unwrap();
     drop(db);
     let db = open(dir.path(), false);
@@ -1081,7 +1083,7 @@ fn a_decision_without_more_tablet_redo_releases_published_identities() {
     test_support::set_memory_budget(&db, 0);
     let baseline = test_support::resident_bytes(&db);
     let tx = begin(&db);
-    write(&db, &tx, id, &[Mutation::put(b"k", b"pending")]);
+    db.write(&tx, id, Mutation::put(b"k", b"pending")).unwrap();
     db.checkpoint().unwrap();
     let covered = test_support::flush_coverage(&db, id).unwrap();
     let old = db.snapshot(None).unwrap();
@@ -1269,9 +1271,9 @@ fn retiring_a_large_tablet_releases_all_resident_versions_after_the_last_reader(
     flush(&db, METADATA_TABLET);
     let before = test_support::resident_bytes(&db);
     let keys: Vec<_> = (0u64..8192).map(u64::to_be_bytes).collect();
-    let rows: Vec<_> = keys.iter().map(|key| Mutation::put(key, b"data")).collect();
+    let rows = keys.iter().map(|key| Mutation::put(key, b"data"));
     let tx = begin(&db);
-    write(&db, &tx, id, &rows);
+    write_rows(&db, &tx, id, rows);
     db.commit(&tx).unwrap();
     let snapshot = db.snapshot(None).unwrap();
     let tx = begin(&db);
@@ -1487,9 +1489,9 @@ fn concurrent_inserts_survive_rotation_and_a_late_decision_without_new_redo() {
     let id = create(&db);
     test_support::set_memory_budget(&db, 0);
     let tx = begin(&db);
-    write(&db, &tx, id, &[Mutation::put(b"k", b"winner")]);
+    db.write(&tx, id, Mutation::put(b"k", b"winner")).unwrap();
     db.savepoint_named(&tx, b"keep").unwrap();
-    write(&db, &tx, id, &[Mutation::put(b"k", b"discard")]);
+    db.write(&tx, id, Mutation::put(b"k", b"discard")).unwrap();
     flush(&db, id);
     let initial = test_support::flush_coverage(&db, id).unwrap();
     let old = db.snapshot(None).unwrap();
@@ -1503,7 +1505,7 @@ fn concurrent_inserts_survive_rotation_and_a_late_decision_without_new_redo() {
             scope.spawn(move || {
                 for key in chunk {
                     let writer = begin(db);
-                    write(db, &writer, id, &[Mutation::put(key, key)]);
+                    db.write(&writer, id, Mutation::put(key, key)).unwrap();
                     db.commit(&writer).unwrap();
                 }
             });
@@ -1557,7 +1559,7 @@ fn publication_behind_a_visible_commit_preserves_the_row_across_recovery() {
         let old = db.snapshot(None).unwrap();
         put(&db, other, b"independent");
         let tx = begin(&db);
-        write(&db, &tx, id, &[Mutation::put(b"k", b"winner")]);
+        db.write(&tx, id, Mutation::put(b"k", b"winner")).unwrap();
 
         let resume = test_support::delay_wal_application(&db);
         let cut = test_support::wal_position(&db).0;
@@ -2127,9 +2129,9 @@ fn block_sample_ranges_cover_a_flushed_interval_once_in_key_order() {
     let id = create(&db);
     let keys: Vec<_> = (0u32..256).map(u32::to_be_bytes).collect();
     let value = [42; 256];
-    let rows: Vec<_> = keys.iter().map(|key| Mutation::put(key, &value)).collect();
+    let rows = keys.iter().map(|key| Mutation::put(key, &value));
     let tx = begin(&db);
-    write(&db, &tx, id, &rows);
+    write_rows(&db, &tx, id, rows);
     db.commit(&tx).unwrap();
     flush(&db, id);
 

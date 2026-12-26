@@ -133,31 +133,6 @@ pub fn delay_wal_application(db: &StorageEngine) -> impl FnOnce() {
     move || receipt.mark_applied().unwrap()
 }
 
-/// Keep a multi-key mutation in a single batch for backfill and merge tests.
-pub fn write_batch(
-    db: &StorageEngine,
-    tx: &Transaction,
-    target: crate::WriteTarget,
-    rows: &[crate::Mutation<'_>],
-) {
-    let statement = db.begin_statement(tx).unwrap();
-    write_statement_batch(db, tx, &statement, target, rows).unwrap();
-    db.end_statement(tx, &statement, false).unwrap();
-}
-
-/// Keep the caller's statement boundary for tests of write admission and rollback.
-pub fn write_statement_batch(
-    db: &StorageEngine,
-    tx: &Transaction,
-    statement: &crate::Statement,
-    target: crate::WriteTarget,
-    rows: &[crate::Mutation<'_>],
-) -> Result<(), crate::TransactionError> {
-    db.engine
-        .write_statement_batch(&tx.0, &statement.0, target, rows)
-        .map_err(crate::TransactionError::classify)
-}
-
 pub fn frozen_count(db: &StorageEngine, id: TabletId) -> usize {
     db.tablets.memory.frozen_count(id)
 }
