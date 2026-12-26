@@ -12,6 +12,13 @@ Extend an existing scenario when its setup already reaches the affected path.
 | Connections and wire protocol | Native server drivers under `tests/recovery/` | `native_server.py`, `postgres_copy.py` |
 | Embedded storage, WAL and transaction APIs | A crate's `tests/` target using real collaborating components | `local/tests/persistence.rs`, `transaction/tests/checkpoint_recovery.rs` |
 
+For a Cargo scenario, identify the production caller, the real component it
+depends on and the result a consumer can observe. Check rejected writes by
+reading the affected rows after retry or recovery. Use existing fault controls
+only to arrange timing or failure. A successful helper call, an internal counter
+or the shape of a syntax tree alone cannot establish the outcome. Keep timing
+loops in Cargo benchmarks.
+
 Run from the repository root with a populated Cargo cache.
 
 ```sh
@@ -25,6 +32,11 @@ The last command checks public examples and compile-time API restrictions.
 For a service change, also run the relevant [pgtest cases](../tools/sqltest/README.md)
 against the rebuilt server. A crate with no integration target can pass
 `cargo test -p <package>` without exercising its behavior.
+
+The Rust pull request workflow also runs the PostgreSQL client against the
+built server. With the packages in `tests/recovery/requirements.txt` installed,
+run `python tests/recovery/native_server.py target/release/seekdb` locally.
+Pass the debug binary or a custom target path when appropriate.
 
 Keep unit tests out of product source. The architecture check rejects
 test-only declarations recognized by RefPact in workspace libraries and

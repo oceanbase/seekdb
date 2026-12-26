@@ -15,6 +15,7 @@ architecture checker and the example extension workspace.
 | Persistence | Share checkpoint and column layout rules, retire unused write paths | Existing bytes, corruption handling, recovery tests |
 | SQL transaction | Replace per-resource name stacks with a session frame | Shadowing, nested procedures, failed writes, repeated rollback and plan invalidation |
 | Optimization | Share scan and projection eligibility and slot interpretation | Partition membership, lateral joins, NULL handling, execution plans |
+| Integration tests | Move literal and configuration checks to real clients, drive frozen reads through transactions and reopen engine history from disk | Protocol diagnostics, settings rejection, snapshot visibility and WAL replay |
 
 ## Where changes belong
 
@@ -79,6 +80,7 @@ observes the changed behavior, including callers across package boundaries.
 | Named scopes, shadowing and deferred constraints | `transaction.savepoint_scopes`, `transaction.deferred_subtransaction`, `concurrency.write_abort_scope`, `ddl.versioned_record_layouts` |
 | Setting units and input diagnostics | `settings.work_mem`, `catalog.input_validation`, `dml.array_literal_input`, `dml.date_input` |
 | Join eligibility and slot coordinates | `dml.partition_lateral_probe`, `dml.lateral_cached_filter`, `dml.lateral_driver_key`, `dml.unique_pairs` |
+| String literals, parameter binding and error positions | `ddl.plpgsql_literals`, `dml.escape_unicode`, `transaction.simple_batch` and `tests/recovery/native_server.py` |
 | Checkpoints, tablet effects and column widths | Cargo targets `checkpoint_recovery`, `transactions`, `lifecycle` and `durability`, plus `recovery.column_compression` and `tests/recovery/allocation_crash.py` |
 
 ## Decision record
@@ -146,6 +148,12 @@ the recovered engine and checks the next exported image. Local records use
 the KV backend to check rollback and ordering after reopening the store.
 Keep each assertion with the entry point that can observe its failure.
 
+The engine lifecycle suite uses the same row-store startup and statement
+interfaces as the service. Its historical views survive merges by retaining
+snapshots in the WAL and reopening the store. This replaces a private image
+round trip with no production reader. Independent checkpoint byte fixtures
+remain necessary because a real reader must accept them.
+
 Share a repeated execution sequence when the controls and visible probes
 agree. For physical writes the caller supplies the mutation and visibility
 probe. One include owns the plan modes, transaction boundaries and rollback.
@@ -153,6 +161,9 @@ The independent expected results stay with their cases.
 
 ## Work queue and decision boundaries
 
+- Keep deterministic scheduling controls for races such as retirement
+  between pinning a root and registering its reader. Retire a control when
+  a production caller can reproduce the same failure and observe the result.
 - Review broad `XX000` expectations against the public error contract before
   narrowing them. Check that concurrent ownership and privilege changes
   verify the resulting access, including the behavior after a failed change.
