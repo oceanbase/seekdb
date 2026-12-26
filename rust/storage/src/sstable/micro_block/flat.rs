@@ -82,7 +82,7 @@ pub struct FlatBlock<'a> {
     layout_validated: bool,
 }
 
-struct FlatRow<'a> {
+pub(in crate::sstable) struct FlatRow<'a> {
     bytes: &'a [u8],
     info: FlatRowInfo,
     cluster_count: usize,
@@ -223,7 +223,7 @@ impl<'a> FlatBlock<'a> {
         Ok(row)
     }
 
-    fn row(&self, row: usize) -> Result<FlatRow<'a>> {
+    pub(in crate::sstable) fn row(&self, row: usize) -> Result<FlatRow<'a>> {
         if self.layout_validated {
             self.open_row::<false>(row)
         } else {
@@ -506,7 +506,7 @@ impl<'a> FlatRow<'a> {
         )
     }
 
-    fn cell(&self, column: usize) -> Result<Cell<'a>> {
+    pub(in crate::sstable) fn cell(&self, column: usize) -> Result<Cell<'a>> {
         if column >= self.info.column_count {
             return Ok(Cell::Nop);
         }

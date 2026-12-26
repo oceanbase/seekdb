@@ -17,8 +17,8 @@
 use compression::{zlib, zstd};
 pub use crate::sstable::micro_block::RowStoreType;
 use crate::sstable::micro_block::{
-    Block, BlockWriter, BorrowedDatum, Cell, ColumnSpec, Error, FlatBlock, Projection, Result,
-    WriterConfig,
+    Block, BlockWriter, BorrowedDatum, Cell, ColumnSpec, Error, FlatBlock, FlatRow, Projection, Result,
+    RowRef, WriterConfig,
 };
 use std::{borrow::Cow, ops::Bound};
 use storage_row::{Layout, StorageType};
@@ -162,26 +162,44 @@ pub(super) enum Selection<'a> {
     Range((Bound<&'a [u8]>, Bound<&'a [u8]>)),
 }
 
-/// Narrow the payload projection before decoding non-key columns. Keep both
-/// physical endpoints for macro-index validation. The row cursor enforces
-/// the exact range for both flat and encoded blocks before emitting rows.
-fn projection_rows(block: &Block<'_>, bounds: (Bound<&[u8]>, Bound<&[u8]>)) -> Result<Vec<u32>> {
-    let count = block.row_count();
-    if count < 4 || matches!(bounds, (Bound::Unbounded, Bound::Unbounded)) {
-        return Ok((0..count as u32).collect());
+/// A scan borrows one physical row at a time. Keep the decoded byte budget
+/// across the whole micro-block, including nested column references.
+#[derive(Default)]
+pub(super) struct Scratch {
+    decoded: Vec<u8>,
+    visiting: Vec<usize>,
+}
+
+impl Scratch {
+    pub(super) fn reset(&mut self) {
+        self.decoded.clear();
+        self.visiting.clear();
     }
-    let first = match bounds.0 {
-        Bound::Included(key) => block.binary_key_bound(key, true, 0)?,
-        Bound::Excluded(key) => block.binary_key_bound(key, false, 0)?,
-        Bound::Unbounded => 0,
-    };
-    let end = match bounds.1 {
-        Bound::Included(key) => block.binary_key_bound(key, false, first)?,
-        Bound::Excluded(key) => block.binary_key_bound(key, true, first)?,
-        Bound::Unbounded => count,
-    };
-    let last = count as u32 - 1;
-    Ok(std::iter::once(0).chain((first as u32).max(1)..(end as u32).min(last)).chain([last]).collect())
+}
+
+pub(super) enum Row<'b, 'a> {
+    Flat(FlatRow<'a>),
+    Encoded(&'b Block<'a>, RowRef<'a>, &'b mut Scratch),
+}
+
+impl Row<'_, '_> {
+    #[inline(always)]
+    pub(super) fn cell(&mut self, column: usize) -> Result<Cell<'_>> {
+        match self {
+            Self::Flat(row) => row.cell(column),
+            Self::Encoded(block, row, scratch) => {
+                let cell = block.project_cell_with_scratch(
+                    *row, column, &mut scratch.decoded, &mut scratch.visiting,
+                )?;
+                cell.resolve(&scratch.decoded)
+            }
+        }
+    }
+}
+
+pub(super) enum Reader<'a> {
+    Flat(FlatBlock<'a>),
+    Encoded(Block<'a>),
 }
 
 /// Keep the encoding tag but normalize compressed children to the plain
@@ -216,13 +234,8 @@ pub(super) fn expand<'a>(bytes: &'a [u8], scratch: &'a mut Vec<u8>) -> Result<&'
     }
 }
 
-impl<'a> Micro<'a> {
-    pub(super) fn open(
-        bytes: &'a [u8],
-        scratch: &'a mut Vec<u8>,
-        selected: Option<&[u32]>,
-        selection: Selection<'_>,
-    ) -> Result<Self> {
+impl<'a> Reader<'a> {
+    pub(super) fn open(bytes: &'a [u8], scratch: &'a mut Vec<u8>) -> Result<Self> {
         let bytes = expand(bytes, scratch)?;
         if !bytes.starts_with(MAGIC) {
             return FlatBlock::new(bytes).map(Self::Flat);
@@ -233,28 +246,75 @@ impl<'a> Micro<'a> {
         }
         let block = Block::new(raw)?.with_decode_limit(MAX_BYTES * 2);
         let width = block.column_count();
-        if width < 3 || width > 128 || block.row_count().saturating_mul(width) > MAX_CELLS {
+        if !(3..=128).contains(&width) || block.row_count().saturating_mul(width) > MAX_CELLS {
             return Err(Error::InvalidData);
         }
-        let columns =
-            selected.map_or_else(|| (0..width as u32).collect::<Vec<_>>(), |ids| ids.to_vec());
-        let data = match selection {
+        Ok(Self::Encoded(block))
+    }
+
+    pub(super) fn row_count(&self) -> usize {
+        match self {
+            Self::Flat(block) => block.row_count(),
+            Self::Encoded(block) => block.row_count(),
+        }
+    }
+
+    pub(super) fn column_count(&self) -> usize {
+        match self {
+            Self::Flat(block) => block.column_count(),
+            Self::Encoded(block) => block.column_count(),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn row<'b>(&'b self, id: usize, scratch: &'b mut Scratch) -> Result<Row<'b, 'a>> {
+        match self {
+            Self::Flat(block) => Ok(Row::Flat(block.row(id)?)),
+            Self::Encoded(block) => Ok(Row::Encoded(block, block.row(id)?, scratch)),
+        }
+    }
+
+    pub(super) fn positions(&self, selection: Selection<'_>) -> Result<std::ops::Range<usize>> {
+        let Self::Encoded(block) = self else {
+            // The cursor applies both exact bounds to flat rows.
+            return Ok(0..self.row_count());
+        };
+        let count = block.row_count();
+        let (lo, hi) = match selection {
             Selection::First(key) => {
                 let row = block.binary_key_bound(key, true, 0)?;
-                if row == block.row_count() {
-                    block.project(&[], &columns)?
-                } else {
-                    block.project(&[row as u32], &columns)?
-                }
+                return Ok(row..(row + 1).min(count));
             }
-            Selection::Range(bounds) => block.project(&projection_rows(&block, bounds)?, &columns)?,
+            Selection::Range(bounds) => bounds,
         };
-        Ok(Self::Encoded {
-            width,
-            columns,
-            data,
-        })
+        let first = match lo {
+            Bound::Included(key) => block.binary_key_bound(key, true, 0)?,
+            Bound::Excluded(key) => block.binary_key_bound(key, false, 0)?,
+            Bound::Unbounded => 0,
+        };
+        let end = match hi {
+            Bound::Included(key) => block.binary_key_bound(key, false, first)?,
+            Bound::Excluded(key) => block.binary_key_bound(key, true, first)?,
+            Bound::Unbounded => count,
+        };
+        Ok(first..end)
     }
+
+    /// Index inspection and physical block reuse require random access.
+    pub(super) fn project(self, selected: Option<&[u32]>) -> Result<Micro<'a>> {
+        let block = match self {
+            Self::Flat(block) => return Ok(Micro::Flat(block)),
+            Self::Encoded(block) => block,
+        };
+        let width = block.column_count();
+        let columns = selected.map_or_else(|| (0..width as u32).collect(), <[u32]>::to_vec);
+        let rows = (0..block.row_count() as u32).collect::<Vec<_>>();
+        let data = block.project(&rows, &columns)?;
+        Ok(Micro::Encoded { width, columns, data })
+    }
+}
+
+impl Micro<'_> {
     pub fn row_count(&self) -> usize {
         match self {
             Self::Flat(b) => b.row_count(),
@@ -288,7 +348,7 @@ mod tests {
     use std::ops::Bound::{Excluded, Included, Unbounded};
 
     #[test]
-    fn encoded_projection_keeps_endpoints_and_only_matching_interior_rows() {
+    fn encoded_scans_decode_only_candidates_and_random_access_keeps_endpoints() {
         let mut config = WriterConfig::new(vec![ColumnSpec::variable(22); 3], 1);
         config.row_store_type = RowStoreType::Encoding;
         let mut writer = BlockWriter::new(config).unwrap();
@@ -303,24 +363,30 @@ mod tests {
         bytes.extend([1, Compression::Off as u8]);
         bytes.extend((raw.len() as u32).to_le_bytes());
         bytes.extend(raw);
-        for (key, expected) in [(0, Some(0)), (7, Some(14)), (31, Some(62)), (32, None)] {
-            let mut scratch = Vec::new();
-            let first = Micro::open(&bytes, &mut scratch, Some(&[0, 2]), Selection::First(&[key])).unwrap();
-            assert_eq!(first.row_count(), usize::from(expected.is_some()));
-            if let Some(payload) = expected {
-                assert_eq!(first.cell(0, 2).unwrap().bytes().unwrap(), [payload]);
-            }
-        }
-        let read = |lo: Bound<&[u8]>, hi: Bound<&[u8]>| {
-            let mut scratch = Vec::new();
-            let micro = Micro::open(&bytes, &mut scratch, Some(&[0, 2]), Selection::Range((lo, hi))).unwrap();
-            (0..micro.row_count()).map(|i| micro.cell(i, 2).unwrap().bytes().unwrap()[0]).collect::<Vec<_>>()
+        let mut buffer = Vec::new();
+        let reader = Reader::open(&bytes, &mut buffer).unwrap();
+        let read = |selection: Selection<'_>| {
+            let mut scratch = Scratch::default();
+            reader.positions(selection).unwrap().map(|id| {
+                let mut row = reader.row(id, &mut scratch).unwrap();
+                let key = row.cell(0).unwrap().bytes().unwrap()[0];
+                let payload = row.cell(2).unwrap().bytes().unwrap()[0];
+                assert_eq!(key, payload / 2);
+                payload
+            }).collect::<Vec<_>>()
         };
-        assert_eq!(read(Included(&[7]), Included(&[7])), [0, 14, 15, 63]);
-        assert_eq!(read(Excluded(&[7]), Excluded(&[9])), [0, 16, 17, 63]);
-        assert_eq!(read(Unbounded, Excluded(&[1])), [0, 1, 63]);
-        assert_eq!(read(Included(&[31]), Unbounded), [0, 62, 63]);
-        assert_eq!(read(Included(&[32]), Unbounded), [0, 63]);
-        assert_eq!(read(Unbounded, Unbounded), (0..64).collect::<Vec<_>>());
+        for (key, expected) in [(0, Some(0)), (7, Some(14)), (31, Some(62)), (32, None)] {
+            assert_eq!(read(Selection::First(&[key])), expected.into_iter().collect::<Vec<_>>());
+        }
+        let range = |lo, hi| read(Selection::Range((lo, hi)));
+        assert_eq!(range(Included(&[7]), Included(&[7])), [14, 15]);
+        assert_eq!(range(Excluded(&[7]), Excluded(&[9])), [16, 17]);
+        assert_eq!(range(Unbounded, Excluded(&[1])), [0, 1]);
+        assert_eq!(range(Included(&[31]), Unbounded), [62, 63]);
+        assert!(range(Included(&[32]), Unbounded).is_empty());
+        assert_eq!(range(Unbounded, Unbounded), (0..64).collect::<Vec<_>>());
+        let projected = reader.project(Some(&[0, 2])).unwrap();
+        assert_eq!(projected.cell(0, 2).unwrap().bytes().unwrap(), [0]);
+        assert_eq!(projected.cell(63, 2).unwrap().bytes().unwrap(), [63]);
     }
 }

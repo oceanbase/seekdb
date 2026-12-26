@@ -127,7 +127,8 @@ pub(crate) enum ProjectionCell<'a> {
 }
 
 impl<'a> ProjectionCell<'a> {
-    pub(super) fn resolve(self, decoded: &'a [u8]) -> Result<Cell<'a>> {
+    #[inline]
+    pub(in crate::sstable) fn resolve(self, decoded: &'a [u8]) -> Result<Cell<'a>> {
         match self {
             Self::Borrowed(cell) => Ok(cell),
             Self::Decoded { offset, length } => Ok(Cell::Bytes(checked_slice(decoded, offset, length)?)),
@@ -1750,6 +1751,7 @@ impl<'a> Block<'a> {
         self.project_cell_with_scratch(self.row(row_id)?, column_id, decoded, &mut Vec::new())
     }
 
+    #[inline]
     pub(crate) fn project_cell_with_scratch(
         &self,
         row: RowRef<'a>,

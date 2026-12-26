@@ -20,6 +20,7 @@ use storage_row::{Encoder, Fields, Layout};
 use micro_block::Error::InvalidData;
 use storage_row::{FrozenRowVersion, FrozenTabletData};
 
+use super::codec::{Reader, Scratch, Selection};
 use super::{Result, Sstable, Writer, append_index, index_writer};
 use crate::sstable::{PhysicalRow, decode_key, row_namespace, row_prefix};
 
@@ -438,18 +439,13 @@ impl RowCursor {
         boundary: bool,
         item: &crate::sstable::index::Entry<'_>,
     ) -> Result<Vec<StoredRow>> {
-        let owner = row_namespace(table.tablet);
         let bounds = (
             self.bounds.0.as_ref().map(Vec::as_slice),
             self.bounds.1.as_ref().map(Vec::as_slice),
         );
         let mut rows = Vec::new();
-        let columns = match &self.selection {
-            ReadSelection::Keys => Some(&[0, 1][..]),
-            ReadSelection::Ordinals(positions) => Some(positions.as_slice()),
-            _ => None,
-        };
         let mut scratch = Vec::new();
+        let mut cells = Scratch::default();
         // Interior macroblocks need every child. Only consult the directory on
         // the two edges, even for a reverse scan spanning many macroblocks.
         let narrow = match bounds {
@@ -476,12 +472,12 @@ impl RowCursor {
             };
             if directory::visit(item, lo, probe, |data, offset, count| {
                 let selection = if self.traversal == Traversal::First {
-                    super::codec::Selection::First(lo)
+                    Selection::First(lo)
                 } else {
-                    super::codec::Selection::Range(child_bounds(offset, count))
+                    Selection::Range(child_bounds(offset, count))
                 };
-                let micro = crate::sstable::Micro::open(data, &mut scratch, columns, selection)?;
-                self.collect_rows(table, &micro, columns, &bounds, &owner, &mut rows)
+                let micro = Reader::open(data, &mut scratch)?;
+                self.collect_rows(table, &micro, selection, &bounds, &mut cells, &mut rows)
             })? {
                 return Ok(rows);
             }
@@ -499,9 +495,9 @@ impl RowCursor {
             Bound::Included(key) | Bound::Excluded(key) => block.lower_bound(key)?.map_or(count, |i| i + 1),
         };
         for position in first..end {
-            let selected = child_bounds(position - first, end - first);
-            let micro = block.projected_range(position, &mut scratch, columns, selected)?;
-            self.collect_rows(table, &micro, columns, &bounds, &owner, &mut rows)?;
+            let selection = Selection::Range(child_bounds(position - first, end - first));
+            let micro = block.reader(position, &mut scratch)?;
+            self.collect_rows(table, &micro, selection, &bounds, &mut cells, &mut rows)?;
         }
         Ok(rows)
     }
@@ -509,28 +505,39 @@ impl RowCursor {
     fn collect_rows(
         &self,
         table: &Sstable,
-        micro: &crate::sstable::Micro<'_>,
-        columns: Option<&[u32]>,
+        micro: &Reader<'_>,
+        selection: Selection<'_>,
         bounds: &(Bound<&[u8]>, Bound<&[u8]>),
-        owner: &[u8],
+        scratch: &mut Scratch,
         rows: &mut Vec<StoredRow>,
     ) -> Result<()> {
         if micro.column_count() != width(table.layout.as_deref()) {
             return Err(micro_block::Error::InvalidData.into());
         }
-        for position in 0..micro.row_count() {
-            let key = micro.cell(position, 0)?.bytes()?;
+        let owner = row_namespace(table.tablet);
+        let columns = match &self.selection {
+            ReadSelection::Ordinals(positions) => Some(positions.as_slice()),
+            _ => None,
+        };
+        scratch.reset();
+        let positions = micro.positions(selection)?;
+        if matches!(micro, Reader::Encoded(_)) {
+            rows.reserve(positions.len());
+        }
+        for position in positions {
+            let mut row = micro.row(position, scratch)?;
+            let key = row.cell(0)?.bytes()?;
             if !RangeBounds::<[u8]>::contains(bounds, key) {
                 continue;
             }
-            if !key.starts_with(owner) {
+            if !key.starts_with(&owner) {
                 return Err(micro_block::Error::InvalidData.into());
             }
             let (key, version) = decode_key(key).map_err(|_| micro_block::Error::InvalidData)?;
             if self.pending_only && !matches!(version, FrozenRowVersion::Pending { .. }) {
                 continue;
             }
-            let tag = micro.cell(position, 1)?.bytes()?;
+            let tag = row.cell(1)?.bytes()?;
             let deleted = match (tag, table.layout.as_deref()) {
                 ([0], None) => false,
                 ([0, ..], Some(_)) if matches!(tag.len(), 5 | 9) => false,
@@ -545,15 +552,15 @@ impl RowCursor {
                 if generation > layout.generation() {
                     return Err(InvalidData.into());
                 }
-                let count = columns.map_or(layout.columns().len() - 1, |ids| ids.len() - 2);
+                let count = columns.map_or(layout.columns().len() - 1, <[u32]>::len);
                 let mut fields = Vec::with_capacity(count);
-                for index in 2..count + 2 {
-                    let ordinal = columns.map_or(index, |ids| ids[index] as usize);
+                for index in 0..count {
+                    let ordinal = columns.map_or(index + 2, |ids| ids[index] as usize);
                     let col = &layout.columns()[ordinal - 1];
                     if !col.present(generation) {
                         continue;
                     }
-                    let value = match micro.cell(position, ordinal)? {
+                    let value = match row.cell(ordinal)? {
                         Cell::Null if col.nullable => None,
                         cell => Some(StoredValue::cell(table, cell)?),
                     };
@@ -561,7 +568,7 @@ impl RowCursor {
                 }
                 StoredValue::Columns(generation, writer, fields)
             } else {
-                StoredValue::cell(table, micro.cell(position, 2)?)?
+                StoredValue::cell(table, row.cell(2)?)?
             };
             rows.push(StoredRow {
                 key,
@@ -618,7 +625,7 @@ impl<T: AsRef<Sstable>> VersionRows<T> {
             (Projection::Keys, _) => ReadSelection::Keys,
             (Projection::Columns(ids), None) => ReadSelection::Framed(ids),
             (Projection::Columns(ids), Some(layout)) => {
-                let mut positions = vec![0, 1];
+                let mut positions = Vec::new();
                 for (index, column) in layout.columns()[1..].iter().enumerate() {
                     if ids.contains(&column.id) { positions.push(index as u32 + 2); }
                 }
