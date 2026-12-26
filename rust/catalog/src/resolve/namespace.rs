@@ -1088,6 +1088,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
         if self.class.relhastriggers == 0 { return Ok(Vec::new()); }
         let resolver = self.reader.resolver().with_search_path(path);
         let mut triggers = Vec::new();
+        // Filtering the (tgrelid, tgname) scan keeps triggers in firing order.
         for trigger in self.reader.children::<Trigger>(Oid(2701), self.oid())? {
             if trigger.tgisinternal != 0 {
                 continue;
@@ -1115,7 +1116,6 @@ impl<'n> ResolvedRelation<'_, 'n> {
                 constraint_timing: if trigger.tginitdeferred != 0 { crate::ConstraintTiming::Deferred }
                     else if trigger.tgdeferrable != 0 { crate::ConstraintTiming::Deferrable }
                     else { crate::ConstraintTiming::Immediate },
-                name: trigger.tgname.clone(),
                 kind: trigger.tgtype,
                 condition: trigger.qualification(self.reader)?.map(|(expr, _)| std::sync::Arc::new(expr)),
                 columns,
@@ -1124,11 +1124,11 @@ impl<'n> ResolvedRelation<'_, 'n> {
                     .split_terminator('\0').map(str::to_owned).collect(),
                 function: trigger.tgfoid,
                 program: function.trigger_program()?,
-                old_table: trigger.tgoldtable.clone(),
-                new_table: trigger.tgnewtable.clone(),
+                name: trigger.tgname,
+                old_table: trigger.tgoldtable,
+                new_table: trigger.tgnewtable,
             });
         }
-        triggers.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         Ok(triggers)
     }
 
