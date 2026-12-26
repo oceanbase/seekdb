@@ -1,6 +1,6 @@
 # 原生 SQL 表达式如何编译、执行和复用
 
-这份说明对应[统一执行目标](native-expression-goal.md)的 P0 至 P5。起点为 `c7d64e3b5c`。性能验收单独进行。下面的过程调用跟踪使用隔离的原生实验入口，产品语言入口保持不变。
+这份说明对应[统一执行目标](native-expression-goal.md)的 P0 至 P5。起点为 `c7d64e3b5c`。下面的过程调用跟踪使用隔离的原生实验入口，产品语言入口保持不变。两种构建的[验证记录](native-expression-validation.md)分别列出。
 
 ## 从三处调用同一个加法
 
@@ -63,6 +63,12 @@
 - **预备语句**的[通用读模板](../../../rust/sql/src/session/prepared/template.rs)使用[共享校验](../../../rust/sql/src/session/prepared/scope.rs)。适用范围受计划模式、参数、串行读和实际表绑定限制。分区、继承、临时表及行级安全等情况不进入该单表模板。复用时重新获得关系、锁和访问权限。检查失效发生在取行之前。自定义计划仍按实际参数规划。
 
 [过程语言处理器](../../../extensions/plpgsql/interpreter/src/lib.rs)另行保留至多 16 份已编译的程序。无输出参数的 VOID 过程也可以复用。每次命中都要核对 OID、源文本、例程名、参数名、参数类型和返回类型。释放锁后再按本次调用的环境核对局部类型名。集合返回、带额外绑定或输出参数、超过 4096 字节的过程体、超过 64 个参数及不能稳定解析类型的定义均不适用。处理器只共享程序，每次调用仍新建执行帧。
+
+### 复用程序时如何保留报错位置
+
+[语言编译器](../../../extensions/plpgsql/interpreter/src/compile.rs)把语句行号和操作名存入 [StatementLocation](../../../rust/sql-spi/src/lib.rs)。[调用帧](../../../extensions/plpgsql/interpreter/src/exec.rs)按源码偏移判断是否进入另一条语句，同一行的两条语句也能区分。进入新位置时，`begin_statement` 先检查中断，再登记位置。重复访问同一位置和执行空循环体时仍要调用 `check`。
+
+原生调用的[诊断栈](../../../rust/sql/src/session/ddl/language/stack.rs)只需暂存最内层的最新位置。进入嵌套调用或读取诊断栈前，将位置写到当前帧。退出时清除本层待写的位置并弹栈。产品插件仍通过已有的行号和字符串接口上报位置。修改这些入口时，用 [routine_diagnostic_stack](../../../tests/pgtest/cases/ddl/t/routine_diagnostic_stack.test) 同时检查内层和调用者的行号与操作名。
 
 ### 名字能复用到哪一步
 
@@ -131,5 +137,6 @@ PG 19 在 `namespace.c` 中通过 `SearchSysCacheList1` 取得同名函数和运
 - **新增输入来源**。优先给既有槽提供当前值。确实需要新寻址方式时，补充物理变体、遍历、操作数绑定、求值入口和预备计划准入检查。计划只能记如何取值，不能保存某一行或某次调用的地址。
 - **新增控制表达式**。在通用编译器中显式处理新变体。先决定从左到右的求值顺序、未命中分支的跳转点及结果槽，再处理错误、内存、共享和中断。用会报错或递增序列的子表达式证明跳过和执行次数。
 - **扩大计划复用**。分别检查声明类型、权限、目录、名称、相关会话设置、快照及函数可变性。覆盖命中、失效、出错、回滚及下一次执行。不得在出现执行错误后改用另一条路径重放。
+- **调整内联**。[通用分派](../../../rust/physical-expr/src/program.rs)由编译器决定是否展开。[行取值](../../../rust/physical-expr/src/evaluate.rs)和[消费子调用结果的闭包](../../../rust/physical-expr/src/program/composition.rs)在使用处内联，借用只持续到本次调用返回。调整这些边界后要同时复测行输入和参数输入，尤其注意带条件的循环。不同调用方的生成代码可能有相反的性能变化。
 
 在仓库根目录运行 `cargo test --locked --lib -p physical-expr -p executor` 可复核上述内部测试。SQL 的验收用例位于 [pgtest](../../../tests/pgtest/cases/)。定向执行应区分带插件的产品构建与仅用于测试的原生直连构建。
