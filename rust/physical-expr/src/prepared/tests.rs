@@ -818,6 +818,43 @@ fn nested_calls_read_the_right_operand_after_the_left_result() {
 }
 
 #[test]
+fn sibling_calls_respect_input_order_interrupts_and_strict_nulls() {
+    use sql_function::ExecutionInterruption;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let ty = Oid::INT4.sql_type();
+    let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
+    let quotient = |start| call(procedure::INT4DIV, [param(start), param(start + 1)]);
+    let types = vec![Some(ty.clone()); 4];
+    let int = ScalarValue::integer;
+    with_test_context(|context| {
+        for (left, expected) in [(param(0), 14), (quotient(0), 2)] {
+            let expr = call(procedure::INT4MI, [left, quotient(2)]);
+            let plan = PreparedExpression::prepare(&expr, &types).unwrap();
+            let values = [int(18), int(3), int(8), int(2)];
+            let disconnected = AtomicBool::new(false);
+            let control = ExecControl::default().with_disconnect(Some(&disconnected));
+            let fetch = |i| {
+                assert!(i < 2, "right argument read after disconnect");
+                disconnected.store(true, Ordering::Release);
+                values.get(i)
+            };
+            assert_eq!(
+                plan.evaluate_lazy(&fetch, &context.with_control(&control)),
+                Err(Error::Interrupted(ExecutionInterruption::Disconnected))
+            );
+            let run = |row: &[ScalarValue]| plan.evaluate_lazy(&|i| row.get(i), &context);
+            assert_eq!(
+                run(&[ScalarValue::NULL, int(1), int(8), int(0)]),
+                Err(Error::DivisionByZero)
+            );
+            assert_eq!(run(&values), Ok(int(expected)));
+            assert_eq!(plan.evaluate(&values, &context), Ok(int(expected)));
+        }
+    });
+}
+
+#[test]
 fn borrowed_text_arguments_use_current_values_after_an_error() {
     let text = Oid::TEXT.sql_type();
     let types = [text.clone(), Oid::INT4.sql_type(), Oid::INT4.sql_type()];
