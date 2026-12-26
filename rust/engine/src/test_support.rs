@@ -146,7 +146,7 @@ pub fn copy_roots(
         let (through, lsn) = position(root.id());
         let mut image = Vec::new();
         root.write_image(&mut image, through, lsn).unwrap();
-        store.read_image(&root, through, image.as_slice()).unwrap();
+        store.read_image(root.id(), through, image.as_slice()).unwrap();
     }
 }
 
@@ -159,7 +159,8 @@ pub fn image_read(
     let (scn, lsn) = wal_position(db);
     let mut bytes = Vec::new();
     root.write_image(&mut bytes, scn, lsn).unwrap();
-    store.read_image(&root, scn, bytes.as_slice()).unwrap();
+    store.read_image(root.id(), scn, bytes.as_slice()).unwrap();
+    store.bind_pending_transactions(db.engine.reader()).unwrap();
     store.pin_read(tablet, &snapshot.view).unwrap()
 }
 

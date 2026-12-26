@@ -133,9 +133,8 @@ impl PhysicalTablet {
 
 impl TabletStore {
     pub fn read_image(
-        &self, source: &PhysicalTablet, replay_scn: u64, mut reader: impl Read,
+        &self, tablet: transaction::TabletId, replay_scn: u64, mut reader: impl Read,
     ) -> Result<(), Error> {
-        let tablet = source.id();
         let magic = read_bytes::<8>(&mut reader)?;
         if (magic != MAGIC && magic != PHYSICAL_MAGIC) || read_u64(&mut reader)? != tablet.0 {
             return Err(Error::InvalidExport);
@@ -184,12 +183,10 @@ impl TabletStore {
                 loop {
                     let [tag] = read_bytes(&mut reader)?;
                     match tag {
-                        END if writer.is_none() && reader.read(&mut [0])? == 0 => break,
+                        END if writer.is_none() => break,
                         TABLE_END => {
                             let builder: storage::sstable::RowWriter<'_> = writer.take().ok_or(Error::InvalidExport)?;
                             let table = PinnedTable::new(builder.finish().map_err(Error::sstable)?.ok_or(Error::InvalidExport)?);
-                            table.bind_decisions(|id, _| source.tables.iter().find_map(|t| t.decision(id))
-                                .ok_or(transaction::Error::ReplayIncomplete)).map_err(Error::transaction)?;
                             tables.push(table);
                         }
                         0 | 1 | 4..=7 => {
@@ -225,9 +222,6 @@ impl From<std::io::Error> for Error {
 fn read_row(reader: &mut impl Read) -> Result<Option<PhysicalRow>, Error> {
     let [kind] = read_bytes::<1>(reader)?;
     if kind == END {
-        if reader.read(&mut [0])? != 0 {
-            return Err(Error::InvalidExport);
-        }
         return Ok(None);
     }
     if kind > 1 {

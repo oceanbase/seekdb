@@ -38,7 +38,7 @@ pub struct StorageOptions {
 
 /// Inspect the WAL before deciding whether the caller may create metadata.
 pub struct StorageDirectory {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     allow_create: bool,
     create_metadata: bool,
 }

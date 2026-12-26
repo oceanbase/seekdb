@@ -52,7 +52,7 @@ impl TabletStore {
         Self::directory(&self.store.snapshot()?)
     }
 
-    fn directory(snapshot: &crate::kv::Snapshot) -> Result<Option<CheckpointDirectory>, Error> {
+    pub(super) fn directory(snapshot: &crate::kv::Snapshot) -> Result<Option<CheckpointDirectory>, Error> {
         let Some(head) = snapshot.get(HEAD)? else {
             return Ok(None);
         };

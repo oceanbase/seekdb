@@ -316,7 +316,6 @@ impl Store {
         Ok(())
     }
 
-    #[cfg(feature = "test-support")]
     pub(crate) fn pin_all(&self) -> std::result::Result<Vec<PhysicalTablet>, super::Error> {
         let _publish = self.publication()?;
         let snapshot = Arc::new(self.metadata.snapshot()?);
@@ -429,6 +428,23 @@ impl Store {
         updates: impl IntoIterator<Item = Change>,
         extra: impl FnOnce(&mut crate::kv::Transaction<'_>) -> crate::kv::Result<()>,
     ) -> Result<()> {
+        self.publish_inner(updates, extra, false)
+    }
+
+    // An offline installer has no transaction reader yet. Publish durable
+    // dependency edges now and bind them when the new store opens for replay.
+    pub(super) fn install_image(
+        &self, view: TabletView,
+        extra: impl FnOnce(&mut crate::kv::Transaction<'_>) -> crate::kv::Result<()>,
+    ) -> Result<()> {
+        self.publish_inner([Change::Create(view)], extra, true)
+    }
+
+    fn publish_inner(
+        &self, updates: impl IntoIterator<Item = Change>,
+        extra: impl FnOnce(&mut crate::kv::Transaction<'_>) -> crate::kv::Result<()>,
+        offline: bool,
+    ) -> Result<()> {
         let mut publish = self.publication()?;
         let mut txn = self.metadata.begin()?;
         let mut delta = Delta::default();
@@ -443,7 +459,7 @@ impl Store {
             update.stage(self, &mut txn, &mut delta, &mut changes)?;
         }
         extra(&mut txn)?;
-        let dependencies = dependencies::Changes::stage(&self.metadata, &mut txn, &delta)?;
+        let dependencies = dependencies::Changes::stage(&self.metadata, &mut txn, &delta, offline)?;
         let install = publish.prepare(&self.data, &mut txn, delta)?;
         self.commit(txn, changes, &mut publish, install, dependencies)
     }

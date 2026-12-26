@@ -24,8 +24,8 @@ mod history;
 pub(crate) use history::HistoryPlan;
 mod space;
 mod metadata;
-#[cfg(feature = "test-support")]
 mod image;
+pub(crate) mod transfer;
 mod major_sum;
 pub(crate) use major_sum::{MajorColumnSum, MajorSumBuild};
 mod pinned_table;
@@ -1013,7 +1013,6 @@ impl TabletStore {
         self.tables.pin_with_metadata(tablet)
     }
 
-    #[cfg(feature = "test-support")]
     pub fn pin_all(&self) -> Result<Vec<PhysicalTablet>, Error> {
         self.tables.pin_all()
     }

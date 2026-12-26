@@ -180,6 +180,7 @@ impl Changes {
         store: &crate::kv::Store,
         txn: &mut Transaction<'_>,
         delta: &Delta,
+        offline: bool,
     ) -> Result<Self> {
         let mut changes = Self::default();
         let mut removed = BTreeMap::<TxId, HashSet<Edge>>::new();
@@ -207,6 +208,7 @@ impl Changes {
                     if seq > prior {
                         txn.put(&k, &seq.to_le_bytes())?;
                     }
+                    if offline { continue; }
                     changes
                         .added
                         .0

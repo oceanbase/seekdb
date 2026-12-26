@@ -2211,3 +2211,81 @@ fn only_the_surviving_sequence_generation_publishes_its_private_lease() {
     let position = db.sequence_position(key).unwrap().unwrap();
     assert_eq!((position.value, position.called, position.log_cnt), (3, true, 0));
 }
+
+#[test]
+fn independent_image_and_suffix_preserve_savepoints_and_pending_decisions() {
+    for archived in [false, true] {
+        let mut image = Vec::new();
+        let mut suffix = Vec::new();
+        let (id, cut, end) = {
+            let source = tempdir().unwrap();
+            let db = open(source.path(), true);
+            let id = create(&db);
+            test_support::set_memory_budget(&db, 0);
+            put(&db, id, b"original");
+            let tx = begin(&db);
+            write(&db, &tx, id, &[Mutation::put(b"k", b"winner")]);
+            flush(&db, id);
+            db.savepoint_named(&tx, b"keep").unwrap();
+            write(&db, &tx, id, &[Mutation::put(b"k", b"discard")]);
+            flush(&db, id);
+            db.rollback_to_named(&tx, b"keep").unwrap();
+            if archived { db.commit(&tx).unwrap(); }
+            db.checkpoint().unwrap();
+            let cut = db.export_image(&mut image).unwrap();
+            if !archived { db.commit(&tx).unwrap(); }
+            let end = db.export_wal(cut, &mut suffix).unwrap();
+            (id, cut, end)
+        };
+        let target = tempdir().unwrap();
+        let dir = StorageDirectory::open(target.path(), true).unwrap();
+        let kv = KVStore::open(target.path().join("kv")).unwrap();
+        assert_eq!(dir.install_image(kv_api::Store::new(kv), &image[..]).unwrap(), cut);
+        assert_eq!(dir.install_wal(&suffix[..], None).unwrap(), end);
+        assert_eq!(dir.resume_position().unwrap(), end);
+        if !archived { assert!(dir.install_wal(&suffix[..], None).is_err()); }
+        let db = open(target.path(), false);
+        assert_eq!(latest(&db, id).unwrap(), b"winner");
+        drop(db);
+        let db = open(target.path(), false);
+        put(&db, id, b"new");
+        drop(db);
+        assert_eq!(latest(&open(target.path(), false), id).unwrap(), b"new");
+    }
+}
+
+#[test]
+fn cancelled_export_releases_locks_and_bounded_restore_excludes_later_commits() {
+    let source = tempdir().unwrap();
+    let db = open(source.path(), true);
+    let id = create(&db);
+    put(&db, id, b"initial");
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    assert!(db.export_image(&mut [0_u8; 20][..]).is_err());
+    let mut image = vec![];
+    let base = db.export_image(&mut image).unwrap();
+    put(&db, id, b"target");
+    let target = db.durable_position().unwrap();
+    put(&db, id, b"later");
+    db.checkpoint().unwrap();
+    let mut wal = vec![];
+    db.export_wal(base, &mut wal).unwrap();
+    drop(db);
+    for corrupt in [true, false] {
+        let root = tempdir().unwrap();
+        let dir = StorageDirectory::open(root.path(), true).unwrap();
+        let metadata = KVStore::open(root.path().join("kv")).unwrap();
+        let bytes = &image[..image.len() - usize::from(corrupt)];
+        let result = dir.install_image(kv_api::Store::new(metadata), bytes);
+        if corrupt {
+            assert!(result.is_err());
+            continue;
+        }
+        assert_eq!(result.unwrap(), base);
+        assert_eq!(dir.install_wal(&wal[..], Some(target[2])).unwrap(), target);
+        for _ in 0..2 {
+            assert_eq!(latest(&open(root.path(), false), id).unwrap(), b"target");
+        }
+    }
+}

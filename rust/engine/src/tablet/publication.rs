@@ -497,7 +497,7 @@ impl TabletStore {
         }
         drop(snapshot);
         view.tables = materialize()?;
-        self.tables.publish_with([Change::Create(view)], |write| {
+        self.tables.install_image(view, |write| {
             let key = Key::InitialBound.for_tablet(tablet);
             if sequence != 1 { write.put(&key, &sequence.to_be_bytes())?; }
             for sum in major_sums {

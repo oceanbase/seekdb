@@ -45,6 +45,7 @@ pub use worker::MaintenanceWorker;
 mod wake;
 pub use wake::{MaintenanceControl, MaintenanceWait};
 mod startup;
+mod transfer;
 
 pub use tablet::{
     BlockSampleRange, BlockSampleScan, Error as TabletError, IndexColumn, KeyScan, ManifestError,
