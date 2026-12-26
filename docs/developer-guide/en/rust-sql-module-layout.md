@@ -136,13 +136,13 @@ type from another crate.
 ## Verify a change
 
 Run `./build.py init` to set up the build and analysis tools. From the
-repository root, select the packages affected by the change. The following
-commands cover the SQL pipeline and check the workspace boundaries.
+repository root, check workspace boundaries and run the
+[external integration targets](../../../rust/README.md#testing).
+Use a running server to verify changes across the SQL pipeline.
 
 ```sh
 cargo metadata --locked --no-deps --format-version 1
-cargo test --locked --lib -p parser -p query -p binding -p rewrite -p optimizer \
-    -p physical-expr -p physical-plan -p plan-builder -p executor -p sql
+cargo test --locked --workspace --test '*'
 ./build.py check-arch
 ```
 
