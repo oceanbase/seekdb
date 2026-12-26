@@ -193,22 +193,40 @@ impl<C> Tablet<C> {
                 Err(TryLockError::Poisoned(error)) => panic!("poisoned tablet index: {error}"),
             }
         };
-        self.active.writers.fetch_add(1, Ordering::Relaxed);
-        Some((rows, WritePin(self.active.clone())))
+        Some((rows, self.pin_writer()))
     }
 
-    /// Allocate the common insert's key and empty chain outside the exclusive
-    /// index edit. Concurrent inserts must still converge on the same chain.
-    pub fn try_reserve_one(&self, key: &[u8], likely_new: bool) -> Option<(C, bool, WritePin<C>)>
+    fn pin_writer(&self) -> WritePin<C> {
+        self.active.writers.fetch_add(1, Ordering::Relaxed);
+        WritePin(self.active.clone())
+    }
+
+    /// Pin the active generation for a write that can use existing chains.
+    /// The caller holds admission through this lookup, then serializes the
+    /// changes with the row latches. A miss reserves nothing.
+    pub fn try_pin_existing<T>(
+        &self,
+        lookup: impl FnOnce(&Rows<C>) -> Option<T>,
+    ) -> Option<(T, WritePin<C>)> {
+        if self.active.draining() {
+            return None;
+        }
+        let rows = self.active.rows.try_read().ok()?;
+        let chains = lookup(&rows)?;
+        rows.writes_since_sample.store(true, Ordering::Relaxed);
+        Some((chains, self.pin_writer()))
+    }
+
+    pub fn try_reserve_one(&self, key: &[u8]) -> Option<(C, bool, WritePin<C>)>
     where
         C: Default + Clone,
     {
-        let candidate = likely_new.then(|| (Arc::from(key), C::default()));
+        // Prepare outside the exclusive latch. Recheck the entry because a
+        // concurrent writer can have reserved this key after the lookup.
+        let owned = Arc::from(key);
+        let candidate = C::default();
         let (mut rows, pin) = self.try_begin_write()?;
-        let (chain, inserted) = match candidate {
-            Some((owned, chain)) => rows.insert_or_get(owned, || chain),
-            None => rows.reserve(key, false),
-        };
+        let (chain, inserted) = rows.insert_or_get(owned, || candidate);
         Some((chain, inserted, pin))
     }
 

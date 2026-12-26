@@ -2906,3 +2906,40 @@ fn owner_changes_follow_flush_and_savepoint_rollback() {
     db.commit(&tx).unwrap();
     assert_eq!(latest(&db, id).unwrap(), b"last");
 }
+
+#[test]
+fn overwrite_batches_preserve_conflicts_and_release_reservations() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let initial = test_support::resident_bytes(&db);
+    let seed = begin(&db);
+    write(&db, &seed, id, &[Mutation::put(b"a", b"old"), Mutation::put(b"k", b"base")]);
+    db.commit(&seed).unwrap();
+
+    let owner = begin(&db);
+    write(&db, &owner, id, &[Mutation::put(b"k", b"mine"), Mutation::put(b"a", b"first")]);
+    let rival = begin(&db);
+    let statement = db.begin_statement(&rival).unwrap();
+    let before = test_support::resident_bytes(&db);
+    let err = test_support::write_statement_batch(
+        &db, &rival, &statement, id.into(),
+        &[Mutation::put(b"a", b"conflict"), Mutation::put(b"k", b"other")],
+    ).unwrap_err();
+    assert!(matches!(err, engine::TransactionError::Outcome(TxFailure::Conflict)));
+    db.end_statement(&rival, &statement, true).unwrap();
+    db.abort(&rival).unwrap();
+    assert_eq!(test_support::resident_bytes(&db), before);
+    assert_eq!(latest(&db, id).unwrap(), b"base");
+
+    // A partial hit must reserve the missing key and charge each version once.
+    write(&db, &owner, id, &[Mutation::put(b"a", b"last"), Mutation::put(b"b", b"new")]);
+    db.commit(&owner).unwrap();
+    flush(&db, id);
+    assert_eq!(test_support::resident_bytes(&db), initial);
+    let snapshot = db.snapshot(None).unwrap();
+    let reader = db.read(id, &snapshot, None).unwrap();
+    let rows = reader.get_many(&[b"k", b"b", b"a"]).unwrap();
+    let values: Vec<_> = rows.iter().map(|row| row.as_ref().unwrap().value.as_ref()).collect();
+    assert_eq!(values, [b"mine".as_slice(), b"new", b"last"]);
+}

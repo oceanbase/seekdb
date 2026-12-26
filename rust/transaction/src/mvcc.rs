@@ -729,7 +729,18 @@ pub(crate) enum LockedChains<'a> {
     Many(BTreeMap<&'a [u8], MutexGuard<'a, Versions>>),
 }
 
-impl BatchChains<'_> {
+impl<'a> BatchChains<'a> {
+    fn existing(rows: &memtable::Rows<VersionChain>, mutations: &[Mutation<'a>]) -> Option<Self> {
+        if let [row] = mutations {
+            return rows.get(row.key()).cloned().map(Self::One);
+        }
+        let mut chains = BTreeMap::new();
+        for row in mutations {
+            chains.insert(row.key(), rows.get(row.key())?.clone());
+        }
+        Some(Self::Many(chains))
+    }
+
     pub(crate) fn try_lock(&self) -> std::result::Result<LockedChains<'_>, VersionChain> {
         fn acquire(chain: &VersionChain) -> std::result::Result<MutexGuard<'_, Versions>, VersionChain> {
             match chain.try_lock() {
@@ -915,9 +926,18 @@ impl Rows {
         &self, tablet: TabletId, mutations: &[Mutation<'a>],
     ) -> std::result::Result<Reservation<'a>, Arc<TabletIndex>> {
         let table = &self.tablets[&tablet];
+        // Overwrites can share the ordered index latch. Only charge
+        // after the entire batch is pinned, including repeated mutations.
+        if !mutations.iter().any(|row| matches!(row.dml(), Some(Dml::Insert))) {
+            let existing = table.try_pin_existing(|rows| BatchChains::existing(rows, mutations));
+            if let Some((active, pin)) = existing {
+                let bytes = mutations.iter().map(reserved_bytes).sum();
+                self.retained_bytes.fetch_add(bytes, Ordering::Relaxed);
+                return Ok(Reservation { pin, active, frozen: table.older().cloned().collect() });
+            }
+        }
         if let [row] = mutations {
-            let insert = matches!(row.dml(), Some(Dml::Insert));
-            let (chain, inserted, pin) = table.try_reserve_one(row.key(), insert)
+            let (chain, inserted, pin) = table.try_reserve_one(row.key())
                 .ok_or_else(|| table.active().clone())?;
             self.charge_reservation(row.key(), reserved_bytes(row), inserted);
             return Ok(Reservation {
