@@ -9,9 +9,11 @@ It installs the pinned Rust toolchain and prepares native dependencies in `deps/
 
 For native builds, `./build.py init` also prepares the
 [workspace boundary checker](../../../rust/README.md#verify-the-boundary).
-It installs `nightly-2026-03-20` for rustdoc JSON and
+It installs `nightly-2026-06-18` for rustdoc JSON and
 `cargo-check-external-types` 0.5.0. Rust 1.100.0 builds the checker and the
-server. The checker has its own Cargo workspace and lockfile in `tools/arch`.
+server. Run `./build.py init` again when the nightly used by the checker changes.
+The nightly must emit the rustdoc JSON format that the checker reads.
+The checker has its own Cargo workspace and lockfile in `tools/arch`.
 
 The Android, iOS device, and iOS simulator init options install their Rust targets on demand. CI installs the Windows GNU target explicitly before its cross-platform check. Host and cross targets use the same pinned toolchain.
 
