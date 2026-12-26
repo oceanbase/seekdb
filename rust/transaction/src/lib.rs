@@ -41,7 +41,7 @@ pub use mvcc::{
 };
 pub use recovery::{Recovery, ReplayEffectCommit};
 pub use txn::{
-    IndexChanges,
+    IndexChanges, ResidentPressure,
     AdvisoryActivity, AdvisoryKey, AdvisoryScope, RowLockMode,
     HeldObjectLock, LockObject, ObjectLock, ObjectLockAction, ObjectLockKind, ObjectLockMode, ObjectLockOwner,
     BaseRow, CommitProgress, DecisionBoundary, DmlCounts, EffectCommit, EffectCommitError, Engine, Error, InsertBase, Isolation, LockRelease, Outcome,

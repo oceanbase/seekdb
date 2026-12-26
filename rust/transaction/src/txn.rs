@@ -2546,13 +2546,6 @@ impl Reader {
         Ok(state.read_floor(&self.snapshots))
     }
 
-    /// A read-only sample for pressure notifications from IO callbacks.
-    /// Captures only the byte counter so callers never lock transaction state.
-    pub fn resident_meter(&self) -> impl Fn() -> usize + Send + Sync + 'static {
-        let bytes = self.state.read().unwrap().rows.retained_bytes.clone();
-        move || bytes.load(Ordering::Relaxed)
-    }
-
     /// Estimated bytes in resident MVCC keys, indexes, chains and row payloads.
     /// The count excludes allocator rounding, spare capacity and temporary exports.
     pub fn retained_row_bytes(&self) -> usize {
@@ -3137,13 +3130,30 @@ impl CommitPublisher {
     }
 }
 
+/// Share only the counters with WAL callbacks. They must never lock engine
+/// state or keep a reference to the engine that owns the WAL stream.
+#[derive(Clone)]
+pub struct ResidentPressure {
+    bytes: Arc<AtomicUsize>,
+    threshold: Arc<AtomicUsize>,
+}
+
+impl ResidentPressure {
+    pub fn threshold(&self) -> usize {
+        self.threshold.load(Ordering::Relaxed)
+    }
+
+    pub fn is_high(&self) -> bool {
+        self.bytes.load(Ordering::Relaxed) >= self.threshold()
+    }
+}
+
 pub struct Engine {
     reader: Arc<Reader>,
     wal: Stream,
     append_lifetime: Arc<RwLock<()>>,
     redo_buffer_budget: AtomicUsize,
-    resident_pressure: AtomicUsize,
-    resident_bytes: Arc<AtomicUsize>,
+    pressure: ResidentPressure,
     reserve_ids: Mutex<()>,
     checkpoint_generation: AtomicU64,
     deadlines: Arc<DeadlineQueue>,
@@ -3708,14 +3718,18 @@ impl Engine {
     /// Use the storage owner's background writeback watermark for foreground
     /// pacing. Standalone transaction runtimes have no background flusher.
     pub fn set_resident_pressure(&self, bytes: NonZeroUsize) {
-        self.resident_pressure.store(bytes.get(), Ordering::Relaxed);
+        self.pressure.threshold.store(bytes.get(), Ordering::Relaxed);
+    }
+
+    pub fn resident_pressure(&self) -> &ResidentPressure {
+        &self.pressure
     }
 
     fn pace_write(&self, tablet: TabletId) -> Result<()> {
         const STOP_MULTIPLE: usize = 8;
-        let watermark = self.resident_pressure.load(Ordering::Relaxed);
+        let watermark = self.pressure.threshold();
         let pressure = || {
-            let bytes = self.resident_bytes.load(Ordering::Relaxed);
+            let bytes = self.pressure.bytes.load(Ordering::Relaxed);
             if bytes < watermark || self.reader.state.read().unwrap().rows.tablets.frozen_count(tablet) < 2 {
                 return 0;
             }
@@ -3744,7 +3758,10 @@ impl Engine {
         let deadlines = Arc::new(DeadlineQueue::default());
         let resident_bytes = reader.state.read().unwrap().rows.retained_bytes.clone();
         let engine = Self {
-            resident_bytes,
+            pressure: ResidentPressure {
+                bytes: resident_bytes,
+                threshold: Arc::new(AtomicUsize::new(usize::MAX)),
+            },
             publisher: Arc::new(CommitPublisher {
                 reader: reader.clone(),
                 deadlines: Arc::clone(&deadlines),
@@ -3757,7 +3774,6 @@ impl Engine {
             wal,
             append_lifetime: Arc::default(),
             redo_buffer_budget: AtomicUsize::new(MAX_REDO_BUFFER_BUDGET),
-            resident_pressure: AtomicUsize::new(usize::MAX),
             reserve_ids: Mutex::new(()),
             checkpoint_generation: AtomicU64::new(0),
             deadlines,

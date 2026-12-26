@@ -58,7 +58,7 @@ impl StorageEngine {
     pub fn maintenance_channel(&self) -> std::io::Result<(MaintenanceControl, MaintenanceWait)> {
         let (signal, receiver) = mpsc::sync_channel(1);
         let stopped = Arc::new(AtomicBool::new(false));
-        let meter = self.transaction_engine().reader().resident_meter();
+        let pressure = self.transaction_engine().resident_pressure().clone();
         let wal_step = self.wal_pressure_step();
         let start = self
             .stream
@@ -71,7 +71,8 @@ impl StorageEngine {
             .set_flush_callback(move |end, _| {
                 let previous = last.load(Ordering::Relaxed);
                 let growth = end.saturating_sub(previous);
-                if growth < wal_step && (growth < 1 << 20 || meter() < crate::maintenance::RESIDENT_PRESSURE) {
+                let step = pressure.threshold().min(1 << 20) as u64;
+                if growth < wal_step && (growth < step || !pressure.is_high()) {
                     return;
                 }
                 if last

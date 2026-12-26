@@ -819,6 +819,29 @@ fn savepoint_and_final_decision_survive_independent_flushes_and_merges() {
 }
 
 #[test]
+fn a_lower_resident_threshold_wakes_writeback_before_the_next_timed_pass() {
+    let dir = tempdir().unwrap();
+    let db = Arc::new(open(dir.path(), true));
+    let id = create(&db);
+    put(&db, id, b"initial");
+    let interval = Duration::from_secs(120);
+    db.maintain_with_interval(0, interval).unwrap();
+    let worker = db.start_maintenance("pressure", move || (interval, 2)).unwrap();
+    // Reconfigure after the WAL callback was installed. A small write is
+    // below both the normal WAL trigger and the default resident threshold.
+    db.set_resident_pressure(NonZeroUsize::new(4096).unwrap());
+    put(&db, id, &[1; 8192]);
+    let version = put(&db, id, &[2; 8192]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !test_support::flush_coverage(&db, id).is_some_and(|through| through >= version) {
+        assert!(Instant::now() < deadline, "pressure did not trigger writeback");
+        thread::sleep(Duration::from_millis(5));
+    }
+    drop(worker);
+    assert_eq!(latest(&db, id).unwrap(), [2; 8192]);
+}
+
+#[test]
 fn foreground_commits_and_snapshot_reads_progress_during_background_flush() {
     let dir = tempdir().unwrap();
     let db = Arc::new(open(dir.path(), true));
@@ -1180,7 +1203,7 @@ fn a_stalled_tablet_bounds_writes_without_blocking_rollback_or_other_tablets() {
     let db = open(dir.path(), true);
     let id = create(&db);
     let other = create(&db);
-    test_support::set_resident_pressure(&db, NonZeroUsize::MIN);
+    db.set_resident_pressure(NonZeroUsize::MIN);
     put(&db, id, b"a");
     let snapshot = db.snapshot(None).unwrap();
     let old = db.read(id, &snapshot, None).unwrap();

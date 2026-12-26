@@ -82,6 +82,12 @@ impl Error {
 }
 
 impl StorageEngine {
+    /// Set the per-instance resident row watermark shared by writer pacing,
+    /// flush wakeups and background admission. This does not cap process RSS.
+    pub fn set_resident_pressure(&self, bytes: NonZeroUsize) {
+        self.transaction_engine().set_resident_pressure(bytes);
+    }
+
     pub(super) fn wal_pressure_step(&self) -> u64 {
         (4 * self.stream.segment_size().physical_bytes()).min(32 << 20)
     }
@@ -147,7 +153,8 @@ impl Maintenance {
         &mut self, instance: &StorageEngine, interval: Duration, mut pool: Option<&mut Pool>,
     ) -> Result<(), Error> {
         let pass = &mut self.history;
-        let slots = pool.as_ref().map_or(1, |p| p.merge_slots());
+        let pressured = instance.transaction_engine().resident_pressure().is_high();
+        let slots = pool.as_ref().map_or(1, |p| p.merge_slots(pressured));
         pass.waiting = slots == 0 && pool.as_ref().is_some_and(|p| p.active_merges() == 0);
         if slots == 0 { return Ok(()); }
         let now = Instant::now();
@@ -161,7 +168,11 @@ impl Maintenance {
         let mut more = ids.len() > 64;
         let mut plans = Vec::new();
         // Bound pinned views per worker and amortize the cost of scheduling small merges.
-        let capacity = if pool.is_some() { slots * 8 } else { 64 };
+        let capacity = match &pool {
+            None => 64,
+            Some(_) if pressured => 1,
+            Some(_) => slots * 8,
+        };
         for (index, tablet) in ids.into_iter().take(64).enumerate() {
             if plans.len() >= capacity || (index > 0 && Instant::now() >= deadline) {
                 more = true;
@@ -279,7 +290,7 @@ impl Maintenance {
         let bounds = instance.stream.recovery_bounds().map_err(Error::wal)?;
         let backlog = bounds.durable_end_lsn - bounds.retained_lsn;
         let pressured = backlog >= instance.wal_pressure_step()
-            || engine.reader().retained_row_bytes() >= RESIDENT_PRESSURE;
+            || engine.resident_pressure().is_high();
         let pass = &mut self.flush;
         if let Some(retry) = pass.retry {
             if retry.elapsed() < interval.min(FLUSH_TIMEOUT) { return Ok(false); }
