@@ -157,10 +157,7 @@ pub(crate) fn prepare(node: &Node) -> error::Result<Operation<'_>> {
     if !alter.hints.is_empty() || alter.actions.is_empty() {
         return Err(sql_error::unsupported());
     }
-    let table = TableReference {
-        schema: alter.name.schema.map(Node::as_text),
-        name: alter.name.table.as_text(),
-    };
+    let table = TableReference::from(alter.name);
     let mut commands = Vec::with_capacity(alter.actions.len());
     for action in alter.actions {
         let command = bind_command(table.name, action, alter.only)?;
@@ -236,13 +233,7 @@ fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Res
         return Ok(AddNotNull(column, action));
     }
     if let Some((parent, detach)) = action.alter_inheritance() {
-        return Ok(Inheritance {
-            parent: TableReference {
-                schema: parent.schema.map(Node::as_text),
-                name: parent.table.as_text(),
-            },
-            detach,
-        });
+        return Ok(Inheritance { parent: parent.into(), detach });
     }
     if let Some((field, reset, options)) = action.attribute_options() {
         let changes = crate::table::options::bind_attribute(options, reset)?;

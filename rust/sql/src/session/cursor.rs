@@ -660,9 +660,7 @@ impl Session {
         let [source] = q.sources() else { return None };
         let name = source.as_named_query_table()?;
         if !name.columns.is_empty() || name.snapshot.is_some() || name.sampling.is_some() { return None; }
-        let table = access.positioned_table(crate::TableReference {
-            name: name.name.as_text(), schema: name.schema.map(Node::as_text),
-        }).ok()?;
+        let table = access.positioned_table((&name).into()).ok()?;
         if !table.has_rowid() || table.is_partitioned() { return None; }
         let (origin, query) = if table.has_descendants() {
             let leaves = table.leaves().iter().map(|leaf| leaf.oid().0).collect();
@@ -865,9 +863,7 @@ impl Session {
             .or_else(|| mutation.as_delete().map(|d| d.sources())).ok_or_else(sql_error::unsupported)?;
         let [source] = sources else { return Err(sql_error::unsupported()) };
         let target = source.as_named_query_table().ok_or_else(sql_error::unsupported)?;
-        let table = self.read_access()?.positioned_table(crate::TableReference {
-            name: target.name.as_text(), schema: target.schema.map(Node::as_text),
-        })?;
+        let table = self.read_access()?.positioned_table((&target).into())?;
         let row = || cursor.at.checked_sub(1).and_then(|i| cursor.rows.get(i)).ok_or_else(|| Diagnostic::error(
             SqlState::INVALID_CURSOR_STATE, format!(r#"cursor "{name}" is not positioned on a row"#)));
         let unsupported = || Diagnostic::error(SqlState::INVALID_CURSOR_STATE,

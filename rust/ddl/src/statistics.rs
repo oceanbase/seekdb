@@ -21,10 +21,6 @@ use crate::notices::Notices;
 use parser::{StatisticsCommand, TableNameSyntax};
 use sql_error::SqlState;
 
-fn reference(name: TableNameSyntax<'_>) -> parser::TableReference<'_> {
-    parser::TableReference { schema: name.schema.map(parser::Node::as_text), name: name.table.as_text() }
-}
-
 fn string(bytes: &[u8]) -> error::Result<&str> {
     std::str::from_utf8(bytes).map_err(|_| sql_error::syntax())
 }
@@ -44,7 +40,7 @@ pub(crate) fn execute(
     };
     match cmd {
         StatisticsCommand::Create { table, name, kinds, items, if_absent } => {
-            let table = runtime.table(reference(table))?;
+            let table = runtime.table(table.into())?;
             let target = catalog::TableName { schema: &table.schema_name, table: &table.name };
             let name = match name {
                 Some(n) => Some(resolver.creation_target(object_name(&n)?)?),

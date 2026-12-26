@@ -187,15 +187,9 @@ impl<'sql> Command<'sql> {
         let target = match &self.0 {
             CreateTable(table) => Some(table.target),
             Type(command) => command.creation_target(),
-            Function(functions, _) => functions.first().filter(|f| f.body.is_some()).map(|f| TableReference {
-                schema: f.name.schema.map(parser::Node::as_text),
-                name: f.name.table.as_text(),
-            }),
+            Function(functions, _) => functions.first().filter(|f| f.body.is_some()).map(|f| TableReference::from(&f.name)),
             BinaryOperator(op, _) if matches!(op.action, parser::OperatorAction::Create { .. }) => {
-                Some(TableReference {
-                    schema: op.name.schema.map(parser::Node::as_text),
-                    name: op.name.table.as_text(),
-                })
+                Some(TableReference::from(&op.name))
             }
             CreatePartition(partition) => Some(partition.target),
             CreateView { target, .. } => Some(*target),

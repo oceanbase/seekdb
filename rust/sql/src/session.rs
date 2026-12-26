@@ -1117,10 +1117,7 @@ impl Session {
                 };
                 let access = self.read_access()?;
                 for (target, only) in lock.targets() {
-                    let name = crate::rows::table_name(crate::TableReference {
-                        schema: target.schema.map(parser::Node::as_text),
-                        name: target.table.as_text(),
-                    })?;
+                    let name = binding::declaration::object_name(&target)?;
                     access.lock_table(name, mode, only, lock.nowait)?;
                 }
                 Ok(Reply::Command("LOCK TABLE", None))
