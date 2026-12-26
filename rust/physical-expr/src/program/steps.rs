@@ -33,6 +33,15 @@ enum ComparisonInput {
     Leaf(Operand),
 }
 
+impl ComparisonInput {
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Slot(_) => 0,
+            Self::Leaf(arg) => arg.retained_bytes(),
+        }
+    }
+}
+
 struct ComparisonTest {
     input: ComparisonInput,
     comparison: crate::PreparedComparison,
@@ -66,6 +75,26 @@ impl ComparisonTest {
             return Ok(Truth::Unknown);
         }
         self.comparison.test(left, right, &self.left, &self.right, context)
+    }
+}
+
+struct Extremum {
+    input: ComparisonInput,
+    ty: SqlType,
+    collation: Option<charset::TextCollation>,
+    prefer: std::cmp::Ordering,
+}
+
+impl Extremum {
+    #[inline]
+    fn prefers(&self, next: &ScalarValue, best: &ScalarValue) -> Result<bool, Error> {
+        Ok(!next.is_null()
+            && (best.is_null()
+                || crate::evaluate::compare_choice(
+                    next.view(&self.ty)?,
+                    best.view(&self.ty)?,
+                    self.collation,
+                )? == self.prefer))
     }
 }
 
@@ -159,9 +188,7 @@ enum Step {
     TakeNext(usize),
     MinMax {
         slot: usize,
-        ty: SqlType,
-        collation: Option<charset::TextCollation>,
-        prefer: std::cmp::Ordering,
+        choice: Box<Extremum>,
     },
     Bool {
         slot: usize,
@@ -196,10 +223,10 @@ impl Steps {
                     Step::Load(_, arg) | Step::Apply(_, _, arg) => arg.retained_bytes(),
                     Step::Convert(..) => size_of::<Coercion>(),
                     Step::Compare { test, .. } | Step::NullIf { test, .. } => {
-                        size_of::<ComparisonTest>() + match &test.input {
-                            ComparisonInput::Leaf(arg) => arg.retained_bytes(),
-                            ComparisonInput::Slot(_) => 0,
-                        }
+                        size_of::<ComparisonTest>() + test.input.retained_bytes()
+                    }
+                    Step::MinMax { choice, .. } => {
+                        size_of::<Extremum>() + choice.input.retained_bytes()
                     }
                     Step::Fail(..) => size_of::<Error>(),
                     Step::BeginArray(plan) => {
@@ -360,26 +387,20 @@ impl Steps {
                         slots[*slot] =
                             ScalarValue::boolean(slots[*slot].view(ty)?.is_null() ^ negated);
                     }
-                    Step::MinMax {
-                        slot,
-                        ty,
-                        collation,
-                        prefer,
-                    } => {
-                        let best = &slots[*slot];
-                        let next = &slots[*slot + 1];
-                        if !next.is_null()
-                            && (best.is_null()
-                                || crate::evaluate::compare_choice(
-                                    next.view(ty)?,
-                                    best.view(ty)?,
-                                    *collation,
-                                )? == *prefer)
-                        {
-                            slots[*slot] =
-                                std::mem::replace(&mut slots[*slot + 1], ScalarValue::NULL);
+                    Step::MinMax { slot, choice } => match &choice.input {
+                        ComparisonInput::Slot(index) => {
+                            if choice.prefers(&slots[*index], &slots[*slot])? {
+                                slots[*slot] =
+                                    std::mem::replace(&mut slots[*index], ScalarValue::NULL);
+                            }
                         }
-                    }
+                        ComparisonInput::Leaf(operand) => {
+                            let next = input(operand)?;
+                            if choice.prefers(&next, &slots[*slot])? {
+                                slots[*slot] = next.materialize();
+                            }
+                        }
+                    },
                     Step::TakeNext(slot) => {
                         slots[*slot] = std::mem::replace(&mut slots[*slot + 1], ScalarValue::NULL);
                     }

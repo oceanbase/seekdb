@@ -16,7 +16,7 @@
 //! child nodes. Every emitted branch targets an instruction boundary, and
 //! sibling expressions share slots only after the previous value is dead.
 
-use super::{ComparisonInput, ComparisonTest, Step, Steps};
+use super::{ComparisonInput, ComparisonTest, Extremum, Step, Steps};
 use crate::program::{
     array::Constructor,
     coercion::{Action, Coercion},
@@ -563,13 +563,18 @@ impl Builder {
                     if index.is_multiple_of(EvalContext::CHECK_INTERVAL) {
                         self.check(index);
                     }
-                    self.lower(input, base + usize::from(index != 0));
-                    if index != 0 {
+                    if index == 0 {
+                        self.lower(input, base);
+                    } else {
+                        let input = self.comparison_input(input, base + 1);
                         self.code.push(Step::MinMax {
                             slot: base,
-                            ty: ty.clone(),
-                            collation: *collation,
-                            prefer,
+                            choice: Box::new(Extremum {
+                                input,
+                                ty: ty.clone(),
+                                collation: *collation,
+                                prefer,
+                            }),
                         });
                     }
                 }
