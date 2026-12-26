@@ -66,7 +66,15 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn require_language(&self, oid: Oid) -> error::Result<()> {
-        self.with_catalog(|catalog| Ok(catalog.require_language(oid)?))
+        // A read-only invocation can check USAGE but cannot create an
+        // object with default grants. Keep the language lock and ACL check
+        // without taking the DDL lock that pins grant recipients.
+        let snapshot = if self.storage.is_read_only() {
+            self.storage.view()?
+        } else {
+            self.catalog_snapshot()?
+        };
+        Ok(self.catalog_edit(snapshot.as_ref())?.require_language(oid)?)
     }
 
     pub fn install_language(&self, package: &catalog::LanguagePackage) -> error::Result<bool> {
