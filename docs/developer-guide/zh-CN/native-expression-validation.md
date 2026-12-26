@@ -31,12 +31,17 @@
 | `31ded9c287` | 共享解析器检查 WITH 引用时按字节比较名字 | `ddl.block_diagnostics` 在改动前的两个构建均因缺少随机种子导入失败。解析器检查通过，重打包后同一产品构建通过该项和连续赋值。隔离构建 43 项均通过。匿名 DO 在这两个构建中都经过打包插件 |
 | `3c297d9125` | 连续赋值和布尔条件。通过产品入口加载重新构建的插件 | 43 项通过。分别取消目标宽度限制、绕开 NOT NULL 检查、将 NULL 当真，[连续赋值](../../../tests/pgtest/cases/ddl/t/block_repeated_assignment.test)均报告结果差异。恢复后该项和 `ddl.block_diagnostics` 均通过 |
 | `57515bf8c8` | [函数权限与定义的有效范围](../../../tests/pgtest/cases/ddl/t/routine_execution_scope.test)。强制通用计划，多行中含 NULL | PG 19、原生直连和产品入口的六次总和均为 11、6、11、16、11、6，两次撤权均报 `42501`。验证了回滚到保存点恢复执行权限，回滚事务恢复原函数定义。该提交在另一台机器上独立构建，54 项定向 pgtest 通过 |
+| `5eb5df5441`、`528e4e2dcb`、`8a604a3983` | [事务快照与目录校验](../../../rust/transaction/tests/transactions.rs) | 26 项通过。覆盖当前或过期的读版本、其他引擎、事务私有目录、只改行、读已提交、可重复读及结束后的事务。删除所有者检查、跳过读版本有效性或漏掉已提交的目录变化均被检出 |
+| `732bf30327`、`fdb3c4d35c`、`f506009941` | [按实际参数绑定标量函数](../../../tests/pgtest/cases/ddl/t/routine_expression_inputs.test) | 6.13.153.80 上的正式 Release 和原生直连各通过 55 项 pgtest，无跳过或重试。正式构建输入与 `f506009941` 归档一致。直连版另与引入此优化前的行为和诊断做 58 + 102 项比较 |
+| `d02cf1a2c4` | 保留定义、角色和目录校验，内联小型访问器 | SQL 库测试 40 项，表达式、执行器和 SPI 库测试 165 项通过 |
 
 按 `b314a81aaa` 的 Rust 源码构建隔离原生 Release，复测了输出列绑定后的行为。3 个 worker 共运行 60 项 pgtest，全部通过，没有跳过、重试或启动失败。用同一个 libpq 客户端分别连接该构建与 PG 19。18 个操作的列名、类型 OID、长度、类型修饰符、返回值和选取的诊断字段全部一致。
 
 单列结果对照使用 `generate_series(1, n)`，行数取 0、1、2、3、64、65、12000。每个规模测重复引用与 NULL、整数加法、长文本最大值、非空计数、宽整数求和、数值精度转换、过滤聚合及三列输出。测试连接关闭并行。65 行时，`sum(NULLIF(i%3, 0) + i%3 + 1)` 应为 176。最后的加一使错把 NULL 当作零的实现得到 197，能区分这两种行为。
 
 ### 重要边界
+
+- [参数编号和返回约束](../../../tests/pgtest/cases/ddl/t/routine_expression_inputs.test)同时覆盖参数换序、同一函数的多个调用位置、跨行 NULL、`FOUND`、窄类型溢出和域检查。原生直连上故意按表达式出现顺序取参，第二个调用结果从 2 变为 0。故意跳过返回类型校验，使 `22003` 变为 `XX000`。这两个错误都被检出。放宽参数上界检查的单个变异仍通过，跟踪确认 `FOUND` 在函数定义阶段已被排除。仅撤掉这层分类也通过，同时撤掉两道保护会触发 `XX000`。恢复后通过。
 
 - [输入与错误](../../../tests/pgtest/cases/dml/t/expression_inputs.test)覆盖实表、绑定参数和过程表达式。过程参数 `(a, unused, b)` 含未使用的文本槽，循环按 `b, a, i, b` 的顺序读取。预期先得 33 和 −12，随后得到 NULL 和 33，分别约束重复取值、重绑和 NULL 恢复。
 - [结果元数据](../../../tests/pgtest/cases/dml/t/expression_metadata.test)覆盖混合宽度的加法、字符截断、数值精度、排序规则、NULL 和赋值溢出。实表和绑定参数的 `varchar(3)` 与 `numeric(6,2)` 分别返回修饰符 7、393222。通过声明无修饰符的过程返回时，两列都返回 −1。
@@ -89,3 +94,4 @@ cargo test --locked --lib -p sql -- tests::execution:: session::tests::plpgsql::
 | `dcl/t/column_privs`、`mysql_column_priv_sqlqa/t/mysql_column_priv` | 权限撤销后不能继续读受限列的预期仍有效。MySQL 作业无法证明 PostgreSQL 通用计划的授权复查 |
 | `t/query_timeout`、`trx/t/trans_lock_wait_timeout` | 前者设置 `ob_query_timeout`，后者测事务锁等待，均不能替代前端断连、表达式中断和工作线程停止检查 |
 | `aggregate_case_1_mysql`、`aggregate_pushdown/t/sum_pushdown`、`alloc_op/t/group_by_basic` | 并行聚合、NULL 与空集、分组的断言保持有效。本地只核对共享 Rust 执行器与 PostgreSQL 入口，MySQL 下推、锁等待和其他平台尚无本次流水线结果 |
+| `trx/t/trans_savepoint`、`trx/t/repeatable_read_transaction`、`trx/t/trans_isolation_change` | 已核对保存点回滚及释放、事务内可见性和隔离级别生效时点，现有断言继续适用。MySQL 用例无法直接触发 Rust 过程语言标量计划的目录代次复查。[事务测试](../../../rust/transaction/tests/transactions.rs)和[函数权限及回滚用例](../../../tests/pgtest/cases/ddl/t/routine_execution_scope.test)覆盖上述 Rust 路径。MySQL 并发事务作业仍待确认 |
