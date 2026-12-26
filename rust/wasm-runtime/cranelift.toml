@@ -2,7 +2,7 @@
 # These options do not change the optimization of generated guest code.
 [profile.release.package]
 cranelift-assembler-x64 = { opt-level = "z" }
-cranelift-codegen = { opt-level = "z" }
+cranelift-codegen = { opt-level = "z", codegen-units = 2 }
 wasmparser = { opt-level = "z" }
 wasm-encoder = { opt-level = "z" }
 wasmtime-environ = { opt-level = "z" }

@@ -112,9 +112,9 @@ wal = { path = "rust/wal" }
 opt-level = 3
 debug = "line-tables-only"
 incremental = true
-# Limit duplicate generic code and drop glue across codegen units while
-# keeping parallel code generation within each crate.
-codegen-units = 4
+# Keep generic code and drop glue together. The largest crates can still
+# compile in parallel within a crate through the overrides below.
+codegen-units = 1
 lto = "off"
 # Abort instead of unwinding: a Rust panic must never unwind into C++.
 panic = "abort"
@@ -126,17 +126,21 @@ panic = "abort"
 tikv-jemalloc-sys = { opt-level = 3 }
 zstd-sys = { opt-level = 3 }
 
+# These two crates produced less linked code with four units than with one.
+transaction = { codegen-units = 4 }
+sql-function = { codegen-units = 4 }
+
 # SQL and catalog code specializes many functions for different syntax
 # nodes and record types. Keep execution and storage at level 3.
 binding = { opt-level = "z" }
-catalog = { opt-level = "z" }
+catalog = { opt-level = "z", codegen-units = 2 }
 ddl = { opt-level = "z" }
 optimizer = { opt-level = "z" }
 parser = { opt-level = "z" }
 plpgsql = { opt-level = "z" }
 query = { opt-level = "z" }
 server = { opt-level = "z" }
-sql = { opt-level = "z" }
+sql = { opt-level = "z", codegen-units = 2 }
 
 # Official packages ship a stripped binary and separate debug symbols.
 [profile.dist]
