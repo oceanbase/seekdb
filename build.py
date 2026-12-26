@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare dependencies, check Rust architecture, or build the server with Cargo."""
+"""Prepare dependencies, check Rust architecture, build the server, or run affected integrations."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -165,11 +165,11 @@ def build_server(options):
 def main(arguments):
     parser = argparse.ArgumentParser(
         description=__doc__,
-        usage="%(prog)s {init,check-arch,build} [options]",
+        usage="%(prog)s {init,check-arch,build,test} [options]",
         epilog="Use build --release for daily builds or build --profile dist for packaging.",
     )
-    parser.add_argument("command", choices=["init", "check-arch", "build"],
-                        help="initialize the toolchain, verify crate boundaries, or build seekdb")
+    parser.add_argument("command", choices=["init", "check-arch", "build", "test"],
+                        help="initialize the toolchain, verify crate boundaries, build seekdb, or run related tests")
     if not arguments:
         parser.print_help()
         return 0
@@ -183,6 +183,8 @@ def main(arguments):
     if cargo_bin not in path.split(os.pathsep):
         os.environ["PATH"] = cargo_bin + os.pathsep + path
 
+    if command == "test":
+        return subprocess.call([sys.executable, str(ROOT / "tests/rust_integration.py"), *arguments[1:]])
     if command == "init":
         args = [sys.executable, str(ROOT / "deps/init/prepare.py")]
         status = subprocess.run([*args, *arguments[1:]], cwd=ROOT).returncode
