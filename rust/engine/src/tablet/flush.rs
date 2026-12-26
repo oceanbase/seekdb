@@ -241,6 +241,15 @@ impl TabletStore {
         }
     }
 
+    /// Help with one already installed batch without opening cold metadata.
+    /// The maintenance pass owns retries, including cache misses and busy roots.
+    pub(crate) fn assist_resident_eviction(&self, engine: &Engine, tablet: TabletId) {
+        let Ok(Some(view)) = self.tables.cached_view(tablet) else { return };
+        if let Some(coverage) = view.coverage {
+            let _ = engine.evict_installed_tablet_rows(coverage, EVICTION_BATCH);
+        }
+    }
+
     /// Resume resident-row eviction from the currently installed publication.
     pub(crate) fn resume_resident_eviction(
         &self,

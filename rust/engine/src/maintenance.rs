@@ -29,6 +29,7 @@ pub(super) struct Maintenance {
     observed_lsn: Option<u64>,
     flush: FlushSchedule,
     eviction: Option<std::ops::RangeInclusive<transaction::TabletId>>,
+    writer_eviction: Option<std::ops::RangeInclusive<transaction::TabletId>>,
     checkpoint_pending: bool,
     pub(super) wake: Option<std::sync::mpsc::SyncSender<()>>,
     history: HistorySchedule,
@@ -88,6 +89,21 @@ impl StorageEngine {
     /// flush wakeups and background admission. This does not cap process RSS.
     pub fn set_resident_pressure(&self, bytes: NonZeroUsize) {
         self.transaction_engine().set_resident_pressure(bytes);
+    }
+
+    // A newly admitted writer can protect history until its decision. With
+    // back-to-back transactions the worker may never see the gap. Use it to
+    // check one tablet under pressure, independently of the worker's sweep.
+    pub(super) fn assist_before_write(&self) {
+        let engine = self.transaction_engine();
+        if !engine.resident_pressure().is_high() {
+            return;
+        }
+        let Ok(mut maintenance) = self.maintenance.try_lock() else { return };
+        let ids = engine.tablets_for_eviction(&mut maintenance.writer_eviction, NonZeroUsize::MIN);
+        if let Some(&tablet) = ids.first() {
+            self.tablets().assist_resident_eviction(engine, tablet);
+        }
     }
 
     pub(super) fn wal_pressure_step(&self) -> u64 {

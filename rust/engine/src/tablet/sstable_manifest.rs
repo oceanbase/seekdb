@@ -167,12 +167,16 @@ impl Store {
         self.pin_with_private(tablet, || Ok(None))
     }
 
+    pub(super) fn cached_view(&self, tablet: TabletId) -> Result<Option<Arc<TabletView>>> {
+        Ok(self.read_state()?.views.get(tablet))
+    }
+
     pub(super) fn pin_with_private(
         &self,
         tablet: TabletId,
         private: impl FnOnce() -> std::result::Result<Option<Arc<TabletView>>, super::Error>,
     ) -> std::result::Result<Arc<TabletView>, super::Error> {
-        if let Some(view) = self.read_state()?.views.get(tablet) {
+        if let Some(view) = self.cached_view(tablet)? {
             return Ok(view);
         }
         // A transaction-private view must never enter the shared cache.
@@ -196,7 +200,7 @@ impl Store {
     // The publication mutex pairs the snapshot and cache generation. No
     // cache lock spans IO. Racing first pins reuse the winner's identity.
     fn load(&self, tablet: TabletId, snapshot: &crate::kv::Snapshot) -> Result<Option<Arc<TabletView>>> {
-        if let Some(view) = self.read_state()?.views.get(tablet) {
+        if let Some(view) = self.cached_view(tablet)? {
             return Ok(Some(view));
         }
         self.materialize(tablet, |k| snapshot.get(&k.for_tablet(tablet)))

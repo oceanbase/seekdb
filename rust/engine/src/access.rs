@@ -422,10 +422,7 @@ impl StorageEngine {
         isolation: Isolation,
         read_only: bool,
     ) -> Result<Transaction, TransactionError> {
-        self.engine
-            .begin(isolation.policy(), read_only)
-            .map(|tx| Transaction(tx, Default::default()))
-            .map_err(TransactionError::classify)
+        self.begin_client_transaction(isolation, read_only, None, 0, true)
     }
 
     pub fn begin_client_transaction(
@@ -436,6 +433,9 @@ impl StorageEngine {
         client_id: u32,
         explicit: bool,
     ) -> Result<Transaction, TransactionError> {
+        if !read_only {
+            self.assist_before_write();
+        }
         self.engine.begin_for_client(isolation.policy(), read_only, deadline, client_id, explicit)
             .map(|tx| Transaction(tx, Default::default()))
             .map_err(TransactionError::classify)

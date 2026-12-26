@@ -183,6 +183,42 @@ fn releasing_physical_readers_reclaims_published_rows_under_an_old_snapshot() {
 }
 
 #[test]
+fn write_admission_reclaims_published_history_only_after_reader_release() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"old");
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    let initial = test_support::resident_bytes(&db);
+    let old = db.snapshot(None).unwrap();
+    put(&db, id, &[42; 8192]);
+    let pinned = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    flush(&db, id);
+    let retained = test_support::resident_bytes(&db);
+    assert!(retained > initial + 4096);
+    db.set_resident_pressure(NonZeroUsize::new(initial + 4096).unwrap());
+
+    // A writer cannot reclaim the physical reader's base even under pressure.
+    db.abort(&begin(&db)).unwrap();
+    assert_eq!(test_support::resident_bytes(&db), retained);
+    assert_eq!(&*pinned.get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value, [42; 8192]);
+    drop(pinned);
+
+    // No maintenance worker is running. A read-only admission leaves this
+    // work for the next writer, which can rely on the published history.
+    let reader = db.begin(Isolation::ReadCommitted, true).unwrap();
+    db.abort(&reader).unwrap();
+    assert_eq!(test_support::resident_bytes(&db), retained);
+    let writer = begin(&db);
+    assert_eq!(test_support::resident_bytes(&db), initial);
+    write(&db, &writer, id, &[Mutation::put(b"k", b"new")]);
+    db.commit(&writer).unwrap();
+    assert_eq!(read(&db, id, &old).unwrap(), b"old");
+    assert_eq!(latest(&db, id).unwrap(), b"new");
+}
+
+#[test]
 fn deferred_eviction_shares_maintenance_turns_and_revisits_blocked_tablets() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
