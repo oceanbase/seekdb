@@ -2471,8 +2471,8 @@ fn point_lookups_skip_absent_binary_keys_after_recovery() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
     let id = create(&db);
-    let values = random_values(512);
-    let keys: Vec<_> = (0u32..512).map(|i| (i * 2).to_be_bytes()).collect();
+    let values = random_values(16_384);
+    let keys: Vec<_> = (0u32..16_384).map(|i| (i * 2).to_be_bytes()).collect();
     let tx = begin(&db);
     let batch: Vec<_> = keys.iter().zip(&values).map(|(k, v)| Mutation::put(k, v)).collect();
     write(&db, &tx, id, &batch);
@@ -2486,20 +2486,24 @@ fn point_lookups_skip_absent_binary_keys_after_recovery() {
     let snapshot = db.snapshot(None).unwrap();
     let reader = db.read(id, &snapshot, None).unwrap();
     let before = engine::thread_block_reads();
-    for i in 0u32..511 {
+    // Spread cold misses across many different children. Repeating misses
+    // within a tiny hot set could let the data cache hide a missing filter.
+    for i in (0u32..16_384).step_by(32) {
         let key = (2 * i + 1).to_be_bytes();
         assert!(reader.get_many(&[&key]).unwrap()[0].is_none());
     }
     let pages = engine::thread_block_reads() - before;
-    assert!(pages < 128, "511 absent keys read {pages} pages");
-    for (key, expected) in keys.iter().zip(&values) {
+    assert!(pages < 128, "512 absent keys read {pages} pages");
+    // Revisit a subset that fits the small file-local cache.
+    let hot = keys.iter().zip(&values).take(512);
+    for (key, expected) in hot.clone() {
         let rows = reader.get_many(&[key]).unwrap();
         assert_eq!(&*rows[0].as_ref().unwrap().value, expected.as_slice());
     }
 
     // Reusing the verified bytes must not cache a previous query's projection.
     let before = engine::thread_block_reads();
-    for (key, expected) in keys.iter().zip(&values).rev() {
+    for (key, expected) in hot.rev() {
         let rows = reader.get_many(&[key]).unwrap();
         assert_eq!(&*rows[0].as_ref().unwrap().value, expected.as_slice());
     }
