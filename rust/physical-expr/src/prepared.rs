@@ -76,8 +76,8 @@ impl PreparedExpression {
         context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
         context.check_iteration(0)?;
-        let input = |slot, check: &ValueCheck| -> Result<&ScalarValue, Error> {
-            let value = fetch(slot).ok_or(Error::MissingInput)?;
+        let input = |slot, check: &ValueCheck| -> Result<&ScalarValue, values::Error> {
+            let value = fetch(slot).ok_or(values::Error::MissingInput)?;
             check.validate(value)?;
             Ok(value)
         };

@@ -142,16 +142,17 @@ impl Operand {
         }
     }
 
-    /// Parameter-only evaluations borrow both literals and bound values.
+    /// Parameters and literals need only value errors. Convert those at the
+    /// consuming instruction, leaving full SQL errors to row accessors.
     #[inline]
     pub(super) fn parameter<'a>(
         &'a self,
-        input: impl FnOnce(usize, &ValueCheck) -> Result<&'a ScalarValue, Error>,
-    ) -> Result<&'a ScalarValue, Error> {
+        input: impl FnOnce(usize, &ValueCheck) -> Result<&'a ScalarValue, values::Error>,
+    ) -> Result<&'a ScalarValue, values::Error> {
         match self {
             Self::Parameter(slot, check) => input(*slot, check),
             Self::Literal(value) => Ok(value),
-            Self::Input(..) | Self::Outer(_) => Err(Error::MissingInput),
+            Self::Input(..) | Self::Outer(_) => Err(values::Error::MissingInput),
         }
     }
 }
@@ -246,13 +247,16 @@ impl Program {
     }
 
     #[inline(always)]
-    pub(super) fn run<'a, V: InputValue<'a>>(
+    pub(super) fn run<'a, V: InputValue<'a>, E>(
         &'a self,
-        read: impl Fn(&'a Operand) -> Result<V, Error>,
+        read: impl Fn(&'a Operand) -> Result<V, E>,
         parameters: &[ScalarValue],
         context: &EvalContext<'_>,
         frame: Frame<'_>,
-    ) -> Result<ScalarValue, Error> {
+    ) -> Result<ScalarValue, Error>
+    where
+        Error: From<E>,
+    {
         match self {
             Self::Load(leaf) => Ok(read(leaf)?.materialize()),
             Self::Session(call, None) => call.invoke(&[], context),
@@ -291,11 +295,14 @@ impl Call {
     }
 
     #[inline(always)]
-    fn invoke<'a, V: InputValue<'a>>(
+    fn invoke<'a, V: InputValue<'a>, E>(
         &'a self,
-        input: impl Fn(&'a Operand) -> Result<V, Error>,
+        input: impl Fn(&'a Operand) -> Result<V, E>,
         context: &EvalContext<'_>,
-    ) -> Result<ScalarValue, Error> {
+    ) -> Result<ScalarValue, Error>
+    where
+        Error: From<E>,
+    {
         if let [a, b] = self.arguments.as_ref() {
             return self.function.invoke_binary(&*input(a)?, &*input(b)?, &context.functions)
                 .map_err(Into::into);
@@ -304,11 +311,14 @@ impl Call {
     }
 
     #[inline]
-    fn invoke_slice<'a, V: InputValue<'a>>(
+    fn invoke_slice<'a, V: InputValue<'a>, E>(
         &'a self,
-        input: &impl Fn(&'a Operand) -> Result<V, Error>,
+        input: &impl Fn(&'a Operand) -> Result<V, E>,
         context: &EvalContext<'_>,
-    ) -> Result<ScalarValue, Error> {
+    ) -> Result<ScalarValue, Error>
+    where
+        Error: From<E>,
+    {
         let functions = &context.functions;
         match self.arguments.as_ref() {
             [] => Ok(self.function.invoke(&[], functions)?),

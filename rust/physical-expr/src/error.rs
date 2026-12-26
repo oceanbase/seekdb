@@ -71,6 +71,7 @@ pub enum Error {
 }
 
 impl From<values::Error> for Error {
+    #[cold]
     fn from(error: values::Error) -> Self {
         match error {
             values::Error::MissingStatementTimestamp => Self::MissingInput,
@@ -86,6 +87,7 @@ impl From<values::Error> for Error {
 }
 
 impl From<FunctionError> for Error {
+    #[cold]
     fn from(error: FunctionError) -> Self {
         match error {
             // The SQL execution service retains its detailed diagnostic.

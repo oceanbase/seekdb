@@ -51,14 +51,17 @@ struct ComparisonTest {
 
 impl ComparisonTest {
     #[inline]
-    fn check<'a, V: InputValue<'a>>(
+    fn check<'a, V: InputValue<'a>, E>(
         &'a self,
         left: usize,
         slots: &mut [ScalarValue],
-        input: &impl Fn(&'a Operand) -> Result<V, Error>,
+        input: &impl Fn(&'a Operand) -> Result<V, E>,
         context: &EvalContext<'_>,
         skip_nulls: bool,
-    ) -> Result<Truth, Error> {
+    ) -> Result<Truth, Error>
+    where
+        Error: From<E>,
+    {
         let (computed, leaf);
         let right = match &self.input {
             ComparisonInput::Slot(index) => {
@@ -244,12 +247,15 @@ impl Steps {
                 .sum::<usize>()
     }
 
-    pub(super) fn run<'a, V: InputValue<'a>>(
+    pub(super) fn run<'a, V: InputValue<'a>, E>(
         &'a self,
-        input: impl Fn(&'a Operand) -> Result<V, Error>,
+        input: impl Fn(&'a Operand) -> Result<V, E>,
         context: &EvalContext<'_>,
         frame: Frame<'_>,
-    ) -> Result<ScalarValue, Error> {
+    ) -> Result<ScalarValue, Error>
+    where
+        Error: From<E>,
+    {
         let local;
         let projection = match frame {
             Frame::Local(0) => None,

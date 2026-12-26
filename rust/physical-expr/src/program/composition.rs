@@ -72,11 +72,14 @@ impl Composition {
     }
 
     #[inline]
-    pub(super) fn invoke<'a, V: InputValue<'a>>(
+    pub(super) fn invoke<'a, V: InputValue<'a>, E>(
         &'a self,
-        read: impl Fn(&'a Operand) -> Result<V, Error>,
+        read: impl Fn(&'a Operand) -> Result<V, E>,
         context: &EvalContext<'_>,
-    ) -> Result<ScalarValue, Error> {
+    ) -> Result<ScalarValue, Error>
+    where
+        Error: From<E>,
+    {
         let invoke = |a: &ScalarValue, b: &ScalarValue| {
             self.function.invoke_binary(a, b, &context.functions).map_err(Into::into)
         };
@@ -97,12 +100,15 @@ impl Call {
     // Match the checkpoint in the instruction stream. Evaluating the left
     // operand may have run user code before a nonempty right call starts.
     #[inline(always)]
-    fn with_right<'a, V: InputValue<'a>>(
+    fn with_right<'a, V: InputValue<'a>, E>(
         &'a self,
-        read: &impl Fn(&'a Operand) -> Result<V, Error>,
+        read: &impl Fn(&'a Operand) -> Result<V, E>,
         context: &EvalContext<'_>,
         consume: impl FnOnce(&ScalarValue) -> Result<ScalarValue, Error>,
-    ) -> Result<ScalarValue, Error> {
+    ) -> Result<ScalarValue, Error>
+    where
+        Error: From<E>,
+    {
         if !self.arguments.is_empty() {
             context.check_iteration(0)?;
         }
@@ -111,12 +117,15 @@ impl Call {
 
     // Allow the parent to borrow the child's successful return in place.
     #[inline(always)]
-    fn with_value<'a, V: InputValue<'a>>(
+    fn with_value<'a, V: InputValue<'a>, E>(
         &'a self,
-        read: &impl Fn(&'a Operand) -> Result<V, Error>,
+        read: &impl Fn(&'a Operand) -> Result<V, E>,
         context: &EvalContext<'_>,
         consume: impl FnOnce(&ScalarValue) -> Result<ScalarValue, Error>,
-    ) -> Result<ScalarValue, Error> {
+    ) -> Result<ScalarValue, Error>
+    where
+        Error: From<E>,
+    {
         if let [a, b] = self.arguments.as_ref() {
             return match self.function.invoke_binary(&*read(a)?, &*read(b)?, &context.functions) {
                 Ok(ref result) => consume(result),
