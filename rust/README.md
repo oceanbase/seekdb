@@ -14,6 +14,20 @@ From the repository root you can run the same checks separately.
 
 Use `./build.py check-arch --offline` with a populated Cargo cache.
 
+See [ownership and decisions](GOVERNANCE.md) for state lifetimes and how to
+choose the module to change. To trace direct dependencies, run the following
+from the repository root with a populated Cargo cache.
+
+```sh
+CARGO_NET_OFFLINE=true cargo run --offline --locked --manifest-path tools/arch/Cargo.toml -- --graph > workspace.dot
+```
+
+Each Graphviz arrow points from a consumer to a provider. The clusters show
+which implementation crates belong to SQL and Engine. The graph uses the
+all-features Cargo resolution across targets, excluding development edges.
+This command validates declarations and dependency permissions. Run the full
+architecture check above to validate exports and public APIs as well.
+
 ## Who may use a crate and expose its types?
 
 Register each workspace crate once in [check_arch.rs](../tools/arch/check_arch.rs)
@@ -34,6 +48,7 @@ member("engine").used_by(&["sql", "kv"])
     .private(&[
         member("storage"),
         member("transaction"),
+        member("memtable").used_by(&["transaction"]),
         member("wal").used_and_exposed_by(&["transaction"]),
     ]),
 member("kv_api")

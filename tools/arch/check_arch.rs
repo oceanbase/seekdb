@@ -233,10 +233,12 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let quiet = match std::env::args().nth(1).as_deref() {
+    let mode = std::env::args().nth(1);
+    let quiet = match mode.as_deref() {
         Some("--init") => return install(),
-        Some("--quiet") => true,
-        _ => false,
+        Some("--quiet" | "--graph") => true,
+        None => false,
+        Some(other) => return Err(format!("unknown option {other}").into()),
     };
     // RefPact runs its own unlocked metadata query. Check the product lockfile first.
     let metadata = MetadataCommand::new()
@@ -251,6 +253,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         .reading_dependencies()
         .load()?;
     check_dependencies(&workspace)?;
+    if mode.as_deref() == Some("--graph") {
+        return write_graph(&metadata, std::io::stdout().lock());
+    }
     let libraries: Vec<_> = metadata
         .workspace_packages()
         .into_iter()
@@ -262,6 +267,53 @@ fn run() -> Result<(), Box<dyn Error>> {
     )?;
 
     check_public_api(&metadata, &libraries, quiet)
+}
+
+/// Draw resolved production edges. A grant alone does not create an edge.
+/// The private groups come from the same policy that validated the workspace.
+fn write_graph(metadata: &Metadata, mut out: impl Write) -> Result<(), Box<dyn Error>> {
+    let graph = metadata
+        .resolve
+        .as_ref()
+        .ok_or("missing Cargo dependency graph")?;
+    let names: BTreeMap<_, _> = metadata
+        .workspace_packages()
+        .into_iter()
+        .map(|package| (&package.id, package.name.replace('-', "_")))
+        .collect();
+    writeln!(out, "digraph rust {{")?;
+    writeln!(out, "  rankdir=LR;")?;
+    for module in CRATES {
+        if module.private.is_empty() {
+            writeln!(out, "  \"{}\";", module.name)?;
+        } else {
+            writeln!(out, "  subgraph cluster_{} {{", module.name)?;
+            writeln!(out, "    label=\"{}\";", module.name)?;
+            for member in module.members() {
+                writeln!(out, "    \"{}\";", member.name)?;
+            }
+            writeln!(out, "  }}")?;
+        }
+    }
+    let mut edges = BTreeSet::new();
+    for (id, caller) in &names {
+        for dep in &graph[*id].deps {
+            if let Some(provider) = names.get(&dep.pkg) {
+                if dep
+                    .dep_kinds
+                    .iter()
+                    .any(|kind| matches!(kind.kind, DependencyKind::Normal | DependencyKind::Build))
+                {
+                    edges.insert((caller, provider));
+                }
+            }
+        }
+    }
+    for (caller, provider) in edges {
+        writeln!(out, "  \"{caller}\" -> \"{provider}\";")?;
+    }
+    writeln!(out, "}}")?;
+    Ok(())
 }
 
 fn check_dependencies(workspace: &Workspace) -> Result<(), Box<dyn Error>> {
