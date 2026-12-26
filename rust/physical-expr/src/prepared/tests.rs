@@ -330,6 +330,38 @@ fn range_and_membership_comparisons_handle_unknown_and_reached_bounds() {
 }
 
 #[test]
+fn greatest_retains_its_literal_and_reads_text_parameters_in_order() {
+    let ty = Oid::TEXT.sql_type();
+    let text = |bytes: &[u8]| ScalarValue::from_bytes(&ty, bytes).unwrap();
+    let parameter = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
+    let prepare = |length| {
+        let literal = PhysicalExpr::constant(text(&vec![b'm'; length]), ty.clone());
+        let expr = PhysicalExpr::try_new(Kind::MinMax {
+            inputs: vec![parameter(1), literal, parameter(0)],
+            greatest: true,
+            collation: Some(charset::TextCollation::C),
+        }, ty.clone()).unwrap();
+        PreparedExpression::prepare(&expr, &[Some(ty.clone()), Some(ty.clone())]).unwrap()
+    };
+    let plan = prepare(4096);
+    assert!(plan.retained_bytes() >= prepare(64).retained_bytes() + 4096 - 64);
+    with_test_context(|context| {
+        let run = |values: [ScalarValue; 2]| {
+            let reads = std::cell::RefCell::new(Vec::new());
+            let result = plan.evaluate_lazy(&|slot| {
+                reads.borrow_mut().push(slot);
+                values.get(slot)
+            }, &context);
+            assert_eq!(reads.into_inner(), [1, 0]);
+            result
+        };
+        assert_eq!(run([text(b"a"), ScalarValue::NULL]), Ok(text(&vec![b'm'; 4096])));
+        assert_eq!(run([text(b"z"), text(b"a")]), Ok(text(b"z")));
+        assert_eq!(run([ScalarValue::NULL, text(b"y")]), Ok(text(b"y")));
+    });
+}
+
+#[test]
 fn least_and_greatest_ignore_nulls_but_evaluate_all_operands() {
     let ty = Oid::INT4.sql_type();
     let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
