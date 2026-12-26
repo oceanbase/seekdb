@@ -24,8 +24,11 @@ def inject(node, job, path, syscall, occurrence, fault):
 
 def run(binary, policy, root):
     owner = Deployment(binary, root / "source", policy)
+    control = owner.directory / "storage" / "instance.control"
+    inject(owner, None, control, "renameat", 2, "error=ENOSPC")
     with owner.server() as client:
         initialize(client)
+    print("interrupted first startup resumed under its original identity", flush=True)
 
     bad = root / "out-of-space"
     inject(owner, dict(action="backup", destination=str(bad)), bad / "data",
@@ -69,6 +72,9 @@ def run(binary, policy, root):
         check_rows(client, 12)
     assert "forbids" in owner.job(None, fail=True)
     print("failed promotion stayed closed and exactly one writer reopened after retry", flush=True)
+    control.unlink()
+    assert "missing role" in owner.job(None, fail=True)
+    print("missing role on a previously published writer failed closed", flush=True)
 
 
 if __name__ == "__main__":

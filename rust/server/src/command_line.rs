@@ -137,7 +137,7 @@ pub(crate) fn startup_options() -> io::Result<Option<StartupOptions>> {
 }
 
 fn usage() -> io::Error {
-    io::Error::other("usage: seekdb [--base-dir PATH] [--port PORT] [--ipv6] [--data-directory PATH] [--help] [--version]")
+    io::Error::other("usage: seekdb [--base-dir PATH] [--port PORT] [--ipv6] [--data-directory PATH] [--recovery FILE] [--help] [--version]")
 }
 
 fn print_version(name: &str, version: &str) {

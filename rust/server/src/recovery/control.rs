@@ -52,6 +52,7 @@ pub(super) struct Proof {
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Intent {
+    Initializing,
     Installing,
     Writable,
     Following,
@@ -84,17 +85,50 @@ fn message(h: &Handoff) -> io::Result<Vec<u8>> {
     serde_json::to_writer(&mut b, h)?;
     Ok(b)
 }
+
+// Before the first WAL and block headers are published, there can be
+// staging files but no durable database identity to recover. Never infer
+// write authority from the absence of one particular published file.
+fn only_bootstrap_files(root: &Path) -> io::Result<bool> {
+    let mut dirs = vec![root.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|_| invalid("invalid storage path"))?;
+            if dir == root && relative != Path::new("1") && relative != Path::new("2") {
+                if entry.file_name().to_string_lossy().starts_with("store-") {
+                    return Ok(false);
+                }
+                continue;
+            }
+            let kind = entry.file_type()?;
+            if kind.is_dir() && ["1", "1/wal", "2"].iter().any(|p| relative == Path::new(p)) {
+                dirs.push(path);
+            } else if !kind.is_file()
+                || ![
+                    "2/catalog.format",
+                    "2/sstables.initializing",
+                    "1/wal/manifest.initializing",
+                ]
+                .iter()
+                .any(|p| relative == Path::new(p))
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 impl Control {
     pub fn load(root: &Path) -> io::Result<Option<Self>> {
         let bytes = match fs::read(root.join("instance.control")) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                if root.join("1").try_exists()?
-                    || root.join("2").try_exists()?
-                    || fs::read_dir(root)?.any(|e| {
-                        e.is_ok_and(|e| e.file_name().to_string_lossy().starts_with("store-"))
-                    })
-                {
+                if !only_bootstrap_files(root)? {
                     return Err(invalid("missing role on initialized storage"));
                 }
                 return Ok(None);
@@ -109,7 +143,8 @@ impl Control {
         }
         let value: Self = serde_json::from_slice(record)?;
         if value.version != 1
-            || (value.intent == Intent::Writable && value.id()? != value.history.writer)
+            || (matches!(value.intent, Intent::Initializing | Intent::Writable)
+                && value.id()? != value.history.writer)
         {
             return Err(invalid("invalid writer identity or control version"));
         }
@@ -128,7 +163,7 @@ impl Control {
             },
             parent: None,
             selected: None,
-            intent: Intent::Writable,
+            intent: Intent::Initializing,
         })
     }
     pub fn id(&self) -> io::Result<[u8; 32]> {

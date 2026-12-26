@@ -201,7 +201,6 @@ pub(super) fn open(
     } else {
         Job::default()
     };
-    let pristine = current.is_none();
     if let Job::Seed { rpc } = &job {
         if current.is_some_and(|r| r.intent != Intent::Installing) {
             return Err(invalid("seed requires empty storage"));
@@ -264,11 +263,16 @@ pub(super) fn open(
         return Err(invalid("incomplete installation, repeat restore"));
     }
     let data = control.active(root);
+    let initializing = control.intent == Intent::Initializing;
     let writer = control.intent == Intent::Writable;
     let passive = match &job {
-        Job::Serve | Job::Source { .. } | Job::ContinuousArchive { .. } if writer => false,
+        Job::Serve | Job::Source { .. } | Job::ContinuousArchive { .. }
+            if writer || initializing =>
+        {
+            false
+        }
         Job::Serve | Job::Follow { .. } if control.intent == Intent::Following => true,
-        Job::Status => true,
+        Job::Status if !initializing => true,
         Job::Backup { .. } | Job::Archive { .. } if writer => true,
         Job::Apply { .. } if control.intent == Intent::Following => true,
         Job::Promote { .. }
@@ -279,7 +283,14 @@ pub(super) fn open(
         Job::Fence { .. } if writer || matches!(control.intent, Intent::Fenced(_)) => true,
         _ => return Err(invalid("durable role forbids requested operation")),
     };
-    let mut instance = Instance::open_locked(owner, &data, pristine, passive).map_err(db_error)?;
+    let mut instance =
+        Instance::open_locked(owner, &data, initializing, passive).map_err(|error| {
+            io::Error::other(format!("open data_directory {}: {error}", data.display()))
+        })?;
+    if initializing {
+        control.intent = Intent::Writable;
+        control.save(root)?;
+    }
     if let Some(wasm) = packages.wasm {
         instance.main.enable_wasm(wasm)?
     }
