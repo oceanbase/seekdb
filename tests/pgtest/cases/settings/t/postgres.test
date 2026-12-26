@@ -49,8 +49,14 @@ SET statement_timeout = '-1';
 SET lock_timeout = '10TB';
 SET client_encoding TO 'UTF-8';
 SET NAMES 'UTF8';
+PREPARE escaped_literal AS SELECT length(E'a\nb') AS characters;
+PREPARE plain_literal AS SELECT length('a\nb') AS characters;
 --error 0A000
 SET standard_conforming_strings=off;
+EXECUTE plain_literal;
+EXECUTE escaped_literal;
+DEALLOCATE plain_literal;
+DEALLOCATE escaped_literal;
 SET statement_timeout = '2min';
 SELECT name, setting, unit, source FROM pg_settings WHERE name='statement_timeout';
 BEGIN;
