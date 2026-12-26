@@ -289,11 +289,6 @@ impl TabletStore {
         self.install_one_locked(staged)
     }
 
-    /// Reserve an unavailable index before its DDL task holds a snapshot.
-    pub fn register_pending_backfill(&self, tablet: TabletId) -> Result<(), Error> {
-        self.register_roots(&[tablet], Some(Backfill::Reserved))
-    }
-
     /// Apply one durable backfill effect. Pending versions stay hidden behind
     /// the reserved root. A newer attempt replaces an interrupted attempt.
     pub(super) fn apply_backfill_record(&self, payload: &[u8], commit_version: u64) -> Result<(), Error> {

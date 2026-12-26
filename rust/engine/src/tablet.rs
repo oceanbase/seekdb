@@ -44,7 +44,6 @@ use publication::TabletRestorePoint;
 
 use std::{
     cmp::Ordering,
-    collections::BTreeSet,
     hash::{DefaultHasher, Hash, Hasher},
     num::NonZeroUsize,
     ops::Bound,
@@ -195,7 +194,6 @@ pub(crate) struct TabletStore {
     layout: TableLayout,
     publishers: [Mutex<()>; 64],
     id_reservations: [Mutex<()>; 64],
-    backfill_writers: Mutex<BTreeSet<TabletId>>,
 }
 
 /// A durable installation paired with the export that authorized it.
@@ -889,7 +887,6 @@ impl TabletStore {
             tables,
             publishers: std::array::from_fn(|_| Mutex::new(())),
             id_reservations: std::array::from_fn(|_| Mutex::default()),
-            backfill_writers: Mutex::new(BTreeSet::new()),
         })
     }
 
