@@ -28,6 +28,7 @@ mod json_subscript;
 mod overflow;
 mod postgres;
 mod prepared;
+mod program;
 pub use prepared::PreparedExpression;
 pub mod record;
 mod state;

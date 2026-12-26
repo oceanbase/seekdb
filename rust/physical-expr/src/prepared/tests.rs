@@ -55,7 +55,7 @@ fn prepared_projection_shares_a_value_only_within_one_evaluation() {
     let types = [Some(ty.clone()), Some(ty.clone())];
     let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
     let int = ScalarValue::integer;
-    for slot in [0, 63, 64] {
+    for slot in [0, 62, 63, 64, 128] {
         let twice = call(0, procedure::INT4PL, [param(0), param(0)]).with_memo_slot(slot);
         let divide = call(1, procedure::INT4DIV, [twice.clone(), param(1)]);
         let total = call(2, procedure::INT4PL, [divide, twice]);

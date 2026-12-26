@@ -1,0 +1,239 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Compile a physical scalar once. Programs are independent of the
+//! operator, row, parameter bindings and expression scratch space.
+
+use crate::evaluate::ProjectionMemo;
+use crate::{Error, EvalContext, InputSlot, PhysicalExpr, PhysicalExprKind as Kind, ScalarValue};
+use sql_types::SqlType;
+use std::{borrow::Cow, ops::{Deref, Range}, sync::{Arc, OnceLock}};
+
+mod steps;
+
+/// Only roots that are actually executed need a program. Keep the cache
+/// off the debug representation so running a query does not change EXPLAIN.
+#[derive(Default, Clone)]
+pub(super) struct Compiled(OnceLock<Arc<Program>>);
+
+impl std::fmt::Debug for Compiled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Compiled")
+    }
+}
+
+impl Compiled {
+    pub(super) fn get<'a>(&'a self, root: &PhysicalExpr) -> &'a Arc<Program> {
+        self.0.get_or_init(|| Arc::new(Program::compile(root)))
+    }
+
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.0.get().map_or(0, |program| {
+            size_of::<Program>() + 2 * size_of::<usize>() + program.retained_bytes()
+        })
+    }
+}
+
+// Resolve signed bounds for parameter loads and same-type assignments
+// once. Integer width alone does not distinguish booleans and object IDs.
+pub(super) enum ValueCheck {
+    Signed(i64, i64),
+    Declared(SqlType),
+}
+
+impl ValueCheck {
+    pub(super) fn bind(ty: &SqlType) -> Self {
+        match ty.signed_bounds() {
+            Some((low, high)) => Self::Signed(low, high),
+            None => Self::Declared(ty.clone()),
+        }
+    }
+
+    // Only prepared assignments with identical source and target types reach here.
+    #[inline]
+    fn assign(&self, value: ScalarValue, context: &EvalContext<'_>) -> Result<ScalarValue, Error> {
+        match self {
+            Self::Signed(..) => {
+                self.validate(&value)?;
+                Ok(value)
+            }
+            Self::Declared(ty) => crate::assignment::apply(value, ty, ty, context),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn validate(&self, value: &ScalarValue) -> Result<(), values::Error> {
+        match self {
+            Self::Signed(low, high) => match value.as_i64()? {
+                Some(n) if n < *low || n > *high => Err(values::Error::TypeMismatch),
+                _ => Ok(()),
+            },
+            Self::Declared(ty) => value.validate_type(ty),
+        }
+    }
+}
+
+
+pub(super) enum Program {
+    Load(Operand),
+    Call(Call, Option<Range<usize>>),
+    AssignCall(Call, ValueCheck),
+    Steps(steps::Steps),
+    Tree,
+}
+
+pub(super) enum Operand {
+    Parameter(usize, ValueCheck),
+    Input(InputSlot, SqlType),
+    Outer(InputSlot),
+    Literal(ScalarValue),
+}
+
+impl Operand {
+    fn bind(expr: &PhysicalExpr) -> Option<Self> {
+        expr.projection_slot().is_none().then(|| Self::leaf(expr)).flatten()
+    }
+
+    fn leaf(expr: &PhysicalExpr) -> Option<Self> {
+        match expr.kind() {
+            Kind::Parameter { slot } => {
+                Some(Self::Parameter(*slot, ValueCheck::bind(expr.result_type())))
+            }
+            Kind::Input(slot) => Some(Self::Input(*slot, expr.result_type().clone())),
+            Kind::OuterInput(slot) => Some(Self::Outer(*slot)),
+            Kind::Constant(value) => Some(Self::Literal(value.clone())),
+            _ => None,
+        }
+    }
+
+    /// Parameter-only evaluations borrow both literals and bound values.
+    #[inline]
+    pub(super) fn parameter<'a>(
+        &'a self,
+        input: impl FnOnce(usize, &ValueCheck) -> Result<&'a ScalarValue, Error>,
+    ) -> Result<&'a ScalarValue, Error> {
+        match self {
+            Self::Parameter(slot, check) => input(*slot, check),
+            Self::Literal(value) => Ok(value),
+            Self::Input(..) | Self::Outer(_) => Err(Error::MissingInput),
+        }
+    }
+}
+
+// Parameter frames can always lend values. A storage reader can instead
+// supply an owned value, in which case a load moves it directly into a slot.
+pub(super) trait InputValue: Deref<Target = ScalarValue> {
+    fn materialize(self) -> ScalarValue;
+}
+
+impl InputValue for &ScalarValue {
+    fn materialize(self) -> ScalarValue { self.clone() }
+}
+
+impl InputValue for Cow<'_, ScalarValue> {
+    fn materialize(self) -> ScalarValue { self.into_owned() }
+}
+
+pub(super) struct Call {
+    function: Arc<sql_function::FunctionInfo>,
+    arguments: Box<[Operand]>,
+}
+
+impl Program {
+    fn compile(root: &PhysicalExpr) -> Self {
+        if let Some(leaf) = Operand::bind(root) {
+            return Self::Load(leaf);
+        }
+        if root.projection_slot().is_none() {
+            let input = match root.kind() {
+                Kind::AssignSqlValue { input, target } if input.result_type() == target => input.as_ref(),
+                _ => root,
+            };
+            if let Kind::Call { arguments, function, .. } = input.kind() {
+                if input.projection_slot().is_none() && arguments.len() <= EvalContext::CHECK_INTERVAL {
+                    if let Some(call) = Call::bind(function, arguments) {
+                        return match root.kind() {
+                            Kind::AssignSqlValue { target, .. } => Self::AssignCall(call, ValueCheck::bind(target)),
+                            _ => Self::Call(call, PhysicalExpr::parameter_range(arguments)),
+                        };
+                    }
+                }
+            }
+        }
+        steps::Steps::compile(root).map_or(Self::Tree, Self::Steps)
+    }
+
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Call(call, _) | Self::AssignCall(call, _) => call.retained_bytes(),
+            Self::Steps(program) => program.retained_bytes(),
+            Self::Load(_) | Self::Tree => 0,
+        }
+    }
+
+    #[inline]
+    pub(super) fn run<'a, V: InputValue>(
+        &'a self,
+        read: impl Fn(&'a Operand) -> Result<V, Error>,
+        parameters: &[ScalarValue],
+        context: &EvalContext<'_>,
+        memo: Option<&ProjectionMemo>,
+    ) -> Result<ScalarValue, Error> {
+        match self {
+            Self::Load(leaf) => Ok(read(leaf)?.materialize()),
+            Self::Call(call, Some(range)) if range.end <= parameters.len() =>
+                Ok(call.function.invoke(&parameters[range.clone()], &context.functions)?),
+            Self::Call(call, _) => call.invoke(read, context),
+            Self::AssignCall(call, target) => target.assign(call.invoke(read, context)?, context),
+            Self::Steps(steps) => steps.run(read, context, memo),
+            Self::Tree => Err(Error::InvalidProgram),
+        }
+    }
+}
+
+impl Call {
+    // Resolve literals and parameter indices once. The values of parameters
+    // remain invocation-local and are fetched strictly in SQL argument order.
+    fn bind(
+        function: &Arc<sql_function::FunctionInfo>,
+        arguments: &[Arc<PhysicalExpr>],
+    ) -> Option<Self> {
+        let arguments = arguments.iter().map(|arg| Operand::bind(arg)).collect::<Option<Box<[_]>>>()?;
+        Some(Self { function: function.clone(), arguments })
+    }
+
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of_val(self.arguments.as_ref())
+    }
+
+    #[inline]
+    fn invoke<'a, V: InputValue>(
+        &'a self,
+        input: impl Fn(&'a Operand) -> Result<V, Error>,
+        context: &EvalContext<'_>,
+    ) -> Result<ScalarValue, Error> {
+        let functions = &context.functions;
+        match self.arguments.as_ref() {
+            [] => Ok(self.function.invoke(&[], functions)?),
+            [one] => Ok(self.function.invoke(std::slice::from_ref(&*input(one)?), functions)?),
+            [a, b] => Ok(self.function.invoke_binary(&*input(a)?, &*input(b)?, functions)?),
+            args => context.state.with_arguments(0, |values| {
+                for arg in args {
+                    values.push(input(arg)?.materialize());
+                }
+                Ok(self.function.invoke(values, functions)?)
+            }),
+        }
+    }
+}

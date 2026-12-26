@@ -538,6 +538,7 @@ pub(super) const MAX_EVALUATION_NODES: usize = 65_536;
 /// An immutable executable expression. Each child is independently owned.
 #[derive(Clone, Debug)]
 pub struct PhysicalExpr {
+    compiled: crate::program::Compiled,
     kind: PhysicalExprKind,
     result_type: SqlType,
     projection_slot: Option<usize>,
@@ -556,7 +557,9 @@ impl PhysicalExpr {
 
     /// The memo slot does not affect the validated tree shape.
     pub fn with_memo_slot(mut self: Arc<Self>, slot: usize) -> Arc<Self> {
-        Arc::make_mut(&mut self).projection_slot = Some(slot);
+        let node = Arc::make_mut(&mut self);
+        node.compiled = Default::default();
+        node.projection_slot = Some(slot);
         self
     }
 
@@ -589,25 +592,29 @@ impl PhysicalExpr {
         if depth > MAX_DEPTH || size > MAX_EVALUATION_NODES {
             return Err(Error::ProgramLimit);
         }
-        Ok(Arc::new(Self { kind, result_type, projection_slot, target: ResultTarget::Value, depth, size }))
+        Ok(Arc::new(Self { compiled: Default::default(), kind, result_type, projection_slot, target: ResultTarget::Value, depth, size }))
     }
 
     pub fn input(slot: InputSlot, result_type: SqlType) -> Arc<Self> {
-        Arc::new(Self { kind: PhysicalExprKind::Input(slot), result_type, projection_slot: None, target: ResultTarget::Value, depth: 1, size: 1 })
+        Arc::new(Self { compiled: Default::default(), kind: PhysicalExprKind::Input(slot), result_type, projection_slot: None, target: ResultTarget::Value, depth: 1, size: 1 })
     }
 
     pub fn constant(value: ScalarValue, result_type: SqlType) -> Arc<Self> {
-        Arc::new(Self { kind: PhysicalExprKind::Constant(value), result_type, projection_slot: None, target: ResultTarget::Value, depth: 1, size: 1 })
+        Arc::new(Self { compiled: Default::default(), kind: PhysicalExprKind::Constant(value), result_type, projection_slot: None, target: ResultTarget::Value, depth: 1, size: 1 })
     }
 
     pub fn result_type(&self) -> &SqlType {
         &self.result_type
     }
 
+    pub(super) fn program(&self) -> &Arc<crate::program::Program> {
+        self.compiled.get(self)
+    }
+
     /// Charge the tree and retained literal buffers to its cache entry.
     /// Shared subtrees are conservatively counted at each reference.
     pub fn retained_bytes(&self) -> usize {
-        let mut bytes = size_of::<Self>() + 2 * size_of::<usize>();
+        let mut bytes = size_of::<Self>() + 2 * size_of::<usize>() + self.compiled.retained_bytes();
         if let PhysicalExprKind::Constant(value) = &self.kind {
             bytes += value.retained_payload_bytes();
         }

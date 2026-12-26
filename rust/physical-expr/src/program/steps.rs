@@ -15,7 +15,7 @@
 //! Ordered evaluation of reusable SQL scalars. Jump destinations and
 //! scratch slots are fixed at prepare time. Values never live in the plan.
 
-use super::{Call, Error, EvalContext, Kind, Operand, PhysicalExpr, ScalarValue, SqlType, ValueCheck};
+use super::{InputValue, ProjectionMemo, Call, Error, EvalContext, Kind, Operand, PhysicalExpr, ScalarValue, SqlType, ValueCheck};
 use std::sync::Arc;
 
 struct NativeTest {
@@ -128,12 +128,9 @@ impl Builder {
     }
 
     fn emit(&mut self, expr: &PhysicalExpr, base: usize) -> Option<()> {
-        if base >= EvalContext::CHECK_INTERVAL {
-            return None;
-        }
         self.width = self.width.max(base + 1);
         match expr.kind() {
-            Kind::Constant(_) | Kind::Parameter { .. } => self.code.push(Step::Load(base, Operand::bind(expr)?)),
+            Kind::Input(_) | Kind::OuterInput(_) | Kind::Constant(_) | Kind::Parameter { .. } => self.code.push(Step::Load(base, Operand::leaf(expr)?)),
             Kind::Call { arguments, function, .. } => {
                 if !arguments.is_empty() {
                     self.check(0);
@@ -156,6 +153,9 @@ impl Builder {
                     }
                 }
                 for (index, child) in arguments.iter().enumerate() {
+                    if index > 0 && index.is_multiple_of(EvalContext::CHECK_INTERVAL) {
+                        self.check(index);
+                    }
                     self.lower(child, base + index)?;
                 }
                 self.code.push(Step::Invoke(base, function.clone(), arguments.len()));
@@ -315,22 +315,16 @@ impl Builder {
     }
 }
 
-pub(super) struct Program {
+pub(crate) struct Steps {
     code: Box<[Step]>,
     width: usize,
-    memo_slots: usize,
 }
 
-impl Program {
-    pub(super) fn compile(root: &PhysicalExpr, memo_slots: usize) -> Option<Self> {
-        // The bitmap distinguishes a cached SQL NULL from an unvisited
-        // expression. Larger layouts keep the tree's projection memo.
-        if memo_slots > u64::BITS as usize {
-            return None;
-        }
+impl Steps {
+    pub(super) fn compile(root: &PhysicalExpr) -> Option<Self> {
         let mut builder = Builder::default();
         builder.lower(root, 0)?;
-        Some(Self { code: builder.code.into_boxed_slice(), width: builder.width, memo_slots })
+        Some(Self { code: builder.code.into_boxed_slice(), width: builder.width })
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
@@ -341,27 +335,30 @@ impl Program {
         }).sum::<usize>()
     }
 
-    pub(super) fn run<'a>(
+    pub(super) fn run<'a, V: InputValue>(
         &'a self,
-        input: impl Fn(usize, &ValueCheck) -> Result<&'a ScalarValue, Error>,
+        input: impl Fn(&'a Operand) -> Result<V, Error>,
         context: &EvalContext<'_>,
+        projection: Option<&ProjectionMemo>,
     ) -> Result<ScalarValue, Error> {
         let run = |slots: &mut [ScalarValue]| {
-            let (slots, memoized) = slots.split_at_mut(self.width);
-            let mut present = 0u64;
             let mut pc = 0;
             while let Some(step) = self.code.get(pc) {
                 pc += 1;
                 match step {
                     Step::Recall { slot, memo, target } => {
-                        if present & (1u64 << *memo) != 0 {
-                            slots[*slot] = memoized[*memo].clone();
-                            pc = *target;
+                        if let Some(values) = projection {
+                            let values = values.borrow();
+                            if let Some(value) = values.get(*memo).ok_or(Error::InvalidRow)? {
+                                slots[*slot] = value.clone();
+                                pc = *target;
+                            }
                         }
                     }
                     Step::Remember { slot, memo } => {
-                        memoized[*memo] = slots[*slot].clone();
-                        present |= 1u64 << *memo;
+                        if let Some(values) = projection {
+                            values.borrow_mut()[*memo] = Some(slots[*slot].clone());
+                        }
                     }
                     Step::NativeCompare { slot, test } => {
                         let right = std::mem::replace(&mut slots[*slot + 1], ScalarValue::NULL);
@@ -431,11 +428,11 @@ impl Program {
                         slots[*slot] = target.assign(value, context)?;
                     }
                     Step::Check(index) => context.check_iteration(*index)?,
-                    Step::Load(slot, operand) => slots[*slot] = operand.get(&input)?.clone(),
+                    Step::Load(slot, operand) => slots[*slot] = input(operand)?.materialize(),
                     Step::Direct(slot, call) => slots[*slot] = call.invoke(&input, context)?,
                     Step::Apply(slot, function, right) => {
                         let left = &mut slots[*slot];
-                        *left = function.invoke_binary(left, right.get(&input)?, &context.functions)?;
+                        *left = function.invoke_binary(left, &*input(right)?, &context.functions)?;
                     }
                     Step::Invoke(slot, function, arity) => {
                         slots[*slot] = function.invoke(&slots[*slot..slot + arity], &context.functions)?;
@@ -446,7 +443,7 @@ impl Program {
         };
         // One binary call's worth of scratch fits on the stack. Wider
         // plans borrow execution-local storage, including on error paths.
-        let width = self.width + self.memo_slots;
+        let width = self.width;
         if width <= 2 {
             return run(&mut [const { ScalarValue::NULL }; 2]);
         }
