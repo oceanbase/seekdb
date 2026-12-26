@@ -92,6 +92,44 @@ SELECT * FROM renamed WHERE id=4;
 SELECT v FROM renamed;
 --switch peer
 SELECT * FROM cached;
+
+-- A missing name, a new exact overload and a changed default must all
+-- become visible after commit. Keep the same spelling in another database.
+CREATE FUNCTION cached_pick(x int) RETURNS int LANGUAGE SQL AS 'SELECT x + 90';
+--switch reader
+--error 42883
+SELECT cached_pick(2);
+--switch writer
+CREATE FUNCTION cached_pick(x bigint) RETURNS bigint LANGUAGE SQL AS 'SELECT x + 20';
+--switch reader
+SELECT cached_pick(2) AS widened;
+--switch writer
+BEGIN;
+CREATE FUNCTION cached_pick(x int, y int DEFAULT 3) RETURNS int LANGUAGE SQL AS 'SELECT x + y';
+SELECT cached_pick(2) AS own_change;
+--switch reader
+SELECT cached_pick(2) AS before_commit;
+--switch writer
+COMMIT;
+--switch reader
+SELECT cached_pick(2) AS after_commit;
+--switch writer
+CREATE OR REPLACE FUNCTION cached_pick(x int, y int DEFAULT 5) RETURNS int LANGUAGE SQL AS 'SELECT x + y';
+--switch reader
+SELECT cached_pick(2) AS new_default;
+--switch writer
+BEGIN;
+DROP FUNCTION cached_pick(int,int);
+SELECT cached_pick(2) AS after_drop;
+ROLLBACK;
+--switch reader
+SELECT cached_pick(2) AS after_rollback;
+--switch writer
+DROP FUNCTION cached_pick(int,int);
+--switch reader
+SELECT cached_pick(2) AS remaining;
+--switch peer
+SELECT cached_pick(2) AS independent;
 --disconnect peer
 --disconnect reader
 --disconnect writer
