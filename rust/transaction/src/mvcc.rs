@@ -721,24 +721,63 @@ pub(crate) struct Reservation<'a> {
 
 pub(crate) enum BatchChains<'a> {
     One(VersionChain),
-    Many(BTreeMap<&'a [u8], VersionChain>),
+    Many(Vec<(&'a [u8], VersionChain)>),
 }
 
 pub(crate) enum LockedChains<'a> {
     One(MutexGuard<'a, Versions>),
-    Many(BTreeMap<&'a [u8], MutexGuard<'a, Versions>>),
+    Many(Vec<(&'a [u8], MutexGuard<'a, Versions>)>),
 }
 
 impl<'a> BatchChains<'a> {
-    fn existing(rows: &memtable::Rows<VersionChain>, mutations: &[Mutation<'a>]) -> Option<Self> {
+    fn reserve(
+        table: &Tablet<VersionChain>, mutations: &[Mutation<'a>],
+    ) -> Option<(Self, WritePin<VersionChain>, usize)> {
+        let probe = !mutations.iter().any(|row| matches!(row.dml(), Some(Dml::Insert)));
         if let [row] = mutations {
-            return rows.get(row.key()).cloned().map(Self::One);
+            let key = row.key();
+            if probe {
+                if let Some((chain, pin)) = table.try_pin_existing(|rows| rows.get(key).cloned()) {
+                    return Some((Self::One(chain), pin, 0));
+                }
+            }
+            let (chain, inserted, pin) = table.try_reserve_one(key)?;
+            return Some((Self::One(chain), pin, if inserted { resident_key_bytes(key) } else { 0 }));
         }
-        let mut chains = BTreeMap::new();
-        for row in mutations {
-            chains.insert(row.key(), rows.get(row.key())?.clone());
+
+        // Acquire each row latch once in key order. Staging still applies the
+        // mutations in input order, including repeated keys.
+        let mut keys: Vec<_> = mutations.iter().map(|row| row.key()).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let mut slots = Vec::with_capacity(keys.len());
+        if probe {
+            let hit = table.try_pin_existing(|rows| {
+                for &key in &keys {
+                    slots.push((key, rows.get(key)?.clone()));
+                }
+                Some(())
+            });
+            if let Some(((), pin)) = hit {
+                return Some((Self::Many(slots), pin, 0));
+            }
+            slots.clear();
         }
-        Some(Self::Many(chains))
+
+        // Prepare storage before taking the exclusive index latch. A concurrent
+        // writer may have installed any of these keys since the shared probe.
+        let prepared: Vec<_> = keys.iter()
+            .map(|&key| (Arc::from(key), VersionChain::default())).collect();
+        let mut key_bytes = 0;
+        let (mut rows, pin) = table.try_begin_write()?;
+        for (&key, (owned, candidate)) in keys.iter().zip(prepared) {
+            let (chain, inserted) = rows.reserve_prepared(owned, candidate);
+            if inserted {
+                key_bytes += resident_key_bytes(key);
+            }
+            slots.push((key, chain));
+        }
+        Some((Self::Many(slots), pin, key_bytes))
     }
 
     pub(crate) fn try_lock(&self) -> std::result::Result<LockedChains<'_>, VersionChain> {
@@ -751,8 +790,8 @@ impl<'a> BatchChains<'a> {
         }
         match self {
             Self::One(chain) => acquire(chain).map(LockedChains::One),
-            Self::Many(chains) => chains.iter().map(|(&key, chain)| {
-                acquire(chain).map(|guard| (key, guard))
+            Self::Many(chains) => chains.iter().map(|(key, chain)| {
+                acquire(chain).map(|guard| (*key, guard))
             }).collect::<std::result::Result<_, _>>().map(LockedChains::Many),
         }
     }
@@ -824,7 +863,10 @@ impl LockedChains<'_> {
     fn versions(&mut self, key: &[u8]) -> &mut Versions {
         match self {
             Self::One(chain) => chain,
-            Self::Many(chains) => chains.get_mut(key).unwrap(),
+            Self::Many(chains) => {
+                let index = chains.binary_search_by_key(&key, |&(key, _)| key).unwrap();
+                &mut chains[index].1
+            }
         }
     }
 }
@@ -926,49 +968,19 @@ impl Rows {
         &self, tablet: TabletId, mutations: &[Mutation<'a>],
     ) -> std::result::Result<Reservation<'a>, Arc<TabletIndex>> {
         let table = &self.tablets[&tablet];
-        // Overwrites can share the ordered index latch. Only charge
-        // after the entire batch is pinned, including repeated mutations.
-        if !mutations.iter().any(|row| matches!(row.dml(), Some(Dml::Insert))) {
-            let existing = table.try_pin_existing(|rows| BatchChains::existing(rows, mutations));
-            if let Some((active, pin)) = existing {
-                let bytes = mutations.iter().map(reserved_bytes).sum();
-                self.retained_bytes.fetch_add(bytes, Ordering::Relaxed);
-                return Ok(Reservation { pin, active, frozen: table.older().cloned().collect() });
-            }
-        }
-        if let [row] = mutations {
-            let (chain, inserted, pin) = table.try_reserve_one(row.key())
-                .ok_or_else(|| table.active().clone())?;
-            self.charge_reservation(row.key(), reserved_bytes(row), inserted);
-            return Ok(Reservation {
-                pin, active: BatchChains::One(chain), frozen: table.older().cloned().collect(),
-            });
-        }
-        let (mut rows, pin) = table.try_begin_write().ok_or_else(|| table.active().clone())?;
-        let frozen = table.older().cloned().collect();
-        let mut reserve = |row: &Mutation<'_>| {
-            self.reserve_in(&mut rows, row.key(), reserved_bytes(row), matches!(row.dml(), Some(Dml::Insert)))
-        };
-        let mut chains = BTreeMap::new();
-        for row in mutations {
-            chains.entry(row.key()).or_insert(reserve(row));
-        }
-        Ok(Reservation { pin, active: BatchChains::Many(chains), frozen })
+        let (active, pin, key_bytes) = BatchChains::reserve(table, mutations)
+            .ok_or_else(|| table.active().clone())?;
+        // Deduplication applies only to slots. Every mutation adds a version.
+        let bytes = key_bytes + mutations.iter().map(reserved_bytes).sum::<usize>();
+        self.retained_bytes.fetch_add(bytes, Ordering::Relaxed);
+        Ok(Reservation { pin, active, frozen: table.older().cloned().collect() })
     }
 
     fn reserve_version(&self, tablet: TabletId, key: &[u8], bytes: usize, likely_new: bool) -> VersionChain {
-        self.reserve_in(&mut self.tablets[&tablet].write_active(), key, bytes, likely_new)
-    }
-
-    fn reserve_in(&self, rows: &mut memtable::ActiveRows<'_, VersionChain>, key: &[u8], bytes: usize, likely_new: bool) -> VersionChain {
-        let (chain, inserted) = rows.reserve(key, likely_new);
-        self.charge_reservation(key, bytes, inserted);
-        chain
-    }
-
-    fn charge_reservation(&self, key: &[u8], bytes: usize, inserted: bool) {
+        let (chain, inserted) = self.tablets[&tablet].write_active().reserve(key, likely_new);
         let charge = if inserted { bytes + resident_key_bytes(key) } else { bytes };
         self.retained_bytes.fetch_add(charge, Ordering::Relaxed);
+        chain
     }
 
     pub(crate) fn cancel_reservation(&mut self, tablet: TabletId, row: &Mutation<'_>) {

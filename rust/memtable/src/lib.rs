@@ -57,6 +57,11 @@ impl<C> DerefMut for ActiveRows<'_, C> {
 }
 
 impl<C: Default + Clone> ActiveRows<'_, C> {
+    /// Publish a prepared slot, reusing the winner if another writer got here first.
+    pub fn reserve_prepared(&mut self, key: Arc<[u8]>, candidate: C) -> (C, bool) {
+        self.0.insert_or_get(key, || candidate)
+    }
+
     pub fn reserve(&mut self, key: &[u8], likely_new: bool) -> (C, bool) {
         self.0.reserve(key, likely_new)
     }
@@ -226,7 +231,7 @@ impl<C> Tablet<C> {
         let owned = Arc::from(key);
         let candidate = C::default();
         let (mut rows, pin) = self.try_begin_write()?;
-        let (chain, inserted) = rows.insert_or_get(owned, || candidate);
+        let (chain, inserted) = rows.reserve_prepared(owned, candidate);
         Some((chain, inserted, pin))
     }
 
