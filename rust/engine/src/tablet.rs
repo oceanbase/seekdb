@@ -1411,12 +1411,10 @@ fn scan_task_ends(ranges: &[crate::kv::Range], weights: &[u64], parts: usize) ->
 }
 
 fn point_range(tablet: TabletId, key: &[u8], version: u64) -> crate::kv::Range {
-    let mut start = row_prefix(tablet, key);
-    let end = Bound::Excluded(row_end(tablet, key));
-    start.extend_from_slice(&(!version).to_be_bytes());
+    let (start, end) = storage::sstable::row_point_bounds(tablet, key, version);
     crate::kv::Range {
         start: Bound::Included(start),
-        end,
+        end: Bound::Excluded(end),
     }
 }
 

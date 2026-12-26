@@ -35,7 +35,7 @@ mod bloom;
 mod directory;
 mod key;
 mod relocation;
-pub use key::{append_pending_identity, decode_key, row_end, row_namespace, row_prefix};
+pub use key::{append_pending_identity, decode_key, row_end, row_namespace, row_point_bounds, row_prefix};
 
 /// Largest logical row that leaves room for its physical record tag.
 pub use storage_row::MAX_ROW_BYTES;

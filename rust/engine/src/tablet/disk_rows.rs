@@ -41,6 +41,9 @@ impl TabletView {
         // Versions descend within one key. Keep the newest candidate across
         // all tables, including tombstones, without buffering a scan per table.
         let projection = projection(include_values, columns);
+        if let [table] = self.tables.as_slice() {
+            return table.first_row(range, projection).map_err(Error::sstable);
+        }
         let mut best: Option<PhysicalRow> = None;
         for table in &self.tables {
             let row = table.first_row(range.clone(), projection.clone()).map_err(Error::sstable)?;
@@ -101,6 +104,9 @@ impl Iterator for CommittedRows {
     type Item = Result<PhysicalRow, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if let [stream] = self.streams.as_mut_slice() {
+            return stream.next().map(|row| row.map_err(Error::sstable));
+        }
         let mut selected = None;
         for (index, stream) in self.streams.iter_mut().enumerate() {
             let Some(row) = stream.peek() else {

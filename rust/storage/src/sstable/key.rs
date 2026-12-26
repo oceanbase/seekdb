@@ -22,7 +22,11 @@ pub fn row_namespace(tablet: TabletId) -> [u8; 9] {
 }
 
 pub fn row_prefix(tablet: TabletId, row: &[u8]) -> Vec<u8> {
-    let mut key = row_namespace(tablet).to_vec();
+    let namespace = row_namespace(tablet);
+    let escaped = row.iter().filter(|&&byte| byte == 0).count();
+    // Reserve the terminator and the version suffix used by physical keys.
+    let mut key = Vec::with_capacity(namespace.len() + row.len() + escaped + 2 + 8);
+    key.extend_from_slice(&namespace);
     for &byte in row {
         key.push(byte);
         if byte == 0 {
@@ -35,7 +39,18 @@ pub fn row_prefix(tablet: TabletId, row: &[u8]) -> Vec<u8> {
 
 /// The exclusive upper bound of all physical versions of a logical row.
 pub fn row_end(tablet: TabletId, row: &[u8]) -> Vec<u8> {
-    let mut end = row_prefix(tablet, row);
+    into_row_end(row_prefix(tablet, row))
+}
+
+/// Inclusive start at the snapshot version and exclusive end of this logical key.
+pub fn row_point_bounds(tablet: TabletId, row: &[u8], version: u64) -> (Vec<u8>, Vec<u8>) {
+    let mut start = row_prefix(tablet, row);
+    let end = into_row_end(start.clone());
+    start.extend_from_slice(&(!version).to_be_bytes());
+    (start, end)
+}
+
+fn into_row_end(mut end: Vec<u8>) -> Vec<u8> {
     *end.last_mut().unwrap() = 1;
     end
 }
