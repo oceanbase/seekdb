@@ -522,6 +522,23 @@ pub(crate) struct SpanReader {
     region: BlockRegion,
 }
 
+/// A contiguous range read. Each subrange has passed its own checksum.
+/// The offsets and their immutable allocation travel together.
+pub(crate) struct SpanBatch {
+    buffer: AlignedBuffer,
+    ranges: Vec<std::ops::Range<usize>>,
+}
+
+impl SpanBatch {
+    pub(crate) fn len(&self) -> usize {
+        self.ranges.len()
+    }
+
+    pub(crate) fn get(&self, index: usize) -> &[u8] {
+        &self.buffer.as_slice()[self.ranges[index].clone()]
+    }
+}
+
 impl SpanReader {
     pub(crate) fn cache(&self) -> &super::span_cache::SpanCache {
         self.region.span_cache()
@@ -576,36 +593,34 @@ impl SpanReader {
         Ok((len != 0).then_some(suffix))
     }
 
-    /// Adjacent children share one aligned read. Only expose each child after
-    /// checking its own checksum, and keep slices within the lifetime of the I/O buffer.
-    pub(crate) fn visit_spans<'a, E: From<BlockError>>(
+    pub(crate) fn read_spans<'a>(
         &self,
         spans: impl Iterator<Item = &'a VerifiedSpan> + Clone,
-        mut visit: impl FnMut(&[u8]) -> Result<(), E>,
-    ) -> Result<(), E> {
+    ) -> Result<SpanBatch, BlockError> {
         let first = spans.clone().next().ok_or(BlockError::InvalidHeader)?;
         let mut end = first.offset;
         for span in spans.clone() {
             if span.offset != end || span.length == 0 {
-                return Err(BlockError::InvalidHeader.into());
+                return Err(BlockError::InvalidHeader);
             }
             end = end.checked_add(span.length).ok_or(BlockError::InvalidHeader)?;
         }
         if u64::from(end) > self.object.length.get() {
-            return Err(BlockError::InvalidHeader.into());
+            return Err(BlockError::InvalidHeader);
         }
         let start = HEADER + first.offset as usize;
         let aligned = start / HEADER_PAGE_SIZE * HEADER_PAGE_SIZE;
-        let buf = self.read_pages(aligned, (HEADER + end as usize).next_multiple_of(HEADER_PAGE_SIZE))?;
+        let buffer = self.read_pages(aligned, (HEADER + end as usize).next_multiple_of(HEADER_PAGE_SIZE))?;
+        let mut ranges = Vec::with_capacity(spans.size_hint().0);
         for span in spans {
             let offset = HEADER + span.offset as usize - aligned;
-            let data = &buf.as_slice()[offset..offset + span.length as usize];
-            if VerifiedSpan::checksum(data) != span.checksum {
-                return Err(BlockError::ChecksumMismatch.into());
+            let range = offset..offset + span.length as usize;
+            if VerifiedSpan::checksum(&buffer.as_slice()[range.clone()]) != span.checksum {
+                return Err(BlockError::ChecksumMismatch);
             }
-            visit(data)?;
+            ranges.push(range);
         }
-        Ok(())
+        Ok(SpanBatch { buffer, ranges })
     }
 }
 

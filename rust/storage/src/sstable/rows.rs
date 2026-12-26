@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::ops::{Bound, RangeBounds};
+use std::collections::VecDeque;
+use std::ops::{Bound, Range, RangeBounds};
 use std::sync::Arc;
 
 use crate::sstable::micro_block::{self, Cell, FlatDatum, FlatFinishOptions, FlatWriter};
@@ -304,7 +305,7 @@ impl StoredRow {
     }
 }
 
-/// Visits each macroblock once, retaining only that block's inline rows and LOB references.
+/// Keep one coalesced read in flight and decode its children on demand.
 pub struct VersionRows<T> {
     table: T,
     cursor: RowCursor,
@@ -336,14 +337,43 @@ enum Traversal {
 }
 
 struct RowCursor {
-    bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
-    blocks: Option<std::ops::Range<usize>>,
+    plan: ReadPlan,
+    blocks: Option<Range<usize>>,
     window: Option<crate::sstable::index::Window>,
-    rows: std::vec::IntoIter<StoredRow>,
+    batch: BlockCursor,
+    failed: bool,
+}
+
+struct ReadPlan {
+    bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
     traversal: Traversal,
     selection: ReadSelection,
     pending_only: bool,
-    failed: bool,
+}
+
+enum Children {
+    Whole(super::macro_block::OwnedBlock),
+    Partial(crate::io::SpanBatch),
+}
+
+#[derive(Default)]
+struct BlockCursor {
+    children: Option<Children>,
+    pending: Range<usize>,
+    first: usize,
+    end: usize,
+    buffer: Vec<u8>,
+    scratch: Scratch,
+    rows: VecDeque<StoredRow>,
+}
+
+impl BlockCursor {
+    fn start(&mut self, children: Children, range: Range<usize>) {
+        self.first = range.start;
+        self.end = range.end;
+        self.pending = range;
+        self.children = Some(children);
+    }
 }
 
 impl Sstable {
@@ -361,11 +391,11 @@ impl Sstable {
     ) -> Result<Option<PhysicalRow>> {
         let mut rows = Rows::new(self, bounds, false, projection);
         let cursor = &mut rows.0.cursor;
-        if let Bound::Included(lo) = &cursor.bounds.0 {
+        if let Bound::Included(lo) = &cursor.plan.bounds.0 {
             let Some(index) = self.macros.seek(lo, &mut cursor.window)? else {
                 return Ok(None);
             };
-            cursor.traversal = Traversal::First;
+            cursor.plan.traversal = Traversal::First;
             cursor.blocks = Some(index..index + 1);
         }
         rows.next().transpose()
@@ -377,7 +407,7 @@ impl Sstable {
 
     pub fn pending_rows(&self) -> VersionRows<&Self> {
         let mut rows = self.version_rows((Bound::Unbounded, Bound::Unbounded), false);
-        rows.cursor.pending_only = true;
+        rows.cursor.plan.pending_only = true;
         rows
     }
 
@@ -424,15 +454,26 @@ impl Sstable {
 impl RowCursor {
     fn new(bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>), reverse: bool, selection: ReadSelection) -> Self {
         Self {
-            bounds,
+            plan: ReadPlan {
+                bounds,
+                traversal: if reverse { Traversal::Reverse } else { Traversal::Forward },
+                selection,
+                pending_only: false,
+            },
             blocks: None,
             window: None,
-            rows: Vec::new().into_iter(),
-            traversal: if reverse { Traversal::Reverse } else { Traversal::Forward },
-            selection,
-            pending_only: false,
+            batch: BlockCursor::default(),
             failed: false,
         }
+    }
+}
+
+impl ReadPlan {
+    fn bounds(&self) -> (Bound<&[u8]>, Bound<&[u8]>) {
+        (
+            self.bounds.0.as_ref().map(Vec::as_slice),
+            self.bounds.1.as_ref().map(Vec::as_slice),
+        )
     }
 
     fn load(
@@ -440,27 +481,15 @@ impl RowCursor {
         table: &Sstable,
         boundary: bool,
         item: &crate::sstable::index::Entry<'_>,
-    ) -> Result<Vec<StoredRow>> {
-        let bounds = (
-            self.bounds.0.as_ref().map(Vec::as_slice),
-            self.bounds.1.as_ref().map(Vec::as_slice),
-        );
-        let mut rows = Vec::new();
-        let mut buffer = Vec::new();
-        let mut scratch = Scratch::default();
+        batch: &mut BlockCursor,
+    ) -> Result<()> {
+        let bounds = self.bounds();
         // Interior macroblocks need every child. Only consult the directory on
         // the two edges, even for a reverse scan spanning many macroblocks.
         let narrow = match bounds {
             (Bound::Included(lo) | Bound::Excluded(lo), Bound::Included(hi) | Bound::Excluded(hi))
                 if boundary && lo <= hi && table.inline.is_none() => Some((lo, hi)),
             _ => None,
-        };
-        // Only the outer children can straddle a bound. Equal keys may span
-        // a fence, so collect_rows still applies the exact inclusivity rules.
-        let child_bounds = |offset: usize, count: usize| {
-            let lo = if offset == 0 { bounds.0 } else { Bound::Unbounded };
-            let hi = if offset + 1 == count { bounds.1 } else { Bound::Unbounded };
-            (lo, hi)
         };
         if let Some((lo, hi)) = narrow {
             use super::directory::{self, Probe};
@@ -472,20 +501,21 @@ impl RowCursor {
             } else {
                 Probe::Through(hi)
             };
-            if directory::visit(item, lo, probe, |data, offset, count| {
-                let selection = if self.traversal == Traversal::First {
-                    Selection::First(lo)
-                } else {
-                    Selection::Range(child_bounds(offset, count))
-                };
-                let micro = Reader::open(data, &mut buffer, &mut scratch)?;
-                self.collect_rows(table, &micro, selection, &bounds, &mut scratch, &mut rows)
+            match directory::read(item, lo, probe, |data| {
+                let micro = Reader::open(data, &mut batch.buffer, &mut batch.scratch)?;
+                self.collect_rows(table, &micro, Selection::First(lo), &bounds, &mut batch.scratch, &mut batch.rows)
             })? {
-                return Ok(rows);
+                directory::Read::Done => return Ok(()),
+                directory::Read::Children(spans) => {
+                    let count = spans.len();
+                    batch.start(Children::Partial(spans), 0..count);
+                    return Ok(());
+                }
+                directory::Read::Whole => {}
             }
         }
-        let data = table.read_entry(item)?;
-        let block = data.open()?;
+        let data = super::macro_block::OwnedBlock::new(table.read_entry(item)?)?;
+        let block = data.view();
         let count = block.microblock_count();
         let first = match bounds.0 {
             Bound::Unbounded => 0,
@@ -496,12 +526,37 @@ impl RowCursor {
             Bound::Unbounded => count,
             Bound::Included(key) | Bound::Excluded(key) => block.lower_bound(key)?.map_or(count, |i| i + 1),
         };
-        for position in first..end {
-            let selection = Selection::Range(child_bounds(position - first, end - first));
-            let micro = block.reader(position, &mut buffer, &mut scratch)?;
-            self.collect_rows(table, &micro, selection, &bounds, &mut scratch, &mut rows)?;
-        }
-        Ok(rows)
+        batch.start(Children::Whole(data), first..end);
+        Ok(())
+    }
+
+    fn refill(&self, table: &Sstable, batch: &mut BlockCursor) -> Result<bool> {
+        let next = if self.traversal == Traversal::Reverse {
+            batch.pending.next_back()
+        } else {
+            batch.pending.next()
+        };
+        let Some(position) = next else {
+            batch.children = None;
+            return Ok(false);
+        };
+        let bounds = self.bounds();
+        let selection = Selection::Range((
+            if position == batch.first { bounds.0 } else { Bound::Unbounded },
+            if position + 1 == batch.end { bounds.1 } else { Bound::Unbounded },
+        ));
+        let block;
+        let micro = match batch.children.as_ref().unwrap() {
+            Children::Whole(data) => {
+                block = data.view();
+                block.reader(position, &mut batch.buffer, &mut batch.scratch)?
+            }
+            Children::Partial(spans) => {
+                Reader::open(spans.get(position), &mut batch.buffer, &mut batch.scratch)?
+            }
+        };
+        self.collect_rows(table, &micro, selection, &bounds, &mut batch.scratch, &mut batch.rows)?;
+        Ok(true)
     }
 
     fn collect_rows(
@@ -511,7 +566,7 @@ impl RowCursor {
         selection: Selection<'_>,
         bounds: &(Bound<&[u8]>, Bound<&[u8]>),
         scratch: &mut Scratch,
-        rows: &mut Vec<StoredRow>,
+        rows: &mut VecDeque<StoredRow>,
     ) -> Result<()> {
         if micro.column_count() != width(table.layout.as_deref()) {
             return Err(micro_block::Error::InvalidData.into());
@@ -572,7 +627,7 @@ impl RowCursor {
             } else {
                 StoredValue::cell(table, row.cell(2)?)?
             };
-            rows.push(StoredRow {
+            rows.push_back(StoredRow {
                 key,
                 version,
                 deleted,
@@ -583,22 +638,28 @@ impl RowCursor {
         Ok(())
     }
 
+}
+
+impl RowCursor {
     fn advance(&mut self, table: &Sstable) -> Result<Option<StoredRow>> {
         loop {
-            let row = if self.traversal == Traversal::Reverse {
-                self.rows.next_back()
+            let row = if self.plan.traversal == Traversal::Reverse {
+                self.batch.rows.pop_back()
             } else {
-                self.rows.next()
+                self.batch.rows.pop_front()
             };
             if let Some(row) = row {
                 return Ok(Some(row));
             }
+            if self.plan.refill(table, &mut self.batch)? {
+                continue;
+            }
             let initial = self.blocks.is_none();
             if initial {
-                self.blocks = Some(table.block_range(&self.bounds.0, &self.bounds.1, &mut self.window)?);
+                self.blocks = Some(table.block_range(&self.plan.bounds.0, &self.plan.bounds.1, &mut self.window)?);
             }
             let blocks = self.blocks.as_mut().unwrap();
-            let block = if self.traversal == Traversal::Reverse {
+            let block = if self.plan.traversal == Traversal::Reverse {
                 blocks.next_back()
             } else {
                 blocks.next()
@@ -609,8 +670,8 @@ impl RowCursor {
             let boundary = initial || blocks.start == blocks.end;
             let mut pin = self.window.take();
             let (_, entry) = table.macros.entry(block, &mut pin)?;
-            if !self.pending_only || entry.single_through == u64::MAX {
-                self.rows = self.load(table, boundary, &entry)?.into_iter();
+            if !self.plan.pending_only || entry.single_through == u64::MAX {
+                self.plan.load(table, boundary, &entry, &mut self.batch)?;
             }
             self.window = pin;
         }
@@ -647,7 +708,7 @@ impl<T: AsRef<Sstable>> Iterator for VersionRows<T> {
             return None;
         }
         let next = self.cursor.advance(self.table.as_ref()).and_then(|row| {
-            let ids = match &self.cursor.selection {
+            let ids = match &self.cursor.plan.selection {
                 ReadSelection::Framed(ids) => Some(ids.as_ref()),
                 _ => None,
             };

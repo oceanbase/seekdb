@@ -41,16 +41,16 @@ impl Entries {
         &self.keys[child.key.start as usize..child.key.end as usize]
     }
 
-    fn visit(
+    fn read(
         &self,
         reader: &SpanReader,
         lo: &[u8],
         probe: Probe<'_>,
-        mut visit: impl FnMut(&[u8], usize, usize) -> Result<()>,
-    ) -> Result<bool> {
+        visit: impl FnOnce(&[u8]) -> Result<()>,
+    ) -> Result<Read> {
         let first = self.children.partition_point(|child| self.key(child) < lo);
         if first == self.children.len() {
-            return Ok(true);
+            return Ok(Read::Done);
         }
         let end = match probe {
             Probe::First(point) => {
@@ -61,11 +61,11 @@ impl Entries {
                         row,
                     )
                 }) {
-                    return Ok(true);
+                    return Ok(Read::Done);
                 }
                 if point.is_some() {
-                    visit_point(reader, &self.children[first].span, |data| visit(data, 0, 1))?;
-                    return Ok(true);
+                    visit_point(reader, &self.children[first].span, visit)?;
+                    return Ok(Read::Done);
                 }
                 first + 1
             }
@@ -76,16 +76,10 @@ impl Entries {
             }
         };
         if first == 0 && end == self.children.len() {
-            return Ok(false);
+            return Ok(Read::Whole);
         }
         let spans = self.children[first..end].iter().map(|child| &child.span);
-        let mut offset = 0;
-        reader.visit_spans(spans, |data| {
-            let result = visit(data, offset, end - first);
-            offset += 1;
-            result
-        })?;
-        Ok(true)
+        Ok(Read::Children(reader.read_spans(spans)?))
     }
 }
 
@@ -93,7 +87,7 @@ impl Entries {
 fn visit_point(
     reader: &SpanReader,
     span: &VerifiedSpan,
-    mut visit: impl FnMut(&[u8]) -> Result<()>,
+    visit: impl FnOnce(&[u8]) -> Result<()>,
 ) -> Result<()> {
     use crate::io::span_cache::Lookup;
 
@@ -102,14 +96,16 @@ fn visit_point(
     let spans = std::iter::once(span);
     match cache.lookup(id, span) {
         Lookup::Hit(bytes) => visit(&bytes),
-        Lookup::Bypass => reader.visit_spans(spans, visit),
-        Lookup::Admit => reader.visit_spans(spans, |data| {
+        Lookup::Bypass => visit(reader.read_spans(spans)?.get(0)),
+        Lookup::Admit => {
+            let batch = reader.read_spans(spans)?;
+            let data = batch.get(0);
             let mut scratch = Vec::new();
             let plain = super::codec::expand(data, &mut scratch, &mut Default::default())?;
             visit(plain)?;
             cache.insert(id, span, plain);
             Ok(())
-        }),
+        }
     }
 }
 
@@ -118,22 +114,27 @@ pub(super) enum Probe<'a> {
     Through(&'a [u8]),
 }
 
-/// Visit each contiguous child with its zero-based offset and the number selected.
-/// False requests the regular whole-block path. No child has been visited in that case.
-pub(super) fn visit(
+pub(super) enum Read {
+    Whole,
+    Children(crate::io::SpanBatch),
+    // Point probes consume their only candidate while the cache pin is live.
+    Done,
+}
+
+pub(super) fn read(
     item: &Entry<'_>,
     lo: &[u8],
     probe: Probe<'_>,
-    visit: impl FnMut(&[u8], usize, usize) -> Result<()>,
-) -> Result<bool> {
+    visit: impl FnOnce(&[u8]) -> Result<()>,
+) -> Result<Read> {
     if let Some(dir) = item.directory.get() {
-        return dir.entries.visit(&dir.reader, lo, probe, visit);
+        return dir.entries.read(&dir.reader, lo, probe, visit);
     }
     let Some(reader) = item.object.span_reader()? else {
-        return Ok(false);
+        return Ok(Read::Whole);
     };
     let Some(suffix) = reader.read_suffix()? else {
-        return Ok(false);
+        return Ok(Read::Whole);
     };
     let mut entries = Entries::default();
     macro_block::directory(
@@ -157,7 +158,7 @@ pub(super) fn visit(
         + entries.keys.capacity()
         + entries.children.capacity() * size_of::<Child>();
     // A failed reservation cannot make subsequent probes read the whole macroblock.
-    let result = entries.visit(&reader, lo, probe, visit)?;
+    let result = entries.read(&reader, lo, probe, visit)?;
     if let Some(charge) = reader.cache_charge(bytes, INDEX_BUDGET) {
         let _ = item.directory.set(Box::new(Directory {
             entries,

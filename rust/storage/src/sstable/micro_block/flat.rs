@@ -119,6 +119,9 @@ fn read_flat_uint(bytes: &[u8], offset: usize, width: usize) -> Result<usize> {
 }
 
 impl<'a> FlatBlock<'a> {
+    pub(in crate::sstable) fn layout(&self) -> FlatLayout {
+        self.layout
+    }
 
     fn from_layout(bytes: &'a [u8], layout: FlatLayout) -> Self {
         // The header parser checked that both sections fit in this block.

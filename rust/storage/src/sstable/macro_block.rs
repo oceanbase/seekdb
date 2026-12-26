@@ -237,6 +237,29 @@ pub(crate) fn directory<'a>(
     Ok(index)
 }
 
+/// Keep the validated directory beside the exact immutable bytes it describes.
+/// Reborrow it for each child without reopening the directory or pinning a leaf.
+pub(super) struct OwnedBlock {
+    bytes: Vec<u8>,
+    offset: usize,
+    layout: super::micro_block::FlatLayout,
+}
+
+impl OwnedBlock {
+    pub(super) fn new(data: super::Macroblock) -> Result<Self> {
+        let block = Block::open(&data.0)?;
+        let offset = block.data.len();
+        let layout = block.index.layout();
+        Ok(Self { bytes: data.0, offset, layout })
+    }
+
+    pub(super) fn view(&self) -> Block<'_> {
+        let (data, suffix) = self.bytes.split_at(self.offset);
+        let index = FlatBlock::from_pinned_layout(&suffix[..suffix.len() - FOOTER_SIZE], self.layout);
+        Block { data, index }
+    }
+}
+
 impl<'a> Block<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Self> {
         let offset = index_start(bytes)?;
