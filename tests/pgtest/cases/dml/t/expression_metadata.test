@@ -1,0 +1,51 @@
+--disable_query_log
+create table expr_decl(a int, b smallint, v text, n numeric);
+insert into expr_decl values (5,2,'Zoom',1.235),(null,2,null,null);
+set plan_cache_mode=force_generic_plan;
+prepare decl(int,smallint,text,numeric) as
+  select $1+$2 as total, $3::varchar(3) as prefix, $4::numeric(6,2) as amount, $3 collate "C" < 'a' as prior;
+
+-- Expressions over input columns and SQL parameters retain the result modifiers.
+--enable_metadata
+select a+b as total, v::varchar(3) as prefix, n::numeric(6,2) as amount, v collate "C" < 'a' as prior
+  from expr_decl order by a nulls last;
+execute decl(5,2,'Zoom',1.235);
+--disable_metadata
+execute decl(null,2,null,null);
+--error 22003
+execute decl(2147483647,1,null,null);
+execute decl(-5,2,'z',-10.005);
+
+--delimiter //
+create function decl_total(a int, b smallint) returns int language plpgsql as $$
+begin return a+b; end
+$$//
+create function decl_prefix(v text) returns varchar language plpgsql as $$
+declare x varchar(3);
+begin x := v::varchar(3); return x; end
+$$//
+create function decl_amount(v numeric) returns numeric language plpgsql as $$
+declare x numeric(6,2);
+begin x := v; return x; end
+$$//
+create function decl_prior(v text) returns boolean language plpgsql as $$
+begin return v collate "C" < 'a'; end
+$$//
+--delimiter ;
+
+-- Assignment enforces the local modifier. The function result has a type OID only.
+--enable_metadata
+select decl_total(a,b) as total, decl_prefix(v) as prefix, decl_amount(n) as amount, decl_prior(v) as prior
+  from expr_decl order by a nulls last;
+--disable_metadata
+--error 22003
+select decl_amount(10000.1);
+select decl_amount(1.235), decl_prior('Z');
+
+deallocate decl;
+reset plan_cache_mode;
+drop function decl_total(int,smallint);
+drop function decl_prefix(text);
+drop function decl_amount(numeric);
+drop function decl_prior(text);
+drop table expr_decl;
