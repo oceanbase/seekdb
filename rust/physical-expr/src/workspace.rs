@@ -111,7 +111,7 @@ impl ExpressionGroup {
     ) -> Result<bool, Error> {
         let row = workspace.row(&context)?;
         for (position, expression) in self.iter().enumerate() {
-            if expression.target() != ResultTarget::Predicate {
+            if expression.target() != &ResultTarget::Predicate {
                 return Err(Error::InvalidProgram);
             }
             if expression
@@ -239,8 +239,10 @@ impl ExpressionRow<'_> {
         parameters: &'a [ScalarValue],
         context: &EvalContext<'a>,
     ) -> Result<(usize, ScalarValue), Error> {
-        let ResultTarget::OutputColumn(column) = expression.target() else {
-            return Err(Error::InvalidProgram);
+        let column = match expression.target() {
+            ResultTarget::OutputColumn(index) => *index,
+            ResultTarget::Projection(output) => output.index,
+            _ => return Err(Error::InvalidProgram),
         };
         context.check_iteration(column)?;
         let value = expression.execute(input, parameters, context, Frame::Row(self))?;

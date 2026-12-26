@@ -627,7 +627,8 @@ impl PhysicalExpr {
     /// Charge the tree and retained literal buffers to its cache entry.
     /// Shared subtrees are conservatively counted at each reference.
     pub fn retained_bytes(&self) -> usize {
-        let mut bytes = size_of::<Self>() + 2 * size_of::<usize>() + self.compiled.retained_bytes();
+        let mut bytes = size_of::<Self>() + 2 * size_of::<usize>()
+            + self.compiled.retained_bytes() + self.target.retained_bytes();
         if let PhysicalExprKind::Constant(value) = &self.kind {
             bytes += value.retained_payload_bytes();
         }
@@ -697,8 +698,8 @@ impl PhysicalExpr {
         self.projection_slot
     }
 
-    pub(crate) fn target(&self) -> ResultTarget {
-        self.target
+    pub(crate) fn target(&self) -> &ResultTarget {
+        &self.target
     }
 
     pub fn input_slot(&self) -> Option<InputSlot> {

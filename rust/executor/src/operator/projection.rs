@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use physical_plan::{validate_projection_result, Projection, ProjectionItem};
+use physical_plan::{Projection, ProjectionItem};
 use values::ScalarValue;
 use physical_expr::{Error, EvalContext, ExpressionGroup, ExpressionWorkspace, PhysicalExprKind};
 #[cfg(test)]
@@ -161,14 +161,14 @@ pub(super) fn project_into<'v>(
         let value = match item {
             ProjectionItem::Forward(slot) => get(slot.0)?.clone(),
             ProjectionItem::Constant(value) => value.clone(),
-            ProjectionItem::Compute { expr, result_type } => {
+            ProjectionItem::Compute { expr, .. } => {
                 let (slot, value) = row.evaluate_output_with_values(
                     expr, |slot| get(slot.0), params, eval,
                 )?;
                 if slot != result.len() {
                     return Err(Error::InvalidProgram);
                 }
-                validate_projection_result(&value, expr.result_type(), result_type)?;
+                expr.validate_output(&value)?;
                 value
             }
         };

@@ -15,14 +15,76 @@
 //! Bind root results to consumers. Intermediate slots belong to the compiled program.
 
 use super::PhysicalExpr;
+use crate::{program::ValueCheck, Error};
+use sql_types::SqlType;
 use std::{ops::Deref, sync::Arc};
+use values::ScalarValue;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ResultTarget {
     /// The caller consumes a standalone result.
     Value,
     OutputColumn(usize),
+    Projection(Arc<ProjectedColumn>),
     Predicate,
+}
+
+/// Aliases and size modifiers may share a payload within one SQL family.
+/// Only NULL fits a destination that requires an explicit conversion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProjectionCheck(Option<ValueCheck>);
+
+impl ProjectionCheck {
+    fn bind(source: &SqlType, target: &SqlType) -> Self {
+        let compatible = source == target
+            || (source.is_integer() && target.is_integer())
+            || (source.is_decimal() && target.is_decimal())
+            || (source.is_binary_string() && target.is_binary_string())
+            || source
+                .text_collation()
+                .is_some_and(|c| target.text_collation() == Some(c));
+        Self(compatible.then(|| ValueCheck::bind(target)))
+    }
+
+    #[inline]
+    fn validate(&self, value: &ScalarValue) -> Result<(), Error> {
+        match &self.0 {
+            Some(check) => Ok(check.validate(value)?),
+            None if value.is_null() => Ok(()),
+            None => Err(Error::TypeMismatch),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProjectedColumn {
+    pub(crate) index: usize,
+    check: ProjectionCheck,
+}
+
+impl ResultTarget {
+    pub(super) fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Projection(_) => size_of::<ProjectedColumn>() + 2 * size_of::<usize>(),
+            _ => 0,
+        }
+    }
+}
+
+impl PhysicalExpr {
+    /// Constants are validated when the target list is bound.
+    pub fn validate_constant(&self, value: &ScalarValue, target: &SqlType) -> Result<(), Error> {
+        ProjectionCheck::bind(self.result_type(), target).validate(value)
+    }
+
+    /// A computed column needs the check installed by bind_projection.
+    #[inline]
+    pub fn validate_output(&self, value: &ScalarValue) -> Result<(), Error> {
+        match &self.target {
+            ResultTarget::Projection(output) => output.check.validate(value),
+            _ => Err(Error::InvalidProgram),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -31,6 +93,19 @@ pub struct WorkspaceLayout {
 }
 
 impl WorkspaceLayout {
+    /// Bind the check to the output slot so aliases may have different
+    /// result domains while sharing their expression program.
+    pub fn bind_projection(
+        &mut self,
+        expression: Arc<PhysicalExpr>,
+        index: usize,
+        target: &SqlType,
+    ) -> Arc<PhysicalExpr> {
+        let check = ProjectionCheck::bind(expression.result_type(), target);
+        let output = Arc::new(ProjectedColumn { index, check });
+        self.bind(expression, ResultTarget::Projection(output))
+    }
+
     pub fn bind_output(
         &mut self,
         expression: Arc<PhysicalExpr>,

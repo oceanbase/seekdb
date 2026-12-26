@@ -54,6 +54,7 @@ impl Compiled {
 
 // Resolve signed bounds for parameter loads and same-type assignments
 // once. Integer width alone does not distinguish booleans and object IDs.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ValueCheck {
     Signed(i64, i64),
     Declared(SqlType),
