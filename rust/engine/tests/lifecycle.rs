@@ -127,6 +127,59 @@ fn reject_missing(root: &Path, relative: &str) {
 }
 
 #[test]
+fn a_logical_snapshot_can_use_published_history_after_resident_eviction() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let initial = test_support::resident_bytes(&db);
+    put(&db, id, b"old");
+    let old = db.snapshot(None).unwrap();
+    put(&db, id, b"middle");
+    let middle = db.snapshot(None).unwrap();
+    put(&db, id, b"new");
+    flush(&db, id);
+    assert_eq!(test_support::resident_bytes(&db), initial);
+    let tx = begin(&db);
+    write(&db, &tx, id, &[Mutation::delete_row(b"k", Some(b"k"), b"new")]);
+    db.commit(&tx).unwrap();
+    flush(&db, id);
+    test_support::advance_history_floor(&db, db.snapshot(None).unwrap().version());
+    test_support::compact_history(&db, id);
+    assert_eq!(test_support::resident_bytes(&db), initial);
+    assert_eq!(read(&db, id, &old).unwrap(), b"old");
+    assert_eq!(read(&db, id, &middle).unwrap(), b"middle");
+    assert_eq!(latest(&db, id), None);
+    drop((old, middle));
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id), None);
+    test_support::scrub(&db);
+}
+
+#[test]
+fn published_history_keeps_conflict_checks_for_an_active_transaction() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"old");
+    flush(&db, id);
+    let reader = db.begin(Isolation::RepeatableRead, false).unwrap();
+    let old = db.snapshot(Some(&reader)).unwrap();
+    assert_eq!(read(&db, id, &old).unwrap(), b"old");
+    put(&db, id, b"new");
+    flush(&db, id);
+    assert_eq!(read(&db, id, &old).unwrap(), b"old");
+    let result = db.write(&reader, id, Mutation::put(b"k", b"conflict"));
+    assert!(matches!(
+        result,
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::StaleWrite)))
+    ), "{result:?}");
+    db.abort(&reader).unwrap();
+    assert_eq!(latest(&db, id).unwrap(), b"new");
+}
+
+#[test]
 fn superseded_flush_cannot_evict_from_an_older_root() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);

@@ -198,6 +198,7 @@ pub(crate) struct TabletStore {
 pub(crate) struct InstalledFlush {
     coverage: TabletPublication,
     boundary: TabletFreezeBoundary,
+    committed_floor: Option<u64>,
 }
 
 impl InstalledFlush {
@@ -210,9 +211,10 @@ impl InstalledFlush {
         engine: &transaction::Engine,
         budget: NonZeroUsize,
     ) -> Result<(usize, bool), Error> {
-        engine
-            .evict_published_tablet_rows(&self.boundary, self.coverage, budget)
-            .map_err(Error::transaction)
+        match self.committed_floor {
+            Some(floor) => engine.evict_published_history(&self.boundary, self.coverage, budget, floor),
+            None => engine.evict_published_tablet_rows(&self.boundary, self.coverage, budget),
+        }.map_err(Error::transaction)
     }
 }
 

@@ -53,6 +53,7 @@ pub(super) struct StagedFlush {
     tables: Vec<PinnedTable>,
     coverage: TabletPublication,
     boundary: TabletFreezeBoundary,
+    committed_floor: Option<u64>,
 }
 
 impl StagedFlush {
@@ -76,6 +77,7 @@ impl StagedFlush {
         InstalledFlush {
             coverage: self.coverage,
             boundary: self.boundary,
+            committed_floor: self.committed_floor,
         }
     }
 }
@@ -599,7 +601,16 @@ impl TabletStore {
             }
             tables.push(table);
         }
+        // The replacement appends the complete export to the pinned history.
+        // Do not infer this from a watermark alone for imports or pending runs.
+        let committed_floor = (coverage.from_exclusive == 0
+            && old.backfill.is_none()
+            && boundary.covers_redo_prefix()
+            && boundary.includes_retired_history()
+            && tables.iter().all(|table| !table.needs_sequence_merge()))
+            .then_some(old.history_floor);
         Ok(StagedFlush {
+            committed_floor,
             prior: old.view,
             tables,
             coverage,

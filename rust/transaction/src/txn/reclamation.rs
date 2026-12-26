@@ -64,6 +64,7 @@ impl PhysicalReadPins {
 enum Eviction {
     SnapshotFloor { no_pending_sstables: bool },
     DurableHistory,
+    PublishedHistory { floor: u64 },
 }
 
 fn require_coverage(required: Option<&TabletPublication>, supplied: Option<TabletPublication>) -> Result<()> {
@@ -243,12 +244,26 @@ impl Engine {
         installed: TabletPublication,
         budget: NonZeroUsize,
     ) -> Result<(usize, bool)> {
-        self.evict_published_rows(boundary, installed, budget, false)
+        self.evict_published_rows(boundary, installed, budget, Eviction::SnapshotFloor { no_pending_sstables: false })
     }
 
-    pub(crate) fn evict_published_rows(
+    /// The installed root contains committed history down to `floor`. Readers
+    /// must pin that root or a covering successor before relying on the disk image.
+    pub fn evict_published_history(
         &self, boundary: &crate::TabletFreezeBoundary, installed: TabletPublication,
-        budget: NonZeroUsize, no_pending_sstables: bool,
+        budget: NonZeroUsize, floor: u64,
+    ) -> Result<(usize, bool)> {
+        if !boundary.complete_prefix || boundary.omitted_retired_history
+            || installed.through != boundary.position.prev_scn || installed.from_exclusive != 0
+        {
+            return Err(Error::InvalidVersion);
+        }
+        self.evict_published_rows(boundary, installed, budget, Eviction::PublishedHistory { floor })
+    }
+
+    fn evict_published_rows(
+        &self, boundary: &crate::TabletFreezeBoundary, installed: TabletPublication,
+        budget: NonZeroUsize, policy: Eviction,
     ) -> Result<(usize, bool)> {
         if installed.tablet.0 == 0 {
             return Err(Error::InvalidVersion);
@@ -278,7 +293,7 @@ impl Engine {
                 publication.after = None;
             }
         }
-        self.evict_at_applied_position(installed, budget, Some(boundary.position), Eviction::SnapshotFloor { no_pending_sstables })
+        self.evict_at_applied_position(installed, budget, Some(boundary.position), policy)
     }
 
     /// Resume eviction from the durable Tablet root, including after restart.
@@ -357,12 +372,19 @@ impl Engine {
                 return Ok((0, false));
             }
             let target = state.latest_version.min(installed.through);
+            // Check writer admission and snapshot retention while holding the same
+            // state lock that publishes the eviction. Keep normal reclamation
+            // progressing if a writer entered after the flush was staged.
+            let snapshot_limit = || target.min(self.reader.snapshots.oldest().unwrap_or(u64::MAX));
+            let no_writers = || state.live.undecided.load(Ordering::Relaxed) == 0;
             let (through, no_pending_sstables) = match policy {
-                Eviction::DurableHistory if state.live.undecided.load(Ordering::Relaxed) == 0 => (target, false),
+                Eviction::PublishedHistory { floor } => {
+                    let covered = no_writers() && floor <= state.read_floor(&self.reader.snapshots);
+                    (if covered { target } else { snapshot_limit() }, false)
+                }
+                Eviction::DurableHistory if no_writers() => (target, false),
                 Eviction::DurableHistory => return Ok((0, false)),
-                Eviction::SnapshotFloor { no_pending_sstables } => (
-                    target.min(self.reader.snapshots.oldest().unwrap_or(u64::MAX)), no_pending_sstables,
-                ),
+                Eviction::SnapshotFloor { no_pending_sstables } => (snapshot_limit(), no_pending_sstables),
             };
             // Publication and eviction run under different locks. A later
             // publisher may have already reclaimed against a newer root.
