@@ -219,11 +219,12 @@ fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
 
 pub fn encode_entry(payload: &[u8], scn: u64, padding: bool) -> Result<Vec<u8>> {
     let mut bytes = zeroed_bytes(ENTRY_HEADER_SIZE + payload.len())?;
-    write_entry(&mut bytes, payload, scn, padding);
+    write_entry_header(&mut bytes, payload, scn, padding);
+    bytes[ENTRY_HEADER_SIZE..].copy_from_slice(payload);
     Ok(bytes)
 }
 
-fn write_entry(bytes: &mut [u8], payload: &[u8], scn: u64, padding: bool) -> u64 {
+fn write_entry_header(bytes: &mut [u8], payload: &[u8], scn: u64, padding: bool) -> u64 {
     let checksum = crc64(payload);
     put_u16(bytes, 0, ENTRY_MAGIC);
     put_u16(bytes, 2, ENTRY_VERSION);
@@ -232,7 +233,6 @@ fn write_entry(bytes: &mut [u8], payload: &[u8], scn: u64, padding: bool) -> u64
     put_u32(bytes, 12, if padding { PADDING_FLAG } else { 0 });
     put_u64(bytes, 16, scn);
     put_u64(bytes, 24, checksum);
-    bytes[ENTRY_HEADER_SIZE..].copy_from_slice(payload);
     checksum
 }
 
@@ -320,22 +320,24 @@ pub fn encode_group(
     Ok(bytes)
 }
 
-/// Frame a freshly submitted entry directly in its final group buffer.
-pub(crate) fn encode_local_group(
+pub(crate) type LocalHeaders = [u8; GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE];
+
+/// The aligned write gathers these headers and the original payload.
+pub(crate) fn encode_local_headers(
     size: SegmentSize,
     payload: &[u8],
     group_lsn: u64,
     scn: u64,
     log_id: i64,
     previous_accumulated_checksum: u64,
-) -> Result<(Vec<u8>, GroupHeader)> {
+) -> Result<(LocalHeaders, GroupHeader)> {
     let entry_len = ENTRY_HEADER_SIZE + payload.len();
     let group_len = GROUP_HEADER_SIZE + entry_len;
     if group_len as u64 > size.remaining(group_lsn) {
         return Err(Error::Invalid);
     }
-    let mut bytes = zeroed_bytes(group_len)?;
-    let entry_checksum = write_entry(&mut bytes[GROUP_HEADER_SIZE..], payload, scn, false);
+    let mut bytes = [0; GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE];
+    let entry_checksum = write_entry_header(&mut bytes[GROUP_HEADER_SIZE..], payload, scn, false);
     let data_checksum = crc64(&entry_checksum.to_le_bytes());
     let header = GroupHeader {
         data_len: entry_len as u32,
