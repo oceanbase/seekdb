@@ -47,13 +47,17 @@ impl Engine {
     }
 
     pub fn statement_snapshot(&self, statement: &Statement) -> Result<Snapshot> {
+        self.statement_snapshot_ref(statement).cloned()
+    }
+
+    pub fn statement_snapshot_ref<'a>(&self, statement: &'a Statement) -> Result<&'a Snapshot> {
         let snapshot = &statement.snapshot;
         self.reader.check_owner(&snapshot.handles.reader.owner)?;
         snapshot.validate_view()?;
         if self.reader.fenced.load(Ordering::Acquire) {
             return Err(Error::Fenced);
         }
-        Ok(snapshot.clone())
+        Ok(snapshot)
     }
 
     /// Refresh the transaction's own writes without advancing the statement's committed snapshot.

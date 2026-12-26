@@ -68,7 +68,16 @@ enum Eviction {
     PublishedHistory { floor: u64 },
 }
 
-fn require_coverage(required: Option<&TabletPublication>, supplied: Option<TabletPublication>) -> Result<()> {
+pub(super) fn validate_publication(tablet: TabletId, coverage: Option<TabletPublication>) -> Result<()> {
+    if coverage.is_some_and(|proof| {
+        proof.tablet != tablet || proof.from_exclusive >= proof.through || proof.replay_lsn == 0
+    }) {
+        return Err(Error::InvalidVersion);
+    }
+    Ok(())
+}
+
+pub(super) fn require_coverage(required: Option<&TabletPublication>, supplied: Option<TabletPublication>) -> Result<()> {
     if required.is_some_and(|required| !supplied.is_some_and(|proof| proof.covers(*required))) {
         return Err(Error::PhysicalMergeRequired);
     }
@@ -196,11 +205,7 @@ impl Snapshot {
         tablet: TabletId,
         coverage: Option<TabletPublication>,
     ) -> Result<PhysicalReadLease> {
-        if coverage.is_some_and(|proof| {
-            proof.tablet != tablet || proof.from_exclusive >= proof.through || proof.replay_lsn == 0
-        }) {
-            return Err(Error::InvalidVersion);
-        }
+        validate_publication(tablet, coverage)?;
         if self.handles.reader.fenced.load(Ordering::Acquire) {
             return Err(Error::Fenced);
         }

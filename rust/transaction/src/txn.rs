@@ -246,6 +246,8 @@ pub enum BaseRow {
 /// Committed storage state for the keys of an insert batch, in input order.
 #[derive(Clone, Copy, Debug)]
 pub struct InsertBase<'a> {
+    /// Exact root used for this probe, before limiting visibility to the snapshot.
+    pub publication: Option<crate::TabletPublication>,
     /// An upper bound on the versions covered by the physical lookup.
     pub upper_version: u64,
     /// Committed Rust versions in (after, through] already interpreted by storage.
@@ -4499,6 +4501,7 @@ impl Engine {
         {
             return Err(Error::InvalidBatch);
         }
+        reclamation::validate_publication(target.tablet, base.publication)?;
         self.apply_batch(tx, target, mutations, statement, WriteMode::Insert(base), parallel, None)
     }
 
@@ -4608,7 +4611,12 @@ impl Engine {
             if let WriteMode::Insert(base) = mode {
                 let base_limit = reserved_version.unwrap_or(state.latest_version);
                 let discarded = state.discarded_through(tablet)?;
-                if state.required_root(tablet)?.is_some_and(|required| {
+                let required = state.required_root(tablet)?;
+                // Eviction publishes dependencies under exclusive State. Check
+                // the probe on every retry, then reserve a writer pin before
+                // releasing State so staging cannot lose resident history.
+                reclamation::require_coverage(required.as_ref(), base.publication)?;
+                if required.is_some_and(|required| {
                     // Publishing pending images can advance the root beyond the
                     // statement without discarding any committed row. The pinned
                     // snapshot protects newer versions in the resident chains,

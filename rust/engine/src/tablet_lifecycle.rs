@@ -50,6 +50,7 @@ impl StagedTablet<'_> {
                 self.id,
                 &[mutation],
                 transaction::InsertBase {
+                    publication: None,
                     upper_version: 0,
                     physical_after: 0,
                     physical_through: 0,

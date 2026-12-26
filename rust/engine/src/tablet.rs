@@ -1058,8 +1058,8 @@ impl TabletStore {
         self.tables.pin_all()
     }
 
-    /// Probe committed storage and pass the same physical coverage to the
-    /// transaction engine's insert admission. The lease stays live through admission.
+    /// Committed tables can be probed without registering a reader. Admission
+    /// rechecks their coverage before reserving the active generation.
     pub fn insert_batch(
         &self,
         engine: &transaction::Engine,
@@ -1068,45 +1068,46 @@ impl TabletStore {
         target: transaction::WriteTarget,
         mutations: &[transaction::Mutation<'_>],
     ) -> Result<(), Error> {
-        let snapshot = engine.statement_snapshot(statement).map_err(Error::transaction)?;
-        self.with_insert_base(&snapshot, target.tablet, mutations, |base| {
-            engine.insert_statement_batch(tx, statement, target, mutations, base)
-        })?.map_err(Error::transaction)
+        let snapshot = engine.statement_snapshot_ref(statement).map_err(Error::transaction)?;
+        let version = snapshot.version();
+        let insert = |publication: Option<TabletPublication>, rows: &[_]| {
+            engine.insert_statement_batch(tx, statement, target, mutations, transaction::InsertBase {
+                publication,
+                upper_version: 0,
+                physical_after: 0,
+                physical_through: publication.map_or(0, |root| root.through).min(version),
+                rows,
+            })
+        };
+
+        // An immutable view suffices for committed images. Pending images
+        // need the transaction overlay, as does a retry after publication.
+        if let Some(view) = self.tables.cached_view(target.tablet)? {
+            if !view.tables.iter().any(|table| table.has_pending()) {
+                view.check_history(version)?;
+                let rows = Self::probe_insert_rows(mutations, |key| {
+                    if view.coverage.is_none() { return Ok(None); }
+                    view.read_version_at(key, version)
+                })?;
+                match insert(view.coverage, &rows) {
+                    Err(transaction::Error::PhysicalMergeRequired) => {}
+                    result => return result.map_err(Error::transaction),
+                }
+            }
+        }
+        let read = self.pin_read(target.tablet, snapshot)?;
+        let rows = Self::probe_insert_rows(mutations, |key| read.physical_row(key, version))?;
+        insert(read.physical.coverage, &rows).map_err(Error::transaction)
     }
 
-    pub fn with_insert_base<R>(
-        &self,
-        snapshot: &transaction::Snapshot,
-        tablet: TabletId,
+    fn probe_insert_rows(
         mutations: &[transaction::Mutation<'_>],
-        insert: impl FnOnce(transaction::InsertBase<'_>) -> R,
-    ) -> Result<R, Error> {
-        let read = self.pin_read(tablet, snapshot)?;
-        let rows: Vec<_> = mutations
-            .iter()
-            .map(|row| {
-                let present = read
-                    .physical_row(row.key(), snapshot.version())?
-                    .and_then(visible_row)
-                    .is_some();
-                Ok(if present {
-                    transaction::BaseRow::Present
-                } else {
-                    transaction::BaseRow::Absent
-                })
-            })
-            .collect::<Result<_, Error>>()?;
-        let physical_through = read
-            .physical
-            .coverage
-            .map_or(0, |root| root.through)
-            .min(snapshot.version());
-        Ok(insert(transaction::InsertBase {
-            upper_version: 0,
-            physical_after: 0,
-            physical_through,
-            rows: &rows,
-        }))
+        get: impl Fn(&[u8]) -> Result<Option<PhysicalRow>, Error>,
+    ) -> Result<Vec<transaction::BaseRow>, Error> {
+        mutations.iter().map(|row| {
+            let present = get(row.key())?.and_then(visible_row).is_some();
+            Ok(if present { transaction::BaseRow::Present } else { transaction::BaseRow::Absent })
+        }).collect()
     }
 
     /// Reacquire a root when a publication made it stale during lease acquisition.

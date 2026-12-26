@@ -60,6 +60,7 @@ fn new_engine() -> (TempDir, Engine) {
 
 fn empty_base(rows: &[BaseRow]) -> InsertBase<'_> {
     InsertBase {
+        publication: None,
         upper_version: 0,
         physical_after: 0,
         physical_through: 0,
@@ -180,6 +181,29 @@ fn eviction_skips_only_fully_superseded_roots_and_reads_still_require_coverage()
         Err(Error::PhysicalMergeRequired)
     ));
     snapshot.pin_physical(tablet, Some(current)).unwrap();
+
+    // A probe without a read lease may have raced eviction. Matching the
+    // visible range alone cannot authorize a different WAL position.
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let statement = engine.begin_statement(&writer).unwrap();
+    let insert = |publication| engine.insert_statement_batch(
+        &writer, &statement, tablet, &[Mutation::insert(b"b", b"v2")],
+        InsertBase {
+            publication,
+            physical_after: current.from_exclusive,
+            physical_through: current.through,
+            upper_version: 0,
+            rows: &[BaseRow::Present],
+        },
+    );
+    assert_eq!(insert(None), Err(Error::PhysicalMergeRequired));
+    let stale = TabletPublication { replay_lsn: old.replay_lsn, ..current };
+    assert_eq!(insert(Some(stale)), Err(Error::PhysicalMergeRequired));
+    let wrong = TabletPublication { tablet: TabletId(21), ..current };
+    assert_eq!(insert(Some(wrong)), Err(Error::InvalidVersion));
+    assert_eq!(insert(Some(current)), Err(Error::Outcome(TxFailure::DuplicateKey { row: 0 })));
+    engine.end_statement(&writer, &statement, true).unwrap();
+    engine.abort(&writer).unwrap();
 }
 
 #[test]
@@ -192,6 +216,7 @@ fn statement_rolls_back_all_tablets_on_duplicate() {
     let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
     let abandoned = engine.begin_statement(&writer).unwrap();
     let base = InsertBase {
+        publication: None,
         upper_version: 0,
         physical_after: 0,
         physical_through: 0,
