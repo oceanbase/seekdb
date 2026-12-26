@@ -250,3 +250,22 @@ fn partial_statistics_align_both_coefficients_before_rounding() {
     special.merge_partial(&part(&["-Infinity"]).partial_bytes()).unwrap();
     assert_eq!(special.total(false).unwrap().unwrap().to_sql_text(), "NaN");
 }
+
+#[test]
+fn decimal_comparison_ignores_display_scale_and_preserves_total_order() {
+    for (left, right, expected) in [
+        ("1.23", "1.24", Ordering::Less),
+        ("-1.2", "-1.20", Ordering::Equal),
+        ("-1.2", "-1.199", Ordering::Less),
+        ("1.201", "1.2", Ordering::Greater),
+        ("-0.000", "0", Ordering::Equal),
+        ("-Infinity", "-10000000000", Ordering::Less),
+        ("Infinity", "NaN", Ordering::Less),
+        ("NaN", "NaN", Ordering::Equal),
+    ] {
+        let a = Decimal::from_sql_text(left.as_bytes()).unwrap();
+        let b = Decimal::from_sql_text(right.as_bytes()).unwrap();
+        assert_eq!(a.compare(&b), expected, "{left} vs {right}");
+        assert_eq!(b.compare(&a), expected.reverse(), "{right} vs {left}");
+    }
+}
