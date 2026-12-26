@@ -65,7 +65,7 @@
 | 默认值、域、分区键、目录表达式与独立行检查 | 便捷入口组装独立上下文或当前关系的服务，最终都执行标量程序 | `ddl.default_range`、`ddl.domain_branch`、`ddl.partition_list`、`dml.physical_sdefault` |
 | 语言变量、赋值、条件、嵌套 SQL | [语言绑定](../../../extensions/plpgsql/interpreter/src/exec/expressions.rs)提供当前值，SQL 负责简单计划或完整查询 | `ddl.block_assignment_cast`、`ddl.block_integer_for`、`ddl.block_exceptions`、`ddl.function_volatility` |
 
-`f9af278773` 删除了 `EvaluationPlan::Tree`、`evaluate_tree` 和递归 `eval_kind`。保留的 `evaluate_*` 接口负责输入形态、结果和服务适配。`7716a74bf8` 移除逐调用编号和独立参数区。`9043aff9d2` 补齐重入时的共享槽和预算隔离。嵌套 SQL 的函数体有自己的根程序和作用域。集合迭代和记录字段解码仍是独立职责。
+`f9af278773` 删除了 `EvaluationPlan::Tree`、`evaluate_tree` 和递归 `eval_kind`。保留的 `evaluate_*` 接口负责输入形态、结果和服务适配。`7716a74bf8` 移除逐调用编号和独立参数区。`9043aff9d2` 补齐重入时的共享槽和预算隔离。`a8c92d1af4` 让预备表达式和行投影都向当前执行上下文借空缓冲区。当前求值独占已写入的槽，重入另取存储，退出时先释放所有值再归还容量。嵌套 SQL 的函数体有自己的根程序和作用域。集合迭代和记录字段解码仍是独立职责。
 
 ## 如何修改
 
