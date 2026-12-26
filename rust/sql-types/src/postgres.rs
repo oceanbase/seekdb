@@ -654,6 +654,7 @@ macro_rules! comparisons {
         pub enum Comparison { $($kind,)+ NullSafeEq }
         impl Comparison {
             pub const STANDARD: &[Self] = &[$(Self::$kind,)+];
+            #[inline]
             pub fn test(self, ordering: Ordering) -> bool {
                 match self { $(Self::$kind => ordering.$test(),)+ Self::NullSafeEq => ordering.is_eq() }
             }

@@ -94,6 +94,7 @@ impl FunctionInfo {
 
     /// The resolved call collation can differ from the declared collation
     /// of either argument, for example when comparing text to a literal.
+    #[inline]
     pub fn input_collation(&self) -> Option<Oid> { self.description.input_collation }
 
     pub fn is_strict(&self) -> bool {

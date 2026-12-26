@@ -44,6 +44,15 @@ impl FunctionInfo {
             }
             ScalarFunction::General(handler) => handler,
         };
+        self.invoke_general(entry, arguments, context)
+    }
+
+    fn invoke_general(
+        &self,
+        entry: ScalarHandler,
+        arguments: &[ScalarValue],
+        context: &FunctionContext<'_>,
+    ) -> Result<ScalarValue, FunctionError> {
         if arguments.len() != self.description.argument_types.len() {
             return Err(FunctionError::InvalidProgram);
         }
@@ -71,7 +80,7 @@ impl FunctionInfo {
     ) -> Result<ScalarValue, FunctionError> {
         match self.entry {
             ScalarFunction::Binary(handler) => self.call_binary(handler, left, right),
-            ScalarFunction::General(_) => self.invoke(&[left.clone(), right.clone()], context),
+            ScalarFunction::General(entry) => self.invoke_general(entry, &[left.clone(), right.clone()], context),
         }
     }
 
@@ -82,8 +91,8 @@ impl FunctionInfo {
         left: &ScalarValue,
         right: &ScalarValue,
     ) -> Result<ScalarValue, FunctionError> {
-        if self.description.null_behavior == NullBehavior::Strict
-            && (left.is_null() || right.is_null())
+        if (left.is_null() || right.is_null())
+            && self.description.null_behavior == NullBehavior::Strict
         {
             return Ok(ScalarValue::NULL);
         }
