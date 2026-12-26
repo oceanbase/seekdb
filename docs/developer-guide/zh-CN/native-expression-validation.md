@@ -4,23 +4,26 @@
 
 ## 验证
 
-在 Linux x86-64 上检查 `4c73d114f88d94c82ea3f746f3f84614eda5fc92`。产物使用仓库指定的 Rust 工具链和锁文件。产品版按提交内容重新构建 Server 与语言插件，核对修改过的 Rust 文件与构建输入相同，Server 的依赖清单没有直连解释器。两个构建的用例通过数分别统计，不相加。
+在 Linux x86-64 上检查 `e6ca6defc21f893c84b2591aaf2dfaa97a3eca4a`。产物使用仓库指定的 Rust 工具链和锁文件。产品版按提交内容重新构建 Server 与语言插件，核对修改过的 Rust 文件与构建输入相同，Server 的依赖清单没有直连解释器。两个构建的用例通过数分别统计，不相加。
 
 | 入口 | 结果 | 验证内容 |
 |---|---:|---|
-| Rust 库测试 | 158 通过 | physical-expr 87、executor 27、physical-plan 2、sql-function 40、sql-spi 2 |
+| Rust 库测试 | 159 通过 | physical-expr 88、executor 27、physical-plan 2、sql-function 40、sql-spi 2 |
 | SQL 定向库测试 | 39 通过 | 过程作用域、重入与异常恢复、SQL 准入、预备语句模板和点查 |
-| 产品 Release 与独立插件 | 99/99 | 3 个 worker，跳过、重试和启动错误均为 0 |
-| 隔离原生 Release | 99/99 | 同一组用例、相同并发度，一次全部通过 |
+| 产品 Release 与独立插件 | 115/115 | 3 个 worker，跳过、重试和启动错误均为 0 |
+| 隔离原生 Release | 115/115 | 同一组用例、相同并发度，一次全部通过 |
 
 ### 重要边界
 
 - [输入与错误](../../../tests/pgtest/cases/dml/t/expression_inputs.test)覆盖实表、绑定参数和过程表达式。过程参数 `(a, unused, b)` 含未使用的文本槽，循环按 `b, a, i, b` 的顺序读取。预期先得 33 和 −12，随后得到 NULL 和 33，分别约束重复取值、重绑和 NULL 恢复。
+- [结果元数据](../../../tests/pgtest/cases/dml/t/expression_metadata.test)覆盖混合宽度的加法、字符截断、数值精度、排序规则、NULL 和赋值溢出。实表和绑定参数的 `varchar(3)` 与 `numeric(6,2)` 分别返回修饰符 7、393222。通过声明无修饰符的过程返回时，两列都返回 −1。
+- 使用同一 libpq 客户端对照 PG 19 和原生直连，18 个操作的列名、类型 OID、长度、修饰符、值和所选诊断字段逐项一致。未定义列的 `42703` 在普通查询、参数查询、多字节前缀中分别指向字符 10、35、22。过程内部查询指向字符 3。另核对了整数和数值溢出 `22003` 及恢复。
+- [标量子查询](../../../tests/pgtest/cases/dml/t/scalar_apply.test)保留 [SeekDB 原有的报错优先顺序](../../../tests/pgtest/cases/dml/t/expression_evaluation.test)。若除零列在前、直接输出的子查询返回多行，SeekDB 先报 `21000`，PG 19 先报 `22012`。交换目标列后两者都先报 `21000`。相关与非相关子查询都复现了这一差异。子查询只有一行时，两者均保留除零错误。
 - [计划失效](../../../tests/pgtest/cases/dml/t/expression_rebind.test)和 [SQL 会话测试](../../../rust/sql/src/session/tests/plpgsql.rs)覆盖同名变量、记录字段、重新定义函数、跨循环使用局部变量和回滚。语句开始时可以重新绑定，求值已产生错误时不会重试。
 - [求值次序](../../../tests/pgtest/cases/dml/t/aggregate_expression_order.test)检查聚合输入的报错与可观察副作用。固定工作区不代表一次提前取完整批输入。带 LIMIT 的读保留拉取边界。
 - [参数求值](../../../rust/physical-expr/src/prepared/tests.rs)覆盖空值、未选中分支、短调用从左到右执行、中断和异常后重用。[工作区](../../../rust/physical-expr/src/state.rs)的活动槽费用在重入时累加，退出当前求值后释放。
 
-在独立源码副本执行变异。第一组分别改变短路、条件判断、共享值、异或、模式匹配、数组、记录字段、中断时钟、内存预算和 worker 停止行为，10 个变异均被测试发现。随后分别改变登录环境的匹配与优先顺序、相邻子调用的顺序与中断检查，4 个变异均被发现。最后将 SPI 取参用的绑定 ID 错换为 SQL 参数下标。重建语言组件后，`dml.expression_inputs` 连续两次在稀疏绑定处报错，恢复组件后通过。各组恢复代码后重跑对应测试。变异覆盖的是这些具体错误，不表示所有错误均能由单测检出。
+在独立源码副本执行变异。第一组分别改变短路、条件判断、共享值、异或、模式匹配、数组、记录字段、中断时钟、内存预算和 worker 停止行为，10 个变异均被测试发现。随后分别改变登录环境的匹配与优先顺序、相邻子调用的顺序与中断检查，4 个变异均被发现。另将 SPI 取参用的绑定 ID 错换为 SQL 参数下标。重建语言组件后，`dml.expression_inputs` 连续两次在稀疏绑定处报错，恢复组件后通过。再将单标量读取到的 SQL NULL 改为错误，`dml.expression_inputs` 和 `dml.expression_metadata` 都连续两次失败，恢复组件后通过。16 个变异全部被检出，各组恢复代码后重跑对应测试。变异覆盖的是这些具体错误，不表示所有错误均能由单测检出。
 
 ### 隔离和恢复
 
@@ -28,8 +31,10 @@
 
 - 将 NULL、−1、0 和 2 组合为 64 组输入。每组检查 `BETWEEN`、`IN`、`NULLIF`、`CASE`、`COALESCE` 和真值判断等 10 个输出，640 个结果符合预期。另测未选分支跳过除零、已选分支返回 `22012`，以及异常后再次求值。
 - 原生直连构建分别执行普通聚合、直接返回表达式的过程函数和先赋值再返回的过程函数。三个场景各取消 7 次并触发一次语句超时。调用两次各等待 160 ms 的函数时，225 ms 的语句超时连续 4 次在第二次调用完成前触发 `57014`。恢复默认超时后得到函数抛出的 `P0001`。
+- 补测空的整数 FOR 循环、带 CASE 的累加循环和普通聚合。每项主动取消 3 次、触发一次语句超时，错误均为 `57014`，原连接可继续查询。另在未提交的 UPDATE 后发起这些长查询。待执行线程消耗至少 50 ms CPU 且查询仍在执行时关闭网络连接，三个执行线程在 34 ms 内退出。另一连接能立即写入同一行，并读到按回滚前原值计算的结果。退出时间只描述本次观察。
+- [表达式测试](../../../rust/physical-expr/src/tests.rs)在操作数读取期间注入中断和断连。[并行执行器](../../../rust/executor/src/operator/gather.rs)另有一个分区出错后取消同组任务并等待退出的测试。检查前端连接的限频不应延迟显式的 worker 停止请求。
 - 切换日期格式、变量与列冲突策略、搜索路径和执行权限。检查嵌套事务及另一连接提交后的可见性。产品构建另用 [恢复测试](../../../tests/recovery/native_server.py) 的独立进程检查命名时区和事务超时。
-- `a8c92d1af4` 在执行上下文内复用清空的共享槽缓冲区。新增用例在外层取参过程中用同一表达式执行内层除零和正常调用，检查外层继续读取原值，之后再绑定 NULL 和非 NULL。改动前后该用例均通过。改动后表中五个 Rust 库共通过 159 项。
+- `a8c92d1af4` 在执行上下文内复用清空的共享槽缓冲区。新增用例在外层取参过程中用同一表达式执行内层除零和正常调用，检查外层继续读取原值，之后再绑定 NULL 和非 NULL。改动前后该用例均通过。
 
 ### 复现定向检查
 
@@ -45,7 +50,8 @@ cargo test --locked --lib -p sql -- tests::execution:: session::tests::plpgsql::
   select::scalar:: session::prepared::template:: session::point_reads::
 (cd tools/sqltest && go build -o "$work/sqltest" .)
 "$work/sqltest" --seekdb "$PWD/target/release/seekdb" --run-dir "$work/run" -j 3 \
-  dml.expression_inputs dml.expression_rebind dml.aggregate_expression_order \
+  dml.expression_inputs dml.expression_metadata dml.expression_rebind \
+  dml.expression_evaluation dml.scalar_apply dml.aggregate_expression_order \
   dml.coalesced_parameter dml.predicate_inputs dml.values_parameters \
   ddl.function_volatility ddl.block_exceptions settings.plan_cache_mode settings.pg_sleep
 ```

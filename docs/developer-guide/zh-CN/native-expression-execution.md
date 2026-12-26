@@ -19,6 +19,10 @@
 | `pl_exec.c` 的 `exec_eval_simple_expr`、`exec_run_select` | [简单标量准入](../../../rust/sql/src/select/scalar.rs)、[完整语句](../../../rust/sql/src/session/ddl/language/statement.rs) | 选择能否独立执行单个标量。读表、锁、目录、快照和副作用仍服从 SQL 语句的约束 |
 | `nodeAgg.c` 和 `ExecBuildAggTrans` | [顺序输入](../../../rust/executor/src/operator/query/consume.rs)、[聚合](../../../rust/executor/src/operator/groups.rs) | 无分组键的普通聚合可以借用当前投影结果。上一行的转移结束后再读取下一行。可暂停的算子仍遵循拉取协议 |
 
+普通[投影](../../../rust/executor/src/operator/projection.rs)按目标顺序将转发列和计算列写入结果。直接作为输出的标量子查询是输入列。[Apply](../../../rust/executor/src/operator/query/apply.rs) 在过滤通过后、计算目标列之前准备这些输入。只在条件表达式里出现的子查询仍按需读取。首次求值的结果由当前行的单次初始化槽保存。这一分工保留了[双重错误时的原有优先级](native-expression-validation.md#重要边界)。
+
+对于能重复求值的单列标量计划，第一次读取通过 [Plan::read_scalar](../../../rust/sql-spi/src/statement.rs) 取得值。SQL 本地计划可以直接返回标量，代理的默认实现沿用行读取并核对行数和列数。一个值为 NULL 的单元格是有效结果。后续求值仍从当前调用帧取参。普通查询、游标和集合返回继续按各自的行协议执行。
+
 ## 生命周期和失效
 
 - **计划**持有只读程序、声明类型、函数、常量和工作区宽度。只在实际执行的根上建立程序。参数、当前行、语言调用帧和会话服务由执行时提供。预留计划空间时需计入已保留的程序。
