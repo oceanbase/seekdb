@@ -273,3 +273,92 @@ fn forwarding_checks_slot_types_when_binding() {
         );
     })
 }
+
+#[test]
+fn computed_columns_check_their_own_target_after_each_evaluation() {
+    physical_expr::with_test_context(|context| {
+        let ty = Oid::INT8.sql_type();
+        let input = PhysicalExpr::input(InputSlot(0), ty.clone());
+        let computed = PhysicalExpr::try_new(
+            test_call(
+                procedure::INT8MUL,
+                [
+                    input.clone(),
+                    PhysicalExpr::constant(ScalarValue::bigint(2), ty.clone()),
+                ],
+            ),
+            ty.clone(),
+        )
+        .unwrap();
+        // A shared expression feeds two destinations separated by a
+        // forwarded column. Their result domains can differ.
+        let project = |target: Oid| {
+            Projection::bind(
+                vec![computed.clone(), input.clone(), computed.clone()],
+                &[
+                    ColumnDesc::new(ty.clone(), true),
+                    ColumnDesc::new(ty.clone(), true),
+                    ColumnDesc::new(target.sql_type(), true),
+                ],
+                0,
+            )
+            .unwrap()
+        };
+        let run =
+            |projection: &Projection, value| projection.apply(vec![vec![value]], &[], context);
+        let narrow = project(Oid::INT2);
+        let wide = project(Oid::INT8);
+        let big = ScalarValue::bigint(16384);
+        let twice = ScalarValue::bigint(32768);
+        assert_eq!(run(&narrow, big.clone()).unwrap_err(), Error::TypeMismatch);
+        assert_eq!(
+            run(&wide, big.clone()).unwrap(),
+            [vec![twice.clone(), big, twice]]
+        );
+        assert_eq!(
+            run(&narrow, ScalarValue::NULL).unwrap(),
+            [vec![ScalarValue::NULL; 3]]
+        );
+        let one = ScalarValue::bigint(1);
+        let two = ScalarValue::bigint(2);
+        assert_eq!(
+            run(&narrow, one.clone()).unwrap(),
+            [vec![two.clone(), one, two]]
+        );
+
+        // A NULL output still fits a destination from a different type family.
+        let incompatible = project(Oid::TEXT);
+        assert_eq!(
+            run(&incompatible, ScalarValue::NULL).unwrap(),
+            [vec![ScalarValue::NULL; 3]]
+        );
+        assert_eq!(
+            run(&incompatible, ScalarValue::bigint(0)).unwrap_err(),
+            Error::TypeMismatch
+        );
+    });
+}
+
+#[test]
+fn constant_payloads_require_compatible_projection_types() {
+    physical_expr::with_test_context(|context| {
+        let project = |value| {
+            Projection::bind(
+                vec![PhysicalExpr::constant(value, Oid::TEXT.sql_type())],
+                &[ColumnDesc::new(Oid::BYTEA.sql_type(), true)],
+                0,
+            )
+        };
+        // Both declarations can store these bytes. Reinterpreting non-NULL
+        // text as binary still needs an explicit conversion.
+        let text = ScalarValue::from_bytes(&Oid::TEXT.sql_type(), b"abc").unwrap();
+        assert!(matches!(project(text), Err(Error::TypeMismatch)));
+        assert_eq!(
+            project(ScalarValue::NULL)
+                .unwrap()
+                .apply(vec![vec![]], &[], context)
+                .unwrap(),
+            [vec![ScalarValue::NULL]]
+        );
+    });
+}
