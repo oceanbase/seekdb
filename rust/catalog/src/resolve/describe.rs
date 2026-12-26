@@ -43,7 +43,7 @@ impl Resolver<'_, '_> {
         let mut tables = Vec::new();
         for class in self.reader.all::<Class>()? {
             if class.oid < Oid(FIRST) || class.relfilenode.0 == 0
-                || !matches!(class.relkind.as_str(), "r" | "m") || class.relispopulated == 0 {
+                || class.relkind != "r" {
                 continue;
             }
             let schema = self.reader.require::<Namespace>(class.relnamespace)?.nspname;
@@ -1339,7 +1339,7 @@ impl Resolver<'_, '_> {
                 let Some(c) = self.reader.get::<Class>(oid)? else { return Ok(None) };
                 let label = self.relation_label(oid)?.ok_or(Error::InvalidCatalog)?;
                 let kind = match c.relkind.as_str() {
-                    "m"=>"materialized view", "v"=>"view", "i"|"I"=>"index", "S"=>"sequence",
+                    "v"=>"view", "i"|"I"=>"index", "S"=>"sequence",
                     "f"=>"foreign table", _=>"table",
                 };
                 if sub == 0 { format!("{kind} {label}") } else {

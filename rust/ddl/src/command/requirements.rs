@@ -144,9 +144,8 @@ impl<'sql> Command<'sql> {
         Ok(())
     }
 
-    /// CTAS can consume trigger rows. Materialized views use the same query
-    /// path and must reject references to them. Ordinary view definitions
-    /// resolve only catalog relations, even when a transition table shadows one.
+    /// CTAS can consume trigger rows. Ordinary view definitions resolve only
+    /// catalog relations, even when a transition table shadows one.
     pub fn uses_transition_tables(&self) -> bool {
         self.creation().is_some()
     }

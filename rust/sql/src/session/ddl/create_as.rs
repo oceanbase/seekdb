@@ -18,7 +18,7 @@ use super::super::{explain, ReadPlan, Reply};
 use super::Session;
 use crate::rows::Access;
 use binding::state::Parameters;
-use ddl::host::{Destination, QueryPlan};
+use ddl::host::QueryPlan;
 use parser::query::PgExplainOptions;
 use std::num::NonZeroUsize;
 use values::ScalarValue;
@@ -84,7 +84,7 @@ impl QueryPlan for Plan<'_> {
         self.input.columns().iter().map(|c| (c.name.as_slice(), &c.descriptor.sql_type))
     }
 
-    fn execution(&mut self) -> error::Result<impl FnOnce(Option<Destination<'_>>) -> error::Result<Reply> + '_> {
+    fn execution(&mut self) -> error::Result<impl FnOnce(Option<catalog::TableName<'_>>) -> error::Result<Reply> + '_> {
         let Self { session, access, input, values, show_parameters, explain, origins, summary } = self;
         let input = &*input;
         let display = explain.unwrap_or_default();
@@ -97,7 +97,7 @@ impl QueryPlan for Plan<'_> {
             .transpose()?;
         let metrics = explain.filter(|o| o.analyze).map(|o| executor::PlanMetrics::with_timing(o.timing));
         let execution = explain::Summary::start(summary);
-        Ok(move |target: Option<Destination<'_>>| {
+        Ok(move |target: Option<catalog::TableName<'_>>| {
             let start = (display.analyze && display.json && display.buffers).then(engine::thread_block_reads);
             let count = if let Some(target) = target {
                 let tx = access.owner.ok_or_else(sql_error::invalid_row)?;
@@ -107,16 +107,10 @@ impl QueryPlan for Plan<'_> {
                     .catalog()?
                     .resolver(&current)
                     .with_search_path(access.path)
-                    .relation(target.name)?
+                    .relation(target)?
                     .ok_or(catalog::Error::InvalidCatalog)?
                     .open()?;
-                let populate =
-                    || session.populate_heap(&table, input, access, values, target.restricted, metrics.as_ref());
-                if target.restricted {
-                    session.restricted_operation(populate)?
-                } else {
-                    populate()?
-                }
+                session.populate_heap(&table, input, access, values, metrics.as_ref())?
             } else {
                 0
             };
@@ -142,13 +136,12 @@ pub(super) fn skipped(explain: Option<PgExplainOptions>, planned: bool) -> error
 }
 
 impl Session {
-    pub(super) fn populate_heap(
+    fn populate_heap(
         &self,
         table: &catalog::Relation,
         plan: &super::super::ReadPlan,
         access: &crate::rows::Access<'_>,
         values: &[ScalarValue],
-        materialized: bool,
         metrics: Option<&executor::PlanMetrics>,
     ) -> error::Result<u64> {
         let tx = access.owner.ok_or_else(sql_error::invalid_row)?;
@@ -158,15 +151,7 @@ impl Session {
         let mut writer = row_store::RowWriter::new(engine.statement_writes(tx, &statement))
             .as_role(self.execution_settings().current_user());
         let mut count = 0;
-        let local = super::super::AttemptSettings::default();
         let functions = super::super::functions::Calls::new(self, access);
-        let functions = if materialized {
-            let restricted = functions.with_settings(&local);
-            restricted.restrict_search_path();
-            restricted
-        } else {
-            functions
-        };
         let result = functions.evaluate(|eval| {
             let control = metrics.map(|m| executor::ExecContext::default().with_metrics(m)).unwrap_or_default();
             plan.execute(values, access, control, eval, |mut batches| {

@@ -76,12 +76,8 @@ impl<'sql> Command<'sql> {
                 as_query::view(&runtime.access()?, ddl, target, columns, query, replace, &options, notices)?;
                 "CREATE VIEW"
             }
-            RefreshMaterializedView(target, data, concurrently) => {
-                ddl.refresh_materialized_view(runtime, ddl.lookup_name(target)?, data, concurrently)?;
-                "REFRESH MATERIALIZED VIEW"
-            }
             CreateAs(command) => {
-                let action = command.on_commit();
+                let action = command.on_commit;
                 let (outcome, created) = command.execute(&runtime.access()?, ddl, notices)?;
                 OnCommit::register(runtime, created, action);
                 return Ok(outcome);

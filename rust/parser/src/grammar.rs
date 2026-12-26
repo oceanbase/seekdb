@@ -2992,10 +2992,9 @@ peg::parser! {
                 strategy:(kw("strategy") value:(kw("fail") { 0 } / kw("theirs") { 1 } / kw("ours") { 2 }) { value })? {?
                 Ok(Node::new(Kind::MergeTable,vec![Node::relation(incoming)?,Node::relation(current)?]).value(strategy.unwrap_or(0)))
             }
-            / kw("refresh") kw("materialized") kw("view") concurrent:kw("concurrently")? name:relation_name()
-              data:(kw("with") no:kw("no")? kw("data") { no.is_none() })? {?
-                Ok(Node::new(Kind::RefreshMaterializedView, vec![Node::relation(name)?])
-                    .value(u64::from(data.unwrap_or(true)) | (u64::from(concurrent.is_some()) << 1)))
+            / kw("refresh") kw("materialized") kw("view") kw("concurrently")? relation_name()
+              (kw("with") kw("no")? kw("data"))? {
+                Node::new(Kind::UnsupportedMaterializedView, vec![])
             }
             / kw("cluster") name:relation_name()
               index:(kw("using") idx:ident() { Node::name(idx) })? {?
@@ -3303,15 +3302,10 @@ peg::parser! {
                 args.extend(options.unwrap_or_default());
                 Ok(Node::new(Kind::CreateBaseType, args))
             }
-            / kw("materialized") kw("view")
-              absent:if_not_exists()? name:relation_name()
-              columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })?
-              kw("as") start:position!() query:select(0) end:position!()
-              data:(kw("with") no:kw("no")? kw("data") { no.is_none() })? {?
-                let mut children = vec![Node::relation(name)?, query.at(start,end)];
-                children.extend(columns.unwrap_or_default().into_iter().map(Node::name));
-                Ok(Node::new(Kind::CreateMaterializedView, children)
-                    .value(u64::from(data.unwrap_or(true)) | (u64::from(absent.is_some()) << 1)))
+            / kw("materialized") kw("view") if_not_exists()? relation_name()
+              ("(" _ (ident() ++ ("," _)) ")" _)? kw("as") select(0)
+              (kw("with") kw("no")? kw("data"))? {
+                Node::new(Kind::UnsupportedMaterializedView, vec![])
             }
             / persistence:(kw("unlogged") { 2 } / temporary() { 4 })? kw("sequence")
                 absent:if_not_exists()? name:relation_name() options:(sequence_type() / sequence_owner() / sequence_option())* {?
@@ -3626,9 +3620,12 @@ peg::parser! {
                 let targets = names.into_iter().map(Node::relation).collect::<Result<Vec<_>, _>>()?;
                 Ok(Node::new(kind, targets).value(behavior | u64::from(exists.is_some())))
             }
-            / materialized:(kw("materialized"))? kw("view") exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
+            / kw("materialized") kw("view") if_exists()? (relation_name() ++ ("," _)) drop_behavior() {
+                Node::new(Kind::UnsupportedMaterializedView, vec![])
+            }
+            / kw("view") exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
                 let views=names.into_iter().map(Node::relation).collect::<Result<Vec<_>,_>>()?;
-                Ok(Node::new(if materialized.is_some() { Kind::DropMaterializedView } else { Kind::DropView },vec![Node::missing(),Node::optional(exists),Node::new(Kind::ViewList,views)]).value(behavior))
+                Ok(Node::new(Kind::DropView,vec![Node::missing(),Node::optional(exists),Node::new(Kind::ViewList,views)]).value(behavior))
             }
             / kind:(kw("foreign") kw("data") kw("wrapper") { Kind::DropForeignDataWrapper }
                 / kw("server") { Kind::DropServer }) present:if_exists()? name:ident() behavior:drop_behavior() {

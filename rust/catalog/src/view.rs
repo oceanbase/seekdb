@@ -508,7 +508,6 @@ pub(crate) const RETURN: &str = "_RETURN";
 impl Rewrite {
     pub(crate) fn view_kind(&self, reader: Reader<'_>) -> Result<&'static str> {
         Ok(match reader.require::<Class>(self.ev_class)?.relkind.as_str() {
-            "m" => "materialized view",
             "v" => "view",
             _ => return Err(Error::InvalidCatalog),
         })

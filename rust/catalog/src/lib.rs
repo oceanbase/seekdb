@@ -573,8 +573,6 @@ pub enum Error {
     NotDomain(String),
     #[error("relation has the wrong type")]
     WrongObjectType,
-    #[error("materialized view \"{0}\" has not been populated")]
-    UnpopulatedView(String),
     #[error(r#"cannot match partition key to index on column "{0}" using non-equal operator "{1}""#)]
     PartitionKeyOperator(String, &'static str),
     #[error("unsupported {0} constraint with partition key definition")]

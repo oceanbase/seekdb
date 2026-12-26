@@ -82,7 +82,7 @@ impl codec::Catalog for Resolver<'_, '_> {
     fn relation_by_oid(&self, oid: Oid) -> Result<codec::Relation> {
         let class = self.reader.require::<Class>(oid)?;
         let stored = match class.relkind.as_str() {
-            "r" | "p" | "f" | "m" => true,
+            "r" | "p" | "f" => true,
             "v" | "S" => false,
             _ => return Err(Error::InvalidCatalog),
         };

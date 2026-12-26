@@ -240,7 +240,7 @@ impl Reader<'_> {
             self.verify_seed_inventory()?;
             self.verify_dependencies()?;
             for c in self.all::<Class>()?.into_iter()
-                .filter(|c| c.oid >= Oid(FIRST) && matches!(c.relkind.as_str(), "r" | "m" | "S"))
+                .filter(|c| c.oid >= Oid(FIRST) && matches!(c.relkind.as_str(), "r" | "S"))
             {
                 if c.relkind == "S" {
                     // Dependency validation checked the definition, generation

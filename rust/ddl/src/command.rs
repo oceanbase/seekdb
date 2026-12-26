@@ -76,7 +76,6 @@ pub(crate) enum Operation<'sql> {
     DropType { targets: Vec<TableReference<'sql>>, behavior: DropBehavior, domain: bool, if_exists: bool },
     CreateTyped(TableReference<'sql>, TableReference<'sql>),
     CreateTable(CreateTable<'sql>),
-    RefreshMaterializedView(TableReference<'sql>, bool, bool),
     CreateAs(CreateAs<'sql>),
     AlterViewOptions(TableReference<'sql>, Vec<catalog::RelationOption<'sql>>),
     AlterView {
@@ -364,11 +363,9 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
             let [parent, child] = TableReference::from_relations(names).try_into().map_err(|_| sql_error::syntax())?;
             Operation::AttachIndex { parent, child, if_exists }
         }
-        NodeKind::CreateMaterializedView => Operation::CreateAs(CreateAs::materialized_view(node, source)?),
-        NodeKind::RefreshMaterializedView => {
-            let (name, data, concurrently) = node.refresh_materialized_view().ok_or_else(sql_error::syntax)?;
-            Operation::RefreshMaterializedView(TableReference::from(name), data, concurrently)
-        }
+        NodeKind::UnsupportedMaterializedView => return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED, "materialized views are not supported",
+        ).into()),
         NodeKind::ReindexSchema => Operation::ReindexSchema(std::str::from_utf8(node.as_text())?),
         NodeKind::ReindexIndex | NodeKind::ReindexTable => {
             let (name, concurrently) = node.reindex_relation().ok_or_else(sql_error::syntax)?;

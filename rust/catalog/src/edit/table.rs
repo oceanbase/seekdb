@@ -167,7 +167,7 @@ impl CatalogEdit<'_> {
         let mode = catalog_storage::ObjectLockMode::ShareUpdateExclusive;
         let read = self.writer().read;
         let class = self.relation_target(read, name)?.ok_or(Error::TableNotFound)?;
-        if !matches!(class.relkind.as_str(), "r" | "m" | "p") {
+        if !matches!(class.relkind.as_str(), "r" | "p") {
             return Err(Error::WrongObjectType);
         }
         // VACUUM and ANALYZE also allow the database owner on non-shared tables.
@@ -219,7 +219,7 @@ impl CatalogEdit<'_> {
         &self, name: TableName<'_>, columns: &[&str], mode: catalog_storage::ObjectLockMode,
     ) -> Result<TableEdit, Error> {
         let class = self.lock_with_privilege(
-            name, &["r", "m"], mode, Privileges::MAINTAIN,
+            name, &["r"], mode, Privileges::MAINTAIN,
         )?;
         let edit = self.open_locked(class, name.schema)?;
         if edit.before.oid < Oid(crate::FIRST) {
@@ -271,7 +271,7 @@ impl CatalogEdit<'_> {
     pub fn lock_index_owner(
         &self, name: TableName<'_>, mode: catalog_storage::ObjectLockMode,
     ) -> Result<TableEdit, Error> {
-        let before = self.lock_definition(name, &["r", "m"], mode)?;
+        let before = self.lock_definition(name, &["r"], mode)?;
         self.open_locked(before, name.schema)
     }
 

@@ -389,7 +389,7 @@ impl Reader<'_> {
             if owner.oid < first {
                 ensure(edit::toast::Toast::shared_oids(owner.oid).is_some_and(|(oid, _)| oid == owner.reltoastrelid))?;
             } else {
-                ensure(matches!(owner.relkind.as_str(), "r" | "m") && toast.insert(owner.reltoastrelid, owner).is_none())?;
+                ensure(owner.relkind == "r" && toast.insert(owner.reltoastrelid, owner).is_none())?;
             }
         }
         for c in &classes {
@@ -403,9 +403,9 @@ impl Reader<'_> {
                     self.verify_column_grants(c, &stored)?;
                 }
             }
-            let has_rules = matches!(c.relkind.as_str(), "v" | "m");
+            let has_rules = c.relkind == "v";
             ensure(c.relhasrules == i64::from(has_rules))?;
-            ensure(c.relispopulated == 1 || (c.relkind == "m" && c.relispopulated == 0))?;
+            ensure(c.relispopulated == 1)?;
             if c.oid < first {
                 ensure(TABLES.iter().any(|d| d.includes(c.oid)) || SystemView::from_oid(c.oid).is_some()
                     || shared_toast.iter().any(|&(table, index)| c.oid == table || c.oid == index))?;
@@ -482,7 +482,7 @@ impl Reader<'_> {
                     && c.reltype == Oid::INVALID && c.relnatts == 3 && self.attributes(c.oid)? == sequence.attributes()?)?;
                 continue;
             }
-            ensure(matches!(c.relkind.as_str(), "r" | "m" | "p" | "f" | "v" | "c") && c.reltype >= first)?;
+            ensure(matches!(c.relkind.as_str(), "r" | "p" | "f" | "v" | "c") && c.reltype >= first)?;
             let row = self.require::<TypeDefinition>(c.reltype)?;
             let mut expected = c.row_type();
             expected.typarray = row.typarray;
@@ -519,7 +519,7 @@ impl Reader<'_> {
                 }
                 continue;
             }
-            if matches!(c.relkind.as_str(), "v" | "m") {
+            if c.relkind == "v" {
                 views += 1;
                 let (query, dependencies) = self.view_definition(c)?;
                 for dependency in dependencies {
@@ -1265,7 +1265,7 @@ impl Reader<'_> {
                 .parse::<i64>()
                 .map_err(|_| Error::InvalidCatalog)?;
             ensure(
-                matches!(base.relkind.as_str(), "r" | "m")
+                base.relkind == "r"
                     && base.oid >= first
                     && num > 0
                     && num <= base.relnatts

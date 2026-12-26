@@ -1,11 +1,3 @@
-relkind	relispopulated	relhasrules
-m	f	t
-old_rows
+k
 1
-new_rows
 2
-id	label
-1	one
-id	label
-1	one
-2	two

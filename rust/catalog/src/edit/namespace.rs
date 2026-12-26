@@ -180,7 +180,7 @@ impl CatalogEdit<'_> {
 
     fn lock_reindex_targets(&self, name: TableName<'_>, mode: ObjectLockMode) -> Result<Vec<TableEdit>, Error> {
         let root = self.lock_with_privilege(
-            name, &["r", "p", "m"], mode, sql_types::postgres::acl::Privileges::MAINTAIN,
+            name, &["r", "p"], mode, sql_types::postgres::acl::Privileges::MAINTAIN,
         )?;
         if root.relkind != "p" {
             return Ok(vec![self.open_locked(root, name.schema)?]);

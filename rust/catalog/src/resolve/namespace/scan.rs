@@ -58,7 +58,7 @@ impl ResolvedRelation<'_, '_> {
             None
         } else if self.class.relkind == "f" {
             return Err(reader.missing_foreign_handler(self.class.oid)?);
-        } else if self.class.relkind != "r" && !self.is_materialized_view() {
+        } else if self.class.relkind != "r" {
             return Err(Error::WrongObjectType);
         } else if let Some(cache) = reader.cache {
             cache.lookup::<Relation>(
@@ -150,7 +150,7 @@ impl ResolvedRelation<'_, '_> {
 
 impl Reader<'_> {
     pub(crate) fn family_has_rowid(self, root: &Class) -> Result<bool> {
-        if !matches!(root.relkind.as_str(), "r" | "p" | "m") || root.oid < Oid(crate::FIRST) {
+        if !matches!(root.relkind.as_str(), "r" | "p") || root.oid < Oid(crate::FIRST) {
             return Ok(false);
         }
         if root.relkind != "p" && root.relhassubclass == 0 {

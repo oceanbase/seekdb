@@ -15,7 +15,7 @@
 //! Query-backed relations. SQL provides the query tree, output types and row execution.
 use binding::declaration::table_name;
 use crate::command::QuerySource;
-use crate::host::{Destination, Outcome, QueryPlan, StatementAccess};
+use crate::host::{Outcome, QueryPlan, StatementAccess};
 use crate::notices::Notices;
 use crate::Ddl;
 use catalog_types::{
@@ -129,12 +129,9 @@ pub struct CreateAs<'sql> {
     query: QuerySource<'sql>,
     aliases: &'sql [parser::Node],
     data: bool,
-    kind: RelationKind<'sql>,
-}
-
-enum RelationKind<'sql> {
-    Table { on_commit: parser::OnCommit, unlogged: bool, storage: Vec<catalog::RelationOption<'sql>> },
-    MaterializedView,
+    pub(crate) on_commit: parser::OnCommit,
+    unlogged: bool,
+    storage: Vec<catalog::RelationOption<'sql>>,
 }
 
 impl<'sql> CreateAs<'sql> {
@@ -152,21 +149,9 @@ impl<'sql> CreateAs<'sql> {
             if_not_exists: syntax.if_not_exists,
             aliases: query.aliases,
             data: query.data,
-            kind: RelationKind::Table { unlogged: syntax.unlogged, storage, on_commit: syntax.on_commit },
-        })
-    }
-
-    pub(crate) fn materialized_view(node: &'sql parser::Node, source: &'sql [u8]) -> error::Result<Self> {
-        let (name, query, aliases, data, if_not_exists) =
-            node.materialized_view().ok_or_else(sql_error::syntax)?;
-        Ok(Self {
-            target: name.into(),
-            query: QuerySource { node: query, source },
-            explain: None,
-            if_not_exists,
-            aliases,
-            data,
-            kind: RelationKind::MaterializedView,
+            on_commit: syntax.on_commit,
+            unlogged: syntax.unlogged,
+            storage,
         })
     }
 
@@ -180,13 +165,6 @@ impl<'sql> CreateAs<'sql> {
 
     pub(crate) fn plan_only(&self) -> bool {
         self.explain.is_some_and(|options| !options.analyze)
-    }
-
-    pub(crate) fn on_commit(&self) -> parser::OnCommit {
-        match self.kind {
-            RelationKind::Table { on_commit, .. } => on_commit,
-            RelationKind::MaterializedView => parser::OnCommit::Default,
-        }
     }
 
     pub(crate) fn execute<A: StatementAccess>(
@@ -214,12 +192,6 @@ impl<'sql> CreateAs<'sql> {
         if self.if_not_exists && skip_early && resolver.relation(name)?.is_some() {
             return skipped(notices, false);
         }
-        // The stored rule retains unexpanded view references. Planning may
-        // inline and rewrite them in a separate tree.
-        let (definition, unlogged, options) = match &self.kind {
-            RelationKind::Table { storage, unlogged, .. } => (None, *unlogged, storage.as_slice()),
-            RelationKind::MaterializedView => (Some(access.analyze_view(self.query)?), false, &[][..]),
-        };
         let mut plan = access.plan(self.query, self.explain)?;
         if self.if_not_exists && !skip_early && resolver.relation(name)?.is_some() {
             return skipped(notices, true);
@@ -230,13 +202,13 @@ impl<'sql> CreateAs<'sql> {
         if self.plan_only() {
             return execute(None).map(|output| (Outcome::Query(output), None));
         }
-        let destination = self.data.then_some(Destination { name, restricted: definition.is_some() });
         let result = ddl.storage.with_savepoint(|| {
-            let oid = ddl.create_table(name, catalog::TableDefinition { unlogged, options, ..(&schema).into() })?;
-            if let Some(definition) = definition {
-                ddl.materialize_view(name, definition, self.data)?;
-            }
-            Ok((Outcome::Query(execute(destination)?), Some(oid)))
+            let oid = ddl.create_table(name, catalog::TableDefinition {
+                unlogged: self.unlogged,
+                options: &self.storage,
+                ..(&schema).into()
+            })?;
+            Ok((Outcome::Query(execute(self.data.then_some(name))?), Some(oid)))
         });
         match result {
             Err(error) if matches!(error.downcast_ref(), Some(catalog::Error::TableExists)) => {
