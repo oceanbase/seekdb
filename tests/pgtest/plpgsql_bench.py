@@ -192,7 +192,8 @@ def measure(run, prefix, case):
         name = "inc" if kind == "row" else kind
         expr = "i+1" if kind == "sql" else f"{prefix}_{name}(i)"
         sql = f"SELECT sum({expr}) FROM generate_series(1,{n}) t(i);"
-        expected = n * (n + 3) // 2
+        # An empty aggregate returns one SQL NULL, printed as an empty field by psql.
+        expected = n * (n + 3) // 2 if n else ""
     rows = run(f"\\timing on\n{sql}\n\\timing off")
     if not rows or not rows[-1].startswith("Time: "):
         raise RuntimeError((sql, rows))
@@ -271,6 +272,19 @@ def report(samples, reference, rounds):
 def hot_cases(args, parser):
     if args.profile == "core":
         return [("sum", 0), *CORE_CASES]
+    if args.profile == "scale":
+        # Run complete statements at several sizes. Zero rows do not
+        # invoke the scalar function, so include one row separately.
+        return [
+            (kind, size)
+            for kind, sizes in [
+                ("sql", (0, 1, 100, 1000, 12000, 100000)),
+                ("row", (0, 1, 100, 1000, 4000)),
+                ("scalar", (0, 1, 10000, 100000)),
+                ("sum", (0, 100000)),
+            ]
+            for size in sizes
+        ]
     loops = args.loops or [0, 1000, 10000, 100000]
     if len(set(loops)) != len(loops) or not all(0 <= n <= 2147483647 for n in loops):
         parser.error("loop counts must be distinct nonnegative int4 values")
@@ -292,8 +306,8 @@ if __name__ == "__main__":
     parser.add_argument("services", nargs="+")
     parser.add_argument("--rounds", type=int, default=11)
     parser.add_argument("--seed", type=int, default=703)
-    parser.add_argument("--profile", choices=("core", "first"),
-                        help="run the six hot cases plus zero-loop CALL, or compare first and second use at size one")
+    parser.add_argument("--profile", choices=("core", "first", "scale"),
+                        help="compare hot execution, first and second use, or different input sizes")
     parser.add_argument("--loops", type=int, nargs="+")
     parser.add_argument("--controls", action="store_true", help="include copy, row calls and plain SQL")
     parser.add_argument("--executor", action="store_true", help="include common SQL and PL cases, table reads and recovery")
