@@ -15,6 +15,8 @@
 //! Named statements outlive transactions. Every execution
 //! binds against the current catalog snapshot and checks the result shape.
 mod scan;
+mod scope;
+pub(super) use scope::ReadScope;
 pub(super) use scan::{plan, PlanChoice};
 use super::{PreparedMetadata, Session, Statement};
 use sql_error::{Diagnostic, SqlState};

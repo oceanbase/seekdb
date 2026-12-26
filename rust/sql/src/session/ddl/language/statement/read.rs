@@ -15,16 +15,13 @@
 //! Keep one parameterized read plan in a routine invocation. A retained
 //! plan owns no access, row values, catalog handles or execution state.
 use super::*;
+use crate::session::prepared::ReadScope;
 
 pub(in crate::session::ddl::language) struct SavedRead {
     source: Box<[u8]>,
-    generation: u64,
-    settings: variables::PlanSettings,
+    scope: ReadScope,
     resolution: Resolution,
     ids: Box<[usize]>,
-    schema: Arc<str>,
-    table: Box<str>,
-    binding: crate::rows::BindingId,
     plan: Arc<ReadPlan>,
 }
 
@@ -41,58 +38,27 @@ impl SavedRead {
         args: &Arguments,
         plan: &Arc<ReadPlan>,
     ) -> error::Result<Option<Box<Self>>> {
-        let (Some(generation), Some((_, settings))) =
-            (access.snapshot.catalog_generation(), access.settings) else { return Ok(None) };
         if resolution.expanded || resolution.names.is_none()
             || plan.expanded || plan.locks_rows || plan.retained_ctes.is_some()
-            || plan.timeout_hint_us().is_some() || access.bindings.borrow().len() != 1
+            || plan.timeout_hint_us().is_some()
             || ids.len() != args.types.len()
             || !parameter_types_match(plan, args)
         {
             return Ok(None);
         }
         let Some((binding, _)) = plan.plain_serial_scan() else { return Ok(None) };
-        if binding.is_virtual() {
-            return Ok(None);
-        }
-        let relation = access.binding(binding)?;
-        let table = &relation.table;
-        if table.is_partitioned() || table.is_temporary() || table.has_descendants() || table.has_row_security() {
-            return Ok(None);
-        }
+        let Some(scope) = ReadScope::capture(access, Some(binding))? else { return Ok(None) };
         Ok(Some(Box::new(Self {
             source: source.into(),
-            settings: settings.plan_settings(),
-            generation,
+            scope,
             resolution: resolution.clone(),
             ids: ids.into(),
-            schema: table.schema_name.clone(),
-            table: table.name.as_str().into(),
-            binding: *binding,
             plan: plan.clone(),
         })))
     }
 
-    fn current(&self, access: &Access<'_>) -> bool {
-        access.snapshot.catalog_generation() == Some(self.generation)
-            && access.settings.is_some_and(|(_, settings)| self.settings.matches(settings))
-    }
-
-    // Reacquire the relation lock, check grants and policies, and use only
-    // a fresh descriptor with the version the planner saw.
     fn reopen(&self, access: &Access<'_>) -> error::Result<Option<Arc<ReadPlan>>> {
-        if !self.current(access) {
-            return Ok(None);
-        }
-        let name = catalog::TableName { schema: &self.schema, table: &self.table };
-        let Some(table) = access.cached_table(name)? else { return Ok(None) };
-        if table.version() != self.binding.version || table.has_descendants() {
-            return Ok(None);
-        }
-        if access.bind(table) != self.binding {
-            return Err(sql_error::invalid_row());
-        }
-        Ok(Some(self.plan.clone()))
+        Ok(self.scope.reopen(access)?.then(|| self.plan.clone()))
     }
 }
 
@@ -114,7 +80,7 @@ impl Invocation<'_, '_> {
         // Release the borrow before calling the parameter provider or SQL.
         let saved = self.saved_read.borrow_mut().take_if(|read| read.source.as_ref() == source);
         let Some(saved) = saved else { return Ok(None) };
-        if !saved.current(access) || !saved.resolution.matches(locals) {
+        if !saved.scope.current(access) || !saved.resolution.matches(locals) {
             return Ok(None);
         }
         let args = arguments(locals, &saved.ids, names).map_err(|err| {
