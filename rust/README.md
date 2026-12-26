@@ -2,8 +2,9 @@
 
 ## Optional recovery and execution packages
 
-The default Rust server includes local recovery and role enforcement.
-Build the backup, RPC, replication and Wasm packages independently. See
+The server includes a lazy Wasmtime engine, local recovery, role enforcement
+and an on-demand RPC transport. Build backup and replication as separate
+Wasm components against the [WIT contract](../extensions/wit/recovery.wit). See
 [the deployment guide](../docs/developer-guide/en/rust-recovery-operations.md)
 for package installation, restore, following and planned switchover.
 

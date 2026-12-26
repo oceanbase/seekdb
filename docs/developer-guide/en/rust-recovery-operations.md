@@ -1,47 +1,42 @@
 # Physical recovery on the Rust server
 
-This guide covers new Linux deployments. Use one server binary for local SQL,
-backup, recovery and following. Native packages are first-party code with
-process privileges. The administrator owns the policy and package files.
-Keep both outside the data directory and out of SQL users' write access.
+This guide targets fresh Linux x86-64 instances. The server includes
+Wasmtime and the native RPC transport. Backup and replication are separate
+Wasm components. SQL functions and system workflows share the runtime and
+have separate permissions. See the [architecture](rust-extension-design.md).
 
 ## Build and activate
 
-Run these commands from the workspace root with Python 3.11 or later.
-The default Cargo target is the server. Use the same target and compiler
-for the optional libraries. Create the parent directory `/srv/packages`
-first. The Linux host must have access to `/proc/self/fd`. The tested
-platform is Linux x86-64. For the example paths below, let only the server
-administrator and the service account access the instance directories,
-policies and private keys. Restrict network access to SQL and set
-`SEEKDB_ROOT_PASSWORD` before the first start.
+Run from the workspace root with the pinned Rust toolchain and Python 3.
+Use administrator-owned directories. Restrict SQL access and set
+`SEEKDB_ROOT_PASSWORD` before the first start. Keep keys, grant files and
+components outside the data directory.
 
 ```sh
 ./build.py init
+rustup target add wasm32-wasip2
 cargo build --release --locked -p server --bin seekdb
-cargo build --release --locked -p backup-provider -p rpc-provider -p replication-provider -p wasm-provider
-python3 tools/package_extensions.py target/release /srv/packages/g1 backup rpc replication wasm > /srv/full.json
-python3 tools/package_extensions.py target/release /srv/packages/local1 backup > /srv/local.json
-python3 tools/package_extensions.py target/release /srv/packages/native1 backup rpc replication > /srv/native.json
-```
-
-The destination must be new. The installer writes the per-package descriptors
-and prints an explicit grant map. Review it before activation. To enable a
-subset, keep just the selected entries under `enabled`. Replication requires
-both RPC and backup. A binary on disk has no effect until its ID and SHA-256
-are in the active map. Updates require a new directory and restart.
-
-```sh
+cargo build --manifest-path extensions/Cargo.toml --release --locked --target wasm32-wasip2
 BIN="$PWD/target/release/seekdb"
+GUESTS="$PWD/extensions/target/wasm32-wasip2/release"
+mkdir -p /srv/packages /srv/objects
+python3 tools/package_extensions.py "$GUESTS" /srv/packages/local1 backup > /srv/local.json
+python3 tools/package_extensions.py "$GUESTS" /srv/packages/network1 replication > /srv/network.json
+python3 tools/package_extensions.py "$GUESTS" /srv/packages/full1 backup replication > /srv/full.json
 "$BIN" --base-dir /srv/primary --port 5432
 ```
 
-With no `SEEKDB_PACKAGES` the loader does no discovery. Set that variable to
-an absolute policy path for the commands below. Set `SEEKDB_PLUGIN_DIR`
-separately for SQL control files and guest components. The core verifies the
-component digest recorded by SQL. Wasm statements own their executions and
-share compiled code within the instance. Removing Wasm disables subsequent
-calls while leaving ordinary SQL available.
+These paths assume default Cargo target directories. The installer creates
+a new directory, copies each component and prints an explicit map of file
+digests. Review it before activation. Use a new directory and restart for
+updates. Without `SEEKDB_PACKAGES` there is no recovery component discovery.
+An empty `enabled` map also disables all system workflows. A configured
+digest mismatch, incompatible world or missing required grant fails closed.
+
+The SQL extension directory is configured separately with
+`SEEKDB_PLUGIN_DIR`. A SQL function can run without a system grant. Its
+registered digest is checked before binding. Wasmtime initializes only
+when a component is loaded. No native shared library installation is needed.
 
 ## Local recovery
 
@@ -92,8 +87,9 @@ For a continuous archive, read the ordered pairs of relative object name and
 cut from the catalog. The first entry is the base. Restore verifies the chunks
 and continuation tokens again. Keep the base and its complete chain.
 
-The backup package hashes 256 KiB chunks and publishes the manifest after
-syncing the data. Keep backups on trusted storage. The digest detects damage.
+The host hashes 256 KiB chunks. It publishes the manifest only after the
+component returns successfully and the data is synced. Keep backups on
+trusted storage. The digest detects damage.
 It cannot authenticate replacement of both data and manifest. Temporary
 sessions, package binaries, host credentials, KV files and KV WAL stay local.
 The installer reconstructs the checkpoint directory, pages, decisions and
@@ -119,7 +115,8 @@ and access-control backup storage accordingly.
 
 ## Network following
 
-Activate backup, RPC and replication on both servers. Provision a dedicated CA,
+Activate replication on both servers. Grant backup as well for local
+archive jobs. Provision a dedicated CA,
 a server certificate with the intended DNS name, a client certificate and
 their private keys as PEM files. The server checks the exact client leaf
 digest in addition to CA validation. Obtain the hex digest with
@@ -155,7 +152,7 @@ Use a different base directory for the follower. The source serves ordinary
 SQL and an authenticated Tonic server stream. The client opens no RPC listener.
 
 ```sh
-export SEEKDB_PACKAGES=/srv/full.json
+export SEEKDB_PACKAGES=/srv/network.json
 printf '%s\n' '{"action":"source","rpc":"/srv/source-tls.json"}' > /srv/source.json
 printf '%s\n' '{"action":"seed","rpc":"/srv/client-tls.json"}' > /srv/seed.json
 printf '%s\n' '{"action":"follow","rpc":"/srv/client-tls.json","interval_ms":250}' > /srv/follow.json
@@ -167,7 +164,7 @@ printf '%s\n' '{"action":"follow","rpc":"/srv/client-tls.json","interval_ms":250
 
 A follower may start without packages to serve its last verified prefix.
 The role record prevents write admission. An explicitly configured missing
-provider fails startup. Inspect `follow.json` under the selected storage
+component fails startup. Inspect `follow.json` under the selected storage
 generation for durable and applied LSN, readable SCN and connection errors.
 Reconnect uses the durable group predecessor. If the source has recycled the
 requested range, stop following and apply the exact missing archive or reseed
@@ -197,12 +194,13 @@ rustup target add wasm32-wasip2
 cargo build --manifest-path extensions/Cargo.toml --release --locked --target wasm32-wasip2 -p follow-delay
 ```
 
-Grant the Wasm provider and add a `workflow` object to the follow job with
+Add a `workflow` object to the follow job with
 `module` (absolute filename), `sha256`, `export` set to `delay`, and `grant`
 set to `follow_delay`. Its single float64 input is the previous batch size
 in bytes. Its float64 output must be in 100–60000 milliseconds. It has no
-filesystem, network, storage or promotion capability. The native protocol
-handles transport errors and bounded reconnect delays.
+filesystem, network, storage or promotion capability. The replication
+component schedules bounded reconnect delays. The native transport enforces
+mTLS, frame limits and timeouts.
 
 ## Planned switchover
 
@@ -210,7 +208,8 @@ handles transport errors and bounded reconnect delays.
    follower and record its `instance` and `cut`.
 2. On the old writer run `fence` with `successor` set to that instance array,
    `proof` set to a new file path, and optionally `final_archive` set to
-   `[destination, follower_cut]`. Use the backup package for a final archive.
+   `[destination, follower_cut]`. Grant the backup component on both
+   nodes for final archive creation and replay.
    The old writer persists its fence before signing. It stays fenced after
    restart. A failed proof write can be retried for the same successor and cut
    with a fresh file path.
@@ -230,24 +229,32 @@ promotion command. A disaster recovery runbook must independently isolate
 the lost writer before routing clients to a restored standalone clone. Keep control
 records and backups protected from rollback by administrators.
 
-
 ## Verify the deployment
 
 Use disposable storage and loopback endpoints. Install Psycopg 3 and
 OpenSSL for the test scripts. The fault tests also need Linux strace with
-syscall injection. They run only their own child processes. Use a local
-backup-only grant, a backup/RPC/replication grant and the full grant from
-separate installations.
+syscall injection. The scripts start their own child processes with the
+policies generated above. Use an isolated test network because the SQL test
+servers start without a password. Prepare the sample scalar component.
 
 ```sh
+mkdir -p /srv/guests/math
+cp extensions/math/math.control extensions/math/math--1.0.sql /srv/guests/math/
+cp "$GUESTS/math_component.wasm" /srv/guests/math/math.wasm
 python3 tests/recovery/physical_packages.py "$BIN" /srv/local.json
 python3 tests/recovery/physical_faults.py "$BIN" /srv/local.json
-python3 tests/recovery/physical_streaming.py "$BIN" /srv/native.json
-python3 tests/recovery/physical_streaming.py "$BIN" /srv/full.json --only streaming --workflow extensions/target/wasm32-wasip2/release/follow_delay.wasm
+python3 tests/recovery/physical_streaming.py "$BIN" /srv/network.json --only streaming
+python3 tests/recovery/physical_streaming.py "$BIN" /srv/local.json --only archive
+python3 tests/recovery/physical_streaming.py "$BIN" /srv/full.json --only streaming --workflow "$GUESTS/follow_delay.wasm"
 python3 tests/recovery/package_lifecycle.py "$BIN" /srv/full.json /srv/guests
 ```
 
-For the last check, put the example SQL extension's control file, SQL file
-and compiled `math.wasm` in `/srv/guests/math/`. Native packages have the
-same privileges and failure domain as the process. Test a new release
-in isolation before enabling any new package on a primary.
+For the failure cases below, build the deliberately faulty test component
+separately. Keep it out of deployed component directories. The test grants
+it only on disposable instances and verifies trap, fuel exhaustion, premature
+return during restore and a denied output request during replay.
+
+```sh
+cargo build --manifest-path extensions/Cargo.toml --release --locked --target wasm32-wasip2 -p backup --example backup_faults
+python3 tests/recovery/component_faults.py "$BIN" /srv/local.json "$GUESTS/examples/backup_faults.wasm"
+```
