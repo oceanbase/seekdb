@@ -135,13 +135,6 @@ impl<'sql> Command<'sql> {
             DropType { targets, behavior, if_exists, domain } => {
                 type_drop::execute(ddl, targets, behavior, domain, if_exists, notices)?
             }
-            CreateTyped(target, ty) => {
-                ddl.resolve(|resolver| {
-                    let name = resolver.creation_target(table_name(target)?)?;
-                    ddl.create_typed_table(name, crate::types::type_source(resolver, ty)?)
-                })?;
-                "CREATE TABLE"
-            }
             CreateTable(table) => {
                 let action = table.on_commit;
                 let created = table::create_table(runtime, ddl, table, notices, None)?;

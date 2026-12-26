@@ -1,20 +1,8 @@
-reloftype	reltype
-line_item	stock
-x	memo	price
-1	root	NULL
-2	child	NULL
+x	price
+2	NULL
 x	memo
-1	root
 2	child
 sku	price
-1	NULL
 2	NULL
-sku	price
-2	NULL
-reloftype
-new_item
-sku	price	code
-1	NULL	NULL
-2	NULL	NULL
-classid	objsubid	deptype
-pg_class	0	n
+x	memo
+1	root

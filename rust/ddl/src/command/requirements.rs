@@ -187,7 +187,6 @@ impl<'sql> Command<'sql> {
         let target = match &self.0 {
             CreateTable(table) => Some(table.target),
             Type(command) => command.creation_target(),
-            CreateTyped(target, _) => Some(*target),
             Function(functions, _) => functions.first().filter(|f| f.body.is_some()).map(|f| TableReference {
                 schema: f.name.schema.map(parser::Node::as_text),
                 name: f.name.table.as_text(),

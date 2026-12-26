@@ -1140,18 +1140,6 @@ impl Node {
         })
     }
 
-    pub fn create_typed_table(&self) -> Option<(TableNameSyntax<'_>, TableNameSyntax<'_>, &[Node])> {
-        (self.kind == Kind::CreateTypedTable).then(|| (
-            TableNameSyntax::from_relation(&self.children[0]),
-            TableNameSyntax::from_relation(&self.children[1]),
-            &self.children[2..],
-        ))
-    }
-
-    pub fn table_of(&self) -> Option<Option<TableNameSyntax<'_>>> {
-        (self.kind == Kind::TableOf).then(|| self.children.first().map(TableNameSyntax::from_relation))
-    }
-
     pub fn composite_action(&self) -> Option<&Node> {
         if self.kind != Kind::CompositeAction { return None }
         self.children.first()

@@ -27,9 +27,6 @@ impl CatalogEdit<'_> {
         detach: bool,
     ) -> Result<(), Error> {
         let child = self.lock_alteration_root(name, expected, AccessExclusive)?;
-        if child.reloftype != Oid::INVALID {
-            return Err(Error::TypedTable("typed tables cannot inherit".into()));
-        }
         if child.relkind == "p" {
             return Err(Error::UnsupportedAlter {
                 action: if detach { "NO INHERIT" } else { "INHERIT" },

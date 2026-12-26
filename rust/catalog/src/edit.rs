@@ -28,7 +28,6 @@ use catalog_storage::{Edit, View};
 use storage_row::TabletId;
 
 mod alteration;
-mod typed;
 pub use alteration::{ColumnTarget, LockedTree};
 mod attribute_edit;
 mod attributes;

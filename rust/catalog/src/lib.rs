@@ -182,10 +182,6 @@ pub enum Error {
     OnlyConstraintValidation,
     #[error(r#"cannot create not-null constraint "{name}" on column "{column}" of table "{table}""#)]
     NotNullNameConflict { name: String, column: String, table: String, existing: String },
-    #[error("{0}")]
-    TypedTable(String),
-    #[error("cannot alter type \"{0}\" because it is the type of a typed table")]
-    TypedDependents(String),
     #[error("inherited column definitions are incompatible")]
     InvalidColumnDefinition,
     #[error(r#"column "{0}" inherits from generated column of different kind"#)]

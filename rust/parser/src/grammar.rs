@@ -2355,9 +2355,8 @@ peg::parser! {
                 Node::new(Kind::AlterPersistence, vec![]).value(unlogged.into())
             }
             / kw("set") kw("schema") dest:ident() { Node::new(Kind::SetSchema, vec![]).text(dest.text) }
-            / kw("not") kw("of") { Node::new(Kind::TableOf, vec![]) }
-            / kw("of") ty:relation_name() {?
-                Ok(Node::new(Kind::TableOf, vec![Node::relation(ty)?]))
+            / (kw("not") kw("of") / kw("of") relation_name()) {
+                Node::new(Kind::UnsupportedTypedTable, vec![])
             }
             / pg_alter_options()
             / add_check()
@@ -3111,11 +3110,9 @@ peg::parser! {
                 if replace.is_some() { kind |= crate::ddl::TRIGGER_REPLACE; }
                 Ok(Node::new(Kind::CreateStatementTrigger, children).value(kind))
             }
-            / kw("table") table:relation_name() kw("of") ty:relation_name()
-                options:("(" _ elements:(pg_partition_element() ** ("," _)) ")" _ { elements })? {?
-                let mut nodes = vec![Node::relation(table)?, Node::relation(ty)?];
-                nodes.extend(options.unwrap_or_default());
-                Ok(Node::new(Kind::CreateTypedTable, nodes))
+            / kw("table") relation_name() kw("of") relation_name()
+                ("(" _ (pg_partition_element() ** ("," _)) ")" _)? {
+                Node::new(Kind::UnsupportedTypedTable, vec![])
             }
             / temporary:temporary()? unlogged:kw("unlogged")? kw("table") child:relation_name() kw("partition") kw("of")
                 parent:relation_name() options:("(" _ elements:(pg_partition_element() ** ("," _)) ")" _ {elements})?

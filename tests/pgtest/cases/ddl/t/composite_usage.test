@@ -6,22 +6,22 @@ CREATE TYPE item AS (n int);
 REVOKE USAGE ON TYPE item FROM PUBLIC;
 SET ROLE object_user;
 --error 42501
-CREATE TABLE records OF item;
+CREATE TABLE records(obj item);
 CREATE TABLE staging(n int);
 --error 42501
-ALTER TABLE staging OF item;
+ALTER TABLE staging ADD COLUMN obj item;
 RESET ROLE;
 GRANT USAGE ON TYPE item TO object_user;
 SET ROLE object_user;
-CREATE TABLE records OF item;
-ALTER TABLE staging OF item;
-INSERT INTO records VALUES (7);
+CREATE TABLE records(obj item);
+ALTER TABLE staging ADD COLUMN obj item;
+INSERT INTO records VALUES (ROW(7)::item);
 --error 42501
 ALTER TYPE item RENAME TO stolen;
 RESET ROLE;
 REVOKE USAGE ON TYPE item FROM object_user;
 SET ROLE object_user;
-SELECT * FROM records;
+SELECT (obj).n AS n FROM records;
 DROP TABLE records, staging;
 RESET ROLE;
 DROP TYPE item;

@@ -108,18 +108,6 @@ pub(crate) fn execute(
         }
         return Ok(());
     }
-    if actions.origin != crate::table::alter::AlterOrigin::Composite && relation.of_type().is_some() {
-        for cmd in &actions.commands {
-            let message = match cmd {
-                Cmd::Column(ColumnChange::Add { .. }) => "cannot add column to typed table",
-                Cmd::Column(ColumnChange::Drop { .. }) => "cannot drop column from typed table",
-                Cmd::Column(ColumnChange::Rename(..)) => "cannot rename column of typed table",
-                Cmd::Column(ColumnChange::Type { .. }) => "cannot alter column type of typed table",
-                _ => continue,
-            };
-            return Err(catalog::Error::TypedTable(message.to_owned()).into());
-        }
-    }
     let text = |s| std::str::from_utf8(s).map_err(|_| sql_error::syntax());
     // Single-command operations have their own lock and publication
     // protocols. Mixed statements always bind against the new layout.
@@ -163,10 +151,6 @@ pub(crate) fn execute(
             return ddl.rename_constraint(owner, expected, text(from)?, text(to)?, *only);
         }
         [Cmd::SetSchema(schema)] => return ddl.transfer(catalog::SchemaObject::Table(owner, expected), schema),
-        [Cmd::OfType(ty)] => {
-            let source = ty.map(|ty| crate::types::type_source(resolver, ty)).transpose()?;
-            return ddl.set_typed_table(owner, expected, source);
-        }
         [Cmd::Owner(name)] => return ddl.change_owner(owner, expected, text(name)?),
         [Cmd::Cluster(index)] => return ddl.set_cluster_index(owner, expected, *index),
         [Cmd::SetPersistence(unlogged)] => return ddl.set_persistence(owner, *unlogged),

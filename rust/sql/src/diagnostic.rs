@@ -471,11 +471,6 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.hint = Some("Do not specify the ONLY keyword, or use TRUNCATE ONLY on the partitions directly.".into());
                 return Ok(report);
             }
-            Catalog::TypedDependents(_) => {
-                let mut report = catalog_report(catalog, SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
-                report.hint = Some("Use ALTER ... CASCADE to alter the typed tables too.".into());
-                return Ok(report);
-            }
             Catalog::DependentObjects | Catalog::PinnedRole(_) | Catalog::PinnedOwnership(..) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
             Catalog::NotForeignKey(..) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::CannotChangeEnforcement(..) => {
@@ -630,7 +625,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::TemporaryPersistence { .. } => Some(SqlState::INVALID_TABLE_DEFINITION),
-            Catalog::TypedTable(_) | Catalog::PartitionPersistence { .. } | Catalog::NotNullRequired(..) | Catalog::WrongObjectType | Catalog::NotSequence(_) => Some(SqlState::WRONG_OBJECT_TYPE),
+            Catalog::PartitionPersistence { .. } | Catalog::NotNullRequired(..) | Catalog::WrongObjectType | Catalog::NotSequence(_) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::UnexpectedColumnDependent(_) => Some(SqlState::INTERNAL_ERROR),
             Catalog::DatabaseOwnerTarget | Catalog::DatabaseOwnerMember | Catalog::RowTypeInUse(..) | Catalog::CompositeTypeInUse(..) | Catalog::UnsupportedView | Catalog::UnsupportedRoutineSecurity | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::InvalidCatalog

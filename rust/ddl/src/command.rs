@@ -74,7 +74,6 @@ pub(crate) enum Operation<'sql> {
     Function(Vec<parser::FunctionSyntax<'sql>>, DropBehavior),
     Type(TypeCommand<'sql>),
     DropType { targets: Vec<TableReference<'sql>>, behavior: DropBehavior, domain: bool, if_exists: bool },
-    CreateTyped(TableReference<'sql>, TableReference<'sql>),
     CreateTable(CreateTable<'sql>),
     CreateAs(CreateAs<'sql>),
     AlterViewOptions(TableReference<'sql>, Vec<catalog::RelationOption<'sql>>),
@@ -282,22 +281,7 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
             }
             Operation::Function(functions, drop_behavior(node))
         }
-        NodeKind::CreateTypedTable => {
-            let (table, ty, options) = node.create_typed_table().ok_or_else(sql_error::syntax)?;
-            create::check_column_overrides(options, "typed tables")?;
-            if options.iter().filter_map(Node::partition_column_options).flatten()
-                .any(|attr| attr.kind() == NodeKind::GeneratedColumn) {
-                return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                    "generated columns are not supported on typed tables").into());
-            }
-            if !options.is_empty() {
-                return Err(sql_error::unsupported());
-            }
-            Operation::CreateTyped(
-                TableReference::from(table),
-                TableReference::from(ty),
-            )
-        }
+        NodeKind::UnsupportedTypedTable => return Err(sql_error::unsupported()),
         NodeKind::AlterView => {
             use ::catalog::ViewChange;
             let (name, column, dest, schema) = node.alter_view().ok_or_else(sql_error::syntax)?;

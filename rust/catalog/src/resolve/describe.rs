@@ -1512,15 +1512,7 @@ impl Resolver<'_, '_> {
                 views.insert(rule.ev_class);
                 continue;
             }
-            if column.class_id != Class::DEF.oid {
-                continue;
-            }
-            if column.sub_id == 0 {
-                let class = r.require::<Class>(column.object_id)?;
-                if class.reloftype == oid {
-                    let name = self.relation_label(class.oid)?.ok_or(Error::InvalidCatalog)?;
-                    objects.push(format!("table {name}"));
-                }
+            if column.class_id != Class::DEF.oid || column.sub_id == 0 {
                 continue;
             }
             let table = column.parent();

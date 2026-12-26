@@ -30,7 +30,6 @@ fn column_name(node: &Node) -> error::Result<&[u8]> {
 pub(crate) enum AlterOrigin {
     Table,
     View,
-    Composite,
 }
 
 /// Each SQL subcommand has one owner. Stable sorting keeps source order
@@ -52,7 +51,6 @@ pub(crate) enum AlterTableCmd<'a> {
     TriggerMode(catalog::TriggerChange<'a>),
     SetPersistence(bool),
     SetSchema(&'a str),
-    OfType(Option<TableReference<'a>>),
     Inheritance { parent: TableReference<'a>, detach: bool },
     Partition {
         child: TableReference<'a>,
@@ -100,7 +98,7 @@ impl AlterTableCmd<'_> {
             Self::Validate(_) | Self::Properties(..) => Pass::Validate,
             Self::Attribute(_) => Pass::Attributes,
             Self::Rename { .. } | Self::RenameConstraint { .. }
-            | Self::TriggerMode(_) | Self::Cluster(_) | Self::Owner(_) | Self::SetPersistence(_) | Self::OfType(_) | Self::SetSchema(_)
+            | Self::TriggerMode(_) | Self::Cluster(_) | Self::Owner(_) | Self::SetPersistence(_) | Self::SetSchema(_)
             | Self::Partition { .. } | Self::Inheritance { .. }
             | Self::Options(..) => Pass::Misc,
         }
@@ -148,7 +146,7 @@ impl<'a> AlterTable<'a> {
                 | AlterTableCmd::DropConstraint { .. }
                 | AlterTableCmd::Rename { .. } | AlterTableCmd::RenameConstraint { .. }
                 | AlterTableCmd::Partition { .. } | AlterTableCmd::Inheritance { .. }
-                | AlterTableCmd::Owner(_) | AlterTableCmd::SetPersistence(_) | AlterTableCmd::OfType(_) | AlterTableCmd::SetSchema(_) => AlterMode::Definition,
+                | AlterTableCmd::Owner(_) | AlterTableCmd::SetPersistence(_) | AlterTableCmd::SetSchema(_) => AlterMode::Definition,
             })
             .max()
             .unwrap_or(AlterMode::Definition)
@@ -180,7 +178,7 @@ pub(crate) fn prepare(node: &Node) -> error::Result<Operation<'_>> {
             && !alter.actions.iter().all(|a| a.alter_inheritance().is_some())
             && matches!(
                 command,
-                AlterTableCmd::SetSchema(_) | AlterTableCmd::OfType(_) | AlterTableCmd::Inheritance { .. } | AlterTableCmd::Owner(_) | AlterTableCmd::Rename { .. } | AlterTableCmd::RenameConstraint { .. } | AlterTableCmd::Column(ColumnChange::Rename(..))
+                AlterTableCmd::SetSchema(_) | AlterTableCmd::Inheritance { .. } | AlterTableCmd::Owner(_) | AlterTableCmd::Rename { .. } | AlterTableCmd::RenameConstraint { .. } | AlterTableCmd::Column(ColumnChange::Rename(..))
             )
         {
             return Err(sql_error::unsupported());
@@ -212,12 +210,6 @@ fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Res
     if action.kind() == parser::NodeKind::SetSchema {
         return Ok(SetSchema(std::str::from_utf8(action.as_text())?));
     }
-    if let Some(ty) = action.table_of() {
-        return Ok(OfType(ty.map(|name| TableReference {
-            schema: name.schema.map(Node::as_text),
-            name: name.table.as_text(),
-        })));
-    }
     if let Some((index, name, primary)) = action.constraint_using_index() {
         return Ok(UsingIndex {
             offset: action.span().start,
@@ -230,7 +222,7 @@ fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Res
         index.only = only;
         return Ok(Exclude(index));
     }
-    if action.kind() == parser::NodeKind::PgReplicaIdentity {
+    if matches!(action.kind(), parser::NodeKind::PgReplicaIdentity | parser::NodeKind::UnsupportedTypedTable) {
         return Err(sql_error::unsupported());
     }
     if action.kind() == parser::NodeKind::PgCluster {

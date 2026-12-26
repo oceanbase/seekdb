@@ -902,10 +902,6 @@ impl<'n> ResolvedRelation<'_, 'n> {
         self.class.relkind == "c"
     }
 
-    pub fn of_type(&self) -> Option<Oid> {
-        (self.class.reloftype != Oid::INVALID).then_some(self.class.reloftype)
-    }
-
     pub fn is_partitioned_table(&self) -> bool {
         self.class.relkind == "p"
     }

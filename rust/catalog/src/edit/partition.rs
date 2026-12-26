@@ -389,9 +389,6 @@ impl CatalogEdit<'_> {
                     r#""{}" is already a partition"#, before.relname,
                 )));
             }
-            if before.reloftype != Oid::INVALID {
-                return Err(Error::PartitionMembership("cannot attach a typed table as partition".into()));
-            }
             if !w.read.inheritance_links(id)?.is_empty() {
                 return Err(Error::PartitionMembership("cannot attach inheritance child as partition".into()));
             }

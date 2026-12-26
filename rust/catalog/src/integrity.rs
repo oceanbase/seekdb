@@ -490,13 +490,7 @@ impl Reader<'_> {
             expected.typacl.clone_from(&row.typacl);
             ensure(row == expected && row.typarray >= first)?;
             ensure(edges.remove(&c.row_type_dependency()))?;
-            if c.reloftype != Oid::INVALID {
-                let ty = self.require::<TypeDefinition>(c.reloftype)?;
-                let owner = self.require::<Class>(ty.typrelid)?;
-                ensure(owner.reltype == ty.oid && self.inheritance_links(c.oid)?.is_empty())?;
-                self.validate_table_type(c, &owner)?;
-                ensure(edges.remove(&edge(relation, Address::row_type(ty.oid), Normal)))?;
-            }
+            ensure(c.reloftype == Oid::INVALID)?;
             if c.relkind == "c" {
                 ensure(c.relfilenode.0 == 0 && c.relhasindex == 0)?;
                 let attrs = self.attributes(c.oid)?;

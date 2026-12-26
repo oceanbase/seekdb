@@ -33,41 +33,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_composite(name, schema)?))
     }
 
-    pub(crate) fn create_typed_table(
-        &self,
-        name: TableName<'_>,
-        source: TableName<'_>,
-    ) -> error::Result<()> {
-        self.execute(|catalog| {
-            let schema = catalog.typed_schema(source)?;
-            self.create_table(name, &schema)?;
-            self.with_catalog(|edit| Ok(edit.set_table_type(name, None, Some(source))?))
-        })
-    }
-
-    pub(crate) fn set_typed_table(
-        &self,
-        name: TableName<'_>,
-        version: catalog::RelationVersion,
-        source: Option<TableName<'_>>,
-    ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.set_table_type(name, Some(version), source)?))
-    }
-
     pub(super) fn alter_composite(
         &self,
         name: TableName<'_>,
-        cascade: bool,
         path: catalog::SearchPath<'_>,
         modify: impl FnOnce(&mut VersionedColumns) -> error::Result<CompositeChanges>,
         mut rebind: impl FnMut(&sql_types::SqlType, &str) -> error::Result<query::Expr>,
-        mut propagate: impl FnMut(TableName<'_>) -> error::Result<()>,
     ) -> error::Result<Vec<String>> {
         self.execute(|catalog| {
-            let tables = catalog.typed_tables(name)?;
-            if !cascade && !tables.is_empty() {
-                return Err(catalog::Error::TypedDependents(name.table.to_owned()).into());
-            }
             let (oid, mut schema) = catalog.lock_composite_schema(name)?;
             let CompositeChanges { dropped, retyped } = modify(&mut schema)?;
             let fields = schema.columns.iter().enumerate()
@@ -94,9 +67,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             for (stored, ty) in checks {
                 let expression = rebind(&ty, &stored.sql)?;
                 self.with_catalog(|catalog| Ok(catalog.replace_domain_check(stored, expression)?))?;
-            }
-            for (schema, table) in &tables {
-                propagate(TableName { schema, table })?;
             }
             self.rebuild_record_indexes(indexes)?;
             Ok(notices)
