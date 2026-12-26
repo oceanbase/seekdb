@@ -290,16 +290,16 @@ fn savepoint_undo_and_later_writes_survive_replay() {
     let tablet = TabletId(9);
     let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
     let point = engine.savepoint(&writer).unwrap();
-    let statement = engine.begin_statement(&writer).unwrap();
-    engine
-        .write_statement_batch(
-            &writer,
-            &statement,
-            tablet,
-            &[Mutation::put(b"row", b"rolled back")],
-        )
-        .unwrap();
-    engine.end_statement(&writer, &statement, false).unwrap();
+    write(
+        &engine,
+        &writer,
+        tablet,
+        &[
+            Mutation::put(b"row", b"rolled back"),
+            Mutation::put(b"discarded", b"only before rollback"),
+        ],
+    )
+    .unwrap();
     engine.rollback_to(&writer, &point).unwrap();
     write(&engine, &writer, tablet, &[Mutation::put(b"row", b"kept")]).unwrap();
     engine.commit(&writer).unwrap();
@@ -308,8 +308,10 @@ fn savepoint_undo_and_later_writes_survive_replay() {
     let engine = recover(Stream::open(dir.path()).unwrap());
     let view = engine.snapshot(None).unwrap();
     assert_eq!(
-        view.reader().read_batch(&view, tablet, &[b"row"]).unwrap(),
-        [Some(b"kept".to_vec())]
+        view.reader()
+            .read_batch(&view, tablet, &[b"row", b"discarded"])
+            .unwrap(),
+        [Some(b"kept".to_vec()), None]
     );
 }
 
@@ -835,10 +837,13 @@ fn row_reclamation_advances_past_live_keys_to_aborted_versions() {
     let with_aborted = engine.reader().retained_row_bytes();
     assert!(with_aborted > retained);
 
-    // A sweep with no removals still has to advance its bounded scan.
-    engine.reclaim_outcome_batch().unwrap();
-    assert_eq!(engine.reader().retained_row_bytes(), with_aborted);
-    engine.reclaim_outcome_batch().unwrap();
+    // Allow even a single-key sweep to reach the aborted versions.
+    for _ in 0..=keys.len() {
+        engine.reclaim_outcome_batch().unwrap();
+        if engine.reader().retained_row_bytes() == retained {
+            break;
+        }
+    }
     assert_eq!(engine.reader().retained_row_bytes(), retained);
     let snapshot = engine.snapshot(None).unwrap();
     assert_eq!(
@@ -1073,6 +1078,11 @@ fn large_effect_commit_can_still_follow_buffered_rows() {
     };
     assert_eq!(receipt.effects()[0].payload.as_ref(), payload);
     receipt.publish().unwrap();
+    let snapshot = engine.snapshot(None).unwrap();
+    assert_eq!(
+        snapshot.reader().read_batch(&snapshot, TabletId(70), &[b"k"]).unwrap(),
+        [Some(b"v".to_vec())]
+    );
 }
 
 #[test]
@@ -1220,21 +1230,16 @@ fn metadata_redo_waits_for_a_normal_commit_on_both_change_cursors() {
 }
 
 #[test]
-fn bootstrap_metadata_keys_cannot_be_forged_by_normal_writers() {
-    let (_dir, engine) = new_engine();
-    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-    let key = transaction::MetadataKey::Tablet(TabletId(42)).encode();
-    assert_eq!(write(&engine, &tx, storage_row::METADATA_TABLET,
-        &[Mutation::put(&key, &[1])]), Err(Error::InvalidBatch));
-    engine.abort(&tx).unwrap();
-}
-
-#[test]
 fn a_durable_metadata_prefix_cannot_publish_without_the_decision_or_installer() {
     let (_dir, wal) = new_wal();
     let engine = Arc::new(recover(wal.clone()));
     let id = TabletId(73);
     let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let key = transaction::MetadataKey::Tablet(id).encode();
+    assert_eq!(
+        write(&engine, &tx, storage_row::METADATA_TABLET, &[Mutation::put(&key, &[1])]),
+        Err(Error::InvalidBatch)
+    );
     engine.stage_tablet_creation(&tx, &[id]).unwrap();
     write(&engine, &tx, id, &[Mutation::put(b"k", b"data")]).unwrap();
     let CommitProgress::Install(receipt) = engine.commit_with_storage(&tx).unwrap() else {
@@ -1270,7 +1275,6 @@ fn a_durable_metadata_prefix_cannot_publish_without_the_decision_or_installer() 
     }).unwrap();
     recovery.seal(end).unwrap();
     assert_eq!(recovery.live_tablets(), [id]);
-    let key = transaction::MetadataKey::Tablet(id).encode();
     for (db, published) in [(recover(prefix), false), (recovery.promote().unwrap(), true)] {
         let view = db.snapshot(None).unwrap();
         let data = view.reader().read_batch(&view, id, &[b"k"]).unwrap();
