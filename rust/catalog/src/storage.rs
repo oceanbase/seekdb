@@ -110,6 +110,12 @@ pub(crate) fn find_by_oid<T: Record<Key = Oid>>(rows: &[T], oid: Oid) -> Option<
     Some(&rows[index])
 }
 
+// Only cache name scans whose prefixes are also invalidated by the writer.
+// Constraint name lookups use the same encoding on a different index.
+fn caches_overloads(index: Oid) -> bool {
+    matches!(index, Proc::SIGNATURE_INDEX | Operator::SIGNATURE_INDEX)
+}
+
 fn primary(bytes: &[u8]) -> Result<i64> {
     Ok(
         (u64::from_be_bytes(bytes.try_into().map_err(|_| Error::InvalidCatalog)?) ^ (1 << 63))
@@ -204,13 +210,22 @@ impl<'a> Reader<'a> {
         self.require::<Inheritance>(Inheritance::key(rel, 1))
     }
 
-    /// The first component of both signature indexes is NUL terminated.
+    /// The first component is NUL terminated. Share all candidates across
+    /// schemas and leave visibility and overload resolution to the caller.
     pub fn named<T: Record>(self, index: Oid, name: &str) -> Result<Vec<T>> {
         let mut lower = name.as_bytes().to_vec();
         lower.push(0);
-        let mut upper = lower.clone();
-        upper[name.len()] = 1;
-        self.index_range(index, &lower, &upper)
+        let read = || {
+            let mut upper = lower.clone();
+            upper[name.len()] = 1;
+            self.index_range(index, &lower, &upper)
+        };
+        match self.cache {
+            Some(cache) if caches_overloads(index) && !name.as_bytes().contains(&0) => {
+                cache.load(self.snapshot, T::DEF.secondary(self.db, index)?, &lower, read)
+            }
+            _ => read(),
+        }
     }
 
     /// Fixed-width numeric prefixes use an exclusive successor boundary.
@@ -354,6 +369,11 @@ impl Writer<'_> {
                 // prefix. A rename affects it even if the order key stays.
                 let prefix = k.get(..size_of::<i64>()).ok_or(Error::InvalidCatalog)?;
                 slots.push(crate::cache::slot(secondary, prefix));
+            } else if caches_overloads(*index) {
+                // Invalidate old and new overload lists, including catalog
+                // changes that preserve the complete signature.
+                let end = k.iter().position(|&b| b == 0).ok_or(Error::InvalidCatalog)?;
+                slots.push(crate::cache::slot(secondary, &k[..=end]));
             }
         }
         self.tx.invalidate(&slots)?;
