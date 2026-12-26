@@ -54,7 +54,7 @@ impl Execution<'_> {
         stmt: &Statement,
         loop_body: Option<(&Loop, &IntoTarget)>,
     ) -> error::Result<Flow> {
-        let label = stmt.label;
+        let label = stmt.location.label;
         let mut opened = None;
         self.host
             .nested(&mut || {

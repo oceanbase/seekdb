@@ -43,6 +43,14 @@ pub enum Setting {
     Text(std::borrow::Cow<'static, str>),
 }
 
+/// A statement's diagnostic location, fixed when the language compiles
+/// the body. The host may copy it while the invocation is active.
+#[derive(Clone, Copy)]
+pub struct StatementLocation {
+    pub line: usize,
+    pub label: &'static str,
+}
+
 pub trait Host: Statements + Cursors + Diagnostics {
     /// Charge a nested operation to the same stack budget as routine calls.
     /// Invoke the callback once on success, restoring the budget on return.
@@ -52,9 +60,9 @@ pub trait Host: Statements + Cursors + Diagnostics {
 
     /// Poll before publishing a new diagnostic location. A repeated
     /// statement at the same location still calls check on every visit.
-    fn begin_statement(&self, line: usize, label: &'static str) -> Result<()> {
+    fn begin_statement(&self, site: &StatementLocation) -> Result<()> {
         self.check()?;
-        self.location(line, label);
+        self.location(site.line, site.label);
         Ok(())
     }
 

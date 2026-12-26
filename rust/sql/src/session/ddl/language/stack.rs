@@ -25,7 +25,7 @@ pub(in crate::session) struct RoutineStack {
     frames: RefCell<Vec<Frame>>,
     // Only the innermost call can move. Its latest static label is enough
     // until a nested call enters or a diagnostic inspects the stack.
-    pending: Cell<Option<(usize, &'static str)>>,
+    pending: Cell<Option<sql_spi::StatementLocation>>,
 }
 
 struct Frame {
@@ -69,8 +69,8 @@ impl RoutineStack {
     }
 
     #[inline]
-    pub(super) fn mark(&self, line: usize, label: &'static str) {
-        self.pending.set(Some((line, label)));
+    pub(super) fn mark(&self, site: &sql_spi::StatementLocation) {
+        self.pending.set(Some(*site));
     }
 
     pub(super) fn location(&self, line: usize, label: &str) {
@@ -82,7 +82,7 @@ impl RoutineStack {
     }
 
     fn publish(&self) {
-        if let Some((line, label)) = self.pending.take() {
+        if let Some(sql_spi::StatementLocation { line, label }) = self.pending.take() {
             if let Some(frame) = self.frames.borrow_mut().last_mut() {
                 frame.line = line;
                 frame.label = label.into();

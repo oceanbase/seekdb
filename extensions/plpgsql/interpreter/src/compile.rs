@@ -159,9 +159,8 @@ pub(super) struct Expression {
 }
 
 pub(super) struct Statement {
-    pub label: &'static str,
+    pub location: sql_spi::StatementLocation,
     pub offset: usize,
-    pub line: usize,
     pub scope: Scope,
     pub action: Action,
 }
@@ -797,9 +796,11 @@ impl Compiler<'_, '_> {
                 BlockAction::Null => continue,
             };
             statements.push(Statement {
-                label: action.label(),
+                location: sql_spi::StatementLocation {
+                    line,
+                    label: action.label(),
+                },
                 offset: statement.offset,
-                line,
                 scope,
                 action,
             });

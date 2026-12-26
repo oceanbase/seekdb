@@ -410,7 +410,7 @@ impl Execution<'_> {
             // Each statement has a unique position in this function body,
             // including multiple statements written on the same line.
             if self.frame.statement_offset != Some(stmt.offset) {
-                control.begin_statement(stmt.line, stmt.label)?;
+                control.begin_statement(&stmt.location)?;
                 self.frame.statement_offset = Some(stmt.offset);
             } else {
                 control.check()?;
@@ -418,7 +418,7 @@ impl Execution<'_> {
             let result = match &stmt.action {
                 Action::Assign { slot, path, value, identity } => {
                     self.assign_expression(*slot, *identity, path.as_deref(), value, stmt.scope)
-                        .map_err(|error| self.context(error, stmt, stmt.label))?;
+                        .map_err(|error| self.context(error, stmt, stmt.location.label))?;
                     Flow::Next
                 }
                 Action::If { branches, else_body } => {
@@ -455,7 +455,7 @@ impl Execution<'_> {
                 Cursor::Open(open) => self.with_cursor(open, stmt, None)?,
                 _ => {
                     self.cursor_command(cursor, stmt)
-                        .map_err(|error| self.context(error, stmt, stmt.label))?;
+                        .map_err(|error| self.context(error, stmt, stmt.location.label))?;
                     Flow::Next
                 }
             },
@@ -476,13 +476,13 @@ impl Execution<'_> {
             }
             _ => self
                 .simple_statement(stmt)
-                .map_err(|error| self.context(error, stmt, stmt.label))?,
+                .map_err(|error| self.context(error, stmt, stmt.location.label))?,
         })
     }
 
     fn condition(&mut self, expr: &Expression, stmt: &Statement) -> error::Result<bool> {
         self.evaluate_boolean(expr, stmt.scope)
-            .map_err(|error| self.context(error, stmt, stmt.label))
+            .map_err(|error| self.context(error, stmt, stmt.location.label))
     }
 
     /// IF, WHILE and ASSERT require a true value. NULL never satisfies the test.
@@ -511,7 +511,7 @@ impl Execution<'_> {
     pub(super) fn location(&self, stmt: &Statement, label: &str) -> String {
         format!(
             "PL/pgSQL function {} line {} at {label}",
-            self.signature, stmt.line
+            self.signature, stmt.location.line
         )
     }
 

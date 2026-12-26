@@ -178,14 +178,14 @@ impl Execution<'_> {
         let resolver = self.host.types();
         let mut items = self
             .array_items(spec, stmt.scope, resolver)
-            .map_err(|error| self.context(error, stmt, stmt.label))?;
+            .map_err(|error| self.context(error, stmt, stmt.location.label))?;
         let mut found = false;
         let mut result = None;
         while let Some(item) = items.next(resolver) {
             self.host.check()?;
             found = true;
             item.and_then(|value| self.assign_item(&spec.target, value, resolver))
-                .map_err(|error| self.context(error, stmt, stmt.label))?;
+                .map_err(|error| self.context(error, stmt, stmt.location.label))?;
             if let ControlFlow::Break(flow) = iteration(self)? {
                 result = Some(flow);
                 break;

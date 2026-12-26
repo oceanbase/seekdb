@@ -65,9 +65,9 @@ impl Host for Invocation<'_, '_> {
     fn types(&self) -> &dyn Types {
         self
     }
-    fn begin_statement(&self, line: usize, label: &'static str) -> error::Result<()> {
+    fn begin_statement(&self, site: &sql_spi::StatementLocation) -> error::Result<()> {
         self.check()?;
-        self.session.routine_stack.mark(line, label);
+        self.session.routine_stack.mark(site);
         Ok(())
     }
     fn check(&self) -> error::Result<()> {
