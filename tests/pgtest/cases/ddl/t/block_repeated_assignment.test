@@ -37,7 +37,21 @@ BEGIN
   END LOOP;
   RETURN answer || last_value || '/' || previous || '/' || shortened || '/' || hits;
 END $$//
+CREATE FUNCTION repeat_division(stop_at int) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+  quotient int := 999;
+BEGIN
+  FOR i IN 1..4 LOOP
+    quotient := 12 / (i - stop_at);
+  END LOOP;
+  RETURN 'ok/' || quotient;
+EXCEPTION WHEN division_by_zero THEN
+  RETURN SQLSTATE || '/' || quotient;
+END $$//
 --delimiter ;
 SELECT repeat_assign(3) AS third, repeat_assign(5) AS none, repeat_assign(4) AS fourth;
+SELECT repeat_division(3) AS late_error, repeat_division(1) AS early_error,
+       repeat_division(0) AS recovered;
+DROP FUNCTION repeat_division(int);
 DROP FUNCTION repeat_assign(int);
 DROP DOMAIN loop_positive;
