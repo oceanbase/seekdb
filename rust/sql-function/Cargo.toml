@@ -31,8 +31,5 @@ sql-session = { workspace = true }
 sql-types = { workspace = true }
 values = { workspace = true }
 
-[features]
-test-support = []
-
 [lints.clippy]
 disallowed_methods = "deny"

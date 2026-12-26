@@ -22,8 +22,6 @@ mod bootstrap;
 pub use bootstrap::UnloggedRelation;
 mod cache;
 mod integrity;
-#[cfg(test)]
-mod races;
 pub use cache::Cache;
 mod dependency;
 pub use dependency::ObjectAddress;

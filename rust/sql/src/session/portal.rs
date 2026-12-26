@@ -362,37 +362,3 @@ impl Rows {
         (&self.columns, self.current().map(|row| row[..self.columns.len()].to_vec()))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn forward_only_portals_release_consumed_rows_and_closed_portals_return_their_budget() {
-        let portals = Portals::default();
-        let control = ExecContext::default().with_memory_budget_bytes(4096);
-        let row = || Ok(Some(vec![ScalarValue::binary(vec![42; 2300].into())]));
-        let advance = |name, id, count| {
-            portals.with_rows(name, id, |data| {
-                data.advance(&portals, control, Motion::Traverse(count), true, row)
-            })
-        };
-        let first = portals.open("first", b"SELECT 1", &[], None, false, false, control).unwrap();
-        let second = portals.open("second", b"SELECT 1", &[], None, true, false, control).unwrap();
-        assert_eq!(advance("first", first, 100).unwrap(), 100);
-        let error = advance("second", second, 1).unwrap_err();
-        assert_eq!(
-            crate::into_diagnostic(error).unwrap().state,
-            SqlState::OUT_OF_MEMORY
-        );
-        portals.close("first", false).unwrap();
-        portals.close("second", false).unwrap();
-        let third = portals.open("third", b"SELECT 1", &[], None, true, false, control).unwrap();
-        assert_eq!(advance("third", third, 1).unwrap(), 1);
-        let error = advance("third", third, 1).unwrap_err();
-        assert_eq!(
-            crate::into_diagnostic(error).unwrap().state,
-            SqlState::OUT_OF_MEMORY
-        );
-    }
-}

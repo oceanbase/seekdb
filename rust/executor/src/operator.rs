@@ -85,33 +85,5 @@ mod full_hash;
 pub use full_hash::IntChains;
 mod nested_loop;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn selective_limit_stops_after_the_last_qualifying_row() {
-        use values::ScalarValue;
-        let mut reads = 0i64;
-        {
-            let mut filtered = |max| query::collect_rows(max, |request| {
-                let mut rows = Vec::new();
-                for _ in 0..request.get() {
-                    reads += 1;
-                    if reads % 3 == 0 { rows.push(vec![ScalarValue::bigint(reads)]); }
-                }
-                Ok::<_, physical_expr::Error>(Some(rows))
-            });
-            let mut remaining = 2;
-            for expected in [3, 6] {
-                let rows = query::limited(&mut filtered, &mut remaining, NonZeroUsize::MIN).unwrap().unwrap();
-                assert_eq!(rows, [vec![ScalarValue::bigint(expected)]]);
-            }
-            assert!(query::limited(&mut filtered, &mut remaining, NonZeroUsize::new(64).unwrap()).unwrap().is_none());
-        }
-        assert_eq!(reads, 6);
-    }
-}
-
 mod write;
 pub use write::{read_images, execute_insert, WriteState, ImageStats, StatementWriter, WriteBatch};

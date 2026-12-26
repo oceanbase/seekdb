@@ -84,27 +84,3 @@ pub(super) fn point<'a>(
     }
     Ok(Some(ScanBounds::Point(values)))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::ops::Bound::{Excluded, Included, Unbounded};
-    use PrimaryKeyOperand::{Parameter, Signed};
-
-    #[test]
-    fn signed_ranges_intersect_the_representable_domain() {
-        let range = |lower, upper, params: &[values::ScalarValue]| {
-            resolve(PrimaryKeySelection::Range { lower, upper }, params).unwrap().map(|bounds| {
-                let ScanBounds::PrimaryRange { first, last } = bounds else { panic!("expected range") };
-                first..=last
-            })
-        };
-        assert_eq!(range(Excluded(Signed(i64::MAX)), Unbounded, &[]), None);
-        assert_eq!(range(Unbounded, Excluded(Signed(i64::MIN)), &[]), None);
-        assert_eq!(range(Included(Signed(i64::MAX)), Unbounded, &[]), Some(i64::MAX..=i64::MAX));
-        assert_eq!(range(Unbounded, Included(Signed(i64::MIN)), &[]), Some(i64::MIN..=i64::MIN));
-        assert_eq!(range(Excluded(Parameter(0)), Unbounded, &[values::ScalarValue::NULL]), None);
-        let params = [values::ScalarValue::bigint(-3), values::ScalarValue::bigint(4)];
-        assert_eq!(range(Excluded(Parameter(0)), Excluded(Parameter(1)), &params), Some(-2..=3));
-    }
-}

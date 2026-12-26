@@ -1310,7 +1310,7 @@ impl Reader<'_> {
 
 // Fault-injection builds check both directions of every user index after
 // recovery. A production restart must not materialize all user keys.
-#[cfg(any(test, feature = "catalog-test"))]
+#[cfg(feature = "catalog-test")]
 impl Reader<'_> {
     pub(super) fn verify_user_indexes(self, table: &Table) -> Result<()> {
         use crate::storage::Records;

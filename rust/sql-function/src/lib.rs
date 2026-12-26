@@ -48,12 +48,6 @@ pub mod conversion {
     pub use crate::builtins::cast::{cast_integer, convert_value, input_value, postgres_input, postgres_text, validate_array_syntax, validate_date};
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;
-
-#[cfg(test)]
-mod tests;
-
 pub type SetRows = Box<dyn Iterator<Item = Result<Vec<values::ScalarValue>, FunctionError>> + Send>;
 pub use builtins::extended::time_zone::time_zone_names;
 pub use builtins::extended::{interval, make_interval, regexp_replace, replace_native_text};

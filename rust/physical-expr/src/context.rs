@@ -54,17 +54,6 @@ pub fn with_standalone_context<R>(run: impl FnOnce(EvalContext<'_>) -> R) -> R {
     })
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn with_test_context<R>(run: impl FnOnce(EvalContext<'_>) -> R) -> R {
-    sql_function::test_support::with_context(|functions| {
-        run(EvalContext::new(
-            functions,
-            &ExpressionState::default(),
-            ExecControl::default(),
-        ))
-    })
-}
-
 impl<'a> EvalContext<'a> {
     pub fn new(
         functions: FunctionContext<'a>,

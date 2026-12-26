@@ -27,7 +27,7 @@ enum Kind {
     Index { concurrently: bool },
 }
 
-pub struct DropRelations<'sql> {
+pub(crate) struct DropRelations<'sql> {
     kind: Kind,
     targets: &'sql [Node],
     if_exists: bool,
@@ -35,7 +35,7 @@ pub struct DropRelations<'sql> {
 }
 
 impl<'sql> DropRelations<'sql> {
-    pub fn parse(node: &'sql Node) -> error::Result<Option<Self>> {
+    pub(crate) fn parse(node: &'sql Node) -> error::Result<Option<Self>> {
         let (kind, targets, if_exists) = match node.kind() {
             NodeKind::DropNamedIndex | NodeKind::DropSequence => {
                 let (targets, optional) = node.drop_targets().ok_or_else(sql_error::unsupported)?;
@@ -65,7 +65,7 @@ impl<'sql> DropRelations<'sql> {
         Ok(Some(Self { kind, targets, if_exists, behavior }))
     }
 
-    pub fn tag(&self) -> &'static str {
+    pub(crate) fn tag(&self) -> &'static str {
         match self.kind {
             Kind::Table => "DROP TABLE",
             Kind::View => "DROP VIEW",
@@ -86,7 +86,7 @@ impl<'sql> DropRelations<'sql> {
         Ok(())
     }
 
-    pub fn execute<S: SchemaChange>(
+    pub(crate) fn execute<S: SchemaChange>(
         &self, ddl: &Ddl<'_, S>, mut notice: impl FnMut(String),
     ) -> error::Result<Vec<String>> {
         if let Kind::Index { concurrently: true } = self.kind {

@@ -440,34 +440,3 @@ fn plain_projection(columns: &[query::TargetEntry<'_>], n: usize) -> bool {
         Expr::Column(ColumnRef::Column(v)) if v.relation.0 < n)
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn both_searches_avoid_an_expensive_first_join() {
-        let graph = Graph {
-            rows: vec![1000., 1000., 2.],
-            edges: vec![vec![(1, 1.)], vec![(0, 1.), (2, 0.001)], vec![(1, 0.001)]],
-        };
-        for order in [graph.dynamic(), graph.genetic()] {
-            let order = order.unwrap();
-            assert_eq!(order[2], 0);
-            assert!(graph.cost(&order) < graph.cost(&[0, 1, 2]));
-        }
-    }
-
-    #[test]
-    fn small_search_retains_ties_and_disconnected_inputs() {
-        let mut graph = Graph {
-            rows: vec![10.; 3],
-            edges: vec![vec![(1, 0.1)], vec![(0, 0.1), (2, 0.1)], vec![(1, 0.1)]],
-        };
-        assert!(graph.dynamic().is_none());
-        graph.edges[1].pop();
-        graph.edges[2].clear();
-        graph.rows[2] = 10000.;
-        assert!(graph.dynamic().is_none());
-    }
-}

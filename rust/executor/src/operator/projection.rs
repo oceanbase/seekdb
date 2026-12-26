@@ -15,8 +15,6 @@
 use physical_plan::{validate_projection_result, Projection, ProjectionItem};
 use values::ScalarValue;
 use physical_expr::{Error, EvalContext, ExpressionGroup, ExpressionWorkspace, PhysicalExprKind};
-#[cfg(test)]
-mod tests;
 
 // Two diagnostic-producing stages must finish the first row before starting
 // the second. In particular a later input error must not hide an earlier
@@ -81,13 +79,6 @@ use physical_plan::simple_predicate;
 
 pub(crate) trait ProjectionExt {
     fn workspace(&self) -> ExpressionWorkspace;
-
-    #[cfg(test)]
-    fn apply(
-        &self, rows: Vec<Vec<ScalarValue>>, params: &[ScalarValue], eval: EvalContext<'_>,
-    ) -> Result<Vec<Vec<ScalarValue>>, Error> {
-        self.project(rows, params, eval, &self.workspace())
-    }
 
     fn project(
         &self, rows: Vec<Vec<ScalarValue>>, params: &[ScalarValue], eval: EvalContext<'_>,

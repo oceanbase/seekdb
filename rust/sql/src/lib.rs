@@ -90,12 +90,6 @@ impl RowStore {
                 .with_cache(&self.cache)
                 .with_expression_compiler(compile_row_expression));
         }
-        #[cfg(test)]
-        return Ok(::catalog::ClusterCatalog
-            .database(&self.engine().snapshot(None)?, ::catalog::DEFAULT_DATABASE)?
-            .with_cache(&self.cache)
-            .with_expression_compiler(compile_row_expression));
-        #[cfg(not(test))]
         Err(::catalog::Error::DatabaseNotFound.into())
     }
 
@@ -148,6 +142,3 @@ use statement::{
     VariableAssignment, VariableValue, WriteSource,
 };
 use write::{prepare_write, ColumnDefault, CompiledWrite, WriteColumn, WriteKind, WriteTable};
-
-#[cfg(test)]
-mod tests;

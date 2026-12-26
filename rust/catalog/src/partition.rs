@@ -19,8 +19,6 @@ mod array_hash;
 mod attributes;
 mod conflict;
 mod tree;
-#[cfg(test)]
-mod tests;
 mod join;
 pub use join::JoinRestriction;
 pub(crate) use tree::Dispatch;

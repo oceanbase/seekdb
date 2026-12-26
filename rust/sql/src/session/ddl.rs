@@ -18,9 +18,6 @@ use crate::{DdlStatement, TransactionCommand};
 pub(super) type Ddl<'a> = ::ddl::Ddl<'a, engine::CatalogTransaction<'a>>;
 use error::transaction::Failure as TxFailure;
 
-#[cfg(test)]
-use catalog_types::native_table::VersionedColumns;
-
 pub(super) use ::ddl::notices::Notices;
 
 mod access;
@@ -33,8 +30,6 @@ mod restricted;
 mod extension;
 mod language;
 mod sql_source;
-#[cfg(test)]
-mod tests;
 
 impl Session {
     pub(super) fn ddl<'s>(

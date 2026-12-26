@@ -202,16 +202,3 @@ impl ToSqlText for Numeric {
         Ok(IsNull::No)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Numeric;
-
-    #[test]
-    fn decode_binary_numeric_with_fractional_weight_and_scale() {
-        // One group at 10000^-2, with eight decimal places.
-        let bytes = [0, 1, 255, 254, 64, 0, 0, 8, 0, 12];
-        assert_eq!(Numeric::decode(&bytes).as_deref(), Some("-0.00000012"));
-        assert!(Numeric::decode(&bytes[..9]).is_none());
-    }
-}

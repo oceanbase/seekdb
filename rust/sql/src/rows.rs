@@ -366,15 +366,6 @@ impl Access<'_> {
             .map_err(|_| sql_error::invalid_row())
     }
 
-    #[cfg(test)]
-    pub(crate) fn lookup(
-        &self,
-        name: catalog::TableName<'_>,
-        mode: engine::ObjectLockMode,
-    ) -> error::Result<Option<Relation>> {
-        self.locked_relation(name, mode, false, |r| Ok(r.open()?))
-    }
-
     pub(crate) fn lock_table(
         &self,
         name: catalog::TableName<'_>,

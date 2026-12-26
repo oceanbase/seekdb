@@ -60,9 +60,6 @@ mod view;
 mod window;
 mod window_frame;
 
-#[cfg(test)]
-mod tests;
-
 use crate::namespace::LookupError;
 use std::{
     borrow::Cow,

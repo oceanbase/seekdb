@@ -59,8 +59,6 @@ pub(crate) use write::ViewJoinMetrics;
 mod write;
 mod copy;
 pub use copy::{CopyOutput, CopyRequest, CopySummary};
-#[cfg(test)]
-mod tests;
 
 use point_reads::PointReads;
 

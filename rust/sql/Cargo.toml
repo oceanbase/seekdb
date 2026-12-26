@@ -49,15 +49,5 @@ rustix = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
-[dev-dependencies]
-physical-expr = { workspace = true, features = ["test-support"] }
-ddl = { workspace = true, features = ["test-support"] }
-plpgsql = { workspace = true }
-engine = { workspace = true, features = ["test-support"] }
-catalog = { workspace = true, features = ["catalog-test"] }
-tempfile = { workspace = true }
-kv = { workspace = true }
-wal = { workspace = true }
-
 [features]
 catalog-test = ["engine/catalog-test", "catalog/catalog-test"]

@@ -19,11 +19,5 @@ query = { workspace = true }
 storage-row = { workspace = true }
 sql-types = { workspace = true }
 
-[dev-dependencies]
-engine = { workspace = true }
-kv-api = { workspace = true }
-kv = { workspace = true }
-tempfile = { workspace = true }
-
 [features]
 catalog-test = []

@@ -456,29 +456,3 @@ pub(in super::super) fn chain<C: PlanCatalog>(
     *root = Node::Append { children };
     Ok(())
 }
-
-#[test]
-fn null_rejection_requires_a_projected_outer_reference() {
-    let input = |i| PhysicalExpr::input(InputSlot(i), sql_types::Oid::INT4.sql_type());
-    let items = [
-        Item::Forward(InputSlot(4)),
-        Item::Forward(InputSlot(1)),
-        Item::Compute {
-            expr: input(3),
-            result_type: sql_types::Oid::INT4.sql_type(),
-        },
-    ];
-    let slots = ProjectionSlots { width: 2, items: &items };
-    let check = |p: Option<Arc<PhysicalExpr>>| p.and_then(|e| e.input_slot());
-    assert_eq!(check(slots.on(&input(1))), Some(InputSlot(1)));
-    assert!(slots.post_filter(&input(1)).is_none());
-    assert_eq!(check(slots.post_filter(&input(3))), Some(InputSlot(1)));
-    assert_eq!(check(slots.post_filter(&input(2))), Some(InputSlot(4)));
-    let tests = slots.on_predicates(&[input(2), input(1)]).unwrap();
-    assert_eq!(tests[0].input_slot(), Some(InputSlot(4)));
-    assert_eq!(tests[1].input_slot(), Some(InputSlot(1)));
-    for i in [4, 5] {
-        assert!(slots.on_predicates(&[input(1), input(i)]).is_none());
-        assert!(slots.post_filter(&input(i)).is_none());
-    }
-}

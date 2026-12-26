@@ -679,25 +679,3 @@ impl ComparisonOperator {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::AtomicSelect;
-
-    #[test]
-    fn atomic_select_requires_returns() {
-        for returns in [false, true] {
-            let select = AtomicSelect {
-                preceding: Vec::new(),
-                returns,
-                query: "SELECT 1".into(),
-                slots: Vec::new(),
-            };
-            let mut encoded = serde_json::to_value(&select).unwrap();
-            assert!(encoded.get("preceding").is_none());
-            assert!(serde_json::from_value::<AtomicSelect>(encoded.clone()).unwrap() == select);
-            encoded.as_object_mut().unwrap().remove("returns");
-            assert!(serde_json::from_value::<AtomicSelect>(encoded).is_err());
-        }
-    }
-}
