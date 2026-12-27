@@ -21,7 +21,7 @@ use super::{
 };
 use std::{cell::RefMut, collections::VecDeque, sync::Arc};
 
-const MAX_PLANS: usize = 32;
+const MAX_BOUND_CASTS: usize = 32;
 const MAX_BYTES: usize = 256 * 1024;
 
 pub(in crate::session) struct ScalarPlans {
@@ -55,10 +55,19 @@ enum Entry {
     Cast(Oid, Arc<SavedCast>),
 }
 
+impl Entry {
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Scalar(_, plan) => plan.charge.bytes(),
+            Self::Cast(_, plan) => plan.charge.bytes(),
+        }
+    }
+}
+
 pub(super) struct SavedCast {
     source: Oid,
     target: Oid,
-    _charge: executor::Reservation,
+    charge: executor::Reservation,
     pub(super) plan: physical_expr::PreparedExpression,
 }
 
@@ -85,7 +94,7 @@ impl BoundCasts {
 
     pub(super) fn bind(&self, cast: Arc<SavedCast>) {
         let mut entries = self.0.borrow_mut();
-        if entries.len() < MAX_PLANS {
+        if entries.len() < MAX_BOUND_CASTS {
             entries.push(cast);
         }
     }
@@ -93,7 +102,7 @@ impl BoundCasts {
 
 struct SavedScalar {
     routine: (Oid, Oid),
-    _charge: executor::Reservation,
+    charge: executor::Reservation,
     parameters: Vec<Option<SqlType>>,
     resolution: Resolution,
     plan: Arc<ScalarPlan>,
@@ -121,14 +130,14 @@ impl Invocation<'_, '_> {
             None => {
                 // Private plans must stay within the active query's budget.
                 shared = None;
-                let mut charge = self.session.memory.for_execution(self.run.control).reserve();
+                let mut charge = self.session.memory.for_optional_cache(self.run.control).reserve();
                 if charge.grow(bytes).is_err() {
                     return;
                 }
                 charge
             }
         };
-        let cast = Arc::new(SavedCast { source, target, plan, _charge: charge });
+        let cast = Arc::new(SavedCast { source, target, plan, charge });
         if let Some((scope, mut set)) = shared {
             set.entries.push_back(Entry::Cast(scope.role, cast.clone()));
         }
@@ -138,7 +147,7 @@ impl Invocation<'_, '_> {
     fn statement_plans(&self) -> Option<&ScalarPlans> {
         let statement = self.session.statement.as_ref()?;
         Some(statement.scalar_plans.get_or_init(|| {
-            Box::new(ScalarPlans::new(self.session.memory.for_execution(self.run.control)))
+            Box::new(ScalarPlans::new(self.session.memory.for_optional_cache(self.run.control)))
         }))
     }
 
@@ -326,13 +335,14 @@ impl PlanSet {
         if bytes > MAX_BYTES {
             return None;
         }
-        // A full session must still be able to reuse the next expression.
-        // Retire the oldest plans first. Live casts keep their reservations
-        // until the invocation releases them, so the byte limit still applies.
-        let mut charge = memory.reserve();
-        if self.entries.len() >= MAX_PLANS {
-            self.entries.pop_front()?;
+        // Bound the retained plans by their actual charges. A fixed entry
+        // count evicts an entire working set of small expressions in a loop.
+        let mut retained = self.entries.iter().map(Entry::retained_bytes).sum::<usize>();
+        while retained > MAX_BYTES - bytes {
+            retained -= self.entries.pop_front()?.retained_bytes();
         }
+        // Active callers may still hold reservations for evicted plans.
+        let mut charge = memory.reserve();
         while charge.grow(bytes).is_err() {
             self.entries.pop_front()?;
         }
@@ -357,7 +367,7 @@ impl PlanSet {
             + parameters.capacity() * size_of::<Option<SqlType>>();
         if let Some(charge) = self.reserve(&scope.plans.memory, bytes) {
             let saved = Arc::new(SavedScalar {
-                routine, _charge: charge, parameters, resolution, plan: plan.clone(),
+                routine, charge, parameters, resolution, plan: plan.clone(),
             });
             scope.capture(&saved);
             self.entries.push_back(Entry::Scalar(sql, saved));

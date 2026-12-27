@@ -484,6 +484,47 @@ fn repeated_nested_calls_release_memory_after_a_late_error_and_success() {
 }
 
 #[test]
+fn nested_scalar_plans_leave_working_memory_for_the_caller() {
+    with_session(|session| {
+        let steps = (1..=40)
+            .map(|i| format!("x := x + {i};\n"))
+            .collect::<String>();
+        query(
+            session,
+            &format!(
+                "CREATE FUNCTION advance(n int) RETURNS int LANGUAGE plpgsql AS $$
+                 DECLARE x int := n;
+                 BEGIN {steps} RETURN x; END $$"
+            ),
+        )
+        .unwrap();
+        query(
+            session,
+            "CREATE FUNCTION finish_sum(n int) RETURNS int LANGUAGE plpgsql AS $$
+             DECLARE s int;
+             BEGIN
+               s := advance(n);
+               SELECT sum(x) + s INTO s FROM generate_series(1,40) t(x);
+               RETURN s;
+             END $$",
+        )
+        .unwrap();
+        // The caller must be able to aggregate after both a small and a
+        // nearly complete set of scalar plans was eligible for retention.
+        for kib in [4, 22] {
+            for bytes in (kib * 1024..=(kib + 1) * 1024).step_by(128) {
+                session.memory = executor::MemoryBudget::new(bytes, None);
+                assert_eq!(
+                    query(session, "SELECT finish_sum(3)").unwrap(),
+                    [vec![ScalarValue::bigint(1643)]]
+                );
+                session.memory.reserve().grow(bytes).unwrap();
+            }
+        }
+    });
+}
+
+#[test]
 fn nested_expressions_release_statement_memory_on_success_and_error() {
     const LIMIT: usize = 8 * 1024;
     with_session(|session| {

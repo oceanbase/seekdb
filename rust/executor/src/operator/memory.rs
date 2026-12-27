@@ -56,6 +56,15 @@ impl MemoryBudget {
         budget
     }
 
+    /// Optional reuse must leave room for subsequent operators. As with
+    /// cached inner queries, admit entries within a quarter of the limit.
+    /// The counter is still shared with the rest of the execution.
+    pub fn for_optional_cache(&self, control: crate::operator::ExecContext<'_>) -> Self {
+        let mut budget = self.for_execution(control);
+        budget.limit /= 4;
+        budget
+    }
+
     pub fn reserve(&self) -> Reservation {
         Reservation { budget: self.clone(), bytes: 0 }
     }
@@ -75,7 +84,8 @@ pub struct Reservation {
 }
 
 impl Reservation {
-    pub(super) fn bytes(&self) -> usize { self.bytes }
+    /// The bytes still charged to the shared budget by this reservation.
+    pub fn bytes(&self) -> usize { self.bytes }
 
     pub(super) fn exceeds_sort_target(&self, additional: usize) -> bool {
         self.budget.sort_target.is_some_and(|limit| self.bytes.saturating_add(additional) > limit)
