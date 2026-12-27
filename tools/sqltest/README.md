@@ -103,10 +103,9 @@ See [concurrent writes](../../tests/pgtest/cases/concurrency/t/row_lock.test)
 and [crash recovery](../../tests/pgtest/cases/recovery/t/open_transaction.test).
 Keep protocol assertions, timing checks and concurrent client retries in
 [the native server suite](../../tests/recovery/native_server.py).
-Check missing files and WAL recycling through the
-[engine lifecycle suite](../../rust/engine/tests/lifecycle.rs).
-Use [checkpoint recovery](../../rust/transaction/tests/checkpoint_recovery.rs)
-to verify how historical images are imported against a durable WAL position.
+Test missing files and WAL recovery in [engine lifecycle tests](../../rust/engine/tests/lifecycle.rs).
+Use [SQL session tests](../../rust/sql/src/session/tests.rs) when a SQL assertion
+requires observing the engine's WAL recycling progress.
 
 ## Origins
 

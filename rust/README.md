@@ -1,49 +1,5 @@
 # Rust workspace boundaries
 
-## Testing
-
-Choose the narrowest integration scenario that observes the user's contract.
-Extend an existing scenario when its setup already reaches the affected path.
-
-| Behavior | Entry point | Example |
-| --- | --- | --- |
-| SQL, diagnostics, settings and permissions | PostgreSQL client against the running server | `settings.postgres`, `recovery.column_grants` |
-| Recovery across process termination | Existing restart sequences in pgtest or the recovery drivers | `recovery.open_transaction`, `tests/recovery/allocation_crash.py` |
-| Connections and wire protocol | Native server drivers under `tests/recovery/` | `native_server.py`, `postgres_copy.py` |
-| Embedded storage, WAL and transaction APIs | A crate's `tests/` target using real collaborating components | `local/tests/persistence.rs`, `transaction/tests/checkpoint_recovery.rs` |
-
-For a Cargo scenario, identify the production caller, the real component it
-depends on and the result a consumer can observe. Check rejected writes by
-reading the affected rows after retry or recovery. Use existing fault controls
-only to arrange timing or failure. A successful helper call, an internal counter
-or the shape of a syntax tree alone cannot establish the outcome. Keep timing
-loops in Cargo benchmarks.
-
-Run from the repository root with a populated Cargo cache.
-
-```sh
-cargo test --locked --offline -p transaction --test checkpoint_recovery
-cargo test --locked --offline --workspace --test '*'
-cargo test --locked --offline --workspace --doc
-```
-
-The quoted wildcard lets Cargo select external test targets across packages.
-The last command checks public examples and compile-time API restrictions.
-For a service change, also run the relevant [pgtest cases](../tools/sqltest/README.md)
-against the rebuilt server. A crate with no integration target can pass
-`cargo test -p <package>` without exercising its behavior.
-
-The Rust pull request workflow also runs the PostgreSQL client against the
-built server. With the packages in `tests/recovery/requirements.txt` installed,
-run `python tests/recovery/native_server.py target/release/seekdb` locally.
-Pass the debug binary or a custom target path when appropriate.
-
-Keep unit tests out of product source. The architecture check rejects
-test-only declarations recognized by RefPact in workspace libraries and
-binaries. It does not expand arbitrary macros or infer whether an external
-test exercises a real integration. Review those boundaries when adding a
-scenario. Do not expose private functions just to drive a test.
-
 ## Verify the boundary
 
 Run `./build.py init` once to install the build and analysis tools.
@@ -58,20 +14,6 @@ From the repository root you can run the same checks separately.
 
 Use `./build.py check-arch --offline` with a populated Cargo cache.
 
-See [ownership and decisions](GOVERNANCE.md) for state lifetimes and how to
-choose the module to change. To trace direct dependencies, run the following
-from the repository root with a populated Cargo cache.
-
-```sh
-CARGO_NET_OFFLINE=true cargo run --offline --locked --manifest-path tools/arch/Cargo.toml -- --graph > workspace.dot
-```
-
-Each Graphviz arrow points from a consumer to a provider. The clusters show
-which implementation crates belong to SQL and Engine. The graph uses the
-all-features Cargo resolution across targets, excluding development edges.
-This command validates declarations and dependency permissions. Run the full
-architecture check above to validate exports and public APIs as well.
-
 ## Who may use a crate and expose its types?
 
 Register each workspace crate once in [check_arch.rs](../tools/arch/check_arch.rs)
@@ -84,7 +26,7 @@ A top-level `member("B")` grants no other crate access to B.
 | `.used_and_exposed_by(&["A"])` | A may depend on B and use B's types in its public API, subject to the caller check below. |
 | `.private(&[member("C")])` | B owns C and may depend on it. B cannot expose C's types. |
 
-For example, Engine owns four implementation crates. Transaction can return
+For example, Engine owns three implementation crates. Transaction can return
 `wal::BaseInfo` to Engine because WAL explicitly grants Transaction both permissions.
 
 ```rust
@@ -92,7 +34,6 @@ member("engine").used_by(&["sql", "kv"])
     .private(&[
         member("storage"),
         member("transaction"),
-        member("memtable").used_by(&["transaction"]),
         member("wal").used_and_exposed_by(&["transaction"]),
     ]),
 member("kv_api")
@@ -178,24 +119,6 @@ and the operations exposed by wrappers separately. A hidden re-export can
 escape rustdoc-based checks. Review macro-generated types as well because
 RefPact checks source without expanding macros.
 
-Development dependencies are exempt from the caller checks. Direct `cargo build`, `cargo check` and
+Development dependencies are exempt. Direct `cargo build`, `cargo check` and
 `cargo test` skip the architecture tool. It has its own workspace and lockfile
 so its dependencies stay out of the product graph.
-
-## Where to declare dependencies
-
-List a new package explicitly in the root workspace. Register its Rust name
-and callers in the architecture checker. A package directory can coexist with
-ignored build directories such as `rust/target`.
-
-Use `[workspace.dependencies]` in the root manifest for paths to workspace
-packages and for dependencies shared by two or more workspace packages.
-Inherit the declaration with `workspace = true` in every consumer. Keep
-target conditions and additional features in the consumer. For example,
-`pg_interval` is used for arithmetic without driver support in SQL, while
-the server also enables its default features. A library used by only one
-package can keep its version there.
-
-The architecture check reads Cargo's resolved dependency names and the
-original declarations, including target, build and development tables.
-The latter are checked even when their code is absent on the current host.

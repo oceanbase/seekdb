@@ -82,7 +82,7 @@
 ## Testing
 
 - Do not add unit tests, including in Rust production crates, C++ code or CXX bridges.
-- Extend an existing integration scenario through a production entry point. For Rust, follow the [test selection guide](rust/README.md#testing). Use SQL, protocol and recovery suites for observable server behavior. Exercise independently consumed components together through their public APIs in Cargo integration targets.
+- Extend an existing integration scenario through a production entry point. Use SQL, protocol and recovery suites for observable server behavior. Exercise independently consumed components together through their public APIs in Cargo integration targets.
 - Keep private modules private. Do not add test-only production interfaces, mocks, or single-function tests under an integration path. Retain real server, storage and recovery checks when changing test structure.
 - Use the established integration suites, mysqltest cases or actual execution for other components.
 - Keep test-only and benchmark-only files out of `tools/`.
