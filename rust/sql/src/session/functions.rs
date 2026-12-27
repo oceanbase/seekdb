@@ -355,8 +355,18 @@ impl<'a> Calls<'a> {
         &self,
         run: impl FnOnce(physical_expr::EvalContext<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
+        self.evaluate_in(self.context(), run)
+    }
+
+    // Full queries and bound scalar programs use different controls but
+    // report notices and service errors through the same call boundary.
+    pub(super) fn evaluate_in<T>(
+        &self,
+        context: EvalContext<'_>,
+        run: impl FnOnce(EvalContext<'_>) -> error::Result<T>,
+    ) -> error::Result<T> {
         let notice = |message| self.session.function_notice(message);
-        run(EvalContext { notice: Some(&notice), ..self.context() })
+        run(EvalContext { notice: Some(&notice), ..context })
             .map_err(|error| self.execution_error(error))
     }
 

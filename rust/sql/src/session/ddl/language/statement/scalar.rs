@@ -257,13 +257,11 @@ impl Statement<'_, '_, '_> {
         host.invalidate_expressions();
         let control = host.run.control;
         let execution = control.execution();
-        let notice = |message| host.session.function_notice(message);
         let context = physical_expr::EvalContext {
-            notice: Some(&notice),
             interrupt_poll: control.frontend_poll(host.interrupt_poll),
             ..calls.value_context(&execution)
         };
-        let value = run(&context).map_err(|e| calls.execution_error(e.into()));
+        let value = calls.evaluate_in(context, |eval| Ok(run(&eval)?));
         if value.is_ok() {
             spi.publish(host.pending.borrow_mut().as_deref_mut());
         } else {
