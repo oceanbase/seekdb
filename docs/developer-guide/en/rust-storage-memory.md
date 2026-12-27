@@ -45,6 +45,9 @@ There is no periodic sampler or new server setting.
 
 ## What the numbers leave out
 
+The [MemTable memory measurements](rust-memtable-memory.md) break down the
+row estimate, live allocation sizes and RSS before and after flush.
+
 The estimates exclude WAL queues, pending commit state, serializable history,
 view metadata, temporary reads, allocator overhead and other process memory.
 The [maintenance](../../../rust/engine/src/maintenance.rs) watermark paces
