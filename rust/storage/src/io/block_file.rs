@@ -147,10 +147,9 @@ struct State {
 }
 
 struct Inner {
-    direct_io: bool,
     span_cache: super::span_cache::SpanCache,
     index_bytes: std::sync::atomic::AtomicUsize,
-    file: Arc<ExclusiveFile>,
+    file: file_io::PositionedFile,
     path: PathBuf,
     block_size: u64,
     state: Mutex<State>,
@@ -473,10 +472,9 @@ impl UnmarkedBlockFile {
         match initialized {
             Ok(state) => Ok(Self {
                 inner: Arc::new(Inner {
-                    direct_io: config.direct_io,
                     index_bytes: Default::default(),
                     span_cache: Default::default(),
-                    file: Arc::new(file),
+                    file: file_io::PositionedFile::new(file, config.direct_io),
                     path: path.to_owned(),
                     block_size: config.block_size,
                     state: Mutex::new(state),
@@ -1253,7 +1251,7 @@ impl BlockRegion {
     /// Buffered reads can address individual bytes. Direct reads require aligned
     /// offsets, lengths and destination buffers.
     pub(crate) fn read_alignment(&self) -> usize {
-        if self.lease.inner.direct_io { HEADER_PAGE_SIZE } else { 1 }
+        if self.lease.inner.file.direct_io() { HEADER_PAGE_SIZE } else { 1 }
     }
 
     pub(crate) fn span_cache(&self) -> &super::span_cache::SpanCache {
@@ -1265,7 +1263,7 @@ impl BlockRegion {
     }
 
     pub(crate) fn file_region(&self) -> (Arc<ExclusiveFile>, u64, u64) {
-        (Arc::clone(&self.lease.inner.file), self.start, self.length)
+        (Arc::clone(self.lease.inner.file.owner()), self.start, self.length)
     }
 
     /// Narrows this region without acquiring another physical block lease.
@@ -1308,7 +1306,7 @@ impl BlockRegion {
     pub fn read_at(&self, bytes: &mut [u8], offset: u64) -> Transfer {
         match self.offset(offset, bytes.len()) {
             Ok(offset) => {
-                let transfer = file_io::read_up_to_at(self.lease.inner.file.as_file(), bytes, offset);
+                let transfer = self.lease.inner.file.read_up_to_at(bytes, offset);
                 if transfer.bytes != 0 {
                     let pages = ((offset % 8192) + transfer.bytes as u64).div_ceil(8192);
                     BLOCK_READS.with(|n| n.set(n.get().wrapping_add(pages)));
