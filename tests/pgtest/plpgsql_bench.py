@@ -41,6 +41,15 @@ ROW_FUNCTIONS = {
     "rowif": ("int", "BEGIN IF v>0 THEN RETURN v+1; END IF; RETURN 0; END"),
 }
 
+# Hold the arithmetic and loop bounds fixed while varying the call site.
+# Keep nested calls out of the pure-expression sweep.
+NESTED_STEPS = {
+    "plain": "s := s + (i+1);",
+    "nested": "s := s + {prefix}_inc(i);",
+    "local": "s := s + {prefix}_rowlocal(i);",
+    "double": "s := s + {prefix}_inc(i) + {prefix}_inc(i);",
+}
+
 # Keep the six primary cases at the same scale as the executor baseline.
 CORE_CASES = [
     ("sum", 100000), ("scalar", 1000000), ("multiply", 100000), ("branch", 40000),
@@ -72,12 +81,6 @@ PREPARE {prefix}_scan(int) AS
           RETURN s;
         END $$;""")
     run(f"""
-CREATE FUNCTION {prefix}_nested(n int) RETURNS bigint LANGUAGE plpgsql AS $$
-DECLARE s bigint := 0;
-BEGIN
-    FOR i IN 1..n LOOP s := s + {prefix}_inc(i); END LOOP;
-    RETURN s;
-END $$;
 CREATE FUNCTION {prefix}_recover(n int) RETURNS bigint LANGUAGE plpgsql AS $$
 DECLARE s bigint := 0;
 BEGIN
@@ -95,7 +98,7 @@ END $$;
 
 def cleanup_executor(run, prefix):
     run(f"DEALLOCATE {prefix}_scan;")
-    for name in ("point", "nonkey", "nested", "recover"):
+    for name in ("point", "nonkey", "recover"):
         run(f"DROP FUNCTION {prefix}_{name}(int);")
     run(f"DROP TABLE {prefix}_input;")
 
@@ -147,8 +150,8 @@ CREATE FUNCTION {prefix}_inc(v int) RETURNS int LANGUAGE plpgsql AS $$
 BEGIN RETURN v+1; END $$;
 """)
     for name in functions:
-        if name in LOOPS:
-            step, _ = LOOPS[name]
+        if name in LOOPS or name in NESTED_STEPS:
+            step = LOOPS[name][0] if name in LOOPS else NESTED_STEPS[name].format(prefix=prefix)
             run(f"""CREATE FUNCTION {prefix}_{name}(n int) RETURNS bigint LANGUAGE plpgsql AS $$
                 DECLARE s bigint := 0;
                 BEGIN FOR i IN 1..n LOOP {step} END LOOP; RETURN s; END $$;""")
@@ -182,12 +185,17 @@ def measure(run, prefix, case):
     elif kind == "scan":
         sql = f"EXECUTE {prefix}_scan({n // 2});"
         expected = input_sum(n // 2 + 1, n)
-    elif kind in ("point", "nonkey", "nested", "recover"):
+    elif kind in NESTED_STEPS:
+        sql = f"SELECT {prefix}_{kind}({n});"
+        expected = n * (n + 3) // 2
+        if kind == "double":
+            expected *= 2
+    elif kind in ("point", "nonkey", "recover"):
         sql = f"SELECT {prefix}_{kind}({n});"
         if kind in ("point", "nonkey"):
             expected = input_sum(1, n)
         else:
-            expected = n * (n + (3 if kind == "nested" else 1)) // 2
+            expected = n * (n + 1) // 2
     else:
         name = "inc" if kind == "row" else kind
         expr = "i+1" if kind == "sql" else f"{prefix}_{name}(i)"
@@ -210,7 +218,10 @@ def measure(run, prefix, case):
 @contextmanager
 def fixtures(clients, cases):
     prefix = "plbench_" + secrets.token_hex(5)
-    functions = sorted({name for name, _ in cases if name in LOOPS or name in ROW_FUNCTIONS})
+    names = {name for name, _ in cases}
+    if "local" in names:
+        names.add("rowlocal")
+    functions = sorted(names & (LOOPS.keys() | ROW_FUNCTIONS.keys() | NESTED_STEPS.keys()))
     with ExitStack() as stack:
         for run in clients.values():
             prepare(run, prefix, functions)
@@ -272,6 +283,8 @@ def report(samples, reference, rounds):
 def hot_cases(args, parser):
     if args.profile == "core":
         return [("sum", 0), *CORE_CASES]
+    if args.profile == "nested":
+        return [(kind, size) for kind in ("row", *NESTED_STEPS) for size in (0, 1, 10, 100, 1000)]
     if args.profile == "scale":
         # Run complete statements at several sizes. Zero rows do not
         # invoke the scalar function, so include one row separately.
@@ -306,8 +319,8 @@ if __name__ == "__main__":
     parser.add_argument("services", nargs="+")
     parser.add_argument("--rounds", type=int, default=11)
     parser.add_argument("--seed", type=int, default=703)
-    parser.add_argument("--profile", choices=("core", "first", "scale"),
-                        help="compare hot execution, first and second use, or different input sizes")
+    parser.add_argument("--profile", choices=("core", "first", "scale", "nested"),
+                        help="compare hot execution, first and second use, input sizes, or nested function calls")
     parser.add_argument("--loops", type=int, nargs="+")
     parser.add_argument("--controls", action="store_true", help="include copy, row calls and plain SQL")
     parser.add_argument("--executor", action="store_true", help="include common SQL and PL cases, table reads and recovery")
