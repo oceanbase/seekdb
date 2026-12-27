@@ -295,13 +295,32 @@ fn eviction_skips_only_fully_superseded_roots_and_reads_still_require_coverage()
     let old = root(commit(tablet, b"a"));
     let current = root(commit(tablet, b"b"));
     let evict = |proof| engine.evict_installed_tablet_rows(proof, NonZeroUsize::MAX);
+    // The pinned base supplies a. A newer root must not evict b between
+    // pages, even though it could serve both keys to a new reader.
+    let snapshot = engine.snapshot(None).unwrap();
+    let lease = snapshot.pin_physical(tablet, Some(old)).unwrap();
+    let range = || transaction::ScanRange {
+        lower: std::ops::Bound::Unbounded,
+        upper: std::ops::Bound::Unbounded,
+        reverse: false,
+        limit: 1,
+    };
+    assert_eq!(lease.scan_key_changes(range()).unwrap(), [(b"b".to_vec(), true)]);
+    assert_eq!(evict(current), Ok((0, false)));
+    assert_eq!(lease.bounded_uncovered_rows(range(), 10).unwrap(), (1, true));
+    let changes = lease.scan_point_changes(range()).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].0, b"b");
+    assert_eq!(changes[0].1.value.as_deref(), Some(b"v".as_slice()));
+    assert_eq!(lease.scan_changes(range()).unwrap()[0].key, b"b");
+    drop(lease);
     assert_eq!(evict(current), Ok((2, false)));
     assert_eq!(evict(old), Ok((0, false)));
+    assert_eq!(engine.reader().read_batch(&snapshot, tablet, &[b"b"]), Err(Error::PhysicalMergeRequired));
 
     // An earlier cutoff alone does not imply that the entire range is covered.
     let overlapping = TabletPublication { from_exclusive: 0, ..old };
     assert_eq!(evict(overlapping), Err(Error::PhysicalMergeRequired));
-    let snapshot = engine.snapshot(None).unwrap();
     assert!(matches!(
         snapshot.pin_physical(tablet, Some(old)),
         Err(Error::PhysicalMergeRequired)
