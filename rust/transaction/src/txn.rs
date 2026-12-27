@@ -1728,7 +1728,6 @@ struct LiveState {
     row_locks: RowLocks,
     locks_by_transaction: BTreeMap<TxId, Vec<RowLockKey>>,
     schema_locks: BTreeMap<TxId, BTreeMap<SchemaResource, SchemaLockMode>>,
-    buffered_redo_bytes: AtomicUsize,
     committed_dml_stats: BTreeMap<TabletId, DmlCounts>,
     tablet_write_reservations: BTreeMap<TabletId, TabletWriteReservation>,
     object_lock_transactions: BTreeSet<TxId>,
@@ -1791,7 +1790,6 @@ impl State {
         let buffer = writer.buffered_redo.take().unwrap();
         let redo = buffer.lock().unwrap();
         debug_assert_eq!(applied.len(), redo.records);
-        self.live.buffered_redo_bytes.fetch_sub(redo.capacity(), Ordering::Relaxed);
         self.confirm_redo(id, through, redo.iter().map(|(tablet, _)| tablet), applied);
     }
 
@@ -2805,9 +2803,6 @@ fn release_decision_resources(
         }
         *workspace.read.lock().unwrap() = TransactionReadState::default();
         let writer = workspace.writer.get_mut().unwrap();
-        if let Some(redo) = writer.buffered_redo.as_ref() {
-            state.live.buffered_redo_bytes.fetch_sub(redo.lock().unwrap().capacity(), Ordering::Relaxed);
-        }
         if matches!(outcome, Outcome::Committed { .. }) {
             for delta in &writer.dml_stats {
                 if !entry.is_undone(delta.first) {
@@ -3075,6 +3070,7 @@ pub struct Engine {
     wal: Stream,
     append_lifetime: Arc<RwLock<()>>,
     redo_buffer_budget: AtomicUsize,
+    buffered_redo_bytes: Arc<AtomicUsize>,
     pressure: ResidentPressure,
     reserve_ids: Mutex<()>,
     checkpoint_generation: AtomicU64,
@@ -3696,6 +3692,7 @@ impl Engine {
             wal,
             append_lifetime: Arc::default(),
             redo_buffer_budget: AtomicUsize::new(MAX_REDO_BUFFER_BUDGET),
+            buffered_redo_bytes: Arc::default(),
             reserve_ids: Mutex::new(()),
             checkpoint_generation: AtomicU64::new(0),
             deadlines,
@@ -4489,9 +4486,8 @@ impl Engine {
             && payload.len() <= self.wal.max_log_body_size();
         let reuse_buffer = match buffered {
             Some(redo) if can_buffer && {
-                let state = self.reader.state.read().unwrap();
                 let budget = self.redo_buffer_budget.load(Ordering::Relaxed);
-                redo.lock().unwrap().reserve(&payload, &state.live.buffered_redo_bytes, budget)
+                redo.lock().unwrap().reserve(&payload, budget)
             } => true,
             Some(_) if async_redo => {
                 self.spill_buffered_redo(tx.id)?;
@@ -4624,11 +4620,11 @@ impl Engine {
             // the tablet first so DDL observes the writer throughout staging.
             let budget = self.redo_buffer_budget.load(Ordering::Relaxed);
             let new_buffer = if can_buffer && !reuse_buffer {
-                log::RedoBuffer::prepare_first(&mut payload, &state.live.buffered_redo_bytes, budget)
+                log::RedoBuffer::prepare_first(&mut payload, &self.buffered_redo_bytes, budget)
             } else {
                 None
             };
-            let allocated = new_buffer.as_ref().map_or(0, log::RedoBuffer::capacity);
+            let first_record = new_buffer.is_some();
             if let Some(buffer) = new_buffer {
                 writer.buffered_redo = Some(Arc::new(Mutex::new(buffer)));
             }
@@ -4647,7 +4643,7 @@ impl Engine {
             if let (Some(redo), Ok(count)) = (&buffered, &stage) {
                 if !self.reader.fenced.load(Ordering::Acquire) {
                     let mut redo = redo.lock().unwrap();
-                    if allocated != 0 {
+                    if first_record {
                         redo.publish_first();
                     } else {
                         redo.push(&payload);
@@ -4685,12 +4681,10 @@ impl Engine {
                     if buffered.is_some() && dml_counts != DmlCounts::default() {
                         writer.dml_stats.pop();
                     }
-                    if allocated != 0 {
+                    if first_record {
                         writer.buffered_redo.take();
-
                     }
                     if let Some(old) = previous { writer.tablets.insert(tablet, old); } else { writer.tablets.remove(&tablet); }
-                    state.live.buffered_redo_bytes.fetch_sub(allocated, Ordering::Relaxed);
                     if installed {
                         state.live.lock_waits.notify_release(tx.id);
                     } else {

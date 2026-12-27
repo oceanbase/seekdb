@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
 
 use wal::MAX_LOG_BODY_SIZE;
 
@@ -392,11 +392,19 @@ const REDO_ROWS_OFFSET: usize = REDO_ROW_COUNT_OFFSET + size_of::<u32>();
 /// A transaction's ordered redo records share one allocation. The length
 /// prefixes are private to this buffer. Each WAL record retains its own
 /// tablet, part and row sequences for independent replay and change delivery.
-#[derive(Default)]
 pub(crate) struct RedoBuffer {
+    used: Arc<AtomicUsize>,
     bytes: Vec<u8>,
     last: usize,
     pub records: usize,
+}
+
+// The charge follows the allocation through staging, spill and rollback.
+// The last holder releases it even when a write exits before publication.
+impl Drop for RedoBuffer {
+    fn drop(&mut self) {
+        self.used.fetch_sub(self.bytes.capacity(), Ordering::Relaxed);
+    }
 }
 
 impl RedoBuffer {
@@ -411,7 +419,7 @@ impl RedoBuffer {
 
     /// Adopt the encoded first record. The owning transaction publishes it
     /// after staging the rows, or releases the entire charge on failure.
-    pub fn prepare_first(record: &mut Vec<u8>, used: &AtomicUsize, limit: usize) -> Option<Self> {
+    pub fn prepare_first(record: &mut Vec<u8>, used: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
         if !Self::fits_empty(record) { return None; }
         let target = (record.len() + Self::PREFIX).next_power_of_two();
         if record.try_reserve_exact(target - record.len()).is_err() {
@@ -426,16 +434,12 @@ impl RedoBuffer {
         bytes.extend_from_slice(&[0; Self::PREFIX]);
         bytes.copy_within(..len, Self::PREFIX);
         bytes[..Self::PREFIX].copy_from_slice(&(len as u16).to_le_bytes());
-        Some(Self { bytes, last: 0, records: 0 })
+        Some(Self { used: Arc::clone(used), bytes, last: 0, records: 0 })
     }
 
     pub fn publish_first(&mut self) {
         debug_assert_eq!(self.records, 0);
         self.records = 1;
-    }
-
-    pub fn capacity(&self) -> usize {
-        self.bytes.capacity()
     }
 
     fn joins_last(&self, record: &[u8]) -> bool {
@@ -458,21 +462,21 @@ impl RedoBuffer {
 
     /// Charge only resident capacity. Grow geometrically on subsequent writes.
     /// A rejected growth leaves the buffered records and their charge intact.
-    pub fn reserve(&mut self, record: &[u8], used: &AtomicUsize, limit: usize) -> bool {
+    pub fn reserve(&mut self, record: &[u8], limit: usize) -> bool {
         let Some(required) = self.required(record) else { return false };
-        if required <= self.capacity() {
+        if required <= self.bytes.capacity() {
             return true;
         }
         let target = required.next_power_of_two();
-        if target - self.capacity() > limit.saturating_sub(used.load(Ordering::Relaxed)) {
+        if target - self.bytes.capacity() > limit.saturating_sub(self.used.load(Ordering::Relaxed)) {
             return false;
         }
         let mut bytes = Vec::new();
         if bytes.try_reserve_exact(target).is_err() {
             return false;
         }
-        let increase = bytes.capacity() - self.capacity();
-        if used.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        let increase = bytes.capacity() - self.bytes.capacity();
+        if self.used.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
             current.checked_add(increase).filter(|&size| size <= limit)
         }).is_err() {
             return false;
@@ -483,7 +487,7 @@ impl RedoBuffer {
     }
 
     pub fn push(&mut self, record: &[u8]) {
-        debug_assert!(self.required(record).is_some_and(|size| size <= self.capacity()));
+        debug_assert!(self.required(record).is_some_and(|size| size <= self.bytes.capacity()));
         if self.joins_last(record) {
             let pos = self.last + Self::PREFIX + REDO_ROW_COUNT_OFFSET;
             let count = u32::from_le_bytes(self.bytes[pos..pos + 4].try_into().unwrap())
@@ -862,5 +866,37 @@ impl<'a> Decoder<'a> {
 
     pub(crate) fn u64(&mut self) -> Result<u64> {
         Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redo_growth_and_drop_share_one_budget_without_losing_records() {
+        let used = Arc::new(AtomicUsize::new(0));
+        let record = |n, value: &[u8]| {
+            encode(MAX_LOG_BODY_SIZE, TxId(1), n, Event::Redo {
+                tablet: TabletId(n), first: n, rows: &[Mutation::put(b"k", value)],
+            }).unwrap()
+        };
+        let small = record(1, b"v");
+        let large = record(2, &[42; 512]);
+        let mut buffer = RedoBuffer::prepare_first(&mut small.clone(), &used, 1024).unwrap();
+        buffer.publish_first();
+        assert!(!buffer.reserve(&large, 512));
+        assert_eq!(buffer.iter().collect::<Vec<_>>(), [(TabletId(1), small.as_slice())]);
+        assert!(buffer.reserve(&large, 1024));
+        buffer.push(&large);
+        assert_eq!(buffer.iter().collect::<Vec<_>>(), [
+            (TabletId(1), small.as_slice()), (TabletId(2), large.as_slice()),
+        ]);
+        assert!(RedoBuffer::prepare_first(&mut small.clone(), &used, 1024).is_none());
+        drop(buffer);
+        // Abandon an unpublished reservation, as on a failed row admission.
+        let pending = RedoBuffer::prepare_first(&mut large.clone(), &used, 1024).unwrap();
+        drop(pending);
+        assert!(RedoBuffer::prepare_first(&mut large.clone(), &used, 1024).is_some());
     }
 }

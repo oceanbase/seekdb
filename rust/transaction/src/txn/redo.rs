@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::{atomic::Ordering, mpsc::{self, Receiver, SyncSender}};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use wal::{DurableApply, TrackedAppend, TrackedAppendBatch};
 
 use super::{CommitPublisher, Engine, Error, Reader, Result, State, TabletId, TxId};
@@ -75,7 +75,6 @@ impl Engine {
             let entry = state.transactions.get_mut(&id).unwrap();
             let buffer = entry.workspace_mut().writer.get_mut().unwrap().buffered_redo.take().unwrap();
             let redo = buffer.lock().unwrap();
-            state.live.buffered_redo_bytes.fetch_sub(redo.capacity(), Ordering::Relaxed);
             let tablets = redo.iter().map(|(tablet, _)| tablet).collect();
             RedoSpill::prepare(&mut state, id, tablets, ticket)
         };
