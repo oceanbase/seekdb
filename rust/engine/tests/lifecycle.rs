@@ -853,7 +853,7 @@ fn scan_interleaves_memory_pages_with_disk_rows_and_keeps_saved_rows() {
                 (recent, b"recent".as_slice())
             };
             assert_eq!(key, keys[i]);
-            assert_eq!(version, transaction::VisibleVersion::Committed { version: v });
+            assert_eq!(version, engine::ScanVersion::Committed { version: v });
             assert_eq!(value, bytes);
         };
         let saved = scan.next().unwrap().unwrap();
@@ -922,7 +922,7 @@ fn visiting_rows_respects_snapshot_order_limits_and_consumer_errors() {
                         };
                         assert_eq!(key, keys[i]);
                         assert_eq!(value, bytes);
-                        assert_eq!(version, transaction::VisibleVersion::Committed { version: v });
+                        assert_eq!(version, engine::ScanVersion::Committed { version: v });
                     };
                     let mut seen = 0;
                     read.scan(range(limit)).unwrap().try_for_each_row(|key, version, value| {
@@ -3137,10 +3137,12 @@ fn repeated_scans_keep_retirement_relative_to_the_pinned_snapshot() {
 
 #[test]
 fn physical_scans_respect_snapshot_coverage_and_transaction_lifetime() {
+    use engine::ScanVersion::{Committed, OwnWrite};
+
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
     let id = create(&db);
-    put(&db, id, b"base");
+    let base = Committed { version: put(&db, id, b"base") };
     flush(&db, id);
     let old = db.snapshot(None).unwrap();
     let range = || ScanRange {
@@ -3149,15 +3151,16 @@ fn physical_scans_respect_snapshot_coverage_and_transaction_lifetime() {
         reverse: false,
         limit: 2,
     };
-    let check = |snapshot: &Snapshot, expected: &[u8]| {
+    let check = |snapshot: &Snapshot, expected: &[u8], expected_version| {
         let mut rows = db.read(id, snapshot, None).unwrap().scan(range()).unwrap();
-        assert_eq!(rows.next_with(|key, _, value| {
+        assert_eq!(rows.next_with(|key, version, value| {
+            assert_eq!(version, expected_version);
             assert_eq!(key, b"k");
             assert_eq!(value, expected);
         }).unwrap(), Some(()));
         assert!(rows.next().is_none());
     };
-    check(&old, b"base");
+    check(&old, b"base", base);
     let mut invalid = db.read(id, &old, None).unwrap()
         .scan(ScanRange { lower: Bound::Included(b"z"), ..range() }).unwrap();
     assert!(invalid.next().unwrap().is_err());
@@ -3166,17 +3169,17 @@ fn physical_scans_respect_snapshot_coverage_and_transaction_lifetime() {
     let tx = begin(&db);
     db.write(&tx, id, Mutation::put(b"k", b"mine")).unwrap();
     let own = db.snapshot(Some(&tx)).unwrap();
-    check(&own, b"mine");
-    check(&old, b"base");
+    check(&own, b"mine", OwnWrite);
+    check(&old, b"base", base);
     let reader = db.read(id, &own, None).unwrap();
     let mut pending = reader.scan(range()).unwrap();
-    db.commit(&tx).unwrap();
+    let committed = Committed { version: db.commit(&tx).unwrap() };
     assert!(reader.scan(range()).is_err());
     assert!(pending.next().unwrap().is_err());
-    check(&db.snapshot(None).unwrap(), b"mine");
+    check(&db.snapshot(None).unwrap(), b"mine", committed);
     flush(&db, id);
-    check(&old, b"base");
-    check(&db.snapshot(None).unwrap(), b"mine");
+    check(&old, b"base", base);
+    check(&db.snapshot(None).unwrap(), b"mine", committed);
 }
 
 #[test]

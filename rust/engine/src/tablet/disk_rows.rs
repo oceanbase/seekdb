@@ -17,7 +17,7 @@ use std::{collections::BTreeMap, iter::Peekable, ops::{Bound, RangeBounds}};
 use std::sync::Arc;
 use transaction::{FrozenRowVersion, Outcome, TxId, VisibleVersion};
 
-use super::{PinnedTable, Error, PhysicalRow, ReadPin, TabletView};
+use super::{PinnedTable, Error, PhysicalRow, ReadPin, ScanVersion, TabletView};
 
 // A scan already owns the whole generation. Share that read's pin across
 // its streams instead of updating each SSTable's global reference count.
@@ -168,7 +168,7 @@ impl CommittedRows {
     pub(super) fn visit<E: From<Error>>(
         &mut self,
         mut limit: usize,
-        visit: &mut impl FnMut(&[u8], VisibleVersion, &[u8]) -> Result<(), E>,
+        visit: &mut impl FnMut(&[u8], ScanVersion, &[u8]) -> Result<(), E>,
     ) -> Result<(), E> {
         let single = self.streams.len() == 1;
         while limit != 0 {
@@ -176,7 +176,7 @@ impl CommittedRows {
             while let Some(item) = batch.next_with(|key, version, value| {
                 if let Some(value) = value {
                     limit -= 1;
-                    visit(key, VisibleVersion::Committed { version }, value)?;
+                    visit(key, ScanVersion::Committed { version }, value)?;
                 }
                 Ok::<_, E>(())
             }) {

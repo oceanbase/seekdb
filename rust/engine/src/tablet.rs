@@ -667,6 +667,24 @@ impl Iterator for KeyScan {
     fn next(&mut self) -> Option<Self::Item> { self.0.next_key() }
 }
 
+/// Visibility of a row returned to a scan callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanVersion {
+    /// Written by the transaction that owns the snapshot.
+    OwnWrite,
+    /// Visible at the indicated commit version.
+    Committed { version: u64 },
+}
+
+impl ScanVersion {
+    fn from_visible(version: VisibleVersion) -> Self {
+        match version {
+            VisibleVersion::OwnWrite => Self::OwnWrite,
+            VisibleVersion::Committed { version } => Self::Committed { version },
+        }
+    }
+}
+
 pub struct TabletScan {
     include_values: bool,
     read: TabletRead,
@@ -782,7 +800,7 @@ impl TabletScan {
     /// only. The first error stops the scan and releases the pinned inputs.
     pub fn try_for_each_row<E: From<Error>>(
         mut self,
-        mut visit: impl FnMut(&[u8], VisibleVersion, &[u8]) -> Result<(), E>,
+        mut visit: impl FnMut(&[u8], ScanVersion, &[u8]) -> Result<(), E>,
     ) -> Result<(), E> {
         if self.done || self.returned == self.limit { return Ok(()); }
         // An uninterrupted batch can be drained without merging each row again.
@@ -806,16 +824,16 @@ impl TabletScan {
     #[inline]
     pub fn next_with<T>(
         &mut self,
-        mut visit: impl FnMut(&[u8], VisibleVersion, &[u8]) -> T,
+        mut visit: impl FnMut(&[u8], ScanVersion, &[u8]) -> T,
     ) -> Result<Option<T>, Error> {
         self.pull(|candidate, read| match candidate {
             ScanCandidate::Batch(mut batch) => batch.next_with(|key, version, value| {
-                value.map(|bytes| visit(key, VisibleVersion::Committed { version }, bytes))
+                value.map(|bytes| visit(key, ScanVersion::Committed { version }, bytes))
             }).unwrap().map_err(Error::sstable),
             ScanCandidate::Resolved(row) => Ok(visible_entry(row)
-                .map(|(key, row)| visit(&key, row.version, &row.value))),
+                .map(|(key, row)| visit(&key, ScanVersion::from_visible(row.version), &row.value))),
             ScanCandidate::Memory(key, change) => {
-                let version = change.version;
+                let version = ScanVersion::from_visible(change.version);
                 Ok(read.change_bytes(&key, change)?.map(|bytes| visit(&key, version, &bytes)))
             }
         })

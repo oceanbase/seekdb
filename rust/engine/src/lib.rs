@@ -49,7 +49,7 @@ mod startup;
 pub use tablet::{
     BlockSampleRange, BlockSampleScan, Error as TabletError, IndexColumn, KeyScan, ManifestError,
     SstableError,
-    ScanScope, TableLayout, TabletRead, TabletScan, VisibleRow, MAX_ROW_BYTES,
+    ScanScope, ScanVersion, TableLayout, TabletRead, TabletScan, VisibleRow, MAX_ROW_BYTES,
 };
 use tablet::TabletStore;
 pub use catalog_storage::METADATA_TABLET;
