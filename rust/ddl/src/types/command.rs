@@ -228,7 +228,9 @@ impl<'sql> TypeCommand<'sql> {
                 }
                 Owner { role, domain } => {
                     let oid = type_oid(resolver, table_name(target)?)?;
-                    ddl.execute(|catalog| Ok(catalog.change_type_owner(oid, domain, role)?))?;
+                    ddl.execute_with_role_dependencies(|catalog| {
+                        Ok(catalog.change_type_owner(oid, domain, role)?)
+                    })?;
                     if domain { "ALTER DOMAIN" } else { "ALTER TYPE" }
                 }
                 Name { change, domain } => {
