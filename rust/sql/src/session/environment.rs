@@ -69,7 +69,6 @@ impl Environment<'_> {
 impl Session {
     pub(super) fn path_for<'a>(&'a self, settings: &'a variables::SessionSettings) -> catalog::SearchPath<'a> {
         catalog::SearchPath::new(settings.search_path(), settings.current_user())
-            .with_row_security(settings.boolean(variables::Key::RowSecurity))
             .with_temporary(self.worker.as_ref().and_then(|w| w.temporary.as_ref()).or(self.temporary.get()))
     }
 

@@ -20,11 +20,20 @@ SELECT current_setting('synchronize_seqscans') AS scans, current_setting('row_se
 CREATE TABLE dump_visible(id int);
 INSERT INTO dump_visible VALUES (1),(2);
 CREATE ROLE dump_reader;
-GRANT SELECT ON dump_visible TO dump_reader;
+GRANT SELECT, UPDATE ON dump_visible TO dump_reader;
 ALTER TABLE dump_visible ENABLE ROW LEVEL SECURITY;
 CREATE POLICY own ON dump_visible FOR SELECT USING (id=1);
 SELECT id FROM dump_visible ORDER BY id;
 SET ROLE dump_reader;
+--error 42501
+UPDATE dump_visible SET id = 3;
+SET row_security = on;
+PREPARE visible AS SELECT id FROM dump_visible ORDER BY id;
+EXECUTE visible;
+SET row_security = off;
+--error 42501
+EXECUTE visible;
+DEALLOCATE visible;
 --error 42501
 SELECT id FROM dump_visible;
 SET row_security = on;

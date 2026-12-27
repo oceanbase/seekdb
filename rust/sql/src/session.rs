@@ -1573,7 +1573,6 @@ impl Session {
                 cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
-                    .with_row_security(self.settings.boolean(Key::RowSecurity))
                     .with_temporary(self.temporary.get()),
                 transaction_micros: Some(self.transaction_timestamp),
                 statement_settings: None,
@@ -1643,7 +1642,6 @@ impl Session {
                 cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
-                    .with_row_security(self.settings.boolean(Key::RowSecurity))
                     .with_temporary(self.temporary.get()),
                 transaction_micros: Some(self.transaction_timestamp),
                 statement_settings: None,

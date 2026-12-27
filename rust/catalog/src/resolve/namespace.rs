@@ -26,17 +26,12 @@ const SYSTEM: &str = "pg_catalog";
 pub struct SearchPath<'a> {
     configured: &'a [String],
     user: &'a str,
-    row_security: bool,
     temporary: Option<&'a TemporaryNamespace>,
 }
 
 impl<'a> SearchPath<'a> {
     pub fn new(configured: &'a [String], user: &'a str) -> Self {
-        Self { configured, user, temporary: None, row_security: true }
-    }
-
-    pub fn with_row_security(self, enabled: bool) -> Self {
-        Self { row_security: enabled, ..self }
+        Self { configured, user, temporary: None }
     }
 
     pub fn with_temporary(self, namespace: Option<&'a TemporaryNamespace>) -> Self {
@@ -477,8 +472,8 @@ impl<'s, 'p> Resolver<'s, 'p> {
 
     /// Attach policies only to this statement's relation, never to a
     /// shared descriptor. RI actions use the owner's unfiltered relation.
-    pub fn secure_rows(self, table: Relation, actor: Option<Oid>) -> Result<Relation> {
-        self.attach_policies(table, actor, "r")
+    pub fn secure_rows(self, table: Relation, actor: Option<Oid>, row_security: bool) -> Result<Relation> {
+        self.attach_policies(table, actor, "r", row_security)
     }
 
     /// A failed dispatch may be several levels below the statement
@@ -509,7 +504,9 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(true)
     }
 
-    pub fn secure_write(self, table: Relation, actor: Option<Oid>, action: sql_types::postgres::acl::Privileges) -> Result<Relation> {
+    pub fn secure_write(
+        self, table: Relation, actor: Option<Oid>, action: sql_types::postgres::acl::Privileges, row_security: bool,
+    ) -> Result<Relation> {
         use sql_types::postgres::acl::Privileges;
         let command = match action {
             Privileges::UPDATE => "w",
@@ -517,13 +514,13 @@ impl<'s, 'p> Resolver<'s, 'p> {
             Privileges::DELETE => "d",
             _ => "*",
         };
-        self.attach_policies(table, actor, command)
+        self.attach_policies(table, actor, command, row_security)
     }
 
-    fn attach_policies(self, mut table: Relation, actor: Option<Oid>, command: &str) -> Result<Relation> {
+    fn attach_policies(self, mut table: Relation, actor: Option<Oid>, command: &str, row_security: bool) -> Result<Relation> {
         let Some(actor) = actor else { return Ok(table) };
         // Off requests a complete result. It never grants permission to bypass RLS.
-        if !self.path.row_security {
+        if !row_security {
             return Err(Error::RowSecurityRequired(table.name.clone()));
         }
         let mut policies = Vec::new();

@@ -322,6 +322,10 @@ impl Access<'_> {
         Ok(())
     }
 
+    fn row_security(&self) -> bool {
+        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::RowSecurity))
+    }
+
     pub(crate) fn actor(&self) -> error::Result<Oid> {
         match self.settings {
             Some((_, settings)) => Ok(Oid(settings.current_role())),
@@ -542,7 +546,8 @@ impl Access<'_> {
                 error.hint = Some("Try the COPY (SELECT ...) TO variant.".into());
                 return Err(error.into());
             }
-            Ok((self.resolver()?.secure_rows(r.open()?, r.policy_actor(self.actor()?, None)?)?, access))
+            let actor = r.policy_actor(self.actor()?, None)?;
+            Ok((self.resolver()?.secure_rows(r.open()?, actor, self.row_security())?, access))
         })
     }
 
@@ -637,7 +642,10 @@ impl Access<'_> {
                 }
             }
             let actor = relation.policy_actor(self.actor()?, None)?;
-            Ok(ModifyTarget::Table(self.resolver()?.secure_write(relation.open_for_write(self.path)?, actor, kind.map(views::privilege).unwrap_or_default())?))
+            let action = kind.map(views::privilege).unwrap_or_default();
+            Ok(ModifyTarget::Table(self.resolver()?.secure_write(
+                relation.open_for_write(self.path)?, actor, action, self.row_security(),
+            )?))
         })?
             .ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
         let table = match table {
@@ -822,7 +830,7 @@ impl ReadCatalog for &Access<'_> {
             _ => Vec::new(),
         };
         let table = source.open(resolver, only, &equal, virtuals)?;
-        let table = resolver.with_search_path(self.path).secure_rows(table, actor)?;
+        let table = resolver.with_search_path(self.path).secure_rows(table, actor, self.row_security())?;
         if table.has_descendants() {
             // An ordinary child can be altered independently of the parent.
             // Lock only descendants actually included in the scan.
