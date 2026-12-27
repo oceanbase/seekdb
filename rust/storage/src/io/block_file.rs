@@ -637,7 +637,20 @@ fn cleanup_creation(
     }
 }
 
+/// Charged index data and cached span payloads, excluding cache bookkeeping.
+pub struct CacheUsage {
+    pub index_bytes: usize,
+    pub span_bytes: Option<usize>,
+}
+
 impl BlockFile {
+    pub fn cache_usage(&self) -> CacheUsage {
+        CacheUsage {
+            index_bytes: self.inner.indexes.bytes(),
+            span_bytes: self.inner.span_cache.try_bytes(),
+        }
+    }
+
     /// In bitmap mode the durable allocator owns installed extents. Opening
     /// a descriptor only acquires read holds and never restarts marking.
     pub fn descriptor_source(&self) -> Result<UnmarkedBlockFile, BlockError> {

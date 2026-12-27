@@ -36,7 +36,7 @@ pub mod tmp_file;
 pub use block_file::{
     thread_block_reads,
     BlockConfig, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion,
-    BlockSnapshot, SpaceBudget, UnmarkedBlockFile,
+    BlockSnapshot, CacheUsage, SpaceBudget, UnmarkedBlockFile,
 };
 pub(crate) use block_object::{CheckedSpan, SpanBatch, SpanReader};
 pub use block_object::{

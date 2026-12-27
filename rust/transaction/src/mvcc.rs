@@ -430,7 +430,7 @@ pub(crate) struct Rows {
     // Each generation still owns its index latch and in-flight write pins.
     tablets: BTreeMap<TabletId, Tablet<VersionChain>>,
     pub(crate) retained_bytes: Arc<AtomicUsize>,
-    point_index_bytes: Arc<AtomicUsize>,
+    pub(crate) point_index_bytes: Arc<AtomicUsize>,
     reclaim_pass: Option<ReclaimPass>,
     committed_reclaim_remaining: BTreeMap<TabletId, ReclaimCursor>,
 }

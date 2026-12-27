@@ -63,6 +63,16 @@ pub(crate) enum Lookup {
 }
 
 impl SpanCache {
+    /// Count payloads without initializing an unused cache or blocking a writer.
+    pub(super) fn try_bytes(&self) -> Option<usize> {
+        let Some(shards) = self.0.get() else { return Some(0) };
+        let mut bytes = 0;
+        for shard in shards {
+            bytes += shard.try_read().ok()?.bytes;
+        }
+        Some(bytes)
+    }
+
     fn shard(&self, span: &VerifiedSpan) -> &RwLock<Shard> {
         let shards = self
             .0
@@ -133,6 +143,21 @@ impl SpanCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_usage_skips_an_incomplete_sample() {
+        let cache = SpanCache::default();
+        assert_eq!(cache.try_bytes(), Some(0));
+        let id = BlockId::new(1, 1).unwrap();
+        let first = VerifiedSpan { offset: 0, length: 64, checksum: 0 };
+        let second = VerifiedSpan { offset: 64, length: 32, checksum: 1 };
+        cache.insert(id, &first, &[17; 64]);
+        cache.insert(id, &second, &[18; 32]);
+        let updating = cache.shard(&second).write().unwrap();
+        assert_eq!(cache.try_bytes(), None);
+        drop(updating);
+        assert_eq!(cache.try_bytes(), Some(96));
+    }
 
     #[test]
     fn concurrent_readers_share_warm_spans_without_bypassing() {

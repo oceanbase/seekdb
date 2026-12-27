@@ -501,6 +501,63 @@ fn random_values(count: usize) -> Vec<[u8; 128]> {
 }
 
 #[test]
+fn memory_usage_tracks_transactions_shared_reads_and_flush() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let initial = db.memory_usage();
+    let tx = begin(&db);
+    db.write(&tx, id, Mutation::insert(b"k", b"uncommitted")).unwrap();
+    let pending = db.memory_usage();
+    assert!(pending.buffered_redo_bytes > initial.buffered_redo_bytes);
+    assert!(pending.row_bytes > initial.row_bytes);
+    db.abort(&tx).unwrap();
+    assert_eq!(db.memory_usage().buffered_redo_bytes, initial.buffered_redo_bytes);
+    assert_eq!(latest(&db, id), None);
+
+    let values = random_values(1024);
+    let tx = begin(&db);
+    for (i, value) in values.iter().enumerate() {
+        db.write(&tx, id, Mutation::insert(&i.to_be_bytes(), value)).unwrap();
+    }
+    db.commit(&tx).unwrap();
+    let committed = db.memory_usage();
+    assert_eq!(committed.buffered_redo_bytes, initial.buffered_redo_bytes);
+    assert!(committed.row_bytes > initial.row_bytes);
+
+    let snapshot = db.snapshot(None).unwrap();
+    let get = |reader: &engine::TabletRead, i: usize| {
+        let row = reader.get_many(&[&i.to_be_bytes()]).unwrap().pop().unwrap().unwrap();
+        assert_eq!(&*row.value, values[i]);
+    };
+    {
+        let first = db.read(id, &snapshot, None).unwrap();
+        let second = db.read(id, &snapshot, None).unwrap();
+        for i in (0..values.len()).cycle().take(4096) {
+            get(&first, i);
+        }
+        let indexed = db.memory_usage();
+        assert!(indexed.point_index_bytes > committed.point_index_bytes);
+        assert_eq!(indexed.row_bytes, committed.row_bytes);
+        assert_eq!(indexed.row_bytes + indexed.point_index_bytes, test_support::resident_bytes(&db));
+        drop(first);
+        get(&second, 0);
+        assert_eq!(db.memory_usage().point_index_bytes, indexed.point_index_bytes);
+    }
+    assert_eq!(db.memory_usage().point_index_bytes, committed.point_index_bytes);
+
+    flush(&db, id);
+    let reader = db.read(id, &snapshot, None).unwrap();
+    for i in (0..values.len()).cycle().take(4096) {
+        get(&reader, i);
+    }
+    let flushed = db.memory_usage();
+    assert!(flushed.row_bytes < committed.row_bytes);
+    assert!(flushed.sstable_index_bytes > committed.sstable_index_bytes);
+    assert!(flushed.span_cache_bytes.unwrap() > committed.span_cache_bytes.unwrap());
+}
+
+#[test]
 fn background_merge_reclaims_dense_history_but_leaves_sparse_updates_alone() {
     for dense in [true, false] {
         let dir = tempdir().unwrap();

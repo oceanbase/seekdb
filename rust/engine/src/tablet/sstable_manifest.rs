@@ -149,6 +149,10 @@ impl Store {
         scan_ids(&snapshot, Key::HistoryCandidate, after, None, limit)
     }
 
+    pub(super) fn cache_usage(&self) -> storage::io::CacheUsage {
+        self.data.cache_usage()
+    }
+
     pub fn data_file(&self) -> Result<&BlockFile> {
         let _state = self.read_state()?;
         Ok(&self.data)

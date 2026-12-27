@@ -3074,6 +3074,7 @@ pub struct Engine {
     append_lifetime: Arc<RwLock<()>>,
     redo_buffer_budget: AtomicUsize,
     buffered_redo_bytes: Arc<AtomicUsize>,
+    point_index_bytes: Arc<AtomicUsize>,
     pressure: ResidentPressure,
     reserve_ids: Mutex<()>,
     checkpoint_generation: AtomicU64,
@@ -3110,10 +3111,26 @@ struct DurableCommit {
     redo: Vec<DurableApply>,
 }
 
+/// Byte estimates from the existing transaction accounts. The row estimate
+/// excludes the point index so callers can report it separately.
+pub struct MemoryUsage {
+    pub row_bytes: usize,
+    pub point_index_bytes: usize,
+    pub buffered_redo_bytes: usize,
+}
+
 impl Engine {
     /// Borrow the read handle shared with this engine's snapshots.
     pub fn reader(&self) -> &Arc<Reader> {
         &self.reader
+    }
+
+    pub fn memory_usage(&self) -> MemoryUsage {
+        MemoryUsage {
+            row_bytes: self.pressure.bytes.load(Ordering::Relaxed),
+            point_index_bytes: self.point_index_bytes.load(Ordering::Relaxed),
+            buffered_redo_bytes: self.buffered_redo_bytes.load(Ordering::Relaxed),
+        }
     }
 
     /// Reclaim unreferenced outcomes and capture an image at the applied WAL cutoff.
@@ -3688,8 +3705,12 @@ impl Engine {
         let (deferred, receiver) = mpsc::sync_channel(1024);
         let (spills, spill_rx) = mpsc::sync_channel(128);
         let deadlines = Arc::new(DeadlineQueue::default());
-        let resident_bytes = reader.state.read().unwrap().rows.retained_bytes.clone();
+        let (resident_bytes, point_index_bytes) = {
+            let state = reader.state.read().unwrap();
+            (state.rows.retained_bytes.clone(), state.rows.point_index_bytes.clone())
+        };
         let engine = Self {
+            point_index_bytes,
             pressure: ResidentPressure {
                 bytes: resident_bytes,
                 threshold: Arc::new(AtomicUsize::new(usize::MAX)),

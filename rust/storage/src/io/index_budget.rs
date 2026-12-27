@@ -56,6 +56,10 @@ impl Drop for IndexCharge {
 }
 
 impl Budget {
+    pub(super) fn bytes(&self) -> usize {
+        self.bytes.load(Ordering::Relaxed)
+    }
+
     pub(super) fn reserve(
         self: &Arc<Self>,
         bytes: usize,

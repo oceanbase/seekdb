@@ -173,6 +173,10 @@ pub(crate) fn layout_key(tablet: TabletId) -> [u8; 5] {
 }
 
 impl TabletStore {
+    pub(super) fn cache_usage(&self) -> storage::io::CacheUsage {
+        self.tables.cache_usage()
+    }
+
     pub(crate) fn read_layout(&self, root: TabletId, tablet: TabletId, snapshot: &transaction::Snapshot)
         -> Result<Option<storage_row::Layout>, Error>
     {
