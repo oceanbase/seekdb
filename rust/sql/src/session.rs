@@ -693,9 +693,8 @@ impl Session {
         }
     }
 
-    /// The idle timer starts only while waiting for the next client message.
+    /// The protocol determines when a transaction block is idle.
     pub fn idle_transaction_deadline(&self) -> Option<Instant> {
-        self.active.as_ref()?;
         Instant::now().checked_add(self.timeout(Key::IdleInTransactionSessionTimeout)?)
     }
 

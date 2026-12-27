@@ -376,6 +376,61 @@ func TestCopyArrayDomain(t *testing.T) {
 	exec("ROLLBACK")
 }
 
+func TestIdleInTransactionTimeout(t *testing.T) {
+	const setup = "SET idle_in_transaction_session_timeout = '300ms'"
+	for _, tc := range []struct{ name, query string }{
+		{"idle", "BEGIN"},
+		{"failed", "BEGIN; SELECT 1/0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, c := connect(t)
+			if _, err := c.Exec(ctx, setup).ReadAll(); err != nil {
+				t.Fatal(err)
+			}
+			_, err := c.Exec(ctx, tc.query).ReadAll()
+			var pg *pgconn.PgError
+			if tc.name == "failed" {
+				if !errors.As(err, &pg) || pg.Code != "22012" || c.TxStatus() != 'E' {
+					t.Fatalf("expected failed transaction, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			_, err = c.ReceiveMessage(ctx)
+			if !errors.As(err, &pg) || pg.Code != "25P03" || pg.Severity != "FATAL" {
+				t.Fatalf("expected idle timeout, got %v", err)
+			}
+		})
+	}
+	t.Run("copy", func(t *testing.T) {
+		ctx, c := connect(t)
+		if _, err := c.Exec(ctx, "CREATE TEMP TABLE slow_copy (id int); "+setup+"; BEGIN").ReadAll(); err != nil {
+			t.Fatal(err)
+		}
+		f := c.Frontend()
+		f.Send(&pgproto3.Query{String: "COPY slow_copy FROM STDIN"})
+		if err := f.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		msg, err := c.ReceiveMessage(ctx)
+		if _, ok := msg.(*pgproto3.CopyInResponse); !ok || err != nil {
+			t.Fatalf("expected COPY input request, got %v %v", msg, err)
+		}
+		time.Sleep(600 * time.Millisecond)
+		f.Send(&pgproto3.CopyData{Data: []byte("1\n")})
+		f.Send(&pgproto3.CopyDone{})
+		if err := f.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		msg, err = c.ReceiveMessage(ctx)
+		if done, ok := msg.(*pgproto3.CommandComplete); !ok || string(done.CommandTag) != "COPY 1" || err != nil {
+			t.Fatalf("expected COPY 1, got %v %v", msg, err)
+		}
+	})
+}
+
 func TestCopyBatch(t *testing.T) {
 	ctx, c := connect(t)
 	if _, err := c.Exec(ctx, "CREATE TEMP TABLE copy_batch (v int)").ReadAll(); err != nil {

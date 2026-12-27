@@ -282,7 +282,16 @@ impl QueryHandler {
                 _ => {
                     let (transaction, idle) = {
                         let session = self.session.lock();
-                        (session.transaction_deadline(), session.idle_transaction_deadline())
+                        // COPY still runs a command. A failed block, on the other
+                        // hand, can outlive its rolled-back engine transaction.
+                        let idle = if matches!(socket.state(), State::ReadyForQuery)
+                            && socket.transaction_status() != TransactionStatus::Idle
+                        {
+                            session.idle_transaction_deadline()
+                        } else {
+                            None
+                        };
+                        (session.transaction_deadline(), idle)
                     };
                     if let Some(end) = transaction.into_iter().chain(idle).min() {
                         let next = timeout_at(Instant::from_std(end), socket.next()).await;
