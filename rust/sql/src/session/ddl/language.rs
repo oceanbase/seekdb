@@ -74,6 +74,16 @@ impl Routine {
     fn scoped(&self) -> bool {
         self.block.definer || !self.block.config.is_empty()
     }
+
+    fn return_error(&self, error: error::Error) -> error::Error {
+        spi::annotate(error, |report| {
+            if let Some(site) = self.handler.return_context(
+                self.signature.to_string(), self.block.source.to_string(),
+            ) {
+                spi::add_context(report, site);
+            }
+        })
+    }
 }
 
 impl StatementRoutines {
@@ -206,13 +216,7 @@ impl Session {
                         ..calls.value_context(&execution)
                     };
                     if let Some(result) = plan.run(args, &context) {
-                        return result.map_err(|e| spi::annotate(calls.execution_error(e.into()), |report| {
-                            if let Some(site) = routine.handler.return_context(
-                                routine.signature.to_string(), routine.block.source.to_string(),
-                            ) {
-                                spi::add_context(report, site);
-                            }
-                        }));
+                        return result.map_err(|e| routine.return_error(calls.execution_error(e.into())));
                     }
                 }
             }
@@ -383,14 +387,9 @@ impl Session {
         // Publish only after the language has finished, including any
         // assignment conversion. Never use the CREATE-time expression as
         // a substitute for a plan bound in the current SQL environment.
-        if services.is_some() && unchanged && settings.borrow().is_none()
-            && matches!(def.body, query::FunctionBody::Expression(_))
-            && def.notices.is_empty() && def.assertions.is_empty()
-        {
+        if services.is_some() && unchanged && settings.borrow().is_none() {
             routine.projection.get_or_init(|| {
-                projection.into_inner()?.bind(
-                    access.snapshot.catalog_generation(), active, &def.args, &def.result,
-                )
+                projection.into_inner()?.bind(def, access.snapshot.catalog_generation(), active)
             });
         }
         if scoped {

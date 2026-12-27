@@ -262,7 +262,7 @@ pub(in crate::session::ddl::language) struct Projection {
 }
 
 pub(in crate::session::ddl::language) struct CapturedProjection {
-    projection: Projection,
+    scalar: std::sync::Weak<SavedScalar>,
     settings: variables::PlanSettings,
     generation: u64,
 }
@@ -273,7 +273,7 @@ impl Scope<'_> {
     fn capture(&self, entry: &Arc<SavedScalar>) {
         if let Some(slot) = self.capture {
             slot.get_or_init(|| CapturedProjection {
-                projection: Projection { scalar: Arc::downgrade(entry) },
+                scalar: Arc::downgrade(entry),
                 settings: self.settings.plan_settings(),
                 generation: self.generation,
             });
@@ -287,25 +287,31 @@ impl CapturedProjection {
     // generation and settings on each subsequent lookup.
     pub(in crate::session::ddl::language) fn bind(
         self,
+        def: &query::SqlFunction,
         generation: Option<u64>,
         settings: &variables::SessionSettings,
-        args: &[SqlType],
-        result: &SqlType,
     ) -> Option<Projection> {
         if generation != Some(self.generation) || !self.settings.matches(settings) {
+            return None;
+        }
+        // Both the language and the stored definition must allow a single
+        // scalar. Only the plan actually used by this call is eligible.
+        if !matches!(def.body, query::FunctionBody::Expression(_))
+            || !def.notices.is_empty() || !def.assertions.is_empty()
+        {
             return None;
         }
         // The language still owns casts, domains and constrained results.
         let plain = |ty: &SqlType| ty.builtin().is_some_and(|oid| !oid.pseudo())
             && ty.typmod() < 0 && !ty.is_domain();
-        let saved = self.projection.scalar.upgrade()?;
+        let saved = self.scalar.upgrade()?;
         let plan = &saved.plan;
-        let matches = plain(result) && args.iter().all(plain)
-            && matches!(&*plan.columns, [(_, ty)] if ty == result)
+        let matches = plain(&def.result) && def.args.iter().all(plain)
+            && matches!(&*plan.columns, [(_, ty)] if ty == &def.result)
             && plan.ids.len() == saved.parameters.len()
             && plan.ids.iter().zip(&saved.parameters).all(|(&index, expected)|
-                args.get(index).is_some_and(|ty| expected.as_ref() == Some(ty)));
-        matches.then_some(self.projection)
+                def.args.get(index).is_some_and(|ty| expected.as_ref() == Some(ty)));
+        matches.then_some(Projection { scalar: self.scalar })
     }
 }
 
