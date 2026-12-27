@@ -86,10 +86,7 @@ impl ::ddl::host::Package for Package<'_> {
         for end in splits.ends {
             let parsed = crate::statement::parse_postgres(
                 &script[start..end],
-                crate::statement::StackBounds {
-                    low: 0,
-                    high: usize::MAX,
-                },
+                bounds(),
                 settings,
             )
             .map_err(|_| sql_error::syntax())?;

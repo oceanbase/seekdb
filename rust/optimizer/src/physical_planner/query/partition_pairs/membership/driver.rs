@@ -20,28 +20,12 @@ use physical_plan::{
     IndexNestedLoopJoin, IndexProbe, Projection, ProjectionItem as Item, SortKey,
 };
 
-fn projection<T, I>(node: &Node<T, I>) -> Option<(&Node<T, I>, &[Item])> {
-    let Node::Projection {
-        input,
-        expressions:
-            Projection::Expressions {
-                items,
-                memo_slots: 0,
-                ..
-            },
-    } = node
-    else {
-        return None;
-    };
-    Some((input, items))
-}
-
 fn scan<T, I>(node: &Node<T, I>) -> Option<&T> {
     let base = match node {
         Node::Filter { input, .. } => input.as_ref(),
         n => n,
     };
-    probe::scan(base)
+    shape::full_scan(base)
 }
 
 struct Driver<'a, T> {
@@ -88,7 +72,7 @@ fn driver<T, I>(node: &Node<T, I>, slot: InputSlot) -> Option<Driver<'_, T>> {
             equivalent: None,
         });
     }
-    let (join, items) = projection(node)?;
+    let (join, items) = shape::projection(node)?;
     let (outer, x, equivalent, condition) = match join {
         Node::Join {
             outer,
@@ -102,7 +86,7 @@ fn driver<T, I>(node: &Node<T, I>, slot: InputSlot) -> Option<Driver<'_, T>> {
             (outer, *x, InputSlot(widths.0 + y.0), condition)
         }
         _ => {
-            let (Node::IndexNestedLoopJoin(j), fields) = projection(join)? else {
+            let (Node::IndexNestedLoopJoin(j), fields) = shape::projection(join)? else {
                 return None;
             };
             let (Item::Compute { .. }, keep) = fields.split_last()? else {
@@ -128,7 +112,7 @@ fn driver<T, I>(node: &Node<T, I>, slot: InputSlot) -> Option<Driver<'_, T>> {
     let Item::Forward(col) = items.get(slot.0)? else {
         return None;
     };
-    let (base, targets) = projection(outer)?;
+    let (base, targets) = shape::projection(outer)?;
     let Item::Compute { expr, .. } = targets.get(x.0)? else {
         return None;
     };
@@ -169,7 +153,7 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
     test: &crate::SubqueryTest,
     spec: &ProjectionSpec<'_>,
 ) -> Result<Option<Node<C::Table, C::Index>>, C::Error> {
-    let Some(left) = probe::scan(outer) else {
+    let Some(left) = shape::full_scan(outer) else {
         return Ok(None);
     };
     let Inner::Query(plan) = &mut inner.source else {

@@ -209,7 +209,7 @@ fn scan<T, I>(root: &mut Node<T, I>) -> Option<&mut Node<T, I>> {
         Node::Projection { input, .. } | Node::Filter { input, .. } | Node::BindOuter { input } => {
             scan(input)
         }
-        n if super::super::retained_group::full_scan(n) => Some(n),
+        n if super::super::shape::full_scan(n).is_some() => Some(n),
         _ => None,
     }
 }

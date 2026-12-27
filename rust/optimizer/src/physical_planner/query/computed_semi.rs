@@ -98,13 +98,7 @@ fn direct_column<T, I>(node: &Node<T, I>, width: usize) -> Option<(&T, usize)> {
     let Node::BindOuter { input } = &**input else {
         return None;
     };
-    let Node::Scan {
-        table,
-        access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    } = &**input
-    else {
-        return None;
-    };
+    let table = super::shape::full_scan(input)?;
     Some((table, slot.0.checked_sub(width)?))
 }
 
@@ -271,9 +265,7 @@ pub(super) fn nested<T, I>(
     let Node::ScalarApply { outer, probes } = input.as_mut() else { return None };
     if !matches!(probes.as_slice(), [ScalarProbe { kind: ProbeKind::Array(_), .. }]) { return None; }
     let Node::BindOuter { input } = outer.as_mut() else { return None };
-    if !matches!(**input, Node::Scan { access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)), .. }) {
-        return None;
-    }
+    super::shape::full_scan(input)?;
     let Node::Scan { table, .. } = std::mem::replace(input.as_mut(), Node::OneRow) else { unreachable!() };
     Some((table, JoinCondition {
         reuse: InnerReuse::Materialize, on_probes: std::mem::take(probes),

@@ -72,13 +72,6 @@ impl ObjectAddress {
     pub(crate) fn parent(self) -> Self {
         Self { sub_id: 0, ..self }
     }
-
-    #[cfg(test)]
-    pub(crate) fn includes(self, other: Self) -> bool {
-        self.class_id == other.class_id
-            && self.object_id == other.object_id
-            && (self.sub_id == 0 || self.sub_id == other.sub_id)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]

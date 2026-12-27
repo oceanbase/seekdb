@@ -16,6 +16,22 @@
 //! distinct layouts. Resolve keys before exchanging the displayed ports.
 use super::*;
 
+// HashPairs describes logical left/right rows. EXPLAIN presents the
+// probe input first, so building the left input reverses the labels.
+fn hash_pair_type(output: physical_plan::JoinOutput, right_preserved: bool, build_left: bool) -> &'static str {
+    use physical_plan::JoinOutput::*;
+    match (output, right_preserved, build_left) {
+        (Matches, false, _) => "Inner",
+        (PreserveLeft { .. }, true, _) => "Full",
+        (PreserveLeft { .. }, false, false) | (Matches, true, true) => "Left",
+        (PreserveLeft { .. }, false, true) | (Matches, true, false) => "Right",
+        (Semi, _, false) => "Semi",
+        (Semi, _, true) => "Right Semi",
+        (Anti, _, false) => "Anti",
+        (Anti, _, true) => "Right Anti",
+    }
+}
+
 // Proofs only survive a projection when the relevant keys are forwarded.
 // A partial match on a composite key does not establish inner uniqueness.
 pub(super) enum Proof {
@@ -654,7 +670,7 @@ impl<'a> Description<'a> {
         } else if matches!(condition.output, JoinOutput::Semi | JoinOutput::Anti) {
             left.slots.truncate(width);
         }
-        let kind = crate::select::hash_pair_type(
+        let kind = hash_pair_type(
             condition.output,
             condition.left_nulls.is_some(),
             build_left || returns_right,

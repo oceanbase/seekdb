@@ -15,10 +15,8 @@
 //! A strict equality to a projected key rejects a whole nullable
 //! dimension. Propagate its fixed value to the other dimension scans,
 //! retaining the correlated projection as the source of the probe key.
-use super::{
-    projected::{scan, split},
-    *,
-};
+use super::projected::split;
+use super::*;
 use physical_plan::{IndexSearch, ScanAccess};
 use query::{ColumnIdentity, Var};
 use sql_types::Oid;
@@ -81,7 +79,7 @@ impl Path {
         if ![a, b, c, d]
             .into_iter()
             .enumerate()
-            .all(|(i, n)| scan(n, i))
+            .all(|(i, n)| shape::scan_at(n, i))
         {
             return None;
         }
@@ -141,7 +139,7 @@ impl Path {
         let LogicalPlan::Project { input, columns, .. } = &**input else {
             return None;
         };
-        if !scan(driver, 0)
+        if !shape::scan_at(driver, 0)
             || !matches!(&**input, LogicalPlan::OneRow)
             || !predicates.iter().all(Predicate::is_immutable)
             || columns

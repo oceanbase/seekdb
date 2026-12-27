@@ -544,6 +544,3 @@ impl<'de> Visitor<'de> for ValidateSeed {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

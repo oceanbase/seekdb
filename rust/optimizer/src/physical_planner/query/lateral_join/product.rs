@@ -71,22 +71,11 @@ impl Rewrite {
         if !top.lateral || top.parent_width != 0 || !plain(top) || top.reuse != InnerReuse::Scan {
             return None;
         }
-        let Node::Projection {
-            input,
-            expressions:
-                Projection::Expressions {
-                    items,
-                    memo_slots: 0,
-                    ..
-                },
-        } = &q.root
-        else {
-            return None;
-        };
+        let (input, items) = shape::projection(&q.root)?;
         if output.len() != items.len() || !items.iter().all(|i| matches!(i, Item::Constant(_))) {
             return None;
         }
-        let Node::Filter { input, predicates } = &**input else {
+        let Node::Filter { input, predicates } = input else {
             return None;
         };
         let [test] = predicates.as_slice() else {
@@ -107,24 +96,13 @@ impl Rewrite {
         if c.lateral || !c.on_probes.is_empty() || c.output != JoinOutput::Matches {
             return None;
         }
-        let Node::Projection {
-            input,
-            expressions:
-                Projection::Expressions {
-                    items: fields,
-                    memo_slots: 0,
-                    ..
-                },
-        } = &**outer
-        else {
-            return None;
-        };
+        let (input, fields) = shape::projection(outer)?;
         if c.left_nulls != Some(fields.len())
             || !fields.iter().all(|i| matches!(i, Item::Forward(_)))
         {
             return None;
         }
-        let Node::BindOuter { input } = &**input else {
+        let Node::BindOuter { input } = input else {
             return None;
         };
         let Node::Join {

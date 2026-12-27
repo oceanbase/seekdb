@@ -361,8 +361,10 @@ def run_error_fields(binary, work):
             assert cursor.fetchone() == ("infinity",)
             cursor.execute("SELECT CAST('2026-02-28' AS DATE) IS NULL")
             assert cursor.fetchone() == (False,)
-            for literal in ("TIME '24:00:00'", "CAST(NULL AS DATETIME(3))"):
-                expect_error(cursor, f"SELECT {literal} IS NULL", "0A000")
+            cursor.execute("SELECT TIME '24:00:00'::text")
+            assert cursor.fetchone() == ("24:00:00",)
+            expect_error(cursor, "SELECT TIME '24:00:00.01' IS NULL", "22008")
+            expect_error(cursor, "SELECT CAST(NULL AS DATETIME(3)) IS NULL", "0A000")
             for text in ("not-a-date", "2000-01-01", None):
                 try:
                     cursor.execute("SELECT CAST(%s AS DATETIME) IS NULL", (text,), prepare=True)
@@ -376,6 +378,21 @@ def run_error_fields(binary, work):
                 with client.cursor(binary=binary) as numeric:
                     numeric.execute("SELECT 3.50, -3.50, 0.00")
                     assert [str(v) for v in numeric.fetchone()] == ["3.50", "-3.50", "0.00"]
+            # The wire reports character positions, even after multibyte text.
+            for query, state, token in (
+                ("DO $tag$begin; end;$TAG$", "42601", "$tag$"),
+                (r"SELECT E'a\'", "42601", "E'"),
+                (r"SELECT E'\uD800\u0041'", "42601", r"\u0041"),
+                (r"SELECT E'\uD800'", "42601", "'"),
+                (r"SELECT '中文', E'\u123g'", "22025", r"\u123"),
+                (r"CREATE FUNCTION f() RETURNS int AS E'\u0000' LANGUAGE plpgsql", "42601", r"\u0000"),
+                ("SELECT $1$tag$open", "42601", "$tag$"),
+                ("SELECT $q$literal $4$q$, $1", "42P02", "$1"),
+            ):
+                diag = expect_error(cursor, query, state)
+                assert diag.statement_position == str(query.rindex(token) + 1), (query, diag.statement_position)
+            diag = expect_error(cursor, r"SELECT E'\400'", "22021")
+            assert diag.statement_position is None
             query = "   SELECT '测试', )"
             diag = expect_error(cursor, query, "42601")
             assert diag.statement_position == str(query.index(")") + 1)
@@ -463,7 +480,10 @@ def run_database_login(binary, work):
 
 def check_type_metadata(client):
     # pgtest catalog.row_description covers text results. Check binary values and Parse/Describe here.
-    types = dict(client.execute("SELECT oid,typlen FROM pg_type WHERE typtype='b'"))
+    # pg_attribute.attmissingval and pg_statistic.stavalues* use the anyarray pseudo-type.
+    types = dict(client.execute(
+        "SELECT oid,typlen FROM pg_type WHERE typtype='b' OR (typtype='p' AND typname='anyarray')"))
+    assert types[2277] == -1
 
     def check_fields(result):
         assert result.nfields > 0
@@ -1048,6 +1068,26 @@ def run_prepared_statements(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "prepared", password, work / "prepared.log", stop=signal.SIGTERM) as port:
         with closing(connect(port, password)) as connection, closing(connect(port, password)) as observer:
+            # Quoted semicolons stay in the first result. The second statement
+            # joins the two UTF-8 octets before decoding the string.
+            batch = connection.execute(
+                r"SELECT $$$$, $_2$$$_2$, $外层$inside $x; $1$外层$, E'quote \'a; $1 -- text\''; "
+                "SELECT E'\\303'\n'\\251', E'abc\\041' --comment\r\n  '\\101\\102', "
+                r"E'\b\f\n\r\t\v\\\%\_\Z\xq\'ab''cd', e'\1\11\1111\141\78\101\501\x42f\x2b\q'"
+            )
+            assert batch.fetchall() == [("", "$", "inside $x; $1", "quote 'a; $1 -- text'")]
+            assert batch.nextset()
+            assert batch.fetchall() == [("é", "abc!AB", "\b\f\n\r\t\v\\%_Zxq'ab'cd", "\x01\tI1a\x078AABf+q")]
+            assert not batch.nextset()
+
+            # The quoted $4 must not add a bind parameter.
+            result = connection.pgconn.exec_params(
+                b"SELECT $tag$one $TAG$ ' $4; $$ /*$tag$ AS col$x$, $2::int, $1::int", [b"2", b"3"]
+            )
+            assert result.status == ExecStatus.TUPLES_OK, result.error_message
+            assert result.fname(0) == b"col$x$"
+            assert [result.get_value(0, i) for i in range(3)] == [b"one $TAG$ ' $4; $$ /*", b"3", b"2"]
+
             connection.prepare_threshold = 5
             # Use libpq names directly so driver-side caching cannot mask a
             # server that acknowledges DEALLOCATE without releasing anything.
@@ -1210,8 +1250,8 @@ def run_utf8_collations(binary, work):
                 "CREATE TABLE bad(id INT PRIMARY KEY, s VARCHAR(4) CHARACTER SET binary)",
             ]:
                 expect_error(first, statement, "42601")
-            assert first.execute("SELECT COLLATION('a'), 'straße' = 'STRASSE'").fetchone() == (
-                "C", 0,
+            assert first.execute("SELECT COLLATION FOR ('a'::text), 'straße' = 'STRASSE'").fetchone() == (
+                '"default"', False,
             )
             first.execute("CREATE DATABASE words")
             # The qualifier in a two-part name is now a schema. Open the
@@ -1226,12 +1266,13 @@ def run_utf8_collations(binary, work):
 
     with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, password, "words")) as client:
-            raw = client.execute(r"SELECT b, CHARSET(b), COLLATION(b) FROM raw_bytes WHERE b = '\xff00'::bytea")
-            assert raw.fetchall() == [(b"\xff\x00", None, "binary")]
+            raw = client.execute(r"SELECT b, pg_typeof(b)::text, COLLATION FOR (b) "
+                                 r"FROM raw_bytes WHERE b = '\xff00'::bytea")
+            assert raw.fetchall() == [(b"\xff\x00", "bytea", None)]
             rows = client.execute("SELECT id FROM items WHERE name = 'strasse' ORDER BY id")
             assert rows.fetchall() == []
             assert client.execute("SELECT id FROM items WHERE name = 'straße'").fetchall() == [(1,)]
-            assert client.execute("SELECT COLLATION('a')").fetchone() == ("C",)
+            assert client.execute("SELECT COLLATION FOR ('a'::text)").fetchone() == ('"default"',)
             assert client.execute("SELECT id FROM items WHERE code = 'a'").fetchall() == [(2,)]
             expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) CHARACTER SET binary", "42601")
             expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) COLLATE utf8_bin", "42704")
@@ -1244,9 +1285,9 @@ def run_utf8_collations(binary, work):
             assert client.execute("SELECT id FROM labels WHERE code = 'a'").fetchall() == [(2,)]
             assert client.execute("SELECT id * 2 FROM labels WHERE name = 'strasse' ORDER BY id").fetchall() == []
             assert client.execute("SELECT id * 2 FROM labels WHERE name = 'STRASSE'").fetchall() == [(4,)]
-            assert client.execute("SELECT CHARSET(code), COLLATION(code), COLLATION(name) FROM labels WHERE id=1").fetchone() == (
-                "utf8mb4", "C", "C",
-            )
+            assert client.execute("SHOW server_encoding").fetchone() == ("UTF8",)
+            assert client.execute("SELECT COLLATION FOR (code), COLLATION FOR (name) "
+                                  "FROM labels WHERE id=1").fetchone() == ('"default"', '"C"')
 
 
 def run_c_ordering(binary, work):
@@ -1282,8 +1323,8 @@ def run_c_ordering(binary, work):
                 assert result.fetchall() == ([] if s is None else [(s,), (s,)])
             client.execute('CREATE TABLE letters(id INT PRIMARY KEY, a CHAR(2), b CHAR(6), t VARCHAR(10) COLLATE "C")')
             client.execute("INSERT INTO letters VALUES (1,'a','a   ','a '),(2,'a','a\t ','a'),(3,'a','a\u00a0','a')")
-            assert client.execute("SELECT a=b,a=t,COLLATION(t) FROM letters ORDER BY id").fetchall() == [
-                (True, True, "C"), (False, True, "C"), (False, True, "C"),
+            assert client.execute("SELECT a=b,a=t,COLLATION FOR (t) FROM letters ORDER BY id").fetchall() == [
+                (True, True, '"C"'), (False, True, '"C"'), (False, True, '"C"'),
             ]
 
 
@@ -1447,6 +1488,9 @@ def run_row_lock_waits(binary, work):
     with server(binary, work / "row-locks", password, work / "row-locks.log", stop=signal.SIGTERM) as port:
         with ExitStack() as resources:
             connections = [resources.enter_context(closing(connect(port, password))) for _ in range(3)]
+            pids = [c.info.backend_pid for c in connections]
+            assert len(set(pids)) == len(connections), pids
+            assert [c.execute("SELECT pg_backend_pid()").fetchone()[0] for c in connections] == pids
             holder, waiter, observer = [resources.enter_context(c.cursor()) for c in connections]
             connections[1].prepare_threshold = 5
             pool = resources.enter_context(ThreadPoolExecutor(max_workers=1))

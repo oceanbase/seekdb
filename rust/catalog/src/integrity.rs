@@ -1192,7 +1192,12 @@ impl Reader<'_> {
                 // Checked as a pair against the owning relation above.
                 continue;
             }
-            let attributes = self.attributes(id)?;
+            let mut attributes = self.attributes(id)?;
+            // Older indexes copied grants at creation. Ignore that stale copy
+            // when comparing the index layout, without changing table privileges.
+            for attribute in &mut attributes {
+                attribute.attacl = None;
+            }
             let keys = attributes.get(..usize::try_from(entry.indnkeyatts)?).ok_or(Error::InvalidCatalog)?;
             let access = self.index_access(idx.relam, &entry)?;
             let crate::index_keys::StoredKeys { parts, refs, .. } = self.index_parts(&entry)?;
@@ -1305,7 +1310,7 @@ impl Reader<'_> {
 
 // Fault-injection builds check both directions of every user index after
 // recovery. A production restart must not materialize all user keys.
-#[cfg(any(test, feature = "catalog-test"))]
+#[cfg(feature = "catalog-test")]
 impl Reader<'_> {
     pub(super) fn verify_user_indexes(self, table: &Table) -> Result<()> {
         use crate::storage::Records;

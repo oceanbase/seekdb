@@ -146,11 +146,7 @@ pub(crate) fn privileges(
         parser::GrantTarget::Relations { sequence, schemas, names: targets } => {
             let mut names = Vec::new();
             for target in targets {
-                let table = parser::TableReference {
-                    schema: target.schema.map(parser::Node::as_text),
-                    name: target.table.as_text(),
-                };
-                names.push(ddl.lookup_name(table)?);
+                names.push(ddl.lookup_name(target.into())?);
             }
             let expanded = if schemas.is_empty() {
                 Vec::new()

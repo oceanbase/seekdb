@@ -27,7 +27,8 @@ pub(super) fn gather<R: StatementReader>(
 ) -> Result<(), R::Error> {
     let open = reader.worker_reader().ok_or_else(R::worker_unavailable)?;
     let stop = AtomicBool::new(false);
-    let interrupted = |now| stop.load(Ordering::Acquire) || control.execution().probe_cancelled(now);
+    let interrupted =
+        |now| stop.load(Ordering::Acquire) || control.execution().probe_cancelled(now);
     let worker_control = control.with_cancellation_probe(&interrupted);
     std::thread::scope(|scope| {
         let _stop = StopWorkers(&stop);
@@ -37,39 +38,22 @@ pub(super) fn gather<R: StatementReader>(
             .name("sql-gather".into())
             .stack_size(4 << 20)
             .spawn_scoped(scope, move || {
-                let control = worker_control;
-                let reader = open();
-                let mut memory =
-                    MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
-                memory.sort_target = control.sort_target;
-                let result = physical_expr::with_standalone_context(|eval| {
-                    let execution = control.execution();
-                    let eval = eval.with_control(&execution);
-                    let slots = crate::operator::projection::scan_slots(input);
-                    let inputs = Inputs {
-                        worker: None,
-                        parameters,
-                        scan_slots: slots.as_deref(),
-                        constants: &apply::Constants::default(),
-                    };
-                    instantiate(
-                        input,
-                        inputs,
-                        &reader,
-                        control,
-                        eval,
-                        &memory,
-                        &mut |pull| {
-                            while let Ok(n) = requests.recv() {
-                                let rows = pull(n)?;
-                                if rows.is_none() || reply.send(Ok(rows)).is_err() {
-                                    break;
-                                }
+                let result = run_worker(
+                    input,
+                    parameters,
+                    None,
+                    open(),
+                    worker_control,
+                    &mut |pull| {
+                        while let Ok(n) = requests.recv() {
+                            let rows = pull(n)?;
+                            if rows.is_none() || reply.send(Ok(rows)).is_err() {
+                                break;
                             }
-                            Ok(())
-                        },
-                    )
-                });
+                        }
+                        Ok(())
+                    },
+                );
                 let _ = reply.send(result.map(|()| None));
             })
             .map_err(|_| R::worker_unavailable())?;

@@ -2031,7 +2031,7 @@ impl Session {
             drop(statement);
             if attempt.is_ok() {
                 successful_settings = changes.into_inner();
-                self.deferred.finish_command(pending, &self.activity.constraints);
+                self.finish_command(pending);
             }
             match attempt {
                 Err(ref error) if error.is::<RowConflict>() => {
@@ -2128,15 +2128,19 @@ impl Session {
                     )
             })
         {
-            self.routine_records.get_mut().finish(false);
             if let Err(error) = engine.abort(&txn) {
                 if !implicit {
                     self.active = Some(txn);
                 }
                 return Err(error.into());
             }
-            self.activity.constraints = Default::default();
-            self.deferred = Default::default();
+            if implicit {
+                self.routine_records.get_mut().finish(false);
+                self.activity.constraints = Default::default();
+                self.deferred = Default::default();
+            } else {
+                self.finish_transaction_state(false);
+            }
         } else {
             self.active = Some(txn);
         }

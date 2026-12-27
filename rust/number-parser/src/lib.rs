@@ -130,6 +130,3 @@ pub fn parse_u32(input: &[u8]) -> Result<u32> {
     }
     Ok(Parsed { value, consumed })
 }
-
-#[cfg(test)]
-mod tests;

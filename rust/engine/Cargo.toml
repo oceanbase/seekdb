@@ -20,8 +20,12 @@ wal = { workspace = true }
 [dev-dependencies]
 engine = { workspace = true, features = ["test-support"] }
 kv = { workspace = true }
-tempfile = "3"
+tempfile = { workspace = true }
 
 [features]
 test-support = []
 catalog-test = ["transaction/catalog-test"]
+
+[[bench]]
+name = "hidden-ids"
+harness = false

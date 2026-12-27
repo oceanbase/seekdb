@@ -46,10 +46,6 @@ fn join<'a, 's>(
     on_probes.is_empty().then_some((left, right, conditions))
 }
 
-fn table(n: &LogicalPlan<'_>, i: usize) -> bool {
-    matches!(n,LogicalPlan::Scan{table,relation,lock:None} if table.sampling.is_none() && table.index_hints.is_none() && relation.0==i)
-}
-
 fn equality(p: &Predicate) -> Option<(&Expr, &Expr)> {
     let Predicate::Compare {
         operator,
@@ -74,7 +70,7 @@ pub(in super::super) fn request(n: &LogicalPlan<'_>) -> Option<Request> {
     let (caller, arm, []) = join(n)? else {
         return None;
     };
-    if !table(caller, 0) {
+    if !shape::scan_at(caller, 0) {
         return None;
     }
     let LogicalPlan::Inline {
@@ -123,7 +119,7 @@ pub(in super::super) fn request(n: &LogicalPlan<'_>) -> Option<Request> {
         }
         (l, single, seek, test)
     };
-    if !table(driver, 0) || !table(seek, 2) {
+    if !shape::scan_at(driver, 0) || !shape::scan_at(seek, 2) {
         return None;
     }
     let (_, external) = equality(check)?;

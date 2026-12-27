@@ -17,7 +17,7 @@
 //! A zero-width aggregate input observes multiplicities only.
 use super::super::{merge_group, PlanCatalog};
 use super::*;
-use physical_plan::{IndexSearch, PrimaryKeySelection, PrimaryScan, ScanAccess};
+use physical_plan::{IndexSearch, ScanAccess};
 
 struct Keys {
     driver: InputSlot,
@@ -53,13 +53,7 @@ fn inspect<T, I>(node: &Node<T, I>, slots: &[Vec<u64>]) -> Option<Keys> {
     else {
         return None;
     };
-    if !matches!(
-        outer.as_ref(),
-        Node::Scan {
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-            ..
-        }
-    ) || cross.lateral
+    if shape::full_scan(outer).is_none() || cross.lateral
         || cross.left_nulls.is_some()
         || !matches!(cross.output, JoinOutput::Matches)
         || !cross.on_probes.is_empty()

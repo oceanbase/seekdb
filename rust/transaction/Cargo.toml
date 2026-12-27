@@ -10,7 +10,7 @@ error = { workspace = true }
 thiserror = { workspace = true }
 storage-row = { workspace = true }
 memtable = { workspace = true }
-smallvec = "1.16.2"
+smallvec = { workspace = true }
 checksum = { workspace = true }
 wal = { workspace = true }
 
@@ -18,4 +18,4 @@ wal = { workspace = true }
 catalog-test = ["storage-row/catalog-test"]
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }

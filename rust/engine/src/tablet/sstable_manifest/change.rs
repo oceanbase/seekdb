@@ -21,7 +21,6 @@ use crate::kv::Transaction;
 pub(crate) enum Change {
     /// WAL replay may encounter a root that is already further ahead.
     Register(TabletId, Option<Backfill>),
-    Create(TabletView),
     Replace(Arc<TabletView>, TabletView),
     Retire(Arc<TabletView>),
 }
@@ -30,7 +29,6 @@ impl Change {
     pub(super) fn id(&self) -> TabletId {
         match self {
             Self::Register(id, _) => *id,
-            Self::Create(view) => view.tablet,
             Self::Replace(old, _) | Self::Retire(old) => old.tablet,
         }
     }
@@ -56,12 +54,6 @@ impl Change {
                     None,
                     Some(TabletView::initial(id, backfill)),
                 )
-            }
-            Self::Create(view) => {
-                if existing_root(txn, id)?.is_some() {
-                    return Err(Error::Stale);
-                }
-                (None, Some(view))
             }
             Self::Replace(old, next) => (Some(old), Some(next)),
             Self::Retire(old) => (Some(old), None),

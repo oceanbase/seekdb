@@ -37,10 +37,6 @@ fn restriction(p: &Predicate, range: usize) -> bool {
         && ((local(left) && constant(right)) || (local(right) && constant(left)))
 }
 
-fn eligible_scan(node: &LogicalPlan<'_>, index: usize) -> bool {
-    matches!(node,LogicalPlan::Scan{table,relation,lock:None} if relation.0==index && table.sampling.is_none() && table.index_hints.is_none())
-}
-
 pub(in super::super) fn eligible(mut node: &LogicalPlan<'_>) -> bool {
     for (index, expected) in [
         (3, JoinKind::Left),
@@ -61,7 +57,7 @@ pub(in super::super) fn eligible(mut node: &LogicalPlan<'_>) -> bool {
         let [test] = conditions.as_slice() else {
             return false;
         };
-        if !on_probes.is_empty() || *kind != expected || !eligible_scan(right, index) {
+        if !on_probes.is_empty() || *kind != expected || !shape::scan_at(right, index) {
             return false;
         }
         let safe = match expected {
@@ -76,7 +72,7 @@ pub(in super::super) fn eligible(mut node: &LogicalPlan<'_>) -> bool {
         }
         node = left;
     }
-    eligible_scan(node, 0)
+    shape::scan_at(node, 0)
 }
 
 pub(in super::super) fn build<C: PlanCatalog>(

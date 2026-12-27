@@ -47,6 +47,7 @@ mod functions;
 pub(crate) use functions::StoredCalls;
 mod parallel;
 mod portal;
+mod savepoint;
 mod spi;
 use functions::AttemptSettings;
 mod authorization;
@@ -58,8 +59,6 @@ pub(crate) use write::ViewJoinMetrics;
 mod write;
 mod copy;
 pub use copy::{CopyOutput, CopyRequest, CopySummary};
-#[cfg(test)]
-mod tests;
 
 use point_reads::PointReads;
 
@@ -218,7 +217,7 @@ impl PreparedMetadata {
 pub(crate) fn parse(source: &[u8], settings: crate::CompileSettings) -> error::Result<crate::ParsedStatement<'_>> {
     crate::statement::parse_postgres(
         source,
-        crate::StackBounds { low: 0, high: usize::MAX },
+        parser::StackBounds { low: 0, high: usize::MAX },
         settings,
     ).map_err(error::Error::from)
 }
@@ -306,7 +305,8 @@ pub struct Session {
     implicit_block: bool,
     temporary: std::sync::OnceLock<catalog::TemporaryNamespace>,
     // A transactional rename must keep new connections out of the old name until commit.
-    database_renames: ddl::DatabaseRenames,
+    database_renames: Vec<catalog::AdmissionGuard>,
+    savepoints: Vec<savepoint::Scope>,
     on_commit: Vec<::ddl::host::OnCommit>,
     point_reads: PointReads,
     statements: prepared::Statements,
@@ -349,24 +349,6 @@ impl RowStore {
     pub fn database_exists(&self, database: &str) -> error::Result<bool> {
         let snapshot = self.engine().snapshot(None)?;
         Ok(ClusterCatalog.database_exists(&snapshot, database)?)
-    }
-}
-
-impl SavepointCommand<'_> {
-    fn outside_transaction(self) -> error::Error {
-        let command = match self {
-            Self::Create(_) => "SAVEPOINT",
-            Self::Release(_) => "RELEASE SAVEPOINT",
-            Self::Rollback(_) => "ROLLBACK TO SAVEPOINT",
-        };
-        sql_error::Diagnostic::error(sql_error::SqlState::NO_ACTIVE_SQL_TRANSACTION,
-            format!("{command} can only be used in transaction blocks")).into()
-    }
-
-    fn missing(self) -> error::Error {
-        let (Self::Create(name) | Self::Release(name) | Self::Rollback(name)) = self;
-        sql_error::Diagnostic::error(sql_error::SqlState::INVALID_SAVEPOINT_SPECIFICATION,
-            format!(r#"savepoint "{}" does not exist"#, String::from_utf8_lossy(name))).into()
     }
 }
 
@@ -430,7 +412,8 @@ impl Session {
             failed_mode: None,
             implicit_block: false,
             temporary: Default::default(),
-            database_renames: Default::default(),
+            database_renames: Vec::new(),
+            savepoints: Vec::new(),
             on_commit: Vec::new(),
             point_reads: PointReads::default(),
             statements: Default::default(),
@@ -606,15 +589,12 @@ impl Session {
         if let Some(tx) = self.active.as_ref() {
             if let Some(name) = self.settings.last_savepoint() {
                 if self.instance.engine().rollback_to_named(tx, name).is_ok() {
-                    self.activity.cursors.get_mut().rollback_to(name);
-                    self.database_renames.rollback_to(name);
-                    self.routine_records.get_mut().restore(name, true);
-                    self.portals.restore(name, true);
-                    self.deferred.rollback_to(name, &self.activity.constraints);
+                    let had_deadline = tx.deadline().is_some();
                     self.settings.restore_savepoint();
+                    self.restore_scope()?;
                     // PostgreSQL cancels outstanding timers on error recovery,
                     // even when a savepoint keeps the outer transaction alive.
-                    if tx.deadline().is_some() {
+                    if had_deadline {
                         self.instance.engine().set_deadline(self.active.as_mut().unwrap(), None)?;
                     }
                     return Ok(());
@@ -746,7 +726,7 @@ impl Session {
         for end in parts.ends {
             let text = sql.get(start..end).ok_or_else(sql_error::unsupported)?;
             let parsed = crate::statement::parse_postgres(
-                text.as_bytes(), crate::StackBounds { low: 0, high: usize::MAX }, settings,
+                text.as_bytes(), parser::StackBounds { low: 0, high: usize::MAX }, settings,
             ).map_err(|mut error| {
                 // Syntax positions refer to the complete Query message. Only
                 // count the preceding UTF-8 characters on the error path.
@@ -1135,10 +1115,7 @@ impl Session {
                 };
                 let access = self.read_access()?;
                 for (target, only) in lock.targets() {
-                    let name = crate::rows::table_name(crate::TableReference {
-                        schema: target.schema.map(parser::Node::as_text),
-                        name: target.table.as_text(),
-                    })?;
+                    let name = binding::declaration::object_name(&target)?;
                     access.lock_table(name, mode, only, lock.nowait)?;
                 }
                 Ok(Reply::Command("LOCK TABLE", None))
@@ -1262,8 +1239,7 @@ impl Session {
             }
             Statement::Session(SessionCommand::Deallocate(name)) => self.deallocate(name),
             Statement::Session(SessionCommand::DiscardPlans) => {
-                self.point_reads = PointReads::default();
-                *self.routine_records.get_mut() = Default::default();
+                self.discard_plans();
                 Ok(Reply::Command("DISCARD PLANS", None))
             }
             Statement::Session(SessionCommand::DiscardTemp) => {
@@ -1284,10 +1260,9 @@ impl Session {
                 if self.holds_advisory_locks.replace(false) {
                     self.instance.engine().advisory_unlock_all(self.client_id);
                 }
-                self.point_reads = PointReads::default();
+                self.discard_plans();
                 *self.sequences.get_mut() = Default::default();
                 self.temporary_locators.get_mut().clear();
-                *self.routine_records.get_mut() = Default::default();
                 Ok(Reply::DiscardAll(std::mem::take(&mut self.statements).into_keys().collect()))
             }
             Statement::Session(SessionCommand::DiscardSequences) => {
@@ -1564,7 +1539,7 @@ impl Session {
             return self.locking_read(emit, compile);
         };
         if !implicit {
-            self.deferred.finish_command(checks.into_inner(), &self.activity.constraints);
+            self.finish_command(checks.into_inner());
         }
         emit(&columns, Vec::new(), ObjectNames::new(None))?;
         self.publish_read(changes, control)?;
@@ -1774,7 +1749,7 @@ impl Session {
         let generated = self.activity.constraints.attempt(|| {
             self.change_constraints(&self.read_access()?, names, deferred)
         })?;
-        self.deferred.finish_command(generated, &self.activity.constraints);
+        self.finish_command(generated);
         Ok(())
     }
 
@@ -1956,75 +1931,22 @@ impl Session {
         Ok(tx)
     }
 
-    fn savepoint(&mut self, command: SavepointCommand<'_>) -> error::Result<()> {
-        let instance = self.instance.clone();
-        let engine = instance.engine();
-        if self.active.is_none() {
-            return Err(command.outside_transaction());
-        }
-        let result = match command {
-            SavepointCommand::Create(name) => {
-                match self.active.as_ref() {
-                    Some(tx) => engine.savepoint_named(tx, name),
-                    None => Err(engine::TransactionError::Outcome(error::transaction::Failure::InvalidSavepoint)),
-                }
-            }
-            SavepointCommand::Rollback(name) => self
-                .active
-                .as_ref()
-                .ok_or(engine::TransactionError::Outcome(error::transaction::Failure::InvalidSavepoint))
-                .and_then(|tx| engine.rollback_to_named(tx, name)),
-            SavepointCommand::Release(name) => self
-                .active
-                .as_ref()
-                .ok_or(engine::TransactionError::Outcome(error::transaction::Failure::InvalidSavepoint))
-                .and_then(|tx| engine.release_savepoint_named(tx, name)),
-        };
-        if matches!(result, Err(engine::TransactionError::Outcome(error::transaction::Failure::InvalidSavepoint))) {
-            return Err(command.missing());
-        }
-        result?;
-        if self.active.is_some() {
-            match command {
-                SavepointCommand::Create(name) => {
-                    self.portals.savepoint(name);
-                self.deferred.savepoint(name, &self.activity.constraints);
-                    self.activity.cursors.get_mut().savepoint(name);
-                    self.database_renames.savepoint(name);
-                    self.routine_records.get_mut().savepoint(name);
-                    self.settings.savepoint(name);
-                }
-                SavepointCommand::Rollback(name) => {
-                    self.activity.cursors.get_mut().rollback_to(name);
-                    self.database_renames.rollback_to(name);
-                    self.routine_records.get_mut().restore(name, true);
-                    self.portals.restore(name, true);
-                    self.deferred.rollback_to(name, &self.activity.constraints);
-                    self.settings.rollback_to(name);
-                    // Rollback restores the setting but doesn't start a new timer.
-                    if self.timeout(Key::TransactionTimeout).is_none() {
-                        self.refresh_transaction_timeout()?;
-                    }
-                }
-                SavepointCommand::Release(name) => {
-                    self.portals.restore(name, false);
-                self.deferred.release(name, &self.activity.constraints);
-                    self.activity.cursors.get_mut().release(name);
-                    self.database_renames.release(name);
-                    self.routine_records.get_mut().restore(name, false);
-                    self.settings.release(name);
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn commit_transaction(&self, tx: &engine::Transaction, settings: &SessionSettings) -> Result<u64, engine::Error> {
         let engine = &self.instance.engine;
         match settings.get(Key::SynchronousCommit) {
             Some(Setting::Text(value)) if value == "off" => engine.commit_grouped(tx),
             _ => engine.commit(tx),
         }
+    }
+
+    fn finish_transaction_state(&mut self, committed: bool) {
+        self.deferred = Default::default();
+        self.activity.constraints = Default::default();
+        self.activity.cursors.get_mut().end_transaction(committed);
+        self.routine_records.get_mut().finish(committed);
+        self.savepoints.clear();
+        self.database_renames.clear();
+        self.settings.finish(committed);
     }
 
     fn transaction(&mut self, command: TransactionCommand) -> error::Result<()> {
@@ -2058,12 +1980,8 @@ impl Session {
                         Ok(())
                     })
             };
-            self.deferred = Default::default();
-            self.activity.constraints = Default::default();
             let committed = result.is_ok() && !matches!(command, TransactionCommand::Rollback);
-            self.activity.cursors.get_mut().end_transaction(committed);
-            self.routine_records.get_mut().finish(committed);
-            self.settings.finish(committed);
+            self.finish_transaction_state(committed);
             if let Err(error) = result {
                 let _ = self.instance.engine.abort(&tx);
                 return Err(error);

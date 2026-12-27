@@ -41,8 +41,6 @@ impl FunctionInfo {
         {
             return Ok(ScalarValue::NULL);
         }
-        #[cfg(any(test, feature = "test-support"))]
-        crate::test_support::record(|counts| counts.invoke += 1);
         if !self.description.variadic_array {
             return (self.entry)(&FunctionCall { info: self, element: None, arguments, context });
         }

@@ -5,11 +5,11 @@ edition = "2021"
 publish = false
 
 [dependencies]
-peg = "=0.8.6"
+peg = { workspace = true }
 error = { workspace = true }
 parser = { workspace = true }
 sql-error = { workspace = true }
 sql-spi = { workspace = true }
 sql-types = { workspace = true }
 values = { workspace = true }
-stacker = "=0.1.25"
+stacker = { workspace = true }

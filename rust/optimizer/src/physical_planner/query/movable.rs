@@ -66,7 +66,11 @@ pub(super) fn request(node: &LogicalPlan<'_>, filters: &[Predicate]) -> Option<R
     else {
         return None;
     };
-    if !on_probes.is_empty() || ![left,middle,last].iter().all(|n|matches!(n.as_ref(),LogicalPlan::Scan{table,lock:None,..} if table.sampling.is_none() && table.index_hints.is_none())){return None}
+    if !on_probes.is_empty()
+        || ![left, middle, last].into_iter().all(|n| super::shape::logical_scan(n).is_some())
+    {
+        return None;
+    }
     let [eq] = keys.as_slice() else { return None };
     if access::join_equality(eq, RelationIndex(2))?.0.relation.0 != 1 {
         return None;

@@ -196,16 +196,18 @@ impl<'a> Rows<'a> {
         }
         let result = write_frame(self.socket, &self.pending);
         self.pending.clear();
-        if let Err(error) = result {
-            // A partial frame cannot be followed by a protocol error response.
-            let _ = self.socket.shutdown(Shutdown::Both);
-            return Err(sql::OutputError(error).into());
-        }
-        Ok(())
+        result.map_err(|error| sql::OutputError(error).into())
     }
 }
 
-pub(super) fn write_frame(mut socket: &TcpStream, mut frame: &[u8]) -> io::Result<()> {
+pub(super) fn write_frame(socket: &TcpStream, frame: &[u8]) -> io::Result<()> {
+    write_bytes(socket, frame).inspect_err(|_| {
+        // Neither row output nor COPY can follow a partial frame with ErrorResponse.
+        let _ = socket.shutdown(Shutdown::Both);
+    })
+}
+
+fn write_bytes(mut socket: &TcpStream, mut frame: &[u8]) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !frame.is_empty() {
         if crate::shutdown::requested() {

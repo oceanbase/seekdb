@@ -113,18 +113,6 @@ impl DatabaseStore {
         Ok(Self::new(StorageEngine::open_rows(directory, metadata)?))
     }
 
-    #[cfg(feature = "test-support")]
-    pub fn open_directory(
-        directory: StorageDirectory,
-        options: crate::StorageOptions,
-        metadata: crate::kv::Store,
-        summary: &mut file_io::DirectorySyncSummary,
-    ) -> Result<Self, Error> {
-        Ok(Self::new(StorageEngine::open_directory(
-            directory, options, metadata, summary,
-        )?))
-    }
-
     fn new(storage: StorageEngine) -> Self {
         let manager = Arc::new(DatabaseManager::default());
         let global = Arc::new(Database::new(0));

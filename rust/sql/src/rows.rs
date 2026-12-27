@@ -34,7 +34,7 @@ pub(crate) mod references;
 mod recheck;
 pub(crate) use recheck::IndexRecheck;
 mod deferred;
-pub(crate) use deferred::{ConstraintEvents, DeferredChecks};
+pub(crate) use deferred::{ConstraintEvents, DeferredCheckpoint, DeferredChecks};
 pub(crate) use write::Writer;
 
 /// A relation version identifies a catalog object. Its separate scan
@@ -364,15 +364,6 @@ impl Access<'_> {
         std::cell::Ref::filter_map(self.bindings.borrow(), |bindings|
             bindings.get(slot).filter(|b| b.table.version() == version.version))
             .map_err(|_| sql_error::invalid_row())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn lookup(
-        &self,
-        name: catalog::TableName<'_>,
-        mode: engine::ObjectLockMode,
-    ) -> error::Result<Option<Relation>> {
-        self.locked_relation(name, mode, false, |r| Ok(r.open()?))
     }
 
     pub(crate) fn lock_table(

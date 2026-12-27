@@ -28,11 +28,9 @@ pub(crate) use queue::ConstraintEvents;
 pub(crate) struct DeferredChecks {
     pub(crate) catalog_changed: bool,
     pub(crate) on_commit: Vec<ddl::host::OnCommit>,
-    savepoints: Vec<Savepoint>,
 }
 
-struct Savepoint {
-    name: Vec<u8>,
+pub(crate) struct DeferredCheckpoint {
     actions: usize,
     catalog_changed: bool,
     constraints: queue::Checkpoint,
@@ -59,39 +57,18 @@ impl DeferredChecks {
         self.on_commit.append(&mut statement.on_commit);
     }
 
-    pub(crate) fn finish_command(&mut self, statement: Self, constraints: &ConstraintEvents) {
-        self.append(statement);
-        if self.savepoints.is_empty() {
-            constraints.discard_done();
-        }
-    }
-
-    pub(crate) fn savepoint(&mut self, name: &[u8], constraints: &ConstraintEvents) {
-        self.savepoints.push(Savepoint {
+    pub(crate) fn checkpoint(&self, constraints: &ConstraintEvents) -> DeferredCheckpoint {
+        DeferredCheckpoint {
             catalog_changed: self.catalog_changed,
-            name: name.to_vec(),
             actions: self.on_commit.len(),
             constraints: constraints.checkpoint(),
-        });
-    }
-
-    pub(crate) fn rollback_to(&mut self, name: &[u8], constraints: &ConstraintEvents) {
-        if let Some(i) = self.savepoints.iter().rposition(|s| s.name == name) {
-            let point = &self.savepoints[i];
-            constraints.restore(&point.constraints);
-            self.catalog_changed = point.catalog_changed;
-            self.on_commit.truncate(point.actions);
-            self.savepoints.truncate(i + 1);
         }
     }
 
-    pub(crate) fn release(&mut self, name: &[u8], constraints: &ConstraintEvents) {
-        if let Some(i) = self.savepoints.iter().rposition(|s| s.name == name) {
-            self.savepoints.truncate(i);
-            if self.savepoints.is_empty() {
-                constraints.discard_done();
-            }
-        }
+    pub(crate) fn rollback_to(&mut self, point: &DeferredCheckpoint, constraints: &ConstraintEvents) {
+        constraints.restore(&point.constraints);
+        self.catalog_changed = point.catalog_changed;
+        self.on_commit.truncate(point.actions);
     }
 
     /// At commit every remaining constraint must fire, including those

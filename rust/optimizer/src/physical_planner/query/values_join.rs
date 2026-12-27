@@ -163,11 +163,7 @@ impl Estimate {
         test: &SubqueryTest,
         width: usize,
     ) -> Result<Option<Path<C::Index>>, C::Error> {
-        let Node::Scan {
-            table,
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        } = outer
-        else {
+        let Some(table) = super::shape::full_scan(outer) else {
             return Ok(None);
         };
         let Inner::Query(plan) = &inner.source else {
@@ -431,11 +427,7 @@ impl Direct {
         else {
             return Ok(root);
         };
-        let Node::Scan {
-            table,
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        } = outer.as_ref()
-        else {
+        let Some(table) = super::shape::full_scan(outer) else {
             return Ok(root);
         };
         let Node::Values { rows } = &input.root else {
@@ -513,13 +505,7 @@ pub(super) fn filter_probe<T, I>(
     else {
         return Ok(());
     };
-    if !matches!(
-        outer.as_ref(),
-        Node::Scan {
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-            ..
-        }
-    ) || condition.output != JoinOutput::Matches
+    if super::shape::full_scan(outer).is_none() || condition.output != JoinOutput::Matches
         || condition.left_nulls.is_some()
         || condition.lateral
         || !condition.on_probes.is_empty()

@@ -275,15 +275,6 @@ pub(super) fn partition<C: PlanCatalog>(
     let Node::ScalarApply { outer, probes } = &**input else {
         return Ok(());
     };
-    let full = |node: &Node<C::Table, C::Index>| {
-        matches!(
-            node,
-            Node::Scan {
-                access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-                ..
-            }
-        )
-    };
     let [ScalarProbe {
         input: probe,
         kind:
@@ -297,10 +288,9 @@ pub(super) fn partition<C: PlanCatalog>(
     else {
         return Ok(());
     };
-    if !full(outer) || !full(probe) {
-        return Ok(());
-    }
-    let (Node::Scan { table, .. }, Node::Scan { table: inner, .. }) = (&**outer, probe) else {
+    let (Some(table), Some(inner)) =
+        (super::shape::full_scan(outer), super::shape::full_scan(probe))
+    else {
         return Ok(());
     };
     let leaves = catalog.probe_partitions(table, inner)?;

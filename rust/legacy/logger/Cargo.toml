@@ -13,9 +13,6 @@ libc = "0.2"
 cxx = "=1.0.202"
 log = "0.4"
 
-[dev-dependencies]
-mio = { version = "1", features = ["os-poll", "net"] }
-
 [lints.clippy]
 # The documented pointer contracts are collected in src/bridge.rs.
 missing_safety_doc = "allow"

@@ -7,4 +7,4 @@ publish = false
 [dependencies]
 # Pinned pure-Rust binary64 implementation shared by every platform.  The
 # `arch` feature is disabled so all targets compile the same portable code.
-libm = { version = "=0.2.16", default-features = false }
+libm = { workspace = true }

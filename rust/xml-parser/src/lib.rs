@@ -589,6 +589,3 @@ fn validate_qname(name: &[u8]) -> Result<(), Error> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

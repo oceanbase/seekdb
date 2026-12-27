@@ -14,6 +14,7 @@
 
 //! Names and type properties shared by declarations and conflict inference.
 mod datatype;
+pub(crate) mod input;
 mod routine;
 pub use datatype::{
     declaration_type, declared_type_oid, identity_type, resolve_named_type, signature_type,
@@ -35,10 +36,7 @@ pub fn table_name<'a>(source: TableReference<'a>) -> error::Result<catalog::Tabl
 }
 
 pub fn object_name<'a>(syntax: &TableNameSyntax<'a>) -> error::Result<TableName<'a>> {
-    table_name(parser::TableReference {
-        name: syntax.table.as_text(),
-        schema: syntax.schema.map(parser::Node::as_text),
-    })
+    table_name(syntax.into())
 }
 
 pub fn resolve_operator_class(

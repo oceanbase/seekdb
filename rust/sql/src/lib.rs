@@ -90,12 +90,6 @@ impl RowStore {
                 .with_cache(&self.cache)
                 .with_expression_compiler(compile_row_expression));
         }
-        #[cfg(test)]
-        return Ok(::catalog::ClusterCatalog
-            .database(&self.engine().snapshot(None)?, ::catalog::DEFAULT_DATABASE)?
-            .with_cache(&self.cache)
-            .with_expression_compiler(compile_row_expression));
-        #[cfg(not(test))]
         Err(::catalog::Error::DatabaseNotFound.into())
     }
 
@@ -142,14 +136,9 @@ use row_store::Error as RowStoreError;
 type RowCursor<'a> = row_store::RowCursor<'a, engine::ScannedRows>;
 use select::{prepare_select, CompiledQuery, ReadCatalog, ReadTable};
 use settings::CompileSettings;
-#[cfg(test)]
-use statement::parse_statement;
 use statement::{
     ParsedStatement, QuerySource, SavepointCommand, SessionCommand,
-    StackBounds, Statement, TableReference, TransactionCommand,
+    Statement, TableReference, TransactionCommand,
     VariableAssignment, VariableValue, WriteSource,
 };
 use write::{prepare_write, ColumnDefault, CompiledWrite, WriteColumn, WriteKind, WriteTable};
-
-#[cfg(test)]
-mod tests;

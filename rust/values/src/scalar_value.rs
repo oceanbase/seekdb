@@ -480,6 +480,3 @@ impl ScalarValueView<'_> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

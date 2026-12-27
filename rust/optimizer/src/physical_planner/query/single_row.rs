@@ -43,12 +43,7 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Opti
     else {
         return None;
     };
-    let LogicalPlan::Scan {
-        table, lock: None, ..
-    } = &**left
-    else {
-        return None;
-    };
+    super::shape::logical_scan(left)?;
     let LogicalPlan::Inline {
         input,
         lateral: false,
@@ -58,9 +53,7 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Opti
     else {
         return None;
     };
-    if table.sampling.is_some()
-        || table.index_hints.is_some()
-        || !matches!(input.as_ref(),LogicalPlan::Project {input,..} if matches!(**input, LogicalPlan::OneRow))
+    if !matches!(input.as_ref(),LogicalPlan::Project {input,..} if matches!(**input, LogicalPlan::OneRow))
         || !on_probes.is_empty()
         || !spec.order.is_empty()
         || !spec.group_keys.is_empty()
