@@ -19,6 +19,15 @@ use std::num::NonZeroU64;
 
 pub const FIRST_USER_COLUMN_ID: i64 = 16;
 
+/// Optional qualified name supplied when creating an identity sequence.
+pub struct IdentitySequenceName {
+    pub schema: Option<String>,
+    pub name: String,
+}
+
+/// Explicit sequence names keyed by the target column in a single DDL statement.
+pub type IdentityNames = std::collections::BTreeMap<Vec<u8>, IdentitySequenceName>;
+
 /// A constraint name supplied with a CREATE TABLE or ADD COLUMN declaration.
 /// The name is persisted exclusively in pg_constraint.
 pub struct NotNullName {

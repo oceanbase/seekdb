@@ -168,7 +168,6 @@ impl Reader<'_> {
         };
         let identity = Identity {
             always,
-            requested_name: None,
             sequence: id,
             options: row.specification(),
         };

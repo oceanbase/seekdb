@@ -510,6 +510,7 @@ fn apply_column<'a, 'eval>(
             )
             .into());
         }
+        plan.identity_names.extend(fields.identity_names);
         plan.add_column(crate::ColumnAddition {
             column,
             sequence,
@@ -543,15 +544,27 @@ fn apply_column<'a, 'eval>(
     let id = column.storage.id;
     if let ColumnChange::Drop { behavior, .. } = change {
         plan.drop_column(id, behavior)?;
+        plan.identity_names.remove(column_name);
         return Ok(());
     }
     use crate::AttributeChange;
     let attribute = match change {
         ColumnChange::Identity { name, change } => {
-            let Some(change) = bind_identity(column, name, change, relname, notices)? else {
+            let Some(attribute) = bind_identity(column, name, change, relname, notices)? else {
                 return Ok(());
             };
-            change
+            match change {
+                parser::IdentityChange::Add(node) => {
+                    if let Some(sequence) = crate::table::columns::identity_sequence_name(node)
+                        .map_err(crate::types::column_error)?
+                    {
+                        plan.identity_names.insert(name.to_vec(), sequence);
+                    }
+                }
+                parser::IdentityChange::Drop { .. } => { plan.identity_names.remove(name); }
+                parser::IdentityChange::Set(_) => {}
+            }
+            attribute
         }
         ColumnChange::Rename(..) => return Err(sql_error::syntax()),
         ColumnChange::Compression { method, .. } => {
@@ -637,7 +650,7 @@ fn bind_identity(
     let invalid = |reason: &str| {
         sql_error::Diagnostic::error(sql_error::SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE, describe(reason))
     };
-    let mut definition = column.identity.as_deref().cloned();
+    let mut definition = column.identity.as_deref().copied();
     let mut sequence = None;
     match change {
         IdentityChange::Add(node) => {

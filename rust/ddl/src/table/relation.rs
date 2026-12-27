@@ -29,6 +29,7 @@ pub(crate) fn require<'s, 'n>(
 pub(crate) struct CreateTable<'a> {
     pub name: TableName<'a>,
     pub definition: catalog::TableDefinition<'a>,
+    pub identity_names: catalog_types::change::IdentityNames,
     pub partition: Option<crate::PartitionKey<'a>>,
     pub expressions: crate::TableExpressions<'a>,
 }
@@ -48,6 +49,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             definition: definition.into(),
             partition: None,
             expressions: Default::default(),
+            identity_names: Default::default(),
         })
     }
 
@@ -66,7 +68,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         create: CreateTable<'_>,
         membership: Option<(&catalog::PartitionEdit, &catalog::partition::Bound)>,
     ) -> error::Result<(catalog::Oid, Vec<String>)> {
-        let CreateTable { name, definition, partition, expressions } = create;
+        let CreateTable { name, definition, partition, expressions, identity_names } = create;
         catalog.reserve_constraints(
             expressions.checks.iter().filter_map(crate::CheckChange::explicit_name),
         );
@@ -83,7 +85,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 column.generated = true;
             }
             let keys = (key.bind)(&table)?;
-            self.create_identities(name, schema)?;
+            self.create_identities(name, schema, &identity_names)?;
             self.with_catalog(|catalog| {
                 Ok(catalog.stage_partition_key(&table, schema, key.strategy, keys)?)
             })?;
@@ -99,7 +101,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             } else {
                 catalog.stage_create_table(name, definition, &roots)?;
             }
-            self.create_identities(name, schema)?;
+            self.create_identities(name, schema, &identity_names)?;
             roots[0].oid()
         };
 
@@ -132,6 +134,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self,
         name: TableName<'_>,
         schema: &catalog_types::native_table::VersionedColumns,
+        names: &catalog_types::change::IdentityNames,
     ) -> error::Result<Vec<(u64, catalog::SequenceCounter)>> {
         if !schema.columns.iter().any(|column| {
             column.lifetime.contains(schema.generation)
@@ -140,7 +143,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         }) {
             return Ok(Vec::new());
         }
-        self.with_catalog(|catalog| Ok(catalog.stage_identity_sequences(name, schema)?))
+        self.with_catalog(|catalog| Ok(catalog.stage_identity_sequences(name, schema, names)?))
     }
 
     pub(crate) fn rename_table(&self, from: TableName<'_>, to: TableName<'_>) -> error::Result<()> {

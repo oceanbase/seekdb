@@ -361,6 +361,7 @@ impl CatalogEdit<'_> {
         &self,
         name: TableName<'_>,
         schema: &VersionedColumns,
+        names: &catalog_types::change::IdentityNames,
     ) -> Result<Vec<(u64, crate::SequenceCounter)>, Error> {
         let mut created = Vec::new();
         let w = self.writer();
@@ -386,7 +387,7 @@ impl CatalogEdit<'_> {
                 continue;
             }
             let column_name = std::str::from_utf8(&def.name).map_err(|_| Error::InvalidCatalog)?;
-            let name = if let Some(requested) = &identity.requested_name {
+            let name = if let Some(requested) = names.get(&def.name) {
                 if requested.schema.as_deref().is_some_and(|s| s != name.schema) {
                     return Err(Error::SequenceNamespace);
                 }

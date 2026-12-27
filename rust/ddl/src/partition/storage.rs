@@ -90,6 +90,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 },
                 partition,
                 expressions: crate::TableExpressions { checks, generated },
+                identity_names: Default::default(),
             };
             let created = self.stage_new_table(catalog, create, Some((&edit, &bound)))?;
             self.inherit_indexes(name)?;

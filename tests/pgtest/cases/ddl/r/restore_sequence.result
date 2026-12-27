@@ -4,6 +4,12 @@ note
 saved
 seq
 archive.custom_seq
+original	added	copied
+archive.book_ids	archive.edition_ids	archive.copy_books_id_seq
+id	edition
+1	1
+id	edition
+1	1
 id	ref
 8	11
 policies

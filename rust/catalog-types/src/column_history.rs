@@ -176,19 +176,10 @@ pub fn catalog_integer_type(physical_id: i64) -> Option<sql_types::IntegerWidth>
     })
 }
 
-/// Optional qualified name supplied when creating an identity sequence.
-#[derive(Clone, PartialEq, Eq)]
-pub struct IdentitySequenceName {
-    pub schema: Option<String>,
-    pub name: String,
-}
-
 /// SQL identity attributes. The sequence OID is assigned when the owning
 /// column is published and resolved through its internal dependency on load.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Identity {
-    /// Used only until publication. Loaded columns resolve the internal dependency.
-    pub requested_name: Option<IdentitySequenceName>,
     pub always: bool,
     pub sequence: crate::Oid,
     pub options: SequenceOptions,
