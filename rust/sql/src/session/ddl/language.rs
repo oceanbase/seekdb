@@ -61,6 +61,8 @@ struct Entry {
     routine: Routine,
 }
 
+const MAX_DEFINITION_BYTES: usize = 64 * 1024;
+
 #[derive(Default)]
 pub(in crate::session) struct StatementRoutines {
     // Entries are published in order and live until the statement ends.
@@ -111,11 +113,21 @@ impl StatementRoutines {
         caller: &variables::SessionSettings,
     ) -> Option<&OnceCell<Box<Entry>>> {
         if routine.scoped() || routine.block.definition.returns_set
-            || routine.block.source.len() > 4096 || routine.block.role != Oid(caller.current_role())
+            || routine.block.role != Oid(caller.current_role())
         {
             return None;
         }
-        self.definitions.iter().find(|slot| slot.get().is_none())
+        // Active calls borrow these entries. Admit a new definition only
+        // if the combined source fits, without displacing earlier entries.
+        let mut bytes = routine.block.source.len();
+        for slot in &self.definitions {
+            if bytes > MAX_DEFINITION_BYTES {
+                return None;
+            }
+            let Some(entry) = slot.get() else { return Some(slot) };
+            bytes += entry.routine.block.source.len();
+        }
+        None
     }
 }
 

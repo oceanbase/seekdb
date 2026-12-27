@@ -45,6 +45,9 @@ fn text(value: impl AsRef<[u8]>) -> ScalarValue {
     ScalarValue::binary(value.as_ref().into())
 }
 
+const MAX_PROGRAMS: usize = 16;
+const MAX_SOURCE_BYTES: usize = 64 * 1024;
+
 #[derive(Default)]
 pub struct Handler {
     // Owned by one handler instance. Never hold this lock while compiling,
@@ -70,7 +73,7 @@ impl Handler {
         let cacheable = !def.returns_set
             && def.outputs.is_empty()
             && def.bindings.is_empty()
-            && def.source.len() <= 4096
+            && def.source.len() <= MAX_SOURCE_BYTES
             && def.args.len() <= 64;
         if cacheable {
             let cached = self.programs.lock().unwrap().iter().rev()
@@ -101,9 +104,14 @@ impl Handler {
         {
             let mut programs = self.programs.lock().unwrap();
             programs.retain(|p| p.oid != call.oid || p.args.as_ref() != def.args);
-            // A busy handler must still reuse routines compiled after the
-            // first sixteen. Active frames hold their own program references.
-            if programs.len() >= 16 {
+            // Share the source budget across definitions. Active frames
+            // hold their own references to displaced programs.
+            let mut bytes = def.source.len() + programs.iter().map(|p| p.source.len()).sum::<usize>();
+            while let Some(oldest) = programs.front() {
+                if programs.len() < MAX_PROGRAMS && bytes <= MAX_SOURCE_BYTES {
+                    break;
+                }
+                bytes -= oldest.source.len();
                 programs.pop_front();
             }
             programs.push_back(Compiled {
