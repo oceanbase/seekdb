@@ -239,6 +239,16 @@ impl Snapshot {
         self.view.catalog_generation()
     }
 
+    /// Both handles pin the same committed history, possibly for different readers.
+    pub fn shares_reservation(&self, other: &Self) -> bool {
+        self.view.shares_reservation(&other.view)
+    }
+
+    /// Check a previous read against a fresh snapshot, including the tablet store.
+    pub fn can_share_read_view(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.tablets, &other.tablets) && self.view.can_share_read_view(&other.view)
+    }
+
     pub fn changed_by_owner(&self, tablet: TabletId, key: &[u8]) -> Result<bool, TransactionError> {
         self.view.changed_by_owner(tablet, key).map_err(TransactionError::classify)
     }

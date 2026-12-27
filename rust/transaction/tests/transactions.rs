@@ -128,6 +128,38 @@ fn catalog_generation_tracks_visible_ddl_across_shared_and_retired_views() {
 }
 
 #[test]
+fn shared_reads_follow_the_current_transaction_and_visible_rows() {
+    let (_dir, engine) = new_engine();
+    let tablet = TabletId(1);
+    let reader = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let get = |view| engine.reader().read_batch(view, tablet, &[b"k"]).unwrap().pop().unwrap();
+    let original = engine.snapshot(Some(&reader)).unwrap();
+    let next = engine.snapshot(Some(&reader)).unwrap();
+    assert!(original.can_share_read_view(&next));
+
+    // Readers can pin the same committed history but have different owners.
+    let peer = engine.snapshot(Some(&writer)).unwrap();
+    assert!(original.shares_reservation(&peer));
+    assert!(!original.can_share_read_view(&peer));
+    write(&engine, &writer, tablet, &[Mutation::put(b"k", b"committed")]).unwrap();
+    engine.commit(&writer).unwrap();
+    let published = engine.snapshot(Some(&reader)).unwrap();
+    assert_eq!(original.catalog_generation(), published.catalog_generation());
+    assert!(!original.shares_reservation(&published));
+    assert!(!original.can_share_read_view(&published));
+    assert_eq!(get(&original), None);
+    assert_eq!(get(&published).unwrap(), b"committed");
+
+    write(&engine, &reader, tablet, &[Mutation::put(b"k", b"private")]).unwrap();
+    let private = engine.snapshot(Some(&reader)).unwrap();
+    assert!(!published.can_share_read_view(&private));
+    assert_eq!(get(&published).unwrap(), b"committed");
+    assert_eq!(get(&private).unwrap(), b"private");
+    engine.abort(&reader).unwrap();
+}
+
+#[test]
 fn catalog_rechecks_use_the_transaction_read_view() {
     let (_dir, engine) = new_engine();
     let (_other_dir, other) = new_engine();

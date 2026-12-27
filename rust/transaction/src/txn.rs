@@ -683,6 +683,25 @@ impl Snapshot {
         self.visible_generation(|live| live.generations.get(&slot).copied().unwrap_or(0))
     }
 
+    /// Retaining either snapshot keeps the same committed history pinned.
+    /// This alone says nothing about which private writes the two can see.
+    pub fn shares_reservation(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self._reservation, &other._reservation)
+    }
+
+    /// Can a read bound to this snapshot serve a newly acquired snapshot?
+    /// Limit reuse to ordinary reads with shared transaction handles. A
+    /// data-only commit can change the view without changing the catalog.
+    pub fn can_share_read_view(&self, other: &Self) -> bool {
+        self.shares_reservation(other)
+            && self.view == other.view
+            && self.statement.is_none() && other.statement.is_none()
+            && self.branch.is_none() && other.branch.is_none()
+            && !self.private_catalog && !other.private_catalog
+            && matches!((&self.handles, &other.handles),
+                (SnapshotHandles::Shared(a), SnapshotHandles::Shared(b)) if Arc::ptr_eq(a, b))
+    }
+
     /// Whole plans can depend on several catalog keys, including overloads.
     /// Data-only commits leave the catalog generation unchanged.
     pub fn catalog_generation(&self) -> Option<u64> {
@@ -1271,13 +1290,13 @@ impl Statement {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) struct ReadView {
     pub version: u64,
     pub transaction: Option<OwnWrites>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) struct OwnWrites {
     pub tx: TxId,
     pub sequence: u64,
