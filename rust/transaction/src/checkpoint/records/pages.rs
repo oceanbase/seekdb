@@ -19,7 +19,7 @@
 //! the old generation.
 use super::*;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{atomic::{AtomicU16, Ordering}, Arc, Mutex, RwLock, Weak};
 
 pub type PageSource = Arc<dyn Fn(&[u8]) -> Result<Vec<u8>> + Send + Sync>;
 // Weak references keep the Arc allocation alive. Keep the payload in
@@ -34,6 +34,7 @@ struct Slot {
 #[derive(Default)]
 pub(crate) struct Pages {
     source: std::sync::OnceLock<PageSource>,
+    populated: AtomicU16,
     slots: RwLock<BTreeMap<Key, Slot>>,
     recent: Mutex<VecDeque<Bytes>>,
 }
@@ -93,6 +94,16 @@ impl Pages {
                 slots.remove(&key);
             }
         }
+        // Foreground admission asks about discarded versions and physical
+        // dependencies on every insert. Publish absence with the directory
+        // update so empty sections need no shared lock on the read path.
+        let mut populated = 0;
+        for section in RecordSection::ALL.into_iter().filter(|s| s.paged()) {
+            if slots.range((section, 0)..=(section, u64::MAX)).next().is_some() {
+                populated |= 1 << section as u8;
+            }
+        }
+        self.populated.store(populated, Ordering::Release);
     }
 
     pub(crate) fn acknowledge(&self, records: &CheckpointRecords) {
@@ -134,7 +145,7 @@ impl Pages {
         id: TabletId,
         decode: impl FnOnce(&[u8]) -> V,
     ) -> Result<Option<V>> {
-        if !self.enabled() {
+        if !self.enabled() || self.populated.load(Ordering::Acquire) & (1 << section as u8) == 0 {
             return Ok(None);
         }
         let key = (section, id.0 >> PAGE_BITS);
@@ -268,5 +279,43 @@ impl CheckpointRecords {
             bytes[8..].copy_from_slice(&d.hash.to_le_bytes());
             Some((encode_key(key), bytes))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_pages_become_visible_and_retire_independently() {
+        let pages = Pages::default();
+        let id = TabletId(41);
+        let key = (DiscardedVersion, 0);
+        let live = (LiveTablet, 0);
+        let bytes = id.0.to_le_bytes();
+        let data = [bytes, 73_u64.to_le_bytes()].concat();
+        let digest = Digest { rows: 1, hash: crc64(&data) };
+        let topology = Digest { rows: 1, hash: crc64(&bytes) };
+        let mut tracker = RecordTracker::default();
+        tracker.selected.insert(live, topology);
+        pages.attach(Arc::new(move |k| {
+            if k == encode_key(key) {
+                Ok(data.clone())
+            } else {
+                assert_eq!(k, encode_key(live));
+                Ok(bytes.to_vec())
+            }
+        }), &tracker).unwrap();
+
+        assert!(pages.contains_live(id).unwrap());
+        assert_eq!(pages.discarded(id).unwrap(), None);
+        pages.install([(key, Some(digest))].into_iter());
+        assert_eq!(pages.discarded(id).unwrap(), Some(73));
+        assert!(pages.contains_live(id).unwrap());
+        pages.install([(live, None)].into_iter());
+        assert!(!pages.contains_live(id).unwrap());
+        assert_eq!(pages.discarded(id).unwrap(), Some(73));
+        pages.install([(key, None)].into_iter());
+        assert_eq!(pages.discarded(id).unwrap(), None);
     }
 }

@@ -1469,3 +1469,26 @@ fn interleaved_spills_preserve_each_writers_prefix_across_checkpoint_and_replay(
         }
     }
 }
+
+#[test]
+fn write_pressure_requires_two_frozen_generations_and_allows_retry_after_relief() {
+    let (_dir, engine) = new_engine();
+    let tablet = TabletId(84);
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    engine.set_memory_budget(0);
+    engine.set_resident_pressure(NonZeroUsize::MIN);
+    let put = |key: &[u8]| write(&engine, &tx, tablet, &[Mutation::put(key, key)]);
+    put(b"a").unwrap();
+    let first = engine.freeze_for_publication(tablet, 0).unwrap();
+    put(b"b").unwrap();
+    let second = engine.freeze_for_publication(tablet, 0).unwrap();
+    assert_eq!(put(b"c"), Err(Error::Exhausted));
+    engine.set_resident_pressure(NonZeroUsize::MAX);
+    put(b"c").unwrap();
+    drop((first, second));
+    engine.commit(&tx).unwrap();
+    let view = engine.snapshot(None).unwrap();
+    let keys: &[&[u8]] = &[b"a", b"b", b"c"];
+    let rows = view.reader().read_batch(&view, tablet, keys).unwrap();
+    assert_eq!(rows, keys.iter().map(|key| Some(key.to_vec())).collect::<Vec<_>>());
+}

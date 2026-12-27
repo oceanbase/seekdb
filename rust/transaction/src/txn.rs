@@ -51,7 +51,7 @@ use std::{
     num::{NonZeroU64, NonZeroUsize},
     ops::{Bound, Bound::{Excluded, Unbounded}, Deref},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, RwLockWriteGuard, Weak,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
         mpsc::{self, Receiver, SyncSender, TrySendError},
         atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
@@ -3643,26 +3643,36 @@ impl Engine {
         &self.pressure
     }
 
-    fn pace_write(&self, tablet: TabletId) -> Result<()> {
+    fn start_write<'a, 't>(
+        &'a self, tx: &'t Transaction, tablet: TabletId, parallel: Option<&Arc<ParallelScope>>,
+    ) -> Result<(MutexGuard<'t, TransactionOperation>, RwLockReadGuard<'a, State>)> {
         const STOP_MULTIPLE: usize = 8;
         let watermark = self.pressure.threshold();
-        let pressure = || {
+        let pressure = |state: &State| {
             let bytes = self.pressure.bytes.load(Ordering::Relaxed);
-            if bytes < watermark || self.reader.frozen_count(tablet) < 2 {
+            if bytes < watermark || state.rows.frozen_count(tablet) < 2 {
                 return 0;
             }
             bytes / watermark
         };
-        let multiple = pressure();
-        if multiple == 0 { return Ok(()); }
-        // No transaction, row or publisher latch is held here. A snapshot
-        // owned by this very client may prevent reclamation. Bound the wait
+        // Inspect writeback pressure in the same view used to validate the
+        // statement. Never hold the operation or state lock while sleeping.
+        let acquire = || -> Result<_> {
+            let operation = self.lock_write_operation(tx, parallel)?;
+            Ok((operation, self.reader.state.read().unwrap()))
+        };
+        let guards = acquire()?;
+        let multiple = pressure(&guards.1);
+        if multiple == 0 { return Ok(guards); }
+        drop(guards);
+        // The client's own snapshot may prevent reclamation. Bound the wait
         // and reject before reserving a key rather than waiting indefinitely.
         thread::sleep(Duration::from_micros(1 << (6 + multiple.min(STOP_MULTIPLE) / 2)));
-        if multiple >= STOP_MULTIPLE && pressure() >= STOP_MULTIPLE {
+        let guards = acquire()?;
+        if multiple >= STOP_MULTIPLE && pressure(&guards.1) >= STOP_MULTIPLE {
             return Err(Error::Exhausted);
         }
-        Ok(())
+        Ok(guards)
     }
 
     /// Bound private redo within the instance's existing memory budget.
@@ -4448,10 +4458,9 @@ impl Engine {
             return Err(Error::InvalidBatch);
         }
         statement.check_write(tx, tablet)?;
-        self.pace_write(tablet)?;
-        let _operation = self.lock_write_operation(tx, parallel)?;
+        let (_operation, initial) = self.start_write(tx, tablet, parallel)?;
         let (part, first, through, statement_version, buffered) = {
-            let state = self.reader.state.read().unwrap();
+            let state = initial;
             state.running()?;
             let entry = &state.transactions[&tx.id];
             if entry.outcome() != Outcome::Active {
