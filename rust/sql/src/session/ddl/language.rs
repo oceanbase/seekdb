@@ -186,8 +186,8 @@ impl Session {
             let current = settings.borrow().clone();
             let caller = access.settings.map_or_else(|| self.execution_settings(), |(_, settings)| settings);
             let active = current.as_deref().unwrap_or(caller);
-            // A nested call may reuse the definition under the same identity.
-            // It must still enter the handler with its own SQL services.
+            // An inner call must also have explicit settings and the same
+            // execution identity as the session.
             let top_level = self.routine_stack.is_empty();
             let routines = self.statement.as_ref().map(|s| &s.routines);
             let cache = routines.filter(|_| {
@@ -200,7 +200,10 @@ impl Session {
             let cached = bound.and_then(|(entries, generation)| {
                 entries.lookup(oid, language, generation, caller)
             });
-            let projection = cached.filter(|_| top_level).and_then(|routine| {
+            // The language has proved that this binding reads only argument
+            // slots. Use this call's arguments at any depth, including when
+            // the same routine occurs in both a query and a nested expression.
+            let projection = cached.and_then(|routine| {
                 let plan = routine.projection.get()?.as_ref()?;
                 // Let the handler enter a different execution identity.
                 (routine.block.role == Oid(self.execution_settings().current_role()))
@@ -257,7 +260,7 @@ impl Session {
             };
             let reusable = cache.is_some() && !routine.scoped() && !routine.block.definition.returns_set
                 && routine.block.role == Oid(caller.current_role());
-            let services = caller_services.filter(|_| reusable && top_level);
+            let services = caller_services.filter(|_| reusable);
             let site = CallSite { oid, access, owner, resolver, active, settings, reusable, services };
             self.run_handler(routine, site, args, set, pending)
         })
@@ -322,8 +325,8 @@ impl Session {
         };
         let control = self.read_control(probe);
         let scalar_control = control.execution();
-        // Only an ordinary top-level scalar can borrow the caller's SQL
-        // services. The control remains the one chosen for this call.
+        // Only immutable expressions borrow the caller's SQL services.
+        // Each invocation keeps its own control, frame and SPI statements.
         let local_calls = std::cell::OnceCell::new();
         let projection = std::cell::OnceCell::new();
         let expression_services = match services {
