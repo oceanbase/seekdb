@@ -409,8 +409,7 @@ impl Reader<'_> {
             .map(|p| p.oid));
         if namespaces.iter().filter(|n| n.oid < first).count() != NAMESPACES.len()
             || namespaces.iter().any(|n| {
-                (n.oid < first && n.nspowner != Oid(10))
-                    || n.nspname.is_empty()
+                n.nspname.is_empty()
                     || (n.oid >= first && n.nspname.starts_with("pg_") && !temporary_schema(&n.nspname))
             })
             || procedures.iter().filter(|p| !p.user_defined()).count() != builtin_procedures().count()
@@ -452,10 +451,9 @@ trait Seed: Copy {
             self.accept_namespace(Namespace {
                 oid,
                 nspname: name.into(),
-                // pg_dump assumes a NULL ACL means the standard schema default.
-                // The public schema also permits CREATE on a fresh instance.
-                nspacl: (oid == Oid(2200)).then(|| AclKind::Schema.public_items("root".into())),
-                nspowner: Oid(10),
+                // PG dumps omit public when it has the initial owner and grants.
+                nspacl: (oid == Oid(2200)).then(AclKind::public_schema_acl),
+                nspowner: if oid == Oid(2200) { Role::DATABASE_OWNER } else { Oid(10) },
             })?;
         }
         for (oid, name, trusted, handler) in [

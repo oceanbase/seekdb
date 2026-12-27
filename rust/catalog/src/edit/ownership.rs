@@ -64,7 +64,9 @@ impl OwnedRecord for TypeDefinition {
 
 impl OwnedRecord for Namespace {
     fn owner(&self) -> Option<Oid> {
-        Some(self.nspowner)
+        // Built-in schemas have fixed owners checked by bootstrap. They
+        // never participate in DROP OWNED or REASSIGN OWNED.
+        (self.oid >= Oid(FIRST)).then_some(self.nspowner)
     }
 }
 

@@ -1,12 +1,22 @@
 --disable_query_log
-ALTER SCHEMA public OWNER TO root;
+ALTER SCHEMA public OWNER TO pg_database_owner;
 CREATE ROLE restore_guest;
 --error 42501
 ALTER SCHEMA public OWNER TO restore_guest;
 SET ROLE restore_guest;
 --error 42501
-ALTER SCHEMA public OWNER TO root;
+ALTER SCHEMA public OWNER TO pg_database_owner;
+--error 42501
+CREATE TABLE public.denied(id int);
 RESET ROLE;
+GRANT CREATE ON SCHEMA public TO restore_guest;
+--kill
+--start
+SET ROLE restore_guest;
+CREATE TABLE public.granted(id int);
+DROP TABLE public.granted;
+RESET ROLE;
+REVOKE CREATE ON SCHEMA public FROM restore_guest;
 DROP ROLE restore_guest;
 CREATE SCHEMA archive;
 COMMENT ON SCHEMA archive IS 'saved';
