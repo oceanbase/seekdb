@@ -4,7 +4,7 @@
 
 **P0 至 P6 已完成。** 从起点 `c7d64e3b5c` 到受测代码 `25dc5eb7a3`，普通 SQL 与过程表达式共用编译器和求值器。2026 年 12 月 27 日在同机完成两组各 61 轮的对照，当时六项中位数均低于关闭 JIT 的 PG 19。分支在第二组接近持平。详见[阶段性能报告](native-expression-performance.md)和[分项数据](native-expression-data/measurements.csv)。
 
-**后续维护以语义、通用性和可维护性为先。** 性能接近 PG 即可，按场景公开差距。下方逐项追平的验收清单保留为 P0 至 P6 的记录。后续见[表达式优化的取舍](native-expression-simplification.md)、[语句内复用](native-expression-statement.md)、[嵌套调用实测](native-expression-calls.md)和[调用内的执行服务与剩余差距](native-expression-frames.md)。
+**后续维护以语义、通用性和可维护性为先。** 性能接近 PG 即可，按场景公开差距。下方逐项追平的验收清单保留为 P0 至 P6 的记录。后续见[表达式优化的取舍](native-expression-simplification.md)、[语句内复用](native-expression-statement.md)、[嵌套调用实测](native-expression-calls.md)、[调用内的执行服务](native-expression-frames.md)和[局部变量的绑定与执行成本](native-expression-locals.md)。
 
 结论限于下方指定的规模和隔离原生构建。短调用、复杂函数体、嵌套调用和实表访问仍有差距。产品仍使用独立插件。下游 MySQL 回归的跳过申请待维护者确认，详见[验证记录](native-expression-validation.md#下游回归决定)。此前的[复用方案](native-expression-reuse.md)和[阶段数据](native-expression-parameters.md)保留为历史记录。
 

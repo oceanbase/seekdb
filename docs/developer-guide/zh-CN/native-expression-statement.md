@@ -1,5 +1,7 @@
 # 语句内复用存储函数表达式
 
+本报告保留当时的 32 个计划槽位和单个函数体 4 KiB 限制，便于复核原始对照。当前版本按计划计费字节和源码总量限制保留空间，见[维护说明](native-expression-execution.md#一条-sql-多次调用同一函数)和[局部变量实测](native-expression-locals.md)。
+
 本文记录第一阶段。当时只有顶层函数能直接使用实参求值。后续扩展到嵌套调用，并统一了赋值转换的复用条件，见[嵌套调用实测](native-expression-calls.md)和[当前执行规则](native-expression-execution.md#一条-sql-多次调用同一函数)。
 
 **一条 SQL 里调用内层函数 100 次，SeekDB 原生测量版从 19.3740 ms 降到 0.9830 ms，关闭 JIT 的 PG 19 为 0.1525 ms。** 整条语句耗时减少约 95%，仍为 PG 的 6.45 倍。只调用一次时几乎没有收益。
