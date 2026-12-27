@@ -49,7 +49,7 @@ use parallel::{BranchRead, ParallelScope};
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     num::{NonZeroU64, NonZeroUsize},
-    ops::{Bound, Bound::{Excluded, Included, Unbounded}, Deref},
+    ops::{Bound, Bound::{Excluded, Unbounded}, Deref},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, RwLockWriteGuard, Weak,
         mpsc::{self, Receiver, SyncSender, TrySendError},
@@ -65,8 +65,8 @@ use crate::{
     checkpoint::{Checkpoint, CheckpointRecords, CommittedTablet, FrozenCheckpoint, FrozenTablet, TabletPublication},
     log::{self, Event},
     mvcc::{
-        BorrowedScanPage, Dml, FrozenTabletRow, Mutation, OwnedScanRow, PointChange,
-        Rows, ScanBorrowTracker, ScanChange, ScanPage, ScanPageRow, ScanRange, TabletId,
+        Dml, FrozenTabletRow, Mutation, OwnedScanRow, PointChange,
+        Rows, ScanChange, ScanPage, ScanPageRow, ScanRange, TabletId,
         TabletRowsExport, VisibleVersion,
     },
     StorageEffect,
@@ -850,68 +850,10 @@ pub struct PhysicalReadLease {
     tablet: TabletId,
     coverage: Option<crate::TabletPublication>,
     projection: Vec<u32>,
-    prefetched: Mutex<Option<PrefetchedScan>>,
-}
-
-pub(crate) struct ScanPageBorrow {
-    _state: Arc<RwLock<State>>,
-    tracker: Arc<ScanBorrowTracker>,
-}
-
-impl ScanPageBorrow {
-    fn new(state: Arc<RwLock<State>>, tracker: Arc<ScanBorrowTracker>) -> Self {
-        tracker.acquire();
-        Self { _state: state, tracker }
-    }
-}
-
-impl Drop for ScanPageBorrow {
-    fn drop(&mut self) {
-        self.tracker.release();
-    }
-}
-
-pub(crate) const PREFETCH_PHYSICAL_SCAN: bool = true;
-
-struct PrefetchedScan {
-    lower: Bound<Vec<u8>>,
-    upper: Bound<Vec<u8>>,
-    reverse: bool,
-    page: BorrowedScanPage,
-}
-
-impl PrefetchedScan {
-    fn new(range: ScanRange<'_>, page: BorrowedScanPage) -> Self {
-        fn owned(bound: Bound<&[u8]>) -> Bound<Vec<u8>> {
-            match bound {
-                Included(key) => Included(key.to_vec()),
-                Excluded(key) => Excluded(key.to_vec()),
-                Unbounded => Unbounded,
-            }
-        }
-        Self { lower: owned(range.lower), upper: owned(range.upper), reverse: range.reverse, page }
-    }
-
-    fn matches(&self, range: &ScanRange<'_>) -> bool {
-        fn matches(stored: &Bound<Vec<u8>>, current: Bound<&[u8]>) -> bool {
-            match (stored, current) {
-                (Included(stored), Included(current)) | (Excluded(stored), Excluded(current)) => {
-                    stored.as_slice() == current
-                }
-                (Unbounded, Unbounded) => true,
-                _ => false,
-            }
-        }
-        self.reverse == range.reverse
-            && matches(&self.lower, range.lower)
-            && matches(&self.upper, range.upper)
-            && range.limit <= 128
-    }
 }
 
 impl PhysicalReadLease {
-    /// Retain the same visibility and reservation, but never send borrowed
-    /// prefetch buffers across threads. Each worker fills its own cache.
+    /// Pin the same snapshot and coverage independently for each worker.
     pub fn worker_factory(&self) -> impl Fn() -> Result<Self> + Sync + use<> {
         let snapshot = self.snapshot.clone();
         let tablet = self.tablet;
@@ -939,7 +881,6 @@ impl PhysicalReadLease {
         self.projection.extend_from_slice(ids);
         self.projection.sort_unstable();
         self.projection.dedup();
-        *self.prefetched.get_mut().unwrap() = None;
     }
 
     /// Resolve a physical pending row against this lease's SQL snapshot.
@@ -967,22 +908,8 @@ impl PhysicalReadLease {
     }
 
     pub fn check_physical_scan_range(&self, range: ScanRange<'_>) -> Result<()> {
-        if !PREFETCH_PHYSICAL_SCAN {
-            let range = ScanRange { limit: 1, ..range };
-            let changes = self.snapshot.handles.reader.scan_rows(
-                &self.snapshot, self.tablet, range, self.coverage, |_, _, _| Some(()),
-            )?;
-            return if changes.is_empty() { Ok(()) } else { Err(Error::PhysicalMergeRequired) };
-        }
-        let prefetched = PrefetchedScan::new(
-            ScanRange { limit: 128, ..range },
-            self.snapshot.handles.reader.scan_borrowed_page(
-                &self.snapshot, self.tablet, ScanRange { limit: 128, ..range }, self.coverage, &self.projection,
-            )?,
-        );
-        let merge_required = !prefetched.page.rows.is_empty();
-        *self.prefetched.lock().unwrap() = merge_required.then_some(prefetched);
-        if merge_required { Err(Error::PhysicalMergeRequired) } else { Ok(()) }
+        let changes = self.project_point_changes(ScanRange { limit: 1, ..range }, false)?;
+        if changes.is_empty() { Ok(()) } else { Err(Error::PhysicalMergeRequired) }
     }
 
     /// Return visible point changes in request order. Absence delegates the key
@@ -1086,8 +1013,8 @@ impl PhysicalReadLease {
     /// Page through overlay keys without copying their values. The flag distinguishes
     /// a present row from a tombstone that hides the key in physical storage.
     pub fn scan_key_changes(&self, range: ScanRange<'_>) -> Result<Vec<(Vec<u8>, bool)>> {
-        let page = self.scan_borrowed_page(range)?;
-        Ok(page.rows.iter().map(|row| (row.key().to_vec(), row.value().is_some())).collect())
+        Ok(self.project_point_changes(range, false)?.into_iter()
+            .map(|(key, change)| (key, change.value.is_some())).collect())
     }
 
     /// Return ordered overlay mutations, retaining physical predecessor bounds.
@@ -1097,38 +1024,16 @@ impl PhysicalReadLease {
 
     /// Presence-only scans preserve version and delta metadata but omit value bytes.
     pub fn project_point_changes(&self, range: ScanRange<'_>, include_values: bool) -> Result<Vec<(Vec<u8>, PointChange)>> {
-        let page = self.scan_borrowed_page(range)?;
-        page.rows.iter().map(|row| {
-            let value = row.value().map(|bytes| {
-                if !include_values { Ok(Vec::new()) }
-                else if self.projection.is_empty() { Ok(bytes.to_vec()) }
-                else { crate::project_column_row(bytes, &self.projection) }
-            }).transpose()?;
-            let change = PointChange {
-                value,
-                is_delta: row.delta_base.is_some(),
-                base_version: row.delta_base.map_or(0, |base| base.version),
-                base_sequence: row.delta_base.map_or(0, |base| base.sequence),
-                version: row.version,
-            };
-            Ok((row.key().to_vec(), change))
-        }).collect()
+        self.snapshot.handles.reader.with_scan_view(
+            &self.snapshot, self.tablet, range, self.coverage,
+            |rows, view, range| rows.scan_point_changes(
+                self.tablet, view, range, self.coverage, &self.projection, include_values,
+            ),
+        )
     }
 
     pub(crate) fn scan_page(&self, range: ScanRange<'_>) -> Result<ScanPage> {
         self.snapshot.handles.reader.scan_page(&self.snapshot, self.tablet, range, self.coverage)
-    }
-
-    pub(crate) fn scan_borrowed_page(&self, range: ScanRange<'_>) -> Result<BorrowedScanPage> {
-        if PREFETCH_PHYSICAL_SCAN {
-            let mut prefetched = self.prefetched.lock().unwrap();
-            if prefetched.as_ref().is_some_and(|page| page.matches(&range)) {
-                let mut page = prefetched.take().unwrap().page;
-                page.rows.truncate(range.limit);
-                return Ok(page);
-            }
-        }
-        self.snapshot.handles.reader.scan_borrowed_page(&self.snapshot, self.tablet, range, self.coverage, &self.projection)
     }
 }
 
@@ -1276,6 +1181,15 @@ impl Statement {
 pub(crate) struct ReadView {
     pub version: u64,
     pub transaction: Option<OwnWrites>,
+}
+
+impl ReadView {
+    // Publication covers committed versions only. Even a root newer than the
+    // snapshot cannot supply a transaction's own writes.
+    pub(crate) fn covered_by(self, coverage: Option<crate::TabletPublication>) -> bool {
+        self.transaction.is_none()
+            && coverage.is_some_and(|root| root.from_exclusive == 0 && root.through >= self.version)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2606,67 +2520,24 @@ impl Reader {
         range: ScanRange<'_>,
         coverage: Option<crate::TabletPublication>,
     ) -> Result<Vec<OwnedScanRow>> {
-        self.scan_with(snapshot, tablet, range, coverage, |key, value, version| {
-            Some(OwnedScanRow {
-                key: Arc::clone(key),
-                value: value.map(Arc::clone),
-                version,
+        self.with_scan_view(snapshot, tablet, range, coverage, |rows, view, range| {
+            rows.scan(tablet, view, range, coverage, |key, value, version| {
+                Some(OwnedScanRow {
+                    key: Arc::clone(key),
+                    value: value.map(Arc::clone),
+                    version,
+                })
             })
         })
     }
 
-    fn scan_borrowed_page(
+    fn with_scan_view<'a, T>(
         &self,
         snapshot: &Snapshot,
         tablet: TabletId,
-        range: ScanRange<'_>,
+        range: ScanRange<'a>,
         coverage: Option<crate::TabletPublication>,
-        projection: &[u32],
-    ) -> Result<BorrowedScanPage> {
-        let state = self.state.read().unwrap();
-        self.validate_snapshot(&state, snapshot)?;
-        if state.tablet_retired_at(tablet, snapshot.version()) {
-            return Ok(BorrowedScanPage {
-                rows: Vec::new(),
-                _borrow: ScanPageBorrow::new(Arc::clone(&self.state), state.rows.scan_borrow_tracker()),
-            });
-        }
-        state.require_physical_coverage(tablet, coverage)?;
-        if empty_range(&range)? {
-            return Ok(BorrowedScanPage {
-                rows: Vec::new(),
-                _borrow: ScanPageBorrow::new(Arc::clone(&self.state), state.rows.scan_borrow_tracker()),
-            });
-        }
-        let borrow = ScanPageBorrow::new(Arc::clone(&self.state), state.rows.scan_borrow_tracker());
-        if let Some(serial) = snapshot.serial() {
-            serial.scan(tablet, &range);
-        }
-        let rows = state.rows.scan_borrowed(tablet, snapshot.view_for(tablet), range, projection, coverage)?;
-        drop(state);
-        Ok(BorrowedScanPage { rows, _borrow: borrow })
-    }
-
-    fn scan_rows<T>(
-        &self,
-        snapshot: &Snapshot,
-        tablet: TabletId,
-        range: ScanRange<'_>,
-        coverage: Option<crate::TabletPublication>,
-        mut project: impl FnMut(&[u8], Option<&[u8]>, VisibleVersion) -> Option<T>,
-    ) -> Result<Vec<T>> {
-        self.scan_with(snapshot, tablet, range, coverage, |key, value, version| {
-            project(key, value.map(Arc::as_ref), version)
-        })
-    }
-
-    fn scan_with<T>(
-        &self,
-        snapshot: &Snapshot,
-        tablet: TabletId,
-        range: ScanRange<'_>,
-        coverage: Option<crate::TabletPublication>,
-        project: impl FnMut(&Arc<[u8]>, Option<&Arc<[u8]>>, VisibleVersion) -> Option<T>,
+        scan: impl FnOnce(&Rows, ReadView, ScanRange<'a>) -> Result<Vec<T>>,
     ) -> Result<Vec<T>> {
         let state = self.state.read().unwrap();
         self.validate_snapshot(&state, snapshot)?;
@@ -2680,7 +2551,11 @@ impl Reader {
         if let Some(serial) = snapshot.serial() {
             serial.scan(tablet, &range);
         }
-        state.rows.scan(tablet, snapshot.view_for(tablet), range, coverage, project)
+        let view = snapshot.view_for(tablet);
+        if view.covered_by(coverage) {
+            return Ok(Vec::new());
+        }
+        scan(&state.rows, view, range)
     }
 
     fn validate_snapshot(&self, state: &State, snapshot: &Snapshot) -> Result<()> {

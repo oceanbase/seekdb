@@ -22,7 +22,7 @@ use crate::TabletPublication;
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     num::NonZeroUsize,
-    sync::{Arc, Mutex, RwLock, atomic::Ordering},
+    sync::{Arc, RwLock, atomic::Ordering},
 };
 
 #[derive(Default)]
@@ -226,7 +226,6 @@ impl Snapshot {
             tablet,
             coverage,
             projection: Vec::new(),
-            prefetched: Mutex::new(None),
         })
     }
 }

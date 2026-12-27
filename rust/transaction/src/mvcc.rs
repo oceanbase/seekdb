@@ -22,7 +22,6 @@ use std::{
         Bound::{Excluded, Included, Unbounded},
         Deref, DerefMut,
     },
-    ptr::NonNull,
     sync::{
         Arc, Mutex, MutexGuard, TryLockError,
         atomic::{AtomicUsize, Ordering},
@@ -34,7 +33,7 @@ use memtable::{Tablet, WritePin};
 mod image;
 pub(crate) use image::ResidentImage;
 
-use crate::txn::{Error, Outcome, ReadView, Result, ScanPageBorrow, TransactionDirectory, TxId, TxVisibility};
+use crate::txn::{Error, Outcome, ReadView, Result, TransactionDirectory, TxId, TxVisibility};
 
 pub use storage_row::{Dml, FrozenRowVersion, FrozenTabletData, Mutation, RowData, ScanRange, TabletId};
 
@@ -64,57 +63,6 @@ pub(crate) struct OwnedScanRow {
     pub(crate) key: Arc<[u8]>,
     pub(crate) value: Option<Arc<[u8]>>,
     pub(crate) version: VisibleVersion,
-}
-
-pub(crate) struct BorrowedScanPage {
-    pub(crate) rows: Vec<BorrowedScanRow>,
-    pub(crate) _borrow: ScanPageBorrow,
-}
-
-/// The page borrow prevents reclamation of every allocation referenced here.
-pub(crate) struct BorrowedScanRow {
-    key: NonNull<[u8]>,
-    value: Option<BorrowedValue>,
-    pub(crate) version: VisibleVersion,
-    pub(crate) delta_base: Option<DeltaBase>,
-}
-
-enum BorrowedValue {
-    Flat(NonNull<[u8]>),
-    Materialized(Vec<u8>),
-}
-
-impl BorrowedScanRow {
-    pub(crate) fn new(key: &[u8], image: Option<&ResidentImage>, version: VisibleVersion, projection: &[u32]) -> Self {
-        let value = image.and_then(|image| {
-            if let Some(flat) = image.flat_value() {
-                Some(BorrowedValue::Flat(NonNull::from(flat.as_ref())))
-            } else {
-                image.patched_value(projection).map(BorrowedValue::Materialized)
-            }
-        });
-        Self { key: NonNull::from(key), value, version, delta_base: None }
-    }
-
-    fn from_projected(key: &[u8], value: Vec<u8>, version: VisibleVersion, delta_base: Option<DeltaBase>) -> Self {
-        Self {
-            key: NonNull::from(key),
-            value: Some(BorrowedValue::Materialized(value)),
-            version,
-            delta_base,
-        }
-    }
-
-    pub(crate) fn key(&self) -> &[u8] {
-        unsafe { self.key.as_ref() }
-    }
-
-    pub(crate) fn value(&self) -> Option<&[u8]> {
-        match self.value.as_ref()? {
-            BorrowedValue::Flat(value) => Some(unsafe { value.as_ref() }),
-            BorrowedValue::Materialized(value) => Some(value),
-        }
-    }
 }
 
 impl ScanPage {
@@ -167,9 +115,9 @@ pub enum VisibleVersion {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct DeltaBase {
-    pub(crate) version: u64,
-    pub(crate) sequence: u64,
+struct DeltaBase {
+    version: u64,
+    sequence: u64,
 }
 
 impl DeltaBase {
@@ -404,6 +352,36 @@ fn visible_delta<'a>(
     }
 }
 
+fn project_change<'a>(
+    row: &'a Version,
+    older: impl Iterator<Item = &'a Version>,
+    version: VisibleVersion,
+    view: ReadView,
+    coverage: Option<crate::TabletPublication>,
+    projection: &[u32],
+    include_values: bool,
+) -> Result<PointChange> {
+    let (value, base) = if row.data.delta().is_some() {
+        let (value, base) = visible_delta(row, version, older, view, coverage, projection)?;
+        (Some(if include_values { value } else { Vec::new() }), base)
+    } else if !include_values {
+        (row.data.present().then(Vec::new), None)
+    } else {
+        let value = match row.data.flat_value() {
+            Some(bytes) if !projection.is_empty() => Some(crate::project_column_row(bytes, projection)?),
+            _ => row.data.copy_projected_value(projection),
+        };
+        (value, None)
+    };
+    Ok(PointChange {
+        value,
+        is_delta: base.is_some(),
+        base_version: base.map_or(0, |base| base.version),
+        base_sequence: base.map_or(0, |base| base.sequence),
+        version,
+    })
+}
+
 fn reserved_bytes(row: &Mutation<'_>) -> usize {
     size_of::<Version>() + match (row.dml(), row.data()) {
         // Shared allocations own their charges.
@@ -452,55 +430,6 @@ pub(crate) struct Rows {
     pub(crate) retained_bytes: Arc<AtomicUsize>,
     reclaim_pass: Option<ReclaimPass>,
     committed_reclaim_remaining: BTreeMap<TabletId, ReclaimCursor>,
-    scan_borrows: Arc<ScanBorrowTracker>,
-}
-
-#[derive(Default)]
-pub(crate) struct ScanBorrowTracker {
-    active: AtomicUsize,
-    retired: Mutex<RetiredScanRows>,
-}
-
-#[derive(Default)]
-struct RetiredScanRows {
-    keys: Vec<Arc<[u8]>>,
-    versions: Vec<Version>,
-}
-
-impl ScanBorrowTracker {
-    pub(crate) fn acquire(&self) {
-        self.active.fetch_add(1, Ordering::AcqRel);
-    }
-
-    pub(crate) fn release(&self) {
-        if self.active.fetch_sub(1, Ordering::AcqRel) == 1 {
-            let retired = {
-                let mut retained = self.retired.lock().unwrap();
-                if self.active.load(Ordering::Acquire) == 0 {
-                    std::mem::take(&mut *retained)
-                } else {
-                    RetiredScanRows::default()
-                }
-            };
-            drop(retired);
-        }
-    }
-
-    fn is_borrowed(&self) -> bool {
-        self.active.load(Ordering::Acquire) != 0
-    }
-
-    fn retire_key(&self, key: Arc<[u8]>) {
-        if self.is_borrowed() {
-            self.retired.lock().unwrap().keys.push(key);
-        }
-    }
-
-    fn retire_versions(&self, versions: Vec<Version>) {
-        if self.is_borrowed() {
-            self.retired.lock().unwrap().versions.extend(versions);
-        }
-    }
 }
 
 type RowKey = (TabletId, Arc<[u8]>);
@@ -994,10 +923,6 @@ impl Rows {
         self.retained_bytes.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn scan_borrow_tracker(&self) -> Arc<ScanBorrowTracker> {
-        Arc::clone(&self.scan_borrows)
-    }
-
     pub(crate) fn remove_staged(
         &mut self,
         tablet: TabletId,
@@ -1009,21 +934,17 @@ impl Rows {
         for mutation in mutations {
             if let Some(chain) = rows.get(mutation.key()) {
                 let mut versions = chain.lock().unwrap();
-                let mut removed = Vec::new();
                 while versions
                     .last()
                     .is_some_and(|row| row.visibility.id() == tx && row.sequence >= first)
                 {
                     let version = versions.pop().unwrap();
                     self.retained_bytes.fetch_sub(version_bytes(&version.data), Ordering::Relaxed);
-                    removed.push(version);
                 }
-                self.scan_borrows.retire_versions(removed);
                 if versions.is_empty() {
                     drop(versions);
                     self.retained_bytes.fetch_sub(resident_key_bytes(mutation.key()), Ordering::Relaxed);
-                    let (key, _) = rows.remove(mutation.key());
-                    self.scan_borrows.retire_key(key);
+                    rows.remove(mutation.key());
                 }
             }
         }
@@ -1040,9 +961,6 @@ impl Rows {
         whole_tablet_gc: bool,
         version_budget: usize,
     ) -> Vec<ResidentImage> {
-        if self.scan_borrows.is_borrowed() {
-            return Vec::new();
-        }
         let tablets = &mut self.tablets;
         let (after, through) = match self.reclaim_pass.take() {
             Some(pass) => (Some(pass.after), pass.through),
@@ -1133,9 +1051,7 @@ impl Rows {
     /// Detach all generations under State. Release their versions outside the lock.
     pub(crate) fn detach_retired(&mut self, tablet: TabletId) -> Option<RetiredTables> {
         let tablets = &mut self.tablets;
-        if tablets.get(&tablet).is_some_and(|table| {
-            self.scan_borrows.is_borrowed() || table.pinned() || table.writing()
-        }) {
+        if tablets.get(&tablet).is_some_and(|table| table.pinned() || table.writing()) {
             return None;
         }
         self.committed_reclaim_remaining.remove(&tablet);
@@ -1150,8 +1066,7 @@ impl Rows {
     }
 
     pub(crate) fn tablet_images_are_borrowed(&self, tablet: TabletId) -> bool {
-        self.scan_borrows.is_borrowed()
-            || self.tablets.get(&tablet).is_some_and(|t| t.pinned() || t.writing())
+        self.tablets.get(&tablet).is_some_and(|t| t.pinned() || t.writing())
     }
 
     pub(crate) fn release_published_images(
@@ -1559,11 +1474,7 @@ impl Rows {
         project: impl for<'a> Fn(&'a Version, &mut dyn Iterator<Item=&'a Version>, VisibleVersion) -> Result<Option<T>>,
     ) -> Result<Vec<Option<T>>> {
         let empty = || std::iter::repeat_with(|| None).take(keys.len()).collect();
-        // All visible commits are in the pinned root. Own writes are
-        // outside every commit range and still need the resident chains.
-        if view.transaction.is_none()
-            && coverage.is_some_and(|root| root.from_exclusive == 0 && root.through >= view.version)
-        {
+        if keys.is_empty() || view.covered_by(coverage) {
             return Ok(empty());
         }
         let Some(table) = self.tablets.get(&tablet) else {
@@ -1615,21 +1526,7 @@ impl Rows {
         projection: &[u32],
     ) -> Result<Vec<Option<PointChange>>> {
         self.point_batch(tablet, view, keys, coverage, |row, older, version| {
-            if row.data.delta().is_some() {
-                let (value, base) = visible_delta(row, version, older, view, coverage, projection)?;
-                return Ok(Some(PointChange {
-                    value: Some(value), is_delta: base.is_some(),
-                    base_version: base.map_or(0, |base| base.version),
-                    base_sequence: base.map_or(0, |base| base.sequence), version,
-                }));
-            }
-            Ok(Some(PointChange {
-                value: match row.data.flat_value() {
-                    Some(bytes) if !projection.is_empty() => Some(crate::project_column_row(bytes, projection)?),
-                    _ => row.data.copy_projected_value(projection),
-                }, is_delta: false,
-                base_version: 0, base_sequence: 0, version,
-            }))
+            project_change(row, older, version, view, coverage, projection, true).map(Some)
         })
     }
 
@@ -1776,20 +1673,20 @@ impl Rows {
         })
     }
 
-    pub(crate) fn scan_borrowed(
+    // Finish projection under the version guard. No reference into a chain
+    // escapes the scan, so reclamation does not need to track open pages.
+    pub(crate) fn scan_point_changes(
         &self,
         tablet: TabletId,
         view: ReadView,
         range: ScanRange<'_>,
-        projection: &[u32],
         coverage: Option<crate::TabletPublication>,
-    ) -> Result<Vec<BorrowedScanRow>> {
+        projection: &[u32],
+        include_values: bool,
+    ) -> Result<Vec<(Vec<u8>, PointChange)>> {
         self.scan_versions(tablet, view, range, coverage, |key, row, older, version| {
-            if row.data.delta().is_some() {
-                let (value, base) = visible_delta(row, version, older, view, coverage, projection)?;
-                return Ok(Some(BorrowedScanRow::from_projected(key, value, version, base)));
-            }
-            Ok(Some(BorrowedScanRow::new(key, row.data.present().then_some(&row.data), version, projection)))
+            let change = project_change(row, older, version, view, coverage, projection, include_values)?;
+            Ok(Some((key.to_vec(), change)))
         })
     }
 
