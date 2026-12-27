@@ -69,7 +69,8 @@ impl ValueCheck {
         }
     }
 
-    // Only prepared assignments with identical source and target types reach here.
+    // Source and target are identical. A signed value only needs its
+    // domain checked. Other payloads may still require conversion.
     #[inline]
     fn assign(&self, value: ScalarValue, context: &EvalContext<'_>) -> Result<ScalarValue, Error> {
         match self {

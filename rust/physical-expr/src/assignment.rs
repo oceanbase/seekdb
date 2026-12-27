@@ -56,11 +56,6 @@ pub(super) fn apply(
     target_type: &SqlType,
     context: &EvalContext<'_>,
 ) -> Result<ScalarValue, Error> {
-    // An identical integral declaration only needs a domain check. The
-    // signed payload needs neither a second range conversion nor rebuilding.
-    if source_type == target_type && target_type.integer_width().is_some() {
-        return Ok(value.with_type(target_type)?);
-    }
     if target_type.range_subtype().is_some() || target_type.is_composite() || target_type.record_fields().is_some() || target_type.record_element().is_some() || target_type.is_named_enum() || target_type.is_blob() {
         value.validate_type(target_type)?;
         return Ok(value);
