@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 base64 = "0.22"
+fastrand = "2.5"
 ring = "0.17"
 stringprep = "0.1"
 wasm-runtime = { path = "../wasm-runtime" }

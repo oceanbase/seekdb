@@ -19,7 +19,7 @@ use super::{
     ExpressionServices, ExpressionSite, Invocation, Oid, RefCell, Resolution, Row, ScalarPlan,
     ScalarValue, SqlType,
 };
-use std::{cell::RefMut, collections::VecDeque, sync::Arc};
+use std::{cell::RefMut, sync::Arc};
 
 const MAX_BOUND_CASTS: usize = 32;
 const MAX_BYTES: usize = 256 * 1024;
@@ -45,7 +45,8 @@ impl ScalarPlans {
 struct PlanSet {
     settings: variables::PlanSettings,
     generation: u64,
-    entries: VecDeque<Entry>,
+    entries: Vec<Entry>,
+    eviction: fastrand::Rng,
 }
 
 enum Entry {
@@ -139,7 +140,7 @@ impl Invocation<'_, '_> {
         };
         let cast = Arc::new(SavedCast { source, target, plan, charge });
         if let Some((scope, mut set)) = shared {
-            set.entries.push_back(Entry::Cast(scope.role, cast.clone()));
+            set.entries.push(Entry::Cast(scope.role, cast.clone()));
         }
         self.casts.bind(cast);
     }
@@ -283,7 +284,9 @@ impl Scope<'_> {
             slot.get_or_insert_with(|| PlanSet {
                 settings: self.settings.plan_settings(),
                 generation: self.generation,
-                entries: VecDeque::new(),
+                entries: Vec::new(),
+                // Reproducible replacement, independent of SQL random().
+                eviction: fastrand::Rng::with_seed(0),
             })
         });
         // Preparation can reenter SQL. Never publish into another environment.
@@ -331,6 +334,16 @@ impl Scope<'_> {
 }
 
 impl PlanSet {
+    // A repeated sequential scan just larger than the cache misses on
+    // every entry with FIFO. Random replacement also admits later routines.
+    fn evict(&mut self) -> Option<Entry> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let index = self.eviction.usize(..self.entries.len());
+        Some(self.entries.swap_remove(index))
+    }
+
     fn reserve(&mut self, memory: &executor::MemoryBudget, bytes: usize) -> Option<executor::Reservation> {
         if bytes > MAX_BYTES {
             return None;
@@ -339,12 +352,12 @@ impl PlanSet {
         // count evicts an entire working set of small expressions in a loop.
         let mut retained = self.entries.iter().map(Entry::retained_bytes).sum::<usize>();
         while retained > MAX_BYTES - bytes {
-            retained -= self.entries.pop_front()?.retained_bytes();
+            retained -= self.evict()?.retained_bytes();
         }
         // Active callers may still hold reservations for evicted plans.
         let mut charge = memory.reserve();
         while charge.grow(bytes).is_err() {
-            self.entries.pop_front()?;
+            self.evict()?;
         }
         Some(charge)
     }
@@ -370,7 +383,7 @@ impl PlanSet {
                 routine, charge, parameters, resolution, plan: plan.clone(),
             });
             scope.capture(&saved);
-            self.entries.push_back(Entry::Scalar(sql, saved));
+            self.entries.push(Entry::Scalar(sql, saved));
         }
     }
 }

@@ -2158,6 +2158,7 @@ dependencies = [
  "engine",
  "error",
  "executor",
+ "fastrand",
  "fulltext",
  "json",
  "kv",
