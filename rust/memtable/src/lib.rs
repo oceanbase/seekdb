@@ -172,7 +172,7 @@ impl<C> MemTable<C> {
 // Bound both the work under exclusive transaction state and the number of
 // extra indexes. Small or uncontended generations keep a single tree.
 const SPLIT_WINDOW: std::ops::RangeInclusive<usize> = 2048..=4096;
-const PARTS: usize = 8;
+const PARTS: usize = 16;
 
 struct Partition<C> {
     lower: Arc<[u8]>,
