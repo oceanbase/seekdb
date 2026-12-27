@@ -22,7 +22,7 @@ pub(super) use loops::{IntLoop, Jump, Loop, LoopKind, Query};
 use crate::syntax::{BlockAction, BlockExpr, BlockStatement};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::SqlType;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 pub(super) type Scope = Option<usize>;
 
@@ -151,7 +151,7 @@ pub(super) struct Local {
 }
 
 pub(super) struct Expression {
-    pub site: usize,
+    pub binding: Option<usize>,
     pub assignment: Option<Box<str>>,
     pub row: Option<Vec<bool>>,
     pub sql: sql_spi::ExpressionSite,
@@ -245,9 +245,13 @@ pub(super) enum Action {
     Return(Option<Expression>),
 }
 
+// Only the compiler needs the index. The program keeps the shared SQL
+// and a dense slot number for the binding in each invocation's frame.
+type ExpressionBindings = BTreeMap<(Scope, Vec<u8>), (usize, sql_spi::ExpressionSite)>;
+
 struct Compiler<'a, 'b> {
     type_names: Option<Vec<(String, Oid)>>,
-    expression_count: std::cell::Cell<usize>,
+    expressions: RefCell<ExpressionBindings>,
     resolver: &'b dyn sql_spi::TypeCatalog,
     source: &'a [u8],
     name: &'a str,
@@ -356,7 +360,7 @@ impl Program {
         namespace.bind(&mut scope, &label, "found".into(), found);
         let mut compiler = Compiler {
             type_names: Some(Vec::new()),
-            expression_count: Default::default(),
+            expressions: Default::default(),
             resolver,
             source,
             name,
@@ -393,7 +397,7 @@ impl Program {
             type_names: compiler.type_names.filter(|_| {
                 compiler.namespace.types.iter().all(|ty| ty.as_builtin().is_some())
             }),
-            expression_count: compiler.expression_count.get(),
+            expression_count: compiler.expressions.into_inner().len(),
             namespace: compiler.namespace,
             print_strict_params,
             variable_conflict,
@@ -543,12 +547,21 @@ impl Compiler<'_, '_> {
             sql.extend_from_slice(self.source[expr.span.start..expr.span.end].trim_ascii_end());
             None
         };
-        let site = self.expression_count.get();
-        self.expression_count.set(site + 1);
+        // Each occurrence still evaluates and reports its own source
+        // location. Direct variable reads and rows never bind a scalar.
+        let (binding, sql) = if variable.is_none() && row.is_none() {
+            let mut expressions = self.expressions.borrow_mut();
+            let next = expressions.len();
+            let (index, site) = expressions.entry((scope, sql))
+                .or_insert_with_key(|(_, sql)| (next, sql_spi::ExpressionSite::new(sql)));
+            (Some(*index), site.clone())
+        } else {
+            (None, sql_spi::ExpressionSite::new(&sql))
+        };
         Expression {
-            site,
+            binding,
             assignment: None,
-            sql: sql_spi::ExpressionSite::new(&sql),
+            sql,
             row,
             variable,
         }

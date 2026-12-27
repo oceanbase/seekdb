@@ -20,9 +20,9 @@ use values::ScalarValue;
 pub type Row = Vec<ScalarValue>;
 pub type Column = (String, SqlType);
 
-/// One expression in a compiled program. Identical text at different
-/// sites can refer to different local slots. Create a fresh site for
-/// each occurrence and every compilation. Clones share the same site.
+/// An expression with a fixed binding in one compiled program. Occurrences
+/// with identical SQL and the same lexical scope can share a site. Create
+/// a fresh site for every distinct binding and every compilation.
 #[derive(Clone)]
 pub struct ExpressionSite(Arc<[u8]>);
 

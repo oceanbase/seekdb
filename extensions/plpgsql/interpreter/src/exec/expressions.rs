@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Each invocation binds executed expression sites independently.
+//! Each invocation owns its bindings. Repeated expressions in one scope
+//! can share a binding, but each evaluation reads the current frame.
 //! SQL decides which plans can be evaluated again with new inputs.
 
 use super::{Datum, Destination, Evaluated, Execution, Expression, Oid, ScalarValue, Scope};
@@ -53,12 +54,13 @@ impl Execution<'_> {
         expr: &Expression,
         consume: impl FnOnce(&mut Self, Evaluated<ScalarValue>) -> error::Result<T>,
     ) -> Option<error::Result<T>> {
-        let bound = self.frame.expressions.get(expr.site)?.as_ref()?;
+        let index = expr.binding?;
+        let bound = self.frame.expressions.get(index)?.as_ref()?;
         match bound.plan.try_evaluate_with(&|i| self.frame.scalar_at(i)) {
             Ok(Some(value)) => Some(consume(self, bound.result(value))),
             Err(error) => Some(Err(self.expression_error(expr, error))),
             Ok(None) => {
-                self.frame.expressions[expr.site] = None;
+                self.frame.expressions[index] = None;
                 None
             }
         }
@@ -73,7 +75,7 @@ impl Execution<'_> {
             Some(flags) => Destination::Row(flags),
             None => Destination::Expression(expr.assignment.as_deref()),
         };
-        let result = if expr.row.is_none() {
+        let result = if let Some(index) = expr.binding {
             let plan = super::Bindings::Locals(&self.frame, scope).bind(self.host, |bind| {
                 self.host.prepare_expression(&expr.sql, bind)
             })?;
@@ -100,7 +102,7 @@ impl Execution<'_> {
                 if self.frame.expressions.is_empty() {
                     self.frame.expressions.resize_with(self.frame.program.expression_count, || None);
                 }
-                self.frame.expressions[expr.site] = Some(bound);
+                self.frame.expressions[index] = Some(bound);
                 return Ok(result);
             }
             self.read_plan(&expr.sql, destination, &*plan)?
