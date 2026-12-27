@@ -25,35 +25,36 @@ use sql_types::{
 };
 use std::sync::Arc;
 
-/// The analyzed query determines the required execution environment.
-/// Optimization may remove a call but cannot relax that requirement.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ScalarMode {
-    Immutable,
-    Statement,
+/// Execution requirements of the final projection. Inlining can eliminate
+/// an immutable SQL call, while a surviving call still needs SQL services.
+pub(crate) enum ScalarProgram {
+    Builtins(PreparedExpression),
+    StoredCalls(PreparedExpression),
 }
 
-impl ScalarMode {
-    pub(crate) fn prepare(
-        self, root: &Arc<PhysicalExpr>, types: &[Option<SqlType>],
-        memo_slots: usize, sources: &[usize],
-    ) -> Option<PreparedExpression> {
-        if !root.all_nodes(&|node| self.accepts(node)) {
-            return None;
-        }
-        PreparedExpression::prepare_projection(root, types, memo_slots, sources)
-    }
+pub(crate) fn prepare_scalar(
+    root: &Arc<PhysicalExpr>,
+    types: &[Option<SqlType>],
+    memo_slots: usize,
+    sources: &[usize],
+) -> Option<ScalarProgram> {
+    let classify = if root.all_nodes(&immutable) {
+        ScalarProgram::Builtins
+    } else if root.all_nodes(&statement_node) {
+        ScalarProgram::StoredCalls
+    } else {
+        return None;
+    };
+    PreparedExpression::prepare_projection(root, types, memo_slots, sources).map(classify)
+}
 
-    // A stored scalar still dispatches through the normal SQL function services.
-    // Record layouts, polymorphism and set-returning calls keep their full plan.
-    fn accepts(self, node: &PhysicalExpr) -> bool {
-        match node.kind() {
-            Kind::SessionCall { function: SessionFunction::Stored(call), fields, .. } =>
-                self == Self::Statement && fields.is_empty() && !call.returns_set
-                    && !node.returns_set() && call.types == Default::default()
-                    && node.result_type().builtin().is_some(),
-            _ => immutable(node),
-        }
+// Record layouts, polymorphism and set-returning calls keep their full plan.
+fn statement_node(node: &PhysicalExpr) -> bool {
+    match node.kind() {
+        Kind::SessionCall { function: SessionFunction::Stored(call), fields, .. } =>
+            fields.is_empty() && !call.returns_set && !node.returns_set()
+                && call.types == Default::default() && node.result_type().builtin().is_some(),
+        _ => immutable(node),
     }
 }
 
@@ -219,7 +220,7 @@ mod tests {
             ty,
         )
         .unwrap();
-        assert!(ScalarMode::Immutable.prepare(&choice, &[], 0, &[]).is_none());
+        assert!(prepare_scalar(&choice, &[], 0, &[]).is_none());
         let members = vec![literal.clone()];
         let index = IntegerMembership::prepare(Oid(99_999), &members).unwrap();
         let membership = PhysicalExpr::try_new(
@@ -233,6 +234,6 @@ mod tests {
             Oid::BOOL.sql_type(),
         )
         .unwrap();
-        assert!(ScalarMode::Immutable.prepare(&membership, &[], 0, &[]).is_none());
+        assert!(prepare_scalar(&membership, &[], 0, &[]).is_none());
     }
 }

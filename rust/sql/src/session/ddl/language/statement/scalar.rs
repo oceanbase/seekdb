@@ -15,7 +15,7 @@
 //! A shared program owns no snapshot, caller services or argument values.
 //! Each binding owns its first evaluation and can be dropped independently.
 use super::*;
-use crate::{select::ScalarMode, session::prepared::ReadScope};
+use crate::{select::ScalarProgram, session::prepared::ReadScope};
 use std::cell::Cell;
 
 pub(super) struct ScalarPlan {
@@ -35,23 +35,21 @@ impl ScalarPlan {
         mut ids: Vec<usize>,
         allow_calls: bool,
     ) -> error::Result<Option<Self>> {
-        let Some(mode) = info.scalar else {
-            return Ok(None);
-        };
-        if !access.bindings.borrow().is_empty() || (mode == ScalarMode::Statement && !allow_calls) {
+        if !info.simple || !access.bindings.borrow().is_empty() || (!info.immutable && !allow_calls)
+        {
             return Ok(None);
         }
-        let Some(expression) = query.prepare_expression(mode, types, &ids) else {
-            return Ok(None);
-        };
-        let scope = match mode {
-            ScalarMode::Immutable => None,
-            ScalarMode::Statement => {
+        // Both the original query and the final program must permit the
+        // chosen execution environment. Optimization can erase dependencies.
+        let (expression, scope) = match query.prepare_expression(types, &ids) {
+            Some(ScalarProgram::Builtins(program)) if info.immutable => (program, None),
+            Some(ScalarProgram::StoredCalls(program)) if allow_calls => {
                 let Some(scope) = ReadScope::capture(access, None)? else {
                     return Ok(None);
                 };
-                Some(Arc::new(scope))
+                (program, Some(Arc::new(scope)))
             }
+            _ => return Ok(None),
         };
         if ids.is_empty() {
             ids.extend(0..types.len());

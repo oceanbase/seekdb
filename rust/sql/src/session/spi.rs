@@ -19,7 +19,7 @@ use super::{
     Parameters, ReadPlan, Session,
 };
 use crate::rows::{Access, DeferredChecks};
-use crate::select::ScalarMode;
+use crate::select::ScalarProgram;
 use executor::{ExecContext, QueryBatches};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::postgres::routines::Volatility;
@@ -123,8 +123,10 @@ pub(super) fn prepare_select(
 
 #[derive(Default)]
 pub(super) struct Expression {
+    // Constant controls diagnostic context, independently of plan reuse.
     pub constant: bool,
-    pub scalar: Option<ScalarMode>,
+    pub immutable: bool,
+    pub simple: bool,
 }
 
 pub(super) enum Purpose<'a> {
@@ -203,13 +205,13 @@ pub(super) fn prepare(
         // Check before optimization can fold a subquery or prune a relation.
         let query = &analyzed.query;
         let standalone = query.relations.is_empty() && query.subqueries.is_empty();
-        let immutable = standalone && query.projection.iter()
+        expression.immutable = standalone && query.projection.iter()
             .all(|target| !target.expression.exceeds_volatility(Volatility::Immutable));
-        expression.constant = immutable && matches!(mode, Parameters::Simple);
+        expression.constant = expression.immutable && matches!(mode, Parameters::Simple);
         // Only a plain, single-target SELECT can use the scalar executor.
         // A simplified physical plan cannot prove that the original query
         // did not have its own execution or visibility requirements.
-        let simple = standalone
+        expression.simple = standalone
             && query.warnings.is_empty()
             && query.projection.len() == 1
             && query.filter.is_empty()
@@ -227,13 +229,6 @@ pub(super) fn prepare(
             && !query.projection[0].expression.contains_window()
             && !query.projection[0].expression.contains_aggregate()
             && !query.projection[0].expression.contains_set_returning_call();
-        if simple {
-            expression.scalar = if query.called_functions().iter().any(|oid| *oid >= catalog::Oid::FIRST_USER) {
-                Some(ScalarMode::Statement)
-            } else {
-                immutable.then_some(ScalarMode::Immutable)
-            };
-        }
     }
     let plan = analyzed.plan(resolver).map_err(|err| parsed.locate(err))?;
     Ok(Some(plan))
@@ -261,7 +256,9 @@ pub(super) fn prepare_assignment(
     if !assigned.exceeds_volatility(Volatility::Immutable)
         && assigned.called_functions().iter().all(|oid| *oid < catalog::Oid::FIRST_USER)
     {
-        if let Some(plan) = ScalarMode::Immutable.prepare(&program, &[Some(source.sql_type())], 0, &[]) {
+        if let Some(ScalarProgram::Builtins(plan)) =
+            crate::select::prepare_scalar(&program, &[Some(source.sql_type())], 0, &[])
+        {
             return Ok(Assignment::Scalar(plan));
         }
     }
