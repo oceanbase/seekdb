@@ -1124,11 +1124,13 @@ Ok(self.access.resolver()?.constraint_definition(
                 let member = binding::catalog::enum_input(resolver, &ty, text_arg(raw)?)?;
                 Ok(ScalarValue::named_enum(&ty, member).map_err(physical_expr::Error::from)?)
             }
+            // The listener starts after recovery. There is no hot standby mode.
+            (IsInRecovery, []) => Ok(ScalarValue::boolean(false)),
             (CurrentWalLsn, []) => {
                 let lsn = self.access.instance.engine().current_wal_lsn()?;
                 Ok(ScalarValue::bigint(sql_types::postgres::Lsn(lsn).packed()))
             }
-            (MakeAclItem | AclContains | TablePrivilege | ColumnPrivilege | AnyColumnPrivilege | SequencePrivilege | FunctionPrivilege
+            (AclDefault | MakeAclItem | AclContains | TablePrivilege | ColumnPrivilege | AnyColumnPrivilege | SequencePrivilege | FunctionPrivilege
                 | TypePrivilege | SchemaPrivilege | DatabasePrivilege | LanguagePrivilege | LargeObjectPrivilege | ObjectAcl, args) =>
                 self.privilege_function(function, args),
             (LoCreate | LoUnlink | LoOpen | LoClose | LoRead | LoWrite | LoTruncate

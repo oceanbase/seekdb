@@ -475,6 +475,8 @@ pub enum Error {
     CircularGrant,
     #[error("dependent privileges exist")]
     DependentPrivileges,
+    #[error("query would be affected by row-level security policy for table \"{0}\"")]
+    RowSecurityRequired(String),
     #[error("permission denied to {0}")]
     PermissionDenied(&'static str),
     #[error("table already exists")]

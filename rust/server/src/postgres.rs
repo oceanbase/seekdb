@@ -280,14 +280,21 @@ impl QueryHandler {
                     timeout_at(deadline, socket.next()).await.unwrap_or(None)
                 }
                 _ => {
-                    let end = self.session.lock().transaction_deadline();
-                    if let Some(end) = end {
+                    let (transaction, idle) = {
+                        let session = self.session.lock();
+                        (session.transaction_deadline(), session.idle_transaction_deadline())
+                    };
+                    if let Some(end) = transaction.into_iter().chain(idle).min() {
                         let next = timeout_at(Instant::from_std(end), socket.next()).await;
                         // A buffered command can win the poll even after expiry.
                         match next {
                             Ok(message) if std::time::Instant::now() < end => message,
                             _ => {
-                                let mut error = errors::diagnostic(sql_error::Diagnostic::transaction_timeout());
+                                let mut error = errors::diagnostic(if transaction == Some(end) {
+                                    sql_error::Diagnostic::transaction_timeout()
+                                } else {
+                                    sql_error::Diagnostic::idle_transaction_timeout()
+                                });
                                 errors::ProtocolErrors.on_error(&socket, &mut error);
                                 process_error(&mut socket, error, true).await?;
                                 break;

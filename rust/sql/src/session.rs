@@ -693,6 +693,12 @@ impl Session {
         }
     }
 
+    /// The idle timer starts only while waiting for the next client message.
+    pub fn idle_transaction_deadline(&self) -> Option<Instant> {
+        self.active.as_ref()?;
+        Instant::now().checked_add(self.timeout(Key::IdleInTransactionSessionTimeout)?)
+    }
+
     /// Parse, Bind and Execute share one implicit transaction until Sync.
     pub fn start_extended_command(&mut self, database: Option<&str>) -> error::Result<()> {
         if !self.extended && self.active.is_none() {
@@ -1568,6 +1574,7 @@ impl Session {
                 cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
+                    .with_row_security(self.settings.boolean(Key::RowSecurity))
                     .with_temporary(self.temporary.get()),
                 transaction_micros: Some(self.transaction_timestamp),
                 statement_settings: None,
@@ -1637,6 +1644,7 @@ impl Session {
                 cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
+                    .with_row_security(self.settings.boolean(Key::RowSecurity))
                     .with_temporary(self.temporary.get()),
                 transaction_micros: Some(self.transaction_timestamp),
                 statement_settings: None,

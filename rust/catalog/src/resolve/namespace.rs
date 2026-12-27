@@ -26,12 +26,17 @@ const SYSTEM: &str = "pg_catalog";
 pub struct SearchPath<'a> {
     configured: &'a [String],
     user: &'a str,
+    row_security: bool,
     temporary: Option<&'a TemporaryNamespace>,
 }
 
 impl<'a> SearchPath<'a> {
     pub fn new(configured: &'a [String], user: &'a str) -> Self {
-        Self { configured, user, temporary: None }
+        Self { configured, user, temporary: None, row_security: true }
+    }
+
+    pub fn with_row_security(self, enabled: bool) -> Self {
+        Self { row_security: enabled, ..self }
     }
 
     pub fn with_temporary(self, namespace: Option<&'a TemporaryNamespace>) -> Self {
@@ -517,6 +522,10 @@ impl<'s, 'p> Resolver<'s, 'p> {
 
     fn attach_policies(self, mut table: Relation, actor: Option<Oid>, command: &str) -> Result<Relation> {
         let Some(actor) = actor else { return Ok(table) };
+        // Off requests a complete result. It never grants permission to bypass RLS.
+        if !self.path.row_security {
+            return Err(Error::RowSecurityRequired(table.name.clone()));
+        }
         let mut policies = Vec::new();
         let slots = table.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
         let compile = |text: &str| -> Result<Option<row_store::RowExpression>> {
