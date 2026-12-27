@@ -330,12 +330,13 @@ impl Session {
         let local_calls = OnceCell::new();
         let projection = OnceCell::new();
         let spi = OnceCell::new();
+        let frame = statement::StatementFrame::new(&access.snapshot, &spi);
         let expression_services = match services {
             Some(calls) => statement::ExpressionServices::Borrowed {
                 calls,
                 control: &scalar_control,
                 projection: &projection,
-                frame: statement::StatementFrame::new(&access.snapshot, &spi),
+                frame: &frame,
             },
             None => statement::ExpressionServices::Local(access, &local_calls),
         };

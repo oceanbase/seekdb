@@ -153,12 +153,12 @@ struct Statement<'a, 'call, 'tx> {
 }
 
 type StatementSpi<'a> = spi::Spi<'a, Access<'a>>;
-type RetainedSpi<'a> = (StatementSpi<'a>, executor::Reservation);
-type SpiSlot<'a> = OnceCell<Option<Box<RetainedSpi<'a>>>>;
-type CallSlot<'a> = Option<Box<functions::Calls<'a>>>;
+type SpiSlot<'a> = OnceCell<Option<StatementSpi<'a>>>;
+type CallSlot<'a> = Option<functions::Calls<'a>>;
 
-/// One execution context per invocation. The SPI owns its access and
-/// deferred checks. Calls borrows both, so the SPI lives in the caller.
+/// The caller keeps these fixed-size slots on its stack. Retaining them on
+/// the query heap could starve a later operator of working memory. Calls
+/// borrows the access and deferred checks from the longer-lived SPI slot.
 pub(in crate::session::ddl::language) struct StatementFrame<'a> {
     enclosing: &'a engine::Snapshot,
     retained: &'a SpiSlot<'a>,
@@ -187,17 +187,10 @@ impl<'a> StatementFrame<'a> {
             let snapshot = snapshot.retain_shared_read(self.enclosing)?;
             let env = host.session.environment(host.ddl.storage().transaction(), host.run.settings);
             let access = env.session_access(snapshot)?;
-            // Charge both allocations together. A tight budget can still
-            // execute with transient services on the stack.
-            let mut charge = host.session.memory.for_execution(host.run.control).reserve();
-            charge
-                .grow(size_of::<RetainedSpi>() + size_of::<functions::Calls>())
-                .ok()?;
             let writable = host.pending.borrow().is_some();
-            let spi = spi::Spi::new(host.session, access, host.run, writable);
-            Some(Box::new((spi, charge)))
+            Some(spi::Spi::new(host.session, access, host.run, writable))
         });
-        let (spi, _) = retained.as_deref()?;
+        let spi = retained.as_ref()?;
         let access = spi.access();
         // The access borrows one execution identity. ReadScope independently
         // rechecks the plan's role, settings and catalog before dispatch.
@@ -229,7 +222,7 @@ impl Services for Statement<'_, '_, '_> {
                 let snapshot = host.query_snapshot()?;
                 if let ExpressionServices::Borrowed { frame, .. } = &host.expression_services {
                     if let Some((spi, mut slot)) = frame.acquire(host, &snapshot) {
-                        let bound = slot.get_or_insert_with(|| Box::new(spi.calls()));
+                        let bound = slot.get_or_insert_with(|| spi.calls());
                         let result = self.execute(evaluation, spi, bound, run);
                         if result.is_err() {
                             slot.take();

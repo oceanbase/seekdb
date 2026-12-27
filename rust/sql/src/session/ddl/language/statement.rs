@@ -271,7 +271,7 @@ pub(super) enum ExpressionServices<'a> {
         calls: &'a functions::Calls<'a>,
         control: &'a physical_expr::ExecControl<'a>,
         projection: &'a OnceCell<cache::CapturedProjection>,
-        frame: StatementFrame<'a>,
+        frame: &'a StatementFrame<'a>,
     },
     Local(&'a Access<'a>, &'a OnceCell<Box<functions::Calls<'a>>>),
 }
