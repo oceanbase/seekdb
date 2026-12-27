@@ -981,6 +981,14 @@ fn partial_column_updates_keep_absent_null_and_empty_values_distinct() {
             rows[0].as_ref().unwrap().value.as_ref(),
             columns(&[(1, Some(b"same")), (3, Some(b""))])
         );
+        let mut scan = projected.scan(ScanRange {
+            lower: Bound::Unbounded, upper: Bound::Unbounded, reverse: true, limit: 1,
+        }).unwrap();
+        assert_eq!(scan.next_with(|key, _, value| {
+            assert_eq!(key, b"k");
+            assert_eq!(value, columns(&[(1, Some(b"same")), (3, Some(b""))]));
+        }).unwrap(), Some(()));
+        assert!(scan.next().is_none());
     };
     verify(&db);
     db.checkpoint().unwrap();
