@@ -40,6 +40,7 @@ pub struct RowWriter<'a> {
     has_overflow: bool,
     has_pending: bool,
     micro_through: u64,
+    older_bytes: usize,
 }
 
 impl<'a> RowWriter<'a> {
@@ -59,6 +60,7 @@ impl<'a> RowWriter<'a> {
             has_overflow: false,
             has_pending: false,
             micro_through: 0,
+            older_bytes: 0,
         })
     }
 
@@ -115,8 +117,10 @@ impl<'a> RowWriter<'a> {
         }
         let continues = self.last_key.as_ref().is_some_and(|last| last.starts_with(&key[..prefix_len]));
         let single_through = match version {
-            FrozenRowVersion::Committed { version } | FrozenRowVersion::Resolved { version, .. }
-                if !continues => version,
+            FrozenRowVersion::Committed { version } | FrozenRowVersion::Resolved { version, .. } => {
+                self.table.history.newest = self.table.history.newest.max(version);
+                if continues { u64::MAX } else { version }
+            }
             _ => u64::MAX,
         };
         let (tag, payload) = match data {
@@ -182,14 +186,19 @@ impl<'a> RowWriter<'a> {
         }));
         // One wide key can occupy a larger microblock. Leave room to repeat
         // its end key in the macroblock index.
+        let mut start = self.microblock.row_data_size();
         if !append_index(&mut self.microblock, &cells, upper_bound)? {
             // A key can straddle a macro boundary. Disqualify both sides
             // before sealing the first one so reuse never splits its chain.
             if continues { self.micro_through = u64::MAX; }
             self.seal_microblock()?;
+            start = 0;
             if !append_index(&mut self.microblock, &cells, upper_bound)? {
                 return Err(micro_block::Error::OutputTooSmall.into());
             }
+        }
+        if continues {
+            self.older_bytes += self.microblock.row_data_size() - start;
         }
         self.table.single_through = self.table.single_through.max(single_through);
         self.micro_through = self.micro_through.max(single_through);
@@ -216,6 +225,13 @@ impl<'a> RowWriter<'a> {
             )?;
             let stored = self.policy.seal(&bytes, self.table.layout.as_deref())?;
             self.table.append(&bytes, &stored, self.micro_through)?;
+            // Weight by the encoded size of this block. Out-of-row values
+            // are deliberately excluded, and no per-key state survives sealing.
+            if self.older_bytes != 0 {
+                let total = self.microblock.row_data_size() as u64;
+                self.table.history.bytes += stored.len() as u64 * self.older_bytes as u64 / total;
+                self.older_bytes = 0;
+            }
             self.micro_through = 0;
             self.microblock = index_writer(width(self.table.layout.as_deref()), self.microblock_limit)?;
             self.has_overflow = false;
