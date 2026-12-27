@@ -198,17 +198,12 @@ fn split_preserves_inflight_chains_and_drain_covers_every_range() {
     drop(drain);
     assert_eq!(tablet.frozen_count(), 1);
 
-    // A stale waiter cannot repartition the next generation.
     {
         let mut rows = tablet.write_active();
         for n in 0..2048_u16 {
             rows.reserve_prepared(n.to_be_bytes().into(), Arc::new(1000 + n as usize));
         }
     }
-    tablet.split_active(&index);
-    let low = tablet.read_key(&[0, 0]);
-    assert!(tablet.try_reserve_one(&key).is_err());
-    drop(low);
     for n in 0..2048_u16 {
         let k = n.to_be_bytes();
         let read = tablet.read_key(&k);
@@ -267,4 +262,44 @@ fn split_respects_paged_exports_and_preserves_order_after_batch_edits() {
         .slots()
         .enumerate()
         .all(|(i, entry)| rows.slot(i) == entry));
+}
+
+#[test]
+fn split_request_after_rotation_cannot_move_frozen_keys_into_a_new_generation() {
+    let mut tablet = Tablet::<usize>::default();
+    {
+        let mut rows = tablet.write_active();
+        for n in 0..2048_u16 {
+            rows.reserve_prepared(n.to_be_bytes().into(), n as usize);
+        }
+    }
+    let stale = tablet.sources().next().unwrap().clone();
+    assert!(stale.wait_for_admission(1));
+    drop(tablet.freeze(Some(10)).unwrap());
+    tablet.write_active().reserve(b"next", true);
+
+    tablet.split_active(&stale);
+    assert_eq!(tablet.read_active().slot_count(), 1);
+    drop(tablet.detach_decided(10));
+    assert_eq!(tablet.read().lookup(&2047_u16.to_be_bytes()).count(), 0);
+    assert_eq!(tablet.read().lookup(b"next").count(), 1);
+}
+
+#[test]
+fn split_scan_includes_both_boundaries_and_leaves_unrelated_ranges_writable() {
+    use std::ops::Bound::Included;
+    let mut tablet = Tablet::<usize>::default();
+    {
+        let mut rows = tablet.write_active();
+        for n in 0..2048_u16 {
+            rows.reserve_prepared(n.to_be_bytes().into(), n as usize);
+        }
+    }
+    let index = tablet.sources().next().unwrap().clone();
+    tablet.split_active(&index);
+    let bounds = (Included(&[2, 0][..]), Included(&[4, 0][..]));
+    let read = tablet.read_active_range(bounds);
+    assert!(read.range(bounds).map(|(_, n)| *n).eq(512..=1024));
+    assert!(tablet.try_reserve_one(&[0, 1]).is_ok());
+    assert!(tablet.try_reserve_one(&[7, 1]).is_ok());
 }
