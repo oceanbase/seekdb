@@ -48,6 +48,7 @@ NESTED_STEPS = {
     "nested": "s := s + {prefix}_inc(i);",
     "local": "s := s + {prefix}_rowlocal(i);",
     "double": "s := s + {prefix}_inc(i) + {prefix}_inc(i);",
+    "sqlfn": "s := s + {prefix}_sql_inc(i);",
 }
 
 # Keep the six primary cases at the same scale as the executor baseline.
@@ -149,6 +150,9 @@ END $$;
 CREATE FUNCTION {prefix}_inc(v int) RETURNS int LANGUAGE plpgsql AS $$
 BEGIN RETURN v+1; END $$;
 """)
+    # A fully inlined SQL function should cost about the same as plain arithmetic.
+    if "sqlfn" in functions:
+        run(f"CREATE FUNCTION {prefix}_sql_inc(int) RETURNS int LANGUAGE sql IMMUTABLE AS $$ SELECT $1+1 $$;")
     for name in functions:
         if name in LOOPS or name in NESTED_STEPS:
             step = LOOPS[name][0] if name in LOOPS else NESTED_STEPS[name].format(prefix=prefix)
@@ -163,6 +167,8 @@ BEGIN RETURN v+1; END $$;
 def cleanup(run, prefix, functions):
     for name in functions:
         run(f"DROP FUNCTION {prefix}_{name}(int);")
+    if "sqlfn" in functions:
+        run(f"DROP FUNCTION {prefix}_sql_inc(int);")
     run(f"""
 DROP FUNCTION {prefix}_inc(int);
 DROP PROCEDURE {prefix}_copy(int);
