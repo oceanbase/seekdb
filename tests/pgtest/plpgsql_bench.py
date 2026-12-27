@@ -51,6 +51,7 @@ LOCAL_FUNCTIONS = {
     "ops10": ("i", """DECLARE x int; BEGIN
         x := v+11; x := x-8; x := x+3; x := x-6; x := x+7;
         x := x-4; x := x+2; x := x-5; x := x+4; RETURN x-3; END"""),
+    "repeated": ("i", "DECLARE x int := v-4; BEGIN " + "x := x+1; " * 5 + "RETURN x; END"),
     "innerloop": ("i", "DECLARE x int := v-4; BEGIN FOR i IN 1..5 LOOP x := x+1; END LOOP; RETURN x; END"),
 }
 

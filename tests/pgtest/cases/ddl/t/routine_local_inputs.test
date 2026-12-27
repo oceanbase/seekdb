@@ -50,3 +50,22 @@ FROM generate_series(1, 6) AS t(i) ORDER BY i;
 SELECT local_calls(6) AS again, local_calls(2) AS shorter;
 DROP FUNCTION local_calls(int), local_depth(int), local_scope(int, boolean),
               local_inputs(int, int, int);
+-- Equal source in the same scope can share the binding. Each occurrence
+-- must still read the just-assigned value and perform its own side effects.
+CREATE SEQUENCE local_effect;
+--delimiter //
+CREATE FUNCTION local_repeated(n int) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE x bigint := n;
+BEGIN
+  x := coalesce(x, 7) + 1;
+  x := coalesce(x, 7) + 1;
+  x := x + nextval('local_effect');
+  x := x + nextval('local_effect');
+  RETURN x;
+END $$//
+--delimiter ;
+SELECT local_repeated(2) AS first_value;
+SELECT local_repeated(NULL) AS second_value;
+SELECT last_value FROM local_effect;
+DROP FUNCTION local_repeated(int);
+DROP SEQUENCE local_effect;
