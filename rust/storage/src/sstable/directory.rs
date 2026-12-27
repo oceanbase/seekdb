@@ -21,35 +21,51 @@ use std::sync::{Arc, RwLock};
 
 pub(super) const INDEX_BUDGET: usize = 4 << 20;
 
-// The index owns the slot. Only the current contents hold a block lease.
-// Never wait for a reader while holding the file's admission lock.
-#[derive(Default)]
-pub(super) struct Slot(RwLock<Option<Box<Directory>>>);
+// The owning index already pins the block. Share its budget for immutable
+// directories, leaving at least half the file budget available for eviction.
+pub(super) enum Slot {
+    Resident(Box<Directory>),
+    Replaceable(RwLock<Option<Box<Directory>>>),
+}
 
 impl crate::io::IndexVictim for Slot {
     fn try_evict(&self) -> bool {
-        if let Ok(mut guard) = self.0.try_write() {
-            guard.take();
-            return true;
-        }
-        false
+        let Self::Replaceable(lock) = self else {
+            return false;
+        };
+        let Ok(mut guard) = lock.try_write() else {
+            return false;
+        };
+        guard.take();
+        true
     }
 }
 
-pub(super) struct Cached<'a>(std::sync::RwLockReadGuard<'a, Option<Box<Directory>>>);
+pub(super) enum Cached<'a> {
+    Resident(&'a Directory),
+    Replaceable(std::sync::RwLockReadGuard<'a, Option<Box<Directory>>>),
+}
 
 impl std::ops::Deref for Cached<'_> {
     type Target = Directory;
 
     fn deref(&self) -> &Directory {
-        self.0.as_ref().unwrap()
+        match self {
+            Self::Resident(dir) => dir,
+            Self::Replaceable(guard) => guard.as_ref().unwrap(),
+        }
     }
 }
 
 impl Slot {
     pub(super) fn get(&self) -> Option<Cached<'_>> {
-        let guard = self.0.read().unwrap();
-        guard.is_some().then_some(Cached(guard))
+        match self {
+            Self::Resident(dir) => Some(Cached::Resident(dir)),
+            Self::Replaceable(lock) => {
+                let guard = lock.read().unwrap();
+                guard.is_some().then_some(Cached::Replaceable(guard))
+            }
+        }
     }
 }
 
@@ -230,19 +246,37 @@ pub(super) fn read(item: &Entry<'_>, lo: &[u8], probe: Probe<'_>) -> Result<Read
         + entries.children.capacity() * size_of::<Child>();
     // A failed reservation cannot make subsequent probes read the whole macroblock.
     let result = entries.read(&reader, lo, probe)?;
-    let slot = item.directory.get_or_init(Arc::default);
-    // Publish only verified data. Concurrent misses can complete independently.
-    if let Ok(mut guard) = slot.0.try_write() {
-        if guard.is_none() {
-            let cost = bytes + size_of::<Slot>() + 2 * size_of::<usize>();
-            let victim = Arc::downgrade(slot);
-            if let Some(charge) = reader.cache_charge(cost, INDEX_BUDGET, victim) {
-                *guard = Some(Box::new(Directory {
-                    entries,
-                    reader,
-                    _charge: charge,
-                }));
-            }
+    let cost = bytes + size_of::<Slot>() + 2 * size_of::<usize>();
+    // Publish only verified data. If another reader won the race, dropping
+    // the unused directory returns its budget and block lease.
+    if item.directory.get().is_none() {
+        if let Some(charge) = reader.object.charge_index(cost, INDEX_BUDGET / 2) {
+            let dir = Directory {
+                entries,
+                reader,
+                _charge: charge,
+            };
+            let _ = item.directory.set(Arc::new(Slot::Resident(Box::new(dir))));
+            return Ok(result);
+        }
+    }
+    let slot = item
+        .directory
+        .get_or_init(|| Arc::new(Slot::Replaceable(RwLock::default())));
+    let Slot::Replaceable(lock) = slot.as_ref() else {
+        return Ok(result);
+    };
+    let Ok(mut guard) = lock.try_write() else {
+        return Ok(result);
+    };
+    if guard.is_none() {
+        let victim = Arc::downgrade(slot);
+        if let Some(charge) = reader.cache_charge(cost, INDEX_BUDGET, victim) {
+            *guard = Some(Box::new(Directory {
+                entries,
+                reader,
+                _charge: charge,
+            }));
         }
     }
     Ok(result)
@@ -299,4 +333,87 @@ fn directory_seek_matches_byte_order_across_equal_and_truncated_keys() {
             }
         }
     }
+}
+
+#[test]
+fn point_reads_survive_directory_eviction_under_index_pressure() {
+    use crate::io::{
+        thread_block_reads, BlockConfig, FileSize, GrowthPolicy, IndexVictim, SpaceBudget,
+        UnmarkedBlockFile,
+    };
+    use crate::sstable::{row_point_bounds, Projection, RowWriter, Writer};
+    use std::ops::Bound::Excluded;
+    use storage_row::{FrozenRowVersion, FrozenTabletData, TabletId};
+
+    let path = std::env::temp_dir().join(format!("directory-cache-{}", std::process::id()));
+    let file = UnmarkedBlockFile::open(
+        &path,
+        BlockConfig {
+            block_size: 65536,
+            initial_size: FileSize::Bytes(1 << 20),
+            direct_io: false,
+            punch_holes: false,
+        },
+        SpaceBudget::default(),
+        file_io::DirectoryDurability::Required,
+        &mut Default::default(),
+    )
+    .unwrap()
+    .finish_marking()
+    .unwrap();
+    for pressure in [false, true] {
+        let id = TabletId(1);
+        let writer = Writer::new(
+            &file,
+            id,
+            32768,
+            GrowthPolicy {
+                max_bytes: 1 << 20,
+                next_bytes: 0,
+            },
+            SpaceBudget::default(),
+        )
+        .unwrap();
+        let mut rows = RowWriter::new(writer, 4096).unwrap();
+        for i in 0..256u32 {
+            rows.append_version(
+                &i.to_be_bytes(),
+                FrozenRowVersion::Committed { version: 1 },
+                &FrozenTabletData::Value(Arc::from([i as u8; 128])),
+            )
+            .unwrap();
+        }
+        let table = rows.finish().unwrap().unwrap();
+        let _pressure = pressure.then(|| {
+            table
+                .root
+                .charge_index(INDEX_BUDGET / 2, INDEX_BUDGET)
+                .unwrap()
+        });
+        let key = 17u32.to_be_bytes();
+        let (lo, hi) = row_point_bounds(id, &key, 1);
+        let read = || {
+            let row = table
+                .first_from(&lo, Excluded(&hi), &Projection::All)
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.key, key);
+            assert_eq!(row.data, FrozenTabletData::Value(Arc::from([17; 128])));
+        };
+        read();
+        read();
+        let mut window = None;
+        let (_, entry) = table.macros.entry(0, &mut window).unwrap();
+        let slot = entry.directory.get().unwrap();
+        assert!(!slot.try_evict());
+        drop(entry);
+        assert_eq!(slot.try_evict(), pressure);
+        let before = thread_block_reads();
+        read();
+        assert_eq!(thread_block_reads() > before, pressure);
+        let after = thread_block_reads();
+        read();
+        assert_eq!(thread_block_reads(), after);
+    }
+    std::fs::remove_file(path).unwrap();
 }
