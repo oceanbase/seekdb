@@ -852,11 +852,16 @@ impl Rows {
         Ok(None)
     }
 
-    pub(crate) fn split_active(&mut self, tablet: TabletId, index: &Arc<TabletIndex>) {
-        // A suspended reclaim pass resumes by physical slot number.
-        if !self.committed_reclaim_remaining.contains_key(&tablet) {
+    // A suspended reclaim pass resumes by physical slot number. Check before
+    // queuing for exclusive state and again after acquiring it.
+    pub(crate) fn can_split(&self, tablet: TabletId) -> bool {
+        !self.committed_reclaim_remaining.contains_key(&tablet)
+    }
+
+    pub(crate) fn split_active(&mut self, tablet: TabletId, request: memtable::SplitRequest<'_, VersionChain>) {
+        if self.can_split(tablet) {
             if let Some(table) = self.tablets.get_mut(&tablet) {
-                table.split_active(index);
+                table.split_active(request);
             }
         }
     }

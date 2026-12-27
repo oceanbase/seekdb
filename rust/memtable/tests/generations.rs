@@ -171,8 +171,7 @@ fn split_preserves_inflight_chains_and_drain_covers_every_range() {
         let _busy = tablet.write_active();
         tablet.try_reserve_one(&key).err().unwrap()
     };
-    assert!(index.wait_for_admission(1));
-    tablet.split_active(&index);
+    tablet.split_active(index.wait_for_admission(1).unwrap());
 
     // A reader in the low range need not delay a high-key insert. A batch
     // must release earlier locks if another range is unavailable.
@@ -229,9 +228,12 @@ fn split_respects_paged_exports_and_preserves_order_after_batch_edits() {
         }
     }
     let index = tablet.sources().next().unwrap().clone();
+    let request = index.wait_for_admission(1).unwrap();
+    assert!(index.wait_for_admission(2).is_none());
     let mut cursor = tablet.pin().unwrap();
     let mut seen = cursor.page(37).unwrap();
-    tablet.split_active(&index);
+    tablet.split_active(request);
+    assert!(index.wait_for_admission(2).is_none());
     while let Some(page) = cursor.page(37) {
         seen.extend(page);
     }
@@ -241,7 +243,11 @@ fn split_respects_paged_exports_and_preserves_order_after_batch_edits() {
         assert_eq!(chains.as_slice(), [n]);
     }
     drop(cursor);
-    tablet.split_active(&index);
+    tablet.split_active(index.wait_for_admission(3).unwrap());
+    assert!(index.wait_for_admission(4).is_none());
+    let low = tablet.read_key(&[0, 0]);
+    assert!(tablet.try_reserve_one(&[7, 255]).is_ok());
+    drop(low);
     {
         let (mut rows, _pin) = tablet.try_begin_write().ok().unwrap();
         for n in (0..2048_u16).step_by(3) {
@@ -274,11 +280,11 @@ fn split_request_after_rotation_cannot_move_frozen_keys_into_a_new_generation() 
         }
     }
     let stale = tablet.sources().next().unwrap().clone();
-    assert!(stale.wait_for_admission(1));
+    let request = stale.wait_for_admission(1).unwrap();
     drop(tablet.freeze(Some(10)).unwrap());
     tablet.write_active().reserve(b"next", true);
 
-    tablet.split_active(&stale);
+    tablet.split_active(request);
     assert_eq!(tablet.read_active().slot_count(), 1);
     drop(tablet.detach_decided(10));
     assert_eq!(tablet.read().lookup(&2047_u16.to_be_bytes()).count(), 0);
@@ -296,7 +302,7 @@ fn split_scan_includes_both_boundaries_and_leaves_unrelated_ranges_writable() {
         }
     }
     let index = tablet.sources().next().unwrap().clone();
-    tablet.split_active(&index);
+    tablet.split_active(index.wait_for_admission(1).unwrap());
     let bounds = (Included(&[2, 0][..]), Included(&[4, 0][..]));
     let read = tablet.read_active_range(bounds);
     assert!(read.range(bounds).map(|(_, n)| *n).eq(512..=1024));

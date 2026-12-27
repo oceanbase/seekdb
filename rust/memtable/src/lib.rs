@@ -68,6 +68,22 @@ impl<C: Default + Clone> ActiveRows<'_, C> {
 /// A failed attempt identifies the index to wait on after releasing state.
 pub type Admission<C, T> = Result<T, Arc<MemTable<C>>>;
 
+/// Only one contender requests exclusive transaction state. A drain,
+/// export or reclaim pass can still prevent the split before installation.
+/// Dropping an uninstalled request lets a later contention event retry.
+pub struct SplitRequest<'a, C> {
+    index: &'a Arc<MemTable<C>>,
+    installed: bool,
+}
+
+impl<C> Drop for SplitRequest<'_, C> {
+    fn drop(&mut self) {
+        if !self.installed {
+            self.index.split_requested.store(false, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Outlives the admission latch until the batch is either installed or cancelled.
 pub struct WritePin<C>(Arc<MemTable<C>>);
 
@@ -147,8 +163,7 @@ impl<C> MemTable<C> {
     /// Called after releasing transaction state. Bound the number of
     /// waiters spinning on the index latch. Independent queues let the
     /// next writer make progress while another waiter is descheduled.
-    /// Return true once to request a split under exclusive transaction state.
-    pub fn wait_for_admission(&self, writer: u64) -> bool {
+    pub fn wait_for_admission(self: &Arc<Self>, writer: u64) -> Option<SplitRequest<'_, C>> {
         if !self.draining() {
             let queue = &self.retries[writer as usize % self.retries.len()];
             let _turn = queue.lock().unwrap();
@@ -156,8 +171,16 @@ impl<C> MemTable<C> {
             // always revalidates the active generation and write admission.
             if !self.draining() {
                 let n = self.rows.write().unwrap().slots.len();
-                return SPLIT_WINDOW.contains(&n)
-                    && !self.split_requested.swap(true, Ordering::Relaxed);
+                if !SPLIT_WINDOW.contains(&n)
+                    || self.exports.load(Ordering::Acquire) != 0
+                    || self.split_requested.swap(true, Ordering::Relaxed)
+                {
+                    return None;
+                }
+                return Some(SplitRequest {
+                    index: self,
+                    installed: false,
+                });
             }
         }
         drop(
@@ -165,7 +188,7 @@ impl<C> MemTable<C> {
                 .wait_while(self.wait.lock().unwrap(), |_| self.draining())
                 .unwrap(),
         );
-        false
+        None
     }
 }
 
@@ -426,7 +449,8 @@ impl<C: Default> Tablet<C> {
     /// An admission waiter can outlive its generation. Revalidate under
     /// the owner's exclusive latch. Cursors retain the original slot layout,
     /// whereas admitted writers retain chains and the generation pin only.
-    pub fn split_active(&mut self, index: &Arc<MemTable<C>>) {
+    pub fn split_active(&mut self, mut request: SplitRequest<'_, C>) {
+        let index = request.index;
         if !Arc::ptr_eq(&self.active.first, index)
             || !self.active.extra.is_empty()
             || self.draining()
@@ -470,6 +494,7 @@ impl<C: Default> Tablet<C> {
                 .insert(IndexKey::new(key.clone()), rows.slots.len());
             rows.slots.push((key, chain));
         }
+        request.installed = true;
     }
 
     /// Move the oldest contiguous published prefix for one key. Holes must
