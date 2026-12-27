@@ -2983,6 +2983,22 @@ fn concurrent_points_find_wide_keys_after_recovery() {
                     let rows = reader.get_many(&[key]).unwrap();
                     assert_eq!(&*rows[0].as_ref().unwrap().value, &key[..1]);
                 }
+                let reverse = stride > 17;
+                let mut scan = reader.scan(ScanRange {
+                    lower: Bound::Included(&keys[2]),
+                    upper: Bound::Excluded(&keys[125]),
+                    reverse,
+                    limit: usize::MAX,
+                }).unwrap();
+                drop(reader);
+                for i in 2..125 {
+                    let expected = &keys[if reverse { 126 - i } else { i }];
+                    assert_eq!(scan.next_with(|key, _, value| {
+                        assert_eq!(key, expected);
+                        assert_eq!(value, &expected[..1]);
+                    }).unwrap(), Some(()));
+                }
+                assert!(scan.next().is_none());
             });
         }
     });

@@ -292,12 +292,25 @@ impl Leaf {
 pub(super) struct Tree {
     high: u64,
     leaves: Box<[Leaf]>,
+    // Only a miss in this tree can evict a leaf. Once every leaf has a
+    // charged slot there can be no more misses for this immutable root.
+    resident: OnceLock<Box<[Window]>>,
     // Only admission and eviction need the queue. Take this lock before
     // locking a slot, and never hold either lock while loading a leaf.
     clock: Mutex<std::collections::VecDeque<usize>>,
 }
 
 impl Tree {
+    fn page<'a>(&'a self, leaf: usize, pin: &'a mut Option<Window>) -> Result<&'a IndexPage> {
+        if let Some(pages) = self.resident.get() {
+            return Ok(&pages[leaf]);
+        }
+        if pin.as_ref().is_none_or(|w| w.leaf != leaf) {
+            *pin = Some(self.load(leaf)?);
+        }
+        Ok(pin.as_deref().unwrap())
+    }
+
     fn load(&self, i: usize) -> Result<Window> {
         let leaf = &self.leaves[i];
         if let Some(window) = leaf.cached() {
@@ -339,6 +352,14 @@ impl Tree {
         if window.charge.is_some() {
             *leaf.cached.write().unwrap() = Some(window.clone());
             clock.push_front(i);
+            if clock.len() == self.leaves.len() {
+                // Replace the clock's word per page with a handle in key order.
+                // Slots stay populated for concurrent loads already in flight.
+                *clock = Default::default();
+                self.resident.get_or_init(|| self.leaves.iter().map(|leaf| {
+                    leaf.cached.read().unwrap().as_ref().unwrap().clone()
+                }).collect());
+            }
         }
         Ok(window)
     }
@@ -357,6 +378,7 @@ impl Index {
         Self::Paged(Box::new(Tree {
             high: leaves.iter().map(|l| l.high).max().unwrap(),
             leaves: leaves.into_boxed_slice(),
+            resident: OnceLock::new(),
             clock: Mutex::default(),
         }))
     }
@@ -403,10 +425,11 @@ impl Index {
                 },
             ),
             Self::Paged(tree) => {
-                if pin.as_ref().is_none_or(|w| !w.covers(i)) {
-                    *pin = Some(tree.load(tree.leaves.partition_point(|leaf| leaf.through <= i))?);
-                }
-                let window = pin.as_ref().unwrap();
+                let leaf = match pin.as_ref() {
+                    Some(window) if window.covers(i) => window.leaf,
+                    _ => tree.leaves.partition_point(|leaf| leaf.through <= i),
+                };
+                let window = tree.page(leaf, pin)?;
                 let local = i - window.first;
                 let m = &window.page[local];
                 (
@@ -432,10 +455,7 @@ impl Index {
                 if i == t.leaves.len() {
                     return Ok(None);
                 }
-                if pin.as_ref().is_none_or(|w| !w.covers(t.leaves[i].through - 1)) {
-                    *pin = Some(t.load(i)?);
-                }
-                let w = pin.as_ref().unwrap();
+                let w = t.page(i, pin)?;
                 Ok(Some(w.first + w.page.lower_bound(key).ok_or(INVALID)?))
             }
         }
