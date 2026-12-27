@@ -1,6 +1,6 @@
 # 原生 SQL 表达式如何编译、执行和复用
 
-这份说明对应[统一执行目标](native-expression-goal.md)的 P0 至 P5。起点为 `c7d64e3b5c`。下面的过程调用跟踪使用隔离的原生实验入口，产品语言入口保持不变。两种构建的[验证记录](native-expression-validation.md)分别列出。
+这份说明对应[统一执行目标](native-expression-goal.md)的 P0 至 P5 及[后续简化](native-expression-simplification.md)。起点为 `c7d64e3b5c`。下面的过程调用跟踪使用隔离的原生实验入口，产品语言入口保持不变。两种构建分别[验证](native-expression-simplification.md#验证)。
 
 ## 从三处调用同一个加法
 
@@ -25,11 +25,19 @@
 
 对于能重复求值的单列标量计划，第一次读取通过 [Plan::read_scalar](../../../rust/sql-spi/src/statement.rs) 取得值。SQL 本地计划可以直接返回标量，代理的默认实现沿用行读取并核对行数和列数。一个值为 NULL 的单元格是有效结果。后续求值仍从当前调用帧取参。普通查询、游标和集合返回继续按各自的行协议执行。
 
+### 直接调用怎样交付结果
+
+对于从操作数逐个取值的调用，根表达式、赋值、指令流的 `Step::Direct` 和[短组合](../../../rust/physical-expr/src/program/composition.rs)里的子调用都使用 [Call::invoke](../../../rust/physical-expr/src/program.rs)。函数成功后才把结果交给使用方。普通调用用 `Ok` 返回值，赋值执行目标检查，组合把值借给父调用。连续的参数切片仍可整体传给已绑定的函数。
+
+例如 `lower(a) || upper(b)`。先取左值并执行 `lower`，在读取右调用的第一个参数前检查中断。左边出错时立即返回，左边返回 NULL 时还要算右边。两个临时值由当前调用持有，直到拼接完成。若子项需要共享槽，或有超过两个实参，编译器仍按步骤生成程序。优化只改变中间值的传递方式，新增 SQL 函数不用修改这里。
+
 ### 参数编号何时确定
 
 调用方在 [prepare_projection](../../../rust/physical-expr/src/prepared.rs) 提供按 SQL 参数顺序排列的输入编号。例如 `$1 - $2` 的两个值来自外部编号 17 和 4。传入完整参数行时读取第 0 和第 1 个值。按需求值时依次向提供方请求 17 和 4。编号可以重复或不连续。参数数量、声明类型和结果槽在准备时校验。按需求值仅在真正读到参数时检查它的值，未进入的 CASE 分支不会触发取值。
 
 [操作数](../../../rust/physical-expr/src/program.rs)同时记录 SQL 位置、外部编号和类型检查。编号表为空或按位置从零递增时可以共享根上的程序。其余情况只为这次绑定编译一份只读程序，由绑定的计划持有。重用这种计划前，调用方必须先确认同一编号仍代表同一输入。语言调用帧、当前值和共享槽中的计算结果都不进入程序。这个分工对应 PG 19 在 `plpgsql_param_compile` 选定取值方法、执行 `EEOP_PARAM_CALLBACK` 时才读当前变量的做法。
+
+[ValueCheck::bind](../../../rust/physical-expr/src/program.rs) 为参数读取和同类型赋值预先选好检查规则。[SqlType::signed_bounds](../../../rust/sql-types/src/sql_type.rs) 提供实际值域。例如布尔值只接受 0 和 1，OID 接受整个无符号 32 位范围。绑定时只保存上下界，每次使用仍检查实际值。其他类型继续按声明检查，赋值时保留必要的转换。
 
 ### 比较操作何时取值
 
@@ -88,7 +96,9 @@ PG 19 在 `namespace.c` 中通过 `SearchSysCacheList1` 取得同名函数和运
 2. [会话内的标量计划](../../../rust/sql/src/session/ddl/language/statement/cache.rs)记录实际解析的 SQL 和参数绑定。标量和转换计划共用 32 项、256 KiB 的限额。换一条语句再调用时，要重新核对名字、冲突规则和类型。上次返回的值不会保留。
 3. **仅在当前语句内**，语言可通过 [Parameters::projects_arguments](../../../rust/sql-spi/src/statement.rs) 声明这次绑定只需函数实参即可完整求值。默认关闭。[解释器](../../../extensions/plpgsql/interpreter/src/compile.rs)排除局部变量、别名、先行语句、异常处理、输出参数及行返回。SQL 还要确认函数定义是单表达式，没有通知和断言，绑定过程中没改变执行环境，实参编号和声明类型逐一匹配，结果无需域检查或赋值转换。首个调用成功才会记录这次实际绑定的计划。建函数时的表达式不能代替本次绑定。
 
-后续行按映射读取新实参，保留调用深度和中断检查。对于易变函数，[事务读视图](../../../rust/transaction/src/txn.rs)还要重新确认可见的目录版本。只有当前事务的读操作仍引用同一个有效快照时才直接读取其代次。其余情况按正常读快照的规则处理，私有目录更改不会借用旧计划。弱引用失效或校验不通过时仍由语言执行。求值已经开始后如遇错误，补齐函数返回位置并直接上报，禁止重试。
+捕获时只保存计划的弱引用、目录代次和会话设置。[CapturedProjection::bind](../../../rust/sql/src/session/ddl/language/statement/cache.rs) 集中核对上述条件，通过后才发布可执行的投影。它不会延长原标量计划的生命期。
+
+后续行按映射读取新实参，保留调用深度和中断检查。对于易变函数，[事务读视图](../../../rust/transaction/src/txn.rs)还要重新确认可见的目录版本。只有当前事务的读操作仍引用同一个有效快照时才直接读取其代次。其余情况按正常读快照的规则处理，私有目录更改不会借用旧计划。弱引用失效或校验不通过时仍由语言执行。求值已经开始后如遇错误，[Routine::return_error](../../../rust/sql/src/session/ddl/language.rs) 按语言提供的位置补充诊断并直接上报，禁止重试。
 
 产品的 Wasm 参数代理使用默认声明。这次测到的逐行复用收益来自隔离的原生直连实验。完整 SPI 查询仍按隔离级别和函数易变性选择快照。
 
@@ -137,6 +147,6 @@ PG 19 在 `namespace.c` 中通过 `SearchSysCacheList1` 取得同名函数和运
 - **新增输入来源**。优先给既有槽提供当前值。确实需要新寻址方式时，补充物理变体、遍历、操作数绑定、求值入口和预备计划准入检查。计划只能记如何取值，不能保存某一行或某次调用的地址。
 - **新增控制表达式**。在通用编译器中显式处理新变体。先决定从左到右的求值顺序、未命中分支的跳转点及结果槽，再处理错误、内存、共享和中断。用会报错或递增序列的子表达式证明跳过和执行次数。
 - **扩大计划复用**。分别检查声明类型、权限、目录、名称、相关会话设置、快照及函数可变性。覆盖命中、失效、出错、回滚及下一次执行。不得在出现执行错误后改用另一条路径重放。
-- **调整内联**。[通用分派](../../../rust/physical-expr/src/program.rs)由编译器决定是否展开。[行取值](../../../rust/physical-expr/src/evaluate.rs)和[消费子调用结果的闭包](../../../rust/physical-expr/src/program/composition.rs)在使用处内联，借用只持续到本次调用返回。调整这些边界后要同时复测行输入和参数输入，尤其注意带条件的循环。不同调用方的生成代码可能有相反的性能变化。
+- **调整内联**。从起点以来新增的强制内联只保留六处。SQL 侧为 [ValueCheck::validate 和 Call::invoke](../../../rust/physical-expr/src/program.rs)、[行取值闭包](../../../rust/physical-expr/src/evaluate.rs)。解释器侧为 [try_scalar 和 with_scalar](../../../extensions/plpgsql/interpreter/src/exec/expressions.rs)、[assign_expression](../../../extensions/plpgsql/interpreter/src/exec.rs)。组合调用不再强制内联。调整这些边界后要同时复测行输入和参数输入，尤其注意带条件的循环。不同调用方的生成代码可能有相反的性能变化。
 
 在仓库根目录运行 `cargo test --locked --lib -p physical-expr -p executor` 可复核上述内部测试。SQL 的验收用例位于 [pgtest](../../../tests/pgtest/cases/)。定向执行应区分带插件的产品构建与仅用于测试的原生直连构建。

@@ -1,5 +1,7 @@
 # 原生表达式验证记录
 
+> 本页记录 P0 至 P6 的验证。后续简化的受测提交、变异检查、两种构建和下游回归决定见[新一轮验证](native-expression-simplification.md#验证)。
+
 这份记录区分[统一表达式执行](native-expression-execution.md)的产品行为、隔离实验和下游回归。性能达标条件见[验收目标](native-expression-goal.md#性能)。将同一套 SQL 分别交给两个构建，检查输出和诊断。产品构建通过已安装的语言组件执行过程，原生直连仅用于隔离实验。
 
 ## 验证
