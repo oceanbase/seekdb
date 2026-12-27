@@ -1,0 +1,41 @@
+--disable_query_log
+CREATE TABLE rv_parent (id int PRIMARY KEY);
+CREATE TABLE rv_child (id int PRIMARY KEY REFERENCES rv_parent DEFERRABLE INITIALLY DEFERRED);
+--delimiter //
+CREATE FUNCTION rv_read() RETURNS int LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  RETURN (SELECT coalesce(sum(id), 0)::int FROM rv_child);
+END $$//
+CREATE FUNCTION rv_add(i int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  IF i = 4 THEN
+    INSERT INTO rv_child VALUES (i);
+  END IF;
+  RETURN i;
+END $$//
+CREATE FUNCTION rv_loop() RETURNS text LANGUAGE plpgsql AS $$
+DECLARE prior_sum int := 0; next_sum int := 0; total int := 0;
+BEGIN
+  FOR i IN 1..6 LOOP
+    prior_sum := prior_sum * 10 + rv_read();
+    total := total + rv_add(i);
+    next_sum := next_sum * 10 + rv_read();
+  END LOOP;
+  RETURN prior_sum::text || '/' || next_sum::text || '/' || total::text;
+END $$//
+--delimiter ;
+-- The fourth call writes. The next expression already sees the row.
+-- A deferred check must still reach COMMIT and undo the write on failure.
+BEGIN;
+SELECT rv_loop() AS before_after_total;
+--error 23503
+COMMIT;
+SELECT rv_read() AS rolled_back;
+-- A new invocation gets fresh arguments, a fresh view and its own checks.
+BEGIN;
+SELECT rv_loop() AS before_after_total;
+INSERT INTO rv_parent VALUES (4);
+COMMIT;
+SELECT rv_read() AS committed;
+DROP FUNCTION rv_loop(), rv_add(int), rv_read();
+DROP TABLE rv_child, rv_parent;
