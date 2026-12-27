@@ -3005,6 +3005,33 @@ fn concurrent_points_find_wide_keys_after_recovery() {
 }
 
 #[test]
+fn repeated_scans_keep_retirement_relative_to_the_pinned_snapshot() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"before");
+    flush(&db, id);
+    let before = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    let scan = |reader: &engine::TabletRead| {
+        reader.scan(ScanRange {
+            lower: Bound::Unbounded,
+            upper: Bound::Unbounded,
+            reverse: false,
+            limit: usize::MAX,
+        }).unwrap().map(|row| row.unwrap().1.value.to_vec()).collect::<Vec<_>>()
+    };
+    assert_eq!(scan(&before), [b"before".to_vec()]);
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &[id]).unwrap();
+    db.commit(&tx).unwrap();
+    let after = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    for _ in 0..2 {
+        assert!(scan(&after).is_empty());
+        assert_eq!(scan(&before), [b"before".to_vec()]);
+    }
+}
+
+#[test]
 fn physical_scans_respect_snapshot_coverage_and_transaction_lifetime() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
@@ -3037,8 +3064,10 @@ fn physical_scans_respect_snapshot_coverage_and_transaction_lifetime() {
     let own = db.snapshot(Some(&tx)).unwrap();
     check(&own, b"mine");
     check(&old, b"base");
-    let mut pending = db.read(id, &own, None).unwrap().scan(range()).unwrap();
+    let reader = db.read(id, &own, None).unwrap();
+    let mut pending = reader.scan(range()).unwrap();
     db.commit(&tx).unwrap();
+    assert!(reader.scan(range()).is_err());
     assert!(pending.next().unwrap().is_err());
     check(&db.snapshot(None).unwrap(), b"mine");
     flush(&db, id);
