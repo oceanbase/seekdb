@@ -34,18 +34,34 @@ BEGIN
   END LOOP;
   RETURN s;
 END $$//
-CREATE FUNCTION nested_change(replace_body boolean) RETURNS int LANGUAGE plpgsql AS $$
+CREATE FUNCTION nested_change(change_kind int) RETURNS int LANGUAGE plpgsql AS $$
 DECLARE s int := 0;
 BEGIN
   FOR i IN 1..4 LOOP
     IF i = 3 THEN
-      IF replace_body THEN
+      IF change_kind = 1 THEN
         EXECUTE 'CREATE OR REPLACE FUNCTION nested_leaf(v int) RETURNS int LANGUAGE plpgsql STRICT AS $f$ BEGIN RETURN v + 10; END $f$';
+      ELSIF change_kind = 2 THEN
+        EXECUTE 'DROP FUNCTION nested_leaf(int)';
+        EXECUTE 'CREATE FUNCTION nested_leaf(v int) RETURNS int LANGUAGE plpgsql AS $f$ BEGIN RETURN v + 100; END $f$';
       ELSE
         PERFORM set_config('search_path', 'nested_shadow,public', true);
       END IF;
     END IF;
     s := s + nested_leaf(i);
+  END LOOP;
+  RETURN s;
+END $$//
+CREATE FUNCTION nested_sql(v int) RETURNS int LANGUAGE sql AS $$ SELECT $1 + 2 $$//
+CREATE FUNCTION nested_shadowed(n int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE s int := 0;
+BEGIN
+  FOR i IN 1..n LOOP
+    s := s + nested_sql(i);
+    DECLARE i int := 7;
+    BEGIN
+      s := s + nested_sql(i);
+    END;
   END LOOP;
   RETURN s;
 END $$//
@@ -55,11 +71,17 @@ SELECT n, nested_sum(n) AS total FROM generate_series(0, 4) AS t(n) ORDER BY n;
 SELECT nested_recover(6) AS recovered;
 SELECT last_value FROM nested_calls;
 BEGIN;
-SELECT nested_change(true) AS new_body;
+SELECT nested_change(1) AS new_body;
 ROLLBACK;
-SELECT nested_change(false) AS changed_path;
+BEGIN;
+SELECT nested_change(2) AS new_identity;
+ROLLBACK;
+SELECT nested_change(3) AS changed_path;
 SELECT nested_sum(4) AS restored;
-DROP FUNCTION nested_sum(int), nested_middle(int), nested_recover(int), nested_tick(int), nested_change(boolean);
+-- The same SQL text resolves i to two different variables in the same invocation.
+SELECT nested_shadowed(4) AS shadowed;
+DROP FUNCTION nested_shadowed(int), nested_sql(int);
+DROP FUNCTION nested_sum(int), nested_middle(int), nested_recover(int), nested_tick(int), nested_change(int);
 DROP FUNCTION nested_shadow.nested_leaf(int), nested_leaf(int);
 DROP SCHEMA nested_shadow;
 DROP SEQUENCE nested_calls;
