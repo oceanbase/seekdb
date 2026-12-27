@@ -1,6 +1,6 @@
 # 原生 SQL 表达式如何编译、执行和复用
 
-这份说明对应[统一执行目标](native-expression-goal.md)的 P0 至 P5、[后续简化](native-expression-simplification.md)、[语句内复用](native-expression-statement.md)和[嵌套调用](native-expression-calls.md)。起点为 `c7d64e3b5c`。下面的过程调用跟踪使用隔离的原生实验入口，产品语言入口保持不变。两种构建分别[验证](native-expression-calls.md#验证)。
+这份说明对应[统一执行目标](native-expression-goal.md)的 P0 至 P5、[后续简化](native-expression-simplification.md)、[语句内复用](native-expression-statement.md)、[嵌套调用](native-expression-calls.md)和[调用内的执行服务](native-expression-frames.md)。起点为 `c7d64e3b5c`。下面的过程调用跟踪使用隔离的原生实验入口，产品语言入口保持不变。两种构建分别[验证](native-expression-frames.md#验证)。
 
 ## 从三处调用同一个加法
 
@@ -31,8 +31,9 @@
 
 1. [SPI 分析](../../../rust/sql/src/session/spi.rs)先核对原始查询的形态和易变性。只考虑没有关系、子查询、筛选、分组、窗口、锁及集合语义的单目标查询。常量判定单独用于错误上下文。
 2. [物理投影](../../../rust/sql/src/select.rs)必须只从一个空输入行计算一个类型匹配的输出。[准入检查](../../../rust/sql/src/select/scalar.rs)查看整棵表达式。不可变的 SQL 函数经内联可能只剩内置运算。仍有存储调用时，即使声明了 `IMMUTABLE`，也要取得当前 SQL 服务。未获准的查询保留完整读计划。
-3. [绑定](../../../rust/sql/src/session/ddl/language/statement/scalar.rs)时选好执行环境，两种环境都使用 `PreparedExpression`。纯运算绑定不可变上下文，执行代次变化就退回重绑。含存储调用的程序在首次读取时消耗规划快照，后续按调用方的可见性规则取快照，用 [ReadScope](../../../rust/sql/src/session/prepared/scope.rs) 校验目录、设置和角色。每次执行都新建 SPI 服务，沿用中断、事务和延迟检查机制。
-4. 只有执行前失效才返回 `Ok(None)`。开始求值后，错误直接传给调用者。即使调用已经写表或推进序列，也不会因为报错重跑。SQL NULL 是一次成功的求值。
+3. [绑定](../../../rust/sql/src/session/ddl/language/statement/scalar.rs)时选好执行环境，两种环境都使用 `PreparedExpression`。纯运算绑定不可变上下文，执行代次变化就退回重绑。含存储调用的程序在首次读取时消耗规划快照，后续按调用方的可见性规则取快照，用 [ReadScope](../../../rust/sql/src/session/prepared/scope.rs) 校验目录、设置和角色。
+4. 同一函数调用内，`StatementFrame` 最多保留一组 SPI 服务。留用内层快照的前提是外层已在保留同一段历史。使用前将留用的内层快照与本次的内层快照比较，检查[完整读视图](../../../rust/transaction/src/txn.rs)、执行身份和表绑定。条件不满足或递归重入时采用临时服务。两者都重新读取实参、检查中断，成功后移交本次的延迟检查。退出函数即释放。
+5. 只有执行前失效才返回 `Ok(None)`。开始求值后，错误直接传给调用者。即使调用已经写表或推进序列，也不会因为报错重跑。SQL NULL 是一次成功的求值。
 
 ### 直接调用怎样交付结果
 
