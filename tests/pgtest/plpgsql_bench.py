@@ -42,6 +42,18 @@ ROW_FUNCTIONS = {
     "rowif": ("int", "BEGIN IF v>0 THEN RETURN v+1; END IF; RETURN 0; END"),
 }
 
+# Keep the total identical while varying entry, binding and repeated execution.
+# The identity functions receive i+1 from the caller.
+LOCAL_FUNCTIONS = {
+    "bare": ("i+1", "BEGIN RETURN v; END"),
+    "passarg": ("i+1", "DECLARE x int; BEGIN RETURN v; END"),
+    "unused": ("i", "DECLARE x int; BEGIN RETURN v+1; END"),
+    "ops10": ("i", """DECLARE x int; BEGIN
+        x := v+11; x := x-8; x := x+3; x := x-6; x := x+7;
+        x := x-4; x := x+2; x := x-5; x := x+4; RETURN x-3; END"""),
+    "innerloop": ("i", "DECLARE x int := v-4; BEGIN FOR i IN 1..5 LOOP x := x+1; END LOOP; RETURN x; END"),
+}
+
 # Vary the call site separately from the pure-expression sweep. Direct
 # assignment converts the integer result to bigint without an addition.
 NESTED_STEPS = {
@@ -53,6 +65,7 @@ NESTED_STEPS = {
     "sqlfn": "s := s + {prefix}_sql_inc(i);",
     "separate": "s := s + {prefix}_inc(i); s := s + {prefix}_inc(i);",
     "steps": "s := s + {prefix}_rowsteps(i);",
+    **{name: f"s := s + {{prefix}}_{name}_inner({arg});" for name, (arg, _) in LOCAL_FUNCTIONS.items()},
 }
 
 # Keep the six primary cases at the same scale as the executor baseline.
@@ -158,6 +171,9 @@ BEGIN RETURN v+1; END $$;
     if "sqlfn" in functions:
         run(f"CREATE FUNCTION {prefix}_sql_inc(int) RETURNS int LANGUAGE sql IMMUTABLE AS $$ SELECT $1+1 $$;")
     for name in functions:
+        if name in LOCAL_FUNCTIONS:
+            body = LOCAL_FUNCTIONS[name][1]
+            run(f"CREATE FUNCTION {prefix}_{name}_inner(v int) RETURNS int LANGUAGE plpgsql AS $$ {body} $$;")
         if name in LOOPS or name in NESTED_STEPS:
             step = LOOPS[name][0] if name in LOOPS else NESTED_STEPS[name].format(prefix=prefix)
             run(f"""CREATE FUNCTION {prefix}_{name}(n int) RETURNS bigint LANGUAGE plpgsql AS $$
@@ -171,6 +187,8 @@ BEGIN RETURN v+1; END $$;
 def cleanup(run, prefix, functions):
     for name in functions:
         run(f"DROP FUNCTION {prefix}_{name}(int);")
+        if name in LOCAL_FUNCTIONS:
+            run(f"DROP FUNCTION {prefix}_{name}_inner(int);")
     if "sqlfn" in functions:
         run(f"DROP FUNCTION {prefix}_sql_inc(int);")
     run(f"""
@@ -305,6 +323,9 @@ def hot_cases(args, parser):
         # The row cases run the same inner functions without a PL loop.
         kinds = ("plain", "nested", "local", "steps", "double", "separate", "row", "rowlocal")
         return [(kind, size) for kind in kinds for size in (1000, 10000, 30000)]
+    if args.profile == "locals":
+        kinds = ("nested", "local", "steps", "rowlocal", *LOCAL_FUNCTIONS)
+        return [(kind, 10000) for kind in kinds]
     if args.profile == "scale":
         # Run complete statements at several sizes. Zero rows do not
         # invoke the scalar function, so include one row separately.
@@ -339,8 +360,8 @@ if __name__ == "__main__":
     parser.add_argument("services", nargs="+")
     parser.add_argument("--rounds", type=int, default=11)
     parser.add_argument("--seed", type=int, default=703)
-    parser.add_argument("--profile", choices=("core", "first", "scale", "nested", "frames"),
-                        help="compare hot execution, first use, scaling, nested calls, or execution frames")
+    parser.add_argument("--profile", choices=("core", "first", "scale", "nested", "frames", "locals"),
+                        help="compare hot execution, first use, scaling, nested calls, execution frames, or locals")
     parser.add_argument("--loops", type=int, nargs="+")
     parser.add_argument("--controls", action="store_true", help="include copy, row calls and plain SQL")
     parser.add_argument("--executor", action="store_true", help="include common SQL and PL cases, table reads and recovery")
