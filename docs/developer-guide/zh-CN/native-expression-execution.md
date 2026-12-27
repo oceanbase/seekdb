@@ -1,6 +1,6 @@
 # 原生 SQL 表达式如何编译、执行和复用
 
-这份说明对应[统一执行目标](native-expression-goal.md)的 P0 至 P5 及[后续简化](native-expression-simplification.md)。起点为 `c7d64e3b5c`。下面的过程调用跟踪使用隔离的原生实验入口，产品语言入口保持不变。两种构建分别[验证](native-expression-simplification.md#验证)。
+这份说明对应[统一执行目标](native-expression-goal.md)的 P0 至 P5、[后续简化](native-expression-simplification.md)和[语句内复用](native-expression-statement.md)。起点为 `c7d64e3b5c`。下面的过程调用跟踪使用隔离的原生实验入口，产品语言入口保持不变。两种构建分别[验证](native-expression-statement.md#验证)。
 
 ## 从三处调用同一个加法
 
@@ -24,6 +24,15 @@
 普通[投影](../../../rust/executor/src/operator/projection.rs)按目标顺序将转发列和计算列写入结果。直接作为输出的标量子查询是输入列。[Apply](../../../rust/executor/src/operator/query/apply.rs) 在过滤通过后、计算目标列之前准备这些输入。只在条件表达式里出现的子查询仍按需读取。首次求值的结果由当前行的单次初始化槽保存。这一分工保留了[双重错误时的原有优先级](native-expression-validation.md#重要边界)。
 
 对于能重复求值的单列标量计划，第一次读取通过 [Plan::read_scalar](../../../rust/sql-spi/src/statement.rs) 取得值。SQL 本地计划可以直接返回标量，代理的默认实现沿用行读取并核对行数和列数。一个值为 NULL 的单元格是有效结果。后续求值仍从当前调用帧取参。普通查询、游标和集合返回继续按各自的行协议执行。
+
+### 存储函数怎样参与标量求值
+
+以 `s := s + inc(i)` 为例，同一位置再次执行时，调用方给出这一次的 `s` 和 `i`。每轮仍按 SQL 顺序执行 `inc`。条件分支跳过它时，函数的副作用也被跳过。
+
+1. [SPI 分析](../../../rust/sql/src/session/spi.rs)先核对原始查询的形态和易变性。只考虑没有关系、子查询、筛选、分组、窗口、锁及集合语义的单目标查询。常量判定单独用于错误上下文。
+2. [物理投影](../../../rust/sql/src/select.rs)必须只从一个空输入行计算一个类型匹配的输出。[准入检查](../../../rust/sql/src/select/scalar.rs)查看整棵表达式。不可变的 SQL 函数经内联可能只剩内置运算。仍有存储调用时，即使声明了 `IMMUTABLE`，也要取得当前 SQL 服务。未获准的查询保留完整读计划。
+3. [绑定](../../../rust/sql/src/session/ddl/language/statement/scalar.rs)时选好执行环境，两种环境都使用 `PreparedExpression`。纯运算绑定不可变上下文，执行代次变化就退回重绑。含存储调用的程序在首次读取时消耗规划快照，后续按调用方的可见性规则取快照，用 [ReadScope](../../../rust/sql/src/session/prepared/scope.rs) 校验目录、设置和角色。每次执行都新建 SPI 服务，沿用中断、事务和延迟检查机制。
+4. 只有执行前失效才返回 `Ok(None)`。开始求值后，错误直接传给调用者。即使调用已经写表或推进序列，也不会因为报错重跑。SQL NULL 是一次成功的求值。
 
 ### 直接调用怎样交付结果
 
@@ -67,7 +76,8 @@
 - **语句或算子**拥有 [ExpressionState 与工作区](../../../rust/physical-expr/src/state.rs)。外层在用的向量暂时从池中取走。重入求值拿到独立槽，所有同时存活的动态槽共同占用预算。成功、出错和提前退出都通过析构归还。小型步骤可以直接用固定栈槽。
 - **行**拥有共享表达式的有效期。只有显式的共享槽会记值。第二次访问可复用 SQL NULL。没有被访问的分支不会产生值。新行遇到的第一个引用可以与上一行不同。
 - **调用**绑定当前服务、检查点和执行代次。只有未改变权限和设置的普通顶层标量调用可以借用语句服务。定义者权限、递归、工作线程和修改过的执行环境单独处理。每个工作线程切换停止信号后立即检查。前端连接探测可以按间隔共享，详见[中断控制](../../../rust/physical-expr/src/control.rs)。
-- **会话**保留有限的[简单计划](../../../rust/sql/src/session/ddl/language/statement/cache.rs)。跨调用必须检查目录代次、执行身份、环境、源文本、名称解析及类型，包含先前未找到的名字。没有跨调用复用返回值。已执行的 SQL 报错直接上报，不能再规划后重放。
+- **外层 SQL** 用 [StatementRoutines](../../../rust/sql/src/session/ddl/language.rs) 保存符合条件的函数定义。含存储调用的表达式、嵌套例程里的纯算式和转换计划共享按需创建的语句计划表，内存计入执行预算。当前调用一旦执行可能改变可见性的操作，新绑定的纯算式也只存入语句计划表。此后新建的转换计划仅绑定在本次调用内。语句计划表在语句结束时释放。只有顶层仍可借用调用者的服务、复用单返回值投影或保留原有的单表读计划。
+- **会话**首次需要时才创建有界的[顶层纯表达式和转换计划表](../../../rust/sql/src/session/ddl/language/statement/cache.rs)。跨调用必须检查目录代次、执行身份、环境、源文本、名称解析及类型，包含先前未找到的名字。查询缓存时先取计划引用，释放借用后才向语言取参。每次重新计算返回值。
 - **预备语句**的[通用读模板](../../../rust/sql/src/session/prepared/template.rs)使用[共享校验](../../../rust/sql/src/session/prepared/scope.rs)。适用范围受计划模式、参数、串行读和实际表绑定限制。分区、继承、临时表及行级安全等情况不进入该单表模板。复用时重新获得关系、锁和访问权限。检查失效发生在取行之前。自定义计划仍按实际参数规划。
 
 [过程语言处理器](../../../extensions/plpgsql/interpreter/src/lib.rs)另行保留至多 16 份已编译的程序。无输出参数的 VOID 过程也可以复用。每次命中都要核对 OID、源文本、例程名、参数名、参数类型和返回类型。释放锁后再按本次调用的环境核对局部类型名。集合返回、带额外绑定或输出参数、超过 4096 字节的过程体、超过 64 个参数及不能稳定解析类型的定义均不适用。处理器只共享程序，每次调用仍新建执行帧。
@@ -92,9 +102,9 @@ PG 19 在 `namespace.c` 中通过 `SearchSysCacheList1` 取得同名函数和运
 
 以 `SELECT sum(f(i)) FROM generate_series(1, 4000) AS g(i)` 为例，`f` 的函数体只有 `RETURN x + 1`。这里有三个不同的复用范围。
 
-1. [语句内的函数定义](../../../rust/sql/src/session/ddl/language.rs)由首次解析时的 `block_function` 检查执行权限。再次调用须核对函数 OID、语言、快照中的目录代次、执行角色与[会话设置](../../../rust/variable-types/src/session.rs)的身份。设置采用写时复制，旧计划只记弱引用。临时对象、嵌套调用、定义者权限、函数自己的设置、多态调用、集合返回及工作线程等情况走正常入口。每条语句最多记 16 个定义。
-2. [会话内的标量计划](../../../rust/sql/src/session/ddl/language/statement/cache.rs)记录实际解析的 SQL 和参数绑定。标量和转换计划共用 32 项、256 KiB 的限额。换一条语句再调用时，要重新核对名字、冲突规则和类型。上次返回的值不会保留。
-3. **仅在当前语句内**，语言可通过 [Parameters::projects_arguments](../../../rust/sql-spi/src/statement.rs) 声明这次绑定只需函数实参即可完整求值。默认关闭。[解释器](../../../extensions/plpgsql/interpreter/src/compile.rs)排除局部变量、别名、先行语句、异常处理、输出参数及行返回。SQL 还要确认函数定义是单表达式，没有通知和断言，绑定过程中没改变执行环境，实参编号和声明类型逐一匹配，结果无需域检查或赋值转换。首个调用成功才会记录这次实际绑定的计划。建函数时的表达式不能代替本次绑定。
+1. [语句内的函数定义](../../../rust/sql/src/session/ddl/language.rs)由首次解析时的 `block_function` 检查执行权限。再次调用须核对函数 OID、语言、快照中的目录代次、执行角色与[会话设置](../../../rust/variable-types/src/session.rs)的身份。设置采用写时复制，旧计划只记弱引用。相同身份下的嵌套调用也可以复用定义，仍要单独进入语言处理器。临时对象、定义者权限、函数自己的设置、多态调用、集合返回及工作线程等情况单独解析。每条语句最多记 16 个定义。
+2. [会话内的标量计划](../../../rust/sql/src/session/ddl/language/statement/cache.rs)记录实际解析的 SQL 和参数绑定。标量和转换计划共用 32 项、256 KiB 的限额。换一条语句再调用时，要重新核对名字、变量编号和类型。上次返回的值不会保留。
+3. **仅在当前语句的顶层调用中**，语言可通过 [Parameters::projects_arguments](../../../rust/sql-spi/src/statement.rs) 声明这次绑定只需函数实参即可完整求值。默认关闭。[解释器](../../../extensions/plpgsql/interpreter/src/compile.rs)排除局部变量、别名、先行语句、异常处理、输出参数及行返回。SQL 还要确认函数定义是单表达式，没有通知和断言，绑定过程中没改变执行环境，实参编号和声明类型逐一匹配，结果无需域检查或赋值转换。首个调用成功才会记录这次实际绑定的计划。建函数时的表达式不能代替本次绑定。
 
 捕获时只保存计划的弱引用、目录代次和会话设置。[CapturedProjection::bind](../../../rust/sql/src/session/ddl/language/statement/cache.rs) 集中核对上述条件，通过后才发布可执行的投影。它不会延长原标量计划的生命期。
 
@@ -137,7 +147,7 @@ PG 19 在 `namespace.c` 中通过 `SearchSysCacheList1` 取得同名函数和运
 | 函数扫描、集合列及其参数 | [集合入口](../../../rust/physical-expr/src/evaluate.rs)准备当前标量实参，集合迭代由算子拉取 | `dml.generate_subscripts`、`dml.series_parameter_cache`、`dml.aggregate_unnest_view` |
 | 写入、冲突处理、RETURNING 和触发器 | [写执行](../../../rust/sql/src/session/write/)、[触发条件](../../../rust/sql/src/session/trigger/condition.rs)传递输入与参数。更新、约束和可见性仍由 SQL 管理 | `dml.update_assignment_snapshot`、`dml.conflict_expression`、`dml.returning_parameters`、`ddl.conditional_trigger` |
 | 默认值、域、分区键、目录表达式与独立行检查 | 便捷入口组装独立上下文或当前关系的服务，最终都执行标量程序 | `ddl.default_range`、`ddl.domain_branch`、`ddl.partition_list`、`dml.physical_sdefault` |
-| 语言变量、赋值、条件、嵌套 SQL | [语言绑定](../../../extensions/plpgsql/interpreter/src/exec/expressions.rs)提供当前值，SQL 负责简单计划或完整查询 | `ddl.block_assignment_cast`、`ddl.block_integer_for`、`ddl.block_exceptions`、`ddl.function_volatility` |
+| 语言变量、赋值、条件、嵌套 SQL | [语言绑定](../../../extensions/plpgsql/interpreter/src/exec/expressions.rs)提供当前值，SQL 负责简单计划或完整查询 | `ddl.routine_nested_calls`、`ddl.block_assignment_cast`、`ddl.block_integer_for`、`ddl.block_exceptions`、`ddl.function_volatility` |
 
 `f9af278773` 删除了 `EvaluationPlan::Tree`、`evaluate_tree` 和递归 `eval_kind`。保留的 `evaluate_*` 接口负责输入形态、结果和服务适配。`7716a74bf8` 移除逐调用编号和独立参数区。`9043aff9d2` 补齐重入时的共享槽和预算隔离。`a8c92d1af4` 让预备表达式和行投影都向当前执行上下文借空缓冲区。当前求值独占已写入的槽，重入另取存储，退出时先释放所有值再归还容量。嵌套 SQL 的函数体有自己的根程序和作用域。集合迭代和记录字段解码仍是独立职责。
 
