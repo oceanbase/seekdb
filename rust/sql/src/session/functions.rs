@@ -225,6 +225,15 @@ pub(super) struct Calls<'a> {
 
 impl<'a> Calls<'a> {
     pub(super) fn new(session: &'a Session, access: &'a Access<'a>) -> Self {
+        Self::in_attempt(session, access, None, None)
+    }
+
+    pub(super) fn in_attempt(
+        session: &'a Session,
+        access: &'a Access<'a>,
+        shared: Option<&'a AttemptSettings>,
+        checks: Option<&'a RefCell<crate::rows::DeferredChecks>>,
+    ) -> Self {
         Self {
             session,
             access,
@@ -244,8 +253,8 @@ impl<'a> Calls<'a> {
             #[cfg(test)]
             label_loads: Default::default(),
             pending: RefCell::default(),
-            shared: None,
-            checks: None,
+            shared,
+            checks,
             schema: RefCell::default(),
             domain_checks: RefCell::default(),
             view_filters: RefCell::default(),
@@ -262,8 +271,7 @@ impl<'a> Calls<'a> {
         settings: &'a AttemptSettings,
         control: ExecControl<'a>,
     ) -> Box<Self> {
-        let mut calls = Box::new(Self::new(session, access));
-        calls.shared = Some(settings);
+        let mut calls = Box::new(Self::in_attempt(session, access, Some(settings), None));
         calls.control = control;
         calls
     }

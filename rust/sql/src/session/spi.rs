@@ -32,15 +32,17 @@ pub(super) struct Run<'a> {
     pub settings: &'a AttemptSettings,
 }
 
-pub(super) struct Spi<'a> {
+// A one-off operation borrows its access. A reusable execution keeps the
+// access in the caller's frame, so individual expressions can borrow it.
+pub(super) struct Spi<'a, A = &'a Access<'a>> {
     session: &'a Session,
-    access: &'a Access<'a>,
+    access: A,
     run: Run<'a>,
     checks: Option<RefCell<DeferredChecks>>,
 }
 
-impl<'a> Spi<'a> {
-    pub fn new(session: &'a Session, access: &'a Access<'a>, run: Run<'a>, writable: bool) -> Self {
+impl<'a, A: std::borrow::Borrow<Access<'a>>> Spi<'a, A> {
+    pub fn new(session: &'a Session, access: A, run: Run<'a>, writable: bool) -> Self {
         Self {
             session,
             access,
@@ -49,15 +51,19 @@ impl<'a> Spi<'a> {
         }
     }
 
+    pub fn access(&self) -> &Access<'a> {
+        self.access.borrow()
+    }
+
+    pub fn calls(&self) -> Calls<'_> {
+        Calls::in_attempt(self.session, self.access(), Some(self.run.settings), self.checks.as_ref())
+    }
+
     pub fn evaluate<T>(
         &self,
         consume: impl FnOnce(physical_expr::EvalContext<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
-        let mut calls = Calls::new(self.session, self.access).with_settings(self.run.settings);
-        if let Some(checks) = &self.checks {
-            calls = calls.with_checks(checks);
-        }
-        calls.evaluate(consume)
+        self.calls().evaluate(consume)
     }
 
     pub fn query(
@@ -66,12 +72,15 @@ impl<'a> Spi<'a> {
         parameters: &[ScalarValue],
         consume: impl FnMut(QueryBatches<'_, error::Error>) -> error::Result<()>,
     ) -> error::Result<()> {
-        self.evaluate(|eval| plan.execute(parameters, self.access, self.run.control, eval, consume))
+        self.evaluate(|eval| plan.execute(parameters, self.access(), self.run.control, eval, consume))
     }
 
     pub fn publish(&self, pending: Option<&mut DeferredChecks>) {
-        if let (Some(pending), Some(checks)) = (pending, &self.checks) {
-            pending.append(checks.take());
+        if let Some(checks) = &self.checks {
+            let statement = checks.take();
+            if let Some(pending) = pending {
+                pending.append(statement);
+            }
         }
     }
 }
