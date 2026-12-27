@@ -18,7 +18,8 @@
 
 use super::{BlockId, VerifiedSpan};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 
 const SHARDS: usize = 32;
 const SHARD_BYTES: usize = (4 << 20) / SHARDS;
@@ -26,23 +27,25 @@ const SHARD_BYTES: usize = (4 << 20) / SHARDS;
 // Charge the entire directory against the same budget as the pinned bytes.
 const ENTRIES: usize = SHARD_BYTES / (super::HEADER_PAGE_SIZE / 2);
 const LIMIT: usize = SHARD_BYTES
-    - size_of::<Mutex<Shard>>()
+    - size_of::<RwLock<Shard>>()
     - ENTRIES * (size_of::<Entry>() + 2 * size_of::<usize>());
 
 #[derive(Default)]
-pub(crate) struct SpanCache(OnceLock<Box<[Mutex<Shard>]>>);
+pub(crate) struct SpanCache(OnceLock<Box<[RwLock<Shard>]>>);
 
 #[derive(Default)]
 struct Shard {
     entries: VecDeque<Entry>,
     bytes: usize,
-    recent: [Option<u32>; 32],
+    recent: [AtomicU64; 32],
 }
 
 struct Entry {
     id: BlockId,
     span: VerifiedSpan,
     bytes: Arc<[u8]>,
+    // Only the eviction pass needs to know whether a hit occurred.
+    referenced: AtomicBool,
 }
 
 pub(crate) struct CachePin(Arc<[u8]>);
@@ -60,32 +63,29 @@ pub(crate) enum Lookup {
 }
 
 impl SpanCache {
-    fn shard(&self, span: &VerifiedSpan) -> &Mutex<Shard> {
+    fn shard(&self, span: &VerifiedSpan) -> &RwLock<Shard> {
         let shards = self
             .0
-            .get_or_init(|| (0..SHARDS).map(|_| Mutex::default()).collect());
+            .get_or_init(|| (0..SHARDS).map(|_| RwLock::default()).collect());
         &shards[span.checksum as usize % SHARDS]
     }
 
     pub(crate) fn lookup(&self, id: BlockId, span: &VerifiedSpan) -> Lookup {
-        let Ok(mut shard) = self.shard(span).try_lock() else {
+        let Ok(shard) = self.shard(span).try_read() else {
             return Lookup::Bypass;
         };
-        if let Some(i) = shard
-            .entries
-            .iter()
-            .position(|e| e.id == id && e.span == *span)
-        {
-            let hit = shard.entries.remove(i).unwrap();
-            let bytes = hit.bytes.clone();
-            shard.entries.push_front(hit);
-            return Lookup::Hit(CachePin(bytes));
+        if let Some(entry) = shard.entries.iter().find(|e| e.id == id && e.span == *span) {
+            if !entry.referenced.load(Ordering::Relaxed) {
+                entry.referenced.store(true, Ordering::Relaxed);
+            }
+            return Lookup::Hit(CachePin(entry.bytes.clone()));
         }
-        // A checksum collision only affects admission, never identity. Wait
-        // for a repeat before spending memory or evicting an existing entry.
-        let slot = span.checksum as usize / SHARDS % shard.recent.len();
-        if shard.recent[slot].replace(span.checksum) == Some(span.checksum) {
-            shard.recent[slot] = None;
+        // Only the second observation is eligible for admission. A collision
+        // or a race can change this hint, never the identity of a cached span.
+        let slot = &shard.recent[span.checksum as usize / SHARDS % shard.recent.len()];
+        let tag = u64::from(span.checksum) + 1;
+        if slot.swap(tag, Ordering::Relaxed) == tag {
+            slot.store(0, Ordering::Relaxed);
             Lookup::Admit
         } else {
             Lookup::Bypass
@@ -96,7 +96,7 @@ impl SpanCache {
         if data.len() > LIMIT / 2 {
             return;
         }
-        let Ok(mut shard) = self.shard(span).try_lock() else {
+        let Ok(mut shard) = self.shard(span).try_write() else {
             return;
         };
         if shard.entries.iter().any(|e| e.id == id && e.span == *span) {
@@ -105,21 +105,26 @@ impl SpanCache {
         if shard.entries.capacity() == 0 {
             shard.entries = VecDeque::with_capacity(ENTRIES);
         }
+        // A second pass can reclaim entries given a second chance on
+        // the first pass. Pinned bytes remain charged on both passes.
+        let mut remaining = 2 * shard.entries.len();
         while shard.entries.len() == ENTRIES || shard.bytes + data.len() > LIMIT {
-            // In-flight readers remain charged until their last pin is gone.
-            let Some(i) = shard
-                .entries
-                .iter()
-                .rposition(|e| Arc::strong_count(&e.bytes) == 1)
-            else {
+            if remaining == 0 {
                 return;
-            };
-            shard.bytes -= shard.entries.remove(i).unwrap().bytes.len();
+            }
+            remaining -= 1;
+            let mut entry = shard.entries.pop_back().unwrap();
+            if Arc::strong_count(&entry.bytes) > 1 || std::mem::take(entry.referenced.get_mut()) {
+                shard.entries.push_front(entry);
+            } else {
+                shard.bytes -= entry.bytes.len();
+            }
         }
         shard.entries.push_front(Entry {
             id,
             span: *span,
             bytes: Arc::from(data),
+            referenced: AtomicBool::new(false),
         });
         shard.bytes += data.len();
     }
@@ -128,6 +133,66 @@ impl SpanCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_readers_share_warm_spans_without_bypassing() {
+        let cache = SpanCache::default();
+        let id = BlockId::new(1, 1).unwrap();
+        let span = VerifiedSpan {
+            offset: 0,
+            length: 64,
+            checksum: 0,
+        };
+        assert!(matches!(cache.lookup(id, &span), Lookup::Bypass));
+        assert!(matches!(cache.lookup(id, &span), Lookup::Admit));
+        cache.insert(id, &span, &[17; 64]);
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    start.wait();
+                    for _ in 0..1024 {
+                        let Lookup::Hit(pin) = cache.lookup(id, &span) else {
+                            panic!("a warm span was bypassed without a competing writer");
+                        };
+                        assert_eq!(pin.bytes(), [17; 64]);
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_second_chance_protects_hot_spans_for_one_eviction_pass() {
+        let cache = SpanCache::default();
+        let id = BlockId::new(1, 1).unwrap();
+        let size = LIMIT / 3;
+        let span = |i| VerifiedSpan {
+            offset: i * size as u32,
+            length: size as u32,
+            checksum: 42,
+        };
+        let add = |i| cache.insert(id, &span(i), &vec![i as u8; size]);
+        let check = |i| {
+            let Lookup::Hit(pin) = cache.lookup(id, &span(i)) else {
+                panic!("missing span {i}")
+            };
+            assert_eq!(pin.bytes(), vec![i as u8; size]);
+        };
+        for i in 0..3 {
+            add(i);
+        }
+        check(0);
+        add(3);
+        assert!(!matches!(cache.lookup(id, &span(1)), Lookup::Hit(_)));
+        check(0);
+        check(2);
+        check(3);
+        // When every unpinned entry was used, insertion must still progress.
+        add(4);
+        check(4);
+        assert!(!matches!(cache.lookup(id, &span(2)), Lookup::Hit(_)));
+    }
 
     #[test]
     fn a_shard_can_retain_a_working_set_of_subpage_spans() {
