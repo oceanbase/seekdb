@@ -1238,14 +1238,18 @@ fn serial_redo_spills_do_not_wait_for_wal_but_commit_does() {
     let (entered, ready) = mpsc::channel();
     let (release, stop) = mpsc::channel();
     let gate = Mutex::new(Some(stop));
-    wal.set_flush_callback(move |_, _| {
+    // A durable append can wake its waiter before the flush callback runs.
+    // Ignore late notifications for records preceding the blocker commit.
+    let prior = wal.applied_tail().unwrap().prev_scn;
+    wal.set_flush_callback(move |_, scn| {
+        if scn <= prior { return; }
         if let Some(stop) = gate.lock().unwrap().take() {
-            entered.send(()).unwrap();
+            entered.send(scn).unwrap();
             let _ = stop.recv_timeout(Duration::from_secs(10));
         }
     }).unwrap();
-    engine.commit(&blocker).unwrap();
-    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    let committed = engine.commit(&blocker).unwrap();
+    assert_eq!(ready.recv_timeout(Duration::from_secs(5)).unwrap(), committed);
     let before = wal.applied_tail().unwrap();
     thread::scope(|scope| {
         let (sent, progress) = mpsc::channel();
