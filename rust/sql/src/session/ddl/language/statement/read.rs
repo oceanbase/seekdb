@@ -65,6 +65,7 @@ impl SavedRead {
 impl Invocation<'_, '_> {
     pub(super) fn can_save_read(&self, source: &[u8], dynamic: bool) -> bool {
         !dynamic && source.len() <= 4096 && self.routine.is_some()
+            && self.session.routine_stack.is_top_level()
             && self.session.worker.is_none() && self.session.temporary.get().is_none()
             && self.run.settings.borrow().is_none()
     }

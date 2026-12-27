@@ -128,6 +128,7 @@ struct CallSite<'a> {
     resolver: catalog::Resolver<'a, 'a>,
     active: &'a variables::SessionSettings,
     settings: &'a functions::AttemptSettings,
+    reusable: bool,
     services: Option<&'a functions::Calls<'a>>,
 }
 
@@ -185,19 +186,21 @@ impl Session {
             let current = settings.borrow().clone();
             let caller = access.settings.map_or_else(|| self.execution_settings(), |(_, settings)| settings);
             let active = current.as_deref().unwrap_or(caller);
-            // Only an unmodified top-level caller can reuse authorization
-            // and search-path decisions from this statement's snapshot.
+            // A nested call may reuse the definition under the same identity.
+            // It must still enter the handler with its own SQL services.
+            let top_level = self.routine_stack.is_empty();
             let routines = self.statement.as_ref().map(|s| &s.routines);
             let cache = routines.filter(|_| {
                 set.is_none() && current.is_none() && polymorphic == Default::default()
-                    && self.routine_stack.is_empty() && self.worker.is_none()
-                    && self.temporary.get().is_none()
+                    && self.worker.is_none() && self.temporary.get().is_none()
+                    && (top_level || (access.settings.is_some()
+                        && caller.current_role() == self.execution_settings().current_role()))
             });
             let bound = cache.and_then(|c| Some((c, access.snapshot.catalog_generation()?)));
             let cached = bound.and_then(|(entries, generation)| {
                 entries.lookup(oid, language, generation, caller)
             });
-            let projection = cached.and_then(|routine| {
+            let projection = cached.filter(|_| top_level).and_then(|routine| {
                 let plan = routine.projection.get()?.as_ref()?;
                 // Let the handler enter a different execution identity.
                 (routine.block.role == Oid(self.execution_settings().current_role()))
@@ -252,11 +255,10 @@ impl Session {
                     &local
                 }
             };
-            let services = caller_services.filter(|_| {
-                cache.is_some() && !routine.scoped() && !routine.block.definition.returns_set
-                    && routine.block.role == Oid(caller.current_role())
-            });
-            let site = CallSite { oid, access, owner, resolver, active, settings, services };
+            let reusable = cache.is_some() && !routine.scoped() && !routine.block.definition.returns_set
+                && routine.block.role == Oid(caller.current_role());
+            let services = caller_services.filter(|_| reusable && top_level);
+            let site = CallSite { oid, access, owner, resolver, active, settings, reusable, services };
             self.run_handler(routine, site, args, set, pending)
         })
     }
@@ -269,7 +271,7 @@ impl Session {
         set: Option<Set<'_>>,
         pending: Option<&mut DeferredChecks>,
     ) -> error::Result<ScalarValue> {
-        let CallSite { oid, access, owner, resolver, active, settings, services } = site;
+        let CallSite { oid, access, owner, resolver, active, settings, reusable, services } = site;
         let Routine { name, signature, block, handler, .. } = routine;
         let routines = self.statement.as_ref().map(|s| &s.routines);
         let local;
@@ -332,8 +334,7 @@ impl Session {
             session: self,
             expression_services,
             expression_context: Default::default(),
-            routine: (!scoped && set.is_none() && !def.returns_set &&
-                self.routine_stack.is_empty()).then_some((oid, role)),
+            routine: reusable.then_some((oid, role)),
             saved_read: Default::default(),
             expression_epoch: Default::default(),
             casts: Default::default(),

@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Session-local immutable SQL plans. Both casts and scalar expressions
-//! share the same catalog and settings checks, retention limit and budget.
+//! Immutable SQL plans belong to the session at top level and to the
+//! current statement in nested routines. Both use the same validity checks.
 
 use super::{Invocation, Oid, RefCell, Resolution, Row, ScalarPlan, ScalarValue, SqlType};
 use std::{cell::RefMut, collections::VecDeque, sync::Arc};
@@ -21,16 +21,28 @@ use std::{cell::RefMut, collections::VecDeque, sync::Arc};
 const MAX_PLANS: usize = 32;
 const MAX_BYTES: usize = 256 * 1024;
 
-/// One session owns these immutable plans. Retention is optional and
-/// independently capped so it cannot consume a later query's working memory.
-#[derive(Default)]
-pub(in crate::session) struct ScalarPlans(RefCell<Option<PlanSet>>);
+pub(in crate::session) struct ScalarPlans {
+    set: RefCell<Option<PlanSet>>,
+    memory: executor::MemoryBudget,
+}
+
+impl Default for ScalarPlans {
+    fn default() -> Self {
+        // A session plan must not charge a later query's working memory.
+        Self::new(executor::MemoryBudget::new(MAX_BYTES, None))
+    }
+}
+
+impl ScalarPlans {
+    fn new(memory: executor::MemoryBudget) -> Self {
+        Self { set: RefCell::default(), memory }
+    }
+}
 
 struct PlanSet {
     settings: variables::PlanSettings,
     generation: u64,
     entries: VecDeque<Entry>,
-    memory: executor::MemoryBudget,
 }
 
 enum Entry {
@@ -99,8 +111,8 @@ impl Invocation<'_, '_> {
         plan: physical_expr::PreparedExpression,
     ) {
         let bytes = size_of::<SavedCast>() + plan.retained_bytes();
-        let mut shared = scope.as_ref().and_then(|s| s.writable().map(|set| (s.role, set)));
-        let charge = match shared.as_mut().and_then(|(_, set)| set.reserve(bytes)) {
+        let mut shared = scope.as_ref().and_then(|s| s.writable().map(|set| (s, set)));
+        let charge = match shared.as_mut().and_then(|(s, set)| set.reserve(&s.plans.memory, bytes)) {
             Some(charge) => charge,
             None => {
                 // Private plans must stay within the active query's budget.
@@ -113,14 +125,20 @@ impl Invocation<'_, '_> {
             }
         };
         let cast = Arc::new(SavedCast { source, target, plan, _charge: charge });
-        if let Some((role, mut set)) = shared {
-            set.entries.push_back(Entry::Cast(role, cast.clone()));
+        if let Some((scope, mut set)) = shared {
+            set.entries.push_back(Entry::Cast(scope.role, cast.clone()));
         }
         self.casts.bind(cast);
     }
 
-    // Only a top-level call in the original role and settings can reuse
-    // a plan. The generation check excludes private and stale catalog views.
+    fn statement_plans(&self) -> Option<&ScalarPlans> {
+        let statement = self.session.statement.as_ref()?;
+        Some(statement.scalar_plans.get_or_init(|| {
+            Box::new(ScalarPlans::new(self.session.memory.for_execution(self.run.control)))
+        }))
+    }
+
+    // Never retain a private catalog view or a binding from a changed role.
     pub(super) fn plan_cache<'a>(
         &'a self,
         snapshot: &engine::Snapshot,
@@ -128,6 +146,7 @@ impl Invocation<'_, '_> {
     ) -> Option<Scope<'a>> {
         let (routine, role) = self.routine?;
         if self.expression_epoch.get() != 0
+            || role.0 != settings.current_role()
             || self.run.settings.borrow().is_some()
             || self.session.temporary.get().is_some()
             || self.session.worker.is_some()
@@ -136,7 +155,11 @@ impl Invocation<'_, '_> {
         }
         Some(Scope {
             capture: None,
-            plans: &self.session.scalar_plans,
+            plans: if self.session.routine_stack.is_top_level() {
+                &self.session.scalar_plans
+            } else {
+                self.statement_plans()?
+            },
             settings,
             generation: snapshot.catalog_generation()?,
             routine,
@@ -147,7 +170,7 @@ impl Invocation<'_, '_> {
 
 impl Scope<'_> {
     fn lookup<T>(&self, find: impl FnOnce(&PlanSet) -> Option<T>) -> Option<T> {
-        let mut slot = self.plans.0.borrow_mut();
+        let mut slot = self.plans.set.borrow_mut();
         let set = slot.as_ref()?;
         if self.generation != set.generation || !set.settings.matches(self.settings) {
             *slot = None;
@@ -157,12 +180,11 @@ impl Scope<'_> {
     }
 
     fn writable(&self) -> Option<RefMut<'_, PlanSet>> {
-        let set = RefMut::map(self.plans.0.borrow_mut(), |slot| {
+        let set = RefMut::map(self.plans.set.borrow_mut(), |slot| {
             slot.get_or_insert_with(|| PlanSet {
                 settings: self.settings.plan_settings(),
                 generation: self.generation,
                 entries: VecDeque::new(),
-                memory: executor::MemoryBudget::new(MAX_BYTES, None),
             })
         });
         // Preparation can reenter SQL. Never publish into another environment.
@@ -213,14 +235,14 @@ impl Scope<'_> {
 }
 
 impl PlanSet {
-    fn reserve(&mut self, bytes: usize) -> Option<executor::Reservation> {
+    fn reserve(&mut self, memory: &executor::MemoryBudget, bytes: usize) -> Option<executor::Reservation> {
         if bytes > MAX_BYTES {
             return None;
         }
         // A full session must still be able to reuse the next expression.
         // Retire the oldest plans first. Live casts keep their reservations
         // until the invocation releases them, so the byte limit still applies.
-        let mut charge = self.memory.reserve();
+        let mut charge = memory.reserve();
         if self.entries.len() >= MAX_PLANS {
             self.entries.pop_front()?;
         }
@@ -245,7 +267,7 @@ impl PlanSet {
             + plan.expression.retained_bytes() + plan.ids.capacity() * size_of::<usize>()
             + plan.columns.iter().map(|(name, _)| size_of::<sql_spi::Column>() + name.capacity()).sum::<usize>()
             + parameters.capacity() * size_of::<Option<SqlType>>();
-        if let Some(charge) = self.reserve(bytes) {
+        if let Some(charge) = self.reserve(&scope.plans.memory, bytes) {
             let saved = Arc::new(SavedScalar {
                 routine, _charge: charge, source: sql.into(), parameters, resolution, plan: plan.clone(),
             });

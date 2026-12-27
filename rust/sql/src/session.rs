@@ -289,6 +289,7 @@ impl From<sql_error::Diagnostic> for Notice {
 struct StatementExecution {
     deadline: std::cell::OnceCell<Option<Instant>>,
     routines: ddl::StatementRoutines,
+    scalar_plans: std::cell::OnceCell<Box<ddl::ScalarPlans>>,
 }
 
 pub struct Session {
