@@ -1311,6 +1311,30 @@ fn spill_checkpoint_replays_private_tail_and_savepoint_undo() {
 }
 
 #[test]
+fn successive_spills_reuse_the_same_buffer_budget() {
+    let (_dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    engine.set_memory_budget(256 * 64 * 1024); // One 64 KiB redo buffer.
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let data = vec![42; 40_000];
+    let append = |key: &[u8]| {
+        write(&engine, &tx, TabletId(83), &[Mutation::put(key, &data)]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while wal.apply_progress().unwrap().has_pending {
+            assert!(Instant::now() < deadline, "WAL application stalled");
+            thread::yield_now();
+        }
+        wal.applied_tail().unwrap().curr_lsn
+    };
+    let start = wal.applied_tail().unwrap().curr_lsn;
+    assert_eq!(append(b"a"), start);
+    let first = append(b"b");
+    assert!(first > start);
+    assert!(append(b"c") > first, "the second record should spill on the third write");
+    engine.commit(&tx).unwrap();
+}
+
+#[test]
 fn failed_spill_admission_preserves_the_private_tail_for_retry() {
     let (dir, wal) = new_wal();
     let engine = recover(wal.clone());

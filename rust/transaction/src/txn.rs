@@ -4498,7 +4498,10 @@ impl Engine {
                 let budget = self.redo_buffer_budget.load(Ordering::Relaxed);
                 redo.lock().unwrap().reserve(&payload, budget)
             } => true,
-            Some(_) if async_redo => {
+            Some(redo) if async_redo => {
+                // The writer owns the tail until WAL accepts it. Drop our clone
+                // so the replacement can use that budget after the handoff.
+                drop(redo);
                 self.spill_buffered_redo(tx.id)?;
                 false
             }
