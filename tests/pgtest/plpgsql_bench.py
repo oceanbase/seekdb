@@ -69,7 +69,16 @@ CAPACITY_FUNCTIONS = {
 CAPACITY_FUNCTIONS["longbody"] = (
     "i", "DECLARE x int := v-299; BEGIN\n" + "    x := x + 1;\n" * 300 + "    RETURN x; END"
 )
-INNER_FUNCTIONS = LOCAL_FUNCTIONS | CAPACITY_FUNCTIONS
+
+# Hold the number of increments constant while varying the number of calls.
+# The initial value compensates for the loop length so every call returns v+1.
+LOOP_LENGTHS = (1, 5, 10, 50, 100, 250, 1000, 10000, 100000)
+LOOP_FUNCTIONS = {
+    f"for{k}": ("i", f"""DECLARE x int := v-{k-1}; BEGIN
+        FOR j IN 1..{k} LOOP x := x+1; END LOOP; RETURN x; END""")
+    for k in LOOP_LENGTHS
+}
+INNER_FUNCTIONS = {**LOCAL_FUNCTIONS, **CAPACITY_FUNCTIONS, **LOOP_FUNCTIONS}
 
 # Vary the call site separately from the pure-expression sweep. Direct
 # assignment converts the integer result to bigint without an addition.
@@ -345,6 +354,8 @@ def hot_cases(args, parser):
         return [(kind, 10000) for kind in kinds]
     if args.profile == "capacity":
         return [(kind, 150) for kind in CAPACITY_FUNCTIONS]
+    if args.profile == "loopwork":
+        return [(f"for{k}", 100000 // k) for k in LOOP_LENGTHS]
     if args.profile == "scale":
         # Run complete statements at several sizes. Zero rows do not
         # invoke the scalar function, so include one row separately.
@@ -379,8 +390,10 @@ if __name__ == "__main__":
     parser.add_argument("services", nargs="+")
     parser.add_argument("--rounds", type=int, default=11)
     parser.add_argument("--seed", type=int, default=703)
-    parser.add_argument("--profile", choices=("core", "first", "scale", "nested", "frames", "locals", "capacity"),
-                        help="compare hot execution, first use, scaling, nested calls, frames, locals or plan capacity")
+    parser.add_argument("--profile",
+                        choices=("core", "first", "scale", "nested", "frames", "locals", "capacity", "loopwork"),
+                        help="compare hot execution, first use, scaling, nested calls, frames, locals, "
+                             "plan capacity or the same loop work split across different numbers of calls")
     parser.add_argument("--loops", type=int, nargs="+")
     parser.add_argument("--controls", action="store_true", help="include copy, row calls and plain SQL")
     parser.add_argument("--executor", action="store_true", help="include common SQL and PL cases, table reads and recovery")
