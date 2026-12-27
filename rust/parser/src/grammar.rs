@@ -959,7 +959,7 @@ peg::parser! {
             }
             left:(@) kw("operator") "(" _ schema:qualified_ident() "." _
                 symbol:pg_operator(false) _
-                ")" _ right:@ {
+                ")" _ !((kw("any") / kw("some") / kw("all")) "(") right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
                 let symbol = if symbol == "!=" { "<>" } else { symbol };
@@ -998,18 +998,23 @@ peg::parser! {
         rule simple_expr(level: usize) -> Node = unary(level)
         rule question_operator()
             = "?" [b'<'|b'>'|b'='|b'!'|b'~'|b'@'|b'#'|b'%'|b'^'|b'&'|b'|'|b'?'|b'*']*
+        rule comparison_symbol() -> &'static str
+            = "<=" { "<=" } / ">=" { ">=" } / ("<>" / "!=") { "<>" }
+            / "=" { "=" } / "<" { "<" } / ">" { ">" }
         rule comparison_tail(level: usize) -> Tail
-            = operator_start:position!() op:syntax_text(<$("<=" / ">=" / "<>" / "!=" / "=" / "<" / ">")>) _
+            = operator_start:position!() op:(op:comparison_symbol() _ { op }
+                / kw("operator") "(" _ kw("pg_catalog") "." _ op:comparison_symbol() _ ")" _
+                    &((kw("any") / kw("some") / kw("all")) "(") { op })
                 tail:(start:position!() kind:(kw("all") { Kind::All } / (kw("any") / kw("some")) { Kind::Any })
                     "(" _ query:select(level+1) ")" end:position!() _ {?
                         Node::new(kind,vec![query]).value(operator_start as u64).expression(start,end).map(|right| Tail::Compare(op.into(),right,operator_start))
                     }
                     / kw("all") "(" _ value:expr(level+1) ")" end:position!() _ {
-                        Tail::ArrayComparison(if op == "!=" { "<>" } else { op }.into(), true, value, end, operator_start)
+                        Tail::ArrayComparison(op.into(), true, value, end, operator_start)
                     }
                     / enabled(op != "=") (kw("any") / kw("some"))
                         "(" _ value:expr(level+1) ")" end:position!() _ {
-                        Tail::ArrayComparison(if op == "!=" { "<>" } else { op }.into(), false, value, end, operator_start)
+                        Tail::ArrayComparison(op.into(), false, value, end, operator_start)
                     }
                     / enabled(op=="=") start:position!() kw("all") "(" _ value:expr(level+1) ")" end:position!() _ {?
                         Node::new(Kind::All,vec![value]).expression(start,end).map(|right| Tail::Compare(op.into(),right,operator_start))

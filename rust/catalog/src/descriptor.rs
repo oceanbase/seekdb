@@ -46,6 +46,7 @@ impl Database {
             dattablespace: Oid(1663),
             oid, datname: name, datdba: owner, datistemplate: 0, datallowconn: 1, datconnlimit: -1,
             encoding: 6, datlocprovider: "b".into(), datcollate: "C".into(), datctype: "C".into(),
+            datfrozenxid: 0, datminmxid: 0, datcollversion: None,
             datlocale: Some("C".into()), daticurules: None, datacl: None,
         }
     }
@@ -89,6 +90,8 @@ impl Class {
             relhassubclass: 0,
             relpartbound: None,
             relhasrules: (kind == "v").into(),
+            // Storage has neither heap visibility maps nor a vacuum freeze horizon.
+            relpages: 0, relallvisible: 0, relallfrozen: 0, relfrozenxid: 0, relminmxid: 0,
             relispopulated: 1,
             _revision: 1,
             _generation: 0,
@@ -108,6 +111,7 @@ impl Class {
             typcategory: "C".into(),
             typisdefined: 1, typinput: Oid::INVALID, typoutput: Oid::INVALID,
             typmodin: Oid::INVALID, typmodout: Oid::INVALID,
+            typstorage: "x".into(),
             typalign: ("d").into(),
             typispreferred: 0,
             typowner: self.relowner, typdefault: None, typdefaultbin: None, typacl: None,
@@ -165,6 +169,7 @@ impl Attribute {
             attnum: num.into(),
             atttypid: ty,
             attlen: ty.len_bytes().into(),
+            attalign: ty.alignment().into(),
             attstorage: ty.storage().into(),
             attcompression: String::new(),
             attstattarget: None,
@@ -288,6 +293,7 @@ impl Attribute {
             atttypmod: if dropped { ty.base_type() } else { ty }.typmod().into(),
             attcollation: ty.collation_oid(),
             attlen,
+            attalign: ty.base_type().builtin().map_or(if ty.is_composite() { "d" } else { "i" }, Oid::alignment).into(),
             attstorage: d.storage_strategy.map_or(attstorage, |s| s.code()).into(),
             attcompression: match d.compression {
                 Some(catalog_types::column_history::CompressionMethod::Pglz) => "p".into(),

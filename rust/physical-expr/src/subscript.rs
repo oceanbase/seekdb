@@ -129,6 +129,16 @@ pub(super) fn read(
     if value.is_null() {
         return Ok(ScalarValue::NULL);
     }
+    if ty == Oid::NAME {
+        // A PostgreSQL name is a zero-based, NUL-padded array of bytes.
+        let [index] = keys else { return Ok(ScalarValue::NULL) };
+        if !(0..i64::from(Oid::NAME.len_bytes())).contains(index) {
+            return Ok(ScalarValue::NULL);
+        }
+        let bytes = value.as_bytes()?.ok_or(Error::InvalidProgram)?;
+        let byte = bytes.get(*index as usize).copied().unwrap_or(0);
+        return Ok(ScalarValue::binary(if byte == 0 { Vec::new() } else { vec![byte] }.into()));
+    }
     if ty == Oid::POINT {
         if spec.is_slice() {
             return Err(fixed_slice_error(

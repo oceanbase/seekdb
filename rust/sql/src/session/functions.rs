@@ -916,6 +916,10 @@ Ok(self.access.resolver()?.table_size(Oid(id as u32))?
             (ColumnDescription, [id, n]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;let n=n.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(self.access.resolver()?.description(Oid(id as u32), Some("pg_class"), n)?.map_or(ScalarValue::NULL, text))
             }
+            (FunctionSqlBody, [id]) => {
+                let body = self.access.resolver()?.function_sql_body(oid_arg(id)?)?;
+                Ok(body.map_or(ScalarValue::NULL, text))
+            }
             (FunctionArguments | FunctionIdentityArguments, [id]) => {
                 let oid = Oid(id.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)? as u32);
                 let resolver = self.access.resolver()?;

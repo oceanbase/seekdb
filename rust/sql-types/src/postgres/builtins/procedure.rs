@@ -960,6 +960,7 @@ macro_rules! builtin_procedures {
             PG_FUNCTION_IS_VISIBLE = 2081: pg_function_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionVisible);
             PG_GET_FUNCTION_ARGUMENTS = 2162: pg_get_function_arguments(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionArguments);
             PG_GET_FUNCTION_IDENTITY_ARGUMENTS = 2232: pg_get_function_identity_arguments(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionIdentityArguments);
+            PG_GET_FUNCTION_SQLBODY = 6197: pg_get_function_sqlbody(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionSqlBody);
             PG_GET_FUNCTION_RESULT = 2165: pg_get_function_result(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionResult);
             PG_GET_RULEDEF_OID = 1573: pg_get_ruledef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RuleDefinition);
             PG_GET_RULEDEF_OID_BOOL = 2504: pg_get_ruledef(OID, BOOL) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RuleDefinition);

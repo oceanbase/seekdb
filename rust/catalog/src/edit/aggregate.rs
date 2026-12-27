@@ -127,6 +127,7 @@ impl CatalogEdit<'_> {
             proargnames: spec.names.iter().any(|s| !s.is_empty())
                 .then(|| sql_types::postgres::encode_text_array(spec.names)),
             proisstrict: 0,
+            procost: 1.0f32.into(), prorows: 0.0f32.into(), protrftypes: None,
             proretset: 0,
             provolatile: Volatility::Immutable,
             prokind: ProcedureKind::Aggregate,

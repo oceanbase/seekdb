@@ -334,6 +334,10 @@ impl Resolver<'_, '_> {
         use SystemView::*;
         let reader = self.reader;
         let mut rows = Vec::new();
+        if view == SecurityLabels {
+            // No security label providers are installed.
+            return Ok(rows);
+        }
         if view == AvailableExtensions {
             for module in crate::NATIVE_EXTENSIONS {
                 let installed = reader.lookup::<Extension>(Oid(3081), module.name.as_bytes())?;

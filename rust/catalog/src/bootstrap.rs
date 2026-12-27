@@ -28,7 +28,7 @@ pub(crate) mod aggregate;
 mod cardinal;
 mod index;
 
-const FORMAT: &[u8] = b"pg-catalog-v34";
+const FORMAT: &[u8] = b"pg-catalog-v35";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 const MAINTENANCE_DB: DatabaseId = DatabaseId(6);
@@ -452,7 +452,9 @@ trait Seed: Copy {
             self.accept_namespace(Namespace {
                 oid,
                 nspname: name.into(),
-                nspacl: None,
+                // pg_dump assumes a NULL ACL means the standard schema default.
+                // The public schema also permits CREATE on a fresh instance.
+                nspacl: (oid == Oid(2200)).then(|| AclKind::Schema.public_items("root".into())),
                 nspowner: Oid(10),
             })?;
         }
@@ -549,6 +551,14 @@ trait Seed: Copy {
             if !defaults.is_empty() {
                 function.pronargdefaults = defaults.len() as i64;
                 function.proargdefaults = Some(query::codec::encode_builtin_defaults(defaults));
+            }
+            // pg_dump compares the current ACL with the installation-time ACL.
+            // Preserve the original restriction even after GRANT / REVOKE.
+            if let Some(initial) = &function.proacl {
+                self.accept(&InitialPrivileges {
+                    _key: i64::from(function.oid), objoid: function.oid, classoid: Proc::DEF.oid,
+                    objsubid: 0, privtype: "i".into(), initprivs: Some(initial.clone()),
+                })?;
             }
             self.accept_procedure(function)?;
         }
@@ -695,7 +705,8 @@ fn builtin_type(ty: Oid) -> TypeDefinition {
         typcategory: ty.category().into(),
         typisdefined: 1, typinput: Oid::INVALID, typoutput: Oid::INVALID,
             typmodin: if ty == Oid::NUMERIC { Oid(2917) } else { Oid::INVALID }, typmodout: if ty == Oid::NUMERIC { Oid(2918) } else { Oid::INVALID },
-            typalign: (match ty.len_bytes() { 1 => "c", 2 => "s", 8 => "d", _ => "i" }).into(),
+            typalign: ty.alignment().into(),
+            typstorage: ty.storage().into(),
         typispreferred: ty.preferred().into(),
         typowner: Oid(10), typdefault: None, typdefaultbin: None, typacl: None,
         typnotnull: 0, typbasetype: Oid::INVALID, typtypmod: -1,
@@ -737,6 +748,7 @@ fn procedure(p: &ProcedureSignature) -> Proc {
     let implementation = procedure::implementation(p.oid);
     let name = p.name();
     let args = p.args();
+    let returns_set = matches!(implementation, Implementation::Session(f) if f.returns_set());
     let mut row = Proc {
         oid: p.oid,
         proname: name.into(),
@@ -763,7 +775,8 @@ fn procedure(p: &ProcedureSignature) -> Proc {
         proargtypes: argument_vector(args),
         provariadic: p.variadic,
         proisstrict: p.null_behavior.is_strict().into(),
-        proretset: matches!(implementation, Implementation::Session(f) if f.returns_set()).into(),
+        proretset: returns_set.into(),
+        procost: 1.0f32.into(), prorows: (if returns_set { 1000.0f32 } else { 0.0 }).into(), protrftypes: None,
         provolatile: p.volatility,
         prokind: p.kind,
     };
@@ -839,6 +852,7 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
         probin: None,
         proallargtypes: None, proargmodes: None, proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, proconfig: None, _body: Vec::new(), pronamespace: PG_CATALOG, prorettype: Oid(result),
         pronargs: args.split_ascii_whitespace().count() as i64, proargtypes: args.into(), provariadic: Oid::INVALID,
+        procost: 1.0f32.into(), prorows: 0.0f32.into(), protrftypes: None,
         proisstrict: (Oid(id) != Proc::PLPGSQL_HANDLER).into(), proretset: 0,
         provolatile: if matches!(result, 269 | 325 | 2280) || Oid(id) == Trigger::UNIQUE_RECHECK { Volatility::Volatile } else { Volatility::Immutable },
         prokind: ProcedureKind::Function,

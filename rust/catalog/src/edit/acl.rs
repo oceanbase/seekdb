@@ -104,6 +104,10 @@ struct Acl {
 }
 
 impl AclKind {
+    pub(crate) fn public_items(self, owner: String) -> String {
+        Acl::initial(owner, self, self.modes()).encode()
+    }
+
     /// Built-in permissions, before per-owner ALTER DEFAULT PRIVILEGES.
     pub fn default_items(code: &str, owner: String) -> Option<String> {
         let kind = match code {

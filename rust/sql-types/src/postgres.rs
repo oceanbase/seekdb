@@ -522,6 +522,14 @@ impl Oid {
         })
     }
 
+    pub fn alignment(self) -> &'static str {
+        match self {
+            Self::NAME | Self::UUID | Self::MACADDR => "c",
+            Self::INTERVAL | Self::TIME_WITH_TIME_ZONE | Self::POINT | Self::RECORD => "d",
+            _ => match self.len_bytes() { 1 => "c", 2 => "s", 8 => "d", _ => "i" },
+        }
+    }
+
     pub fn storage(self) -> &'static str {
         match self {
             Self::NUMERIC | Self::INET | Self::CIDR => "m",

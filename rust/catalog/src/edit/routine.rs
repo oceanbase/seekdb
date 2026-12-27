@@ -243,6 +243,9 @@ impl CatalogEdit<'_> {
                 .any(|s| !s.is_empty())
                 .then(|| sql_types::postgres::encode_text_array(names)),
             proisstrict: def.strict.into(),
+            procost: (if language == Oid(12) || language == Oid(13) { 1.0f32 } else { 100.0 }).into(),
+            prorows: (if def.returns_set { 1000.0f32 } else { 0.0 }).into(),
+            protrftypes: None,
             proretset: def.returns_set.into(),
             provolatile: def.volatility,
             prokind: def.kind,

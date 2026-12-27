@@ -491,6 +491,7 @@ impl Attribute {
         {
             self.atttypid = key;
             self.attlen = key.len_bytes().into();
+            self.attalign = key.alignment().into();
             self.attstorage = key.storage().into();
         }
         self.attidentity.clear();
@@ -538,6 +539,7 @@ fn attributes(reader: Reader<'_>, id: Oid, access: crate::IndexAccess, parts: &[
                             ty
                         };
                         let mut attr = Attribute::view_column(id, slot, &e.name, ty)?;
+                        attr.attalign = Oid::RECORD.alignment().into();
                         attr.attstorage = Oid::RECORD.storage().into();
                         attr
                     } else {
@@ -570,6 +572,7 @@ fn attributes(reader: Reader<'_>, id: Oid, access: crate::IndexAccess, parts: &[
                 };
                 attr.atttypid = key;
                 attr.attlen = key.len_bytes().into();
+                attr.attalign = key.alignment().into();
                 attr.attstorage = key.storage().into();
             }
             attr.attname = distinct_index_field(&mut names, &attr.attname);

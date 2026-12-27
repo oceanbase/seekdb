@@ -119,6 +119,7 @@ impl CatalogEdit<'_> {
             return Err(Error::FunctionExists(name.table.into()));
         }
         let row = Proc {
+            procost: 1.0f32.into(), prorows: 0.0f32.into(), protrftypes: None,
             oid: w.oid()?,
             proname: name.table.into(),
             pronamespace: ns.oid,
@@ -197,6 +198,7 @@ impl CatalogEdit<'_> {
                 let base = self.bound_type(storage)?;
                 next.typlen = base.typlen;
                 next.typalign = base.typalign;
+                next.typstorage = base.typstorage;
                 if collatable { next.typcollation = base.typcollation; }
             }
             crate::BaseLayout::Fixed { size, alignment, modifiers } => {

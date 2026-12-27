@@ -274,6 +274,7 @@ pub enum SessionFunction {
     UserById,
     TableVisible,
     FunctionVisible,
+    FunctionSqlBody,
     FunctionResult,
     FunctionArguments,
     FunctionIdentityArguments,

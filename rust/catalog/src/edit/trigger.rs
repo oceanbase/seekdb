@@ -99,6 +99,7 @@ impl CatalogEdit<'_> {
             proargtypes: String::new(),
             proallargtypes: None, proargmodes: None, proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, proconfig: None,
             proisstrict: 0,
+            procost: 100.0f32.into(), prorows: 0.0f32.into(), protrftypes: None,
             proretset: 0,
             provolatile: sql_types::postgres::routines::Volatility::Volatile,
             prokind: sql_types::postgres::routines::ProcedureKind::Function,
