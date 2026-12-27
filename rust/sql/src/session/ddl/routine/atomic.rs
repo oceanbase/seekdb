@@ -43,7 +43,7 @@ pub(super) fn bind_select(
     if let Some((_, kind, relation)) = resolver.temporary_view_dependency(name.schema, &tree)? {
         report_temporary(messages, name.table, kind, &relation);
     }
-    query::codec::encode_atomic_select(tree, slots, args, &resolver).map_err(|e| match e {
+    resolver.encode_atomic_select(tree, slots, args).map_err(|e| match e {
         query::codec::Error::Catalog(err) => err.into(),
         _ => sql_error::unsupported(),
     })
@@ -82,7 +82,7 @@ pub(super) fn bind_insert(
             .insert_parameter_row(types.len())
             .ok_or_else(sql_error::unsupported)?;
         select = Some(
-            query::codec::encode_atomic_select(tree, std::mem::take(&mut slots), args, &resolver)
+            resolver.encode_atomic_select(tree, std::mem::take(&mut slots), args)
                 .map_err(|e| match e {
                 query::codec::Error::Catalog(err) => err.into(),
                 _ => sql_error::unsupported(),
@@ -231,7 +231,7 @@ fn bind_merge(
     if let Some((_, kind, relation)) = resolver.temporary_view_dependency(name.schema, &tree)? {
         report_temporary(messages, name.table, kind, &relation);
     }
-    let bytes = query::codec::encode(tree, &resolver).map_err(|e| match e {
+    let bytes = resolver.encode_query(tree).map_err(|e| match e {
         query::codec::Error::Catalog(err) => err.into(),
         _ => sql_error::unsupported(),
     })?;
@@ -334,7 +334,7 @@ fn statement(
             .temporary_view_dependency(schema, &tree)?
             .map(|(_, kind, name)| (kind, name));
     }
-    let bytes = query::codec::encode(tree, &resolver).map_err(|e| match e {
+    let bytes = resolver.encode_query(tree).map_err(|e| match e {
         query::codec::Error::Catalog(err) => err.into(),
         _ => sql_error::unsupported(),
     })?;

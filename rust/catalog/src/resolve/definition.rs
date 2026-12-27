@@ -183,6 +183,32 @@ impl codec::Catalog for Resolver<'_, '_> {
 }
 
 impl Resolver<'_, '_> {
+    // Bind the definition codec to this snapshot here so DDL and SQL
+    // callers share the same tree traversal.
+    pub fn encode_query(&self, tree: query::Query<'_>) -> std::result::Result<Vec<u8>, codec::Error<Error>> {
+        codec::encode(tree, self)
+    }
+
+    pub fn encode_atomic_select(
+        &self, tree: query::Query<'_>, slots: Vec<usize>, args: &[SqlType],
+    ) -> std::result::Result<query::AtomicSelect, codec::Error<Error>> {
+        codec::encode_atomic_select(tree, slots, args, self)
+    }
+
+    pub fn encode_default(&self, value: query::Expr) -> std::result::Result<Vec<u8>, codec::Error<Error>> {
+        codec::encode_default(value, self)
+    }
+
+    pub fn decode_default(&self, bytes: &[u8]) -> Result<query::Expr> {
+        codec::decode_default(bytes, self).map_err(|_| Error::InvalidCatalog)
+    }
+
+    pub fn encode_generation_expression(
+        &self, owner: Oid, value: query::Expr,
+    ) -> std::result::Result<Vec<u8>, codec::Error<Error>> {
+        codec::encode_expressions(owner, vec![value], self).map(|(bytes, _)| bytes)
+    }
+
     pub fn generation_expression(&self, owner: crate::Oid, bytes: &[u8]) -> crate::Result<query::Expr> {
         let (values, _) = codec::decode_expressions(owner, bytes, self)
             .map_err(|_| crate::Error::InvalidCatalog)?;
