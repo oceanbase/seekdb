@@ -312,11 +312,7 @@ impl<'call> Invocation<'call, '_> {
         }
         let env = self.environment();
         let access = env.access()?;
-        let cache = if self.expression_epoch.get() == 0 {
-            self.plan_cache(&access.snapshot, env.settings())
-        } else {
-            None
-        };
+        let cache = self.plan_cache(&access.snapshot, env.settings());
         if let Some(saved) = cache.and_then(|scope| scope.cast(source, target)) {
             self.casts.bind(saved.clone());
             return evaluate(&saved.plan);
