@@ -138,6 +138,12 @@ impl Invocation<'_, '_> {
         }))
     }
 
+    // Keep the existing session boundary. After an operation that can
+    // change visibility, even a newly bound pure expression stays local.
+    fn uses_session_plans(&self) -> bool {
+        self.expression_epoch.get() == 0 && self.session.routine_stack.is_top_level()
+    }
+
     pub(super) fn save_expression(
         &self, scope: Scope<'_>, sql: &[u8], parameters: Vec<Option<SqlType>>,
         resolution: Resolution, plan: &Arc<ScalarPlan>,
@@ -156,10 +162,10 @@ impl Invocation<'_, '_> {
     pub(super) fn rebind_expression(
         &self, scope: Scope<'_>, sql: &[u8], locals: &mut dyn sql_spi::Parameters,
     ) -> error::Result<Option<(Arc<ScalarPlan>, Row)>> {
-        // A nested call already uses the statement. Only a top-level miss
-        // can require a second lookup. Never allocate a plan set for a miss.
+        // Only a session miss can require a second lookup. Never allocate
+        // a statement plan set just to search it.
         let saved = scope.find(sql).or_else(|| {
-            if !self.session.routine_stack.is_top_level() {
+            if !self.uses_session_plans() {
                 return None;
             }
             let plans = self.session.statement.as_ref()?.scalar_plans.get()?;
@@ -192,7 +198,7 @@ impl Invocation<'_, '_> {
         let generation = snapshot.catalog_generation()?;
         Some(Scope {
             capture: None,
-            plans: if self.session.routine_stack.is_top_level() {
+            plans: if self.uses_session_plans() {
                 &self.session.scalar_plans
             } else {
                 self.statement_plans()?
