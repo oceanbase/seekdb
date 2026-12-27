@@ -174,7 +174,7 @@ pub(crate) fn execute(
         oids.dedup();
         ddl.execute(|catalog| {
             let targets = oids.into_iter()
-                .map(|oid| catalog.type_for_drop(oid, domain))
+                .map(|oid| catalog.lock_owned_type(oid, domain))
                 .collect::<Result<Vec<_>, _>>()?;
             ddl.delete_with_notices(&catalog, &targets, behavior, &mut [], ddl.path)
         })

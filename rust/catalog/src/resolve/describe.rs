@@ -901,7 +901,7 @@ impl Resolver<'_, '_> {
             .map(|key| {
                 let n = key.parse::<u16>().map_err(|_| Error::InvalidCatalog)?;
                 let column = self.reader.require::<Attribute>((i64::from(relation) << 16) | i64::from(n))?;
-                Ok(identifier(&column.attname))
+                Ok(identifier::quote(column.attname.clone()))
             })
             .collect()
     }
@@ -1254,14 +1254,14 @@ impl Resolver<'_, '_> {
         let table = if pretty {
             self.relation_label(base.oid)?.ok_or(Error::InvalidCatalog)?
         } else {
-            format!("{}.{}", identifier(&ns.nspname), identifier(&base.relname))
+            format!("{}.{}", identifier::quote(ns.nspname), identifier::quote(base.relname))
         };
         let only = if base.relkind == "p" { "ONLY " } else { "" };
         let (keys, included) = keys.split_at_checked(index.indnkeyatts.try_into()?).ok_or(Error::InvalidCatalog)?;
         let include = if included.is_empty() { String::new() } else { format!(" INCLUDE ({})", included.join(", ")) };
         Ok(Some(format!(
             "CREATE {unique}INDEX {} ON {only}{table} USING {} ({}){include}{nulls}{predicate}",
-            identifier(&class.relname),
+            identifier::quote(class.relname),
             identifier(&method.amname),
             keys.join(", ")
         )))

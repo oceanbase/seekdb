@@ -1170,6 +1170,7 @@ impl Node {
                 | Kind::AlterDomain
                 | Kind::CreateComposite
                 | Kind::AlterComposite | Kind::MoveComposite | Kind::MoveDomain
+                | Kind::TypeOwner | Kind::DomainOwner
                 | Kind::RenameType | Kind::RenameDomain
         )
         .then(|| {

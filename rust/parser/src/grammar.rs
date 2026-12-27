@@ -2251,7 +2251,7 @@ peg::parser! {
         rule pg_database_option() -> Node
             = kind:(kw("encoding") { Kind::PgEncoding } / kw("lc_collate") { Kind::PgLcCollate }
                 / kw("lc_ctype") { Kind::PgLcCtype } / kw("template") { Kind::PgTemplate }
-                / kw("locale_provider") { Kind::PgLocaleProvider } / kw("locale") { Kind::PgLocale })
+                / kw("locale_provider") { Kind::PgLocaleProvider } / (kw("locale") / kw("builtin_locale")) { Kind::PgLocale })
                 ("=" _)? value:(string() / name:ident() { Node::name(name) }) { value.with_kind(kind) }
         rule index_method() -> Node = kw("using") value:(kw("btree") { Node::missing() } / kw("hash") { Node::new(Kind::UsingHash,vec![]) }) { value }
         rule conflict_key() -> Node
@@ -3527,6 +3527,10 @@ peg::parser! {
             / kw("type") name:relation_name()
                 kw("rename") kw("value") old:string() kw("to") new:string() {?
                 Ok(Node::new(Kind::RenameEnumValue, vec![Node::relation(name)?, old, new]))
+            }
+            / kind:(kw("type") { Kind::TypeOwner } / kw("domain") { Kind::DomainOwner })
+                name:relation_name() kw("owner") kw("to") owner:ident() {?
+                Ok(Node::new(kind, vec![Node::relation(name)?, Node::name(owner)]))
             }
             / kind:(kw("type") { Kind::RenameType } / kw("domain") { Kind::RenameDomain })
                 name:relation_name() kw("rename") kw("to") dest:ident() {?

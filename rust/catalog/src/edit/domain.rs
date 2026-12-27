@@ -270,7 +270,7 @@ impl CatalogEdit<'_> {
         })
     }
 
-    pub fn type_for_drop(&self, oid: Oid, domain: bool) -> Result<ObjectAddress, Error> {
+    pub fn lock_owned_type(&self, oid: Oid, domain: bool) -> Result<ObjectAddress, Error> {
         let ty = self.bound_type(oid)?;
         if ty.typtype == "c" && !domain {
             return Ok(self.lock_declared_composite(&ty)?.declared_address());

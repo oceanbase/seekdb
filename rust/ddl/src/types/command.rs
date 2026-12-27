@@ -43,6 +43,7 @@ enum Action<'a> {
     AlterDomain(&'a Node, DropBehavior),
     Composite(&'a [Node]),
     AlterComposite(Vec<AttributeAction<'a>>),
+    Owner { role: &'a str, domain: bool },
     Name {
         change: NameChange<'a>,
         domain: bool,
@@ -85,6 +86,10 @@ impl<'sql> TypeCommand<'sql> {
                 std::str::from_utf8(new.as_text())?,
             ),
             (K::CreateDomain, [base, attributes @ ..]) => Domain(base, attributes),
+            (kind @ (K::TypeOwner | K::DomainOwner), [role]) => Owner {
+                role: std::str::from_utf8(role.as_text())?,
+                domain: kind == K::DomainOwner,
+            },
             (K::AlterDomain, [action]) => AlterDomain(action, drop_behavior(action)),
             (K::CreateComposite, _) => Composite(elements),
             (K::AlterComposite, _) => AlterComposite(alter::attributes(elements)?),
@@ -220,6 +225,11 @@ impl<'sql> TypeCommand<'sql> {
                 AlterComposite(actions) => {
                     composite::alter_composite(runtime, ddl, resolver, target, actions, notices)?;
                     "ALTER TYPE"
+                }
+                Owner { role, domain } => {
+                    let oid = type_oid(resolver, table_name(target)?)?;
+                    ddl.execute(|catalog| Ok(catalog.change_type_owner(oid, domain, role)?))?;
+                    if domain { "ALTER DOMAIN" } else { "ALTER TYPE" }
                 }
                 Name { change, domain } => {
                     alter_name(ddl, resolver, target, change, domain)?;
