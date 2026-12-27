@@ -40,7 +40,7 @@ impl TypeDefinition {
             typisdefined: 1, typinput: Oid::INVALID, typoutput: Oid::INVALID,
             typmodin: Oid::INVALID, typmodout: Oid::INVALID,
             typstorage: "x".into(),
-            typalign: ("i").into(),
+            typalign: "i".into(),
             typispreferred: 0,
             typnotnull: 0,
             typrelid: Oid::INVALID,

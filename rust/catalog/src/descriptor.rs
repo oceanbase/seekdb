@@ -112,7 +112,7 @@ impl Class {
             typisdefined: 1, typinput: Oid::INVALID, typoutput: Oid::INVALID,
             typmodin: Oid::INVALID, typmodout: Oid::INVALID,
             typstorage: "x".into(),
-            typalign: ("d").into(),
+            typalign: "d".into(),
             typispreferred: 0,
             typowner: self.relowner, typdefault: None, typdefaultbin: None, typacl: None,
             typnotnull: 0, typbasetype: Oid::INVALID, typtypmod: -1,

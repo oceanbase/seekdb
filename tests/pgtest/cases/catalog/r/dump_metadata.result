@@ -20,3 +20,6 @@ transforms
 attname	attalign	attstorage	typstorage
 id	i	p	p
 label	i	x	x
+counters	d	x	x
+addr	i	p	p
+pos	s	p	p

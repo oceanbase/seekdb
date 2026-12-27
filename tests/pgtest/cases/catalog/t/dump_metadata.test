@@ -17,7 +17,7 @@ SELECT pg_get_function_sqlbody('dump_add(int)'::regprocedure) AS body,
   pg_get_function_sqlbody('int4pl(int,int)'::regprocedure) IS NULL AS internal;
 DROP FUNCTION dump_add(int);
 SELECT count(*) AS transforms FROM pg_catalog.pg_transform;
-CREATE TABLE dump_meta(id integer, label text);
+CREATE TABLE dump_meta(id integer, label text, counters bigint[], addr macaddr, pos tid);
 SELECT a.attname, a.attalign, a.attstorage, t.typstorage
 FROM pg_attribute a JOIN pg_type t ON a.atttypid = t.oid
 WHERE a.attrelid = 'dump_meta'::regclass AND a.attnum > 0 ORDER BY a.attnum;
