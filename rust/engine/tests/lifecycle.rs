@@ -663,6 +663,54 @@ fn bounded_reads_preserve_snapshot_versions_and_range_edges_after_reopen() {
 }
 
 #[test]
+fn binary_scan_keys_survive_batch_refills_and_alternating_consumers() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let keys: Vec<_> = (0u32..768).map(|i| {
+        let mut key = i.to_be_bytes().to_vec();
+        key.extend_from_slice(&[0, 255, 0]);
+        key.resize(7 + (i % 37) as usize, i as u8);
+        if i % 101 == 0 { key.extend_from_slice(&[0; 1024]); }
+        key
+    }).collect();
+    for start in [0, 1] {
+        let tx = begin(&db);
+        for key in keys.iter().skip(start).step_by(2) {
+            db.write(&tx, id, Mutation::put(key, key)).unwrap();
+        }
+        db.commit(&tx).unwrap();
+        flush(&db, id);
+    }
+    let reader = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    for reverse in [false, true] {
+        let mut scan = reader.scan(ScanRange {
+            lower: Bound::Excluded(&keys[7]),
+            upper: Bound::Included(&keys[757]),
+            reverse,
+            limit: usize::MAX,
+        }).unwrap();
+        let mut saved = Vec::new();
+        for offset in 0..750 {
+            let index = if reverse { 757 - offset } else { 8 + offset };
+            if offset % 17 == 0 {
+                saved.push((index, scan.next().unwrap().unwrap()));
+            } else {
+                assert_eq!(scan.next_with(|key, _, value| {
+                    assert_eq!(key, keys[index]);
+                    assert_eq!(value, keys[index]);
+                }).unwrap(), Some(()));
+            }
+        }
+        assert!(scan.next().is_none());
+        for (index, (key, row)) in saved {
+            assert_eq!(key, keys[index]);
+            assert_eq!(&*row.value, keys[index]);
+        }
+    }
+}
+
+#[test]
 fn scan_interleaves_memory_pages_with_disk_rows_and_keeps_saved_rows() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
