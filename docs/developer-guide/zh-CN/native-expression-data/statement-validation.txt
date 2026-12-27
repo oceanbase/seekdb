@@ -1,0 +1,243 @@
+2026-12-27  Linux x86_64  Intel Xeon Platinum 8369B  rustc 1.100.0  Release
+reference  PostgreSQL 19.0  jit=off  fsync=on  synchronous_commit=on
+before  6511aa824e24f0c72014689981d0ad74aaeb1b5e
+after   4e1ec3ad803fd9f67523c7477b311907e4a6b2bb
+
+SHA-256
+7d0b84d6b37195994af755b4dd4f4c5db6cf50c92c6aed7e1555090e9f327e05 qBase
+74d3a8c2405178e049332699008a154f1a2cf29a3f0fdb22f3a83c46f6ffece4 qProductBase
+41d79ca547688837a6953b4ae4feeda4b7c75879df387383a47c84ff3cc03bac qLazy
+38a340334bd6ddcdccce06ee1ced156aeb4ba754f644a4aafe7f5204ba5f8998 qLazyProd
+af45a58c36dc8a86c9acd19e4c08db2434ee7ab8f56d8a4f5ec1ddac38854635 adapter patch before
+ff5e39de5e2d30c4fffd94d643ea9d5a944561d64031bcbb054f46d8d53fc8b9 adapter patch after, same code change with updated context
+3ce7514d139ffb9b25eaec54dea517f2a853c00ab28935e50776c9427565ebc9 tests/pgtest/plpgsql_bench.py
+
+Session bytes  before and after lazy allocation
+qScopeProd 1992
+qLazyProd 1880
+
+Release Rust
+test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 167 filtered out; finished in 4.34s
+
+pgtest
+qLazy [SUMMARY] total=72 passed=72 failed=0 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=0 recovered=0 elapsed=12.06s
+qLazyProd [SUMMARY] total=72 passed=72 failed=0 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=0 recovered=0 elapsed=12.453s
+catalog.cache_invalidation
+catalog.overloads
+catalog.prepared_rebind
+catalog.search_path
+ddl.block_alias
+ddl.block_array_assignment
+ddl.block_assignment_cast
+ddl.block_composite_return
+ddl.block_conflict_parameters
+ddl.block_diagnostics
+ddl.block_domain_array
+ddl.block_dynamic_command
+ddl.block_exception
+ddl.block_exceptions
+ddl.block_handler
+ddl.block_integer_for
+ddl.block_labeled_field
+ddl.block_loop
+ddl.block_loop_targets
+ddl.block_order_alias
+ddl.block_parameter_names
+ddl.block_raise
+ddl.block_repeated_assignment
+ddl.block_row_loop
+ddl.block_rowtype
+ddl.block_sql_targets
+ddl.block_strict_params
+ddl.block_type_reference
+ddl.block_variable_conflict
+ddl.conditional_trigger
+ddl.domain_branch
+ddl.domain_routine_check
+ddl.function_acl_builtin
+ddl.function_acl_expressions
+ddl.function_defaults
+ddl.function_grants
+ddl.function_volatility
+ddl.guarded_definer
+ddl.language_privileges
+ddl.nested_read_only
+ddl.physical_aclprojection
+ddl.plpgsql_attempt_settings
+ddl.plpgsql_language
+ddl.plpgsql_loop_control
+ddl.plpgsql_parallel
+ddl.plpgsql_parallel_access
+ddl.plpgsql_point_array
+ddl.plpgsql_polymorphic
+ddl.plpgsql_polymorphic_edges
+ddl.plpgsql_scope
+ddl.plpgsql_variadic
+ddl.procedure_access
+ddl.procedure_rebind
+ddl.routine_diagnostic_stack
+ddl.routine_domain_usage
+ddl.routine_drop
+ddl.routine_execution_scope
+ddl.routine_expression_inputs
+ddl.routine_nested_calls
+dml.aggregate_callback
+dml.expression_evaluation
+dml.expression_inputs
+dml.expression_metadata
+dml.expression_rebind
+settings.pg_sleep
+settings.plan_cache_mode
+settings.set_values
+transaction.modes
+transaction.transaction_characteristics
+transaction.transaction_function_modes
+transaction.transaction_function_visibility
+transaction.transaction_temp_write
+
+Cross-checks  pg19 qBase qLazy qProductBase qLazyProd
+probes 34 baseline warm strict shadow effect effect_count lazy lazy_count dml count rolled_back catch_dml caught_count remaining error after_error caught repeat replace undo restored ddl_in_loop path_in_loop path_restore function_config config_restore granted denied definer original_role recursion recursive_calls timeout recovery
+isolation 15 session1_0 session2_0 session1_1 session2_1 session1_2 session2_2 external_replace external_rollback peer_path role_on external_revoke external_grant cancel resumed peer_steady
+stress 12 many2 many1 many3 anyelement other_type cardinality resumed volatile count permanent temporary after_temp
+
+Mutations  ddl.routine_nested_calls
+reopen SQLSTATE XX000 [SUMMARY] total=1 passed=0 failed=1 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=1 recovered=0 elapsed=10.954s
+names 54 -> 36 [SUMMARY] total=1 passed=0 failed=1 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=1 recovered=0 elapsed=10.814s
+repeat 3 -> 4 [SUMMARY] total=1 passed=0 failed=1 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=1 recovered=0 elapsed=11.003s
+
+CLI
+['--profile', 'nested', '--rounds', '5', '--seed', '72750']
+ok 600 checked samples; 60 medians
+cleanup passed
+['--executor', '--loops', '0', '--rounds', '2', '--seed', '72751']
+ok 96 checked samples; 24 medians
+cleanup passed
+pg detected 1 call instead of 2 130 ['65']
+pg detected wrong inlined result 65 ['75']
+qLazy detected 1 call instead of 2 130 ['65']
+qLazy detected wrong inlined result 65 ['75']
+cleanup passed
+
+Trace  qLazy  n=100  two statements per case  repeat=0,1
+case,repeat,entry_miss,entry_hit,prepare,rebind,pure_plan,call_plan,first,subsequent,projection
+nested,0,2,99,4,99,3,1,1,99,0
+nested,1,2,99,2,101,1,1,1,99,0
+plain,0,1,0,3,0,3,0,0,0,0
+plain,1,1,0,0,3,0,0,0,0,0
+row,0,1,99,0,1,0,0,0,0,99
+row,1,1,99,0,1,0,0,0,0,99
+local,0,2,99,4,99,3,1,1,99,0
+local,1,2,99,2,101,1,1,1,99,0
+rowlocal,0,1,99,1,99,1,0,0,0,0
+rowlocal,1,1,99,0,100,0,0,0,0,0
+deep,0,3,198,5,198,3,2,101,99,0
+deep,1,3,198,3,200,1,2,101,99,0
+twice,0,2,199,4,199,3,1,1,99,0
+twice,1,2,199,2,201,1,1,1,99,0
+asm,0,2,99,5,198,4,1,1,99,0
+asm,1,2,99,3,200,2,1,1,99,0
+alt,0,2,199,5,199,3,2,2,198,0
+alt,1,2,199,3,201,1,2,2,198,0
+same,0,2,199,4,200,3,1,2,198,0
+same,1,2,199,2,202,1,1,2,198,0
+choice,0,2,99,7,197,5,2,2,98,0
+choice,1,2,99,4,200,2,2,2,98,0
+stable,0,2,99,4,99,3,1,1,99,0
+stable,1,2,99,2,101,1,1,1,99,0
+immut,0,2,99,4,99,3,1,1,99,0
+immut,1,2,99,2,101,1,1,1,99,0
+sqlfn,0,1,0,3,0,3,0,0,0,0
+sqlfn,1,1,0,0,3,0,0,0,0,0
+double,0,2,199,4,199,3,1,1,99,0
+double,1,2,199,2,201,1,1,1,99,0
+builtin,0,1,0,3,0,3,0,0,0,0
+builtin,1,1,0,0,3,0,0,0,0,0
+
+Trace  mixed=14 cases  pressure=20 cases  17 rounds excluding warm-up
+qMixBase mixed {'evict_slot': 0, 'evict_bytes': 0, 'session_start': 0, 'session_after': 0, 'statement': 0, 'prepare': 108766} controls {'builtin': 0, 'sqlfn': 0}
+qMixBase pressure {'evict_slot': 374, 'evict_bytes': 0, 'session_start': 363, 'session_after': 0, 'statement': 0, 'prepare': 132929} controls {'plain': 27, 'builtin': 30, 'sqlfn': 27}
+qMixPlan mixed {'evict_slot': 75, 'evict_bytes': 0, 'session_start': 69, 'session_after': 3, 'statement': 918, 'prepare': 990} controls {'builtin': 6, 'sqlfn': 9}
+qMixPlan pressure {'evict_slot': 352, 'evict_bytes': 0, 'session_start': 334, 'session_after': 8, 'statement': 1122, 'prepare': 1464} controls {'plain': 27, 'builtin': 21, 'sqlfn': 27}
+qMixLazy mixed {'evict_slot': 0, 'evict_bytes': 0, 'session_start': 0, 'session_after': 0, 'statement': 986, 'prepare': 986} controls {'builtin': 0, 'sqlfn': 0}
+qMixLazy pressure {'evict_slot': 374, 'evict_bytes': 0, 'session_start': 363, 'session_after': 0, 'statement': 1190, 'prepare': 1553} controls {'plain': 27, 'builtin': 30, 'sqlfn': 27}
+
+perf stat  user mode  CPU 6  row  n=12000  medians of 9 runs of 17 executions
+elapsed_ms per query, other events per row
+total fetch elapsed_ms qBase=3.318 qLazy=2.984
+total fetch cycles qBase=762.679 qLazy=676.25
+total fetch instructions qBase=1719.908 qLazy=1715.956
+total fetch icache_16b.ifdata_stall qBase=20.74 qLazy=20.376
+total fetch icache_64b.iftag_stall qBase=110.717 qLazy=27.215
+total fetch idq_uops_not_delivered.core qBase=1569.286 qLazy=952.08
+total fetch icache_64b.iftag_miss qBase=5.394 qLazy=5.453
+total memory elapsed_ms qBase=3.41 qLazy=2.976
+total memory cycles qBase=761.294 qLazy=679.024
+total memory instructions qBase=1719.932 qLazy=1715.959
+total memory cycle_activity.stalls_mem_any qBase=79.144 qLazy=67.532
+total memory cycle_activity.stalls_l1d_miss qBase=16.393 qLazy=15.779
+total memory cycle_activity.stalls_total qBase=149.2 qLazy=114.158
+total memory resource_stalls.sb qBase=17.494 qLazy=29.255
+total data elapsed_ms qBase=3.28 qLazy=3.049
+total data cycles qBase=747.602 qLazy=692.989
+total data instructions qBase=1719.953 qLazy=1715.952
+total data L1-dcache-load-misses qBase=0.948 qLazy=0.95
+total data cache-misses qBase=0.125 qLazy=0.131
+total data itlb_misses.walk_pending qBase=12.763 qLazy=12.463
+total data branch-misses qBase=0.413 qLazy=0.421
+
+perf stat  user mode  CPU 6  sql  n=120000  medians of 9 runs of 17 executions
+elapsed_ms per query, other events per row
+total fetch elapsed_ms qProductBase=8.74 qLazyProd=9.06
+total fetch cycles qProductBase=204.97 qLazyProd=217.137
+total fetch instructions qProductBase=700.53 qLazyProd=700.565
+total fetch icache_16b.ifdata_stall qProductBase=1.846 qLazyProd=2.097
+total fetch icache_64b.iftag_stall qProductBase=2.063 qLazyProd=2.253
+total fetch idq_uops_not_delivered.core qProductBase=129.1 qLazyProd=152.868
+total fetch icache_64b.iftag_miss qProductBase=0.401 qLazyProd=0.436
+total memory elapsed_ms qProductBase=9.339 qLazyProd=9.104
+total memory cycles qProductBase=217.698 qLazyProd=213.395
+total memory instructions qProductBase=700.53 qLazyProd=700.56
+total memory cycle_activity.stalls_mem_any qProductBase=11.349 qLazyProd=10.667
+total memory cycle_activity.stalls_l1d_miss qProductBase=1.937 qLazyProd=1.451
+total memory cycle_activity.stalls_total qProductBase=20.645 qLazyProd=17.012
+total memory resource_stalls.sb qProductBase=26.283 qLazyProd=28.417
+total data elapsed_ms qProductBase=9.253 qLazyProd=8.797
+total data cycles qProductBase=217.677 qLazyProd=205.723
+total data instructions qProductBase=700.535 qLazyProd=700.559
+total data L1-dcache-load-misses qProductBase=0.07 qLazyProd=0.058
+total data cache-misses qProductBase=0.036 qLazyProd=0.031
+total data itlb_misses.walk_pending qProductBase=1.257 qLazyProd=0.989
+total data branch-misses qProductBase=0.087 qLazyProd=0.085
+
+Controlled perf stat  user mode  nested  n=1000  3 s settle in 60 s and 1 s runs  time_ms is the per-query median
+maintenance_interval_ms version executions time_ms cycles/iteration instructions/iteration branches/iteration branch-misses/iteration
+default qBase 13 358.91 905330.58 636717.01 110918.11 3136.53
+default qLazy 61 3.158 8543.32 11979.6 2142.24 22.3
+default pg 61 0.488 1167.98 3234.29 591.34 0.3
+default-2 qBase 13 191.669 525745.42 384639.94 70937.45 2067.61
+default-2 qLazy 61 3.026 8273.32 11740.06 2105.05 20.9
+default-2 pg 61 0.488 1171.42 3234.29 591.34 0.28
+default-3 qBase 13 191.864 525769.45 384613.11 70935.07 2067.03
+default-3 qLazy 61 3.025 8284.7 11742.22 2105.05 20.87
+default-3 pg 61 0.488 1170.89 3234.29 591.34 0.29
+60000 qBase 13 186.531 514063.56 384565.02 70916.74 2077.58
+60000 qLazy 61 3.001 8203.58 11742.52 2105.07 21.08
+60000 pg 61 0.487 1170.59 3234.29 591.35 0.31
+1000 qBase 13 189.429 529452.71 384498.76 70899.7 2079.93
+1000 qLazy 61 3.027 8267.12 11742.33 2105.08 21.71
+1000 pg 61 0.486 1163.45 3234.29 591.35 0.28
+
+Scan  n=4096  no extension  first/last 10 medians in ms  repeated EXPLAIN and /proc/<pid>/io
+trial version early_ms late_ms distinct_plans write_delta_bytes
+ztimeline qBase 3.5053 7.879 1 1232896
+ztimeline qLazy 3.616 7.841 1 1220608
+ztimeline qProductBase 3.7635 7.9407 1 1212416
+ztimeline qLazyProd 3.462 7.907 1 1232896
+zlong qBase 3.4132 3.4428 1 0
+zlong qLazy 3.449 3.4943 1 0
+zlong qProductBase 3.6448 3.6677 1 0
+zlong qLazyProd 3.3893 3.4127 1 0
+zshort qBase 8.7125 7.8948 1 1183744
+zshort qLazy 8.4575 7.7298 1 512000
+zshort qProductBase 8.5557 7.8792 1 516096
+zshort qLazyProd 8.5503 7.779 1 1142784
