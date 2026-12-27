@@ -94,7 +94,6 @@ impl ValueCheck {
     }
 }
 
-
 /// Row scopes share their explicit projection memo. Standalone and
 /// parameterized calls allocate a memo only when the program needs one.
 #[derive(Clone, Copy)]
@@ -279,8 +278,10 @@ impl Program {
             }
             Self::Call(call, Some(range)) if range.end <= parameters.len() =>
                 Ok(call.function.invoke(&parameters[range.clone()], &context.functions)?),
-            Self::Call(call, _) => call.invoke(read, context),
-            Self::AssignCall(call, target) => target.assign(call.invoke(read, context)?, context),
+            Self::Call(call, _) => call.invoke(&read, context, Ok),
+            Self::AssignCall(call, target) => {
+                call.invoke(&read, context, |value| target.assign(value, context))
+            }
             // As with a single call, forward an unassigned result directly.
             Self::Compose(op, None) => op.invoke(read, context),
             Self::Compose(op, Some(target)) => target.assign(op.invoke(read, context)?, context),
@@ -307,20 +308,25 @@ impl Call {
         std::mem::size_of_val(self.arguments.as_ref()) + self.arguments.iter().map(Operand::retained_bytes).sum::<usize>()
     }
 
+    // A top-level call returns its value directly. A parent or assignment
+    // can consume it here without storing a separate intermediate result.
     #[inline(always)]
     fn invoke<'a, V: InputValue<'a>, E>(
         &'a self,
-        input: impl Fn(&'a Operand) -> Result<V, E>,
+        input: &impl Fn(&'a Operand) -> Result<V, E>,
         context: &EvalContext<'_>,
+        consume: impl FnOnce(ScalarValue) -> Result<ScalarValue, Error>,
     ) -> Result<ScalarValue, Error>
     where
         Error: From<E>,
     {
         if let [a, b] = self.arguments.as_ref() {
-            return self.function.invoke_binary(&*input(a)?, &*input(b)?, &context.functions)
-                .map_err(Into::into);
+            return match self.function.invoke_binary(&*input(a)?, &*input(b)?, &context.functions) {
+                Ok(value) => consume(value),
+                Err(error) => Err(error.into()),
+            };
         }
-        self.invoke_slice(&input, context)
+        consume(self.invoke_slice(input, context)?)
     }
 
     #[inline]

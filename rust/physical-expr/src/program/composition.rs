@@ -62,6 +62,7 @@ impl Composition {
             arguments,
         })
     }
+
     pub(super) fn retained_bytes(&self) -> usize {
         size_of::<Self>()
             + match &self.arguments {
@@ -82,68 +83,29 @@ impl Composition {
         Error: From<E>,
     {
         let invoke = |a: &ScalarValue, b: &ScalarValue| {
-            self.function.invoke_binary(a, b, &context.functions).map_err(Into::into)
+            self.function
+                .invoke_binary(a, b, &context.functions)
+                .map_err(Into::into)
         };
-        // Inline the consumers so the parent can use a borrowed child
-        // result without sending it through another call boundary.
-        match &self.arguments {
-            Pair::Left(left, right) => left.with_value(&read, context, {
-                #[inline(always)]
-                |a| invoke(a, &*read(right)?)
-            }),
-            Pair::Right(left, right) => {
-                let a = read(left)?;
-                right.with_right(&read, context, {
-                    #[inline(always)]
-                    |b| invoke(&*a, b)
-                })
+        // Match the instruction stream. The left operand may have run
+        // user code before the first argument of a right call is read.
+        let check_right = |call: &Call| -> Result<(), Error> {
+            if !call.arguments.is_empty() {
+                context.check_iteration(0)?;
             }
-            Pair::Both(left, right) => left.with_value(&read, context, |a| {
-                right.with_right(&read, context, {
-                    #[inline(always)]
-                    |b| invoke(a, b)
-                })
+            Ok(())
+        };
+        match &self.arguments {
+            Pair::Left(a, b) => a.invoke(&read, context, |v| invoke(&v, &*read(b)?)),
+            Pair::Right(a, b) => {
+                let left = read(a)?;
+                check_right(b)?;
+                b.invoke(&read, context, |v| invoke(&*left, &v))
+            }
+            Pair::Both(a, b) => a.invoke(&read, context, |left| {
+                check_right(b)?;
+                b.invoke(&read, context, |right| invoke(&left, &right))
             }),
         }
-    }
-}
-
-impl Call {
-    // Match the checkpoint in the instruction stream. Evaluating the left
-    // operand may have run user code before a nonempty right call starts.
-    #[inline(always)]
-    fn with_right<'a, V: InputValue<'a>, E>(
-        &'a self,
-        read: &impl Fn(&'a Operand) -> Result<V, E>,
-        context: &EvalContext<'_>,
-        consume: impl FnOnce(&ScalarValue) -> Result<ScalarValue, Error>,
-    ) -> Result<ScalarValue, Error>
-    where
-        Error: From<E>,
-    {
-        if !self.arguments.is_empty() {
-            context.check_iteration(0)?;
-        }
-        self.with_value(read, context, consume)
-    }
-
-    // Allow the parent to borrow the child's successful return in place.
-    #[inline(always)]
-    fn with_value<'a, V: InputValue<'a>, E>(
-        &'a self,
-        read: &impl Fn(&'a Operand) -> Result<V, E>,
-        context: &EvalContext<'_>,
-        consume: impl FnOnce(&ScalarValue) -> Result<ScalarValue, Error>,
-    ) -> Result<ScalarValue, Error>
-    where
-        Error: From<E>,
-    {
-        if let [a, b] = self.arguments.as_ref() {
-            return match self.function.invoke_binary(&*read(a)?, &*read(b)?, &context.functions) {
-                Ok(ref result) => consume(result),
-                Err(error) => Err(error.into()),
-            };
-        }
-        consume(&self.invoke_slice(read, context)?)
     }
 }
