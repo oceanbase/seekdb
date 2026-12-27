@@ -108,6 +108,13 @@ pub(super) struct PendingPublication {
     after: Option<Arc<[u8]>>,
 }
 
+pub(super) struct InsertCoverage {
+    tablet: TabletId,
+    generation: u64,
+    discarded: Option<u64>,
+    required: Option<TabletPublication>,
+}
+
 impl State {
     fn defer_eviction(
         &mut self, installed: TabletPublication, position: wal::BaseInfo,
@@ -136,6 +143,37 @@ impl State {
             Some(&version) => Ok(Some(version)),
             None => self.pages.discarded(id),
         }
+    }
+
+    // Only the selected pages are immutable between installations. Eviction
+    // and older physical leases can override their answers under State at any
+    // time, including between admission retries in the same statement.
+    pub(super) fn insert_coverage(
+        &self, tablet: TabletId, entry: &super::TxEntry,
+    ) -> Result<(Option<u64>, Option<TabletPublication>)> {
+        if !self.pages.has_coverage_pages()
+            || self.physical_dependencies.contains_key(&tablet)
+            || self.live.resident_only.contains(&tablet)
+            || self.discarded_versions.contains_key(&tablet)
+        {
+            return Ok((self.discarded_through(tablet)?, self.required_root(tablet)?));
+        }
+
+        let generation = self.live.installed_page_generation;
+        let writer = &entry.workspace().writer;
+        if let Some(hit) = writer.lock().unwrap().insert_coverage.as_ref()
+            .filter(|c| c.tablet == tablet && c.generation == generation)
+        {
+            return Ok((hit.discarded, hit.required));
+        }
+        let discarded = self.pages.discarded(tablet)?;
+        let required = self.pages.dependency(tablet)?;
+        let coverage = InsertCoverage { tablet, generation, discarded, required };
+        match &mut writer.lock().unwrap().insert_coverage {
+            Some(slot) => **slot = coverage,
+            empty @ None => *empty = Some(Box::new(coverage)),
+        }
+        Ok((discarded, required))
     }
 
     pub(super) fn require_physical_coverage(
@@ -184,6 +222,7 @@ impl super::Reader {
             }
         }
         state.pages.acknowledge(records);
+        state.live.installed_page_generation = records.checkpoint().generation;
         drop(shards);
         for page in records.physical_pages() {
             if state.transactions.records.clean_storage_page(page) {

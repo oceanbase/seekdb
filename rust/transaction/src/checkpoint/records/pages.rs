@@ -172,6 +172,11 @@ impl Pages {
         Ok(self.lookup(LiveTablet, id, |_| ())?.is_some())
     }
 
+    pub(crate) fn has_coverage_pages(&self) -> bool {
+        let coverage = (1 << PhysicalDependency as u8) | (1 << DiscardedVersion as u8);
+        self.populated.load(Ordering::Acquire) & coverage != 0
+    }
+
     pub(crate) fn dependency(&self, id: TabletId) -> Result<Option<TabletPublication>> {
         self.lookup(PhysicalDependency, id, proof)
     }

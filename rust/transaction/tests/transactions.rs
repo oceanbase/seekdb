@@ -1530,11 +1530,17 @@ fn insert_rechecks_physical_coverage_across_eviction_and_checkpoint() {
     ).unwrap();
     recovery.validate_physical_coverage(&[]).unwrap();
     recovery.seal(wal.applied_tail().unwrap().curr_lsn).unwrap();
-    let engine = recovery.promote().unwrap();
+    let engine = Arc::new(recovery.promote().unwrap());
 
     let first = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let seed = TabletId(22);
+    engine.stage_tablet_creation(&first, &[seed]).unwrap();
+    write(&engine, &first, seed, &[Mutation::put(b"seed", b"value")]).unwrap();
     write(&engine, &first, tablet, &[Mutation::put(b"existing", b"value")]).unwrap();
-    engine.commit(&first).unwrap();
+    let CommitProgress::Install(receipt) = engine.commit_with_storage(&first).unwrap() else {
+        panic!("expected a durable receipt");
+    };
+    receipt.publish().unwrap();
     let position = wal.applied_tail().unwrap();
     let root = TabletPublication {
         tablet,
@@ -1542,6 +1548,17 @@ fn insert_rechecks_physical_coverage_across_eviction_and_checkpoint() {
         through: position.prev_scn,
         replay_lsn: position.curr_lsn,
     };
+
+    let checkpoint = |roots: &[(TabletId, TabletPublication)]| {
+        let publications = roots.iter().copied().collect();
+        let records = engine.checkpoint_records_with_publications(None, &publications).unwrap();
+        pages.lock().unwrap().extend(records.entries().map(|(key, value)| (key.to_vec(), value.to_vec())));
+        engine.acknowledge_checkpoint_records(&records).unwrap();
+    };
+    // Start with a populated checkpoint that has no requirement for this tablet.
+    let initial = TabletPublication { tablet: seed, ..root };
+    assert_eq!(engine.evict_installed_tablet_rows(initial, NonZeroUsize::MAX), Ok((1, false)));
+    checkpoint(&[(seed, initial)]);
 
     let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
     insert(&engine, &writer, tablet, &[Mutation::insert(b"before", b"1")]).unwrap();
@@ -1551,9 +1568,14 @@ fn insert_rechecks_physical_coverage_across_eviction_and_checkpoint() {
 
     // Publishing replaces the live requirement with the same proof in a
     // selected page. The writer must still reject a probe without a root.
-    let records = engine.checkpoint_records_with_publications(None, &[(tablet, root)].into()).unwrap();
-    pages.lock().unwrap().extend(records.entries().map(|(key, value)| (key.to_vec(), value.to_vec())));
-    engine.acknowledge_checkpoint_records(&records).unwrap();
+    checkpoint(&[(seed, initial), (tablet, root)]);
+    assert_eq!(stale_probe(), Err(Error::PhysicalMergeRequired));
+
+    // A private tablet needs no physical proof. Its absence must not carry
+    // over to a later insert into the original tablet in the same generation.
+    let other = TabletId(21);
+    engine.stage_tablet_creation(&writer, &[other]).unwrap();
+    insert(&engine, &writer, other, &[Mutation::insert(b"private", b"2")]).unwrap();
     assert_eq!(stale_probe(), Err(Error::PhysicalMergeRequired));
     engine.abort(&writer).unwrap();
 }

@@ -1651,6 +1651,8 @@ struct DmlDelta {
 
 #[derive(Default)]
 struct ActiveWriter {
+    // One decoded checkpoint result per writer. No row, page or lease is pinned.
+    insert_coverage: Option<Box<reclamation::InsertCoverage>>,
     tablets: BTreeMap<TabletId, ActiveTabletWrite>,
     first_lsn: Option<u64>,
     buffered_redo: Option<Arc<Mutex<log::RedoBuffer>>>,
@@ -1727,6 +1729,7 @@ struct LiveState {
     resident_only: BTreeSet<TabletId>,
     retirement_floors: BTreeSet<(u64,TabletId)>,
     selected_checkpoint_generation: u64,
+    installed_page_generation: u64,
     selected_read_floor: u64,
     row_locks: RowLocks,
     locks_by_transaction: BTreeMap<TxId, Vec<RowLockKey>>,
@@ -4573,8 +4576,7 @@ impl Engine {
             };
             if let WriteMode::Insert(base) = mode {
                 let base_limit = reserved_version.unwrap_or(state.latest_version);
-                let discarded = state.discarded_through(tablet)?;
-                let required = state.required_root(tablet)?;
+                let (discarded, required) = state.insert_coverage(tablet, entry)?;
                 // Eviction publishes dependencies under exclusive State. Check
                 // the probe on every retry, then reserve a writer pin before
                 // releasing State so staging cannot lose resident history.
