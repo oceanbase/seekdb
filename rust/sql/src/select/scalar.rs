@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Policy for omitting a full query and for retaining built-in expressions.
+//! Policy for omitting a full query and retaining scalar expressions.
 //! This is deliberately independent of which operations the executor compiles.
 
 use physical_expr::{
@@ -20,10 +20,46 @@ use physical_expr::{
     PreparedSubjectComparison,
 };
 use sql_types::{
-    postgres::routines::{routine, Volatility},
+    postgres::routines::{routine, SessionFunction, Volatility},
     SqlType,
 };
 use std::sync::Arc;
+
+/// The analyzed query determines the required execution environment.
+/// Optimization may remove a call but cannot relax that requirement.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScalarMode {
+    Immutable,
+    Statement,
+}
+
+impl ScalarMode {
+    pub(super) fn prepare(
+        self, root: &Arc<PhysicalExpr>, types: &[Option<SqlType>],
+        memo_slots: usize, sources: &[usize],
+    ) -> Option<PreparedExpression> {
+        match self {
+            Self::Immutable => prepare_scalar(root, types, memo_slots, sources),
+            Self::Statement => {
+                if !root.all_nodes(&statement_node) {
+                    return None;
+                }
+                PreparedExpression::prepare_projection(root, types, memo_slots, sources)
+            }
+        }
+    }
+}
+
+// A stored scalar still dispatches through the normal SQL function services.
+// Table access, record layouts, polymorphism and SRFs keep their full plan.
+fn statement_node(node: &PhysicalExpr) -> bool {
+    match node.kind() {
+        Kind::SessionCall { function: SessionFunction::Stored(call), fields, .. } =>
+            fields.is_empty() && !call.returns_set && !node.returns_set()
+                && call.types == Default::default() && node.result_type().builtin().is_some(),
+        _ => immutable(node),
+    }
+}
 
 pub(crate) fn prepare_scalar(
     root: &Arc<PhysicalExpr>,

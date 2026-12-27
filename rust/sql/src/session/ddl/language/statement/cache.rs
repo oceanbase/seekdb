@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Immutable SQL plans belong to the session at top level and to the
-//! current statement in nested routines. Both use the same validity checks.
+//! Only top-level built-ins can outlive a statement. Nested plans and
+//! expressions with stored calls share a statement-local plan set.
 
 use super::{Invocation, Oid, RefCell, Resolution, Row, ScalarPlan, ScalarValue, SqlType};
 use std::{cell::RefMut, collections::VecDeque, sync::Arc};
@@ -138,6 +138,31 @@ impl Invocation<'_, '_> {
         }))
     }
 
+    pub(super) fn statement_scope<'a>(&'a self, scope: Scope<'a>) -> Option<Scope<'a>> {
+        Some(Scope { plans: self.statement_plans()?, capture: None, ..scope })
+    }
+
+    pub(super) fn rebind_expression(
+        &self, scope: Scope<'_>, sql: &[u8], locals: &mut dyn sql_spi::Parameters,
+    ) -> error::Result<Option<(Arc<ScalarPlan>, Row)>> {
+        if let Some(bound) = scope.rebind(sql, locals)? {
+            return Ok(Some(bound));
+        }
+        // Nested calls already searched the statement. A top-level miss
+        // must not allocate a second plan set just to look for a stored call.
+        if self.session.routine_stack.is_top_level() {
+            if let Some(plans) = self.session.statement.as_ref().and_then(|s| s.scalar_plans.get()) {
+                return Scope { plans, capture: None, ..scope }.rebind(sql, locals);
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn can_reuse_expression(&self) -> bool {
+        self.routine.is_some() && self.run.settings.borrow().is_none()
+            && self.session.temporary.get().is_none() && self.session.worker.is_none()
+    }
+
     // Never retain a private catalog view or a binding from a changed role.
     pub(super) fn plan_cache<'a>(
         &'a self,
@@ -145,14 +170,10 @@ impl Invocation<'_, '_> {
         settings: &'a variables::SessionSettings,
     ) -> Option<Scope<'a>> {
         let (routine, role) = self.routine?;
-        if self.expression_epoch.get() != 0
-            || role.0 != settings.current_role()
-            || self.run.settings.borrow().is_some()
-            || self.session.temporary.get().is_some()
-            || self.session.worker.is_some()
-        {
+        if role.0 != settings.current_role() || !self.can_reuse_expression() {
             return None;
         }
+        let generation = snapshot.catalog_generation()?;
         Some(Scope {
             capture: None,
             plans: if self.session.routine_stack.is_top_level() {
@@ -161,7 +182,7 @@ impl Invocation<'_, '_> {
                 self.statement_plans()?
             },
             settings,
-            generation: snapshot.catalog_generation()?,
+            generation,
             routine,
             role,
         })
@@ -194,7 +215,7 @@ impl Scope<'_> {
         Some(set)
     }
 
-    pub(super) fn rebind(
+    fn rebind(
         &self, sql: &[u8], locals: &mut dyn sql_spi::Parameters,
     ) -> error::Result<Option<(Arc<ScalarPlan>, Row)>> {
         // Release the cache borrow before callbacks into the language.
@@ -264,7 +285,7 @@ impl PlanSet {
             .map(|s| size_of::<String>() + s.capacity()).sum::<usize>();
         let bytes = size_of::<SavedScalar>() + size_of::<ScalarPlan>() + sql.len() + names
             + resolution.lookups.capacity() * size_of::<Option<usize>>()
-            + plan.expression.retained_bytes() + plan.ids.capacity() * size_of::<usize>()
+            + plan.retained_bytes()
             + plan.columns.iter().map(|(name, _)| size_of::<sql_spi::Column>() + name.capacity()).sum::<usize>()
             + parameters.capacity() * size_of::<Option<SqlType>>();
         if let Some(charge) = self.reserve(&scope.plans.memory, bytes) {
@@ -293,7 +314,7 @@ impl Scope<'_> {
     // Capture only the entry actually used for this binding. A previous
     // invocation with the same routine and SQL need not have opted in.
     fn capture(&self, entry: &Arc<SavedScalar>) {
-        if let Some(slot) = self.capture {
+        if let Some(slot) = self.capture.filter(|_| entry.plan.scope.is_none()) {
             slot.get_or_init(|| CapturedProjection {
                 scalar: Arc::downgrade(entry),
                 settings: self.settings.plan_settings(),

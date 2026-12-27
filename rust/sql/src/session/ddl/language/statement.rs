@@ -17,6 +17,8 @@
 //! loop bodies. Only OPEN transfers ownership to the session's portal table.
 mod cache;
 mod read;
+mod scalar;
+use scalar::ScalarPlan;
 pub(super) use read::SavedRead;
 pub(in crate::session) use cache::ScalarPlans;
 pub(super) use cache::{BoundCasts, Projection};
@@ -92,14 +94,6 @@ fn shift_position(error: error::Error, prefix: usize) -> error::Error {
     })
 }
 
-/// Immutable, row-independent SQL. No caller, snapshot or first parameter
-/// values may escape through this object.
-struct ScalarPlan {
-    expression: physical_expr::PreparedExpression,
-    ids: Vec<usize>,
-    columns: Vec<Column>,
-}
-
 // A variable may shadow a column or another variable at the same SQL text.
 // Capture the decisions made by the parser, including unresolved names.
 #[derive(Clone, Default, PartialEq)]
@@ -129,92 +123,6 @@ impl Resolution {
             PreferColumn => PreferColumn,
             PreferParameter => PreferParameter,
         }
-    }
-}
-
-// Only the immutable SQL plan can be shared by different invocations.
-struct ScalarExecution<'a, 'call> {
-    calls: &'a functions::Calls<'call>,
-    context: &'a physical_expr::EvalContext<'call>,
-    plan: Arc<ScalarPlan>,
-    initial: Row,
-    generation: &'a std::cell::Cell<u64>,
-    epoch: u64,
-}
-
-impl<'a, 'call> ScalarExecution<'a, 'call> {
-    fn bind(host: &'a Invocation<'call, '_>, plan: Arc<ScalarPlan>, initial: Row) -> Self {
-        Self {
-            calls: host.scalar_calls(),
-            context: host.scalar_context(),
-            plan,
-            initial,
-            generation: &host.expression_epoch,
-            epoch: host.expression_epoch.get(),
-        }
-    }
-
-    fn evaluate(&self, values: &[ScalarValue]) -> error::Result<ScalarValue> {
-        self.plan.expression.evaluate(values, self.context)
-            .map_err(|error| self.calls.execution_error(error.into()))
-    }
-}
-
-impl Plan for ScalarExecution<'_, '_> {
-    fn columns(&self) -> &[Column] {
-        &self.plan.columns
-    }
-
-    fn parameterized(&self) -> bool {
-        !self.initial.is_empty()
-    }
-
-    fn constant(&self) -> bool {
-        self.initial.is_empty()
-    }
-
-    fn expression_parameters(&self) -> Option<&[usize]> {
-        Some(&self.plan.ids)
-    }
-
-    fn try_evaluate_with<'a>(
-        &self,
-        fetch: &'a dyn Fn(usize) -> Option<&'a ScalarValue>,
-    ) -> error::Result<Option<ScalarValue>> {
-        if self.epoch != self.generation.get() {
-            return Ok(None);
-        }
-        self.plan.expression.evaluate_lazy(fetch, self.context)
-            .map(Some).map_err(|error| self.calls.execution_error(error.into()))
-    }
-
-    fn try_evaluate(&self, values: &[ScalarValue]) -> error::Result<Option<ScalarValue>> {
-        if self.epoch != self.generation.get() {
-            return Ok(None);
-        }
-        self.evaluate(values).map(Some)
-    }
-
-    fn read_scalar(&self) -> error::Result<ScalarValue> {
-        self.evaluate(&self.initial)
-    }
-
-    fn read(&self, demand: Demand) -> error::Result<Output> {
-        let value = self.read_scalar()?;
-        Ok(Output {
-            processed: 1,
-            first: (!matches!(demand, Demand::Discard)).then(|| vec![value]),
-        })
-    }
-
-    fn stream(&self, _: StreamMode, receive: &mut dyn FnMut(Row) -> error::Result<bool>) -> error::Result<()> {
-        receive(vec![self.evaluate(&self.initial)?])?;
-        Ok(())
-    }
-
-    fn open(self: Box<Self>, _: &str, _: &[u8], _: Option<bool>, _: bool) -> error::Result<u64> {
-        // OPEN requires Purpose::Cursor, whose preparation keeps the full query.
-        Err(sql_error::unsupported())
     }
 }
 
@@ -404,7 +312,11 @@ impl<'call> Invocation<'call, '_> {
         }
         let env = self.environment();
         let access = env.access()?;
-        let cache = self.plan_cache(&access.snapshot, env.settings());
+        let cache = if self.expression_epoch.get() == 0 {
+            self.plan_cache(&access.snapshot, env.settings())
+        } else {
+            None
+        };
         if let Some(saved) = cache.and_then(|scope| scope.cast(source, target)) {
             self.casts.bind(saved.clone());
             return evaluate(&saved.plan);
@@ -728,25 +640,24 @@ impl Statements for Invocation<'_, '_> {
                     scope.capture = Some(slot);
                 }
             }
-            if let Some((plan, initial)) = scope.rebind(input, *locals)? {
-                return Ok(Box::new(ScalarExecution::bind(self, plan, initial)));
+            if let Some((plan, initial)) = self.rebind_expression(*scope, input, *locals)? {
+                return Ok(plan.bind(self, initial, env, snapshot));
             }
         }
         let access = env.access_at(snapshot);
         let mut resolution = Resolution { names: Some(Vec::new()), ..Default::default() };
-        let (parsed, args, _, mut ids) = self
+        let (parsed, args, _, ids) = self
             .bind(&access, input, bind, false, false, cache.map(|_| &mut resolution))
             .map_err(context)?;
         let cache = cache.filter(|_| !resolution.expanded && resolution.names.is_some());
-        let mut constant = false;
-        let mut reusable = false;
+        let mut expression = spi::Expression::default();
         let mut locator = None;
         let purpose = match purpose {
             Purpose::Query => spi::Purpose::Query(None),
             Purpose::Cursor { positioned } => {
                 spi::Purpose::Cursor(positioned.then_some(&mut locator))
             }
-            Purpose::Expression => spi::Purpose::Expression { constant: &mut constant, reusable: &mut reusable },
+            Purpose::Expression => spi::Purpose::Expression(&mut expression),
             Purpose::ResultSet => spi::Purpose::ResultSet,
         };
         let command_kind = parsed.classify().map_err(context)?;
@@ -776,22 +687,23 @@ impl Statements for Invocation<'_, '_> {
             .into());
         };
         self.check_worker_read(&access, &plan)?;
-        let columns = columns(plan.columns()).map_err(context)?;
-        let Access {
-            bindings, snapshot, ..
-        } = access;
-        if reusable && bindings.borrow().is_empty() {
-            if let Some(expression) = plan.prepare_expression(&args.types, &ids) {
-                if ids.is_empty() {
-                    ids.extend(0..args.types.len());
-                }
-                let plan = Arc::new(ScalarPlan { expression, ids, columns });
-                if let Some(scope) = cache {
-                    scope.save(input, args.types, resolution, &plan);
-                }
-                return Ok(Box::new(ScalarExecution::bind(self, plan, args.values)));
+        if let Some(scalar) = ScalarPlan::prepare(
+            &plan, &access, &expression, &args.types, ids, cache.is_some(),
+        ).map_err(context)? {
+            let cache = if scalar.scope.is_some() {
+                cache.and_then(|c| self.statement_scope(c))
+            } else {
+                cache
+            };
+            let plan = Arc::new(scalar);
+            if let Some(cache) = cache {
+                cache.save(input, args.types, resolution, &plan);
             }
+            let snapshot = access.snapshot;
+            return Ok(plan.bind(self, args.values, env, snapshot));
         }
+        let columns = columns(plan.columns()).map_err(context)?;
+        let Access { bindings, snapshot, .. } = access;
         Ok(Box::new(Prepared {
             prefix,
             host: self,
@@ -802,7 +714,7 @@ impl Statements for Invocation<'_, '_> {
             plan,
             columns,
             args,
-            constant,
+            constant: expression.constant,
         }))
     }
 

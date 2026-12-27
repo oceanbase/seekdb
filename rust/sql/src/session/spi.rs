@@ -120,11 +120,17 @@ pub(super) fn prepare_select(
     super::compile_read(access, query, mode)
 }
 
+#[derive(Default)]
+pub(super) struct Expression {
+    pub constant: bool,
+    pub scalar: Option<crate::select::ScalarMode>,
+}
+
 pub(super) enum Purpose<'a> {
     Query(Option<&'a mut bool>),
     ResultSet,
     Cursor(Option<&'a mut Option<catalog::RelationVersion>>),
-    Expression { constant: &'a mut bool, reusable: &'a mut bool },
+    Expression(&'a mut Expression),
 }
 
 /// A cursor may need an extra physical locator column. Expression callers
@@ -192,21 +198,19 @@ pub(super) fn prepare(
                 && !item.expression.contains_window() && !item.expression.contains_aggregate())
             && query.filter.iter().all(query::Predicate::is_immutable)
             && query.called_functions().iter().all(|oid| *oid < catalog::Oid::FIRST_USER);
-    } else if let Purpose::Expression { constant, reusable } = purpose {
+    } else if let Purpose::Expression(expression) = purpose {
+        use crate::select::ScalarMode;
         // Check before optimization can fold a subquery or prune a relation.
-        let immutable = analyzed.query.relations.is_empty()
-            && analyzed.query.subqueries.is_empty()
-            && analyzed
-                .query
-                .projection
-                .iter()
-                .all(|target| !target.expression.exceeds_volatility(Volatility::Immutable));
-        *constant = immutable && matches!(mode, Parameters::Simple);
+        let query = &analyzed.query;
+        let standalone = query.relations.is_empty() && query.subqueries.is_empty();
+        let immutable = standalone && query.projection.iter()
+            .all(|target| !target.expression.exceeds_volatility(Volatility::Immutable));
+        expression.constant = immutable && matches!(mode, Parameters::Simple);
         // Only a plain, single-target SELECT can use the scalar executor.
         // A simplified physical plan cannot prove that the original query
         // did not have its own execution or visibility requirements.
-        let query = &analyzed.query;
-        *reusable = immutable
+        let simple = standalone
+            && query.warnings.is_empty()
             && query.projection.len() == 1
             && query.filter.is_empty()
             && query.grouping.is_none()
@@ -223,6 +227,13 @@ pub(super) fn prepare(
             && !query.projection[0].expression.contains_window()
             && !query.projection[0].expression.contains_aggregate()
             && !query.projection[0].expression.contains_set_returning_call();
+        if simple {
+            expression.scalar = if query.called_functions().iter().any(|oid| *oid >= catalog::Oid::FIRST_USER) {
+                Some(ScalarMode::Statement)
+            } else {
+                immutable.then_some(ScalarMode::Immutable)
+            };
+        }
     }
     let plan = analyzed.plan(resolver).map_err(|err| parsed.locate(err))?;
     Ok(Some(plan))

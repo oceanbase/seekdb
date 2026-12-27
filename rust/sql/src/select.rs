@@ -13,7 +13,7 @@
 // limitations under the License.
 
 mod scalar;
-pub(crate) use scalar::prepare_scalar;
+pub(crate) use scalar::{prepare_scalar, ScalarMode};
 mod query_catalog;
 use query_catalog::QueryCatalog;
 use optimizer::physical_planner::join;
@@ -269,7 +269,7 @@ impl<T, I> CompiledQuery<T, I> {
     /// Only a projection over exactly one empty input row can be reduced to
     /// scalar evaluation without losing filters, locks or statement options.
     pub(crate) fn prepare_expression(
-        &self, types: &[Option<SqlType>], sources: &[usize],
+        &self, mode: ScalarMode, types: &[Option<SqlType>], sources: &[usize],
     ) -> Option<physical_expr::PreparedExpression> {
         if self.locks_rows || self.expanded || self.retained_ctes.is_some() || self.timeout_hint_us.is_some() {
             return None;
@@ -283,13 +283,13 @@ impl<T, I> CompiledQuery<T, I> {
         match items.as_slice() {
             [physical_plan::ProjectionItem::Compute { expr, result_type }]
                 if expr.result_type() == result_type =>
-                    prepare_scalar(expr, types, *memo_slots, sources),
+                    mode.prepare(expr, types, *memo_slots, sources),
             [physical_plan::ProjectionItem::Constant(value)] if types.is_empty() => {
                 let [column] = self.columns.as_slice() else { return None };
                 let expr = physical_expr::PhysicalExpr::constant(
                     value.clone(), column.descriptor.sql_type.clone(),
                 );
-                prepare_scalar(&expr, types, 0, sources)
+                mode.prepare(&expr, types, 0, sources)
             }
             _ => None,
         }
