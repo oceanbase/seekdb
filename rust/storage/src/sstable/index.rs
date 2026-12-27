@@ -179,13 +179,14 @@ fn decode(data: &[u8], mut visit: impl FnMut(&[u8], BlockObjectRef, u64, u64) ->
         return Err(INVALID.into());
     }
     for i in 0..index.row_count() {
-        let key = index.cell(i, 0)?.bytes()?;
+        let [key, index, generation, length, high, single] = index.cells(i)?;
+        let key = key.bytes()?;
         if key.is_empty() {
             return Err(INVALID.into());
         }
-        let first = BlockId::new(index.cell(i, 1)?.as_u64()?, index.cell(i, 2)?.as_u64()?)?;
-        let length = NonZeroU64::new(index.cell(i, 3)?.as_u64()?).ok_or(INVALID)?;
-        visit(key, BlockObjectRef { first, length }, index.cell(i, 4)?.as_u64()?, index.cell(i, 5)?.as_u64()?)?;
+        let first = BlockId::new(index.as_u64()?, generation.as_u64()?)?;
+        let length = NonZeroU64::new(length.as_u64()?).ok_or(INVALID)?;
+        visit(key, BlockObjectRef { first, length }, high.as_u64()?, single.as_u64()?)?;
     }
     Ok(())
 }
@@ -258,6 +259,7 @@ impl Leaf {
 
     fn load(&self, first: usize) -> Result<Page<(BlockObjectRef, u64)>> {
         let mut builder = PageBuilder::default();
+        builder.entries.try_reserve_exact(self.through - first).map_err(BlockError::Memory)?;
         let mut bytes = self.disk.reference().length.get();
         let mut high = self.disk.physical_end();
         decode(&read_object(&self.disk)?, |key, r, end, single_through| {
@@ -516,8 +518,9 @@ impl Index {
             return Err(INVALID.into());
         }
         for i in 0..root.row_count() {
-            let key = root.cell(i, 0)?.bytes()?;
-            let num = |c| root.cell(i, c)?.as_u64();
+            let cells = root.cells::<8>(i)?;
+            let key = cells[0].bytes()?;
+            let num = |c: usize| cells[c].as_u64();
             let first = BlockId::new(num(1)?, num(2)?)?;
             let length = NonZeroU64::new(num(3)?).ok_or(INVALID)?;
             let r = BlockObjectRef { first, length };

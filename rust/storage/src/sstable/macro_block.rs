@@ -218,8 +218,9 @@ pub(crate) fn directory<'a>(
     let mut prior_key: &[u8] = &[];
     let mut end = 0;
     for row in 0..index.row_count() {
-        let key = key_cell(&index, row)?;
-        let extent = span(&index, row)?;
+        let [key, start, length, checksum, filter] = index.cells(row)?;
+        let key = checked_key(key)?;
+        let extent = span(start, length, checksum)?;
         let next = extent
             .offset
             .checked_add(extent.length)
@@ -229,7 +230,7 @@ pub(crate) fn directory<'a>(
         }
         prior_key = key;
         end = next;
-        visit(key, extent, index.cell(row, 4)?.bytes()?);
+        visit(key, extent, filter.bytes()?);
     }
     if end as usize != offset {
         return Err(Error::InvalidData);
@@ -279,7 +280,8 @@ impl<'a> Block<'a> {
     }
 
     pub(crate) fn child_range(&self, index: usize) -> Result<(usize, usize)> {
-        let extent = span(&self.index, index)?;
+        let row = self.index.row(index)?;
+        let extent = span(row.cell(1)?, row.cell(2)?, row.cell(3)?)?;
         Ok((extent.offset as usize, (extent.offset + extent.length) as usize))
     }
 
@@ -338,24 +340,26 @@ impl<'a> Block<'a> {
 }
 
 fn key_cell<'a>(block: &FlatBlock<'a>, row: usize) -> Result<&'a [u8]> {
-    match block.cell(row, 0)? {
+    checked_key(block.cell(row, 0)?)
+}
+
+fn checked_key(cell: Cell<'_>) -> Result<&[u8]> {
+    match cell {
         Cell::Bytes(key) if !key.is_empty() => Ok(key),
         _ => Err(Error::InvalidData),
     }
 }
 
-fn span(index: &FlatBlock<'_>, row: usize) -> Result<VerifiedSpan> {
-    let field = |column| {
-        u32::try_from(index.cell(row, column)?.as_u64()?).map_err(|_| Error::InvalidData)
-    };
-    let length = field(2)?;
+fn span(offset: Cell<'_>, length: Cell<'_>, checksum: Cell<'_>) -> Result<VerifiedSpan> {
+    let field = |cell: Cell<'_>| u32::try_from(cell.as_u64()?).map_err(|_| Error::InvalidData);
+    let length = field(length)?;
     if length == 0 {
         return Err(Error::InvalidData);
     }
     Ok(VerifiedSpan {
-        offset: field(1)?,
+        offset: field(offset)?,
         length,
-        checksum: field(3)?,
+        checksum: field(checksum)?,
     })
 }
 

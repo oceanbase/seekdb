@@ -240,6 +240,14 @@ impl<'a> FlatBlock<'a> {
         }
     }
 
+    // A fixed-width projection opens each row and column cluster only once.
+    pub(in crate::sstable) fn cells<const N: usize>(&self, row: usize) -> Result<[Cell<'a>; N]> {
+        let mut cells = [Cell::Nop; N];
+        let mut dest = cells.iter_mut();
+        self.row(row)?.project_cells(0..N, |cell| *dest.next().unwrap() = cell)?;
+        Ok(cells)
+    }
+
     pub fn row_info(&self, row: usize) -> Result<FlatRowInfo> {
         if self.layout_validated {
             let header = self.row_bytes::<false>(row)?
