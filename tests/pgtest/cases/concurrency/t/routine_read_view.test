@@ -1,0 +1,51 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE live_value (id int PRIMARY KEY, n int);
+INSERT INTO live_value VALUES (1, 1);
+--delimiter //
+CREATE FUNCTION read_live_value() RETURNS int LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  RETURN (SELECT n FROM live_value WHERE id = 1);
+END $$//
+CREATE FUNCTION observe_live_values() RETURNS int LANGUAGE plpgsql AS $$
+DECLARE digits int := 0;
+BEGIN
+  FOR i IN 1..4 LOOP
+    IF i = 3 THEN PERFORM pg_advisory_xact_lock(73041); END IF;
+    digits := digits * 10 + read_live_value();
+  END LOOP;
+  RETURN digits;
+END $$//
+--delimiter ;
+-- Change only the data after the same scalar call has run twice.
+BEGIN;
+SELECT pg_try_advisory_xact_lock(73041) AS held;
+--switch waiter
+BEGIN ISOLATION LEVEL READ COMMITTED;
+--send
+SELECT observe_live_values() AS read_committed;
+--source include/wait_for_ddl_lock.inc
+UPDATE live_value SET n = 2;
+COMMIT;
+--switch waiter
+--reap
+COMMIT;
+--switch default
+BEGIN;
+SELECT pg_try_advisory_xact_lock(73041) AS held;
+--switch waiter
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+--send
+SELECT observe_live_values() AS repeatable_read;
+--source include/wait_for_ddl_lock.inc
+UPDATE live_value SET n = 3;
+COMMIT;
+--switch waiter
+--reap
+COMMIT;
+SELECT read_live_value() AS next_transaction;
+--switch default
+--disconnect waiter
+--disconnect observer
+DROP FUNCTION observe_live_values(), read_live_value();
+DROP TABLE live_value;
