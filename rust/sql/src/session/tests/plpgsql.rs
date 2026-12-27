@@ -443,6 +443,41 @@ END $$",
 }
 
 #[test]
+fn repeated_nested_calls_release_memory_after_a_late_error_and_success() {
+    const LIMIT: usize = 8 * 1024;
+    with_session(|session| {
+        query(
+            session,
+            "CREATE FUNCTION divide_by(d int) RETURNS int LANGUAGE plpgsql AS $$
+             BEGIN RETURN 12 / d; END $$",
+        )
+        .unwrap();
+        query(
+            session,
+            "CREATE FUNCTION add_parts(n int) RETURNS int LANGUAGE plpgsql AS $$
+             DECLARE s int := 0;
+             BEGIN
+               FOR i IN 1..3 LOOP s := s + divide_by(n - i); END LOOP;
+               RETURN s;
+             END $$",
+        )
+        .unwrap();
+        session.memory = executor::MemoryBudget::new(LIMIT, None);
+        // The same expression succeeds twice before its argument reaches zero.
+        assert_eq!(
+            failure(session, "SELECT add_parts(3)").state,
+            SqlState::DIVISION_BY_ZERO
+        );
+        session.memory.reserve().grow(LIMIT).unwrap();
+        assert_eq!(
+            query(session, "SELECT add_parts(4)").unwrap(),
+            [vec![ScalarValue::bigint(22)]]
+        );
+        session.memory.reserve().grow(LIMIT).unwrap();
+    });
+}
+
+#[test]
 fn nested_expressions_release_statement_memory_on_success_and_error() {
     const LIMIT: usize = 8 * 1024;
     with_session(|session| {
