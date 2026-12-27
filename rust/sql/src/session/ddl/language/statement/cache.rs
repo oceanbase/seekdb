@@ -138,24 +138,40 @@ impl Invocation<'_, '_> {
         }))
     }
 
-    pub(super) fn statement_scope<'a>(&'a self, scope: Scope<'a>) -> Option<Scope<'a>> {
-        Some(Scope { plans: self.statement_plans()?, capture: None, ..scope })
+    pub(super) fn save_expression(
+        &self, scope: Scope<'_>, sql: &[u8], parameters: Vec<Option<SqlType>>,
+        resolution: Resolution, plan: &Arc<ScalarPlan>,
+    ) {
+        // A stored call may only enter the statement, even at top level.
+        let target = if plan.scope.is_some() {
+            let Some(plans) = self.statement_plans() else { return };
+            Scope { plans, capture: None, ..scope }
+        } else {
+            scope
+        };
+        let Some(mut set) = target.writable() else { return };
+        set.save(&target, sql, parameters, resolution, plan);
     }
 
     pub(super) fn rebind_expression(
         &self, scope: Scope<'_>, sql: &[u8], locals: &mut dyn sql_spi::Parameters,
     ) -> error::Result<Option<(Arc<ScalarPlan>, Row)>> {
-        if let Some(bound) = scope.rebind(sql, locals)? {
-            return Ok(Some(bound));
-        }
-        // Nested calls already searched the statement. A top-level miss
-        // must not allocate a second plan set just to look for a stored call.
-        if self.session.routine_stack.is_top_level() {
-            if let Some(plans) = self.session.statement.as_ref().and_then(|s| s.scalar_plans.get()) {
-                return Scope { plans, capture: None, ..scope }.rebind(sql, locals);
+        // A nested call already uses the statement. Only a top-level miss
+        // can require a second lookup. Never allocate a plan set for a miss.
+        let saved = scope.find(sql).or_else(|| {
+            if !self.session.routine_stack.is_top_level() {
+                return None;
             }
-        }
-        Ok(None)
+            let plans = self.session.statement.as_ref()?.scalar_plans.get()?;
+            Scope { plans, capture: None, ..scope }.find(sql)
+        });
+        // Release all cache borrows before callbacks. If names or parameter
+        // types changed, plan again instead of asking for the same input twice.
+        let Some((found, saved)) = saved else { return Ok(None) };
+        Ok(saved.rebind(locals)?.map(|row| {
+            found.capture(&saved);
+            (saved.plan.clone(), row)
+        }))
     }
 
     pub(super) fn can_reuse_expression(&self) -> bool {
@@ -215,32 +231,15 @@ impl Scope<'_> {
         Some(set)
     }
 
-    fn rebind(
-        &self, sql: &[u8], locals: &mut dyn sql_spi::Parameters,
-    ) -> error::Result<Option<(Arc<ScalarPlan>, Row)>> {
-        // Release the cache borrow before callbacks into the language.
-        let saved = self.lookup(|set| {
+    fn find(self, sql: &[u8]) -> Option<(Self, Arc<SavedScalar>)> {
+        self.lookup(|set| {
             set.entries.iter().rev().find_map(|entry| match entry {
                 Entry::Scalar(p) if p.routine == (self.routine, self.role) && &*p.source == sql => {
-                    Some(p.clone())
+                    Some((self, p.clone()))
                 }
                 _ => None,
             })
-        });
-        let Some(saved) = saved else { return Ok(None) };
-        Ok(saved.rebind(locals)?.map(|row| {
-            self.capture(&saved);
-            (saved.plan.clone(), row)
-        }))
-    }
-
-    pub(super) fn save(
-        &self, sql: &[u8], parameters: Vec<Option<SqlType>>,
-        resolution: Resolution, plan: &Arc<ScalarPlan>,
-    ) {
-        if let Some(mut set) = self.writable() {
-            set.save(self, sql, parameters, resolution, plan);
-        }
+        })
     }
 
     pub(super) fn cast(&self, source: Oid, target: Oid) -> Option<Arc<SavedCast>> {

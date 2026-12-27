@@ -690,14 +690,9 @@ impl Statements for Invocation<'_, '_> {
         if let Some(scalar) = ScalarPlan::prepare(
             &plan, &access, &expression, &args.types, ids, cache.is_some(),
         ).map_err(context)? {
-            let cache = if scalar.scope.is_some() {
-                cache.and_then(|c| self.statement_scope(c))
-            } else {
-                cache
-            };
             let plan = Arc::new(scalar);
             if let Some(cache) = cache {
-                cache.save(input, args.types, resolution, &plan);
+                self.save_expression(cache, input, args.types, resolution, &plan);
             }
             let snapshot = access.snapshot;
             return Ok(plan.bind(self, args.values, env, snapshot));

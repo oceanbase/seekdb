@@ -34,43 +34,27 @@ pub(crate) enum ScalarMode {
 }
 
 impl ScalarMode {
-    pub(super) fn prepare(
+    pub(crate) fn prepare(
         self, root: &Arc<PhysicalExpr>, types: &[Option<SqlType>],
         memo_slots: usize, sources: &[usize],
     ) -> Option<PreparedExpression> {
-        match self {
-            Self::Immutable => prepare_scalar(root, types, memo_slots, sources),
-            Self::Statement => {
-                if !root.all_nodes(&statement_node) {
-                    return None;
-                }
-                PreparedExpression::prepare_projection(root, types, memo_slots, sources)
-            }
+        if !root.all_nodes(&|node| self.accepts(node)) {
+            return None;
+        }
+        PreparedExpression::prepare_projection(root, types, memo_slots, sources)
+    }
+
+    // A stored scalar still dispatches through the normal SQL function services.
+    // Record layouts, polymorphism and set-returning calls keep their full plan.
+    fn accepts(self, node: &PhysicalExpr) -> bool {
+        match node.kind() {
+            Kind::SessionCall { function: SessionFunction::Stored(call), fields, .. } =>
+                self == Self::Statement && fields.is_empty() && !call.returns_set
+                    && !node.returns_set() && call.types == Default::default()
+                    && node.result_type().builtin().is_some(),
+            _ => immutable(node),
         }
     }
-}
-
-// A stored scalar still dispatches through the normal SQL function services.
-// Table access, record layouts, polymorphism and SRFs keep their full plan.
-fn statement_node(node: &PhysicalExpr) -> bool {
-    match node.kind() {
-        Kind::SessionCall { function: SessionFunction::Stored(call), fields, .. } =>
-            fields.is_empty() && !call.returns_set && !node.returns_set()
-                && call.types == Default::default() && node.result_type().builtin().is_some(),
-        _ => immutable(node),
-    }
-}
-
-pub(crate) fn prepare_scalar(
-    root: &Arc<PhysicalExpr>,
-    types: &[Option<SqlType>],
-    memo_slots: usize,
-    sources: &[usize],
-) -> Option<PreparedExpression> {
-    if !root.all_nodes(&immutable) {
-        return None;
-    }
-    PreparedExpression::prepare_projection(root, types, memo_slots, sources)
 }
 
 // A comparison can hide a procedure and an implicit cast. Admit
@@ -235,7 +219,7 @@ mod tests {
             ty,
         )
         .unwrap();
-        assert!(prepare_scalar(&choice, &[], 0, &[]).is_none());
+        assert!(ScalarMode::Immutable.prepare(&choice, &[], 0, &[]).is_none());
         let members = vec![literal.clone()];
         let index = IntegerMembership::prepare(Oid(99_999), &members).unwrap();
         let membership = PhysicalExpr::try_new(
@@ -249,6 +233,6 @@ mod tests {
             Oid::BOOL.sql_type(),
         )
         .unwrap();
-        assert!(prepare_scalar(&membership, &[], 0, &[]).is_none());
+        assert!(ScalarMode::Immutable.prepare(&membership, &[], 0, &[]).is_none());
     }
 }

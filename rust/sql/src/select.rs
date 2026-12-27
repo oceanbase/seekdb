@@ -13,7 +13,7 @@
 // limitations under the License.
 
 mod scalar;
-pub(crate) use scalar::{prepare_scalar, ScalarMode};
+pub(crate) use scalar::ScalarMode;
 mod query_catalog;
 use query_catalog::QueryCatalog;
 use optimizer::physical_planner::join;

@@ -28,10 +28,16 @@ pub(super) struct ScalarPlan {
 
 impl ScalarPlan {
     pub(super) fn prepare(
-        query: &ReadPlan, access: &Access<'_>, info: &spi::Expression,
-        types: &[Option<SqlType>], mut ids: Vec<usize>, allow_calls: bool,
+        query: &ReadPlan,
+        access: &Access<'_>,
+        info: &spi::Expression,
+        types: &[Option<SqlType>],
+        mut ids: Vec<usize>,
+        allow_calls: bool,
     ) -> error::Result<Option<Self>> {
-        let Some(mode) = info.scalar else { return Ok(None) };
+        let Some(mode) = info.scalar else {
+            return Ok(None);
+        };
         if !access.bindings.borrow().is_empty() || (mode == ScalarMode::Statement && !allow_calls) {
             return Ok(None);
         }
@@ -41,7 +47,9 @@ impl ScalarPlan {
         let scope = match mode {
             ScalarMode::Immutable => None,
             ScalarMode::Statement => {
-                let Some(scope) = ReadScope::capture(access, None)? else { return Ok(None) };
+                let Some(scope) = ReadScope::capture(access, None)? else {
+                    return Ok(None);
+                };
                 Some(Arc::new(scope))
             }
         };
@@ -49,26 +57,40 @@ impl ScalarPlan {
             ids.extend(0..types.len());
         }
         Ok(Some(Self {
-            expression, ids, columns: columns(query.columns())?, scope, constant: info.constant,
+            expression,
+            ids,
+            columns: columns(query.columns())?,
+            scope,
+            constant: info.constant,
         }))
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
-        self.expression.retained_bytes() + self.ids.capacity() * size_of::<usize>()
+        self.expression.retained_bytes()
+            + self.ids.capacity() * size_of::<usize>()
             + self.scope.as_deref().map_or(0, size_of_val)
     }
 
     // Select services once per binding. Both kinds run the same prepared
     // SQL program, with different lifetimes for their execution context.
     pub(super) fn bind<'a>(
-        self: Arc<Self>, host: &'a Invocation<'_, '_>, initial: Row,
-        env: Environment<'a>, snapshot: engine::Snapshot,
+        self: Arc<Self>,
+        host: &'a Invocation<'_, '_>,
+        initial: Row,
+        env: Environment<'a>,
+        snapshot: engine::Snapshot,
     ) -> Box<dyn Plan + 'a> {
         if let Some(scope) = &self.scope {
             let services = Statement {
-                host, scope: scope.clone(), first: Cell::new(Some((env, snapshot))),
+                host,
+                scope: scope.clone(),
+                first: Cell::new(Some((env, snapshot))),
             };
-            Box::new(ScalarExecution { plan: self, initial, services })
+            Box::new(ScalarExecution {
+                plan: self,
+                initial,
+                services,
+            })
         } else {
             let services = Immutable {
                 calls: host.scalar_calls(),
@@ -76,7 +98,11 @@ impl ScalarPlan {
                 generation: &host.expression_epoch,
                 epoch: host.expression_epoch.get(),
             };
-            Box::new(ScalarExecution { plan: self, initial, services })
+            Box::new(ScalarExecution {
+                plan: self,
+                initial,
+                services,
+            })
         }
     }
 }
@@ -94,7 +120,8 @@ enum Evaluation {
 
 trait Services {
     fn evaluate(
-        &self, evaluation: Evaluation,
+        &self,
+        evaluation: Evaluation,
         run: impl FnOnce(&physical_expr::EvalContext<'_>) -> Result<ScalarValue, physical_expr::Error>,
     ) -> error::Result<Option<ScalarValue>>;
 }
@@ -108,13 +135,16 @@ struct Immutable<'a, 'call> {
 
 impl Services for Immutable<'_, '_> {
     fn evaluate(
-        &self, evaluation: Evaluation,
+        &self,
+        evaluation: Evaluation,
         run: impl FnOnce(&physical_expr::EvalContext<'_>) -> Result<ScalarValue, physical_expr::Error>,
     ) -> error::Result<Option<ScalarValue>> {
         if matches!(evaluation, Evaluation::Repeat) && self.epoch != self.generation.get() {
             return Ok(None);
         }
-        run(self.context).map(Some).map_err(|e| self.calls.execution_error(e.into()))
+        run(self.context)
+            .map(Some)
+            .map_err(|e| self.calls.execution_error(e.into()))
     }
 }
 
@@ -126,7 +156,8 @@ struct Statement<'a, 'call, 'tx> {
 
 impl Services for Statement<'_, '_, '_> {
     fn evaluate(
-        &self, evaluation: Evaluation,
+        &self,
+        evaluation: Evaluation,
         run: impl FnOnce(&physical_expr::EvalContext<'_>) -> Result<ScalarValue, physical_expr::Error>,
     ) -> error::Result<Option<ScalarValue>> {
         let host = self.host;
@@ -148,7 +179,12 @@ impl Services for Statement<'_, '_, '_> {
             return Ok(None);
         }
         host.invalidate_expressions();
-        let spi = spi::Spi::new(host.session, &access, host.run, host.pending.borrow().is_some());
+        let spi = spi::Spi::new(
+            host.session,
+            &access,
+            host.run,
+            host.pending.borrow().is_some(),
+        );
         let control = host.run.control;
         let value = spi.evaluate(|eval| {
             let execution = control.execution();
@@ -184,15 +220,22 @@ impl<S: Services> Plan for ScalarExecution<S> {
         &self,
         fetch: &'a dyn Fn(usize) -> Option<&'a ScalarValue>,
     ) -> error::Result<Option<ScalarValue>> {
-        self.services.evaluate(Evaluation::Repeat, |ctx| self.plan.expression.evaluate_lazy(fetch, ctx))
+        self.services.evaluate(Evaluation::Repeat, |ctx| {
+            self.plan.expression.evaluate_lazy(fetch, ctx)
+        })
     }
 
     fn try_evaluate(&self, values: &[ScalarValue]) -> error::Result<Option<ScalarValue>> {
-        self.services.evaluate(Evaluation::Repeat, |ctx| self.plan.expression.evaluate(values, ctx))
+        self.services.evaluate(Evaluation::Repeat, |ctx| {
+            self.plan.expression.evaluate(values, ctx)
+        })
     }
 
     fn read_scalar(&self) -> error::Result<ScalarValue> {
-        self.services.evaluate(Evaluation::First, |ctx| self.plan.expression.evaluate(&self.initial, ctx))?
+        self.services
+            .evaluate(Evaluation::First, |ctx| {
+                self.plan.expression.evaluate(&self.initial, ctx)
+            })?
             .ok_or_else(sql_error::invalid_row)
     }
 
@@ -204,7 +247,11 @@ impl<S: Services> Plan for ScalarExecution<S> {
         })
     }
 
-    fn stream(&self, _: StreamMode, receive: &mut dyn FnMut(Row) -> error::Result<bool>) -> error::Result<()> {
+    fn stream(
+        &self,
+        _: StreamMode,
+        receive: &mut dyn FnMut(Row) -> error::Result<bool>,
+    ) -> error::Result<()> {
         receive(vec![self.read_scalar()?])?;
         Ok(())
     }

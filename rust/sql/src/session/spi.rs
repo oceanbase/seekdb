@@ -19,6 +19,7 @@ use super::{
     Parameters, ReadPlan, Session,
 };
 use crate::rows::{Access, DeferredChecks};
+use crate::select::ScalarMode;
 use executor::{ExecContext, QueryBatches};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::postgres::routines::Volatility;
@@ -123,7 +124,7 @@ pub(super) fn prepare_select(
 #[derive(Default)]
 pub(super) struct Expression {
     pub constant: bool,
-    pub scalar: Option<crate::select::ScalarMode>,
+    pub scalar: Option<ScalarMode>,
 }
 
 pub(super) enum Purpose<'a> {
@@ -199,7 +200,6 @@ pub(super) fn prepare(
             && query.filter.iter().all(query::Predicate::is_immutable)
             && query.called_functions().iter().all(|oid| *oid < catalog::Oid::FIRST_USER);
     } else if let Purpose::Expression(expression) = purpose {
-        use crate::select::ScalarMode;
         // Check before optimization can fold a subquery or prune a relation.
         let query = &analyzed.query;
         let standalone = query.relations.is_empty() && query.subqueries.is_empty();
@@ -261,7 +261,7 @@ pub(super) fn prepare_assignment(
     if !assigned.exceeds_volatility(Volatility::Immutable)
         && assigned.called_functions().iter().all(|oid| *oid < catalog::Oid::FIRST_USER)
     {
-        if let Some(plan) = crate::select::prepare_scalar(&program, &[Some(source.sql_type())], 0, &[]) {
+        if let Some(plan) = ScalarMode::Immutable.prepare(&program, &[Some(source.sql_type())], 0, &[]) {
             return Ok(Assignment::Scalar(plan));
         }
     }
