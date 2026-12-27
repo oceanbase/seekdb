@@ -69,7 +69,7 @@ use crate::{
     log::{self, Event},
     mvcc::{
         Dml, FrozenTabletRow, Mutation, OwnedScanRow, PointChange, PointReads,
-        Rows, ScanChange, ScanPage, ScanPageRow, ScanRange, TabletId,
+        ReservationPlan, Rows, ScanChange, ScanPage, ScanPageRow, ScanRange, TabletId,
         TabletRowsExport, VisibleVersion,
     },
     StorageEffect,
@@ -4547,6 +4547,7 @@ impl Engine {
         };
         let last_part = part.checked_add((records - 1) as u64).ok_or(Error::Exhausted)?;
         let dml_counts = DmlCounts::for_batch(mutations);
+        let mut plan = ReservationPlan::new(mutations);
         let write_pin;
         if can_buffer {
             self.check_append(self.wal.check_local_append_enabled())?;
@@ -4611,7 +4612,7 @@ impl Engine {
 
             let retained = mutations.iter().any(|row| matches!(row.dml(), Some(Dml::Update { .. } | Dml::UpdateColumns { .. })))
                 .then(|| Arc::clone(&state.rows.retained_bytes));
-            let chains = match state.rows.try_reserve_batch(tablet, mutations) {
+            let chains = match state.rows.try_reserve_batch(tablet, &mut plan) {
                 Ok(chains) => chains,
                 Err(index) => {
                     let can_split = state.rows.can_split(tablet);
@@ -4675,6 +4676,7 @@ impl Engine {
             drop(writer);
             drop(state);
 
+            drop(plan);
             let base = match mode { WriteMode::Insert(base) => Some(base), WriteMode::Write => None };
             let stage = guards.stage(&chains.frozen, first, mutations, view, read_version, base, affected_rows.is_some(), &visibility, retained.as_ref());
             drop(guards);

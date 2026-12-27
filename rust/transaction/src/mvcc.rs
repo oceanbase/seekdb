@@ -659,57 +659,74 @@ pub(crate) enum LockedChains<'a> {
     Many(Vec<(&'a [u8], MutexGuard<'a, Versions>)>),
 }
 
-impl<'a> BatchChains<'a> {
+// A retry keeps only information derived from the input and unused
+// allocations. Chains from an index lookup belong to one admission attempt.
+pub(crate) struct ReservationPlan<'a> {
+    mutations: &'a [Mutation<'a>],
+    keys: Vec<&'a [u8]>,
+    prepared: Vec<(Arc<[u8]>, VersionChain)>,
+}
+
+impl<'a> ReservationPlan<'a> {
+    pub(crate) fn new(mutations: &'a [Mutation<'a>]) -> Self {
+        Self { mutations, keys: Vec::new(), prepared: Vec::new() }
+    }
+
     fn reserve(
-        table: &Tablet<VersionChain>, mutations: &[Mutation<'a>],
-    ) -> memtable::Admission<VersionChain, (Self, WritePin<VersionChain>, usize)> {
-        let probe = !mutations.iter().any(|row| matches!(row.dml(), Some(Dml::Insert)));
-        if let [row] = mutations {
+        &mut self, table: &Tablet<VersionChain>,
+    ) -> memtable::Admission<VersionChain, (BatchChains<'a>, WritePin<VersionChain>, usize)> {
+        let probe = !self.mutations.iter().any(|row| matches!(row.dml(), Some(Dml::Insert)));
+        if let [row] = self.mutations {
             let key = row.key();
             if probe {
                 if let Some((chain, pin)) = table.try_pin_existing(|get| get(key)) {
-                    return Ok((Self::One(chain), pin, 0));
+                    return Ok((BatchChains::One(chain), pin, 0));
                 }
             }
             let (chain, inserted, pin) = table.try_reserve_one(key)?;
-            return Ok((Self::One(chain), pin, if inserted { resident_key_bytes(key) } else { 0 }));
+            return Ok((BatchChains::One(chain), pin, if inserted { resident_key_bytes(key) } else { 0 }));
         }
 
-        // Acquire each row latch once in key order. Staging still applies the
-        // mutations in input order, including repeated keys.
-        let mut keys: Vec<_> = mutations.iter().map(|row| row.key()).collect();
-        keys.sort_unstable();
-        keys.dedup();
+        // Latch distinct keys in order. Staging still follows input order.
+        let keys = &mut self.keys;
+        if keys.is_empty() {
+            keys.extend(self.mutations.iter().map(|row| row.key()));
+            keys.sort_unstable();
+            keys.dedup();
+        }
         let mut slots = Vec::with_capacity(keys.len());
         if probe {
             let hit = table.try_pin_existing(|get| {
-                for &key in &keys {
+                for &key in keys.iter() {
                     slots.push((key, get(key)?));
                 }
                 Some(())
             });
             if let Some(((), pin)) = hit {
-                return Ok((Self::Many(slots), pin, 0));
+                return Ok((BatchChains::Many(slots), pin, 0));
             }
             slots.clear();
         }
 
         // Prepare storage before taking the exclusive index latch. A concurrent
         // writer may have installed any of these keys since the shared probe.
-        let prepared: Vec<_> = keys.iter()
-            .map(|&key| (Arc::from(key), VersionChain::default())).collect();
+        if self.prepared.is_empty() {
+            self.prepared.extend(keys.iter().map(|&key| (Arc::from(key), VersionChain::default())));
+        }
         let mut key_bytes = 0;
         let (mut rows, pin) = table.try_begin_write()?;
-        for (&key, (owned, candidate)) in keys.iter().zip(prepared) {
+        for (&key, (owned, candidate)) in keys.iter().zip(self.prepared.drain(..)) {
             let (chain, inserted) = rows.reserve_prepared(owned, candidate);
             if inserted {
                 key_bytes += resident_key_bytes(key);
             }
             slots.push((key, chain));
         }
-        Ok((Self::Many(slots), pin, key_bytes))
+        Ok((BatchChains::Many(slots), pin, key_bytes))
     }
+}
 
+impl<'a> BatchChains<'a> {
     pub(crate) fn try_lock(&self) -> std::result::Result<LockedChains<'_>, VersionChain> {
         fn acquire(chain: &VersionChain) -> std::result::Result<MutexGuard<'_, Versions>, VersionChain> {
             match chain.try_lock() {
@@ -909,10 +926,11 @@ impl Rows {
     }
 
     pub(crate) fn try_reserve_batch<'a>(
-        &self, tablet: TabletId, mutations: &[Mutation<'a>],
+        &self, tablet: TabletId, plan: &mut ReservationPlan<'a>,
     ) -> std::result::Result<Reservation<'a>, Arc<TabletIndex>> {
         let table = &self.tablets[&tablet];
-        let (active, pin, key_bytes) = BatchChains::reserve(table, mutations)?;
+        let (active, pin, key_bytes) = plan.reserve(table)?;
+        let mutations = plan.mutations;
         // Deduplication applies only to slots. Every mutation adds a version.
         let bytes = key_bytes + mutations.iter().map(reserved_bytes).sum::<usize>();
         self.retained_bytes.fetch_add(bytes, Ordering::Relaxed);
@@ -1797,5 +1815,47 @@ impl TxVisibility {
             },
         };
         (!self.is_undone(sequence)).then_some(version)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retried_batch_detects_a_concurrent_write_even_after_freeze() {
+        let tablet = TabletId(20);
+        let batch = [Mutation::put(b"b", b"1"), Mutation::put(b"a", b"2"), Mutation::put(b"b", b"3")];
+        let writer = Arc::new(TxVisibility::new(TxId(1)));
+        let other = Arc::new(TxVisibility::new(TxId(2)));
+        let view = ReadView { version: 0, transaction: None };
+
+        for freeze in [false, true] {
+            let mut rows = Rows::default();
+            rows.ensure_tablet(tablet);
+            let mut plan = ReservationPlan::new(&batch);
+            let busy = rows.tablets[&tablet].read_active();
+            assert!(rows.try_reserve_batch(tablet, &mut plan).is_err());
+            drop(busy);
+            assert_eq!(rows.retained_bytes(), 0);
+
+            rows.install(tablet, 1, &[Mutation::put(b"a", b"other")], &other);
+            if freeze {
+                assert!(rows.freeze(tablet, None).unwrap().is_some());
+            }
+            let before = rows.retained_bytes();
+            for _ in 0..2 {
+                let reservation = rows.try_reserve_batch(tablet, &mut plan).ok().unwrap();
+                let mut guards = reservation.active.try_lock().ok().unwrap();
+                let result = guards.stage(&reservation.frozen, 1, &batch, view, None, None, false, &writer, None);
+                assert!(matches!(result, Err(Error::Outcome(TxFailure::Conflict))));
+                drop(guards);
+                for row in &batch {
+                    rows.cancel_reservation(tablet, row);
+                }
+                drop(reservation);
+                assert_eq!(rows.retained_bytes(), before);
+            }
+        }
     }
 }
