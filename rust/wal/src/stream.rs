@@ -2336,6 +2336,16 @@ impl SegmentScanner {
         })
     }
 
+    fn follows_previous(&self, header: &GroupHeader) -> bool {
+        header.committed_end_lsn == self.lsn
+            && header.log_id == self.next_log_id
+            && header.accumulated_checksum
+                == crc64_with_seed(
+                    self.accumulated_checksum,
+                    &header.data_checksum.to_le_bytes(),
+                )
+    }
+
     fn next(&mut self) -> Result<Option<(RecordMeta, Vec<u8>)>> {
         loop {
             if self.lsn == self.limit {
@@ -2361,14 +2371,7 @@ impl SegmentScanner {
             }
             let (record, bytes) = read_record_from(self.segment_size, &self.file, self.segment_length, self.lsn, self.limit)?;
             let header = &record.header;
-            if header.committed_end_lsn != self.lsn
-                || header.log_id != self.next_log_id
-                || header.accumulated_checksum
-                    != crc64_with_seed(
-                        self.accumulated_checksum,
-                        &header.data_checksum.to_le_bytes(),
-                    )
-            {
+            if !self.follows_previous(header) {
                 return Err(Error::Corrupt);
             }
             self.lsn = record.end_lsn();
@@ -2382,13 +2385,26 @@ impl SegmentScanner {
 }
 
 fn tail_can_be_truncated(scanner: &SegmentScanner) -> Result<bool> {
-    let file = scanner.file.try_clone()?;
+    let file = &scanner.file;
     let mut offset = scanner.segment_size.physical_offset(scanner.lsn);
+    // A complete group with a bad checksum is corruption, even if its
+    // payload ends in zeros. Only the next group can run past physical EOF.
+    if offset + GROUP_HEADER_SIZE as u64 <= scanner.segment_length {
+        let mut bytes = [0; GROUP_HEADER_SIZE];
+        file_io::read_exact_at(file, &mut bytes, offset)?;
+        if let Ok(header) = decode_group_header(&bytes) {
+            let len = GROUP_HEADER_SIZE as u64 + u64::from(header.data_len);
+            return Ok(scanner.follows_previous(&header)
+                && header.data_len >= ENTRY_HEADER_SIZE as u32
+                && len <= scanner.segment_size.remaining(scanner.lsn)
+                && offset + len > scanner.segment_length);
+        }
+    }
     let mut saw_zero = false;
     let mut bytes = [0; 16384];
     while offset < scanner.segment_length {
         let count = bytes.len().min((scanner.segment_length - offset) as usize);
-        file_io::read_exact_at(&file, &mut bytes[..count], offset)?;
+        file_io::read_exact_at(file, &mut bytes[..count], offset)?;
         for byte in &bytes[..count] {
             if saw_zero && *byte != 0 {
                 return Ok(false);
@@ -2534,7 +2550,7 @@ fn open_state(
             let tail = read_append_tail(&path, valid_length)?;
             let file = open_append_file(size, id, &path, false, tail)?;
             file.file.set_len(valid_length)?;
-            file_io::extend_file(&file.file, size.physical_bytes())?;
+            reserve_segment(&file.file, valid_length, size)?;
             append_file = Some(file);
             if let Some(segment) = segments.get_mut(&id) {
                 segment.length = valid_length;
@@ -2750,6 +2766,16 @@ fn open_append_file(size: SegmentSize, id: u64, path: &Path, create: bool, tail:
     open_append_file_with_failure(size, id, path.to_path_buf(), create, tail).map_err(|failure| failure.code)
 }
 
+// Keep EOF at the last write so a partial append cannot look like a
+// complete record followed by zero-filled preallocation. WasmFS has no
+// physical reservation primitive and grows as writes arrive.
+fn reserve_segment(file: &File, start: u64, size: SegmentSize) -> std::io::Result<()> {
+    if start == size.physical_bytes() || cfg!(target_os = "emscripten") {
+        return Ok(());
+    }
+    file_io::allocate(file, start..size.physical_bytes(), file_io::Allocation::ReserveKeepLength)
+}
+
 fn open_append_file_with_failure(
     size: SegmentSize,
     id: u64,
@@ -2766,7 +2792,7 @@ fn open_append_file_with_failure(
         .map_err(|error| WriteFailure::from_io(error, &path, "open segment"))?;
     let file = AppendFile { id, path, file, tail };
     if create {
-        file_io::extend_file(&file.file, size.physical_bytes())
+        reserve_segment(&file.file, 0, size)
             .map_err(|error| WriteFailure::from_io(error, &file.path, "allocate segment"))?;
     }
     Ok(file)

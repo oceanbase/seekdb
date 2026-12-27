@@ -188,10 +188,12 @@ fn recovery_preserves_the_prefix_when_a_multi_page_append_stops_mid_record() {
     let record = groups.read().unwrap().unwrap();
     let bytes = record.group.bytes;
 
-    for reopen in [false, true] {
+    for (reopen, same_history) in [(false, true), (true, true), (true, false)] {
         let dir = tempdir().unwrap();
         let target = create(dir.path());
-        assert_eq!(target.append(b"confirmed", 1).unwrap(), confirmed);
+        // Same length and next log ID, but only one predecessor checksum matches.
+        let first = if same_history { b"confirmed" } else { b"different" };
+        assert_eq!(target.append(first, 1).unwrap(), confirmed);
         drop(target);
         if reopen {
             drop(Stream::open(dir.path()).unwrap());
@@ -207,6 +209,10 @@ fn recovery_preserves_the_prefix_when_a_multi_page_append_stops_mid_record() {
         file.sync_all().unwrap();
         drop(file);
 
+        if !same_history {
+            assert!(matches!(Stream::open(dir.path()), Err(Error::Corrupt)));
+            continue;
+        }
         let target = Stream::open(dir.path()).unwrap();
         assert_eq!(target.progress().unwrap().end_lsn, confirmed.end_lsn);
         target.append(b"replacement", 2).unwrap();
