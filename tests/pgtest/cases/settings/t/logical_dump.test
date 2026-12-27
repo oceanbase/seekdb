@@ -1,5 +1,14 @@
 --disable_query_log
 SELECT pg_catalog.pg_is_in_recovery() AS recovering;
+SELECT current_setting('synchronize_seqscans') AS default_scans;
+--error 22023
+SET synchronize_seqscans TO on;
+--error 22023
+SET xmloption = document;
+--error 22023
+SET default_tablespace = 'archive';
+--error 22023
+SET default_table_access_method = custom;
 SET synchronize_seqscans TO off;
 SET idle_in_transaction_session_timeout = 0;
 SET row_security = off;
@@ -27,3 +36,11 @@ RESET ROLE;
 RESET ALL;
 DROP TABLE dump_visible;
 DROP ROLE dump_reader;
+--error 0A000
+CREATE DATABASE dump_locale LOCALE_PROVIDER = libc LOCALE = 'C';
+--error 0A000
+CREATE DATABASE dump_locale LOCALE_PROVIDER = builtin LOCALE = 'C.UTF-8';
+CREATE DATABASE dump_locale WITH TEMPLATE = template0 ENCODING = 'UTF8'
+  LOCALE_PROVIDER = builtin LOCALE = 'C' BUILTIN_LOCALE = 'C';
+SELECT datlocprovider, datlocale FROM pg_database WHERE datname='dump_locale';
+DROP DATABASE dump_locale;

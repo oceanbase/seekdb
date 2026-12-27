@@ -1,5 +1,7 @@
 recovering
 f
+default_scans
+off
 scans	rls	xml	am
 off	off	content	heap
 id
@@ -7,3 +9,5 @@ id
 2
 id
 1
+datlocprovider	datlocale
+b	C
