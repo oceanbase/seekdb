@@ -395,6 +395,7 @@ impl TabletRead {
         self.materialize_change(key, change)
     }
 
+    #[inline(always)]
     fn materialize_change(&self, key: &[u8], change: PointChange) -> Result<Option<VisibleRow>, Error> {
         let version = change.version;
         Ok(self.change_bytes(key, change)?.map(|value| VisibleRow {
@@ -403,18 +404,22 @@ impl TabletRead {
         }))
     }
 
+    #[inline(always)]
     fn change_bytes(&self, key: &[u8], change: PointChange) -> Result<Option<Vec<u8>>, Error> {
-        if !change.is_delta {
-            return Ok(change.value);
+        if change.is_delta {
+            return self.resolve_delta(key, &change).map(Some);
         }
-        let base = self.physical_delta_base(key, &change, true)?
+        Ok(change.value)
+    }
+
+    fn resolve_delta(&self, key: &[u8], change: &PointChange) -> Result<Vec<u8>, Error> {
+        let base = self.physical_delta_base(key, change, true)?
             .and_then(visible_row)
             .ok_or(Error::transaction(transaction::Error::PhysicalMergeRequired))?;
         transaction::apply_column_delta(
             &base.value,
             change.value.as_deref().ok_or(Error::InvalidExport)?,
         )
-        .map(Some)
         .map_err(Error::transaction)
     }
 
@@ -680,11 +685,13 @@ enum ScanDisk {
     // The merged head stays in its microblock until it wins against memory.
     Batches(disk_rows::CommittedRows),
     // Resolving several versions of a key can advance past its original block.
-    Versions {
-        rows: std::iter::Peekable<disk_rows::Rows>,
-        head: Option<PhysicalRow>,
-    },
+    Versions(Box<VersionCursor>),
     Done,
+}
+
+struct VersionCursor {
+    rows: std::iter::Peekable<disk_rows::Rows>,
+    head: Option<PhysicalRow>,
 }
 
 enum ScanCandidate<'a> {
@@ -694,6 +701,7 @@ enum ScanCandidate<'a> {
 }
 
 impl ScanCandidate<'_> {
+    #[inline(always)]
     fn into_row(self, read: &TabletRead) -> Result<Option<(Vec<u8>, VisibleRow)>, Error> {
         match self {
             Self::Batch(mut batch) => Ok(visible_entry(batch.next().unwrap().map_err(Error::sstable)?)),
@@ -704,6 +712,8 @@ impl ScanCandidate<'_> {
 }
 
 impl ScanDisk {
+    // Keep the winning batch or memory change in the consumer's frame.
+    #[inline(always)]
     fn next_candidate(
         &mut self,
         overlay: &mut OverlayPage,
@@ -730,7 +740,8 @@ impl ScanDisk {
                     }
                 }
             }
-            Self::Versions { rows, head } => {
+            Self::Versions(cursor) => {
+                let VersionCursor { rows, head } = cursor.as_mut();
                 if head.is_none() {
                     *head = latest_visible(rows, window)?;
                 }
@@ -786,6 +797,7 @@ impl TabletScan {
 
     /// Consume at most one visible row. The callback cannot retain the slices.
     /// Calls may alternate with Iterator::next on the same snapshot and limit.
+    #[inline]
     pub fn next_with<T>(
         &mut self,
         mut visit: impl FnMut(&[u8], VisibleVersion, &[u8]) -> T,
@@ -807,7 +819,7 @@ impl TabletScan {
         if !matches!(self.disk, ScanDisk::Unopened) { return; }
         self.disk = match self.disk_rows() {
             disk_rows::Rows::Committed(rows) if self.single_version => ScanDisk::Batches(rows),
-            rows => ScanDisk::Versions { rows: rows.peekable(), head: None },
+            rows => ScanDisk::Versions(Box::new(VersionCursor { rows: rows.peekable(), head: None })),
         };
     }
 
@@ -840,6 +852,7 @@ impl TabletScan {
         Ok(())
     }
 
+    #[inline(always)]
     fn pull<T>(
         &mut self,
         mut consume: impl FnMut(ScanCandidate<'_>, &TabletRead) -> Result<Option<T>, Error>,

@@ -762,9 +762,7 @@ fn visiting_rows_respects_snapshot_order_limits_and_consumer_errors() {
                 let mut expected: Vec<_> = (3..=249).filter(|i| !current || i % 3 != 0).collect();
                 if reverse { expected.reverse(); }
                 for limit in [0, 1, 137, usize::MAX] {
-                    let mut seen = 0;
-                    read.scan(range(limit)).unwrap().try_for_each_row(|key, version, value| {
-                        let i = expected[seen];
+                    let check = |i: usize, key: &[u8], version, value: &[u8]| {
                         let (v, bytes) = if current && i == 5 {
                             (changed, b"changed".as_slice())
                         } else {
@@ -773,22 +771,17 @@ fn visiting_rows_respects_snapshot_order_limits_and_consumer_errors() {
                         assert_eq!(key, keys[i]);
                         assert_eq!(value, bytes);
                         assert_eq!(version, transaction::VisibleVersion::Committed { version: v });
+                    };
+                    let mut seen = 0;
+                    read.scan(range(limit)).unwrap().try_for_each_row(|key, version, value| {
+                        check(expected[seen], key, version, value);
                         seen += 1;
                         Ok::<_, engine::TabletError>(())
                     }).unwrap();
                     assert_eq!(seen, expected.len().min(limit));
                     let mut scan = read.scan(range(limit)).unwrap();
                     for &i in expected.iter().take(limit) {
-                        let row = scan.next_with(|key, version, value| {
-                            let (v, bytes) = if current && i == 5 {
-                                (changed, b"changed".as_slice())
-                            } else {
-                                (original, values[i].as_slice())
-                            };
-                            assert_eq!(key, keys[i]);
-                            assert_eq!(value, bytes);
-                            assert_eq!(version, transaction::VisibleVersion::Committed { version: v });
-                        }).unwrap();
+                        let row = scan.next_with(|key, version, value| check(i, key, version, value)).unwrap();
                         assert!(row.is_some());
                     }
                     assert!(scan.next_with(|_, _, _| unreachable!()).unwrap().is_none());
