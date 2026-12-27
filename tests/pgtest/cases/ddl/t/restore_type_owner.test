@@ -20,7 +20,15 @@ ALTER TYPE saved.point_pair OWNER TO saved_owner;
 --start
 SELECT typname, pg_get_userbyid(typowner) AS owner FROM pg_type
 WHERE typnamespace = 'saved'::regnamespace ORDER BY typname;
+CREATE TABLE saved.history (id integer, c saved.color, p saved.point_pair);
+ALTER TABLE saved.history DROP COLUMN c;
+ALTER TABLE saved.history DROP COLUMN p;
 DROP TYPE saved.color, saved.point_pair;
 DROP DOMAIN saved.positive;
+--kill
+--start
+SELECT attnum, attlen, attalign, attstorage
+FROM pg_attribute WHERE attrelid='saved.history'::regclass AND attisdropped ORDER BY attnum;
+DROP TABLE saved.history;
 DROP SCHEMA saved;
 DROP ROLE saved_owner;

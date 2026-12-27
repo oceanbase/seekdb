@@ -248,14 +248,16 @@ impl Attribute {
         let ty = d.sql_type.as_ref().ok_or(Error::InvalidCatalog)?;
         // DROP clears atttypid. The physical layout still describes the
         // column and must produce the same storage attributes after reopen.
-        let (attlen, attstorage) = if matches!(d.data_type, catalog_types::column_history::ColumnKind::Composite | catalog_types::column_history::ColumnKind::Range) {
-            (-1, "x")
-        } else if d.data_type == catalog_types::column_history::ColumnKind::NamedEnum {
-            (4, "p")
-        } else {
-            let storage = if dropped { d.data_type.declared_type(d.size) } else { Some(ty.base_type().clone()) }
-                .and_then(|ty| ty.builtin()).ok_or(Error::InvalidCatalog)?;
-            (storage.len_bytes().into(), storage.storage())
+        use catalog_types::column_history::ColumnKind;
+        let (attlen, attalign, attstorage) = match d.data_type {
+            ColumnKind::Composite => (-1, "d", "x"),
+            ColumnKind::Range => (-1, "i", "x"),
+            ColumnKind::NamedEnum => (4, "i", "p"),
+            _ => {
+                let storage = if dropped { d.data_type.declared_type(d.size) } else { Some(ty.base_type().clone()) }
+                    .and_then(|ty| ty.builtin()).ok_or(Error::InvalidCatalog)?;
+                (storage.len_bytes().into(), storage.alignment(), storage.storage())
+            }
         };
         let attmissingval = if !dropped && c.lifetime.added != 0 && s.has_original_default {
             let value = row_store::decode_default(ty, &s.original_default).map_err(|_| Error::InvalidCatalog)?;
@@ -293,7 +295,7 @@ impl Attribute {
             atttypmod: if dropped { ty.base_type() } else { ty }.typmod().into(),
             attcollation: ty.collation_oid(),
             attlen,
-            attalign: ty.base_type().builtin().map_or(if ty.is_composite() { "d" } else { "i" }, Oid::alignment).into(),
+            attalign: attalign.into(),
             attstorage: d.storage_strategy.map_or(attstorage, |s| s.code()).into(),
             attcompression: match d.compression {
                 Some(catalog_types::column_history::CompressionMethod::Pglz) => "p".into(),

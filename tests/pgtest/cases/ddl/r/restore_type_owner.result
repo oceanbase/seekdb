@@ -5,3 +5,6 @@ _positive	saved_owner
 color	saved_owner
 point_pair	saved_owner
 positive	saved_owner
+attnum	attlen	attalign	attstorage
+2	4	i	p
+3	-1	d	x
