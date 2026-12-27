@@ -1516,3 +1516,44 @@ fn write_pressure_requires_two_frozen_generations_and_allows_retry_after_relief(
     let rows = view.reader().read_batch(&view, tablet, keys).unwrap();
     assert_eq!(rows, keys.iter().map(|key| Some(key.to_vec())).collect::<Vec<_>>());
 }
+
+#[test]
+fn insert_rechecks_physical_coverage_across_eviction_and_checkpoint() {
+    let (_dir, wal) = new_wal();
+    let pages = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::<Vec<u8>, Vec<u8>>::new()));
+    let source = pages.clone();
+    let tablet = TabletId(20);
+    let mut recovery = Recovery::open_paged(
+        wal.clone(), None,
+        Arc::new(move |key| source.lock().unwrap().get(key).cloned().ok_or(Error::InvalidCheckpoint)),
+        tablet,
+    ).unwrap();
+    recovery.validate_physical_coverage(&[]).unwrap();
+    recovery.seal(wal.applied_tail().unwrap().curr_lsn).unwrap();
+    let engine = recovery.promote().unwrap();
+
+    let first = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &first, tablet, &[Mutation::put(b"existing", b"value")]).unwrap();
+    engine.commit(&first).unwrap();
+    let position = wal.applied_tail().unwrap();
+    let root = TabletPublication {
+        tablet,
+        from_exclusive: 0,
+        through: position.prev_scn,
+        replay_lsn: position.curr_lsn,
+    };
+
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    insert(&engine, &writer, tablet, &[Mutation::insert(b"before", b"1")]).unwrap();
+    assert_eq!(engine.evict_installed_tablet_rows(root, NonZeroUsize::MAX), Ok((1, false)));
+    let stale_probe = || insert(&engine, &writer, tablet, &[Mutation::insert(b"existing", b"new")]);
+    assert_eq!(stale_probe(), Err(Error::PhysicalMergeRequired));
+
+    // Publishing replaces the live requirement with the same proof in a
+    // selected page. The writer must still reject a probe without a root.
+    let records = engine.checkpoint_records_with_publications(None, &[(tablet, root)].into()).unwrap();
+    pages.lock().unwrap().extend(records.entries().map(|(key, value)| (key.to_vec(), value.to_vec())));
+    engine.acknowledge_checkpoint_records(&records).unwrap();
+    assert_eq!(stale_probe(), Err(Error::PhysicalMergeRequired));
+    engine.abort(&writer).unwrap();
+}
