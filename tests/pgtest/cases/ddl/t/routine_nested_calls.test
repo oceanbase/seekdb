@@ -1,0 +1,65 @@
+--disable_query_log
+CREATE SCHEMA nested_shadow;
+CREATE SEQUENCE nested_calls;
+--delimiter //
+CREATE FUNCTION nested_leaf(v int) RETURNS int LANGUAGE plpgsql STRICT AS $$
+BEGIN RETURN v + 1; END $$//
+CREATE FUNCTION nested_shadow.nested_leaf(v int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN RETURN v + 20; END $$//
+CREATE FUNCTION nested_middle(v int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN RETURN nested_leaf(v) + 1; END $$//
+CREATE FUNCTION nested_sum(n int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE s int := 0;
+BEGIN
+  FOR i IN 1..n LOOP
+    s := s + nested_middle(i);
+    s := coalesce(nested_leaf(nullif(i, 2)), 0) + s;
+  END LOOP;
+  RETURN s;
+END $$//
+CREATE FUNCTION nested_tick(v int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM nextval('nested_calls');
+  RETURN 12 / (v - 3);
+END $$//
+CREATE FUNCTION nested_recover(n int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE s int := 0;
+BEGIN
+  FOR i IN 1..n LOOP
+    BEGIN
+      s := s + CASE WHEN i % 2 = 0 THEN 0 ELSE nested_tick(i) END;
+    EXCEPTION WHEN division_by_zero THEN
+      s := s + 50;
+    END;
+  END LOOP;
+  RETURN s;
+END $$//
+CREATE FUNCTION nested_change(replace_body boolean) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE s int := 0;
+BEGIN
+  FOR i IN 1..4 LOOP
+    IF i = 3 THEN
+      IF replace_body THEN
+        EXECUTE 'CREATE OR REPLACE FUNCTION nested_leaf(v int) RETURNS int LANGUAGE plpgsql STRICT AS $f$ BEGIN RETURN v + 10; END $f$';
+      ELSE
+        PERFORM set_config('search_path', 'nested_shadow,public', true);
+      END IF;
+    END IF;
+    s := s + nested_leaf(i);
+  END LOOP;
+  RETURN s;
+END $$//
+--delimiter ;
+SELECT n, nested_sum(n) AS total FROM generate_series(0, 4) AS t(n) ORDER BY n;
+-- Sequences survive rollback. A retried error or an eager CASE arm would advance it again.
+SELECT nested_recover(6) AS recovered;
+SELECT last_value FROM nested_calls;
+BEGIN;
+SELECT nested_change(true) AS new_body;
+ROLLBACK;
+SELECT nested_change(false) AS changed_path;
+SELECT nested_sum(4) AS restored;
+DROP FUNCTION nested_sum(int), nested_middle(int), nested_recover(int), nested_tick(int), nested_change(boolean);
+DROP FUNCTION nested_shadow.nested_leaf(int), nested_leaf(int);
+DROP SCHEMA nested_shadow;
+DROP SEQUENCE nested_calls;
