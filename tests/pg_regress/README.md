@@ -15,7 +15,7 @@ This directory vendors the upstream PostgreSQL 19 (`REL_19_STABLE`) regression, 
   - `full_regress.schedule`: Full upstream `parallel_schedule`.
   - `unsupported.yaml`: Known cases requiring PostgreSQL `LANGUAGE C` / `regress.so` extensions, used for XPASS reporting.
 - `run.py` / `run.sh`: Runner supporting both external endpoints (`--database`) and self-started `seekdb` instances (`--seekdb --run-dir`), producing `summary.json`, `pg_regress.log`, and `regression.diffs`.
-- `build_pg19_client.sh`: Builds a PostgreSQL 19 client toolchain (`psql`, `pg_dump`, `pg_restore`, `pg_regress`, `pg_isolation_regress`, `isolationtester`, `libpq`) from a local PostgreSQL git checkout.
+- `build_pg19_client.sh`: Builds a minimal PostgreSQL 19 client toolchain (`psql`, `pg_regress`, `pg_isolation_regress`, `isolationtester`, `libpq`) from a local PostgreSQL git checkout.
 - `sync_from_pg.py`: Re-syncs `upstream/`, `schedules/full_regress.schedule`, and `UPSTREAM_VERSION` from a local PostgreSQL git checkout.
 - `UPSTREAM_VERSION`: Records the exact upstream PostgreSQL commit SHA, license, and file counts.
 
@@ -68,22 +68,6 @@ Pass `--pg-bin-dir /path/to/pg19/bin` if client binaries are outside `PATH` and 
   --schedule gate \
   --dbname test
 ```
-
-### Logical backup and restore
-
-CI runs the [logical backup test](../pgtest/logical_backup.sh) on the fresh
-seekdb instance before the scheduled SQL cases. To reproduce the run locally,
-use the client bundle built above.
-
-```bash
-./tests/pg_regress/run.sh --schedule ci --logical-backup \
-  --seekdb target/release/seekdb --run-dir "$(mktemp -d)" \
-  --pg-bin-dir build/pg19-client/bin
-```
-
-`--logical-backup` requires `--seekdb` because the test creates and drops two
-databases. A failed round trip fails the run even when all SQL cases pass.
-`summary.json` records `logical_backup_exit_code` separately from the SQL counts.
 
 ### Standalone psql commands
 
