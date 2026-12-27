@@ -24,7 +24,9 @@ use cargo_metadata::{
 };
 use refpact::{any_of, rule, ItemKind, Kind, Visibility, Workspace};
 
-const NIGHTLY: &str = "nightly-2026-03-20";
+// Keep rustdoc JSON at format 57 for cargo-check-external-types 0.5.0.
+// This nightly also supports slice::subslice_range in the storage crate.
+const NIGHTLY: &str = "nightly-2026-06-22";
 const MAX_API_WORKERS: usize = 8;
 
 type Name = &'static str;
