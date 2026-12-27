@@ -15,12 +15,28 @@
 use std::{collections::BTreeMap, iter::Peekable, ops::{Bound, RangeBounds}};
 
 use std::sync::Arc;
-use transaction::{FrozenRowVersion, Outcome, PhysicalReadLease, TxId, VisibleVersion};
+use transaction::{FrozenRowVersion, Outcome, TxId, VisibleVersion};
 
-use super::{PinnedTable, Error, PhysicalRow, TabletView};
+use super::{PinnedTable, Error, PhysicalRow, ReadPin, TabletView};
+
+// A scan already owns the whole generation. Share that read's pin across
+// its streams instead of updating each SSTable's global reference count.
+enum StreamTable {
+    Snapshot(Arc<ReadPin>, usize),
+    Independent(PinnedTable),
+}
+
+impl AsRef<storage::sstable::Sstable> for StreamTable {
+    fn as_ref(&self) -> &storage::sstable::Sstable {
+        match self {
+            Self::Snapshot(pin, index) => &pin.physical.tables[*index],
+            Self::Independent(table) => table,
+        }
+    }
+}
 
 pub(crate) struct CommittedRows {
-    streams: Vec<storage::sstable::Rows<PinnedTable>>,
+    streams: Vec<storage::sstable::Rows<StreamTable>>,
     reverse: bool,
     snapshot: bool,
 }
@@ -35,6 +51,19 @@ pub(super) enum VersionSelection {
 fn projection(include_values: bool, columns: Option<Arc<[u32]>>) -> storage::sstable::Projection {
     use storage::sstable::Projection;
     if include_values { columns.map_or(Projection::All, Projection::Columns) } else { Projection::Keys }
+}
+
+impl ReadPin {
+    pub(super) fn project_disk_rows(
+        self: &Arc<Self>,
+        range: crate::kv::Range,
+        reverse: bool,
+        versions: VersionSelection,
+        include_values: bool,
+        columns: Option<Arc<[u32]>>,
+    ) -> Rows {
+        self.physical.project_disk_rows(range, reverse, Some(self), versions, include_values, columns)
+    }
 }
 
 impl TabletView {
@@ -64,11 +93,11 @@ impl TabletView {
         self.project_disk_rows(range, reverse, None, VersionSelection::All, true, None)
     }
 
-    pub(super) fn project_disk_rows(
+    fn project_disk_rows(
         &self,
         range: crate::kv::Range,
         reverse: bool,
-        lease: Option<&Arc<PhysicalReadLease>>,
+        lease: Option<&Arc<ReadPin>>,
         versions: VersionSelection,
         include_values: bool,
         columns: Option<Arc<[u32]>>,
@@ -100,13 +129,18 @@ impl TabletView {
             streams: self
                 .tables
                 .iter()
-                .map(|table| {
+                .enumerate()
+                .map(|(index, table)| {
                     use storage::sstable::Rows;
+                    let table = match lease {
+                        Some(pin) => StreamTable::Snapshot(pin.clone(), index),
+                        None => StreamTable::Independent(table.clone()),
+                    };
                     match versions {
                         VersionSelection::Snapshot(window) => Rows::for_snapshot(
-                            table.clone(), range.clone(), reverse, projection.clone(), window.after, window.through,
+                            table, range.clone(), reverse, projection.clone(), window.after, window.through,
                         ),
-                        _ => Rows::new(table.clone(), range.clone(), reverse, projection.clone()),
+                        _ => Rows::new(table, range.clone(), reverse, projection.clone()),
                     }
                 })
                 .collect(),
@@ -208,7 +242,7 @@ pub(crate) struct MixedRows {
     streams: Vec<(PinnedTable, Peekable<storage::sstable::VersionRows<PinnedTable>>)>,
     reverse: bool,
     range: crate::kv::Range,
-    lease: Option<Arc<PhysicalReadLease>>,
+    lease: Option<Arc<ReadPin>>,
     before: Option<(u64, u64)>,
     buffered: std::vec::IntoIter<(u64, PhysicalRow)>,
 }
@@ -260,7 +294,7 @@ impl MixedRows {
                         FrozenRowVersion::Resolved { version, sequence } => (version, sequence),
                         FrozenRowVersion::Pending { transaction, sequence } => {
                             let version = if let Some(lease) = &self.lease {
-                                match table.pending_visibility(lease, transaction, sequence).map_err(Error::transaction)? {
+                                match table.pending_visibility(&lease.overlay, transaction, sequence).map_err(Error::transaction)? {
                                     None => continue,
                                     Some(VisibleVersion::OwnWrite) => u64::MAX,
                                     Some(VisibleVersion::Committed { version }) => version,

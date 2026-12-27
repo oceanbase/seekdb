@@ -246,9 +246,13 @@ pub(crate) struct TabletView {
 #[derive(Clone)]
 pub struct TabletRead {
     columns: Option<Arc<[u32]>>,
-    physical: Arc<TabletView>,
-    overlay: Arc<transaction::PhysicalReadLease>,
+    pin: Arc<ReadPin>,
     version: u64,
+}
+
+struct ReadPin {
+    physical: Arc<TabletView>,
+    overlay: transaction::PhysicalReadLease,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -346,20 +350,23 @@ impl BlockSampleScan {
 impl TabletRead {
     /// Pin the same physical generation and create independent scan state.
     pub fn worker_factory(&self) -> impl Fn() -> Result<Self, Error> + Sync + use<> {
-        let physical = self.physical.clone();
+        let physical = self.pin.physical.clone();
         let columns = self.columns.clone();
         let version = self.version;
-        let overlay = self.overlay.worker_factory();
+        let overlay = self.pin.overlay.worker_factory();
         move || Ok(Self {
-            columns: columns.clone(), physical: physical.clone(), version,
-            overlay: Arc::new(overlay().map_err(Error::transaction)?),
+            columns: columns.clone(), version,
+            pin: Arc::new(ReadPin {
+                physical: physical.clone(),
+                overlay: overlay().map_err(Error::transaction)?,
+            }),
         })
     }
 
     /// Encoded bytes in this pinned generation, including SSTable indexes
     /// and overflow blocks. Excludes the in-memory overlay and free space.
     pub fn sstable_bytes(&self) -> u64 {
-        self.physical.tables.iter().map(|table| table.encoded_bytes()).sum()
+        self.pin.physical.tables.iter().map(|table| table.encoded_bytes()).sum()
     }
 
     pub fn columns(&self) -> Option<&[u32]> { self.columns.as_deref() }
@@ -367,7 +374,7 @@ impl TabletRead {
     /// Resolve point reads in request order against the pinned transaction and root.
     pub fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<VisibleRow>>, Error> {
         let Some(changes) = self
-            .overlay
+            .pin.overlay
             .read_live_changes(keys)
             .map_err(Error::transaction)?
         else {
@@ -436,24 +443,24 @@ impl TabletRead {
     fn scan_window(&self, scope: ScanScope) -> Result<ScanWindow, Error> {
         let mut window = ScanWindow {
             after: 0,
-            through: if self.physical.coverage.is_some() { self.version } else { 0 },
+            through: if self.pin.physical.coverage.is_some() { self.version } else { 0 },
             base_only: false,
         };
         match scope {
             ScanScope::All => (),
             ScanScope::Base => {
                 window.base_only = true;
-                window.through = window.through.min(self.physical.major_baseline()?.unwrap_or(0));
+                window.through = window.through.min(self.pin.physical.major_baseline()?.unwrap_or(0));
             }
-            ScanScope::Incremental => window.after = self.physical.major_baseline()?.unwrap_or(0),
+            ScanScope::Incremental => window.after = self.pin.physical.major_baseline()?.unwrap_or(0),
         }
         Ok(window)
     }
 
     fn scan_in_window(&self, range: ScanRange<'_>, window: ScanWindow) -> Result<TabletScan, Error> {
-        self.overlay.observe_range(&range);
+        self.pin.overlay.observe_range(&range);
         let live = self
-            .overlay
+            .pin.overlay
             .read_live_changes(&[])
             .map_err(Error::transaction)?
             .is_some();
@@ -461,7 +468,7 @@ impl TabletRead {
             read: self.clone(),
             include_values: true,
             window,
-            disk: if window.through <= window.after || self.physical.tables.is_empty() {
+            disk: if window.through <= window.after || self.pin.physical.tables.is_empty() {
                 ScanDisk::Done
             } else {
                 ScanDisk::Unopened
@@ -472,7 +479,7 @@ impl TabletRead {
             limit: range.limit,
             // The committed merge drops duplicate heads before yielding a
             // winner. There can be no later sibling if each input is unique.
-            single_version: self.physical.tables.iter().all(|table| {
+            single_version: self.pin.physical.tables.iter().all(|table| {
                 table.is_single_version() && !table.needs_sequence_merge()
             }),
             overlay_done: window.base_only,
@@ -518,22 +525,22 @@ impl TabletRead {
 
     fn newer_physical_row(&self, key: &[u8], overlay: VisibleVersion) -> Result<Option<PhysicalRow>, Error> {
         let VisibleVersion::Committed { version } = overlay else { return Ok(None) };
-        if self.physical.tables.iter().all(|table| !table.has_pending()) {
+        if self.pin.physical.tables.iter().all(|table| !table.has_pending()) {
             return Ok(None);
         }
         Ok(self.physical_row(key, self.version)?.filter(|row| row.version > version))
     }
 
     fn physical_delta_base(&self, key: &[u8], change: &PointChange, include_values: bool) -> Result<Option<PhysicalRow>, Error> {
-        if self.physical.tables.iter().all(|table| !table.needs_sequence_merge()) {
+        if self.pin.physical.tables.iter().all(|table| !table.needs_sequence_merge()) {
             return self.physical_row_projection(key, change.base_version.checked_sub(1).unwrap_or(self.version), include_values);
         }
         let before = disk_rows::VersionSelection::Before(
             if change.base_version == 0 { u64::MAX } else { change.base_version },
             change.base_sequence,
         );
-        let bounds = self.physical.key_range(Bound::Included(key), Bound::Included(key));
-        self.physical.project_disk_rows(bounds, false, Some(&self.overlay), before, include_values, self.columns.clone())
+        let bounds = self.pin.physical.key_range(Bound::Included(key), Bound::Included(key));
+        self.pin.project_disk_rows(bounds, false, before, include_values, self.columns.clone())
             .find(|row| row.as_ref().map_or(true, |row| row.version == u64::MAX || row.version <= self.version))
             .transpose()
     }
@@ -576,13 +583,13 @@ impl TabletRead {
         }
         let mut starts = Vec::new();
         if window.through > window.after {
-            let bounds = self.physical.key_range(lower, upper);
+            let bounds = self.pin.physical.key_range(lower, upper);
             let keep = |key: &[u8]| match decode_key(key) {
                 Ok((_, transaction::FrozenRowVersion::Committed { version }
                     | transaction::FrozenRowVersion::Resolved { version, .. })) => window.contains(version),
                 _ => true,
             };
-            starts = self.physical.native_estimate(&bounds, keep)?.split_keys;
+            starts = self.pin.physical.native_estimate(&bounds, keep)?.split_keys;
             let lower = bounds.start.as_ref().map(Vec::as_slice);
             let upper = bounds.end.as_ref().map(Vec::as_slice);
             starts.retain(|key| {
@@ -637,17 +644,17 @@ impl TabletRead {
 
     fn physical_row_projection(&self, key: &[u8], upper_version: u64, include_values: bool) -> Result<Option<PhysicalRow>, Error> {
         let upper = upper_version.min(self.version);
-        self.physical.check_history(upper)?;
-        if self.physical.coverage.is_none() {
+        self.pin.physical.check_history(upper)?;
+        if self.pin.physical.coverage.is_none() {
             return Ok(None);
         }
-        if !self.physical.tables.iter().any(|table| table.has_pending()) {
+        if !self.pin.physical.tables.iter().any(|table| table.has_pending()) {
             if upper == 0 { return Ok(None); }
-            return self.physical.point_row(key, upper, include_values, self.columns.clone());
+            return self.pin.physical.point_row(key, upper, include_values, self.columns.clone());
         }
-        let range = self.physical.key_range(Bound::Included(key), Bound::Included(key));
-        self.physical.project_disk_rows(
-            range, false, Some(&self.overlay), disk_rows::VersionSelection::All, include_values, self.columns.clone(),
+        let range = self.pin.physical.key_range(Bound::Included(key), Bound::Included(key));
+        self.pin.project_disk_rows(
+            range, false, disk_rows::VersionSelection::All, include_values, self.columns.clone(),
         ).find(|row| {
             row.as_ref().map_or(true, |row| row.version <= upper || (upper == self.version && row.version == u64::MAX))
         }).transpose()
@@ -762,12 +769,12 @@ impl ScanDisk {
 
 impl TabletScan {
     fn disk_rows(&self) -> disk_rows::Rows {
-        let bounds = self.read.physical.key_range(
+        let bounds = self.read.pin.physical.key_range(
             self.lower.as_ref().map(Vec::as_slice),
             self.upper.as_ref().map(Vec::as_slice),
         );
-        self.read.physical.project_disk_rows(
-            bounds, self.reverse, Some(&self.read.overlay), disk_rows::VersionSelection::Snapshot(self.window),
+        self.read.pin.project_disk_rows(
+            bounds, self.reverse, disk_rows::VersionSelection::Snapshot(self.window),
             self.include_values, self.read.columns.clone(),
         )
     }
@@ -843,7 +850,7 @@ impl TabletScan {
         }
         let page = self
             .read
-            .overlay
+            .pin.overlay
             .project_point_changes(range, self.include_values)
             .map_err(Error::transaction)?;
         self.overlay_done = page.len() < PAGE_ROWS;
@@ -1141,7 +1148,7 @@ impl TabletStore {
         }
         let read = self.pin_read(target.tablet, snapshot)?;
         let rows = Self::probe_insert_rows(mutations, |key| read.physical_row(key, version))?;
-        insert(read.physical.coverage, &rows).map_err(Error::transaction)
+        insert(read.pin.physical.coverage, &rows).map_err(Error::transaction)
     }
 
     fn probe_insert_rows(
@@ -1183,7 +1190,7 @@ impl TabletStore {
         columns.push(storage_row::Layout::GENERATION);
         columns.sort_unstable();
         columns.dedup();
-        Arc::get_mut(&mut read.overlay).ok_or(Error::InvalidExport)?.set_projection(&columns);
+        Arc::get_mut(&mut read.pin).ok_or(Error::InvalidExport)?.overlay.set_projection(&columns);
         read.columns = Some(columns.into());
         Ok(read)
     }
@@ -1224,8 +1231,7 @@ impl TabletStore {
                     }
                     return Ok((TabletRead {
                         columns: None,
-                        physical,
-                        overlay: Arc::new(overlay),
+                        pin: Arc::new(ReadPin { physical, overlay }),
                         version: snapshot.version(),
                     }, metadata));
                 }
