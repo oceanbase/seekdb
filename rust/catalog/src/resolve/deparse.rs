@@ -1279,7 +1279,21 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             }
             return Ok(terms.join(", "));
         }
-        self.args(args)
+        self.call_args(args)
+    }
+
+    fn stored_expression(&self) -> bool {
+        self.show_operators && self.fields.is_some()
+    }
+
+    fn call_args(&mut self, args: &'a [Expr]) -> Result<String> {
+        // Stored expressions must rebind to the same overload when read
+        // back from pg_get_expr, including calls nested in a DEFAULT.
+        if !self.pretty && !self.stored_expression() {
+            return self.args(args);
+        }
+        let terms = args.iter().map(|arg| self.sql_argument(arg)).collect::<Result<Vec<_>>>()?;
+        Ok(terms.join(", "))
     }
 
     fn args(&mut self, args: &'a [Expr]) -> Result<String> {
@@ -1769,7 +1783,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     format!("({} {op} {})", self.expr(left)?, self.expr(right)?)
                 }
                 Function::Sql { oid, supplied, .. } => format!("{}({})", self.resolver.function_label(*oid)?,
-                    self.args(operands.get(..*supplied).ok_or(Error::InvalidCatalog)?)?),
+                    self.call_args(operands.get(..*supplied).ok_or(Error::InvalidCatalog)?)?),
                 Function::JsonArray { absent, returning } => {
                     let ty = match *returning {
                         Oid::JSON => "json", Oid::JSONB => "jsonb", Oid::TEXT => "text", Oid::BYTEA => "bytea",
@@ -1926,7 +1940,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 Function::AssignmentCast | Function::CatalogCast { context: ::sql_types::postgres::routines::Coercion::Assignment, .. } => {
                     let arg = operands.first().ok_or(Error::InvalidCatalog)?;
                     let text = self.expr(arg)?;
-                    if matches!(result.oid(), Oid::BIT | Oid::VARBIT)
+                    if (matches!(result.oid(), Oid::BIT | Oid::VARBIT)
+                        || (self.stored_expression() && result.oid() == Oid::TEXT))
                         && matches!(arg, Expr::Literal(l) if l.form == LiteralForm::Text)
                     {
                         let ty = self.resolver.format_type(result.oid(), Some(-1))?;
@@ -1990,7 +2005,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                             if self.write_range.is_some() && matches!(result.builtin(), Some(sql_types::Oid::FLOAT8 | sql_types::Oid::NUMERIC)) =>
                             format!("'{text}'::{ty}"),
                         Expr::Null => format!("NULL::{ty}"),
-                        Expr::Literal(l) if self.plan_aliases.is_some() && l.form == LiteralForm::Text =>
+                        Expr::Literal(l) if l.form == LiteralForm::Text
+                            && (self.plan_aliases.is_some() || self.stored_expression()) =>
                             format!("{text}::{ty}"),
                         Expr::Column(ColumnRef::Coalesced { .. }) if self.keep_predicate_parens => format!("({text})::{ty}"),
                         Expr::Column(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. }
@@ -2076,9 +2092,6 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                                     args.push_str("VARIADIC ");
                                     args.push_str(&self.expr(last)?);
                                     args
-                                } else if self.pretty {
-                                    operands.iter().map(|arg| self.sql_argument(arg))
-                                        .collect::<Result<Vec<_>>>()?.join(", ")
                                 } else {
                                     self.procedure_args(p.oid, operands)?
                                 };
