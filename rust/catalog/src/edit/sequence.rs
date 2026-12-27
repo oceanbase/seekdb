@@ -352,7 +352,7 @@ impl CatalogEdit<'_> {
             let attr = attrs.iter().find(|a| a.attisdropped == 0 && a.attname.as_bytes() == def.name)
                 .ok_or(Error::InvalidCatalog)?;
             let identity = read.identity(attr, def.data_type)?;
-            counters.push((def.storage.id, read.identity_sequence(identity)?));
+            counters.push((def.storage.id, read.identity_sequence(&identity)?));
         }
         Ok(counters)
     }
@@ -386,8 +386,18 @@ impl CatalogEdit<'_> {
                 continue;
             }
             let column_name = std::str::from_utf8(&def.name).map_err(|_| Error::InvalidCatalog)?;
-            let base = format!("{}_{}_seq", table.relname, column_name);
-            let name = w.object_name(&table, &base, true, NameScope::Relation)?;
+            let name = if let Some(requested) = &identity.requested_name {
+                if requested.schema.as_deref().is_some_and(|s| s != name.schema) {
+                    return Err(Error::SequenceNamespace);
+                }
+                if w.read.class(&requested.name, namespace)?.is_some() {
+                    return Err(Error::TableExists);
+                }
+                requested.name.clone()
+            } else {
+                let base = format!("{}_{}_seq", table.relname, column_name);
+                w.object_name(&table, &base, true, NameScope::Relation)?
+            };
             let key = w.insert_sequence(
                 table.relowner,
                 namespace,
@@ -423,6 +433,26 @@ impl CatalogEdit<'_> {
             NameScope::Relation,
             None,
         )
+    }
+
+    /// OWNER TO transfers the object. OWNED BY controls its column dependency.
+    pub fn change_sequence_owner(&self, name: TableName<'_>, to: &str) -> Result<(), Error> {
+        let seq = self.lock_class(name, "S", catalog_storage::ObjectLockMode::AccessExclusive)?;
+        let read = self.writer().read;
+        let owner = read.role_id(to)?;
+        if owner == seq.relowner { return Ok(()); }
+        if !read.role_privilege(self.actor, owner, "SET")? {
+            return Err(Error::CannotSetRole(to.into()));
+        }
+        if !read.schema_access(owner, seq.relnamespace, sql_types::postgres::acl::Privileges::CREATE)? {
+            return Err(Error::RelationPermission("schema", name.schema.into()));
+        }
+        if read.outgoing(ObjectAddress::relation(seq.oid))?.iter().any(|d|
+            d.refclassid == Class::DEF.oid && d.refobjsubid > 0 && matches!(d.deptype.as_str(), "a" | "i"))
+        {
+            return Err(Error::SequenceOwnership);
+        }
+        self.reassign_relation(&seq, owner)
     }
 
     pub fn alter_sequence_owner(

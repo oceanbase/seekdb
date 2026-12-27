@@ -130,9 +130,17 @@ impl CatalogEdit<'_> {
 
     pub fn change_schema_owner(&self, name: &str, target: &str) -> Result<(), Error> {
         let read = self.writer().read;
-        let schema = self.lock_namespace(read, name, true)?;
+        // pg_restore repeats the owner's name for the built-in public schema.
+        // Check ownership even for a no-op, and keep actual transfers protected.
+        let schema = self.lock_namespace(read, name, name != "public")?;
+        if schema.oid == Oid(2200) && !read.role_privilege(self.actor, schema.nspowner, "USAGE")? {
+            return Err(Error::NotOwner("schema", schema.nspname));
+        }
         let owner = read.role_id(target)?;
         if owner == schema.nspowner { return Ok(()); }
+        if schema.oid == Oid(2200) {
+            return Err(Error::ProtectedSchema);
+        }
         if !read.role_privilege(self.actor, owner, "SET")? {
             return Err(Error::CannotSetRole(target.into()));
         }

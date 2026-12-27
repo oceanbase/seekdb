@@ -516,13 +516,20 @@ pub(crate) fn column_definition(node: &Node) -> ColumnDefinition<'_> {
     }
 }
 impl Node {
+    pub fn identity_sequence_name(&self) -> Result<Option<TableNameSyntax<'_>>, ()> {
+        let mut names = self.children.iter().filter(|n| n.kind == Kind::SequenceName);
+        let name = names.next().map(|n| TableNameSyntax::from_relation(&n.children[0]));
+        if names.next().is_some() { return Err(()); }
+        Ok(name)
+    }
+
     pub fn identity_settings(&self) -> impl Iterator<Item = (Kind, i64)> + '_ {
         self.children.iter().map(|option| (option.kind, option.value as i64))
     }
 
     pub fn identity_definition(&self) -> Option<(bool, impl Iterator<Item = (Kind, i64)> + '_)> {
         (self.kind == Kind::IdentityColumn).then(|| {
-            (self.value != 0, self.identity_settings())
+            (self.value != 0, self.identity_settings().filter(|(kind, _)| *kind != Kind::SequenceName))
         })
     }
 
@@ -1243,6 +1250,10 @@ impl Node {
         })
     }
 
+    pub fn sequence_new_owner(&self) -> Option<&[u8]> {
+        child(self, Kind::PgOwner).map(Node::as_text)
+    }
+
     pub fn sequence_types(&self) -> impl Iterator<Item = &Node> {
         self.children.iter().filter(|n| n.kind == Kind::SequenceType).map(|n| &n.children[0])
     }
@@ -1251,7 +1262,7 @@ impl Node {
         matches!(self.kind, Kind::CreateSequence | Kind::AlterSequence).then(|| (
             TableNameSyntax::from_relation(&self.children[0]),
             self.value & 1 != 0, self.value & 2 != 0, self.value & 4 != 0,
-            self.children[1..].iter().filter(|n| !matches!(n.kind, Kind::SequenceOwnedBy | Kind::SequenceType)).map(|n| (n.kind, n.value as i64)),
+            self.children[1..].iter().filter(|n| !matches!(n.kind, Kind::SequenceOwnedBy | Kind::SequenceType | Kind::PgOwner)).map(|n| (n.kind, n.value as i64)),
         ))
     }
 
@@ -2277,6 +2288,7 @@ impl Node {
 }
 
 pub enum CommentTarget<'a> {
+    Schema,
     Role,
     Domain,
     Table,
@@ -2302,6 +2314,7 @@ impl Node {
             1 => CommentTarget::Column(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             2 => CommentTarget::Index,
             8 => CommentTarget::Domain,
+            10 => CommentTarget::Schema,
             9 => CommentTarget::Role,
             5 => CommentTarget::DomainConstraint(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             3 => CommentTarget::Constraint(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
@@ -2404,7 +2417,7 @@ pub enum PartitionAction<'a> {
 pub enum PolicyAction<'a> {
     Enable(bool),
     Force(bool),
-    Drop(&'a [u8]),
+    Drop { name: &'a [u8], if_exists: bool },
     Create { command: &'static str, permissive: bool, name: &'a [u8], roles: &'a [Node], using: Option<&'a Node>, check: Option<&'a Node> },
 }
 
@@ -2413,7 +2426,7 @@ impl Node {
         let action = match self.kind {
             Kind::RowSecurity if self.value >= 2 => PolicyAction::Force(self.value == 3),
             Kind::RowSecurity => PolicyAction::Enable(self.value != 0),
-            Kind::DropPolicy => PolicyAction::Drop(self.children[1].as_text()),
+            Kind::DropPolicy => PolicyAction::Drop { name: self.children[1].as_text(), if_exists: self.value != 0 },
             Kind::CreatePolicy => PolicyAction::Create {
                 command: match self.value & 7 { 0 => "*", 1 => "r", 2 => "w", 3 => "a", 4 => "d", _ => return None },
                 permissive: self.value & 8 == 0,

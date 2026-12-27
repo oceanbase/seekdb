@@ -31,7 +31,10 @@ pub(crate) fn policy(
 ) -> error::Result<&'static str> {
     let access = runtime.access()?;
     let resolver = access.resolver()?;
-    let relation = resolver.relation(binding::declaration::object_name(&target)?)?.ok_or(catalog::Error::TableNotFound)?;
+    let Some(relation) = resolver.relation(binding::declaration::object_name(&target)?)? else {
+        if matches!(action, parser::PolicyAction::Drop { if_exists: true, .. }) { return Ok("DROP POLICY"); }
+        return Err(catalog::Error::TableNotFound.into());
+    };
     let name = relation.name();
     Ok(match action {
         parser::PolicyAction::Enable(enabled) => {
@@ -42,8 +45,8 @@ pub(crate) fn policy(
             ddl.force_row_security(name, forced)?;
             "ALTER TABLE"
         }
-        parser::PolicyAction::Drop(policy) => {
-            ddl.drop_policy(name, std::str::from_utf8(policy)?)?;
+        parser::PolicyAction::Drop { name: policy, if_exists } => {
+            ddl.drop_policy(name, std::str::from_utf8(policy)?, if_exists)?;
             "DROP POLICY"
         }
         parser::PolicyAction::Create { name: policy, roles, using, check, command, permissive } => {

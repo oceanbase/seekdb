@@ -154,6 +154,7 @@ pub(crate) fn plan(
                         plan.add_index(index, actions.only);
                     }
                 }
+                Cmd::Column(ColumnChange::Default(..)) if actions.only && !root => continue,
                 Cmd::Column(action) => {
                     if let (true, ColumnChange::Identity { change, .. }) = (root, action) {
                         let only_parent = actions.only && relation.is_partitioned_table() && locked.has_descendants;
@@ -636,7 +637,7 @@ fn bind_identity(
     let invalid = |reason: &str| {
         sql_error::Diagnostic::error(sql_error::SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE, describe(reason))
     };
-    let mut definition = column.identity.as_deref().copied();
+    let mut definition = column.identity.as_deref().cloned();
     let mut sequence = None;
     match change {
         IdentityChange::Add(node) => {

@@ -1,0 +1,12 @@
+last_id
+7
+note
+saved
+seq
+archive.custom_seq
+id	ref
+8	11
+policies
+0
+Warnings:
+NOTICE	00000	drop cascades to table archive.items

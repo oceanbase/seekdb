@@ -1,0 +1,33 @@
+--disable_query_log
+ALTER SCHEMA public OWNER TO root;
+CREATE ROLE restore_guest;
+--error 42501
+ALTER SCHEMA public OWNER TO restore_guest;
+SET ROLE restore_guest;
+--error 42501
+ALTER SCHEMA public OWNER TO root;
+RESET ROLE;
+DROP ROLE restore_guest;
+CREATE SCHEMA archive;
+COMMENT ON SCHEMA archive IS 'saved';
+CREATE TABLE archive.items(id integer NOT NULL, ref bigint NOT NULL);
+CREATE SEQUENCE archive.items_id_seq AS integer;
+ALTER SEQUENCE archive.items_id_seq OWNER TO root;
+ALTER SEQUENCE archive.items_id_seq OWNED BY archive.items.id;
+ALTER TABLE ONLY archive.items ALTER COLUMN id SET DEFAULT nextval('archive.items_id_seq'::regclass);
+ALTER TABLE archive.items ALTER COLUMN ref ADD GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME archive.custom_seq START WITH 11 INCREMENT BY 2 NO MINVALUE NO MAXVALUE CACHE 1);
+ALTER TABLE ONLY archive.items ADD CONSTRAINT items_pk PRIMARY KEY (id);
+SELECT pg_catalog.setval('archive.items_id_seq', 7, true) AS last_id;
+--kill
+--start
+SELECT obj_description('archive'::regnamespace, 'pg_namespace') AS note;
+SELECT pg_get_serial_sequence('archive.items','ref') AS seq;
+INSERT INTO archive.items DEFAULT VALUES RETURNING id,ref;
+DROP POLICY IF EXISTS old_policy ON archive.items;
+CREATE POLICY old_policy ON archive.items FOR SELECT USING (id>0);
+DROP POLICY IF EXISTS old_policy ON archive.items;
+SELECT count(*) AS policies FROM pg_policy WHERE polrelid='archive.items'::regclass;
+ALTER TABLE ONLY archive.items ALTER COLUMN id DROP DEFAULT;
+--error 23502
+INSERT INTO archive.items DEFAULT VALUES;
+DROP SCHEMA archive CASCADE;

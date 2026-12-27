@@ -2051,7 +2051,9 @@ peg::parser! {
             = kw("always") { true } / kw("by") kw("default") { false }
         rule identity_definition() -> Node
             = begin:position!() kw("generated") always:identity_mode() kw("as") kw("identity")
-                options:("(" _ entries:sequence_option()+ ")" _ { entries })? end:position!() {
+                options:("(" _ entries:(sequence_option() / kw("sequence") kw("name") name:relation_name() {?
+                    Ok(Node::new(Kind::SequenceName, vec![Node::relation(name)?]))
+                })+ ")" _ { entries })? end:position!() {
                 Node::new(Kind::IdentityColumn,options.unwrap_or_default()).value(always as u64).at(begin,end)
             }
         rule pg_storage() -> Node
@@ -2248,7 +2250,8 @@ peg::parser! {
             }
         rule pg_database_option() -> Node
             = kind:(kw("encoding") { Kind::PgEncoding } / kw("lc_collate") { Kind::PgLcCollate }
-                / kw("lc_ctype") { Kind::PgLcCtype } / kw("template") { Kind::PgTemplate })
+                / kw("lc_ctype") { Kind::PgLcCtype } / kw("template") { Kind::PgTemplate }
+                / kw("locale_provider") { Kind::PgLocaleProvider } / kw("locale") { Kind::PgLocale })
                 ("=" _)? value:(string() / name:ident() { Node::name(name) }) { value.with_kind(kind) }
         rule index_method() -> Node = kw("using") value:(kw("btree") { Node::missing() } / kw("hash") { Node::new(Kind::UsingHash,vec![]) }) { value }
         rule conflict_key() -> Node
@@ -3445,6 +3448,10 @@ peg::parser! {
                 kw("rename") kw("to") dest:ident() {?
                 Ok(Node::new(Kind::RenameTrigger, vec![Node::name(name), Node::relation(table)?, Node::name(dest)]))
             }
+            / kw("sequence") exists:if_exists()? name:relation_name() kw("owner") kw("to") role:ident() {?
+                Ok(Node::new(Kind::AlterSequence, vec![Node::relation(name)?, Node::name(role).with_kind(Kind::PgOwner)])
+                    .value(exists.is_some().into()))
+            }
             / kw("sequence") exists:if_exists()? name:relation_name()
                 options:(sequence_type() / sequence_owner() / sequence_option() / sequence_restart())+ {?
                     let mut args = vec![Node::relation(name)?];
@@ -3624,8 +3631,8 @@ peg::parser! {
                 args.extend(exists);
                 Node::new(Kind::DropCast, args).value(behavior)
             }
-            / kw("policy") name:ident() kw("on") table:relation_name() {?
-                Ok(Node::new(Kind::DropPolicy, vec![Node::relation(table)?, Node::name(name)]))
+            / kw("policy") optional:if_exists()? name:ident() kw("on") table:relation_name() {?
+                Ok(Node::new(Kind::DropPolicy, vec![Node::relation(table)?, Node::name(name)]).value(optional.is_some().into()))
             }
             / kw("operator") optional:if_exists()? name:operator_name()
                 "(" _ left:(kw("none") { Node::missing() } / data_type())
@@ -3719,6 +3726,7 @@ peg::parser! {
                     }
                     / kw("sequence") { (4,None) }
                     / kw("domain") { (8,None) }
+                    / kw("schema") { (10,None) }
                     / kw("role") { (9,None) }
                     / kw("view") { (6,None) }
                     / kw("trigger") trigger:ident() kw("on") { (7, Some(Node::name(trigger))) }

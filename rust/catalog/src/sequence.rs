@@ -168,6 +168,7 @@ impl Reader<'_> {
         };
         let identity = Identity {
             always,
+            requested_name: None,
             sequence: id,
             options: row.specification(),
         };
@@ -180,7 +181,7 @@ impl Reader<'_> {
         Ok(identity)
     }
 
-    pub(crate) fn identity_sequence(self, identity: Identity) -> Result<SequenceCounter> {
+    pub(crate) fn identity_sequence(self, identity: &Identity) -> Result<SequenceCounter> {
         let class = self.require::<Class>(identity.sequence)?;
         if class.relkind != "S" {
             return Err(Error::InvalidCatalog);

@@ -406,7 +406,16 @@ pub(crate) fn bind_identity(node: &Node, kind: ColumnKind) -> Result<catalog_typ
         return Err(ColumnError::IdentityType);
     }
     let (always, options) = node.identity_definition().ok_or(ColumnError::Unsupported)?;
+    let requested_name = node.identity_sequence_name().map_err(|_| ColumnError::ConflictingAttributes)?
+        .map(|name| -> Result<_, ColumnError> {
+            let part = |node: &Node| String::from_utf8(node.as_text().to_vec()).map_err(|_| ColumnError::Unsupported);
+            Ok(catalog_types::column_history::IdentitySequenceName {
+                schema: name.schema.map(part).transpose()?,
+                name: part(name.table)?,
+            })
+        }).transpose()?;
     Ok(Identity {
+        requested_name,
         always,
         sequence: catalog_types::Oid::INVALID,
         options: crate::sequence::changes(options)

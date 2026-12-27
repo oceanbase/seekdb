@@ -62,6 +62,7 @@ pub(crate) enum Operation<'sql> {
     TruncateTable(Truncate<'sql>),
     CreatePartition(crate::partition::CreatePartition<'sql>),
     Comment(TableReference<'sql>, catalog::CommentTarget<'sql>, Option<&'sql str>),
+    CommentSchema(&'sql str, Option<&'sql str>),
     CommentFunction(parser::FunctionReference<'sql>, Option<&'sql str>),
     CommentDomain(TableReference<'sql>, Option<&'sql str>, Option<&'sql str>),
     Cast(parser::CastSyntax<'sql>, DropBehavior),
@@ -209,6 +210,10 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
                 parser::CommentTarget::Domain => return Ok(Some(Operation::CommentDomain(owner, None, text))),
                 parser::CommentTarget::DomainConstraint(name) => {
                     return Ok(Some(Operation::CommentDomain(owner, Some(name), text)));
+                }
+                parser::CommentTarget::Schema => {
+                    if owner.schema.is_some() { return Err(sql_error::syntax()); }
+                    return Ok(Some(Operation::CommentSchema(std::str::from_utf8(owner.name)?, text)));
                 }
                 parser::CommentTarget::Role => {
                     if owner.schema.is_some() { return Err(sql_error::syntax()); }

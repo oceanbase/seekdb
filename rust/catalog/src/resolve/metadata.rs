@@ -652,7 +652,7 @@ impl Resolver<'_, '_> {
                             Some(reader.identity(&a, kind)?)
                         };
                         let option = |get: fn(catalog_types::column_history::SequenceOptions) -> i64| {
-                            identity.map_or(ScalarValue::NULL, |id| text(get(id.options).to_string()))
+                            identity.as_ref().map_or(ScalarValue::NULL, |id| text(get(id.options).to_string()))
                         };
                         let m = a.atttypmod;
                         let length = match ty {
@@ -687,7 +687,7 @@ impl Resolver<'_, '_> {
                             udt_schema,
                             udt_name,
                             text(if a.attidentity.is_empty() { "NO" } else { "YES" }),
-                            identity.map_or(ScalarValue::NULL, |id| text(if id.always { "ALWAYS" } else { "BY DEFAULT" })),
+                            identity.as_ref().map_or(ScalarValue::NULL, |id| text(if id.always { "ALWAYS" } else { "BY DEFAULT" })),
                             option(|s| s.start), option(|s| s.increment), option(|s| s.max), option(|s| s.min),
                             text(if identity.is_some_and(|id| id.options.cycle) { "YES" } else { "NO" }),
                             text(if a.attgenerated.is_empty() { "NEVER" } else { "ALWAYS" }),

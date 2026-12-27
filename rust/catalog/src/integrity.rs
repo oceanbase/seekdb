@@ -308,6 +308,9 @@ impl Reader<'_> {
             let address = if row.classoid == Constraint::DEF.oid {
                 ensure(row.objsubid == 0 && self.get::<Constraint>(row.objoid)?.is_some())?;
                 Address::constraint(row.objoid)
+            } else if row.classoid == Namespace::DEF.oid && row.objsubid == 0 {
+                self.require::<Namespace>(row.objoid)?;
+                Address::namespace(row.objoid)
             } else if row.classoid == Trigger::DEF.oid && row.objsubid == 0 {
                 let trigger = self.require::<Trigger>(row.objoid)?;
                 Address::whole(Trigger::DEF.oid, trigger.oid)

@@ -277,7 +277,7 @@ impl Alteration<'_> {
             } => {
                 column.identity = definition.map(Box::new);
                 if let Some(delta) = sequence {
-                    let oid = definition
+                    let oid = column.identity.as_deref()
                         .map(|v| v.sequence)
                         .filter(|oid| *oid != catalog::Oid::INVALID)
                         .ok_or(catalog::Error::InvalidCatalog)?;
