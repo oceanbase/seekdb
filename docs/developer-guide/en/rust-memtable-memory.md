@@ -118,10 +118,9 @@ A constant multiplier on the row estimate cannot predict allocator retention,
 index capacity or reader lifetimes. A fixed arena count risks penalizing
 concurrent lookups across the entire process.
 
-For a general improvement, first measure sustained insert, overwrite and
-flush cycles with persistent workers. Distinguish outstanding row allocations
-from pages held after release and from readers delaying release. Compare
-allocation counts, peak and idle RSS, CPU, read latency and commit latency.
+[Repeated write and flush measurements](rust-memtable-cycles.md) separate
+the effects of thread caches, dirty pages and transaction outcome cleanup.
+Measure peak and idle RSS, CPU, read latency and commit latency together.
 Any change to row layout must preserve the shared lifetime of exported values
 and the ability to reclaim bounded batches while scans are active.
 
