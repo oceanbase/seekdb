@@ -983,6 +983,37 @@ fn sibling_calls_respect_input_order_interrupts_and_strict_nulls() {
 }
 
 #[test]
+fn sibling_text_calls_keep_owned_results_across_errors_and_rebinding() {
+    let ty = Oid::TEXT.sql_type();
+    let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
+    let lower = call(procedure::LOWER, [param(0)]);
+    let upper = call(procedure::UPPER, [param(1)]);
+    let expr = call(procedure::TEXTCAT, [lower, upper]);
+    let plan = PreparedExpression::prepare(&expr, &[Some(ty.clone()), Some(ty.clone())]).unwrap();
+    let text = |bytes| ScalarValue::from_bytes(&ty, bytes).unwrap();
+    with_test_context(|context| {
+        let run = |row: &[ScalarValue]| plan.evaluate_lazy(&|i| row.get(i), &context);
+        let first = run(&[
+            text(b"LONG LEFT OPERAND WITH MIXED Case"),
+            text(b" and a long right operand"),
+        ])
+        .unwrap();
+        assert_eq!(run(&[ScalarValue::NULL]), Err(Error::MissingInput));
+        assert_eq!(
+            run(&[ScalarValue::NULL, text(b"ok")]),
+            Ok(ScalarValue::NULL)
+        );
+        let next = [text(b"ABC"), text(b"def")];
+        assert_eq!(run(&next), Ok(text(b"abcDEF")));
+        assert_eq!(plan.evaluate(&next, &context), Ok(text(b"abcDEF")));
+        assert_eq!(
+            first,
+            text(b"long left operand with mixed case AND A LONG RIGHT OPERAND")
+        );
+    });
+}
+
+#[test]
 fn conditional_calls_only_read_the_selected_branch_and_check_between_operands() {
     use sql_function::ExecutionInterruption;
     use std::sync::atomic::{AtomicBool, Ordering};
