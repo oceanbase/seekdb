@@ -1430,3 +1430,42 @@ fn a_durable_metadata_prefix_cannot_publish_without_the_decision_or_installer() 
         assert_eq!(meta, [published.then(|| vec![1])]);
     }
 }
+
+#[test]
+fn interleaved_spills_preserve_each_writers_prefix_across_checkpoint_and_replay() {
+    let (dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let tablet = TabletId(83);
+    let begin = || engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let writers = [begin(), begin(), begin()];
+    let keys: Vec<_> = (0..16_u8).flat_map(|row| (0..3).map(move |id| [id, row])).collect();
+    for &[id, row] in &keys {
+        let value = vec![id * 16 + row; 40_000];
+        write(&engine, &writers[id as usize], tablet, &[Mutation::put(&[id, row], &value)]).unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while wal.apply_progress().unwrap().has_pending {
+        assert!(Instant::now() < deadline, "redo did not reach the checkpoint boundary");
+        thread::yield_now();
+    }
+    let checkpoint = engine.checkpoint().unwrap();
+    engine.commit(&writers[2]).unwrap();
+    engine.abort(&writers[1]).unwrap();
+    engine.commit(&writers[0]).unwrap();
+    drop((writers, engine, wal));
+
+    let engine = recover_from(Stream::open(dir.path()).unwrap(), Some(checkpoint.bytes()));
+    let view = engine.snapshot(None).unwrap();
+    let probes = keys.iter().map(|k| k.as_slice()).collect::<Vec<_>>();
+    let rows = view.reader().read_batch(&view, tablet, &probes).unwrap();
+    assert_eq!(rows.len(), keys.len());
+    for (value, [id, row]) in rows.into_iter().zip(keys) {
+        if id == 1 {
+            assert!(value.is_none());
+        } else {
+            let value = value.unwrap();
+            assert_eq!(value.len(), 40_000);
+            assert!(value.iter().all(|&v| v == id * 16 + row));
+        }
+    }
+}

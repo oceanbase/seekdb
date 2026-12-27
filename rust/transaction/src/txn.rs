@@ -4723,7 +4723,9 @@ impl Engine {
                 let entry = &state.transactions[&tx.id];
                 entry.visibility.resident_rows.fetch_add(mutations.len(), Ordering::Relaxed);
                 entry.visibility.buffered_rows.fetch_add(mutations.len() as u64, Ordering::Release);
-                let spill = RedoSpill::prepare(&mut state, tx.id, vec![tablet], ticket.into());
+                debug_assert_eq!(entry.current_sequence(), through);
+                let writer = state.transactions.get_mut(&tx.id).unwrap().workspace_mut().writer.get_mut().unwrap();
+                let spill = RedoSpill::prepare(writer, tx.id, through, vec![tablet], ticket.into());
                 drop(state);
                 drop(write_pin);
                 self.queue_spill(spill)?;

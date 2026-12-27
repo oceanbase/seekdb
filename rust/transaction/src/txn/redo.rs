@@ -15,7 +15,7 @@
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use wal::{DurableApply, TrackedAppend, TrackedAppendBatch};
 
-use super::{CommitPublisher, Engine, Error, Reader, Result, State, TabletId, TxId};
+use super::{ActiveWriter, CommitPublisher, Engine, Error, Reader, Result, State, TabletId, TxId};
 
 pub(super) enum RedoAppend {
     Queued(TrackedAppend),
@@ -24,19 +24,18 @@ pub(super) enum RedoAppend {
 
 /// The WAL owns the encoded bytes. Only the mapping needed to advance the
 /// transaction's checkpointable prefix travels through this bounded queue.
-pub(super) struct RedoSpill {
+pub(super) struct RedoSpill<T = TrackedAppendBatch> {
     id: TxId,
     through: u64,
     tablets: Vec<TabletId>,
-    ticket: TrackedAppendBatch,
+    ticket: T,
     done: SyncSender<()>,
 }
 
 impl RedoSpill {
-    pub(super) fn prepare(state: &mut State, id: TxId, tablets: Vec<TabletId>, ticket: TrackedAppendBatch) -> Self {
-        let entry = state.transactions.get_mut(&id).unwrap();
-        let through = entry.current_sequence();
-        let writer = entry.workspace_mut().writer.get_mut().unwrap();
+    pub(super) fn prepare(
+        writer: &mut ActiveWriter, id: TxId, through: u64, tablets: Vec<TabletId>, ticket: TrackedAppendBatch,
+    ) -> Self {
         let (done, completion) = mpsc::sync_channel(1);
         // The operation guard serializes submissions per transaction. The
         // single consumer completes all earlier spills before this one.
@@ -45,20 +44,25 @@ impl RedoSpill {
         Self { id, through, tablets, ticket, done }
     }
 
-    fn apply(self, reader: &Reader) -> Result<()> {
+    fn wait(self) -> Result<RedoSpill<Vec<DurableApply>>> {
         let (mut records, last) = self.ticket.wait().map_err(Error::Wal)?;
         records.push(last);
-        {
-            let mut state = reader.state.write().unwrap();
-            state.running()?;
-            let entry = state.transactions.get_mut(&self.id).unwrap();
-            let writer = entry.workspace_mut().writer.get_mut().unwrap();
-            writer.queued_parts -= records.len() as u64;
-            debug_assert_eq!(self.tablets.len(), records.len());
-            state.confirm_redo(self.id, self.through, self.tablets.into_iter(), &records);
-        }
-        let last = records.pop().unwrap();
-        last.mark_applied_with(records).map_err(Error::Wal)?;
+        Ok(RedoSpill { id: self.id, through: self.through, tablets: self.tablets, ticket: records, done: self.done })
+    }
+}
+
+impl RedoSpill<Vec<DurableApply>> {
+    fn confirm(&self, state: &mut State) {
+        let entry = state.transactions.get_mut(&self.id).unwrap();
+        let writer = entry.workspace_mut().writer.get_mut().unwrap();
+        writer.queued_parts -= self.ticket.len() as u64;
+        debug_assert_eq!(self.tablets.len(), self.ticket.len());
+        state.confirm_redo(self.id, self.through, self.tablets.iter().copied(), &self.ticket);
+    }
+
+    fn finish(mut self) -> Result<()> {
+        let last = self.ticket.pop().unwrap();
+        last.mark_applied_with(self.ticket).map_err(Error::Wal)?;
         // A later spill may already have replaced this receiver.
         let _ = self.done.send(());
         Ok(())
@@ -71,12 +75,15 @@ impl Engine {
         let ticket = self.submit_append(|wal| wal.submit_owned_batch_for_apply(records),
             |error| self.handle_append_error(error))?;
         let spill = {
-            let mut state = self.reader.state.write().unwrap();
-            let entry = state.transactions.get_mut(&id).unwrap();
-            let buffer = entry.workspace_mut().writer.get_mut().unwrap().buffered_redo.take().unwrap();
+            // Transfer the private tail and register its completion under
+            // the same writer lock. No global transaction state changes here.
+            let state = self.reader.state.read().unwrap();
+            let entry = &state.transactions[&id];
+            let mut writer = entry.workspace().writer.lock().unwrap();
+            let buffer = writer.buffered_redo.take().unwrap();
             let redo = buffer.lock().unwrap();
             let tablets = redo.iter().map(|(tablet, _)| tablet).collect();
-            RedoSpill::prepare(&mut state, id, tablets, ticket)
+            RedoSpill::prepare(&mut writer, id, entry.current_sequence(), tablets, ticket)
         };
         self.queue_spill(spill)
     }
@@ -92,12 +99,39 @@ impl Engine {
 
 impl CommitPublisher {
     pub(super) fn apply_spills(&self, receiver: Receiver<RedoSpill>) {
-        for spill in receiver {
-            if spill.apply(&self.reader).is_err() {
-                self.fence_pending(&mut self.pending.lock().unwrap());
-                break;
+        if self.drain_spills(receiver).is_err() {
+            self.fence_pending(&mut self.pending.lock().unwrap());
+        }
+    }
+
+    fn drain_spills(&self, receiver: Receiver<RedoSpill>) -> Result<()> {
+        // Only consume the durable FIFO prefix. Never wait for a follower,
+        // and bound the work that can delay other users of transaction state.
+        const MAX_GROUP: usize = 32;
+        let mut ready = Vec::new();
+        let mut next = None;
+        while let Some(first) = next.take().or_else(|| receiver.recv().ok()) {
+            ready.push(first.wait()?);
+            while ready.len() < MAX_GROUP {
+                let Ok(spill) = receiver.try_recv() else { break };
+                if !spill.ticket.is_complete() {
+                    next = Some(spill);
+                    break;
+                }
+                ready.push(spill.wait()?);
+            }
+            {
+                let mut state = self.reader.state.write().unwrap();
+                state.running()?;
+                for spill in &ready {
+                    spill.confirm(&mut state);
+                }
+            }
+            for spill in ready.drain(..) {
+                spill.finish()?;
             }
         }
+        Ok(())
     }
 }
 
