@@ -309,3 +309,42 @@ fn split_scan_includes_both_boundaries_and_leaves_unrelated_ranges_writable() {
     assert!(tablet.try_reserve_one(&[0, 1]).is_ok());
     assert!(tablet.try_reserve_one(&[7, 1]).is_ok());
 }
+
+#[test]
+fn late_contention_separates_key_ranges_without_losing_existing_rows() {
+    for n in [4_097_u32, 65_537] {
+        let mut tablet = Tablet::<u32>::default();
+        {
+            let mut rows = tablet.write_active();
+            for i in 0..n {
+                let key = (i * 37) % n;
+                rows.reserve_prepared(key.to_be_bytes().into(), key);
+            }
+        }
+        let high = n.to_be_bytes();
+        let index = {
+            let _busy = tablet.write_active();
+            tablet.try_reserve_one(&high).err().unwrap()
+        };
+        tablet.split_active(index.wait_for_admission(1).unwrap());
+        assert!(index.wait_for_admission(2).is_none());
+        // The existing index retains the prefix. A late split must not
+        // relocate the entire generation under exclusive transaction state.
+        let retained = index.read().unwrap().slots().len();
+        assert!(n as usize - retained <= 4096);
+        let low = tablet.read_key(&0_u32.to_be_bytes());
+        let (_, inserted, pin) = tablet.try_reserve_one(&high).ok().unwrap();
+        assert!(inserted);
+        drop((low, pin));
+        let mut cursor = tablet.freeze(Some(1)).unwrap().unwrap();
+        let mut seen = 0_u32;
+        while let Some(page) = cursor.page(257) {
+            for (key, values) in page {
+                assert_eq!(key.as_ref(), seen.to_be_bytes());
+                assert_eq!(values.as_slice(), [if seen == n { 0 } else { seen }]);
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, n + 1);
+    }
+}

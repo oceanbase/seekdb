@@ -171,7 +171,7 @@ impl<C> MemTable<C> {
             // always revalidates the active generation and write admission.
             if !self.draining() {
                 let n = self.rows.write().unwrap().slots.len();
-                if !SPLIT_WINDOW.contains(&n)
+                if n < MIN_SPLIT_SLOTS
                     || self.exports.load(Ordering::Acquire) != 0
                     || self.split_requested.swap(true, Ordering::Relaxed)
                 {
@@ -194,7 +194,8 @@ impl<C> MemTable<C> {
 
 // Bound both the work under exclusive transaction state and the number of
 // extra indexes. Small or uncontended generations keep a single tree.
-const SPLIT_WINDOW: std::ops::RangeInclusive<usize> = 2048..=4096;
+const MIN_SPLIT_SLOTS: usize = 2048;
+const MAX_MOVED_SLOTS: usize = 4096;
 const PARTS: usize = 16;
 
 struct Partition<C> {
@@ -460,39 +461,28 @@ impl<C: Default> Tablet<C> {
         }
         let mut first = index.rows.write().unwrap();
         let n = first.slots.len();
-        if !SPLIT_WINDOW.contains(&n) {
+        if n < MIN_SPLIT_SLOTS {
             return;
         }
-        let step = n.div_ceil(PARTS);
-        self.active.extra = first
-            .by_key
-            .keys()
-            .step_by(step)
-            .skip(1)
-            .map(|k| {
-                let part = MemTable {
+        // Move bounded suffixes in descending key order. With late contention
+        // the original index keeps the (possibly large) remaining prefix.
+        let step = (n / PARTS).min(MAX_MOVED_SLOTS / (PARTS - 1));
+        self.active.extra.reserve_exact(PARTS - 1);
+        for _ in 1..PARTS {
+            let rows = first.take_suffix(step);
+            let lower = rows.by_key.first_key_value().unwrap().0.bytes.clone();
+            self.active.extra.push(Partition {
+                lower,
+                index: Arc::new(MemTable {
+                    rows: RwLock::new(rows),
                     split_requested: AtomicBool::new(true),
                     ..Default::default()
-                };
-                Partition {
-                    lower: k.bytes.clone(),
-                    index: Arc::new(part),
-                }
-            })
-            .collect();
-        for (key, chain) in std::mem::take(&mut *first).slots {
-            let rows = match self.active.position(&key) {
-                0 => &mut *first,
-                i => Arc::get_mut(&mut self.active.extra[i - 1].index)
-                    .unwrap()
-                    .rows
-                    .get_mut()
-                    .unwrap(),
-            };
-            *rows.writes_since_sample.get_mut() = true;
-            rows.by_key
-                .insert(IndexKey::new(key.clone()), rows.slots.len());
-            rows.slots.push((key, chain));
+                }),
+            });
+        }
+        self.active.extra.reverse();
+        if first.slots.len() <= MAX_MOVED_SLOTS {
+            first.slots.shrink_to_fit();
         }
         request.installed = true;
     }
@@ -886,11 +876,33 @@ impl<C> Rows<C> {
         self.remove_slot(slot)
     }
 
-    fn remove_slot(&mut self, slot: usize) -> Slot<C> {
+    // Moving a suffix must not resize a large prefix under exclusive state.
+    fn take_suffix(&mut self, count: usize) -> Self
+    where
+        C: Default,
+    {
+        let mut suffix = Self::default();
+        suffix.slots.reserve_exact(count);
+        for _ in 0..count {
+            let (key, slot) = self.by_key.pop_last().unwrap();
+            suffix.by_key.insert(key, suffix.slots.len());
+            suffix.slots.push(self.swap_remove_slot(slot));
+        }
+        *self.writes_since_sample.get_mut() = true;
+        *suffix.writes_since_sample.get_mut() = true;
+        suffix
+    }
+
+    fn swap_remove_slot(&mut self, slot: usize) -> Slot<C> {
         let removed = self.slots.swap_remove(slot);
         if let Some((moved_key, _)) = self.slots.get(slot) {
             *self.by_key.get_mut(moved_key.as_ref()).unwrap() = slot;
         }
+        removed
+    }
+
+    fn remove_slot(&mut self, slot: usize) -> Slot<C> {
+        let removed = self.swap_remove_slot(slot);
         if self.slots.len() >= 16 && self.slots.len() == self.slots.capacity() / 4 {
             self.slots.shrink_to_fit();
         }
