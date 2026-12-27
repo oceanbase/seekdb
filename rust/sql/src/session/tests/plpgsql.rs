@@ -443,6 +443,49 @@ END $$",
 }
 
 #[test]
+fn nested_expressions_release_statement_memory_on_success_and_error() {
+    const LIMIT: usize = 8 * 1024;
+    with_session(|session| {
+        query(
+            session,
+            "CREATE FUNCTION quotient(v int, d int) RETURNS int LANGUAGE plpgsql AS $$
+             BEGIN RETURN v / d; END $$",
+        )
+        .unwrap();
+        // More distinct call sites than can be retained. The second pass
+        // must still read the current arguments even after eviction.
+        let steps = (0..40)
+            .map(|offset| format!("s := s + quotient(i + {offset}, 1);\n"))
+            .collect::<String>();
+        query(
+            session,
+            &format!(
+                "CREATE FUNCTION accumulate(d int) RETURNS int LANGUAGE plpgsql AS $$
+                 DECLARE s int := 0;
+                 BEGIN
+                   FOR i IN 1..2 LOOP {steps} END LOOP;
+                   RETURN quotient(s, d);
+                 END $$"
+            ),
+        )
+        .unwrap();
+        session.memory = executor::MemoryBudget::new(LIMIT, None);
+        assert_eq!(
+            failure(session, "SELECT accumulate(0)").state,
+            SqlState::DIVISION_BY_ZERO
+        );
+        session.memory.reserve().grow(LIMIT).unwrap();
+        for divisor in [1, 2] {
+            assert_eq!(
+                query(session, &format!("SELECT accumulate({divisor})")).unwrap(),
+                [vec![ScalarValue::bigint(1680 / divisor)]]
+            );
+            session.memory.reserve().grow(LIMIT).unwrap();
+        }
+    });
+}
+
+#[test]
 fn after_rows_and_transition_tables_share_the_statement_budget() {
     const LIMIT: usize = 12 * 1024;
     with_session(|session| {
