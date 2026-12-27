@@ -197,7 +197,7 @@ pub(super) struct Calls<'a> {
     session: &'a Session,
     access: &'a Access<'a>,
     statement: sql_session::StatementSession<'a>,
-    clock: crate::temporal::StatementClock,
+    clock: OnceCell<crate::temporal::StatementClock>,
     names: crate::RelationNames<'a>,
     wasm: RefCell<std::collections::BTreeMap<Oid, wasm_runtime::Execution>>,
     counters: RefCell<std::collections::BTreeMap<Oid, catalog::SequenceCounter>>,
@@ -229,7 +229,7 @@ impl<'a> Calls<'a> {
             session,
             access,
             statement: session.state.begin_statement(),
-            clock: session.statement_clock(),
+            clock: OnceCell::new(),
             names: crate::RelationNames::new(access),
             wasm: RefCell::default(),
             counters: RefCell::default(),
@@ -278,6 +278,10 @@ impl<'a> Calls<'a> {
         self.projection_control
             .get_or_init(|| self.session.read_deadlines().execution())
             .with_cancellation_probe(probe)
+    }
+
+    fn clock(&self) -> &crate::temporal::StatementClock {
+        self.clock.get_or_init(|| self.session.statement_clock())
     }
 
     fn attempt(&self) -> &AttemptSettings { self.pending() }
@@ -1678,7 +1682,7 @@ impl ExecutionServices for Calls<'_> {
             return sql_function::numeric_series(arguments);
         }
         if let SessionFunction::TimestampSeries { zoned } = function {
-            let clock = zoned.then(|| Box::new(self.clock.clone()) as Box<dyn values::TimestampTimeZone>);
+            let clock = zoned.then(|| Box::new(self.clock().clone()) as Box<dyn values::TimestampTimeZone>);
             return sql_function::timestamp_series(arguments, clock);
         }
         self.invoke_set(function, arguments).map_err(|error| self.service_failure(error.into()))
@@ -1689,7 +1693,7 @@ impl ExecutionServices for Calls<'_> {
     }
 
     fn current_time_offset(&self) -> Result<i32, FunctionError> {
-        self.transaction_zone_offset(&self.clock)
+        self.transaction_zone_offset(self.clock())
     }
 
     fn transaction_zone_offset(&self, zone: &dyn values::TimestampTimeZone) -> Result<i32, FunctionError> {
@@ -1747,7 +1751,7 @@ impl ExecutionServices for Calls<'_> {
     }
 
     fn time_zone(&self) -> Option<&dyn values::TimestampTimeZone> {
-        Some(&self.clock)
+        Some(self.clock())
     }
 
     fn next_value(&self, oid: Oid) -> Result<i64, FunctionError> {
