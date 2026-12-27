@@ -41,11 +41,12 @@ ROW_FUNCTIONS = {
     "rowif": ("int", "BEGIN IF v>0 THEN RETURN v+1; END IF; RETURN 0; END"),
 }
 
-# Hold the arithmetic and loop bounds fixed while varying the call site.
-# Keep nested calls out of the pure-expression sweep.
+# Vary the call site separately from the pure-expression sweep. Direct
+# assignment converts the integer result to bigint without an addition.
 NESTED_STEPS = {
     "plain": "s := s + (i+1);",
     "nested": "s := s + {prefix}_inc(i);",
+    "assign": "s := {prefix}_inc(i);",
     "local": "s := s + {prefix}_rowlocal(i);",
     "double": "s := s + {prefix}_inc(i) + {prefix}_inc(i);",
     "sqlfn": "s := s + {prefix}_sql_inc(i);",
@@ -196,6 +197,8 @@ def measure(run, prefix, case):
         expected = n * (n + 3) // 2
         if kind == "double":
             expected *= 2
+        elif kind == "assign":
+            expected = n + 1 if n else 0
     elif kind in ("point", "nonkey", "recover"):
         sql = f"SELECT {prefix}_{kind}({n});"
         if kind in ("point", "nonkey"):
