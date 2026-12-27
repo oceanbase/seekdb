@@ -6,6 +6,7 @@ CREATE ROLE readers;
 CREATE TABLE retained(id int);
 GRANT SELECT ON retained TO grant_source WITH GRANT OPTION;
 GRANT readers TO grant_source WITH ADMIN OPTION;
+GRANT CREATE ON SCHEMA public TO grant_source;
 SET ROLE grant_source;
 CREATE TABLE principal(id serial PRIMARY KEY, label text);
 CREATE VIEW internal_view AS SELECT id FROM principal;

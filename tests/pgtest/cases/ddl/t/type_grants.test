@@ -25,12 +25,14 @@ GRANT USAGE ON TYPE address,people TO consumer;
 ALTER TABLE people RENAME TO customers;
 --kill
 --start
+GRANT CREATE ON SCHEMA public TO consumer;
 SET ROLE consumer;
 CREATE TABLE local_address(LIKE address);
 INSERT INTO local_address VALUES ('Market', 9);
 SELECT * FROM local_address;
 DROP TABLE local_address;
 RESET ROLE;
+REVOKE CREATE ON SCHEMA public FROM consumer;
 SELECT has_type_privilege('consumer','customers','USAGE') AS after_rename;
 --error 2BP01
 DROP ROLE consumer;

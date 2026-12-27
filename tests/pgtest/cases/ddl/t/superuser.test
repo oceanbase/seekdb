@@ -1,11 +1,13 @@
 --disable_query_log
 CREATE ROLE admin2 SUPERUSER;
 CREATE ROLE guest NOSUPERUSER;
+GRANT CREATE ON SCHEMA public TO guest;
 SET ROLE guest;
 --error 42501
 CREATE ROLE forbidden SUPERUSER;
 CREATE TABLE secured (x int);
 RESET ROLE;
+REVOKE CREATE ON SCHEMA public FROM guest;
 --kill
 --start
 SET SESSION AUTHORIZATION admin2;

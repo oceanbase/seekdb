@@ -4,6 +4,7 @@
 CREATE ROLE original_owner;
 CREATE ROLE new_owner;
 CREATE SCHEMA owned_schema AUTHORIZATION original_owner;
+GRANT CREATE ON SCHEMA public TO original_owner;
 SET ROLE original_owner;
 CREATE TYPE owned_pair AS (a int, b int);
 CREATE TYPE owned_color AS ENUM ('red', 'blue');
@@ -12,6 +13,7 @@ CREATE FUNCTION owned_add(k int) RETURNS int LANGUAGE SQL AS 'SELECT k+1';
 CREATE TABLE owned_data(id serial PRIMARY KEY, payload text);
 INSERT INTO owned_data(payload) VALUES ('stored');
 RESET ROLE;
+REVOKE CREATE ON SCHEMA public FROM original_owner;
 --error 2BP01
 DROP ROLE original_owner;
 BEGIN;

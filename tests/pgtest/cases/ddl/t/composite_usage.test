@@ -4,6 +4,7 @@
 CREATE ROLE object_user;
 CREATE TYPE item AS (n int);
 REVOKE USAGE ON TYPE item FROM PUBLIC;
+GRANT CREATE ON SCHEMA public TO object_user;
 SET ROLE object_user;
 --error 42501
 CREATE TABLE records(obj item);
@@ -25,6 +26,7 @@ SELECT (obj).n AS n FROM records;
 DROP TABLE records, staging;
 RESET ROLE;
 DROP TYPE item;
+REVOKE CREATE ON SCHEMA public FROM object_user;
 DROP ROLE object_user;
 --source include/all_catalog_state.inc
 if ($initial != $all_catalog_state) {

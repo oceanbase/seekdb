@@ -2,6 +2,7 @@
 create role noaccess;
 create table restricted(i int, v text);
 insert into restricted values(1,'old');
+grant create on schema public to noaccess;
 set session authorization noaccess;
 create view proj as select * from restricted;
 --error 42501
@@ -9,6 +10,7 @@ select * from proj;
 --error 42501
 select * from proj for update;
 reset session authorization;
+revoke create on schema public from noaccess;
 grant select on restricted to noaccess;
 set session authorization noaccess;
 select * from proj;

@@ -7,11 +7,13 @@ GRANT owner_a TO assistant_role WITH INHERIT TRUE, SET FALSE;
 GRANT owner_b TO assistant_role WITH INHERIT FALSE, SET TRUE;
 CREATE DATABASE remote_db;
 --connect (remote,,,,remote_db)
+GRANT CREATE ON SCHEMA public TO owner_a;
 SET ROLE owner_a;
 CREATE TABLE local_item(a int);
 INSERT INTO local_item VALUES(42);
 RESET ROLE;
 --switch default
+GRANT CREATE ON SCHEMA public TO owner_a;
 SET ROLE owner_a;
 CREATE TABLE local_item(a int GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
 GRANT SELECT ON local_item TO delegate;
