@@ -2,10 +2,16 @@
 CREATE TABLE order_heap(i int);
 INSERT INTO order_heap VALUES (3),(1),(2);
 CREATE INDEX order_ix ON order_heap((i+1));
+--error 0A000
 REINDEX TABLE CONCURRENTLY order_heap;
+--error 0A000
+REINDEX (CONCURRENTLY) INDEX order_ix;
+--error 0A000
+REINDEX SCHEMA CONCURRENTLY public;
+REINDEX TABLE order_heap;
 SELECT i FROM order_heap ORDER BY _rowid;
 BEGIN;
---error 25001
+--error 0A000
 REINDEX INDEX CONCURRENTLY order_ix;
 ROLLBACK;
 CREATE ROLE heap_reader;
@@ -22,6 +28,8 @@ CREATE TABLE re_child PARTITION OF re_parent FOR VALUES FROM (0) TO (10);
 INSERT INTO re_parent VALUES (4),(5);
 CREATE INDEX re_ix ON re_parent((i+1)) WHERE i>1;
 REINDEX TABLE re_parent;
+--error 0A000
 REINDEX INDEX CONCURRENTLY re_ix;
+REINDEX INDEX re_ix;
 SELECT i FROM re_parent ORDER BY i;
 DROP TABLE re_parent;

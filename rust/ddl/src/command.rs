@@ -56,7 +56,7 @@ pub(crate) enum Operation<'sql> {
     Support(parser::SupportSyntax<'sql>),
     Maintenance(TableMaintenance<'sql>),
     Sequence(Sequence<'sql>),
-    ReindexRelation { name: TableReference<'sql>, table: bool, concurrently: bool },
+    ReindexRelation { name: TableReference<'sql>, table: bool },
     ReindexSchema(&'sql str),
     AttachIndex { parent: TableReference<'sql>, child: TableReference<'sql>, if_exists: bool },
     TruncateTable(Truncate<'sql>),
@@ -350,13 +350,15 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
         NodeKind::UnsupportedMaterializedView => return Err(sql_error::Diagnostic::error(
             sql_error::SqlState::FEATURE_NOT_SUPPORTED, "materialized views are not supported",
         ).into()),
+        NodeKind::UnsupportedConcurrentReindex => return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED, "REINDEX CONCURRENTLY is not supported",
+        ).into()),
         NodeKind::ReindexSchema => Operation::ReindexSchema(std::str::from_utf8(node.as_text())?),
         NodeKind::ReindexIndex | NodeKind::ReindexTable => {
-            let (name, concurrently) = node.reindex_relation().ok_or_else(sql_error::syntax)?;
+            let name = node.reindex_relation().ok_or_else(sql_error::syntax)?;
             Operation::ReindexRelation {
                 name: TableReference::from(name),
                 table: node.kind() == NodeKind::ReindexTable,
-                concurrently,
             }
         }
         NodeKind::TruncateTable => Operation::TruncateTable(Truncate::parse(node)?),

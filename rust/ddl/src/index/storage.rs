@@ -26,7 +26,7 @@ impl IndexBuild {
     pub fn finish(self, ddl: &Ddl<'_, impl catalog_storage::SchemaChange>) -> error::Result<()> {
         ddl.execute(|catalog| {
             let edit = catalog.lock_index_table(self.0, true)?;
-            ddl.reindex_secondary(&catalog, edit, &[self.0], true)
+            ddl.rebuild_secondary_indexes(&catalog, edit, &[self.0], true)
         })
     }
 }
@@ -41,12 +41,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         if ids.is_empty() {
             return Ok(());
         }
-        self.reindex_secondary(catalog, edit, &ids, false)
+        self.rebuild_secondary_indexes(catalog, edit, &ids, false)
     }
 
-    pub(crate) fn reindex_table(&self, name: TableName<'_>, concurrently: bool) -> error::Result<()> {
+    pub(crate) fn reindex_table(&self, name: TableName<'_>) -> error::Result<()> {
         self.execute(|catalog| {
-            for edit in catalog.lock_reindex_table(name, concurrently)? {
+            for edit in catalog.lock_reindex_table(name)? {
                 self.rebuild_table_indexes(&catalog, edit)?;
             }
             Ok(())
@@ -68,13 +68,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         }
         self.with_catalog(|catalog| {
             for (edit, ids) in indexes.stage(&catalog)? {
-                self.reindex_secondary(&catalog, edit, &ids, false)?;
+                self.rebuild_secondary_indexes(&catalog, edit, &ids, false)?;
             }
             Ok(())
         })
     }
 
-    fn reindex_secondary(
+    fn rebuild_secondary_indexes(
         &self,
         catalog: &CatalogEdit<'_>,
         mut edit: TableEdit,
@@ -105,11 +105,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.retire(&retired)
     }
 
-    pub(crate) fn reindex(&self, name: TableName<'_>, concurrently: bool) -> error::Result<()> {
+    pub(crate) fn reindex(&self, name: TableName<'_>) -> error::Result<()> {
         self.execute(|catalog| {
-            for (edit, secondary) in catalog.lock_reindex(name, concurrently)? {
+            for (edit, secondary) in catalog.lock_reindex(name)? {
                 if let Some(id) = secondary {
-                    self.reindex_secondary(&catalog, edit, &[id], concurrently)?;
+                    self.rebuild_secondary_indexes(&catalog, edit, &[id], false)?;
                 } else {
                     self.reindex_primary(&catalog, edit)?;
                 }

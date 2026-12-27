@@ -397,6 +397,7 @@ pub enum NodeKind {
     ReindexIndex,
     ReindexTable,
     ReindexSchema,
+    UnsupportedConcurrentReindex,
     AttachIndex,
     TruncateTable,
     Temporary,

@@ -153,8 +153,8 @@ impl<'sql> Command<'sql> {
                 ddl.reindex_schema(schema)?;
                 "REINDEX"
             }
-            ReindexRelation { name, table, concurrently } => {
-                index::reindex(ddl, name, table, concurrently)?;
+            ReindexRelation { name, table } => {
+                index::reindex(ddl, name, table)?;
                 "REINDEX"
             }
             TruncateTable(command) => {

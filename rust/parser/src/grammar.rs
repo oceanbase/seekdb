@@ -3053,9 +3053,14 @@ peg::parser! {
                 Node::new(Kind::UnsupportedCluster, vec![])
             }
             / kw("reindex") reindex:(
-                kind:(kw("index") { Kind::ReindexIndex } / kw("table") { Kind::ReindexTable })
-                concurrent:kw("concurrently")? name:relation_name() {?
-                    Ok(Node::new(kind, vec![Node::relation(name)?]).value(concurrent.is_some() as u64))
+                (
+                    (kw("index") / kw("table") / kw("schema")) kw("concurrently")
+                    / "(" _ kw("concurrently") (kw("true") / kw("on") / "1" _)? ")" _
+                      (kw("index") / kw("table") / kw("schema"))
+                ) relation_name() { Node::new(Kind::UnsupportedConcurrentReindex, vec![]) }
+                / kind:(kw("index") { Kind::ReindexIndex } / kw("table") { Kind::ReindexTable })
+                name:relation_name() {?
+                    Ok(Node::new(kind, vec![Node::relation(name)?]))
                 }
                 / kw("schema") name:ident() { Node::name(name).with_kind(Kind::ReindexSchema) }
             ) { reindex }

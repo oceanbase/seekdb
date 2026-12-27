@@ -173,14 +173,8 @@ impl CatalogEdit<'_> {
         })
     }
 
-    pub fn lock_reindex_table(&self, name: TableName<'_>, concurrently: bool) -> Result<Vec<TableEdit>, Error> {
-        // A whole-table rebuild can replace the heap itself, which does not
-        // participate in the secondary index change tracker.
-        let mode = if concurrently { ObjectLockMode::ShareRowExclusive } else { ObjectLockMode::AccessExclusive };
-        self.lock_reindex_targets(name, mode)
-    }
-
-    fn lock_reindex_targets(&self, name: TableName<'_>, mode: ObjectLockMode) -> Result<Vec<TableEdit>, Error> {
+    pub fn lock_reindex_table(&self, name: TableName<'_>) -> Result<Vec<TableEdit>, Error> {
+        let mode = ObjectLockMode::AccessExclusive;
         let root = self.lock_with_privilege(
             name, &["r", "p"], mode, sql_types::postgres::acl::Privileges::MAINTAIN,
         )?;
@@ -214,22 +208,10 @@ impl CatalogEdit<'_> {
         }).collect()
     }
 
-    pub fn lock_reindex(
-        &self, name: TableName<'_>, concurrently: bool,
-    ) -> Result<Vec<(TableEdit, Option<Oid>)>, Error> {
+    pub fn lock_reindex(&self, name: TableName<'_>) -> Result<Vec<(TableEdit, Option<Oid>)>, Error> {
         let (index, owner) = self.index_target(name)?;
         let read = self.writer().read;
-        let mode = if !concurrently {
-            ObjectLockMode::AccessExclusive
-        } else if read.require::<IndexEntry>(index.oid)?.indisprimary != 0 {
-            // Heap rewrites need a stable source.
-            ObjectLockMode::ShareRowExclusive
-        } else {
-            // Backfill tracks concurrent changes and takes Share to drain
-            // writers before publishing the rebuilt secondary index.
-            ObjectLockMode::ShareUpdateExclusive
-        };
-        let edits = self.lock_reindex_targets(TableName { schema: name.schema, table: &owner.relname }, mode)
+        let edits = self.lock_reindex_table(TableName { schema: name.schema, table: &owner.relname })
             .map_err(|err| match err {
                 Error::RelationPermission("table", _) => Error::RelationPermission("index", name.table.into()),
                 other => other,
