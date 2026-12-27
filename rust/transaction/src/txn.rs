@@ -848,6 +848,9 @@ impl Snapshot {
 }
 
 /// A transaction overlay for the lifetime of one pinned physical table view.
+/// Registration verifies coverage under the pin shard lock. While this lease
+/// is live, checkpoint installation preserves its read requirement and eviction
+/// cannot remove rows beyond its coverage. Snapshot validity is still dynamic.
 pub struct PhysicalReadLease {
     snapshot: Snapshot,
     tablet: TabletId,
@@ -999,7 +1002,6 @@ impl PhysicalReadLease {
         if state.tablet_retired_at(self.tablet, self.snapshot.version()) {
             return Ok((0, true));
         }
-        state.require_physical_coverage(self.tablet, self.coverage)?;
         if empty_range(&range)? {
             return Ok((0, true));
         }
@@ -1022,7 +1024,6 @@ impl PhysicalReadLease {
         if state.tablet_retired_at(self.tablet, self.snapshot.version()) {
             return Ok(Some(0));
         }
-        state.require_physical_coverage(self.tablet, self.coverage)?;
         if let Some(serial) = self.snapshot.serial() {
             serial.table(self.tablet);
         }
@@ -1046,7 +1047,6 @@ impl PhysicalReadLease {
         {
             return Err(Error::PhysicalMergeRequired);
         }
-        state.require_physical_coverage(self.tablet, Some(coverage))?;
         if let Some(serial) = self.snapshot.serial() {
             serial.table(self.tablet);
         }
@@ -1082,16 +1082,45 @@ impl PhysicalReadLease {
             }
             return Ok(Vec::new());
         }
-        self.snapshot.handles.reader.with_scan_view(
-            &self.snapshot, self.tablet, range, self.coverage,
-            |rows, view, range| rows.scan_point_changes(
-                self.tablet, view, range, self.coverage, &self.projection, include_values,
-            ),
-        )
+        self.with_scan_view(range, |rows, view, range| {
+            rows.scan_point_changes(self.tablet, view, range, self.coverage, &self.projection, include_values)
+        })
     }
 
-    pub(crate) fn scan_page(&self, range: ScanRange<'_>) -> Result<ScanPage> {
-        self.snapshot.handles.reader.scan_page(&self.snapshot, self.tablet, range, self.coverage)
+    fn scan_page(&self, range: ScanRange<'_>) -> Result<ScanPage> {
+        let owned = self.with_scan_view(range, |rows, view, range| {
+            rows.scan(self.tablet, view, range, self.coverage, |key, value, version| {
+                Some(OwnedScanRow {
+                    key: Arc::clone(key),
+                    value: value.map(Arc::clone),
+                    version,
+                })
+            })
+        })?;
+        let mut bytes = Vec::new();
+        let rows = owned.into_iter().map(|row| {
+            ScanPageRow::append(&mut bytes, &row.key, row.value.as_deref(), row.version)
+        }).collect();
+        Ok(ScanPage { bytes, rows })
+    }
+
+    fn with_scan_view<'a, T>(
+        &self,
+        range: ScanRange<'a>,
+        scan: impl FnOnce(&Rows, ReadView, ScanRange<'a>) -> Result<Vec<T>>,
+    ) -> Result<Vec<T>> {
+        let reader = &self.snapshot.handles.reader;
+        let state = reader.state.read().unwrap();
+        reader.validate_snapshot(&state, &self.snapshot)?;
+        if state.tablet_retired_at(self.tablet, self.snapshot.version()) || empty_range(&range)? {
+            return Ok(Vec::new());
+        }
+        self.observe_range(&range);
+        let view = self.snapshot.view_for(self.tablet);
+        if view.covered_by(self.coverage) {
+            return Ok(Vec::new());
+        }
+        scan(&state.rows, view, range)
     }
 }
 
@@ -2555,66 +2584,6 @@ impl Reader {
         }
         let view = snapshot.view_for(tablet);
         state.rows.get_many(tablet, view, keys)
-    }
-
-    fn scan_page(
-        &self,
-        snapshot: &Snapshot,
-        tablet: TabletId,
-        range: ScanRange<'_>,
-        coverage: Option<crate::TabletPublication>,
-    ) -> Result<ScanPage> {
-        let owned = self.scan_owned_page(snapshot, tablet, range, coverage)?;
-        let mut bytes = Vec::new();
-        let rows = owned.into_iter().map(|row| {
-            ScanPageRow::append(&mut bytes, &row.key, row.value.as_deref(), row.version)
-        }).collect();
-        Ok(ScanPage { bytes, rows })
-    }
-
-    fn scan_owned_page(
-        &self,
-        snapshot: &Snapshot,
-        tablet: TabletId,
-        range: ScanRange<'_>,
-        coverage: Option<crate::TabletPublication>,
-    ) -> Result<Vec<OwnedScanRow>> {
-        self.with_scan_view(snapshot, tablet, range, coverage, |rows, view, range| {
-            rows.scan(tablet, view, range, coverage, |key, value, version| {
-                Some(OwnedScanRow {
-                    key: Arc::clone(key),
-                    value: value.map(Arc::clone),
-                    version,
-                })
-            })
-        })
-    }
-
-    fn with_scan_view<'a, T>(
-        &self,
-        snapshot: &Snapshot,
-        tablet: TabletId,
-        range: ScanRange<'a>,
-        coverage: Option<crate::TabletPublication>,
-        scan: impl FnOnce(&Rows, ReadView, ScanRange<'a>) -> Result<Vec<T>>,
-    ) -> Result<Vec<T>> {
-        let state = self.state.read().unwrap();
-        self.validate_snapshot(&state, snapshot)?;
-        if state.tablet_retired_at(tablet, snapshot.version()) {
-            return Ok(Vec::new());
-        }
-        state.require_physical_coverage(tablet, coverage)?;
-        if empty_range(&range)? {
-            return Ok(Vec::new());
-        }
-        if let Some(serial) = snapshot.serial() {
-            serial.scan(tablet, &range);
-        }
-        let view = snapshot.view_for(tablet);
-        if view.covered_by(coverage) {
-            return Ok(Vec::new());
-        }
-        scan(&state.rows, view, range)
     }
 
     fn validate_snapshot(&self, state: &State, snapshot: &Snapshot) -> Result<()> {
