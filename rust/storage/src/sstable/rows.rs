@@ -21,7 +21,7 @@ use storage_row::{Encoder, Fields, Layout};
 use micro_block::Error::InvalidData;
 use storage_row::{FrozenRowVersion, FrozenTabletData};
 
-use super::codec::{Reader, Scratch, Selection};
+use super::codec::{Expanded, Reader, Scratch, Selection};
 use super::{Result, Sstable, Writer, append_index, index_writer};
 use crate::sstable::{PhysicalRow, decode_key, row_namespace, row_prefix};
 
@@ -460,11 +460,11 @@ impl Sstable {
         let Some(index) = self.macros.seek(lo, &mut pin)? else { return Ok(None) };
         let (_, item) = self.macros.entry(index, &mut pin)?;
         let bounds = (Bound::Included(lo), end);
-        let select = |micro: Reader<'_>, scratch: &mut Scratch| -> Result<Option<PhysicalRow>> {
+        let select = |micro: &Reader<'_>, scratch: &mut Scratch| -> Result<Option<PhysicalRow>> {
             let selection = ReadSelection::new(projection, self);
             let mut first = None;
             let filter = RowFilter { search: Selection::First(lo), bounds, versions: Versions::All };
-            selection.collect(self, &micro, scratch, filter, &[], &mut first)?;
+            selection.collect(self, micro, scratch, filter, &[], &mut first)?;
             first.map(|row| row.decode(&[], selection.framed())?.committed()).transpose()
         };
         if self.inline.is_none() {
@@ -473,18 +473,18 @@ impl Sstable {
                 _ => None,
             };
             let mut result = None;
-            let open = |data: &[u8]| {
-                let mut scratch = Scratch::default();
-                let mut buffer = Vec::new();
-                select(Reader::open(data, &mut buffer, &mut scratch)?, &mut scratch)
-            };
-            let mut visit = |data: &[u8]| {
-                result = open(data)?;
+            let mut visit = |micro: &Reader<'_>| {
+                result = select(micro, &mut Scratch::default())?;
                 Ok(())
             };
             match directory::read(&item, lo, Probe::First(point, &mut visit))? {
                 Read::Done => return Ok(result),
-                Read::Children(spans) => return open(spans.get(0)),
+                Read::Children(spans) => {
+                    let mut scratch = Scratch::default();
+                    let mut buffer = Vec::new();
+                    let micro = Expanded::from_span(spans.checked(0), &mut buffer, &mut scratch)?.open()?;
+                    return select(&micro, &mut scratch);
+                }
                 Read::Whole => {}
             }
         }
@@ -493,7 +493,7 @@ impl Sstable {
         let Some(position) = block.lower_bound(lo)? else { return Ok(None) };
         let mut scratch = Scratch::default();
         let mut buffer = Vec::new();
-        select(block.reader(position, &mut buffer, &mut scratch)?, &mut scratch)
+        select(&block.reader(position, &mut buffer, &mut scratch)?, &mut scratch)
     }
 
     pub fn version_rows(&self, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> VersionRows<&Self> {
@@ -635,7 +635,11 @@ impl ReadPlan {
                 block.reader(position, &mut batch.buffer, &mut batch.scratch)?
             }
             Children::Partial(spans) => {
-                Reader::open(spans.get(position), &mut batch.buffer, &mut batch.scratch)?
+                Expanded::from_span(
+                    spans.checked(position),
+                    &mut batch.buffer,
+                    &mut batch.scratch,
+                )?.open()?
             }
         };
         batch.position = position;

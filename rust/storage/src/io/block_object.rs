@@ -526,7 +526,32 @@ pub(crate) struct SpanReader {
 /// The offsets and their immutable allocation travel together.
 pub(crate) struct SpanBatch {
     buffer: AlignedBuffer,
-    ranges: smallvec::SmallVec<[std::ops::Range<usize>; 1]>,
+    ranges: smallvec::SmallVec<[CheckedRange; 1]>,
+}
+
+struct CheckedRange {
+    start: usize,
+    length: u32,
+    checksum: u32,
+}
+
+/// A checksum paired with the exact immutable bytes it covers.
+pub(crate) struct CheckedSpan<'a> {
+    bytes: &'a [u8],
+    checksum: u32,
+}
+
+impl<'a> CheckedSpan<'a> {
+    pub(crate) fn verify(bytes: &'a [u8], checksum: u32) -> Result<Self, BlockError> {
+        if VerifiedSpan::checksum(bytes) != checksum {
+            return Err(BlockError::ChecksumMismatch);
+        }
+        Ok(Self { bytes, checksum })
+    }
+
+    pub(crate) fn parts(self) -> (&'a [u8], u32) {
+        (self.bytes, self.checksum)
+    }
 }
 
 impl SpanBatch {
@@ -535,7 +560,15 @@ impl SpanBatch {
     }
 
     pub(crate) fn get(&self, index: usize) -> &[u8] {
-        &self.buffer.as_slice()[self.ranges[index].clone()]
+        self.checked(index).bytes
+    }
+
+    pub(crate) fn checked(&self, index: usize) -> CheckedSpan<'_> {
+        let range = &self.ranges[index];
+        CheckedSpan {
+            bytes: &self.buffer.as_slice()[range.start..range.start + range.length as usize],
+            checksum: range.checksum,
+        }
     }
 }
 
@@ -617,10 +650,12 @@ impl SpanReader {
         for span in spans {
             let offset = HEADER + span.offset as usize - aligned;
             let range = offset..offset + span.length as usize;
-            if VerifiedSpan::checksum(&buffer.as_slice()[range.clone()]) != span.checksum {
-                return Err(BlockError::ChecksumMismatch);
-            }
-            ranges.push(range);
+            CheckedSpan::verify(&buffer.as_slice()[range], span.checksum)?;
+            ranges.push(CheckedRange {
+                start: offset,
+                length: span.length,
+                checksum: span.checksum,
+            });
         }
         Ok(SpanBatch { buffer, ranges })
     }

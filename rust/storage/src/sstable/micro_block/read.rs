@@ -336,10 +336,14 @@ impl<'a> Block<'a> {
     }
 
     pub fn new(bytes: &'a [u8]) -> Result<Self> {
-        Self::open_expanded(bytes, read_record_header(bytes)?, ExpandedSource::Unchecked)
+        Self::open_expanded(bytes, ExpandedSource::Unchecked)
     }
 
-    pub(super) fn open_expanded(bytes: &'a [u8], header: Header, source: ExpandedSource) -> Result<Self> {
+    pub(in crate::sstable) fn open_expanded(
+        bytes: &'a [u8],
+        source: ExpandedSource<'_>,
+    ) -> Result<Self> {
+        let header = read_record_header(bytes)?;
         let header = validate_pax_header(bytes, header)?;
         source.check_integrity(bytes, header)?;
         Self::from_layout(bytes, header)

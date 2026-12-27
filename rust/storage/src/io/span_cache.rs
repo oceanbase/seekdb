@@ -45,8 +45,16 @@ struct Entry {
     bytes: Arc<[u8]>,
 }
 
+pub(crate) struct CachePin(Arc<[u8]>);
+
+impl CachePin {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 pub(crate) enum Lookup {
-    Hit(Arc<[u8]>),
+    Hit(CachePin),
     Admit,
     Bypass,
 }
@@ -71,7 +79,7 @@ impl SpanCache {
             let hit = shard.entries.remove(i).unwrap();
             let bytes = hit.bytes.clone();
             shard.entries.push_front(hit);
-            return Lookup::Hit(bytes);
+            return Lookup::Hit(CachePin(bytes));
         }
         // A checksum collision only affects admission, never identity. Wait
         // for a repeat before spending memory or evicting an existing entry.
@@ -139,7 +147,7 @@ mod tests {
             let Lookup::Hit(bytes) = cache.lookup(id, &span) else {
                 panic!("evicted span at offset {}", span.offset);
             };
-            assert_eq!(&*bytes, data);
+            assert_eq!(bytes.bytes(), data);
         }
     }
 
@@ -168,8 +176,8 @@ mod tests {
         assert!(!matches!(cache.lookup(id(3), &span), Lookup::Hit(_)));
         drop(first);
         cache.insert(id(3), &span, &data);
-        assert_eq!(&*pin(3), data);
-        assert_eq!(&*second, data);
+        assert_eq!(pin(3).bytes(), data);
+        assert_eq!(second.bytes(), data);
         assert!(!matches!(cache.lookup(id(1), &span), Lookup::Hit(_)));
     }
 }

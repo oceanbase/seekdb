@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Optional cache of a macroblock's independently checked on-disk directory.
+use super::codec::{Expanded, Reader, Scratch};
 use crate::io::{IndexCharge, SpanReader, VerifiedSpan};
 use crate::sstable::{index::Entry, macro_block, Result};
 
@@ -123,7 +124,7 @@ impl Entries {
 fn visit_point(
     reader: &SpanReader,
     span: &VerifiedSpan,
-    visit: impl FnOnce(&[u8]) -> Result<()>,
+    visit: impl FnOnce(&Reader<'_>) -> Result<()>,
 ) -> Result<()> {
     use crate::io::span_cache::Lookup;
 
@@ -131,22 +132,24 @@ fn visit_point(
     let cache = reader.cache();
     let spans = std::iter::once(span);
     match cache.lookup(id, span) {
-        Lookup::Hit(bytes) => visit(&bytes),
-        Lookup::Bypass => visit(reader.read_spans(spans)?.get(0)),
-        Lookup::Admit => {
+        // Admission opens and checks the exact expanded bytes before
+        // publishing them. A hit pins that immutable allocation.
+        Lookup::Hit(bytes) => visit(&Expanded::cached(&bytes).open()?),
+        miss => {
             let batch = reader.read_spans(spans)?;
-            let data = batch.get(0);
-            let mut scratch = Vec::new();
-            let plain = super::codec::expand(data, &mut scratch, &mut Default::default())?;
-            visit(plain)?;
-            cache.insert(id, span, plain);
+            let mut buffer = Vec::new();
+            let plain = Expanded::from_span(batch.checked(0), &mut buffer, &mut Scratch::default())?;
+            visit(&plain.open()?)?;
+            if matches!(miss, Lookup::Admit) {
+                cache.insert(id, span, plain.bytes());
+            }
             Ok(())
         }
     }
 }
 
 pub(super) enum Probe<'a> {
-    First(Option<&'a [u8]>, &'a mut dyn FnMut(&[u8]) -> Result<()>),
+    First(Option<&'a [u8]>, &'a mut dyn FnMut(&Reader<'_>) -> Result<()>),
     Through(&'a [u8]),
 }
 

@@ -144,13 +144,17 @@ impl<'a> FlatBlock<'a> {
     }
 
     pub fn new(bytes: &'a [u8]) -> Result<Self> {
-        Self::open_expanded(bytes, read_record_header(bytes)?, ExpandedSource::Unchecked)
+        Self::open_expanded(bytes, ExpandedSource::Unchecked)
     }
 
-    pub(super) fn open_expanded(bytes: &'a [u8], header: Header, source: ExpandedSource) -> Result<Self> {
+    pub(in crate::sstable) fn open_expanded(
+        bytes: &'a [u8],
+        source: ExpandedSource<'_>,
+    ) -> Result<Self> {
+        let header = read_record_header(bytes)?;
         // The exact uncompressed bytes have already had their Flat envelope
-        // and buckets checked as part of the stored record.
-        let checked_flat = source == ExpandedSource::CheckedStorage
+        // and buckets checked before cache admission.
+        let checked_flat = matches!(source, ExpandedSource::Cached)
             && header.data_length == header.data_zlength;
         if !checked_flat {
             validate_flat_header(bytes, header)?;

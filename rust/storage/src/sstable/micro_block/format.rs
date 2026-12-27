@@ -71,16 +71,24 @@ pub(crate) struct Header {
     pub data_checksum: u64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ExpandedSource {
+#[derive(Clone, Copy)]
+pub(in crate::sstable) enum ExpandedSource<'a> {
     Unchecked,
-    CheckedStorage,
+    // The complete, uncompressed span, including any codec envelope.
+    Span { stored: &'a [u8], checksum: u32 },
+    // Admission already checked the exact expanded bytes held by the cache.
+    Cached,
 }
 
-impl ExpandedSource {
-    pub(crate) fn check_integrity(self, bytes: &[u8], header: Header) -> Result<()> {
-        if self == Self::Unchecked {
-            header.check_expanded_record(bytes)?;
+impl ExpandedSource<'_> {
+    pub(super) fn check_integrity(self, bytes: &[u8], header: Header) -> Result<()> {
+        if matches!(self, Self::Cached) {
+            return Ok(());
+        }
+        header.check_header_checksum(bytes)?;
+        if header.data_length == header.data_zlength {
+            let body = checked_slice(bytes, header.header_size, header.data_length)?;
+            check_record_payload(body, header, self)?;
         }
         Ok(())
     }
@@ -141,19 +149,6 @@ impl Header {
     pub fn check_header_checksum(self, bytes: &[u8]) -> Result<()> {
         if stored_header_checksum(bytes)? != header_checksum(bytes, &self) {
             return Err(Error::ChecksumMismatch);
-        }
-        Ok(())
-    }
-
-    pub fn check_expanded_record(self, bytes: &[u8]) -> Result<()> {
-        self.check_header_checksum(bytes)?;
-        if self.data_length == self.data_zlength {
-            check_record_payload(
-                checked_slice(bytes, self.header_size, self.data_length)?,
-                self.data_length,
-                self.data_zlength,
-                self.data_checksum,
-            )?;
         }
         Ok(())
     }
@@ -311,18 +306,21 @@ pub(crate) fn read_record_header(bytes: &[u8]) -> Result<Header> {
     Ok(header)
 }
 
-pub(crate) fn check_record_payload(
-    payload: &[u8],
-    data_length: usize,
-    data_zlength: usize,
-    data_checksum: u64,
-) -> Result<()> {
-    if payload.len() != data_zlength
-        || (payload.is_empty() && (data_length != 0 || data_checksum != 0))
+fn check_record_payload(payload: &[u8], header: Header, source: ExpandedSource<'_>) -> Result<()> {
+    if payload.len() != header.data_zlength
+        || (payload.is_empty() && (header.data_length != 0 || header.data_checksum != 0))
     {
         return Err(Error::InvalidData);
     }
-    if crc32c(0, payload) != data_checksum {
+    let actual = match source {
+        ExpandedSource::Span { stored, checksum } => {
+            // Flat and PAX both validate the exact expanded length before this call.
+            let prefix = &stored[..stored.len() - payload.len()];
+            checksum::crc32c_suffix(checksum, prefix, payload.len())
+        }
+        _ => crc32c(0, payload),
+    };
+    if actual != header.data_checksum {
         return Err(Error::ChecksumMismatch);
     }
     Ok(())
@@ -347,12 +345,7 @@ fn check_stored_record_with_trailing_bytes(bytes: &[u8], allow_trailing: bool) -
     } else {
         payload
     };
-    check_record_payload(
-        payload,
-        header.data_length,
-        header.data_zlength,
-        header.data_checksum,
-    )?;
+    check_record_payload(payload, header, ExpandedSource::Unchecked)?;
     if header.row_store_type == FLAT_ROW_STORE && header.data_length == header.data_zlength {
         let record = &bytes[..header.header_size + payload.len()];
         validate_flat_header(record, header)?;

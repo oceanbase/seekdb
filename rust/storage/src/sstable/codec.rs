@@ -17,8 +17,8 @@
 use compression::{zlib, zstd};
 pub use crate::sstable::micro_block::RowStoreType;
 use crate::sstable::micro_block::{
-    Block, BlockWriter, BorrowedDatum, Cell, ColumnSpec, Error, FlatBlock, FlatRow, Projection, Result,
-    RowRef, WriterConfig,
+    Block, BlockWriter, BorrowedDatum, Cell, ColumnSpec, Error, ExpandedSource, FlatBlock, FlatRow,
+    Projection, Result, RowRef, WriterConfig,
 };
 use std::{borrow::Cow, ops::Bound};
 use storage_row::{Layout, StorageType};
@@ -207,7 +207,7 @@ pub(super) enum Reader<'a> {
 
 /// Keep the encoding tag but normalize compressed children to the plain
 /// envelope so the cache is independent of the calling query's selection.
-pub(super) fn expand<'a>(
+fn expand<'a>(
     bytes: &'a [u8],
     scratch: &'a mut Vec<u8>,
     decoder: &mut zstd::Decoder,
@@ -241,6 +241,42 @@ pub(super) fn expand<'a>(
     }
 }
 
+/// Expanded bytes and their integrity evidence must stay together until open.
+pub(super) struct Expanded<'a> {
+    bytes: &'a [u8],
+    source: ExpandedSource<'a>,
+}
+
+impl<'a> Expanded<'a> {
+    pub(super) fn from_span(
+        span: crate::io::CheckedSpan<'a>,
+        buffer: &'a mut Vec<u8>,
+        scratch: &mut Scratch,
+    ) -> Result<Self> {
+        let (stored, checksum) = span.parts();
+        let bytes = expand(stored, buffer, &mut scratch.decoder)?;
+        // Only unchanged input has the verified span's checksum.
+        let source = if std::ptr::eq(stored, bytes) {
+            ExpandedSource::Span { stored, checksum }
+        } else {
+            ExpandedSource::Unchecked
+        };
+        Ok(Self { bytes, source })
+    }
+
+    pub(super) fn cached(pin: &'a crate::io::span_cache::CachePin) -> Self {
+        Self { bytes: pin.bytes(), source: ExpandedSource::Cached }
+    }
+
+    pub(super) fn bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    pub(super) fn open(&self) -> Result<Reader<'a>> {
+        Reader::expanded(self.bytes, self.source)
+    }
+}
+
 impl<'a> Reader<'a> {
     pub(super) fn open(
         bytes: &'a [u8],
@@ -248,14 +284,18 @@ impl<'a> Reader<'a> {
         scratch: &mut Scratch,
     ) -> Result<Self> {
         let bytes = expand(bytes, buffer, &mut scratch.decoder)?;
+        Self::expanded(bytes, ExpandedSource::Unchecked)
+    }
+
+    fn expanded(bytes: &'a [u8], source: ExpandedSource<'_>) -> Result<Self> {
         if !bytes.starts_with(MAGIC) {
-            return FlatBlock::new(bytes).map(Self::Flat);
+            return FlatBlock::open_expanded(bytes, source).map(Self::Flat);
         }
-        let raw = &bytes[HEADER..];
+        let raw = bytes.get(HEADER..).ok_or(Error::InvalidData)?;
         if bytes[4] == 0 {
-            return FlatBlock::new(raw).map(Self::Flat);
+            return FlatBlock::open_expanded(raw, source).map(Self::Flat);
         }
-        let block = Block::new(raw)?.with_decode_limit(MAX_BYTES * 2);
+        let block = Block::open_expanded(raw, source)?.with_decode_limit(MAX_BYTES * 2);
         let width = block.column_count();
         if !(3..=128).contains(&width) || block.row_count().saturating_mul(width) > MAX_CELLS {
             return Err(Error::InvalidData);
@@ -358,6 +398,42 @@ mod tests {
     use super::*;
     use std::ops::Bound::{Excluded, Included, Unbounded};
 
+    fn checked(data: &[u8]) -> crate::io::CheckedSpan<'_> {
+        crate::io::CheckedSpan::verify(data, crate::io::VerifiedSpan::checksum(data)).unwrap()
+    }
+
+    #[test]
+    fn valid_outer_checksum_does_not_hide_inner_corruption() {
+        use crate::sstable::macro_block::{append_index, finish_index, index_writer};
+        use crate::sstable::micro_block::FlatDatum::RawBytes;
+
+        let mut writer = index_writer(3, MAX_BYTES).unwrap();
+        for key in 0u64..32 {
+            let key = key.to_be_bytes();
+            let cells = [RawBytes(&key), RawBytes(&[0]), RawBytes(&[7; 256])];
+            assert!(append_index(&mut writer, &cells, MAX_BYTES).unwrap());
+        }
+        let flat = finish_index(&mut writer).unwrap();
+        for encoding in [None, Some(RowStoreType::Encoding)] {
+            let policy = BlockPolicy { encoding, compression: Compression::Off };
+            let plain = policy.seal(&flat, None).unwrap();
+            let start = if plain.starts_with(MAGIC) { HEADER } else { 0 };
+            assert_eq!(start != 0, encoding.is_some());
+            for offset in [start + 8, plain.len() - 1] {
+                let mut bad = plain.to_vec();
+                bad[offset] ^= 1;
+                let mut scratch = Scratch::default();
+                let mut buffer = Vec::new();
+                assert!(matches!(
+                    Reader::open(&bad, &mut buffer, &mut scratch),
+                    Err(Error::ChecksumMismatch)
+                ));
+                let expanded = Expanded::from_span(checked(&bad), &mut buffer, &mut scratch).unwrap();
+                assert!(matches!(expanded.open(), Err(Error::ChecksumMismatch)));
+            }
+        }
+    }
+
     #[test]
     fn compression_must_save_space_over_the_best_uncompressed_block() {
         use crate::sstable::macro_block::{append_index, finish_index, index_writer};
@@ -397,10 +473,16 @@ mod tests {
                     }
                     let mut buffer = Vec::new();
                     let mut scratch = Scratch::default();
-                    let block = Reader::open(&stored, &mut buffer, &mut scratch).unwrap();
-                    for (i, expected) in values.iter().enumerate() {
-                        let mut row = block.row(i, &mut scratch).unwrap();
-                        assert_eq!(row.cell(2).unwrap().bytes().unwrap(), expected);
+                    let expanded = Expanded::from_span(checked(&stored), &mut buffer, &mut scratch).unwrap();
+                    let mut other = Vec::new();
+                    for block in [
+                        Reader::open(&stored, &mut other, &mut scratch).unwrap(),
+                        expanded.open().unwrap(),
+                    ] {
+                        for (i, expected) in values.iter().enumerate() {
+                            let mut row = block.row(i, &mut scratch).unwrap();
+                            assert_eq!(row.cell(2).unwrap().bytes().unwrap(), expected);
+                        }
                     }
                 }
             }
