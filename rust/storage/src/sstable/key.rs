@@ -64,8 +64,16 @@ pub fn append_pending_identity(key: &mut Vec<u8>, transaction: storage_row::TxId
 pub fn decode_key(
     key: &[u8],
 ) -> Result<(Vec<u8>, storage_row::FrozenRowVersion), micro_block::Error> {
-    let mut encoded_key = key.get(9..).ok_or(micro_block::Error::InvalidData)?.iter();
-    let mut key = Vec::new();
+    let mut bytes = Vec::new();
+    let version = append_decoded_key(key, &mut bytes)?;
+    Ok((bytes, version))
+}
+
+pub(super) fn append_decoded_key(
+    encoded: &[u8],
+    key: &mut Vec<u8>,
+) -> Result<storage_row::FrozenRowVersion, micro_block::Error> {
+    let mut encoded_key = encoded.get(9..).ok_or(micro_block::Error::InvalidData)?.iter();
     loop {
         match encoded_key.next().copied() {
             Some(0) => match encoded_key.next().copied() {
@@ -108,5 +116,5 @@ pub fn decode_key(
         }
         _ => return Err(micro_block::Error::InvalidData),
     };
-    Ok((key, version))
+    Ok(version)
 }
