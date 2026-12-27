@@ -28,7 +28,6 @@ use catalog_storage::{Edit, View};
 use storage_row::TabletId;
 
 mod alteration;
-mod typed;
 pub use alteration::{ColumnTarget, LockedTree};
 mod attribute_edit;
 mod attributes;
@@ -113,7 +112,6 @@ mod transfer;
 mod support;
 pub use support::SupportKind;
 mod adopt_index;
-mod index_selection;
 pub(crate) mod toast;
 pub use transfer::SchemaObject;
 pub use database::DatabaseDrop;

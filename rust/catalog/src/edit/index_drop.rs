@@ -45,7 +45,7 @@ impl CatalogEdit<'_> {
 
         let mut edits = Vec::new();
         for ((schema, _), (heap, wait)) in heaps {
-            if !matches!(heap.relkind.as_str(), "r" | "m" | "p") || (wait && heap.relkind != "r") {
+            if !matches!(heap.relkind.as_str(), "r" | "p") || (wait && heap.relkind != "r") {
                 return Err(Error::WrongObjectType);
             }
             let mode = if wait {

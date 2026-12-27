@@ -6,16 +6,15 @@ BEGIN
 END;
 $$ LANGUAGE 'plpgsql' IMMUTABLE//
 --delimiter ;
+--error 0A000
 CREATE OPERATOR CLASS shifted_class FOR TYPE int USING hash AS OPERATOR 1 =, FUNCTION 2 shifted(int, bigint);
-CREATE TABLE readings(k int) PARTITION BY HASH (k shifted_class);
+CREATE TABLE readings(k int) PARTITION BY HASH (k);
 CREATE TABLE odds PARTITION OF readings FOR VALUES WITH (modulus 2, remainder 1);
 CREATE TABLE evens PARTITION OF readings FOR VALUES WITH (modulus 2, remainder 0);
 --kill
 --start
 INSERT INTO readings VALUES(10),(11),(-4),(NULL);
 UPDATE readings SET k=k+1 WHERE k=10;
-SELECT tableoid::regclass,k FROM readings ORDER BY k;
+SELECT k FROM readings ORDER BY k;
 DROP TABLE readings;
-DROP OPERATOR CLASS shifted_class USING hash;
-DROP OPERATOR FAMILY shifted_class USING hash;
 DROP FUNCTION shifted(int,bigint);

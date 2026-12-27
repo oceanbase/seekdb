@@ -126,7 +126,7 @@ impl ClusterEdit<'_> {
             .iter()
             .filter(|c| c.oid >= Oid(FIRST))
         {
-            if matches!(class.relkind.as_str(), "r" | "m") {
+            if class.relkind == "r" {
                 tablets.extend(reader.open(class)?.tablets());
             }
         }

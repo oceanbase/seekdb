@@ -1,39 +1,28 @@
 --disable_query_log
-create schema saved;
-set search_path = saved;
-create table source_data(k int, label text);
-insert into source_data values (1, 'one');
-create materialized view cached(id, label) as select k,label from source_data with no data;
-select relkind,relispopulated,relhasrules from pg_class where oid='cached'::regclass;
---error 55000
-select * from cached;
-refresh materialized view cached;
-create unique index cached_id on cached(id);
-insert into source_data values (2, 'two');
-select count(*) as old_rows from cached;
-begin;
-refresh materialized view cached;
-select count(*) as new_rows from cached;
-rollback;
---kill
---start
-create table source_data(k int, label text);
-insert into source_data values (10, 'unrelated');
-select * from saved.cached;
---error 42809
-insert into saved.cached values(3, 'three');
-refresh materialized view saved.cached;
-insert into saved.source_data values (2, 'bad');
---error 23505
-refresh materialized view saved.cached;
-select * from saved.cached order by id;
---error 2BP01
-drop table saved.source_data;
-refresh materialized view saved.cached with no data;
---kill
---start
---error 55000
-select * from saved.cached;
-drop materialized view saved.cached;
-drop table saved.source_data,source_data;
-drop schema saved;
+--source include/catalog_state.inc
+--let $initial = $catalog_state
+CREATE TABLE source_data(k int);
+INSERT INTO source_data VALUES (1);
+--error 0A000
+CREATE MATERIALIZED VIEW cached AS SELECT * FROM source_data;
+--error 0A000
+CREATE MATERIALIZED VIEW IF NOT EXISTS cached(id) AS SELECT k FROM source_data WITH NO DATA;
+--error 42P01
+SELECT * FROM cached;
+CREATE VIEW cached AS SELECT k FROM source_data;
+--error 0A000
+REFRESH MATERIALIZED VIEW cached;
+--error 0A000
+REFRESH MATERIALIZED VIEW CONCURRENTLY cached WITH DATA;
+--error 0A000
+REFRESH MATERIALIZED VIEW cached WITH NO DATA;
+--error 0A000
+DROP MATERIALIZED VIEW IF EXISTS cached, missing CASCADE;
+INSERT INTO source_data VALUES (2);
+SELECT * FROM cached ORDER BY k;
+DROP VIEW cached;
+DROP TABLE source_data;
+--source include/catalog_state.inc
+if ($initial != $catalog_state) {
+  --die unsupported materialized view commands changed catalog state
+}

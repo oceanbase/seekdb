@@ -149,30 +149,6 @@ fn operator_statistics_honor_the_readers_acl_after_reopen() {
 }
 
 #[test]
-fn materialized_view_refresh_replaces_rows_atomically_after_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
-    {
-        let instance = Instance::open(dir.path()).unwrap();
-        let mut session = Session::new(instance.main, config.clone(), || false, 1);
-        query(&mut session, "CREATE TABLE divisors(i int)").unwrap();
-        query(&mut session, "INSERT INTO divisors VALUES(2)").unwrap();
-        query(&mut session, "CREATE MATERIALIZED VIEW ratios AS SELECT 8/i AS n FROM divisors").unwrap();
-        query(&mut session, "UPDATE divisors SET i=0").unwrap();
-    }
-    let instance = Instance::open_existing(dir.path()).unwrap();
-    let mut session = Session::new(instance.main, config, || false, 1);
-    let refresh = "REFRESH MATERIALIZED VIEW ratios";
-    let read = "SELECT n FROM ratios";
-    let err = query(&mut session, refresh).unwrap_err();
-    assert_eq!(crate::into_diagnostic(err).unwrap().state.code(), "22012");
-    assert_eq!(query(&mut session, read).unwrap(), [vec![ScalarValue::integer(4)]]);
-    query(&mut session, "UPDATE divisors SET i=4").unwrap();
-    query(&mut session, refresh).unwrap();
-    assert_eq!(query(&mut session, read).unwrap(), [vec![ScalarValue::integer(2)]]);
-}
-
-#[test]
 fn policy_dependencies_survive_reopen_and_follow_their_table() {
     let dir = tempfile::tempdir().unwrap();
     let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());

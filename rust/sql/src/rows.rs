@@ -491,7 +491,7 @@ impl Access<'_> {
             .locked_relation(name, engine::ObjectLockMode::AccessShare, false, |r| {
                 // Point plans only store a relation version. Rebind the
                 // projection and predicate when grants are column-specific.
-                if r.policy_actor(self.actor()?, None)?.is_some() || r.is_view() || r.is_materialized_view() || r.is_partitioned_table() || r.has_ordinary_children()?
+                if r.policy_actor(self.actor()?, None)?.is_some() || r.is_view() || r.is_partitioned_table() || r.has_ordinary_children()?
                     || r.column_access(self.actor()?, None, Privileges::SELECT, false)?.is_some()
                 {
                     Ok(None)
@@ -517,7 +517,6 @@ impl Access<'_> {
                 return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
                     "WHERE CURRENT OF on a view is not implemented").into());
             }
-            require_populated(&r)?;
             if positioned { Ok(r.open_for_scan()?) } else { Ok(r.open()?) }
         })
     }
@@ -545,13 +544,6 @@ impl Access<'_> {
                 error.hint = Some("Try the COPY (SELECT ...) TO variant.".into());
                 return Err(error.into());
             }
-            if r.is_materialized_view() && !r.is_populated() {
-                let mut error = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                    format!(r#"cannot copy from unpopulated materialized view "{}""#, r.name().table));
-                error.hint = Some("Use the REFRESH MATERIALIZED VIEW command.".into());
-                return Err(error.into());
-            }
-            require_populated(&r)?;
             Ok((self.resolver()?.secure_rows(r.open()?, r.policy_actor(self.actor()?, None)?)?, access))
         })
     }
@@ -626,18 +618,6 @@ impl Access<'_> {
         let mut views = Vec::new();
         let table = self.locked_relation(name, mode, false, |relation| {
             self.check_expansion(&relation)?;
-            if relation.is_materialized_view() {
-                if command == crate::write::ViewCommand::Merge {
-                    let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                        format!(r#"cannot execute MERGE on relation "{}""#, name.table));
-                    report.detail = Some("This operation is not supported for materialized views.".into());
-                    return Err(report.into());
-                }
-                return Err(sql_error::Diagnostic::error(
-                    sql_error::SqlState::WRONG_OBJECT_TYPE,
-                    format!(r#"cannot change materialized view "{}""#, name.table),
-                ).into());
-            }
             if let Some(kind) = kind {
                 access = relation.column_access(self.actor()?, None, rights.unwrap_or_else(|| views::privilege(kind)), true)?;
             }
@@ -1622,18 +1602,7 @@ fn partition_equalities<'a>(
     equal
 }
 
-fn require_populated(relation: &catalog::ResolvedRelation<'_, '_>) -> error::Result<()> {
-    if !relation.is_populated() {
-        let mut report = sql_error::Diagnostic::error(sql_error::SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
-            format!(r#"materialized view "{}" has not been populated"#, relation.name().table));
-        report.hint = Some("Use the REFRESH MATERIALIZED VIEW command.".into());
-        return Err(report.into());
-    }
-    Ok(())
-}
-
 fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, actor: Oid, via: Option<Oid>) -> error::Result<ReadTable<Source>> {
-    require_populated(&relation)?;
     let name = relation.name().table.as_bytes().to_vec();
     let policy = relation.policy_actor(actor, via)?;
     let system_table = relation.is_system();

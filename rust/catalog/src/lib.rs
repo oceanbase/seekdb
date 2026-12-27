@@ -182,10 +182,6 @@ pub enum Error {
     OnlyConstraintValidation,
     #[error(r#"cannot create not-null constraint "{name}" on column "{column}" of table "{table}""#)]
     NotNullNameConflict { name: String, column: String, table: String, existing: String },
-    #[error("{0}")]
-    TypedTable(String),
-    #[error("cannot alter type \"{0}\" because it is the type of a typed table")]
-    TypedDependents(String),
     #[error("inherited column definitions are incompatible")]
     InvalidColumnDefinition,
     #[error(r#"column "{0}" inherits from generated column of different kind"#)]
@@ -507,10 +503,6 @@ pub enum Error {
     MissingTableIndex(String, String),
     #[error(r#""{0}" is not an index for table "{1}""#)]
     WrongTableIndex(String, String),
-    #[error(r#"cannot cluster on partial index "{0}""#)]
-    PartialClusterIndex(String),
-    #[error(r#"there is no previously clustered index for table "{0}""#)]
-    NoClusterIndex(String),
     #[error(r#"constraint "{0}" for domain "{1}" already exists"#)]
     DuplicateDomainConstraint(String, String),
     #[error(r#"constraint "{0}" of domain "{1}" does not exist"#)]
@@ -573,8 +565,6 @@ pub enum Error {
     NotDomain(String),
     #[error("relation has the wrong type")]
     WrongObjectType,
-    #[error("materialized view \"{0}\" has not been populated")]
-    UnpopulatedView(String),
     #[error(r#"cannot match partition key to index on column "{0}" using non-equal operator "{1}""#)]
     PartitionKeyOperator(String, &'static str),
     #[error("unsupported {0} constraint with partition key definition")]

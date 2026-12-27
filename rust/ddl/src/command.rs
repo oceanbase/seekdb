@@ -56,7 +56,6 @@ pub(crate) enum Operation<'sql> {
     Support(parser::SupportSyntax<'sql>),
     Maintenance(TableMaintenance<'sql>),
     Sequence(Sequence<'sql>),
-    ClusterTable(TableReference<'sql>, Option<&'sql str>),
     ReindexRelation { name: TableReference<'sql>, table: bool, concurrently: bool },
     ReindexSchema(&'sql str),
     AttachIndex { parent: TableReference<'sql>, child: TableReference<'sql>, if_exists: bool },
@@ -74,9 +73,7 @@ pub(crate) enum Operation<'sql> {
     Function(Vec<parser::FunctionSyntax<'sql>>, DropBehavior),
     Type(TypeCommand<'sql>),
     DropType { targets: Vec<TableReference<'sql>>, behavior: DropBehavior, domain: bool, if_exists: bool },
-    CreateTyped(TableReference<'sql>, TableReference<'sql>),
     CreateTable(CreateTable<'sql>),
-    RefreshMaterializedView(TableReference<'sql>, bool, bool),
     CreateAs(CreateAs<'sql>),
     AlterViewOptions(TableReference<'sql>, Vec<catalog::RelationOption<'sql>>),
     AlterView {
@@ -283,22 +280,7 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
             }
             Operation::Function(functions, drop_behavior(node))
         }
-        NodeKind::CreateTypedTable => {
-            let (table, ty, options) = node.create_typed_table().ok_or_else(sql_error::syntax)?;
-            create::check_column_overrides(options, "typed tables")?;
-            if options.iter().filter_map(Node::partition_column_options).flatten()
-                .any(|attr| attr.kind() == NodeKind::GeneratedColumn) {
-                return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                    "generated columns are not supported on typed tables").into());
-            }
-            if !options.is_empty() {
-                return Err(sql_error::unsupported());
-            }
-            Operation::CreateTyped(
-                TableReference::from(table),
-                TableReference::from(ty),
-            )
-        }
+        NodeKind::UnsupportedTypedTable | NodeKind::UnsupportedCluster => return Err(sql_error::unsupported()),
         NodeKind::AlterView => {
             use ::catalog::ViewChange;
             let (name, column, dest, schema) = node.alter_view().ok_or_else(sql_error::syntax)?;
@@ -355,20 +337,14 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
             }
         }
         NodeKind::AlterTable => alter::prepare(node)?,
-        NodeKind::ClusterTable => {
-            let (name, index) = node.cluster_table().ok_or_else(sql_error::syntax)?;
-            Operation::ClusterTable(TableReference::from(name), index.map(std::str::from_utf8).transpose()?)
-        }
         NodeKind::AttachIndex => {
             let (names, if_exists) = node.attach_index().ok_or_else(sql_error::syntax)?;
             let [parent, child] = TableReference::from_relations(names).try_into().map_err(|_| sql_error::syntax())?;
             Operation::AttachIndex { parent, child, if_exists }
         }
-        NodeKind::CreateMaterializedView => Operation::CreateAs(CreateAs::materialized_view(node, source)?),
-        NodeKind::RefreshMaterializedView => {
-            let (name, data, concurrently) = node.refresh_materialized_view().ok_or_else(sql_error::syntax)?;
-            Operation::RefreshMaterializedView(TableReference::from(name), data, concurrently)
-        }
+        NodeKind::UnsupportedMaterializedView => return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED, "materialized views are not supported",
+        ).into()),
         NodeKind::ReindexSchema => Operation::ReindexSchema(std::str::from_utf8(node.as_text())?),
         NodeKind::ReindexIndex | NodeKind::ReindexTable => {
             let (name, concurrently) = node.reindex_relation().ok_or_else(sql_error::syntax)?;
