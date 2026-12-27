@@ -71,6 +71,13 @@ impl BlockId {
             n => n * PAGE,
         }
     }
+    fn check_range(self, range: &Range<u64>, block_size: u64) -> Result<(), BlockError> {
+        if range.start > range.end || range.end > self.allocated_bytes(block_size) {
+            return Err(BlockError::InvalidInput("range exceeds physical block"));
+        }
+        Ok(())
+    }
+
     fn start(self) -> usize {
         (self.index & PAGE_MASK) as usize
     }
@@ -168,7 +175,17 @@ pub struct BlockFile {
 #[derive(Clone)]
 pub struct BlockGroup(Arc<GroupHold>);
 
+// An unmanaged owner prevents reuse itself. In bitmap files a provisional
+// owner can become durable, so ordinary holds still need a separate lease.
+// A resolved read can instead pin the durable extent until the last clone.
+enum Protection {
+    Owned,
+    Managed,
+    DurableRead(u64),
+}
+
 struct GroupHold {
+    protection: Protection,
     inner: Arc<Inner>,
     blocks: HeldBlocks,
     published: AtomicBool,
@@ -226,14 +243,30 @@ impl HeldBlocks {
 
 struct RegionLease {
     durable: bool,
+    cacheable: bool,
     inner: Arc<Inner>,
     index: u64,
+}
+
+#[derive(Clone)]
+enum RegionPin {
+    Lease(Arc<RegionLease>),
+    Group(BlockGroup),
+}
+
+impl RegionPin {
+    fn inner(&self) -> &Inner {
+        match self {
+            Self::Lease(lease) => &lease.inner,
+            Self::Group(group) => &group.0.inner,
+        }
+    }
 }
 
 /// Keeps a block unavailable for reuse until all regions sharing its lease retire.
 #[derive(Clone)]
 pub struct BlockRegion {
-    lease: Arc<RegionLease>,
+    lease: RegionPin,
     start: u64,
     length: u64,
 }
@@ -673,7 +706,7 @@ impl BlockFile {
         budget: SpaceBudget,
         raw_owner: bool,
         bytes: u64,
-    ) -> Result<BlockId, BlockError> {
+    ) -> Result<(BlockId, Protection), BlockError> {
         policy.validate()?;
         let mut state = self.inner.lock();
         self.inner.reclaim_retired(&mut state);
@@ -694,7 +727,10 @@ impl BlockFile {
                 || state.free.first(pages).map_or(Fit::Full, Fit::Found),
                 |m| m.find(&state.free, pages, from),
             ) {
-                Fit::Found(start) => return state.allocate(raw_owner, pages, start),
+                Fit::Found(start) => {
+                    let id = state.allocate(raw_owner, pages, start)?;
+                    return Ok((id, state.protection()));
+                }
                 Fit::Full => self.inner.extend(&mut state, policy, budget)?,
                 Fit::Load(n) => {
                     let map = state.map.as_ref().unwrap();
@@ -734,9 +770,9 @@ impl BlockFile {
         kind: BlockKind,
         bytes: u64,
     ) -> Result<(BlockId, BlockGroup), BlockError> {
-        let id = self.allocate_with_policy(policy, budget, false, bytes)?;
+        let (id, protection) = self.allocate_with_policy(policy, budget, false, bytes)?;
         let member = BlockMember { id, kind };
-        Ok((id, self.inner.group(HeldBlocks::Single([member]))))
+        Ok((id, self.inner.group(HeldBlocks::Single([member]), protection)))
     }
 
     pub(crate) fn hold_chain(&self, members: Vec<BlockMember>) -> Result<BlockGroup, BlockError> {
@@ -969,6 +1005,28 @@ impl State {
         })
     }
 
+    fn protection(&self) -> Protection {
+        if self.map.is_some() { Protection::Managed } else { Protection::Owned }
+    }
+
+    // Only committed bitmap extents use the read map. The caller has
+    // already validated the block against this same locked state.
+    fn pin_durable_read(&mut self, index: u64) -> bool {
+        if self.map.is_none() || self.slots.contains_key(&index) {
+            return false;
+        }
+        *self.reads.entry(index).or_default() += 1;
+        true
+    }
+
+    fn release_read(&mut self, index: u64) {
+        let n = self.reads.get_mut(&index).unwrap();
+        *n -= 1;
+        if *n == 0 {
+            self.reads.remove(&index);
+        }
+    }
+
     fn check_hold(&mut self, id: BlockId) -> Result<(), BlockError> {
         self.prepare(id)?;
         if self.map.is_some() && !self.slots.contains_key(&id.index) {
@@ -1044,7 +1102,7 @@ impl Slot {
 
 impl Inner {
     fn hold(self: &Arc<Self>, blocks: HeldBlocks) -> Result<BlockGroup, BlockError> {
-        {
+        let protection = {
             let mut state = self.lock();
             for block in blocks.members() {
                 state.check_hold(block.id)?;
@@ -1054,12 +1112,14 @@ impl Inner {
                     .register(block.id, false)
                     .expect("validated block identities");
             }
-        }
-        Ok(self.group(blocks))
+            state.protection()
+        };
+        Ok(self.group(blocks, protection))
     }
 
-    fn group(self: &Arc<Self>, blocks: HeldBlocks) -> BlockGroup {
+    fn group(self: &Arc<Self>, blocks: HeldBlocks, protection: Protection) -> BlockGroup {
         BlockGroup(Arc::new(GroupHold {
+            protection,
             inner: Arc::clone(self),
             blocks,
             published: AtomicBool::new(false),
@@ -1131,16 +1191,12 @@ impl Inner {
     }
 
     fn region(self: &Arc<Self>, id: BlockId, range: Range<u64>) -> Result<BlockRegion, BlockError> {
-        if range.start > range.end || range.end > id.allocated_bytes(self.block_size) {
-            return Err(BlockError::InvalidInput("range exceeds physical block"));
-        }
+        id.check_range(&range, self.block_size)?;
         let mut state = self.lock();
         state.prepare(id)?;
         let position = id.index;
-        let durable = state.map.is_some() && !state.slots.contains_key(&position);
-        if durable {
-            *state.reads.entry(position).or_default() += 1;
-        } else {
+        let durable = state.pin_durable_read(position);
+        if !durable {
             let slot = state
                 .slots
                 .get_mut(&position)
@@ -1162,11 +1218,12 @@ impl Inner {
                 .ok_or(BlockError::InvalidInput("too many region leases"))?;
         }
         Ok(BlockRegion {
-            lease: Arc::new(RegionLease {
+            lease: RegionPin::Lease(Arc::new(RegionLease {
                 durable,
+                cacheable: durable || state.map.is_none(),
                 inner: Arc::clone(self),
                 index: position,
-            }),
+            })),
             start: id.offset() + range.start,
             length: range.end - range.start,
         })
@@ -1245,25 +1302,31 @@ impl BlockRegion {
     /// A provisional allocation must have no leases when it is published.
     /// Only the durable map (or a file without one) permits a long-lived pin.
     pub(crate) fn cacheable(&self) -> bool {
-        self.lease.durable || self.lease.inner.lock().map.is_none()
+        match &self.lease {
+            RegionPin::Lease(lease) => lease.cacheable,
+            RegionPin::Group(_) => true,
+        }
     }
 
     /// Buffered reads can address individual bytes. Direct reads require aligned
     /// offsets, lengths and destination buffers.
     pub(crate) fn read_alignment(&self) -> usize {
-        if self.lease.inner.file.direct_io() { HEADER_PAGE_SIZE } else { 1 }
+        if self.lease.inner().file.direct_io() { HEADER_PAGE_SIZE } else { 1 }
     }
 
     pub(crate) fn span_cache(&self) -> &super::span_cache::SpanCache {
-        &self.lease.inner.span_cache
+        &self.lease.inner().span_cache
     }
 
     pub(crate) fn lease_bytes(&self) -> usize {
-        size_of::<RegionLease>() + 2 * size_of::<usize>()
+        match self.lease {
+            RegionPin::Lease(_) => size_of::<RegionLease>() + 2 * size_of::<usize>(),
+            RegionPin::Group(_) => size_of::<GroupHold>() + 2 * size_of::<usize>(),
+        }
     }
 
     pub(crate) fn file_region(&self) -> (Arc<ExclusiveFile>, u64, u64) {
-        (Arc::clone(self.lease.inner.file.owner()), self.start, self.length)
+        (Arc::clone(self.lease.inner().file.owner()), self.start, self.length)
     }
 
     /// Narrows this region without acquiring another physical block lease.
@@ -1276,7 +1339,7 @@ impl BlockRegion {
             .checked_add(relative.start)
             .ok_or(BlockError::InvalidInput("region offset overflow"))?;
         Ok(Self {
-            lease: Arc::clone(&self.lease),
+            lease: self.lease.clone(),
             start,
             length: relative.end - relative.start,
         })
@@ -1306,7 +1369,7 @@ impl BlockRegion {
     pub fn read_at(&self, bytes: &mut [u8], offset: u64) -> Transfer {
         match self.offset(offset, bytes.len()) {
             Ok(offset) => {
-                let transfer = self.lease.inner.file.read_up_to_at(bytes, offset);
+                let transfer = self.lease.inner().file.read_up_to_at(bytes, offset);
                 if transfer.bytes != 0 {
                     let pages = ((offset % 8192) + transfer.bytes as u64).div_ceil(8192);
                     BLOCK_READS.with(|n| n.set(n.get().wrapping_add(pages)));
@@ -1322,7 +1385,7 @@ impl BlockRegion {
 
     pub fn write_at(&self, bytes: &[u8], offset: u64) -> Transfer {
         match self.offset(offset, bytes.len()) {
-            Ok(offset) => file_io::write_fully_at(self.lease.inner.file.as_file(), bytes, offset),
+            Ok(offset) => file_io::write_fully_at(self.lease.inner().file.as_file(), bytes, offset),
             Err(error) => Transfer {
                 bytes: 0,
                 result: Err(error),
@@ -1346,11 +1409,7 @@ impl Drop for RegionLease {
     fn drop(&mut self) {
         let mut state = self.inner.lock();
         if self.durable {
-            let n = state.reads.get_mut(&self.index).unwrap();
-            *n -= 1;
-            if *n == 0 {
-                state.reads.remove(&self.index);
-            }
+            state.release_read(self.index);
             return;
         }
         match state.slots.get_mut(&self.index).unwrap() {
@@ -1371,6 +1430,20 @@ impl BlockGroup {
             inner: Arc::clone(&self.0.inner),
             marking_valid: true,
         }
+    }
+
+    pub(crate) fn pin_read(&self, member: BlockMember) -> Result<Self, BlockError> {
+        let inner = &self.0.inner;
+        let id = member.id;
+        let mut state = inner.lock();
+        state.register(id, false)?;
+        let protection = if state.pin_durable_read(id.index) {
+            Protection::DurableRead(id.index)
+        } else {
+            state.protection()
+        };
+        drop(state);
+        Ok(inner.group(HeldBlocks::Single([member]), protection))
     }
 
     pub(crate) fn pin_slice(&self, members: &[BlockMember]) -> Result<Self, BlockError> {
@@ -1397,7 +1470,17 @@ impl BlockGroup {
     }
 
     pub(crate) fn region(&self, id: BlockId, range: Range<u64>) -> Result<BlockRegion, BlockError> {
-        self.0.inner.region(id, range)
+        if matches!(self.0.protection, Protection::Managed)
+            || !matches!(self.members(), [member] if member.id == id)
+        {
+            return self.0.inner.region(id, range);
+        }
+        id.check_range(&range, self.0.inner.block_size)?;
+        Ok(BlockRegion {
+            lease: RegionPin::Group(self.clone()),
+            start: id.offset() + range.start,
+            length: range.end - range.start,
+        })
     }
 
     /// Marks a group's current durable publication. Old readers can keep the
@@ -1438,6 +1521,10 @@ impl GroupHold {
 impl Drop for GroupHold {
     fn drop(&mut self) {
         let mut state = self.inner.lock();
+        if let Protection::DurableRead(index) = self.protection {
+            state.release_read(index);
+            return;
+        }
         self.set_published(&mut state, false);
         let recovering = state.recovering;
         for block in self.blocks.members() {
@@ -1538,6 +1625,67 @@ mod tests {
         drop(other);
         std::fs::remove_file(path)?;
         std::fs::remove_file(moved)?;
+        std::fs::remove_dir(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_reader_protects_published_pages_until_its_last_view_is_gone() -> Result<(), BlockError> {
+        use crate::io::bitmap::Bitmap;
+
+        let dir = std::env::temp_dir().join(format!("storage-lease-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let path = dir.join("blocks");
+        let mut source = UnmarkedBlockFile::open(
+            &path,
+            BlockConfig {
+                block_size: 16384,
+                initial_size: FileSize::Bytes(32768),
+                direct_io: false,
+                punch_holes: false,
+            },
+            SpaceBudget::default(),
+            file_io::DirectoryDurability::Required,
+            &mut Default::default(),
+        )?;
+        source.use_bitmap(0, Default::default(), |_| unreachable!())?;
+        let file = source.finish_marking()?;
+        let (id, owner) = file.allocate_owned(
+            GrowthPolicy { max_bytes: 32768, next_bytes: 0 },
+            SpaceBudget::default(),
+        )?;
+        let pending = owner.region(id, 0..4096)?;
+        assert!(!pending.cacheable());
+        assert!(file.verify_reservations(&[id]).is_err());
+        let write = pending.write_at(&[42; 4096], 0);
+        write.result?;
+        assert_eq!(write.bytes, 4096);
+        drop(pending);
+        file.verify_reservations(&[id])?;
+        let start = id.start();
+        let end = start + 4;
+        let mut bits = Bitmap::empty();
+        bits.change(start, end, true)?;
+        file.install_bitmap(vec![(0, bits.summary(), bits)], &[id]);
+        assert!(!file.pages_in_use(start, end));
+
+        let reader = owner.pin_read(BlockMember { id, kind: BlockKind::Data })?;
+        assert!(file.pages_in_use(start, end));
+        let view = reader.region(id, 0..4096)?;
+        assert!(view.cacheable());
+        assert!(reader.region(id, 0..16385).is_err());
+        let child = view.subregion(0..512)?;
+        drop((view, reader, owner));
+        assert!(file.pages_in_use(start, end));
+        let mut data = [0; 512];
+        let read = child.read_at(&mut data, 0);
+        read.result?;
+        assert_eq!(read.bytes, data.len());
+        assert_eq!(data, [42; 512]);
+        drop(child);
+        assert!(!file.pages_in_use(start, end));
+        drop(file);
+        std::fs::remove_file(path)?;
         std::fs::remove_dir(dir)?;
         Ok(())
     }

@@ -259,14 +259,14 @@ impl UnmarkedBlockFile {
                 Err(BlockError::InvalidHeader)
             };
         }
-        self.checked_descriptor(reference, kind, high)
+        let deferred_end = self.descriptor_end(reference, high)?;
+        Ok(BlockObject {
+            length: reference.length,
+            hold: self.recover(&[BlockMember { id: reference.first, kind }])?,
+            deferred_end,
+        })
     }
-    fn checked_descriptor(
-        &mut self,
-        reference: BlockObjectRef,
-        kind: BlockKind,
-        high: u64,
-    ) -> Result<BlockObject, BlockError> {
+    fn descriptor_end(&self, reference: BlockObjectRef, high: u64) -> Result<u64, BlockError> {
         let id = reference.first;
         let single = reference.length.get() <= self.object_payload_capacity();
         let bytes = id.allocated_bytes(self.block_size());
@@ -277,11 +277,7 @@ impl UnmarkedBlockFile {
         {
             return Err(BlockError::InvalidHeader);
         }
-        Ok(BlockObject {
-            length: reference.length,
-            hold: self.recover(&[BlockMember { id, kind }])?,
-            deferred_end: if single { 0 } else { high },
-        })
+        Ok(if single { 0 } else { high })
     }
     /// Check and mark a published object's complete chain before permitting reuse.
     pub fn recover_object(
@@ -333,7 +329,12 @@ impl BlockObject {
         self.hold.block_size() - HEADER - TRAILER
     }
     pub fn related(&self, r: BlockObjectRef, high: u64) -> Result<Self, BlockError> {
-        self.hold.source().checked_descriptor(r, BlockKind::Data, high)
+        let deferred_end = self.hold.source().descriptor_end(r, high)?;
+        Ok(Self {
+            length: r.length,
+            hold: self.hold.pin_read(BlockMember { id: r.first, kind: BlockKind::Data })?,
+            deferred_end,
+        })
     }
     fn resolve(&self) -> Result<Self, BlockError> {
         let full = self
