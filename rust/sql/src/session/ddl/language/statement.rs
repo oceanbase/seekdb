@@ -27,7 +27,8 @@ pub(super) use cache::{BoundCasts, Projection};
 use super::*;
 use crate::session::{environment::Environment, output_batch_size, ReadPlan};
 use sql_spi::{
-    Arguments, Bind, Column, CommandKind, Demand, Executed, Output, Plan, Purpose, Row, Statements, StreamMode,
+    Arguments, Bind, Column, CommandKind, Demand, Executed, ExpressionSite, Output, Plan, Purpose, Row,
+    Statements, StreamMode,
 };
 use std::{num::NonZeroUsize, sync::Arc};
 
@@ -574,12 +575,13 @@ impl<'call> Invocation<'call, '_> {
     }
 }
 
-impl Statements for Invocation<'_, '_> {
-    fn prepare(
+impl Invocation<'_, '_> {
+    fn prepare_statement(
         &self,
         source: &[u8],
         bind: Bind<'_>,
         purpose: Purpose,
+        site: Option<&ExpressionSite>,
     ) -> error::Result<Box<dyn Plan + '_>> {
         let env = self.environment();
         let snapshot = self.query_snapshot()?;
@@ -638,7 +640,7 @@ impl Statements for Invocation<'_, '_> {
                     scope.capture = Some(projection);
                 }
             }
-            if let Some((plan, initial)) = self.rebind_expression(*scope, input, *locals)? {
+            if let Some((plan, initial)) = self.rebind_expression(*scope, input, *locals, site)? {
                 return Ok(plan.bind(self, initial, env, snapshot));
             }
         }
@@ -690,7 +692,8 @@ impl Statements for Invocation<'_, '_> {
         ).map_err(context)? {
             let plan = Arc::new(scalar);
             if let Some(cache) = cache {
-                self.save_expression(cache, input, args.types, resolution, &plan);
+                let source = site.cloned().unwrap_or_else(|| ExpressionSite::new(input));
+                self.save_expression(cache, source, args.types, resolution, &plan);
             }
             let snapshot = access.snapshot;
             return Ok(plan.bind(self, args.values, env, snapshot));
@@ -709,6 +712,25 @@ impl Statements for Invocation<'_, '_> {
             args,
             constant: expression.constant,
         }))
+    }
+}
+
+impl Statements for Invocation<'_, '_> {
+    fn prepare_expression(
+        &self, site: &ExpressionSite, bind: Bind<'_>,
+    ) -> error::Result<Box<dyn Plan + '_>> {
+        if let Bind::Named(locals) = &bind {
+            if let Some(plan) = self.bind_slots(site, *locals)? {
+                return Ok(plan);
+            }
+        }
+        self.prepare_statement(site, bind, Purpose::Expression, Some(site))
+    }
+
+    fn prepare(
+        &self, source: &[u8], bind: Bind<'_>, purpose: Purpose,
+    ) -> error::Result<Box<dyn Plan + '_>> {
+        self.prepare_statement(source, bind, purpose, None)
     }
 
     fn execute(

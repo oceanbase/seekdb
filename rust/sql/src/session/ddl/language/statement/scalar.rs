@@ -90,18 +90,21 @@ impl ScalarPlan {
                 services,
             })
         } else {
-            let services = Immutable {
-                calls: host.scalar_calls(),
-                context: host.scalar_context(),
-                generation: &host.expression_epoch,
-                epoch: host.expression_epoch.get(),
-            };
-            Box::new(ScalarExecution {
-                plan: self,
-                initial,
-                services,
-            })
+            self.bind_immutable(host, initial)
         }
+    }
+
+    pub(super) fn bind_immutable<'a>(
+        self: Arc<Self>, host: &'a Invocation<'_, '_>, initial: Row,
+    ) -> Box<dyn Plan + 'a> {
+        debug_assert!(self.scope.is_none());
+        let services = Immutable {
+            calls: host.scalar_calls(),
+            context: host.scalar_context(),
+            generation: &host.expression_epoch,
+            epoch: host.expression_epoch.get(),
+        };
+        Box::new(ScalarExecution { plan: self, initial, services })
     }
 }
 
@@ -160,7 +163,7 @@ type CallSlot<'a> = Option<functions::Calls<'a>>;
 /// the query heap could starve a later operator of working memory. Calls
 /// borrows the access and deferred checks from the longer-lived SPI slot.
 pub(in crate::session::ddl::language) struct StatementFrame<'a> {
-    enclosing: &'a engine::Snapshot,
+    pub(super) enclosing: &'a engine::Snapshot,
     retained: &'a SpiSlot<'a>,
     calls: RefCell<CallSlot<'a>>,
 }

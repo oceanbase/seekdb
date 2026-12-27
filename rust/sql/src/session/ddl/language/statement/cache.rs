@@ -15,7 +15,10 @@
 //! Only top-level built-ins can outlive a statement. Nested plans and
 //! expressions with stored calls share a statement-local plan set.
 
-use super::{Invocation, Oid, RefCell, Resolution, Row, ScalarPlan, ScalarValue, SqlType};
+use super::{
+    ExpressionServices, ExpressionSite, Invocation, Oid, RefCell, Resolution, Row, ScalarPlan,
+    ScalarValue, SqlType,
+};
 use std::{cell::RefMut, collections::VecDeque, sync::Arc};
 
 const MAX_PLANS: usize = 32;
@@ -46,7 +49,9 @@ struct PlanSet {
 }
 
 enum Entry {
-    Scalar(Arc<SavedScalar>),
+    // The site can change on recompilation. Keep it with the session's
+    // cache key so the shared plan remains immutable.
+    Scalar(ExpressionSite, Arc<SavedScalar>),
     Cast(Oid, Arc<SavedCast>),
 }
 
@@ -89,7 +94,6 @@ impl BoundCasts {
 struct SavedScalar {
     routine: (Oid, Oid),
     _charge: executor::Reservation,
-    source: Box<[u8]>,
     parameters: Vec<Option<SqlType>>,
     resolution: Resolution,
     plan: Arc<ScalarPlan>,
@@ -145,7 +149,7 @@ impl Invocation<'_, '_> {
     }
 
     pub(super) fn save_expression(
-        &self, scope: Scope<'_>, sql: &[u8], parameters: Vec<Option<SqlType>>,
+        &self, scope: Scope<'_>, sql: ExpressionSite, parameters: Vec<Option<SqlType>>,
         resolution: Resolution, plan: &Arc<ScalarPlan>,
     ) {
         // A stored call may only enter the statement, even at top level.
@@ -159,22 +163,65 @@ impl Invocation<'_, '_> {
         set.save(&target, sql, parameters, resolution, plan);
     }
 
+    // Built-in immutable expressions need the current catalog but read no
+    // rows. Reuse only the binding, never a previous call's values or frame.
+    pub(super) fn bind_slots(
+        &self, site: &ExpressionSite, locals: &dyn sql_spi::Parameters,
+    ) -> error::Result<Option<Box<dyn sql_spi::Plan + '_>>> {
+        let ExpressionServices::Borrowed { frame, .. } = &self.expression_services else {
+            return Ok(None);
+        };
+        // The initial call of an argument projection must still capture
+        // the plan actually bound by that call.
+        if locals.projects_arguments() {
+            return Ok(None);
+        }
+        let current = frame.enclosing;
+        let Some(scope) = self.plan_cache(current, self.session.execution_settings()) else {
+            return Ok(None);
+        };
+        let Some((_, saved)) = scope.find(|source| source.same_site(site)) else { return Ok(None) };
+        if saved.plan.scope.is_some() {
+            return Ok(None);
+        }
+        // Stable functions inherit the enclosing snapshot. A volatile
+        // function must check the catalog that a fresh snapshot would see.
+        if self.caller_snapshot.is_none() && self.session.instance.engine()
+            .snapshot_catalog_generation(self.ddl.storage().transaction(), current)? != Some(scope.generation)
+        {
+            return Ok(None);
+        }
+        let mut values = Row::with_capacity(saved.plan.ids.len());
+        for &id in &saved.plan.ids {
+            let Some(value) = locals.scalar(id) else { return Ok(None) };
+            values.push(value.clone());
+        }
+        Ok(Some(saved.plan.clone().bind_immutable(self, values)))
+    }
+
     pub(super) fn rebind_expression(
         &self, scope: Scope<'_>, sql: &[u8], locals: &mut dyn sql_spi::Parameters,
+        site: Option<&ExpressionSite>,
     ) -> error::Result<Option<(Arc<ScalarPlan>, Row)>> {
         // Only a session miss can require a second lookup. Never allocate
         // a statement plan set just to search it.
-        let saved = scope.find(sql).or_else(|| {
+        let same_sql = |source: &ExpressionSite| &source[..] == sql;
+        let saved = scope.find(same_sql).or_else(|| {
             if !self.uses_session_plans() {
                 return None;
             }
             let plans = self.session.statement.as_ref()?.scalar_plans.get()?;
-            Scope { plans, capture: None, ..scope }.find(sql)
+            Scope { plans, capture: None, ..scope }.find(same_sql)
         });
         // Release all cache borrows before callbacks. If names or parameter
         // types changed, plan again instead of asking for the same input twice.
         let Some((found, saved)) = saved else { return Ok(None) };
         Ok(saved.rebind(locals)?.map(|row| {
+            // Recompilation gives the expression a new site. Only adopt
+            // it after replaying every name and declared type.
+            if let Some(site) = site.filter(|_| saved.plan.scope.is_none()) {
+                found.remember_site(&saved, site);
+            }
             found.capture(&saved);
             (saved.plan.clone(), row)
         }))
@@ -237,15 +284,29 @@ impl Scope<'_> {
         Some(set)
     }
 
-    fn find(self, sql: &[u8]) -> Option<(Self, Arc<SavedScalar>)> {
+    fn find(self, matches: impl Fn(&ExpressionSite) -> bool) -> Option<(Self, Arc<SavedScalar>)> {
         self.lookup(|set| {
             set.entries.iter().rev().find_map(|entry| match entry {
-                Entry::Scalar(p) if p.routine == (self.routine, self.role) && &*p.source == sql => {
+                Entry::Scalar(source, p) if p.routine == (self.routine, self.role) && matches(source) => {
                     Some((self, p.clone()))
                 }
                 _ => None,
             })
         })
+    }
+
+    fn remember_site(&self, saved: &Arc<SavedScalar>, site: &ExpressionSite) {
+        // A callback can reenter SQL and evict the original entry.
+        let mut slot = self.plans.set.borrow_mut();
+        let Some(set) = slot.as_mut() else { return };
+        for entry in set.entries.iter_mut().rev() {
+            if let Entry::Scalar(source, plan) = entry {
+                if Arc::ptr_eq(plan, saved) {
+                    *source = site.clone();
+                    return;
+                }
+            }
+        }
     }
 
     pub(super) fn cast(&self, source: Oid, target: Oid) -> Option<Arc<SavedCast>> {
@@ -279,26 +340,27 @@ impl PlanSet {
     }
 
     fn save(
-        &mut self, scope: &Scope<'_>, sql: &[u8], parameters: Vec<Option<SqlType>>,
+        &mut self, scope: &Scope<'_>, sql: ExpressionSite, parameters: Vec<Option<SqlType>>,
         resolution: Resolution, plan: &Arc<ScalarPlan>,
     ) {
         let routine = (scope.routine, scope.role);
         self.entries.retain(|entry| {
-            !matches!(entry, Entry::Scalar(p) if p.routine == routine && &*p.source == sql)
+            !matches!(entry, Entry::Scalar(source, p) if p.routine == routine && source[..] == sql[..])
         });
         let names = resolution.names.iter().flatten()
             .map(|s| size_of::<String>() + s.capacity()).sum::<usize>();
-        let bytes = size_of::<SavedScalar>() + size_of::<ScalarPlan>() + sql.len() + names
+        let bytes = size_of::<SavedScalar>() + size_of::<ScalarPlan>()
+            + size_of::<ExpressionSite>() + sql.len() + names
             + resolution.lookups.capacity() * size_of::<Option<usize>>()
             + plan.retained_bytes()
             + plan.columns.iter().map(|(name, _)| size_of::<sql_spi::Column>() + name.capacity()).sum::<usize>()
             + parameters.capacity() * size_of::<Option<SqlType>>();
         if let Some(charge) = self.reserve(&scope.plans.memory, bytes) {
             let saved = Arc::new(SavedScalar {
-                routine, _charge: charge, source: sql.into(), parameters, resolution, plan: plan.clone(),
+                routine, _charge: charge, parameters, resolution, plan: plan.clone(),
             });
             scope.capture(&saved);
-            self.entries.push_back(Entry::Scalar(saved));
+            self.entries.push_back(Entry::Scalar(sql, saved));
         }
     }
 }
