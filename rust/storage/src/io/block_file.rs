@@ -1494,3 +1494,63 @@ impl BlockFile {
             .then_some(used + holes / 2)
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_region_reads_follow_the_locked_inode_after_rename() -> Result<(), BlockError> {
+        let dir = std::env::temp_dir().join(format!("block-rename-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let path = dir.join("blocks");
+        let moved = dir.join("renamed");
+        let file = UnmarkedBlockFile::open(
+            &path,
+            BlockConfig {
+                block_size: 16384,
+                initial_size: FileSize::Bytes(32768),
+                direct_io: false,
+                punch_holes: false,
+            },
+            SpaceBudget::default(),
+            file_io::DirectoryDurability::Required,
+            &mut Default::default(),
+        )?
+        .finish_marking()?;
+        let (id, hold) = file.allocate_owned(
+            GrowthPolicy { max_bytes: 32768, next_bytes: 0 },
+            SpaceBudget::default(),
+        )?;
+        let region = file.region(id, 0..4096)?;
+        std::fs::rename(&path, &moved)?;
+        std::fs::write(&path, [0; 32768])?;
+        for byte in [17, 42] {
+            let write = region.write_at(&[byte; 4096], 0);
+            write.result?;
+            assert_eq!(write.bytes, 4096);
+            std::thread::scope(|scope| {
+                for offset in 0..16 {
+                    let region = &region;
+                    scope.spawn(move || {
+                        let mut buf = [0; 128];
+                        let read = region.read_at(&mut buf, offset * 128);
+                        read.result.unwrap();
+                        assert_eq!(read.bytes, buf.len());
+                        assert_eq!(buf, [byte; 128]);
+                    });
+                }
+            });
+        }
+        drop((file, hold));
+        let other = std::fs::File::open(&moved)?;
+        assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        drop(region);
+        other.try_lock().unwrap();
+        drop(other);
+        std::fs::remove_file(path)?;
+        std::fs::remove_file(moved)?;
+        std::fs::remove_dir(dir)?;
+        Ok(())
+    }
+}
