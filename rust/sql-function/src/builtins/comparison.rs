@@ -34,8 +34,8 @@ pub(crate) fn record_image(call: &FunctionCall<'_>) -> Result<ScalarValue, Funct
 // mixed-width comparisons. The catalog fixes the operand types at bind time.
 #[inline]
 fn integer_order(a: &ScalarValue, b: &ScalarValue) -> Result<std::cmp::Ordering, FunctionError> {
-    let Ok(Some(left)) = a.as_i64() else { return Err(FunctionError::TypeMismatch) };
-    let Ok(Some(right)) = b.as_i64() else { return Err(FunctionError::TypeMismatch) };
+    let left = a.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
+    let right = b.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
     Ok(left.cmp(&right))
 }
 

@@ -157,9 +157,9 @@ fn integer_arithmetic(
     operation: Arithmetic,
     width: IntegerWidth,
 ) -> Result<ScalarValue, FunctionError> {
-    let Ok(Some(left)) = left.as_i64() else { return Err(FunctionError::TypeMismatch) };
-    let Ok(Some(right)) = right.as_i64() else { return Err(FunctionError::TypeMismatch) };
-    if matches!(operation, Arithmetic::Divide | Arithmetic::Modulo) && right == 0 {
+    let left = left.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
+    let right = right.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
+    if right == 0 && matches!(operation, Arithmetic::Divide | Arithmetic::Modulo) {
         return Err(FunctionError::DivisionByZero);
     }
     let value = checked_signed(operation, left, right).ok_or(FunctionError::Overflow {
