@@ -501,6 +501,53 @@ fn random_values(count: usize) -> Vec<[u8; 128]> {
 }
 
 #[test]
+fn background_merge_reclaims_dense_history_but_leaves_sparse_updates_alone() {
+    for dense in [true, false] {
+        let dir = tempdir().unwrap();
+        let db = open(dir.path(), true);
+        let id = create(&db);
+        let keys: Vec<_> = (0u32..1024).map(u32::to_be_bytes).collect();
+        let values = random_values(keys.len() * 6);
+        let update = |rows: usize, batch: usize| {
+            let tx = begin(&db);
+            let data = &values[batch * keys.len()..];
+            let mut changes: Vec<_> = keys[..rows].iter().zip(data).map(|(k, v)| Mutation::put(k, v)).collect();
+            changes.push(Mutation::put(b"k", &data[0]));
+            write(&db, &tx, id, &changes);
+            db.commit(&tx).unwrap();
+        };
+        update(keys.len(), 0);
+        let old = db.snapshot(None).unwrap();
+        for batch in 1..6 {
+            update(if dense { keys.len() } else { 1 }, batch);
+        }
+        flush(&db, id);
+        let tx = begin(&db);
+        db.write(&tx, id, Mutation::put(b"tail", b"new")).unwrap();
+        let floor = db.commit(&tx).unwrap();
+        drop(tx);
+        flush(&db, id);
+        test_support::advance_history_floor(&db, floor);
+        assert!(test_support::plan_merge(&db, id, false).is_none());
+        assert_eq!(read(&db, id, &old).unwrap(), values[0]);
+        drop(old);
+        db.checkpoint().unwrap();
+        drop(db);
+
+        let db = open(dir.path(), false);
+        test_support::advance_history_floor(&db, floor);
+        if dense {
+            test_support::plan_merge(&db, id, false).expect("old versions dominate the inputs")();
+        }
+        assert!(test_support::plan_merge(&db, id, false).is_none());
+        assert_eq!(latest(&db, id).unwrap(), values[5 * keys.len()]);
+        let snapshot = db.snapshot(None).unwrap();
+        let tail = db.read(id, &snapshot, None).unwrap().get_many(&[b"tail"]).unwrap();
+        assert_eq!(tail[0].as_ref().unwrap().value.as_ref(), b"new");
+    }
+}
+
+#[test]
 fn sparse_merge_skips_untouched_blocks_and_preserves_versions_after_reopen() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
