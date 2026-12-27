@@ -349,14 +349,15 @@ impl Tree {
         }
         // Leave at least half the file budget for replaceable pages and
         // directories. Only the slot writer can publish either kind.
-        if let Some(charge) = leaf.disk.charge_index(bytes, directory::INDEX_BUDGET / 2) {
+        let limit = directory::INDEX_BUDGET;
+        if let Some(charge) = leaf.disk.charge_index(bytes, limit, limit / 2) {
             let window = leaf.resident.get_or_init(|| {
                 Arc::new(IndexPage { first, page, leaf: i, charge: Some(charge) })
             });
             return Ok(window.clone());
         }
         let victim = Arc::downgrade(&leaf.cached);
-        let charge = leaf.disk.cache_index(bytes, directory::INDEX_BUDGET, victim);
+        let charge = leaf.disk.cache_index(bytes, limit, victim);
         let window = Arc::new(IndexPage { first, page, leaf: i, charge });
         if window.charge.is_some() {
             *slot = Some(window.clone());
@@ -721,7 +722,7 @@ fn a_busy_table_can_cache_its_index_after_other_tables_fill_the_file_budget() {
         .collect();
     // Leave space for the current index page, but not all four.
     let limit = directory::INDEX_BUDGET;
-    let pressure = tables[0].root.charge_index(limit - 24 * 1024, limit).unwrap();
+    let pressure = tables[0].root.charge_index(limit - 24 * 1024, limit, limit).unwrap();
     for table in tables.iter().chain(&tables[..1]) {
         let before = thread_block_reads();
         assert_eq!(table.lower_bound(b"").unwrap(), Some(0));

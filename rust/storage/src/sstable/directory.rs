@@ -249,8 +249,9 @@ pub(super) fn read(item: &Entry<'_>, lo: &[u8], probe: Probe<'_>) -> Result<Read
     let cost = bytes + size_of::<Slot>() + 2 * size_of::<usize>();
     // Publish only verified data. If another reader won the race, dropping
     // the unused directory returns its budget and block lease.
+    // Reserve the next quarter for index pages shared by many directories.
     if item.directory.get().is_none() {
-        if let Some(charge) = reader.object.charge_index(cost, INDEX_BUDGET / 2) {
+        if let Some(charge) = reader.object.charge_index(cost, INDEX_BUDGET, INDEX_BUDGET / 4) {
             let dir = Directory {
                 entries,
                 reader,
@@ -387,7 +388,7 @@ fn point_reads_survive_directory_eviction_under_index_pressure() {
         let _pressure = pressure.then(|| {
             table
                 .root
-                .charge_index(INDEX_BUDGET / 2, INDEX_BUDGET)
+                .charge_index(INDEX_BUDGET / 2, INDEX_BUDGET, INDEX_BUDGET)
                 .unwrap()
         });
         let key = 17u32.to_be_bytes();

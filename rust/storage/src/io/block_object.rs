@@ -496,8 +496,17 @@ impl VerifiedSpan {
 }
 
 impl BlockObject {
-    pub fn charge_index(&self, bytes: usize, limit: usize) -> Option<crate::io::IndexCharge> {
-        self.hold.charge(bytes, limit, None)
+    pub(crate) fn charge_index(
+        &self,
+        bytes: usize,
+        limit: usize,
+        resident_limit: usize,
+    ) -> Option<crate::io::IndexCharge> {
+        self.hold.charge(
+            bytes,
+            limit,
+            super::index_budget::Admission::Resident(resident_limit),
+        )
     }
 
     pub(crate) fn cache_index(
@@ -506,7 +515,8 @@ impl BlockObject {
         limit: usize,
         slot: super::index_budget::Victim,
     ) -> Option<crate::io::IndexCharge> {
-        self.hold.charge(bytes, limit, Some(slot))
+        self.hold
+            .charge(bytes, limit, super::index_budget::Admission::Replaceable(slot))
     }
 
     pub(crate) fn span_reader(&self) -> Result<Option<SpanReader>, BlockError> {

@@ -1547,13 +1547,13 @@ impl Drop for GroupHold {
 }
 
 impl BlockGroup {
-    pub(crate) fn charge(
+    pub(super) fn charge(
         &self,
         bytes: usize,
         limit: usize,
-        victim: Option<super::index_budget::Victim>,
+        admission: super::index_budget::Admission,
     ) -> Option<super::IndexCharge> {
-        self.0.inner.indexes.reserve(bytes, limit, victim)
+        self.0.inner.indexes.reserve(bytes, limit, admission)
     }
 }
 
