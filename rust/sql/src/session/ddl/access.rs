@@ -30,7 +30,7 @@ impl StatementAccess for Binding<'_> {
             b"",
             self.env.ddl_query(query),
             crate::select::SelectPurpose::View,
-            || Ok(&self.access),
+            &self.access,
         )?
         .query)
     }

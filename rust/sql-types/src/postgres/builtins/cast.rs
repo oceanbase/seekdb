@@ -19,7 +19,8 @@ use crate::postgres::routines::{Cast, CastMethod, Coercion};
 
 macro_rules! casts {
     ($($oid:literal: $from:ident => $to:ident, $context:ident, $proc:path;)+) => {
-        pub const CASTS: &[Cast] = &[$(Cast {
+        // Share one table across catalog initialization, binding and execution.
+        static ROWS: [Cast; [$($oid),+].len()] = [$(Cast {
             oid: Oid($oid), source: Oid::$from, target: Oid::$to,
             context: Coercion::$context, function: $proc,
             method: match (Oid::$from, Oid::$to, $proc) {
@@ -28,6 +29,7 @@ macro_rules! casts {
                 _ => CastMethod::Function,
             },
         },)+];
+        pub const CASTS: &[Cast] = &ROWS;
     }
 }
 

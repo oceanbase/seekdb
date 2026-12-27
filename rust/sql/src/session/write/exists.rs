@@ -59,7 +59,7 @@ impl Exists {
             b"",
             source,
             select::SelectPurpose::Execute(types),
-            || Ok(access),
+            access,
         )?;
         let q = &analyzed.query;
         let options = source.settings.explain_write;

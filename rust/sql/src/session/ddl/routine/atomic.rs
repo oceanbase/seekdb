@@ -39,7 +39,7 @@ pub(super) fn bind_select(
 ) -> Result<query::AtomicSelect> {
     let resolver = access.resolver()?;
     let purpose = crate::select::SelectPurpose::Execute(Parameters::Prepared(types));
-    let tree = crate::select::analyze_select(resolver, b"", source, purpose, || Ok(access))?.query;
+    let tree = crate::select::analyze_select(resolver, b"", source, purpose, access)?.query;
     if let Some((_, kind, relation)) = resolver.temporary_view_dependency(name.schema, &tree)? {
         report_temporary(messages, name.table, kind, &relation);
     }
@@ -71,7 +71,7 @@ pub(super) fn bind_insert(
         };
         let purpose = crate::select::SelectPurpose::Execute(Parameters::Prepared(&types));
         let tree =
-            crate::select::analyze_select(resolver, b"", input, purpose, || Ok(access))?.query;
+            crate::select::analyze_select(resolver, b"", input, purpose, access)?.query;
         types = tree
             .projection
             .iter()
@@ -221,7 +221,7 @@ fn bind_merge(
         settings: write.settings,
     };
     let purpose = crate::select::SelectPurpose::Execute(Parameters::Simple);
-    let tree = crate::select::analyze_select(resolver, b"", input, purpose, || Ok(access))?.query;
+    let tree = crate::select::analyze_select(resolver, b"", input, purpose, access)?.query;
     let [query::RangeTableEntry::Table(target), query::RangeTableEntry::Table(_)] =
         tree.relations.as_slice()
     else {
@@ -296,7 +296,7 @@ fn statement(
         parameters: Parameters::Simple,
         insert: false,
     };
-    let mut tree = crate::select::analyze_select(resolver, b"", query, purpose, || Ok(access))?.query;
+    let mut tree = crate::select::analyze_select(resolver, b"", query, purpose, access)?.query;
     if plain {
         tree.projection.clear();
     }

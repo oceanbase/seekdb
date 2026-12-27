@@ -136,7 +136,7 @@ impl MatchedJoin {
             b"",
             source,
             crate::select::SelectPurpose::WriteSource(types),
-            || Ok(access),
+            access,
         )?;
         let output = &mut analyzed.query.projection;
         let old_width = match &target {

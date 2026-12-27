@@ -626,7 +626,7 @@ impl Session {
                 if columns.is_empty() { columns.extend_from_slice(fields); }
                 rows.extend(batch);
                 Ok(())
-            }, |access, _| {
+            }, &mut |access, _| {
                 let mut plan = super::compile_read(access, query, super::Parameters::Simple)?;
                 eager_casts = Some(super::record::RecordCasts::capture(access.resolver()?, &plan, true)?);
                 lock_scan = LockScan::retain(&mut plan, access)?;

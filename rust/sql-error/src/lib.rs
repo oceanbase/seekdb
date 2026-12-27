@@ -289,10 +289,13 @@ impl Diagnostic {
             "terminating connection due to transaction timeout")
     }
 
+    #[cold]
     pub fn error(state: SqlState, message: impl Into<String>) -> Self {
         Self::new(Severity::Error, state, message)
     }
 
+    // Keep initialization of the optional protocol fields out of each caller.
+    #[inline(never)]
     pub fn new(severity: Severity, state: SqlState, message: impl Into<String>) -> Self {
         Self {
             state,

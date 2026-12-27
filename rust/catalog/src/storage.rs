@@ -231,6 +231,8 @@ impl<'a> Reader<'a> {
         self.index_range(index, &lower, &upper)
     }
 
+    /// For a non-unique index on just the parent OID, RowImage::indexes
+    /// appends the primary key. A forward scan visits siblings in key order.
     pub fn children<T: Record>(self, index: Oid, rel: Oid) -> Result<Vec<T>> {
         let rel = i64::from(rel);
         self.index_range(index, &rel.to_be_bytes(), &(rel + 1).to_be_bytes())

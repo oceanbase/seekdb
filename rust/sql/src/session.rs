@@ -224,6 +224,8 @@ pub(crate) fn parse(source: &[u8], settings: crate::CompileSettings) -> error::R
 }
 
 type ReadPlan = crate::CompiledQuery<crate::rows::BindingId, catalog::Oid>;
+type RowEmitter<'a> =
+    dyn FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()> + 'a;
 
 enum ReadExecution {
     Ordinary(ReadPlan, Vec<ScalarValue>),
@@ -258,7 +260,7 @@ fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: 
 fn plan_read(
     access: &Access<'_>, query: crate::QuerySource<'_>, parameters: Parameters<'_>, scans: ScanParameters<'_>,
 ) -> error::Result<ReadPlan> {
-    crate::prepare_select(access.resolver()?, b"", query, parameters, scans, || Ok(access))
+    crate::prepare_select(access.resolver()?, b"", query, parameters, scans, access)
 }
 
 fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: Parameters<'_>)
@@ -984,7 +986,7 @@ impl Session {
         self.reset_wait_limits();
         let point = (!failed_transaction && prepared.is_none()).then(|| PointRead::recognize(query)).flatten();
         if let Some(point) = point.filter(|point| !identify && self.point_reads.contains(*point, settings)) {
-            return self.execute_read(&mut emit, |access, cache| {
+            return self.execute_read(&mut emit, &|access, cache| {
                 cache.compile(access, point, None, settings)
             });
         }
@@ -1229,7 +1231,7 @@ impl Session {
                             };
                             return self.emit_rows(rows, &mut emit);
                         }
-                        self.execute_read(&mut emit, |access, _| {
+                        self.execute_read(&mut emit, &|access, _| {
                             let (plan, _, choice) =
                                 prepared::plan(access, query, &statement.metadata, &values, false)?;
                             let values =
@@ -1405,7 +1407,7 @@ impl Session {
     ) -> error::Result<Reply> {
         let (types, parameters) = execution_parameters(prepared);
         if query.node.contains_query_lock() {
-            return self.locking_read(emit, |access, _| {
+            return self.locking_read(emit, &mut |access, _| {
                 let plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;
                 let parameters = crate::relation_names::bind(access, types, parameters)?.into_owned();
                 Ok(ReadExecution::Ordinary(plan, parameters))
@@ -1415,7 +1417,7 @@ impl Session {
         let Some(Setting::Text(mode)) = self.settings.get(Key::PlanCacheMode) else { unreachable!() };
         let generic = mode == "force_generic_plan";
         let custom = mode == "force_custom_plan";
-        self.execute_read(emit, |access, cache| {
+        self.execute_read(emit, &|access, cache| {
             if let Some((metadata, _)) = prepared {
                 metadata
                     .records
@@ -1449,8 +1451,8 @@ impl Session {
     // result or session changes from a discarded snapshot.
     fn locking_read(
         &mut self,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
-        mut compile: impl FnMut(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
+        emit: &mut RowEmitter<'_>,
+        compile: &mut dyn FnMut(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
         let implicit = self.active.is_none();
@@ -1488,7 +1490,7 @@ impl Session {
     fn execute_read(
         &mut self,
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
-        compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
+        mut compile: &dyn Fn(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
         let implicit = self.active.is_none();
@@ -1541,7 +1543,7 @@ impl Session {
             let execution = compile(&access, &mut self.point_reads);
             if execution.as_ref().is_ok_and(|plan| plan.parts().0.locks_rows) {
                 drop(access);
-                return self.locking_read(emit, compile);
+                return self.locking_read(emit, &mut compile);
             }
             let requires_owner = execution.as_ref().is_ok_and(|plan| plan.parts().0.requires_transaction);
             if let Some(_locks) = if requires_owner { None } else { access.snapshot.try_statement_locks(reads.take().into_keys())? } {
@@ -1556,12 +1558,12 @@ impl Session {
         // have been sent. The entire query uses one post-wait data view.
         // The transaction-bound expansion can see a newly replaced view.
         // Switch before the first batch and rebind in a statement context.
-        let output = self.read_with_checks(&compile, |session, access, execution| {
+        let output = self.read_with_checks(compile, |session, access, execution| {
             if execution.parts().0.locks_rows { return Ok(None); }
             run(session, access, execution).map(Some)
         }, Some(&checks))?;
         let Some((columns, changes)) = output else {
-            return self.locking_read(emit, compile);
+            return self.locking_read(emit, &mut compile);
         };
         if !implicit {
             self.deferred.finish_command(checks.into_inner(), &self.activity.constraints);

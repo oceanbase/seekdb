@@ -52,9 +52,11 @@ use pgwire::messages::extendedquery::{
     Bind, BindComplete, Close, CloseComplete, Describe, Execute, Parse, ParseComplete, Sync as PgSync, TARGET_TYPE_BYTE_PORTAL,
     TARGET_TYPE_BYTE_STATEMENT,
 };
-use pgwire::messages::response::TransactionStatus;
+use pgwire::messages::response::{GssEncResponse, SslResponse, TransactionStatus};
 use pgwire::messages::simplequery::Query;
-use pgwire::messages::{PgWireBackendMessage, PgWireFrontendMessage};
+use pgwire::messages::{PgWireBackendMessage, PgWireFrontendMessage, SslNegotiationMetaMessage};
+use pgwire::tokio::server::PgWireMessageServerCodec;
+use tokio_util::codec::Framed;
 use values::ScalarValue;
 use sql::RowStore;
 use sql_error::SqlState;
@@ -226,16 +228,55 @@ impl StartupHandler for Login {
     }
 }
 
+type PlainSocket = Framed<tokio::net::TcpStream, PgWireMessageServerCodec<Prepared>>;
+
+// This listener has no TLS acceptor. Use pgwire's codec on plain TCP so
+// every read and write in the session can use the concrete stream type.
+async fn plain_socket(stream: tokio::net::TcpStream) -> io::Result<Option<PlainSocket>> {
+    use pgwire::api::{DefaultClient, PgWireConnectionState};
+
+    let client = DefaultClient::new(stream.peer_addr()?, false);
+    stream.set_nodelay(true)?;
+    // A direct TLS handshake starts with the TLS handshake record type.
+    let mut first = [0];
+    if stream.peek(&mut first).await? == 1 && first[0] == 0x16 {
+        return Ok(None);
+    }
+
+    let mut socket = Framed::new(stream, PgWireMessageServerCodec::new(client));
+    let (mut ssl, mut gss) = (false, false);
+    while !ssl || !gss {
+        let Some(Ok(PgWireFrontendMessage::SslNegotiation(request))) = socket.next().await else {
+            return Ok(None);
+        };
+        let reply = match request {
+            SslNegotiationMetaMessage::PostgresSsl(_) => {
+                ssl = true;
+                PgWireBackendMessage::SslResponse(SslResponse::Refuse)
+            }
+            SslNegotiationMetaMessage::PostgresGss(_) => {
+                gss = true;
+                PgWireBackendMessage::GssEncResponse(GssEncResponse::Refuse)
+            }
+            // The codec leaves Startup and CancelRequest in the input buffer.
+            SslNegotiationMetaMessage::None => break,
+        };
+        socket.send(reply).await?;
+    }
+    socket.set_state(PgWireConnectionState::AwaitingStartup);
+    Ok(Some(socket))
+}
+
 impl Connection {
     // pgwire normally ends a simple query on CopyDone. A COPY in a batch
     // must resume its remaining statements before sending ReadyForQuery.
     async fn serve(self, stream: tokio::net::TcpStream) -> io::Result<()> {
         use pgwire::api::PgWireConnectionState as State;
-        use pgwire::tokio::server::{negotiate_tls, process_error, process_message};
+        use pgwire::tokio::server::{process_error, process_message};
         use tokio::time::{Duration, Instant, timeout_at};
 
         let deadline = Instant::now() + Duration::from_secs(60);
-        let Ok(socket) = timeout_at(deadline, negotiate_tls::<Prepared>(stream, None)).await else {
+        let Ok(socket) = timeout_at(deadline, plain_socket(stream)).await else {
             return Ok(());
         };
         let Some(mut socket) = socket? else { return Ok(()) };

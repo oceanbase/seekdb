@@ -455,7 +455,7 @@ impl Conflict {
                         let query = crate::QuerySource { node, source: write.source, settings: write.settings };
                         let types = binding::state::Parameters::Prepared(&hints);
                         let analyzed = crate::select::analyze_select(resolver, b"", query,
-                            crate::select::SelectPurpose::Execute(types), || Ok(access))?;
+                            crate::select::SelectPurpose::Execute(types), access)?;
                         let (read, origins) = crate::session::explain::Origins::nested(
                             resolver, analyzed, options.is_some())?;
                         // Arguments are EXCLUDED, expression keys, user parameters,

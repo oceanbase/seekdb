@@ -20,6 +20,30 @@ use postgres_types::{to_sql_checked, IsNull, ToSql, Type};
 use sql_types::postgres::integer;
 use std::error::Error;
 
+// Arrays are formatted by ArrayField. A complete scalar or record must
+// reach the wire as-is, including quotes, backslashes and literal "NULL".
+#[derive(Debug)]
+pub(super) struct ScalarText<'a>(pub &'a str);
+
+impl ToSql for ScalarText<'_> {
+    fn to_sql(&self, ty: &Type, out: &mut BytesMut) -> Encoded {
+        self.0.to_sql(ty, out)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        <&str as ToSql>::accepts(ty)
+    }
+
+    to_sql_checked!();
+}
+
+impl ToSqlText for ScalarText<'_> {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
+        out.extend_from_slice(self.0.as_bytes());
+        Ok(IsNull::No)
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct NativeText<'a>(pub &'a [u8]);
 

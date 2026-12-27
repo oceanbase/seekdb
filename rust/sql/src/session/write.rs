@@ -126,6 +126,14 @@ enum ReturningProjection {
     Query(Box<super::ReadPlan>),
 }
 
+type StatementOperation<'a> = dyn FnMut(
+    &Session,
+    &Access<'_>,
+    &mut Writer<'_>,
+    ExecContext<'_>,
+    &mut crate::rows::DeferredChecks,
+) -> error::Result<()> + 'a;
+
 struct WriteResult {
     reply: Reply,
     settings: Option<Box<variables::SessionSettings>>,
@@ -325,7 +333,7 @@ impl Returning {
         let images = query.node.as_query().into_iter().flat_map(|q| q.sources())
             .filter_map(|table| table.returning_image()).collect::<Vec<_>>();
         let version = |alias: &[u8]| images.iter().find(|(name, _)| *name == alias).map(|(_, new)| usize::from(*new));
-        let mut analyzed = crate::select::analyze_select(access.resolver()?, b"", query, purpose, || Ok(access))?;
+        let mut analyzed = crate::select::analyze_select(access.resolver()?, b"", query, purpose, access)?;
         if analyzed.query.projection.is_empty() {
             let start = query.node.as_query().and_then(|q| q.projections().next())
                 .map(|p| p.expression().as_node().span().start).ok_or_else(sql_error::syntax)?;
@@ -962,7 +970,7 @@ impl WritePlan {
         } else {
             crate::select::SelectPurpose::WriteSource(types)
         };
-        let mut analyzed = crate::select::analyze_select(resolver, b"", input, purpose(), || Ok(access))?;
+        let mut analyzed = crate::select::analyze_select(resolver, b"", input, purpose(), access)?;
         // Validate the original scope first. Rebinding the pulled-up form
         // gives each occurrence its own subplan and correlation depth.
         let expanded = (capture.as_ref().is_some_and(|c| c.single) && locator.is_some()
@@ -971,7 +979,7 @@ impl WritePlan {
         if let Some(node) = &expanded {
             let source = crate::QuerySource { node, ..input };
             if let Ok(next) = crate::select::analyze_select(resolver, b"", source,
-                purpose(), || Ok(access)) {
+                purpose(), access) {
                 analyzed = next;
             }
         }
@@ -1546,7 +1554,7 @@ impl Session {
         let display = named.map_or(&[][..], |n| n.display);
         let resolver = access.resolver()?;
         let bound = crate::select::analyze_select(resolver, b"", query,
-            crate::select::SelectPurpose::Execute(types), || Ok(access))?;
+            crate::select::SelectPurpose::Execute(types), access)?;
         if let Some(mut pair) = PairJoin::read_only(access, &bound.query) {
             if let Some(named) = named { named.selected(&[])?; }
             let functions = super::functions::Calls::new(self, access);
@@ -1979,6 +1987,25 @@ impl Session {
         implicit: bool,
         mut operation: impl FnMut(&Session, &Access<'_>, &mut Writer<'_>, ExecContext<'_>, &mut crate::rows::DeferredChecks) -> error::Result<T>,
     ) -> error::Result<T> {
+        // Only the operation and its output vary. Share the retry and
+        // transaction boundary code across all statement result types.
+        let mut output = None;
+        self.run_statement(implicit, &mut |session, access, writer, control, pending| {
+            let result = operation(session, access, writer, control, pending)?;
+            // Check cancellation before end_statement, while the final row
+            // or trigger can still be rolled back.
+            control.check()?;
+            output = Some(result);
+            Ok(())
+        })?;
+        output.ok_or_else(sql_error::invalid_row)
+    }
+
+    fn run_statement(
+        &mut self,
+        implicit: bool,
+        operation: &mut StatementOperation<'_>,
+    ) -> error::Result<()> {
         use engine::{transaction_failure, RowConflict};
         use error::transaction::Failure::{Deadlock, StaleSchema, StaleWrite, TimedOut};
         let txn = match self.active.take() {
@@ -2005,11 +2032,7 @@ impl Session {
                 access.statement_settings = Some(&changes);
                 let notice = |message| self.function_notice(message);
                 let mut writer = self.statement_writer(&access, &notice, can_rebind)?;
-                let result = operation(self, &access, &mut writer, control, &mut pending)?;
-                // Cancellation during the last row or trigger must precede
-                // end_statement, while all of its writes can still roll back.
-                control.check()?;
-                Ok::<_, error::Error>(result)
+                operation(self, &access, &mut writer, control, &mut pending)
             });
             if let Err(error) = engine.end_statement(&txn, &statement, attempt.is_err()) {
                 finish_failed = true;

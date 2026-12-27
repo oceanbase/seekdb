@@ -27,6 +27,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct Error(Box<dyn StdError + Send + Sync>);
 
 impl<E: StdError + Send + Sync + 'static> From<E> for Error {
+    // Share the allocation path for each error type across all callers of `?`.
+    #[cold]
+    #[inline(never)]
     fn from(error: E) -> Self {
         Self(Box::new(error))
     }

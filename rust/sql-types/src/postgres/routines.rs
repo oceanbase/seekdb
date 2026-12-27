@@ -691,7 +691,7 @@ impl super::builtins::ProcedureSignature {
         Some(Routine {
             oid: self.oid,
             name: self.name(),
-            implementation: procedure::implementation(self.oid),
+            implementation: self.implementation(),
             kind: self.kind,
             variadic: self.variadic,
             operator: None,

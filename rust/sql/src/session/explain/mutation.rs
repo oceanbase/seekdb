@@ -200,7 +200,7 @@ fn conflict(
 fn merge_read(access: &Access<'_>, query: crate::QuerySource<'_>, types: Parameters<'_>, verbose: bool, display: &[values::ScalarValue]) -> Result<Option<Modification>> {
     let Some(node) = query.node.merge_read() else { return Ok(None) };
     let bound = crate::select::analyze_select(access.resolver()?, b"", crate::QuerySource { node, ..query },
-        crate::select::SelectPurpose::Execute(types), || Ok(access))?;
+        crate::select::SelectPurpose::Execute(types), access)?;
     if let Some(pair) = PairJoin::read_only(access, &bound.query) {
         return Modification::merge(access, &pair, &[], verbose, display, None).map(Some);
     }

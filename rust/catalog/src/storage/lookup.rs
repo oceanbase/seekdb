@@ -56,11 +56,10 @@ impl<'a> Reader<'a> {
         self.lookup(Class::NAME_INDEX, &qualified(name, namespace))
     }
 
-    /// LOCK and ALTER must visit siblings in the same order.
+    /// LOCK and ALTER visit siblings in the same order. The parent index
+    /// ends in Inheritance::key, which orders by child OID then sequence.
     pub(crate) fn children_in_lock_order(self, parent: Oid) -> Result<Vec<Inheritance>> {
-        let mut links = self.children::<Inheritance>(Oid(2187), parent)?;
-        links.sort_unstable_by_key(|link| link.inhrelid);
-        Ok(links)
+        self.children(Oid(2187), parent)
     }
 
     /// A tuple descriptor uses positive attnums only, including dropped
@@ -87,6 +86,7 @@ impl<'a> Reader<'a> {
         self.children(Constraint::RELATION_INDEX, relation)
     }
 
+    /// The relation index returns entries in ascending indexrelid order.
     pub(crate) fn index_entries(self, relation: Oid) -> Result<Vec<IndexEntry>> {
         self.children(IndexEntry::RELATION_INDEX, relation)
     }

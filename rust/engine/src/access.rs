@@ -455,18 +455,21 @@ impl StorageEngine {
     }
 
     /// Undo the operation on failure without ending the caller's transaction.
+    #[inline(always)]
     pub fn with_savepoint<T, E: From<TransactionError>>(
         &self,
         tx: &Transaction,
         operation: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, E> {
-        let point = self
-            .engine
-            .savepoint(&tx.0)
-            .map_err(TransactionError::classify)?;
+        let point = self.begin_savepoint(tx)?;
         let result = operation();
         self.finish_savepoint(tx, &point, result.is_err())?;
         result
+    }
+
+    #[inline(never)]
+    fn begin_savepoint(&self, tx: &Transaction) -> Result<transaction::Savepoint, TransactionError> {
+        self.engine.savepoint(&tx.0).map_err(TransactionError::classify)
     }
 
     fn finish_savepoint(

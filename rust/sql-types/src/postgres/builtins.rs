@@ -28,6 +28,7 @@ pub struct ProcedureSignature {
     pub oid: Oid,
     name_start: u16,
     args_start: u16,
+    implementation: u16,
     name_len: u8,
     arg_count: u8,
     pub result: Oid,
@@ -42,6 +43,11 @@ pub struct ProcedureSignature {
 }
 
 impl ProcedureSignature {
+    /// Semantics needed by binding or by kernels shared between procedures.
+    pub const fn implementation(&self) -> super::routines::Implementation {
+        procedure::IMPLEMENTATIONS[self.implementation as usize]
+    }
+
     pub const fn name(&self) -> &'static str {
         let (_, tail) = procedure::NAMES.split_at(self.name_start as usize);
         tail.split_at(self.name_len as usize).0

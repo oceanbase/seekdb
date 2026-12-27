@@ -24,7 +24,9 @@ use cargo_metadata::{
 };
 use refpact::{any_of, rule, ItemKind, Kind, Visibility, Workspace};
 
-const NIGHTLY: &str = "nightly-2026-03-20";
+// Wasmtime 52 requires Rust 1.98. This nightly still produces rustdoc
+// JSON v57 for cargo-check-external-types 0.5.0.
+const NIGHTLY: &str = "nightly-2026-06-18";
 const MAX_API_WORKERS: usize = 8;
 
 type Name = &'static str;

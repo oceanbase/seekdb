@@ -39,7 +39,7 @@ impl Joined {
             b"",
             input,
             crate::select::SelectPurpose::WriteSource(types),
-            || Ok(access),
+            access,
         )
         .ok()?;
         let q = &analyzed.query;
