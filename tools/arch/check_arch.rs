@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-mod manifests;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io::Write;
@@ -248,7 +246,6 @@ fn run() -> Result<(), Box<dyn Error>> {
     if !quiet {
         eprintln!("Checking workspace dependencies");
     }
-    manifests::check(&metadata)?;
     let workspace = Workspace::options(&metadata.workspace_root)
         .reading_dependencies()
         .load()?;
