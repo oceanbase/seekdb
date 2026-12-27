@@ -39,3 +39,29 @@ COMMIT;
 SELECT rv_read() AS committed;
 DROP FUNCTION rv_loop(), rv_add(int), rv_read();
 DROP TABLE rv_child, rv_parent;
+-- Register the commit action only after two calls have already succeeded.
+--delimiter //
+CREATE FUNCTION rv_stage(i int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  IF i = 3 THEN
+    EXECUTE 'CREATE TEMP TABLE rv_stage_rows(id int) ON COMMIT DELETE ROWS';
+    INSERT INTO rv_stage_rows VALUES (i);
+  END IF;
+  RETURN i;
+END $$//
+CREATE FUNCTION rv_stage_loop() RETURNS int LANGUAGE plpgsql AS $$
+DECLARE total int := 0;
+BEGIN
+  FOR i IN 1..4 LOOP
+    total := total + rv_stage(i);
+  END LOOP;
+  RETURN total;
+END $$//
+--delimiter ;
+BEGIN;
+SELECT rv_stage_loop() AS staged_total;
+SELECT id FROM rv_stage_rows;
+COMMIT;
+SELECT count(*) AS after_commit FROM rv_stage_rows;
+DROP TABLE rv_stage_rows;
+DROP FUNCTION rv_stage_loop(), rv_stage(int);
