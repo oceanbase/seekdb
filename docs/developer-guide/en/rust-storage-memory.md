@@ -1,137 +1,131 @@
-# Instance memory budget for Rust row storage
+# Memory accounting for Rust row storage
 
-**Proposal based on `63336de50e`.** Give the row store and metadata KV one
-byte budget for optional retained data. Keep replacement and fallback decisions
-with the owners of the data. Start with observation only. An isolated prototype
-showed that allowing reads to consume every byte can disrupt subsequent writes.
-The experiment leaves both the size and the write allowance open.
+**Decision.** Measure retained memory by owner. Keep the existing local limits
+and replacement policies. In particular, the transaction layer retains control
+of redo buffering and the WAL retains control of its queues and durability.
+Experiments with a shared allowance exposed a tradeoff between preserving
+write capacity and serving hot reads. We have no evidence for a universal
+split.
 
-## Ownership and scope
+## Sampling one engine
 
-[Instance::open](../../../rust/server/src/instance.rs) starts two engines.
-[Metadata KV](../../../rust/kv/src/lib.rs) opens before the
-[row store](../../../rust/sql/src/instance.rs) starts. Both have a WAL,
-transactions, files and maintenance. Setting the same limit independently in
-each engine would let one instance spend it twice.
+[StorageEngine::memory_usage](../../../rust/engine/src/lib.rs) reports five
+disjoint estimates in bytes. The same API applies to the row engine and the
+metadata KV engine. A sample belongs to the engine behind the handle. Cloning
+a handle or opening another database on that engine does not create another
+account.
 
-Create one handle at instance open. Pass clones through both the create and
-open-existing paths, including the row directory's start operation and
-[storage options](../../../rust/engine/src/startup.rs). Install the handle before
-recovery can populate caches or allocate buffers. Each independent instance
-gets its own counters. The last outstanding allocation keeps the counters alive
-even if the owner has closed.
+| Field | What the engine counts |
+| --- | --- |
+| `row_bytes` | [Resident MVCC data](../../../rust/transaction/src/mvcc.rs) such as keys, version chains and row payloads, excluding the point index |
+| `point_index_bytes` | [MVCC point index](../../../rust/transaction/src/mvcc/point_index.rs) pages and partitions, counted once across snapshots |
+| `buffered_redo_bytes` | [Transaction redo buffer](../../../rust/transaction/src/log.rs) capacity held before submission to the WAL |
+| `sstable_index_bytes` | Charges for [index pages and directories](../../../rust/storage/src/io/index_budget.rs) in the data file, excluding the victim queue |
+| `span_cache_bytes` | [Cached span](../../../rust/storage/src/io/span_cache.rs) payloads, excluding the shard directory and entry metadata |
 
-Keep the handle and its non-cloneable byte charge in a small leaf crate with no
-engine dependencies. Follow the [workspace boundaries](../../../rust/README.md)
-and register the dependency in the [architecture check](../../../tools/arch/check_arch.rs).
-Server can construct the handle. KV, SQL, engine, transaction and storage can
-pass it through their APIs without exposing private engine types. There is no
-process registry, background worker or interface for one owner to evict
-another owner's data.
+The existing `Reader::retained_row_bytes` includes the point index. Use either
+that value or the sum of the first two fields above when reporting resident
+MVCC data. Adding the point index twice inflates the total while readers hold
+a shared index.
 
-## What spends the budget
+Sampling loads existing counters and tries a read lock on one span shard at a
+time. An unused cache reports `Some(0)` without allocating its shards. If any
+shard is unavailable, only `span_cache_bytes` returns `None`. Keep that value
+missing. Treating it as zero would underreport usage during contention.
+Counters can change between reads. Use samples for diagnostics and trends,
+never to authorize an allocation or enforce a limit.
 
-Keep the existing local bounds. The shared check can only narrow admission.
-Count each retained allocation once, including when several snapshots share it.
+[Instance::open](../../../rust/server/src/instance.rs) starts
+[metadata KV](../../../rust/kv/src/lib.rs) and the
+[row store](../../../rust/sql/src/instance.rs) separately. The sampling API is
+currently internal to the engine boundary. Instance reporting would need to
+collect one sample from each engine through their owners, preserving missing
+values and respecting the [workspace boundaries](../../../rust/README.md).
+There is no periodic sampler or new server setting.
 
-| Owner | Charge and lifetime | On denial |
-| --- | --- | --- |
-| [Buffered redo](../../../rust/transaction/src/log.rs) | Hold the buffer capacity and charge only its growth. Retain the charge while the capacity is reusable. | Submit the buffered tail first. Only discard accepted bytes. Use the existing unbuffered path for the next record and preserve WAL errors and ordering. |
-| [MVCC point index](../../../rust/transaction/src/mvcc/point_index.rs) | Use the existing page and partition estimates. Drop partial construction with its charges. | Serve uncovered ranges through ordinary MVCC lookup. |
-| [SSTable index](../../../rust/storage/src/io/index_budget.rs) | Retain the file's byte estimates for pages and directories. Keep the weak victim queue and its bookkeeping local. | Read and verify the page for this operation without retaining it. |
-| [Span cache](../../../rust/storage/src/io/span_cache.rs) | Attach the payload charge to the bytes shared by the entry and its pins. Eviction alone cannot return pinned bytes. | Serve the current read without inserting the span. |
+## What the numbers leave out
 
-A denied reservation counts an attempt. The same transaction can make many
-attempts. Zero budget should still allow reads, writes, flush and recovery.
-Calling the existing transaction memory setter with zero would also change
-redo submission mode. Leave that setting independent.
+The estimates exclude WAL queues, pending commit state, serializable history,
+view metadata, temporary reads, allocator overhead and other process memory.
+The [maintenance](../../../rust/engine/src/maintenance.rs) watermark paces
+work. The [view cache](../../../rust/engine/src/tablet/sstable_manifest.rs)
+has a separate estimate and pinned views can survive trimming. Neither the sum
+of these five fields nor a limit on optional caches bounds process RSS.
 
-### What this limit can guarantee
+In a separate diagnostic run with 128 writers and 32 readers, the row engine
+reported 35.0 MiB of resident rows, 3.88 MiB of transaction redo buffers,
+about 85 KiB of SSTable indexes and 2.27 MiB of cached spans during the
+commit phase. After all commits the redo count reached zero while row bytes
+were unchanged. A prior flush of the first tablet had reduced resident row
+bytes from 4,587,677 to 157. These observations illustrate why buffer lifetime
+and row lifetime need separate accounting.
 
-Let `B` be the total optional bytes and `R` the bytes protected from cache
-admission. Validate `0 <= R <= B` at startup. The two constraints are
+## What the isolated experiments showed
 
-    point index + SSTable index + spans <= B - R
-    point index + SSTable index + spans + buffered redo <= B
+A release driver opened both stores directly, bypassing SQL. It loaded 16,384
+rows into one tablet, scanned, flushed and warmed point reads, then inserted
+into another tablet. Each writer inserted 1,024 distinct 8-byte keys with
+128-byte values in one transaction. In mixed runs each reader also made 4,096
+point lookups on the first tablet after warmup. All workers started together
+and could finish at different times. The driver verified returned values and
+scanned both tablets after each run.
 
-Redo can use any remaining space. No bytes are preallocated. Both engines
-compete for the same allowance. This protects writes as a group without
-guaranteeing either engine a share. A fixed allowance also reduces cache space
-in read-only periods.
+The prototype limited three caches and transaction redo. The WAL implementation
+was unchanged. A shared pool allowed redo to use any remaining space. Protecting
+a write allowance limited the three caches to the remainder. A fixed split also
+prevented redo from borrowing unused cache space. Local limits still applied.
 
-Process RSS can exceed `B`. Live versions, pending commits, serializable
-history, WAL queues, temporary reads, allocator overhead and file metadata
-have other lifetimes. The [maintenance](../../../rust/engine/src/maintenance.rs)
-16 MiB watermark paces work. The [view cache](../../../rust/engine/src/tablet/sstable_manifest.rs)
-has a separate estimate and pinned views can survive trimming. Track these
-separately. MVCC retained bytes already include the point index. Adding the
-whole shared counter to that number would count it twice.
+The first sweep used sequential reads and writes. At 1 MiB, protecting 256 KiB
+raised median write throughput from 0.22 to 0.56 million rows/s at 160 writers.
+At the same time insert p99.9 increased from 3.82 to 4.64 ms and process peak
+RSS rose from 116 to 130 MiB. This motivated a second sweep with simultaneous
+reads and writes and matched total allowances.
 
-A process limit would also require bounding work in flight and controlling
-live row growth while preserving progress for commit, recovery and flush.
-Measure those costs before promising a process limit.
+### Equal totals and concurrent reads
 
-## Reservation protocol
+The second sweep ran 84 fresh processes on a 192-core AMD EPYC 9T95, six per
+configuration and workload, alternating forward and reverse order. Rates are
+medians in millions of rows/s, measured over the read and write loops separately.
+The last column includes setup of the second tablet, worker startup, both loops,
+commit and measurement output for the mixed workload.
 
-1. Check local eligibility. For a cache allocation, reserve against `B - R`
-   first. All allocations then reserve against `B`. Reject overflow. Roll back
-   every provisional charge if the next step fails.
-2. Use checked compare-and-exchange on each counter. Relaxed atomics suffice
-   for byte accounting alone. The owning component still synchronizes data
-   publication. Independent counter samples need not form a consistent snapshot.
-3. Transfer the charge to the retained allocation. Return total bytes and then
-   cache bytes on final drop. A temporary reservation may cause a conservative
-   rejection. Hits and pin clones do no shared accounting.
-4. Never wait for budget while holding a cache or WAL lock. Use the ordinary
-   fallback on denial. Keep retry work bounded.
+| Policy | Writes, 160 writers | Writes, 128 writers + 32 readers | Reads, 128 writers + 32 readers | Mixed command ms |
+| --- | ---: | ---: | ---: | ---: |
+| Existing local limits | 2.66 | 2.76 | 16.02 | 64.49 |
+| 1 MiB shared | 0.24 | 0.19 | 2.39 | 701.78 |
+| 1 MiB with 256 KiB protected | 0.54 | 0.68 | 1.34 | 210.90 |
+| 1 MiB with 256 KiB fixed for redo | 0.60 | 0.62 | 1.45 | 226.83 |
+| 4.75 MiB shared | 2.63 | 2.66 | 13.17 | 66.28 |
+| 4.75 MiB with 4 MiB protected | 2.75 | 2.86 | 5.96 | 64.44 |
+| 4.75 MiB with 4 MiB fixed for redo | 2.70 | 2.81 | 5.84 | 65.48 |
 
-A shared limit can bind before any local eviction threshold. Without a way to
-replace cold entries a full cache can stop adapting to new keys. Before enabling
-enforcement, exercise a working-set change under this condition. Allow bounded
-local victim selection on pressure using existing replacement policies, outside
-incompatible locks. Fall back if victims are pinned. Verify that admissions
-resume after pins drop. The prototype used only existing local replacement.
+At 1 MiB the fixed and protected policies had overlapping write throughput
+ranges. Both still rejected many redo buffer growth attempts. Failed buffer
+reservations fell back to the existing write path. All row operations succeeded.
+At 4.75 MiB the fixed split left 768 KiB for caches. Median process read
+syscalls during the mixed command increased from one with full sharing to over
+118,000. The filesystem cache served those reads. Similar command times can
+hide substantially slower point lookups when writes finish last.
 
-## Isolated experiment
+### Cost of the sampling API
 
-A release engine driver opened both stores directly, bypassing SQL. It loaded
-16,384 rows into one tablet, scanned, flushed and warmed point reads, then
-inserted into a second tablet. Each worker wrote 1,024 distinct 8-byte keys
-with 128-byte values in one transaction. Both tablets were checked after each
-run. The following are medians of six fresh processes per configuration,
-alternating forward and reverse order on a 192-core AMD EPYC 9T95.
+A separate 24-process comparison used the existing local limits with and without
+the new API, with sampling disabled during timing. At 160 writers the observed
+ranges were 2.61–2.75 and 2.68–2.76 million rows/s respectively. Mixed read
+rates were 14.62–16.88 and 15.46–16.29 million rows/s. These ranges overlap.
+The runs do not establish a speedup or measure continuous polling.
 
-| Total / protected | 32 writers, M rows/s | 160 writers, M rows/s | 160 writers, command ms | Insert p99.9 ms | Process peak MiB |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Existing local limits | 3.37 | 2.69 | 76.86 | 1.87 | 147.45 |
-| 16 MiB / 4 MiB | 3.38 | 2.72 | 75.64 | 1.82 | 146.31 |
-| 1 MiB / 0 | 0.22 | 0.22 | 766.59 | 3.82 | 116.22 |
-| 1 MiB / 256 KiB | 2.48 | 0.56 | 309.06 | 4.64 | 129.73 |
+## Before enforcing a budget
 
-The last three columns use 160 writers. Insert rates and latencies exclude
-commit. Command time includes tablet creation, worker startup, commit and
-measurement output. Peak RSS covers the process through the write command,
-including warmup. The two roomy cases have overlapping throughput ranges.
-
-At 1 MiB, protecting 256 KiB reduced median redo reservation denials from
-about 141,000 to 43,000 at 160 writers. Throughput improved while tail latency
-and peak RSS increased. A separate sweep added a point-read phase before the
-writes. Increasing protection from zero to 768 KiB raised throughput from
-0.25 to 0.96 M rows/s and peak RSS from 117 to 137 MiB. These sequential
-phases cannot establish a split for simultaneous read and write workloads.
-
-## Gates for production
-
-1. Wire both production startup paths in observation mode. Check architecture
-   with `./build.py check-arch --offline`. Record usage, peak and denials by
-   owner and engine. Verify isolation of two instances and release on failed
-   startup, close and final pin drop.
-2. Exercise enforced limits behind an opt-in startup setting. Test concurrent
-   growth, failure rollback, WAL submission errors, transactions spanning
-   pressure, pinned reads, cache turnover and metadata progress. Verify crash
-   replay and durable data. The prototype covered ordinary reopen, replay and
-   flush down to zero bytes, with no crash or WAL fault injection.
-3. Compare mixed reads and writes, read-only phases, long snapshots and sustained
-   flush on the same host. Include commit latency, CPU, RSS, cache turnover and
-   metadata progress. Choose defaults only after the throughput and tail costs
-   are understood. Keep a way to disable enforcement without changing durability.
+1. Track row growth and reclamation under sustained writes, long snapshots and
+   concurrent flush. Compare the per-engine estimates with process RSS and
+   account for transient work separately.
+2. Verify that metadata operations, commit and recovery can make progress under
+   pressure. Test WAL submission failures, rollback and crash replay. Ordinary
+   close and reopen alone cannot establish crash safety.
+3. Test a working-set change when a shared limit binds before local eviction
+   thresholds. Confirm that cold entries can be replaced and that pinned data
+   stays charged until its last reader releases it. Keep reclamation bounded
+   and local to its owner.
+4. Require evidence from read-only, write-only and sustained mixed workloads
+   before changing defaults. Include commit latency, read tails, CPU and RSS.
