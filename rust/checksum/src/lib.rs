@@ -60,13 +60,22 @@ fn crc32c_table_driven(state: u64, bytes: &[u8]) -> u64 {
     u64::from(crc)
 }
 
+/// Raw checksum of a suffix from the checksum of the complete byte sequence.
+/// With a zero initial state and no final xor, the prefix contributes its
+/// checksum advanced through exactly suffix_len zero bytes.
+pub fn crc32c_suffix(whole: u32, prefix: &[u8], suffix_len: usize) -> u64 {
+    let mut crc = crc32c(0, prefix);
+    for _ in 0..suffix_len / LANE {
+        crc = shift_lane(crc);
+    }
+    crc32c(crc, &[0; LANE][..suffix_len % LANE]) ^ u64::from(whole)
+}
+
 // Three independent chains hide the dependency latency of CRC32 on large
 // records. A combined prefix must advance by one lane before adding the
 // following lane, whose initial state was zero.
-#[cfg(target_arch = "x86_64")]
 const LANE: usize = 256;
 
-#[cfg(target_arch = "x86_64")]
 const fn lane_shift_table() -> [[u32; 256]; 4] {
     let mut table = [[0; 256]; 4];
     let mut byte = 0;
@@ -91,7 +100,6 @@ const fn lane_shift_table() -> [[u32; 256]; 4] {
     table
 }
 
-#[cfg(target_arch = "x86_64")]
 fn shift_lane(crc: u64) -> u64 {
     static TABLE: [[u32; 256]; 4] = lane_shift_table();
     let [a, b, c, d] = (crc as u32).to_le_bytes();
@@ -215,6 +223,21 @@ mod tests {
                 let expected = crc32c_table_driven(seed, data);
                 assert_eq!(crc32c(seed, data), expected);
                 assert_eq!(data.chunks(977).fold(seed, crc32c) as u32, expected as u32);
+            }
+        }
+    }
+
+    #[test]
+    fn suffix_checksum_matches_a_fresh_stream() {
+        let bytes: Vec<_> = (0..66_000).map(|i| (i * 173 + i / 31) as u8).collect();
+        for offset in [0, 1, 64, 74, 256, 319] {
+            for len in (0..=512).chain([767, 768, 769, 2950, 4096, 65536]) {
+                let data = &bytes[..offset + len];
+                let whole = crc32c_table_driven(0, data);
+                assert_eq!(
+                    super::crc32c_suffix(whole as u32, &data[..offset], len),
+                    crc32c_table_driven(0, &data[offset..])
+                );
             }
         }
     }
