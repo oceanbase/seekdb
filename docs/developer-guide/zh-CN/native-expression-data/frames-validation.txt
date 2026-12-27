@@ -1,0 +1,342 @@
+2026-12-27  UTC  6.13.153.80  Linux x86_64  Xeon Platinum 8369B  Rust 1.100.0  Release
+before  78e488539acbb1fca163b7115d9ad87f743fdaea
+after   b8e4bf8d8c3a8875bb9f5f659734c772242a6251
+The measured patch includes rust, extensions, tests/pgtest and tests/recovery.
+The isolated native probe links the same interpreter in each build for measurement.
+The product runs the unmodified plpgsql.wasm package.
+PG 19.0  jit=off  fsync=on  synchronous_commit=on  benchmark CPU 6
+
+SHA-256
+88e79dc008cecc77209f5ed24b11d3a17be24a2bbb338a7faf13791e8a6675b8  plpgsql.wasm
+6b8fa223b2e506ace2974da4bf6c10f0456fb6392151a9444d1538214901e2d7  plpgsql.control
+00a5bfd3095deea0b7adef617a1f95bb9fe90f50bcd26e21e5d6439fdb019676  plpgsql--1.0.sql
+04e272eac625545c64dda0998ad42950e2d4849d486cee7e140477c320c3d05d  sqltest
+ff5e39de5e2d30c4fffd94d643ea9d5a944561d64031bcbb054f46d8d53fc8b9  native probe overlay
+6aa9c435b0fb24972edc1e209a112707e692f080068de27a0cde73ddf4380077  tests/pgtest/plpgsql_bench.py
+6d4082b8b3be1afe452606f402f29783dde3f4f0ecc6b3a4dba5040da96a4b96  measured patch
+6864be340a256e13d1d58164c858db4d943569b7bbba16b84bc8c342cccfa14c  baseline input archive
+ac6e0266141a0938a307f942ca0847ba1dca6923e81b8a275a5259fce0edc9e4  before
+0d948add404420400b4ec61445e4baf32c46f38f6d4f5b14508a2409b8d57a11  product_before
+382ddf7136c4eeac9c0eb540d73c3c38eb12fc04f3fcb1ed57a2ece2304aadb4  after
+82d711f437a8987ba2f1489d2325b3bd599cd72898eab67342ceade19122b50b  product_after
+
+pgtest  --run-dir <isolated> -j 2  CPUs 4 and 5
+after  [SUMMARY] total=97 passed=97 failed=0 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=0 recovered=0 elapsed=10.203s
+product_after  [SUMMARY] total=97 passed=97 failed=0 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=0 recovered=0 elapsed=10.379s
+Cases passed in both builds
+  basic.timestamp_shift
+  basic.timestamptz
+  catalog.cache_invalidation
+  catalog.overloads
+  catalog.prepared_rebind
+  catalog.search_path
+  concurrency.nested_snapshot
+  concurrency.routine_read_view
+  ddl.alter_casts
+  ddl.binary_cast
+  ddl.block_alias
+  ddl.block_array_assignment
+  ddl.block_assignment_cast
+  ddl.block_character
+  ddl.block_composite_return
+  ddl.block_conflict_parameters
+  ddl.block_diagnostics
+  ddl.block_domain_array
+  ddl.block_dynamic_command
+  ddl.block_exception
+  ddl.block_exceptions
+  ddl.block_handler
+  ddl.block_integer_for
+  ddl.block_labeled_field
+  ddl.block_loop
+  ddl.block_loop_targets
+  ddl.block_nested_writes
+  ddl.block_order_alias
+  ddl.block_parameter_names
+  ddl.block_raise
+  ddl.block_repeated_assignment
+  ddl.block_row_loop
+  ddl.block_rowtype
+  ddl.block_sql_targets
+  ddl.block_strict_params
+  ddl.block_type_reference
+  ddl.block_variable_conflict
+  ddl.cast_context
+  ddl.conditional_trigger
+  ddl.domain_branch
+  ddl.domain_routine_check
+  ddl.function_acl_builtin
+  ddl.function_acl_expressions
+  ddl.function_cast
+  ddl.function_defaults
+  ddl.function_grants
+  ddl.function_volatility
+  ddl.guarded_definer
+  ddl.language_privileges
+  ddl.local_timestamp_view
+  ddl.nested_read_only
+  ddl.on_commit_drop
+  ddl.physical_aclprojection
+  ddl.plpgsql_attempt_settings
+  ddl.plpgsql_language
+  ddl.plpgsql_loop_control
+  ddl.plpgsql_parallel
+  ddl.plpgsql_parallel_access
+  ddl.plpgsql_point_array
+  ddl.plpgsql_polymorphic
+  ddl.plpgsql_polymorphic_edges
+  ddl.plpgsql_scope
+  ddl.plpgsql_variadic
+  ddl.procedure_access
+  ddl.procedure_rebind
+  ddl.routine_diagnostic_stack
+  ddl.routine_domain_usage
+  ddl.routine_drop
+  ddl.routine_execution_scope
+  ddl.routine_expression_inputs
+  ddl.routine_nested_bindings
+  ddl.routine_nested_calls
+  ddl.routine_read_view
+  dml.aggregate_callback
+  dml.at_time_zone
+  dml.date_trunc
+  dml.expression_evaluation
+  dml.expression_inputs
+  dml.expression_metadata
+  dml.expression_rebind
+  dml.json_row_arrays
+  dml.json_text_builders
+  dml.jsonb_whole_row
+  dml.temporal_format
+  dml.timestamp_series
+  dml.timestamp_to_clock
+  settings.expressions
+  settings.named_time_zone
+  settings.pg_sleep
+  settings.plan_cache_mode
+  settings.set_values
+  settings.time_zone
+  transaction.modes
+  transaction.transaction_characteristics
+  transaction.transaction_function_modes
+  transaction.transaction_function_visibility
+  transaction.transaction_temp_write
+
+SQL  --locked --offline --release  43 passed
+  select::scalar::tests::implicit_user_operators_need_the_full_query_context
+  session::point_reads::tests::only_single_integer_point_shapes_are_eligible
+  session::point_reads::tests::point_plan_reuses_parameters_and_follows_table_replacement
+  session::point_reads::tests::prepared_keys_follow_mode_and_table_replacement
+  session::prepared::template::tests::generic_protocol_reads_rebind_source_data_and_relation_identity
+  session::tests::plpgsql::after_rows_and_transition_tables_share_the_statement_budget
+  session::tests::plpgsql::assignment_casts_use_fresh_values_after_overflow_and_rollback
+  session::tests::plpgsql::cancelling_after_capture_releases_the_queue_and_rolls_back
+  session::tests::plpgsql::consecutive_calls_share_one_statement_deadline
+  session::tests::plpgsql::describe_fetch_reports_columns_without_advancing_sql_or_pl_cursors
+  session::tests::plpgsql::expressions_distinguish_reordered_locals_from_changing_record_fields
+  session::tests::plpgsql::implicit_function_reads_obey_transaction_modes_and_keep_table_bindings
+  session::tests::plpgsql::language_selection_is_local_to_each_instance
+  session::tests::plpgsql::late_resolution_and_casting_use_the_calling_snapshot
+  session::tests::plpgsql::local_type_names_follow_the_current_search_path
+  session::tests::plpgsql::loop_diagnostics_point_at_the_failing_statement
+  session::tests::plpgsql::loop_expressions_read_current_slots_and_preserve_exception_semantics
+  session::tests::plpgsql::many_routines_rebind_their_arguments_and_casts_when_revisited
+  session::tests::plpgsql::nested_assignment_casts_rebind_after_sql_and_error_recovery
+  session::tests::plpgsql::nested_expressions_release_statement_memory_on_success_and_error
+  session::tests::plpgsql::notices_capture_the_current_pl_stack_without_leaking_previous_frames
+  session::tests::plpgsql::plpgsql_sets_account_for_retained_values_before_sending_rows
+  session::tests::plpgsql::procedural_point_reads_follow_keys_writes_and_missing_rows
+  session::tests::plpgsql::recursion_limit_unwinds_frames_and_rolls_back_the_statement
+  session::tests::plpgsql::recursive_return_query_unwinds_frames_and_pending_writes
+  session::tests::plpgsql::repeated_case_and_boolean_conditions_skip_unselected_divisions
+  session::tests::plpgsql::repeated_conditions_observe_current_parameters_and_unknown_values
+  session::tests::plpgsql::repeated_expressions_follow_their_scope_across_nested_loops_and_rollback
+  session::tests::plpgsql::repeated_nested_calls_release_memory_after_a_late_error_and_success
+  session::tests::plpgsql::repeated_scalar_calls_distinguish_expression_and_result_cast_failures
+  session::tests::plpgsql::repeated_scalar_calls_keep_independent_plans_and_fresh_nulls
+  session::tests::plpgsql::repeated_select_into_uses_current_locals_and_observes_table_replacement
+  session::tests::plpgsql::row_calls_rebind_parameters_and_see_replaced_definitions
+  session::tests::plpgsql::saved_scalar_plans_follow_date_style_and_rollback
+  session::tests::plpgsql::stored_constraints_keep_a_session_free_projection
+  session::tests::plpgsql::validation_does_not_execute_expressions_or_replace_a_valid_definition
+  tests::execution::append_delivers_an_ordinary_batch_before_a_diagnostic_arm
+  tests::execution::append_respects_demand_inside_the_active_arm
+  tests::execution::append_reuses_the_scalar_budget_after_each_arm
+  tests::execution::cursor_rescans_lateral_input_and_checks_all_predicates_before_prefix_projection
+  tests::execution::failed_projection_discards_previous_and_partial_rows_and_closes_the_stream
+  tests::execution::right_probe_statistics_count_only_executed_non_null_keys
+  tests::execution::two_activations_of_one_plan_keep_parameters_and_cursors_separate
+
+transaction  --locked --offline --release  4 passed
+  catalog_generation_tracks_visible_ddl_across_shared_and_retired_views
+  catalog_rechecks_use_the_transaction_read_view
+  only_read_committed_refreshes_between_statements
+  shared_reads_follow_the_current_transaction_and_visible_rows
+
+Clippy  no change to diagnostics after normalizing source line and column numbers
+SQL library  147 existing warnings
+Engine, transaction and transaction integration checks  same warnings as before
+
+Mutations rejected by the release tests
+  ignore a different read view  ddl.routine_read_view, concurrency.routine_read_view
+    -44/444/21
+    +0/0/21
+    -1122
+    +1111
+  skip plan revalidation  ddl.routine_nested_calls
+    XX000 after a definition change
+  discard checks after successful execution  ddl.routine_read_view
+    -0
+    +1
+  retry a failed call  ddl.routine_nested_calls
+    -3
+    +4
+  drop name resolution checks  ddl.routine_nested_calls
+    -54
+    +36
+  always fetch argument zero  ddl.routine_nested_bindings
+    -1 9 30 20
+    +1 9 0 0
+  lose the return error location  ddl.routine_nested_bindings
+    -108 12
+    +8 12
+  samepin assertion failed: !original.can_share_read_view(&peer)
+  samecatalog assertion failed: !original.can_share_read_view(&peer)
+  unpinned assertion failed: original.retain_shared_read(&published).is_none()
+  private assertion failed: private.retain_shared_read(&published).is_none()
+
+Budget sweep  256 to 32768 bytes in increments of 128
+765 observations per build  before and after identical
+255 expected divisions by zero (22012) and 255 correct sums (22)
+254 correct sums after aggregation (842) and one existing 53200 at 1920 bytes
+Rejected heap variant  additional 53200 at 3328 bytes
+The shipped test also checks 9 budgets from 3072 to 4096 bytes after a late error.
+
+Independent PG 19 controls, also checked by the two routine_read_view cases
+  Late write, failed commit and rollback  44/444/21  23503  0
+  Valid commit  44/444/21  4
+  ON COMMIT DELETE ROWS  10  3  0
+  READ COMMITTED 1122
+  REPEATABLE READ 2222
+  Next transaction 3
+Native probe paused after planning before the first execution
+  Both revisions  replace 14, next 23, recreate 113, next 203, revoke 42501, restored 203
+
+Five services  PG 19 and both native and product revisions
+For cancellation and timeout the precise interruption point can vary. Compare SQLSTATE and message.
+  probesRelease  34 matched
+    baseline  [["65"]]
+    warm  [["104"]]
+    strict  [["11"]]
+    shadow  [["46"]]
+    effect  [["55"]]
+    effect_count  [["10"]]
+    lazy  [["23"]]
+    lazy_count  [["12"]]
+    dml  [["21"]]
+    count  [["6"]]
+    rolled_back  [["0"]]
+    catch_dml  [["50"]]
+    caught_count  [["4"]]
+    remaining  [["12"]]
+    error  {"C":"22012","M":"division by zero","W":"PL/pgSQL function recip(integer) line 1 at RETURN\nPL/pgSQL function boom(integer) line 1 at assignment"}
+    after_error  [["-18"]]
+    caught  [["50"]]
+    repeat  [["50"]]
+    replace  [["50"]]
+    undo  [["14"]]
+    restored  [["14"]]
+    ddl_in_loop  [["32"]]
+    path_in_loop  [["32"]]
+    path_restore  [["14"]]
+    function_config  [["50"]]
+    config_restore  [["14"]]
+    granted  [["20"]]
+    denied  {"C":"42501","M":"permission denied for function bump","W":"PL/pgSQL function hostcall(integer) line 1 at assignment"}
+    definer  [["20"]]
+    original_role  [["20"]]
+    recursion  [["28"]]
+    recursive_calls  [["35"]]
+    timeout  {"C":"57014","M":"canceling statement due to statement timeout"}
+    recovery  [["20"]]
+  isolationRelease  15 matched
+    session1_0  14
+    session2_0  50
+    session1_1  14
+    session2_1  50
+    session1_2  14
+    session2_2  50
+    external_replace  90
+    external_rollback  90
+    peer_path  50
+    role_on  90
+    external_revoke  {"C":"42501","M":"permission denied for function bump","W":"PL/pgSQL function hostcall(integer) line 1 at assignment"}
+    external_grant  90
+    cancel  {"C":"57014","M":"canceling statement due to user request"}
+    resumed  90
+    peer_steady  50
+  stressRelease  12 matched
+    many2  [["3216"]]
+    many1  [["1584"]]
+    many3  [["4896"]]
+    anyelement  [["21"]]
+    other_type  [["other"]]
+    cardinality  "21000"
+    resumed  [["6"]]
+    volatile  [["36"]]
+    count  [["8"]]
+    permanent  [["9"]]
+    temporary  [["36"]]
+    after_temp  [["9"]]
+  Concurrent DDL after two iterations  pre-existing difference
+  PG 19  replace 14  revoke 50  restored 23
+  All four SeekDB services  replace 32  revoke 42501  restored 23
+
+Benchmark CLI  PG 19 and both native builds, three rounds
+  CLI result check passed nested 630 samples, fixtures cleaned
+  CLI result check passed frames 432 samples, fixtures cleaned
+  A missing second call and an incorrect assignment were rejected in both PG and an intermediate native build.
+Timing groups  trial rounds cases services samples seed
+  frames1  31  24  3  4464  92817
+  frames2  33  24  3  4752  92818
+  core1  53  7  3  2226  92819
+  core2  47  7  3  1974  92821
+  short  31  35  3  6510  92820
+  controls  25  13  3  1950  92824
+  product_sql  43  2  3  516  92822
+  product_calls  19  8  3  912  92823
+
+Downstream MySQL scenarios inspected at a1474a517d6fce90f9875b2ea19c79d9f0d3e01c
+No pipeline run. The request to use the PostgreSQL tests above instead is pending maintainer confirmation.
+  singlejob/mysqltest/cases/aggregate_mysql_sqlqa/t/aggregate_case_1_mysql.test
+  singlejob/mysqltest/cases/datatype/t/arith.test
+  singlejob/mysqltest/cases/definer_mysql_sqlqa/t/definer_function_mysql.test
+  singlejob/mysqltest/cases/definer_mysql_sqlqa/t/definer_procedure_mysql.test
+  singlejob/mysqltest/cases/dml_batch_execute_opt/t/multi_stmt_insert_rollback.test
+  singlejob/mysqltest/cases/expr/t/expr_arith.test
+  singlejob/mysqltest/cases/generated_column/t/foreign_key.test
+  singlejob/mysqltest/cases/mysql57_t/t/func_timestamp.test
+  singlejob/mysqltest/cases/mysql57_t/t/timezone.test
+  singlejob/mysqltest/cases/mysql8_t_1/t/func_rollback.test
+  singlejob/mysqltest/cases/mysql8_t_2/t/create_select_foreign_key.test
+  singlejob/mysqltest/cases/mysql8_t_2/t/time_zone.test
+  singlejob/mysqltest/cases/mysql8_t_2/t/time_zone_dst.test
+  singlejob/mysqltest/cases/pl/t/pl_basic_recursion_depth_mysql.test
+  singlejob/mysqltest/cases/pl/t/pl_case_when_mysql.test
+  singlejob/mysqltest/cases/pl/t/pl_definer_mysql.test
+  singlejob/mysqltest/cases/pl/t/pl_support_case_when_in_decl_default_mysql.test
+  singlejob/mysqltest/cases/pl_inner_function_addcase_sqlqa/t/pl_inner_function_mysql.test
+  singlejob/mysqltest/cases/pl_subquery_mysql_sqlqa/t/pl_subquery_function_mysql.test
+  singlejob/mysqltest/cases/static_engine/t/expr_arith.test
+  singlejob/mysqltest/cases/static_engine/t/foreign_key.test
+  singlejob/mysqltest/cases/t/index_27_trx_concu_dml_samerow_rollback.test
+  singlejob/mysqltest/cases/t/ms_lose_rollback.test
+  singlejob/mysqltest/cases/t/parallel_insert_rollback.test
+  singlejob/mysqltest/cases/t/query_timeout.test
+  singlejob/mysqltest/cases/trx/t/autocommit_lock_conflict_no_rollback.test
+  singlejob/mysqltest/cases/trx/t/parallel_insert_uni_idx_rollback.test
+  singlejob/mysqltest/cases/trx/t/parallel_update_rollback.test
+  singlejob/mysqltest/cases/trx/t/repeatable_read_transaction.test
+  singlejob/mysqltest/cases/trx/t/trans_isolation_change.test
+  singlejob/mysqltest/cases/trx/t/trans_savepoint.test
+  singlejob/mysqltest/cases/trx/include/serializable_or_rr_trans_basic.inc

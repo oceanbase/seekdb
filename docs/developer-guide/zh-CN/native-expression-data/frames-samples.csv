@@ -1,0 +1,15 @@
+name,area,samples,period,percent
+before,inner_dispatch,767,6144467042,20.618
+before,inner_language,639,5127666449,17.206
+before,inner_prepare,643,5151507737,17.286
+before,inner_scalar,91,728268825,2.444
+before,outer_expression,1162,9313876627,31.253
+before,outer_loop_other,150,1181489563,3.965
+before,unresolved,274,2154067799,7.228
+after,inner_dispatch,1072,8572152590,23.748
+after,inner_language,848,6775699091,18.771
+after,inner_prepare,844,6747338211,18.693
+after,inner_scalar,157,1257076103,3.483
+after,outer_expression,1178,9416894293,26.089
+after,outer_loop_other,215,1705303906,4.724
+after,unresolved,209,1621330938,4.492
