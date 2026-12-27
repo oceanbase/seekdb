@@ -22,15 +22,23 @@ use crate::TabletPublication;
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     num::NonZeroUsize,
-    sync::{Arc, RwLock, atomic::Ordering},
+    sync::{Arc, RwLock, Weak, atomic::Ordering},
 };
 
 #[derive(Default)]
 pub(super) struct PhysicalReadPins([RwLock<PhysicalReadPinState>; 32]);
 
 #[derive(Default)]
+struct LeaseGroup {
+    count: usize,
+    // Share at most one committed view per coverage. Its last reader
+    // releases the index outside the shard lock, even if other versions live.
+    points: Weak<super::PointReads>,
+}
+
+#[derive(Default)]
 struct PhysicalReadPinState {
-    leases: BTreeMap<(TabletId, Option<TabletPublication>), usize>,
+    leases: BTreeMap<(TabletId, Option<TabletPublication>), LeaseGroup>,
     dependencies: BTreeMap<TabletId, TabletPublication>,
 }
 
@@ -220,12 +228,26 @@ impl Snapshot {
             None => self.handles.reader.pages.dependency(tablet)?,
         };
         require_coverage(required.as_ref(), coverage)?;
-        *pins.leases.entry((tablet, coverage)).or_default() += 1;
+        let group = pins.leases.entry((tablet, coverage)).or_default();
+        group.count += 1;
+        let view = self.view_for(tablet);
+        let points = if self.handles.transaction.is_none() && view.transaction.is_none() && !view.covered_by(coverage) {
+            match group.points.upgrade() {
+                Some(index) => (index.version == view.version).then_some(index),
+                None => {
+                    let index = Arc::new(super::PointReads::new(view.version));
+                    group.points = Arc::downgrade(&index);
+                    Some(index)
+                }
+            }
+        } else { None };
         Ok(PhysicalReadLease {
             snapshot: self.clone(),
             tablet,
             coverage,
             projection: Vec::new(),
+            points,
+            point_batches: Default::default(),
             live_at_snapshot: Default::default(),
         })
     }
@@ -237,8 +259,8 @@ impl Drop for PhysicalReadLease {
         let Entry::Occupied(mut pin) = pins.leases.entry((self.tablet, self.coverage)) else {
             unreachable!("a physical read lease owns a pin");
         };
-        *pin.get_mut() -= 1;
-        if *pin.get() == 0 {
+        pin.get_mut().count -= 1;
+        if pin.get().count == 0 {
             pin.remove();
         }
     }

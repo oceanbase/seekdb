@@ -65,7 +65,7 @@ use crate::{
     checkpoint::{Checkpoint, CheckpointRecords, CommittedTablet, FrozenCheckpoint, FrozenTablet, TabletPublication},
     log::{self, Event},
     mvcc::{
-        Dml, FrozenTabletRow, Mutation, OwnedScanRow, PointChange,
+        Dml, FrozenTabletRow, Mutation, OwnedScanRow, PointChange, PointReads,
         Rows, ScanChange, ScanPage, ScanPageRow, ScanRange, TabletId,
         TabletRowsExport, VisibleVersion,
     },
@@ -850,6 +850,8 @@ pub struct PhysicalReadLease {
     tablet: TabletId,
     coverage: Option<crate::TabletPublication>,
     projection: Vec<u32>,
+    points: Option<Arc<PointReads>>,
+    point_batches: AtomicUsize,
     live_at_snapshot: OnceLock<bool>,
 }
 
@@ -949,29 +951,35 @@ impl PhysicalReadLease {
     /// Physical readers must not fall through to an older root in that case.
     pub fn read_live_changes(&self, keys: &[&[u8]]) -> Result<Option<Vec<Option<PointChange>>>> {
         let view = self.snapshot.view_for(self.tablet);
-        // A pinned publication covering the whole read view leaves no
-        // resident changes to project. As for scans, validate the lease on
-        // every call and only cache retirement at a published version.
-        let state = if view.covered_by(self.coverage) {
-            if !self.is_live()? {
-                return Ok(None);
+        if view.covered_by(self.coverage) {
+            if !self.is_live()? { return Ok(None); }
+            if let Some(serial) = self.snapshot.serial() {
+                serial.points(self.tablet, keys);
             }
-            None
-        } else {
-            let reader = &self.snapshot.handles.reader;
-            let state = reader.state.read().unwrap();
-            reader.validate_snapshot(&state, &self.snapshot)?;
-            if state.tablet_retired_at(self.tablet, view.version) {
-                return Ok(None);
+            return Ok(Some((0..keys.len()).map(|_| None).collect()));
+        }
+        // Only standalone committed views share an index. Transactional
+        // reads still validate own writes and record serializable conflicts.
+        if let Some(index) = self.points.as_ref().and_then(|points| points.index()) {
+            if !self.is_live()? { return Ok(None); }
+            if let Some(batch) = index.read(view, keys, self.coverage, &self.projection)? {
+                return Ok(Some(batch));
             }
-            Some(state)
-        };
+        }
+        let reader = &self.snapshot.handles.reader;
+        let state = reader.state.read().unwrap();
+        reader.validate_snapshot(&state, &self.snapshot)?;
+        if state.tablet_retired_at(self.tablet, view.version) {
+            return Ok(None);
+        }
         if let Some(serial) = self.snapshot.serial() {
             serial.points(self.tablet, keys);
         }
-        let Some(state) = state else {
-            return Ok(Some((0..keys.len()).map(|_| None).collect()));
-        };
+        if let Some(points) = &self.points {
+            if view.version <= state.latest_version {
+                points.observe(&state.rows, self.tablet, &self.point_batches);
+            }
+        }
         state.rows.point_changes(self.tablet, view, keys, self.coverage, &self.projection).map(Some)
     }
 

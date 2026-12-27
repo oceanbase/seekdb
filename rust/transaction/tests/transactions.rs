@@ -149,6 +149,103 @@ fn pinned_decisions_are_stable_at_an_applied_boundary() {
 }
 
 #[test]
+fn repeated_point_reads_share_space_and_keep_their_cut_across_freeze() {
+    let (_dir, engine) = new_engine();
+    let tablet = TabletId(24);
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &tx, tablet, &[Mutation::put(b"k", b"before")]).unwrap();
+    engine.commit(&tx).unwrap();
+
+    let snapshot = engine.snapshot(None).unwrap();
+    let first = snapshot.pin_physical(tablet, None).unwrap();
+    let second = first.worker_factory()().unwrap();
+    let keys: &[&[u8]] = &[b"k", b"gap", b"k"];
+    let check = |lease: &transaction::PhysicalReadLease, expected: &[u8], gap: Option<&[u8]>| {
+        let batch = lease.read_changes(keys).unwrap();
+        let values = batch.iter().map(|c| c.as_ref().and_then(|c| c.value.as_deref())).collect::<Vec<_>>();
+        assert_eq!(values, [Some(expected), gap, Some(expected)]);
+    };
+    let before = engine.reader().retained_row_bytes();
+    for _ in 0..2048 {
+        check(&first, b"before", None);
+    }
+    let shared = engine.reader().retained_row_bytes();
+    assert!(shared > before);
+    for _ in 0..2048 {
+        check(&second, b"before", None);
+    }
+    drop(first);
+    assert_eq!(engine.reader().retained_row_bytes(), shared);
+
+    drop(engine.freeze_for_publication(tablet, 0).unwrap());
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &tx, tablet, &[Mutation::put(b"k", b"after"), Mutation::put(b"gap", b"added")]).unwrap();
+    let own = engine.snapshot(Some(&tx)).unwrap().pin_physical(tablet, None).unwrap();
+    check(&own, b"after", Some(b"added"));
+    engine.commit(&tx).unwrap();
+    assert!(matches!(own.read_changes(keys), Err(Error::InvalidSnapshot)));
+    let current = engine.snapshot(None).unwrap().pin_physical(tablet, None).unwrap();
+    check(&current, b"after", Some(b"added"));
+    check(&second, b"before", None);
+    let retained = engine.reader().retained_row_bytes();
+    drop(second);
+    assert_eq!(engine.reader().retained_row_bytes(), retained - (shared - before));
+    check(&current, b"after", Some(b"added"));
+}
+
+#[test]
+fn repeated_point_reads_allow_aborted_rows_to_be_reclaimed_and_observe_fencing() {
+    let (_dir, engine) = new_engine();
+    let tablet = TabletId(25);
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &tx, tablet, &[Mutation::put(b"k", b"keep")]).unwrap();
+    engine.commit(&tx).unwrap();
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &tx, tablet, &[Mutation::put(b"gone", b"uncommitted")]).unwrap();
+    let lease = engine.snapshot(None).unwrap().pin_physical(tablet, None).unwrap();
+    let _peer = lease.worker_factory()().unwrap();
+    let keys: &[&[u8]] = &[b"k", b"gone", b"k"];
+    let check = || {
+        let batch = lease.read_changes(keys).unwrap();
+        assert_eq!(batch.len(), 3);
+        assert_eq!(batch[0].as_ref().unwrap().value.as_deref(), Some(&b"keep"[..]));
+        assert!(batch[1].is_none());
+        assert_eq!(batch[2].as_ref().unwrap().value.as_deref(), Some(&b"keep"[..]));
+    };
+    for _ in 0..2048 { check(); }
+    let retained = engine.reader().retained_row_bytes();
+    engine.abort(&tx).unwrap();
+    engine.reclaim_outcome_batch().unwrap();
+    assert!(engine.reader().retained_row_bytes() < retained);
+    check();
+    engine.retire();
+    assert!(matches!(lease.read_changes(keys), Err(Error::Fenced)));
+}
+
+#[test]
+fn repeated_point_reads_never_publish_a_partial_key_range() {
+    let (_dir, engine) = new_engine();
+    let tablet = TabletId(26);
+    let keys = (0..1200_u16).map(u16::to_be_bytes).collect::<Vec<_>>();
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let rows = keys.iter().rev().map(|k| Mutation::put(k, k)).collect::<Vec<_>>();
+    write(&engine, &tx, tablet, &rows).unwrap();
+    engine.commit(&tx).unwrap();
+    let lease = engine.snapshot(None).unwrap().pin_physical(tablet, None).unwrap();
+    let peer = lease.worker_factory()().unwrap();
+    let probes: &[&[u8]] = &[&keys[1199], &keys[512], &keys[0], &keys[1199]];
+    let before = engine.reader().retained_row_bytes();
+    for _ in 0..2048 {
+        let batch = lease.read_changes(probes).unwrap();
+        let values = batch.iter().map(|c| c.as_ref().unwrap().value.as_deref().unwrap()).collect::<Vec<_>>();
+        assert_eq!(values, probes);
+    }
+    assert!(engine.reader().retained_row_bytes() > before);
+    drop((lease, peer));
+    assert_eq!(engine.reader().retained_row_bytes(), before);
+}
+
+#[test]
 fn covered_point_batches_still_validate_a_reused_lease_after_fencing() {
     let (_dir, wal) = new_wal();
     let engine = recover(wal.clone());

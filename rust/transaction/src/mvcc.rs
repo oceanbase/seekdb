@@ -31,6 +31,8 @@ use std::{
 use smallvec::SmallVec;
 use memtable::{Tablet, WritePin};
 mod image;
+mod point_index;
+pub(crate) use point_index::PointReads;
 pub(crate) use image::ResidentImage;
 
 use crate::txn::{Error, Outcome, ReadView, Result, TransactionDirectory, TxId, TxVisibility};
@@ -428,6 +430,7 @@ pub(crate) struct Rows {
     // Each generation still owns its index latch and in-flight write pins.
     tablets: BTreeMap<TabletId, Tablet<VersionChain>>,
     pub(crate) retained_bytes: Arc<AtomicUsize>,
+    point_index_bytes: Arc<AtomicUsize>,
     reclaim_pass: Option<ReclaimPass>,
     committed_reclaim_remaining: BTreeMap<TabletId, ReclaimCursor>,
 }
@@ -921,6 +924,7 @@ impl Rows {
 
     pub(crate) fn retained_bytes(&self) -> usize {
         self.retained_bytes.load(Ordering::Relaxed)
+            .saturating_add(self.point_index_bytes.load(Ordering::Relaxed))
     }
 
     pub(crate) fn remove_staged(
