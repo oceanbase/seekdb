@@ -458,6 +458,7 @@ fn repeated_nested_calls_release_memory_after_a_late_error_and_success() {
              DECLARE s int := 0;
              BEGIN
                FOR i IN 1..3 LOOP s := s + divide_by(n - i); END LOOP;
+               SELECT sum(x) + s INTO s FROM generate_series(1,40) t(x);
                RETURN s;
              END $$",
         )
@@ -469,11 +470,16 @@ fn repeated_nested_calls_release_memory_after_a_late_error_and_success() {
             SqlState::DIVISION_BY_ZERO
         );
         session.memory.reserve().grow(LIMIT).unwrap();
-        assert_eq!(
-            query(session, "SELECT add_parts(4)").unwrap(),
-            [vec![ScalarValue::bigint(22)]]
-        );
-        session.memory.reserve().grow(LIMIT).unwrap();
+        // Optional reuse must leave room for the subsequent aggregate. Try
+        // several tight budgets so this does not depend on one object layout.
+        for available in (3 * 1024..=4 * 1024).step_by(128) {
+            session.memory = executor::MemoryBudget::new(available, None);
+            assert_eq!(
+                query(session, "SELECT add_parts(4)").unwrap(),
+                [vec![ScalarValue::bigint(842)]]
+            );
+            session.memory.reserve().grow(available).unwrap();
+        }
     });
 }
 
