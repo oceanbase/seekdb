@@ -668,7 +668,9 @@ fn a_busy_table_can_cache_its_index_after_other_tables_fill_the_file_budget() {
     use crate::io::{thread_block_reads, BlockConfig, FileSize};
     use storage_row::{FrozenRowVersion, FrozenTabletData};
 
-    let path = std::env::temp_dir().join(format!("index-pages-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("index-pages-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("blocks");
     let file = UnmarkedBlockFile::open(
         &path,
         BlockConfig {
@@ -725,6 +727,18 @@ fn a_busy_table_can_cache_its_index_after_other_tables_fill_the_file_budget() {
         assert_eq!(table.lower_bound(b"").unwrap(), Some(0));
         assert_eq!(thread_block_reads(), reads);
     }
+    // Keep a scan on the first table while other tables request space.
+    // A new reader should still find the page after the scan releases it.
+    let mut pin = None;
+    assert_eq!(tables[0].macros.seek(b"", &mut pin).unwrap(), Some(0));
+    for table in &tables[1..] {
+        assert_eq!(table.lower_bound(b"").unwrap(), Some(0));
+    }
+    drop(pin);
+    let reads = thread_block_reads();
+    assert_eq!(tables[0].lower_bound(b"").unwrap(), Some(0));
+    assert_eq!(thread_block_reads(), reads);
     drop((pressure, tables, file));
     std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }
