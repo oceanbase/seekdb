@@ -1,0 +1,234 @@
+--disable_query_log
+CREATE SCHEMA dify_run;
+SET search_path TO dify_run;
+--source include/dify_publish.inc
+
+CREATE TABLE workflow_runs (
+    id UUID DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id UUID NOT NULL,
+    app_id UUID NOT NULL,
+    sequence_number INTEGER NOT NULL,
+    workflow_id UUID NOT NULL,
+    type VARCHAR(255) NOT NULL,
+    triggered_from VARCHAR(255) NOT NULL,
+    version VARCHAR(255) NOT NULL,
+    graph TEXT,
+    inputs TEXT,
+    status VARCHAR(255) NOT NULL,
+    outputs TEXT,
+    error TEXT,
+    elapsed_time FLOAT DEFAULT 0 NOT NULL,
+    total_tokens INTEGER DEFAULT 0 NOT NULL,
+    total_steps INTEGER DEFAULT 0,
+    created_by_role VARCHAR(255) NOT NULL,
+    created_by UUID NOT NULL,
+    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP(0) NOT NULL,
+    finished_at TIMESTAMP WITHOUT TIME ZONE,
+    CONSTRAINT workflow_run_pkey PRIMARY KEY (id)
+);
+CREATE INDEX workflow_run_triggerd_from_idx ON workflow_runs (tenant_id, app_id, triggered_from);
+CREATE INDEX workflow_run_tenant_app_sequence_idx ON workflow_runs (tenant_id, app_id, sequence_number);
+ALTER TABLE workflow_runs ADD COLUMN exceptions_count INTEGER DEFAULT 0;
+ALTER TABLE workflow_runs ALTER COLUMN total_tokens TYPE BIGINT;
+DROP INDEX workflow_run_tenant_app_sequence_idx;
+ALTER TABLE workflow_runs DROP COLUMN sequence_number;
+CREATE INDEX workflow_run_created_at_id_idx ON workflow_runs (created_at, id);
+ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS task_id UUID;
+ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS stop_requested_at TIMESTAMP WITHOUT TIME ZONE;
+DROP INDEX CONCURRENTLY IF EXISTS workflow_run_task_id_idx;
+CREATE INDEX CONCURRENTLY workflow_run_task_id_idx ON workflow_runs (task_id) WHERE task_id IS NOT NULL;
+CREATE INDEX CONCURRENTLY workflow_run_end_user_recent_idx ON workflow_runs (tenant_id, app_id, created_by_role, created_by, triggered_from, created_at);
+ALTER TABLE workflow_runs ADD COLUMN connection_context TEXT;
+
+CREATE TABLE workflow_node_executions (
+    id UUID DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id UUID NOT NULL,
+    app_id UUID NOT NULL,
+    workflow_id UUID NOT NULL,
+    triggered_from VARCHAR(255) NOT NULL,
+    workflow_run_id UUID,
+    index INTEGER NOT NULL,
+    predecessor_node_id VARCHAR(255),
+    node_id VARCHAR(255) NOT NULL,
+    node_type VARCHAR(255) NOT NULL,
+    title VARCHAR(255) NOT NULL,
+    inputs TEXT,
+    process_data TEXT,
+    outputs TEXT,
+    status VARCHAR(255) NOT NULL,
+    error TEXT,
+    elapsed_time FLOAT DEFAULT 0 NOT NULL,
+    execution_metadata TEXT,
+    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP(0) NOT NULL,
+    created_by_role VARCHAR(255) NOT NULL,
+    created_by UUID NOT NULL,
+    finished_at TIMESTAMP WITHOUT TIME ZONE,
+    CONSTRAINT workflow_node_execution_pkey PRIMARY KEY (id)
+);
+CREATE INDEX workflow_node_execution_node_run_idx ON workflow_node_executions (tenant_id, app_id, workflow_id, triggered_from, node_id);
+CREATE INDEX workflow_node_execution_workflow_run_idx ON workflow_node_executions (tenant_id, app_id, workflow_id, triggered_from, workflow_run_id);
+ALTER TABLE workflow_node_executions ADD COLUMN node_execution_id VARCHAR(255);
+CREATE INDEX workflow_node_execution_id_idx ON workflow_node_executions (tenant_id, app_id, workflow_id, triggered_from, node_execution_id);
+CREATE INDEX CONCURRENTLY workflow_node_executions_tenant_id_idx ON workflow_node_executions (tenant_id, workflow_id, node_id, created_at DESC);
+DROP INDEX workflow_node_execution_workflow_run_idx;
+CREATE INDEX workflow_node_execution_workflow_run_id_idx ON workflow_node_executions (workflow_run_id);
+ALTER TABLE workflow_node_executions ADD COLUMN agent_workspace_binding_id UUID;
+ALTER TABLE workflow_node_executions ADD COLUMN triggered_from_workflow_id UUID;
+ALTER TABLE workflow_node_executions ADD COLUMN triggered_from_node_execution_id VARCHAR(255);
+
+-- POST /v1/workflows/run with topic "Coral reefs" in blocking mode.
+BEGIN;
+SELECT workflow_runs.status AS run_status
+FROM workflow_runs
+WHERE workflow_runs.id = '00000000-0000-4000-8000-000000000010'::UUID FOR UPDATE;
+INSERT INTO workflow_runs (
+    tenant_id, app_id, workflow_id, type, triggered_from, version, task_id, stop_requested_at,
+    connection_context, status, created_by_role, created_by, id, graph, inputs, outputs, error,
+    elapsed_time, total_tokens, total_steps, created_at, finished_at, exceptions_count
+) VALUES (
+    '00000000-0000-4000-8000-000000000001'::UUID, '00000000-0000-4000-8000-000000000002'::UUID,
+    '00000000-0000-4000-8000-000000000008'::UUID, 'workflow', 'app-run',
+    '2025-01-01 09:16:30.662835', NULL::UUID, NULL, NULL, 'running', 'end_user',
+    '00000000-0000-4000-8000-000000000011'::UUID, '00000000-0000-4000-8000-000000000010'::UUID,
+    '{"nodes": [{"id": "start", "type": "custom", "data": {"type": "start", "title": "Input", "variables": [{"variable": "topic", "label": "Topic", "type": "text-input", "required": true, "max_length": 64}]}, "position": {"x": 80, "y": 120}}, {"id": "end", "type": "custom", "data": {"type": "end", "title": "Result", "outputs": [{"variable": "answer", "value_selector": ["start", "topic"], "value_type": "string"}]}, "position": {"x": 420, "y": 120}}], "edges": [{"id": "start-end", "source": "start", "target": "end", "sourceHandle": "source", "targetHandle": "target", "type": "custom", "data": {"sourceType": "start", "targetType": "end"}}]}',
+    '{"topic": "Coral reefs", "sys.files": [], "sys.user_id": "reader-1", "sys.app_id": "00000000-0000-4000-8000-000000000002", "sys.timestamp": 1735723118, "sys.workflow_id": "00000000-0000-4000-8000-000000000008", "sys.workflow_run_id": "00000000-0000-4000-8000-000000000010"}',
+    '{}', NULL, 0.0, 0, 0, '2025-01-01T09:18:38.698795'::timestamp, NULL, 0
+);
+COMMIT;
+
+BEGIN;
+UPDATE workflow_runs
+SET task_id = '00000000-0000-4000-8000-000000000012'::UUID
+WHERE workflow_runs.id = '00000000-0000-4000-8000-000000000010'::UUID
+  AND (workflow_runs.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+       AND workflow_runs.app_id = '00000000-0000-4000-8000-000000000002'::UUID) IS true
+  AND workflow_runs.task_id IS NULL;
+COMMIT;
+
+SELECT w.marked_name, r.status, r.task_id IS NOT NULL AS assigned, r.inputs::jsonb ->> 'topic' AS topic
+FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id;
+
+-- The worker persists each node before marking it complete in a separate transaction.
+BEGIN;
+SELECT workflow_runs.status AS run_status
+FROM workflow_runs
+WHERE workflow_runs.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+  AND workflow_runs.id = '00000000-0000-4000-8000-000000000010'::UUID FOR UPDATE;
+INSERT INTO workflow_node_executions (
+    tenant_id, app_id, workflow_id, triggered_from, index, node_id, node_type, title, status,
+    created_by_role, created_by, id, workflow_run_id, predecessor_node_id, node_execution_id,
+    agent_workspace_binding_id, inputs, process_data, outputs, error, elapsed_time,
+    execution_metadata, created_at, finished_at, triggered_from_workflow_id,
+    triggered_from_node_execution_id
+) VALUES (
+    '00000000-0000-4000-8000-000000000001'::UUID, '00000000-0000-4000-8000-000000000002'::UUID,
+    '00000000-0000-4000-8000-000000000008'::UUID, 'workflow-run', 1, 'start', 'start', 'Input',
+    'running', 'end_user', '00000000-0000-4000-8000-000000000011'::UUID,
+    '00000000-0000-4000-8000-000000000013'::UUID, '00000000-0000-4000-8000-000000000010'::UUID,
+    NULL, '00000000-0000-4000-8000-000000000013', NULL::UUID, NULL, NULL, NULL, NULL, 0.0,
+    '{"iteration_id": null, "loop_id": null}', '2025-01-01T09:18:38.729079'::timestamp, NULL,
+    NULL::UUID, NULL
+);
+COMMIT;
+
+BEGIN;
+SELECT workflow_node_executions.node_id, workflow_node_executions.status AS node_status
+FROM workflow_node_executions
+WHERE workflow_node_executions.id = '00000000-0000-4000-8000-000000000013'::UUID
+  AND workflow_node_executions.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+  AND workflow_node_executions.app_id = '00000000-0000-4000-8000-000000000002'::UUID
+  AND workflow_node_executions.workflow_id = '00000000-0000-4000-8000-000000000008'::UUID
+  AND workflow_node_executions.workflow_run_id = '00000000-0000-4000-8000-000000000010'::UUID
+  AND workflow_node_executions.triggered_from = 'workflow-run';
+UPDATE workflow_node_executions
+SET index = 1, node_id = 'start', node_type = 'start', title = 'Input', status = 'succeeded',
+    created_by_role = 'end_user', created_by = '00000000-0000-4000-8000-000000000011'::UUID,
+    predecessor_node_id = NULL, node_execution_id = '00000000-0000-4000-8000-000000000013',
+    inputs = '{"topic": "Coral reefs"}', process_data = '{}',
+    outputs = '{"topic": "Coral reefs"}', error = NULL, elapsed_time = 0.000243,
+    execution_metadata = '{"iteration_id": null, "loop_id": null}',
+    created_at = '2025-01-01T09:18:38.729079'::timestamp,
+    finished_at = '2025-01-01T09:18:38.729322'::timestamp,
+    triggered_from_workflow_id = NULL::UUID, triggered_from_node_execution_id = NULL
+WHERE workflow_node_executions.id = '00000000-0000-4000-8000-000000000013'::UUID
+  AND workflow_node_executions.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+  AND workflow_node_executions.app_id = '00000000-0000-4000-8000-000000000002'::UUID
+  AND workflow_node_executions.workflow_id = '00000000-0000-4000-8000-000000000008'::UUID
+  AND workflow_node_executions.workflow_run_id = '00000000-0000-4000-8000-000000000010'::UUID
+  AND workflow_node_executions.triggered_from = 'workflow-run';
+COMMIT;
+
+BEGIN;
+SELECT workflow_runs.status AS run_status
+FROM workflow_runs
+WHERE workflow_runs.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+  AND workflow_runs.id = '00000000-0000-4000-8000-000000000010'::UUID FOR UPDATE;
+INSERT INTO workflow_node_executions (
+    tenant_id, app_id, workflow_id, triggered_from, index, node_id, node_type, title, status,
+    created_by_role, created_by, id, workflow_run_id, predecessor_node_id, node_execution_id,
+    agent_workspace_binding_id, inputs, process_data, outputs, error, elapsed_time,
+    execution_metadata, created_at, finished_at, triggered_from_workflow_id,
+    triggered_from_node_execution_id
+) VALUES (
+    '00000000-0000-4000-8000-000000000001'::UUID, '00000000-0000-4000-8000-000000000002'::UUID,
+    '00000000-0000-4000-8000-000000000008'::UUID, 'workflow-run', 2, 'end', 'end', 'Result',
+    'running', 'end_user', '00000000-0000-4000-8000-000000000011'::UUID,
+    '00000000-0000-4000-8000-000000000014'::UUID, '00000000-0000-4000-8000-000000000010'::UUID,
+    NULL, '00000000-0000-4000-8000-000000000014', NULL::UUID, NULL, NULL, NULL, NULL, 0.0,
+    '{"iteration_id": null, "loop_id": null}', '2025-01-01T09:18:38.754720'::timestamp, NULL,
+    NULL::UUID, NULL
+);
+COMMIT;
+
+BEGIN;
+SELECT workflow_node_executions.node_id, workflow_node_executions.status AS node_status
+FROM workflow_node_executions
+WHERE workflow_node_executions.id = '00000000-0000-4000-8000-000000000014'::UUID
+  AND workflow_node_executions.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+  AND workflow_node_executions.app_id = '00000000-0000-4000-8000-000000000002'::UUID
+  AND workflow_node_executions.workflow_id = '00000000-0000-4000-8000-000000000008'::UUID
+  AND workflow_node_executions.workflow_run_id = '00000000-0000-4000-8000-000000000010'::UUID
+  AND workflow_node_executions.triggered_from = 'workflow-run';
+UPDATE workflow_node_executions
+SET index = 2, node_id = 'end', node_type = 'end', title = 'Result', status = 'succeeded',
+    created_by_role = 'end_user', created_by = '00000000-0000-4000-8000-000000000011'::UUID,
+    predecessor_node_id = NULL, node_execution_id = '00000000-0000-4000-8000-000000000014',
+    inputs = '{"answer": "Coral reefs"}', process_data = '{}',
+    outputs = '{"answer": "Coral reefs"}', error = NULL, elapsed_time = 0.00016,
+    execution_metadata = '{"iteration_id": null, "loop_id": null}',
+    created_at = '2025-01-01T09:18:38.754720'::timestamp,
+    finished_at = '2025-01-01T09:18:38.754880'::timestamp,
+    triggered_from_workflow_id = NULL::UUID, triggered_from_node_execution_id = NULL
+WHERE workflow_node_executions.id = '00000000-0000-4000-8000-000000000014'::UUID
+  AND workflow_node_executions.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+  AND workflow_node_executions.app_id = '00000000-0000-4000-8000-000000000002'::UUID
+  AND workflow_node_executions.workflow_id = '00000000-0000-4000-8000-000000000008'::UUID
+  AND workflow_node_executions.workflow_run_id = '00000000-0000-4000-8000-000000000010'::UUID
+  AND workflow_node_executions.triggered_from = 'workflow-run';
+COMMIT;
+
+SELECT index, node_type, status, outputs, finished_at IS NOT NULL AS finished
+FROM workflow_node_executions ORDER BY index;
+
+BEGIN;
+SELECT workflow_runs.status AS run_status
+FROM workflow_runs
+WHERE workflow_runs.id = '00000000-0000-4000-8000-000000000010'::UUID FOR UPDATE;
+UPDATE workflow_runs
+SET status = 'succeeded', outputs = '{"answer": "Coral reefs"}',
+    elapsed_time = 0.08410483598709106, total_steps = 2,
+    finished_at = '2025-01-01T09:18:38.782848'::timestamp
+WHERE workflow_runs.id = '00000000-0000-4000-8000-000000000010'::UUID;
+COMMIT;
+
+-- GET /v1/workflows/run/{id}
+SELECT workflow_runs.status, workflow_runs.outputs, workflow_runs.total_steps, workflow_runs.error,
+       workflow_runs.finished_at IS NOT NULL AS finished
+FROM workflow_runs
+WHERE workflow_runs.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+  AND workflow_runs.app_id = '00000000-0000-4000-8000-000000000002'::UUID
+  AND workflow_runs.id = '00000000-0000-4000-8000-000000000010'::UUID;
+
+DROP TABLE workflow_node_executions, workflow_runs, workflow_version_counters, workflows, apps;
+RESET search_path;
+DROP SCHEMA dify_run;

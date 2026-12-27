@@ -1,0 +1,184 @@
+--disable_query_log
+CREATE SCHEMA dify_app_tags;
+SET search_path TO dify_app_tags;
+--source include/dify_app.inc
+
+CREATE TABLE tags (
+    id UUID DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id UUID,
+    type VARCHAR(16) NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    created_by UUID NOT NULL,
+    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP(0) NOT NULL,
+    CONSTRAINT tag_pkey PRIMARY KEY (id)
+);
+CREATE INDEX tag_name_idx ON tags (name);
+CREATE INDEX tag_type_idx ON tags (type);
+
+CREATE TABLE tag_bindings (
+    id UUID DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id UUID,
+    tag_id UUID,
+    target_id UUID,
+    created_by UUID NOT NULL,
+    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP(0) NOT NULL,
+    CONSTRAINT tag_binding_pkey PRIMARY KEY (id)
+);
+CREATE INDEX tag_bind_tag_id_idx ON tag_bindings (tag_id);
+CREATE INDEX tag_bind_target_id_idx ON tag_bindings (target_id);
+
+SELECT apps.name, apps.description, apps.status
+FROM apps
+WHERE apps.id = '00000000-0000-4000-8000-000000000002'::UUID
+  AND apps.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+  AND apps.status = 'normal'
+LIMIT 1;
+
+-- POST /tags and POST /tag-bindings
+--disable_result_log
+BEGIN;
+INSERT INTO tags (
+    id, tenant_id, type, name, created_by
+) VALUES (
+    '00000000-0000-4000-8000-000000000004'::UUID, '00000000-0000-4000-8000-000000000001'::UUID,
+    'app', 'Reference', '00000000-0000-4000-8000-000000000003'::UUID
+)
+RETURNING tags.created_at;
+COMMIT;
+--enable_result_log
+
+BEGIN;
+SELECT tag_bindings.id
+FROM tag_bindings
+WHERE tag_bindings.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+  AND tag_bindings.tag_id = '00000000-0000-4000-8000-000000000004'::UUID
+  AND tag_bindings.target_id = '00000000-0000-4000-8000-000000000002'::UUID
+LIMIT 1;
+--disable_result_log
+INSERT INTO tag_bindings (
+    id, tenant_id, tag_id, target_id, created_by
+) VALUES (
+    '00000000-0000-4000-8000-000000000005'::UUID, '00000000-0000-4000-8000-000000000001'::UUID,
+    '00000000-0000-4000-8000-000000000004'::UUID, '00000000-0000-4000-8000-000000000002'::UUID,
+    '00000000-0000-4000-8000-000000000003'::UUID
+)
+RETURNING tag_bindings.created_at;
+--enable_result_log
+COMMIT;
+
+SELECT tags.id, tags.name, tags.type, count(tag_bindings.id) AS binding_count
+FROM tags
+LEFT OUTER JOIN tag_bindings ON tag_bindings.tag_id = tags.id
+  AND tag_bindings.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+WHERE tags.type = 'app'
+  AND tags.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+GROUP BY tags.id, tags.name, tags.type, tags.created_at
+ORDER BY tags.created_at DESC;
+
+-- A second app matches the name filter but has no tag.
+--disable_result_log
+BEGIN;
+INSERT INTO apps (
+    tenant_id, name, mode, enable_site, enable_api, id, description, icon_type, icon,
+    icon_background, app_model_config_id, workflow_id, status, api_rpm, api_rph, is_demo,
+    is_public, is_universal, tracing, max_active_requests, created_by, maintainer, updated_by,
+    use_icon_as_answer_icon
+) VALUES (
+    '00000000-0000-4000-8000-000000000001'::UUID, 'Library index', 'workflow', true, true,
+    '00000000-0000-4000-8000-000000000006'::UUID, 'Browse books', 'emoji', '📚', '#FFEAD5',
+    NULL::UUID, NULL::UUID, 'normal', 0, 0, false, false, false, NULL, NULL,
+    '00000000-0000-4000-8000-000000000003'::UUID, '00000000-0000-4000-8000-000000000003'::UUID,
+    '00000000-0000-4000-8000-000000000003'::UUID, false
+)
+RETURNING apps.created_at, apps.updated_at;
+COMMIT;
+--enable_result_log
+
+SELECT count(*) AS count_1
+FROM (
+    SELECT apps.id
+    FROM apps
+    WHERE apps.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+      AND apps.is_universal IS false
+      AND apps.mode = 'workflow'
+      AND apps.name ILIKE '%library%' ESCAPE E'\\'
+) AS anon_1;
+
+-- GET /apps?name=library&mode=workflow&tag_ids=... resolves target IDs before pagination.
+SELECT tag_bindings.target_id
+FROM tag_bindings
+WHERE tag_bindings.tag_id IN ('00000000-0000-4000-8000-000000000004'::UUID)
+  AND tag_bindings.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+GROUP BY tag_bindings.target_id
+HAVING count(DISTINCT tag_bindings.tag_id) = 1;
+
+SELECT count(*) AS count_1
+FROM (
+    SELECT apps.id
+    FROM apps
+    WHERE apps.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+      AND apps.is_universal IS false
+      AND apps.mode = 'workflow'
+      AND apps.name ILIKE '%library%' ESCAPE E'\\'
+      AND apps.id IN ('00000000-0000-4000-8000-000000000002'::UUID)
+) AS anon_1;
+
+SELECT apps.name, apps.mode
+FROM apps
+WHERE apps.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+  AND apps.is_universal IS false
+  AND apps.mode = 'workflow'
+  AND apps.name ILIKE '%library%' ESCAPE E'\\'
+  AND apps.id IN ('00000000-0000-4000-8000-000000000002'::UUID)
+ORDER BY apps.updated_at DESC, apps.id
+LIMIT 10 OFFSET 0;
+
+-- POST /tag-bindings/remove keeps the tag with no matching apps.
+BEGIN;
+DELETE FROM tag_bindings
+WHERE tag_bindings.target_id = '00000000-0000-4000-8000-000000000002'::UUID
+  AND tag_bindings.tag_id IN ('00000000-0000-4000-8000-000000000004'::UUID)
+  AND tag_bindings.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+  AND tag_bindings.tag_id IN (SELECT tags.id FROM tags
+WHERE tags.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+  AND tags.type = 'app')
+RETURNING tag_bindings.id;
+COMMIT;
+
+SELECT tags.id, tags.name, tags.type, count(tag_bindings.id) AS binding_count
+FROM tags
+LEFT OUTER JOIN tag_bindings ON tag_bindings.tag_id = tags.id
+  AND tag_bindings.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+WHERE tags.type = 'app'
+  AND tags.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+GROUP BY tags.id, tags.name, tags.type, tags.created_at
+ORDER BY tags.created_at DESC;
+
+SELECT tag_bindings.target_id
+FROM tag_bindings
+WHERE tag_bindings.tag_id IN ('00000000-0000-4000-8000-000000000004'::UUID)
+  AND tag_bindings.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+GROUP BY tag_bindings.target_id
+HAVING count(DISTINCT tag_bindings.tag_id) = 1;
+
+-- DELETE /tags/{id}
+BEGIN;
+DELETE FROM tag_bindings
+WHERE tag_bindings.tag_id = '00000000-0000-4000-8000-000000000004'::UUID
+  AND tag_bindings.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID;
+DELETE FROM tags
+WHERE tags.id = '00000000-0000-4000-8000-000000000004'::UUID;
+COMMIT;
+
+SELECT tags.id, tags.name, tags.type, count(tag_bindings.id) AS binding_count
+FROM tags
+LEFT OUTER JOIN tag_bindings ON tag_bindings.tag_id = tags.id
+  AND tag_bindings.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+WHERE tags.type = 'app'
+  AND tags.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+GROUP BY tags.id, tags.name, tags.type, tags.created_at
+ORDER BY tags.created_at DESC;
+
+DROP TABLE tag_bindings, tags, apps;
+RESET search_path;
+DROP SCHEMA dify_app_tags;
