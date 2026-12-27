@@ -139,7 +139,7 @@ cleanup and the public index column contract.
 
 Exercise service behavior through the protocol, including restart and failure
 paths. For example, column privileges must survive reopening an indexed
-table and a failed materialized view refresh must preserve its previous rows.
+table. A restart must retain committed rows and discard unfinished writes.
 Both scenarios cross boundaries that an in-process catalog fixture can skip.
 
 Use component integration when SQL cannot express the input. Checkpoint

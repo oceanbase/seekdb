@@ -8,7 +8,7 @@ Extend an existing scenario when its setup already reaches the affected path.
 | Behavior | Entry point | Example |
 | --- | --- | --- |
 | SQL, diagnostics, settings and permissions | PostgreSQL client against the running server | `settings.postgres`, `recovery.column_grants` |
-| Recovery across process termination | Existing restart sequences in pgtest or the recovery drivers | `ddl.materialized_view`, `tests/recovery/allocation_crash.py` |
+| Recovery across process termination | Existing restart sequences in pgtest or the recovery drivers | `recovery.open_transaction`, `tests/recovery/allocation_crash.py` |
 | Connections and wire protocol | Native server drivers under `tests/recovery/` | `native_server.py`, `postgres_copy.py` |
 | Embedded storage, WAL and transaction APIs | A crate's `tests/` target using real collaborating components | `local/tests/persistence.rs`, `transaction/tests/checkpoint_recovery.rs` |
 
