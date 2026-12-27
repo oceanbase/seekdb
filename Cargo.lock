@@ -2490,6 +2490,7 @@ name = "transaction"
 version = "0.1.0"
 dependencies = [
  "checksum",
+ "crossbeam-utils",
  "error",
  "memtable",
  "smallvec",

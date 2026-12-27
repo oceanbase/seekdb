@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod state_lock;
+use state_lock::{StateLock, StateRead, StateWrite};
+
 mod effect_commit;
 pub use effect_commit::{CommitProgress, EffectCommit, EffectCommitError};
 
@@ -51,7 +54,7 @@ use std::{
     num::{NonZeroU64, NonZeroUsize},
     ops::{Bound, Bound::{Excluded, Unbounded}, Deref},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, Weak,
         mpsc::{self, Receiver, SyncSender, TrySendError},
         atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
@@ -2333,7 +2336,7 @@ impl State {
 
 pub struct Reader {
     owner: Arc<()>,
-    pub(crate) state: Arc<RwLock<State>>,
+    pub(crate) state: StateLock,
     snapshots: Arc<SnapshotReservations>,
     physical_read_pins: PhysicalReadPins,
     pages: Arc<crate::checkpoint::Pages>,
@@ -2417,7 +2420,7 @@ impl Reader {
         Arc::new(Self {
             owner: Arc::new(()),
             pages: state.pages.clone(),
-            state: Arc::new(RwLock::new(state)),
+            state: StateLock::new(state),
             snapshots: Arc::default(),
             physical_read_pins,
             fenced,
@@ -3219,43 +3222,44 @@ impl Engine {
         // Downgrade after marking the dirty-set cutoff. Readers can continue
         // while the checkpoint gathers metadata at that same state boundary.
         let frozen = {
-            let mut state = self.reader.state.write().unwrap();
-            state.running()?;
-            let position = match mode {
-                CheckpointMode::IncrementalRecords => {
-                    // The pending suffix can be replayed only if none of it
-                    // has already changed the state we are about to capture.
-                    let prefix = self.wal.applied_boundary().map_err(Error::Wal)?;
-                    if prefix.prev_scn < state.live.checkpoint_min_scn {
-                        return Err(Error::Wal(wal::Error::ApplyPending));
+            let ((generation, position, cut), state) = self.reader.state.write_then_read(|state| {
+                state.running()?;
+                let position = match mode {
+                    CheckpointMode::IncrementalRecords => {
+                        // The pending suffix can be replayed only if none of it
+                        // has already changed the state we are about to capture.
+                        let prefix = self.wal.applied_boundary().map_err(Error::Wal)?;
+                        if prefix.prev_scn < state.live.checkpoint_min_scn {
+                            return Err(Error::Wal(wal::Error::ApplyPending));
+                        }
+                        prefix
                     }
-                    prefix
-                }
-                _ => self.wal.applied_tail().map_err(Error::Wal)?,
-            };
-            let generation = self.checkpoint_generation.try_update(Ordering::Relaxed, Ordering::Relaxed,
-                |generation| generation.checked_add(1)).map_err(|_| Error::Exhausted)? + 1;
-            // A captured image can be published after a new hold is staged.
-            // Only admit holds that every such image can recover.
-            let previous_floor = state.checkpoint_read_floor;
-            state.checkpoint_read_floor = state.checkpoint_read_floor
-                .max(state.read_floor(&self.reader.snapshots));
-            let cut = matches!(mode, CheckpointMode::IncrementalRecords).then(|| {
-                let State { live, checkpoint_read_floor, transactions, redo, .. } = &mut *state;
-                // Retirement may stop requiring a root long after DROP, when
-                // a snapshot finally lets the recovery read floor pass it.
-                let start = Excluded((previous_floor, TabletId(u64::MAX)));
-                for &(version, tablet) in live.retirement_floors.range((start, Unbounded)) {
-                    if version > *checkpoint_read_floor { break; }
-                    transactions.records.mark_storage(tablet);
-                }
-                for (id, _) in redo.iter() {
-                    transactions.records.mark_storage(id);
-                }
-                transactions.records.capture(generation)
-            });
+                    _ => self.wal.applied_tail().map_err(Error::Wal)?,
+                };
+                let generation = self.checkpoint_generation.try_update(Ordering::Relaxed, Ordering::Relaxed,
+                    |generation| generation.checked_add(1)).map_err(|_| Error::Exhausted)? + 1;
+                // A captured image can be published after a new hold is staged.
+                // Only admit holds that every such image can recover.
+                let previous_floor = state.checkpoint_read_floor;
+                state.checkpoint_read_floor = state.checkpoint_read_floor
+                    .max(state.read_floor(&self.reader.snapshots));
+                let cut = matches!(mode, CheckpointMode::IncrementalRecords).then(|| {
+                    let State { live, checkpoint_read_floor, transactions, redo, .. } = &mut *state;
+                    // Retirement may stop requiring a root long after DROP, when
+                    // a snapshot finally lets the recovery read floor pass it.
+                    let start = Excluded((previous_floor, TabletId(u64::MAX)));
+                    for &(version, tablet) in live.retirement_floors.range((start, Unbounded)) {
+                        if version > *checkpoint_read_floor { break; }
+                        transactions.records.mark_storage(tablet);
+                    }
+                    for (id, _) in redo.iter() {
+                        transactions.records.mark_storage(id);
+                    }
+                    transactions.records.capture(generation)
+                });
+                Ok((generation, position, cut))
+            })?;
             let include_rows = matches!(mode, CheckpointMode::InlineRows);
-            let state = RwLockWriteGuard::downgrade(state);
             FrozenCheckpoint::capture(Arc::clone(&self.reader.owner), generation, position, &state, include_rows, cut, installed)?
         };
         let reclaimed = {
@@ -3645,7 +3649,7 @@ impl Engine {
 
     fn start_write<'a, 't>(
         &'a self, tx: &'t Transaction, tablet: TabletId, parallel: Option<&Arc<ParallelScope>>,
-    ) -> Result<(MutexGuard<'t, TransactionOperation>, RwLockReadGuard<'a, State>)> {
+    ) -> Result<(MutexGuard<'t, TransactionOperation>, StateRead<'a>)> {
         const STOP_MULTIPLE: usize = 8;
         let watermark = self.pressure.threshold();
         let pressure = |state: &State| {
@@ -5549,7 +5553,7 @@ impl Engine {
     fn wait_for_commit(
         &self,
         lsn: u64,
-    ) -> Result<(MutexGuard<'_, PendingCommits>, RwLockWriteGuard<'_, State>)> {
+    ) -> Result<(MutexGuard<'_, PendingCommits>, StateWrite<'_>)> {
         let mut pending = self.publisher.pending.lock().unwrap();
         if pending.first_key_value().map(|(&head, _)| head) != Some(lsn) {
             let turn = pending.get(&lsn).ok_or(Error::Outcome(TxFailure::CommitUnknown))?.delivery.waiter()?;
