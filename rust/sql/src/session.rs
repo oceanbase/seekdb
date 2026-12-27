@@ -295,7 +295,7 @@ struct StatementExecution {
 pub struct Session {
     wasm_budget: wasm_runtime::StatementBudget,
     statement: Option<StatementExecution>,
-    scalar_plans: ddl::ScalarPlans,
+    scalar_plans: std::cell::OnceCell<Box<ddl::ScalarPlans>>,
     wasm_instance: Option<wasm_runtime::language::InstanceSlot>,
     pub(crate) memory: executor::MemoryBudget,
     worker: Option<parallel::Worker>,

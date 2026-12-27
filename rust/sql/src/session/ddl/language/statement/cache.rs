@@ -199,7 +199,7 @@ impl Invocation<'_, '_> {
         Some(Scope {
             capture: None,
             plans: if self.uses_session_plans() {
-                &self.session.scalar_plans
+                self.session.scalar_plans.get_or_init(Default::default)
             } else {
                 self.statement_plans()?
             },
