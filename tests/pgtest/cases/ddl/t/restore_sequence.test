@@ -50,3 +50,8 @@ ALTER TABLE ONLY archive.items ALTER COLUMN id DROP DEFAULT;
 --error 23502
 INSERT INTO archive.items DEFAULT VALUES;
 DROP SCHEMA archive CASCADE;
+SELECT count(*) AS stale_comments FROM pg_description
+WHERE classoid='pg_namespace'::regclass AND description='saved';
+--kill
+--start
+SELECT to_regnamespace('archive') IS NULL AS removed;

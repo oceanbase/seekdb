@@ -16,3 +16,7 @@ policies
 0
 Warnings:
 NOTICE	00000	drop cascades to table archive.items
+stale_comments
+0
+removed
+t
