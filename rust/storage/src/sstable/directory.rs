@@ -17,7 +17,41 @@ use super::codec::{Expanded, Reader, Scratch};
 use crate::io::{IndexCharge, SpanReader, VerifiedSpan};
 use crate::sstable::{index::Entry, macro_block, Result};
 
+use std::sync::{Arc, RwLock};
+
 pub(super) const INDEX_BUDGET: usize = 4 << 20;
+
+// The index owns the slot. Only the current contents hold a block lease.
+// Never wait for a reader while holding the file's admission lock.
+#[derive(Default)]
+pub(super) struct Slot(RwLock<Option<Box<Directory>>>);
+
+impl crate::io::IndexVictim for Slot {
+    fn try_evict(&self) -> bool {
+        if let Ok(mut guard) = self.0.try_write() {
+            guard.take();
+            return true;
+        }
+        false
+    }
+}
+
+pub(super) struct Cached<'a>(std::sync::RwLockReadGuard<'a, Option<Box<Directory>>>);
+
+impl std::ops::Deref for Cached<'_> {
+    type Target = Directory;
+
+    fn deref(&self) -> &Directory {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl Slot {
+    pub(super) fn get(&self) -> Option<Cached<'_>> {
+        let guard = self.0.read().unwrap();
+        guard.is_some().then_some(Cached(guard))
+    }
+}
 
 struct Child {
     key: std::ops::Range<u32>,
@@ -161,7 +195,7 @@ pub(super) enum Read {
 }
 
 pub(super) fn read(item: &Entry<'_>, lo: &[u8], probe: Probe<'_>) -> Result<Read> {
-    if let Some(dir) = item.directory.get() {
+    if let super::index::Object::Cached(dir) = &item.object {
         return dir.entries.read(&dir.reader, lo, probe);
     }
     let Some(reader) = item.object.span_reader()? else {
@@ -196,12 +230,20 @@ pub(super) fn read(item: &Entry<'_>, lo: &[u8], probe: Probe<'_>) -> Result<Read
         + entries.children.capacity() * size_of::<Child>();
     // A failed reservation cannot make subsequent probes read the whole macroblock.
     let result = entries.read(&reader, lo, probe)?;
-    if let Some(charge) = reader.cache_charge(bytes, INDEX_BUDGET) {
-        let _ = item.directory.set(Box::new(Directory {
-            entries,
-            reader,
-            _charge: charge,
-        }));
+    let slot = item.directory.get_or_init(Arc::default);
+    // Publish only verified data. Concurrent misses can complete independently.
+    if let Ok(mut guard) = slot.0.try_write() {
+        if guard.is_none() {
+            let cost = bytes + size_of::<Slot>() + 2 * size_of::<usize>();
+            let victim = Arc::downgrade(slot);
+            if let Some(charge) = reader.cache_charge(cost, INDEX_BUDGET, victim) {
+                *guard = Some(Box::new(Directory {
+                    entries,
+                    reader,
+                    _charge: charge,
+                }));
+            }
+        }
     }
     Ok(result)
 }

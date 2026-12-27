@@ -838,6 +838,7 @@ impl RowCursor {
             if !matches!(self.plan.versions, Versions::Pending) || entry.single_through == u64::MAX {
                 self.plan.load(table, boundary, &entry, &mut self.batch)?;
             }
+            drop(entry);
             self.window = pin;
         }
         Ok(())

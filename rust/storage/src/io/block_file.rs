@@ -148,7 +148,7 @@ struct State {
 
 struct Inner {
     span_cache: super::span_cache::SpanCache,
-    index_bytes: std::sync::atomic::AtomicUsize,
+    indexes: Arc<super::index_budget::Budget>,
     file: file_io::PositionedFile,
     path: PathBuf,
     block_size: u64,
@@ -472,7 +472,7 @@ impl UnmarkedBlockFile {
         match initialized {
             Ok(state) => Ok(Self {
                 inner: Arc::new(Inner {
-                    index_bytes: Default::default(),
+                    indexes: Default::default(),
                     span_cache: Default::default(),
                     file: file_io::PositionedFile::new(file, config.direct_io),
                     path: path.to_owned(),
@@ -1459,24 +1459,14 @@ impl Drop for GroupHold {
     }
 }
 
-/// File-local accounting for optional read indexes. Dropping a view returns
-/// its charge even if the owning store has already closed.
-pub struct IndexCharge(Arc<Inner>, usize);
-impl Drop for IndexCharge {
-    fn drop(&mut self) {
-        self.0.index_bytes.fetch_sub(self.1, Ordering::Relaxed);
-    }
-}
 impl BlockGroup {
-    pub(crate) fn charge(&self, bytes: usize, limit: usize) -> Option<IndexCharge> {
-        let inner = &self.0.inner;
-        inner
-            .index_bytes
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                n.checked_add(bytes).filter(|&n| n <= limit)
-            })
-            .ok()?;
-        Some(IndexCharge(inner.clone(), bytes))
+    pub(crate) fn charge(
+        &self,
+        bytes: usize,
+        limit: usize,
+        victim: Option<super::index_budget::Victim>,
+    ) -> Option<super::IndexCharge> {
+        self.0.inner.indexes.reserve(bytes, limit, victim)
     }
 }
 

@@ -496,7 +496,7 @@ impl VerifiedSpan {
 
 impl BlockObject {
     pub fn charge_index(&self, bytes: usize, limit: usize) -> Option<crate::io::IndexCharge> {
-        self.hold.charge(bytes, limit)
+        self.hold.charge(bytes, limit, None)
     }
 
     pub(crate) fn span_reader(&self) -> Result<Option<SpanReader>, BlockError> {
@@ -577,11 +577,16 @@ impl SpanReader {
         self.region.span_cache()
     }
 
-    pub(crate) fn cache_charge(&self, bytes: usize, limit: usize) -> Option<crate::io::IndexCharge> {
+    pub(crate) fn cache_charge(
+        &self,
+        bytes: usize,
+        limit: usize,
+        slot: super::index_budget::Victim,
+    ) -> Option<crate::io::IndexCharge> {
         if !self.region.cacheable() {
             return None;
         }
-        self.object.charge_index(bytes + self.region.lease_bytes(), limit)
+        self.object.hold.charge(bytes.checked_add(self.region.lease_bytes())?, limit, Some(slot))
     }
 
     fn read_extent(&self, start: usize, end: usize) -> Result<AlignedBuffer, BlockError> {

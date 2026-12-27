@@ -17,23 +17,41 @@ use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use crate::io::{BlockBatch, IndexCharge};
-use std::borrow::Cow;
 use std::ops::Range;
 use std::mem::size_of_val;
+
+// A cached directory pins both the lease and the resolved block object.
+pub(super) enum Object<'a> {
+    Cached(directory::Cached<'a>),
+    Borrowed(&'a BlockObject),
+    Owned(BlockObject),
+}
+
+impl std::ops::Deref for Object<'_> {
+    type Target = BlockObject;
+
+    fn deref(&self) -> &BlockObject {
+        match self {
+            Self::Cached(dir) => &dir.reader.object,
+            Self::Borrowed(object) => object,
+            Self::Owned(object) => object,
+        }
+    }
+}
 
 pub(super) struct Entry<'a> {
     /// Highest commit in an independent single-version macro. MAX forces
     /// inspection for pending rows, repeated keys or unclassified blocks.
     pub single_through: u64,
-    pub directory: &'a OnceLock<Box<directory::Directory>>,
+    pub directory: &'a OnceLock<Arc<directory::Slot>>,
     // A page or its published directory already holds the block lease.
     // Acquire a new one only when resolving an uncached on-disk reference.
-    pub object: Cow<'a, BlockObject>,
+    pub object: Object<'a>,
 }
 
 pub(super) struct Macro<T> {
     single_through: u64,
-    pub directory: OnceLock<Box<directory::Directory>>,
+    pub directory: OnceLock<Arc<directory::Slot>>,
     key: Range<u32>,
     object: T,
 }
@@ -421,7 +439,10 @@ impl Index {
                 Entry {
                     single_through: page[i].single_through,
                     directory: &page[i].directory,
-                    object: Cow::Borrowed(&page[i].object),
+                    object: match page[i].directory.get().and_then(|s| s.get()) {
+                        Some(dir) => Object::Cached(dir),
+                        None => Object::Borrowed(&page[i].object),
+                    },
                 },
             ),
             Self::Paged(tree) => {
@@ -437,9 +458,9 @@ impl Index {
                     Entry {
                         single_through: m.single_through,
                         directory: &m.directory,
-                        object: match m.directory.get() {
-                            Some(dir) => Cow::Borrowed(&dir.reader.object),
-                            None => Cow::Owned(tree.leaves[window.leaf].disk.related(m.object.0, m.object.1)?),
+                        object: match m.directory.get().and_then(|s| s.get()) {
+                            Some(dir) => Object::Cached(dir),
+                            None => Object::Owned(tree.leaves[window.leaf].disk.related(m.object.0, m.object.1)?),
                         },
                     },
                 )

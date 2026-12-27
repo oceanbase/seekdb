@@ -13,6 +13,9 @@
 // limitations under the License.
 
 mod block_file;
+mod index_budget;
+pub use index_budget::IndexCharge;
+pub(crate) use index_budget::IndexVictim;
 pub(crate) mod span_cache;
 pub mod bitmap;
 mod extents;
@@ -32,7 +35,7 @@ pub mod tmp_file;
 
 pub use block_file::{
     thread_block_reads,
-    IndexCharge, BlockConfig, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion,
+    BlockConfig, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion,
     BlockSnapshot, SpaceBudget, UnmarkedBlockFile,
 };
 pub(crate) use block_object::{CheckedSpan, SpanBatch, SpanReader};
