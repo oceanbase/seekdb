@@ -28,6 +28,7 @@ for db in "$source_db" "$target_db"; do
 done
 
 sql -d "$source_db" <<'SQL'
+GRANT CREATE ON SCHEMA public TO pg_write_all_data;
 CREATE SCHEMA biz;
 COMMENT ON SCHEMA biz IS 'application data';
 CREATE DOMAIN biz.positive AS integer CHECK (VALUE > 0);
@@ -57,6 +58,10 @@ pg_dump -w -Fc -f "$work/backup" "$source_db"
 pg_restore -w --exit-on-error -d "$target_db" "$work/backup"
 
 sql -d "$target_db" > "$work/actual" <<'SQL'
+SELECT pg_get_userbyid(nspowner),
+       has_schema_privilege('pg_read_all_data', oid, 'CREATE'),
+       has_schema_privilege('pg_write_all_data', oid, 'CREATE')
+FROM pg_namespace WHERE nspname = 'public';
 SELECT obj_description('biz'::regnamespace, 'pg_namespace');
 SELECT id, state FROM biz.names ORDER BY id;
 SELECT biz.bump(qty), "select" = E'tab\there' FROM biz.task WHERE id = 1;
@@ -71,6 +76,7 @@ INSERT INTO biz.task(ref, qty) VALUES (2, 5) RETURNING id;
 SQL
 
 diff -u - "$work/actual" <<'EXPECTED'
+pg_database_owner|f|t
 application data
 1|pending
 2|pending
