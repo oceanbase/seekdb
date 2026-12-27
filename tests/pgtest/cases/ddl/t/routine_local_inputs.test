@@ -1,0 +1,52 @@
+--disable_query_log
+--delimiter //
+-- A new call can supply different values, including a NULL in a slot that
+-- was populated last time. Read the third argument before the first.
+CREATE FUNCTION local_inputs(a int, b int, c int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE
+  z ALIAS FOR $3;
+  delta int;
+  product int;
+BEGIN
+  delta := coalesce(z, 9) - a;
+  IF b IS NOT NULL THEN product := b * delta; END IF;
+  RETURN coalesce(product, -1) + CASE WHEN delta = 0 THEN 0 ELSE 24 / delta END;
+END $$//
+-- Identical SQL text in two scopes refers to different datum numbers.
+CREATE FUNCTION local_scope(n int, inner_scope boolean) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE x int := n; result int;
+BEGIN
+  IF inner_scope THEN
+    DECLARE x int := -n;
+    BEGIN result := x * 10 + n; END;
+  ELSE
+    result := x * 10 + n;
+  END IF;
+  RETURN result;
+END $$//
+-- Each recursion level must still see its own local after a nested call.
+CREATE FUNCTION local_depth(n int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE x int := n + 1; result int := 0;
+BEGIN
+  IF n > 0 THEN result := local_depth(n-1); END IF;
+  FOR i IN 1..3 LOOP result := result + x * i; END LOOP;
+  RETURN result;
+END $$//
+CREATE FUNCTION local_calls(n int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE total int := 0;
+BEGIN
+  FOR i IN 1..n LOOP
+    total := total + local_inputs(i, nullif(i, 2), nullif(4-i, 0));
+    total := total + local_scope(i, i % 2 = 0);
+    total := total + local_depth(i % 3);
+  END LOOP;
+  RETURN total;
+END $$//
+--delimiter ;
+SELECT i, local_inputs(i, nullif(i, 2), nullif(4-i, 0)) AS inputs,
+       local_scope(i, i % 2 = 0) AS scoped, local_depth(i % 3) AS depth_sum,
+       local_calls(i) AS total
+FROM generate_series(1, 6) AS t(i) ORDER BY i;
+SELECT local_calls(6) AS again, local_calls(2) AS shorter;
+DROP FUNCTION local_calls(int), local_depth(int), local_scope(int, boolean),
+              local_inputs(int, int, int);
