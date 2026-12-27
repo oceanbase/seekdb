@@ -123,7 +123,7 @@ impl FunctionInfo {
 
     // The registry supplies the implementation at compile time. Both
     // ways of invoking a binary function share this strictness check.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn call_binary(
         &self,
         handler: BinaryHandler,

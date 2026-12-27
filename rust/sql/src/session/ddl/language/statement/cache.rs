@@ -316,7 +316,6 @@ impl CapturedProjection {
 }
 
 impl Projection {
-    #[inline(never)]
     pub(in crate::session::ddl::language) fn run(
         &self, args: &[ScalarValue], context: &physical_expr::EvalContext<'_>,
     ) -> Option<Result<ScalarValue, physical_expr::Error>> {

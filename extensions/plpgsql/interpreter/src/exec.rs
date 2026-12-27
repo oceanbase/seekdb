@@ -143,7 +143,6 @@ impl<'p> Frame<'p> {
 
     // A converted non-null value can replace a scalar in place. Keep
     // NULL constraints and image tracking in the ordinary store.
-    #[inline(always)]
     fn store_scalar(&mut self, slot: usize, ty: Oid, value: ScalarValue) -> error::Result<()> {
         if !value.is_null() && self.images.is_none() {
             if let Datum::Scalar(current, old) = &mut self.slots[slot] {
@@ -486,7 +485,7 @@ impl Execution<'_> {
     }
 
     /// IF, WHILE and ASSERT require a true value. NULL never satisfies the test.
-    #[inline(always)]
+    #[inline]
     pub(super) fn evaluate_boolean(
         &mut self,
         expr: &Expression,
@@ -533,7 +532,6 @@ impl Execution<'_> {
         }
     }
 
-    #[inline(always)]
     fn evaluate_unbound(&mut self, expr: &Expression, scope: Scope) -> error::Result<Evaluated> {
         match &expr.variable {
             Some((slot, None)) => Ok(Evaluated {

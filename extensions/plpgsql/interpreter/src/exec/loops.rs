@@ -35,7 +35,6 @@ impl LoopKind {
 }
 
 impl Execution<'_> {
-    #[inline(never)]
     pub(super) fn run_loop(&mut self, spec: &Loop, stmt: &Statement) -> error::Result<Flow> {
         match &spec.kind {
             LoopKind::Cursor(target, open) => self.with_cursor(open, stmt, Some((spec, target))),
@@ -83,7 +82,6 @@ impl Execution<'_> {
         }
     }
 
-    #[inline(always)]
     pub(super) fn iteration(&mut self, spec: &Loop) -> error::Result<ControlFlow<Flow>> {
         Ok(match self.statements(&spec.body)? {
             Flow::Next => ControlFlow::Continue(()),
