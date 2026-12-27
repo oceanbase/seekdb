@@ -52,9 +52,15 @@ struct Build {
     pending: Option<Index>,
 }
 
+// Keep the contended builder latch off the cache lines that readers
+// poll for the lease count and the completed index.
+#[repr(align(64))]
+#[derive(Default)]
+struct SharedBuild(Mutex<Build>);
+
 pub(crate) struct PointReads {
     pub(crate) version: u64,
-    build: Mutex<Build>,
+    build: SharedBuild,
     index: OnceLock<Option<Index>>,
 }
 
@@ -62,7 +68,7 @@ impl PointReads {
     pub(crate) fn new(version: u64) -> Self {
         Self {
             version,
-            build: Mutex::default(),
+            build: SharedBuild::default(),
             index: OnceLock::new(),
         }
     }
@@ -81,7 +87,7 @@ impl PointReads {
         {
             return;
         }
-        let Ok(mut build) = self.build.try_lock() else {
+        let Ok(mut build) = self.build.0.try_lock() else {
             return;
         };
         if self.index.get().is_some() {
