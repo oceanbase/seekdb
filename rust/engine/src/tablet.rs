@@ -458,12 +458,7 @@ impl TabletRead {
     }
 
     fn scan_in_window(&self, range: ScanRange<'_>, window: ScanWindow) -> Result<TabletScan, Error> {
-        self.pin.overlay.observe_range(&range);
-        let live = self
-            .pin.overlay
-            .read_live_changes(&[])
-            .map_err(Error::transaction)?
-            .is_some();
+        let live = self.pin.overlay.begin_scan(&range).map_err(Error::transaction)?;
         Ok(TabletScan {
             read: self.clone(),
             include_values: true,

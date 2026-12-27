@@ -226,6 +226,7 @@ impl Snapshot {
             tablet,
             coverage,
             projection: Vec::new(),
+            live_at_snapshot: Default::default(),
         })
     }
 }

@@ -850,6 +850,7 @@ pub struct PhysicalReadLease {
     tablet: TabletId,
     coverage: Option<crate::TabletPublication>,
     projection: Vec<u32>,
+    live_at_snapshot: OnceLock<bool>,
 }
 
 impl PhysicalReadLease {
@@ -866,9 +867,35 @@ impl PhysicalReadLease {
         }
     }
 
-    /// Physical scans can be satisfied entirely from a persisted base.
-    /// Record the requested bounds before looking for resident changes.
-    pub fn observe_range(&self, range: &ScanRange<'_>) {
+    /// Register the full range even for scans served entirely by the physical base.
+    /// A retired tablet must not fall through to the pinned tables.
+    pub fn begin_scan(&self, range: &ScanRange<'_>) -> Result<bool> {
+        self.observe_range(range);
+        self.is_live()
+    }
+
+    fn is_live(&self) -> Result<bool> {
+        let reader = &self.snapshot.handles.reader;
+        if reader.fenced.load(Ordering::Acquire) {
+            return Err(Error::Fenced);
+        }
+        self.snapshot.validate_view()?;
+        if let Some(&live) = self.live_at_snapshot.get() {
+            return Ok(live);
+        }
+        let state = reader.state.read().unwrap();
+        state.running()?;
+        let version = self.snapshot.version();
+        let live = !state.tablet_retired_at(self.tablet, version);
+        // Future decisions cannot change a published version. The lease
+        // prevents finish_retirement from forgetting an existing retirement.
+        if version <= state.latest_version {
+            let _ = self.live_at_snapshot.set(live);
+        }
+        Ok(live)
+    }
+
+    fn observe_range(&self, range: &ScanRange<'_>) {
         if let Some(serial) = self.snapshot.serial() {
             serial.scan(self.tablet, range);
         }
@@ -1024,6 +1051,14 @@ impl PhysicalReadLease {
 
     /// Presence-only scans preserve version and delta metadata but omit value bytes.
     pub fn project_point_changes(&self, range: ScanRange<'_>, include_values: bool) -> Result<Vec<(Vec<u8>, PointChange)>> {
+        // The lease pins the coverage checked at registration. Still validate
+        // the snapshot and bounds on pull, including after a transaction ends.
+        if self.snapshot.view_for(self.tablet).covered_by(self.coverage) {
+            if self.is_live()? && !empty_range(&range)? {
+                self.observe_range(&range);
+            }
+            return Ok(Vec::new());
+        }
         self.snapshot.handles.reader.with_scan_view(
             &self.snapshot, self.tablet, range, self.coverage,
             |rows, view, range| rows.scan_point_changes(
