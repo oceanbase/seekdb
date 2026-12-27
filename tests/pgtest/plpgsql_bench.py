@@ -36,6 +36,7 @@ LOOPS = {
 # Each function computes v+1 through a different sequence of assignments.
 ROW_FUNCTIONS = {
     "rowlocal": ("int", "DECLARE x int; BEGIN x := v+1; RETURN x; END"),
+    "rowsteps": ("int", "DECLARE x int; y int; BEGIN x := v+1; y := x-1; RETURN y+1; END"),
     "rowwide": ("bigint", "DECLARE x bigint := 1; y bigint; BEGIN y := v+x; RETURN y; END"),
     "rowcast": ("bigint", "BEGIN RETURN v+1; END"),
     "rowif": ("int", "BEGIN IF v>0 THEN RETURN v+1; END IF; RETURN 0; END"),
@@ -50,6 +51,8 @@ NESTED_STEPS = {
     "local": "s := s + {prefix}_rowlocal(i);",
     "double": "s := s + {prefix}_inc(i) + {prefix}_inc(i);",
     "sqlfn": "s := s + {prefix}_sql_inc(i);",
+    "separate": "s := s + {prefix}_inc(i); s := s + {prefix}_inc(i);",
+    "steps": "s := s + {prefix}_rowsteps(i);",
 }
 
 # Keep the six primary cases at the same scale as the executor baseline.
@@ -195,7 +198,7 @@ def measure(run, prefix, case):
     elif kind in NESTED_STEPS:
         sql = f"SELECT {prefix}_{kind}({n});"
         expected = n * (n + 3) // 2
-        if kind == "double":
+        if kind in ("double", "separate"):
             expected *= 2
         elif kind == "assign":
             expected = n + 1 if n else 0
@@ -230,6 +233,8 @@ def fixtures(clients, cases):
     names = {name for name, _ in cases}
     if "local" in names:
         names.add("rowlocal")
+    if "steps" in names:
+        names.add("rowsteps")
     functions = sorted(names & (LOOPS.keys() | ROW_FUNCTIONS.keys() | NESTED_STEPS.keys()))
     with ExitStack() as stack:
         for run in clients.values():
@@ -293,7 +298,13 @@ def hot_cases(args, parser):
     if args.profile == "core":
         return [("sum", 0), *CORE_CASES]
     if args.profile == "nested":
-        return [(kind, size) for kind in ("row", *NESTED_STEPS) for size in (0, 1, 10, 100, 1000)]
+        kinds = ("row", "plain", "nested", "assign", "local", "double", "sqlfn")
+        return [(kind, size) for kind in kinds for size in (0, 1, 10, 100, 1000)]
+    if args.profile == "frames":
+        # Compare two calls in one expression with two distinct statements.
+        # The row cases run the same inner functions without a PL loop.
+        kinds = ("plain", "nested", "local", "steps", "double", "separate", "row", "rowlocal")
+        return [(kind, size) for kind in kinds for size in (1000, 10000, 30000)]
     if args.profile == "scale":
         # Run complete statements at several sizes. Zero rows do not
         # invoke the scalar function, so include one row separately.
@@ -328,8 +339,8 @@ if __name__ == "__main__":
     parser.add_argument("services", nargs="+")
     parser.add_argument("--rounds", type=int, default=11)
     parser.add_argument("--seed", type=int, default=703)
-    parser.add_argument("--profile", choices=("core", "first", "scale", "nested"),
-                        help="compare hot execution, first and second use, input sizes, or nested function calls")
+    parser.add_argument("--profile", choices=("core", "first", "scale", "nested", "frames"),
+                        help="compare hot execution, first use, scaling, nested calls, or execution frames")
     parser.add_argument("--loops", type=int, nargs="+")
     parser.add_argument("--controls", action="store_true", help="include copy, row calls and plain SQL")
     parser.add_argument("--executor", action="store_true", help="include common SQL and PL cases, table reads and recovery")
