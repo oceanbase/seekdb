@@ -134,3 +134,91 @@ RSS saving after those writes was only 0.73 MiB. Paired wall time changes
 ranged from −1.18 to +4.38 ms, so the latency effect remains inconclusive.
 The idle interval was known in advance. This test does not measure idle
 detection, connection scheduling or tail latency under mixed traffic.
+
+## Which transaction object keeps a slab occupied?
+
+The [transaction directory](../../../rust/transaction/src/txn/directory.rs)
+and resident rows share a [visibility record](../../../rust/transaction/src/txn.rs)
+for each transaction. A follow-up at `1b6885affc` held one extra strong
+reference to each decided writer's `TxVisibility` across the outcome sweep.
+After the sweep, the probe verified that it was the sole owner of every
+record. It then released those references. Both samples followed a
+coordinator cache flush and a forced purge. Writers were parked with their
+caches cleared. These steps isolate the lifetime effect.
+
+With 128 writers committing 1,024 rows each over eight rounds, releasing
+the references freed exactly 1,024 regions of 80 bytes each in all six
+processes. That size class released a median 9.00 MiB of slab capacity
+(8.71–9.45). Process RSS fell by 8.98 MiB (8.70–9.45), including the
+probe's small reference vector. With 32 rows per transaction over 16
+rounds, releasing 2,048 records freed no slabs in that class at the
+median. The amount of surrounding allocation activity matters.
+
+Two isolated layouts preserved independent reference counts and the same
+reclamation rules.
+
+* Inline undo kept the lazy undo lock and map header inside the visibility
+  record. This removed one allocation on first rollback but grew the
+  record from 64 to 96 bytes and its allocation from 80 to 112 bytes.
+* Page allocation created individual visibility records when reserving
+  a page of 1,024 IDs. Each transaction took ownership of one record from
+  its slot. This moved allocations away from individual row writes but
+  required synchronized handoff and allocated records for unused IDs and
+  IDs consumed by catalog objects.
+
+Median active jemalloc pages in MiB across six fresh processes per cell
+show how long the difference lasted. The sweep had finished in both cases.
+
+| Rows per transaction | Layout | References held | References released |
+| ---: | --- | ---: | ---: |
+| 1,024 | Current | 33.55 | 24.44 |
+| 1,024 | Inline undo | 24.31 | 23.94 |
+| 1,024 | Page allocation | 23.70 | 23.63 |
+| 32 | Current | 20.81 | 20.79 |
+| 32 | Inline undo | 20.74 | 20.72 |
+| 32 | Page allocation | 21.13 | 20.98 |
+
+## Does a different layout help with regular checkpoints?
+
+The next tests used the normal allocator build without diagnostic
+references or forced purges. The 128 writers completed four rounds of
+1,024 rows per transaction or 15 rounds of 32 rows per transaction,
+checkpointing after each round. They paused for three seconds or one
+second respectively, then resumed for one final round. The table reports
+median process RSS in MiB across six runs per case in rotating order.
+Commit measurements take the median of the pre-pause rounds in each run.
+
+| Layout | 1,024 rows, committed | 1,024 rows, idle | 32 rows, committed | 32 rows, idle |
+| --- | ---: | ---: | ---: | ---: |
+| Current | 125.60 | 58.96 | 53.01 | 50.67 |
+| Inline undo | 124.88 | 56.59 | 53.30 | 51.52 |
+| Page allocation | 124.67 | 57.32 | 53.49 | 51.71 |
+
+For large transactions, page allocation reduced median write and commit
+time from 48.56 to 45.94 ms. The following checkpoint took 382.88 and
+384.83 ms respectively. With 32 rows the median write times were 6.38 and
+6.40 ms. The large-transaction result does not generalize across batch sizes.
+
+A separate run of 65,536 single-row transactions per process kept the
+same 128 writers, with one checkpoint after the timed commits. Both
+alternatives increased committed RSS in all six pairs. Throughput ranges
+overlapped. Each figure is the median and range of six processes.
+
+| Layout | Committed RSS, MiB | Transactions/s |
+| --- | ---: | ---: |
+| Current | 76.74 (76.55–77.13) | 107,248 (105,288–107,880) |
+| Inline undo | 78.35 (78.21–78.54) | 107,628 (106,405–108,810) |
+| Page allocation | 77.62 (77.55–78.09) | 106,994 (104,903–107,481) |
+
+With 16,384 transactions that each wrote a row, overwrote it after a
+savepoint and rolled back to that savepoint, inline undo reduced median
+committed RSS from 57.53 to 56.84 MiB. Page allocation raised it to
+60.26 MiB. The final scan verified the value from before the overwrite
+for every key. A control that omitted rollback failed this check.
+
+Keep the existing visibility layout. Moving the record to another size
+class or allocating it earlier reduced fragmentation under a deliberately
+retained backlog. Neither change consistently lowered memory across the
+tested workloads. The engine already reclaims eligible outcomes in
+bounded batches. These results do not justify extra synchronization,
+a larger record for every transaction or more frequent checkpoints.
