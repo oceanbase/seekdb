@@ -36,6 +36,23 @@ BEGIN
   END LOOP;
   RETURN total;
 END $$//
+CREATE FUNCTION arg_convert(n int) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE
+  wide bigint;
+  narrow smallint;
+  total bigint := 0;
+BEGIN
+  FOR i IN 1..n LOOP
+    wide := arg_pick(i, NULL, 10000 * i);
+    BEGIN
+      narrow := arg_pick(i, NULL, 10000 * i);
+      total := total + narrow;
+    EXCEPTION WHEN SQLSTATE '22003' THEN
+      total := total + wide * 2;
+    END;
+  END LOOP;
+  RETURN total;
+END $$//
 --delimiter ;
 -- Exercise one definition from different call sites and recursion depths.
 SELECT i, arg_pick(i, i, 1) AS direct, arg_chain(i) AS nested,
@@ -43,5 +60,8 @@ SELECT i, arg_pick(i, i, 1) AS direct, arg_chain(i) AS nested,
   FROM generate_series(1, 4) AS t(i) ORDER BY i;
 -- A later error must retain both locations and leave the next call usable.
 SELECT arg_recover() AS recovered, arg_div(5) AS after_error;
+-- The same input type has two targets. A failed cast must not poison the next call.
+SELECT arg_convert(4) AS overflow_handled, arg_convert(1) AS after_overflow;
+DROP FUNCTION arg_convert(int);
 DROP FUNCTION arg_recover(), arg_div(int);
 DROP FUNCTION arg_recurse(int), arg_chain(int), arg_pick(int, int, int);
