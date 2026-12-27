@@ -1,0 +1,47 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION arg_pick(a int, b int, c int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN CASE WHEN $2 IS NULL THEN c ELSE $2 * 10 - a END;
+END $$//
+CREATE FUNCTION arg_chain(n int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE total int := 0;
+BEGIN
+  FOR i IN 1..n LOOP
+    total := total + arg_pick(i, nullif(i, 2), -i) + arg_pick(-i, i+1, 0);
+  END LOOP;
+  RETURN total;
+END $$//
+CREATE FUNCTION arg_recurse(n int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  IF n = 0 THEN RETURN 0; END IF;
+  RETURN arg_pick(n, n+1, 0) + arg_recurse(n-1) + arg_pick(-n, NULL, n);
+END $$//
+CREATE FUNCTION arg_div(n int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN 24 / (n - 3);
+END $$//
+CREATE FUNCTION arg_recover() RETURNS int LANGUAGE plpgsql AS $$
+DECLARE total int := 0; ctx text;
+BEGIN
+  FOR i IN 1..6 LOOP
+    BEGIN
+      total := total + arg_div(i);
+    EXCEPTION WHEN division_by_zero THEN
+      GET STACKED DIAGNOSTICS ctx = PG_EXCEPTION_CONTEXT;
+      IF ctx LIKE '%arg_div%at RETURN%arg_recover%at assignment%' THEN
+        total := total + 100;
+      END IF;
+    END;
+  END LOOP;
+  RETURN total;
+END $$//
+--delimiter ;
+-- Exercise one definition from different call sites and recursion depths.
+SELECT i, arg_pick(i, i, 1) AS direct, arg_chain(i) AS nested,
+       arg_recurse(i) AS recursive_call
+  FROM generate_series(1, 4) AS t(i) ORDER BY i;
+-- A later error must retain both locations and leave the next call usable.
+SELECT arg_recover() AS recovered, arg_div(5) AS after_error;
+DROP FUNCTION arg_recover(), arg_div(int);
+DROP FUNCTION arg_recurse(int), arg_chain(int), arg_pick(int, int, int);
