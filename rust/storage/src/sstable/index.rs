@@ -683,3 +683,69 @@ impl Sstable {
         Ok(())
     }
 }
+
+#[test]
+fn a_busy_table_can_cache_its_index_after_other_tables_fill_the_file_budget() {
+    use crate::io::{thread_block_reads, BlockConfig, FileSize};
+    use storage_row::{FrozenRowVersion, FrozenTabletData};
+
+    let path = std::env::temp_dir().join(format!("index-pages-{}", std::process::id()));
+    let file = UnmarkedBlockFile::open(
+        &path,
+        BlockConfig {
+            block_size: 65536,
+            initial_size: FileSize::Bytes(16 << 20),
+            direct_io: false,
+            punch_holes: false,
+        },
+        SpaceBudget::default(),
+        file_io::DirectoryDurability::Required,
+        &mut Default::default(),
+    )
+    .unwrap()
+    .finish_marking()
+    .unwrap();
+    let tables: Vec<_> = (1..=4)
+        .map(|id| {
+            let writer = Writer::new(
+                &file,
+                TabletId(id),
+                8192,
+                GrowthPolicy { max_bytes: 16 << 20, next_bytes: 0 },
+                SpaceBudget::default(),
+            )
+            .unwrap();
+            let mut rows = RowWriter::new(writer, 4096).unwrap();
+            let mut seed = id;
+            for i in 1..=128 {
+                let mut key = [i; 1024];
+                for byte in &mut key[1..] {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    *byte = seed as u8;
+                }
+                rows.append_version(
+                    &key,
+                    FrozenRowVersion::Committed { version: 1 },
+                    &FrozenTabletData::Value(Arc::from([i; 128])),
+                )
+                .unwrap();
+            }
+            rows.finish().unwrap().unwrap()
+        })
+        .collect();
+    // Leave space for the current index page, but not all four.
+    let limit = directory::INDEX_BUDGET;
+    let pressure = tables[0].root.charge_index(limit - 24 * 1024, limit).unwrap();
+    for table in tables.iter().chain(&tables[..1]) {
+        let before = thread_block_reads();
+        assert_eq!(table.lower_bound(b"").unwrap(), Some(0));
+        let reads = thread_block_reads();
+        assert!(reads > before);
+        assert_eq!(table.lower_bound(b"").unwrap(), Some(0));
+        assert_eq!(thread_block_reads(), reads);
+    }
+    drop((pressure, tables, file));
+    std::fs::remove_file(path).unwrap();
+}
