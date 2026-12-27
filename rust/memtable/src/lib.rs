@@ -398,6 +398,10 @@ impl<C> Tablet<C> {
         let part = self.active.for_key(key);
         let mut rows = part.try_write().ok_or_else(|| part.clone())?;
         let (chain, inserted) = rows.insert_or_get(owned, || candidate);
+        // The caller still holds shared transaction state, so the generation
+        // cannot drain or rotate while we pin it. Release the partition before
+        // touching counters shared by every partition.
+        drop(rows);
         Ok((chain, inserted, self.pin_writer()))
     }
 
