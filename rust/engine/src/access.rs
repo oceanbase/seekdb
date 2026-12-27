@@ -355,11 +355,11 @@ impl storage_row::StatementWrite for StatementWrites<'_> {
             // transactions whose locks we waited for, even at repeatable read.
             let snapshot = self.storage.catalog_snapshot(self.tx)?;
             let read = self.storage.read(tablet, &snapshot, None)?;
-            for row in read.scan(ScanRange {
+            for key in read.scan_keys(ScanRange {
                 lower: std::ops::Bound::Unbounded, upper: std::ops::Bound::Unbounded,
                 reverse: false, limit: usize::MAX,
             })? {
-                if conflict(&row?.0)? {
+                if conflict(&key?)? {
                     return Ok(true);
                 }
             }
@@ -860,6 +860,12 @@ impl Iterator for ScannedRows {
             let (key, row) = row?;
             Ok((key, row.value))
         })
+    }
+}
+
+impl storage_row::RowScan for ScannedRows {
+    fn next_with<T>(&mut self, mut visit: impl FnMut(&[u8], &[u8]) -> T) -> error::Result<Option<T>> {
+        Ok(self.0.next_with(|key, _, value| visit(key, value))?)
     }
 }
 
