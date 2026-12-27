@@ -149,6 +149,33 @@ fn pinned_decisions_are_stable_at_an_applied_boundary() {
 }
 
 #[test]
+fn covered_point_batches_still_validate_a_reused_lease_after_fencing() {
+    let (_dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let tablet = TabletId(20);
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &tx, tablet, &[Mutation::put(b"k", b"base")]).unwrap();
+    engine.commit(&tx).unwrap();
+    let position = wal.applied_tail().unwrap();
+    let root = TabletPublication {
+        tablet,
+        from_exclusive: 0,
+        through: position.prev_scn,
+        replay_lsn: position.curr_lsn,
+    };
+    let snapshot = engine.snapshot(None).unwrap();
+    let lease = snapshot.pin_physical(tablet, Some(root)).unwrap();
+    let keys: &[&[u8]] = &[b"k", b"gap", b"k"];
+    for _ in 0..2 {
+        let changes = lease.read_live_changes(keys).unwrap().unwrap();
+        assert_eq!(changes.len(), keys.len());
+        assert!(changes.iter().all(Option::is_none));
+    }
+    engine.retire();
+    assert!(matches!(lease.read_live_changes(keys), Err(Error::Fenced)));
+}
+
+#[test]
 fn eviction_skips_only_fully_superseded_roots_and_reads_still_require_coverage() {
     let (_dir, wal) = new_wal();
     let engine = recover(wal.clone());

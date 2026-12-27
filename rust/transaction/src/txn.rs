@@ -948,18 +948,30 @@ impl PhysicalReadLease {
     /// Return no batch if the tablet was retired at the pinned snapshot.
     /// Physical readers must not fall through to an older root in that case.
     pub fn read_live_changes(&self, keys: &[&[u8]]) -> Result<Option<Vec<Option<PointChange>>>> {
-        let reader = &self.snapshot.handles.reader;
-        let state = reader.state.read().unwrap();
-        reader.validate_snapshot(&state, &self.snapshot)?;
-        if state.tablet_retired_at(self.tablet, self.snapshot.version()) {
-            return Ok(None);
-        }
-        // pin_physical checked coverage while registering this lease.
-        // Reclamation cannot advance past its root until the lease drops.
+        let view = self.snapshot.view_for(self.tablet);
+        // A pinned publication covering the whole read view leaves no
+        // resident changes to project. As for scans, validate the lease on
+        // every call and only cache retirement at a published version.
+        let state = if view.covered_by(self.coverage) {
+            if !self.is_live()? {
+                return Ok(None);
+            }
+            None
+        } else {
+            let reader = &self.snapshot.handles.reader;
+            let state = reader.state.read().unwrap();
+            reader.validate_snapshot(&state, &self.snapshot)?;
+            if state.tablet_retired_at(self.tablet, view.version) {
+                return Ok(None);
+            }
+            Some(state)
+        };
         if let Some(serial) = self.snapshot.serial() {
             serial.points(self.tablet, keys);
         }
-        let view = self.snapshot.view_for(self.tablet);
+        let Some(state) = state else {
+            return Ok(Some((0..keys.len()).map(|_| None).collect()));
+        };
         state.rows.point_changes(self.tablet, view, keys, self.coverage, &self.projection).map(Some)
     }
 
