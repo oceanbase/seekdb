@@ -36,6 +36,7 @@ pub struct MemTable<C> {
     drains: AtomicUsize,
     changed: Condvar,
     wait: Mutex<()>,
+    retries: [Mutex<()>; 4],
 }
 
 /// Only a borrow of the tablet's current generation can reserve new keys.
@@ -126,10 +127,19 @@ impl<C> MemTable<C> {
         self.changed.notify_all();
     }
 
-    pub fn wait_for_admission(&self) {
+    /// Called after releasing transaction state. Bound the number of
+    /// waiters spinning on the index latch. Independent queues let the
+    /// next writer make progress while another waiter is descheduled.
+    pub fn wait_for_admission(&self, writer: u64) {
         if !self.draining() {
-            drop(self.rows.write().unwrap());
-            return;
+            let queue = &self.retries[writer as usize % self.retries.len()];
+            let _turn = queue.lock().unwrap();
+            // A drain may have started while we were queued. The caller
+            // always revalidates the active generation and write admission.
+            if !self.draining() {
+                drop(self.rows.write().unwrap());
+                return;
+            }
         }
         drop(
             self.changed
