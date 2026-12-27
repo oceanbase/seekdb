@@ -15,7 +15,7 @@ This directory vendors the upstream PostgreSQL 19 (`REL_19_STABLE`) regression, 
   - `full_regress.schedule`: Full upstream `parallel_schedule`.
   - `unsupported.yaml`: Known cases requiring PostgreSQL `LANGUAGE C` / `regress.so` extensions, used for XPASS reporting.
 - `run.py` / `run.sh`: Runner supporting both external endpoints (`--database`) and self-started `seekdb` instances (`--seekdb --run-dir`), producing `summary.json`, `pg_regress.log`, and `regression.diffs`.
-- `build_pg19_client.sh`: Builds a minimal PostgreSQL 19 client toolchain (`psql`, `pg_regress`, `pg_isolation_regress`, `isolationtester`, `libpq`) from a local PostgreSQL git checkout.
+- `build_pg19_client.sh`: Builds a PostgreSQL 19 client toolchain (`psql`, `pg_dump`, `pg_restore`, `pg_regress`, `pg_isolation_regress`, `isolationtester`, `libpq`) from a local PostgreSQL git checkout.
 - `sync_from_pg.py`: Re-syncs `upstream/`, `schedules/full_regress.schedule`, and `UPSTREAM_VERSION` from a local PostgreSQL git checkout.
 - `UPSTREAM_VERSION`: Records the exact upstream PostgreSQL commit SHA, license, and file counts.
 
