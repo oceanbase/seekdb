@@ -396,26 +396,26 @@ impl TabletRead {
     }
 
     fn materialize_change(&self, key: &[u8], change: PointChange) -> Result<Option<VisibleRow>, Error> {
-        let value = if change.is_delta {
-            let base = self.physical_delta_base(key, &change, true)?
-                .and_then(visible_row)
-                .ok_or(Error::transaction(
-                    transaction::Error::PhysicalMergeRequired,
-                ))?;
-            Some(Arc::from(
-                transaction::apply_column_delta(
-                    &base.value,
-                    change.value.as_deref().ok_or(Error::InvalidExport)?,
-                )
-                .map_err(Error::transaction)?,
-            ))
-        } else {
-            change.value.map(Arc::from)
-        };
-        Ok(value.map(|value| VisibleRow {
-            version: change.version,
-            value,
+        let version = change.version;
+        Ok(self.change_bytes(key, change)?.map(|value| VisibleRow {
+            version,
+            value: Arc::from(value),
         }))
+    }
+
+    fn change_bytes(&self, key: &[u8], change: PointChange) -> Result<Option<Vec<u8>>, Error> {
+        if !change.is_delta {
+            return Ok(change.value);
+        }
+        let base = self.physical_delta_base(key, &change, true)?
+            .and_then(visible_row)
+            .ok_or(Error::transaction(transaction::Error::PhysicalMergeRequired))?;
+        transaction::apply_column_delta(
+            &base.value,
+            change.value.as_deref().ok_or(Error::InvalidExport)?,
+        )
+        .map(Some)
+        .map_err(Error::transaction)
     }
 
     /// Merge the pinned tablet's committed keys and paged MVCC changes.
@@ -456,18 +456,20 @@ impl TabletRead {
             read: self.clone(),
             include_values: true,
             window,
-            disk: None,
+            disk: if window.through <= window.after || self.physical.tables.is_empty() {
+                ScanDisk::Done
+            } else {
+                ScanDisk::Unopened
+            },
             lower: range.lower.map(<[u8]>::to_vec),
             upper: range.upper.map(<[u8]>::to_vec),
             reverse: range.reverse,
             limit: range.limit,
-            disk_row: None,
             // The committed merge drops duplicate heads before yielding a
             // winner. There can be no later sibling if each input is unique.
             single_version: self.physical.tables.iter().all(|table| {
                 table.is_single_version() && !table.needs_sequence_merge()
             }),
-            disk_done: window.through <= window.after,
             overlay_done: window.base_only,
             done: !live,
             overlay: Vec::new().into_iter().peekable(),
@@ -658,24 +660,93 @@ pub struct TabletScan {
     include_values: bool,
     read: TabletRead,
     window: ScanWindow,
-    disk: Option<std::iter::Peekable<disk_rows::Rows>>,
+    disk: ScanDisk,
     lower: Bound<Vec<u8>>,
     upper: Bound<Vec<u8>>,
     reverse: bool,
     limit: usize,
-    disk_row: Option<PhysicalRow>,
     single_version: bool,
-    disk_done: bool,
     overlay_done: bool,
     done: bool,
-    overlay: std::iter::Peekable<std::vec::IntoIter<(Vec<u8>, PointChange)>>,
+    overlay: OverlayPage,
     resume: Option<Vec<u8>>,
     returned: usize,
 }
 
-enum ScanCandidate {
-    Disk(PhysicalRow),
+type OverlayPage = std::iter::Peekable<std::vec::IntoIter<(Vec<u8>, PointChange)>>;
+
+enum ScanDisk {
+    Unopened,
+    // The merged head stays in its microblock until it wins against memory.
+    Batches(disk_rows::CommittedRows),
+    // Resolving several versions of a key can advance past its original block.
+    Versions {
+        rows: std::iter::Peekable<disk_rows::Rows>,
+        head: Option<PhysicalRow>,
+    },
+    Done,
+}
+
+enum ScanCandidate<'a> {
+    Batch(storage::sstable::RowBatch<'a>),
+    Resolved(PhysicalRow),
     Memory(Vec<u8>, PointChange),
+}
+
+impl ScanCandidate<'_> {
+    fn into_row(self, read: &TabletRead) -> Result<Option<(Vec<u8>, VisibleRow)>, Error> {
+        match self {
+            Self::Batch(mut batch) => Ok(visible_entry(batch.next().unwrap().map_err(Error::sstable)?)),
+            Self::Resolved(row) => Ok(visible_entry(row)),
+            Self::Memory(key, change) => Ok(read.materialize_change(&key, change)?.map(|row| (key, row))),
+        }
+    }
+}
+
+impl ScanDisk {
+    fn next_candidate(
+        &mut self,
+        overlay: &mut OverlayPage,
+        reverse: bool,
+        window: ScanWindow,
+    ) -> Result<Option<ScanCandidate<'_>>, Error> {
+        // Equal keys consume both inputs. Memory wins ties and own writes.
+        let mut merge_order = |key: &[u8], version: u64| {
+            let Some((memory, change)) = overlay.peek() else { return Ordering::Less };
+            let order = key.cmp(memory);
+            if order.is_eq() && matches!(change.version, VisibleVersion::Committed { version: v } if version > v) {
+                overlay.next();
+                return Ordering::Less;
+            }
+            if reverse { order.reverse() } else { order }
+        };
+        match self {
+            Self::Batches(rows) => {
+                if let Some((mut batch, version)) = rows.next_batch()? {
+                    match merge_order(batch.head().unwrap().0, version) {
+                        Ordering::Less => return Ok(Some(ScanCandidate::Batch(batch))),
+                        Ordering::Equal => batch.discard(),
+                        Ordering::Greater => {}
+                    }
+                }
+            }
+            Self::Versions { rows, head } => {
+                if head.is_none() {
+                    *head = latest_visible(rows, window)?;
+                }
+                if let Some(row) = head {
+                    match merge_order(&row.key, row.version) {
+                        Ordering::Less => return Ok(head.take().map(ScanCandidate::Resolved)),
+                        Ordering::Equal => *head = None,
+                        Ordering::Greater => {}
+                    }
+                }
+            }
+            Self::Done => {}
+            Self::Unopened => unreachable!(),
+        }
+        Ok(overlay.next().map(|(key, change)| ScanCandidate::Memory(key, change)))
+    }
 }
 
 impl TabletScan {
@@ -697,51 +768,47 @@ impl TabletScan {
         mut visit: impl FnMut(&[u8], VisibleVersion, &[u8]) -> Result<(), E>,
     ) -> Result<(), E> {
         if self.done || self.returned == self.limit { return Ok(()); }
-        // With no overlay or version lookahead, every winning batch head
-        // can be consumed before its cursor advances to the next block.
-        if self.single_version && self.disk.is_none() && !self.disk_done {
+        // An uninterrupted batch can be drained without merging each row again.
+        self.open_disk();
+        if matches!(self.disk, ScanDisk::Batches(_)) {
             self.load_overlay()?;
             if self.overlay.peek().is_none() {
-                if let disk_rows::Rows::Committed(mut rows) = self.disk_rows() {
-                    return rows.visit(self.limit, &mut visit);
+                if let ScanDisk::Batches(rows) = &mut self.disk {
+                    return rows.visit(self.limit - self.returned, &mut visit);
                 }
             }
         }
-        for item in self {
-            let (key, row) = item?;
-            visit(&key, row.version, &row.value)?;
+        while let Some(result) = self.next_with(&mut visit)? {
+            result?;
         }
         Ok(())
     }
 
-    fn advance_disk(&mut self) -> Result<(), Error> {
-        if self.disk_done || self.disk_row.is_some() {
-            return Ok(());
-        }
-        if self.disk.is_none() {
-            self.disk = Some(self.disk_rows().peekable());
-        }
-        let disk = self.disk.as_mut().unwrap();
-        while let Some(row) = disk.next().transpose()? {
-            if !self.window.contains(row.version) {
-                continue;
+    /// Consume at most one visible row. The callback cannot retain the slices.
+    /// Calls may alternate with Iterator::next on the same snapshot and limit.
+    pub fn next_with<T>(
+        &mut self,
+        mut visit: impl FnMut(&[u8], VisibleVersion, &[u8]) -> T,
+    ) -> Result<Option<T>, Error> {
+        self.pull(|candidate, read| match candidate {
+            ScanCandidate::Batch(mut batch) => batch.next_with(|key, version, value| {
+                value.map(|bytes| visit(key, VisibleVersion::Committed { version }, bytes))
+            }).unwrap().map_err(Error::sstable),
+            ScanCandidate::Resolved(row) => Ok(visible_entry(row)
+                .map(|(key, row)| visit(&key, row.version, &row.value))),
+            ScanCandidate::Memory(key, change) => {
+                let version = change.version;
+                Ok(read.change_bytes(&key, change)?.map(|bytes| visit(&key, version, &bytes)))
             }
-            // Select the latest eligible version of this key in either
-            // traversal direction before merging it with the memtable.
-            let mut latest = row;
-            while !self.single_version && disk.peek().is_some_and(|next| {
-                next.as_ref().is_ok_and(|next| next.key == latest.key)
-            }) {
-                let row = disk.next().unwrap()?;
-                if row.version > latest.version && self.window.contains(row.version) {
-                    latest = row;
-                }
-            }
-            self.disk_row = Some(latest);
-            return Ok(());
-        }
-        self.disk_done = true;
-        Ok(())
+        })
+    }
+
+    fn open_disk(&mut self) {
+        if !matches!(self.disk, ScanDisk::Unopened) { return; }
+        self.disk = match self.disk_rows() {
+            disk_rows::Rows::Committed(rows) if self.single_version => ScanDisk::Batches(rows),
+            rows => ScanDisk::Versions { rows: rows.peekable(), head: None },
+        };
     }
 
     fn load_overlay(&mut self) -> Result<(), Error> {
@@ -773,99 +840,63 @@ impl TabletScan {
         Ok(())
     }
 
-    fn next_change(&mut self) -> Result<Option<ScanCandidate>, Error> {
-        if self.done {
-            return Ok(None);
-        }
+    fn pull<T>(
+        &mut self,
+        mut consume: impl FnMut(ScanCandidate<'_>, &TabletRead) -> Result<Option<T>, Error>,
+    ) -> Result<Option<T>, Error> {
+        if self.done || self.returned == self.limit { return Ok(None); }
+        // Any early error terminates this cursor. Only a delivered row reopens it.
+        self.done = true;
+        self.open_disk();
         loop {
-            self.advance_disk()?;
             self.load_overlay()?;
-            let order = match (self.disk_row.as_ref(), self.overlay.peek()) {
-                (Some(disk), Some((memory, _))) => {
-                    let order = disk.key.cmp(memory);
-                    if self.reverse {
-                        order.reverse()
-                    } else {
-                        order
-                    }
-                }
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (None, None) => {
-                    self.done = true;
-                    return Ok(None);
-                }
+            let Some(candidate) = self.disk.next_candidate(&mut self.overlay, self.reverse, self.window)? else {
+                return Ok(None);
             };
-            if order == Ordering::Less {
-                return Ok(self.disk_row.take().map(ScanCandidate::Disk));
-            }
-            let (key, change) = self.overlay.next().unwrap();
-            if order == Ordering::Equal {
-                // advance_disk resolved pending writes against this snapshot.
-                // Keep the overlay for ties and the reader's own writes.
-                let disk = self.disk_row.take().unwrap();
-                if matches!(change.version, VisibleVersion::Committed { version } if disk.version > version) {
-                    return Ok(Some(ScanCandidate::Disk(disk)));
+            if let ScanCandidate::Memory(_, change) = &candidate {
+                if matches!(change.version, VisibleVersion::Committed { version } if version <= self.window.after) {
+                    continue;
                 }
             }
-            if matches!(change.version, VisibleVersion::Committed { version } if version <= self.window.after) {
-                continue;
+            if let Some(value) = consume(candidate, &self.read)? {
+                self.returned += 1;
+                self.done = false;
+                return Ok(Some(value));
             }
-            return Ok(Some(ScanCandidate::Memory(key, change)));
         }
     }
 
     fn next_key(&mut self) -> Option<Result<Vec<u8>, Error>> {
-        if self.done {
-            return None;
-        }
-        let result = self.advance_key().transpose();
-        self.done = !matches!(result, Some(Ok(_)));
-        result
+        self.pull(|candidate, read| match candidate {
+            ScanCandidate::Memory(key, change) => Ok(read.resolve_presence(&key, &change)?.then_some(key)),
+            disk => Ok(disk.into_row(read)?.map(|(key, _)| key)),
+        }).transpose()
     }
+}
 
-    fn advance_key(&mut self) -> Result<Option<Vec<u8>>, Error> {
-        while self.returned < self.limit {
-            let key = match self.next_change()? {
-                Some(ScanCandidate::Disk(row)) if matches!(row.data, FrozenTabletData::Value(_)) => row.key,
-                Some(ScanCandidate::Memory(key, change)) if self.read.resolve_presence(&key, &change)? => key,
-                Some(_) => continue,
-                None => return Ok(None),
-            };
-            self.returned += 1;
-            return Ok(Some(key));
-        }
-        Ok(None)
-    }
-
-    fn next_row(&mut self) -> Result<Option<(Vec<u8>, VisibleRow)>, Error> {
-        while self.returned < self.limit {
-            let row = match self.next_change()? {
-                Some(ScanCandidate::Disk(row)) => visible_entry(row),
-                Some(ScanCandidate::Memory(key, change)) => {
-                    self.read.materialize_change(&key, change)?.map(|row| (key, row))
-                }
-                None => return Ok(None),
-            };
-            if row.is_some() {
-                self.returned += 1;
-                return Ok(row);
+fn latest_visible(
+    rows: &mut std::iter::Peekable<disk_rows::Rows>,
+    window: ScanWindow,
+) -> Result<Option<PhysicalRow>, Error> {
+    while let Some(row) = rows.next().transpose()? {
+        if !window.contains(row.version) { continue; }
+        let mut latest = row;
+        while rows.peek().is_some_and(|next| next.as_ref().is_ok_and(|next| next.key == latest.key)) {
+            let row = rows.next().unwrap()?;
+            if row.version > latest.version && window.contains(row.version) {
+                latest = row;
             }
         }
-        Ok(None)
+        return Ok(Some(latest));
     }
+    Ok(None)
 }
 
 impl Iterator for TabletScan {
     type Item = Result<(Vec<u8>, VisibleRow), Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.done {
-            return None;
-        }
-        let result = self.next_row().transpose();
-        self.done = !matches!(result, Some(Ok(_)));
-        result
+        self.pull(|candidate, read| candidate.into_row(read)).transpose()
     }
 }
 

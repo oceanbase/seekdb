@@ -663,6 +663,70 @@ fn bounded_reads_preserve_snapshot_versions_and_range_edges_after_reopen() {
 }
 
 #[test]
+fn scan_interleaves_memory_pages_with_disk_rows_and_keeps_saved_rows() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let keys: Vec<_> = (0u32..600).map(u32::to_be_bytes).collect();
+    let tx = begin(&db);
+    for i in (0..600).step_by(2) {
+        db.write(&tx, id, Mutation::put(&keys[i], b"base")).unwrap();
+    }
+    let base = db.commit(&tx).unwrap();
+    flush(&db, id);
+    let tx = begin(&db);
+    for (i, key) in keys.iter().enumerate() {
+        if i % 10 == 0 {
+            db.write(&tx, id, Mutation::delete_row(key, Some(key), b"base")).unwrap();
+        } else if i % 2 != 0 || i % 6 == 0 {
+            db.write(&tx, id, Mutation::put(key, b"recent")).unwrap();
+        }
+    }
+    let recent = db.commit(&tx).unwrap();
+    let view = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    for reverse in [false, true] {
+        let mut order: Vec<_> = (12..571).filter(|i| i % 10 != 0).collect();
+        if reverse { order.reverse(); }
+        let mut scan = view.scan(ScanRange {
+            lower: Bound::Included(&keys[12]),
+            upper: Bound::Excluded(&keys[571]),
+            reverse,
+            limit: 461,
+        }).unwrap();
+        let check = |pos: usize, key: &[u8], version, value: &[u8]| {
+            let i = order[pos];
+            let (v, bytes) = if i % 2 == 0 && i % 6 != 0 {
+                (base, b"base".as_slice())
+            } else {
+                (recent, b"recent".as_slice())
+            };
+            assert_eq!(key, keys[i]);
+            assert_eq!(version, transaction::VisibleVersion::Committed { version: v });
+            assert_eq!(value, bytes);
+        };
+        let saved = scan.next().unwrap().unwrap();
+        for pos in 1..130 {
+            assert_eq!(scan.next_with(|key, version, value| {
+                check(pos, key, version, value);
+                pos
+            }).unwrap(), Some(pos));
+        }
+        let (key, value) = scan.next().unwrap().unwrap();
+        assert_eq!(key, keys[order[130]]);
+        assert!(!value.value.is_empty());
+        let mut seen = 131;
+        scan.try_for_each_row(|key, version, value| {
+            check(seen, key, version, value);
+            seen += 1;
+            Ok::<_, engine::TabletError>(())
+        }).unwrap();
+        assert_eq!(seen, 461);
+        assert_eq!(saved.0, keys[order[0]]);
+        assert_eq!(&*saved.1.value, b"recent");
+    }
+}
+
+#[test]
 fn visiting_rows_respects_snapshot_order_limits_and_consumer_errors() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
@@ -713,6 +777,22 @@ fn visiting_rows_respects_snapshot_order_limits_and_consumer_errors() {
                         Ok::<_, engine::TabletError>(())
                     }).unwrap();
                     assert_eq!(seen, expected.len().min(limit));
+                    let mut scan = read.scan(range(limit)).unwrap();
+                    for &i in expected.iter().take(limit) {
+                        let row = scan.next_with(|key, version, value| {
+                            let (v, bytes) = if current && i == 5 {
+                                (changed, b"changed".as_slice())
+                            } else {
+                                (original, values[i].as_slice())
+                            };
+                            assert_eq!(key, keys[i]);
+                            assert_eq!(value, bytes);
+                            assert_eq!(version, transaction::VisibleVersion::Committed { version: v });
+                        }).unwrap();
+                        assert!(row.is_some());
+                    }
+                    assert!(scan.next_with(|_, _, _| unreachable!()).unwrap().is_none());
+                    assert!(scan.next().is_none());
                 }
                 for resume in [false, true] {
                     let mut scan = read.scan(range(8)).unwrap();

@@ -124,7 +124,7 @@ impl Iterator for CommittedRows {
             return stream.next().map(|row| row.map_err(Error::sstable));
         }
         match self.next_batch().transpose()? {
-            Ok(mut batch) => batch.next().map(|r| r.map_err(Error::sstable)),
+            Ok((mut batch, _)) => batch.next().map(|r| r.map_err(Error::sstable)),
             Err(e) => Some(Err(e)),
         }
     }
@@ -138,7 +138,7 @@ impl CommittedRows {
     ) -> Result<(), E> {
         let single = self.streams.len() == 1;
         while limit != 0 {
-            let Some(mut batch) = self.next_batch()? else { break };
+            let Some((mut batch, _)) = self.next_batch()? else { break };
             while let Some(item) = batch.next_with(|key, version, value| {
                 if let Some(value) = value {
                     limit -= 1;
@@ -154,7 +154,7 @@ impl CommittedRows {
     }
 
     #[inline]
-    fn next_batch(&mut self) -> Result<Option<storage::sstable::RowBatch<'_>>, Error> {
+    pub(super) fn next_batch(&mut self) -> Result<Option<(storage::sstable::RowBatch<'_>, u64)>, Error> {
         let mut selected: Option<(storage::sstable::RowBatch<'_>, u64)> = None;
         for stream in &mut self.streams {
             let mut batch = stream.batch().map_err(Error::sstable)?;
@@ -184,7 +184,7 @@ impl CommittedRows {
             }
             selected = Some((batch, version));
         }
-        Ok(selected.map(|(batch, _)| batch))
+        Ok(selected)
     }
 }
 
