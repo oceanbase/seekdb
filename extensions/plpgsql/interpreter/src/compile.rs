@@ -154,7 +154,7 @@ pub(super) struct Expression {
     pub site: usize,
     pub assignment: Option<Box<str>>,
     pub row: Option<Vec<bool>>,
-    pub sql: Vec<u8>,
+    pub sql: sql_spi::ExpressionSite,
     pub variable: Option<(usize, Option<String>)>,
 }
 
@@ -440,8 +440,8 @@ impl Program {
                 // The standalone evaluator checks assertions before emitting notices.
                 Action::Assert { condition, message } if notices.is_empty() => {
                     assertions.push(sql_spi::Assertion {
-                        condition: condition.sql.clone(),
-                        message: message.as_ref().map(|expr| expr.sql.clone()),
+                        condition: condition.sql.to_vec(),
+                        message: message.as_ref().map(|expr| expr.sql.to_vec()),
                     });
                 }
                 _ => return None,
@@ -449,7 +449,7 @@ impl Program {
         }
         let sql = match (&expr.row, expr.sql.strip_prefix(b"SELECT ")) {
             (Some(_), Some(fields)) => [b"SELECT ROW(".as_slice(), fields, b")"].concat(),
-            _ => expr.sql.clone(),
+            _ => expr.sql.to_vec(),
         };
         Some(sql_spi::Projection::Scalar { sql, assertions, notices })
     }
@@ -548,7 +548,7 @@ impl Compiler<'_, '_> {
         Expression {
             site,
             assignment: None,
-            sql,
+            sql: sql_spi::ExpressionSite::new(&sql),
             row,
             variable,
         }

@@ -14,14 +14,37 @@
 
 use error::Result;
 use sql_types::SqlType;
+use std::sync::Arc;
 use values::ScalarValue;
 
 pub type Row = Vec<ScalarValue>;
 pub type Column = (String, SqlType);
 
-/// Ids belong to one binding operation. SQL only knows the spelling of a
-/// reference and the conflict decision supplied by its owner.
+/// One expression in a compiled program. Identical text at different
+/// sites can refer to different local slots. Create a fresh site for
+/// each occurrence and every compilation. Clones share the same site.
+#[derive(Clone)]
+pub struct ExpressionSite(Arc<[u8]>);
+
+impl ExpressionSite {
+    pub fn new(sql: &[u8]) -> Self { Self(sql.into()) }
+
+    pub fn same_site(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0, &other.0) }
+}
+
+impl std::ops::Deref for ExpressionSite {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] { &self.0 }
+}
+
+/// IDs belong to one binding unless the provider opts into stable slots.
 pub trait Parameters {
+    /// Borrow this call's value for a slot with a fixed ID and declared
+    /// type at this expression site. Dynamic references return None.
+    /// A SQL NULL is still a value.
+    fn scalar(&self, _id: usize) -> Option<&ScalarValue> { None }
+
     /// Can this expression supply the whole scalar call when the result
     /// already has the declared type? Every referenced ID must denote the
     /// same zero-based argument on every call. Opt in only if a later call
@@ -146,6 +169,12 @@ pub struct Executed {
 }
 
 pub trait Statements {
+    /// Simple names, including unresolved ones, must keep the same binding
+    /// at this site. A transport can always use ordinary SQL preparation.
+    fn prepare_expression(&self, site: &ExpressionSite, bind: Bind<'_>) -> Result<Box<dyn Plan + '_>> {
+        self.prepare(site, bind, Purpose::Expression)
+    }
+
     fn prepare(
         &self,
         source: &[u8],

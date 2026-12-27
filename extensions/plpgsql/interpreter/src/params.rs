@@ -52,6 +52,16 @@ impl Bindings<'_, '_> {
 }
 
 impl Parameters for Locals<'_, '_> {
+    fn scalar(&self, id: usize) -> Option<&ScalarValue> {
+        // Member IDs are local to this binding. A NULL composite can also
+        // look like an ordinary NULL until its fields have been populated.
+        let ns = &self.frame.program.namespace;
+        if ns.layouts.contains_key(ns.types.get(id)?) {
+            return None;
+        }
+        self.frame.scalar_at(id)
+    }
+
     fn projects_arguments(&self) -> bool {
         self.frame.program.projects_arguments()
     }

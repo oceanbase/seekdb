@@ -26,18 +26,6 @@ pub(super) struct Bound<'a> {
 
 impl Bound<'_> {
     #[inline]
-    fn evaluate(&self, frame: &[Datum]) -> error::Result<Option<ScalarValue>> {
-        self.plan.try_evaluate_with(&|index| {
-            static NULL: ScalarValue = ScalarValue::NULL;
-            match frame.get(index)? {
-                Datum::Null => Some(&NULL),
-                Datum::Scalar(_, value) => Some(value),
-                _ => None,
-            }
-        })
-    }
-
-    #[inline]
     fn result(&self, value: ScalarValue) -> Evaluated<ScalarValue> {
         Evaluated {
             ty: self.result_type,
@@ -66,7 +54,7 @@ impl Execution<'_> {
         consume: impl FnOnce(&mut Self, Evaluated<ScalarValue>) -> error::Result<T>,
     ) -> Option<error::Result<T>> {
         let bound = self.frame.expressions.get(expr.site)?.as_ref()?;
-        match bound.evaluate(&self.frame.slots) {
+        match bound.plan.try_evaluate_with(&|i| self.frame.scalar_at(i)) {
             Ok(Some(value)) => Some(consume(self, bound.result(value))),
             Err(error) => Some(Err(self.expression_error(expr, error))),
             Ok(None) => {
@@ -87,14 +75,12 @@ impl Execution<'_> {
         };
         let result = if expr.row.is_none() {
             let plan = super::Bindings::Locals(&self.frame, scope).bind(self.host, |bind| {
-                self.host.prepare(&expr.sql, bind, sql_spi::Purpose::Expression)
+                self.host.prepare_expression(&expr.sql, bind)
             })?;
             // Field positions can change after a record assignment. Only
             // direct scalar datum numbers are stable across evaluations.
             let reusable = plan.expression_parameters().is_some_and(|slots| {
-                slots.iter().all(|&slot| {
-                    matches!(self.frame.slots.get(slot), Some(Datum::Null | Datum::Scalar(..)))
-                })
+                slots.iter().all(|&slot| self.frame.scalar_at(slot).is_some())
             });
             let result_type = match plan.columns() {
                 [(_, ty)] => ty.builtin(),

@@ -72,6 +72,15 @@ impl<'p> Frame<'p> {
         })
     }
 
+    pub(super) fn scalar_at(&self, slot: usize) -> Option<&ScalarValue> {
+        static NULL: ScalarValue = ScalarValue::NULL;
+        match self.slots.get(slot)? {
+            Datum::Null => Some(&NULL),
+            Datum::Scalar(_, value) => Some(value),
+            _ => None,
+        }
+    }
+
     pub(super) fn field_index(&self, slot: usize, name: &str) -> Option<usize> {
         let ns = &self.program.namespace;
         match &self.slots[slot] {
