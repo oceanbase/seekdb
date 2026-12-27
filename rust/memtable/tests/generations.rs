@@ -335,7 +335,10 @@ fn late_contention_separates_key_ranges_without_losing_existing_rows() {
         let low = tablet.read_key(&0_u32.to_be_bytes());
         let (_, inserted, pin) = tablet.try_reserve_one(&high).ok().unwrap();
         assert!(inserted);
-        drop((low, pin));
+        drop(low);
+        // A single-key reservation in a split range pins the entire generation.
+        assert!(tablet.freeze(Some(1)).is_err());
+        drop(pin);
         let mut cursor = tablet.freeze(Some(1)).unwrap().unwrap();
         let mut seen = 0_u32;
         while let Some(page) = cursor.page(257) {
