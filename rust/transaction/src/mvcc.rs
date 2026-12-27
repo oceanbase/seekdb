@@ -663,22 +663,25 @@ pub(crate) enum LockedChains<'a> {
 // allocations. Chains from an index lookup belong to one admission attempt.
 pub(crate) struct ReservationPlan<'a> {
     mutations: &'a [Mutation<'a>],
+    batch: Option<BatchKeys<'a>>,
+}
+
+struct BatchKeys<'a> {
     keys: Vec<&'a [u8]>,
     prepared: Vec<(Arc<[u8]>, VersionChain)>,
 }
 
 impl<'a> ReservationPlan<'a> {
     pub(crate) fn new(mutations: &'a [Mutation<'a>]) -> Self {
-        Self { mutations, keys: Vec::new(), prepared: Vec::new() }
+        Self { mutations, batch: None }
     }
 
     fn reserve(
         &mut self, table: &Tablet<VersionChain>,
     ) -> memtable::Admission<VersionChain, (BatchChains<'a>, WritePin<VersionChain>, usize)> {
-        let probe = !self.mutations.iter().any(|row| matches!(row.dml(), Some(Dml::Insert)));
         if let [row] = self.mutations {
             let key = row.key();
-            if probe {
+            if !matches!(row.dml(), Some(Dml::Insert)) {
                 if let Some((chain, pin)) = table.try_pin_existing(|get| get(key)) {
                     return Ok((BatchChains::One(chain), pin, 0));
                 }
@@ -688,12 +691,13 @@ impl<'a> ReservationPlan<'a> {
         }
 
         // Latch distinct keys in order. Staging still follows input order.
-        let keys = &mut self.keys;
-        if keys.is_empty() {
-            keys.extend(self.mutations.iter().map(|row| row.key()));
+        let BatchKeys { keys, prepared } = self.batch.get_or_insert_with(|| {
+            let mut keys: Vec<_> = self.mutations.iter().map(|row| row.key()).collect();
             keys.sort_unstable();
             keys.dedup();
-        }
+            BatchKeys { keys, prepared: Vec::new() }
+        });
+        let probe = !self.mutations.iter().any(|row| matches!(row.dml(), Some(Dml::Insert)));
         let mut slots = Vec::with_capacity(keys.len());
         if probe {
             let hit = table.try_pin_existing(|get| {
@@ -710,12 +714,12 @@ impl<'a> ReservationPlan<'a> {
 
         // Prepare storage before taking the exclusive index latch. A concurrent
         // writer may have installed any of these keys since the shared probe.
-        if self.prepared.is_empty() {
-            self.prepared.extend(keys.iter().map(|&key| (Arc::from(key), VersionChain::default())));
+        if prepared.is_empty() {
+            prepared.extend(keys.iter().map(|&key| (Arc::from(key), VersionChain::default())));
         }
         let mut key_bytes = 0;
         let (mut rows, pin) = table.try_begin_write()?;
-        for (&key, (owned, candidate)) in keys.iter().zip(self.prepared.drain(..)) {
+        for (&key, (owned, candidate)) in keys.iter().zip(prepared.drain(..)) {
             let (chain, inserted) = rows.reserve_prepared(owned, candidate);
             if inserted {
                 key_bytes += resident_key_bytes(key);
