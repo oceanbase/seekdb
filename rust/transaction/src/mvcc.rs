@@ -407,7 +407,7 @@ impl Rows {
         &self, tablet: TabletId, key: &[u8], owner: TxId, after: u64, matches: impl Fn(bool) -> bool,
     ) -> bool {
         let Some(table) = self.tablets.get(&tablet) else { return false };
-        let rows = table.read();
+        let rows = table.read_key(key);
         for chain in rows.lookup(key) {
             if chain.lock().unwrap().iter().rev().any(|version| {
                 version.sequence > after && version.visibility.id() == owner
@@ -420,7 +420,7 @@ impl Rows {
     }
 
     pub(crate) fn frozen_count(&self, tablet: TabletId) -> usize {
-        self.tablets.get(&tablet).map_or(0, |t| t.frozen().len())
+        self.tablets.get(&tablet).map_or(0, Tablet::frozen_count)
     }
 }
 
@@ -662,17 +662,17 @@ pub(crate) enum LockedChains<'a> {
 impl<'a> BatchChains<'a> {
     fn reserve(
         table: &Tablet<VersionChain>, mutations: &[Mutation<'a>],
-    ) -> Option<(Self, WritePin<VersionChain>, usize)> {
+    ) -> memtable::Admission<VersionChain, (Self, WritePin<VersionChain>, usize)> {
         let probe = !mutations.iter().any(|row| matches!(row.dml(), Some(Dml::Insert)));
         if let [row] = mutations {
             let key = row.key();
             if probe {
-                if let Some((chain, pin)) = table.try_pin_existing(|rows| rows.get(key).cloned()) {
-                    return Some((Self::One(chain), pin, 0));
+                if let Some((chain, pin)) = table.try_pin_existing(|get| get(key)) {
+                    return Ok((Self::One(chain), pin, 0));
                 }
             }
             let (chain, inserted, pin) = table.try_reserve_one(key)?;
-            return Some((Self::One(chain), pin, if inserted { resident_key_bytes(key) } else { 0 }));
+            return Ok((Self::One(chain), pin, if inserted { resident_key_bytes(key) } else { 0 }));
         }
 
         // Acquire each row latch once in key order. Staging still applies the
@@ -682,14 +682,14 @@ impl<'a> BatchChains<'a> {
         keys.dedup();
         let mut slots = Vec::with_capacity(keys.len());
         if probe {
-            let hit = table.try_pin_existing(|rows| {
+            let hit = table.try_pin_existing(|get| {
                 for &key in &keys {
-                    slots.push((key, rows.get(key)?.clone()));
+                    slots.push((key, get(key)?));
                 }
                 Some(())
             });
             if let Some(((), pin)) = hit {
-                return Some((Self::Many(slots), pin, 0));
+                return Ok((Self::Many(slots), pin, 0));
             }
             slots.clear();
         }
@@ -707,7 +707,7 @@ impl<'a> BatchChains<'a> {
             }
             slots.push((key, chain));
         }
-        Some((Self::Many(slots), pin, key_bytes))
+        Ok((Self::Many(slots), pin, key_bytes))
     }
 
     pub(crate) fn try_lock(&self) -> std::result::Result<LockedChains<'_>, VersionChain> {
@@ -825,7 +825,7 @@ impl Rows {
         tablet: TabletId,
         key: &[u8],
     ) -> Option<(TxId, Outcome)> {
-        let rows = self.tablets.get(&tablet)?.read();
+        let rows = self.tablets.get(&tablet)?.read_key(key);
         for chain in rows.lookup(key) {
             if let Some(writer) = latest_writer(&chain.lock().unwrap()) { return Some(writer); }
         }
@@ -850,6 +850,15 @@ impl Rows {
             }
         }
         Ok(None)
+    }
+
+    pub(crate) fn split_active(&mut self, tablet: TabletId, index: &Arc<TabletIndex>) {
+        // A suspended reclaim pass resumes by physical slot number.
+        if !self.committed_reclaim_remaining.contains_key(&tablet) {
+            if let Some(table) = self.tablets.get_mut(&tablet) {
+                table.split_active(index);
+            }
+        }
     }
 
     pub(crate) fn ensure_tablet(&mut self, tablet: TabletId) {
@@ -898,12 +907,15 @@ impl Rows {
         &self, tablet: TabletId, mutations: &[Mutation<'a>],
     ) -> std::result::Result<Reservation<'a>, Arc<TabletIndex>> {
         let table = &self.tablets[&tablet];
-        let (active, pin, key_bytes) = BatchChains::reserve(table, mutations)
-            .ok_or_else(|| table.active().clone())?;
+        let (active, pin, key_bytes) = BatchChains::reserve(table, mutations)?;
         // Deduplication applies only to slots. Every mutation adds a version.
         let bytes = key_bytes + mutations.iter().map(reserved_bytes).sum::<usize>();
         self.retained_bytes.fetch_add(bytes, Ordering::Relaxed);
-        Ok(Reservation { pin, active, frozen: table.older().cloned().collect() })
+        let frozen = match mutations {
+            [row] => table.older_for(row.key()).cloned().collect(),
+            _ => table.older().cloned().collect(),
+        };
+        Ok(Reservation { pin, active, frozen })
     }
 
     fn reserve_version(&self, tablet: TabletId, key: &[u8], bytes: usize, likely_new: bool) -> VersionChain {
@@ -1029,7 +1041,7 @@ impl Rows {
         for (tablet, key) in candidates {
             let table = tablets.get_mut(&tablet).unwrap();
             let retired = retired.get(&tablet).is_some_and(|&version| version <= retired_floor);
-            for source in table.sources() {
+            for source in table.sources_for(&key) {
                 let mut rows = source.reclaim();
                 let Some(chain) = rows.get(&key) else { continue };
                 let mut chain = chain.lock().unwrap();
@@ -1484,7 +1496,10 @@ impl Rows {
         let Some(table) = self.tablets.get(&tablet) else {
             return Ok(empty());
         };
-        let rows = table.read();
+        let rows = match keys {
+            [key] => table.read_key(key),
+            _ => table.read(),
+        };
         if keys.len() >= 8 && keys.is_sorted() {
             let mut indexes = rows.ordered_lookups(keys[0]);
             return keys.iter().map(|key| {
@@ -1510,7 +1525,7 @@ impl Rows {
         &self, tablet: TabletId, view: ReadView, key: &[u8],
         project: impl FnOnce(Option<&ResidentImage>, VisibleVersion, Option<bool>) -> T,
     ) -> Option<T> {
-        let rows = self.tablets.get(&tablet)?.read();
+        let rows = self.tablets.get(&tablet)?.read_key(key);
         for chain in rows.lookup(key) {
             let chain = chain.lock().unwrap();
             if let Some((row, version)) = visible_row(chain.iter().rev(), view) {
@@ -1578,12 +1593,12 @@ impl Rows {
             }
             return Some(live);
         }
-        let rows = table.active().read().unwrap();
-        let total = rows.slots().len();
-        if total <= version_budget && rows.slots().iter()
+        let rows = table.read_active();
+        let total = rows.slot_count();
+        if total <= version_budget && rows.slots()
             .try_fold(version_budget, |left, (_, chain)| left.checked_sub(chain.lock().unwrap().len())).is_some()
         {
-            return Some(rows.slots().iter().filter(|(_, chain)| {
+            return Some(rows.slots().filter(|(_, chain)| {
                 visible(chain.lock().unwrap().iter().rev(), view)
                     .is_some_and(|(value, version)| value.is_some() && include(version))
             }).count());
@@ -1608,7 +1623,7 @@ impl Rows {
             } else {
                 swaps.insert(pick, last).unwrap_or(pick)
             };
-            let chain = rows.slots()[slot].1.lock().unwrap();
+            let chain = rows.slot(slot).1.lock().unwrap();
             let limit = remaining;
             let candidates = chain.iter().rev().take(limit).inspect(|_| remaining -= 1);
             let found = visible(candidates, view);
@@ -1702,12 +1717,13 @@ impl Rows {
         coverage: Option<crate::TabletPublication>,
         mut project: impl for<'a> FnMut(&Arc<[u8]>, &'a Version, &mut dyn Iterator<Item=&'a Version>, VisibleVersion) -> Result<Option<T>>,
     ) -> Result<Vec<T>> {
-        let Some(rows) = self.tablets.get(&tablet).map(Tablet::read) else {
+        let Some(table) = self.tablets.get(&tablet) else {
             return Ok(Vec::new());
         };
         let bounds = (range.lower, range.upper);
-        if let Some(single) = rows.single() {
-            let mut entries = single.range(bounds);
+        if table.older().next().is_none() {
+            let rows = table.read_active_range(bounds);
+            let mut entries = rows.range(bounds);
             return std::iter::from_fn(|| if range.reverse { entries.next_back() } else { entries.next() })
                 .filter_map(|(key, chain)| {
                     Self::project_history(std::iter::once(chain), view, coverage,
@@ -1716,7 +1732,7 @@ impl Rows {
                 .take(range.limit)
                 .collect();
         }
-        rows.range(bounds, range.reverse)
+        table.read().range(bounds, range.reverse)
             .filter_map(|(key, chains)| {
                 Self::project_history(chains.into_iter().rev(), view, coverage,
                     |row, older, v| project(key, row, older, v)).transpose()

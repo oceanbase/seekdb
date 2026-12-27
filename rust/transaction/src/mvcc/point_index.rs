@@ -126,19 +126,19 @@ impl PointReads {
             if batches < 1024 || !batches.is_power_of_two() {
                 return;
             }
-            let sources = table.read();
-            let Some(source) = sources.single() else {
+            if table.older().next().is_some() {
                 let _ = self.index.set(None);
                 return;
-            };
+            }
             // Amortize the key walk over the estimated binary search work.
-            let len = source.slots().len();
+            let source = table.read_active();
+            let len = source.slot_count();
             let probes = len.checked_ilog2().unwrap_or(0) as usize + 1;
             if batches.saturating_mul(probes) < len {
                 return;
             }
             self.index
-                .get_or_init(|| Index::new(source, &rows.point_index_bytes));
+                .get_or_init(|| Index::new(&source, &rows.point_index_bytes));
         }
         let Some(index) = self.index() else { return };
         let Some(i) = keys
@@ -149,25 +149,26 @@ impl PointReads {
             return;
         };
         // Rotation may require a merge. Never publish a partial range.
-        if let Some(source) = table.read().single() {
-            index.extend(i, source);
+        if table.older().next().is_none() {
+            index.extend(i, &table.read_active());
         }
     }
 }
 
 impl Index {
-    fn new(source: &super::TabletRows, bytes: &Arc<AtomicUsize>) -> Option<Self> {
+    fn new(
+        source: &memtable::ActiveRead<'_, super::VersionChain>,
+        bytes: &Arc<AtomicUsize>,
+    ) -> Option<Self> {
         // Samples choose split points only. Every range is walked in key
         // order, regardless of slot order, skew or later inserts.
-        let slots = source.slots();
-        let n = slots.len().div_ceil(1024).clamp(1, 64);
+        let len = source.slot_count();
+        let n = len.div_ceil(1024).clamp(1, 64);
         let charge = Charge::reserve(
             bytes,
             n * size_of::<Partition>() + (n - 1) * size_of::<Arc<[u8]>>(),
         )?;
-        let mut upper: Box<[_]> = (1..n)
-            .map(|i| slots[i * slots.len() / n].0.clone())
-            .collect();
+        let mut upper: Box<[_]> = (1..n).map(|i| source.slot(i * len / n).0.clone()).collect();
         upper.sort_unstable();
         Some(Self {
             upper,
@@ -180,7 +181,7 @@ impl Index {
         self.upper.partition_point(|k| k.as_ref() < key)
     }
 
-    fn extend(&self, i: usize, source: &super::TabletRows) {
+    fn extend(&self, i: usize, source: &memtable::ActiveRead<'_, super::VersionChain>) {
         const PAGE: usize = 512;
         let part = &self.parts[i];
         let Ok(mut pages) = part.pending.try_lock() else {
@@ -274,6 +275,8 @@ mod tests {
         for n in 0..1200_u16 {
             rows.reserve(&n.to_be_bytes(), true);
         }
+        drop(rows);
+        let rows = tablet.read_active();
         let bytes = Arc::new(AtomicUsize::new(0));
         let index = Index::new(&rows, &bytes).unwrap();
         let view = ReadView {

@@ -4580,7 +4580,9 @@ impl Engine {
                 Ok(chains) => chains,
                 Err(index) => {
                     drop(state);
-                    index.wait_for_admission(tx.id.0);
+                    if index.wait_for_admission(tx.id.0) {
+                        self.reader.state.write().unwrap().rows.split_active(tablet, &index);
+                    }
                     self.check_deadline_locked(tx)?;
                     continue;
                 }

@@ -12,25 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::time::{Duration, Instant};
 use memtable::Tablet;
+use std::time::{Duration, Instant};
 
 #[test]
 fn reserved_write_prevents_rotation_and_old_cursors_never_see_new_slots() {
     let mut tablet = Tablet::<u32>::default();
-    let (mut rows, pin) = tablet.try_begin_write().unwrap();
+    let (mut rows, pin) = tablet.try_begin_write().ok().unwrap();
     rows.reserve(b"middle", true);
     drop(rows);
     let drain = tablet.drain().unwrap();
-    assert!(tablet.active().draining());
+    assert!(tablet.draining());
     assert!(tablet.freeze(None).is_err());
-    assert!(tablet.try_begin_write().is_none());
+    assert!(tablet.try_begin_write().is_err());
     drop(pin);
     drain.wait_until(Instant::now() + Duration::from_secs(1));
     let mut first = tablet.freeze(Some(10)).unwrap().unwrap();
     drop(drain);
-    assert!(!tablet.active().draining());
-    assert!(tablet.active().read().unwrap().get(b"middle").is_none());
+    assert!(!tablet.draining());
+    assert!(tablet.read_active().slots().next().is_none());
     {
         let mut rows = tablet.write_active();
         for key in [b"middle".as_slice(), b"after", b"tail"] {
@@ -69,9 +69,8 @@ fn scan_runs_stop_at_shared_keys_in_both_directions() {
     for (generation, keys) in sources.iter().enumerate() {
         {
             let mut rows = tablet.write_active();
-            for (slot, &key) in keys.iter().enumerate() {
-                assert!(rows.reserve(&[key], true).1);
-                *rows.slot_mut(slot).1 = generation;
+            for &key in *keys {
+                assert!(rows.reserve_prepared([key].into(), generation).1);
                 expected.entry(key).or_default().push(generation);
             }
         }
@@ -115,16 +114,23 @@ fn scan_runs_stop_at_shared_keys_in_both_directions() {
 #[test]
 fn byte_order_survives_prefix_collisions_removal_and_freeze() {
     let keys: &[&[u8]] = &[
-        b"a", b"a\0", b"a\0\0", b"a\0\0\0\0\0\0\0", b"a\0\0\0\0\0\0\0\0",
-        b"abcdefgh", b"abcdefgh\0", b"abcdefgh\xff", b"abcdefgi", b"b", b"\xff",
+        b"a",
+        b"a\0",
+        b"a\0\0",
+        b"a\0\0\0\0\0\0\0",
+        b"a\0\0\0\0\0\0\0\0",
+        b"abcdefgh",
+        b"abcdefgh\0",
+        b"abcdefgh\xff",
+        b"abcdefgi",
+        b"b",
+        b"\xff",
     ];
     let mut tablet = Tablet::<usize>::default();
     {
         let mut rows = tablet.write_active();
         for (i, &key) in keys.iter().enumerate().rev() {
-            assert!(rows.reserve(key, true).1);
-            let slot = rows.slots().len() - 1;
-            *rows.slot_mut(slot).1 = i;
+            assert!(rows.reserve_prepared(key.into(), i).1);
         }
         rows.remove(keys[6]);
         assert_eq!(rows.get(keys[6]), None);
@@ -138,7 +144,127 @@ fn byte_order_survives_prefix_collisions_removal_and_freeze() {
             seen.push((key.to_vec(), chains[0]));
         }
     }
-    let expected: Vec<_> = keys.iter().enumerate().filter(|(i, _)| *i != 6)
-        .map(|(i, key)| (key.to_vec(), i)).collect();
+    let expected: Vec<_> = keys
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != 6)
+        .map(|(i, key)| (key.to_vec(), i))
+        .collect();
     assert_eq!(seen, expected);
+}
+
+#[test]
+fn split_preserves_inflight_chains_and_drain_covers_every_range() {
+    use std::sync::Arc;
+
+    let mut tablet = Tablet::<Arc<usize>>::default();
+    {
+        let mut rows = tablet.write_active();
+        for n in (0..2048_u16).rev() {
+            rows.reserve_prepared(n.to_be_bytes().into(), Arc::new(n as usize));
+        }
+    }
+    let key = 2047_u16.to_be_bytes();
+    let (chain, inserted, pin) = tablet.try_reserve_one(&key).ok().unwrap();
+    assert!(!inserted);
+    let index = {
+        let _busy = tablet.write_active();
+        tablet.try_reserve_one(&key).err().unwrap()
+    };
+    assert!(index.wait_for_admission(1));
+    tablet.split_active(&index);
+
+    // A reader in the low range need not delay a high-key insert. A batch
+    // must release earlier locks if another range is unavailable.
+    let low = tablet.read_key(&[0, 0]);
+    let (_, inserted, _) = tablet.try_reserve_one(b"high").ok().unwrap();
+    assert!(inserted);
+    assert!(tablet.try_reserve_one(&[0, 0]).is_err());
+    drop(low);
+    let high = tablet.read_key(&key);
+    assert!(tablet.try_begin_write().is_err());
+    assert!(tablet.try_reserve_one(&[0, 0]).is_ok());
+    drop(high);
+
+    let (again, pending) = tablet.try_pin_existing(|get| get(&key)).unwrap();
+    assert!(Arc::ptr_eq(&again, &chain));
+    drop(pin);
+    let drain = tablet.drain().unwrap();
+    assert!(tablet.try_reserve_one(&key).is_err());
+    assert!(tablet.try_reserve_one(&[0, 0]).is_err());
+    assert!(tablet.freeze(None).is_err());
+    drop(pending);
+    drop(tablet.freeze(Some(42)).unwrap());
+    drop(drain);
+    assert_eq!(tablet.frozen_count(), 1);
+
+    // A stale waiter cannot repartition the next generation.
+    {
+        let mut rows = tablet.write_active();
+        for n in 0..2048_u16 {
+            rows.reserve_prepared(n.to_be_bytes().into(), Arc::new(1000 + n as usize));
+        }
+    }
+    tablet.split_active(&index);
+    let low = tablet.read_key(&[0, 0]);
+    assert!(tablet.try_reserve_one(&key).is_err());
+    drop(low);
+    for n in 0..2048_u16 {
+        let k = n.to_be_bytes();
+        let read = tablet.read_key(&k);
+        let values: Vec<_> = read.lookup(&k).map(|x| **x).collect();
+        assert_eq!(values, [1000 + n as usize, n as usize]);
+    }
+    drop(tablet.detach_decided(42));
+    assert_eq!(tablet.frozen_count(), 0);
+    assert_eq!(tablet.read().lookup(&key).count(), 1);
+    assert_eq!(tablet.read().lookup(b"high").count(), 0);
+}
+
+#[test]
+fn split_respects_paged_exports_and_preserves_order_after_batch_edits() {
+    use std::ops::Bound::{Excluded, Included};
+
+    let mut tablet = Tablet::<usize>::default();
+    {
+        let mut rows = tablet.write_active();
+        for i in 0..2048_u16 {
+            let n = i.wrapping_mul(37) % 2048;
+            rows.reserve_prepared(n.to_be_bytes().into(), n as usize);
+        }
+    }
+    let index = tablet.sources().next().unwrap().clone();
+    let mut cursor = tablet.pin().unwrap();
+    let mut seen = cursor.page(37).unwrap();
+    tablet.split_active(&index);
+    while let Some(page) = cursor.page(37) {
+        seen.extend(page);
+    }
+    assert_eq!(seen.len(), 2048);
+    for (n, (key, chains)) in seen.iter().enumerate() {
+        assert_eq!(key.as_ref(), (n as u16).to_be_bytes());
+        assert_eq!(chains.as_slice(), [n]);
+    }
+    drop(cursor);
+    tablet.split_active(&index);
+    {
+        let (mut rows, _pin) = tablet.try_begin_write().ok().unwrap();
+        for n in (0..2048_u16).step_by(3) {
+            let key = n.to_be_bytes();
+            assert_eq!(rows.remove(&key).1, n as usize);
+            assert!(rows.reserve_prepared(key.into(), n as usize + 1000).1);
+            assert!(!rows.reserve(&key, true).1);
+        }
+    }
+    let rows = tablet.read_active();
+    let range = (Excluded(&[0, 7][..]), Included(&[7, 245][..]));
+    let expected = (8..=2037)
+        .rev()
+        .map(|n| if n % 3 == 0 { n + 1000 } else { n });
+    assert!(rows.range(range).rev().map(|(_, v)| *v).eq(expected));
+    assert_eq!(rows.slot_count(), 2048);
+    assert!(rows
+        .slots()
+        .enumerate()
+        .all(|(i, entry)| rows.slot(i) == entry));
 }

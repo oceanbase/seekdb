@@ -17,7 +17,7 @@
 use smallvec::{smallvec, SmallVec};
 use std::{
     collections::{btree_map::Entry, BTreeMap, BinaryHeap},
-    ops::{Bound, Deref, DerefMut, RangeBounds},
+    ops::{Bound, RangeBounds},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Condvar, LockResult, Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard,
@@ -37,36 +37,36 @@ pub struct MemTable<C> {
     changed: Condvar,
     wait: Mutex<()>,
     retries: [Mutex<()>; 4],
+    split_requested: AtomicBool,
 }
 
 /// Only a borrow of the tablet's current generation can reserve new keys.
 /// Rotation requires exclusive access to the tablet.
-pub struct ActiveRows<'a, C>(RwLockWriteGuard<'a, Rows<C>>);
-
-impl<C> Deref for ActiveRows<'_, C> {
-    type Target = Rows<C>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl<C> DerefMut for ActiveRows<'_, C> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
+pub struct ActiveRows<'a, C> {
+    generation: &'a Generation<C>,
+    parts: SmallVec<[RwLockWriteGuard<'a, Rows<C>>; 1]>,
 }
 
 impl<C: Default + Clone> ActiveRows<'_, C> {
-    /// Publish a prepared slot, reusing the winner if another writer got here first.
     pub fn reserve_prepared(&mut self, key: Arc<[u8]>, candidate: C) -> (C, bool) {
-        self.0.insert_or_get(key, || candidate)
+        self.parts[self.generation.position(&key)].insert_or_get(key, || candidate)
     }
 
     pub fn reserve(&mut self, key: &[u8], likely_new: bool) -> (C, bool) {
-        self.0.reserve(key, likely_new)
+        self.parts[self.generation.position(key)].reserve(key, likely_new)
+    }
+
+    pub fn get(&self, key: &[u8]) -> Option<&C> {
+        self.parts[self.generation.position(key)].get(key)
+    }
+
+    pub fn remove(&mut self, key: &[u8]) -> Slot<C> {
+        self.parts[self.generation.position(key)].remove(key)
     }
 }
+
+/// A failed attempt identifies the index to wait on after releasing state.
+pub type Admission<C, T> = Result<T, Arc<MemTable<C>>>;
 
 /// Outlives the admission latch until the batch is either installed or cancelled.
 pub struct WritePin<C>(Arc<MemTable<C>>);
@@ -127,18 +127,37 @@ impl<C> MemTable<C> {
         self.changed.notify_all();
     }
 
+    fn try_write(&self) -> Option<RwLockWriteGuard<'_, Rows<C>>> {
+        // Short index edits often finish before a writer could drop and
+        // reacquire its transaction view. Never park under that view.
+        let mut retries = 64;
+        loop {
+            match self.rows.try_write() {
+                Ok(rows) => return Some(rows),
+                Err(TryLockError::WouldBlock) if retries > 0 => {
+                    retries -= 1;
+                    std::hint::spin_loop();
+                }
+                Err(TryLockError::WouldBlock) => return None,
+                Err(TryLockError::Poisoned(error)) => panic!("poisoned tablet index: {error}"),
+            }
+        }
+    }
+
     /// Called after releasing transaction state. Bound the number of
     /// waiters spinning on the index latch. Independent queues let the
     /// next writer make progress while another waiter is descheduled.
-    pub fn wait_for_admission(&self, writer: u64) {
+    /// Return true once to request a split under exclusive transaction state.
+    pub fn wait_for_admission(&self, writer: u64) -> bool {
         if !self.draining() {
             let queue = &self.retries[writer as usize % self.retries.len()];
             let _turn = queue.lock().unwrap();
             // A drain may have started while we were queued. The caller
             // always revalidates the active generation and write admission.
             if !self.draining() {
-                drop(self.rows.write().unwrap());
-                return;
+                let n = self.rows.write().unwrap().slots.len();
+                return SPLIT_WINDOW.contains(&n)
+                    && !self.split_requested.swap(true, Ordering::Relaxed);
             }
         }
         drop(
@@ -146,6 +165,51 @@ impl<C> MemTable<C> {
                 .wait_while(self.wait.lock().unwrap(), |_| self.draining())
                 .unwrap(),
         );
+        false
+    }
+}
+
+// Bound both the work under exclusive transaction state and the number of
+// extra indexes. Small or uncontended generations keep a single tree.
+const SPLIT_WINDOW: std::ops::RangeInclusive<usize> = 2048..=4096;
+const PARTS: usize = 8;
+
+struct Partition<C> {
+    lower: Arc<[u8]>,
+    index: Arc<MemTable<C>>,
+}
+
+#[derive(Default)]
+struct Generation<C> {
+    // Admission, pins and the freeze cut belong to the whole generation.
+    first: Arc<MemTable<C>>,
+    extra: Vec<Partition<C>>,
+}
+
+impl<C> Generation<C> {
+    fn position(&self, key: &[u8]) -> usize {
+        self.extra
+            .partition_point(|part| part.lower.as_ref() <= key)
+    }
+
+    fn at(&self, i: usize) -> &Arc<MemTable<C>> {
+        if i == 0 {
+            &self.first
+        } else {
+            &self.extra[i - 1].index
+        }
+    }
+
+    fn for_key(&self, key: &[u8]) -> &Arc<MemTable<C>> {
+        self.at(self.position(key))
+    }
+
+    fn parts(&self) -> impl DoubleEndedIterator<Item = &Arc<MemTable<C>>> {
+        std::iter::once(&self.first).chain(self.extra.iter().map(|part| &part.index))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.parts().all(|m| m.read().unwrap().slots.is_empty())
     }
 }
 
@@ -154,66 +218,124 @@ pub struct Tablet<C> {
     // Oldest prefix. Holds only MVCC identities whose images belong to a
     // published root. Never an insertion target for foreground writers.
     published: Option<Arc<MemTable<C>>>,
-    frozen: Vec<Arc<MemTable<C>>>,
-    active: Arc<MemTable<C>>,
+    frozen: Vec<Generation<C>>,
+    active: Generation<C>,
 }
 
 impl<C> Tablet<C> {
-    pub fn active(&self) -> &Arc<MemTable<C>> {
-        &self.active
+    pub fn draining(&self) -> bool {
+        self.active.first.draining()
     }
-    pub fn frozen(&self) -> &[Arc<MemTable<C>>] {
-        &self.frozen
+
+    pub fn frozen_count(&self) -> usize {
+        self.frozen.len()
     }
+
     pub fn sources(&self) -> impl DoubleEndedIterator<Item = &Arc<MemTable<C>>> {
-        self.older().chain(std::iter::once(&self.active))
+        self.older().chain(self.active.parts())
     }
 
     pub fn older(&self) -> impl DoubleEndedIterator<Item = &Arc<MemTable<C>>> {
-        self.published.iter().chain(self.frozen.iter())
+        self.published
+            .iter()
+            .chain(self.frozen.iter().flat_map(Generation::parts))
+    }
+
+    pub fn older_for<'a, 'k>(
+        &'a self,
+        key: &'k [u8],
+    ) -> impl Iterator<Item = &'a Arc<MemTable<C>>> + use<'a, 'k, C> {
+        self.published
+            .iter()
+            .chain(self.frozen.iter().map(move |g| g.for_key(key)))
     }
 
     pub fn unpublished(&self) -> Read<'_, C> {
-        Read::new(self.frozen.iter().chain(std::iter::once(&self.active)))
+        Read::new(
+            self.frozen
+                .iter()
+                .flat_map(Generation::parts)
+                .chain(self.active.parts()),
+        )
+    }
+
+    pub fn sources_for<'a, 'k>(
+        &'a self,
+        key: &'k [u8],
+    ) -> impl Iterator<Item = &'a Arc<MemTable<C>>> + use<'a, 'k, C> {
+        self.older_for(key)
+            .chain(std::iter::once(self.active.for_key(key)))
+    }
+
+    pub fn read_key(&self, key: &[u8]) -> Read<'_, C> {
+        Read::new(self.sources_for(key))
+    }
+
+    pub fn read_active(&self) -> ActiveRead<'_, C> {
+        ActiveRead(self.active.parts().map(|m| m.read().unwrap()).collect())
+    }
+
+    // Restrict the locks for short scans. The row iterator applies exact
+    // inclusivity at either end, including an excluded partition boundary.
+    pub fn read_active_range(&self, bounds: (Bound<&[u8]>, Bound<&[u8]>)) -> ActiveRead<'_, C> {
+        let start = match bounds.0 {
+            Bound::Unbounded => 0,
+            Bound::Included(key) | Bound::Excluded(key) => self.active.position(key),
+        };
+        let end = match bounds.1 {
+            Bound::Unbounded => self.active.extra.len(),
+            Bound::Included(key) | Bound::Excluded(key) => self.active.position(key),
+        };
+        ActiveRead(
+            (start..=end)
+                .map(|i| self.active.at(i).read().unwrap())
+                .collect(),
+        )
     }
 
     pub fn drain(&self) -> Option<Drain<C>> {
         if !self.writing() {
             return None;
         }
-        self.active.drains.fetch_add(1, Ordering::Release);
-        Some(Drain(self.active.clone()))
+        self.active.first.drains.fetch_add(1, Ordering::Release);
+        Some(Drain(self.active.first.clone()))
     }
 
     /// Synchronous replay or cleanup under the owner's exclusive latch.
     pub fn write_active(&self) -> ActiveRows<'_, C> {
-        ActiveRows(self.active.rows.write().unwrap())
+        ActiveRows {
+            generation: &self.active,
+            parts: self
+                .active
+                .parts()
+                .map(|m| m.rows.write().unwrap())
+                .collect(),
+        }
     }
 
-    pub fn try_begin_write(&self) -> Option<(ActiveRows<'_, C>, WritePin<C>)> {
-        if self.active.draining() {
-            return None;
+    pub fn try_begin_write(&self) -> Admission<C, (ActiveRows<'_, C>, WritePin<C>)> {
+        if self.draining() {
+            return Err(self.active.first.clone());
         }
-        // Short index edits often finish before a writer could drop and
-        // reacquire its transaction view. Never park under that view.
-        let mut retries = 64;
-        let rows = loop {
-            match self.active.rows.try_write() {
-                Ok(rows) => break ActiveRows(rows),
-                Err(TryLockError::WouldBlock) if retries > 0 => {
-                    retries -= 1;
-                    std::hint::spin_loop();
-                }
-                Err(TryLockError::WouldBlock) => return None,
-                Err(TryLockError::Poisoned(error)) => panic!("poisoned tablet index: {error}"),
-            }
-        };
-        Some((rows, self.pin_writer()))
+        // Acquire in key order before publishing any slot. Drop partial
+        // acquisitions on contention and report the exact queue to wait on.
+        let parts = self
+            .active
+            .parts()
+            .map(|m| m.try_write().ok_or_else(|| m.clone()))
+            .collect::<Result<_, _>>()?;
+        Ok((
+            ActiveRows {
+                generation: &self.active,
+                parts,
+            },
+            self.pin_writer(),
+        ))
     }
 
     fn pin_writer(&self) -> WritePin<C> {
-        self.active.writers.fetch_add(1, Ordering::Relaxed);
-        WritePin(self.active.clone())
+        self.active.first.writers.fetch_add(1, Ordering::Relaxed);
+        WritePin(self.active.first.clone())
     }
 
     /// Pin the active generation for a write that can use existing chains.
@@ -221,32 +343,42 @@ impl<C> Tablet<C> {
     /// changes with the row latches. A miss reserves nothing.
     pub fn try_pin_existing<T>(
         &self,
-        lookup: impl FnOnce(&Rows<C>) -> Option<T>,
-    ) -> Option<(T, WritePin<C>)> {
-        if self.active.draining() {
+        lookup: impl FnOnce(&dyn Fn(&[u8]) -> Option<C>) -> Option<T>,
+    ) -> Option<(T, WritePin<C>)>
+    where
+        C: Clone,
+    {
+        if self.draining() {
             return None;
         }
-        let rows = self.active.rows.try_read().ok()?;
-        let chains = lookup(&rows)?;
-        rows.writes_since_sample.store(true, Ordering::Relaxed);
+        let chains = lookup(&|key| {
+            let rows = self.active.for_key(key).rows.try_read().ok()?;
+            let chain = rows.get(key)?.clone();
+            rows.writes_since_sample.store(true, Ordering::Relaxed);
+            Some(chain)
+        })?;
         Some((chains, self.pin_writer()))
     }
 
-    pub fn try_reserve_one(&self, key: &[u8]) -> Option<(C, bool, WritePin<C>)>
+    pub fn try_reserve_one(&self, key: &[u8]) -> Admission<C, (C, bool, WritePin<C>)>
     where
         C: Default + Clone,
     {
+        if self.draining() {
+            return Err(self.active.first.clone());
+        }
         // Prepare outside the exclusive latch. Recheck the entry because a
         // concurrent writer can have reserved this key after the lookup.
         let owned = Arc::from(key);
         let candidate = C::default();
-        let (mut rows, pin) = self.try_begin_write()?;
-        let (chain, inserted) = rows.reserve_prepared(owned, candidate);
-        Some((chain, inserted, pin))
+        let part = self.active.for_key(key);
+        let mut rows = part.try_write().ok_or_else(|| part.clone())?;
+        let (chain, inserted) = rows.insert_or_get(owned, || candidate);
+        Ok((chain, inserted, self.pin_writer()))
     }
 
     pub fn writing(&self) -> bool {
-        self.active.writers.load(Ordering::Acquire) != 0
+        self.active.first.writers.load(Ordering::Acquire) != 0
     }
 
     pub fn pinned(&self) -> bool {
@@ -260,7 +392,13 @@ impl<C> Tablet<C> {
         debug_assert!(!self.pinned() && !self.writing());
         self.frozen
             .extract_if(.., |m| {
-                m.decided_through.get().is_some_and(|&end| end <= through)
+                m.first
+                    .decided_through
+                    .get()
+                    .is_some_and(|&end| end <= through)
+            })
+            .flat_map(|g| {
+                std::iter::once(g.first).chain(g.extra.into_iter().map(|part| part.index))
             })
             .collect()
     }
@@ -268,11 +406,11 @@ impl<C> Tablet<C> {
     pub fn prune(&mut self) -> bool {
         self.published
             .take_if(|m| m.read().unwrap().slots.is_empty());
-        self.frozen.retain(|m| !m.read().unwrap().slots.is_empty());
+        self.frozen.retain(|m| !m.is_empty());
         self.published.is_none()
             && self.frozen.is_empty()
             && !self.writing()
-            && self.active.read().unwrap().slots.is_empty()
+            && self.active.is_empty()
     }
 
     pub fn read(&self) -> Read<'_, C> {
@@ -285,6 +423,55 @@ impl<C> Tablet<C> {
 }
 
 impl<C: Default> Tablet<C> {
+    /// An admission waiter can outlive its generation. Revalidate under
+    /// the owner's exclusive latch. Cursors retain the original slot layout,
+    /// whereas admitted writers retain chains and the generation pin only.
+    pub fn split_active(&mut self, index: &Arc<MemTable<C>>) {
+        if !Arc::ptr_eq(&self.active.first, index)
+            || !self.active.extra.is_empty()
+            || self.draining()
+            || index.exports.load(Ordering::Acquire) != 0
+        {
+            return;
+        }
+        let mut first = index.rows.write().unwrap();
+        let n = first.slots.len();
+        if !SPLIT_WINDOW.contains(&n) {
+            return;
+        }
+        let step = n.div_ceil(PARTS);
+        self.active.extra = first
+            .by_key
+            .keys()
+            .step_by(step)
+            .skip(1)
+            .map(|k| {
+                let part = MemTable {
+                    split_requested: AtomicBool::new(true),
+                    ..Default::default()
+                };
+                Partition {
+                    lower: k.bytes.clone(),
+                    index: Arc::new(part),
+                }
+            })
+            .collect();
+        for (key, chain) in std::mem::take(&mut *first).slots {
+            let rows = match self.active.position(&key) {
+                0 => &mut *first,
+                i => Arc::get_mut(&mut self.active.extra[i - 1].index)
+                    .unwrap()
+                    .rows
+                    .get_mut()
+                    .unwrap(),
+            };
+            *rows.writes_since_sample.get_mut() = true;
+            rows.by_key
+                .insert(IndexKey::new(key.clone()), rows.slots.len());
+            rows.slots.push((key, chain));
+        }
+    }
+
     /// Move the oldest contiguous published prefix for one key. Holes must
     /// stay in generation order until the older resident history is gone.
     pub fn publish_prefix(
@@ -305,7 +492,8 @@ impl<C: Default> Tablet<C> {
             .unwrap();
         let (target, new_key) = published.reserve(key, false);
         let mut removed = 0;
-        for m in self.frozen.iter().chain(std::iter::once(&self.active)) {
+        for generation in self.frozen.iter().chain(std::iter::once(&self.active)) {
+            let m = generation.for_key(key);
             if count == 0 {
                 break;
             }
@@ -324,9 +512,10 @@ impl<C: Default> Tablet<C> {
         if self.writing() {
             return Err(Busy);
         }
-        if !self.active.read().unwrap().slots.is_empty() {
+        if !self.active.is_empty() {
             if let Some(end) = decided_through {
                 self.active
+                    .first
                     .decided_through
                     .set(end)
                     .expect("only the active generation can be sealed");
@@ -340,7 +529,39 @@ impl<C: Default> Tablet<C> {
 #[derive(Debug)]
 pub struct Busy;
 
-pub struct Read<'a, C>(SmallVec<[RwLockReadGuard<'a, Rows<C>>; 1]>);
+type ReadGuards<'a, C> = SmallVec<[RwLockReadGuard<'a, Rows<C>>; 1]>;
+pub struct Read<'a, C>(ReadGuards<'a, C>);
+
+/// A disjoint generation can be walked in order without merging histories.
+pub struct ActiveRead<'a, C>(ReadGuards<'a, C>);
+
+impl<C> ActiveRead<'_, C> {
+    pub fn slot_count(&self) -> usize {
+        self.0.iter().map(|part| part.slots.len()).sum()
+    }
+
+    pub fn slots(&self) -> impl Iterator<Item = &Slot<C>> {
+        self.0.iter().flat_map(|part| &part.slots)
+    }
+
+    pub fn slot(&self, mut i: usize) -> &Slot<C> {
+        for part in &self.0 {
+            if let Some(slot) = part.slots.get(i) {
+                return slot;
+            }
+            i -= part.slots.len();
+        }
+        panic!("slot out of range")
+    }
+
+    pub fn range<'b>(
+        &'b self,
+        bounds: (Bound<&'b [u8]>, Bound<&'b [u8]>),
+    ) -> impl DoubleEndedIterator<Item = (&'b Arc<[u8]>, &'b C)> {
+        self.0.iter().flat_map(move |part| part.range(bounds))
+    }
+}
+
 pub type Chains<'a, C> = SmallVec<[&'a C; 2]>;
 
 /// A batch of nondecreasing keys can reuse the current B-tree position.
@@ -417,13 +638,6 @@ impl<'a, C> Read<'a, C> {
             .rev()
             .map(|r| OrderedLookup::new(r, start))
             .collect()
-    }
-
-    pub fn single(&self) -> Option<&Rows<C>> {
-        match self.0.as_slice() {
-            [rows] => Some(rows),
-            _ => None,
-        }
     }
 
     /// Emit equal keys once. Their chains always run oldest to newest, including
@@ -567,12 +781,17 @@ impl IndexKey {
         let mut head = [0; 8];
         let n = key.len().min(head.len());
         head[..n].copy_from_slice(&key[..n]);
-        Self { prefix: u64::from_be_bytes(head), bytes: key }
+        Self {
+            prefix: u64::from_be_bytes(head),
+            bytes: key,
+        }
     }
 }
 
 impl std::borrow::Borrow<[u8]> for IndexKey {
-    fn borrow(&self) -> &[u8] { &self.bytes }
+    fn borrow(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 /// Slot numbers are stable until removal. Keys and slot numbers always move together.
@@ -629,7 +848,8 @@ impl<C> Rows<C> {
             Entry::Occupied(slot) => (self.slots[*slot.get()].1.clone(), false),
             Entry::Vacant(entry) => {
                 let chain = make_chain();
-                self.slots.push((Arc::clone(&entry.key().bytes), chain.clone()));
+                self.slots
+                    .push((Arc::clone(&entry.key().bytes), chain.clone()));
                 entry.insert(self.slots.len() - 1);
                 (chain, true)
             }
