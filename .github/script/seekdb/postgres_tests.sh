@@ -20,8 +20,9 @@ run_pg_regress() {
       tail -n 40 "$regress_dir/setup.log"
       return "$status"
     }
-  grep -E '^(Building pg19-client-|Using cached pg19-client-|pg_regress |psql )' "$regress_dir/setup.log" || true
-  timeout -k 30s 15m tests/pg_regress/run.sh --schedule ci --user root --run-dir "$regress_dir" \
+  grep -E '^(Building pg19-client-|Using cached pg19-client-|pg_regress |psql |pg_dump |pg_restore )' \
+    "$regress_dir/setup.log" || true
+  timeout -k 30s 15m tests/pg_regress/run.sh --schedule ci --logical-backup --user root --run-dir "$regress_dir" \
     --seekdb "$seekdb" --pg-bin-dir "$regress_dir/client/bin" \
     2>&1 | tee "$regress_dir/runner.log"
   test -s "$regress_dir/pg_regress_output/summary.json"
@@ -41,6 +42,9 @@ wait "$regress_pid" || regress_status=$?
   grep -E '^(\[SUMMARY\] |FAILS: )' "$pgtest_dir/runner.log" ||
     printf 'No pgtest summary was produced (exit code %s).\n' "$pgtest_status"
   printf '\n### pg_regress (exit %s)\n\n' "$regress_status"
+  if [[ -s "$regress_dir/runner.log" ]]; then
+    grep '^\[logical_backup\]' "$regress_dir/runner.log" || true
+  fi
   if [[ ! -s "$regress_dir/runner.log" ]] ||
       ! grep -E '^(\[pg_regress\] suite=|  [[:alnum:]_]+ \([0-9]+\): |  FATAL: )' "$regress_dir/runner.log"; then
     echo "No pg_regress summary was produced. See the step log."

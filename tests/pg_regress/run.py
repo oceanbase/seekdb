@@ -506,6 +506,8 @@ def main() -> int:
     parser.add_argument("--dbname", default="")
     parser.add_argument("--maintenance-db", default="")
     parser.add_argument("--pg-bin-dir", default=os.environ.get("PG_BIN_DIR", ""))
+    parser.add_argument("--logical-backup", action="store_true",
+                        help="Also test pg_dump and pg_restore on the self-started seekdb instance")
     parser.add_argument("--dlpath", default="", help="Dynamic library path for regress.so (native PG 19)")
     parser.add_argument("--encoding", default="UTF8")
     parser.add_argument("--use-server-timezone", action="store_true",
@@ -537,6 +539,8 @@ def main() -> int:
     if has_seekdb and not args.run_dir:
         print("--run-dir is required when using --seekdb.", file=sys.stderr)
         return 2
+    if args.logical_backup and not has_seekdb:
+        parser.error("--logical-backup requires --seekdb")
 
     user = args.user or os.environ.get("PGUSER") or ("root" if has_seekdb else getpass.getuser())
     maintenance_db = args.maintenance_db or ("test" if has_seekdb else "postgres")
@@ -566,7 +570,10 @@ def main() -> int:
     psql_bin = pg_bin_dir / "psql"
     runner_name = "pg_isolation_regress" if args.suite == "isolation" else "pg_regress"
     runner_bin = pg_bin_dir / runner_name
-    for req_name in required_client_binaries(args.suite):
+    required = required_client_binaries(args.suite)
+    if args.logical_backup:
+        required += ("pg_dump", "pg_restore")
+    for req_name in required:
         req_bin = pg_bin_dir / req_name
         if not req_bin.is_file():
             print(f"Required PostgreSQL client binary not found: {req_bin}", file=sys.stderr)
@@ -594,6 +601,7 @@ def main() -> int:
 
     start_ts = time.monotonic()
     server_crashed = False
+    backup_status = None
     ci_expected = None
     try:
         if ci:
@@ -634,6 +642,12 @@ def main() -> int:
             port = wait_for_pg_ready(
                 psql_bin, env, host, port, user, maintenance_db, spawned_proc, args.startup_timeout, run_dir
             )
+            if args.logical_backup:
+                backup_env = dict(env, PGHOST=host, PGHOSTADDR=host, PGPORT=str(port), PGDATABASE=maintenance_db)
+                backup_status = subprocess.run(
+                    [str(repo_root / "tests/pgtest/logical_backup.sh")], env=backup_env
+                ).returncode
+                print(f"[logical_backup] pg_dump + pg_restore exit={backup_status}", flush=True)
         else:
             host, port = parse_endpoint(args.database)
 
@@ -776,6 +790,8 @@ def main() -> int:
         "output_dir": str(output_dir),
     }
 
+    if backup_status is not None:
+        summary["logical_backup_exit_code"] = backup_status
     if coverage_error:
         summary["coverage_error"] = coverage_error
         print(coverage_error, file=sys.stderr)
@@ -800,7 +816,7 @@ def main() -> int:
 
     if has_fatal_server_error:
         return 3
-    if runner_proc.returncode != 0 or len(failed_tests) > 0 or total_tests == 0 or coverage_error:
+    if backup_status or runner_proc.returncode != 0 or len(failed_tests) > 0 or total_tests == 0 or coverage_error:
         return 1
     return 0
 

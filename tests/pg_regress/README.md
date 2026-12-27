@@ -69,6 +69,22 @@ Pass `--pg-bin-dir /path/to/pg19/bin` if client binaries are outside `PATH` and 
   --dbname test
 ```
 
+### Logical backup and restore
+
+CI runs the [logical backup test](../pgtest/logical_backup.sh) on the fresh
+seekdb instance before the scheduled SQL cases. To reproduce the run locally,
+use the client bundle built above.
+
+```bash
+./tests/pg_regress/run.sh --schedule ci --logical-backup \
+  --seekdb target/release/seekdb --run-dir "$(mktemp -d)" \
+  --pg-bin-dir build/pg19-client/bin
+```
+
+`--logical-backup` requires `--seekdb` because the test creates and drops two
+databases. A failed round trip fails the run even when all SQL cases pass.
+`summary.json` records `logical_backup_exit_code` separately from the SQL counts.
+
 ### Standalone psql commands
 
 Run the single local case with the PostgreSQL 19 client on a fresh instance.
