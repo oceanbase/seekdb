@@ -65,7 +65,7 @@ impl Proc {
 
     pub(crate) fn user_defined(&self) -> bool {
         matches!(self.prolang, Self::SQL | Self::PLPGSQL)
-            || (matches!(self.prolang, Oid(12) | Self::C | Self::WASM) && self.oid >= Oid(crate::FIRST))
+            || (matches!(self.prolang, Oid(12) | Self::WASM) && self.oid >= Oid(crate::FIRST))
     }
 
     pub(crate) fn trigger_program(&self) -> Result<crate::TriggerProgram> {
@@ -79,10 +79,6 @@ impl Proc {
         }
         match (self.prolang, &self.probin) {
             (Self::PLPGSQL, None) => Ok(crate::TriggerProgram::Block(self.prosrc.clone())),
-            (Self::C, Some(library)) if !library.is_empty() && !self.prosrc.is_empty()
-                && !library.contains('\0') && !self.prosrc.contains('\0') => {
-                Ok(crate::TriggerProgram::Native { library: library.clone(), symbol: self.prosrc.clone() })
-            }
             _ => Err(Error::InvalidCatalog),
         }
     }
@@ -155,23 +151,6 @@ impl Resolver<'_, '_> {
         if !verbose { return Ok(name) }
         let schema = self.reader.require::<Namespace>(p.pronamespace)?;
         Ok(format!("{}.{name}", identifier::quote(schema.nspname)))
-    }
-
-    pub fn fixed_io(self, proc: Oid, size: i16) -> Result<crate::TypeIo> {
-        let entry = self.reader.require::<Proc>(proc)?;
-        let Some((_, Oid::BYTEA, input)) = entry.base_io() else { return Err(Error::UnsupportedConstraint) };
-        Ok(crate::TypeIo {
-            library: entry.probin.ok_or(Error::InvalidCatalog)?,
-            symbol: entry.prosrc, input, size,
-        })
-    }
-
-    pub fn type_io(self, ty: &SqlType, input: bool) -> Result<Option<crate::TypeIo>> {
-        if !ty.is_domain() || ty.base_type().oid() != Oid::BYTEA { return Ok(None); }
-        let row = self.reader.require::<TypeDefinition>(ty.oid())?;
-        if !row.is_base_definition() { return Ok(None); }
-        let size = i16::try_from(row.typlen).map_err(|_| Error::InvalidCatalog)?;
-        self.fixed_io(if input { row.typinput } else { row.typoutput }, size).map(Some)
     }
 
     pub fn comparison_function(self, oid: Oid) -> Result<Arc<SqlFunction>> {
@@ -369,9 +348,6 @@ impl Resolver<'_, '_> {
             || matches!(&body, query::FunctionBody::Wasm { library, .. } if
                 library.is_empty() || Some(library) != p.probin.as_ref() || p.proretset != 0
                 || p.proisstrict == 0 || !notices.is_empty())
-            || matches!(&body, query::FunctionBody::Native { .. }) != (p.prolang == Proc::C)
-            || matches!(&body, query::FunctionBody::Native { library, .. } if
-                library.is_empty() || Some(library) != p.probin.as_ref() || p.proretset != 0 || !notices.is_empty())
             || args.len() as i64 != p.pronargs
             || if p.prokind == ProcedureKind::Procedure {
                 !Proc::valid_procedure_body(p.prolang, &body)

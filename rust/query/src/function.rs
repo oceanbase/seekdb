@@ -128,8 +128,6 @@ pub enum FunctionBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         insert: Option<Box<AtomicInsert>>,
     },
-    /// A PostgreSQL V1 entry point. The link symbol is stored in prosrc.
-    Native { result: Oid, library: String },
     Wasm { result: Oid, library: String, digest: [u8; 32] },
     /// The PL/pgSQL program in prosrc is parsed and bound at execution.
     Block {
@@ -206,7 +204,7 @@ impl FunctionBody {
             Self::Window {implementation,..} => sql_types::postgres::routines::routine(*implementation)
                 .map(|r|r.result.sql_type()),
             Self::Expression(expr) => expr.try_return_type().cloned(),
-            Self::Wasm { result, .. } | Self::Native { result, .. } => result.as_builtin().map(Oid::sql_type),
+            Self::Wasm { result, .. } => result.as_builtin().map(Oid::sql_type),
             Self::SqlQuery { result, .. } | Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type).or_else(|| SqlType::composite(*result)),
         }
     }

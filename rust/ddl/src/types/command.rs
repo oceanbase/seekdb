@@ -162,7 +162,7 @@ impl<'sql> TypeCommand<'sql> {
             let tag = match self.action {
                 Base(options) => {
                     let name = resolver.creation_target(table_name(target)?)?;
-                    base::create(runtime, ddl, resolver, name, options)?;
+                    base::create(ddl, resolver, name, options)?;
                     "CREATE TYPE"
                 }
                 Range(options) => {

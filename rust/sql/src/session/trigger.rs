@@ -16,7 +16,6 @@
 //! The PL adapter owns its variables and never sees an event queue.
 mod after;
 mod condition;
-pub(crate) mod native;
 mod transition;
 use super::Session;
 use crate::rows::{DeferredChecks, Writer};
@@ -141,15 +140,8 @@ pub(super) struct Call<'a> {
     pub relations: Vec<crate::rows::CommonRows>,
     pub trigger: &'a TriggerDescriptor,
     pub event: TriggerEvent,
-    pub assigned: &'a [u64],
     pub old: Option<&'a [ScalarValue]>,
     pub new: Option<&'a [ScalarValue]>,
-}
-
-pub(super) enum Returned {
-    Null,
-    Old,
-    Tuple(Vec<ScalarValue>),
 }
 
 impl Session {
@@ -165,17 +157,14 @@ impl Session {
         tx: &Transaction,
         call: Call<'_>,
         pending: &mut DeferredChecks,
-    ) -> error::Result<Returned> {
+    ) -> error::Result<Option<Vec<ScalarValue>>> {
         let _active = self.use_relation(call.table.oid());
         let actor = call
             .trigger
             .definer
             .unwrap_or_else(|| catalog::Oid(self.execution_settings().current_role()));
         self.with_execution_role(tx, actor, || {
-            self.in_trigger(|| match &call.trigger.program {
-                TriggerProgram::Native { library, symbol } => self.native_trigger(tx, library, symbol, &call),
-                _ => self.execute_trigger_function(tx, call, pending),
-            })
+            self.in_trigger(|| self.execute_trigger_function(tx, call, pending))
         })
     }
 
@@ -252,19 +241,13 @@ impl Session {
                 relations: Vec::new(),
                 trigger,
                 event,
-                assigned,
                 old,
                 new: current,
             };
-            match self.invoke_trigger(tx, call, pending)? {
-                Returned::Null => return Ok(None),
-                Returned::Old => {
-                    let Some(original) = old else { return Ok(None) };
-                    candidate = Cow::Borrowed(original);
-                }
-                // DELETE uses the returned tuple only as a proceed/skip flag.
-                Returned::Tuple(row) if new.is_some() => candidate = Cow::Owned(row),
-                Returned::Tuple(_) => {}
+            let Some(row) = self.invoke_trigger(tx, call, pending)? else { return Ok(None) };
+            // DELETE uses the returned tuple only as a proceed/skip flag.
+            if new.is_some() {
+                candidate = Cow::Owned(row);
             }
             // UPDATE recomputes generated columns after the BEFORE chain.
             // Virtual values never have a stored slot to carry between triggers.
@@ -336,7 +319,6 @@ impl Session {
                     relations: writer.transitions.bindings(event, trigger)?,
                     trigger,
                     event,
-                    assigned,
                     old: None,
                     new: None,
                 },
@@ -377,7 +359,6 @@ impl Session {
                     relations: Vec::new(),
                     trigger,
                     event,
-                    assigned: &[],
                     old: None,
                     new: None,
                 },
@@ -403,7 +384,6 @@ pub(crate) struct AfterRow {
 struct AfterImages {
     _memory: executor::Reservation,
     _captured: transition::Captured,
-    assigned: Option<Box<[u64]>>,
     old: Option<Box<[ScalarValue]>>,
     new: Option<Box<[ScalarValue]>>,
 }
@@ -426,7 +406,6 @@ impl AfterRow {
             relations: tables.bindings(self.event, trigger)?,
             trigger,
             event: self.event,
-            assigned: self.images.assigned.as_deref().unwrap_or_default(),
             old: self.images.old.as_deref(),
             new: self.images.new.as_deref(),
         };
@@ -538,14 +517,11 @@ impl Writer<'_> {
                         }
                     }
                 }
-                memory.grow(std::mem::size_of_val(assigned.as_ref()))?;
                 images = Some(Arc::new(AfterImages {
                     _memory: memory,
                     _captured: captured.clone(),
                     old: old.map(Box::from),
                     new: new.map(Box::from),
-                    assigned: (event == TriggerEvent::Update && !assigned.is_empty())
-                        .then(|| Box::from(assigned.as_ref())),
                 }));
             }
             let mut event_memory = self.session.memory.reserve();

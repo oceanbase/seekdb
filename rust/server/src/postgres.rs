@@ -16,8 +16,6 @@ mod catalog_value;
 mod copy;
 mod errors;
 mod numeric;
-#[cfg(unix)]
-mod native_trigger;
 mod output;
 mod parameters;
 mod session;
@@ -98,10 +96,6 @@ impl Server {
         let peer = Arc::clone(&stream);
         let signal: CancelSignal = Arc::default();
         let interrupted = Arc::clone(&signal);
-        #[cfg(unix)]
-        let trigger_host = native_trigger::configured();
-        #[cfg(windows)]
-        let trigger_host = None;
         let session = Session::new(
             self.instance.clone(),
             Arc::clone(&self.config),
@@ -115,8 +109,7 @@ impl Server {
                         .is_some_and(|rx| !matches!(rx.try_recv(), Ok(None)))
             },
             id,
-        )
-        .with_trigger_host(trigger_host);
+        );
         let query = Arc::new(QueryHandler {
             input: Mutex::default(),
             cancellations: Arc::clone(&self.cancellations),

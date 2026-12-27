@@ -113,31 +113,17 @@ pub(crate) fn execute(
     match syntax {
         StatementTrigger::Function {
             name,
-            body,
+            language,
+            source,
             replace,
             definer,
         } => {
             let target = resolver.creation_target(object_name(&name)?)?;
-            let program = match body {
-                parser::TriggerBody::Block { language, source } => {
-                    runtime.validate_trigger(resolver, language, source)?;
-                    catalog::TriggerProgram::Block(text(source)?.into())
-                }
-                parser::TriggerBody::Native { library, symbol } => {
-                    if !superuser {
-                        return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
-                            "permission denied for language c").into());
-                    }
-                    let library = text(library)?;
-                    let symbol = match symbol {
-                        None | Some(b"-") => target.table,
-                        Some(value) => text(value)?,
-                    };
-                    runtime.validate_native_trigger(library, symbol)?;
-                    catalog::TriggerProgram::Native { library: library.into(), symbol: symbol.into() }
-                }
-            };
-            ddl.create_trigger_function(target, program, replace, definer)?;
+            if language == b"c" {
+                return Err(super::unsupported_c_function(superuser));
+            }
+            runtime.validate_trigger(resolver, language, source)?;
+            ddl.create_trigger_function(target, text(source)?, replace, definer)?;
             Ok("CREATE FUNCTION")
         }
         StatementTrigger::Create {

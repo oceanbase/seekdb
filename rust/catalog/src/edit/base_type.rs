@@ -33,13 +33,7 @@ impl Proc {
             return None;
         }
         let arg = Oid(self.proargtypes.parse().ok()?);
-        if self.prolang == Proc::C && self.probin.as_ref().is_some_and(|s| !s.is_empty()) {
-            let input = arg == Oid::CSTRING;
-            let ty = if input { self.prorettype } else { arg };
-            return (ty >= Oid(FIRST) && (input || self.prorettype == Oid::CSTRING))
-                .then_some((ty, Oid::BYTEA, input));
-        }
-        if self.prolang != Oid(12) { return None; }
+        if self.prolang != Oid(12) || self.probin.is_some() { return None; }
         let (storage, input) = match self.prosrc.as_str() {
             "textin" => (Oid::TEXT, true),
             "textout" => (Oid::TEXT, false),
@@ -78,7 +72,7 @@ impl Reader<'_> {
 }
 
 impl CatalogEdit<'_> {
-    pub fn create_shell(&self, name: TableName<'_>) -> Result<Oid, Error> {
+    pub fn create_shell(&self, name: TableName<'_>) -> Result<(), Error> {
         if !self.superuser()? {
             return Err(Error::PermissionDenied("create a base type"));
         }
@@ -97,7 +91,7 @@ impl CatalogEdit<'_> {
             ObjectAddress::namespace(ns.oid),
             DependencyKind::Normal,
         )?;
-        Ok(id)
+        Ok(())
     }
 
     pub fn create_io_function(
@@ -106,7 +100,6 @@ impl CatalogEdit<'_> {
         arg: Oid,
         result: Oid,
         symbol: &str,
-        library: Option<&str>,
     ) -> Result<(), Error> {
         if !self.superuser()? {
             return Err(Error::PermissionDenied("use language internal"));
@@ -128,7 +121,7 @@ impl CatalogEdit<'_> {
             prosecdef: 0,
             proleakproof: 0,
             proacl: None,
-            prolang: if library.is_some() { Proc::C } else { Oid(12) },
+            prolang: Oid(12),
             prorettype: result,
             pronargs: 1,
             provariadic: Oid::INVALID,
@@ -143,7 +136,7 @@ impl CatalogEdit<'_> {
             provolatile: Volatility::Immutable,
             prokind: ProcedureKind::Function,
             prosrc: symbol.into(),
-            probin: library.map(str::to_owned),
+            probin: None,
             _body: Vec::new(),
         };
         let (ty, _, _) = row.base_io().ok_or(Error::UnsupportedConstraint)?;
@@ -171,7 +164,8 @@ impl CatalogEdit<'_> {
         oid: Oid,
         input: Oid,
         output: Oid,
-        layout: crate::BaseLayout,
+        storage: Oid,
+        collatable: bool,
     ) -> Result<(), Error> {
         if !self.superuser()? {
             return Err(Error::PermissionDenied("create a base type"));
@@ -190,27 +184,14 @@ impl CatalogEdit<'_> {
         // LIKE copies the physical layout. The input and output routines
         // still determine the representation exposed to the executor.
         let io = w.read.base_storage(&next)?;
-        match layout {
-            crate::BaseLayout::Like { storage, collatable } => {
-                if io == Oid::BYTEA || !compatible_layout(io, storage) || (collatable && storage != Oid::TEXT) {
-                    return Err(Error::UnsupportedConstraint);
-                }
-                let base = self.bound_type(storage)?;
-                next.typlen = base.typlen;
-                next.typalign = base.typalign;
-                next.typstorage = base.typstorage;
-                if collatable { next.typcollation = base.typcollation; }
-            }
-            crate::BaseLayout::Fixed { size, alignment, modifiers } => {
-                if io != Oid::BYTEA || size <= 0 { return Err(Error::UnsupportedConstraint); }
-                next.typlen = size.into();
-                next.typalign = alignment.to_string();
-                if let Some((input, output)) = modifiers {
-                    next.typmodin = input;
-                    next.typmodout = output;
-                }
-            }
+        if !compatible_layout(io, storage) || (collatable && storage != Oid::TEXT) {
+            return Err(Error::UnsupportedConstraint);
         }
+        let base = self.bound_type(storage)?;
+        next.typlen = base.typlen;
+        next.typalign = base.typalign;
+        next.typstorage = base.typstorage;
+        if collatable { next.typcollation = base.typcollation; }
         next.typisdefined = 1;
         next.typcategory = "U".into();
         w.change(Some(&old), Some(&next))?;

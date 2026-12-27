@@ -3104,23 +3104,20 @@ peg::parser! {
                     / value:trigger_security() { (None, None, Some(value)) }
                 )+ {?
                 let (mut language, mut body, mut security) = (None, None, None);
-                for (native, source, rights) in options {
-                    if (native.is_some() && language.is_some()) || (source.is_some() && body.is_some())
+                for (lang, source, rights) in options {
+                    if (lang.is_some() && language.is_some()) || (source.is_some() && body.is_some())
                         || (rights.is_some() && security.is_some()) {
                         return Err("conflicting or redundant options");
                     }
-                    language = language.or(native);
+                    language = language.or(lang);
                     body = body.or(source);
                     security = security.or(rights);
                 }
                 let language = language.ok_or("trigger language")?;
-                let native = language.as_text() == b"c";
                 let (source, symbol) = body.ok_or("function body")?;
-                if !native && symbol.is_some() { return Err("one PL/pgSQL function body"); }
-                let flags = u64::from(replace.is_some()) | (u64::from(security.unwrap_or(false)) << 1)
-                    | (u64::from(native) << 2);
-                let mut fields = vec![Node::relation(name)?, source];
-                if native { fields.extend(symbol); } else { fields.push(language); }
+                if language.as_text() != b"c" && symbol.is_some() { return Err("one PL/pgSQL function body"); }
+                let flags = u64::from(replace.is_some()) | (u64::from(security.unwrap_or(false)) << 1);
+                let fields = vec![Node::relation(name)?, source, language];
                 Ok(Node::new(Kind::CreateTriggerFunction, fields).value(flags))
             }
             / replace:(kw("or") kw("replace"))? constraint:kw("constraint")? kw("trigger") name:ident()

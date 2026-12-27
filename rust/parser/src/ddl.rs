@@ -2454,14 +2454,9 @@ pub struct ConstraintTrigger<'a> {
     pub unsupported: Option<(usize, &'static str)>,
 }
 
-pub enum TriggerBody<'a> {
-    Block { language: &'a [u8], source: &'a [u8] },
-    Native { library: &'a [u8], symbol: Option<&'a [u8]> },
-}
-
 pub enum StatementTrigger<'a> {
     Rename { name: &'a [u8], table: TableNameSyntax<'a>, dest: &'a [u8] },
-    Function { name: TableNameSyntax<'a>, body: TriggerBody<'a>, replace: bool, definer: bool },
+    Function { name: TableNameSyntax<'a>, language: &'a [u8], source: &'a [u8], replace: bool, definer: bool },
     Create { constraint: Option<ConstraintTrigger<'a>>, replace: bool, name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, columns: &'a [Node], references: Vec<TransitionName<'a>>, condition: Option<(&'a [u8], &'a Node)>, arguments: &'a [Node] },
     Drop { name: &'a [u8], table: TableNameSyntax<'a>, if_exists: bool },
 }
@@ -2486,11 +2481,7 @@ impl Node {
         Some(match self.kind {
             Kind::CreateTriggerFunction => StatementTrigger::Function {
                 name: relation(0), replace: self.value & 1 != 0, definer: self.value & 2 != 0,
-                body: if self.value & 4 == 0 {
-                    TriggerBody::Block { language: self.children[2].as_text(), source: self.children[1].as_text() }
-                } else {
-                    TriggerBody::Native { library: self.children[1].as_text(), symbol: self.children.get(2).map(Node::as_text) }
-                },
+                language: self.children[2].as_text(), source: self.children[1].as_text(),
             },
             Kind::CreateStatementTrigger => StatementTrigger::Create {
                 name: self.children[0].as_text(), table: relation(1), function: relation(2),
@@ -2596,7 +2587,6 @@ pub struct SqlBodySyntax<'a> {
     pub plpgsql: bool,
     pub internal: bool,
     pub window: bool,
-    pub language_c: bool,
     pub symbol: Option<&'a [u8]>,
     pub parallel: &'static str,
     pub source: &'a [u8],
@@ -2714,8 +2704,7 @@ impl Node {
                 plpgsql: self.value & 16 != 0,
                 internal: self.value & 128 != 0,
                 window: self.value & 4096 != 0,
-                language_c: self.value & 256 != 0,
-                symbol: (self.value & (256 | (1 << 15)) != 0).then(|| self.children[3].children.first().map(Node::as_text)).flatten(),
+                symbol: (self.value & (1 << 15) != 0).then(|| self.children[3].children.first().map(Node::as_text)).flatten(),
                 parallel: match (self.value >> 10) & 3 { 1 => "s", 2 => "r", _ => "u" },
                 leakproof: self.value & 512 != 0,
                 cost: self.children.get(4).filter(|n| n.kind != Kind::SetParameter).map(Node::as_text),

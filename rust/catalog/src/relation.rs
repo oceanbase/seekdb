@@ -394,7 +394,6 @@ pub struct TriggerDefinition<'a> {
 pub enum TriggerProgram {
     SuppressRedundantUpdates,
     Block(String),
-    Native { library: String, symbol: String },
 }
 
 #[derive(Clone, Copy)]

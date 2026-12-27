@@ -55,21 +55,11 @@ impl CatalogEdit<'_> {
     pub fn stage_trigger_function(
         &self,
         name: TableName<'_>,
-        program: crate::TriggerProgram,
+        source: &str,
         replace: bool,
         definer: bool,
     ) -> Result<(), Error> {
         check_name(name.table)?;
-        let (prolang, prosrc, probin) = match program {
-            crate::TriggerProgram::Block(source) => (Proc::PLPGSQL, source, None),
-            crate::TriggerProgram::Native { library, symbol } => {
-                if !self.superuser()? {
-                    return Err(Error::PermissionDenied("language c"));
-                }
-                (Proc::C, symbol, Some(library))
-            }
-            crate::TriggerProgram::SuppressRedundantUpdates => return Err(Error::WrongObjectType),
-        };
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
         self.require_language(Proc::PLPGSQL)?;
@@ -92,7 +82,7 @@ impl CatalogEdit<'_> {
             proname: name.table.into(),
             pronamespace: ns.oid,
             proowner: self.actor, prosupport: Oid::INVALID, proparallel: "u".into(), prosecdef: definer.into(), proleakproof: 0, proacl: None,
-            prolang, prosrc, probin,
+            prolang: Proc::PLPGSQL, prosrc: source.into(), probin: None,
             prorettype: Oid::TRIGGER,
             pronargs: 0,
             provariadic: Oid::INVALID,
@@ -176,9 +166,6 @@ impl CatalogEdit<'_> {
             return Err(Error::UnsupportedConstraint);
         }
         let program = proc.trigger_program()?;
-        if matches!(program, crate::TriggerProgram::Native { .. }) && (old_table.is_some() || new_table.is_some()) {
-            return Err(Error::UnsupportedConstraint);
-        }
         if matches!(program, crate::TriggerProgram::SuppressRedundantUpdates) && event != (16 | 2 | 1) {
             return Err(Error::UnsupportedConstraint);
         }

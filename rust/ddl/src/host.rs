@@ -113,11 +113,9 @@ pub trait Package {
     fn commands(&self, visit: impl FnMut(Command<'_>) -> error::Result<()>) -> error::Result<()>;
 }
 
-/// Language handlers, native validation and procedure execution.
+/// Language handlers and procedure execution.
 pub trait Routines: routine::Compiler {
     fn package<'a>(&self, name: &'a str) -> error::Result<impl Package + 'a>;
-    fn validate_io(&self, io: &catalog::TypeIo) -> error::Result<()>;
-    fn validate_native_trigger(&self, library: &str, symbol: &str) -> error::Result<()>;
     fn validate_trigger(
         &self,
         resolver: catalog::Resolver<'_, '_>,

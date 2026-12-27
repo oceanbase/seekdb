@@ -628,12 +628,6 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 self.evaluate(|ctx| Ok(program.evaluate_with_context(args, ctx)?))
             }
             (Wasm(oid), args) => self.invoke_wasm(oid, args),
-            (Native { oid, element, .. }, args) => {
-                let owner = self.access.owner.ok_or_else(sql_error::unsupported)?;
-                let resolver = self.access.resolver()?;
-                let catalog::BlockFunction { source: symbol, definition: def, .. } = resolver.block_function(oid)?;
-                self.session.native_scalar(owner, resolver, &symbol, &def, element, args)
-            }
             (Stored(call), args) => self.invoke_routine(call, args),
             (ToJsonb(Some(ty)), [value]) => {
                 Ok(physical_expr::postgres_input(self.to_json(value, ty)?, Oid::JSONB, -1)?)
@@ -791,11 +785,6 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
             }
             (RegexpReplace, [input, pattern, replacement, flags @ ..]) => {
                 let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
-                if input.is_native_text() {
-                    let raw = input.as_bytes().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
-                    return sql_function::replace_native_text(raw, text_arg(pattern)?, text_arg(replacement)?, flags)
-                        .map_err(Into::into);
-                }
                 sql_function::regexp_replace(text_arg(input)?, text_arg(pattern)?, text_arg(replacement)?, flags)
                     .map(text).map_err(Into::into)
             }
