@@ -976,12 +976,18 @@ fn snapshot_scans_skip_superseded_overflow_values_across_tables() {
     flush(&db, id);
     let deleted = db.snapshot(None).unwrap();
 
-    for reverse in [false, true] {
-        for (snapshot, expected) in [
-            (&current, Some(b"replacement".as_slice())),
-            (&deleted, None),
-            (&old, Some(old_value.as_slice())),
-        ] {
+    for (snapshot, expected) in [
+        (&current, Some(b"replacement".as_slice())),
+        (&deleted, None),
+        (&old, Some(old_value.as_slice())),
+    ] {
+        let before = engine::thread_block_reads();
+        assert_eq!(read(&db, id, snapshot).as_deref(), expected);
+        let pages = engine::thread_block_reads() - before;
+        // Only the old snapshot should fetch the 512 KiB overflow value.
+        assert_eq!(pages >= 64, expected == Some(old_value.as_slice()), "{pages} pages");
+
+        for reverse in [false, true] {
             let view = db.read(id, snapshot, None).unwrap();
             let mut visited = 0;
             view.scan(ScanRange {

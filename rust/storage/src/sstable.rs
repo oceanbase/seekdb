@@ -371,6 +371,12 @@ impl Sstable {
         self.has_resolved || self.has_pending()
     }
 
+    /// True only if the table's commit bound rules out a version at or
+    /// above the cutoff. An unknown bound (including pending rows) is MAX.
+    pub fn all_versions_before(&self, cutoff: u64) -> bool {
+        self.single_through < cutoff
+    }
+
     /// Estimated encoded bytes of older versions within this table.
     /// Wait until even the newest row in those chains is visible at the floor.
     pub fn estimated_history_bytes(&self, floor: u64) -> u64 {

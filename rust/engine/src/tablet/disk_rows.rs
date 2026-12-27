@@ -75,14 +75,18 @@ impl TabletView {
             return self.project_disk_rows(range, false, None, VersionSelection::All, include_values, columns)
                 .next().transpose();
         }
-        // Versions descend within one key. Keep the newest candidate across
-        // all tables, including tombstones, without buffering a scan per table.
+        // New flushes are appended. Probe them first, but use only the
+        // table's version bound to skip reads. A tombstone also shadows
+        // older values. On ties keep the first table in manifest order.
         let projection = projection(include_values, columns);
         let (lo, end) = storage::sstable::row_point_bounds(self.tablet, key, upper);
         let mut best: Option<PhysicalRow> = None;
-        for table in &self.tables {
+        for table in self.tables.iter().rev() {
+            if best.as_ref().is_some_and(|row| table.all_versions_before(row.version)) {
+                continue;
+            }
             let row = table.first_from(&lo, Bound::Excluded(&end), &projection).map_err(Error::sstable)?;
-            if let Some(row) = row.filter(|row| best.as_ref().is_none_or(|prior| row.version > prior.version)) {
+            if let Some(row) = row.filter(|row| best.as_ref().is_none_or(|prior| row.version >= prior.version)) {
                 best = Some(row);
             }
         }
