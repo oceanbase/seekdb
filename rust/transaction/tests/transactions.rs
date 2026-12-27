@@ -233,7 +233,9 @@ fn repeated_point_reads_never_publish_a_partial_key_range() {
     engine.commit(&tx).unwrap();
     let lease = engine.snapshot(None).unwrap().pin_physical(tablet, None).unwrap();
     let peer = lease.worker_factory()().unwrap();
-    let probes: &[&[u8]] = &[&keys[1199], &keys[512], &keys[0], &keys[1199]];
+    let probes: &[&[u8]] = &[
+        &keys[1199], &keys[511], &keys[512], &keys[599], &keys[600], &keys[601], &keys[0], &keys[1199],
+    ];
     let before = engine.reader().retained_row_bytes();
     for _ in 0..2048 {
         let batch = lease.read_changes(probes).unwrap();

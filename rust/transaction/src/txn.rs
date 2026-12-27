@@ -977,7 +977,7 @@ impl PhysicalReadLease {
         }
         if let Some(points) = &self.points {
             if view.version <= state.latest_version {
-                points.observe(&state.rows, self.tablet, &self.point_batches);
+                points.observe(&state.rows, self.tablet, &self.point_batches, keys);
             }
         }
         state.rows.point_changes(self.tablet, view, keys, self.coverage, &self.projection).map(Some)

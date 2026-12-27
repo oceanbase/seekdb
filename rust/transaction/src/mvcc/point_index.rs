@@ -17,7 +17,7 @@
 //! protects uncovered history, and every lookup still applies MVCC.
 use super::{project_change, PointChange, ReadView, Result, Rows, TabletId, Versions};
 use crate::TabletPublication;
-use std::ops::Bound::{Excluded, Unbounded};
+use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc, Mutex, OnceLock, Weak,
@@ -28,39 +28,64 @@ use std::sync::{
 const INDEX_BYTES: usize = 4 << 20;
 type Slot = (Arc<[u8]>, Weak<Mutex<Versions>>);
 
-pub(crate) struct Index {
-    slots: Vec<Slot>,
+struct Charge {
     bytes: Arc<AtomicUsize>,
+    cost: usize,
 }
 
-impl Drop for Index {
-    fn drop(&mut self) {
-        self.bytes
-            .fetch_sub(self.slots.capacity() * size_of::<Slot>(), Ordering::Relaxed);
+impl Charge {
+    fn reserve(bytes: &Arc<AtomicUsize>, cost: usize) -> Option<Self> {
+        let available = INDEX_BYTES.checked_sub(cost)?;
+        bytes
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                (used <= available).then_some(used + cost)
+            })
+            .ok()?;
+        Some(Self {
+            bytes: bytes.clone(),
+            cost,
+        })
     }
 }
 
-enum Progress {
-    More,
-    Complete,
-    OutOfSpace,
+impl Drop for Charge {
+    fn drop(&mut self) {
+        self.bytes.fetch_sub(self.cost, Ordering::Relaxed);
+    }
+}
+
+struct Page {
+    slots: Box<[Slot]>,
+    _charge: Charge,
+}
+
+impl Page {
+    fn last(&self) -> &[u8] {
+        &self.slots.last().unwrap().0
+    }
 }
 
 #[derive(Default)]
-struct Build {
-    batches: usize,
-    pending: Option<Index>,
+struct Partition {
+    pending: Mutex<Vec<Page>>,
+    // None inside the cell declines caching this range for this snapshot.
+    complete: OnceLock<Option<Vec<Page>>>,
 }
 
-// Keep the contended builder latch off the cache lines that readers
-// poll for the lease count and the completed index.
+pub(crate) struct Index {
+    upper: Box<[Arc<[u8]>]>,
+    parts: Box<[Partition]>,
+    charge: Charge,
+}
+
+// Keep sample updates off the cache line containing the published directory.
 #[repr(align(64))]
 #[derive(Default)]
-struct SharedBuild(Mutex<Build>);
+struct Samples(AtomicUsize);
 
 pub(crate) struct PointReads {
     pub(crate) version: u64,
-    build: SharedBuild,
+    samples: Samples,
     index: OnceLock<Option<Index>>,
 }
 
@@ -68,7 +93,7 @@ impl PointReads {
     pub(crate) fn new(version: u64) -> Self {
         Self {
             version,
-            build: SharedBuild::default(),
+            samples: Samples::default(),
             index: OnceLock::new(),
         }
     }
@@ -77,95 +102,130 @@ impl PointReads {
         self.index.get()?.as_ref()
     }
 
-    /// A single lease can use the existing tree without building another index.
-    /// Sample locally so concurrent readers do not update one shared counter.
-    pub(crate) fn observe(self: &Arc<Self>, rows: &Rows, tablet: TabletId, local: &AtomicUsize) {
+    /// Sample on the ordinary read path. Different key ranges can warm
+    /// independently, without waiting for an unrelated builder.
+    pub(crate) fn observe(
+        self: &Arc<Self>,
+        rows: &Rows,
+        tablet: TabletId,
+        local: &AtomicUsize,
+        keys: &[&[u8]],
+    ) {
         const SAMPLE: usize = 32;
-        if self.index.get().is_some()
+        if keys.is_empty()
             || Arc::strong_count(self) == 1
             || !(local.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(SAMPLE)
         {
             return;
         }
-        let Ok(mut build) = self.build.0.try_lock() else {
-            return;
-        };
-        if self.index.get().is_some() {
-            return;
-        }
-        build.batches += SAMPLE;
-        if build.pending.is_none() && (build.batches < 1024 || !build.batches.is_power_of_two()) {
-            return;
-        }
         let Some(table) = rows.tablets.get(&tablet) else {
             return;
         };
-        let sources = table.read();
-        // Rotation may require merging chains from several generations.
-        let Some(source) = sources.single() else {
-            build.pending = None;
-            let _ = self.index.set(None);
-            return;
-        };
-        if build.pending.is_none() {
-            let len = source.slots().len();
-            // Wait until the estimated work of binary searches covers
-            // a full key walk. Large tables should stay cheap to sample.
-            let probes = len.checked_ilog2().unwrap_or(0) as usize + 1;
-            if build.batches.saturating_mul(probes) < len {
+        if self.index.get().is_none() {
+            let batches = self.samples.0.fetch_add(SAMPLE, Ordering::Relaxed) + SAMPLE;
+            if batches < 1024 || !batches.is_power_of_two() {
                 return;
             }
-            build.pending = Index::reserve(len, &rows.point_index_bytes);
+            let sources = table.read();
+            let Some(source) = sources.single() else {
+                let _ = self.index.set(None);
+                return;
+            };
+            // Amortize the key walk over the estimated binary search work.
+            let len = source.slots().len();
+            let probes = len.checked_ilog2().unwrap_or(0) as usize + 1;
+            if batches.saturating_mul(probes) < len {
+                return;
+            }
+            self.index
+                .get_or_init(|| Index::new(source, &rows.point_index_bytes));
         }
-        let Some(index) = build.pending.as_mut() else {
-            let _ = self.index.set(None);
+        let Some(index) = self.index() else { return };
+        let Some(i) = keys
+            .iter()
+            .map(|key| index.part(key))
+            .find(|&i| index.parts[i].complete.get().is_none())
+        else {
             return;
         };
-        // Only the elected reader walks a bounded page under the index
-        // latch. Publish only when the whole ordered view is available.
-        match index.extend(source) {
-            Progress::More => return,
-            Progress::Complete => {}
-            Progress::OutOfSpace => build.pending = None,
+        // Rotation may require a merge. Never publish a partial range.
+        if let Some(source) = table.read().single() {
+            index.extend(i, source);
         }
-        let _ = self.index.set(build.pending.take());
     }
 }
 
 impl Index {
-    fn reserve(len: usize, bytes: &Arc<AtomicUsize>) -> Option<Self> {
-        let cost = len.checked_mul(size_of::<Slot>())?;
-        let available = INDEX_BYTES.checked_sub(cost)?;
-        bytes
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                (used <= available).then_some(used + cost)
-            })
-            .ok()?;
+    fn new(source: &super::TabletRows, bytes: &Arc<AtomicUsize>) -> Option<Self> {
+        // Samples choose split points only. Every range is walked in key
+        // order, regardless of slot order, skew or later inserts.
+        let slots = source.slots();
+        let n = slots.len().div_ceil(1024).clamp(1, 64);
+        let charge = Charge::reserve(
+            bytes,
+            n * size_of::<Partition>() + (n - 1) * size_of::<Arc<[u8]>>(),
+        )?;
+        let mut upper: Box<[_]> = (1..n)
+            .map(|i| slots[i * slots.len() / n].0.clone())
+            .collect();
+        upper.sort_unstable();
         Some(Self {
-            slots: Vec::with_capacity(len),
-            bytes: bytes.clone(),
+            upper,
+            parts: (0..n).map(|_| Partition::default()).collect(),
+            charge,
         })
     }
 
-    fn extend(&mut self, source: &super::TabletRows) -> Progress {
-        let after = self.slots.last().map(|(k, _)| k.clone());
-        let lower = after.as_deref().map_or(Unbounded, Excluded);
-        let mut entries = source.range((lower, Unbounded));
-        for _ in 0..512 {
-            let Some((key, chain)) = entries.next() else {
-                return Progress::Complete;
-            };
-            // Writers can insert after the snapshot. Abandon the build
-            // if new keys would exceed the reserved number of slots.
-            if self.slots.len() == self.slots.capacity() {
-                return Progress::OutOfSpace;
-            }
-            self.slots.push((key.clone(), Arc::downgrade(chain)));
-        }
-        Progress::More
+    fn part(&self, key: &[u8]) -> usize {
+        self.upper.partition_point(|k| k.as_ref() < key)
     }
 
-    /// Fall back for the entire batch if reclamation removed any chain.
+    fn extend(&self, i: usize, source: &super::TabletRows) {
+        const PAGE: usize = 512;
+        let part = &self.parts[i];
+        let Ok(mut pages) = part.pending.try_lock() else {
+            return;
+        };
+        if part.complete.get().is_some() {
+            return;
+        }
+        let (slots, done) = {
+            let after = pages
+                .last()
+                .map(Page::last)
+                .or_else(|| i.checked_sub(1).map(|j| self.upper[j].as_ref()));
+            let lower = after.map_or(Unbounded, Excluded);
+            let upper = self
+                .upper
+                .get(i)
+                .map_or(Unbounded, |k| Included(k.as_ref()));
+            let mut entries = source.range((lower, upper));
+            let slots: Box<[Slot]> = entries
+                .by_ref()
+                .take(PAGE)
+                .map(|(key, chain)| (key.clone(), Arc::downgrade(chain)))
+                .collect();
+            (slots, entries.next().is_none())
+        };
+        if !slots.is_empty() {
+            let cost = size_of_val(&*slots) + 2 * size_of::<Page>();
+            let Some(charge) = Charge::reserve(&self.charge.bytes, cost) else {
+                *pages = Vec::new();
+                let _ = part.complete.set(None);
+                return;
+            };
+            pages.push(Page {
+                slots,
+                _charge: charge,
+            });
+        }
+        if done {
+            let _ = part.complete.set(Some(std::mem::take(&mut *pages)));
+        }
+    }
+
+    /// A missing page in a completed range is a true miss. An unfinished
+    /// range or reclaimed chain makes the whole batch use the ordinary path.
     pub(crate) fn read(
         &self,
         view: ReadView,
@@ -175,11 +235,19 @@ impl Index {
     ) -> Result<Option<Vec<Option<PointChange>>>> {
         let mut result = Vec::with_capacity(keys.len());
         for &key in keys {
-            let Ok(slot) = self.slots.binary_search_by(|(k, _)| k.as_ref().cmp(key)) else {
+            let Some(Some(pages)) = self.parts[self.part(key)].complete.get() else {
+                return Ok(None);
+            };
+            let i = pages.partition_point(|page| page.last() < key);
+            let Some(page) = pages.get(i) else {
                 result.push(None);
                 continue;
             };
-            let Some(chain) = self.slots[slot].1.upgrade() else {
+            let Ok(slot) = page.slots.binary_search_by(|(k, _)| k.as_ref().cmp(key)) else {
+                result.push(None);
+                continue;
+            };
+            let Some(chain) = page.slots[slot].1.upgrade() else {
                 return Ok(None);
             };
             result.push(Rows::project_history(
@@ -192,5 +260,42 @@ impl Index {
             )?);
         }
         Ok(Some(result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exhausting_the_budget_discards_unfinished_pages_and_keeps_complete_ranges() {
+        let tablet = memtable::Tablet::<super::super::VersionChain>::default();
+        let mut rows = tablet.write_active();
+        for n in 0..1200_u16 {
+            rows.reserve(&n.to_be_bytes(), true);
+        }
+        let bytes = Arc::new(AtomicUsize::new(0));
+        let index = Index::new(&rows, &bytes).unwrap();
+        let view = ReadView {
+            version: 0,
+            transaction: None,
+        };
+        let probe = |n: u16| index.read(view, &[&n.to_be_bytes()], None, &[]).unwrap();
+        index.extend(0, &rows);
+        assert!(probe(600).is_none());
+        index.extend(0, &rows);
+        assert!(matches!(probe(600).as_deref(), Some([None])));
+        let complete = bytes.load(Ordering::Relaxed);
+        index.extend(1, &rows);
+        let remaining = INDEX_BYTES - bytes.load(Ordering::Relaxed);
+        let other = Charge::reserve(&bytes, remaining).unwrap();
+        index.extend(1, &rows);
+        assert!(probe(601).is_none());
+        assert!(probe(1199).is_none());
+        assert!(matches!(probe(600).as_deref(), Some([None])));
+        drop(other);
+        assert_eq!(bytes.load(Ordering::Relaxed), complete);
+        drop(index);
+        assert_eq!(bytes.load(Ordering::Relaxed), 0);
     }
 }
