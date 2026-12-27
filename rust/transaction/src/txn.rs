@@ -683,23 +683,33 @@ impl Snapshot {
         self.visible_generation(|live| live.generations.get(&slot).copied().unwrap_or(0))
     }
 
-    /// Retaining either snapshot keeps the same committed history pinned.
-    /// This alone says nothing about which private writes the two can see.
-    pub fn shares_reservation(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self._reservation, &other._reservation)
+    fn shared_access(&self) -> Option<&Arc<SnapshotAccess>> {
+        if self.statement.is_some() || self.branch.is_some() || self.private_catalog {
+            return None;
+        }
+        match &self.handles {
+            SnapshotHandles::Shared(access) => Some(access),
+            SnapshotHandles::Owned(_) => None,
+        }
+    }
+
+    /// Keep an ordinary shared read only while the enclosing reader already
+    /// pins its history. The two readers may have different private writes.
+    pub fn retain_shared_read(&self, enclosing: &Self) -> Option<Self> {
+        self.shared_access()?;
+        Arc::ptr_eq(&self._reservation, &enclosing._reservation).then(|| self.clone())
     }
 
     /// Can a read bound to this snapshot serve a newly acquired snapshot?
     /// Limit reuse to ordinary reads with shared transaction handles. A
     /// data-only commit can change the view without changing the catalog.
     pub fn can_share_read_view(&self, other: &Self) -> bool {
-        self.shares_reservation(other)
+        Arc::ptr_eq(&self._reservation, &other._reservation)
             && self.view == other.view
-            && self.statement.is_none() && other.statement.is_none()
-            && self.branch.is_none() && other.branch.is_none()
-            && !self.private_catalog && !other.private_catalog
-            && matches!((&self.handles, &other.handles),
-                (SnapshotHandles::Shared(a), SnapshotHandles::Shared(b)) if Arc::ptr_eq(a, b))
+            && matches!(
+                (self.shared_access(), other.shared_access()),
+                (Some(a), Some(b)) if Arc::ptr_eq(a, b)
+            )
     }
 
     /// Whole plans can depend on several catalog keys, including overloads.

@@ -140,19 +140,21 @@ fn shared_reads_follow_the_current_transaction_and_visible_rows() {
 
     // Readers can pin the same committed history but have different owners.
     let peer = engine.snapshot(Some(&writer)).unwrap();
-    assert!(original.shares_reservation(&peer));
+    let retained = original.retain_shared_read(&peer).unwrap();
+    assert!(retained.can_share_read_view(&next));
     assert!(!original.can_share_read_view(&peer));
     write(&engine, &writer, tablet, &[Mutation::put(b"k", b"committed")]).unwrap();
     engine.commit(&writer).unwrap();
     let published = engine.snapshot(Some(&reader)).unwrap();
     assert_eq!(original.catalog_generation(), published.catalog_generation());
-    assert!(!original.shares_reservation(&published));
+    assert!(original.retain_shared_read(&published).is_none());
     assert!(!original.can_share_read_view(&published));
     assert_eq!(get(&original), None);
     assert_eq!(get(&published).unwrap(), b"committed");
 
     write(&engine, &reader, tablet, &[Mutation::put(b"k", b"private")]).unwrap();
     let private = engine.snapshot(Some(&reader)).unwrap();
+    assert!(private.retain_shared_read(&published).is_none());
     assert!(!published.can_share_read_view(&private));
     assert_eq!(get(&published).unwrap(), b"committed");
     assert_eq!(get(&private).unwrap(), b"private");

@@ -239,9 +239,12 @@ impl Snapshot {
         self.view.catalog_generation()
     }
 
-    /// Both handles pin the same committed history, possibly for different readers.
-    pub fn shares_reservation(&self, other: &Self) -> bool {
-        self.view.shares_reservation(&other.view)
+    /// Retaining this read must not pin history beyond the enclosing read.
+    pub fn retain_shared_read(&self, enclosing: &Self) -> Option<Self> {
+        Some(Self {
+            view: self.view.retain_shared_read(&enclosing.view)?,
+            tablets: self.tablets.clone(),
+        })
     }
 
     /// Check a previous read against a fresh snapshot, including the tablet store.
