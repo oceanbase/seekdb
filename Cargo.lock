@@ -675,6 +675,7 @@ name = "engine"
 version = "0.1.0"
 dependencies = [
  "catalog-storage",
+ "crossbeam-utils",
  "engine",
  "error",
  "file-io",

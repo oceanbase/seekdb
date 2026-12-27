@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 catalog-storage = { workspace = true }
+crossbeam-utils = "0.8.23"
 kv-api = { workspace = true }
 logger = { workspace = true }
 tracing = { workspace = true }

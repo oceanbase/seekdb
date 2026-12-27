@@ -16,8 +16,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 
+use crossbeam_utils::sync::{ShardedLock, ShardedLockReadGuard, ShardedLockWriteGuard};
 use storage::io::{BlockConfig, BlockError, BlockFile, BlockObjectRef, SpaceBudget, UnmarkedBlockFile};
 use transaction::TabletId;
 
@@ -61,7 +62,9 @@ pub(crate) struct Store {
     metadata: crate::kv::Store,
     data: BlockFile,
     publication: Arc<Mutex<Space>>,
-    state: RwLock<State>,
+    // Readers share one manifest image but update separate lock counters.
+    // Publication still takes exclusive access to the entire image.
+    state: ShardedLock<State>,
 }
 
 fn needs_history(view: &TabletView) -> bool {
@@ -135,7 +138,7 @@ impl Store {
             metadata,
             data,
             publication: space,
-            state: RwLock::new(State {
+            state: ShardedLock::new(State {
                 unmaterialized: Default::default(),
                 views: cache::Cache::new(16 << 20),
                 dependencies: Default::default(),
@@ -158,7 +161,7 @@ impl Store {
         Ok(&self.data)
     }
 
-    fn read_state(&self) -> Result<std::sync::RwLockReadGuard<'_, State>> {
+    fn read_state(&self) -> Result<ShardedLockReadGuard<'_, State>> {
         let state = self.state.read().map_err(|_| Error::Fenced)?;
         if state.uncertain.is_some() || self.publication.is_poisoned() {
             return Err(Error::Fenced);
@@ -414,7 +417,7 @@ impl Store {
         Ok(guard)
     }
 
-    fn write_state(&self) -> Result<std::sync::RwLockWriteGuard<'_, State>> {
+    fn write_state(&self) -> Result<ShardedLockWriteGuard<'_, State>> {
         let state = self.state.write().map_err(|_| Error::Fenced)?;
         if state.uncertain.is_some() || self.publication.is_poisoned() {
             return Err(Error::Fenced);
