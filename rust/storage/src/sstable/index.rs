@@ -14,7 +14,6 @@
 
 //! One packed key buffer per page. Offsets are bounded by the on-disk index limit.
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use crate::io::{BlockBatch, IndexCharge};
 use std::ops::Range;
@@ -211,7 +210,9 @@ pub(super) struct Leaf {
     through: usize,
     disk: BlockObject,
     reservations: Mutex<Option<BlockBatch>>,
-    cached: RwLock<Option<Window>>,
+    // Borrow a resident page without a shared lock or a per-read Arc clone.
+    resident: OnceLock<Window>,
+    cached: Arc<RwLock<Option<Window>>>,
     bytes: u64,
     high: u64,
 }
@@ -224,7 +225,8 @@ impl Leaf {
             through: start.checked_add(page.len()).ok_or(INVALID)?,
             bytes: page.bytes() + disk.reference().length.get(),
             high: page.high().max(disk.physical_end()),
-            cached: RwLock::default(),
+            resident: OnceLock::new(),
+            cached: Arc::default(),
             reservations: Mutex::new(Some(BlockBatch::pin(page.iter().map(|m| &m.object))?)),
             disk,
         })
@@ -285,7 +287,6 @@ pub(super) struct IndexPage {
     first: usize,
     page: Page<(BlockObjectRef, u64)>,
     leaf: usize,
-    referenced: AtomicBool,
     // Eviction unlinks the page. Keep charging until its last reader leaves.
     charge: Option<IndexCharge>,
 }
@@ -296,32 +297,30 @@ impl IndexPage {
     }
 }
 
-impl Leaf {
-    fn cached(&self) -> Option<Window> {
-        let slot = self.cached.read().unwrap();
-        let page = slot.as_ref()?;
-        if !page.referenced.load(Ordering::Relaxed) {
-            page.referenced.store(true, Ordering::Relaxed);
+impl crate::io::IndexVictim for RwLock<Option<Window>> {
+    fn try_evict(&self) -> bool {
+        let Ok(mut slot) = self.try_write() else {
+            return false;
+        };
+        // A cursor pins its current page, including any loaded directories.
+        if slot.as_ref().is_some_and(|page| Arc::strong_count(page) > 1) {
+            return false;
         }
-        Some(page.clone())
+        slot.take();
+        true
     }
 }
 
 pub(super) struct Tree {
     high: u64,
     leaves: Box<[Leaf]>,
-    // Only a miss in this tree can evict a leaf. Once every leaf has a
-    // charged slot there can be no more misses for this immutable root.
-    resident: OnceLock<Box<[Window]>>,
-    // Only admission and eviction need the queue. Take this lock before
-    // locking a slot, and never hold either lock while loading a leaf.
-    clock: Mutex<std::collections::VecDeque<usize>>,
 }
 
 impl Tree {
     fn page<'a>(&'a self, leaf: usize, pin: &'a mut Option<Window>) -> Result<&'a IndexPage> {
-        if let Some(pages) = self.resident.get() {
-            return Ok(&pages[leaf]);
+        if let Some(window) = self.leaves[leaf].resident.get() {
+            *pin = None;
+            return Ok(window);
         }
         if pin.as_ref().is_none_or(|w| w.leaf != leaf) {
             *pin = Some(self.load(leaf)?);
@@ -331,53 +330,34 @@ impl Tree {
 
     fn load(&self, i: usize) -> Result<Window> {
         let leaf = &self.leaves[i];
-        if let Some(window) = leaf.cached() {
-            return Ok(window);
+        if let Some(window) = leaf.cached.read().unwrap().as_ref() {
+            return Ok(window.clone());
         }
         let first = if i == 0 { 0 } else { self.leaves[i - 1].through };
         let page = leaf.load(first)?;
         let bytes = size_of::<IndexPage>()
             + page.keys.len()
             + size_of_val(page.entries.as_ref())
-            + 3 * size_of::<usize>(); // Arc counters and one clock slot
-        let mut clock = self.clock.lock().unwrap();
-        if let Some(window) = leaf.cached() {
-            return Ok(window);
+            + 2 * size_of::<usize>();
+        // Load without a lock. A racing reader may already have published
+        // this immutable page. Admission never waits for another slot.
+        let mut slot = leaf.cached.write().unwrap();
+        if let Some(window) = leaf.resident.get().or(slot.as_ref()) {
+            return Ok(window.clone());
         }
-        // A reader can mark a page between passes. Bound second chances
-        // to one turn so admission cannot starve under sustained traffic.
-        let mut chances = clock.len();
-        let charge = loop {
-            if let Some(charge) = leaf.disk.charge_index(bytes, directory::INDEX_BUDGET) {
-                break Some(charge);
-            }
-            let Some(victim) = clock.pop_back() else { break None };
-            let mut slot = self.leaves[victim].cached.write().unwrap();
-            if chances > 0 && slot.as_ref().unwrap().referenced.swap(false, Ordering::Relaxed) {
-                clock.push_front(victim);
-            } else {
-                slot.take();
-            }
-            chances = chances.saturating_sub(1);
-        };
-        let window = Arc::new(IndexPage {
-            first,
-            page,
-            leaf: i,
-            referenced: AtomicBool::new(false),
-            charge,
-        });
+        // Leave at least half the file budget for replaceable pages and
+        // directories. Only the slot writer can publish either kind.
+        if let Some(charge) = leaf.disk.charge_index(bytes, directory::INDEX_BUDGET / 2) {
+            let window = leaf.resident.get_or_init(|| {
+                Arc::new(IndexPage { first, page, leaf: i, charge: Some(charge) })
+            });
+            return Ok(window.clone());
+        }
+        let victim = Arc::downgrade(&leaf.cached);
+        let charge = leaf.disk.cache_index(bytes, directory::INDEX_BUDGET, victim);
+        let window = Arc::new(IndexPage { first, page, leaf: i, charge });
         if window.charge.is_some() {
-            *leaf.cached.write().unwrap() = Some(window.clone());
-            clock.push_front(i);
-            if clock.len() == self.leaves.len() {
-                // Replace the clock's word per page with a handle in key order.
-                // Slots stay populated for concurrent loads already in flight.
-                *clock = Default::default();
-                self.resident.get_or_init(|| self.leaves.iter().map(|leaf| {
-                    leaf.cached.read().unwrap().as_ref().unwrap().clone()
-                }).collect());
-            }
+            *slot = Some(window.clone());
         }
         Ok(window)
     }
@@ -396,8 +376,6 @@ impl Index {
         Self::Paged(Box::new(Tree {
             high: leaves.iter().map(|l| l.high).max().unwrap(),
             leaves: leaves.into_boxed_slice(),
-            resident: OnceLock::new(),
-            clock: Mutex::default(),
         }))
     }
     pub fn len(&self) -> usize {
@@ -428,7 +406,7 @@ impl Index {
         }
     }
     // A scan pins only its current page, including when no cache space
-    // is available. The resident root needs neither a pin nor a heap wrapper.
+    // is available. Inline indexes need neither a pin nor a heap wrapper.
     pub fn entry<'a>(&'a self, i: usize, pin: &'a mut Option<Window>) -> Result<(&'a [u8], Entry<'a>)> {
         if i >= self.len() {
             return Err(micro_block::Error::InvalidArgument.into());
@@ -567,7 +545,8 @@ impl Index {
                     high,
                     through,
                     last: key.into(),
-                    cached: RwLock::default(),
+                    resident: OnceLock::new(),
+                    cached: Arc::default(),
                     reservations: Mutex::new(None),
                 });
                 continue;

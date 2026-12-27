@@ -499,6 +499,15 @@ impl BlockObject {
         self.hold.charge(bytes, limit, None)
     }
 
+    pub(crate) fn cache_index(
+        &self,
+        bytes: usize,
+        limit: usize,
+        slot: super::index_budget::Victim,
+    ) -> Option<crate::io::IndexCharge> {
+        self.hold.charge(bytes, limit, Some(slot))
+    }
+
     pub(crate) fn span_reader(&self) -> Result<Option<SpanReader>, BlockError> {
         if self.deferred_end != 0 || self.hold.members().len() != 1 {
             return Ok(None);
@@ -586,7 +595,7 @@ impl SpanReader {
         if !self.region.cacheable() {
             return None;
         }
-        self.object.hold.charge(bytes.checked_add(self.region.lease_bytes())?, limit, Some(slot))
+        self.object.cache_index(bytes.checked_add(self.region.lease_bytes())?, limit, slot)
     }
 
     fn read_extent(&self, start: usize, end: usize) -> Result<AlignedBuffer, BlockError> {

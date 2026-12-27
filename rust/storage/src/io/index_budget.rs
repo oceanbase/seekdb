@@ -54,7 +54,14 @@ impl Budget {
             limit
                 .checked_sub(bytes)?
                 .checked_sub(if victim.is_some() { SLOT } else { 0 })?;
-        let mut queue = self.victims.lock().unwrap();
+        // Permanent reservations must never force busy files to discard
+        // their working set to meet a lower admission threshold.
+        if victim.is_none() && self.bytes.load(Ordering::Relaxed) > available {
+            return None;
+        }
+        // The caller already has the decoded page. If another miss is
+        // reclaiming space, use this page once without waiting to cache it.
+        let mut queue = self.victims.try_lock().ok()?;
         // Only admissions serialize. Hits never touch this queue. A single
         // FIFO pass skips busy slots and bounds work when all are pinned.
         let mut remaining = queue.len();
@@ -65,6 +72,9 @@ impl Budget {
             > available
         {
             remaining = remaining.checked_sub(1)?;
+            if victim.is_none() && queue.front()?.strong_count() != 0 {
+                return None;
+            }
             let oldest = queue.pop_front()?;
             if oldest.upgrade().is_some_and(|slot| !slot.try_evict()) {
                 queue.push_back(oldest);
