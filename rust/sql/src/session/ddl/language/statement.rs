@@ -19,6 +19,7 @@ mod cache;
 mod read;
 mod scalar;
 use scalar::ScalarPlan;
+pub(super) use scalar::StatementFrame;
 pub(super) use read::SavedRead;
 pub(in crate::session) use cache::ScalarPlans;
 pub(super) use cache::{BoundCasts, Projection};
@@ -266,18 +267,19 @@ impl Plan for Prepared<'_, '_, '_> {
 }
 
 pub(super) enum ExpressionServices<'a> {
-    Borrowed(
-        &'a functions::Calls<'a>,
-        &'a physical_expr::ExecControl<'a>,
-        &'a std::cell::OnceCell<cache::CapturedProjection>,
-    ),
-    Local(&'a Access<'a>, &'a std::cell::OnceCell<Box<functions::Calls<'a>>>),
+    Borrowed {
+        calls: &'a functions::Calls<'a>,
+        control: &'a physical_expr::ExecControl<'a>,
+        projection: &'a OnceCell<cache::CapturedProjection>,
+        frame: StatementFrame<'a>,
+    },
+    Local(&'a Access<'a>, &'a OnceCell<Box<functions::Calls<'a>>>),
 }
 
 impl<'call> Invocation<'call, '_> {
     fn scalar_calls(&self) -> &'call functions::Calls<'call> {
         match self.expression_services {
-            ExpressionServices::Borrowed(calls, ..) => calls,
+            ExpressionServices::Borrowed { calls, .. } => calls,
             ExpressionServices::Local(access, slot) => slot.get_or_init(|| {
                 functions::Calls::for_expression(
                     self.session, access, self.run.settings, self.run.control.execution(),
@@ -286,13 +288,13 @@ impl<'call> Invocation<'call, '_> {
         }
     }
 
-    // Only prepared immutable built-ins use these services. Full SPI
-    // statements acquire their own snapshot and execution environment.
+    // Only immutable expressions and casts use this context. Stored
+    // functions run with separate SQL services and a checked read view.
     fn scalar_context(&self) -> &physical_expr::EvalContext<'call> {
         self.expression_context.get_or_init(|| physical_expr::EvalContext {
             interrupt_poll: self.run.control.frontend_poll(self.interrupt_poll),
             ..match self.expression_services {
-                ExpressionServices::Borrowed(calls, control, _) => calls.value_context(control),
+                ExpressionServices::Borrowed { calls, control, .. } => calls.value_context(control),
                 ExpressionServices::Local(..) => self.scalar_calls().context(),
             }
         })
@@ -631,9 +633,9 @@ impl Statements for Invocation<'_, '_> {
             None
         };
         if let (Some(scope), Bind::Named(locals)) = (&mut cache, &mut bind) {
-            if let ExpressionServices::Borrowed(_, _, slot) = self.expression_services {
+            if let ExpressionServices::Borrowed { projection, .. } = self.expression_services {
                 if locals.projects_arguments() {
-                    scope.capture = Some(slot);
+                    scope.capture = Some(projection);
                 }
             }
             if let Some((plan, initial)) = self.rebind_expression(*scope, input, *locals)? {

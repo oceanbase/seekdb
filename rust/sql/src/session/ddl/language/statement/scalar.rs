@@ -16,7 +16,7 @@
 //! Each binding owns its first evaluation and can be dropped independently.
 use super::*;
 use crate::{select::ScalarProgram, session::prepared::ReadScope};
-use std::cell::Cell;
+use std::cell::{Cell, RefMut};
 
 pub(super) struct ScalarPlan {
     pub(super) expression: physical_expr::PreparedExpression,
@@ -152,6 +152,65 @@ struct Statement<'a, 'call, 'tx> {
     first: Cell<Option<(Environment<'a>, engine::Snapshot)>>,
 }
 
+type StatementSpi<'a> = spi::Spi<'a, Access<'a>>;
+type RetainedSpi<'a> = (StatementSpi<'a>, executor::Reservation);
+type SpiSlot<'a> = OnceCell<Option<Box<RetainedSpi<'a>>>>;
+type CallSlot<'a> = Option<Box<functions::Calls<'a>>>;
+
+/// One execution context per invocation. The SPI owns its access and
+/// deferred checks. Calls borrows both, so the SPI lives in the caller.
+pub(in crate::session::ddl::language) struct StatementFrame<'a> {
+    enclosing: &'a engine::Snapshot,
+    retained: &'a SpiSlot<'a>,
+    calls: RefCell<CallSlot<'a>>,
+}
+
+impl<'a> StatementFrame<'a> {
+    pub(in crate::session::ddl::language) fn new(
+        enclosing: &'a engine::Snapshot,
+        retained: &'a SpiSlot<'a>,
+    ) -> Self {
+        Self { enclosing, retained, calls: RefCell::default() }
+    }
+
+    fn acquire(
+        &self,
+        host: &Invocation<'a, '_>,
+        snapshot: &engine::Snapshot,
+    ) -> Option<(&'a StatementSpi<'a>, RefMut<'_, CallSlot<'a>>)> {
+        // A recursive evaluation must get independent scratch and checks.
+        let calls = self.calls.try_borrow_mut().ok()?;
+        let retained = self.retained.get_or_init(|| {
+            if !host.transitions.is_empty() {
+                return None;
+            }
+            let snapshot = snapshot.retain_shared_read(self.enclosing)?;
+            let env = host.session.environment(host.ddl.storage().transaction(), host.run.settings);
+            let access = env.session_access(snapshot)?;
+            // Charge both allocations together. A tight budget can still
+            // execute with transient services on the stack.
+            let mut charge = host.session.memory.for_execution(host.run.control).reserve();
+            charge
+                .grow(size_of::<RetainedSpi>() + size_of::<functions::Calls>())
+                .ok()?;
+            let writable = host.pending.borrow().is_some();
+            let spi = spi::Spi::new(host.session, access, host.run, writable);
+            Some(Box::new((spi, charge)))
+        });
+        let (spi, _) = retained.as_deref()?;
+        let access = spi.access();
+        // The access borrows one execution identity. ReadScope independently
+        // rechecks the plan's role, settings and catalog before dispatch.
+        if !access.snapshot.can_share_read_view(snapshot)
+            || !std::ptr::eq(access.settings?.1, host.session.execution_settings())
+            || !access.bindings.borrow().is_empty()
+        {
+            return None;
+        }
+        Some((spi, calls))
+    }
+}
+
 impl Services for Statement<'_, '_, '_> {
     fn evaluate(
         &self,
@@ -167,33 +226,57 @@ impl Services for Statement<'_, '_, '_> {
                 if !host.can_reuse_expression() {
                     return Ok(None);
                 }
-                (host.environment(), host.query_snapshot()?)
+                let snapshot = host.query_snapshot()?;
+                if let ExpressionServices::Borrowed { frame, .. } = &host.expression_services {
+                    if let Some((spi, mut slot)) = frame.acquire(host, &snapshot) {
+                        let bound = slot.get_or_insert_with(|| Box::new(spi.calls()));
+                        let result = self.execute(evaluation, spi, bound, run);
+                        if result.is_err() {
+                            slot.take();
+                        }
+                        return result;
+                    }
+                }
+                (host.environment(), snapshot)
             }
         };
-        let access = env.access_at(snapshot);
+        let spi = spi::Spi::new(
+            host.session, env.access_at(snapshot), host.run, host.pending.borrow().is_some(),
+        );
+        self.execute(evaluation, &spi, &spi.calls(), run)
+    }
+}
+
+impl Statement<'_, '_, '_> {
+    fn execute(
+        &self,
+        evaluation: Evaluation,
+        spi: &StatementSpi<'_>,
+        calls: &functions::Calls<'_>,
+        run: impl FnOnce(&physical_expr::EvalContext<'_>) -> Result<ScalarValue, physical_expr::Error>,
+    ) -> error::Result<Option<ScalarValue>> {
+        let host = self.host;
         // A miss must precede all effects. After dispatch even an error is
         // final, since the routine may already have written or emitted notices.
-        if matches!(evaluation, Evaluation::Repeat) && !self.scope.reopen(&access)? {
+        if matches!(evaluation, Evaluation::Repeat) && !self.scope.reopen(spi.access())? {
             return Ok(None);
         }
         host.invalidate_expressions();
-        let spi = spi::Spi::new(
-            host.session,
-            &access,
-            host.run,
-            host.pending.borrow().is_some(),
-        );
         let control = host.run.control;
-        let value = spi.evaluate(|eval| {
-            let execution = control.execution();
-            let context = physical_expr::EvalContext {
-                interrupt_poll: control.frontend_poll(host.interrupt_poll),
-                ..eval.with_control(&execution)
-            };
-            Ok(run(&context)?)
-        })?;
-        spi.publish(host.pending.borrow_mut().as_deref_mut());
-        Ok(Some(value))
+        let execution = control.execution();
+        let notice = |message| host.session.function_notice(message);
+        let context = physical_expr::EvalContext {
+            notice: Some(&notice),
+            interrupt_poll: control.frontend_poll(host.interrupt_poll),
+            ..calls.value_context(&execution)
+        };
+        let value = run(&context).map_err(|e| calls.execution_error(e.into()));
+        if value.is_ok() {
+            spi.publish(host.pending.borrow_mut().as_deref_mut());
+        } else {
+            spi.publish(None);
+        }
+        value.map(Some)
     }
 }
 

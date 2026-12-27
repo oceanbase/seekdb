@@ -325,12 +325,18 @@ impl Session {
         };
         let control = self.read_control(probe);
         let scalar_control = control.execution();
-        // Only immutable expressions borrow the caller's SQL services.
-        // Each invocation keeps its own control, frame and SPI statements.
-        let local_calls = std::cell::OnceCell::new();
-        let projection = std::cell::OnceCell::new();
+        // Only immutable expressions use the caller's SQL services. Stored
+        // calls get a separate SPI context owned by this invocation.
+        let local_calls = OnceCell::new();
+        let projection = OnceCell::new();
+        let spi = OnceCell::new();
         let expression_services = match services {
-            Some(calls) => statement::ExpressionServices::Borrowed(calls, &scalar_control, &projection),
+            Some(calls) => statement::ExpressionServices::Borrowed {
+                calls,
+                control: &scalar_control,
+                projection: &projection,
+                frame: statement::StatementFrame::new(&access.snapshot, &spi),
+            },
             None => statement::ExpressionServices::Local(access, &local_calls),
         };
         let host = Invocation {
