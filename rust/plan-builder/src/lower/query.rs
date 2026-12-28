@@ -433,20 +433,11 @@ fn join_tree<C: PlanCatalog>(
     reduce::discard_unmatched_prefix(&mut node);
     let prefer_merge = parents.is_empty() && (base == 0 || filters.is_empty())
         && reduce::outer(&mut node, filters, catalog, first_row)?;
-    let request = if base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
-        && catalog.index_scans_enabled() {
-        let reverse = match &node {
-            LogicalOperator::Join { left, right, kind:query::JoinKind::Inner, .. }
-                if !first_row && filters.is_empty() && !grouped => match (&**left,&**right) {
-                    (LogicalOperator::Scan{table:a,..},LogicalOperator::Scan{table:b,..}) =>
-                        matches!((catalog.estimated_rows(a)?,catalog.estimated_rows(b)?),
-                            (Some(l),Some(r)) if r * 4.0 < l),
-                    _ => false,
-                },
-            _ => false,
-        };
-        parameterized::request(&node, first_row, reverse)
-    } else { None };
+    let request = match &mut node {
+        LogicalOperator::Join { strategy, .. } if matches!(strategy, Some(JoinStrategy::Parameterized(_))) =>
+            match strategy.take() { Some(JoinStrategy::Parameterized(request)) => Some(request), _ => unreachable!() },
+        _ => None,
+    };
     let inherited = (base == 0 && parents.is_empty() && !first_row && catalog.index_scans_enabled()
         && catalog.join_methods().nested_loop).then(|| coalesced::inherited(&node, filters)).flatten();
     let mut fixed_keys = if base == 0 && parents.is_empty() && catalog.join_methods().merge {
@@ -1105,15 +1096,14 @@ fn join_tree<C: PlanCatalog>(
             continue;
         }
         if let Some(request) = &request {
-            if request.bind(&mut root, &inner, catalog)? {
-                let mut bindings = PhysicalExprBuilder::join(vec![&[], &inner.slots]);
-                let predicates = request.filters.iter().map(|p| bindings.predicate(p)).collect::<Result<Vec<_>, _>>()?;
-                parameters.extend(bindings.parameter_types());
-                let joined = parameterized::reverse(root, inner.source, projected, inner.slots.len(), predicates);
-                slots.push(inner.slots);
-                origins.push(inner.origin);
-                return Ok((joined, slots, origins));
-            }
+            parameterized::bind(request, &mut root, &inner, catalog)?;
+            let mut bindings = PhysicalExprBuilder::join(vec![&[], &inner.slots]);
+            let predicates = request.filters.iter().map(|p| bindings.predicate(p)).collect::<Result<Vec<_>, _>>()?;
+            parameters.extend(bindings.parameter_types());
+            let joined = parameterized::reverse(root, inner.source, projected, inner.slots.len(), predicates);
+            slots.push(inner.slots);
+            origins.push(inner.origin);
+            return Ok((joined, slots, origins));
         }
         if let Some(path) = &inherited {
             lateral |= path.apply(catalog, &slots, &mut inner)?;

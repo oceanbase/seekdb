@@ -115,6 +115,9 @@ impl<C: Statistics> Search<'_, C> {
             child = selected.take();
         }
 
+        if let Some(probe) = join::parameterized::select(self.catalog,node,demand)? {
+            child = Some(Alternatives::rule(Step::Join(JoinStrategy::Parameterized(Box::new(probe)))));
+        }
         if let Some(pairs) =
             super::membership::select(self.catalog, node, order, demand.distinct.is_some())?
         {
@@ -166,6 +169,7 @@ impl<C: Statistics> Search<'_, C> {
                     None,
                     Demand {
                         set_member: set.full_input,
+                        startup: set.startup,
                         ..Default::default()
                     },
                 )?);

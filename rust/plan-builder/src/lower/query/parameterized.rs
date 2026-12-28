@@ -15,203 +15,64 @@
 //! Parameterize each UNION ALL arm with the other input of an inner join.
 //! Keep the original column order at the output of the reversed loop.
 use super::{Input, LogicalOperator, PlanCatalog};
+use optimizer::physical_planner::join::Parameterized;
+use physical_expr::InputSlot;
 use physical_plan::{
     IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
 };
-use optimizer::SetBranchExecution;
-use query::{ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate};
-use physical_expr::InputSlot;
-use sql_types::{query::SetOperator, ColumnDesc, RowLayout};
+use query::{ColumnRef, Expr, Predicate};
+use sql_types::{ColumnDesc, RowLayout};
 
-pub(super) struct Request {
-    outer_id: u64,
-    keys: Vec<Expr>,
-    pub(super) filters: Vec<Predicate>,
-}
-
-pub(super) fn request(node: &LogicalOperator<'_>, first_row: bool, reverse: bool) -> Option<Request> {
-    let LogicalOperator::Join {
-        left,
-        right,
-        kind: JoinKind::Inner,
-        conditions,
-        on_probes,
-        lock: None, ..
-    } = node
-    else {
-        return None;
-    };
-    super::shape::logical_scan(right)?;
-    if !on_probes.is_empty() {
-        return None;
+pub(super) fn bind<C: PlanCatalog>(
+    request: &Parameterized,
+    root: &mut Node<C::Table, C::Index>,
+    outer: &Input<C::Table, C::Index>,
+    catalog: &C,
+) -> Result<(), C::Error> {
+    if !matches!(outer.source, Inner::Table(_)) {
+        return Err(optimizer::Unsupported.into());
     }
-    let (filters, joins): (Vec<_>, Vec<_>) = conditions.iter().cloned().partition(|p| {
-        matches!(p, Predicate::Compare { left: Expr::Column(ColumnRef::Column(v)), right, .. }
-            if v.relation.0 == 1 && !right.depends_on_row() && right.is_immutable() && p.is_immutable())
-    });
-    let [Predicate::Compare {
-        left: a,
-        right: b,
-        operator,
-        ..
-    }] = joins.as_slice()
-    else {
-        return None;
+    let Some(slot) = outer.slots.iter().position(|&id| id == request.outer_id) else {
+        return Err(optimizer::Unsupported.into());
     };
-    if optimizer::access::key_comparison(*operator) != Some(query::Comparison::Eq) {
-        return None;
+    let children = match root {
+        Node::Append { children } => &mut children[..],
+        Node::Scan { .. } => std::slice::from_mut(root),
+        _ => return Err(optimizer::Unsupported.into()),
+    };
+    if children.len() != request.arms.len() {
+        return Err(optimizer::Unsupported.into());
     }
-    let (key, outer) = match (a, b) {
-        (Expr::Column(ColumnRef::Column(v)), expr) if v.relation.0 == 1 => (expr, v),
-        (expr, Expr::Column(ColumnRef::Column(v))) if v.relation.0 == 1 => (expr, v),
-        _ => return None,
-    };
-    let ty = key.try_return_type()?;
-    if !ty.is_signed_integer() || outer.column_type.sql_type.oid() != ty.oid() {
-        return None;
-    }
-    if let LogicalOperator::Scan {
-        table, lock: None, ..
-    } = &**left
-    {
-        if !(first_row && !filters.is_empty() || reverse && filters.is_empty())
-            || table.index_hints.is_some()
-            || table.sampling.is_some()
-            || !matches!(key, Expr::Column(ColumnRef::Column(v)) if v.relation.0 == 0)
-        {
-            return None;
-        }
-        return Some(Request {
-            outer_id: outer.catalog_id()?.0,
-            keys: vec![key.clone()],
-            filters,
-        });
-    }
-    if !filters.is_empty() {
-        return None;
-    }
-    let LogicalOperator::Inline {
-        input,
-        lateral: false,
-        ..
-    } = &**left
-    else {
-        return None;
-    };
-    let LogicalOperator::Project { input, .. } = &**input else {
-        return None;
-    };
-    let LogicalOperator::Set {
-        values: false,
-        operator: SetOperator::UnionAll,
-        branches,
-        ..
-    } = &**input
-    else {
-        return None;
-    };
-    let mut keys = Vec::new();
-    for (branch, state) in branches {
-        if *state != SetBranchExecution::Read {
-            return None;
-        }
-        let LogicalOperator::Project { input, columns, .. } = branch else {
-            return None;
+    let mut paths = Vec::new();
+    for (node, &(index, position)) in children.iter_mut().zip(&request.arms) {
+        let scan = match node {
+            Node::Projection { input, .. } => &mut **input,
+            other => other,
         };
-        super::shape::logical_scan(input)?;
-        if columns.iter().any(|c| !matches!(c.expression, Expr::Column(_))) {
-            return None;
-        }
-        let mut valid = true;
-        let mut used = false;
-        let mut local = key.clone();
-        local.substitute_columns(&mut |var, level| {
-            let ColumnIdentity::Output(index) = var.identity else {
-                valid = false;
-                return None;
-            };
-            valid &= level == 0 && var.relation.0 == 0 && index.0 < columns.len();
-            used = true;
-            Some(columns.get(index.0)?.expression.clone())
-        });
-        if !valid || !used {
-            return None;
-        }
-        keys.push(local);
-    }
-    Some(Request {
-        outer_id: outer.catalog_id()?.0,
-        keys,
-        filters,
-    })
-}
-
-impl Request {
-    pub(super) fn bind<C: PlanCatalog>(
-        &self,
-        root: &mut Node<C::Table, C::Index>,
-        outer: &Input<C::Table, C::Index>,
-        catalog: &C,
-    ) -> Result<bool, C::Error> {
-        if !matches!(outer.source, Inner::Table(_)) {
-            return Ok(false);
-        }
-        let Some(slot) = outer.slots.iter().position(|&id| id == self.outer_id) else {
-            return Ok(false);
+        let Node::Scan { table, access } = scan else {
+            return Err(optimizer::Unsupported.into());
         };
-        let children = match root {
-            Node::Append { children } => &mut children[..],
-            Node::Scan { .. } => std::slice::from_mut(root),
-            _ => return Ok(false),
-        };
-        if children.len() != self.keys.len() {
-            return Ok(false);
+        if !matches!(
+            access,
+            ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full))
+        ) {
+            return Err(optimizer::Unsupported.into());
         }
-        let mut paths = Vec::new();
-        for (node, expr) in children.iter_mut().zip(&self.keys) {
-            let scan = match node {
-                Node::Projection { input, .. } => &mut **input,
-                other => other,
-            };
-            let Node::Scan { table, access } = scan else {
-                return Ok(false);
-            };
-            if !matches!(
-                access,
-                ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full))
-            ) {
-                return Ok(false);
-            }
-            let direct = match expr {
-                Expr::Column(ColumnRef::Column(v)) => v.catalog_id(),
-                _ => None,
-            };
-            if let Some(id) = direct {
-                if let Some(path) = catalog.covering_index(table, &[id.0], &[id.0])?
-                    .filter(|path| path.positions == [0]) {
-                    paths.push((access, (path.storage, 0)));
-                    continue;
-                }
-            }
-            let Some(index) = catalog.parameter_index(table, expr)? else {
-                return Ok(false);
-            };
-            paths.push((access, index));
-        }
-        // No partial rewrites when even one arm needs the original join.
-        for (path, (index, position)) in paths {
-            *path = ScanAccess::Secondary {
-                index,
-                key: IndexSearch::Outer {
-                    covered: false,
-                    slot: InputSlot(slot),
-                    position,
-                },
-            };
-        }
-        Ok(true)
+        paths.push((access, (catalog.bind_index(table, index)?, position)));
     }
+    // No partial rewrites when even one arm needs the original join.
+    for (path, (index, position)) in paths {
+        *path = ScanAccess::Secondary {
+            index,
+            key: IndexSearch::Outer {
+                covered: false,
+                slot: InputSlot(slot),
+                position,
+            },
+        };
+    }
+    Ok(())
 }
 
 pub(super) fn reverse<T, I>(
@@ -272,12 +133,14 @@ pub(super) fn lateral_key<C: PlanCatalog>(
     if !catalog.index_scans_enabled() || table.sampling.is_some() || table.index_hints.is_some() {
         return Ok(None);
     }
-    let [Predicate::Compare {
-        left,
-        right,
-        operator,
-        ..
-    }] = filters
+    let [
+        Predicate::Compare {
+            left,
+            right,
+            operator,
+            ..
+        },
+    ] = filters
     else {
         return Ok(None);
     };
@@ -286,9 +149,7 @@ pub(super) fn lateral_key<C: PlanCatalog>(
     }
     let (column, parameter) = match (left, right) {
         (Expr::Column(ColumnRef::Column(v)), expr @ Expr::OuterColumn { .. })
-        | (expr @ Expr::OuterColumn { .. }, Expr::Column(ColumnRef::Column(v))) => {
-            (v, expr)
-        }
+        | (expr @ Expr::OuterColumn { .. }, Expr::Column(ColumnRef::Column(v))) => (v, expr),
         _ => return Ok(None),
     };
     let ty = &column.column_type.sql_type;

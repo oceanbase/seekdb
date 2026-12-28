@@ -38,6 +38,7 @@ pub(crate) struct Demand<'a> {
     pub hash_distinct: bool,
     pub requested_order: usize,
     pub set_member: bool,
+    pub startup: bool,
     pub parallel: bool,
 }
 

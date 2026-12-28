@@ -1075,6 +1075,10 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
     fn parallel_access(&self, source:&optimizer::ScanBinding<'_>, index:bool, first:bool) -> error::Result<Option<plan_builder::ParallelScan>> {
         self.catalog.parallel_scan(self.ready(source)?, index, first, 1)
     }
+    fn parameter_access(&self, source: &optimizer::ScanBinding<'_>, key: &query::Expr)
+        -> error::Result<Option<(sql_types::Oid, usize)>> {
+        Ok(self.catalog.parameter_index(self.ready(source)?, key)?.map(|(index, position)| (index.into(), position)))
+    }
     fn pair_indexes(&self,sources:[&optimizer::ScanBinding<'_>;3],columns:[u64;3])
         ->error::Result<Vec<optimizer::physical_planner::membership::PartitionIndex>>{
         let [keys,left,right]=sources;
