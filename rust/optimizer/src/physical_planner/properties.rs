@@ -198,8 +198,10 @@ pub(super) fn delivered(
             }
             properties.parallel = matches!(scan.access, AccessMethod::ParallelScan);
         }
-        (Step::Join(super::join::JoinPlan{method:super::join::JoinStrategy::Partitioned(join),..}), _) if join.order.is_some() => {
-            properties.order = order.map(|(id,_)| id);
+        (Step::Join(join), _)
+            if matches!(&join.method, super::join::JoinStrategy::Partitioned(plan) if plan.order.is_some()) =>
+        {
+            properties.order = order.map(|(id, _)| id);
         }
         (Step::Order(super::OrderStrategy::Input), _) => {
             properties.order = input.and_then(|input| input.order);

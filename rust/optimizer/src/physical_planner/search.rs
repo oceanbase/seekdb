@@ -36,15 +36,23 @@ pub(crate) enum Step {
     Recursive(super::recursive::Strategy),
     Scan(Box<ScanStrategy>),
     Distinct(super::distinct::DistinctStrategy),
-    Join(join::JoinPlan),
-    Aggregate(super::aggregate::AggregateStrategy),
+    // Keep the path table compact. Only join and aggregate candidates
+    // carry the larger method-specific payloads until extraction.
+    Join(Box<join::JoinPlan>),
+    Aggregate(Box<super::aggregate::AggregateStrategy>),
     Window(super::window::WindowStrategy),
     Set(Box<super::set::SetStrategy>),
 }
 
 impl Step {
     pub(crate) fn join(method:JoinStrategy)->Self {
-        Self::Join(join::JoinPlan{method,probe:join::Probe::default(),projected:None,sequence:None,lookups:None})
+        Self::Join(Box::new(join::JoinPlan {
+            method,
+            probe: join::Probe::default(),
+            projected: None,
+            sequence: None,
+            lookups: None,
+        }))
     }
 }
 
@@ -179,7 +187,7 @@ impl<C: Statistics> Search<'_, C> {
             if demand.distinct.is_none() {
                 strategy.order.output_prefix=super::aggregate::input::output_prefix(node,order,&strategy.dependent_keys);
             }
-            selected = Some(Alternatives::rule(Step::Aggregate(strategy)));
+            selected = Some(Alternatives::rule(Step::Aggregate(Box::new(strategy))));
         }
         if let Recursive{joined,filter,projection,..}=node{
             let position=joined.as_ref().map(|(position,_)|*position).filter(|_|self.catalog.join_methods().merge);
@@ -193,7 +201,7 @@ impl<C: Statistics> Search<'_, C> {
         }
         if child.is_none() {
             let group = match &selected {
-                Some(Alternatives::One((Step::Aggregate(strategy), _))) => Some(strategy),
+                Some(Alternatives::One((Step::Aggregate(strategy), _))) => Some(strategy.as_ref()),
                 _ => None,
             };
             if let Some(strategy) = scan::choose::select(self.catalog, node, demand, group)? {
@@ -307,9 +315,10 @@ impl<C: Statistics> Search<'_, C> {
             let nullable=demand.nullable || matches!(kind,query::JoinKind::Full|query::JoinKind::Right);
             let prefix=matches!(left.as_ref(),Join{..});
             let singleton = match &selected {
-                Some(Alternatives::One((Step::Join(join::JoinPlan{method:JoinStrategy::Singleton(plan),..}), _))) => {
-                    Some(std::slice::from_ref(&plan.restriction))
-                }
+                Some(Alternatives::One((Step::Join(join), _))) => match &join.method {
+                    JoinStrategy::Singleton(plan) => Some(std::slice::from_ref(&plan.restriction)),
+                    _ => None,
+                },
                 _ => None,
             };
             let mut ordinal=0;
@@ -446,19 +455,20 @@ impl<C: Statistics> Search<'_, C> {
                 plan.sequence=sequence.clone();
                 plan.lookups=lookups.clone();
                 plan.probe=candidate.ok_or(Unsupported)?.probe;
-            }
-            if let Step::Join(join::JoinPlan{method:JoinStrategy::Loop {
-                driver,
-                inner: join::Rescan::Materialize,
-            },..}) = &strategy
-            {
-                let inner=match (&mut inputs,driver){
-                    (Inputs::Pair(_,right),join::Side::Left)=>right,
-                    (Inputs::Pair(left,_),join::Side::Right)=>left,
-                    (Inputs::Many(inputs),side)=>inputs.get_mut(usize::from(*side==join::Side::Left)).ok_or(Unsupported)?,
-                    _=>return Err(Unsupported),
-                };
-                *inner = self.rewind(*inner)?;
+                if let JoinStrategy::Loop {
+                    driver,
+                    inner: join::Rescan::Materialize,
+                } = &plan.method {
+                    let inner = match (&mut inputs, driver) {
+                        (Inputs::Pair(_, right), join::Side::Left) => right,
+                        (Inputs::Pair(left, _), join::Side::Right) => left,
+                        (Inputs::Many(inputs), side) => inputs
+                            .get_mut(usize::from(*side == join::Side::Left))
+                            .ok_or(Unsupported)?,
+                        _ => return Err(Unsupported),
+                    };
+                    *inner = self.rewind(*inner)?;
+                }
             }
             let first = inputs.get(0).map(|id| &self.paths.get(id).properties);
             let properties =
@@ -517,13 +527,13 @@ impl<C: Statistics> Search<'_, C> {
                 *strategy = Some(method)
             }
             (LogicalOperator::Join { strategy, .. }, Step::Join(plan)) => {
-                *strategy = Some(plan)
+                *strategy = Some(*plan)
             }
             (LogicalOperator::Window{strategy,..},Step::Window(plan))=> *strategy=Some(plan),
             (node @ LogicalOperator::Aggregate { .. }, Step::Aggregate(mut method)) => {
                 super::aggregate::input::extract(node,&mut method);
                 let LogicalOperator::Aggregate{strategy,..}=node else {unreachable!()};
-                *strategy = Some(method)
+                *strategy = Some(*method)
             }
             (LogicalOperator::Recursive{anchor,..},Step::Recursive(choice))=>{
                 anchor.strategy=Some(choice);
