@@ -21,6 +21,8 @@ from uuid import UUID
 import psycopg
 from psycopg.pq import DiagnosticField, ExecStatus, TransactionStatus
 
+from postgres_copy import check_copy_protocol
+
 
 def wait_for_log(process, log, pattern):
     deadline = time.monotonic() + 30
@@ -1609,6 +1611,8 @@ def run_extended_protocol(binary, work):
             check_extended_protocol(client)
         with closing(connect(port, password)) as client:
             check_statement_lifecycle(client)
+        with closing(connect(port, password)) as client:
+            check_copy_protocol(client)
         check_idle_in_transaction_timeout(port, password)
 
 

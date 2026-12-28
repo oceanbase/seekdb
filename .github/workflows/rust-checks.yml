@@ -24,6 +24,7 @@ on:
       - 'rust-toolchain.toml'
       - 'rust/**'
       - 'tests/recovery/native_server.py'
+      - 'tests/recovery/postgres_copy.py'
       - 'tests/recovery/requirements.txt'
       - 'tools/arch/**'
       - 'package/ios/**'
