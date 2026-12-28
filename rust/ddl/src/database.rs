@@ -126,8 +126,9 @@ impl<'sql> Database<'sql> {
                         NodeKind::PgEncoding
                             if value.eq_ignore_ascii_case("utf8")
                                 || value.eq_ignore_ascii_case("utf-8") => {}
-                        NodeKind::PgLcCollate | NodeKind::PgLcCtype
-                            if matches!(value, "C" | "POSIX") => {}
+                        NodeKind::PgLocaleProvider if value.eq_ignore_ascii_case("builtin") => {}
+                        NodeKind::PgLocale | NodeKind::PgLcCollate | NodeKind::PgLcCtype
+                            if value == "C" => {}
                         NodeKind::PgTemplate if value == "template0" => {}
                         _ => return Err(sql_error::unsupported()),
                     }

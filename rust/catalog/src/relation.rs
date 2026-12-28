@@ -122,7 +122,7 @@ impl Defaults {
         for (slot, column) in live.clone().enumerate() {
             if !virtual_only {
                 if let Some(identity) = &column.definition.identity {
-                    let sequence = reader.identity_sequence(**identity)?;
+                    let sequence = reader.identity_sequence(identity)?;
                     result.bytes += sequence.heap_bytes();
                     result.identities.push((slot, identity.always, sequence));
                 }
@@ -394,7 +394,6 @@ pub struct TriggerDefinition<'a> {
 pub enum TriggerProgram {
     SuppressRedundantUpdates,
     Block(String),
-    Native { library: String, symbol: String },
 }
 
 #[derive(Clone, Copy)]

@@ -15,7 +15,7 @@ create index by_value on items (observed(v) desc);
 --kill
 --start
 set search_path = public;
-reindex table items;
+reindex index by_value;
 analyze items;
 select reltuples from pg_class where oid = 'by_value'::regclass;
 vacuum full items;

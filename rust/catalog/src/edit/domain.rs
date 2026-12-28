@@ -35,7 +35,8 @@ impl TypeDefinition {
             typcollation: Oid::INVALID,
             typisdefined: 1, typinput: Oid::INVALID, typoutput: Oid::INVALID,
             typmodin: Oid::INVALID, typmodout: Oid::INVALID,
-            typalign: ("i").into(),
+            typstorage: "p".into(),
+            typalign: "i".into(),
             typispreferred: 0,
             typelem: Oid::INVALID,
             typarray: Oid::INVALID,
@@ -269,7 +270,7 @@ impl CatalogEdit<'_> {
         })
     }
 
-    pub fn type_for_drop(&self, oid: Oid, domain: bool) -> Result<ObjectAddress, Error> {
+    pub fn lock_owned_type(&self, oid: Oid, domain: bool) -> Result<ObjectAddress, Error> {
         let ty = self.bound_type(oid)?;
         if ty.typtype == "c" && !domain {
             return Ok(self.lock_declared_composite(&ty)?.declared_address());

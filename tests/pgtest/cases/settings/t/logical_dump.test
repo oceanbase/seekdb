@@ -1,0 +1,55 @@
+--disable_query_log
+SELECT pg_catalog.pg_is_in_recovery() AS recovering;
+SELECT current_setting('synchronize_seqscans') AS default_scans;
+--error 22023
+SET synchronize_seqscans TO on;
+--error 22023
+SET xmloption = document;
+--error 22023
+SET default_tablespace = 'archive';
+--error 22023
+SET default_table_access_method = custom;
+SET synchronize_seqscans TO off;
+SET idle_in_transaction_session_timeout = 0;
+SET row_security = off;
+SET xmloption = content;
+SET default_tablespace = '';
+SET default_table_access_method = heap;
+SELECT current_setting('synchronize_seqscans') AS scans, current_setting('row_security') AS rls,
+       current_setting('xmloption') AS xml, current_setting('default_table_access_method') AS am;
+CREATE TABLE dump_visible(id int);
+INSERT INTO dump_visible VALUES (1),(2);
+CREATE ROLE dump_reader;
+GRANT SELECT, UPDATE ON dump_visible TO dump_reader;
+ALTER TABLE dump_visible ENABLE ROW LEVEL SECURITY;
+CREATE POLICY own ON dump_visible FOR SELECT USING (id=1);
+SELECT id FROM dump_visible ORDER BY id;
+SET ROLE dump_reader;
+--error 42501
+UPDATE dump_visible SET id = 3;
+SET row_security = on;
+PREPARE visible AS SELECT id FROM dump_visible ORDER BY id;
+EXECUTE visible;
+SET row_security = off;
+--error 42501
+EXECUTE visible;
+DEALLOCATE visible;
+--error 42501
+SELECT id FROM dump_visible;
+SET row_security = on;
+SELECT id FROM dump_visible;
+SET row_security = off;
+--error 42501
+SELECT id FROM dump_visible;
+RESET ROLE;
+RESET ALL;
+DROP TABLE dump_visible;
+DROP ROLE dump_reader;
+--error 0A000
+CREATE DATABASE dump_locale LOCALE_PROVIDER = libc LOCALE = 'C';
+--error 0A000
+CREATE DATABASE dump_locale LOCALE_PROVIDER = builtin LOCALE = 'C.UTF-8';
+CREATE DATABASE dump_locale WITH TEMPLATE = template0 ENCODING = 'UTF8'
+  LOCALE_PROVIDER = builtin LOCALE = 'C' BUILTIN_LOCALE = 'C';
+SELECT datlocprovider, datlocale FROM pg_database WHERE datname='dump_locale';
+DROP DATABASE dump_locale;

@@ -45,6 +45,7 @@ pub(crate) struct Alteration<'a> {
     transforms: std::collections::BTreeMap<u64, row_store::RowTransform<'a>>,
     pub(crate) expressions: crate::TableExpressions<'a>,
     regenerated: BTreeSet<u64>,
+    pub(super) identity_names: catalog_types::change::IdentityNames,
     identity_changes: std::collections::BTreeMap<catalog::Oid, Vec<catalog_types::column_history::SequenceChanges>>,
     /// Only a column born with IDENTITY assigns values to existing rows.
     identity_backfill: BTreeSet<u64>,
@@ -104,6 +105,7 @@ impl<'a> Alteration<'a> {
             transforms: Default::default(),
             expressions: Default::default(),
             regenerated: BTreeSet::new(),
+            identity_names: Default::default(),
             identity_changes: Default::default(),
             identity_backfill: BTreeSet::new(),
             serials: Vec::new(),
@@ -686,7 +688,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 if !parent.columns().is_partition() {
                     let columns = parent.columns();
                     let name = TableName { schema: namespace, table: columns.name() };
-                    self.create_identities(name, &plan.schema)?;
+                    self.create_identities(name, &plan.schema, &plan.identity_names)?;
                 }
                 Ok(affected)
             })?
@@ -866,7 +868,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     catalog.partition_identity_counters(target_columns, &plan.schema, &plan.identity_backfill)?
                 }
             } else {
-                let mut created = self.create_identities(name, &plan.schema)?;
+                let mut created = self.create_identities(name, &plan.schema, &plan.identity_names)?;
                 created.retain(|(id, _)| plan.identity_backfill.contains(id));
                 created
             }

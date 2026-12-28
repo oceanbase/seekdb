@@ -598,6 +598,7 @@ relations! {
         oid: OID, datname: NAME, datdba: OID, datistemplate: BOOL, datallowconn: BOOL, datconnlimit: INT4, dattablespace: OID,
         encoding: INT4, datlocprovider: CHAR, datcollate: TEXT, datctype: TEXT,
         datlocale: OptionalText, daticurules: OptionalText, datacl: Acl,
+        datfrozenxid: XID, datminmxid: XID, datcollversion: OptionalText,
     }
     primary 2672 pg_database_oid_index (oid);
     index 2671 pg_database_datname_index (datname) true as NAME_INDEX;
@@ -612,6 +613,11 @@ relations! {
         _key: HiddenInt, objoid: OID, classoid: OID, description: TEXT,
     }
     index 2397 pg_shdescription_o_c_index (objoid, classoid) true;
+
+    table SharedSecurityLabel pg_shseclabel 3592 true {
+        _key: HiddenInt, objoid: OID, classoid: OID, provider: TEXT, label: TEXT,
+    }
+    index 3593 pg_shseclabel_object_index (objoid, classoid, provider) true;
 
     table ParameterAcl pg_parameter_acl 6243 true {
         oid: OID, parname: TEXT, paracl: Acl,
@@ -704,6 +710,17 @@ relations! {
     primary 3085 pg_collation_oid_index (oid);
     index 3164 pg_collation_name_enc_nsp_index (collname, collencoding, collnamespace) true as NAME_INDEX;
 
+    table InitialPrivileges pg_init_privs 3394 false {
+        _key: HiddenInt, objoid: OID, classoid: OID, objsubid: INT4, privtype: CHAR, initprivs: Acl,
+    }
+    index 3395 pg_init_privs_o_c_o_index (objoid, classoid, objsubid) true;
+
+    table Transform pg_transform 3576 false {
+        oid: OID, trftype: OID, trflang: OID, trffromsql: REGPROC, trftosql: REGPROC,
+    }
+    primary 3574 pg_transform_oid_index (oid);
+    index 3575 pg_transform_type_lang_index (trftype, trflang) true;
+
     table DefaultAcl pg_default_acl 826 false {
         oid: OID, defaclrole: OID, defaclnamespace: OID, defaclobjtype: CHAR, defaclacl: Acl,
     }
@@ -729,7 +746,7 @@ relations! {
 
     table ForeignDataWrapper pg_foreign_data_wrapper 2328 false {
         oid: OID, fdwname: NAME, fdwowner: OID, fdwhandler: OID, fdwvalidator: OID,
-        fdwacl: Acl, fdwoptions: OptionalArray,
+        fdwacl: Acl, fdwoptions: OptionalArray, fdwconnection: OID,
     }
     primary 112 pg_foreign_data_wrapper_oid_index (oid);
     index 548 pg_foreign_data_wrapper_name_index (fdwname) true;
@@ -812,7 +829,7 @@ relations! {
 
     table Extension pg_extension 3079 false {
         oid: OID, extname: NAME, extowner: OID, extnamespace: OID, extrelocatable: BOOL,
-        extversion: TEXT,
+        extversion: TEXT, extconfig: OptionalOidArray, extcondition: OptionalArray,
     }
     primary 3080 pg_extension_oid_index (oid);
     index 3081 pg_extension_name_index (extname) true as NAME_INDEX;
@@ -829,6 +846,7 @@ relations! {
         relam: OID, reltuples: FLOAT4, relchecks: INT2, relhastriggers: BOOL, relrowsecurity: BOOL,
         relforcerowsecurity: BOOL, reltablespace: OID, reloftype: OID, reltoastrelid: OID,
         relreplident: CHAR, relpartbound: OptionalNode, reloptions: OptionalArray, relacl: Acl, relispopulated: BOOL,
+        relpages: INT4, relallvisible: INT4, relallfrozen: INT4, relfrozenxid: XID, relminmxid: XID,
         _revision: HiddenInt,
         _generation: HiddenInt,
         _ranges: HiddenBytes,
@@ -840,7 +858,7 @@ relations! {
     table Attribute pg_attribute 1249 false {
         _key: HiddenInt, attrelid: OID, attname: NAME, atttypid: OID, attnum: INT2,
         attnotnull: BOOL, atthasdef: BOOL, attisdropped: BOOL, attislocal: BOOL, attinhcount: INT2, atttypmod: INT4, attcollation: OID, attidentity: CHAR, attgenerated: CHAR,
-        attlen: INT2, attstorage: CHAR, attcompression: CHAR, attstattarget: OptionalInt2, attacl: Acl, attoptions: OptionalArray, attfdwoptions: OptionalArray,
+        attlen: INT2, attalign: CHAR, attstorage: CHAR, attcompression: CHAR, attstattarget: OptionalInt2, attacl: Acl, attoptions: OptionalArray, attfdwoptions: OptionalArray,
         atthasmissing: BOOL, attmissingval: OptionalAnyArray,
         _id: HiddenInt, _kind: HiddenInt, _key_position: HiddenInt, _added: HiddenInt,
         _dropped: HiddenInt, _size: HiddenInt, _precision: HiddenInt, _scale: HiddenInt,
@@ -853,7 +871,7 @@ relations! {
         oid: OID, typname: NAME, typnamespace: OID, typtype: CHAR, typrelid: OID,
         typlen: INT2, typcollation: OID, typcategory: CHAR, typispreferred: BOOL,
         typisdefined: BOOL, typinput: REGPROC, typoutput: REGPROC,
-        typmodin: REGPROC, typmodout: REGPROC, typalign: CHAR,
+        typmodin: REGPROC, typmodout: REGPROC, typalign: CHAR, typstorage: CHAR,
         typelem: OID, typarray: OID, typnotnull: BOOL, typbasetype: OID, typtypmod: INT4,
         typowner: OID, typdefault: OptionalText, typdefaultbin: OptionalNode, typacl: Acl,
     }
@@ -955,6 +973,7 @@ relations! {
         proowner: OID, proparallel: CHAR, prosecdef: BOOL, proleakproof: BOOL, proacl: Acl,
         prolang: OID, prosrc: TEXT, probin: OptionalText, proallargtypes: OptionalOidArray, proargmodes: OptionalCharArray,
         proargnames: OptionalArray, pronargdefaults: INT2,
+        procost: FLOAT4, prorows: FLOAT4, protrftypes: OptionalOidArray,
         proargdefaults: OptionalNode, prosqlbody: OptionalNode, proconfig: OptionalArray, prosupport: REGPROC, _body: HiddenBytes,
     }
     primary 2690 pg_proc_oid_index (oid);

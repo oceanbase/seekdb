@@ -51,7 +51,7 @@ impl<'sql> Command<'sql> {
     pub fn restricted_write_label(&self) -> &'static str {
         match self.0 {
             Operation::AlterTable { .. } => "ALTER TABLE",
-            Operation::CommentFunction(..) | Operation::CommentDomain(..) => "COMMENT",
+            Operation::CommentFunction(..) | Operation::CommentDomain(..) | Operation::CommentSchema(..) => "COMMENT",
             _ => "a utility command",
         }
     }
@@ -91,10 +91,6 @@ impl<'sql> Command<'sql> {
                 "CREATE INDEX CONCURRENTLY cannot run inside a transaction block"
             }
             Operation::Maintenance(command) if command.vacuum => "VACUUM cannot run inside a transaction block",
-            Operation::ReindexRelation { concurrently: true, .. } => {
-                "REINDEX CONCURRENTLY cannot run inside a transaction block"
-            }
-            Operation::ReindexSchema(_) => "REINDEX SCHEMA cannot run inside a transaction block",
             Operation::Database(DatabaseCommand::Create { .. } | DatabaseCommand::Drop { .. }) => "transaction is in progress",
             _ => return Ok(()),
         };
@@ -135,6 +131,7 @@ impl<'sql> Command<'sql> {
             | CreateExtension { .. }
             | DropExtension { .. }
             | Comment(..)
+            | CommentSchema(..)
             | CommentDomain(..)
             | CommentFunction(..) => {}
             Type(command) if command.allowed_in_block() => {}

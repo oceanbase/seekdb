@@ -1,6 +1,7 @@
 --disable_query_log
 CREATE ROLE owner_role;
 CREATE ROLE reader_role;
+GRANT CREATE ON SCHEMA public TO owner_role;
 SET ROLE owner_role;
 CREATE SEQUENCE tickets CACHE 4;
 REVOKE ALL ON tickets FROM owner_role;
@@ -13,6 +14,7 @@ GRANT UPDATE ON SEQUENCE tickets TO owner_role;
 SELECT nextval('tickets');
 GRANT USAGE ON SEQUENCE tickets TO reader_role;
 RESET ROLE;
+REVOKE CREATE ON SCHEMA public FROM owner_role;
 SELECT relacl FROM pg_class WHERE relname='tickets';
 SELECT sequenceowner FROM pg_sequences WHERE sequencename='tickets';
 --error 2BP01

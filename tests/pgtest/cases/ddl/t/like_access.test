@@ -4,6 +4,7 @@ CREATE TABLE origin(k int PRIMARY KEY,v text);
 CREATE SEQUENCE seq;
 ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC;
 CREATE TYPE restricted_pair AS (x int,y int);
+GRANT CREATE ON SCHEMA public TO copier;
 SET ROLE copier;
 --error 42501
 CREATE TABLE denied (LIKE origin);
@@ -33,5 +34,6 @@ INSERT INTO accepted_pair VALUES (10,20);
 SELECT * FROM accepted;
 SELECT * FROM accepted_pair;
 DROP TABLE accepted,accepted_pair;
+REVOKE CREATE ON SCHEMA public FROM copier;
 DROP ROLE copier;
 DROP SEQUENCE seq;

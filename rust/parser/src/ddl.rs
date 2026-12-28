@@ -157,21 +157,13 @@ impl Node {
         ))
     }
 
-    pub fn reindex_relation(&self) -> Option<(TableNameSyntax<'_>, bool)> {
-        matches!(self.kind, Kind::ReindexIndex | Kind::ReindexTable)
-            .then(|| (TableNameSyntax::from_relation(&self.children[0]), self.value != 0))
+    pub fn reindex_target(&self) -> Option<TableNameSyntax<'_>> {
+        (self.kind == Kind::ReindexIndex)
+            .then(|| TableNameSyntax::from_relation(&self.children[0]))
     }
 
     pub fn attach_index(&self) -> Option<(&[Node], bool)> {
         (self.kind == Kind::AttachIndex).then_some((&self.children, self.value != 0))
-    }
-
-    pub fn reindex_table(&self) -> Option<TableNameSyntax<'_>> {
-        (self.kind == Kind::ReindexTable).then(|| TableNameSyntax::from_relation(&self.children[0]))
-    }
-
-    pub fn reindex_index(&self) -> Option<(TableNameSyntax<'_>, bool)> {
-        (self.kind == Kind::ReindexIndex).then(|| (TableNameSyntax::from_relation(&self.children[0]), self.value != 0))
     }
 
     pub fn prepared_types(&self) -> Option<&[Node]> {
@@ -516,13 +508,20 @@ pub(crate) fn column_definition(node: &Node) -> ColumnDefinition<'_> {
     }
 }
 impl Node {
+    pub fn identity_sequence_name(&self) -> Result<Option<TableNameSyntax<'_>>, ()> {
+        let mut names = self.children.iter().filter(|n| n.kind == Kind::SequenceName);
+        let name = names.next().map(|n| TableNameSyntax::from_relation(&n.children[0]));
+        if names.next().is_some() { return Err(()); }
+        Ok(name)
+    }
+
     pub fn identity_settings(&self) -> impl Iterator<Item = (Kind, i64)> + '_ {
         self.children.iter().map(|option| (option.kind, option.value as i64))
     }
 
     pub fn identity_definition(&self) -> Option<(bool, impl Iterator<Item = (Kind, i64)> + '_)> {
         (self.kind == Kind::IdentityColumn).then(|| {
-            (self.value != 0, self.identity_settings())
+            (self.value != 0, self.identity_settings().filter(|(kind, _)| *kind != Kind::SequenceName))
         })
     }
 
@@ -1163,6 +1162,7 @@ impl Node {
                 | Kind::AlterDomain
                 | Kind::CreateComposite
                 | Kind::AlterComposite | Kind::MoveComposite | Kind::MoveDomain
+                | Kind::TypeOwner | Kind::DomainOwner
                 | Kind::RenameType | Kind::RenameDomain
         )
         .then(|| {
@@ -1243,6 +1243,10 @@ impl Node {
         })
     }
 
+    pub fn sequence_new_owner(&self) -> Option<&[u8]> {
+        child(self, Kind::PgOwner).map(Node::as_text)
+    }
+
     pub fn sequence_types(&self) -> impl Iterator<Item = &Node> {
         self.children.iter().filter(|n| n.kind == Kind::SequenceType).map(|n| &n.children[0])
     }
@@ -1251,7 +1255,7 @@ impl Node {
         matches!(self.kind, Kind::CreateSequence | Kind::AlterSequence).then(|| (
             TableNameSyntax::from_relation(&self.children[0]),
             self.value & 1 != 0, self.value & 2 != 0, self.value & 4 != 0,
-            self.children[1..].iter().filter(|n| !matches!(n.kind, Kind::SequenceOwnedBy | Kind::SequenceType)).map(|n| (n.kind, n.value as i64)),
+            self.children[1..].iter().filter(|n| !matches!(n.kind, Kind::SequenceOwnedBy | Kind::SequenceType | Kind::PgOwner)).map(|n| (n.kind, n.value as i64)),
         ))
     }
 
@@ -2277,6 +2281,7 @@ impl Node {
 }
 
 pub enum CommentTarget<'a> {
+    Schema,
     Role,
     Domain,
     Table,
@@ -2302,6 +2307,7 @@ impl Node {
             1 => CommentTarget::Column(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             2 => CommentTarget::Index,
             8 => CommentTarget::Domain,
+            10 => CommentTarget::Schema,
             9 => CommentTarget::Role,
             5 => CommentTarget::DomainConstraint(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             3 => CommentTarget::Constraint(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
@@ -2404,7 +2410,7 @@ pub enum PartitionAction<'a> {
 pub enum PolicyAction<'a> {
     Enable(bool),
     Force(bool),
-    Drop(&'a [u8]),
+    Drop { name: &'a [u8], if_exists: bool },
     Create { command: &'static str, permissive: bool, name: &'a [u8], roles: &'a [Node], using: Option<&'a Node>, check: Option<&'a Node> },
 }
 
@@ -2413,7 +2419,7 @@ impl Node {
         let action = match self.kind {
             Kind::RowSecurity if self.value >= 2 => PolicyAction::Force(self.value == 3),
             Kind::RowSecurity => PolicyAction::Enable(self.value != 0),
-            Kind::DropPolicy => PolicyAction::Drop(self.children[1].as_text()),
+            Kind::DropPolicy => PolicyAction::Drop { name: self.children[1].as_text(), if_exists: self.value != 0 },
             Kind::CreatePolicy => PolicyAction::Create {
                 command: match self.value & 7 { 0 => "*", 1 => "r", 2 => "w", 3 => "a", 4 => "d", _ => return None },
                 permissive: self.value & 8 == 0,
@@ -2440,14 +2446,9 @@ pub struct ConstraintTrigger<'a> {
     pub unsupported: Option<(usize, &'static str)>,
 }
 
-pub enum TriggerBody<'a> {
-    Block { language: &'a [u8], source: &'a [u8] },
-    Native { library: &'a [u8], symbol: Option<&'a [u8]> },
-}
-
 pub enum StatementTrigger<'a> {
     Rename { name: &'a [u8], table: TableNameSyntax<'a>, dest: &'a [u8] },
-    Function { name: TableNameSyntax<'a>, body: TriggerBody<'a>, replace: bool, definer: bool },
+    Function { name: TableNameSyntax<'a>, language: &'a [u8], source: &'a [u8], replace: bool, definer: bool },
     Create { constraint: Option<ConstraintTrigger<'a>>, replace: bool, name: &'a [u8], table: TableNameSyntax<'a>, function: TableNameSyntax<'a>, event: i64, columns: &'a [Node], references: Vec<TransitionName<'a>>, condition: Option<(&'a [u8], &'a Node)>, arguments: &'a [Node] },
     Drop { name: &'a [u8], table: TableNameSyntax<'a>, if_exists: bool },
 }
@@ -2472,11 +2473,7 @@ impl Node {
         Some(match self.kind {
             Kind::CreateTriggerFunction => StatementTrigger::Function {
                 name: relation(0), replace: self.value & 1 != 0, definer: self.value & 2 != 0,
-                body: if self.value & 4 == 0 {
-                    TriggerBody::Block { language: self.children[2].as_text(), source: self.children[1].as_text() }
-                } else {
-                    TriggerBody::Native { library: self.children[1].as_text(), symbol: self.children.get(2).map(Node::as_text) }
-                },
+                language: self.children[2].as_text(), source: self.children[1].as_text(),
             },
             Kind::CreateStatementTrigger => StatementTrigger::Create {
                 name: self.children[0].as_text(), table: relation(1), function: relation(2),
@@ -2582,7 +2579,6 @@ pub struct SqlBodySyntax<'a> {
     pub plpgsql: bool,
     pub internal: bool,
     pub window: bool,
-    pub language_c: bool,
     pub symbol: Option<&'a [u8]>,
     pub parallel: &'static str,
     pub source: &'a [u8],
@@ -2700,8 +2696,7 @@ impl Node {
                 plpgsql: self.value & 16 != 0,
                 internal: self.value & 128 != 0,
                 window: self.value & 4096 != 0,
-                language_c: self.value & 256 != 0,
-                symbol: (self.value & (256 | (1 << 15)) != 0).then(|| self.children[3].children.first().map(Node::as_text)).flatten(),
+                symbol: (self.value & (1 << 15) != 0).then(|| self.children[3].children.first().map(Node::as_text)).flatten(),
                 parallel: match (self.value >> 10) & 3 { 1 => "s", 2 => "r", _ => "u" },
                 leakproof: self.value & 512 != 0,
                 cost: self.children.get(4).filter(|n| n.kind != Kind::SetParameter).map(Node::as_text),

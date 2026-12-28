@@ -3,6 +3,7 @@ create role tier1;
 create role tier2;
 create table secured(a int, b int);
 insert into secured values(1,2);
+grant create on schema public to tier1,tier2;
 set role tier1;
 create view view1 with (security_invoker=true) as select * from secured;
 grant select,update(b) on view1 to tier2;
@@ -13,6 +14,7 @@ update view2 set a=5;
 --error 42501
 update view2 set b=6;
 reset role;
+revoke create on schema public from tier1,tier2;
 grant select on secured to tier2;
 set role tier2;
 --error 42501

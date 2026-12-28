@@ -94,7 +94,7 @@ impl CatalogEdit<'_> {
         let language = if matches!(&def.body, query::FunctionBody::Wasm { .. }) {
             if !def.strict || !self.superuser()? { return Err(Error::UnsupportedConstraint); }
             Proc::WASM
-        } else if matches!(&def.body, query::FunctionBody::Native { .. }) { Proc::C } else if def.internal { Oid(12) } else {
+        } else if def.internal { Oid(12) } else {
             match def.language {
                 sql_types::postgres::routines::RoutineLanguage::Sql => Proc::SQL,
                 sql_types::postgres::routines::RoutineLanguage::Procedural(oid) => {
@@ -158,7 +158,7 @@ impl CatalogEdit<'_> {
         let needs_session = matches!(&def.body,
             query::FunctionBody::Block { .. } | query::FunctionBody::SqlQuery { .. });
         let probin = match &def.body {
-            query::FunctionBody::Wasm { library, .. } | query::FunctionBody::Native { library, .. } => {
+            query::FunctionBody::Wasm { library, .. } => {
                 if def.language.is_procedural() || def.internal || def.standard || def.returns_set
                     || !def.notices.is_empty() || library.is_empty() || def.source.is_empty() {
                     return Err(Error::UnsupportedConstraint);
@@ -243,6 +243,9 @@ impl CatalogEdit<'_> {
                 .any(|s| !s.is_empty())
                 .then(|| sql_types::postgres::encode_text_array(names)),
             proisstrict: def.strict.into(),
+            procost: (if language == Oid(12) { 1.0f32 } else { 100.0 }).into(),
+            prorows: (if def.returns_set { 1000.0f32 } else { 0.0 }).into(),
+            protrftypes: None,
             proretset: def.returns_set.into(),
             provolatile: def.volatility,
             prokind: def.kind,

@@ -122,6 +122,7 @@ make -j"$JOBS" -C src/port all
 make -j"$JOBS" -C src/common all
 make -j"$JOBS" -C src/interfaces/libpq all
 make -j"$JOBS" -C src/bin/psql all
+make -j"$JOBS" -C src/bin/pg_dump all
 make -j"$JOBS" -C src/test/regress pg_regress
 make -j"$JOBS" -C src/test/isolation pg_isolation_regress isolationtester
 popd >/dev/null
@@ -133,22 +134,17 @@ else
 fi
 
 cp "${BUILD_DIR}/src/bin/psql/psql" "${STAGE_DIR}/bin/"
+cp "${BUILD_DIR}/src/bin/pg_dump/"{pg_dump,pg_restore} "${STAGE_DIR}/bin/"
 cp "${BUILD_DIR}/src/test/regress/pg_regress" "${STAGE_DIR}/bin/"
 cp "${BUILD_DIR}/src/test/isolation/pg_isolation_regress" "${STAGE_DIR}/bin/"
 cp "${BUILD_DIR}/src/test/isolation/isolationtester" "${STAGE_DIR}/bin/"
 
 if [[ "$OS" == "linux" ]]; then
     strip --strip-unneeded "${STAGE_DIR}/lib"/libpq.so.5.* 2>/dev/null || true
-    strip "${STAGE_DIR}/bin/psql" \
-          "${STAGE_DIR}/bin/pg_regress" \
-          "${STAGE_DIR}/bin/pg_isolation_regress" \
-          "${STAGE_DIR}/bin/isolationtester" 2>/dev/null || true
+    strip "${STAGE_DIR}/bin/"* 2>/dev/null || true
 fi
 
-chmod 755 "${STAGE_DIR}/bin/psql" \
-          "${STAGE_DIR}/bin/pg_regress" \
-          "${STAGE_DIR}/bin/pg_isolation_regress" \
-          "${STAGE_DIR}/bin/isolationtester"
+chmod 755 "${STAGE_DIR}/bin/"*
 
 cat > "${STAGE_DIR}/UPSTREAM_VERSION" <<EOF
 upstream_repo=https://git.postgresql.org/git/postgresql.git

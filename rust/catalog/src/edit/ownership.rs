@@ -64,7 +64,9 @@ impl OwnedRecord for TypeDefinition {
 
 impl OwnedRecord for Namespace {
     fn owner(&self) -> Option<Oid> {
-        Some(self.nspowner)
+        // Built-in schemas have fixed owners checked by bootstrap. They
+        // never participate in DROP OWNED or REASSIGN OWNED.
+        (self.oid >= Oid(FIRST)).then_some(self.nspowner)
     }
 }
 
@@ -161,6 +163,24 @@ impl CatalogEdit<'_> {
             }
         }
         Ok(objects)
+    }
+
+    pub fn change_type_owner(&self, oid: Oid, domain: bool, target: &str) -> Result<(), Error> {
+        let object = self.lock_owned_type(oid, domain)?;
+        let ty = self.bound_type(oid)?;
+        let read = self.writer().read;
+        let owner = read.role_id(target)?;
+        if owner == ty.typowner {
+            return Ok(());
+        }
+        if !read.role_privilege(self.actor, owner, "SET")? {
+            return Err(Error::CannotSetRole(target.into()));
+        }
+        if !read.schema_access(owner, ty.typnamespace, sql_types::postgres::acl::Privileges::CREATE)? {
+            let schema = read.require::<Namespace>(ty.typnamespace)?;
+            return Err(Error::RelationPermission("schema", schema.nspname));
+        }
+        self.reassign_object(object, owner)
     }
 
     pub fn reassign_object(&self, object: ObjectAddress, owner: Oid) -> Result<(), Error> {

@@ -384,8 +384,12 @@ impl Store {
         Ok(views)
     }
 
-    // Serialize commits and paired snapshots. Pure view readers never wait
-    // on a metadata transaction, including the file backend's sync.
+    pub(super) fn wait_for_publication(&self) -> Result<()> {
+        self.publication().map(drop)
+    }
+
+    // Serialize commits and paired snapshots. Cache hits on the read fast path
+    // never wait on a metadata transaction, including the file backend's sync.
     fn publication(&self) -> Result<std::sync::MutexGuard<'_, Space>> {
         let guard = self.publication.lock().map_err(|_| Error::Fenced)?;
         drop(self.read_state()?);

@@ -31,7 +31,8 @@ pub(super) struct PhysicalReadPins([RwLock<PhysicalReadPinState>; 32]);
 #[derive(Default)]
 struct PhysicalReadPinState {
     leases: BTreeMap<(TabletId, Option<TabletPublication>), usize>,
-    dependencies: BTreeMap<TabletId, TabletPublication>,
+    // An absent entry uses the checkpoint. An explicit None keeps a resident-only view.
+    dependencies: BTreeMap<TabletId, Option<TabletPublication>>,
 }
 
 impl PhysicalReadPinState {
@@ -54,7 +55,7 @@ impl PhysicalReadPins {
     pub(super) fn from_state(state: &State) -> Self {
         let pins = Self::default();
         for (&tablet, &root) in &state.physical_dependencies {
-            pins.shard(tablet).write().unwrap().dependencies.insert(tablet, root);
+            pins.shard(tablet).write().unwrap().dependencies.insert(tablet, Some(root));
         }
         pins
     }
@@ -146,7 +147,9 @@ impl super::Reader {
             let id = root.tablet;
             let shard = &mut shards[id.0 as usize % self.physical_read_pins.0.len()];
             if shard.blocks(root) {
-                if let Some(old) = state.required_root(id)? {
+                let prior = state.required_root(id)?;
+                shard.dependencies.insert(id, prior);
+                if let Some(old) = prior {
                     state.physical_dependencies.insert(id, old);
                 } else {
                     state.live.resident_only.insert(id);
@@ -175,7 +178,7 @@ impl super::Reader {
     pub(crate) fn require_replay_coverage(&self, state: &mut State, root: TabletPublication) {
         state.transactions.records.mark_storage(root.tablet);
         state.physical_dependencies.insert(root.tablet, root);
-        self.physical_read_pins.shard(root.tablet).write().unwrap().dependencies.insert(root.tablet, root);
+        self.physical_read_pins.shard(root.tablet).write().unwrap().dependencies.insert(root.tablet, Some(root));
     }
 }
 
@@ -202,7 +205,7 @@ impl Snapshot {
             return Err(Error::Fenced);
         }
         let required = match pins.dependencies.get(&tablet) {
-            Some(&root) => Some(root),
+            Some(&root) => root,
             None => self.handles.reader.pages.dependency(tablet)?,
         };
         require_coverage(required.as_ref(), coverage)?;
@@ -429,7 +432,7 @@ impl Engine {
             if retired.is_some() || !pending_images.is_empty() || result.removed_versions() > 0 {
                 transactions.records.mark_storage(installed.tablet);
                 physical_dependencies.insert(installed.tablet, installed);
-                pins.dependencies.insert(installed.tablet, installed);
+                pins.dependencies.insert(installed.tablet, Some(installed));
             }
             result.images.append(&mut pending_images);
             let more = more_pending || rows.has_pending_committed_reclaim(installed);

@@ -1117,7 +1117,6 @@ pub(super) fn term(
         | Expr::SessionCall {
             function:
                 SessionFunction::Stored(sql_types::postgres::routines::RoutineCall { oid, .. })
-                | SessionFunction::Native { oid, .. }
                 | SessionFunction::Wasm(oid)
                 | SessionFunction::UserComparison {
                     procedure: oid,

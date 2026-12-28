@@ -308,6 +308,9 @@ impl Reader<'_> {
             let address = if row.classoid == Constraint::DEF.oid {
                 ensure(row.objsubid == 0 && self.get::<Constraint>(row.objoid)?.is_some())?;
                 Address::constraint(row.objoid)
+            } else if row.classoid == Namespace::DEF.oid && row.objsubid == 0 {
+                self.require::<Namespace>(row.objoid)?;
+                Address::namespace(row.objoid)
             } else if row.classoid == Trigger::DEF.oid && row.objsubid == 0 {
                 let trigger = self.require::<Trigger>(row.objoid)?;
                 Address::whole(Trigger::DEF.oid, trigger.oid)
@@ -882,12 +885,7 @@ impl Reader<'_> {
                 ensure(edges.remove(&edge(address, Address::namespace(ty.typnamespace), Normal)))?;
                 if ty.typisdefined == 1 {
                     let base = self.require::<TypeDefinition>(self.base_storage(&ty)?)?;
-                    if base.oid == Oid::BYTEA {
-                        ensure((1..=i64::from(i16::MAX)).contains(&ty.typlen)
-                            && matches!(ty.typalign.as_str(), "c" | "s" | "i" | "d"))?;
-                    } else {
-                        ensure(ty.typlen == base.typlen)?;
-                    }
+                    ensure(ty.typlen == base.typlen)?;
                     ensure(ty.typcollation == Oid::INVALID || ty.typcollation == base.typcollation)?;
                     for proc in [ty.typinput, ty.typoutput] {
                         ensure(edges.remove(&edge(address, Address::procedure(proc), Normal)))?;

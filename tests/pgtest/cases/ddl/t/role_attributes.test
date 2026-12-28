@@ -44,6 +44,9 @@ GRANT pg_database_owner TO db_member;
 GRANT db_member TO pg_database_owner;
 SELECT pg_has_role('db_member', 'pg_database_owner', 'USAGE') AS local_owner;
 --connect (newdb,,,,attr_db)
+SET ROLE db_builder;
+CREATE TABLE public.owned(id int);
+RESET ROLE;
 SET ROLE db_member;
 SELECT role_name FROM information_schema.enabled_roles ORDER BY role_name;
 SELECT grantee, role_name, is_grantable FROM information_schema.applicable_roles ORDER BY role_name;

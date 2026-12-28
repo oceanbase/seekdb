@@ -91,6 +91,10 @@ impl<'sql> Command<'sql> {
                 support::execute(ddl, resolver, |value, ty| runtime.validate_input(value, ty), syntax, notices)
             })?,
             Maintenance(command) => command.execute(ddl, env.statistics_target, notices)?,
+            CommentSchema(name, text) => {
+                ddl.execute(|edit| Ok(edit.comment_schema(name, text)?))?;
+                "COMMENT"
+            }
             Comment(target, object, text) => ddl.resolve(|resolver| {
                 let relation = table::relation::require(resolver, target)?;
                 ddl.comment(relation.name(), object, text)?;
@@ -145,12 +149,8 @@ impl<'sql> Command<'sql> {
                 index::attach(ddl, parent, child, if_exists, notices)?;
                 "ALTER INDEX"
             }
-            ReindexSchema(schema) => {
-                ddl.reindex_schema(schema)?;
-                "REINDEX"
-            }
-            ReindexRelation { name, table, concurrently } => {
-                index::reindex(ddl, name, table, concurrently)?;
+            Reindex(name) => {
+                index::reindex(ddl, name)?;
                 "REINDEX"
             }
             TruncateTable(command) => {

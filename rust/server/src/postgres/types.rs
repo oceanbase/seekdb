@@ -102,9 +102,6 @@ fn output_type(ty: &SqlType) -> error::Result<(Type, i16)> {
         );
         return Ok((pg, 4));
     }
-    if let Some(size) = ty.native_size() {
-        return Ok((Type::new(String::new(), ty.oid().0, Kind::Simple, String::new()), size));
-    }
     if ty.is_domain() {
         return output_type(ty.base_type());
     }
@@ -231,12 +228,7 @@ impl RowEncoder {
             return Err(sql_error::invalid_row());
         }
         for ((encoding, column), value) in self.columns.iter().zip(columns).zip(values) {
-            if column.descriptor.sql_type.native_size().is_some() && !value.is_null() {
-                if encoding.format != FieldFormat::Text { return Err(sql_error::unsupported()); }
-                let bytes = value.as_bytes().ok().flatten().ok_or_else(sql_error::invalid_row)?;
-                let text = names.native_text(&column.descriptor.sql_type, bytes)?;
-                self.row.encode_field(&text).map_err(|_| sql_error::invalid_row())?;
-            } else if encoding.procedure_label && !value.is_null() {
+            if encoding.procedure_label && !value.is_null() {
                 let id = value.as_i64().ok().flatten().and_then(|n| u32::try_from(n).ok())
                     .ok_or_else(sql_error::invalid_row)?;
                 let label = column.procedure_label(Oid(id))?;
@@ -281,7 +273,6 @@ fn encode_value(
     let ty = &encoding.base;
     let format = encoding.format;
     let oid = ty.oid();
-    let native_text = oid == Oid::TEXT && value.is_native_text();
     let value = value.view(ty).map_err(|_| sql_error::invalid_row())?;
     let result = match value {
         ScalarValueView::Null(_) => encoder.encode_field(&Option::<i64>::None),
@@ -316,9 +307,6 @@ fn encode_value(
         ScalarValueView::Float64 { value, .. } => encoder.encode_field(&Float(value)),
         ScalarValueView::Decimal { value, .. } if oid == Oid::NUMERIC => {
             encoder.encode_field(&Numeric(value.to_sql_text()))
-        }
-        ScalarValueView::Text { bytes, .. } if native_text => {
-            encoder.encode_field(&super::catalog_value::NativeText(bytes))
         }
         ScalarValueView::Text { bytes, .. } if oid == Oid::CHAR => {
             let [byte] = bytes else { return Err(sql_error::invalid_row()) };

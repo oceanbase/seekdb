@@ -546,11 +546,6 @@ impl<'a> PhysicalExprBuilder<'a> {
                 use sql_types::postgres::routines::SessionFunction;
                 let call = if matches!(def.body, query::FunctionBody::Wasm { .. }) {
                     Some(SessionFunction::Wasm(def.oid))
-                } else if matches!(def.body, query::FunctionBody::Native { .. }) {
-                    let element = def.args.iter().zip(operands.iter())
-                        .find(|(ty, _)| ty.oid() == Oid::ANYELEMENT)
-                        .and_then(|(_, arg)| arg.sql_type()).map(|ty| ty.oid());
-                    Some(SessionFunction::Native { oid: def.oid, strict: def.strict, element })
                 } else {
                     // CHECK expressions can call SQL bodies through RowCall.
                     // Procedural expression bodies still need their standalone form.

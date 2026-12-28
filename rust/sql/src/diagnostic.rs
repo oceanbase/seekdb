@@ -247,7 +247,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.context = Some(context.clone());
                 return Ok(report);
             }
-            Catalog::CannotGrantAs(_) | Catalog::CannotSetRole(_) | Catalog::NotOwner(..) | Catalog::SequencePermission(_) | Catalog::RelationPermission(..) | Catalog::PermissionDenied(_) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
+            Catalog::CannotGrantAs(_) | Catalog::CannotSetRole(_) | Catalog::NotOwner(..) | Catalog::SequencePermission(_) | Catalog::RelationPermission(..) | Catalog::PermissionDenied(_) | Catalog::RowSecurityRequired(_) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::DeferredReference(..) | Catalog::MissingForeignHandler(_) | Catalog::IndexAlreadyOwned(_) => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::PrimaryNullsNotDistinct => Some(SqlState::INVALID_TABLE_DEFINITION),
             Catalog::PartitionedIndexAdoption => Some(SqlState::FEATURE_NOT_SUPPORTED),
@@ -625,7 +625,9 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::TemporaryPersistence { .. } => Some(SqlState::INVALID_TABLE_DEFINITION),
             Catalog::PartitionPersistence { .. } | Catalog::NotNullRequired(..) | Catalog::WrongObjectType | Catalog::NotSequence(_) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::UnexpectedColumnDependent(_) => Some(SqlState::INTERNAL_ERROR),
-            Catalog::DatabaseOwnerTarget | Catalog::DatabaseOwnerMember | Catalog::RowTypeInUse(..) | Catalog::CompositeTypeInUse(..) | Catalog::UnsupportedView | Catalog::UnsupportedRoutineSecurity | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::DatabaseOwnerTarget | Catalog::DatabaseOwnerMember | Catalog::RowTypeInUse(..) | Catalog::CompositeTypeInUse(..)
+            | Catalog::UnsupportedView | Catalog::UnsupportedRoutineSecurity | Catalog::UnsupportedConstraint
+            | Catalog::ReindexPrimary => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::InvalidCatalog
             | Catalog::PartitionComparison(_)
             | Catalog::Storage(_)

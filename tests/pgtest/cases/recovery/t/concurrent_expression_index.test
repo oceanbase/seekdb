@@ -9,15 +9,13 @@ create index concurrently leaf_expr on cleaf((k/v));
 --start
 select indexrelid::regclass as idx,indisvalid,indisready from pg_index where indrelid in ('cbase'::regclass,'cleaf'::regclass) order by indexrelid::regclass::text;
 alter index root_expr attach partition leaf_expr;
-begin;
---error 25001
+--error 0A000
 reindex index concurrently leaf_expr;
-rollback;
 --error 22012
-reindex index concurrently leaf_expr;
+reindex index leaf_expr;
 insert into cleaf values(3,0);
 delete from cleaf where v=0;
-reindex index concurrently leaf_expr;
+reindex index leaf_expr;
 alter index root_expr attach partition leaf_expr;
 --kill
 --start

@@ -3,6 +3,7 @@
 --let $initial = $all_catalog_state
 CREATE ROLE recmaker;
 CREATE ROLE recnext;
+GRANT CREATE ON SCHEMA public TO recmaker;
 SET ROLE recmaker;
 CREATE TYPE ctag AS (n int);
 CREATE TABLE rtag (n int);
@@ -30,6 +31,7 @@ DROP OWNED BY recnext;
 --start
 SELECT count(*) AS remaining FROM pg_type WHERE typname IN ('ctag2','_ctag2','rtag','_rtag');
 DROP SCHEMA away;
+REVOKE CREATE ON SCHEMA public FROM recmaker;
 DROP ROLE recmaker;
 DROP ROLE recnext;
 --source include/all_catalog_state.inc

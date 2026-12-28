@@ -1,0 +1,25 @@
+recovering
+f
+tables	databases	types
+{root=arwdDxtm/root}	{=Tc/root,root=CTc/root}	{=U/root,root=U/root}
+typname	isarray
+int4	f
+_int4	t
+first_byte	past_end
+a	t
+labels
+0
+initial_acls
+3
+matched
+t
+body	internal
+RETURN (x + 1)	t
+transforms
+0
+attname	attalign	attstorage	typstorage
+id	i	p	p
+label	i	x	x
+counters	d	x	x
+addr	i	p	p
+pos	s	p	p

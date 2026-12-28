@@ -330,9 +330,8 @@ impl<'s> Resolver<'s, '_> {
     pub fn projected_terms(self, query: &Query<'_>, outputs: &[String])
         -> Result<(Vec<String>, String)> {
         let fields = outputs.iter().enumerate().map(|(i, s)| (i as u64 + 1, s.clone())).collect();
-        let mut sql = Definition::new(self, Some(&fields));
+        let mut sql = Definition::typed_expression(self, &fields);
         sql.scopes.push(query);
-        sql.show_operators = true;
         sql.plan_aliases = Some(true);
         let targets = query.projection.iter().map(|p| sql.expr(&p.expression)).collect::<Result<_>>()?;
         Ok((targets, sql.conditions(&query.filter)?))
@@ -400,19 +399,17 @@ impl<'s> Resolver<'s, '_> {
 
     pub(crate) fn render_domain_check(self, expr: &Expr, pretty: bool) -> Result<String> {
         let fields = BTreeMap::from([(1, "VALUE".into())]);
-        let mut definition = Definition::new(self, Some(&fields));
+        let mut definition = Definition::typed_expression(self, &fields);
         definition.pretty = pretty;
-        definition.show_operators = true;
         Self::format_expression(expr, definition.expr(expr)?, pretty)
     }
 
     /// A write expression can reference both the physical target and
     /// EXCLUDED (bound as parameters in the mutation's input namespace).
     pub fn write_term(self, range: &str, fields: &BTreeMap<u64, String>, params: &[String], value: &Expr) -> Result<String> {
-        let mut out = Definition::new(self, Some(fields));
+        let mut out = Definition::typed_expression(self, fields);
         out.write_range = Some(range);
         out.write_params = Some(params);
-        out.show_operators = true;
         out.expr(value)
     }
 
@@ -428,9 +425,8 @@ impl<'s> Resolver<'s, '_> {
             }
         }
         fields.insert(crate::TABLE_OID_COLUMN, crate::TABLE_OID_NAME.into());
-        let mut out = Definition::new(self, Some(&fields));
+        let mut out = Definition::typed_expression(self, &fields);
         out.pretty = pretty;
-        out.show_operators = true;
         out.trigger_type = Some(self.relation_type_oid(relation)?);
         let text = out.expr(condition)?;
         if pretty && matches!(condition, Expr::Predicate(_)) {
@@ -450,9 +446,8 @@ impl<'s> Resolver<'s, '_> {
                 }
             }
         }
-        let mut out = Definition::new(self, Some(&fields));
+        let mut out = Definition::typed_expression(self, &fields);
         out.pretty = pretty;
-        out.show_operators = true;
         values.iter().map(|value| out.expr(value)).collect()
     }
 }
@@ -484,6 +479,7 @@ struct Definition<'a, 's, 'p> {
     rebind: bool,
     expand_rows: bool,
     show_operators: bool,
+    preserve_argument_types: bool,
     plan_aliases: Option<bool>,
     expand_outputs: bool,
     input_labels: Option<&'a [Vec<String>]>,
@@ -516,6 +512,16 @@ fn names<T: AsRef<[u8]>>(items: &[T]) -> Result<String> {
 }
 
 impl<'a, 's, 'p> Definition<'a, 's, 'p> {
+    // Column expressions must keep their operand types when printed outside
+    // the original query, independently of operator spelling or pretty mode.
+    fn typed_expression(resolver: Resolver<'s, 'p>, fields: &'a BTreeMap<u64, String>) -> Self {
+        Self {
+            preserve_argument_types: true,
+            show_operators: true,
+            ..Self::new(resolver, Some(fields))
+        }
+    }
+
     fn new(resolver: Resolver<'s, 'p>, fields: Option<&'a BTreeMap<u64, String>>) -> Self {
         Self {
             resolver,
@@ -530,6 +536,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             rebind: false,
             expand_rows: false,
             show_operators: false,
+            preserve_argument_types: false,
             write_params: None,
             write_range: None,
             trigger_type: None,
@@ -1279,7 +1286,17 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             }
             return Ok(terms.join(", "));
         }
-        self.args(args)
+        self.call_args(args)
+    }
+
+    fn call_args(&mut self, args: &'a [Expr]) -> Result<String> {
+        // Stored expressions must rebind to the same overload when read
+        // back from pg_get_expr, including calls nested in a DEFAULT.
+        if !self.pretty && !self.preserve_argument_types {
+            return self.args(args);
+        }
+        let terms = args.iter().map(|arg| self.sql_argument(arg)).collect::<Result<Vec<_>>>()?;
+        Ok(terms.join(", "))
     }
 
     fn args(&mut self, args: &'a [Expr]) -> Result<String> {
@@ -1769,7 +1786,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     format!("({} {op} {})", self.expr(left)?, self.expr(right)?)
                 }
                 Function::Sql { oid, supplied, .. } => format!("{}({})", self.resolver.function_label(*oid)?,
-                    self.args(operands.get(..*supplied).ok_or(Error::InvalidCatalog)?)?),
+                    self.call_args(operands.get(..*supplied).ok_or(Error::InvalidCatalog)?)?),
                 Function::JsonArray { absent, returning } => {
                     let ty = match *returning {
                         Oid::JSON => "json", Oid::JSONB => "jsonb", Oid::TEXT => "text", Oid::BYTEA => "bytea",
@@ -1926,7 +1943,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 Function::AssignmentCast | Function::CatalogCast { context: ::sql_types::postgres::routines::Coercion::Assignment, .. } => {
                     let arg = operands.first().ok_or(Error::InvalidCatalog)?;
                     let text = self.expr(arg)?;
-                    if matches!(result.oid(), Oid::BIT | Oid::VARBIT)
+                    if (matches!(result.oid(), Oid::BIT | Oid::VARBIT)
+                        || (self.preserve_argument_types && result.oid() == Oid::TEXT))
                         && matches!(arg, Expr::Literal(l) if l.form == LiteralForm::Text)
                     {
                         let ty = self.resolver.format_type(result.oid(), Some(-1))?;
@@ -1990,7 +2008,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                             if self.write_range.is_some() && matches!(result.builtin(), Some(sql_types::Oid::FLOAT8 | sql_types::Oid::NUMERIC)) =>
                             format!("'{text}'::{ty}"),
                         Expr::Null => format!("NULL::{ty}"),
-                        Expr::Literal(l) if self.plan_aliases.is_some() && l.form == LiteralForm::Text =>
+                        Expr::Literal(l) if l.form == LiteralForm::Text
+                            && (self.plan_aliases.is_some() || self.preserve_argument_types) =>
                             format!("{text}::{ty}"),
                         Expr::Column(ColumnRef::Coalesced { .. }) if self.keep_predicate_parens => format!("({text})::{ty}"),
                         Expr::Column(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. }
@@ -2076,9 +2095,6 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                                     args.push_str("VARIADIC ");
                                     args.push_str(&self.expr(last)?);
                                     args
-                                } else if self.pretty {
-                                    operands.iter().map(|arg| self.sql_argument(arg))
-                                        .collect::<Result<Vec<_>>>()?.join(", ")
                                 } else {
                                     self.procedure_args(p.oid, operands)?
                                 };

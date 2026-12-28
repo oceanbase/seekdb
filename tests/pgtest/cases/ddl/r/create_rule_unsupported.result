@@ -10,3 +10,12 @@ count
 0
 id	n
 1	12
+v	v
+3	NULL
+DELETE 1
+Warnings:
+NOTICE	00000	action DELETE
+v	v
+DELETE 0
+Warnings:
+NOTICE	00000	action DELETE

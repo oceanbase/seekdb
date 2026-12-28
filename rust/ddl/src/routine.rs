@@ -102,6 +102,14 @@ pub(crate) fn commands(
     tag.ok_or_else(sql_error::syntax)
 }
 
+fn unsupported_c_function(superuser: bool) -> error::Error {
+    if superuser {
+        sql_error::unsupported()
+    } else {
+        Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE, "permission denied for language c").into()
+    }
+}
+
 pub(crate) fn execute(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     compiler: &(impl Compiler + crate::host::Execution),
@@ -126,10 +134,13 @@ pub(crate) fn execute(
             if let Some(message) = body.definition_error {
                 return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION, message).into());
             }
+            if body.language == Some(b"c") {
+                return Err(unsupported_c_function(superuser));
+            }
             change::validate_attributes(syntax.invalid_attribute)?;
             let config = compiler.settings(body.settings)?;
             if !config.is_empty()
-                && (body.standard || body.internal || body.language_c || syntax.target != RoutineTarget::Function)
+                && (body.standard || body.internal || syntax.target != RoutineTarget::Function)
             {
                 return Err(sql_error::unsupported());
             }
@@ -137,74 +148,6 @@ pub(crate) fn execute(
         }
         None => Vec::new(),
     };
-    // A C input function may introduce its own shell return type.
-    // Its byte layout and permitted host signature are checked together
-    // when CREATE TYPE completes the shell.
-    if let (Some(body), [(_, arg)]) = (syntax.body.as_ref(), syntax.args.as_slice()) {
-        if body.language_c
-            && body.strict
-            && !body.returns_set
-            && !body.replace
-            && matches!(body.volatility, parser::FunctionVolatility::Immutable)
-        {
-            let input = parser::expression::declared_type_name(arg);
-            let output = parser::expression::declared_type_name(body.result);
-            let is_cstring =
-                |name: Option<(Option<&str>, &str)>| matches!(name, Some((None | Some("pg_catalog"), "cstring")));
-            if is_cstring(input) || is_cstring(output) {
-                let incoming = is_cstring(input);
-                let target = if incoming { body.result } else { *arg };
-                let (schema, label) =
-                    parser::expression::declared_type_name(target).ok_or_else(sql_error::unsupported)?;
-                if target.collection_children().is_some()
-                    || parser::expression::type_syntax(target).argument_count != 0
-                {
-                    return Err(sql_error::unsupported());
-                }
-                let custom = match resolver.type_oid(schema, label)? {
-                    Some(id) => {
-                        if resolver.type_definition(id)?.is_some_and(|row| row.typisdefined == 0) {
-                            let kind = if incoming { "return" } else { "argument" };
-                            let mut notice = sql_error::Notice::new(
-                                "NOTICE",
-                                SqlState::WRONG_OBJECT_TYPE,
-                                format!("{kind} type {label} is only a shell"),
-                            );
-                            if !incoming {
-                                notice.position = Some(arg.span().start + 1);
-                            }
-                            notices.0.push(notice);
-                        }
-                        id
-                    }
-                    None if incoming => {
-                        let dest = resolver
-                            .creation_target(catalog::TableName { schema: schema.unwrap_or(""), table: label })?;
-                        let id = ddl.create_shell(dest)?;
-                        let mut notice = sql_error::Notice::new(
-                            "NOTICE",
-                            SqlState::SUCCESSFUL_COMPLETION,
-                            format!(r#"type "{label}" is not yet defined"#),
-                        );
-                        notice.detail = Some("Creating a shell type definition.".into());
-                        notices.0.push(notice);
-                        id
-                    }
-                    None => return Err(sql_error::unsupported()),
-                };
-                let (arg, result) = if incoming { (Oid::CSTRING, custom) } else { (custom, Oid::CSTRING) };
-                let symbol = std::str::from_utf8(body.symbol.unwrap_or(syntax.name.table.as_text()))?;
-                ddl.create_io_function(
-                    resolver.creation_target(name)?,
-                    arg,
-                    result,
-                    symbol,
-                    Some(std::str::from_utf8(body.source)?),
-                )?;
-                return Ok("CREATE FUNCTION");
-            }
-        }
-    }
     if let Some(body) = syntax.body.as_ref().filter(|body| {
         body.internal
             && body.strict
@@ -222,7 +165,6 @@ pub(crate) fn execute(
             input,
             result,
             std::str::from_utf8(body.source)?,
-            None,
         )?;
         for (id, kind, position) in [(input, "argument", Some(arg.span().start + 1)), (result, "return", None)] {
             if let Some(row) = resolver.type_definition(id)?.filter(|row| row.typisdefined == 0) {
@@ -256,7 +198,7 @@ pub(crate) fn execute(
     }
     let cost = match body.cost {
         Some(text) => function_cost(text)?,
-        None if body.internal || body.language_c => 1.0,
+        None if body.internal => 1.0,
         None => 100.0,
     };
     let procedure = syntax.target == RoutineTarget::Procedure;

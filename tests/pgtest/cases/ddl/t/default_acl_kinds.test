@@ -20,6 +20,7 @@ CREATE SEQUENCE work.counter;
 RESET ROLE;
 --kill
 --start
+GRANT CREATE ON SCHEMA public TO reader;
 SET ROLE reader;
 SELECT has_schema_privilege('work','USAGE') AS schema_access,
 has_sequence_privilege('work.counter','USAGE') AS seq_access;

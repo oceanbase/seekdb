@@ -87,7 +87,7 @@ View definition:
     k,
     c
    FROM t1
-  WHERE (k > 0);
+  WHERE k > 0;
 \d+ s1
 Sequence "meta.s1"
 Type|Start|Minimum|Maximum|Increment|Cycles?|Cache
@@ -202,12 +202,12 @@ meta|my_func|integer|integer|func
 \dD my_domain
 List of domains
 Schema|Name|Type|Collation|Nullable|Default|Check
-meta|my_domain|integer||||CHECK ((VALUE > 0))
+meta|my_domain|integer||||CHECK (VALUE > 0)
 (1 row)
 \dD+ my_domain
 List of domains
 Schema|Name|Type|Collation|Nullable|Default|Check|Access privileges|Description
-meta|my_domain|integer||||CHECK ((VALUE > 0))||
+meta|my_domain|integer||||CHECK (VALUE > 0)||
 (1 row)
 \dT my_domain
 List of data types
@@ -257,12 +257,12 @@ meta|parent|root|partitioned table||||0 bytes|
 CREATE OR REPLACE FUNCTION meta.my_func(integer)
  RETURNS integer
  LANGUAGE sql
-AS $$SELECT $1 + 1$$
+AS $function$SELECT $1 + 1$function$
 \sf+ my_func(integer)
         CREATE OR REPLACE FUNCTION meta.my_func(integer)
          RETURNS integer
          LANGUAGE sql
-1       AS $$SELECT $1 + 1$$
+1       AS $function$SELECT $1 + 1$function$
 \sv v1
 CREATE OR REPLACE VIEW meta.v1 AS
  SELECT id,
@@ -290,7 +290,9 @@ Column|Type|Collation|Nullable|Default|Storage|Stats target|Description
 oid|oid||not null||plain||
 datname|name||not null||plain||
 datdba|oid||not null||plain||
+datistemplate|boolean||not null||plain||
 datallowconn|boolean||not null||plain||
+datconnlimit|integer||not null||plain||
 dattablespace|oid||not null||plain||
 encoding|integer||not null||plain||
 datlocprovider|"char"||not null||plain||
@@ -299,6 +301,9 @@ datctype|text||not null||extended||
 datlocale|text||||extended||
 daticurules|text||||extended||
 datacl|aclitem[]||||extended||
+datfrozenxid|xid||not null||plain||
+datminmxid|xid||not null||plain||
+datcollversion|text||||extended||
 Indexes:
     "pg_database_oid_index" PRIMARY KEY, btree (oid)
     "pg_database_datname_index" UNIQUE, btree (datname)
@@ -310,7 +315,11 @@ datname|name||||plain|
 pid|integer||||plain|
 usesysid|oid||||plain|
 usename|name||||plain|
+wait_event_type|text||||extended|
+wait_event|text||||extended|
 state|text||||extended|
+query_id|bigint||||plain|
+query|text||||extended|
 backend_type|text||||extended|
 View definition:
 
@@ -355,9 +364,12 @@ search_path|meta, public|string|user|
 List of access methods
 Name|Type|Handler|Description
 btree|Index|bthandler|
+gin|Index|-|
+gist|Index|-|
 hash|Index|hashhandler|
 heap|Table|heap_tableam_handler|
-(3 rows)
+spgist|Index|-|
+(6 rows)
 \dAc+ btree int4
 List of operator classes
 AM|Input type|Storage type|Operator class|Default?|Operator family|Owner
@@ -371,7 +383,12 @@ btree|integer_ops|integer, smallint, bigint|root
 \dAo+ btree bool_ops
 List of operators of operator families
 AM|Operator family|Operator|Strategy|Purpose|Sort opfamily|Leakproof?
-(0 rows)
+btree|bool_ops|<(boolean,boolean)|1|search||no
+btree|bool_ops|<=(boolean,boolean)|2|search||no
+btree|bool_ops|=(boolean,boolean)|3|search||no
+btree|bool_ops|>=(boolean,boolean)|4|search||no
+btree|bool_ops|>(boolean,boolean)|5|search||no
+(5 rows)
 \dAp+ btree bool_ops
 List of support functions of operator families
 AM|Operator family|Registered left type|Registered right type|Number|Function
@@ -384,7 +401,8 @@ boolean|character varying|text|in assignment|no|
 boolean|integer|int4|no|no|
 boolean|text|text|in assignment|no|
 integer|boolean|bool|no|no|
-(5 rows)
+jsonb|boolean|bool|no|no|
+(6 rows)
 \dc+
 List of conversions
 Schema|Name|Source|Destination|Default?|Description
@@ -432,8 +450,9 @@ Schema|Name|Result data type|Argument data types|Type
 \sf abs(integer)
 CREATE OR REPLACE FUNCTION pg_catalog.abs(integer)
  RETURNS integer
- LANGUAGE internal IMMUTABLE STRICT
-AS $$abs$$
+ LANGUAGE internal
+ IMMUTABLE STRICT
+AS $function$abs$function$
 \dT+ pg_catalog.int4
 List of data types
 Schema|Name|Internal name|Size|Elements|Owner|Access privileges|Description
@@ -474,7 +493,9 @@ Name|Owner|Handler|Validator|Access privileges|FDW options|Description
 \dF
 List of text search configurations
 Schema|Name|Description
-(0 rows)
+pg_catalog|english|
+pg_catalog|simple|
+(2 rows)
 \dFd+
 List of text search dictionaries
 Schema|Name|Template|Init options|Description
@@ -482,11 +503,14 @@ Schema|Name|Template|Init options|Description
 \dFp
 List of text search parsers
 Schema|Name|Description
-(0 rows)
+pg_catalog|default|
+(1 row)
 \dFt+
 List of text search templates
 Schema|Name|Init|Lexize|Description
-(0 rows)
+pg_catalog|ispell|dispell_init|dispell_lexize|
+pg_catalog|simple|dsimple_init|dsimple_lexize|
+(2 rows)
 \dRp
 List of publications
 Name|Owner|All tables|All sequences|Inserts|Updates|Deletes|Truncates|Generated columns|Via root
@@ -534,7 +558,7 @@ SELECT pg_get_functiondef('my_func(integer)'::regprocedure::oid)
 CREATE OR REPLACE FUNCTION meta.my_func(integer)
  RETURNS integer
  LANGUAGE sql
-AS $$SELECT $1 + 1$$
+AS $function$SELECT $1 + 1$function$
 
 SELECT my_func(10) AS replayed;
 replayed

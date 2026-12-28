@@ -6,3 +6,11 @@ k	regclass
 k
 1
 2
+ERROR 0A000: FOR UPDATE is not allowed with aggregate functions
+ERROR 0A000: FOR KEY SHARE is not allowed with aggregate functions
+ERROR 0A000: FOR NO KEY UPDATE is not allowed with HAVING clause
+ERROR 0A000: FOR SHARE is not allowed with DISTINCT clause
+ERROR 0A000: FOR SHARE is not allowed with window functions
+ERROR 0A000: FOR UPDATE is not allowed with set-returning functions in the target list
+nested
+1

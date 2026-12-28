@@ -99,6 +99,8 @@ settings! {
     DateStyle => datestyle: SessionDefault, Text(Cow::Borrowed("ISO, MDY")), "date format and field order", report = true;
     DebugParallelQuery => debug_parallel_query: SessionDefault, Text(Cow::Borrowed("off")), "parallel query testing mode";
     DefaultStatisticsTarget => default_statistics_target: SessionDefault, Integer(100) { min: 1, max: 10000, unit: Unit::Plain }, "default number of statistics entries per column";
+    DefaultTableAccessMethod => default_table_access_method: SessionDefault, Text(Cow::Borrowed("heap")), "default table access method";
+    DefaultTablespace => default_tablespace: SessionDefault, Text(Cow::Borrowed("")), "default tablespace for new relations";
     DefaultTextSearchConfig => default_text_search_config: SessionDefault, Text(Cow::Borrowed("pg_catalog.english")), "default text search configuration";
     DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
     DefaultReadOnly => default_transaction_read_only: SessionDefault, Bool(false), "read-only default for new transactions", report = true;
@@ -121,6 +123,7 @@ settings! {
     FromCollapseLimit => from_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, unit: Unit::Plain }, "Sets the FROM-list size beyond which subqueries are not collapsed.";
     Geqo => geqo: SessionDefault, Bool(true), "Enables genetic query optimization.";
     GeqoThreshold => geqo_threshold: SessionDefault, Integer(12) { min: 2, max: i32::MAX as u64, unit: Unit::Plain }, "Sets the threshold of FROM items beyond which GEQO is used.";
+    IdleInTransactionSessionTimeout => idle_in_transaction_session_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, unit: Unit::Milliseconds }, "maximum idle time within a transaction";
     IntegerDatetimes => integer_datetimes: ReadOnly, Bool(true), "integer date and time storage", report = true;
     IntervalStyle => intervalstyle: SessionDefault, Text(Cow::Borrowed("postgres")), "interval display format", report = true;
     Ipv6 => ipv6: Restart, Bool(false), "listen on IPv6 only";
@@ -148,6 +151,7 @@ settings! {
     Port => port: Restart, Integer(5432) { min: 0, max: 65535, unit: Unit::Plain }, "PostgreSQL port (0 lets the OS choose)";
     RestrictNonsystemRelationKind => restrict_nonsystem_relation_kind: SessionDefault, Text(Cow::Borrowed("")), "restrict access to non-system views and foreign tables";
     Role => role: ReadOnly, Text(Cow::Borrowed("none")), "active role";
+    RowSecurity => row_security: SessionDefault, Bool(true), "apply row policies or fail if filtering is required";
     ScramIterations => scram_iterations: SessionDefault, Integer(4096) { min: 1, max: 1000000, unit: Unit::Plain }, "SCRAM password iteration count";
     SearchPath => search_path: SessionDefault, Text(Cow::Borrowed(r#""$user", public"#)), "schema search order";
     ServerEncoding => server_encoding: ReadOnly, Text(Cow::Borrowed("UTF8")), "database encoding", report = true;
@@ -157,6 +161,7 @@ settings! {
     SessionReplicationRole => session_replication_role: SessionDefault, Text(Cow::Borrowed("origin")), "control firing of replication-related triggers and rules";
     StandardStrings => standard_conforming_strings: SessionDefault, Bool(true), "treat backslashes literally in ordinary SQL strings", report = true;
     StatementTimeout => statement_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, unit: Unit::Milliseconds }, "statement execution deadline";
+    SynchronizeSeqscans => synchronize_seqscans: SessionDefault, Bool(false), "only independent sequential scans are supported";
     SynchronousCommit => synchronous_commit: SessionDefault, Text(Cow::Borrowed("on")), "allow deferred group submission when off";
     SyslogLevel => syslog_level: Dynamic, Text(Cow::Borrowed("INFO")), "server log level";
     TimeZone => timezone: SessionDefault, TimeZone(TimeZone::DEFAULT), "session time zone (name, hours east or POSIX offset)", report = true;
@@ -165,6 +170,7 @@ settings! {
     TransactionReadOnly => transaction_read_only: SessionDefault, Bool(false), "start transactions in read-only mode";
     TransactionTimeout => transaction_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, unit: Unit::Milliseconds }, "maximum duration of a transaction";
     WorkMem => work_mem: SessionDefault, Integer(4096) { min: 64, max: i32::MAX as u64, unit: Unit::Kilobytes }, "memory target per sort before spilling row data";
+    XmlOption => xmloption: SessionDefault, Text(Cow::Borrowed("content")), "default XML interpretation";
 }
 
 impl Key {
@@ -204,7 +210,8 @@ impl Key {
             ApplicationName => "Reporting and Logging / What to Log",
             IntegerDatetimes | ServerEncoding | ServerVersion | ServerVersionNum => "Preset Options",
             ByteaOutput | ClientMinMessages |
-                DefaultIsolation | DefaultReadOnly | LockTimeout |
+                DefaultIsolation | DefaultReadOnly | IdleInTransactionSessionTimeout | LockTimeout | RowSecurity |
+                DefaultTableAccessMethod | DefaultTablespace | SynchronizeSeqscans | XmlOption |
                 RestrictNonsystemRelationKind | SearchPath | SessionReplicationRole |
                 StatementTimeout | TransactionIsolation |
                 TransactionReadOnly | TransactionTimeout => "Client Connection Defaults / Statement Behavior",
@@ -303,6 +310,7 @@ impl Key {
             Self::PlanCacheMode => Some(&["auto", "force_generic_plan", "force_custom_plan"]),
             Self::SessionReplicationRole => Some(&["origin", "replica", "local"]),
             Self::SynchronousCommit => Some(&["local", "on", "off"]),
+            Self::XmlOption => Some(&["content"]),
             Self::ByteaOutput => Some(&["escape", "hex"]),
             Self::IntervalStyle => Some(&["postgres", "postgres_verbose", "sql_standard", "iso_8601"]),
             _ => None,
@@ -358,6 +366,9 @@ impl Key {
         Ok(match self.definition().kind {
             Kind::Bool => {
                 let enabled = parse_bool(text).ok_or_else(invalid)?;
+                if self == Self::SynchronizeSeqscans && enabled {
+                    return Err(invalid());
+                }
                 if self == Self::StandardStrings && !enabled {
                     return Err(io::Error::new(
                         io::ErrorKind::Unsupported,
@@ -401,6 +412,12 @@ impl Key {
 
     fn parse_text(self, text: &str, current: &Value) -> io::Result<Value> {
         let invalid = || self.invalid_value();
+        // Only the built-in heap and the database's default tablespace exist.
+        if self == Self::DefaultTableAccessMethod && text != "heap"
+            || self == Self::DefaultTablespace && !matches!(text, "" | "pg_default")
+        {
+            return Err(invalid());
+        }
         if matches!(self, Self::ParallelSetupCost | Self::ParallelTupleCost) {
             let cost = text.parse::<f64>().map_err(|_| invalid())?;
             if !cost.is_finite() || cost < 0.0 { return Err(invalid()); }

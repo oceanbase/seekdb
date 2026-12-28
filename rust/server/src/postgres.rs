@@ -16,8 +16,6 @@ mod catalog_value;
 mod copy;
 mod errors;
 mod numeric;
-#[cfg(unix)]
-mod native_trigger;
 mod output;
 mod parameters;
 mod session;
@@ -98,10 +96,6 @@ impl Server {
         let peer = Arc::clone(&stream);
         let signal: CancelSignal = Arc::default();
         let interrupted = Arc::clone(&signal);
-        #[cfg(unix)]
-        let trigger_host = native_trigger::configured();
-        #[cfg(windows)]
-        let trigger_host = None;
         let session = Session::new(
             self.instance.clone(),
             Arc::clone(&self.config),
@@ -115,8 +109,7 @@ impl Server {
                         .is_some_and(|rx| !matches!(rx.try_recv(), Ok(None)))
             },
             id,
-        )
-        .with_trigger_host(trigger_host);
+        );
         let query = Arc::new(QueryHandler {
             input: Mutex::default(),
             cancellations: Arc::clone(&self.cancellations),
@@ -280,14 +273,30 @@ impl QueryHandler {
                     timeout_at(deadline, socket.next()).await.unwrap_or(None)
                 }
                 _ => {
-                    let end = self.session.lock().transaction_deadline();
-                    if let Some(end) = end {
+                    let (transaction, idle) = {
+                        let session = self.session.lock();
+                        // COPY still runs a command. A failed block, on the other
+                        // hand, can outlive its rolled-back engine transaction.
+                        let idle = if matches!(socket.state(), State::ReadyForQuery)
+                            && socket.transaction_status() != TransactionStatus::Idle
+                        {
+                            session.idle_transaction_deadline()
+                        } else {
+                            None
+                        };
+                        (session.transaction_deadline(), idle)
+                    };
+                    if let Some(end) = transaction.into_iter().chain(idle).min() {
                         let next = timeout_at(Instant::from_std(end), socket.next()).await;
                         // A buffered command can win the poll even after expiry.
                         match next {
                             Ok(message) if std::time::Instant::now() < end => message,
                             _ => {
-                                let mut error = errors::diagnostic(sql_error::Diagnostic::transaction_timeout());
+                                let mut error = errors::diagnostic(if transaction == Some(end) {
+                                    sql_error::Diagnostic::transaction_timeout()
+                                } else {
+                                    sql_error::Diagnostic::idle_transaction_timeout()
+                                });
                                 errors::ProtocolErrors.on_error(&socket, &mut error);
                                 process_error(&mut socket, error, true).await?;
                                 break;

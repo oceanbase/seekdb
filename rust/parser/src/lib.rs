@@ -67,7 +67,7 @@ pub use ddl::{
     TableNameSyntax,
 };
 pub use ddl::{
-    PartitionAction, PartitionBoundSyntax, PartitionDatumSyntax, ConstraintTrigger, StatementTrigger, TriggerBody, TransitionName, SupportCommand,
+    PartitionAction, PartitionBoundSyntax, PartitionDatumSyntax, ConstraintTrigger, StatementTrigger, TransitionName, SupportCommand,
     SupportSyntax,
 };
 pub use diagnostic::ParseFailure;

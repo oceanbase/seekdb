@@ -4,6 +4,7 @@
 CREATE ROLE maker;
 CREATE ROLE reader;
 CREATE SCHEMA work AUTHORIZATION maker;
+GRANT CREATE ON SCHEMA public TO maker;
 SET ROLE maker;
 GRANT USAGE ON SCHEMA work TO reader;
 CREATE TABLE work.early(id int);

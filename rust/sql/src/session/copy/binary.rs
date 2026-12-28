@@ -22,22 +22,20 @@ pub(super) const TRAILER: &[u8] = &(-1i16).to_be_bytes();
 
 pub(super) fn validate(fields: &[Field]) -> error::Result<()> {
     for field in fields {
-        if field.io.is_some()
-            || !matches!(
-                field.ty,
-                Oid::BOOL
-                    | Oid::INT2
-                    | Oid::INT4
-                    | Oid::INT8
-                    | Oid::FLOAT4
-                    | Oid::FLOAT8
-                    | Oid::NAME
-                    | Oid::TEXT
-                    | Oid::VARCHAR
-                    | Oid::BPCHAR
-                    | Oid::BYTEA
-            )
-        {
+        if !matches!(
+            field.ty,
+            Oid::BOOL
+                | Oid::INT2
+                | Oid::INT4
+                | Oid::INT8
+                | Oid::FLOAT4
+                | Oid::FLOAT8
+                | Oid::NAME
+                | Oid::TEXT
+                | Oid::VARCHAR
+                | Oid::BPCHAR
+                | Oid::BYTEA
+        ) {
             return Err(Diagnostic::error(
                 SqlState::FEATURE_NOT_SUPPORTED,
                 format!(

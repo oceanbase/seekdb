@@ -1,0 +1,34 @@
+--disable_query_log
+CREATE SCHEMA saved;
+CREATE ROLE saved_owner;
+CREATE TYPE saved.color AS ENUM ('red','green');
+CREATE DOMAIN saved.positive AS integer CHECK (VALUE > 0);
+CREATE TYPE saved.point_pair AS (x int, y int);
+ALTER TYPE saved.color OWNER TO root;
+ALTER DOMAIN saved.positive OWNER TO root;
+--error 42501
+ALTER TYPE saved.color OWNER TO saved_owner;
+GRANT USAGE, CREATE ON SCHEMA saved TO saved_owner;
+SET ROLE saved_owner;
+--error 42501
+ALTER TYPE saved.color OWNER TO root;
+RESET ROLE;
+ALTER TYPE saved.color OWNER TO saved_owner;
+ALTER DOMAIN saved.positive OWNER TO saved_owner;
+ALTER TYPE saved.point_pair OWNER TO saved_owner;
+--kill
+--start
+SELECT typname, pg_get_userbyid(typowner) AS owner FROM pg_type
+WHERE typnamespace = 'saved'::regnamespace ORDER BY typname;
+CREATE TABLE saved.history (id integer, c saved.color, p saved.point_pair);
+ALTER TABLE saved.history DROP COLUMN c;
+ALTER TABLE saved.history DROP COLUMN p;
+DROP TYPE saved.color, saved.point_pair;
+DROP DOMAIN saved.positive;
+--kill
+--start
+SELECT attnum, attlen, attalign, attstorage
+FROM pg_attribute WHERE attrelid='saved.history'::regclass AND attisdropped ORDER BY attnum;
+DROP TABLE saved.history;
+DROP SCHEMA saved;
+DROP ROLE saved_owner;

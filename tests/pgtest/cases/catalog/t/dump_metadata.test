@@ -1,0 +1,24 @@
+--disable_query_log
+SELECT pg_catalog.pg_is_in_recovery() AS recovering;
+SELECT acldefault('r', oid) AS tables, acldefault('d', oid) AS databases, acldefault('T', oid) AS types
+FROM pg_roles WHERE rolname = 'root';
+SELECT typname, typname[0] = '_' AND typelem <> 0 AND
+  (SELECT typarray FROM pg_type te WHERE te.oid = pg_type.typelem) = oid AS isarray
+FROM pg_catalog.pg_type WHERE typname IN ('int4','_int4') ORDER BY oid;
+SELECT ('abc'::name)[0] AS first_byte, ('abc'::name)[64] IS NULL AS past_end;
+SELECT count(*) AS labels FROM pg_catalog.pg_seclabels;
+SELECT count(*) AS initial_acls
+FROM pg_catalog.pg_init_privs p JOIN pg_proc f ON f.oid = p.objoid
+WHERE p.classoid = 'pg_proc'::regclass AND f.proname IN ('lo_import', 'lo_export')
+  AND p.initprivs IS NOT NULL;
+SELECT 2 OPERATOR(pg_catalog.=) ANY (ARRAY[1,2]) AS matched;
+CREATE FUNCTION dump_add(x int) RETURNS int LANGUAGE SQL RETURN x + 1;
+SELECT pg_get_function_sqlbody('dump_add(int)'::regprocedure) AS body,
+  pg_get_function_sqlbody('int4pl(int,int)'::regprocedure) IS NULL AS internal;
+DROP FUNCTION dump_add(int);
+SELECT count(*) AS transforms FROM pg_catalog.pg_transform;
+CREATE TABLE dump_meta(id integer, label text, counters bigint[], addr macaddr, pos tid);
+SELECT a.attname, a.attalign, a.attstorage, t.typstorage
+FROM pg_attribute a JOIN pg_type t ON a.atttypid = t.oid
+WHERE a.attrelid = 'dump_meta'::regclass AND a.attnum > 0 ORDER BY a.attnum;
+DROP TABLE dump_meta;

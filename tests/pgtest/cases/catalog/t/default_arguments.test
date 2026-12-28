@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE SCHEMA arg_test;
+CREATE FUNCTION arg_test.h(x text, d date) RETURNS int LANGUAGE SQL RETURN length(x);
+CREATE FUNCTION arg_test.h(x varchar, d date) RETURNS int LANGUAGE SQL RETURN 99;
+CREATE TABLE arg_test.t (
+    a text DEFAULT upper('q'),
+    b int DEFAULT length(upper('q')) + 1,
+    c int DEFAULT arg_test.h('a', '2020-02-03'),
+    d text DEFAULT lower(upper('it''s')),
+    e text DEFAULT upper('q'::text),
+    f text DEFAULT 'abc',
+    g int DEFAULT arg_test.h('b'::varchar, '2020-02-03')
+);
+SET DateStyle = 'ISO, MDY';
+SELECT column_name, column_default FROM information_schema.columns
+WHERE table_schema = 'arg_test' AND table_name = 't' ORDER BY ordinal_position;
+SET DateStyle = 'Postgres, MDY';
+SET search_path = arg_test;
+SELECT adnum, pg_get_expr(adbin, adrelid) AS normal, pg_get_expr(adbin, adrelid, true) AS pretty
+FROM pg_attrdef WHERE adrelid = 't'::regclass ORDER BY adnum;
+SET DateStyle = 'SQL, DMY';
+SELECT column_default FROM information_schema.columns
+WHERE table_schema = 'arg_test' AND table_name = 't' AND column_name = 'c';
+RESET DateStyle;
+RESET search_path;
+INSERT INTO arg_test.t DEFAULT VALUES RETURNING *;
+DROP TABLE arg_test.t;
+DROP FUNCTION arg_test.h(text, date);
+DROP FUNCTION arg_test.h(varchar, date);
+DROP SCHEMA arg_test;

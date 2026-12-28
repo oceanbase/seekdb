@@ -44,7 +44,9 @@ valid() {
     grep -Fxq "upstream_commit=$commit" "$1/UPSTREAM_VERSION" &&
     grep -Fxq "pg_version=$version" "$1/UPSTREAM_VERSION" &&
     "$1/bin/pg_regress" --version | grep -Fx "pg_regress (PostgreSQL) $version" &&
-    "$1/bin/psql" --version | grep -Fx "psql (PostgreSQL) $version"
+    "$1/bin/psql" --version | grep -Fx "psql (PostgreSQL) $version" &&
+    "$1/bin/pg_dump" --version | grep -Fx "pg_dump (PostgreSQL) $version" &&
+    "$1/bin/pg_restore" --version | grep -Fx "pg_restore (PostgreSQL) $version"
 }
 
 # Share only the archive, like the Go toolchain. Run from the job's local copy.

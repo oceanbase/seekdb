@@ -19,11 +19,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub(crate) fn create_trigger_function(
         &self,
         name: TableName<'_>,
-        program: catalog::TriggerProgram,
+        source: &str,
         replace: bool,
         definer: bool,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_trigger_function(name, program, replace, definer)?))
+        self.execute(|catalog| Ok(catalog.stage_trigger_function(name, source, replace, definer)?))
     }
 
     pub(crate) fn create_trigger(

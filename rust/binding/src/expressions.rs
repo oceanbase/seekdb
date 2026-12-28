@@ -436,6 +436,11 @@ pub fn bind_scalar_expression(
             SqlState::GROUPING_ERROR => Diagnostic::error(
                 state, format!("aggregate functions are not allowed in {plural}"),
             ),
+            // A missing regclass literal also raises 42P01. Only a column
+            // reference at the error position is forbidden in this scope.
+            SqlState::UNDEFINED_TABLE if source.find_column_reference(|path| {
+                path.first().is_some_and(|name| name.span().start == offset)
+            }).is_none() => return error,
             SqlState::UNDEFINED_COLUMN | SqlState::UNDEFINED_TABLE => Diagnostic::error(
                 SqlState::FEATURE_NOT_SUPPORTED, format!("cannot use column reference in {reference}"),
             ),

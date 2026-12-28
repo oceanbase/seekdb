@@ -522,10 +522,31 @@ impl Oid {
         })
     }
 
+    pub fn alignment(self) -> &'static str {
+        match self {
+            Self::NAME | Self::UUID | Self::CSTRING | Self::UNKNOWN => "c",
+            Self::TID => "s",
+            Self::MACADDR8 => "i",
+            Self::INTERVAL | Self::TIME_WITH_TIME_ZONE | Self::RECORD | Self::ACLITEM
+            | Self::POINT | Self::LINE | Self::LSEG | Self::BOX | Self::PATH | Self::POLYGON
+            | Self::CIRCLE | Self::PG_SNAPSHOT | Self::TXID_SNAPSHOT | Self::ANYARRAY
+            | Self::ANYCOMPATIBLEARRAY | Self::ANY_RANGE | Self::ANY_MULTIRANGE
+            | Self::ANYCOMPATIBLERANGE => "d",
+            // PostgreSQL arrays have at least integer alignment.
+            _ if self.array_element().is_some_and(|element| element.alignment() == "d") => "d",
+            _ => match self.len_bytes() {
+                1 => "c",
+                2 => "s",
+                8 => "d",
+                _ => "i",
+            },
+        }
+    }
+
     pub fn storage(self) -> &'static str {
         match self {
             Self::NUMERIC | Self::INET | Self::CIDR => "m",
-            Self::INT2_VECTOR | Self::OID_VECTOR => "p",
+            Self::INT2_VECTOR | Self::OID_VECTOR | Self::TSQUERY => "p",
             _ if self.len_bytes() == -1 => "x",
             _ => "p",
         }

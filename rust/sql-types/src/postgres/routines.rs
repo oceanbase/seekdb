@@ -254,7 +254,6 @@ pub enum SessionFunction {
     RangeConstructor(Oid),
     RangeBound { upper: bool, subtype: Oid },
     Wasm(Oid),
-    Native { oid: Oid, strict: bool, element: Option<Oid> },
     ToJson(Option<Oid>),
     StartsWith,
     Replace,
@@ -274,6 +273,7 @@ pub enum SessionFunction {
     UserById,
     TableVisible,
     FunctionVisible,
+    FunctionSqlBody,
     FunctionResult,
     FunctionArguments,
     FunctionIdentityArguments,
@@ -306,6 +306,7 @@ pub enum SessionFunction {
     AnyColumnPrivilege,
     ObjectAcl,
     SequencePrivilege,
+    AclDefault,
     MakeAclItem,
     AclContains,
     AclExplode,
@@ -326,6 +327,7 @@ pub enum SessionFunction {
     LoUnlink,
     SequenceParameters,
     SequenceData,
+    IsInRecovery,
     CurrentWalLsn,
     SequenceLastValue,
     HasRole,
@@ -477,7 +479,7 @@ impl SessionFunction {
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::RangeConstructor(_) | Self::Stored(RoutineCall { strict: false, .. }) | Self::JsonbSetLax | Self::ViewPredicate(_) | Self::UserComparison { .. } | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::JsonPopulate { .. } | Self::JsonArray { .. } | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Native { strict: false, .. })
+        !matches!(self, Self::RangeConstructor(_) | Self::Stored(RoutineCall { strict: false, .. }) | Self::JsonbSetLax | Self::ViewPredicate(_) | Self::UserComparison { .. } | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::JsonPopulate { .. } | Self::JsonArray { .. } | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType)
     }
 }
 

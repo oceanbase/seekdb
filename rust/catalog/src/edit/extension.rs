@@ -110,6 +110,7 @@ impl CatalogEdit<'_> {
             extowner: self.actor,
             extnamespace: ns.oid,
             extrelocatable: relocatable.into(),
+            extconfig: None, extcondition: None,
             extversion: version.into(),
         }))?;
         let owner = ObjectAddress::whole(Extension::DEF.oid, oid);

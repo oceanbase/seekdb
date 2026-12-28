@@ -475,6 +475,8 @@ pub enum Error {
     CircularGrant,
     #[error("dependent privileges exist")]
     DependentPrivileges,
+    #[error("query would be affected by row-level security policy for table \"{0}\"")]
+    RowSecurityRequired(String),
     #[error("permission denied to {0}")]
     PermissionDenied(&'static str),
     #[error("table already exists")]
@@ -573,6 +575,8 @@ pub enum Error {
     UnsupportedRoutineSecurity,
     #[error("constraint operation is not supported")]
     UnsupportedConstraint,
+    #[error("REINDEX is not supported for primary key indexes")]
+    ReindexPrimary,
     #[error("cannot truncate a table referenced in a foreign key constraint")]
     TruncateReferenced { referencing: String, referenced: String },
     #[error("sequence must have same owner as table it is linked to")]
@@ -623,21 +627,6 @@ const PG_CATALOG: Oid = Oid(11);
 
 pub use catalog_types::change::TableName;
 
-/// The physical layout of a PostgreSQL base type. Fixed external values
-/// are stored as bytes and converted only by their declared I/O routines.
-pub enum BaseLayout {
-    Like { storage: Oid, collatable: bool },
-    Fixed { size: i16, alignment: char, modifiers: Option<(Oid, Oid)> },
-}
-
-#[derive(Clone)]
-pub struct TypeIo {
-    pub library: String,
-    pub symbol: String,
-    pub input: bool,
-    pub size: i16,
-}
-
 fn check_name(name: &str) -> Result<()> {
     if name.is_empty() || name.as_bytes().contains(&0) {
         return Err(Error::InvalidCatalog);
@@ -674,9 +663,6 @@ impl Table {
 
     pub fn schema(&self) -> &VersionedColumns {
         &self.schema
-    }
-    pub fn has_clustered_primary(&self) -> bool {
-        self.primary_name.is_some()
     }
 
     pub fn tablets(&self) -> impl Iterator<Item = TabletId> + '_ {

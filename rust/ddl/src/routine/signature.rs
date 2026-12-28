@@ -111,7 +111,7 @@ pub(super) fn parameters(
     let sql_body = syntax
         .body
         .as_ref()
-        .filter(|body| !body.language_c && !body.internal && !body.plpgsql);
+        .filter(|body| !body.internal && !body.plpgsql);
     let allow_polymorphic = syntax.body.as_ref().is_none_or(|body| body.plpgsql);
     for (node, input, output) in syntax.parameter_types() {
         if syntax.args.len() == 1
@@ -294,7 +294,6 @@ pub(super) fn returns(
         .iter()
         .any(|ty| matches!(ty.oid(), Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY));
     let polymorphic_sql = args.iter().any(|ty| ty.oid().family().is_some())
-        && !body.language_c
         && !body.internal
         && !body.plpgsql
         && !body.standard;
@@ -371,7 +370,7 @@ pub(super) fn returns(
         Some(
             oid @ (Oid::ANYELEMENT | Oid::ANYARRAY | Oid::ANYCOMPATIBLE | Oid::ANYCOMPATIBLEARRAY),
         ) if (polymorphic_sql || polymorphic_block) && outputs.is_empty() => oid.sql_type(),
-        Some(Oid::ANYELEMENT) if (body.language_c || body.window) && outputs.is_empty() => {
+        Some(Oid::ANYELEMENT) if body.window && outputs.is_empty() => {
             if !args.iter().any(|ty| ty.oid() == Oid::ANYELEMENT) {
                 return Err(Diagnostic::error(
                     SqlState::INVALID_FUNCTION_DEFINITION,
@@ -381,10 +380,10 @@ pub(super) fn returns(
             }
             Oid::ANYELEMENT.sql_type()
         }
-        Some(Oid::VOID) if !body.language_c && !body.internal && outputs.is_empty() => {
+        Some(Oid::VOID) if !body.internal && outputs.is_empty() => {
             Oid::VOID.sql_type()
         }
-        Some(Oid::RECORD) if !body.language_c && !body.internal && outputs.len() != 1 => {
+        Some(Oid::RECORD) if !body.internal && outputs.len() != 1 => {
             Oid::RECORD.sql_type()
         }
         _ if !outputs.is_empty() => return Err(sql_error::unsupported()),
@@ -393,7 +392,6 @@ pub(super) fn returns(
             if result.builtin().is_some_and(|t| t.pseudo())
                 || (result.is_domain()
                     && (body.returns_set
-                        || body.language_c
                         || body.internal
                         || body.standard
                         || (result.base_type().builtin().is_none()
@@ -409,7 +407,7 @@ pub(super) fn returns(
             resolver.require_type_usage(ty.oid())?;
         }
     }
-    if procedural || (!body.language_c && !body.internal) {
+    if procedural || !body.internal {
         for oid in std::iter::once(result.oid()).chain(outputs.iter().map(|(_, ty)| *ty)) {
             if let Some(required) = oid.missing_polymorphic_input(args) {
                 let mut error = Diagnostic::error(

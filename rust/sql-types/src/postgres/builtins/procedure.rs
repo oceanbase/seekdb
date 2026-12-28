@@ -865,6 +865,7 @@ macro_rules! builtin_procedures {
             LO_IMPORT_TEXT = 764: lo_import(TEXT) -> OID, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoImport);
             LO_IMPORT_TEXT_OID = 767: lo_import(TEXT, OID) -> OID, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoImport);
             LO_EXPORT_OID_TEXT = 765: lo_export(OID, TEXT) -> INT4, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoExport);
+            ACLDEFAULT = 3943: acldefault(CHAR, OID) -> ACLITEM_ARRAY, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AclDefault);
             MAKEACLITEM = 1365: makeaclitem(OID, OID, TEXT, BOOL) -> ACLITEM, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::MakeAclItem);
             PG_INPUT_IS_VALID = 6210: pg_input_is_valid(TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::InputIsValid);
             PG_INPUT_ERROR_INFO = 6211: pg_input_error_info(TEXT, TEXT) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::InputErrorInfo);
@@ -886,6 +887,7 @@ macro_rules! builtin_procedures {
             HAS_SEQUENCE_PRIVILEGE_TEXT_TEXT = 2185: has_sequence_privilege(TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SequencePrivilege);
             HAS_SEQUENCE_PRIVILEGE_OID_TEXT = 2186: has_sequence_privilege(OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SequencePrivilege);
             PG_GET_SEQUENCE_DATA = 6427: pg_get_sequence_data(REGCLASS) -> RECORD, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::SequenceData);
+            PG_IS_IN_RECOVERY = 3810: pg_is_in_recovery() -> BOOL, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::IsInRecovery);
             PG_CURRENT_WAL_LSN = 2849: pg_current_wal_lsn() -> PG_LSN, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentWalLsn);
             PG_SEQUENCE_PARAMETERS = 3078: pg_sequence_parameters(OID) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SequenceParameters);
             PG_SEQUENCE_LAST_VALUE = 4032: pg_sequence_last_value(REGCLASS) -> INT8, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::SequenceLastValue);
@@ -958,6 +960,7 @@ macro_rules! builtin_procedures {
             PG_FUNCTION_IS_VISIBLE = 2081: pg_function_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionVisible);
             PG_GET_FUNCTION_ARGUMENTS = 2162: pg_get_function_arguments(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionArguments);
             PG_GET_FUNCTION_IDENTITY_ARGUMENTS = 2232: pg_get_function_identity_arguments(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionIdentityArguments);
+            PG_GET_FUNCTION_SQLBODY = 6197: pg_get_function_sqlbody(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionSqlBody);
             PG_GET_FUNCTION_RESULT = 2165: pg_get_function_result(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionResult);
             PG_GET_RULEDEF_OID = 1573: pg_get_ruledef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RuleDefinition);
             PG_GET_RULEDEF_OID_BOOL = 2504: pg_get_ruledef(OID, BOOL) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RuleDefinition);
