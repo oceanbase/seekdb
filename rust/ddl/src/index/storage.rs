@@ -232,7 +232,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 unique,
             };
             edit.add_index(index)?;
-            edit.advance_revision()?;
+            edit.advance_index_revision()?;
             let table = edit.table();
             let source = IndexSource {
                 tablet: table.tablet,

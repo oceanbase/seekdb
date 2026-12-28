@@ -2204,6 +2204,8 @@ def check_index_backfill_writes(port, password):
         holder.execute("CREATE TABLE moving(id int PRIMARY KEY, v int)")
         with holder.cursor() as cursor, cursor.copy("COPY moving FROM STDIN") as copy:
             copy.write("".join(f"{i}\t{i}\n" for i in range(4096)))
+        prepared = writer.pgconn.prepare(b"move_row", b"UPDATE moving SET v=v+5000 WHERE id=$1")
+        assert prepared.status == ExecStatus.COMMAND_OK, prepared.error_message
         holder.execute("BEGIN")
         holder.execute("UPDATE moving SET v=5000 WHERE id=0")
         pending = pool.submit(builder.execute, "CREATE INDEX CONCURRENTLY moving_v ON moving(v)")
@@ -2213,10 +2215,13 @@ def check_index_backfill_writes(port, password):
         for i in range(2, 10):
             writer.execute("UPDATE moving SET v=v+5000 WHERE id=%s", (i,))
         pending.result(timeout=30)
+        # Force a Parse before publication and a Bind/Execute after it.
+        moved = writer.pgconn.exec_prepared(b"move_row", [b"10"])
+        assert moved.status == ExecStatus.COMMAND_OK, moved.error_message
         writer.execute("SET enable_seqscan=off")
-        assert writer.execute("SELECT id FROM moving WHERE v<10").fetchall() == []
+        assert writer.execute("SELECT id FROM moving WHERE v<=10").fetchall() == []
         assert writer.execute("SELECT id FROM moving WHERE v>=5000 ORDER BY v").fetchall() == [
-            (0,), *[(i,) for i in range(2, 10)]
+            (0,), *[(i,) for i in range(2, 11)]
         ]
 
 
@@ -2233,8 +2238,8 @@ def check_unique_backfill_writes(port, password):
         build = pool.submit(builder.execute, "CREATE UNIQUE INDEX CONCURRENTLY claims_v ON claims(v)")
         wait_for_blocker(writer, holder, builder, build)
 
-        # Distinct base rows contend on the same private key. A retry after
-        # the winning commit must name the index, not the primary key.
+        # Distinct base rows contend on one private key. After the winning
+        # commit the retry must identify the building index.
         writer.execute("BEGIN")
         writer.execute("INSERT INTO claims VALUES (4,40)")
         duplicate = pool.submit(expect_error, contender, "INSERT INTO claims VALUES (5,40)", "23505")
@@ -2251,9 +2256,13 @@ def check_unique_backfill_writes(port, password):
         writer.execute("DELETE FROM claims WHERE id=3")
         writer.execute("SAVEPOINT discard")
         writer.execute("UPDATE claims SET v=99 WHERE id=4")
-        writer.execute("ROLLBACK TO discard")
+        # Spill redo before the baseline. The savepoint undo happens
+        # after it, while the builder is waiting for this writer.
+        with writer.cursor() as cursor, cursor.copy("COPY claims FROM STDIN") as copy:
+            copy.write("".join(f"{i}\t{i}\n" for i in range(1000, 2300)))
         holder.execute("COMMIT")
         wait_for_blocker(holder, writer, builder, build)
+        writer.execute("ROLLBACK TO discard")
         contender.execute("SAVEPOINT check_key")
         diag = expect_error(contender, "INSERT INTO claims VALUES (5,11)", "23505")
         assert diag.constraint_name == "claims_v"
@@ -2329,8 +2338,8 @@ def run_concurrent_clients(binary, work):
             assert cursor.fetchall() == [(2,),]
             expect_error(cursor, "INSERT INTO events VALUES (7, 200)", '23505')
             cursor.execute("SET enable_seqscan=off")
-            assert cursor.execute("SELECT count(*) FROM moving WHERE v>=5000").fetchone() == (9,)
-            assert cursor.execute("SELECT id FROM moving WHERE v<10").fetchall() == []
+            assert cursor.execute("SELECT count(*) FROM moving WHERE v>=5000").fetchone() == (10,)
+            assert cursor.execute("SELECT id FROM moving WHERE v<=10").fetchall() == []
 
 
 def main():

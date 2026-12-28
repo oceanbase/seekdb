@@ -662,7 +662,7 @@ pub(super) fn check_streamed<'a>(
         if writer.can_rebind && access.needs_rebind(&table)? {
             return Err(super::TxFailure::StaleWrite.into());
         }
-        Ok(WritePlan::version(&table?.handle))
+        WritePlan::version(&scope, &table?.handle)
     };
     let main = query.node.as_query().is_none() && query.node.merge_read().is_none();
     let (definitions, target) = expected.split_at(expected.len() - usize::from(main));

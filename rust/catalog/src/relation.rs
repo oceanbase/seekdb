@@ -82,6 +82,7 @@ pub struct RelationDescriptor {
     primary_index_oid: Option<Oid>,
     oid: Oid,
     revision: NonZeroU64,
+    prepared_revision: NonZeroU64,
     checks: Vec<Check>,
     defaults: Defaults,
     records: Vec<(usize, Vec<SqlType>)>,
@@ -355,6 +356,8 @@ impl Table {
                 records,
                 oid: self.oid,
                 revision: self.revision,
+                prepared_revision: self.revision.get().checked_sub(self.index_revisions)
+                    .and_then(NonZeroU64::new).ok_or(Error::InvalidCatalog)?,
                 name: self.name,
                 primary_name: self.primary_name,
                 primary_index_oid: self.primary_index_oid,
@@ -529,6 +532,12 @@ impl Relation {
             revision: self.revision,
         }
     }
+    /// Compare only after rebinding under the statement locks. The actual
+    /// writer and plan cache must still use the full relation version.
+    pub fn prepared_write_version(&self) -> RelationVersion {
+        RelationVersion { oid: self.oid, revision: self.prepared_revision }
+    }
+
     /// Checks are bound to this revision's attribute identities. Adding,
     /// validating or dropping a constraint publishes a new revision.
     pub fn check_row(&self, row: &[values::ScalarValue], notice: &dyn Fn(String), calls: Option<&row_store::RowCall<'_>>) -> error::Result<()> {
@@ -669,6 +678,7 @@ impl Relation {
         storage: Storage,
         (defaults, virtuals): (Defaults, query::VirtualColumns),
     ) -> Result<Self> {
+        let revision = NonZeroU64::new(class._revision.try_into()?).ok_or(Error::InvalidCatalog)?;
         Ok(Self {
             virtuals,
             schema_name: "".into(),
@@ -686,8 +696,8 @@ impl Relation {
                 primary_name: None,
                 primary_index_oid: None,
                 indexes: Vec::new(),
-                revision: NonZeroU64::new(class._revision.try_into()?)
-                    .ok_or(Error::InvalidCatalog)?,
+                revision,
+                prepared_revision: revision,
                 storage,
             }),
         })

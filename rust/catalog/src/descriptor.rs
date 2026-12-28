@@ -94,6 +94,7 @@ impl Class {
             relpages: 0, relallvisible: 0, relallfrozen: 0, relfrozenxid: 0, relminmxid: 0,
             relispopulated: 1,
             _revision: 1,
+            _index_revisions: 0,
             _generation: 0,
             _ranges: Vec::new(),
         }
@@ -562,6 +563,7 @@ impl Reader<'_> {
             oid: c.oid,
             tablet: c.root(self.db)?,
             revision: NonZeroU64::new(c._revision.try_into()?).ok_or(Error::InvalidCatalog)?,
+            index_revisions: c._index_revisions.try_into()?,
 
             schema,
             indexes,

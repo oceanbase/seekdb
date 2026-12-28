@@ -1058,6 +1058,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
             oid: d.oid,
             tablet,
             revision: NonZeroU64::MIN,
+            index_revisions: 0,
             schema,
 
             indexes,
