@@ -3176,7 +3176,7 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
             }
             if catalog.join_methods().hash && !negated && predicates.is_empty() {
                 if let (crate::SubqueryTest::Quantified { left, operator, right, any: true },
-                    physical_plan::SubqueryTest::Quantified { floating, .. }, Inner::Query(plan))
+                    physical_plan::SubqueryTest::Quantified { numeric_probe, .. }, Inner::Query(plan))
                     = (&test, &mut physical, &inner.source)
                 {
                     let floating_type = |e: &query::Expr| matches!(e.sql_type().and_then(|t| t.builtin()),
@@ -3188,14 +3188,14 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
                             if v.identity == query::ColumnIdentity::Output(query::OutputOrdinal(0)))
                         && plan.output.len() == 1
                     {
-                        *floating = Some((bindings.expression(left)?, physical_expr::InputSlot(0)));
+                        *numeric_probe = Some((bindings.expression(left)?, physical_expr::InputSlot(0)));
                     }
                 }
             }
             if let Some((method, equality)) = computed {
                 anti = Some(method);
                 physical = physical_plan::SubqueryTest::Quantified {
-                    comparison: equality, any: true, text: None, floating: None, pair: None, membership: None,
+                    comparison: equality, any: true, text: None, numeric_probe: None, pair: None, membership: None,
                 };
             }
             if let (crate::SubqueryTest::Quantified {

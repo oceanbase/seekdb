@@ -201,7 +201,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                     }
                     _ => return Err(PlanBuildError::Unsupported),
                 };
-                SubqueryTest::Quantified { comparison, any: *any, text: None, floating: None, pair, membership: None }
+                SubqueryTest::Quantified { comparison, any: *any, text: None, numeric_probe: None, pair, membership: None }
             }
             crate::SubqueryTest::Quantified { operator, right, left: lhs, any } => {
                 let integer = |expr: &Expr| {
@@ -223,11 +223,14 @@ impl<'a> PhysicalExprBuilder<'a> {
                     _ => self.expression(right)?,
                 };
                 let [left] = left.try_into().map_err(|_| PlanBuildError::Unsupported)?;
-                let membership = if independent {
-                    let width = outer_width;
-                    left.input_slot().zip(right.input_slot()).and_then(|(l, r)| {
-                        (l.0 < width && r.0 >= width).then(|| (l, physical_expr::InputSlot(r.0 - width)))
-                    })
+                // The left expression was bound before the inner input
+                // was visible. Keep direct slots for join rewrites.
+                let inner_key = right.input_slot()
+                    .filter(|slot| independent && slot.0 >= outer_width)
+                    .map(|slot| physical_expr::InputSlot(slot.0 - outer_width));
+                let membership = left.input_slot().filter(|slot| slot.0 < outer_width).zip(inner_key);
+                let numeric_probe = if left.input_slot().is_none() && !lhs.references_outer() {
+                    inner_key.map(|slot| (left.clone(), slot))
                 } else {
                     None
                 };
@@ -235,7 +238,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                     self.compare(*operator, ComparisonType::Value, left, right)?,
                     Oid::BOOL.sql_type(),
                 )?;
-                SubqueryTest::Quantified { comparison, any: *any, text: None, floating: None, pair: None, membership }
+                SubqueryTest::Quantified { comparison, any: *any, text: None, numeric_probe, pair: None, membership }
             }
         };
         self.inputs.pop();

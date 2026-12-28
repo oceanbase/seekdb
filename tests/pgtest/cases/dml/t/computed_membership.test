@@ -12,4 +12,28 @@ SET LOCAL enable_hashjoin = off;
 SELECT k FROM kleft WHERE (CASE WHEN k IN (SELECT n FROM kright a) THEN k END) IN (SELECT v FROM kright b);
 DELETE FROM kright WHERE n IS NULL;
 SELECT k FROM kleft WHERE (CASE WHEN k NOT IN (SELECT n FROM kright a) THEN 1 END) IN (SELECT v FROM kright b);
+
+-- Count evaluations without making the probe key depend on scan order.
+SET LOCAL enable_hashjoin = on;
+CREATE TEMP SEQUENCE membership_calls;
+SELECT k FROM kleft
+WHERE (nextval('membership_calls') * 0 + k - 1)::integer NOT IN (SELECT v FROM kright)
+ORDER BY k;
+SELECT currval('membership_calls') AS calls;
+INSERT INTO kright VALUES (NULL,NULL);
+SELECT k FROM kleft
+WHERE (nextval('membership_calls') * 0 + k - 1)::integer IN (SELECT v FROM kright)
+ORDER BY k;
+SELECT currval('membership_calls') AS calls;
+
+-- A NULL among duplicate keys makes a miss unknown. An empty set never does.
+SELECT k, (k - 1) IN (SELECT v FROM kright) AS is_in,
+       (k - 1) NOT IN (SELECT v FROM kright) AS not_in,
+       (k - 1) <> ALL (SELECT v FROM kright) AS ne_all
+FROM kleft ORDER BY k;
+DELETE FROM kright;
+SELECT k, (k - 1) IN (SELECT v FROM kright) AS is_in,
+       (k - 1) NOT IN (SELECT v FROM kright) AS not_in,
+       (k - 1) <> ALL (SELECT v FROM kright) AS ne_all
+FROM kleft ORDER BY k;
 ROLLBACK;

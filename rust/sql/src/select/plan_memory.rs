@@ -298,11 +298,11 @@ impl<'a> PlanStorage<'a> {
                     SubqueryTest::Quantified {
                         comparison,
                         text,
-                        floating,
+                        numeric_probe,
                         ..
                     } => {
                         self.expression(comparison);
-                        if let Some((expr, _)) = floating {
+                        if let Some((expr, _)) = numeric_probe {
                             self.expression(expr);
                         }
                         if let Some(text) = text {

@@ -506,6 +506,10 @@ impl NumericKeys {
         self.keys.len()
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.keys.is_empty() && !self.has_null
+    }
+
     pub(super) fn contains(&self, value: i64) -> bool {
         self.keys.contains(&value)
     }

@@ -130,7 +130,7 @@ pub(super) fn take<T, I>(
         comparison: comparison.clone(),
         any: true,
         text: None,
-        floating: None,
+        numeric_probe: None,
         pair: None,
         membership: Some((slot, InputSlot(0))),
     };

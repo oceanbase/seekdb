@@ -442,7 +442,7 @@ pub(super) fn repeated_key<T, I>(
             comparison: join.clone(),
             any: true,
             text: None,
-            floating: None,
+            numeric_probe: None,
             pair: None,
             membership: Some((*x, *a)),
         };

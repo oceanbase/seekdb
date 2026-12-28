@@ -672,9 +672,9 @@ pub enum SubqueryTest {
         comparison: Arc<PhysicalExpr>,
         any: bool,
         text: Option<TextProbe>,
-        /// Independent floating-point equality ANY. The outer expression
-        /// is evaluated once per input row against normalized hash keys.
-        floating: Option<(Arc<PhysicalExpr>, InputSlot)>,
+        /// Computed outer key for independent numeric membership. Probe the
+        /// retained set once per outer row using the inner column's type.
+        numeric_probe: Option<(Arc<PhysicalExpr>, InputSlot)>,
         /// Direct integer pairs for row equality. Each tuple holds an
         /// outer slot and a local inner slot.
         pair: Option<[(InputSlot, InputSlot); 2]>,
@@ -696,8 +696,8 @@ impl SubqueryTest {
     pub fn builds_keys(&self) -> bool {
         match self {
             Self::Exists { membership, .. } => membership.is_some(),
-            Self::Quantified { floating, membership, text, pair, .. } => {
-                floating.is_some() || membership.is_some() || pair.is_some()
+            Self::Quantified { numeric_probe, membership, text, pair, .. } => {
+                numeric_probe.is_some() || membership.is_some() || pair.is_some()
                     || text.as_ref().is_some_and(TextProbe::hashed)
             }
         }
