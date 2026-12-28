@@ -1,0 +1,23 @@
+tests/pg_regress/ci.list
+  s_6e573b2ada4587::t_517b346c32ef0b 34-35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "3f2cda56ce5490a2212f16a3e8e8ed9f647dfae0",
+  "prompts": {},
+  "sessions": {
+    "s_6e573b2ada4587": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "dc01c18d-bfb4-4a34-adf5-f47be0b65237",
+        "model": "gemini-4-carbon-medium"
+      },
+      "human_author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  },
+  "trace_turns": {
+    "t_517b346c32ef0b": 65,
+    "t_a02b348654e2b7": 65
+  }
+}
