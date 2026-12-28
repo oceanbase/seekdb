@@ -16,6 +16,7 @@
 //! The caller serializes view changes with snapshot and WAL cut selection.
 use smallvec::{smallvec, SmallVec};
 use std::{
+    cell::OnceCell,
     collections::{btree_map::Entry, BTreeMap, BinaryHeap},
     ops::{Bound, RangeBounds},
     sync::{
@@ -332,13 +333,13 @@ impl<C> Tablet<C> {
             .chain(std::iter::once(self.active.for_key(key)))
     }
 
-    pub fn read_key(&self, key: &[u8]) -> Read<'_, C> {
-        Read::new(self.sources_for(key))
+    pub fn read_key(&self, key: &[u8]) -> PointRead<'_, C> {
+        PointRead::new(self.sources_for(key))
     }
 
     /// Read the longest consecutive prefix sharing the first key's partition
     /// in every generation. Drop the view before reading the next prefix.
-    pub fn read_key_prefix(&self, keys: &[&[u8]]) -> Option<(Read<'_, C>, usize)> {
+    pub fn read_key_prefix(&self, keys: &[&[u8]]) -> Option<(PointRead<'_, C>, usize)> {
         let first = *keys.first()?;
         let mut len = keys.len();
         let generations = self.frozen.iter().chain(std::iter::once(&self.active));
@@ -348,7 +349,7 @@ impl<C> Tablet<C> {
             len = generation.shared_prefix_len(position, &keys[..len]);
             generation.at(position)
         });
-        let read = Read::new(self.published.iter().chain(parts));
+        let read = PointRead::new(self.published.iter().chain(parts));
         Some((read, len))
     }
 
@@ -655,36 +656,86 @@ impl<C> ActiveRead<'_, C> {
 
 pub type Chains<'a, C> = SmallVec<[&'a C; 2]>;
 
-/// A batch of nondecreasing keys can reuse the current B-tree position.
-/// Keep the matching entry for repeated probes, and seek across large gaps.
-pub struct OrderedLookup<'a, C> {
-    rows: &'a Rows<C>,
-    entries: std::iter::Peekable<std::collections::btree_map::Range<'a, IndexKey, usize>>,
+/// The owner holds the directory stable throughout a point read. A frozen
+/// partition can only be finishing an unlink, which needs no other latch.
+/// Keep the active reservation barrier, then pin older indexes on first use.
+pub struct PointRead<'a, C>(SmallVec<[PointSource<'a, C>; 2]>);
+
+struct PointSource<'a, C> {
+    index: &'a MemTable<C>,
+    guard: OnceCell<RwLockReadGuard<'a, Rows<C>>>,
 }
 
-impl<'a, C> OrderedLookup<'a, C> {
-    fn new(rows: &'a Rows<C>, start: &[u8]) -> Self {
-        let entries = rows
-            .by_key
-            .range::<[u8], _>((Bound::Included(start), Bound::Unbounded))
-            .peekable();
-        Self { rows, entries }
+impl<C> PointSource<'_, C> {
+    fn rows(&self) -> &Rows<C> {
+        self.guard.get_or_init(|| self.index.read().unwrap())
+    }
+}
+
+impl<'a, C> PointRead<'a, C> {
+    fn new(sources: impl Iterator<Item = &'a Arc<MemTable<C>>>) -> Self {
+        let read = Self(
+            sources
+                .map(|index| PointSource {
+                    index,
+                    guard: OnceCell::new(),
+                })
+                .collect(),
+        );
+        read.0.last().expect("active partition").rows();
+        read
     }
 
+    pub fn lookup<'b>(&'b self, key: &'b [u8]) -> impl Iterator<Item = &'b C> + use<'a, 'b, C> {
+        self.0
+            .iter()
+            .rev()
+            .filter_map(move |source| source.rows().get(key))
+    }
+
+    pub fn ordered_lookups(&self) -> Vec<OrderedLookup<'_, 'a, C>> {
+        self.0
+            .iter()
+            .rev()
+            .map(|source| OrderedLookup {
+                source,
+                entries: None,
+            })
+            .collect()
+    }
+}
+
+type Entries<'a> = std::iter::Peekable<std::collections::btree_map::Range<'a, IndexKey, usize>>;
+
+/// A batch of nondecreasing keys can reuse the current B-tree position.
+/// Seek on the first probe reaching this generation, or across a large gap.
+pub struct OrderedLookup<'a, 'table, C> {
+    source: &'a PointSource<'table, C>,
+    entries: Option<Entries<'a>>,
+}
+
+impl<'a, C> OrderedLookup<'a, '_, C> {
     pub fn probe(&mut self, key: &[u8]) -> Option<&'a C> {
+        let rows = self.source.rows();
+        let seek = || {
+            rows.by_key
+                .range::<[u8], _>((Bound::Included(key), Bound::Unbounded))
+                .peekable()
+        };
+        let entries = self.entries.get_or_insert_with(seek);
         for _ in 0..4 {
-            let &(next, &slot) = self.entries.peek()?;
+            let &(next, &slot) = entries.peek()?;
             match next.bytes.as_ref().cmp(key) {
-                std::cmp::Ordering::Equal => return Some(&self.rows.slots[slot].1),
+                std::cmp::Ordering::Equal => return Some(&rows.slots[slot].1),
                 std::cmp::Ordering::Greater => return None,
                 std::cmp::Ordering::Less => {
-                    self.entries.next();
+                    entries.next();
                 }
             }
         }
-        *self = Self::new(self.rows, key);
-        let &(next, &slot) = self.entries.peek()?;
-        (next.bytes.as_ref() == key).then(|| &self.rows.slots[slot].1)
+        *entries = seek();
+        let &(next, &slot) = entries.peek()?;
+        (next.bytes.as_ref() == key).then(|| &rows.slots[slot].1)
     }
 }
 
@@ -721,14 +772,6 @@ impl<'a, C> Read<'a, C> {
 
     pub fn lookup<'b>(&'b self, key: &'b [u8]) -> impl Iterator<Item = &'b C> + use<'a, 'b, C> {
         self.0.iter().rev().filter_map(move |r| r.get(key))
-    }
-
-    pub fn ordered_lookups(&self, start: &[u8]) -> Vec<OrderedLookup<'_, C>> {
-        self.0
-            .iter()
-            .rev()
-            .map(|r| OrderedLookup::new(r, start))
-            .collect()
     }
 
     /// Emit equal keys once. Their chains always run oldest to newest, including

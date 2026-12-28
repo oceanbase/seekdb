@@ -1702,3 +1702,55 @@ fn incremental_eviction_preserves_writes_on_both_sides_of_the_cursor() {
     assert_eq!(engine.evict_installed_tablet_rows(latest, NonZeroUsize::MAX), Ok((2, false)));
     assert_eq!(engine.reader().retained_row_bytes(), 0);
 }
+
+#[test]
+fn point_batches_follow_visible_history_across_frozen_generations() {
+    let (_dir, engine) = new_engine();
+    let tablet = TabletId(53);
+    let encode = |fields: &[(u32, &[u8])]| {
+        let mut row = storage_row::Encoder::with_capacity(64);
+        for &(id, value) in fields {
+            row.push(id, Some(value)).unwrap();
+        }
+        row.finish()
+    };
+    let base = encode(&[(1, b"keep"), (2, b"old")]);
+    let patch = encode(&[(2, b"new")]);
+    let expected = encode(&[(1, b"keep"), (2, b"new")]);
+    let commit = |rows: &[Mutation<'_>]| {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        write(&engine, &tx, tablet, rows).unwrap();
+        engine.commit(&tx).unwrap();
+    };
+    commit(&[
+        Mutation::put(b"a", b"before"),
+        Mutation::put(b"c", &base),
+        Mutation::put(b"d", b"removed"),
+    ]);
+    let old = engine.snapshot(None).unwrap();
+    assert!(engine.freeze_memtables(&[(tablet, 0)]).unwrap()[0].is_some());
+    commit(&[Mutation::put(b"b", b"middle")]);
+    assert!(engine.freeze_memtables(&[(tablet, 0)]).unwrap()[0].is_some());
+    commit(&[
+        Mutation::put(b"a", b"after"),
+        Mutation::patch_columns(b"c", &patch, &base),
+        Mutation::delete(b"d"),
+    ]);
+    let current = engine.snapshot(None).unwrap();
+    let keys: [&[u8]; 8] = [b"a", b"a", b"b", b"c", b"c", b"d", b"e", b"f"];
+    let prior = Some(b"before".to_vec());
+    let now = Some(b"after".to_vec());
+    let reader = engine.reader();
+    assert_eq!(
+        reader.read_batch(&old, tablet, &keys).unwrap(),
+        [prior.clone(), prior, None, Some(base.clone()), Some(base), Some(b"removed".to_vec()), None, None]
+    );
+    assert_eq!(
+        reader.read_batch(&current, tablet, &keys).unwrap(),
+        [now.clone(), now, Some(b"middle".to_vec()), Some(expected.clone()), Some(expected.clone()), None, None, None]
+    );
+    assert_eq!(
+        reader.read_batch(&current, tablet, &[b"d", b"c", b"b"]).unwrap(),
+        [None, Some(expected), Some(b"middle".to_vec())]
+    );
+}

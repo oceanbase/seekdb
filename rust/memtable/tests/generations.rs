@@ -528,3 +528,31 @@ fn reclaim_releases_the_index_before_destroying_removed_values() {
     assert!(weak.upgrade().is_none());
     assert_eq!(tablet.read().lookup(b"k").count(), 1);
 }
+
+#[test]
+fn point_reads_can_finish_while_an_older_partition_is_being_reclaimed() {
+    let mut tablet = Tablet::<usize>::default();
+    for (i, key) in [b"a", b"b", b"c"].into_iter().enumerate() {
+        tablet.write_active().reserve_prepared(key.as_slice().into(), i);
+        if i < 2 {
+            drop(tablet.freeze(None).unwrap());
+        }
+    }
+    let oldest = tablet.older().next().unwrap();
+    std::thread::scope(|scope| {
+        let busy = oldest.reclaim();
+        let (send, receive) = std::sync::mpsc::channel();
+        let tablet = &tablet;
+        scope.spawn(move || {
+            let latest = tablet.read_key(b"c").lookup(b"c").next().copied();
+            let keys: [&[u8]; 3] = [b"b", b"b", b"c"];
+            let (read, len) = tablet.read_key_prefix(&keys).unwrap();
+            let mut indexes = read.ordered_lookups();
+            let batch = keys.map(|key| indexes.iter_mut().find_map(|i| i.probe(key)).copied());
+            let _ = send.send((latest, len, batch));
+        });
+        let result = receive.recv_timeout(Duration::from_secs(3));
+        drop(busy);
+        assert_eq!(result.unwrap(), (Some(2), 3, [Some(1), Some(1), Some(2)]));
+    });
+}

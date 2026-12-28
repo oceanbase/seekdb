@@ -1509,7 +1509,7 @@ impl Rows {
         while let Some((rows, count)) = table.read_key_prefix(remaining) {
             let (run, rest) = remaining.split_at(count);
             if run.len() >= 8 && run.is_sorted() {
-                let mut indexes = rows.ordered_lookups(run[0]);
+                let mut indexes = rows.ordered_lookups();
                 for key in run {
                     let chains = indexes.iter_mut().filter_map(|index| index.probe(key));
                     results.push(Self::project_history(chains, view, coverage, &project)?);
