@@ -15,8 +15,8 @@
 //! Match each equality operand to its own partition expression. Temporary
 //! key columns are internal to the hash join, including for SELECT *.
 use super::*;
-use physical_plan::{Projection, ProjectionItem as Item};
 use physical_expr::PhysicalExpr;
+use physical_plan::{Projection, ProjectionItem as Item};
 use std::sync::Arc;
 
 pub(in super::super) mod chain;
@@ -24,12 +24,9 @@ pub(super) mod merge;
 pub(super) mod semi;
 
 pub(in super::super) struct Request {
-    keys: [Expr; 2],
-    filters: [Vec<Predicate>; 2],
+    path: std::sync::Arc<optimizer::physical_planner::partition::computed::Pair>,
     pub(in super::super) columns: Vec<ColumnDesc>,
 }
-
-use optimizer::physical_planner::partition::local;
 
 fn keyed<T, I>(
     table: T,
@@ -62,59 +59,14 @@ fn with_key<T, I>(node: Node<T, I>, width: usize, expr: &Arc<PhysicalExpr>) -> N
 }
 
 impl Request {
-    pub(in super::super) fn choose(
-        node: &LogicalOperator<'_>,
-        spec: &ProjectionSpec<'_>,
-    ) -> Option<Self> {
-        let LogicalOperator::Join {
-            left,
-            right,
-            kind: JoinKind::Inner,
-            conditions,
-            on_probes,
-            lock: None, ..
-        } = node
-        else {
-            return None;
-        };
-        if plain_scan(left) != Some(0) || plain_scan(right) != Some(1) || !on_probes.is_empty() {
-            return None;
-        }
-        let mut filters = [vec![], vec![]];
-        let mut keys = None;
-        for p in conditions.iter().chain(&spec.filter) {
-            if let Some(i) = product::local_filter(p) {
-                filters.get_mut(i)?.push(p.clone());
-                continue;
-            }
-            let Predicate::Compare {
-                operator,
-                left,
-                right,
-                ..
-            } = p
-            else {
-                return None;
-            };
-            if keys.is_some()
-                || access::key_comparison(*operator) != Some(query::Comparison::Eq)
-                || left.sql_type() != right.sql_type()
-            {
-                return None;
-            }
-            keys = Some(
-                [(left, right), (right, left)]
-                    .into_iter()
-                    .find_map(|(a, b)| Some([local(a, 0)?, local(b, 1)?]))?,
-            );
-        }
-        Some(Self {
-            keys: keys?,
-            filters,
+    pub(in super::super) fn new(
+        path: std::sync::Arc<optimizer::physical_planner::partition::computed::Pair>,
+    ) -> Self {
+        Self {
+            path,
             columns: vec![],
-        })
+        }
     }
-
     pub(in super::super) fn apply<C: PlanCatalog>(
         self,
         catalog: &C,
@@ -150,18 +102,14 @@ impl Request {
         let Some(left) = shape::full_scan(scan) else {
             return Ok(());
         };
-        let [a, b] = &self.keys;
-        let pairs = catalog.expression_partitions([left, right], &[[a, b]])?;
-        if pairs.is_empty() && self.filters.iter().any(|v| !v.is_empty()) {
-            return Ok(());
-        }
+        let [a, b] = &self.path.keys;
         let left_key = PhysicalExprBuilder::join(vec![l]).expression(a)?;
         let right_key = PhysicalExprBuilder::join(vec![r]).expression(b)?;
         let mut columns = self.columns[x..].to_vec();
         columns.push(ColumnDesc::new(right_key.result_type().clone(), true));
         let layout = RowLayout::new(columns);
         let mut filters = [vec![], vec![]];
-        for (i, tests) in self.filters.iter().enumerate() {
+        for (i, tests) in self.path.filters.iter().enumerate() {
             let mut spaces = vec![&[][..]; 2];
             spaces[i] = &slots[i];
             let mut bindings = PhysicalExprBuilder::join(spaces);
@@ -173,20 +121,17 @@ impl Request {
             .chain(x + 1..x + 1 + y)
             .map(|i| Item::Forward(InputSlot(i)))
             .collect::<Vec<_>>();
-        if pairs.is_empty() {
-            let (Some((l, n)), Some((r, m))) = (
-                global::append(catalog, left, right)?,
-                global::append(catalog, right, left)?,
-            ) else {
-                return Ok(());
+        if let Some(appends) = &self.path.appends {
+            let bind = |table, indices: &[usize]| {
+                let children = indices
+                    .iter()
+                    .map(|&i| Ok(outer_node(Inner::Table(catalog.bind_leaf(table, i)?))))
+                    .collect::<Result<Vec<_>, C::Error>>()?;
+                Ok::<_, C::Error>(Node::Append { children })
             };
-            // Prefer building on a direct key. It needs no expression
-            // evaluation before the probe side can start producing rows.
-            let build_left = match (left_key.input_slot(), right_key.input_slot()) {
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                _ => n < m,
-            };
+            let l = bind(left, &appends.inputs[0])?;
+            let r = bind(right, &appends.inputs[1])?;
+            let build_left = appends.build_left;
             let join = chain::keyed_hash(
                 with_key(l, x, &left_key),
                 with_key(r, y, &right_key),
@@ -204,26 +149,12 @@ impl Request {
             return Ok(());
         }
         let mut children = vec![];
-        for [(left, n), (right, m)] in pairs {
-            let n = Path::filtered_rows(catalog, &left, &self.filters[0], n)?;
-            let m = Path::filtered_rows(catalog, &right, &self.filters[1], m)?;
-            // A single estimated probe can avoid hashing an entire leaf.
-            // Keep the private keys in the same positions as the hash path.
-            let probe = if n.round() == 1.
-                && m > 1.
-                && filters[1].is_empty()
-                && left_key.input_slot().is_some()
-                && catalog.join_methods().nested_loop
-                && catalog.index_scans_enabled()
-            {
-                catalog
-                    .parameter_index(&right, b)?
-                    .filter(|(_, pos)| *pos == 0)
-            } else {
-                None
-            };
+        for leaf in &self.path.leaves {
+            let left = catalog.bind_leaf(left, leaf.position)?;
+            let right = catalog.bind_leaf(right, leaf.position)?;
             let outer = Box::new(keyed(left, x, &left_key, &filters[0]));
-            let join = if let Some((index, _)) = probe {
+            let join = if let Some(index) = leaf.probe {
+                let index = catalog.bind_index(&right, index)?;
                 let Some(expr) =
                     super::super::lateral_join::remap(&right_key, &|i| Some(x + 1 + i))
                 else {
@@ -267,7 +198,7 @@ impl Request {
                     })),
                     method: JoinMethod::HashPairs {
                         keys: vec![(InputSlot(x), InputSlot(y))],
-                        build_left: n < m,
+                        build_left: leaf.build_left,
                         widths: (x + 1, y + 1),
                     },
                     condition: JoinCondition {

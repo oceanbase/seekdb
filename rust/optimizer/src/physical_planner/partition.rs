@@ -35,7 +35,32 @@ pub fn local(expr: &Expr, side: usize) -> Option<Expr> {
     (found && valid).then_some(key)
 }
 
+pub mod computed;
 pub mod membership;
+
+pub(crate) fn scans<'a, 's, const N: usize, C: Statistics>(
+    catalog: &mut C,
+    node: &'a LogicalOperator<'s>,
+) -> Result<[&'a ScanBinding<'s>; N], C::Error> {
+    let mut current = node;
+    let mut inputs = Vec::with_capacity(N);
+    while let LogicalOperator::Join { left, right, .. } = current {
+        let LogicalOperator::Scan { table, .. } = right.as_ref() else {
+            return Err(crate::Unsupported.into());
+        };
+        inputs.push(table);
+        current = left;
+    }
+    let LogicalOperator::Scan { table, .. } = current else {
+        return Err(crate::Unsupported.into());
+    };
+    inputs.push(table);
+    inputs.reverse();
+    for table in &inputs {
+        catalog.prepare_access(table, &[])?;
+    }
+    Ok(inputs.try_into().map_err(|_| crate::Unsupported)?)
+}
 
 pub type LeafGroups = Vec<[Vec<(usize, f32)>; 2]>;
 

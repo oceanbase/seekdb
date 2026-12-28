@@ -179,6 +179,8 @@ pub(crate) trait ReadCatalog {
         ->error::Result<optimizer::physical_planner::partition::LeafGroups>{Ok(vec![])}
     fn aligned_leaves(&self,_tables:[&Self::Table;2],_keys:optimizer::physical_planner::partition::Keys<'_>,_bounds:std::ops::RangeInclusive<i64>)
         ->error::Result<Vec<optimizer::physical_planner::partition::Leaves>> {Ok(vec![])}
+    fn leaf_parameter(&self,_table:&Self::Table,_position:usize,_key:&Expr)
+        ->error::Result<Option<catalog::Oid>>{Ok(None)}
     fn leaf_statistics_at(&self,_table:&Self::Table,_position:usize,_column:u64)
         ->error::Result<(Option<f32>,Option<catalog::Oid>)>{Ok((None,None))}
     fn leaf_frequencies(&self,_table:&Self::Table,_position:usize,_column:u64)
@@ -1186,6 +1188,9 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
     fn aligned_leaves(&self,tables:[&optimizer::ScanBinding<'_>;2],keys:optimizer::physical_planner::partition::Keys<'_>,bounds:std::ops::RangeInclusive<i64>)
         ->error::Result<Vec<optimizer::physical_planner::partition::Leaves>> {
         self.catalog.aligned_leaves([self.ready(tables[0])?,self.ready(tables[1])?],keys,bounds)
+    }
+    fn leaf_parameter(&self,table:&optimizer::ScanBinding<'_>,position:usize,key:&Expr)->error::Result<Option<catalog::Oid>>{
+        self.catalog.leaf_parameter(self.ready(table)?,position,key)
     }
     fn leaf_statistics(&self,table:&optimizer::ScanBinding<'_>,position:usize,column:u64)->error::Result<(Option<f32>,Option<catalog::Oid>)>{
         self.catalog.leaf_statistics_at(self.ready(table)?,position,column)

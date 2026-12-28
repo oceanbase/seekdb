@@ -1206,6 +1206,13 @@ impl ReadCatalog for &Access<'_> {
         ]})).collect()
     }
 
+    fn leaf_parameter(&self,table:&BindingId,position:usize,key:&query::Expr)->error::Result<Option<Oid>>{
+        let parent=self.resolve(table)?;
+        let leaf=parent.leaves().get(position).ok_or_else(sql_error::invalid_row)?;
+        if !key.is_immutable() || leaf.converts_partition_row(){return Ok(None);}
+        Ok(self.parameter_key(leaf,key)?.filter(|(_,offset)|*offset==0).map(|(index,_)|index))
+    }
+
     fn leaf_statistics_at(&self,table:&BindingId,position:usize,column:u64)
         ->error::Result<(Option<f32>,Option<Oid>)>{
         let parent=self.resolve(table)?;

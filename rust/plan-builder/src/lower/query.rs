@@ -2566,15 +2566,15 @@ fn build_source<'sql, C: PlanCatalog>(
                 partition_pairs::projected::multi::Request::choose(&node)
             } else { None };
             use optimizer::physical_planner::join::projection::Reorder;
-            let (chain,reorder,lateral,aligned) = match &mut node {
+            let (chain,reorder,lateral,aligned,expressions) = match &mut node {
                 LogicalOperator::Join { strategy: Some(JoinPlan{projected:Some(projected),..}), .. } if target.is_none() => {
                     let chain = if matches!(projected.point,Some(point_join::Access::Chain(_))) {
                         let Some(point_join::Access::Chain(chain)) = projected.point.take() else {unreachable!()};
                         Some(chain)
                     } else {None};
-                    (chain,projected.reorder.take(),projected.lateral.take(),projected.partitions.take())
+                    (chain,projected.reorder.take(),projected.lateral.take(),projected.partitions.take(),projected.computed.take())
                 }
-                _ => (None,None,None,None),
+                _ => (None,None,None,None,None),
             };
             let repeated=lateral.as_ref().is_some_and(|plan|plan.repeated);
             let (independent,append_key)=if let Some(plan)=lateral{
@@ -2588,10 +2588,8 @@ fn build_source<'sql, C: PlanCatalog>(
             }else{(None,None)};
             let mut lateral_columns = vec![];
             let mut group_columns = Vec::new();
-            let mut group_join = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty()
-                && !spec.group_keys.is_empty() && spec.group_sets.is_empty() {
-                partition_pairs::computed::chain::group::Request::choose(&node,&spec)
-            } else { None };
+            let mut group_join=expressions.as_ref().and_then(|p|p.grouped.clone())
+                .map(partition_pairs::computed::chain::group::Request::new);
             let reduced_group = methods.partitionwise && methods.hash && target.is_none() && parents.is_empty()
                 && catalog.hash_aggregation_enabled() && partition_pairs::grouped::reduced::candidate(&node,&spec);
             let record_merge = methods.partitionwise && methods.merge && !methods.hash && !methods.nested_loop
@@ -2691,15 +2689,9 @@ fn build_source<'sql, C: PlanCatalog>(
                     && !regroup && empty_side.is_none() {
                     partition_pairs::projected::levels::Request::choose(&node, &spec)
                 } else { None };
-                let mut expression_pairs = if partitions.is_none() && methods.partitionwise && methods.hash
-                    && target.is_none() && parents.is_empty() && !startup && window.is_none() && !ordered {
-                    partition_pairs::computed::Request::choose(&node, &spec)
-                } else { None };
-                let mut expression_chain = if expression_pairs.is_none() && partitions.is_none()
-                    && methods.partitionwise && (methods.hash || methods.merge && !methods.nested_loop && catalog.sort_enabled())
-                    && target.is_none() && parents.is_empty() && !startup && window.is_none() && !ordered {
-                    partition_pairs::computed::chain::Request::choose(&node, &spec)
-                } else { None };
+                let expressions=expressions.filter(|_|window.is_none()&&!ordered);
+                let mut expression_pairs=expressions.as_ref().and_then(|p|p.pair.clone()).map(partition_pairs::computed::Request::new);
+                let mut expression_chain=expressions.as_ref().and_then(|p|p.chain.clone()).map(partition_pairs::computed::chain::Request::new);
                 let mut reordered_columns=Vec::new();
                 let columns = (lookups.is_some()||foreign.is_some()).then_some(&mut reordered_columns)
                     .or_else(|| indexed.as_mut().map(|p| &mut p.columns))

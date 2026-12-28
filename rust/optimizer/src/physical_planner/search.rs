@@ -203,11 +203,9 @@ impl<C: Statistics> Search<'_, C> {
         let projected=match (candidate,demand.projected) {
             (Some(info),Some(plan)) if !demand.prefix => {
                 let point=join::point::resolve(self.catalog,node,demand,info)?;
-                let reorder=plan.reorder.clone();
-                let lateral=plan.lateral.clone();
-                let partitions=plan.partitions.clone();
-                (point.is_some()||reorder.is_some()||lateral.is_some()||partitions.is_some())
-                    .then(||Box::new(join::projection::Projected{point,reorder,lateral,partitions}))
+                let mut projected=plan.clone();
+                projected.point=point;
+                Some(Box::new(projected))
             }
             _=>None
         };

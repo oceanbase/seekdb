@@ -62,6 +62,8 @@ pub trait AccessCatalog {
         ->Result<crate::physical_planner::partition::LeafGroups,Self::AccessError>;
     fn aligned_leaves(&self,tables:[&ScanBinding<'_>;2],keys:crate::physical_planner::partition::Keys<'_>,bounds:std::ops::RangeInclusive<i64>)
         ->Result<Vec<crate::physical_planner::partition::Leaves>,Self::AccessError>;
+    fn leaf_parameter(&self,table:&ScanBinding<'_>,position:usize,key:&query::Expr)
+        ->Result<Option<Oid>,Self::AccessError>;
     fn leaf_statistics(&self,table:&ScanBinding<'_>,position:usize,column:u64)
         ->Result<(Option<f32>,Option<Oid>),Self::AccessError>;
     fn leaf_frequencies(&self,table:&ScanBinding<'_>,position:usize,column:u64)
