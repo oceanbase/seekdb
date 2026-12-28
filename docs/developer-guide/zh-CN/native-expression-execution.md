@@ -121,6 +121,8 @@ PG 19 在 `namespace.c` 中通过 `SearchSysCacheList1` 取得同名函数和运
 
 [PL/pgSQL 的 Handler](../../../extensions/plpgsql/interpreter/src/lib.rs) 只发布本来就能放进语言缓存的程序。跨语句仍要匹配定义、参数与局部类型名。每次调用独立建立[执行帧](../../../extensions/plpgsql/interpreter/src/exec.rs)，重新填入实参并初始化局部变量。递归时每层有自己的变量、错误状态和返回值。扩展其他语言时，只能共享不依赖某次调用的编译结果，不能把宿主、事务、快照、当前行或变量值放入程序。
 
+[局部声明](../../../extensions/plpgsql/interpreter/src/compile/declarations.rs)在加上修饰符和数组维度前，记录查到的未限定内置类型名和 OID。例如 `int4[]` 记录 `int4`，跨语句核对的是元素类型名。函数源码相同且基础类型不变时，精度和维度由声明决定。名称被遮蔽时重新编译。引用其他对象的 `%TYPE`、`%ROWTYPE`、显式限定的命名类型、游标和用户定义的类型仍不能据此复用。复用期间每次赋值仍须检查精度、域和非空约束。
+
 ### 带局部变量的函数如何重新绑定
 
 [ExpressionSite](../../../rust/sql-spi/src/statement.rs) 持有编译期 SQL。只有同一份编译结果中的同一绑定才能共享它。重新编译须创建新的标识，即使 SQL 字节完全相同。语言通过 `Parameters::scalar` 提供当前帧中编号和声明类型固定的标量。SQL NULL 也是可读取的值。成员编号或类型取决于当前记录时应返回 `None`。不提供该能力的代理沿用 `prepare`。
@@ -171,6 +173,12 @@ PG 19 在 `namespace.c` 中通过 `SearchSysCacheList1` 取得同名函数和运
 | 语言变量、赋值、条件、嵌套 SQL | [语言绑定](../../../extensions/plpgsql/interpreter/src/exec/expressions.rs)提供当前值，SQL 负责简单计划或完整查询 | `ddl.routine_nested_calls`、`ddl.block_assignment_cast`、`ddl.block_integer_for`、`ddl.block_exceptions`、`ddl.function_volatility` |
 
 `f9af278773` 删除了 `EvaluationPlan::Tree`、`evaluate_tree` 和递归 `eval_kind`。保留的 `evaluate_*` 接口负责输入形态、结果和服务适配。`7716a74bf8` 移除逐调用编号和独立参数区。`9043aff9d2` 补齐重入时的共享槽和预算隔离。`a8c92d1af4` 让预备表达式和行投影都向当前执行上下文借空缓冲区。当前求值独占已写入的槽，重入另取存储，退出时先释放所有值再归还容量。嵌套 SQL 的函数体有自己的根程序和作用域。集合迭代和记录字段解码仍是独立职责。
+
+### 数组表达式的复用边界
+
+[SQL 准入检查](../../../rust/sql/src/select/scalar.rs)同时服务于简单表达式和普通预备查询。数组构造和下标节点可使用执行器已有的[编译步骤](../../../rust/physical-expr/src/program/steps/compile.rs)。判断不可变性时要检查所有子节点，包括每个元素、数组本身和下标中的表达式。含有易变调用的数组不能因为最外层是构造器就通过检查。
+
+赋值左侧的[下标表达式](../../../extensions/plpgsql/interpreter/src/exec/arrays.rs)仍要先取得结果列类型，确认可以赋给整数，再读取值。因此这里按表达式准备计划，并保留[读前检查](../../../extensions/plpgsql/interpreter/src/lib.rs)。例如 `a[1/v > 0] := v` 的下标是布尔类型。即便 `v` 为零，也应先报类型错误 `42804`。修改这条路径时同时运行 [PL 局部类型](../../../tests/pgtest/cases/ddl/t/routine_local_types.test)和[普通 SQL 重绑定](../../../tests/pgtest/cases/dml/t/expression_rebind.test)。
 
 ## 如何修改
 
