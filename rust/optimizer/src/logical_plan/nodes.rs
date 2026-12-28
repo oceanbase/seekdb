@@ -136,7 +136,7 @@ pub enum LogicalOperator<'sql> {
         seed: Option<Expr>,
     },
     Scan {
-        strategy: Option<crate::physical_planner::scan::ScanStrategy>,
+        strategy: Option<Box<crate::physical_planner::scan::ScanStrategy>>,
         lock: Option<query::QueryLock>,
         relation: RelationIndex,
         table: crate::ScanBinding<'sql>,
@@ -208,6 +208,7 @@ pub enum LogicalOperator<'sql> {
         columns: Vec<TargetEntry<'sql>>,
     },
     Distinct {
+        strategy: Option<crate::physical_planner::distinct::DistinctStrategy>,
         input: Box<Self>,
         prefix: usize,
         requested_order: usize,

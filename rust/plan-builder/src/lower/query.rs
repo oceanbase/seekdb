@@ -34,7 +34,7 @@ pub use reduce::contradiction;
 mod retained_group;
 mod merge_prefix;
 mod scan_cost;
-mod covering;
+use optimizer::physical_planner::scan::choose::covering;
 mod ordered_union;
 mod window;
 mod record_join;
@@ -66,8 +66,7 @@ mod grouping;
 mod merge_group;
 mod sorted_inputs;
 
-use query::{RelationRef, FulltextMatch, RelationIndex};
-use catalog_types::name_matches;
+use query::{RelationRef, RelationIndex};
 use optimizer::{LogicalOperator, Unsupported};
 use optimizer::physical_planner::join::JoinStrategy;
 use physical_plan::{
@@ -75,7 +74,7 @@ use physical_plan::{
 };
 use physical_expr::InputSlot;
 
-use super::access::{self, AccessStrategy, IndexPolicy};
+use super::access::{self, AccessStrategy};
 use super::builder::{self, LockInput, PlannedBlock, PhysicalExprBuilder, PlanBuildError, ProjectionSpec};
 
 use super::catalog::{
@@ -2083,22 +2082,6 @@ fn lock_policy(policy: query::QueryLock) -> Result<LockPolicy, Unsupported> {
     })
 }
 
-// Catalog-dependent eligibility belongs here, before expression binding loses
-// access to the declared fields of a named composite.
-fn hashable_records<C: PlanCatalog>(
-    catalog: &C,
-    types: impl Iterator<Item = sql_types::Oid>,
-) -> Result<bool, C::Error> {
-    let mut found = false;
-    for oid in types {
-        if !catalog.hashable_record(oid)? {
-            return Ok(false);
-        }
-        found = true;
-    }
-    Ok(found)
-}
-
 /// Build an executable tree while choosing access paths against the authorized
 /// catalog. Each nested input supplies its own enclosing row layouts.
 pub(super) struct PhysicalPlanBuilder<'a, C> {
@@ -2139,14 +2122,13 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
         node: LogicalOperator<'sql>,
         parents: &[&[Vec<u64>]],
     ) -> Result<PlannedQuery<'sql, C::Table, C::Index>, C::Error> {
-        self.build_input(node, parents, false, false)
+        self.build_input(node, parents, false)
     }
 
     fn build_input<'sql>(
         &mut self,
         mut node: LogicalOperator<'sql>,
         parents: &[&[Vec<u64>]],
-        set_member: bool,
         first_row: bool,
     ) -> Result<PlannedQuery<'sql, C::Table, C::Index>, C::Error> {
         let catalog = &mut *self.catalog;
@@ -2298,11 +2280,11 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
             *target = Operator::Page { input, count, offset, ties };
             return Ok((plan, origins));
         }
-        let block = super::Block::split(node, catalog.hash_aggregation_enabled())?;
+        let block = super::Block::split(node)?;
         let limit = block.limit;
         node = block.input;
         let mut spec = ProjectionSpec {
-            set_member, order: block.order, distinct: block.distinct, hash_distinct: block.hash_distinct,
+            order: block.order, distinct: block.distinct.is_some(), hash_distinct: block.distinct.as_ref().is_some_and(|strategy| strategy.hash),
             requested_order: block.requested_order, distinct_on: block.distinct_on,
             projection: block.projection, final_outputs: block.final_outputs,
             group_sets: block.group_sets, group_keys: block.group_keys, having: block.having,
@@ -2318,20 +2300,16 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
         spec.dependent_keys = block.aggregate.dependent_keys;
         spec.hash_record = block.aggregate.hash_record;
         spec.fixed_group = block.aggregate.fixed_group;
-        if spec.distinct && spec.distinct_on == 0 && spec.order.is_empty() && catalog.hash_aggregation_enabled() {
-            spec.hash_distinct |= !catalog.sort_enabled();
-            if spec.hash_distinct {
-                spec.hash_record = hashable_records(catalog, spec.projection.iter()
-                    .filter_map(|t| t.expression.sql_type()).filter(|ty| ty.is_composite()).map(|ty| ty.oid()))?;
+        if let Some(strategy) = block.distinct {
+            if let Some(hash_record) = strategy.hash_record {
+                spec.hash_record = hash_record;
             }
+            spec.input_order=strategy.input_order;
+            spec.fixed_distinct = strategy.fixed;
         }
         if let LogicalOperator::Filter { input, predicates } = node {
             spec.filter = predicates;
             node = *input;
-        }
-        if spec.distinct && spec.distinct_on == 0 && spec.order.is_empty() && catalog.hash_aggregation_enabled() {
-            spec.fixed_distinct = point_join::fixed_output(&spec, &node);
-            spec.hash_distinct |= spec.fixed_distinct.is_some();
         }
         if spec.fixed_group {
             spec.filter.append(&mut spec.having);
@@ -2400,13 +2378,13 @@ fn build_source<'sql, C: PlanCatalog>(
     let catalog = &mut *builder.catalog;
     let parallel = builder.parallel;
     match node {
-        LogicalOperator::Scan { relation, table, lock, strategy } => {
-            let mut input = catalog.take_table(&table, &spec.filter)?;
+        LogicalOperator::Scan { table, lock, strategy, .. } => {
+            let input = catalog.take_table(&table, &spec.filter)?;
             if let Some(policy) = lock {
                 if parallel || !input.ordinary { return Err(Unsupported.into()); }
                 spec.lock = Some(scan_lock(policy, &input.origin, &input.slots, 0)?);
             }
-            if strategy.is_none() && !parallel && table.index_hints.is_none() && table.sampling.is_none()
+            if !parallel && table.index_hints.is_none() && table.sampling.is_none()
                 && table.snapshot.is_none() && limit.count.is_none() && limit.offset == 0 {
                 if input.ordinary {
                     if let Some(value) = extrema::constant(&spec) {
@@ -2422,30 +2400,31 @@ fn build_source<'sql, C: PlanCatalog>(
                     return Ok((plan, ColumnOrigins::SingleTable(input.origin)));
                 }
             }
-            use optimizer::physical_planner::scan::ScanStrategy;
-            let mut access = match strategy {
-                Some(ScanStrategy::Primary(primary)) => {
-                    catalog.require_base(&input.handle)?;
-                    AccessStrategy::Base(primary)
-                }
-                Some(ScanStrategy::IndexOnly { index, value }) => AccessStrategy::Index {
-                    storage: catalog.bind_index(&input.handle, index)?,
-                    value: physical_plan::IndexSearch::Tuple(physical_plan::TupleSearch {
-                        heap: None, comparison: query::Comparison::Eq, bound: vec![value], bitmap: false,
-                    }),
+            use optimizer::physical_planner::scan::AccessMethod;
+            let chosen = strategy.ok_or(Unsupported)?;
+            spec.input_order = chosen.input_order;
+            spec.group_path = chosen.group_path;
+            spec.group_sequence = chosen.group_sequence;
+            if chosen.consume_order {
+                spec.order.clear();
+                spec.requested_order = 0;
+            }
+            if chosen.consume_filter { spec.filter.clear(); }
+            if !matches!(chosen.access, AccessMethod::Fulltext { .. }) {
+                catalog.require_base(&input.handle)?;
+            }
+            let access = match chosen.access {
+                AccessMethod::Base(primary) => AccessStrategy::Base(primary),
+                AccessMethod::Point(args) => AccessStrategy::Point(args),
+                AccessMethod::ParallelScan => AccessStrategy::ParallelScan,
+                AccessMethod::Index { storage, value } => AccessStrategy::Index {
+                    storage: catalog.bind_index(&input.handle, storage)?,
+                    value: access::bind_key(value),
                 },
-                None => scan(&mut spec, relation, &table, &mut input, catalog, parallel, limit)?,
+                AccessMethod::Fulltext { index, matched, output } => AccessStrategy::Fulltext { index, matched, output },
             };
             if spec.lock.is_some() && matches!(access, AccessStrategy::Fulltext { .. }) {
                 return Err(Unsupported.into());
-            }
-            let gather = if !parallel && table.index_hints.is_none() && input.ordinary {
-                parallel::choose(catalog, &input.handle, &spec, &mut access, limit.count == Some(1))?
-            } else { None };
-            // Bitmap and index scans own recheck conditions. Only prune
-            // residual ranges once a base access path has been selected.
-            if matches!(access, AccessStrategy::Base(_) | AccessStrategy::ParallelScan) {
-                optimizer::logical_optimizer::PruneRanges::apply(&mut spec.filter)?;
             }
             let lookup_column;
             let ids = match &access {
@@ -2461,8 +2440,8 @@ fn build_source<'sql, C: PlanCatalog>(
                 access: builder::scan_access(access),
             };
             let mut result = builder::project_query(spec, bindings, root, limit)?;
-            if let Some(gather) = gather {
-                gather.apply(&mut result.plan.root);
+            if let Some(gather) = chosen.gather {
+                parallel::apply(gather,&mut result.plan.root);
             }
             Ok((result, ColumnOrigins::SingleTable(input.origin)))
         }
@@ -3486,7 +3465,7 @@ fn build_source<'sql, C: PlanCatalog>(
             if strategy.arms.len() != branches.len() { return Err(Unsupported.into()); }
             for ((branch, state), order) in branches.into_iter().zip(strategy.arms) {
                 let (mut child, _) = PhysicalPlanBuilder::new(catalog, false)
-                    .build_input(branch, parents, strategy.full_input, strategy.startup)?;
+                    .build_input(branch, parents, strategy.startup)?;
                 if matches!(order, ArmOrder::SortOutput) {
                     child.plan.root = Operator::Sort {
                         input: Box::new(child.plan.root), presorted: 0, window_order: false, keys: keys(),
@@ -3550,7 +3529,7 @@ fn build_source<'sql, C: PlanCatalog>(
             ColumnOrigins::Relations(vec![]),
         )),
         LogicalOperator::Inline { .. } => {
-            ordered_subquery(&mut node, &mut spec);
+            grouping::derived_path(&node, &mut spec);
             let monotone = window::monotonicity(&node, catalog)?;
             let order = ordered_union::request(&spec, &node);
             let mut parameters = Default::default();
@@ -3574,303 +3553,4 @@ fn build_source<'sql, C: PlanCatalog>(
         }
         _ => Err(Unsupported.into()),
     }
-}
-
-/// Map a subquery's leading order to DISTINCT ON positions. A tie breaker
-/// cannot be moved in front of any remaining group key.
-fn ordered_subquery(node: &mut LogicalOperator<'_>, spec: &mut ProjectionSpec<'_>) {
-    use query::{ColumnRef, Expr};
-    grouping::derived_path(node, spec);
-    if spec.distinct_on == 0 || !spec.filter.is_empty() || !spec.group_keys.is_empty()
-        || !spec.group_sets.is_empty() || !spec.having.is_empty() { return; }
-    let LogicalOperator::Inline { input, lateral: false, .. } = node else { return };
-    let LogicalOperator::Order { input, keys } = input.as_mut() else { return };
-    let LogicalOperator::Project { columns, final_outputs, .. } = input.as_mut() else { return };
-    let slot = |expr: &Expr| {
-        let Expr::Column(ColumnRef::Column(var)) = expr else { return None };
-        match var.identity {
-            query::ColumnIdentity::Output(index) => Some(index.0),
-            _ => usize::try_from(var.catalog_id()?.0).ok()?.checked_sub(1),
-        }
-    };
-    let Some(projected) = spec.projection.iter().map(|item| slot(&item.expression))
-        .collect::<Option<Vec<_>>>() else { return };
-    let Some(order) = spec.order.iter().map(|key| match &key.expression {
-        Expr::OutputRef { index, .. } => projected.get(index.0).copied(),
-        expr => slot(expr),
-    }).collect::<Option<Vec<_>>>() else { return };
-    let Some(inner) = keys.iter().map(|key| optimizer::key_output(columns, &key.expression))
-        .collect::<Option<Vec<_>>>() else { return };
-    for (key, &slot) in keys.iter().zip(&inner) {
-        let Some(i) = order[..spec.distinct_on].iter().position(|&n| n == slot) else { break };
-        let outer = &spec.order[i];
-        if outer.descending != key.descending || outer.nulls_first != key.nulls_first
-            || spec.input_order.contains(&i) { break; }
-        spec.input_order.push(i);
-    }
-    // A simple projection can discard an unused suffix without renumbering
-    // Vars. Retain every column required by either ordering.
-    if !spec.input_order.is_empty() && columns.iter().all(|c| matches!(c.expression, Expr::Column(_))) {
-        if let Some(&last) = projected.iter().chain(&order).chain(&inner).max() {
-            columns.truncate(last + 1);
-            final_outputs.retain(|&i| i <= last);
-        }
-    }
-}
-
-fn scan<C: PlanCatalog>(
-    spec: &mut ProjectionSpec<'_>,
-    relation: RelationIndex,
-    source: &RelationRef<'_>,
-    input: &mut ScanTable<C::Table>,
-    catalog: &mut C,
-    parallel: bool,
-    limit: optimizer::RowLimit,
-) -> Result<AccessStrategy<C::Index>, C::Error> {
-    let hint = source.index_hints.as_ref();
-    if hint.is_some_and(|h| h.multiple) {
-        return Err(Unsupported.into());
-    }
-    let matched = access::match_predicate(&spec.filter);
-    if matched.is_some() && (hint.is_some() || parallel || spec.distinct) {
-        return Err(Unsupported.into());
-    }
-    if let Some((column, search)) = matched {
-        if !input.fulltext {
-            return Err(Unsupported.into());
-        }
-        let matched = FulltextMatch {
-            column,
-            search: search.into(),
-        };
-        let access = access::fulltext_search(
-            matched,
-            &spec.projection,
-            relation,
-            catalog.fulltext(&input.handle)?,
-        )?;
-        spec.filter.clear();
-        return Ok(access);
-    }
-    if !input.ordinary {
-        return Err(Unsupported.into());
-    }
-    catalog.require_base(&input.handle)?;
-    if hint.is_none() && !parallel && spec.lock.is_none() && catalog.index_scans_enabled() {
-        if let Some(path) = point_join::covered_lookup(catalog, input, spec)? {
-            return Ok(path);
-        }
-    }
-    if spec.set_member && hint.is_none() && !parallel && spec.lock.is_none() && catalog.index_scans_enabled() {
-        if let Some(path) = covering::set_input(spec, source, input, catalog)? {
-            return Ok(path);
-        }
-    }
-    if hint.is_none() && !parallel && !catalog.hash_aggregation_enabled() && catalog.index_scans_enabled() {
-        if let Some(path) = grouping::indexed_path(&input.handle, source, catalog, spec)? {
-            return Ok(path);
-        }
-    }
-    // A covering index ordered by the entire group key can feed the
-    // streaming aggregate and also satisfy the final ordering.
-    if hint.is_none() && !parallel && spec.filter.is_empty() && spec.lock.is_none()
-        && !spec.distinct && !spec.order.is_empty() && spec.group_keys.len() == spec.order.len()
-        && spec.group_sets.is_empty() && spec.having.is_empty() && catalog.index_scans_enabled()
-    {
-        use query::{ColumnRef, Expr};
-        let column = |expr: &Expr| {
-            let value = match expr {
-                Expr::OutputRef { index, .. } => &spec.projection.get(index.0)?.expression,
-                value => value,
-            };
-            let Expr::Column(ColumnRef::Column(var)) = value else { return None };
-            Some(var.catalog_id()?.0)
-        };
-        let keys = spec.group_keys.iter().zip(&spec.order).map(|(group, order)| {
-            let id = column(&group.expression)?;
-            (order.comparison == sql_types::query::SortComparison::Default
-                && !order.descending && !order.nulls_first && column(&order.expression) == Some(id)).then_some(id)
-        }).collect::<Option<Vec<_>>>();
-        if let Some(keys) = keys {
-            let mut required = keys.iter().copied().collect::<std::collections::BTreeSet<_>>();
-            let mut simple = true;
-            for target in &spec.projection {
-                simple &= covering::supported(&target.expression);
-                target.expression.read_columns(&mut required);
-                target.expression.visit_group_inputs(&[], &mut |expr| {
-                    if let Expr::Aggregate(agg) = expr {
-                        simple &= !agg.distinct && agg.order.is_empty();
-                    }
-                });
-            }
-            let required = required.into_iter().collect::<Vec<_>>();
-            if let Some(path) = catalog.distinct_index(&input.handle, &keys, &required)?
-                .filter(|path| simple && !path.fetch_heap && path.positions.iter().copied().eq(0..keys.len()))
-            {
-                spec.input_order = path.positions;
-                let key = physical_plan::TupleSearch {
-                    heap: None, bound: Vec::new(), comparison: query::Comparison::Eq, bitmap: false,
-                };
-                return Ok(AccessStrategy::Index { storage: path.storage, value: physical_plan::IndexSearch::Tuple(key) });
-            }
-        }
-    }
-    // Row-independent expressions still have to be evaluated once per row.
-    // A complete secondary index can supply the row stream without the heap.
-    if hint.is_none() && !parallel && spec.distinct && spec.order.is_empty()
-        && spec.lock.is_none() && spec.filter.is_empty() && spec.group_keys.is_empty()
-        && spec.group_sets.is_empty() && spec.having.is_empty() && catalog.index_scans_enabled()
-        && spec.projection.iter().all(|item| matches!(&item.expression,
-            query::Expr::Call { sql: Some(_), .. } if !item.expression.references_input()))
-    {
-        if let Some(path) = catalog.distinct_index(&input.handle, &[], &[])? {
-            let key = physical_plan::TupleSearch {
-                heap: None, bound: Vec::new(), comparison: query::Comparison::Eq, bitmap: false,
-            };
-            return Ok(AccessStrategy::Index { storage: path.storage, value: physical_plan::IndexSearch::Tuple(key) });
-        }
-    }
-    if hint.is_none() && !parallel && spec.filter.is_empty() && spec.lock.is_none()
-        && !spec.order.is_empty() && (!spec.distinct || spec.distinct_on == spec.order.len())
-        && spec.group_keys.is_empty() && spec.group_sets.is_empty() && spec.having.is_empty()
-        && catalog.index_scans_enabled()
-    {
-        use query::{ColumnRef, Expr};
-        let column = |expr: &Expr| {
-            let Expr::Column(ColumnRef::Column(var)) = expr else { return None };
-            Some(var.catalog_id()?.0)
-        };
-        let window = spec.projection.iter().any(|item| matches!(item.expression, Expr::Window(_)))
-            && spec.projection.iter().all(|item| matches!(item.expression, Expr::Window(_) | Expr::Column(_)));
-        let deferred_set = spec.distinct_on > 0 && spec.final_outputs.iter().any(|&i|
-            spec.projection[i].expression.contains_set_returning_call());
-        let projected = if window || deferred_set {
-            // A window or deferred set needs its argument columns even
-            // when they do not appear as ordinary output columns.
-            let mut required = std::collections::BTreeSet::new();
-            for item in &spec.projection {
-                item.expression.read_columns(&mut required);
-            }
-            for key in &spec.order {
-                key.expression.read_columns(&mut required);
-            }
-            spec.projection.iter().all(|item| covering::supported(&item.expression))
-                .then(|| required.into_iter().collect())
-        } else {
-            spec.projection.iter().map(|item| column(&item.expression)).collect::<Option<Vec<_>>>()
-        };
-        let keys = spec.order.iter().map(|key| {
-            if key.comparison != sql_types::query::SortComparison::Default
-                || key.descending || key.nulls_first { return None; }
-            match &key.expression {
-                Expr::OutputRef { index, .. } => column(&spec.projection.get(index.0)?.expression),
-                expr => column(expr),
-            }
-        }).collect::<Option<Vec<_>>>();
-        if let (Some(keys), Some(projected)) = (keys, projected) {
-            if let Some(path) = catalog.distinct_index(&input.handle, &keys, &projected)?
-                .filter(|path| spec.distinct || path.positions.iter().copied().eq(0..path.positions.len()))
-            {
-                let storage = path.storage;
-                spec.input_order = path.positions;
-                let key = physical_plan::TupleSearch {
-                    heap: path.fetch_heap.then_some(physical_plan::HeapFetch::Ordered),
-                    bound: Vec::new(), comparison: query::Comparison::Eq, bitmap: false,
-                };
-                return Ok(AccessStrategy::Index { storage, value: physical_plan::IndexSearch::Tuple(key) });
-            }
-        }
-    }
-    if hint.is_none() && !parallel && (spec.filter.is_empty() || limit.count == Some(1)) && spec.lock.is_none()
-        && !spec.distinct && spec.group_keys.is_empty() && spec.group_sets.is_empty()
-        && spec.having.is_empty() && !spec.order.is_empty() && catalog.index_scans_enabled()
-        && spec.projection.iter().enumerate().all(|(i, item)| {
-            matches!(&item.expression, query::Expr::Column(query::ColumnRef::Column(var))
-                if var.column_type.sql_type.oid() != sql_types::Oid::XID)
-                || (limit.count.is_some() && spec.final_outputs.contains(&i))
-        })
-    {
-        use query::{ColumnRef, Expr};
-        let order = spec.order.iter().map(|key| {
-            if key.descending || key.nulls_first { return None; }
-            let expression = match &key.expression {
-                Expr::OutputRef { index, .. } => &spec.projection.get(index.0)?.expression,
-                expr => expr,
-            };
-            let Expr::Column(ColumnRef::Column(var)) = expression else { return None };
-            Some(var.catalog_id()?.0)
-        }).collect::<Option<Vec<_>>>();
-        if let Some(order) = order {
-            // A short prefix can justify ordered heap fetches even when
-            // the index does not cover all projected columns.
-            let bounded = if let Some(count) = limit.count {
-                let rows = catalog.estimated_rows(source)?.unwrap_or(1000.);
-                (limit.offset.saturating_add(count) as f32) < rows / 10.
-            } else { false };
-            if let Some((storage, key)) = catalog.tuple_index(&input.handle, &spec.filter, &order, bounded)? {
-                spec.input_order = (0..order.len()).collect();
-                return Ok(AccessStrategy::Index { storage, value: physical_plan::IndexSearch::Tuple(key) });
-            }
-        }
-    }
-    if hint.is_none() && !spec.filter.is_empty() {
-        if input.origin.primary_key.is_none() && !input.origin.row_key.is_empty()
-            && spec.lock.is_none() && spec.filter.iter().any(|p| p.uses_parameter())
-            && catalog.index_scans_enabled()
-        {
-            let columns = input.origin.row_key.iter().map(|(id, ty)| (*id, ty));
-            if let Some(args) = access::point_arguments(&spec.filter, columns) {
-                if args.iter().any(|arg| matches!(arg, physical_plan::KeyArgument::Parameter(_))) {
-                    return Ok(AccessStrategy::Point(args));
-                }
-            }
-        }
-        if let Some((storage, key)) = catalog.tuple_index(&input.handle, &spec.filter, &[], false)? {
-            return Ok(AccessStrategy::Index { storage, value: physical_plan::IndexSearch::Tuple(key) });
-        }
-    }
-    let allowed = |name: &[u8]| {
-        hint.is_none_or(|h| {
-            h.names
-                .iter()
-                .any(|candidate| name_matches(false, candidate, name))
-                != h.exclude
-        })
-    };
-    let keys = access::search_keys(&spec.filter);
-    // A narrow, analyzed scan that fits on one page can test its
-    // residuals without a second index-to-heap lookup.
-    if hint.is_none() && catalog.seqscan_enabled() && !parallel && spec.order.is_empty()
-        && spec.filter.len() > 1 && keys.len() < spec.filter.len()
-        && match catalog.analyzed_rows(source)? {
-            Some(rows) => scan_cost::heap_pages(f64::from(rows), catalog.estimated_payload(source)?) <= 1.0,
-            None => false,
-        }
-    {
-        return Ok(AccessStrategy::Base(PrimaryKeySelection::Full));
-    }
-    if hint.is_none() && !catalog.index_scans_enabled() {
-        return Ok(if parallel {
-            AccessStrategy::ParallelScan
-        } else {
-            AccessStrategy::Base(PrimaryKeySelection::Full)
-        });
-    }
-    let policy = match hint {
-        None => IndexPolicy::Automatic,
-        Some(h) if h.force => IndexPolicy::ForceIndex,
-        _ if allowed(b"PRIMARY") => IndexPolicy::AllowPrimary,
-        _ => IndexPolicy::ExcludePrimary,
-    };
-    use optimizer::access::ScanPath;
-    let path = optimizer::access::read_access(&keys, input.origin.primary_key, policy, || {
-        catalog.index(&input.handle, allowed, |id, use_range| {
-            access::index_search_key(&keys, id, use_range)
-        })
-    })?.ok_or(Unsupported)?;
-    Ok(match path {
-        ScanPath::Base(optimizer::access::PrimaryKeySelection::Full) if parallel => AccessStrategy::ParallelScan,
-        ScanPath::Base(selection) => AccessStrategy::Base(selection),
-        ScanPath::Index((storage, value)) => AccessStrategy::Index { storage, value },
-    })
 }

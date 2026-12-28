@@ -109,7 +109,7 @@ pub(crate) trait ReadCatalog {
     fn languages(&self) -> crate::LanguageRegistry { Default::default() }
     type Metadata;
     type Table;
-    type Index;
+    type Index: Into<catalog::Oid>;
 
     fn lookup_source(&mut self, source: TableReference<'_>, checks: &mut ColumnChecks)
         -> error::Result<Option<ReadSource<Self::Metadata>>>;
@@ -133,7 +133,7 @@ pub(crate) trait ReadCatalog {
         Err(sql_error::unsupported())
     }
     fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
-    fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
+    fn fulltext_indexes(&self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
     fn full_bitmap_index(&self, _: &Self::Table) -> error::Result<Option<Self::Index>> { Ok(None) }
     fn bitmap_key(&self, _: &Self::Table, _: u64, _range: bool) -> error::Result<Option<Self::Index>> { Ok(None) }
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
@@ -206,10 +206,10 @@ pub(crate) trait ReadCatalog {
     fn eager_aggregate_enabled(&self) -> bool { true }
     fn hash_aggregation_enabled(&self) -> bool { true }
     fn tuple_index(
-        &mut self, _table: &Self::Table, _filter: &[query::Predicate], _order: &[u64], _bounded: bool,
+        &self, _table: &Self::Table, _filter: &[query::Predicate], _order: &[u64], _bounded: bool,
     ) -> error::Result<Option<(Self::Index, physical_plan::TupleSearch)>> { Ok(None) }
     fn find_index<V>(
-        &mut self, table: &Self::Table,
+        &self, table: &Self::Table,
         allowed: impl Fn(&[u8]) -> bool,
         match_column: impl FnMut(u64, bool) -> Option<V>,
     ) -> error::Result<Option<(Self::Index, V)>>;
@@ -932,7 +932,7 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     let plan = optimizer::logical_plan::build(bound)?;
     let tables = AuthorizedInputs::bind(tables, plan.sources())?;
     let mut storage = StorageCatalog { function_settings, sampler: prepared.as_ref().map(|request| request.equality), parallel, search, collapse, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
-    let mut plan = optimizer::optimize(plan, &storage, rules, purpose)?;
+    let mut plan = optimizer::optimize(plan, &mut storage, rules, purpose)?;
     let mut init_plans = None;
     if let Some(retained) = plan.take_initializers() {
         if let Some(observer) = &mut storage.origins_observer {
@@ -971,8 +971,8 @@ struct AuthorizedInputs<T> {
     remaining: usize,
 }
 
-impl<T> AuthorizedInputs<T> {
-    fn bind(mut tables: Vec<ReadTable<T>>, sources: &[optimizer::SourceIdentity]) -> error::Result<Self> {
+impl<M,T> AuthorizedInputs<InputHandle<M,T>> {
+    fn bind(mut tables: Vec<ReadTable<M>>, sources: &[optimizer::SourceIdentity]) -> error::Result<Self> {
         if tables.len() != sources.len() { return Err(sql_error::invalid_row()); }
         for (slot, source) in sources.iter().enumerate() {
             let index = tables[slot..].iter().position(|table| {
@@ -980,10 +980,11 @@ impl<T> AuthorizedInputs<T> {
             }).ok_or_else(sql_error::invalid_row)?;
             tables[slot..=slot+index].rotate_right(1);
         }
-        Ok(Self { remaining: tables.len(), entries: tables.into_iter().map(Some).collect() })
+        Ok(Self { remaining: tables.len(), entries: tables.into_iter().map(|table| table.map_handle(|handle| Ok(InputHandle::Source(handle))).map(Some))
+            .collect::<error::Result<Vec<_>>>()? })
     }
 
-    fn take(&mut self, source: &optimizer::ScanBinding<'_>) -> error::Result<ReadTable<T>> {
+    fn take(&mut self, source: &optimizer::ScanBinding<'_>) -> error::Result<ReadTable<InputHandle<M,T>>> {
         let entry = self.entries.get_mut(source.instance()).ok_or_else(sql_error::invalid_row)?;
         if !entry.as_ref().is_some_and(|table| table.columns.id == source.id && table.columns.version == source.version) {
             return Err(sql_error::invalid_row());
@@ -992,11 +993,15 @@ impl<T> AuthorizedInputs<T> {
         entry.take().ok_or_else(sql_error::invalid_row)
     }
 
-    fn iter(&self) -> impl Iterator<Item = &ReadTable<T>> {
+    fn get(&self, source: &optimizer::ScanBinding<'_>) -> error::Result<&ReadTable<InputHandle<M,T>>> {
+        self.entries.get(source.instance()).and_then(Option::as_ref).ok_or_else(sql_error::invalid_row)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &ReadTable<InputHandle<M,T>>> {
         self.entries.iter().flatten()
     }
 
-    fn single(&self) -> Option<&ReadTable<T>> {
+    fn single(&self) -> Option<&ReadTable<InputHandle<M,T>>> {
         if self.remaining == 1 { self.iter().next() } else { None }
     }
 }
@@ -1014,7 +1019,96 @@ struct StorageCatalog<'a, 'b, C: ReadCatalog> {
     index_scan: bool,
     joins: plan_builder::JoinMethods,
     catalog: &'a mut C,
-    tables: AuthorizedInputs<C::Metadata>,
+    tables: AuthorizedInputs<InputHandle<C::Metadata,C::Table>>,
+}
+
+enum InputHandle<M, T> {
+    Source(M),
+    Ready(T),
+}
+
+impl<T> ReadTable<T> {
+    fn map_handle<U>(self, map: impl FnOnce(T) -> error::Result<U>) -> error::Result<ReadTable<U>> {
+        let Self { handle, virtuals, name, columns, slots, primary_key, row_key,
+            base_only, ordinary_columns, fulltext_columns } = self;
+        Ok(ReadTable { handle: map(handle)?, virtuals, name, columns, slots, primary_key,
+            row_key, base_only, ordinary_columns, fulltext_columns })
+    }
+}
+
+impl<C: ReadCatalog> StorageCatalog<'_, '_, C> {
+    fn ready(&self, source: &optimizer::ScanBinding<'_>) -> error::Result<&C::Table> {
+        match &self.tables.get(source)?.handle {
+            InputHandle::Ready(handle) => Ok(handle),
+            _ => Err(sql_error::invalid_row()),
+        }
+    }
+}
+
+impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for StorageCatalog<'_, '_, C> {
+    type AccessError = error::Error;
+
+    fn prepare_access(&mut self, source: &optimizer::ScanBinding<'_>, predicates: &[query::Predicate]) -> error::Result<()> {
+        let entry = self.tables.entries.get_mut(source.instance()).ok_or_else(sql_error::invalid_row)?;
+        let mut table = entry.take().ok_or_else(sql_error::invalid_row)?;
+        let virtuals = std::mem::take(&mut table.virtuals);
+        *entry = Some(table.map_handle(|handle| {
+            let InputHandle::Source(metadata) = handle else { return Err(sql_error::invalid_row()) };
+            let handle = self.catalog.prepare_scan(metadata, source.instance(), source.only, predicates, virtuals, self.scans)?;
+            Ok(InputHandle::Ready(handle))
+        })?);
+        Ok(())
+    }
+
+    fn scan_metadata(&self, source: &optimizer::ScanBinding<'_>) -> error::Result<optimizer::physical_planner::scan::ScanMetadata<'_>> {
+        let table = self.tables.get(source)?;
+        Ok(optimizer::physical_planner::scan::ScanMetadata {
+            primary: table.primary_key, row_key: &table.row_key,
+            columns: &table.columns.columns, ordinary: table.ordinary_columns, fulltext: table.fulltext_columns,
+        })
+    }
+
+    fn parallel_safe(&self, oid: sql_types::Oid) -> error::Result<bool> {
+        Ok(self.resolver.routine_parallel_safe(oid)?)
+    }
+    fn parallel_access(&self, source:&optimizer::ScanBinding<'_>, index:bool, first:bool) -> error::Result<Option<plan_builder::ParallelScan>> {
+        self.catalog.parallel_scan(self.ready(source)?, index, first, 1)
+    }
+    fn fulltext_access(&self, source: &optimizer::ScanBinding<'_>) -> error::Result<Vec<FulltextIndex>> {
+        self.catalog.fulltext_indexes(self.ready(source)?)
+    }
+    fn forced_parallel(&self) -> bool { self.parallel }
+    fn index_scans_enabled(&self) -> bool { self.index_scan }
+    fn seqscan_enabled(&self) -> bool { self.catalog.seqscan_enabled() }
+
+    fn ordered_access(
+        &self, source: &optimizer::ScanBinding<'_>, keys: &[u64], columns: &[u64], covering: bool,
+    ) -> error::Result<Option<optimizer::physical_planner::scan::OrderedIndex>> {
+        let table = self.ready(source)?;
+        let index = if covering {
+            self.catalog.covering_index(table, keys, columns)?
+        } else {
+            self.catalog.distinct_index(table, keys, columns)?
+        };
+        Ok(index.map(|path| optimizer::physical_planner::scan::OrderedIndex {
+            index: path.storage.into(), positions: path.positions, fetch_heap: path.fetch_heap,
+        }))
+    }
+
+    fn tuple_access(
+        &self, source: &optimizer::ScanBinding<'_>, predicates: &[query::Predicate], order: &[u64], bounded: bool,
+    ) -> error::Result<Option<(catalog::Oid, values::TupleSearch)>> {
+        Ok(self.catalog.tuple_index(self.ready(source)?, predicates, order, bounded)?
+            .map(|(id, key)| (id.into(), key)))
+    }
+
+    fn index_access<V>(
+        &self, source: &optimizer::ScanBinding<'_>, allowed: impl Fn(&[u8]) -> bool, key: impl FnMut(u64, bool) -> Option<V>,
+    ) -> error::Result<Option<(catalog::Oid, V)>> {
+        if !self.index_scan { return Ok(None); }
+        Ok(self.catalog.find_index(self.ready(source)?, allowed, key)?
+            .map(|(id, key)| (id.into(), key)))
+    }
 }
 
 impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
@@ -1056,7 +1150,8 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
         {
             return Ok(None);
         }
-        sample(&table.handle, key, columns)
+        let InputHandle::Source(metadata) = &table.handle else { return Ok(None) };
+        sample(metadata, key, columns)
     }
 
     fn base_scan(&self, source: &RelationRef<'_>) -> Option<optimizer::physical_planner::scan::BaseScan> {
@@ -1529,11 +1624,8 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(Some(self.resolver.comparison_function(oid)?))
     }
 
-    fn parallel_safe(&self, oid: sql_types::Oid) -> error::Result<bool> {
-        Ok(self.resolver.routine_parallel_safe(oid)?)
-    }
 
-    fn seqscan_enabled(&self) -> bool { self.catalog.seqscan_enabled() }
+
 
     fn memoize_enabled(&self) -> bool { self.catalog.memoize_enabled() }
     fn presorted_aggregate_enabled(&self) -> bool {
@@ -1568,9 +1660,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         self.catalog.debug_worker(root)
     }
 
-    fn index_scans_enabled(&self) -> bool {
-        self.index_scan
-    }
 
     fn is_working_table(&self, table: &Self::Table) -> bool {
         self.catalog.is_working_table(table)
@@ -1578,7 +1667,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
 
     fn take_table(&mut self, source: &optimizer::ScanBinding<'_>, filters: &[query::Predicate]) -> error::Result<ScanTable<C::Table>> {
         let table = self.tables.take(source)?;
-        let handle = self.catalog.prepare_scan(table.handle, source.instance(), source.only, filters, table.virtuals, self.scans)?;
+        let handle = match table.handle {
+            InputHandle::Source(metadata) => self.catalog.prepare_scan(metadata, source.instance(), source.only, filters, table.virtuals, self.scans)?,
+            InputHandle::Ready(handle) => handle,
+        };
         let partition_key = if self.locks_rows { self.catalog.partition_lock_columns(&handle)? } else { None };
         let row_key = partition_key.unwrap_or(table.row_key).into_iter().map(|id| {
             let column = table.columns.columns.iter().find(|c| c.id == id).ok_or_else(sql_error::invalid_row)?;
@@ -1587,7 +1679,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         let scan = ScanTable {
             handle, slots: table.slots, ordinary: table.ordinary_columns,
             columns: table.columns.columns,
-            fulltext: table.fulltext_columns,
             origin: ColumnOrigin {
                 schema: table.columns.schema, table: table.name, primary_key: table.primary_key, row_key,
                 alias: source.alias.as_deref().unwrap_or(&source.name).to_vec(),
@@ -1605,9 +1696,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         self.catalog.require_base_storage(table)
     }
 
-    fn fulltext(&mut self, table: &C::Table) -> error::Result<Vec<FulltextIndex>> {
-        self.catalog.fulltext_indexes(table)
-    }
 
     fn tuple_index(
         &mut self, table: &C::Table, filter: &[query::Predicate], order: &[u64], bounded: bool,

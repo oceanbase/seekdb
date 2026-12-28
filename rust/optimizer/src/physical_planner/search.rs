@@ -16,9 +16,9 @@
 //! install a strategy. The arena and its result identities die here.
 
 use super::{
+    Statistics,
     join::{self, JoinStrategy},
     scan::{self, ScanStrategy},
-    Statistics,
 };
 use crate::path::{Cost, Inputs, Path, PathId, Paths, Properties, Request, ResultId};
 use crate::{LogicalOperator, Unsupported};
@@ -27,7 +27,8 @@ use crate::{LogicalOperator, Unsupported};
 pub(crate) enum Step {
     #[default]
     Operator,
-    Scan(ScanStrategy),
+    Scan(Box<ScanStrategy>),
+    Distinct(super::distinct::DistinctStrategy),
     Join(JoinStrategy),
     Aggregate(super::aggregate::AggregateStrategy),
     Set(Box<super::set::SetStrategy>),
@@ -60,10 +61,15 @@ impl<C: Statistics> Search<'_, C> {
         &mut self,
         node: &mut LogicalOperator<'_>,
         parent: Option<Alternatives>,
-        goal: Option<u64>,
-        order: &[query::SortKey],
+        demand: scan::choose::Demand<'_>,
     ) -> Result<PathId, C::Error> {
         use LogicalOperator::*;
+        use scan::choose::Demand;
+        let order = demand.order;
+        let goal = demand
+            .limit
+            .count
+            .map(|count| count.saturating_add(demand.limit.offset));
         let result = ResultId(self.results);
         self.results += 1;
         let mut request = Request::serial(result);
@@ -90,11 +96,19 @@ impl<C: Statistics> Search<'_, C> {
             let strategy = super::aggregate::select(self.catalog, node, order)?;
             selected = Some(Alternatives::rule(Step::Aggregate(strategy)));
         }
-        let child_goal = match node {
-            Limit { limit, .. } => limit.count.map(|count| count.saturating_add(limit.offset)),
-            Project { .. } | Filter { .. } | Order { .. } | Distinct { .. } => goal,
-            _ => None,
-        };
+        if child.is_none() {
+            let group = match &selected {
+                Some(Alternatives::One((Step::Aggregate(strategy), _))) => Some(strategy),
+                _ => None,
+            };
+            if let Some(strategy) = scan::choose::select(self.catalog, node, demand, group)? {
+                child = Some(Alternatives::rule(Step::Scan(Box::new(strategy))));
+            }
+        }
+        if matches!(node, Scan { .. }) && selected.is_none() {
+            let access = ScanStrategy::primary(values::PrimaryKeySelection::Full);
+            selected = Some(Alternatives::rule(Step::Scan(Box::new(access))));
+        }
         let mut inputs = Inputs::None;
         if let (Set { branches, .. }, Some(Alternatives::One((Step::Set(set), _)))) =
             (&mut *node, &selected)
@@ -104,18 +118,59 @@ impl<C: Statistics> Search<'_, C> {
                     super::set::ArmOrder::Request(keys) => keys.as_slice(),
                     _ => &[],
                 };
-                inputs.push(self.enumerate(branch, None, None, keys)?);
+                inputs.push(self.enumerate(
+                    branch,
+                    None,
+                    Demand {
+                        order: keys,
+                        set_member: set.full_input,
+                        ..Default::default()
+                    },
+                )?);
             }
         } else if let Order { input, keys } = node {
-            inputs.push(self.enumerate(input, child, child_goal, keys)?);
+            inputs.push(self.enumerate(
+                input,
+                child,
+                Demand {
+                    order: keys,
+                    ..demand
+                },
+            )?);
         } else {
-            let child_order = if matches!(node, Distinct { .. }) {
-                order
-            } else {
-                &[]
+            let next = match node {
+                Limit { limit, .. } => Demand {
+                    limit: *limit,
+                    ..demand
+                },
+                Distinct {
+                    input,
+                    prefix,
+                    requested_order,
+                    unordered_consumer,
+                    ..
+                } => {
+                    let strategy = super::distinct::select(
+                        self.catalog,
+                        input,
+                        *prefix,
+                        order,
+                        *unordered_consumer,
+                    )?;
+                    let hash_distinct = strategy.hash;
+                    selected = Some(Alternatives::rule(Step::Distinct(strategy)));
+                    Demand {
+                        distinct: Some(*prefix),
+                        hash_distinct,
+                        requested_order: *requested_order,
+                        ..demand
+                    }
+                }
+                Filter { .. } => demand,
+                _ => Demand::default(),
             };
             node.visit_inputs(&mut |input| {
-                inputs.push(self.enumerate(input, child.take(), child_goal, child_order)?);
+                inputs.push(self.enumerate(input, child.take(), next)?);
                 Ok::<_, C::Error>(())
             })?;
         }
@@ -164,6 +219,9 @@ impl<C: Statistics> Search<'_, C> {
             (LogicalOperator::Scan { strategy, .. }, Step::Scan(access)) => {
                 *strategy = Some(access)
             }
+            (LogicalOperator::Distinct { strategy, .. }, Step::Distinct(method)) => {
+                *strategy = Some(method)
+            }
             (LogicalOperator::Join { strategy, .. }, Step::Join(method)) => {
                 *strategy = Some(method)
             }
@@ -187,6 +245,23 @@ impl<C: Statistics> Search<'_, C> {
                 }
                 *strategy = Some(selected);
             }
+            (LogicalOperator::Filter { input, predicates }, Step::Operator) => {
+                // An index recheck references positions in the original predicate list.
+                // Only base scans may discard redundant comparison bounds.
+                use scan::AccessMethod;
+                if let LogicalOperator::Scan {
+                    strategy: Some(chosen),
+                    ..
+                } = input.as_ref()
+                {
+                    if matches!(
+                        chosen.access,
+                        AccessMethod::Base(_) | AccessMethod::ParallelScan
+                    ) {
+                        crate::logical_optimizer::PruneRanges::apply(predicates)?;
+                    }
+                }
+            }
             (_, Step::Operator) => {}
             _ => return Err(Unsupported),
         }
@@ -195,18 +270,32 @@ impl<C: Statistics> Search<'_, C> {
 }
 
 pub(crate) fn select<C: Statistics>(
-    catalog: &C,
+    catalog: &mut C,
     root: &mut LogicalOperator<'_>,
     sample: bool,
 ) -> Result<Option<f64>, C::Error> {
+    if !catalog.hash_aggregation_enabled() {
+        root.walk(crate::logical_optimizer::Traversal::TopDown, &mut |node| {
+            super::distinct::complete_order(node);
+            Ok::<_, C::Error>(())
+        })?;
+    }
     let access = scan::select(catalog, root, sample)?;
+    scan::choose::prepare(catalog, root)?;
     let mut search = Search {
         catalog,
         paths: Paths::new(4),
         results: 0,
         sample: None,
     };
-    let winner = search.enumerate(root, access, None, &[])?;
+    let winner = search.enumerate(
+        root,
+        access,
+        scan::choose::Demand {
+            parallel: catalog.forced_parallel(),
+            ..Default::default()
+        },
+    )?;
     search.extract(root, winner)?;
     Ok(search.sample)
 }

@@ -299,6 +299,7 @@ pub(super) fn build_block(mut query: Scope<'_>, lateral: bool) -> Result<Logical
     };
     if distinct {
         root = LogicalOperator::Distinct {
+            strategy: None,
             input: Box::new(root),
             prefix: query.output.distinct_on,
             requested_order: query.output.requested_order,

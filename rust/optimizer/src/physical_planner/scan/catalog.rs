@@ -1,0 +1,85 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! An authorized input can supply several paths. Prepare it once on the
+//! statement snapshot and read only metadata while enumerating alternatives.
+
+use crate::ScanBinding;
+use query::Predicate;
+use sql_types::Oid;
+
+pub struct ScanMetadata<'a> {
+    pub primary: Option<u64>,
+    pub row_key: &'a [u64],
+    pub columns: &'a [catalog_types::Column],
+    pub ordinary: bool,
+    pub fulltext: bool,
+}
+
+pub struct OrderedIndex {
+    pub index: Oid,
+    pub positions: Vec<usize>,
+    pub fetch_heap: bool,
+}
+
+pub trait AccessCatalog {
+    type AccessError;
+
+    fn prepare_access(
+        &mut self,
+        source: &ScanBinding<'_>,
+        predicates: &[Predicate],
+    ) -> Result<(), Self::AccessError>;
+    fn scan_metadata(
+        &self,
+        source: &ScanBinding<'_>,
+    ) -> Result<ScanMetadata<'_>, Self::AccessError>;
+    fn parallel_safe(&self, oid: Oid) -> Result<bool, Self::AccessError>;
+    fn parallel_access(
+        &self,
+        source: &ScanBinding<'_>,
+        index: bool,
+        first: bool,
+    ) -> Result<Option<super::ParallelScan>, Self::AccessError>;
+    fn fulltext_access(
+        &self,
+        source: &ScanBinding<'_>,
+    ) -> Result<Vec<catalog_types::FulltextIndex>, Self::AccessError>;
+    fn forced_parallel(&self) -> bool;
+    fn index_scans_enabled(&self) -> bool;
+    fn seqscan_enabled(&self) -> bool;
+
+    fn ordered_access(
+        &self,
+        source: &ScanBinding<'_>,
+        keys: &[u64],
+        columns: &[u64],
+        covering: bool,
+    ) -> Result<Option<OrderedIndex>, Self::AccessError>;
+
+    fn tuple_access(
+        &self,
+        source: &ScanBinding<'_>,
+        predicates: &[Predicate],
+        order: &[u64],
+        bounded: bool,
+    ) -> Result<Option<(Oid, values::TupleSearch)>, Self::AccessError>;
+
+    fn index_access<V>(
+        &self,
+        source: &ScanBinding<'_>,
+        allowed: impl Fn(&[u8]) -> bool,
+        key: impl FnMut(u64, bool) -> Option<V>,
+    ) -> Result<Option<(Oid, V)>, Self::AccessError>;
+}

@@ -39,7 +39,7 @@ pub enum Purpose<'a> {
 /// Apply logical rules without binding physical input slots.
 pub fn optimize<'sql, C: Statistics>(
     mut plan: LogicalPlan<'sql>,
-    catalog: &C,
+    catalog: &mut C,
     optimizer: &Optimizer,
     purpose: Purpose<'_>,
 ) -> Result<LogicalPlan<'sql>, C::Error> {
@@ -56,7 +56,7 @@ pub fn optimize<'sql, C: Statistics>(
 
 fn select<C: Statistics>(
     plan: &mut LogicalPlan<'_>,
-    catalog: &C,
+    catalog: &mut C,
     purpose: Purpose<'_>,
 ) -> Result<(), C::Error> {
     plan.root.walk(logical_optimizer::Traversal::BottomUp, &mut |node| {

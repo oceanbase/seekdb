@@ -18,7 +18,6 @@
 use super::builder::PlanBuildError;
 pub use optimizer::physical_planner::JoinMethods;
 use optimizer::Unsupported;
-use catalog_types::FulltextIndex;
 use physical_plan::{Inner, Operator};
 use query::{RelationIndex, RelationRef};
 use physical_expr::InputSlot;
@@ -60,7 +59,6 @@ pub struct ScanTable<T> {
     pub slots: Vec<u64>,
     pub origin: ColumnOrigin,
     pub ordinary: bool,
-    pub fulltext: bool,
 }
 
 /// Independent cursor bindings for the three sides of a self join
@@ -89,10 +87,7 @@ pub struct PartitionParallelism {
     pub scan_workers: Vec<usize>,
 }
 
-pub struct ParallelScan {
-    pub leader_end: Option<i64>,
-    pub splits: Vec<i64>,
-}
+pub use optimizer::physical_planner::scan::ParallelScan;
 
 /// Record the origin of a projected target. Layout identity and the destination slot
 /// identify the output even when several calls share a transition.
@@ -204,9 +199,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError>> {
         _branches: usize,
     ) -> Result<Option<ParallelScan>, Self::Error> {
         Ok(None)
-    }
-    fn parallel_safe(&self, _oid: sql_types::Oid) -> Result<bool, Self::Error> {
-        Ok(false)
     }
     fn is_working_table(&self, _: &Self::Table) -> bool {
         false
@@ -419,9 +411,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError>> {
     ) -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
         Ok(None)
     }
-    fn seqscan_enabled(&self) -> bool {
-        true
-    }
     fn memoize_enabled(&self) -> bool {
         true
     }
@@ -444,9 +433,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError>> {
         _range: bool,
     ) -> Result<Option<Self::Index>, Self::Error> {
         Ok(None)
-    }
-    fn index_scans_enabled(&self) -> bool {
-        true
     }
     type Table;
     type Index;
@@ -474,7 +460,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError>> {
     ) -> Result<ScanTable<Self::Table>, Self::Error>;
     fn bind_index(&self, table: &Self::Table, oid: sql_types::Oid) -> Result<Self::Index, Self::Error>;
     fn require_base(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
-    fn fulltext(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error>;
     fn tuple_index(
         &mut self,
         table: &Self::Table,

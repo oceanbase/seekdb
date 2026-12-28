@@ -347,3 +347,38 @@ fn equality_keys(condition: &Predicate, inner: RelationIndex, widen: bool) -> Op
     // Only the resolved equality operation permits an exact key probe.
     (key_comparison(*operator) == Some(Comparison::Eq)).then_some((outer_key.clone(), inner_column.0))
 }
+
+use super::IndexKey;
+use values::ScalarValue;
+pub fn index_search_key(
+    filter: &[SearchKey<'_>],
+    column_id: u64,
+    use_range: bool,
+) -> Option<IndexKey> {
+    if let Some(value) = equality_key(filter, column_id) {
+        return Some(IndexKey::Point(value));
+    }
+    if !use_range {
+        return None;
+    }
+    let (lower, upper) = signed_range(filter, column_id)?;
+    Some(IndexKey::SignedRange { lower, upper })
+}
+
+fn equality_key(filter: &[SearchKey<'_>], column_id: u64) -> Option<ScalarValue> {
+    matching_keys(filter, column_id, Comparison::Eq).find_map(|(column, expression)| match expression {
+        Expr::SignedInteger { value, .. }
+            if column.column_type.sql_type.is_signed_integer() => {
+            let value = ScalarValue::bigint(*value);
+            value.validate_type(&column.column_type.sql_type).ok()?;
+            Some(value)
+        }
+        Expr::Literal(literal)
+            if column.column_type.sql_type.oid() == sql_types::Oid::NAME
+                && matches!(literal.form, query::LiteralForm::Text) =>
+        {
+            ScalarValue::from_bytes(&column.column_type.sql_type, &literal.bytes).ok()
+        }
+        _ => None,
+    })
+}

@@ -29,12 +29,14 @@ pub struct Equality {
 
 impl Equality {
     fn capture(filters: &[Predicate]) -> Option<Self> {
-        let [Predicate::Compare {
-            left,
-            right,
-            operator,
-            ..
-        }] = filters
+        let [
+            Predicate::Compare {
+                left,
+                right,
+                operator,
+                ..
+            },
+        ] = filters
         else {
             return None;
         };
@@ -83,7 +85,9 @@ impl Estimate {
             .filter(|(_, hits, _)| *hits < PROBE_LIMIT)
             .map_or(self.rows, |(_, hits, _)| *hits as f64);
         let sequential = (
-            Step::Scan(ScanStrategy::Primary(values::PrimaryKeySelection::Full)),
+            Step::Scan(Box::new(ScanStrategy::primary(
+                values::PrimaryKeySelection::Full,
+            ))),
             Cost::Estimated {
                 startup: 0.,
                 total: path::Estimate {
@@ -98,7 +102,7 @@ impl Estimate {
         Alternatives::Pair {
             first: sequential,
             second: (
-                Step::Scan(ScanStrategy::IndexOnly { index, value }),
+                Step::Scan(Box::new(ScanStrategy::index_only(index, value))),
                 Cost::Estimated {
                     startup: 4.,
                     total: path::Estimate {

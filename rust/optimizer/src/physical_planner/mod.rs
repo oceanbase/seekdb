@@ -15,6 +15,7 @@
 //! Physical choices on logical inputs. Search has no access to execution state.
 
 pub mod aggregate;
+pub mod distinct;
 pub mod cost;
 pub mod join;
 pub mod scan;

@@ -72,7 +72,6 @@ pub(super) struct ProjectionSpec<'sql> {
     /// A projected equality constrained to a single value by the input.
     pub fixed_distinct: Option<usize>,
     pub hash_group: bool,
-    pub set_member: bool,
     pub distinct_on: usize,
     pub requested_order: usize,
     /// Positions in the grouping prefix supplied in order by the input.
@@ -335,20 +334,7 @@ fn partition_constant(key:&Expr, partition:&[Expr], filters:&[Predicate]) -> boo
 
 // First occurrence wins. Preserve projection order among equal keys and
 // among keys absent from the requested ordering.
-pub(super) fn group_sequence(count: usize, preferred: impl Iterator<Item = usize>) -> Vec<usize> {
-    let mut seen = vec![false; count];
-    let mut sequence = Vec::with_capacity(count);
-    for index in preferred.chain(0..count) {
-        if !seen[index] {
-            seen[index] = true;
-            sequence.push(index);
-        }
-        if sequence.len() == count {
-            break;
-        }
-    }
-    sequence
-}
+pub(super) use optimizer::physical_planner::aggregate::group_sequence;
 
 fn order_group_keys(
     keys: &[PhysicalSortKey], slots: &[&Expr], path: &[Expr],

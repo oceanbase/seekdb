@@ -884,17 +884,22 @@ impl ReadCatalog for &Access<'_> {
     }
 
     fn bind_index(&self, table: &BindingId, oid: Oid) -> error::Result<Oid> {
-        let relation = self.resolve(table)?;
-        // Resolve the chosen identity on the authorized binding. Never
-        // substitute another index when its descriptor is unavailable.
-        relation.index_target(oid)?;
-        Ok(oid)
+        // The clustered primary shares the base tablet. A pruned parent
+        // can also name an index on its one remaining leaf.
+        let binding = self.binding(table)?;
+        if binding.leaves().any(|(_, leaf)| leaf.primary_index_oid() == Some(oid)
+            || leaf.indexes().iter().any(|index| index.oid == oid))
+        {
+            Ok(oid)
+        } else {
+            Err(sql_error::invalid_row())
+        }
     }
 
     fn require_base_storage(&mut self, _: &BindingId) -> error::Result<()> {
         Ok(())
     }
-    fn fulltext_indexes(&mut self, _: &BindingId) -> error::Result<Vec<FulltextIndex>> {
+    fn fulltext_indexes(&self, _: &BindingId) -> error::Result<Vec<FulltextIndex>> {
         Ok(Vec::new())
     }
     fn full_bitmap_index(&self, table: &BindingId) -> error::Result<Option<Oid>> {
@@ -1466,7 +1471,7 @@ impl ReadCatalog for &Access<'_> {
     }
 
     fn tuple_index(
-        &mut self, table: &BindingId, filters: &[query::Predicate], order: &[u64], bounded: bool,
+        &self, table: &BindingId, filters: &[query::Predicate], order: &[u64], bounded: bool,
     ) -> error::Result<Option<(Oid, physical_plan::TupleSearch)>> {
         tuple::choose(self, table, filters, order, bounded)
     }
@@ -1480,7 +1485,7 @@ impl ReadCatalog for &Access<'_> {
     }
 
     fn find_index<V>(
-        &mut self,
+        &self,
         table: &BindingId,
         allowed: impl Fn(&[u8]) -> bool,
         mut match_column: impl FnMut(u64, bool) -> Option<V>,

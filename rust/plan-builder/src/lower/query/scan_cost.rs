@@ -13,27 +13,4 @@
 // limitations under the License.
 
 //! Translate the executor's actual tuple layout into the planner's memory budget.
-use catalog_types::{Column, ColumnVisibility};
-use optimizer::physical_planner::cost;
-pub(super) use optimizer::physical_planner::cost::{cheap_rescan, heap_pages, index_pages_cost};
-
-pub(super) fn prefer_covering(rows: f32, payload: i64, columns: &[Column], keys: &[u64]) -> bool {
-    let width = |c: &Column| i64::from(c.column_type.sql_type.oid().len_bytes());
-    let mut key_bytes = 0;
-    for key in keys {
-        let Some(column) = columns.iter().find(|c| c.id == *key) else {
-            return false;
-        };
-        if width(column) <= 0 {
-            // No estimate for the variable-length part of this index.
-            return false;
-        }
-        key_bytes += width(column);
-    }
-    let fixed: i64 = columns
-        .iter()
-        .filter(|c| c.visibility != ColumnVisibility::Hidden)
-        .map(|c| width(c).max(0))
-        .sum();
-    cost::prefer_covering(rows, payload.max(fixed), key_bytes)
-}
+pub(super) use optimizer::physical_planner::cost::{cheap_rescan, heap_pages, index_pages_cost, prefer_covering_columns as prefer_covering};

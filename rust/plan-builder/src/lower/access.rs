@@ -14,16 +14,14 @@
 
 //! Choose storage access for bound predicates and join keys.
 
-mod fulltext;
 mod intervals;
 pub use intervals::integer_intervals;
-pub(super) use fulltext::{fulltext_search, match_predicate};
+pub(super) use optimizer::physical_planner::scan::match_predicate;
 
 use catalog_types::FulltextIndex;
 use physical_plan::IndexSearch;
 use physical_plan::PrimaryKeySelection;
 use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex};
-use values::ScalarValue;
 
 pub(super) enum AccessStrategy<I> {
     Base(PrimaryKeySelection),
@@ -33,8 +31,8 @@ pub(super) enum AccessStrategy<I> {
     Fulltext { index: FulltextIndex, matched: query::FulltextMatch, output: u64 },
 }
 
-pub(super) use optimizer::access::{IndexPolicy, search_keys};
-use optimizer::access::{matching_keys, SearchKey};
+pub(super) use optimizer::access::search_keys;
+use optimizer::access::SearchKey;
 /// Select a single cross-input integer key from a conjunction above a
 /// joined prefix. Any other tests must be rechecked before marking a hit.
 pub fn full_hash_clause(conditions: &[Predicate], right_range: usize) -> Option<(usize, &Expr, &Expr)> {
@@ -63,39 +61,21 @@ pub fn full_hash_clause(conditions: &[Predicate], right_range: usize) -> Option<
 
 pub use optimizer::access::key_comparison;
 
-pub(super) use optimizer::access::point_arguments;
 
-pub(super) fn index_search_key(
-    filter: &[SearchKey<'_>],
-    column_id: u64,
-    use_range: bool,
-) -> Option<IndexSearch> {
-    if let Some(value) = equality_key(filter, column_id) {
-        return Some(IndexSearch::Point(value));
+use optimizer::physical_planner::scan::IndexKey;
+
+pub(super) fn bind_key(key: IndexKey) -> IndexSearch {
+    match key {
+        IndexKey::Tuple(key) => IndexSearch::Tuple(key),
+        IndexKey::Point(value) => IndexSearch::Point(value),
+        IndexKey::SignedRange { lower, upper } => IndexSearch::SignedRange { lower, upper },
     }
-    if !use_range {
-        return None;
-    }
-    let (lower, upper) = optimizer::access::signed_range(filter, column_id)?;
-    Some(IndexSearch::SignedRange { lower, upper })
 }
 
-fn equality_key(filter: &[SearchKey<'_>], column_id: u64) -> Option<ScalarValue> {
-    matching_keys(filter, column_id, Comparison::Eq).find_map(|(column, expression)| match expression {
-        Expr::SignedInteger { value, .. }
-            if column.column_type.sql_type.is_signed_integer() => {
-            let value = ScalarValue::bigint(*value);
-            value.validate_type(&column.column_type.sql_type).ok()?;
-            Some(value)
-        }
-        Expr::Literal(literal)
-            if column.column_type.sql_type.oid() == sql_types::Oid::NAME
-                && matches!(literal.form, query::LiteralForm::Text) =>
-        {
-            ScalarValue::from_bytes(&column.column_type.sql_type, &literal.bytes).ok()
-        }
-        _ => None,
-    })
+pub(super) fn index_search_key(
+    filter: &[SearchKey<'_>], column_id: u64, use_range: bool,
+) -> Option<IndexSearch> {
+    optimizer::access::index_search_key(filter, column_id, use_range).map(bind_key)
 }
 
 pub(super) use optimizer::physical_planner::join::placement::{prefix_filter, selective_outer, JoinPrefix};

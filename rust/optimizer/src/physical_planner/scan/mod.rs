@@ -15,21 +15,84 @@
 //! Choose a scan and its output layout from the query block's requirements.
 
 pub mod access;
+mod catalog;
+pub use catalog::{AccessCatalog, OrderedIndex, ScanMetadata};
 mod covering;
 pub mod prepared;
-pub use covering::{covering_point, CoveringPoint};
+pub use covering::{CoveringPoint, covering_point};
 
 use super::search::{Alternatives, Step};
 use crate::{LogicalOperator, Statistics};
 use values::PrimaryKeySelection;
 
-/// Store only a catalog identity and typed key, never an open index handle.
-pub enum ScanStrategy {
-    Primary(PrimaryKeySelection),
-    IndexOnly {
-        index: sql_types::Oid,
-        value: values::ScalarValue,
+pub mod choose;
+mod fulltext;
+pub use fulltext::match_predicate;
+
+/// No open cursor or physical column position is part of a candidate.
+pub enum IndexKey {
+    Tuple(values::TupleSearch),
+    Point(values::ScalarValue),
+    SignedRange { lower: i64, upper: i64 },
+}
+
+pub enum AccessMethod {
+    Base(PrimaryKeySelection),
+    Point(Vec<values::KeyArgument>),
+    ParallelScan,
+    Index {
+        storage: sql_types::Oid,
+        value: IndexKey,
     },
+    Fulltext {
+        index: catalog_types::FulltextIndex,
+        matched: query::FulltextMatch,
+        output: u64,
+    },
+}
+
+pub struct ParallelScan {
+    pub leader_end: Option<i64>,
+    pub splits: Vec<i64>,
+}
+
+pub struct ScanStrategy {
+    pub gather: Option<choose::parallel::Gather>,
+    pub access: AccessMethod,
+    pub input_order: Vec<usize>,
+    pub group_path: Vec<query::Expr>,
+    pub group_sequence: Vec<usize>,
+    pub consume_order: bool,
+    pub consume_filter: bool,
+}
+
+impl ScanStrategy {
+    pub fn primary(selection: PrimaryKeySelection) -> Self {
+        Self {
+            access: AccessMethod::Base(selection),
+            gather: None,
+            input_order: Vec::new(),
+            group_path: Vec::new(),
+            group_sequence: Vec::new(),
+            consume_order: false,
+            consume_filter: false,
+        }
+    }
+
+    pub fn index_only(index: sql_types::Oid, value: values::ScalarValue) -> Self {
+        Self {
+            access: AccessMethod::Index {
+                storage: index,
+                value: IndexKey::Tuple(values::TupleSearch {
+                    heap: None,
+                    comparison: query::Comparison::Eq,
+                    bound: vec![value],
+                    bitmap: false,
+                }),
+            },
+            ..Self::primary(PrimaryKeySelection::Full)
+        }
+    }
 }
 
 /// A serial table with no competing secondary index or partition binding.
@@ -50,7 +113,7 @@ pub(crate) fn select<C: Statistics>(
             return Ok(Some(cost));
         }
     }
-    Ok(base(catalog, root).map(|strategy| Alternatives::rule(Step::Scan(strategy))))
+    Ok(base(catalog, root).map(|strategy| Alternatives::rule(Step::Scan(Box::new(strategy)))))
 }
 
 fn base<C: Statistics>(catalog: &C, root: &LogicalOperator<'_>) -> Option<ScanStrategy> {
@@ -88,7 +151,7 @@ fn base<C: Statistics>(catalog: &C, root: &LogicalOperator<'_>) -> Option<ScanSt
     let Some(path) = catalog.base_scan(table) else {
         return None;
     };
-    Some(ScanStrategy::Primary(
+    Some(ScanStrategy::primary(
         if path.allow_lookup && !filters.is_empty() {
             access::primary_access(&access::search_keys(filters), path.key)
         } else {

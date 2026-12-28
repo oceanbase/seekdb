@@ -14,19 +14,25 @@
 
 //! Check that an index supplies every input read above the scan.
 
-use super::{scan_cost, AccessStrategy, PlanCatalog, ProjectionSpec, ScanTable};
-use query::{ColumnRef, Expr, RelationRef};
+use super::{
+    AccessMethod, IndexKey, Requirements, ScanBinding, ScanMetadata, Statistics, scan_cost,
+};
+use query::{ColumnRef, Expr};
 
-pub(super) fn supported(expr: &Expr) -> bool {
+pub fn supported(expr: &Expr) -> bool {
     supported_with_probe(expr, None)
 }
 
 // An IntegerExists probe accounts for its correlation key separately.
 // Never infer that an arbitrary subplan needs no columns from its parent.
-pub(super) fn supported_with_probe(expr: &Expr, probe: Option<usize>) -> bool {
+pub fn supported_with_probe(expr: &Expr, probe: Option<usize>) -> bool {
     match expr {
         Expr::Column(ColumnRef::Column(v)) => v.catalog_id().is_some(),
-        Expr::Subquery { index, kind: query::SubqueryKind::Set, .. } => Some(*index) == probe,
+        Expr::Subquery {
+            index,
+            kind: query::SubqueryKind::Set,
+            ..
+        } => Some(*index) == probe,
         Expr::Column(_)
         | Expr::Subquery { .. }
         | Expr::OuterColumn { .. }
@@ -38,12 +44,12 @@ pub(super) fn supported_with_probe(expr: &Expr, probe: Option<usize>) -> bool {
     }
 }
 
-pub(super) fn set_input<C: PlanCatalog>(
-    spec: &mut ProjectionSpec<'_>,
-    source: &RelationRef<'_>,
-    input: &ScanTable<C::Table>,
+pub(super) fn set_input<C: Statistics>(
+    spec: &mut Requirements<'_, '_>,
+    source: &ScanBinding<'_>,
+    input: &ScanMetadata<'_>,
     catalog: &C,
-) -> Result<Option<AccessStrategy<C::Index>>, C::Error> {
+) -> Result<Option<AccessMethod>, C::Error> {
     if spec.projection.is_empty()
         || spec.distinct
         || !spec.group_keys.is_empty()
@@ -53,7 +59,7 @@ pub(super) fn set_input<C: PlanCatalog>(
         return Ok(None);
     }
     let mut keys = Vec::with_capacity(spec.projection.len());
-    for item in &spec.projection {
+    for item in spec.projection {
         let Expr::Column(ColumnRef::Column(var)) = &item.expression else {
             return Ok(None);
         };
@@ -66,14 +72,14 @@ pub(super) fn set_input<C: PlanCatalog>(
         .iter()
         .copied()
         .collect::<std::collections::BTreeSet<_>>();
-    for term in &spec.filter {
+    for term in spec.filter {
         if term.any_child(|expr| !supported(expr)) {
             return Ok(None);
         }
         term.for_each_child(|expr| expr.read_columns(&mut required));
     }
     // ORDER BY can read non-output columns, including below a local LIMIT.
-    for key in &spec.order {
+    for key in spec.order {
         if !supported(&key.expression) {
             return Ok(None);
         }
@@ -81,42 +87,42 @@ pub(super) fn set_input<C: PlanCatalog>(
     }
     let required = required.into_iter().collect::<Vec<_>>();
     let Some(path) = catalog
-        .covering_index(&input.handle, &keys, &required)?
+        .ordered_access(source, &keys, &required, true)?
         .filter(|path| !path.fetch_heap && path.positions.iter().copied().eq(0..keys.len()))
     else {
         return Ok(None);
     };
     let ordered = !spec.order.is_empty()
         && spec.order.len() == keys.len()
-        && spec.order.iter().zip(&spec.projection).all(|(key, col)| {
+        && spec.order.iter().zip(spec.projection).all(|(key, col)| {
             key.comparison == sql_types::query::SortComparison::Default
                 && !key.descending
                 && !key.nulls_first
                 && key.expression == col.expression
         });
     if ordered {
-        spec.input_order = path.positions;
+        spec.selected.input_order = path.positions;
     } else if catalog.seqscan_enabled() {
         let Some(rows) = catalog.analyzed_rows(source)? else {
             return Ok(None);
         };
-        if !scan_cost::prefer_covering(
+        if !scan_cost::prefer_covering_columns(
             rows,
             catalog.estimated_payload(source)?,
-            &input.columns,
+            input.columns,
             &keys,
         ) {
             return Ok(None);
         }
     }
-    let key = physical_plan::TupleSearch {
+    let key = values::TupleSearch {
         heap: None,
         bound: Vec::new(),
         comparison: query::Comparison::Eq,
         bitmap: false,
     };
-    Ok(Some(AccessStrategy::Index {
-        storage: path.storage,
-        value: physical_plan::IndexSearch::Tuple(key),
+    Ok(Some(AccessMethod::Index {
+        storage: path.index,
+        value: IndexKey::Tuple(key),
     }))
 }

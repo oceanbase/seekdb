@@ -14,19 +14,26 @@
 
 use catalog_types::FulltextIndex;
 use query::{
-    LiteralForm, FulltextMatch, FulltextMode, Predicate, Expr, TargetEntry, RelationIndex,
-    ColumnRef,
+    ColumnRef, Expr, FulltextMatch, FulltextMode, LiteralForm, Predicate, RelationIndex,
+    TargetEntry,
 };
 
-use optimizer::Unsupported;
-use super::AccessStrategy;
+use super::AccessMethod;
+use crate::Unsupported;
 
-pub(crate) fn fulltext_search<I>(
-    matched: FulltextMatch, projection: &[TargetEntry<'_>], relation: RelationIndex,
+pub(crate) fn fulltext_search(
+    matched: FulltextMatch,
+    projection: &[TargetEntry<'_>],
+    relation: RelationIndex,
     indexes: impl IntoIterator<Item = FulltextIndex>,
-) -> Result<AccessStrategy<I>, Unsupported> {
-    let [TargetEntry { expression: Expr::Column(ColumnRef::Column(output)), .. }] =
-        projection else {
+) -> Result<AccessMethod, Unsupported> {
+    let [
+        TargetEntry {
+            expression: Expr::Column(ColumnRef::Column(output)),
+            ..
+        },
+    ] = projection
+    else {
         return Err(Unsupported);
     };
     if output.generated
@@ -40,16 +47,27 @@ pub(crate) fn fulltext_search<I>(
         return Err(Unsupported);
     }
     let indexed_column = matched.column.catalog_id().ok_or(Unsupported)?;
-    let index = indexes.into_iter()
+    let index = indexes
+        .into_iter()
         .filter(|index| index.column == indexed_column.0)
         .min_by_key(|index| index.id)
         .ok_or(Unsupported)?;
-    Ok(AccessStrategy::Fulltext { index, matched, output })
+    Ok(AccessMethod::Fulltext {
+        index,
+        matched,
+        output,
+    })
 }
 
-pub(crate) fn match_predicate(filter: &[Predicate]) -> Option<(query::Var, &[u8])> {
-    let [Predicate::Truth(Expr::MatchAgainst { mode: FulltextMode::Natural, columns, search })] =
-        filter else {
+pub fn match_predicate(filter: &[Predicate]) -> Option<(query::Var, &[u8])> {
+    let [
+        Predicate::Truth(Expr::MatchAgainst {
+            mode: FulltextMode::Natural,
+            columns,
+            search,
+        }),
+    ] = filter
+    else {
         return None;
     };
     let [ColumnRef::Column(column)] = columns.as_ref() else {

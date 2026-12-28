@@ -328,3 +328,18 @@ fn restrict<C: Statistics>(
     }
     Ok(())
 }
+
+pub fn group_sequence(count: usize, preferred: impl Iterator<Item = usize>) -> Vec<usize> {
+    let mut seen = vec![false; count];
+    let mut sequence = Vec::with_capacity(count);
+    for index in preferred.chain(0..count) {
+        if !seen[index] {
+            seen[index] = true;
+            sequence.push(index);
+        }
+        if sequence.len() == count {
+            break;
+        }
+    }
+    sequence
+}

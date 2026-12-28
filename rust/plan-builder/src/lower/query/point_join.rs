@@ -674,51 +674,6 @@ pub(super) fn probe<C: PlanCatalog>(
     Ok(true)
 }
 
-/// A single integer equality can read the bound prefix directly from
-/// the index if the consumer needs only that key and literal outputs.
-pub(super) fn covered_lookup<C: PlanCatalog>(
-    catalog: &C,
-    table: &super::ScanTable<C::Table>,
-    spec: &ProjectionSpec<'_>,
-) -> Result<Option<super::AccessStrategy<C::Index>>, C::Error> {
-    if spec.distinct
-        || !spec.order.is_empty()
-        || !spec.group_keys.is_empty()
-        || !spec.group_sets.is_empty()
-        || !spec.having.is_empty()
-    {
-        return Ok(None);
-    }
-    let Some(point) = optimizer::physical_planner::scan::covering_point(
-        &spec.filter, &spec.projection, table.origin.primary_key,
-    ) else {
-        return Ok(None);
-    };
-    // A compact primary point already returns the projected key without
-    // opening an index cursor. Keep it eligible for cached point reads.
-    if table.origin.primary_key == Some(point.column) && !spec.set_member {
-        return Ok(None);
-    }
-    let Some(path) = catalog
-        .covering_index(&table.handle, &[point.column], &point.required)?
-        .filter(|p| !p.fetch_heap && p.positions == [0])
-    else {
-        return Ok(None);
-    };
-    let key = TupleSearch {
-        heap: Some(HeapFetch::Member {
-            position: 0,
-            covered: true,
-        }),
-        bound: vec![ScalarValue::bigint(point.value)],
-        comparison: query::Comparison::Eq,
-        bitmap: false,
-    };
-    Ok(Some(super::AccessStrategy::Index {
-        storage: path.storage,
-        value: IndexSearch::Tuple(key),
-    }))
-}
 // A left-deep chain may only need one key of its wide driving table.
 // Later unconditional joins may repeat those rows but do not need more
 // attributes from the driver.
@@ -990,29 +945,6 @@ pub(super) fn restrict_nested<C: PlanCatalog>(
     };
     condition.predicates = Default::default();
     Ok(())
-}
-
-// A fixed key is still available as a dependent output of the group.
-// Keep at least one varying key so empty input never produces a row.
-pub(super) fn fixed_output(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Option<usize> {
-    let [Predicate::Compare {
-        left,
-        operator,
-        right: Expr::SignedInteger { .. },
-        ..
-    }] = spec.filter.as_slice()
-    else {
-        return None;
-    };
-    let Expr::Column(ColumnRef::Column(v)) = left else {
-        return None;
-    };
-    if !matches!(node,LogicalOperator::Join{kind:JoinKind::Inner,..}) || v.relation.0!=0
-        || access::key_comparison(*operator)!=Some(Comparison::Eq)
-        || !spec.group_keys.is_empty() || !spec.having.is_empty() || !spec.group_sets.is_empty()
-        || !spec.projection.iter().all(|t|matches!(&t.expression,Expr::Column(ColumnRef::Column(c)) if c.column_type.sql_type.is_signed_integer()))
-        || spec.projection.iter().all(|t|&t.expression==left){return None;}
-    spec.projection.iter().position(|t| &t.expression == left)
 }
 
 // A product with an independent input can use two covering lookups

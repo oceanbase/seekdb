@@ -27,8 +27,7 @@ pub(super) struct Block<'sql> {
     pub group_sets: Vec<Vec<usize>>,
     pub group_keys: Vec<SortKey>,
     pub having: Vec<Predicate>,
-    pub distinct: bool,
-    pub hash_distinct: bool,
+    pub distinct: Option<optimizer::physical_planner::distinct::DistinctStrategy>,
     pub requested_order: usize,
     pub distinct_on: usize,
     pub order: Vec<SortKey>,
@@ -36,7 +35,7 @@ pub(super) struct Block<'sql> {
 }
 
 impl<'sql> Block<'sql> {
-    pub fn split(mut node: LogicalOperator<'sql>, hash_enabled: bool) -> Result<Self, Unsupported> {
+    pub fn split(mut node: LogicalOperator<'sql>) -> Result<Self, Unsupported> {
         let mut limit = RowLimit::default();
         if let LogicalOperator::Limit {
             input,
@@ -51,20 +50,20 @@ impl<'sql> Block<'sql> {
             order = keys;
             node = *input;
         }
-        let distinct = matches!(node, LogicalOperator::Distinct { .. });
+        let mut distinct = None;
         let mut distinct_on = 0;
         let mut requested_order = 0;
-        let mut hash_distinct = false;
         if let LogicalOperator::Distinct {
             input,
             prefix,
             requested_order: requested,
-            unordered_consumer,
+            strategy,
+            ..
         } = node
         {
             distinct_on = prefix;
             requested_order = requested;
-            hash_distinct = unordered_consumer && hash_enabled;
+            distinct = Some(strategy.ok_or(Unsupported)?);
             node = *input;
         }
         let mut aggregate = Default::default();
@@ -101,7 +100,7 @@ impl<'sql> Block<'sql> {
             ),
             _ => return Err(Unsupported),
         };
-        let mut block = Self {
+        let block = Self {
             input: *input,
             projection,
             aggregate,
@@ -110,47 +109,11 @@ impl<'sql> Block<'sql> {
             group_sets,
             having,
             distinct,
-            hash_distinct,
             distinct_on,
             requested_order,
             order,
             limit,
         };
-        if distinct
-            && distinct_on == 0
-            && !hash_enabled
-            && matches!(
-                block.input,
-                LogicalOperator::Scan { .. } | LogicalOperator::Inline { .. }
-            )
-            && block
-                .projection
-                .iter()
-                .all(|t| matches!(t.expression, query::Expr::Column(_)))
-        {
-            block.complete_distinct_order();
-        }
         Ok(block)
-    }
-
-    fn complete_distinct_order(&mut self) {
-        // For sorted plain DISTINCT, every projected column is a group
-        // key. Complete any explicit order before matching the input path.
-        self.requested_order = self.order.len();
-        for (i, item) in self.projection.iter().enumerate() {
-            if !self.order.iter().any(|key| {
-                optimizer::key_output(&self.projection, &key.expression).is_some_and(|slot| {
-                    slot == i || self.projection[slot].expression == item.expression
-                })
-            }) {
-                self.order.push(query::SortKey {
-                    comparison: sql_types::query::SortComparison::Default,
-                    expression: item.expression.clone(),
-                    descending: false,
-                    nulls_first: false,
-                });
-            }
-        }
-        self.distinct_on = self.order.len();
     }
 }

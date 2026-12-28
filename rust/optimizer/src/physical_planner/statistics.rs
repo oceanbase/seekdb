@@ -36,7 +36,7 @@ impl Default for JoinMethods {
     }
 }
 
-pub trait Statistics {
+pub trait Statistics: super::scan::AccessCatalog<AccessError=Self::Error> {
     type Error: From<Unsupported> + From<crate::logical_optimizer::scopes::UnsupportedFullJoin>;
     type ScopeCatalog: crate::logical_optimizer::scopes::Catalog<Error = Self::Error>;
 

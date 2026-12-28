@@ -14,7 +14,7 @@
 
 //! Bind aggregate inputs to the order provided by their source.
 use super::{LogicalOperator, PlanCatalog, ProjectionSpec};
-use query::{ColumnRef, Comparison, Expr, Predicate, Var};
+use query::{ColumnRef, Expr, Var};
 
 fn column(e: &Expr) -> Option<&Var> {
     match e {
@@ -105,132 +105,6 @@ pub(super) fn derived_path(node: &LogicalOperator<'_>, spec: &mut ProjectionSpec
         };
         spec.group_path.push(group.clone());
     }
-}
-
-pub(super) fn indexed_path<C: PlanCatalog>(
-    table: &C::Table,
-    source: &query::RelationRef<'_>,
-    catalog: &C,
-    spec: &mut ProjectionSpec<'_>,
-) -> Result<Option<super::AccessStrategy<C::Index>>, C::Error> {
-    let Some(mut expressions) = simple_keys(spec) else {
-        return Ok(None);
-    };
-    let count = expressions.len();
-    let mut required = std::collections::BTreeSet::new();
-    for item in &spec.projection {
-        item.expression.read_columns(&mut required);
-        if let Expr::Aggregate(agg) = &item.expression {
-            if agg.distinct {
-                for arg in &agg.arguments {
-                    if column(arg).is_some() && !expressions.contains(arg) {
-                        expressions.push(arg.clone());
-                    }
-                }
-            }
-        }
-    }
-    for key in &spec.order {
-        key.expression.read_columns(&mut required);
-    }
-    let restriction = match spec.filter.as_slice() {
-        [] => None,
-        [Predicate::Compare {
-            left,
-            operator,
-            right: Expr::SignedInteger { value, .. },
-            ..
-        }] if super::access::key_comparison(*operator) == Some(Comparison::Lt)
-            && column(left).is_some_and(|v| v.column_type.sql_type.is_signed_integer()) =>
-        {
-            Some((left, *value))
-        }
-        _ => return Ok(None),
-    };
-    let Some(ids) = expressions
-        .iter()
-        .map(|e| Some(column(e)?.catalog_id()?.0))
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Ok(None);
-    };
-    required.extend(ids.iter().copied());
-    let required = required.into_iter().collect::<Vec<_>>();
-    let Some(path) = catalog.distinct_index(table, &ids, &required)? else {
-        return Ok(None);
-    };
-    if path.positions.first().is_none_or(|&i| i >= count) {
-        return Ok(None);
-    }
-    let mut key = physical_plan::TupleSearch {
-        heap: path
-            .fetch_heap
-            .then_some(physical_plan::HeapFetch::Ordered),
-        bound: Vec::new(),
-        comparison: Comparison::Eq,
-        bitmap: false,
-    };
-    if let Some((expr, value)) = restriction {
-        // A multi-component path uses the tuple encoding, in which the
-        // first component alone is a valid exclusive upper bound.
-        if path.positions.len() < 2 || expressions[path.positions[0]] != *expr {
-            return Ok(None);
-        }
-        key.bound.push(values::ScalarValue::bigint(value));
-        key.comparison = Comparison::Lt;
-        spec.filter.clear();
-    }
-    spec.group_path = path
-        .positions
-        .iter()
-        .map(|&i| expressions[i].clone())
-        .collect();
-    // Approximate the setup cost of incremental sorting. If the entire
-    // stream fits PostgreSQL's minimum full-sort batch, a partial ordering
-    // alone doesn't justify reordering the groups and tracking run ends.
-    if path.positions.iter().take_while(|&&p| p < count).count() < count
-        && catalog
-            .estimated_rows(source)?
-            .is_some_and(|rows| rows <= 32.0)
-    {
-        spec.group_path.clear();
-    }
-    // A leading ORDER BY on plain group columns determines the order
-    // of the group comparisons. Perform the sort once, below aggregation.
-    if !spec.order.is_empty() && spec.dependent_keys.is_empty() {
-        let requested = spec
-            .order
-            .iter()
-            .map(|key| {
-                if key.descending || key.nulls_first || key.comparison != Default::default() {
-                    return None;
-                }
-                let e = match &key.expression {
-                    Expr::OutputRef { index, .. } => &spec.projection.get(index.0)?.expression,
-                    e => e,
-                };
-                expressions[..count].iter().position(|x| x == e)
-            })
-            .collect::<Option<Vec<_>>>();
-        if let Some(requested) = requested {
-            let groups = super::builder::group_sequence(count, requested.into_iter());
-            let common = groups
-                .iter()
-                .zip(&path.positions)
-                .take_while(|(a, b)| a == b)
-                .count();
-            if common < count {
-                spec.group_path.truncate(common);
-            }
-            spec.group_sequence = groups;
-            spec.order.clear();
-            spec.requested_order = 0;
-        }
-    }
-    Ok(Some(super::AccessStrategy::Index {
-        storage: path.storage,
-        value: physical_plan::IndexSearch::Tuple(key),
-    }))
 }
 
 pub(super) fn scan_width<C: PlanCatalog>(node: &LogicalOperator<'_>, catalog: &C) -> Option<usize> {
