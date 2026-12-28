@@ -1,7 +1,7 @@
 --disable_query_log
 BEGIN;
-CREATE TEMP TABLE lhs(k int not null,v int not null);
-CREATE TEMP TABLE rhs(k int not null,v int not null);
+CREATE TEMP TABLE lhs(k int,v int not null);
+CREATE TEMP TABLE rhs(k int not null,v int);
 CREATE TEMP TABLE lookup(k int, v int);
 INSERT INTO lhs VALUES(1,1),(2,2),(3,1);
 INSERT INTO rhs VALUES(1,2),(4,1),(2,2);
@@ -13,6 +13,18 @@ explain (costs off) select * from lhs a where exists (select 1 from rhs b where 
 select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v)) order by k,v;
 select * from lhs a where not exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v)) order by k,v;
 select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v) limit 0);
+insert into lhs values(NULL,1),(1,1);
+insert into rhs values(9,NULL);
+insert into lookup values(3,7),(9,NULL);
+select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where b.v=c.v)) order by k,v;
+select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=a.v)) order by k,v;
+select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v limit 0));
+select count(*) from lhs a where exists (select 1 from rhs b where a.k not in (select c.k from lookup c where c.v=b.v));
 delete from rhs;
 select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v));
+insert into rhs values(4,1);
+delete from lookup;
+select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v));
+set local work_mem='64kB';
+explain (costs off) select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v));
 rollback;

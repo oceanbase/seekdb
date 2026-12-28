@@ -12,13 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Pull an equality across an independent joined input to NOT EXISTS.
-//! Project just its local key. The anti join must compare this output,
-//! not a base-table slot which might have been null-extended.
+//! Pull correlations out of EXISTS filters while the original query
+//! levels and relation identities are still available.
 use super::{simple_exists_projection, simple_subquery};
 use query::{
     ColumnIdentity, ColumnRef, Comparison, Expr, JoinKind, OutputOrdinal, Predicate, Query,
-    RangeTableEntry, RelationIndex, Source,
+    RangeTableEntry, RelationIndex, RelationRef, Source, SubqueryKind, Var,
 };
 
 fn equality(p: &Predicate) -> bool {
@@ -96,6 +95,8 @@ fn reject_null_extensions(q: &mut Query<'_>) {
     }
 }
 
+/// Project just the local key of an independent joined input. NOT EXISTS
+/// must compare this output, not a possibly null-extended base-table slot.
 pub(super) fn pull_up(q: &mut Query<'_>) -> Option<Predicate> {
     let [Predicate::Exists {
         query: Expr::Subquery { index: 0, .. },
@@ -148,4 +149,210 @@ pub(super) fn pull_up(q: &mut Query<'_>) -> Option<Predicate> {
     child.filter.clear();
     reject_null_extensions(child);
     Some(predicate)
+}
+
+fn single_scan<'a, 'sql>(q: &'a Query<'sql>) -> Option<&'a RelationRef<'sql>> {
+    let [RangeTableEntry::Table(table)] = q.relations.as_slice() else {
+        return None;
+    };
+    (matches!(q.sources.single_root()?, Source::Table(RelationIndex(0)))
+        && !table.returning_image
+        && table.sampling.is_none()
+        && table.snapshot.is_none()
+        && table.partitions.is_none()
+        && table.index_hints.is_none()
+        && q.hints.items.is_empty()
+        && q.common_tables.is_empty()
+        && q.named_window_columns.is_empty()
+        && q.lock.is_none()
+        && q.grouping.is_none()
+        && q.having.is_empty()
+        && q.set.is_none()
+        && !q.options.straight_join
+        && !q.options.calc_found_rows
+        && !q.options.distinct
+        && q.limit.is_none())
+    .then_some(table)
+}
+
+fn integer_equality(operator: query::ComparisonOperator, left: &Var, right: &Var) -> bool {
+    use sql_types::Oid;
+    crate::access::key_comparison(operator) == Some(Comparison::Eq)
+        && operator.is_immutable()
+        && [left, right]
+            .iter()
+            .all(|v| v.relation == RelationIndex(0) && v.catalog_id().is_some() && !v.generated)
+        && matches!(
+            left.column_type.sql_type.builtin(),
+            Some(Oid::INT2 | Oid::INT4 | Oid::INT8)
+        )
+        && left.column_type.sql_type == right.column_type.sql_type
+}
+
+/// EXISTS (B WHERE A.x IN (SELECT C.x WHERE C.y = B.y)) needs a witness
+/// for both equalities on the same C row. In a positive filter, FALSE and
+/// UNKNOWN both reject the candidate, and duplicate witnesses are immaterial.
+/// Let the independent IN chain build B.y first, then the surviving C.x.
+pub(crate) fn pull_up_membership<C: crate::PlanCatalog>(
+    q: &mut Query<'_>,
+    catalog: &C,
+) -> Result<(), C::Error> {
+    let [Predicate::Exists {
+        query:
+            Expr::Subquery {
+                index: 0,
+                width: 1,
+                kind: SubqueryKind::Set,
+                ..
+            },
+        negated: false,
+    }] = q.filter.as_slice()
+    else {
+        return Ok(());
+    };
+    let [middle] = q.subqueries.as_slice() else {
+        return Ok(());
+    };
+    let [inner] = middle.subqueries.as_slice() else {
+        return Ok(());
+    };
+    let [Predicate::Compare {
+        operator,
+        comparison_type: query::ComparisonType::Value,
+        left:
+            Expr::OuterColumn {
+                levels: 1,
+                value: ColumnRef::Column(subject),
+            },
+        right: Expr::Quantified {
+            query: set,
+            any: true,
+        },
+    }] = middle.filter.as_slice()
+    else {
+        return Ok(());
+    };
+    let [target] = inner.projection.as_slice() else {
+        return Ok(());
+    };
+    let Expr::Column(ColumnRef::Column(key)) = &target.expression else {
+        return Ok(());
+    };
+    let [Predicate::Compare {
+        operator: correlation,
+        comparison_type: query::ComparisonType::Value,
+        left,
+        right,
+    }] = inner.filter.as_slice()
+    else {
+        return Ok(());
+    };
+    let (local, parent) = match (left, right) {
+        (
+            Expr::Column(ColumnRef::Column(local)),
+            Expr::OuterColumn {
+                levels: 1,
+                value: ColumnRef::Column(parent),
+            },
+        )
+        | (
+            Expr::OuterColumn {
+                levels: 1,
+                value: ColumnRef::Column(parent),
+            },
+            Expr::Column(ColumnRef::Column(local)),
+        ) => (local, parent),
+        _ => return Ok(()),
+    };
+    let (Some(driver), Some(build), Some(lookup)) =
+        (single_scan(q), single_scan(middle), single_scan(inner))
+    else {
+        return Ok(());
+    };
+    let methods = catalog.join_methods();
+    if !matches!(
+        set.as_ref(),
+        Expr::Subquery {
+            index: 0,
+            width: 1,
+            kind: SubqueryKind::Set,
+            ..
+        }
+    ) || !integer_equality(*operator, subject, key)
+        || !integer_equality(*correlation, local, parent)
+        || !inner.subqueries.is_empty()
+        || !inner.order.is_empty()
+        || !middle.order.is_empty()
+        || !simple_exists_projection(middle)
+        || middle.projection.len() != 1
+        || q.projection
+            .iter()
+            .map(|t| &t.expression)
+            .chain(q.order.iter().map(|k| &k.expression))
+            .any(|e| !e.is_immutable() || e.references_outer() || e.contains_set_returning_call())
+        || catalog.locks_rows()
+        || catalog.join_search().is_none()
+        || !methods.hash
+        || !methods.materialize
+        || [driver, build, lookup]
+            .into_iter()
+            .any(|t| !catalog.can_reorder_scan(t))
+    {
+        return Ok(());
+    }
+    // The projected C keys accumulate while the B set is live. Charge
+    // both as full single-key builds even when duplicate keys are likely.
+    let (Some(rows), Some(candidates), Some(budget)) = (
+        catalog.estimated_rows(build)?,
+        catalog.estimated_rows(lookup)?,
+        catalog.work_mem_bytes(),
+    ) else {
+        return Ok(());
+    };
+    if catalog.single_key_build_bytes(rows.ceil() as usize)
+        + catalog.single_key_build_bytes(candidates.ceil() as usize)
+        > budget as f64
+    {
+        return Ok(());
+    }
+
+    let outer_test = Predicate::Compare {
+        left: Expr::Column(ColumnRef::Column(subject.clone())),
+        operator: *operator,
+        comparison_type: query::ComparisonType::Value,
+        right: Expr::Quantified {
+            query: set.clone(),
+            any: true,
+        },
+    };
+    let parent_key = Expr::Column(ColumnRef::Column(parent.clone()));
+    let inner_test = Predicate::Compare {
+        left: Expr::Column(ColumnRef::Column(local.clone())),
+        operator: *correlation,
+        comparison_type: query::ComparisonType::Value,
+        right: Expr::Quantified {
+            query: Box::new(Expr::Subquery {
+                index: 0,
+                kind: SubqueryKind::Set,
+                width: 1,
+                nullable: true,
+                return_type: parent_key.sql_type(),
+                display_width: parent_key.width(),
+            }),
+            any: true,
+        },
+    };
+
+    // Move the complete authorized blocks. Both new sublinks are the
+    // only child of their respective block and retain index zero.
+    let mut middle = q.subqueries.pop().unwrap();
+    let mut inner = middle.subqueries.pop().unwrap();
+    middle.projection[0].sql_type = parent_key.sql_type();
+    middle.projection[0].expression = parent_key;
+    middle.filter.clear();
+    inner.filter[0] = inner_test;
+    inner.subqueries.push(middle);
+    q.filter[0] = outer_test;
+    q.subqueries.push(inner);
+    Ok(())
 }

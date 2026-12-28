@@ -23,7 +23,7 @@ pub use nodes::{JoinScope, LogicalPlan, RecursiveAnchor, RowLimit, RowProbe, Sca
 pub(crate) mod cte;
 pub use cte::prune_scalar_outputs;
 mod grouping;
-mod existence;
+pub(super) mod existence;
 pub mod fixed_exists;
 pub mod joined_exists;
 pub mod witness;
