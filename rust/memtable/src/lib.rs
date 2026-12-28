@@ -228,6 +228,20 @@ impl<C> Generation<C> {
         self.at(self.position(key))
     }
 
+    // A partition includes its lower bound and excludes the next one.
+    fn shared_prefix_len(&self, position: usize, keys: &[&[u8]]) -> usize {
+        if self.extra.is_empty() || keys.len() == 1 {
+            return keys.len();
+        }
+        let (left, right) = self.extra.split_at(position);
+        let lower = left.last().map(|part| part.lower.as_ref());
+        let upper = right.first().map(|part| part.lower.as_ref());
+        1 + keys[1..]
+            .iter()
+            .take_while(|&&key| lower.is_none_or(|lo| lo <= key) && upper.is_none_or(|hi| key < hi))
+            .count()
+    }
+
     fn parts(&self) -> impl DoubleEndedIterator<Item = &Arc<MemTable<C>>> {
         std::iter::once(&self.first).chain(self.extra.iter().map(|part| &part.index))
     }
@@ -293,6 +307,22 @@ impl<C> Tablet<C> {
 
     pub fn read_key(&self, key: &[u8]) -> Read<'_, C> {
         Read::new(self.sources_for(key))
+    }
+
+    /// Read the longest consecutive prefix sharing the first key's partition
+    /// in every generation. Drop the view before reading the next prefix.
+    pub fn read_key_prefix(&self, keys: &[&[u8]]) -> Option<(Read<'_, C>, usize)> {
+        let first = *keys.first()?;
+        let mut len = keys.len();
+        let generations = self.frozen.iter().chain(std::iter::once(&self.active));
+        let parts = generations.map(|generation| {
+            let position = generation.position(first);
+            // Each generation may have split at different keys.
+            len = generation.shared_prefix_len(position, &keys[..len]);
+            generation.at(position)
+        });
+        let read = Read::new(self.published.iter().chain(parts));
+        Some((read, len))
     }
 
     pub fn read_active(&self) -> ActiveRead<'_, C> {

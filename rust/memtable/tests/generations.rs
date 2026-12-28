@@ -351,3 +351,51 @@ fn late_contention_separates_key_ranges_without_losing_existing_rows() {
         assert_eq!(seen, n + 1);
     }
 }
+
+#[test]
+fn batch_prefixes_follow_each_generations_boundaries_and_allow_unrelated_writes() {
+    let mut tablet = Tablet::<u16>::default();
+    for offset in [0_u16, 64] {
+        {
+            let mut rows = tablet.write_active();
+            for n in offset..offset + 2048 {
+                rows.reserve_prepared(n.to_be_bytes().into(), n + offset);
+            }
+        }
+        let index = tablet.sources().last().unwrap().clone();
+        tablet.split_active(index.wait_for_admission(1).unwrap());
+        if offset == 0 {
+            drop(tablet.freeze(Some(1)).unwrap());
+        }
+    }
+
+    let inputs = [127_u16, 128, 128, 191, 192, 191, 0, 2111, 2112].map(u16::to_be_bytes);
+    let keys = inputs.each_ref().map(|key| key.as_slice());
+    // Duplicate lower bounds belong to the same prefix. The active partition
+    // ends at 192 even though the frozen partition continues to 256.
+    assert_eq!(tablet.read_key_prefix(&keys[1..]).unwrap().1, 3);
+    let mut remaining = keys.as_slice();
+    let mut values = Vec::new();
+    while let Some((read, count)) = tablet.read_key_prefix(remaining) {
+        assert!(tablet.try_reserve_one(&1024_u16.to_be_bytes()).is_ok());
+        let (run, rest) = remaining.split_at(count);
+        for key in run {
+            values.push(read.lookup(key).copied().collect::<Vec<_>>());
+        }
+        remaining = rest;
+    }
+    assert_eq!(
+        values,
+        [
+            vec![191, 127],
+            vec![192, 128],
+            vec![192, 128],
+            vec![255, 191],
+            vec![256, 192],
+            vec![255, 191],
+            vec![0],
+            vec![2175],
+            vec![],
+        ]
+    );
+}
