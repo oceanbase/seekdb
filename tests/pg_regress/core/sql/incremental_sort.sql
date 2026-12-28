@@ -32,9 +32,11 @@ select plan_text ~ 'Incremental Sort [(]actual rows=10000[.]00 loops=1[)]' as al
 from (select core_plan($plan$explain (analyze, costs off, buffers off, timing off, summary off)
 select * from (select * from tenk1 order by four) t order by four, ten
 $plan$) as plan_text) p;
--- Check the order across and within groups. Ties have unspecified payloads.
-select count(*), count(*) filter (where key is null or key < previous_key) as inversions
-from (select four * 10 + ten as key, lag(four * 10 + ten) over () as previous_key
+-- Ties can occur in any order, but every input must keep its own sort keys.
+select count(*), count(distinct unique1) as inputs,
+       count(*) filter (where unique1 not between 0 and 9999 or four is distinct from unique1 % 4
+                          or ten is distinct from unique1 % 10 or key < previous_key) as wrong
+from (select unique1, four, ten, four * 10 + ten as key, lag(four * 10 + ten) over () as previous_key
       from (select * from (select * from tenk1 order by four) t order by four, ten) ordered) s;
 reset work_mem;
 
@@ -306,7 +308,7 @@ select * from (select * from t order by a) s order by a, b limit 66;
 -- Cross multiple input batches of singleton groups.
 insert into t select i, i from generate_series(5000, 1001, -1) g(i);
 analyze t;
-select count(*), count(*) filter (where a <> pos or b <> pos) as misplaced
+select count(*), count(*) filter (where a is distinct from pos or b is distinct from pos) as misplaced
 from (select row_number() over () as pos, a, b
       from (select * from (select * from t order by a) s order by a, b limit 4097) ordered) numbered;
 drop function check_bounded_sort(int);
@@ -352,7 +354,8 @@ from (select core_plan($plan$explain (costs off)
 select * from t union select * from t order by 1,3
 $plan$) as plan_text) p;
 select count(*), count(distinct c),
-       count(*) filter (where a <> c % 10 or a <> b or key < prev) as wrong
+       count(*) filter (where c not between 1 and 10000 or a is distinct from c % 10
+                          or a is distinct from b or key <= prev) as wrong
 from (select *, a * 10001 + c as key, lag(a * 10001 + c) over () as prev
       from (select * from t union select * from t order by 1,3) ordered) s;
 
@@ -526,7 +529,8 @@ select * from prt_tbl order by a, b
 $plan$) as plan_text) p;
 select count(*) filter (where a < 100) as first_partition,
        count(*) filter (where a >= 100) as second_partition,
-       count(*) filter (where key is null or key < prev or b % 200 <> a) as wrong
+       count(*) filter (where key is null or key <= prev or b not between 1 and 1000
+                          or b % 200 <> a) as wrong
 from (select *, a * 1001 + b as key, lag(a * 1001 + b) over () as prev
       from (select * from prt_tbl order by a, b) ordered) s;
 select * from prt_tbl order by a,b limit 6;

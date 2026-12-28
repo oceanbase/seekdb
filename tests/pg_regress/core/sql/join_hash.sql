@@ -700,6 +700,14 @@ INSERT INTO hjtest_2(a, id, b, c) VALUES (true, 1, 'another', 90);  -- fails < 5
 INSERT INTO hjtest_2(a, id, b, c) VALUES (true, 1, 'another', 3); -- fails (SELECT hjtest_1.b * 5) = (SELECT hjtest_2.c*5)
 INSERT INTO hjtest_2(a, id, b, c) VALUES (true, 1, 'text', 1); --  fails hjtest_1.a <> hjtest_2.b;
 
+-- At key 10 all four pairs pass the text and range filters. Only (1,1)
+-- satisfies both sides of the correlated ID test, in either join order.
+INSERT INTO hjtest_1 VALUES ('text', 2, 2, false);
+INSERT INTO hjtest_2 VALUES (true, 3, 'another', 2);
+-- Key 50 passes the ID test and the upper bound on hjtest_2 only.
+INSERT INTO hjtest_1 VALUES ('text', 10, 1, false);
+INSERT INTO hjtest_2 VALUES (true, 1, 'another', 10);
+
 select plan_text ~ 'Hash Join' and plan_text ~ 'Hash Cond: [^\n]*SubPlan' as subplan_key,
        plan_text ~ 'Output: [(]hjtest_1[.]b [*] 5[)]' and plan_text ~ 'Output: [(]hjtest_2[.]c [*] 5[)]' as both_expressions,
        plan_text ~ 'hjtest_1[.]tableoid' and plan_text ~ 'hjtest_2[.]tableoid' as both_relations
@@ -746,7 +754,7 @@ WHERE
     AND (SELECT hjtest_2.c * 5) < 55
     AND hjtest_1.a <> hjtest_2.b;
 -- Isolate the two computed keys before applying the other join predicates.
--- Both input orders must produce exactly the same three candidate pairs.
+-- Both input orders must produce exactly the same seven candidate pairs.
 select x.k, x.id, y.id, y.b from
   (select *, (select hjtest_1.b * 5) as k from hjtest_1 offset 0) x
 join (select *, (select hjtest_2.c * 5) as k from hjtest_2 offset 0) y using (k)

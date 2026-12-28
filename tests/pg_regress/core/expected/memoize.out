@@ -678,14 +678,19 @@ SELECT count(*) FROM tab_anti t1 WHERE t1.a IN
 (1 row)
 
 -- Early success for a repeated key must not truncate the next probe's input.
+-- Probe 1 stops at the first false. Probe 2 needs the last row for that key.
+INSERT INTO tab_anti VALUES (2, true);
 SELECT v.probe FROM (VALUES (1,2,false), (2,2,true), (3,2,false), (4,2,NULL::bool)) v(probe,a,b)
-WHERE EXISTS (SELECT 1 FROM tab_anti t WHERE t.a = v.a AND t.b = v.b OFFSET 0)
+WHERE EXISTS (SELECT 1 FROM LATERAL
+              (SELECT b FROM tab_anti t WHERE t.a = v.a ORDER BY b OFFSET 0) s
+              WHERE s.b = v.b OFFSET 0)
 ORDER BY v.probe;
  probe 
 -------
      1
+     2
      3
-(2 rows)
+(3 rows)
 
 DROP FUNCTION check_memoize(text, text, int, int);
 DROP TABLE tab_anti;
