@@ -521,6 +521,9 @@ impl Expr {
         use sql_types::postgres::routines::Volatility;
 
         let local = match self {
+            // The operator and implicit subject coercions are not expression children.
+            Self::Case(case) => case.comparisons.iter().map(|c| c.volatility()).max().unwrap_or_default(),
+            Self::Predicate(predicate) => predicate.comparison_volatility(),
             Self::Call { function: crate::Function::Cast | crate::Function::AssignmentCast | crate::Function::CatalogCast { .. }, operands, return_type, .. }
                 if matches!((operands.first().and_then(Self::try_return_type).and_then(|ty| ty.builtin()), return_type.builtin()),
                     (Some(Oid::TIMESTAMPTZ), Some(Oid::TIMESTAMP)) |

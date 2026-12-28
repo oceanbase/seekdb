@@ -33,3 +33,11 @@ volatile_scans
 2
 cte_value
 10
+same_value
+t
+currval
+1
+same_readers
+t
+currval
+2

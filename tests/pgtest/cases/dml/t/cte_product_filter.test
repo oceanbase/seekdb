@@ -37,3 +37,25 @@ select cte_scans('explain (costs off) with entries as not materialized (select k
 select cte_value();
 drop function cte_value();
 drop function cte_scans(text);
+-- Simple CASE stores the equality procedure separately from its arguments.
+-- Both readers must see the result of the same single comparison.
+begin;
+create domain itemno as int;
+create sequence case_hits;
+--delimiter //
+create function flip(itemno,itemno) returns bool language plpgsql volatile as $$
+begin return nextval('case_hits') % 2 = 1; end
+$$//
+create function same_readers(command text) returns bool language plpgsql as $$
+declare answer bool;
+begin execute command into answer; return answer; end
+$$//
+--delimiter ;
+create operator = (procedure=flip,leftarg=itemno,rightarg=itemno);
+with q as not materialized (select case 1::itemno when 2::itemno then true else false end v)
+select a.v=b.v as same_value from q a,q b;
+select currval('case_hits');
+select same_readers('with q as not materialized (select case 1::itemno when 2::itemno then true else false end v)
+                     select a.v=b.v from q a,q b');
+select currval('case_hits');
+rollback;

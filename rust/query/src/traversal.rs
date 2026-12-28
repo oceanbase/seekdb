@@ -216,12 +216,16 @@ impl Predicate {
             && value.is_immutable() && !value.depends_on_row() && !value.uses_parameter()
     }
 
+    pub(crate) fn comparison_volatility(&self) -> ::sql_types::postgres::routines::Volatility {
+        match self {
+            Self::Compare { operator, .. } | Self::Membership { operator, .. } => operator.volatility(),
+            Self::Between { operators, .. } => operators[0].volatility().max(operators[1].volatility()),
+            _ => ::sql_types::postgres::routines::Volatility::Immutable,
+        }
+    }
+
     pub fn is_immutable(&self) -> bool {
-        let immutable = match self {
-            Self::Compare { operator, .. } | Self::Membership { operator, .. } => operator.is_immutable(),
-            Self::Between { operators, .. } => operators.iter().all(|operator| operator.is_immutable()),
-            _ => true,
-        };
-        immutable && !self.any_child(|child| !child.is_immutable())
+        self.comparison_volatility() == ::sql_types::postgres::routines::Volatility::Immutable
+            && !self.any_child(|child| !child.is_immutable())
     }
 }

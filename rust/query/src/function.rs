@@ -660,9 +660,15 @@ impl From<ComparisonOperator> for SubjectComparison {
 }
 
 impl SubjectComparison {
+    pub(crate) fn volatility(self) -> Volatility {
+        let operator = self.operator.volatility();
+        self.cast.map_or(operator, |cast| {
+            operator.max(Function::CatalogCast { cast, context: Coercion::Implicit }.volatility())
+        })
+    }
+
     pub fn is_immutable(self) -> bool {
-        self.operator.is_immutable()
-            && self.cast.is_none_or(|cast| Function::CatalogCast { cast, context: Coercion::Implicit }.is_immutable())
+        self.volatility() == Volatility::Immutable
     }
 }
 
@@ -679,11 +685,17 @@ impl ComparisonOperator {
         }
     }
 
-    pub fn is_immutable(self) -> bool {
+    pub(crate) fn volatility(self) -> Volatility {
         match self {
-            Self::Catalog(function) => function.volatility == Volatility::Immutable,
-            Self::UserComparison(_) | Self::NamedComparison { .. } | Self::HashedMembership { .. } => false,
-            Self::Native(_) | Self::BooleanTest => true,
+            Self::Catalog(function) => function.volatility,
+            // These comparisons retain procedure OIDs without the declaration.
+            // Do not duplicate their calls when a CTE has multiple readers.
+            Self::UserComparison(_) | Self::NamedComparison { .. } | Self::HashedMembership { .. } => Volatility::Volatile,
+            Self::Native(_) | Self::BooleanTest => Volatility::Immutable,
         }
+    }
+
+    pub fn is_immutable(self) -> bool {
+        self.volatility() == Volatility::Immutable
     }
 }

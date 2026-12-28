@@ -213,7 +213,9 @@ impl<'sql> Query<'sql> {
     }
 
     pub fn contains_volatile_calls(&self) -> bool {
-        self.any_root(&mut Expr::is_volatile)
+        self.any_local(&mut Expr::is_volatile)
+            || self.predicates().any(|p| p.comparison_volatility() == sql_types::postgres::routines::Volatility::Volatile)
+            || self.any_child(&mut |q, _| q.contains_volatile_calls())
     }
 
     pub fn called_functions(&self) -> BTreeSet<Oid> {
