@@ -370,7 +370,6 @@ struct JoinRequest<'a> {
     output_columns: Option<&'a mut Vec<sql_types::ColumnDesc>>,
     first_row: bool,
     grouped: bool,
-    window: Option<&'a mut window_join::Request>,
     merge_order: Option<&'a mut Vec<(query::Expr, query::Expr)>>,
     access_path: Option<point_join::Access>,
 }
@@ -387,7 +386,7 @@ fn join_tree<C: PlanCatalog>(
     request: JoinRequest<'_>,
 ) -> Result<(Operator<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
     let JoinRequest {
-        preceding, mut output_columns, first_row, grouped, mut window, mut merge_order, access_path,
+        preceding, mut output_columns, first_row, grouped, mut merge_order, access_path,
     } = request;
     let base = preceding.len();
     let movable = (base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
@@ -506,7 +505,7 @@ fn join_tree<C: PlanCatalog>(
     let bounded = match inputs.as_slice() {
         [(_, _, _, probes)] if base == 0 && parents.is_empty() && !first_row
             && !grouped && probes.is_empty() && access_path.is_none() && merge_order.is_none()
-            && window.is_none() && fixed_keys.is_none() =>
+            && fixed_keys.is_none() =>
             strategies[0].as_ref().filter(|plan|matches!(plan,JoinStrategy::Hash{..}|JoinStrategy::Loop{..})),
         _ => None,
     };
@@ -1090,12 +1089,11 @@ fn join_tree<C: PlanCatalog>(
                 }
             }
         }
-        if let Some(request) = window.as_deref_mut() {
-            if let Some((chosen, correlated)) = request.bind(catalog, &mut root, &slots[0], &mut inner, filters)? {
-                method = Some(chosen);
-                index_probe = None;
-                lateral = correlated;
-            }
+        if let Some(JoinStrategy::Window(request))=strategy {
+            let (chosen,correlated)=window_join::bind(request,catalog,&mut root,&slots[0],&mut inner,filters)?;
+            method=Some(chosen);
+            index_probe=None;
+            lateral=correlated;
         }
         let prefix = slots.len();
         let joined_input = subtree.is_some();
@@ -2866,7 +2864,10 @@ fn build_source<'sql, C: PlanCatalog>(
                 let startup = (first_row || limit.count == Some(1) && limit.offset == 0)
                     && spec.order.is_empty() && !spec.distinct && spec.group_keys.is_empty()
                     && spec.filter.is_empty() && target.is_none();
-                let mut window = window_join::request(&node, &spec, limit, catalog)?;
+                let window = match &node {
+                    LogicalOperator::Join{strategy:Some(JoinPlan{method:JoinStrategy::Window(path),..}),..}=>Some(path.ordered()),
+                    _=>None,
+                };
                 let methods = catalog.join_methods();
                 let mut path = Vec::new();
                 let ordered = !spec.group_keys.is_empty() && spec.group_sets.is_empty() && !spec.hash_group
@@ -2954,7 +2955,6 @@ fn build_source<'sql, C: PlanCatalog>(
                     output_columns: columns,
                     first_row: startup,
                     grouped: !spec.group_keys.is_empty(),
-                    window: window.as_mut(),
                     merge_order: ordered.then_some(&mut path),
                     access_path,
                 };
@@ -3003,7 +3003,7 @@ fn build_source<'sql, C: PlanCatalog>(
                     request.apply(catalog, &mut result.0, &result.1, &mut spec)?;
                 }
                 if !path.is_empty() { grouping::merge_order(&mut spec, path); }
-                spec.window_presorted = window.is_some_and(|request| request.ordered);
+                spec.window_presorted = window.unwrap_or(false);
                 result
             };
             let mut root = if let Some(path) = direct {

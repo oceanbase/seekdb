@@ -128,6 +128,9 @@ impl<C: Statistics> Search<'_, C> {
                 child = Some(Alternatives::rule(Step::join(JoinStrategy::Catalog(Box::new(join)))));
             }
         }
+        if let Some(window)=join::window::select(self.catalog,node,demand)?{
+            child=Some(Alternatives::rule(Step::join(JoinStrategy::Window(window))));
+        }
         if let Some(partitions) = join::fractional::select(self.catalog,node,demand)? {
             child = Some(Alternatives::rule(Step::join(JoinStrategy::Partitioned(Box::new(partitions)))));
         } else if let Some(probe) = join::parameterized::select(self.catalog,node,demand)? {

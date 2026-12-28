@@ -16,6 +16,7 @@
 //! by estimated intermediate sizes and hash build work. Keep SQL order
 //! among ties. The selected layout is bound only after search completes.
 mod bounded;
+pub mod window;
 pub(crate) mod preserve;
 pub use preserve::{MergeKeys,Field};
 pub(crate) mod nested;
