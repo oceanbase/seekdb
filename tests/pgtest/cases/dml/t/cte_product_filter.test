@@ -8,3 +8,32 @@ with entries as not materialized (select now() t,k,v from gate_data) select l.v,
 create temp sequence hits;
 select * from gate_data a, (select nextval('hits') as n from gate_data) b where now() <> now();
 select is_called from hits;
+--delimiter //
+create function cte_scans(command text) returns int language plpgsql as $$
+declare
+  line text;
+  scans int := 0;
+begin
+  for line in execute command loop
+    if line like '%CTE Scan on entries%' then
+      scans := scans + 1;
+    end if;
+  end loop;
+  return scans;
+end;
+$$//
+create function cte_value() returns int language plpgsql as $$
+declare answer int;
+begin
+  execute 'with entries as not materialized (select k,12/k as q from (values(0),(2),(3)) v(k))
+           select l.q+r.q from entries l,entries r where l.k=2 and r.k=3' into answer;
+  return answer;
+end;
+$$//
+--delimiter ;
+select cte_scans('explain (costs off) with entries as not materialized (select k,now() t from gate_data) select * from entries l,entries r where l.t=r.t') as inlined;
+select cte_scans('explain (costs off) with entries as (select k,now() t from gate_data) select * from entries l,entries r where l.t=r.t') as shared;
+select cte_scans('explain (costs off) with entries as not materialized (select k,nextval(''hits'') t from gate_data) select * from entries l,entries r where l.t=r.t') as volatile_scans;
+select cte_value();
+drop function cte_value();
+drop function cte_scans(text);

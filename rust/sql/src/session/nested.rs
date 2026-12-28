@@ -308,6 +308,20 @@ impl<'a> NestedSql<'a> {
         Ok(())
     }
 
+    // A shared NOT MATERIALIZED read needs the same volatility and locking
+    // checks as a top-level SELECT. Bind the definition against this attempt's
+    // snapshot and search path, keeping its scan bindings private.
+    fn inline_requested_cte(
+        access: &Access<'_>, query: QuerySource<'_>, types: Parameters<'_>,
+    ) -> error::Result<Option<parser::Node>> {
+        if !query.node.with_clause().definitions().next().is_some_and(|d| d.inline_requested)
+            || !query.node.requires_cte_materialization()
+        {
+            return Ok(None);
+        }
+        Session::resolve_read_ctes(query, types, || Ok(access.with_common(access.common)))
+    }
+
     pub(super) fn explain(
         &self,
         access: &Access<'_>,
@@ -364,6 +378,12 @@ impl<'a> NestedSql<'a> {
                 && access.settings.is_some_and(|(_, settings)| settings.track_io_timing()));
             self.check_parallel_query(access, query, params.0, options.analyze)?;
             let output = explain::PlanOutput::new(access, query.node, options);
+            let rewritten = if read && metadata.is_none() {
+                Self::inline_requested_cte(access, query, params.0)?
+            } else {
+                None
+            };
+            let query = QuerySource { node: rewritten.as_ref().unwrap_or(query.node), ..query };
             if let Some(metadata) = metadata.filter(|meta| read && meta.write_targets.is_empty()) {
                 let plan = ExplainedRead::compile(access, query, metadata, params.1, output);
                 if self.can_rebind() && access.needs_rebind(&plan)? {
@@ -442,6 +462,8 @@ impl<'a> NestedSql<'a> {
     ) -> error::Result<(QueryRows, Option<super::explain::Plan>)> {
         let (result, checks) = self.statement(|access, checks| {
             self.check_parallel_query(access, query, params.0, true)?;
+            let rewritten = Self::inline_requested_cte(access, query, params.0)?;
+            let query = QuerySource { node: rewritten.as_ref().unwrap_or(query.node), ..query };
             if query.node.requires_cte_materialization() {
                 if pending.is_none() {
                     return Err(sql_error::unsupported());

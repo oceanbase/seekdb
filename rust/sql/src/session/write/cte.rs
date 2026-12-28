@@ -122,6 +122,13 @@ impl Session {
     pub(in crate::session) fn read_cte_policy(
         &self, query: QuerySource<'_>, types: Parameters<'_>,
     ) -> error::Result<Option<parser::Node>> {
+        Self::resolve_read_ctes(query, types, || self.read_access())
+    }
+
+    pub(in crate::session) fn resolve_read_ctes<'a>(
+        query: QuerySource<'_>, types: Parameters<'_>,
+        read_access: impl FnOnce() -> error::Result<Access<'a>>,
+    ) -> error::Result<Option<parser::Node>> {
         use crate::select::{analyze_select, SelectPurpose};
         let clause = query.node.with_clause();
         let mut defs = clause.definitions();
@@ -129,7 +136,7 @@ impl Session {
             let Some(lifted) = query.node.lift_shared_definitions() else { return Ok(None) };
             // Lifting a WITH definition into a command would eagerly execute
             // a materialized input whose only consumers are dead sublinks.
-            let access = self.read_access()?;
+            let access = read_access()?;
             if let Ok(mut analyzed) = analyze_select(access.resolver()?, b"", query,
                 SelectPurpose::Execute(types), || Ok(&access))
             {
@@ -143,7 +150,7 @@ impl Session {
             || query.node.as_query().is_none() || def.query.as_query().is_none()
             || !def.inline_requested && query.node.requires_cte_materialization()
         { return Ok(None); }
-        let access = self.read_access()?;
+        let access = read_access()?;
         let part = QuerySource { node: def.query, ..query };
         let Ok(analyzed) = analyze_select(access.resolver()?, b"", part, SelectPurpose::Execute(types), || Ok(&access))
             else { return Ok(None) };
