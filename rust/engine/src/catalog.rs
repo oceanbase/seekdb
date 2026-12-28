@@ -429,7 +429,7 @@ impl NewIndex for StagedTablet<'_> {
         runs.finish()?;
 
         let Some((lock, candidates, _registration)) = tracking else { return Ok(()) };
-        storage.engine.reserve_index_publication(&tx.0, tablet, lock.id, revision)
+        storage.engine.reserve_index_publication(&tx.0, tablet, lock.id, revision, candidates.is_some())
             .map_err(crate::TransactionError::classify)?;
         crate::catalog_step("revision");
         let Some(candidates) = candidates else { return Ok(()) };

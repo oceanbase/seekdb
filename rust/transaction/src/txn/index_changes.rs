@@ -32,7 +32,20 @@ impl Engine {
     /// also stop later RowExclusive requests, even for unrelated keys.
     pub fn reserve_index_publication(
         &self, tx: &Transaction, tablet: TabletId, relation: NonZeroU64, revision: NonZeroU64,
+        validate: bool,
     ) -> Result<()> {
+        let mut payload = [0; 16];
+        payload[..8].copy_from_slice(&revision.get().to_be_bytes());
+        payload[8..].copy_from_slice(&tablet.0.to_le_bytes());
+        let effect = StorageEffect { kind: log::EffectKind::WriteSchema, payload: &payload[..] };
+        if !validate {
+            // All remaining writers maintain the index. They may commit on
+            // either side of publication. Fence only new stale admissions.
+            self.reader.check_owner(&tx.owner)?;
+            let _operation = self.lock_active_operation(tx)?;
+            let mut state = self.reader.state.write().unwrap();
+            return self.stage_effect_with_writers(&mut state, tx.id, effect, true);
+        }
         let start = Instant::now();
         let object = LockObject { kind: ObjectLockKind::Table, id: relation };
         while let Some(watch) = self.watch_row_blocker(tx, |state| {
@@ -56,12 +69,7 @@ impl Engine {
             }
             // No gap between the last holder check and the schema fence.
             Self::acquire_transient_locks(state, tx.id, &[(object, ObjectLockMode::Share)], None)?;
-            let mut payload = [0; 16];
-            payload[..8].copy_from_slice(&revision.get().to_be_bytes());
-            payload[8..].copy_from_slice(&tablet.0.to_le_bytes());
-            self.stage_effect(state, tx.id, StorageEffect {
-                kind: log::EffectKind::WriteSchema, payload: &payload,
-            })?;
+            self.stage_effect(state, tx.id, effect)?;
             Ok(None)
         })? {
             let (timeout, expired) = tx.wait_limit(start);

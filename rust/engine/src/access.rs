@@ -726,15 +726,14 @@ impl StorageEngine {
         target: WriteTarget,
         mutation: Mutation<'_>,
     ) -> Result<(), TabletError> {
-        if mutation.is_insert() {
-            self.tablets
-                .insert_batch(&self.engine, &tx.0, &statement.0, target, &[mutation])
-        } else {
-            self.engine
-                .write_statement_batch(&tx.0, &statement.0, target, &[mutation])
-                .map_err(TabletError::transaction)
-        }?;
-        self.project_online_indexes(tx, statement, target, mutation)
+        self.write_with_indexes(tx, statement, target, mutation, || {
+            if mutation.is_insert() {
+                self.tablets.insert_batch(&self.engine, &tx.0, &statement.0, target, &[mutation])
+            } else {
+                self.engine.write_statement_batch(&tx.0, &statement.0, target, &[mutation])
+                    .map_err(TabletError::transaction)
+            }
+        })
     }
 
     /// Execute one mutation as a complete statement in an existing transaction.

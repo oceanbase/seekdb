@@ -18,12 +18,11 @@ use crate::{Mutation, Statement, StorageEngine, TabletError, TabletId, Transacti
 use catalog_storage::OnlineIndex;
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
-use std::sync::{Arc, RwLock, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, RwLock};
 use storage_row::{Dml, RowData};
 
 #[derive(Default)]
 pub(crate) struct Builds {
-    active: AtomicBool,
     tables: RwLock<BTreeMap<TabletId, Arc<Build>>>,
 }
 
@@ -42,7 +41,6 @@ impl Drop for Registration<'_> {
     fn drop(&mut self) {
         let mut tables = self.builds.tables.write().unwrap();
         tables.remove(&self.source);
-        self.builds.active.store(!tables.is_empty(), Ordering::Release);
     }
 }
 
@@ -60,7 +58,6 @@ impl StorageEngine {
                 return Err(TransactionError::Outcome(error::transaction::Failure::Conflict).into());
             };
             slot.insert(Arc::new(Build { online, index, revision }));
-            self.indexes.active.store(true, Ordering::Release);
         }
         let registration = Registration { builds: &self.indexes, source };
         // Writers that missed this registration have already acquired the
@@ -69,11 +66,18 @@ impl StorageEngine {
         Ok(registration)
     }
 
-    pub(crate) fn project_online_indexes(
+    pub(crate) fn write_with_indexes(
         &self, tx: &Transaction, statement: &Statement, target: WriteTarget, mutation: Mutation<'_>,
+        write_base: impl FnOnce() -> Result<(), TabletError>,
     ) -> Result<(), TabletError> {
-        if !self.indexes.active.load(Ordering::Acquire) { return Ok(()); }
-        let build = self.indexes.tables.read().unwrap().get(&target.tablet).cloned();
+        if target.schema_version.is_none() { return write_base(); }
+        // Pair the base admission with the applicable projection. Unregister
+        // may now run before this writer commits, but cannot take its Arc.
+        let build = {
+            let tables = self.indexes.tables.read().unwrap();
+            write_base()?;
+            tables.get(&target.tablet).cloned()
+        };
         let Some(build) = build else { return Ok(()) };
         if target.schema_version >= Some(build.revision) { return Ok(()); }
         let key = mutation.key();

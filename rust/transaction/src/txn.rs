@@ -1953,6 +1953,7 @@ impl State {
         owner: TxId,
         tablet: TabletId,
         advancing_write_schema: bool,
+        dual_writers: bool,
     ) -> Result<()> {
         self.check_write_target(owner, tablet)?;
         let lock_mode = if advancing_write_schema {
@@ -1966,9 +1967,9 @@ impl State {
         let blocks = |writer| writer != owner;
         if (!advancing_write_schema && self.held_write_reservations.contains_key(&tablet))
             || reservation.is_some_and(|r| r.owner != owner)
-            || self.transactions.active_entries().any(|(&writer, e)|
+            || (!dual_writers && (self.transactions.active_entries().any(|(&writer, e)|
                 blocks(writer) && e.workspace().writer.lock().unwrap().tablets.contains_key(&tablet))
-            || self.live.row_locks.get(&tablet).is_some_and(|locks| locks.values().flat_map(RowOwners::holders).any(blocks))
+                || self.live.row_locks.get(&tablet).is_some_and(|locks| locks.values().flat_map(RowOwners::holders).any(blocks))))
             || self.tablet_object_lock_conflicts(owner, tablet, lock_mode)
         {
             return Err(TxFailure::Conflict.into());
@@ -4922,6 +4923,12 @@ impl Engine {
     }
 
     fn stage_effect(&self, state: &mut State, id: TxId, effect: StorageEffect<&[u8]>) -> Result<()> {
+        self.stage_effect_with_writers(state, id, effect, false)
+    }
+
+    fn stage_effect_with_writers(
+        &self, state: &mut State, id: TxId, effect: StorageEffect<&[u8]>, dual_writers: bool,
+    ) -> Result<()> {
         state.running()?;
         if effect.kind == log::EffectKind::ObjectLocks && !effect.kind.accepts(effect.payload) {
             return Err(Error::InvalidBatch);
@@ -4932,7 +4939,7 @@ impl Engine {
         }
         if let Some(tablets) = effect.reserved_tablets() {
             for tablet in tablets {
-                state.check_tablet_write_reservable(id, tablet, effect.kind == log::EffectKind::WriteSchema)?;
+                state.check_tablet_write_reservable(id, tablet, effect.kind == log::EffectKind::WriteSchema, dual_writers)?;
             }
         }
         let snapshot_hold = if let Some(log::SnapshotRetention::HoldAt(_, version)) = effect.snapshot_retention() {
@@ -5076,7 +5083,7 @@ impl Engine {
         }
         self.wal.check_local_append_enabled().map_err(Error::Wal)?;
         for &tablet in tablets {
-            state.check_tablet_write_reservable(tx.id, tablet, false)?;
+            state.check_tablet_write_reservable(tx.id, tablet, false, false)?;
         }
         for &tablet in tablets {
             state.live.tablet_write_reservations.insert(tablet, TabletWriteReservation {
