@@ -34,6 +34,7 @@ pub struct OutputColumn {
 
 pub struct BuiltQuery<T, I> {
     pub plan: PhysicalPlan<T, I>,
+    pub startup: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
     pub parameter_types: BTreeMap<usize, SqlType>,
     pub columns: Vec<OutputColumn>,
     pub origins: ColumnOrigins,
@@ -61,6 +62,11 @@ pub fn build_query<C: PlanCatalog>(
     catalog: &mut C,
     options: QueryOptions,
 ) -> Result<BuiltQuery<C::Table, C::Index>, C::Error> {
+    let startup = plan
+        .startup()
+        .iter()
+        .map(|expression| expression_builder::build_row_expression(expression, &[]))
+        .collect::<Result<Vec<_>, _>>()?;
     let (mut built, origins) = lower::build(plan, catalog, options.parallel)?;
     let output = &built.plan.output;
     let columns = built.output_columns
@@ -95,6 +101,7 @@ pub fn build_query<C: PlanCatalog>(
     lower::finish_statement(&mut built.plan, catalog, options)?;
     Ok(BuiltQuery {
         plan: built.plan,
+        startup,
         parameter_types: built.parameter_types,
         columns,
         origins,

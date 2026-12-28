@@ -1049,15 +1049,14 @@ impl WritePlan {
         }
         let action_filter = matches!(target.kind, crate::WriteKind::Insert)
             && target.views.is_empty() && merge::inline_values(&mut analyzed.query).is_some();
-        let startup = if key_width > 0 {
-            plan_builder::write_startup(&mut analyzed.query)
-        } else { Vec::new() };
+        analyzed.guard_write = key_width > 0;
         let partition_probe = if key_width > 0 && matches!(target.kind, crate::WriteKind::Delete)
             && target.views.is_empty() && input.settings.joins.nested_loop {
             partition_exists::Request::choose(&analyzed.query, analyzed.range_slots(0))
         } else { None };
         let describe = input.settings.explain_write;
         let (mut source, mut origins) = super::explain::Origins::nested(resolver, analyzed, describe.is_some())?;
+        let startup = std::mem::take(&mut source.startup);
         if let Some(probe) = partition_probe {
             probe.apply(source.root_mut(), |table| !table.is_virtual(), |target, column| -> error::Result<_> {
                 let scans = access.null_scans(&target, column)?;

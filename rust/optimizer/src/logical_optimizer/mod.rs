@@ -22,6 +22,7 @@ mod distinct;
 mod eliminate;
 mod fields;
 mod scalar_projection;
+mod startup;
 pub use constant::{constant_integer, constant_value};
 mod conditions;
 pub use conditions::{contradiction, order_scan_filters};
@@ -66,6 +67,9 @@ impl Optimizer {
         plan: &mut crate::LogicalPlan<'_>,
         catalog: &C,
     ) -> Result<(), C::Error> {
+        if catalog.guard_write() {
+            startup::extract(plan);
+        }
         plan.root.walk(Traversal::TopDown, &mut |node| {
             fields::project_inputs(node);
             // A parent restriction may fix a DISTINCT ON key in its child.

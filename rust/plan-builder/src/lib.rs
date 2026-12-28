@@ -30,4 +30,4 @@ pub use lower::{
 };
 pub use projection::{build_row_projection, RowProjection};
 pub use query::{build_init, build_query, BuiltQuery, OutputColumn, QueryOptions};
-pub use write::{build_write, write_startup, BuiltWrite, ColumnDefault, WriteColumn};
+pub use write::{build_write, BuiltWrite, ColumnDefault, WriteColumn};

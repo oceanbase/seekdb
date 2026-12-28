@@ -28,7 +28,7 @@ pub fn single_scope(query: &Query<'_>) -> bool {
 pub fn build(mut query: query::BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
     let discarded = if single_scope(&query) { Vec::new() } else { cte::localize(&mut query)? };
     let root = build_block(query, false)?;
-    Ok(LogicalPlan { root, discarded, scan_cost: None })
+    Ok(LogicalPlan { root, discarded, scan_cost: None, startup: Vec::new() })
 }
 
 pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalOperator<'_>, Unsupported> {

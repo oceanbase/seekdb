@@ -43,6 +43,7 @@ use builder::{build_block, simple_exists_projection, simple_subquery};
 /// during CTE localization. The latter must still be accounted for once.
 pub struct LogicalPlan<'sql> {
     pub(crate) scan_cost: Option<f64>,
+    pub(crate) startup: Vec<query::Expr>,
     pub(crate) root: LogicalOperator<'sql>,
     pub(crate) discarded: Vec<query::RelationRef<'sql>>,
 }
@@ -50,6 +51,11 @@ pub struct LogicalPlan<'sql> {
 impl<'sql> LogicalPlan<'sql> {
     pub fn root(&self) -> &LogicalOperator<'sql> {
         &self.root
+    }
+
+    /// Tests evaluated once by the write command, before opening its source.
+    pub fn startup(&self) -> &[query::Expr] {
+        &self.startup
     }
 
     /// Estimated cost for the prepared statement cache, when sampled.
