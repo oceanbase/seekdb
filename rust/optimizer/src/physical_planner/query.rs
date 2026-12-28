@@ -3393,6 +3393,11 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
                 && catalog.eager_aggregate_enabled() && !spec.group_keys.is_empty() {
                 eager_aggregate::Request::choose(catalog, &node, &spec)?
             } else { None };
+            let partition_eager = if methods.partitionwise && methods.hash && target.is_none()
+                && parents.is_empty() && catalog.partition_aggregation_enabled()
+                && catalog.eager_aggregate_enabled() && spec.group_keys.len() == 1 {
+                partition_pairs::eager::Request::choose(&node, &spec)
+            } else { None };
             let mut group_join = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty()
                 && !spec.group_keys.is_empty() && spec.group_sets.is_empty() {
                 partition_pairs::computed::chain::group::Request::choose(&node,&spec)
@@ -3716,6 +3721,9 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
                 }
             } else if let Some(request) = composite_full {
                 request.apply(catalog, &mut plan.plan.root)?;
+            }
+            if let Some(request) = partition_eager {
+                request.apply(catalog, &mut plan.plan.root, &slots)?;
             }
             if let Some(request) = eager {
                 request.apply(catalog, &mut plan.plan.root, &slots);

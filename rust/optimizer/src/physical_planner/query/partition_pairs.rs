@@ -28,6 +28,7 @@ pub(super) mod fractional;
 pub(super) mod global;
 pub(super) mod membership;
 pub(super) mod grouped;
+pub(super) mod eager;
 pub(super) mod full_chain;
 pub(super) mod record;
 pub(super) mod probe;

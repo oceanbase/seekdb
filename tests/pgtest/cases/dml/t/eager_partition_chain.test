@@ -1,0 +1,37 @@
+--disable_query_log
+SET enable_partitionwise_join = on;
+SET enable_partitionwise_aggregate = on;
+SET enable_eager_aggregate = on;
+CREATE TABLE ep(k int, v int) PARTITION BY RANGE(k);
+CREATE TABLE ep1 PARTITION OF ep FOR VALUES FROM (0) TO (2);
+CREATE TABLE ep2 PARTITION OF ep FOR VALUES FROM (2) TO (4) PARTITION BY RANGE(k);
+CREATE TABLE ep21 PARTITION OF ep2 FOR VALUES FROM (2) TO (3);
+CREATE TABLE ep22 PARTITION OF ep2 FOR VALUES FROM (3) TO (4);
+INSERT INTO ep SELECT i%4, CASE WHEN i%4<>3 THEN i%3 END FROM generate_series(1,80) i;
+INSERT INTO ep VALUES (1,NULL),(2,0),(2,1);
+ANALYZE ep;
+-- The final join reads one partial state per match, including all-NULL groups.
+EXPLAIN (ANALYZE,COSTS OFF,SUMMARY OFF,TIMING OFF,BUFFERS OFF) SELECT a.k,sum(b.v+c.v),count(*) FROM ep a JOIN ep b ON a.k=b.k JOIN ep c ON b.k=c.k GROUP BY a.k ORDER BY a.k;
+SELECT a.k,sum(b.v+c.v),count(b.v+c.v),count(*) FROM ep a JOIN ep b ON a.k=b.k JOIN ep c ON b.k=c.k GROUP BY a.k ORDER BY a.k;
+-- Equal v values from different keys and leaves must be combined.
+SET enable_hashagg = off;
+EXPLAIN (COSTS OFF) SELECT c.v,sum(b.v+c.v),count(*) FROM ep a JOIN ep b ON a.k=b.k JOIN ep c ON b.k=c.k GROUP BY c.v ORDER BY c.v;
+SELECT c.v,sum(b.v+c.v),count(*) FROM ep a JOIN ep b ON a.k=b.k JOIN ep c ON b.k=c.k GROUP BY c.v ORDER BY c.v;
+RESET enable_hashagg;
+SELECT c.v,sum(b.v+c.v),count(*) FROM ep a JOIN ep b ON a.k=b.k JOIN ep c ON b.k=c.k GROUP BY c.v ORDER BY c.v;
+SET enable_eager_aggregate = off;
+SELECT a.k,sum(b.v+c.v),count(b.v+c.v),count(*) FROM ep a JOIN ep b ON a.k=b.k JOIN ep c ON b.k=c.k GROUP BY a.k ORDER BY a.k;
+SELECT c.v,sum(b.v+c.v),count(*) FROM ep a JOIN ep b ON a.k=b.k JOIN ep c ON b.k=c.k GROUP BY c.v ORDER BY c.v;
+SET enable_eager_aggregate = on;
+-- Neither probe-dependent arguments nor DISTINCT can be moved unchanged.
+SELECT a.k,sum(a.v*b.v) FROM ep a JOIN ep b ON a.k=b.k JOIN ep c ON b.k=c.k GROUP BY a.k ORDER BY a.k;
+SELECT a.k,sum(DISTINCT b.v+c.v) FROM ep a JOIN ep b ON a.k=b.k JOIN ep c ON b.k=c.k GROUP BY a.k ORDER BY a.k;
+-- Filters must suppress expression errors for discarded pairs.
+INSERT INTO ep VALUES(3,2147483647);
+SELECT a.k,sum(b.v+c.v) FROM ep a JOIN ep b ON a.k=b.k JOIN ep c ON b.k=c.k WHERE a.k < 3 GROUP BY a.k ORDER BY a.k;
+--error 22003
+SELECT a.k,sum(b.v+c.v) FROM ep a JOIN ep b ON a.k=b.k JOIN ep c ON b.k=c.k GROUP BY a.k ORDER BY a.k;
+DROP TABLE ep;
+RESET enable_eager_aggregate;
+RESET enable_partitionwise_join;
+RESET enable_partitionwise_aggregate;
