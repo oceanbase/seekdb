@@ -16,14 +16,10 @@
 //! column. Keep the original qualification for recheck after the fetch.
 use super::{access, Input, PhysicalExprBuilder, PlanCatalog};
 use physical_plan::{
-    IndexSearch, Inner, Operator as Node, PhysicalPlan, Projection, ProjectionItem, ScanAccess,
+    IndexSearch, Inner, Operator as Node, PhysicalPlan, ScanAccess,
 };
 use query::{ColumnRef, Comparison, Expr, Predicate};
 use physical_expr::InputSlot;
-
-pub(super) fn computed<T, I>(n: &Node<T, I>) -> bool {
-    matches!(n,Node::Projection{input,expressions:Projection::Expressions{items,..}} if matches!(**input,Node::Scan{..}) && items.iter().any(|i|matches!(i,ProjectionItem::Compute{..})))
-}
 
 fn parameter(slots: &[Vec<u64>], conditions: &[Predicate]) -> Option<(u64, Vec<InputSlot>)> {
     let [Predicate::Compare {

@@ -1,0 +1,228 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Select keys on the two logical inputs. A residual test must still be
+//! evaluated before a preserved row is marked as matched.
+use super::{JoinStrategy, Side, nested::Candidate};
+use crate::physical_planner::scan::choose::Demand;
+use crate::{LogicalOperator, Statistics, access};
+use query::{ColumnRef, Expr, JoinKind, Predicate, Var};
+
+pub enum MergeKeys {
+    Pairs(Vec<(Var, Var)>),
+    Using { left: Vec<Var>, right: Vec<Var> },
+}
+
+fn pair(term: &Predicate, base: usize, split: usize) -> Option<(Var, Var)> {
+    let Predicate::Compare {
+        left: Expr::Column(ColumnRef::Column(a)),
+        right: Expr::Column(ColumnRef::Column(b)),
+        operator,
+        ..
+    } = term
+    else {
+        return None;
+    };
+    if access::key_comparison(*operator) != Some(query::Comparison::Eq)
+        || !a.column_type.sql_type.is_signed_integer()
+        || !b.column_type.sql_type.is_signed_integer()
+    {
+        return None;
+    }
+    let (x, y) = if a.relation.0 < split { (a, b) } else { (b, a) };
+    (x.relation.0 >= base && x.relation.0 < split && y.relation.0 >= split)
+        .then(|| (x.clone(), y.clone()))
+}
+fn singleton(mut input: &LogicalOperator<'_>) -> bool {
+    use LogicalOperator::*;
+    while let Inline { input: child, .. } | Project { input: child, .. } = input {
+        input = child;
+    }
+    matches!(input, OneRow)
+}
+
+fn computed(input: &LogicalOperator<'_>) -> bool {
+    use LogicalOperator::*;
+    let Inline {
+        input,
+        lateral: false,
+        ..
+    } = input
+    else {
+        return false;
+    };
+    matches!(input.as_ref(),Project{input,columns,..} if matches!(input.as_ref(),Scan{..}) &&
+        columns.iter().any(|c|!matches!(c.expression,Expr::Column(_)) && c.expression.depends_on_row()))
+}
+
+pub(in crate::physical_planner) fn select<C: Statistics>(
+    catalog: &C,
+    node: &LogicalOperator<'_>,
+    demand: Demand<'_>,
+    candidate: Candidate,
+) -> Option<JoinStrategy> {
+    use LogicalOperator::*;
+    let Join {
+        left,
+        right,
+        conditions,
+        kind,
+        on_probes,
+        ..
+    } = node
+    else {
+        return None;
+    };
+    let methods = catalog.join_methods();
+    let Candidate {
+        probe, base, split, ..
+    } = candidate;
+    if !demand.ranges.is_empty() {
+        return None;
+    }
+    let scan = matches!(right.as_ref(), Scan { .. });
+    let full = *kind == JoinKind::Full;
+    let right_join = *kind == JoinKind::Right;
+    let hash = |keys| {
+        Some(JoinStrategy::HashOn {
+            build: Side::Right,
+            keys,
+        })
+    };
+    let prefix = probe
+        .driver_floor
+        .zip(probe.right_rows)
+        .is_some_and(|(left, right)| !super::super::cost::cheap_rescan(right) && left >= right);
+    if *kind == JoinKind::Left && prefix && scan && !probe.prefer_merge && !conditions.is_empty() {
+        if let Some(keys) = conditions
+            .iter()
+            .map(|test| pair(test, base, split))
+            .collect::<Option<Vec<_>>>()
+        {
+            return hash(keys);
+        }
+    }
+    if !full && !right_join
+        || !on_probes.is_empty()
+        || matches!(right.as_ref(), Inline { lateral: true, .. })
+    {
+        return None;
+    }
+    if full {
+        if let [Predicate::Truth(Expr::Boolean(matches))] = conditions.as_slice() {
+            return Some(JoinStrategy::ConstantFull(*matches));
+        }
+    }
+    if demand.correlated || demand.startup {
+        return None;
+    }
+    if methods.hash
+        && right_join
+        && base == 0
+        && split > 1
+        && scan
+        && matches!(left.as_ref(), Join { .. })
+        && !conditions.is_empty()
+    {
+        if let Some(keys) = conditions
+            .iter()
+            .map(|test| pair(test, base, split))
+            .collect::<Option<Vec<_>>>()
+        {
+            return hash(keys);
+        }
+    }
+    if methods.hash && full {
+        if base == 0 && split > 1 && scan && conditions.len() > 1 {
+            let mut keys = conditions.iter().filter_map(|p| pair(p, base, split));
+            if let Some(key) = keys.next() {
+                if keys.next().is_none() {
+                    return hash(vec![key]);
+                }
+            }
+        }
+        let projection = split == 1
+            && (computed(left) && (scan || computed(right))
+                || singleton(left) && singleton(right)
+                || scan
+                    && matches!(left.as_ref(),Inline{input,..} if matches!(input.as_ref(),Project{input,..} if matches!(input.as_ref(),ScalarApply{..}))));
+        if projection || base > 0 && split == base + 1 && singleton(right) {
+            if let Some(key) = conditions.iter().find_map(|term| pair(term, base, split)) {
+                return hash(vec![key]);
+            }
+        }
+    }
+    if methods.merge && catalog.sort_enabled() {
+        return merge_keys(conditions, base, split).map(JoinStrategy::Merge);
+    }
+    None
+}
+
+pub fn merge_keys(conditions: &[Predicate], base: usize, split: usize) -> Option<MergeKeys> {
+    fn columns(expr: &Expr, vars: &mut Vec<Var>) -> Option<()> {
+        match expr {
+            Expr::Coalesce { operands, .. } => {
+                for operand in operands {
+                    columns(operand, vars)?;
+                }
+            }
+            Expr::Column(ColumnRef::Column(var)) => vars.push(var.clone()),
+            _ => return None,
+        }
+        Some(())
+    }
+    let mut keys = Vec::new();
+    for predicate in conditions {
+        let Predicate::Compare {
+            left,
+            right,
+            operator,
+            ..
+        } = predicate
+        else {
+            continue;
+        };
+        if access::key_comparison(*operator) != Some(query::Comparison::Eq) {
+            continue;
+        }
+        let (a, b) = (left.sql_type()?, right.sql_type()?);
+        if !(a.is_signed_integer() && b.is_signed_integer()
+            || a == b && matches!(a.oid(), sql_types::Oid::TEXT | sql_types::Oid::VARCHAR))
+        {
+            continue;
+        }
+        let (mut x, mut y) = (Vec::new(), Vec::new());
+        if columns(left, &mut x).is_none()
+            || columns(right, &mut y).is_none()
+            || x.is_empty()
+            || y.is_empty()
+        {
+            continue;
+        }
+        if x[0].relation.0 >= split {
+            std::mem::swap(&mut x, &mut y);
+        }
+        if x.iter()
+            .any(|v| v.relation.0 < base || v.relation.0 >= split)
+            || y.iter().any(|v| v.relation.0 < split)
+        {
+            continue;
+        }
+        if x.len() > 1 || y.len() > 1 {
+            return Some(MergeKeys::Using { left: x, right: y });
+        }
+        keys.push((x.remove(0), y.remove(0)));
+    }
+    (!keys.is_empty()).then_some(MergeKeys::Pairs(keys))
+}

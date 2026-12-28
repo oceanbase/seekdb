@@ -535,7 +535,6 @@ fn join_tree<C: PlanCatalog>(
     };
     let restricted_driver=policy.restricted_driver;
     let first_rows=policy.first_rows;
-    let driver_floor=policy.driver_floor;
     let mut slots = vec![Vec::new(); base];
     // A LATERAL first operand binds the preceding row supplied by the
     // caller. It is not a local input to the join, even on a FULL miss.
@@ -964,15 +963,6 @@ fn join_tree<C: PlanCatalog>(
             method=Some(JoinMethod::HashPairs{keys:pairs,build_left:*build==Side::Left,
                 widths:(inputs[base..split].iter().map(Vec::len).sum(),inputs[split..].iter().map(Vec::len).sum())});
         }
-        if method.is_none() && !lateral && left_nulls.is_none() && matches!(inner.source, Inner::Table(_))
-            && !prefer_merge && !covered_driver
-            && matches!(driver_floor.zip(right_rows), Some((left, right)) if !scan_cost::cheap_rescan(right) && left >= right)
-        {
-            let widths = (slots.iter().map(Vec::len).sum(), inner.slots.len());
-            let mut inputs: Vec<_> = slots.iter().map(Vec::as_slice).collect();
-            inputs.push(inner.slots.as_slice());
-            method = reduce::hash_right_prefix(&conditions, widths, &mut PhysicalExprBuilder::join(inputs));
-        }
         if unmatched_key.is_some() && subtree.is_some() && method.is_none() {
             let mut inputs = slots.clone();
             if let Some((child,_))=&subtree {inputs.extend_from_slice(child);}
@@ -1183,61 +1173,31 @@ fn join_tree<C: PlanCatalog>(
                 });
             }
         }
-        if kind == query::JoinKind::Full && !lateral && probes.is_empty() && method.is_none() {
-            if methods.hash && !first_row && parents.is_empty() && base == 0
-                && matches!(inner.source, Inner::Table(_)) && slots.len() == prefix + 1
-            {
-                if let Some((i, _, _)) = access::full_hash_clause(&conditions, prefix) {
-                    let width = left_nulls.ok_or(Unsupported)?;
-                    method = reduce::subtree_key(&conditions[i..=i], width, &mut bindings)
-                        .map(|pair| JoinMethod::HashPairs {
-                            keys: vec![pair], build_left: false, widths: (width, slots[prefix].len()),
-                        });
-                }
-            }
-            if methods.hash && !first_row && parents.is_empty() && base > 0 && prefix == base+1
-                && slots.len() == prefix+1 && matches!(&inner.source, Inner::Query(q) if full_keys::literal(&q.root).is_some())
-            {
-                if let Some(pair) = reduce::subtree_key(&conditions, slots[base].len(), &mut bindings) {
-                    method = Some(JoinMethod::HashPairs {
-                        keys: vec![pair], build_left: false, widths: (slots[base].len(), slots[prefix].len()),
-                    });
-                }
-            }
-            // Computed projections have no input ordering to exploit. Hash
-            // the right keys instead of sorting both complete subqueries.
-            if methods.hash && !first_row && parents.is_empty() && slots.len() == 2
-                && match &inner.source {
-                    Inner::Table(_) => coalesced::computed(&root) || memoize::scalar_field(&root).is_some(),
-                    Inner::Query(q) => coalesced::computed(&root) && coalesced::computed(&q.root)
-                        || full_keys::singleton(&root) && full_keys::singleton(&q.root),
-                }
-            {
-                if let Some(pair) = reduce::subtree_key(&conditions, slots[0].len(), &mut bindings) {
-                    method = Some(JoinMethod::HashPairs {
-                        keys: vec![pair], build_left: false, widths: (slots[0].len(), slots[1].len()),
-                    });
-                }
-            }
-            if let [query::Predicate::Truth(query::Expr::Boolean(matches))] = conditions.as_slice() {
-                method = Some(JoinMethod::ConstantFull { matches: *matches });
-            }
+        if let Some(JoinStrategy::ConstantFull(matches))=strategy {
+            method=Some(JoinMethod::ConstantFull{matches:*matches});
         }
-        if kind == query::JoinKind::Right && prefix > 1 && base == 0 && parents.is_empty()
-            && methods.hash && method.is_none() && !first_row && probes.is_empty() && !lateral
-            && !joined_input && matches!(inner.source, Inner::Table(_))
-            && matches!(root, Operator::Join { .. })
-        {
-            let widths = (slots[..prefix].iter().map(Vec::len).sum(), slots[prefix].len());
-            method = reduce::hash_right_prefix(&conditions, widths, &mut bindings);
-        }
-        if let Some(width) = left_nulls.filter(|_| methods.merge && catalog.sort_enabled()
-            && !first_row && parents.is_empty() && !lateral && probes.is_empty() && method.is_none())
-        {
-            method = reduce::preserving_merge(&conditions, width, &mut bindings);
-            if let Some(chosen) = method.as_mut().filter(|_| ordered_full) {
-                sorted_inputs::ordered_full(&mut root, &inner.source, &projected, chosen, conditions.len());
-            }
+        if let Some(JoinStrategy::Merge(merge))=strategy {
+            use optimizer::physical_planner::join::MergeKeys;
+            let width=left_nulls.ok_or(Unsupported)?;
+            let mut bind=|var:&query::Var,left:bool|->Result<InputSlot,super::InvalidPlan>{
+                let slot=bindings.expression(&query::Expr::Column(query::ColumnRef::Column(var.clone())))
+                    .ok().and_then(|expr|expr.input_slot()).ok_or(super::InvalidPlan::UnboundColumn)?;
+                if left && slot.0<width {return Ok(slot);}
+                if !left && slot.0>=width{return Ok(InputSlot(slot.0-width));}
+                Err(super::InvalidPlan::UnboundColumn)
+            };
+            let mut chosen=match merge {
+                MergeKeys::Pairs(pairs)=>JoinMethod::Merge{
+                    keys:pairs.iter().map(|(a,b)|Ok((bind(a,true)?,bind(b,false)?)))
+                        .collect::<Result<Vec<_>,super::InvalidPlan>>()?,
+                },
+                MergeKeys::Using{left,right}=>JoinMethod::MergeUsing{
+                    left:left.iter().map(|v|bind(v,true)).collect::<Result<Vec<_>,_>>()?,
+                    right:right.iter().map(|v|bind(v,false)).collect::<Result<Vec<_>,_>>()?,
+                },
+            };
+            if ordered_full {sorted_inputs::ordered_full(&mut root,&inner.source,&projected,&mut chosen,conditions.len());}
+            method=Some(chosen);
         }
         let width = slots[..prefix].iter().map(Vec::len).sum();
         if fixed_group && kind == query::JoinKind::Inner && !joined_input && !lateral && !anti {

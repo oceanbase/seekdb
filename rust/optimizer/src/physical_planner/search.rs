@@ -166,11 +166,11 @@ impl<C: Statistics> Search<'_, C> {
         let candidate=chain.last().copied();
         if matches!(node, Join { .. }) && selected.is_none(){
             let hash=if demand.ranges.is_empty(){join::hash::select(self.catalog,node,demand)?}else{None};
-            let method=match hash {
+            let candidate=candidate.ok_or(Unsupported)?;
+            let method=match hash.or_else(||join::preserve::select(self.catalog,node,demand,candidate)) {
                 Some(strategy)=>Some(strategy),
                 None=>join::equality::select(self.catalog,node,demand)?,
             };
-            let candidate=candidate.ok_or(Unsupported)?;
             selected=Some(Alternatives::rule(Step::join(method.unwrap_or(JoinStrategy::Loop{
                 driver:candidate.driver,inner:candidate.inner,
             }))));

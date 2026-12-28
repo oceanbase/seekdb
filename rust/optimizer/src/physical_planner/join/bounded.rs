@@ -34,6 +34,8 @@ pub enum Rescan {
 }
 
 pub enum JoinStrategy {
+    Merge(super::MergeKeys),
+    ConstantFull(bool),
     Equality(Box<super::equality::Equality>),
     HashOn { build: Side, keys: Vec<(query::Var, query::Var)> },
     Catalog(Box<super::catalog::CatalogJoin>),

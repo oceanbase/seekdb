@@ -23,7 +23,7 @@ mod write;
 pub use expression::{build_default_assignment, build_row_assignment, build_session_expression};
 pub use expression_builder::{build_row_expression, PlanBuildError};
 pub use lower::{
-    full_hash_clause, integer_intervals,
+    integer_intervals,
     ColumnOrigin, ColumnOrigins,
     InvalidPlan, JoinMethods, JoinPartition, OrderedIndex, ParallelScan, PartitionParallelism,
     PlanCatalog, ScanTable, TargetObserver, TargetOrigin,

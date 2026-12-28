@@ -357,27 +357,6 @@ pub(super) fn prepend_constants<T,I>(
     Some(Projection::from_items(items, 0))
 }
 
-/// Hash all keys when a joined prefix probes an unordered preserved
-/// scan. A residual expression requires the regular join recheck path.
-pub(super) fn hash_right_prefix(
-    predicates: &[Predicate],
-    widths: (usize, usize),
-    bindings: &mut super::PhysicalExprBuilder<'_>,
-) -> Option<physical_plan::JoinMethod> {
-    if predicates.is_empty() {
-        return None;
-    }
-    let keys = predicates
-        .iter()
-        .map(|p| subtree_key(std::slice::from_ref(p), widths.0, bindings))
-        .collect::<Option<_>>()?;
-    Some(physical_plan::JoinMethod::HashPairs {
-        keys,
-        build_left: false,
-        widths,
-    })
-}
-
 /// When an inner join cannot match, a single false gate replaces the
 /// whole input. A filter or projection above it cannot introduce a row.
 /// Stop at null extension, anti joins, aggregation and set operations.

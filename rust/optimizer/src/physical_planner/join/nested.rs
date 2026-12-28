@@ -39,6 +39,8 @@ pub struct JoinPlan {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Candidate {
+    pub base: usize,
+    pub split: usize,
     pub probe: Probe,
     pub driver: Side,
     pub inner: Rescan,
@@ -316,6 +318,8 @@ pub(crate) fn chain<C: Statistics>(
             Rescan::Scan
         };
         result.push(Candidate {
+            base,
+            split: width,
             probe: Probe {
                 repeated,
                 restricted_driver,
@@ -330,7 +334,21 @@ pub(crate) fn chain<C: Statistics>(
             driver,
             inner,
         });
-        width += 1;
+        fn ranges(input: &LogicalOperator<'_>) -> usize {
+            match input {
+                LogicalOperator::Join {
+                    left,
+                    kind: JoinKind::Anti,
+                    ..
+                } => ranges(left),
+                LogicalOperator::Join { left, right, .. } => ranges(left) + ranges(right),
+                LogicalOperator::Filter { input, .. } => ranges(input),
+                _ => 1,
+            }
+        }
+        if kind != JoinKind::Anti {
+            width += ranges(right);
+        }
     }
     Ok(result)
 }
