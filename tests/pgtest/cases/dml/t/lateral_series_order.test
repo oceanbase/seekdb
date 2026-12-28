@@ -36,6 +36,11 @@ SELECT s.k, nextval('series_calls') FROM series_keys t, LATERAL (SELECT t.k FROM
 SELECT currval('series_calls') AS calls;
 SET LOCAL enable_material = on;
 
+-- The extra element doubles the row vector capacity beyond work_mem.
+SET LOCAL work_mem = '64kB';
+EXPLAIN (COSTS OFF)
+SELECT s.k, nextval('series_calls') FROM series_keys t, LATERAL (SELECT t.k FROM generate_series(1,1025)) s ORDER BY 1,2;
+
 -- An empty probe must suppress evaluation. An inner column cannot be
 -- discarded, and a failed outer join must still null-extend its output.
 SELECT s.k, 1/(t.k-t.k) FROM series_keys t, LATERAL (SELECT t.k FROM generate_series(2,1)) s ORDER BY 1,2;

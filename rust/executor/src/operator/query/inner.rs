@@ -214,6 +214,7 @@ pub(super) fn materialize<'a, R: StatementReader>(
             while let Some(batch) = input(NonZeroUsize::new(64).unwrap())? {
                 control.check()?;
                 for row in batch {
+                    reservation.reserve_slot(&mut values)?;
                     reservation.grow(row_bytes(&row))?;
                     values.push(row);
                 }

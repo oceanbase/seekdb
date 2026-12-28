@@ -76,7 +76,10 @@ pub(super) fn strategy(
     {
         return Some(Strategy::SortOuter);
     }
-    super::scan_cost::fits_buffer(rows as f32, 8, 1, materialize_budget?)
+    // The materialized row vector starts with four slots and doubles.
+    // Use its capacity so a series just beyond a growth boundary still fits.
+    let capacity = rows.max(4).checked_next_power_of_two()?;
+    super::scan_cost::fits_buffer(capacity as f32, 8, 1, materialize_budget?)
         .then_some(Strategy::ReplaySeries)
 }
 

@@ -97,6 +97,13 @@ Sort (actual rows=18.00 loops=1)
               ->  Function Scan on generate_series (actual rows=3.00 loops=6)
 calls
 30
+QUERY PLAN
+Sort
+  Sort Key: (t.k), nextval('series_calls'::regclass)
+  ->  Result
+        ->  Nested Loop
+              ->  Seq Scan on series_keys t
+              ->  Function Scan on generate_series
 k	?column?
 k	i
 1	1
