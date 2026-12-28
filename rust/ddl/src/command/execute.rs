@@ -149,12 +149,8 @@ impl<'sql> Command<'sql> {
                 index::attach(ddl, parent, child, if_exists, notices)?;
                 "ALTER INDEX"
             }
-            ReindexSchema(schema) => {
-                ddl.reindex_schema(schema)?;
-                "REINDEX"
-            }
-            ReindexRelation { name, table } => {
-                index::reindex(ddl, name, table)?;
+            Reindex(name) => {
+                index::reindex(ddl, name)?;
                 "REINDEX"
             }
             TruncateTable(command) => {

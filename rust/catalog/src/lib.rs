@@ -575,6 +575,8 @@ pub enum Error {
     UnsupportedRoutineSecurity,
     #[error("constraint operation is not supported")]
     UnsupportedConstraint,
+    #[error("REINDEX is not supported for primary key indexes")]
+    ReindexPrimary,
     #[error("cannot truncate a table referenced in a foreign key constraint")]
     TruncateReferenced { referencing: String, referenced: String },
     #[error("sequence must have same owner as table it is linked to")]
@@ -661,9 +663,6 @@ impl Table {
 
     pub fn schema(&self) -> &VersionedColumns {
         &self.schema
-    }
-    pub fn has_clustered_primary(&self) -> bool {
-        self.primary_name.is_some()
     }
 
     pub fn tablets(&self) -> impl Iterator<Item = TabletId> + '_ {

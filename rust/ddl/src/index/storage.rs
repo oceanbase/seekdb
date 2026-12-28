@@ -32,36 +32,6 @@ impl IndexBuild {
 }
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    fn rebuild_table_indexes(&self, catalog: &CatalogEdit<'_>, edit: TableEdit) -> error::Result<()> {
-        if edit.table().has_clustered_primary() {
-            // The primary index is the row store. Rebuild all roots in one pass.
-            return self.rewrite_table(catalog, edit);
-        }
-        let ids: Vec<_> = edit.table().indexes.iter().map(|index| index.oid).collect();
-        if ids.is_empty() {
-            return Ok(());
-        }
-        self.rebuild_secondary_indexes(catalog, edit, &ids, false)
-    }
-
-    pub(crate) fn reindex_table(&self, name: TableName<'_>) -> error::Result<()> {
-        self.execute(|catalog| {
-            for edit in catalog.lock_reindex_table(name)? {
-                self.rebuild_table_indexes(&catalog, edit)?;
-            }
-            Ok(())
-        })
-    }
-
-    pub(crate) fn reindex_schema(&self, schema: &str) -> error::Result<()> {
-        self.execute(|catalog| {
-            for edit in catalog.lock_reindex_schema(schema)? {
-                self.rebuild_table_indexes(&catalog, edit)?;
-            }
-            Ok(())
-        })
-    }
-
     pub(crate) fn rebuild_record_indexes(&self, indexes: catalog::RecordIndexes) -> error::Result<()> {
         if indexes.is_empty() {
             return Ok(());
@@ -107,42 +77,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     pub(crate) fn reindex(&self, name: TableName<'_>) -> error::Result<()> {
         self.execute(|catalog| {
-            for (edit, secondary) in catalog.lock_reindex(name)? {
-                if let Some(id) = secondary {
-                    self.rebuild_secondary_indexes(&catalog, edit, &[id], false)?;
-                } else {
-                    self.reindex_primary(&catalog, edit)?;
-                }
+            for (edit, id) in catalog.lock_reindex(name)? {
+                self.rebuild_secondary_indexes(&catalog, edit, &[id], false)?;
             }
             Ok(())
         })
-    }
-
-    fn reindex_primary(&self, catalog: &CatalogEdit<'_>, mut edit: TableEdit) -> error::Result<()> {
-        let source = edit.table().clone().into_descriptor()?;
-        let new = catalog.new_tablets(1)?[0];
-        let old = edit.replace_primary_root(new)?;
-        let table = edit.table();
-        // A clustered primary key owns the row storage. Secondary
-        // keys refer to unchanged primary values, not row addresses.
-        self.storage.stage_roots(&[new])?;
-        self.stage_layout(new, table.schema())?;
-        let mut base = table.clone();
-        base.indexes.clear();
-        let dest = base.into_descriptor()?;
-        self.apply_rows(crate::rewrite::RowWork {
-            source,
-            target: dest,
-            schema: table.schema().clone(),
-            checks: Vec::new(),
-            transforms: Default::default(),
-            generated: Vec::new(),
-            identities: Vec::new(),
-            action: crate::table::layout::StorageAction::Rewrite,
-            retired: Vec::new(),
-        })?;
-        catalog.stage_table(edit, TableChange::Storage)?;
-        self.retire(&[old])
     }
 
     pub(crate) fn choose_index_name(&self, name: TableName<'_>, fields: &[&str], exclusion: bool) -> error::Result<String> {

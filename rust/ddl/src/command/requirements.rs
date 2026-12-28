@@ -91,7 +91,6 @@ impl<'sql> Command<'sql> {
                 "CREATE INDEX CONCURRENTLY cannot run inside a transaction block"
             }
             Operation::Maintenance(command) if command.vacuum => "VACUUM cannot run inside a transaction block",
-            Operation::ReindexSchema(_) => "REINDEX SCHEMA cannot run inside a transaction block",
             Operation::Database(DatabaseCommand::Create { .. } | DatabaseCommand::Drop { .. }) => "transaction is in progress",
             _ => return Ok(()),
         };

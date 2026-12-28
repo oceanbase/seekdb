@@ -3058,11 +3058,12 @@ peg::parser! {
                     / "(" _ kw("concurrently") (kw("true") / kw("on") / "1" _)? ")" _
                       (kw("index") / kw("table") / kw("schema"))
                 ) relation_name() { Node::new(Kind::UnsupportedConcurrentReindex, vec![]) }
-                / kind:(kw("index") { Kind::ReindexIndex } / kw("table") { Kind::ReindexTable })
-                name:relation_name() {?
-                    Ok(Node::new(kind, vec![Node::relation(name)?]))
+                / kw("index") name:relation_name() {?
+                    Ok(Node::new(Kind::ReindexIndex, vec![Node::relation(name)?]))
                 }
-                / kw("schema") name:ident() { Node::name(name).with_kind(Kind::ReindexSchema) }
+                / (kw("table") relation_name() / kw("schema") ident()) {
+                    Node::new(Kind::UnsupportedReindex, vec![])
+                }
             ) { reindex }
             / kw("truncate") kw("table")?
               targets:(inheritance_target() ++ ("," _))

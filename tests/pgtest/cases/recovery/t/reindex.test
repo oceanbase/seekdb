@@ -3,6 +3,7 @@ CREATE TABLE events(id int PRIMARY KEY, v int);
 CREATE UNIQUE INDEX by_value ON events(v);
 INSERT INTO events VALUES(1,22);
 
+--error 0A000
 REINDEX INDEX events_pkey;
 --kill
 --start

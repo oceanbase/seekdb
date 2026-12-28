@@ -173,65 +173,44 @@ impl CatalogEdit<'_> {
         })
     }
 
-    pub fn lock_reindex_table(&self, name: TableName<'_>) -> Result<Vec<TableEdit>, Error> {
+    pub fn lock_reindex(&self, name: TableName<'_>) -> Result<Vec<(TableEdit, Oid)>, Error> {
+        // Deferred primary keys have independent storage but are still primary indexes.
+        fn require_secondary(index: &IndexEntry) -> Result<(), Error> {
+            if index.indisprimary != 0 {
+                return Err(Error::ReindexPrimary);
+            }
+            Ok(())
+        }
+
+        let (_, index) = self.index_target(name)?;
+        require_secondary(&index)?;
+        let read = self.writer().read;
+        let owner = read.require::<Class>(index.indrelid)?;
         let mode = ObjectLockMode::AccessExclusive;
         let root = self.lock_with_privilege(
-            name, &["r", "p"], mode, sql_types::postgres::acl::Privileges::MAINTAIN,
-        )?;
+            TableName { schema: name.schema, table: &owner.relname },
+            &["r", "p"], mode, sql_types::postgres::acl::Privileges::MAINTAIN,
+        ).map_err(|err| match err {
+            Error::RelationPermission("table", _) => Error::RelationPermission("index", name.table.into()),
+            other => other,
+        })?;
         if root.relkind != "p" {
-            return Ok(vec![self.open_locked(root, name.schema)?]);
+            return Ok(vec![(self.open_locked(root, name.schema)?, index.indexrelid)]);
         }
-        self.lock_hierarchy_with(root, mode, |_| Ok(()))?.into_iter()
-            .filter(|class| class.relkind == "r")
-            .map(|class| {
-                let ns = self.writer().read.require::<Namespace>(class.relnamespace)?;
-                self.open_locked(class, &ns.nspname)
-            }).collect()
-    }
 
-    pub fn lock_reindex_schema(&self, schema: &str) -> Result<Vec<TableEdit>, Error> {
-        let read = self.writer().read;
-        let ns = self.lock_namespace(read, schema, false)?;
-        if !read.role_privilege(self.actor, ns.nspowner, "USAGE")?
-            && !read.role_privilege(self.actor, Role::MAINTAIN, "USAGE")?
-        {
-            return Err(Error::NotOwner("schema", ns.nspname));
-        }
-        // Schema ownership covers non-shared relations, including tables owned by other roles.
-        let mut tables: Vec<_> = read.all::<Class>()?.into_iter()
-            .filter(|c| c.relnamespace == ns.oid && c.relkind == "r" && c.oid >= Oid(FIRST))
-            .collect();
-        tables.sort_by_key(|c| c.oid);
-        tables.into_iter().map(|class| {
-            let locked = self.lock_relation_path(class, ObjectLockMode::AccessExclusive)?;
-            self.open_locked(locked, schema)
-        }).collect()
-    }
-
-    pub fn lock_reindex(&self, name: TableName<'_>) -> Result<Vec<(TableEdit, Option<Oid>)>, Error> {
-        let (index, owner) = self.index_target(name)?;
-        let read = self.writer().read;
-        let edits = self.lock_reindex_table(TableName { schema: name.schema, table: &owner.relname })
-            .map_err(|err| match err {
-                Error::RelationPermission("table", _) => Error::RelationPermission("index", name.table.into()),
-                other => other,
-            })?;
-        let tree = read.resolver().partition_tree(index.oid)?;
+        let tables = self.lock_hierarchy_with(root, mode, |_| Ok(()))?;
         let mut leaves = std::collections::BTreeMap::new();
-        if tree.is_empty() {
-            let index = read.require::<IndexEntry>(index.oid)?;
-            leaves.insert(index.indrelid, index.indexrelid);
-        } else {
-            for (id, _, leaf, _) in tree {
-                if leaf {
-                    let index = read.require::<IndexEntry>(id)?;
-                    leaves.insert(index.indrelid, id);
-                }
+        for (id, _, leaf, _) in read.resolver().partition_tree(index.indexrelid)? {
+            if leaf {
+                let child = read.require::<IndexEntry>(id)?;
+                require_secondary(&child)?;
+                leaves.insert(child.indrelid, id);
             }
         }
-        edits.into_iter().map(|edit| {
-            let id = leaves.remove(&edit.table.oid).ok_or(Error::IndexNotFound)?;
-            Ok((edit, (!read.clustered_index(id)?).then_some(id)))
+        tables.into_iter().filter(|class| class.relkind == "r").map(|class| {
+            let id = leaves.remove(&class.oid).ok_or(Error::IndexNotFound)?;
+            let ns = read.require::<Namespace>(class.relnamespace)?;
+            Ok((self.open_locked(class, &ns.nspname)?, id))
         }).collect()
     }
 
@@ -263,13 +242,13 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
-    pub(super) fn index_target(&self, name: TableName<'_>) -> Result<(Class, Class), Error> {
+    pub(super) fn index_target(&self, name: TableName<'_>) -> Result<(Class, IndexEntry), Error> {
         let r = self.writer().read;
         let class = self.relation_target(r, name)?.ok_or(Error::IndexNotFound)?;
         if !matches!(class.relkind.as_str(), "i" | "I") {
             return Err(Error::WrongObjectType);
         }
         let index = r.require::<IndexEntry>(class.oid)?;
-        Ok((class, r.require::<Class>(index.indrelid)?))
+        Ok((class, index))
     }
 }

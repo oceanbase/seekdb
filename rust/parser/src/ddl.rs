@@ -157,8 +157,8 @@ impl Node {
         ))
     }
 
-    pub fn reindex_relation(&self) -> Option<TableNameSyntax<'_>> {
-        matches!(self.kind, Kind::ReindexIndex | Kind::ReindexTable)
+    pub fn reindex_target(&self) -> Option<TableNameSyntax<'_>> {
+        (self.kind == Kind::ReindexIndex)
             .then(|| TableNameSyntax::from_relation(&self.children[0]))
     }
 

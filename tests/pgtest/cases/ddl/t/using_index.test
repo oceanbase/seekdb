@@ -19,6 +19,9 @@ ALTER TABLE items ADD PRIMARY KEY USING INDEX items_id, ALTER id TYPE bigint;
 COMMIT;
 --eval SELECT relname FROM pg_class WHERE oid=$key AND relfilenode<>$root
 ALTER TABLE items ADD CONSTRAINT nkey UNIQUE USING INDEX items_name;
+--error 0A000
+REINDEX INDEX items_id;
+REINDEX INDEX nkey;
 --error 55000
 ALTER TABLE items ADD UNIQUE USING INDEX items_id;
 --error 2BP01
