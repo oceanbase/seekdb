@@ -1,0 +1,270 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Choose a hash build or a single-pass or buffered loop on a small pair.
+use crate::physical_planner::cost;
+use crate::{access, LogicalOperator, Statistics};
+use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
+
+#[derive(Clone, Copy)]
+pub enum JoinStrategy {
+    Hash { build_left: bool },
+    Loop { reverse: bool, buffer: bool },
+}
+
+fn group_count<C: Statistics>(
+    input: &LogicalOperator<'_>,
+    catalog: &C,
+) -> Result<Option<f32>, C::Error> {
+    let (source, fields) = match input {
+        LogicalOperator::Distinct {
+            input, prefix: 0, ..
+        } => {
+            let LogicalOperator::Project { input, columns, .. } = &**input else {
+                return Ok(None);
+            };
+            (input, columns)
+        }
+        LogicalOperator::Aggregate {
+            input,
+            columns,
+            keys,
+            sets,
+            having,
+        } if keys.len() == 1 && sets.is_empty() && having.is_empty() => (input, columns),
+        _ => return Ok(None),
+    };
+    let (
+        LogicalOperator::Scan {
+            table, lock: None, ..
+        },
+        [field],
+    ) = (&**source, fields.as_slice())
+    else {
+        return Ok(None);
+    };
+    let Expr::Column(ColumnRef::Column(v)) = &field.expression else {
+        return Ok(None);
+    };
+    let Some(id) = v.catalog_id() else {
+        return Ok(None);
+    };
+    catalog.estimated_groups(table, id.0)
+}
+
+fn choose<C: Statistics>(
+    catalog: &C,
+    left: &LogicalOperator<'_>,
+    right: &LogicalOperator<'_>,
+    kind: JoinKind,
+    on: &[Predicate],
+    filters: &[Predicate],
+) -> Result<Option<JoinStrategy>, C::Error> {
+    let LogicalOperator::Scan {
+        table: a,
+        lock: None,
+        ..
+    } = left
+    else {
+        return Ok(None);
+    };
+    let methods = catalog.join_methods();
+    if a.sampling.is_some()
+        || a.index_hints.is_some()
+        || !methods.nested_loop
+        || !methods.hash
+        || !on.iter().all(Predicate::is_immutable)
+        || !matches!(
+            kind,
+            JoinKind::Inner | JoinKind::Left | JoinKind::Right | JoinKind::Full
+        )
+    {
+        return Ok(None);
+    }
+    let Some(l) = catalog
+        .estimated_rows(a)?
+        .filter(|n| cost::cheap_rescan(*n))
+    else {
+        return Ok(None);
+    };
+    if let LogicalOperator::Inline {
+        input,
+        lateral: false,
+        ..
+    } = right
+    {
+        if kind == JoinKind::Inner
+            && filters.is_empty()
+            && l > 1.
+            && matches!(
+                on,
+                [Predicate::Compare {
+                    left: Expr::Column(_),
+                    right: Expr::Column(_),
+                    ..
+                }]
+            )
+            && group_count(input, catalog)?.is_some_and(|n| n <= 1.)
+        {
+            return Ok(Some(JoinStrategy::Loop {
+                reverse: true,
+                buffer: false,
+            }));
+        }
+        return Ok(None);
+    }
+    let Some((_, b)) = crate::logical_plan::logical_scan(right) else {
+        return Ok(None);
+    };
+    let Some(r) = catalog
+        .estimated_rows(b)?
+        .filter(|n| cost::cheap_rescan(*n))
+    else {
+        return Ok(None);
+    };
+    let mut lhs = Vec::new();
+    let mut rhs = Vec::new();
+    for test in on {
+        if let Some((v, id)) = access::join_equality(test, RelationIndex(1)) {
+            if v.column_type.sql_type.builtin() != Some(sql_types::Oid::INT4) {
+                return Ok(None);
+            }
+            let Some(key) = v.catalog_id() else {
+                return Ok(None);
+            };
+            lhs.push(key.0);
+            rhs.push(id);
+        }
+    }
+    if !filters.is_empty() {
+        if r <= 1.
+            && !lhs.is_empty()
+            && matches!(kind, JoinKind::Inner | JoinKind::Left)
+            && filters
+                .iter()
+                .all(|p| p.is_immutable() && super::placement::prefix_filter(p, 1))
+        {
+            return Ok(Some(JoinStrategy::Loop {
+                reverse: false,
+                buffer: false,
+            }));
+        }
+        return Ok(None);
+    }
+    if kind == JoinKind::Inner && (l <= 1. || r <= 1.) {
+        return Ok(Some(JoinStrategy::Loop {
+            reverse: r < l,
+            buffer: false,
+        }));
+    }
+    if lhs.is_empty() {
+        return Ok(
+            (kind == JoinKind::Inner && l > 1. && l >= r).then_some(JoinStrategy::Loop {
+                reverse: false,
+                buffer: true,
+            }),
+        );
+    }
+    // A unique build avoids chains of duplicate matches. Prefer it
+    // when the two build costs are close, otherwise keep the smaller hash.
+    let build_left = match kind {
+        // At equal cost probe the preserved side, avoiding a build-side
+        // match bitmap. Otherwise keep the smaller input in memory.
+        JoinKind::Left => l < r,
+        JoinKind::Right => l <= r,
+        _ if l <= 2. * r && r <= 2. * l => {
+            let unique = |t, cols: &[u64]| -> Result<bool, C::Error> {
+                if let [col] = cols {
+                    catalog.strict_join_key(t, *col)
+                } else {
+                    Ok(catalog.grouping_key(t, cols)?.is_some())
+                }
+            };
+            match (unique(a, &lhs)?, unique(b, &rhs)?) {
+                (true, false) => true,
+                (false, true) => false,
+                _ => l < r,
+            }
+        }
+        _ => l < r,
+    };
+    // With a unique inner key a LEFT join produces exactly one row per
+    // outer row, even when the key is NULL. Compare the two right-build
+    // alternatives only when all ON terms are equality keys. Keep every
+    // predicate at execution time regardless of the estimates.
+    if kind == JoinKind::Left
+        && !build_left
+        && l > 1.0
+        && rhs.len() == on.len()
+        && catalog.strict_join_columns(b, &rhs)?
+    {
+        if let (Some(slots), Some(limit)) = (catalog.scan_width(b), catalog.work_mem_bytes()) {
+            let payload = catalog.estimated_payload(b)?;
+            if cost::fits_buffer(r, payload, slots, limit, catalog.join_buffer_bytes())
+                && cost::prefer_unique_loop(l, r, catalog.estimated_payload(a)?, payload, rhs.len())
+            {
+                return Ok(Some(JoinStrategy::Loop {
+                    reverse: false,
+                    buffer: true,
+                }));
+            }
+        }
+    }
+    Ok(Some(JoinStrategy::Hash { build_left }))
+}
+
+/// Only a complete query block supplies all its restrictions. Prefixes
+/// of a larger join do not inherit the enclosing block's filter.
+pub(crate) fn select<C: Statistics>(
+    catalog: &C,
+    node: &mut LogicalOperator<'_>,
+) -> Result<(), C::Error> {
+    use LogicalOperator::*;
+    let input = match node {
+        Project { input, .. } | Aggregate { input, .. } | Window { input, .. } => input,
+        _ => return Ok(()),
+    };
+    let (join, filters): (_, &[Predicate]) = match input.as_mut() {
+        Filter { input, predicates } => (input.as_mut(), predicates),
+        input => (input, &[]),
+    };
+    let Join {
+        left,
+        right,
+        kind,
+        conditions,
+        on_probes,
+        strategy,
+        ..
+    } = join
+    else {
+        return Ok(());
+    };
+    if !on_probes.is_empty() {
+        return Ok(());
+    }
+    let combined;
+    let (driver, filters) = match left.as_ref() {
+        Filter { input, predicates } if filters.is_empty() => {
+            (input.as_ref(), predicates.as_slice())
+        }
+        Filter { input, predicates } => {
+            combined = [filters, predicates.as_slice()].concat();
+            (input.as_ref(), combined.as_slice())
+        }
+        driver => (driver, filters),
+    };
+    *strategy = choose(catalog, driver, right, *kind, conditions, filters)?;
+    Ok(())
+}

@@ -123,7 +123,7 @@ pub(super) fn request(node: &LogicalOperator<'_>, filters: &[Predicate]) -> Opti
         kind,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = first
     {
         if !leaf(right) {

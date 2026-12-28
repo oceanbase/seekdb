@@ -35,10 +35,9 @@ pub fn optimize<'sql, C: Statistics>(
     optimizer: &Optimizer,
 ) -> Result<LogicalPlan<'sql>, C::Error> {
     optimizer.rewrite(&mut plan, catalog)?;
-    if catalog.join_search().is_some() {
-        plan.root.walk(logical_optimizer::Traversal::BottomUp, &mut |node| {
-            physical_planner::join::reorder(catalog, node)
-        })?;
-    }
+    plan.root.walk(logical_optimizer::Traversal::BottomUp, &mut |node| {
+        physical_planner::join::reorder(catalog, node)?;
+        physical_planner::join::select(catalog, node)
+    })?;
     Ok(plan)
 }

@@ -69,6 +69,7 @@ mod sorted_inputs;
 use query::{RelationRef, FulltextMatch, RelationIndex};
 use catalog_types::name_matches;
 use optimizer::{LogicalOperator, Unsupported};
+use optimizer::physical_planner::join::JoinStrategy;
 use physical_plan::{
     LockPolicy, LockSource, Inner, IndexNestedLoopJoin, IndexProbe, Operator, PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
@@ -453,7 +454,9 @@ fn join_tree<C: PlanCatalog>(
     } else { None };
     if fixed_keys.is_some() { filters.clear(); }
     let mut inputs = Vec::new();
-    while let LogicalOperator::Join { left, right, kind, conditions, on_probes, lock } = node {
+    let mut strategy = None;
+    while let LogicalOperator::Join { left, right, kind, conditions, on_probes, lock, strategy: choice } = node {
+        strategy = choice;
         // A lock must be lifted above the completed join before planning its inputs.
         if lock.is_some() { return Err(Unsupported.into()); }
         inputs.push((*right, kind, conditions, on_probes));
@@ -569,15 +572,15 @@ fn join_tree<C: PlanCatalog>(
         _ => false,
     };
     let bounded = match inputs.as_slice() {
-        [(right, kind, on, probes)] if base == 0 && parents.is_empty() && !first_row
+        [(_, _, _, probes)] if base == 0 && parents.is_empty() && !first_row
             && !grouped && probes.is_empty() && access_path.is_none() && merge_order.is_none()
             && window.is_none() && fixed_keys.is_none() =>
-            bounded_join::choose(catalog, &node, right, *kind, on, filters)?,
+            strategy,
         _ => None,
     };
     let hash_build = match (&node, inputs.as_slice()) {
         _ if bounded.is_some() => match bounded {
-            Some(bounded_join::Path::Hash { build_left }) => Some(build_left),
+            Some(JoinStrategy::Hash { build_left }) => Some(build_left),
             _ => None,
         },
         (LogicalOperator::Scan { table: left, .. },
@@ -1379,7 +1382,7 @@ fn join_tree<C: PlanCatalog>(
         let prefix = slots.len();
         let range_rescan = matches!(inner.source, Inner::Table(_))
             && range_size.zip(catalog.work_mem_bytes()).is_some_and(|((rows, payload), limit)|
-                scan_cost::fits_buffer(rows, payload, inner.slots.len(), limit));
+                optimizer::physical_planner::cost::fits_buffer(rows, payload, inner.slots.len(), limit, catalog.join_buffer_bytes()));
         let cache_small = small && (range_size.is_none() || range_rescan);
         let joined_input = subtree.is_some();
         let mut build_columns = Vec::new();
@@ -1643,7 +1646,7 @@ fn join_tree<C: PlanCatalog>(
         // A false ON clause produces only the null extension. Avoid
         // instantiating a correlated right plan for every outer tuple.
         if empty && matches!(inner.source, Inner::Query(_)) { lateral = false; }
-        let reuse = if let Some(bounded_join::Path::Loop { buffer, .. }) = bounded {
+        let reuse = if let Some(JoinStrategy::Loop { buffer, .. }) = bounded {
             if buffer { physical_plan::InnerReuse::Materialize } else { physical_plan::InnerReuse::Scan }
         } else if let Some(column) = series_key {
             let slot = InputSlot(slots[0].iter().position(|&id| id == column).ok_or(Unsupported)?);
@@ -1789,7 +1792,7 @@ fn join_tree<C: PlanCatalog>(
                 input: Box::new(root), expressions: reduce::null_extend(width, rhs),
             };
         }
-        if matches!(bounded, Some(bounded_join::Path::Loop { reverse: true, .. })) {
+        if matches!(bounded, Some(JoinStrategy::Loop { reverse: true, .. })) {
             root = bounded_join::drive_right(root, slots[0].len(), slots[1].len());
         }
         if reverse_first && slots.len() == 2 {

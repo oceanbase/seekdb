@@ -74,3 +74,18 @@ pub fn prefer_unique_loop(
     const STD_FUZZ_FACTOR: f64 = 1.01;
     nested <= hash * STD_FUZZ_FACTOR
 }
+
+// Keep the planner's work_mem estimate in tuple bytes, as for
+// cost_material in PostgreSQL. Separately check the actual decoded row
+// layout against the executor's share of the statement budget. At run
+// time reservations enforce the latter even with stale statistics.
+pub fn fits_buffer(rows: f32, payload: i64, slots: usize, work_mem: usize, limit: usize) -> bool {
+    use std::mem::size_of;
+    use values::ScalarValue;
+
+    let inline =
+        size_of::<Vec<ScalarValue>>() as f64 + slots as f64 * size_of::<ScalarValue>() as f64;
+    let rows = f64::from(rows);
+    heap_pages(rows, payload) * PAGE <= work_mem as f64
+        && rows * (inline + payload.max(0) as f64) <= limit as f64
+}

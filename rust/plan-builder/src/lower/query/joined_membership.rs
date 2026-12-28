@@ -40,7 +40,7 @@ pub(super) fn prefer_merge<C: PlanCatalog>(
                 kind,
                 conditions,
                 on_probes,
-                lock: None,
+                lock: None, ..
             } if on_probes.is_empty() && matches!(kind, JoinKind::Inner | JoinKind::Left) => {
                 if *kind == JoinKind::Left
                     && matches!(

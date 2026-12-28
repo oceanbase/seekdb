@@ -85,7 +85,7 @@ impl Path {
             kind: JoinKind::Left,
             conditions,
             on_probes,
-            lock: None,
+            lock: None, ..
         } = node
         {
             if !matches!(left.as_ref(), LogicalOperator::Join { .. }) {
@@ -125,7 +125,7 @@ impl Path {
             kind,
             conditions,
             on_probes,
-            lock: None,
+            lock: None, ..
         } = node
         else {
             return None;

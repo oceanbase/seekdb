@@ -35,7 +35,7 @@ pub(super) fn choose(
             kind: query::JoinKind::Inner,
             conditions,
             on_probes,
-            lock: None,
+            lock: None, ..
         } if shape::scan_at(left, 0)
             && shape::scan_at(right, 1)
             && conditions.is_empty()

@@ -22,7 +22,7 @@ pub(super) use fulltext::{fulltext_search, match_predicate};
 use catalog_types::FulltextIndex;
 use physical_plan::IndexSearch;
 use physical_plan::PrimaryKeySelection;
-use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex, Var};
+use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex};
 use values::ScalarValue;
 
 pub(super) enum AccessStrategy<I> {
@@ -62,7 +62,6 @@ pub fn full_hash_clause(conditions: &[Predicate], right_range: usize) -> Option<
 }
 
 pub use optimizer::access::key_comparison;
-pub(super) use optimizer::access::signed_key_pair;
 
 pub(super) use optimizer::access::point_arguments;
 
@@ -125,76 +124,4 @@ pub(super) fn record_keys(
     Some((lhs, rhs))
 }
 
-pub(super) fn join_keys(condition: &Predicate, inner: RelationIndex) -> Option<(Vec<Var>, u64)> {
-    // Every branch must probe the same attribute. Bound the number of ranges
-    // merged per outer row; wider disjunctions keep their normal scan.
-    fn collect(condition: &Predicate, inner: RelationIndex, keys: &mut Vec<Var>) -> Option<u64> {
-        if let Predicate::Logical { operator: query::LogicalOperator::Or, operands } = condition {
-            let mut column = None;
-            for operand in operands {
-                let Expr::Predicate(branch) = operand else { return None };
-                let id = collect(branch, inner, keys)?;
-                if column.replace(id).is_some_and(|prior| prior != id) {
-                    return None;
-                }
-            }
-            return column;
-        }
-        if keys.len() >= 16 {
-            return None;
-        }
-        let (outer, id) = join_equality(condition, inner)?;
-        keys.push(outer);
-        Some(id)
-    }
-    let mut keys = Vec::new();
-    let id = collect(condition, inner, &mut keys)?;
-    Some((keys, id))
-}
-
-pub(super) fn join_equality(condition: &Predicate, inner: RelationIndex) -> Option<(Var, u64)> {
-    equality_keys(condition, inner, false)
-}
-
-// Hash keys are normalized to signed i64 on both sides. An index probe
-// would instead have to check the storage type's bounds before narrowing.
-pub(super) fn hash_equality(condition: &Predicate, inner: RelationIndex) -> Option<(Var, u64)> {
-    equality_keys(condition, inner, true)
-}
-
-fn equality_keys(condition: &Predicate, inner: RelationIndex, widen: bool) -> Option<(Var, u64)> {
-    let Predicate::Compare {
-        operator,
-        left: Expr::Column(ColumnRef::Column(left)),
-        right: Expr::Column(ColumnRef::Column(right)),
-        ..
-    } = condition
-    else {
-        return None;
-    };
-    let (outer_key, inner_key) = if left.relation != inner {
-        (left, right)
-    } else {
-        (right, left)
-    };
-    // PostgreSQL resolves regproc and related identifiers through OID
-    // equality. Their physical key is the same integer. Keep the bound
-    // predicate as a residual check, as for same-type lookups.
-    let oid_key = |var: &Var| {
-        use sql_types::Oid;
-        matches!(var.column_type.sql_type.builtin(),
-            Some(Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR
-                | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY))
-    };
-    if outer_key.relation.0 >= inner.0
-        || inner_key.relation != inner
-        || (outer_key.column_type.sql_type != inner_key.column_type.sql_type
-            && !(widen && signed_key_pair(&outer_key.column_type.sql_type, &inner_key.column_type.sql_type))
-            && !(oid_key(outer_key) && oid_key(inner_key)))
-    {
-        return None;
-    }
-    let inner_column = inner_key.catalog_id()?;
-    // Only the resolved equality operation permits an exact key probe.
-    (key_comparison(*operator) == Some(Comparison::Eq)).then_some((outer_key.clone(), inner_column.0))
-}
+pub(super) use optimizer::access::{hash_equality, join_equality, join_keys};

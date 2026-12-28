@@ -42,7 +42,7 @@ pub(super) fn filtered_count(spec: &ProjectionSpec<'_>, node: &super::LogicalOpe
         kind: query::JoinKind::Inner,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     else {
         return false;

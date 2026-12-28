@@ -15,7 +15,7 @@
 //! Translate the executor's actual tuple layout into the planner's memory budget.
 use catalog_types::{Column, ColumnVisibility};
 use optimizer::physical_planner::cost;
-pub(super) use optimizer::physical_planner::cost::{cheap_rescan, heap_pages, index_pages_cost, prefer_unique_loop};
+pub(super) use optimizer::physical_planner::cost::{cheap_rescan, heap_pages, index_pages_cost};
 
 pub(super) fn prefer_covering(rows: f32, payload: i64, columns: &[Column], keys: &[u64]) -> bool {
     let width = |c: &Column| i64::from(c.column_type.sql_type.oid().len_bytes());
@@ -36,20 +36,4 @@ pub(super) fn prefer_covering(rows: f32, payload: i64, columns: &[Column], keys:
         .map(|c| width(c).max(0))
         .sum();
     cost::prefer_covering(rows, payload.max(fixed), key_bytes)
-}
-
-// Keep the planner's work_mem estimate in tuple bytes, as for
-// cost_material in PostgreSQL. Separately check the actual decoded row
-// layout against the executor's share of the statement budget. At run
-// time reservations enforce the latter even with stale statistics.
-pub(super) fn fits_buffer(rows: f32, payload: i64, slots: usize, work_mem: usize) -> bool {
-    use std::mem::size_of;
-    use values::ScalarValue;
-
-    let inline =
-        size_of::<Vec<ScalarValue>>() as f64 + slots as f64 * size_of::<ScalarValue>() as f64;
-    let limit = physical_plan::InnerReuse::buffer_limit(sql_function::DEFAULT_MEMORY_BUDGET_BYTES);
-    let rows = f64::from(rows);
-    heap_pages(rows, payload) * cost::PAGE <= work_mem as f64
-        && rows * (inline + payload.max(0) as f64) <= limit as f64
 }

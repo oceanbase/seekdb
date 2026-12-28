@@ -51,7 +51,7 @@ pub(super) fn request(node: &LogicalOperator<'_>, spec: &ProjectionSpec<'_>) -> 
         right,
         lock: None,
         conditions,
-        on_probes,
+        on_probes, ..
     } = node
     else {
         return None;
@@ -71,7 +71,7 @@ pub(super) fn request(node: &LogicalOperator<'_>, spec: &ProjectionSpec<'_>) -> 
         right,
         lock: None,
         conditions,
-        on_probes,
+        on_probes, ..
     } = &**left
     else {
         return None;

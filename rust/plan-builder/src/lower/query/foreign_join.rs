@@ -76,7 +76,7 @@ fn inputs<'a, 's>(node: &'a LogicalOperator<'s>, spec: &ProjectionSpec<'_>) -> O
         conditions,
         on_probes,
         kind: JoinKind::Inner,
-        lock: None,
+        lock: None, ..
     } = node
     else {
         return None;
@@ -94,7 +94,7 @@ fn inputs<'a, 's>(node: &'a LogicalOperator<'s>, spec: &ProjectionSpec<'_>) -> O
         conditions,
         on_probes,
         kind: JoinKind::Inner,
-        lock: None,
+        lock: None, ..
     } = &**left
     else {
         return None;

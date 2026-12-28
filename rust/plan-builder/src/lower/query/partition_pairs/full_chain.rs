@@ -28,7 +28,7 @@ pub(in super::super) fn candidate(mut node: &LogicalOperator<'_>) -> bool {
         kind: JoinKind::Full,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     {
         if plain_scan(right).is_none() || !on_probes.is_empty() || conditions.is_empty() {

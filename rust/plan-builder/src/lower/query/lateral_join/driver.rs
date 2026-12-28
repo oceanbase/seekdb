@@ -65,7 +65,7 @@ pub(in super::super) fn request<C: PlanCatalog>(
         kind: query::JoinKind::Inner,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = input.as_ref()
     else {
         return None;

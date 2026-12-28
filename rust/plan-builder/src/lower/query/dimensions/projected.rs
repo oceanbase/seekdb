@@ -36,7 +36,7 @@ pub(super) fn split<'a, 's>(
         kind,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     else {
         return None;

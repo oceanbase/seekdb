@@ -71,7 +71,7 @@ impl Request {
             kind,
             conditions,
             on_probes,
-            lock: None,
+            lock: None, ..
         } = node
         else {
             return None;
@@ -138,7 +138,7 @@ impl Request {
             kind: JoinKind::Inner,
             conditions: prefix,
             on_probes,
-            lock: None,
+            lock: None, ..
         } = left.as_ref()
         else {
             return None;

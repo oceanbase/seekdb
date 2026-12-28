@@ -180,7 +180,7 @@ impl Request {
             kind: JoinKind::Full | JoinKind::Left,
             conditions,
             on_probes,
-            lock: None,
+            lock: None, ..
         } = node
         else {
             return None;

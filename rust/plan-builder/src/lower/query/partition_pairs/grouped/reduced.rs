@@ -27,7 +27,7 @@ pub(in super::super::super) fn candidate(
         kind: JoinKind::Right,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     else {
         return false;

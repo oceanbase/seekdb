@@ -132,7 +132,7 @@ impl Request {
             kind,
             conditions,
             on_probes,
-            lock: None,
+            lock: None, ..
         } = node
         else {
             return None;
@@ -143,7 +143,7 @@ impl Request {
             kind: first,
             conditions: ab,
             on_probes: inner_probes,
-            lock: None,
+            lock: None, ..
         } = left.as_ref()
         else {
             return None;

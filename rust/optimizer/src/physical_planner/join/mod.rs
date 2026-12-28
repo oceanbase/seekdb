@@ -15,6 +15,9 @@
 //! Search flat inner joins using a shared cost model. Score left-deep orders
 //! by estimated intermediate sizes and hash build work. Keep SQL order
 //! among ties. The selected layout is bound only after search completes.
+mod bounded;
+pub use bounded::JoinStrategy;
+pub(crate) use bounded::select;
 mod pair;
 pub mod placement;
 
@@ -170,7 +173,7 @@ pub(crate) fn reorder<C: Statistics>(catalog: &C, node: &mut LogicalOperator<'_>
             kind: JoinKind::Inner,
             lock: None,
             conditions,
-            on_probes,
+            on_probes, ..
         } = node
         {
             if conditions.is_empty() && on_probes.is_empty() {

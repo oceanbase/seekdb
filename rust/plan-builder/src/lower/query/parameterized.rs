@@ -36,7 +36,7 @@ pub(super) fn request(node: &LogicalOperator<'_>, first_row: bool, reverse: bool
         kind: JoinKind::Inner,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     else {
         return None;

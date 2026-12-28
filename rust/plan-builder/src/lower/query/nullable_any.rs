@@ -51,7 +51,7 @@ pub(super) fn request(
         kind: JoinKind::Left,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = outer
     else {
         return None;

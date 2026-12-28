@@ -158,6 +158,7 @@ pub enum LogicalOperator<'sql> {
         test: Box<SubqueryTest>,
     },
     Join {
+        strategy: Option<crate::physical_planner::join::JoinStrategy>,
         lock: Option<(Vec<RelationIndex>, query::QueryLock)>,
         left: Box<Self>,
         right: Box<Self>,

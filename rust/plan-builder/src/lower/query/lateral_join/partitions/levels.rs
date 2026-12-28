@@ -214,7 +214,7 @@ impl Groups {
             conditions,
             kind: JoinKind::Inner,
             on_probes,
-            lock: None,
+            lock: None, ..
         } = input.as_ref()
         else {
             return None;

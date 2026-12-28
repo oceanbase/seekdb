@@ -38,7 +38,7 @@ impl Request {
                 kind: JoinKind::Inner,
                 conditions,
                 on_probes,
-                lock: None,
+                lock: None, ..
             } if conditions.is_empty() && on_probes.is_empty() && plain_scan(right) == Some(2) => {
                 (left.as_ref(), true)
             }
@@ -50,7 +50,7 @@ impl Request {
             kind: JoinKind::Right | JoinKind::Full,
             conditions,
             on_probes,
-            lock: None,
+            lock: None, ..
         } = pair
         else {
             return None;

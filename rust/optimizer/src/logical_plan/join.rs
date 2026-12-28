@@ -36,7 +36,7 @@ impl<'a, 'sql> Spine<'a, 'sql> {
                 kind: JoinKind::Inner,
                 lock: None,
                 conditions,
-                on_probes,
+                on_probes, ..
             } = node
             else {
                 return None;

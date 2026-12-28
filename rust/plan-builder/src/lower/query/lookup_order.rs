@@ -72,7 +72,7 @@ fn proof<'a, 's>(
         kind,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     {
         if !on_probes.is_empty() || joins.len() >= 4 {

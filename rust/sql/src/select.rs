@@ -1010,6 +1010,48 @@ impl<C: ReadCatalog> Statistics for StorageCatalog<'_, '_, C> {
                 && input.final_function == star.final_function,
         )
     }
+    fn join_methods(&self) -> plan_builder::JoinMethods {
+        self.joins
+    }
+    fn strict_join_columns(&self, source: &RelationRef<'_>, columns: &[u64]) -> error::Result<bool> {
+        Ok(self.resolver.strict_join_key(source.id, source.only, columns)?)
+    }
+    fn strict_join_key(&self, source: &RelationRef<'_>, column: u64) -> error::Result<bool> {
+        self.strict_join_columns(source, &[column])
+    }
+    fn grouping_key(&self, source: &RelationRef<'_>, columns: &[u64]) -> error::Result<Option<Vec<u64>>> {
+        Ok(self.resolver.grouping_key(source.id, source.only, columns)?)
+    }
+    fn estimated_payload(&self, source: &RelationRef<'_>) -> error::Result<i64> {
+        Ok(self.resolver.estimated_payload(source.id)?)
+    }
+    fn scan_width(&self, source: &RelationRef<'_>) -> Option<usize> {
+        self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)
+            .map(|table| table.slots.len())
+    }
+    fn estimated_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
+        if let Some(rows) = self.analyzed_rows(source)? {
+            return Ok(Some(rows));
+        }
+        // Without ANALYZE, estimate heap density over ten initial pages.
+        // Leave variable-length layouts to the default join order.
+        let Some(table) = self.tables.iter().find(|t| t.columns.id == source.id) else {
+            return Ok(None);
+        };
+        let mut bytes = 24 + 4; // aligned heap tuple header and item pointer
+        for column in &table.columns.columns {
+            if column.visibility == catalog_types::ColumnVisibility::Hidden { continue; }
+            let width = column.column_type.sql_type.oid().len_bytes();
+            if width <= 0 { return Ok(None); }
+            bytes += i32::from(width);
+        }
+        Ok(Some((10 * ((8192 - 24) / bytes).max(1)) as f32))
+    }
+    fn work_mem_bytes(&self) -> Option<usize> { self.catalog.work_mem_bytes() }
+
+    fn join_buffer_bytes(&self) -> usize {
+        physical_plan::InnerReuse::buffer_limit(sql_function::DEFAULT_MEMORY_BUDGET_BYTES)
+    }
 }
 
 impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
@@ -1165,25 +1207,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(self.resolver.foreign_join(child.id, parent.id, pairs)?)
     }
 
-    fn strict_join_columns(&self, source: &RelationRef<'_>, columns: &[u64]) -> error::Result<bool> {
-        Ok(self.resolver.strict_join_key(source.id, source.only, columns)?)
-    }
-
     fn scan_slot(&self, source: &RelationRef<'_>, column: u64) -> Option<usize> {
         self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)?
             .slots.iter().position(|&id| id == column)
-    }
-
-    fn strict_join_key(&self, source: &RelationRef<'_>, column: u64) -> error::Result<bool> {
-        self.strict_join_columns(source, &[column])
-    }
-
-    fn grouping_key(&self, source: &RelationRef<'_>, columns: &[u64]) -> error::Result<Option<Vec<u64>>> {
-        Ok(self.resolver.grouping_key(source.id, source.only, columns)?)
-    }
-
-    fn estimated_payload(&self, source: &RelationRef<'_>) -> error::Result<i64> {
-        Ok(self.resolver.estimated_payload(source.id)?)
     }
 
     fn estimated_join_keys(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
@@ -1213,30 +1239,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     fn scan_layout(&self, source: &RelationRef<'_>) -> Option<Vec<sql_types::ColumnDesc>> {
         let t = self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)?;
         t.slots.iter().map(|id| Some(t.columns.columns.iter().find(|c| c.id == *id)?.column_type.clone())).collect()
-    }
-
-    fn scan_width(&self, source: &RelationRef<'_>) -> Option<usize> {
-        self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)
-            .map(|table| table.slots.len())
-    }
-
-    fn estimated_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
-        if let Some(rows) = self.analyzed_rows(source)? {
-            return Ok(Some(rows));
-        }
-        // Without ANALYZE, estimate heap density over ten initial pages.
-        // Leave variable-length layouts to the default join order.
-        let Some(table) = self.tables.iter().find(|t| t.columns.id == source.id) else {
-            return Ok(None);
-        };
-        let mut bytes = 24 + 4; // aligned heap tuple header and item pointer
-        for column in &table.columns.columns {
-            if column.visibility == catalog_types::ColumnVisibility::Hidden { continue; }
-            let width = column.column_type.sql_type.oid().len_bytes();
-            if width <= 0 { return Ok(None); }
-            bytes += i32::from(width);
-        }
-        Ok(Some((10 * ((8192 - 24) / bytes).max(1)) as f32))
     }
 
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
@@ -1426,7 +1428,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     fn seqscan_enabled(&self) -> bool { self.catalog.seqscan_enabled() }
 
     fn memoize_enabled(&self) -> bool { self.catalog.memoize_enabled() }
-    fn work_mem_bytes(&self) -> Option<usize> { self.catalog.work_mem_bytes() }
     fn presorted_aggregate_enabled(&self) -> bool {
         self.catalog.presorted_aggregate_enabled()
     }
@@ -1468,10 +1469,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
 
     fn is_working_table(&self, table: &Self::Table) -> bool {
         self.catalog.is_working_table(table)
-    }
-
-    fn join_methods(&self) -> plan_builder::JoinMethods {
-        self.joins
     }
 
     fn take_table(&mut self, source: &RelationRef<'_>, filters: &[query::Predicate]) -> error::Result<ScanTable<C::Table>> {

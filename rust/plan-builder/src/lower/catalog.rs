@@ -16,6 +16,7 @@
 //! to the physical planner. No executor or SQL session dependency.
 
 use super::builder::PlanBuildError;
+pub use optimizer::physical_planner::JoinMethods;
 use optimizer::Unsupported;
 use catalog_types::FulltextIndex;
 use physical_plan::{Inner, Operator};
@@ -60,25 +61,6 @@ pub struct ScanTable<T> {
     pub origin: ColumnOrigin,
     pub ordinary: bool,
     pub fulltext: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct JoinMethods {
-    pub partitionwise: bool,
-    pub nested_loop: bool,
-    pub hash: bool,
-    pub merge: bool,
-}
-
-impl Default for JoinMethods {
-    fn default() -> Self {
-        Self {
-            partitionwise: false,
-            nested_loop: true,
-            hash: true,
-            merge: true,
-        }
-    }
 }
 
 /// Independent cursor bindings for the three sides of a self join
@@ -221,9 +203,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError>> {
     fn is_working_table(&self, _: &Self::Table) -> bool {
         false
     }
-    fn join_methods(&self) -> JoinMethods {
-        JoinMethods::default()
-    }
     fn hashable_record(&self, _: sql_types::Oid) -> Result<bool, Self::Error> {
         Ok(false)
     }
@@ -235,24 +214,8 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError>> {
     ) -> Result<bool, Self::Error> {
         Ok(false)
     }
-    fn strict_join_columns(&self, _: &RelationRef<'_>, _: &[u64]) -> Result<bool, Self::Error> {
-        Ok(false)
-    }
     fn scan_slot(&self, _: &RelationRef<'_>, _: u64) -> Option<usize> {
         None
-    }
-    fn strict_join_key(&self, _: &RelationRef<'_>, _: u64) -> Result<bool, Self::Error> {
-        Ok(false)
-    }
-    fn grouping_key(
-        &self,
-        _: &RelationRef<'_>,
-        _: &[u64],
-    ) -> Result<Option<Vec<u64>>, Self::Error> {
-        Ok(None)
-    }
-    fn estimated_payload(&self, _: &RelationRef<'_>) -> Result<i64, Self::Error> {
-        Ok(0)
     }
     fn estimated_join_keys(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> {
         Ok(None)
@@ -263,12 +226,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError>> {
     /// Input slots before projection, including hidden attributes.
     fn scan_layout(&self, _: &RelationRef<'_>) -> Option<Vec<sql_types::ColumnDesc>> {
         None
-    }
-    fn scan_width(&self, _: &RelationRef<'_>) -> Option<usize> {
-        None
-    }
-    fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> {
-        Ok(None)
     }
     fn product_rows(&self, table: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> {
         self.estimated_rows(table)
@@ -465,9 +422,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError>> {
     }
     fn memoize_enabled(&self) -> bool {
         true
-    }
-    fn work_mem_bytes(&self) -> Option<usize> {
-        None
     }
     fn presorted_aggregate_enabled(&self) -> bool {
         true

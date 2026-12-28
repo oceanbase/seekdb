@@ -148,6 +148,7 @@ pub(super) fn inherited(
         conditions,
         on_probes,
         lock: None,
+        ..
     } = node
     else {
         return None;
@@ -159,6 +160,7 @@ pub(super) fn inherited(
         conditions: first,
         on_probes: lower,
         lock: None,
+        ..
     } = left.as_ref()
     else {
         return None;

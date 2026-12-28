@@ -28,7 +28,7 @@ fn edge<'a, 'sql>(
         right,
         conditions,
         lock: None,
-        on_probes,
+        on_probes, ..
     } = n
     else {
         return None;

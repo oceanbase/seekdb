@@ -51,3 +51,18 @@ impl<'sql> LogicalPlan<'sql> {
         (self.root, self.discarded)
     }
 }
+
+/// An unlocked logical scan without TABLESAMPLE or index hints.
+/// Rules requiring a particular snapshot, partition set or ONLY check those separately.
+pub fn logical_scan<'a, 'sql>(
+    node: &'a LogicalOperator<'sql>,
+) -> Option<(query::RelationIndex, &'a query::RelationRef<'sql>)> {
+    match node {
+        LogicalOperator::Scan {
+            table,
+            relation,
+            lock: None,
+        } if table.sampling.is_none() && table.index_hints.is_none() => Some((*relation, table)),
+        _ => None,
+    }
+}

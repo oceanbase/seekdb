@@ -20,22 +20,8 @@ use physical_plan::{
     Operator as Node, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem as Item,
     ScanAccess,
 };
-use query::{RelationIndex, RelationRef};
 
-/// An unlocked logical scan without TABLESAMPLE or index hints.
-/// Rules requiring a particular snapshot, partition set or ONLY check those separately.
-pub(super) fn logical_scan<'a, 'sql>(
-    node: &'a LogicalOperator<'sql>,
-) -> Option<(RelationIndex, &'a RelationRef<'sql>)> {
-    match node {
-        LogicalOperator::Scan {
-            table,
-            relation,
-            lock: None,
-        } if table.sampling.is_none() && table.index_hints.is_none() => Some((*relation, table)),
-        _ => None,
-    }
-}
+pub(super) use optimizer::logical_plan::logical_scan;
 
 pub(super) fn scan_at(node: &LogicalOperator<'_>, index: usize) -> bool {
     logical_scan(node).is_some_and(|(relation, _)| relation.0 == index)

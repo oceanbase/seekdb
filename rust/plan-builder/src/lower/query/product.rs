@@ -117,7 +117,7 @@ pub(super) fn eligible(mut node: &LogicalOperator<'_>, spec: &ProjectionSpec<'_>
         kind: JoinKind::Inner,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     {
         if !conditions.is_empty() || !on_probes.is_empty() {
@@ -294,7 +294,7 @@ pub(super) fn prefer_left_buffer<C: PlanCatalog>(
         kind: JoinKind::Inner,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     else {
         return Ok(false);

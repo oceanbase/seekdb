@@ -393,7 +393,7 @@ pub(in super::super) fn partition_widths<C: super::super::PlanCatalog>(
         kind: query::JoinKind::Inner,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = &**input
     else {
         return None;

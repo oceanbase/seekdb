@@ -35,7 +35,7 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> 
         kind: JoinKind::Left,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     else {
         return None;
@@ -95,7 +95,7 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> 
         kind: JoinKind::Left,
         on_probes,
         conditions,
-        lock: None,
+        lock: None, ..
     } = &**input
     else {
         return None;
@@ -208,7 +208,7 @@ impl Reverse {
             kind: JoinKind::Left,
             conditions,
             on_probes,
-            lock: None,
+            lock: None, ..
         } = node
         else {
             return None;

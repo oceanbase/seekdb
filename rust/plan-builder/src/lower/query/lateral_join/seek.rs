@@ -38,7 +38,7 @@ fn join<'a, 's>(
         kind: JoinKind::Inner,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = n
     else {
         return None;

@@ -71,9 +71,9 @@ pub(super) fn install_scan<C: PlanCatalog>(
 /// and all additional null tests on B or C hold on unmatched rows.
 pub(super) fn unused_extension(node: &LogicalOperator<'_>, filters: &[Predicate]) -> bool {
     use LogicalOperator::{Join, Scan};
-    let Join { left, right, kind: JoinKind::Left, conditions, on_probes, lock: None } = node
+    let Join { left, right, kind: JoinKind::Left, conditions, on_probes, lock: None, .. } = node
         else { return false };
-    let Join { left:b, right:c, kind:JoinKind::Left, conditions:extra, on_probes:more, lock:None } = &**right
+    let Join { left:b, right:c, kind:JoinKind::Left, conditions:extra, on_probes:more, lock:None, .. } = &**right
         else { return false };
     let (Scan { relation: a, lock: None, .. }, Scan { relation: b, lock: None, .. },
          Scan { relation: c, lock: None, .. }, [on], [extension]) =
@@ -179,7 +179,7 @@ pub(super) fn outer<C: PlanCatalog>(
         kind,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     else {
         return Ok(false);
@@ -509,7 +509,7 @@ pub(super) fn filtered_fanout<C: PlanCatalog>(
             kind: JoinKind::Left,
             conditions,
             on_probes,
-            lock: None,
+            lock: None, ..
         } if on_probes.is_empty()
             && matches!(conditions.as_slice(),[p] if super::product::local_filter(p).is_some()) =>
         {
@@ -543,7 +543,7 @@ pub(super) fn filtered_fanout<C: PlanCatalog>(
         kind: JoinKind::Left,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = &**input
     else {
         return Ok(None);
@@ -659,7 +659,7 @@ pub(super) fn prefer_left_build<C: PlanCatalog>(
                 kind: JoinKind::Inner,
                 conditions: on,
                 on_probes,
-                lock: None,
+                lock: None, ..
             } = source
             {
                 let (
@@ -810,7 +810,7 @@ pub(super) fn discard_unmatched_prefix(node: &mut LogicalOperator<'_>) {
         right,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     else {
         return;
@@ -947,7 +947,7 @@ pub(super) fn impossible_branch(node: &LogicalOperator<'_>) -> bool {
                 kind,
                 conditions,
                 on_probes,
-                lock: None,
+                lock: None, ..
             } if on_probes.is_empty() && conditions.iter().all(Predicate::is_immutable) => {
                 let a = empty(left)?;
                 let b = empty(right)?;

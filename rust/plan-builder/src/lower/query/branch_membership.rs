@@ -60,7 +60,7 @@ fn inspect(node: &LogicalOperator<'_>, fields: &mut Vec<Vec<u64>>) -> Option<()>
             kind: JoinKind::Left,
             conditions,
             on_probes,
-            lock: None,
+            lock: None, ..
         } if on_probes.is_empty() => {
             let [Predicate::Compare {
                 operator,

@@ -25,7 +25,7 @@ fn join_operands<'sql>(
     kind: query::JoinKind, conditions: Vec<Predicate>, lateral: bool,
 ) -> LogicalOperator<'sql> {
     let join = |left, right, conditions| LogicalOperator::Join {
-        lock: None, on_probes: Vec::new(), left: Box::new(left), right: Box::new(right), kind, conditions,
+        strategy: None, lock: None, on_probes: Vec::new(), left: Box::new(left), right: Box::new(right), kind, conditions,
     };
     if !lateral || kind != query::JoinKind::Inner || !conditions.is_empty()
         || !matches!(right, LogicalOperator::Join { .. })
@@ -36,7 +36,7 @@ fn join_operands<'sql>(
     while let Some(next) = pending.pop() {
         match next {
             LogicalOperator::Join {
-                kind: query::JoinKind::Inner, conditions, on_probes, lock: None, left, right,
+                kind: query::JoinKind::Inner, conditions, on_probes, lock: None, left, right, ..
             } if conditions.is_empty() && on_probes.is_empty() => {
                 pending.push(*right);
                 pending.push(*left);
@@ -109,7 +109,7 @@ pub(super) fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalOperator<'s
                         let input = if current == first && plan.is_some() {
                             LogicalOperator::Join {
                                 left: Box::new(plan.take().ok_or(Unsupported)?), right: Box::new(input),
-                                lock: None, on_probes: Vec::new(), kind: JoinKind::Inner, conditions: Vec::new(),
+                                strategy: None, lock: None, on_probes: Vec::new(), kind: JoinKind::Inner, conditions: Vec::new(),
                             }
                         } else { input };
                         ready.push(input);
@@ -148,7 +148,7 @@ pub(super) fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalOperator<'s
             plan = Some(match plan {
                 None => right,
                 Some(left) => LogicalOperator::Join {
-                    lock: None, on_probes: Vec::new(), kind: JoinKind::Inner, conditions: Vec::new(),
+                    strategy: None, lock: None, on_probes: Vec::new(), kind: JoinKind::Inner, conditions: Vec::new(),
                     left: Box::new(left), right: Box::new(right),
                 },
             });

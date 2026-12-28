@@ -37,7 +37,7 @@ pub(in super::super) fn candidate<C: PlanCatalog>(
         kind: JoinKind::Left,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     else {
         return None;
@@ -97,7 +97,7 @@ pub(in super::super) fn candidate<C: PlanCatalog>(
         kind: JoinKind::Inner,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = scan
     else {
         return None;

@@ -18,4 +18,4 @@ pub mod cost;
 pub mod join;
 pub mod scan;
 mod statistics;
-pub use statistics::Statistics;
+pub use statistics::{JoinMethods, Statistics};

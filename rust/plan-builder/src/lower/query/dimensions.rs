@@ -91,7 +91,7 @@ impl Path {
                     conditions,
                     kind: JoinKind::Inner,
                     lock: None,
-                    on_probes,
+                    on_probes, ..
                 } if on_probes.is_empty() && scans.len() < 3 => {
                     tests.extend(conditions);
                     (&**right, Some(&**left))
@@ -403,7 +403,7 @@ pub(super) fn fixed(mut node: &LogicalOperator<'_>, filters: &[Predicate]) -> bo
                 kind: JoinKind::Inner,
                 conditions,
                 on_probes,
-                lock: None,
+                lock: None, ..
             } if conditions.is_empty() && on_probes.is_empty() => (&**right, Some(&**left)),
             LogicalOperator::Scan { .. } => (node, None),
             _ => return false,
@@ -796,7 +796,7 @@ pub(super) fn small_loops<C: PlanCatalog>(
                 kind: JoinKind::Inner,
                 conditions,
                 on_probes,
-                lock: None,
+                lock: None, ..
             } if conditions.is_empty() && on_probes.is_empty() => (&**right, Some(&**left)),
             LogicalOperator::Scan { .. } => (node, None),
             _ => return Ok(None),

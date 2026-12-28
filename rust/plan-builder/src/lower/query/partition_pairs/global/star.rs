@@ -59,7 +59,7 @@ impl Path {
             conditions: first,
             kind: JoinKind::Left,
             on_probes,
-            lock: None,
+            lock: None, ..
         } = left
         else {
             return None;

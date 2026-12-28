@@ -62,7 +62,7 @@ pub(super) fn candidate(
             right,
             lock: None,
             on_probes,
-            conditions,
+            conditions, ..
         } => {
             super::shape::logical_scan(left).is_some()
                 && super::shape::logical_scan(right).is_some()

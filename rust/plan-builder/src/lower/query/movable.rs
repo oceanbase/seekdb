@@ -47,7 +47,7 @@ pub(super) fn request(node: &LogicalOperator<'_>, filters: &[Predicate]) -> Opti
         kind: JoinKind::Left,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     else {
         return None;
@@ -61,7 +61,7 @@ pub(super) fn request(node: &LogicalOperator<'_>, filters: &[Predicate]) -> Opti
         kind: JoinKind::Inner,
         conditions: keys,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = &**right
     else {
         return None;

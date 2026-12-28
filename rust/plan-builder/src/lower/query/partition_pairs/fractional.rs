@@ -38,7 +38,7 @@ impl Request {
             kind,
             conditions,
             on_probes,
-            lock: None,
+            lock: None, ..
         } = node
         else {
             return None;

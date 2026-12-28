@@ -78,7 +78,7 @@ pub(super) fn request<C: PlanCatalog>(
         kind: JoinKind::Inner,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     else {
         return Ok(None);

@@ -49,7 +49,7 @@ pub(in super::super) fn eligible(mut node: &LogicalOperator<'_>) -> bool {
             kind,
             on_probes,
             conditions,
-            lock: None,
+            lock: None, ..
         } = node
         else {
             return false;

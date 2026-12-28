@@ -17,6 +17,25 @@ use super::join;
 use crate::Unsupported;
 use query::RelationRef;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JoinMethods {
+    pub partitionwise: bool,
+    pub nested_loop: bool,
+    pub hash: bool,
+    pub merge: bool,
+}
+
+impl Default for JoinMethods {
+    fn default() -> Self {
+        Self {
+            partitionwise: false,
+            nested_loop: true,
+            hash: true,
+            merge: true,
+        }
+    }
+}
+
 pub trait Statistics {
     type Error: From<Unsupported>;
 
@@ -42,4 +61,33 @@ pub trait Statistics {
     fn estimated_groups(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> {
         Ok(None)
     }
+    fn join_methods(&self) -> JoinMethods {
+        JoinMethods::default()
+    }
+    fn strict_join_columns(&self, _: &RelationRef<'_>, _: &[u64]) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+    fn strict_join_key(&self, _: &RelationRef<'_>, _: u64) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+    fn grouping_key(
+        &self,
+        _: &RelationRef<'_>,
+        _: &[u64],
+    ) -> Result<Option<Vec<u64>>, Self::Error> {
+        Ok(None)
+    }
+    fn estimated_payload(&self, _: &RelationRef<'_>) -> Result<i64, Self::Error> {
+        Ok(0)
+    }
+    fn scan_width(&self, _: &RelationRef<'_>) -> Option<usize> {
+        None
+    }
+    fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> {
+        Ok(None)
+    }
+    fn work_mem_bytes(&self) -> Option<usize> {
+        None
+    }
+    fn join_buffer_bytes(&self) -> usize;
 }

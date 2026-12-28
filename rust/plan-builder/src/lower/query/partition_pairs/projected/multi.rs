@@ -73,7 +73,7 @@ impl Request {
             kind: JoinKind::Full,
             conditions,
             on_probes,
-            lock: None,
+            lock: None, ..
         } = node
         else {
             return None;

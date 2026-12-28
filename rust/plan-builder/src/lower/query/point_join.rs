@@ -98,7 +98,7 @@ impl<'a, 'sql> Proof<'a, 'sql> {
                 kind: JoinKind::Left,
                 conditions,
                 on_probes,
-                lock: None,
+                lock: None, ..
             } if on_probes.is_empty() => {
                 self.visit(left)?;
                 let next = self.scans.len();
@@ -192,7 +192,7 @@ impl Chain {
             kind: JoinKind::Full,
             conditions,
             on_probes,
-            lock: None,
+            lock: None, ..
         } = node
         else {
             return None;
@@ -557,7 +557,7 @@ pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>)
         kind: JoinKind::Inner,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = n
     {
         let LogicalOperator::Scan {
@@ -744,7 +744,7 @@ fn driver_key(spec: &ProjectionSpec<'_>, mut node: &LogicalOperator<'_>) -> Opti
         kind: JoinKind::Left,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     {
         if !on_probes.is_empty() || !matches!(**right, LogicalOperator::Scan { lock: None, .. }) {
@@ -804,7 +804,7 @@ fn filtered_key(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> bool {
         kind: JoinKind::Left,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     else {
         return false;
@@ -852,7 +852,7 @@ fn nested_key(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Option<A
         kind: JoinKind::Left,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     else {
         return None;
@@ -863,7 +863,7 @@ fn nested_key(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Option<A
         kind: JoinKind::Left,
         conditions: child,
         on_probes: probes,
-        lock: None,
+        lock: None, ..
     } = &**right
     else {
         return None;
@@ -1025,7 +1025,7 @@ fn key_product(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Option<
         conditions,
         kind: JoinKind::Inner,
         lock: None,
-        on_probes,
+        on_probes, ..
     } = node
     else {
         return None;
@@ -1036,7 +1036,7 @@ fn key_product(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Option<
         conditions: cross,
         kind: JoinKind::Inner,
         lock: None,
-        on_probes: extra,
+        on_probes: extra, ..
     } = &**left
     else {
         return None;
@@ -1132,7 +1132,7 @@ fn projected_key(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Optio
         conditions,
         kind: JoinKind::Left,
         lock: None,
-        on_probes,
+        on_probes, ..
     } = node
     else {
         return None;
@@ -1237,7 +1237,7 @@ fn composite_driver(spec: &ProjectionSpec<'_>, mut node: &LogicalOperator<'_>) -
         kind: JoinKind::Left,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     {
         let (relation, _) = shape::logical_scan(right)?;

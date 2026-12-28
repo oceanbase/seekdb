@@ -42,7 +42,7 @@ pub(in super::super) fn candidate(node: &LogicalOperator<'_>, spec: &ProjectionS
             kind: JoinKind::Inner,
             lock: None,
             conditions,
-            on_probes,
+            on_probes, ..
         } = current
         else {
             return false;

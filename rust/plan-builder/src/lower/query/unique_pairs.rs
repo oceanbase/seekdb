@@ -41,7 +41,7 @@ pub(super) fn candidate<C: PlanCatalog>(
         kind: query::JoinKind::Inner,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = outer
     else {
         return Ok(false);

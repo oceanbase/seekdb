@@ -121,7 +121,7 @@ pub(in super::super) fn choose<C: PlanCatalog>(
         kind: query::JoinKind::Inner,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = outer
     else {
         return Ok(None);

@@ -24,7 +24,7 @@ pub(in super::super) fn request(node: &LogicalOperator<'_>) -> Option<Predicate>
         kind: JoinKind::Right,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     else {
         return None;
@@ -72,7 +72,7 @@ pub(in super::super) fn request(node: &LogicalOperator<'_>) -> Option<Predicate>
         kind: JoinKind::Inner | JoinKind::Left,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = spine
     {
         if !on_probes.is_empty()

@@ -38,7 +38,7 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> 
         right,
         conditions,
         on_probes,
-        lock: None,
+        lock: None, ..
     } = node
     else {
         return None;
