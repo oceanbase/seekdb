@@ -377,10 +377,10 @@ fn instantiate_node<R: StatementReader>(
     memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
-    // Only a cardinality-preserving projection may forward the tuple
-    // bound. In particular, filters and grouping need the entire input.
+    // No arm of an ordered merge can contribute more than the requested
+    // number of rows. Filters and grouping still need the entire input.
     let control = match node {
-        Operator::Projection { .. } | Operator::Sort { .. } => control,
+        Operator::Projection { .. } | Operator::MergeAppend { .. } | Operator::Sort { .. } => control,
         Operator::Limit { count, offset, .. } =>
             control.with_sort_bound(count.checked_add(*offset).and_then(|n| n.try_into().ok())),
         _ => control.with_sort_bound(None),
@@ -1355,7 +1355,9 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::operator::MemoryLimit>>(
                 let layout = crate::operator::groups::comparison_layout(input_layout, keys, eval)?;
                 let mut sort = Sort::new(keys, &layout, &check, memory)?.with_prefix(*presorted)?;
                 sort.window_order = *window_order;
-                if *presorted == 0 && !*window_order {
+                // Every prefix group can discard rows beyond the enclosing
+                // LIMIT + OFFSET. Window peers and WITH TIES need the full group.
+                if !*window_order {
                     sort.bound = control.sort_bound.filter(|&n| n > 0);
                 }
                 run(&mut |max| sort.next_batch(child, max))?;

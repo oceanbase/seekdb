@@ -1296,6 +1296,19 @@ impl ReadCatalog for &Access<'_> {
         tuple::extremum_leaves(self, table, column)
     }
 
+    fn ordered_partitions(&self, table: &BindingId, keys: &[u64], required: &[u64])
+        -> error::Result<Vec<(BindingId, optimizer::physical_planner::OrderedIndex<Oid>)>> {
+        if table.is_virtual() { return Ok(Vec::new()); }
+        let mut paths = Vec::new();
+        for (leaf, _) in self.leaf_scans(table)? {
+            let Some(index) = tuple::ordered_index(self, &leaf, keys, required, tuple::IndexUse::Leaf)?
+                else { return Ok(Vec::new()) };
+            if index.positions.first() != Some(&0) { return Ok(Vec::new()); }
+            paths.push((leaf, index));
+        }
+        Ok(paths)
+    }
+
     fn ordered_leaves(&self, table: &BindingId, key: &query::Expr)
         -> error::Result<Vec<(BindingId, Option<Oid>)>> {
         tuple::ordered_leaves(self, table, key)

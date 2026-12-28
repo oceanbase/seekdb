@@ -66,13 +66,21 @@ pub(in crate::physical_planner::query) fn rewrite<C: PlanCatalog>(
     node: &mut Node<C::Table, C::Index>,
     catalog: &C,
 ) -> Result<(), C::Error> {
+    rewrite_input(node, catalog, false)
+}
+
+fn rewrite_input<C: PlanCatalog>(
+    node: &mut Node<C::Table, C::Index>,
+    catalog: &C,
+    bounded: bool,
+) -> Result<(), C::Error> {
     match node {
-        Node::Projection { input, .. }
-        | Node::ProjectSet { input, .. }
+        Node::Limit { input, .. } => rewrite_input(input, catalog, true)?,
+        Node::Projection { input, .. } => rewrite_input(input, catalog, bounded)?,
+        Node::ProjectSet { input, .. }
         | Node::Sort { input, .. }
         | Node::Aggregate { input, .. }
-        | Node::Filter { input, .. }
-        | Node::Limit { input, .. } => rewrite(input, catalog)?,
+        | Node::Filter { input, .. } => rewrite(input, catalog)?,
         _ => return Ok(()),
     }
     // A sorted group emits rows in key order. A prefix projection can
@@ -80,13 +88,18 @@ pub(in crate::physical_planner::query) fn rewrite<C: PlanCatalog>(
     if let Node::Sort {
         input,
         keys,
-        presorted: 0,
+        presorted,
         window_order: false,
         ..
     } = node
     {
-        if grouped_in_order(input, keys) {
+        let prefix = grouped_prefix(input, keys);
+        if prefix == keys.len() {
             *node = *std::mem::replace(input, Box::new(Node::OneRow));
+        } else if bounded && catalog.incremental_sort_enabled() {
+            // Check after parallel planning. A hash finalization would
+            // have destroyed the order of the worker-local aggregates.
+            *presorted = (*presorted).max(prefix);
         }
         return Ok(());
     }
@@ -303,14 +316,14 @@ pub(in crate::physical_planner::query) fn rewrite<C: PlanCatalog>(
     Ok(())
 }
 
-fn grouped_in_order<T, I>(mut node: &Node<T, I>, order: &[physical_plan::SortKey]) -> bool {
+fn grouped_prefix<T, I>(mut node: &Node<T, I>, order: &[physical_plan::SortKey]) -> usize {
     while let Node::Projection {
         input,
         expressions: Projection::Prefix(width),
     } = node
     {
         if order.iter().any(|key| key.slot.0 >= *width) {
-            return false;
+            return 0;
         }
         node = input;
     }
@@ -322,12 +335,13 @@ fn grouped_in_order<T, I>(mut node: &Node<T, I>, order: &[physical_plan::SortKey
         ..
     } = node
     else {
-        return false;
+        return 0;
     };
-    sets.is_empty() && order.len() <= keys.len() && order.iter().zip(keys).all(|(output, input)| {
+    if !sets.is_empty() { return 0; }
+    order.iter().zip(keys).take_while(|(output, input)| {
         matches!(expressions.get(output.slot.0), Some(Agg::GroupKey(slot)) if *slot == input.slot)
             && input.comparison == output.comparison
             && input.descending == output.descending
             && input.nulls_first == output.nulls_first
-    })
+    }).count()
 }

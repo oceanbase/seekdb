@@ -264,28 +264,36 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         Ok(())
     }
 
-    fn retain(&mut self, rows: &mut Vec<SortRow>, mut row: SortRow) -> Result<(), E> {
-        let capacity = rows.capacity();
-        let target = if rows.len() == capacity {
-            capacity.saturating_mul(2).max(4)
+    fn can_merge_runs(&self) -> bool {
+        self.signed && !self.layout.is_empty() && !self.window_order && self.spill_budget.is_some()
+    }
+
+    fn extra_slots(len: usize, capacity: usize) -> usize {
+        if len == capacity {
+            capacity.max(4)
         } else {
-            capacity
-        };
-        let added_slots = (target - capacity).saturating_mul(size_of::<SortRow>());
+            0
+        }
+    }
+
+    fn retain(&mut self, rows: &mut Vec<SortRow>, mut row: SortRow, heap: bool) -> Result<(), E> {
+        let capacity = rows.capacity();
+        let extra = Self::extra_slots(rows.len(), rows.capacity());
+        let target = capacity.saturating_add(extra);
+        let added_slots = extra.saturating_mul(size_of::<SortRow>());
         if let Some(spill) = &mut self.spill {
             row.spill(spill, &self.keys)?;
         }
         let additional = added_slots.saturating_add(row.retained_bytes());
-        // A full stable sort can merge complete integer rows. Prefix boundaries,
-        // window peer permutations and top-N heaps have separate ordering rules.
-        let can_flush = self.signed && !self.layout.is_empty() && self.prefix == 0 && !self.window_order
-            && self.bound.is_none() && self.spill_budget.is_some() && !rows.is_empty();
+        // Runs never cross a prefix boundary. Window peer permutations
+        // and top-N heaps have separate ordering rules.
+        let can_flush = !heap && self.can_merge_runs() && !rows.is_empty();
         let start_spill = self.spill.is_none() && self.memory.exceeds_sort_target(additional)
             && (can_flush || row.can_spill(&self.keys));
         if start_spill || self.memory.grow(additional).is_err() {
             if can_flush {
                 self.flush_run(rows)?;
-                return self.retain(rows, row);
+                return self.retain(rows, row, false);
             }
             let budget = self
                 .spill_budget
@@ -323,16 +331,22 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
 
     // Keep a max heap of the best N rows. Input ordinals break ties in
     // exactly the same way as the unbounded sort across batch boundaries.
-    fn retain_best(&mut self, rows: &mut Vec<SortRow>, row: SortRow, n: usize) -> Result<(), E> {
+    fn retain_best(&mut self, rows: &mut Vec<SortRow>, row: SortRow, n: usize, heap: &mut bool) -> Result<(), E> {
         let mut greater = |a: &SortRow,b: &SortRow| -> Result<bool,E> {
             (self.check)()?;
             Ok(compare(a,b,&self.keys)?.then_with(|| a.ordinal.cmp(&b.ordinal)).is_gt())
         };
-        if !self.stats.bounded {
+        if !*heap {
+            // Once N rows fit, switch to the heap before growing either
+            // the vector or its payloads would force an external merge.
+            let additional = Self::extra_slots(rows.len(), rows.capacity()).saturating_mul(size_of::<SortRow>())
+                .saturating_add(row.retained_bytes());
             if rows.len() < n || (rows.len() < n.saturating_mul(2)
-                && !self.memory.exceeds_sort_target(row.retained_bytes())) {
-                return self.retain(rows,row);
+                && !self.memory.exceeds_sort_target(additional)
+                && additional <= self.memory.remaining_bytes()) {
+                return self.retain(rows, row, false);
             }
+            *heap = true;
             self.stats.bounded = true;
             for root in (0..rows.len()/2).rev() {
                 sift(rows,root,&mut greater)?;
@@ -346,7 +360,7 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         if !greater(&rows[0], &row)? {return Ok(());}
         self.memory.release(rows[0].retained_bytes());
         rows.swap_remove(0);
-        self.retain(rows,row)?;
+        self.retain(rows, row, true)?;
         rows.swap(0,n-1);
         sift(rows,0,&mut |a,b| -> Result<bool,E> {
             (self.check)()?;
@@ -364,7 +378,7 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             let mut rows = Vec::new();
             if let Some(first) = self.pending.take() {
                 self.memory.release(first.retained_bytes());
-                self.retain(&mut rows, first)?;
+                self.retain(&mut rows, first, false)?;
             }
             // Batch small window groups as in PG incremental sort. Sort
             // on all keys when a batch spans multiple prefixes: sorting
@@ -372,6 +386,9 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             // Non-window scans stay demand driven for an enclosing LIMIT.
             let minimum = if self.window_order { 32 } else { 1 };
             let demand = if self.prefix == 0 { max_rows } else { NonZeroUsize::MIN };
+            // The instrumentation covers the whole sort, but each prefix
+            // starts a new collection and builds its own heap.
+            let mut heap = false;
             let mut ordinal = rows.len();
             'group: while let Some(batch) = input(demand)? {
                 if batch.len() > demand.get() { return Err(Error::InvalidRow.into()); }
@@ -386,23 +403,31 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                         && compare(&rows[minimum - 1], &next, &self.keys[..self.prefix])? != Ordering::Equal
                     {
                         next.ordinal = 0;
-                        self.memory.grow(next.retained_bytes())?;
+                        // Finish this group's runs before reserving its lookahead.
+                        if self.runs.is_some() || self.memory.grow(next.retained_bytes()).is_err() {
+                            if !self.can_merge_runs() { return Err(MemoryLimit.into()); }
+                            self.flush_run(&mut rows)?;
+                            self.memory.grow(next.retained_bytes())?;
+                        }
                         self.pending = Some(next);
                         break 'group;
                     }
-                    if let Some(n) = self.bound {
-                        self.retain_best(&mut rows, next, n)?;
+                    // A large LIMIT + OFFSET may exceed memory before we have
+                    // N candidates. Finish that group by merging all its runs.
+                    if let Some(n) = self.bound.filter(|_| self.runs.is_none()) {
+                        self.retain_best(&mut rows, next, n, &mut heap)?;
                     } else {
-                        self.retain(&mut rows, next)?;
+                        self.retain(&mut rows, next, false)?;
                     }
                 }
             }
             self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
             self.stats.spilled |= self.spill.is_some();
             if self.runs.is_some() {
-                self.flush_run(&mut rows)?;
+                if !rows.is_empty() { self.flush_run(&mut rows)?; }
+                let available = self.stats.bytes.saturating_sub(self.memory.bytes());
                 self.runs.as_mut().ok_or(Error::InvalidProgram)?.prepare(
-                    self.layout.len(), self.stats.bytes, &mut self.memory, &self.keys, self.check,
+                    self.layout.len(), available, &mut self.memory, &self.keys, self.check,
                 )?;
                 self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
             } else if self.window_order || self.keys.iter().any(|k| k.declaration.record_fields().is_some()) {
@@ -424,7 +449,8 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             }
             if runs.is_empty() {
                 self.runs = None;
-                self.memory.resize(0)?;
+                self.memory.resize(self.pending.as_ref().map_or(0, SortRow::retained_bytes))?;
+                self.loaded = self.pending.is_none();
             }
             return Ok((!out.is_empty()).then_some(out));
         }

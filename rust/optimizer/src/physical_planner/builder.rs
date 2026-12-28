@@ -19,7 +19,7 @@ mod grouped_window;
 pub use expression::PhysicalExprBuilder;
 pub use expression::PlanBuildError;
 mod set;
-pub(super) use set::{set_groups, project_set_output, finish_set, build_set_values};
+pub(super) use set::{set_groups, set_order, project_set_output, finish_set, build_set_values};
 
 use physical_plan::{
     AggregateExpr, FulltextSearch, Operator, PhysicalPlan, Projection, SortKey as PhysicalSortKey, PrimaryScan,
@@ -79,6 +79,7 @@ pub(super) struct ProjectionSpec<'sql> {
     /// Positions in the grouping prefix supplied in order by the input.
     pub input_order: Vec<usize>,
     pub window_presorted: bool,
+    pub incremental_sort: bool,
     pub target_observer: Option<super::TargetObserver>,
     pub presort_aggregates: bool,
     pub lock: Option<(Vec<LockInput>, physical_plan::LockPolicy)>,
@@ -89,6 +90,7 @@ impl<'sql> ProjectionSpec<'sql> {
     // grouping keys. Those probes must still see each individual input row.
     pub(super) fn resolve_aggregates<C: super::PlanCatalog>(&mut self, catalog: &C) -> Result<(), C::Error> {
         self.presort_aggregates = catalog.presorted_aggregate_enabled();
+        self.incremental_sort = catalog.incremental_sort_enabled();
         if self.group_sets.len() > 1 && catalog.hash_aggregation_enabled() && self.can_hash_group_inputs() {
             self.grouping_set_work_mem = catalog.work_mem_bytes();
         }
@@ -491,8 +493,28 @@ fn remove_dependent_keys(aggregates: &mut [AggregateExpr], keys: &mut Vec<Physic
 
 fn matching_order(available: &[PhysicalSortKey], requested: &[PhysicalSortKey]) -> usize {
     available.iter().zip(requested).take_while(|(a, b)|
-        a.slot == b.slot && a.descending == b.descending && a.nulls_first == b.nulls_first
+        a.slot == b.slot && a.comparison == b.comparison && a.descending == b.descending && a.nulls_first == b.nulls_first
     ).count()
+}
+
+// A merge emits matching pairs in outer key order. NULL extension can put
+// unmatched rows out of order, and text merge uses a byte comparison that
+// need not agree with the requested collation. Require direct integer slots.
+fn merge_prefix<T, I>(
+    input: &Operator<T, I>,
+    slots: &[Arc<physical_expr::PhysicalExpr>],
+    requested: &[PhysicalSortKey],
+) -> usize {
+    use physical_plan::{JoinMethod, JoinOutput};
+    let Operator::Join { method: JoinMethod::Merge { keys }, condition, .. } = input else { return 0 };
+    if condition.left_nulls.is_some() || !matches!(condition.output, JoinOutput::Matches) {
+        return 0;
+    }
+    requested.iter().zip(keys).take_while(|(key, (outer, _))| {
+        !key.descending && !key.nulls_first && key.comparison == Default::default()
+            && slots.get(key.slot.0).is_some_and(|expr| expr.input_slot() == Some(*outer)
+                && expr.result_type().is_signed_integer())
+    }).count()
 }
 
 // Window specifications with a common prefix must see the same peer order.
@@ -1469,7 +1491,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
     let group_presorted = group_order.iter().zip(path).take_while(|(key, expr)| {
         !key.descending && !key.nulls_first && key.comparison == Default::default()
             && slot_expressions.get(key.slot.0).is_some_and(|e| e == expr)
-    }).count();
+    }).count().max(merge_prefix(&input, &slots, &group_order));
     let mut root = input;
     if !filter.is_empty() {
         root = Operator::Filter { input: Box::new(root), predicates: physical_expr::ExpressionGroup::predicates(filter)};
@@ -1580,7 +1602,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         group_keys = order;
                         // Parallel collection planning may replace this sorted
                         // group by an unordered hash finalization. Keep the
-                        // required order until grouped_in_order can check the
+                        // required order until grouped_prefix can check the
                         // final physical path.
                         if !aggregates.iter().any(|a| matches!(a, AggregateExpr::ArrayAgg { .. }
                             | AggregateExpr::StringAgg { .. } | AggregateExpr::User { .. })) {
@@ -1591,7 +1613,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
             if !hashed && sets.is_empty() && !group_order.is_empty() && !ordered_groups {
                 root = Operator::Sort {
-                    presorted, window_order: false,
+                    presorted: if query.incremental_sort { presorted } else { 0 }, window_order: false,
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
                     keys: group_order,
@@ -1633,6 +1655,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             let presorted = matching_order(&sorted_by, &keys);
             if presorted < keys.len() {
                 sorted_by.clone_from(&keys);
+                let presorted = if query.incremental_sort { presorted } else { 0 };
                 root = Operator::Sort { presorted, window_order: true, input: Box::new(root), input_layout: input_layout.clone(), keys };
             }
             if !expressions.is_empty() {
@@ -1715,6 +1738,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             } else { Vec::new() };
             if presorted < keys.len() && (!hash || !query.order.is_empty()) {
                 let keys = order.into_iter().map(|i| keys[i]).collect();
+                let presorted = if query.incremental_sort { presorted } else { 0 };
                 root = Operator::Sort { presorted, window_order, input: Box::new(root), input_layout: input_layout.clone(), keys };
             }
             if let Some(keys) = distinct_keys.filter(|_| !hash) {

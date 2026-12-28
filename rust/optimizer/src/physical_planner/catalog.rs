@@ -486,6 +486,16 @@ pub trait PlanCatalog {
     ) -> Result<Vec<ExtremumPath<Self::Table, Self::Index>>, Self::Error> {
         Ok(Vec::new())
     }
+    /// All selected partitions must have an index path. An empty result
+    /// leaves the parent scan intact, including its pruning decisions.
+    fn ordered_partitions(
+        &self,
+        _table: &Self::Table,
+        _keys: &[u64],
+        _required: &[u64],
+    ) -> Result<Vec<(Self::Table, OrderedIndex<Self::Index>)>, Self::Error> {
+        Ok(Vec::new())
+    }
     fn ordered_leaves(
         &self,
         _table: &Self::Table,

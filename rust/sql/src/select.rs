@@ -186,6 +186,8 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Vec<(Self::Table, f32)>> { Ok(Vec::new()) }
     fn extremum_leaves(&self, _table: &Self::Table, _column: u64)
         -> error::Result<Vec<optimizer::physical_planner::ExtremumPath<Self::Table, Self::Index>>> { Ok(Vec::new()) }
+    fn ordered_partitions(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
+        -> error::Result<Vec<(Self::Table, optimizer::physical_planner::OrderedIndex<Self::Index>)>> { Ok(Vec::new()) }
     fn ordered_leaves(&self, _table: &Self::Table, _key: &query::Expr)
         -> error::Result<Vec<(Self::Table, Option<Self::Index>)>> { Ok(Vec::new()) }
     fn parameter_index(&self, _table: &Self::Table, _key: &query::Expr)
@@ -1420,6 +1422,17 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
             }
         }
         Ok(leaves)
+    }
+
+    fn ordered_partitions(&self, table: &Self::Table, keys: &[u64], required: &[u64])
+        -> error::Result<Vec<(Self::Table, optimizer::physical_planner::OrderedIndex<Self::Index>)>> {
+        let paths = self.catalog.ordered_partitions(table, keys, required)?;
+        if let Some(observer) = &self.origins_observer {
+            for (leaf, _) in &paths {
+                observer.partition(table, leaf);
+            }
+        }
+        Ok(paths)
     }
 
     fn ordered_leaves(&self, table: &Self::Table, key: &query::Expr)

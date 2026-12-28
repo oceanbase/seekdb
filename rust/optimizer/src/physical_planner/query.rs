@@ -2356,29 +2356,32 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
             let offset = limit.offset.map(lower_bound).transpose()?;
             let mut target = &mut plan.plan.root;
             let ties = if let Some(order) = order {
-                // Keep hidden ORDER BY columns until the peer group ends.
-                if matches!(target, Operator::Projection { expressions: physical_plan::Projection::Prefix(_), .. })
-                {
-                    let Operator::Projection { input, .. } = target else { unreachable!() };
-                    target = input;
-                }
-                let ordered = match &*target {
-                    Operator::LockRows { input, .. } => &**input,
-                    Operator::ProjectSet { input, .. } | Operator::Projection { input, .. }
-                        if matches!(**input, Operator::Sort { .. }) => &**input,
-                    node => node,
-                };
-                if let Operator::Sort { keys, input_layout, .. } = ordered {
-                    Some((input_layout.clone(), keys.get(..order.len()).ok_or(Unsupported)?.to_vec()))
-                } else {
-                    let keys = order.iter().map(|key| {
-                        let slot = crate::key_output(&plan.output_columns, &key.expression).ok_or(Unsupported)?;
-                        Ok::<_, Unsupported>(physical_plan::SortKey {
-                            comparison: sql_types::query::SortComparison::Default,
-                            slot: InputSlot(slot), descending: key.descending, nulls_first: key.nulls_first,
-                        })
-                    }).collect::<Result<_, _>>()?;
+                // Page compares its own input rows. A projection or ProjectSet
+                // can reorder slots even when it preserves a subquery's order.
+                let projected = order.iter().map(|key| {
+                    let slot = crate::key_output(&plan.output_columns, &key.expression)?;
+                    Some(physical_plan::SortKey {
+                        comparison: key.comparison, slot: InputSlot(slot),
+                        descending: key.descending, nulls_first: key.nulls_first,
+                    })
+                }).collect::<Option<Vec<_>>>();
+                if let Some(keys) = projected {
                     Some((std::sync::Arc::new(plan.plan.output.clone()), keys))
+                } else {
+                    // Keep hidden ORDER BY columns until the peer group ends.
+                    // The outer sort still owns the extended row layout.
+                    if matches!(target, Operator::Projection { expressions: physical_plan::Projection::Prefix(_), .. }) {
+                        let Operator::Projection { input, .. } = target else { unreachable!() };
+                        target = input;
+                    }
+                    let ordered = match &*target {
+                        Operator::LockRows { input, .. } => &**input,
+                        Operator::ProjectSet { input, .. } | Operator::Projection { input, .. }
+                            if matches!(**input, Operator::Sort { .. }) => &**input,
+                        node => node,
+                    };
+                    let Operator::Sort { keys, input_layout, .. } = ordered else { return Err(Unsupported.into()) };
+                    Some((input_layout.clone(), keys.get(..order.len()).ok_or(Unsupported)?.to_vec()))
                 }
             } else { None };
             let input = Box::new(std::mem::replace(target, Operator::OneRow));
@@ -2587,6 +2590,9 @@ fn build_source<'sql, C: PlanCatalog>(
             let mut result = builder::project_query(spec, bindings, root, limit)?;
             if let Some(gather) = gather {
                 gather.apply(&mut result.plan.root);
+            } else if !parallel && table.index_hints.is_none() && table.sampling.is_none()
+                && table.snapshot.is_none() && !catalog.seqscan_enabled() && catalog.index_scans_enabled() {
+                ordered_union::partitions(&mut result.plan.root, catalog)?;
             }
             Ok((result, ColumnOrigins::SingleTable(input.origin)))
         }
@@ -2599,7 +2605,7 @@ fn build_source<'sql, C: PlanCatalog>(
             ColumnOrigins::Relations(vec![]),
         )),
         LogicalPlan::Inline { .. } => {
-            ordered_subquery(&mut node, &mut spec);
+            ordered_subquery(&mut node, &mut spec, limit, catalog)?;
             let monotone = window::monotonicity(&node, catalog)?;
             let order = ordered_union::request(&spec, &node);
             let mut parameters = Default::default();
@@ -3714,6 +3720,17 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
             let merge_union = !output.is_empty() && operator == SetOperator::Union && !hashable && spec.order.is_empty()
                 && live == 2 && branches.iter().filter(|(_, state)| *state != Pruned).all(|(branch, _)| matches!(branch,
                     LogicalPlan::Project { input, .. } if matches!(**input, LogicalPlan::Scan { .. })));
+            let union_order = if !convert && !values && live > 1 && !spec.order.is_empty()
+                && matches!(operator, SetOperator::Union | SetOperator::UnionAll) && catalog.index_scans_enabled()
+                && spec.order.iter().all(|key| key.comparison == Default::default())
+                && branches.iter().all(|(branch, state)| *state == Read && matches!(branch,
+                    LogicalPlan::Project { columns, input, .. } if matches!(&**input,
+                        LogicalPlan::Scan { table, lock: None, .. } if table.index_hints.is_none()
+                            && table.sampling.is_none() && table.snapshot.is_none())
+                        && columns.len() == output.len() && columns.iter().all(|item| matches!(item.expression, query::Expr::Column(_)))))
+            {
+                builder::set_order(&spec, output.len())?
+            } else { Vec::new() };
             let sorted = merge_union || (live == 2 && !output.is_empty() && !hashable && !matches!(operator, SetOperator::Union | SetOperator::UnionAll));
             let keys = || (0..output.len()).map(|i| physical_plan::SortKey {
                 comparison: sql_types::query::SortComparison::Default,
@@ -3723,7 +3740,16 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
                 // Request a compatible index order on plain projections.
                 // A branch with its own ORDER BY or LIMIT is sorted only
                 // after its own semantics have been applied.
-                let requested = if sorted {
+                let requested = if !union_order.is_empty() {
+                    let LogicalPlan::Project { columns, .. } = &branch else { unreachable!() };
+                    Some(union_order.iter().map(|key| {
+                        let column = columns.get(key.slot.0).ok_or(Unsupported)?;
+                        Ok::<_, Unsupported>(query::SortKey {
+                            comparison: key.comparison, expression: column.expression.clone(),
+                            descending: key.descending, nulls_first: key.nulls_first,
+                        })
+                    }).collect::<Result<Vec<_>, _>>()?)
+                } else if sorted {
                     match &branch {
                         LogicalPlan::Project { columns, input, .. } if matches!(**input, LogicalPlan::Scan { .. } | LogicalPlan::Filter { .. })
                             && columns.iter().all(|c| matches!(c.expression, query::Expr::Column(_))) =>
@@ -3783,6 +3809,7 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
             let input = match operator {
                 _ if live == 0 => Operator::Values { rows: Vec::new() },
                 _ if live == 1 => children.pop().ok_or(Unsupported)?,
+                _ if !union_order.is_empty() => ordered_union::combine(children, &union_order, &output),
                 SetOperator::Union if merge_union => Operator::MergeAppend {
                     children: Box::new(children.try_into().map_err(|_| Unsupported)?),
                     input_layout: std::sync::Arc::new(sql_types::RowLayout::new(output.clone())), keys: keys(),
@@ -3803,16 +3830,24 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
     }
 }
 
-/// Map a subquery's leading order to DISTINCT ON positions. A tie breaker
-/// cannot be moved in front of any remaining group key.
-fn ordered_subquery(node: &mut LogicalPlan<'_>, spec: &mut ProjectionSpec<'_>) {
+/// A plain ORDER BY can reuse only a consecutive leading sequence. DISTINCT
+/// ON also allows permutations within its group keys, before any tie breaker.
+fn ordered_subquery<C: PlanCatalog>(
+    node: &mut LogicalPlan<'_>, spec: &mut ProjectionSpec<'_>, limit: crate::RowLimit, catalog: &C,
+) -> Result<(), C::Error> {
     use query::{ColumnRef, Expr};
     grouping::derived_path(node, spec);
-    if spec.distinct_on == 0 || !spec.filter.is_empty() || !spec.group_keys.is_empty()
-        || !spec.group_sets.is_empty() || !spec.having.is_empty() { return; }
-    let LogicalPlan::Inline { input, lateral: false, .. } = node else { return };
-    let LogicalPlan::Order { input, keys } = input.as_mut() else { return };
-    let LogicalPlan::Project { columns, final_outputs, .. } = input.as_mut() else { return };
+    if spec.order.is_empty() || !spec.group_keys.is_empty() || !spec.group_sets.is_empty()
+        || !spec.having.is_empty() || spec.distinct && (spec.distinct_on == 0 || !spec.filter.is_empty())
+        || spec.projection.iter().any(|item| item.expression.contains_aggregate() || item.expression.contains_window())
+    { return Ok(()); }
+    let LogicalPlan::Inline { input, lateral: false, .. } = node else { return Ok(()) };
+    let source = match input.as_mut() {
+        LogicalPlan::Limit { input, .. } | LogicalPlan::Page { input, .. } if !spec.distinct => input.as_mut(),
+        input => input,
+    };
+    let LogicalPlan::Order { input, keys } = source else { return Ok(()) };
+    let LogicalPlan::Project { columns, final_outputs, input: child, .. } = input.as_mut() else { return Ok(()) };
     let slot = |expr: &Expr| {
         let Expr::Column(ColumnRef::Column(var)) = expr else { return None };
         match var.identity {
@@ -3820,18 +3855,47 @@ fn ordered_subquery(node: &mut LogicalPlan<'_>, spec: &mut ProjectionSpec<'_>) {
             _ => usize::try_from(var.catalog_id()?.0).ok()?.checked_sub(1),
         }
     };
+    if !spec.distinct {
+        for (position, (outer, inner)) in spec.order.iter().zip(keys.iter()).enumerate() {
+            let Some(index) = crate::key_output(columns, &inner.expression) else { break };
+            let projected = match &outer.expression {
+                Expr::OutputRef { index, .. } => spec.projection.get(index.0).and_then(|t| slot(&t.expression)),
+                expr => slot(expr),
+            };
+            if projected != Some(index) || outer.comparison != inner.comparison
+                || outer.descending != inner.descending || outer.nulls_first != inner.nulls_first
+            { break; }
+            spec.input_order.push(position);
+        }
+        // WITH TIES can need a hidden key until the last peer. Keep the
+        // original sort layout when the output alone cannot describe it.
+        if spec.input_order.len() == spec.order.len() {
+            if spec.order.iter().any(|key| crate::key_output(&spec.projection, &key.expression).is_none()) {
+                spec.input_order.clear();
+            }
+        } else if !spec.incremental_sort {
+            spec.input_order.clear();
+        } else if spec.input_order.len() == 1 && catalog.sort_enabled() && spec.filter.is_empty() {
+            if let Some(key) = crate::key_output(columns, &keys[0].expression) {
+                if !scan_cost::prefer_incremental_sort(child, &columns[key].expression, limit, catalog)? {
+                    spec.input_order.clear();
+                }
+            }
+        }
+        return Ok(());
+    }
     let Some(projected) = spec.projection.iter().map(|item| slot(&item.expression))
-        .collect::<Option<Vec<_>>>() else { return };
+        .collect::<Option<Vec<_>>>() else { return Ok(()) };
     let Some(order) = spec.order.iter().map(|key| match &key.expression {
         Expr::OutputRef { index, .. } => projected.get(index.0).copied(),
         expr => slot(expr),
-    }).collect::<Option<Vec<_>>>() else { return };
+    }).collect::<Option<Vec<_>>>() else { return Ok(()) };
     let Some(inner) = keys.iter().map(|key| crate::key_output(columns, &key.expression))
-        .collect::<Option<Vec<_>>>() else { return };
+        .collect::<Option<Vec<_>>>() else { return Ok(()) };
     for (key, &slot) in keys.iter().zip(&inner) {
         let Some(i) = order[..spec.distinct_on].iter().position(|&n| n == slot) else { break };
         let outer = &spec.order[i];
-        if outer.descending != key.descending || outer.nulls_first != key.nulls_first
+        if outer.comparison != key.comparison || outer.descending != key.descending || outer.nulls_first != key.nulls_first
             || spec.input_order.contains(&i) { break; }
         spec.input_order.push(i);
     }
@@ -3843,6 +3907,7 @@ fn ordered_subquery(node: &mut LogicalPlan<'_>, spec: &mut ProjectionSpec<'_>) {
             final_outputs.retain(|&i| i <= last);
         }
     }
+    Ok(())
 }
 
 fn scan<C: PlanCatalog>(
@@ -3986,15 +4051,20 @@ fn scan<C: PlanCatalog>(
         } else {
             spec.projection.iter().map(|item| column(&item.expression)).collect::<Option<Vec<_>>>()
         };
-        let keys = spec.order.iter().map(|key| {
+        let keys = spec.order.iter().map_while(|key| {
             if key.comparison != sql_types::query::SortComparison::Default
                 || key.descending || key.nulls_first { return None; }
             match &key.expression {
                 Expr::OutputRef { index, .. } => column(&spec.projection.get(index.0)?.expression),
                 expr => column(expr),
             }
-        }).collect::<Option<Vec<_>>>();
-        if let (Some(keys), Some(projected)) = (keys, projected) {
+        }).collect::<Vec<_>>();
+        let suffix = &spec.order[keys.len()..];
+        let sortable = suffix.is_empty() || (spec.incremental_sort && !spec.distinct && !window
+            && suffix.iter().all(|key| matches!(key.expression, Expr::OutputRef { .. } | Expr::Column(_))));
+        if let Some(mut projected) = projected.filter(|_| sortable && !keys.is_empty()) {
+            // A partial index must still supply any hidden ORDER BY suffix.
+            projected.extend(spec.order.iter().filter_map(|key| column(&key.expression)));
             if let Some(path) = catalog.distinct_index(&input.handle, &keys, &projected)?
                 .filter(|path| spec.distinct || path.positions.iter().copied().eq(0..path.positions.len()))
             {
@@ -4019,7 +4089,7 @@ fn scan<C: PlanCatalog>(
     {
         use query::{ColumnRef, Expr};
         let order = spec.order.iter().map(|key| {
-            if key.descending || key.nulls_first { return None; }
+            if key.descending || key.nulls_first || key.comparison != Default::default() { return None; }
             let expression = match &key.expression {
                 Expr::OutputRef { index, .. } => &spec.projection.get(index.0)?.expression,
                 expr => expr,

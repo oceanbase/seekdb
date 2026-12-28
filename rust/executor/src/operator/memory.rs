@@ -104,6 +104,10 @@ impl Reservation {
         self.budget.sort_target.is_some_and(|limit| self.bytes.saturating_add(additional) > limit)
     }
 
+    pub(super) fn remaining_bytes(&self) -> usize {
+        self.budget.limit.saturating_sub(self.budget.used.load(Ordering::Relaxed))
+    }
+
     pub(super) fn exceeds_hash_target(&self, additional: usize) -> bool {
         self.budget.hash_target.is_some_and(|limit| self.bytes.saturating_add(additional) > limit)
     }
