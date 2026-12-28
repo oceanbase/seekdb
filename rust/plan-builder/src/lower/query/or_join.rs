@@ -14,7 +14,7 @@
 
 use super::{
     ColumnOrigin, LogicalOperator, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported,
-    access, input,
+    input,
 };
 use optimizer::physical_planner::join::projection::Disjunction;
 use physical_expr::InputSlot;
@@ -24,7 +24,7 @@ use physical_plan::{
     TupleSearch,
 };
 use query::{
-    ColumnRef, Comparison, Expr, JoinKind, LogicalOperator as Op, Predicate, RelationIndex,
+    ColumnRef, Comparison, Expr, LogicalOperator as Op, Predicate, RelationIndex,
 };
 use sql_types::{RowLayout, SqlType};
 use std::collections::BTreeMap;
@@ -136,52 +136,4 @@ pub(super) fn build<C: PlanCatalog>(
     }
     spec.filter.clear();
     Ok((root, slots, origins))
-}
-pub(super) fn alternatives<C: PlanCatalog>(
-    catalog: &C,
-    inner: &mut super::Input<C::Table, C::Index>,
-    slots: &[u64],
-    kind: JoinKind,
-    on: &mut Vec<Predicate>,
-    filters: &mut Vec<Predicate>,
-) -> Result<bool, C::Error> {
-    let Inner::Table(table) = &inner.source else {
-        return Ok(false);
-    };
-    let predicate = match (kind, on.as_slice(), filters.as_slice()) {
-        (JoinKind::Inner, [], [p]) | (JoinKind::Inner | JoinKind::Left, [p], []) => p,
-        _ => return Ok(false),
-    };
-    let Some((vars, key)) = access::join_keys(predicate, RelationIndex(1)) else {
-        return Ok(false);
-    };
-    let Some(inputs) = vars
-        .iter()
-        .map(|v| {
-            if v.relation.0 != 0 || !v.column_type.sql_type.is_signed_integer() {
-                return None;
-            }
-            let id = v.catalog_id()?.0;
-            slots.iter().position(|&k| k == id).map(InputSlot)
-        })
-        .collect::<Option<Vec<_>>>()
-        .filter(|v| v.len() > 1)
-    else {
-        return Ok(false);
-    };
-    let Some(path) = catalog
-        .strict_point_index(table, key)?
-        .filter(|p| !p.fetch_heap && p.positions == [0])
-    else {
-        return Ok(false);
-    };
-    let search = physical_plan::IndexSearch::OuterAny(inputs);
-    if !super::coalesced::indexed::<C>(inner, path.storage, search)? {
-        return Ok(false);
-    }
-    // All disjuncts are strict equalities on the same leading key.
-    // An unmatched preserved row is emitted by the loop after the last range.
-    on.clear();
-    filters.clear();
-    Ok(true)
 }

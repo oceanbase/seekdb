@@ -43,7 +43,7 @@ pub(crate) enum Step {
 
 impl Step {
     pub(crate) fn join(method:JoinStrategy)->Self {
-        Self::Join(join::JoinPlan{method,probe:join::Probe::default(),projected:None,sequence:None})
+        Self::Join(join::JoinPlan{method,probe:join::Probe::default(),projected:None,sequence:None,lookups:None})
     }
 }
 
@@ -207,6 +207,11 @@ impl<C: Statistics> Search<'_, C> {
                 join::sequence::select(self.catalog,node,demand)?.map(Box::new),
             _=>None,
         };
+        let lookups=match candidate{
+            Some(info)=>join::point::lookup::select(self.catalog,node,demand,info,
+                projected.as_ref().and_then(|plan|plan.point.as_ref()),sequence.as_deref())?,
+            None=>None,
+        };
         if let Some(probe)=&mut candidate{
             probe.probe.unmatched=join::preserve::unmatched(self.catalog,node,demand,*probe)?;
         }
@@ -239,7 +244,12 @@ impl<C: Statistics> Search<'_, C> {
             }))));
         }
         if matches!(node, Scan { .. }) && selected.is_none() {
-            let access = ScanStrategy::primary(values::PrimaryKeySelection::Full);
+            let mut access = ScanStrategy::primary(values::PrimaryKeySelection::Full);
+            if demand.correlated{
+                if let Some(index)=scan::lateral::lateral_key(self.catalog,node,demand.filters)?{
+                    access.access=scan::AccessMethod::Outer(index);
+                }
+            }
             selected = Some(Alternatives::rule(Step::Scan(Box::new(access))));
         }
         let mut inputs = Inputs::None;
@@ -263,6 +273,9 @@ impl<C: Statistics> Search<'_, C> {
                     branch,
                     None,
                     Demand {
+                        // UNION and other set arms see the same enclosing
+                        // bindings as their LATERAL parent.
+                        correlated: demand.correlated,
                         set_member: set.full_input,
                         startup: set.startup,
                         ..Default::default()
@@ -414,6 +427,7 @@ impl<C: Statistics> Search<'_, C> {
             if let Step::Join(plan)=&mut strategy {
                 plan.projected=projected.clone();
                 plan.sequence=sequence.clone();
+                plan.lookups=lookups.clone();
                 plan.probe=candidate.ok_or(Unsupported)?.probe;
             }
             if let Step::Join(join::JoinPlan{method:JoinStrategy::Loop {

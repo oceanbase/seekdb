@@ -33,7 +33,6 @@ mod reduce;
 pub use reduce::contradiction;
 mod retained_group;
 mod merge_prefix;
-mod scan_cost;
 mod ordered_union;
 mod record_join;
 mod coalesced;
@@ -385,10 +384,14 @@ fn join_tree<C: PlanCatalog>(
         preceding, mut output_columns, first_row, grouped,
     } = request;
     let base = preceding.len();
-    let point = match &mut node {
-        LogicalOperator::Join { strategy: Some(plan), .. } => plan.projected.take().and_then(|plan|plan.point),
-        _ => None,
+    use optimizer::physical_planner::join::point::lookup::Inner as Lookup;
+    let (point,mut lookups)=match &mut node{
+        LogicalOperator::Join{strategy:Some(plan),..}=>(plan.projected.take().and_then(|plan|plan.point),plan.lookups.take()),
+        _=>(None,None),
     };
+    let single_driver=lookups.as_ref().is_some_and(|plan|plan.unique_driver);
+    let mut driver_lookup=lookups.as_mut().and_then(|plan|plan.driver.take());
+    let inner_lookup=lookups.and_then(|plan|plan.inner);
     let access_path = point.as_ref();
     use optimizer::physical_planner::join::sequence::Sequence;
     let sequence=match &mut node{
@@ -467,7 +470,6 @@ fn join_tree<C: PlanCatalog>(
     let ordered_extension=policy.ordered_extension;
     let prefer_merge=policy.prefer_merge;
     let input_count = inputs.len();
-    let chain=tail.is_some();
     let split = policy.split;
     use optimizer::physical_planner::join::Cache;
     let (series_key, cache_key, sample_cache, filtered_projection) = match policy.cache {
@@ -487,19 +489,7 @@ fn join_tree<C: PlanCatalog>(
         _ => None,
     };
     let repeated=policy.repeated;
-    // A fixed strict unique key drives at most one pass over the
-    // product. Buffering the grouped input cannot avoid any rescans.
-    let single_driver = match (&node, access_path, filters.as_slice()) {
-        (LogicalOperator::Scan { table, .. }, Some(point_join::Access::KeyProduct),
-            [query::Predicate::Compare { left: query::Expr::Column(query::ColumnRef::Column(v)), .. }]) =>
-            match v.catalog_id() {
-                Some(id) => catalog.strict_join_key(table, id.0)?,
-                None => false,
-            },
-        _ => false,
-    };
     let single_group_driver = policy.single_group_driver;
-    let composite = matches!(access_path, Some(point_join::Access::Composite(_)));
     let restricted_driver=policy.restricted_driver;
     let mut slots = vec![Vec::new(); base];
     // A LATERAL first operand binds the preceding row supplied by the
@@ -557,9 +547,6 @@ fn join_tree<C: PlanCatalog>(
     };
     let projected_key = matches!(access_path, Some(point_join::Access::ProjectedKey));
     let fixed_group = matches!(access_path, Some(point_join::Access::FixedGroup));
-    let key_product = matches!(access_path, Some(point_join::Access::KeyProduct));
-    let point_access = matches!(access_path, Some(point_join::Access::Lookup | point_join::Access::KeyProduct))
-        && catalog.index_scans_enabled() && catalog.join_methods().nested_loop;
     let covered_driver = match access_path {
         Some(point_join::Access::Cover(index)) => point_join::cover_driver(catalog, &mut root, *index)?,
         _ => false,
@@ -589,10 +576,10 @@ fn join_tree<C: PlanCatalog>(
         let prefix = access::JoinPrefix { width: slots.len(), kind, nullable: nullable_prefix };
         let early = prefix.take_filters(filters, trailing_product, restricted_driver);
         if !early.is_empty() {
-            if key_product && point_access && slots.len() == 1 {
-                point_join::seek_covered(catalog, &mut root, &early)?;
-            } else if (composite || point_access || fixed_group && catalog.index_scans_enabled() || derived.is_some() || movable.is_some() || inherited.is_some() || chain) && slots.len() == 1 {
-                point_join::seek(catalog, &mut root, &early, inherited.is_some() || chain)?;
+            if slots.len()==1{
+                if let Some(driver)=driver_lookup.take(){
+                    point_join::seek(catalog,&mut root,driver)?;
+                }
             }
             let mut bindings = PhysicalExprBuilder::join(slots.iter().map(Vec::as_slice).collect());
             let predicates = early.iter().map(|p| bindings.predicate(p)).collect::<Result<_, _>>()?;
@@ -625,15 +612,8 @@ fn join_tree<C: PlanCatalog>(
             return Err(Unsupported.into());
         }
         let right_rows=policy.right_rows;
-        let buffer_scan = binary && !first_row && parents.is_empty()
-            && kind == query::JoinKind::Inner && !lateral && on_probes.is_empty()
-            && matches!(&root, Operator::Projection { input, .. }
-                if matches!(input.as_ref(), Operator::IndexNestedLoopJoin(_)))
-            && match &right {
-                LogicalOperator::Scan { table, lock: None, .. } if table.sampling.is_none() =>
-                    catalog.estimated_rows(table)?.is_some_and(scan_cost::cheap_rescan),
-                _ => false,
-            };
+        let buffer_scan=policy.buffer_scan && !lateral
+            && matches!(&root,Operator::Projection{input,..} if matches!(input.as_ref(),Operator::IndexNestedLoopJoin(_)));
         // A simple immutable projection can share the same scan buffer
         // as a base table. Keep volatile and parameterized inputs local.
         let projected_scan = matches!(&right, LogicalOperator::Inline {input,lateral:false,..}
@@ -791,17 +771,22 @@ fn join_tree<C: PlanCatalog>(
             origins.push(inner.origin);
             return Ok((root, slots, origins));
         }
-        if composite && !lateral && subtree.is_none() && on_probes.is_empty()
-            && point_join::composite(catalog, &mut inner, &slots[0], relation, &conditions)?
-        {
-            conditions.clear();
-            lateral = true;
-        }
-        if binary && matches!(access_path, Some(point_join::Access::KeyAlternatives))
-            && !lateral && parents.is_empty() && on_probes.is_empty() && subtree.is_none()
-            && catalog.index_scans_enabled() && catalog.join_methods().nested_loop && !small
-        {
-            lateral = or_join::alternatives(catalog, &mut inner, &slots[0], kind, &mut conditions, filters)?;
+        if !lateral && subtree.is_none() && on_probes.is_empty() {
+            let multiple = match &inner_lookup {
+                Some(Lookup::Tuples(lookups))=>lookups.get(slots.len()-1).ok_or(Unsupported)?
+                    .as_ref().map(|(index,columns)|(*index,columns,true)),
+                Some(Lookup::Any(index,columns))=>Some((*index,columns,false)),
+                _=>None,
+            };
+            if let Some((index,columns,tuple))=multiple{
+                if point_join::multiple(catalog,&mut inner,&slots[0],index,columns,tuple)?{
+                    conditions.clear();
+                    // A disjunction covers the entire filter. A composite
+                    // probe only covers the ON clause of the current join.
+                    if !tuple {filters.clear();}
+                    lateral=true;
+                }
+            }
         }
         let scan_bitmap = binary && !catalog.seqscan_enabled() && parents.is_empty() && !lateral
             && subtree.is_none() && kind == query::JoinKind::Left && catalog.join_methods().nested_loop;
@@ -1008,9 +993,9 @@ fn join_tree<C: PlanCatalog>(
                 method = Some(JoinMethod::NestedLoop { probe: None });
             }
         }
-        if (point_access || projected_key && catalog.index_scans_enabled()) && slots.len() == input_count {
+        if let Some(Lookup::Cover(index))=inner_lookup.as_ref().filter(|_|slots.len()==input_count){
             if let Some((_, slot)) = &index_probe {
-                if point_join::probe(catalog, &mut inner, *slot, &conditions, relation)? {
+                if point_join::probe(catalog, &mut inner, *slot, *index)? {
                     index_probe = None;
                     method = Some(JoinMethod::NestedLoop { probe: None });
                     lateral = true;
@@ -1380,10 +1365,8 @@ fn join_tree<C: PlanCatalog>(
         if let Some(request) = derived.filter(|_| binary) {
             derived_probe::apply(request,catalog, &mut root, &slots[0])?;
         }
-        if let Some(point_join::Access::NestedKey { column, value }) =
-            access_path.filter(|_| binary && parents.is_empty() && catalog.index_scans_enabled())
-        {
-            point_join::restrict_nested(catalog, &mut root, *column, *value)?;
+        if let Some(Lookup::Nested(index,value))=&inner_lookup{
+            point_join::restrict_nested(catalog, &mut root, *index, *value)?;
         }
         if let Some(path) = reverse.filter(|_| binary && early.len() == 1) {
             derived_probe::apply_reverse(path,catalog, &mut root, &slots, std::mem::take(&mut projected), filters)?;
@@ -1876,11 +1859,12 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
             // The child receives the completed FROM prefix, just like a scalar
             // subquery. Bind it before evaluating local filters and aggregates.
             let mut parameters = Default::default();
-            let count_only = shape::logical_scan(&node).is_some()
-                && catalog.index_scans_enabled() && spec.order.is_empty() && spec.filter.is_empty()
-                && spec.group_keys.is_empty() && spec.group_sets.is_empty() && spec.having.is_empty()
-                && spec.projection.iter().all(|t| matches!(t.expression, query::Expr::OuterColumn { .. }));
-            let key = parameterized::lateral_key(catalog, &node, &spec.filter)?;
+            use optimizer::physical_planner::scan::AccessMethod;
+            let (key,count_only)=match parameterized::lateral(&node){
+                Some(AccessMethod::Outer(index))=>(Some(*index),None),
+                Some(AccessMethod::Multiplicity(index))=>(None,Some(*index)),
+                _=>(None,None),
+            };
             let (mut source, slots, origins) = if let Some(keys) = lateral_membership::right_keys(&node, &spec, catalog) {
                 lateral_membership::build_right(node,keys,parents,&mut spec.filter,catalog,&mut parameters)?
             } else {
@@ -1891,20 +1875,17 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
             }
             // A lateral projection of only outer values needs the multiplicity
             // of the inner relation, including NULLs and duplicate keys.
-            if count_only {
-                if let Operator::Scan { table, access } = &mut source {
-                    if let Some(index) = catalog.covering_index(table, &[], &[])? {
-                        *access = ScanAccess::Secondary {
-                            index: index.storage,
-                            key: physical_plan::IndexSearch::Tuple(physical_plan::TupleSearch {
-                                heap: None, comparison: query::Comparison::Eq, bound: Vec::new(), bitmap: false,
-                            }),
-                        };
-                        source = Operator::Projection {
-                            input: Box::new(source), expressions: physical_plan::Projection::Prefix(0),
-                        };
-                    }
-                }
+            if let Some(index)=count_only {
+                let Operator::Scan { table, access } = &mut source else{return Err(Unsupported.into())};
+                *access = ScanAccess::Secondary {
+                    index: catalog.bind_index(table,index)?,
+                    key: physical_plan::IndexSearch::Tuple(physical_plan::TupleSearch {
+                        heap: None, comparison: query::Comparison::Eq, bound: Vec::new(), bitmap: false,
+                    }),
+                };
+                source = Operator::Projection {
+                    input: Box::new(source), expressions: physical_plan::Projection::Prefix(0),
+                };
             }
             let bindings = PhysicalExprBuilder::correlated(parents, &slots);
             let root = Operator::BindOuter { input: Box::new(source) };
@@ -1969,6 +1950,7 @@ fn build_source<'sql, C: PlanCatalog>(
                     };
                     return Ok((plan,ColumnOrigins::SingleTable(input.origin)));
                 }
+                AccessMethod::Outer(_)|AccessMethod::Multiplicity(_)=>return Err(Unsupported.into()),
                 AccessMethod::Base(primary) => AccessStrategy::Base(primary),
                 AccessMethod::Point(args) => AccessStrategy::Point(args),
                 AccessMethod::ParallelScan => AccessStrategy::ParallelScan,
@@ -2021,7 +2003,10 @@ fn build_source<'sql, C: PlanCatalog>(
             let mut parameters = Default::default();
             let pair_probe = pair.map(|path| unique_pairs::existence::bind(catalog, *path, &probes)).transpose()?;
             let key = if parents.is_empty() { None } else {
-                parameterized::lateral_key(catalog, &outer, &filters)?
+                match parameterized::lateral(&outer){
+                    Some(optimizer::physical_planner::scan::AccessMethod::Outer(index))=>Some(*index),
+                    _=>None,
+                }
             };
             let target = take_lock(&mut outer);
             if !parents.is_empty() && target.is_some() { return Err(Unsupported.into()); }

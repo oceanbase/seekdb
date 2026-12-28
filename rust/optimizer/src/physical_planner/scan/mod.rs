@@ -54,7 +54,12 @@ pub enum Extremum {
     },
 }
 
+pub(super) mod lateral;
 pub enum AccessMethod {
+    /// The parent row supplies the search value.
+    Outer(sql_types::Oid),
+    /// Only the cardinality of the input contributes to this projection.
+    Multiplicity(sql_types::Oid),
     Extremum(Box<Extremum>),
     Base(PrimaryKeySelection),
     Point(Vec<values::KeyArgument>),

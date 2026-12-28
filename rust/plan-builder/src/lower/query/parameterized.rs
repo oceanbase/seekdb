@@ -21,7 +21,7 @@ use physical_plan::{
     IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
 };
-use query::{ColumnRef, Expr, Predicate};
+use query::Predicate;
 use sql_types::{ColumnDesc, RowLayout};
 
 pub(super) fn bind<C: PlanCatalog>(
@@ -117,62 +117,18 @@ pub(super) fn reverse<T, I>(
     }
 }
 
-/// A correlated arm can seek its own index before BindOuter prefixes
-/// the row. Keep the original restriction to recheck every candidate.
-pub(super) fn lateral_key<C: PlanCatalog>(
-    catalog: &C,
-    node: &LogicalOperator<'_>,
-    filters: &[Predicate],
-) -> Result<Option<u64>, C::Error> {
-    let LogicalOperator::Scan {
-        table, lock: None, ..
-    } = node
-    else {
-        return Ok(None);
-    };
-    if !catalog.index_scans_enabled() || table.sampling.is_some() || table.index_hints.is_some() {
-        return Ok(None);
+use optimizer::physical_planner::scan::AccessMethod;
+
+pub(super) fn lateral<'a>(node:&'a LogicalOperator<'_>)->Option<&'a AccessMethod>{
+    match node {
+        LogicalOperator::Scan{strategy:Some(method),..}=>Some(&method.access),
+        _=>None
     }
-    let [
-        Predicate::Compare {
-            left,
-            right,
-            operator,
-            ..
-        },
-    ] = filters
-    else {
-        return Ok(None);
-    };
-    if optimizer::access::key_comparison(*operator) != Some(query::Comparison::Eq) {
-        return Ok(None);
-    }
-    let (column, parameter) = match (left, right) {
-        (Expr::Column(ColumnRef::Column(v)), expr @ Expr::OuterColumn { .. })
-        | (expr @ Expr::OuterColumn { .. }, Expr::Column(ColumnRef::Column(v))) => (v, expr),
-        _ => return Ok(None),
-    };
-    let ty = &column.column_type.sql_type;
-    if !ty.is_signed_integer() || parameter.sql_type().is_none_or(|p| p.oid() != ty.oid()) {
-        return Ok(None);
-    }
-    let Some(id) = column.catalog_id() else {
-        return Ok(None);
-    };
-    let (Some(rows), Some(groups)) = (
-        catalog.estimated_rows(table)?,
-        catalog.estimated_groups(table, id.0)?,
-    ) else {
-        return Ok(None);
-    };
-    // Account for index descent and a random heap fetch per expected hit.
-    let pages = (rows * (28. + catalog.estimated_payload(table)? as f32) / 8192.).ceil();
-    Ok((4. * (1. + rows / groups.max(1.)) < pages + rows * 0.01).then_some(id.0))
 }
 
 pub(super) fn bind_lateral<C: PlanCatalog>(
     catalog: &C,
-    id: u64,
+    index: sql_types::Oid,
     root: &mut Node<C::Table, C::Index>,
     parents: &[&[Vec<u64>]],
     slots: &[Vec<u64>],
@@ -191,14 +147,8 @@ pub(super) fn bind_lateral<C: PlanCatalog>(
     else {
         return Ok(());
     };
-    let Some(path) = catalog
-        .covering_index(table, &[id], &[id])?
-        .filter(|p| p.positions == [0])
-    else {
-        return Ok(());
-    };
     *access = ScanAccess::Secondary {
-        index: path.storage,
+        index: catalog.bind_index(table,index)?,
         key: IndexSearch::Outer {
             slot,
             position: 0,

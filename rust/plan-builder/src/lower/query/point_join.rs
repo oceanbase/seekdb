@@ -16,17 +16,17 @@
 //! bound is only a necessary condition on a nullable input. If its
 //! predecessor can be null-extended, keep the join equality as well.
 use super::{
-    access, input, outer_node, ColumnOrigin, LogicalOperator, PlanCatalog, ProjectionSpec, Unsupported,
+    ColumnOrigin, LogicalOperator, PlanCatalog, ProjectionSpec, Unsupported, input, outer_node,
 };
+use physical_expr::{InputSlot, PhysicalExpr, PhysicalExprKind};
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput,
     Operator as Node, PhysicalPlan, ScanAccess, TupleSearch,
 };
-use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate};
-use physical_expr::{InputSlot, PhysicalExpr, PhysicalExprKind};
-use values::ScalarValue;
+use query::{Comparison, JoinKind};
 use sql_types::{Oid, RowLayout, SqlType};
 use std::collections::BTreeMap;
+use values::ScalarValue;
 
 fn comparison(
     left: InputSlot,
@@ -45,7 +45,7 @@ fn comparison(
 }
 
 pub(super) fn build<C: PlanCatalog>(
-    path:optimizer::physical_planner::join::point::Chain,
+    path: optimizer::physical_planner::join::point::Chain,
     plan: LogicalOperator<'_>,
     spec: &mut ProjectionSpec<'_>,
     catalog: &mut C,
@@ -73,8 +73,8 @@ pub(super) fn build<C: PlanCatalog>(
         }
         let i = slots.len();
         let scan = input(node, &[], &slots, &[], catalog, parameters)?;
-        let position=if reverse{1-i}else{i};
-        let id=path.ids[position];
+        let position = if reverse { 1 - i } else { i };
+        let id = path.ids[position];
         let key = InputSlot(
             scan.slots
                 .iter()
@@ -96,7 +96,7 @@ pub(super) fn build<C: PlanCatalog>(
         };
         let bound = ScalarValue::bigint(path.value);
         let root = if let Some(index) = path.indexes[position] {
-            let index=catalog.bind_index(&table,index)?;
+            let index = catalog.bind_index(&table, index)?;
             Node::Scan {
                 table,
                 access: ScanAccess::Secondary {
@@ -212,83 +212,96 @@ pub(super) fn build<C: PlanCatalog>(
 
 pub(super) use optimizer::physical_planner::join::point::Access;
 
+use optimizer::physical_planner::join::point::lookup::Driver;
+
 pub(super) fn seek<C: PlanCatalog>(
     catalog: &C,
     node: &mut Node<C::Table, C::Index>,
-    filter: &[Predicate],
-    range: bool,
+    driver: Driver,
 ) -> Result<(), C::Error> {
-    let Node::Scan {
-        table,
-        access: path,
-    } = node
-    else {
-        return Ok(());
+    let Node::Scan { table, access } = node else {
+        return Err(Unsupported.into());
     };
-    let [Predicate::Compare {
-        left: Expr::Column(ColumnRef::Column(v)),
-        ..
-    }] = filter
-    else {
-        return Ok(());
+    let (index, key) = match driver {
+        Driver::Point(index, value) => (index, IndexSearch::Point(value)),
+        Driver::Covered(index, value) => (index, covered(value)),
+        Driver::Range {
+            index,
+            lower,
+            upper,
+        } => (index, IndexSearch::SignedRange { lower, upper }),
     };
-    let Some(id) = v.catalog_id() else {
-        return Ok(());
+    *access = ScanAccess::Secondary {
+        index: catalog.bind_index(table, index)?,
+        key,
     };
-    let keys = access::search_keys(filter);
-    let Some(key) = access::index_search_key(&keys, id.0, range) else {
-        return Ok(());
-    };
-    let index = if matches!(key, IndexSearch::Point(_)) {
-        catalog.strict_point_index(table, id.0)?
-    } else {
-        catalog.covering_index(table, &[id.0], &[id.0])?
-    };
-    if let Some(index) = index.filter(|p| p.positions == [0]) {
-        *path = ScanAccess::Secondary {
-            index: index.storage,
-            key,
-        };
-    }
     Ok(())
+}
+
+fn covered(value: ScalarValue) -> IndexSearch {
+    IndexSearch::Tuple(TupleSearch {
+        heap: Some(HeapFetch::Member {
+            position: 0,
+            covered: true,
+        }),
+        bound: vec![value],
+        comparison: Comparison::Eq,
+        bitmap: false,
+    })
 }
 
 pub(super) fn probe<C: PlanCatalog>(
     catalog: &C,
     inner: &mut super::Input<C::Table, C::Index>,
     slot: InputSlot,
-    conditions: &[Predicate],
-    relation: query::RelationIndex,
+    index: Oid,
 ) -> Result<bool, C::Error> {
-    let (_, key) = access::join_equality(&conditions[0], relation).ok_or(Unsupported)?;
     let Inner::Table(table) = &inner.source else {
         return Ok(false);
     };
-    let Some(index) = catalog
-        .strict_point_index(table, key)?
-        .filter(|p| !p.fetch_heap && p.positions == [0])
-    else {
-        return Ok(false);
+    let access = ScanAccess::Secondary {
+        index: catalog.bind_index(table, index)?,
+        key: IndexSearch::Outer {
+            slot,
+            position: 0,
+            covered: true,
+        },
     };
-    super::reduce::install_cover::<C>(&mut inner.source, &inner.slots, &inner.columns, index)?;
-    let Inner::Query(plan) = &mut inner.source else {
-        unreachable!()
-    };
-    let Node::Scan {
-        access: ScanAccess::Secondary { key, .. },
-        ..
-    } = &mut plan.root
-    else {
-        unreachable!()
-    };
-    *key = IndexSearch::Outer {
-        slot,
-        position: 0,
-        covered: true,
-    };
-    Ok(true)
+    super::reduce::install_scan::<C>(&mut inner.source, &inner.slots, &inner.columns, access)
 }
 
+pub(super) fn multiple<C: PlanCatalog>(
+    catalog: &C,
+    inner: &mut super::Input<C::Table, C::Index>,
+    slots: &[u64],
+    index: Oid,
+    columns: &[u64],
+    tuple: bool,
+) -> Result<bool, C::Error> {
+    let Inner::Table(table) = &inner.source else {
+        return Ok(false);
+    };
+    let slots = columns
+        .iter()
+        .map(|column| {
+            slots
+                .iter()
+                .position(|id| id == column)
+                .map(InputSlot)
+                .ok_or(Unsupported)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let index = catalog.bind_index(table, index)?;
+    let key = if tuple {
+        IndexSearch::OuterTuple {
+            slots,
+            covered: true,
+        }
+    } else {
+        IndexSearch::OuterAny(slots)
+    };
+    super::coalesced::indexed::<C>(inner, index, key)
+}
 // A left-deep chain may only need one key of its wide driving table.
 // Later unconditional joins may repeat those rows but do not need more
 // attributes from the driver.
@@ -300,8 +313,12 @@ pub(super) fn cover_driver<C: PlanCatalog>(
     let Node::Scan { table, access } = root else {
         return Ok(false);
     };
-    let storage=catalog.bind_index(table,index)?;
-    let index=super::OrderedIndex{storage,positions:vec![0],fetch_heap:false};
+    let storage = catalog.bind_index(table, index)?;
+    let index = super::OrderedIndex {
+        storage,
+        positions: vec![0],
+        fetch_heap: false,
+    };
     *access = super::merge_group::scan(index);
     Ok(true)
 }
@@ -310,7 +327,7 @@ pub(super) fn cover_driver<C: PlanCatalog>(
 pub(super) fn restrict_nested<C: PlanCatalog>(
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,
-    column: u64,
+    index: Oid,
     value: i64,
 ) -> Result<(), C::Error> {
     let Node::Join {
@@ -351,115 +368,10 @@ pub(super) fn restrict_nested<C: PlanCatalog>(
     ) {
         return Ok(());
     }
-    let Some(path) = catalog
-        .covering_index(table, &[column], &[column])?
-        .filter(|p| !p.fetch_heap && p.positions == [0])
-    else {
-        return Ok(());
-    };
     *access = ScanAccess::Secondary {
-        index: path.storage,
-        key: IndexSearch::Tuple(TupleSearch {
-            heap: Some(HeapFetch::Member {
-                position: 0,
-                covered: true,
-            }),
-            bound: vec![ScalarValue::bigint(value)],
-            comparison: Comparison::Eq,
-            bitmap: false,
-        }),
+        index: catalog.bind_index(table, index)?,
+        key: covered(ScalarValue::bigint(value)),
     };
     condition.predicates = Default::default();
     Ok(())
-}
-
-// A product with an independent input can use two covering lookups
-// if the first lookup supplies every output, and the trailing table
-// supplies only its join key.
-pub(super) fn seek_covered<C: PlanCatalog>(
-    catalog: &C,
-    node: &mut Node<C::Table, C::Index>,
-    filter: &[Predicate],
-) -> Result<(), C::Error> {
-    let Node::Scan {
-        table,
-        access: path,
-    } = node
-    else {
-        return Ok(());
-    };
-    let [Predicate::Compare {
-        left: Expr::Column(ColumnRef::Column(v)),
-        ..
-    }] = filter
-    else {
-        return Ok(());
-    };
-    let Some(id) = v.catalog_id() else {
-        return Ok(());
-    };
-    let Some(IndexSearch::Point(value)) =
-        access::index_search_key(&access::search_keys(filter), id.0, false)
-    else {
-        return Ok(());
-    };
-    if let Some(index) = catalog
-        .strict_point_index(table,id.0)?
-        .filter(|p| !p.fetch_heap && p.positions == [0])
-    {
-        *path = ScanAccess::Secondary {
-            index: index.storage,
-            key: IndexSearch::Tuple(TupleSearch {
-                heap: Some(HeapFetch::Member {
-                    position: 0,
-                    covered: true,
-                }),
-                bound: vec![value],
-                comparison: Comparison::Eq,
-                bitmap: false,
-            }),
-        };
-    }
-    Ok(())
-}
-
-// Only a projected lookup key is needed from the trailing scan. The
-// preceding lateral SELECT supplies one immutable row for every prefix.
-pub(super) fn composite<C: PlanCatalog>(
-    catalog: &C,
-    inner: &mut super::Input<C::Table, C::Index>,
-    slots: &[u64],
-    relation: query::RelationIndex,
-    tests: &[Predicate],
-) -> Result<bool, C::Error> {
-    let Inner::Table(table) = &inner.source else {
-        return Ok(false);
-    };
-    let Some(keys) = tests
-        .iter()
-        .map(|p| {
-            let (var, id) = access::join_equality(p, relation)?;
-            let outer = var.catalog_id()?.0;
-            Some((id, InputSlot(slots.iter().position(|v| *v == outer)?)))
-        })
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Ok(false);
-    };
-    let ids = keys.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-    let Some(path) = catalog
-        .covering_index(table, &ids, &ids)?
-        .filter(|p| !p.fetch_heap && p.positions.len() == ids.len())
-    else {
-        return Ok(false);
-    };
-    let slots = path.positions.iter().map(|&i| keys[i].1).collect();
-    super::coalesced::indexed::<C>(
-        inner,
-        path.storage,
-        IndexSearch::OuterTuple {
-            slots,
-            covered: true,
-        },
-    )
 }

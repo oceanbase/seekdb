@@ -23,6 +23,7 @@ use query::{Expr, JoinKind, Predicate};
 pub struct Probe {
     pub cache: super::Cache,
     pub buffer_left: bool,
+    pub buffer_scan: bool,
     pub single_pass_product: bool,
     pub single_group_driver: bool,
     pub split: Option<super::super::subquery::semi::Split>,
@@ -38,6 +39,7 @@ pub struct Probe {
 }
 
 pub struct JoinPlan {
+    pub lookups:Option<Box<super::point::lookup::Lookups>>,
     pub sequence:Option<Box<super::sequence::Sequence>>,
     pub projected:Option<Box<super::projection::Projected>>,
     pub method: JoinStrategy,
@@ -191,6 +193,11 @@ pub(crate) fn chain<C: Statistics>(
             _ => right_rows,
         };
         let rescan = estimates.extend(rows, conditions);
+        let buffer_scan=binary && !first_row && independent && kind==JoinKind::Inner && simple
+            && match right {
+                Scan{table,lock:None,..} if table.sampling.is_none()=>catalog.estimated_rows(table)?.is_some_and(cost::cheap_rescan),
+                _=>false,
+            };
         let small_self = match (first, right) {
             (
                 Scan {
@@ -359,6 +366,7 @@ pub(crate) fn chain<C: Statistics>(
             probe: Probe {
                 cache,
                 buffer_left,
+                buffer_scan,
                 single_pass_product: kind == JoinKind::Left && !first_row && rescan
                     && super::projection::product::single_pass(right,catalog)?,
                 single_group_driver,

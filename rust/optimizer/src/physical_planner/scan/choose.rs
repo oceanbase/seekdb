@@ -98,7 +98,7 @@ pub(crate) fn prepare<C: Statistics>(
 }
 
 pub(crate) fn select<C: Statistics>(
-    catalog: &C,
+    catalog: &mut C,
     node: &LogicalOperator<'_>,
     demand: Demand<'_>,
     group: Option<&AggregateStrategy>,
@@ -167,6 +167,19 @@ pub(crate) fn select<C: Statistics>(
             }
         }
         _ => return Err(Unsupported.into()),
+    }
+    if demand.correlated && lock.is_none() && catalog.index_scans_enabled() && table.sampling.is_none() && table.index_hints.is_none() {
+        let Some((input,_))=direct(node) else{return Err(Unsupported.into())};
+        if let Some(index)=super::lateral::lateral_key(catalog,input,spec.filter)?{
+            spec.selected.access=AccessMethod::Outer(index);
+        }else if spec.order.is_empty() && spec.filter.is_empty() && spec.group_keys.is_empty()
+            && spec.group_sets.is_empty() && spec.having.is_empty()
+            && spec.projection.iter().all(|t|matches!(t.expression,query::Expr::OuterColumn{..})){
+            if let Some(index)=catalog.ordered_access(table,&[],&[],true)?{
+                spec.selected.access=AccessMethod::Multiplicity(index.index);
+            }
+        }
+        return Ok(Some(spec.selected));
     }
     let input = catalog.scan_metadata(table)?;
     if input.ordinary && matches!(node, Aggregate { .. }) {

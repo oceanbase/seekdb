@@ -23,6 +23,7 @@ use query::{
 use sql_types::Oid;
 
 mod chain;
+pub mod lookup;
 pub use chain::Chain;
 
 pub(super) fn choose<C: crate::Statistics>(

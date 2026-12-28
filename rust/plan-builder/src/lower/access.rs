@@ -53,4 +53,4 @@ pub(super) fn index_search_key(
 
 pub(super) use optimizer::physical_planner::join::placement::{prefix_filter, selective_outer, JoinPrefix};
 
-pub(super) use optimizer::access::{join_equality, join_keys};
+pub(super) use optimizer::access::join_equality;
