@@ -1,0 +1,37 @@
+-- Use the staged math package and test root described in scalar_types.test.
+--disable_query_log
+CREATE EXTENSION math;
+SELECT proname, pronargs, count(*) AS overloads FROM pg_proc
+WHERE proname IN ('wasm_add', 'wasm_abs', 'wasm_in_range')
+GROUP BY proname, pronargs ORDER BY proname, pronargs;
+SELECT pg_typeof(wasm_add(1, 2, 3)) AS i32,
+       pg_typeof(wasm_add(1, 2, 3::bigint)) AS i64,
+       pg_typeof(wasm_add(1::real, 2::real, 3::real)) AS f32,
+       pg_typeof(wasm_add(1, 2, 3::float8)) AS f64;
+SELECT wasm_add(1, 2) AS pair, wasm_add(1, 2, 4) AS triple,
+       wasm_add(9007199254740992::bigint, 2, 1) AS exact_sum,
+       wasm_add(1.25::real, 2::real, 0.5::real) AS f32,
+       wasm_add(1, 2, 0.5::float8) AS f64;
+-- The two adjacent bigint values round to the same float8.
+SELECT wasm_in_range(1, 1, 3) AS lower_bound,
+       wasm_in_range(9007199254740993::bigint, 0, 9007199254740992::bigint) AS outside,
+       wasm_in_range(2.5::real, 1::real, 2.5::real) AS upper_bound,
+       wasm_in_range(1.25::float8, 2, 3) AS below;
+SELECT pg_typeof(wasm_abs(1)) AS i32, pg_typeof(wasm_abs(1::bigint)) AS i64,
+       pg_typeof(wasm_abs(1::real)) AS f32, pg_typeof(wasm_abs(1::float8)) AS f64;
+SELECT wasm_abs(-17) AS i32, wasm_abs('-9007199254740993'::bigint) AS i64,
+       wasm_abs('-2.5'::real) AS f32, wasm_abs('-1.125'::float8) AS f64;
+SELECT wasm_add(1, 2, NULL::int) AS total, wasm_in_range(1, NULL::int, 2) AS inside,
+       wasm_abs(NULL::bigint) AS magnitude;
+--error 38000
+SELECT wasm_add(2147483646, 1, 1);
+--error 38000
+SELECT wasm_add(9223372036854775807::bigint, 0, 1);
+--error 38000
+SELECT wasm_abs('-2147483648'::int);
+--error 38000
+SELECT wasm_abs('-9223372036854775808'::bigint);
+--error 42883
+SELECT wasm_add(1, 2, 3, 4);
+DROP EXTENSION math;
+SELECT count(*) AS remaining FROM pg_proc WHERE proname IN ('wasm_add', 'wasm_abs', 'wasm_in_range');
