@@ -488,7 +488,7 @@ pub(super) fn reduce<T, I>(
 }
 
 // Map the fixed prefix of a joined tuple to a parameterized child.
-fn filter(expr: &Arc<PhysicalExpr>, width: usize) -> Option<Arc<PhysicalExpr>> {
+pub(super) fn filter(expr: &Arc<PhysicalExpr>, width: usize) -> Option<Arc<PhysicalExpr>> {
     let ty = expr.result_type().clone();
     if let Some(slot) = expr.input_slot() {
         return if slot.0 < width {

@@ -566,6 +566,15 @@ fn join_tree<C: PlanCatalog>(
                 memoize::choose(input, table, base, catalog)?,
         _ => None,
     };
+    let projected_lookup = match (&node, inputs.as_slice()) {
+        (LogicalPlan::Scan { table, lock: None, .. },
+         [(LogicalPlan::Inline { lateral: true, input, row_presence: false, .. },
+            query::JoinKind::Left, on, probes)])
+            if base == 0 && parents.is_empty() && probes.is_empty() && !first_row
+                && cache_key.is_none() && table.sampling.is_none() && catalog.memoize_enabled() =>
+            memoize::ProjectedLookup::choose(input, table, on, catalog)?,
+        _ => None,
+    };
     // Two readers of the same unindexed spool have equal cardinality and
     // no independent key statistics. Prefer sorting both for a complete
     // equality join, keeping the startup path for a first-row consumer.
@@ -1792,6 +1801,9 @@ fn join_tree<C: PlanCatalog>(
         }
         if let Some(keys) = numeric_pair {
             memoize::cache_pair(&mut root, &slots, &inner.columns, keys, catalog)?;
+        }
+        if let Some(lookup) = &projected_lookup {
+            unmatched = lookup.apply(&mut root, &slots, filters);
         }
         if let Some(right) = group_scan.filter(|_| unconditional_left) {
             grouping::lift_optional(&mut root, width, right);

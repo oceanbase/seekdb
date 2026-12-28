@@ -119,6 +119,131 @@ fn repeated_key<C: PlanCatalog>(
     )
 }
 
+/// Include the join test in the cached result only when every dependency of
+/// both the subquery and the test is determined by a single repeated key.
+pub(super) struct ProjectedLookup {
+    column: u64,
+    output: query::OutputOrdinal,
+}
+
+impl ProjectedLookup {
+    pub(super) fn choose<C: PlanCatalog>(
+        mut input: &LogicalPlan<'_>,
+        driver: &RelationRef<'_>,
+        on: &[query::Predicate],
+        catalog: &C,
+    ) -> Result<Option<Self>, C::Error> {
+        let [test @ query::Predicate::Compare { left, right, operator, .. }] = on else {
+            return Ok(None);
+        };
+        if !test.is_immutable() || access::key_comparison(*operator) != Some(query::Comparison::Eq) {
+            return Ok(None);
+        }
+        let (field, argument) = match (left, right) {
+            (Expr::Column(ColumnRef::Column(v)), arg)
+            | (arg, Expr::Column(ColumnRef::Column(v))) if v.relation.0 == 1 => (v, arg),
+            _ => return Ok(None),
+        };
+        let query::ColumnIdentity::Output(output) = field.identity else { return Ok(None) };
+        if !argument.try_return_type().is_some_and(|ty| {
+            access::signed_key_pair(&ty, &field.column_type.sql_type)
+        }) {
+            return Ok(None);
+        }
+        let mut key = Parameter::default();
+        if let LogicalPlan::Limit { input: child, .. } = input {
+            input = child;
+        }
+        if let LogicalPlan::Order { input: child, keys } = input {
+            if !keys.iter().all(|item| item.expression.is_immutable() && key.accepts(&item.expression)) {
+                return Ok(None);
+            }
+            input = child;
+        }
+        if let LogicalPlan::Distinct { input: child, .. } = input {
+            input = child;
+        }
+        let LogicalPlan::Project { input, columns, .. } = input else { return Ok(None) };
+        if !columns.iter().all(|item| {
+            let expr = &item.expression;
+            expr.is_immutable() && !expr.contains_set_returning_call() && key.accepts(expr)
+        }) {
+            return Ok(None);
+        }
+        let source = match &**input {
+            LogicalPlan::Filter { predicates, input } => {
+                if !predicates.iter().all(|test| {
+                    test.is_immutable() && !test.any_child(|expr| !key.accepts(expr))
+                }) {
+                    return Ok(None);
+                }
+                &**input
+            }
+            other => other,
+        };
+        let LogicalPlan::Scan { table, lock: None, .. } = source else { return Ok(None) };
+        if catalog.locks_rows() || table.sampling.is_some() || table.snapshot.is_some()
+            || !catalog.can_reorder_scan(table)
+        {
+            return Ok(None);
+        }
+        // Derive an expression such as (driver.k + 1) from the original
+        // parameter, without evaluating it for an empty subquery.
+        fn derived(expr: &Expr, column: u64) -> bool {
+            match expr {
+                Expr::Column(ColumnRef::Column(var)) => {
+                    var.relation.0 == 0 && var.catalog_id().is_some_and(|id| id.0 == column)
+                }
+                Expr::SignedInteger { .. } => true,
+                Expr::Call { sql: None, operands, .. } => operands.iter().all(|e| derived(e, column)),
+                _ => false,
+            }
+        }
+        if !argument.depends_on_row() || !key.column.is_some_and(|column| derived(argument, column)) {
+            return Ok(None);
+        }
+        Ok(repeated_key(key, driver, catalog)?.map(|column| Self { column, output }))
+    }
+
+    pub(super) fn apply<T, I>(
+        &self,
+        node: &mut Operator<T, I>,
+        slots: &[Vec<u64>],
+        filters: &mut Vec<query::Predicate>,
+    ) -> Option<usize> {
+        use physical_plan::{InnerReuse, JoinMethod, JoinOutput};
+        let [driver, result] = slots else { return None };
+        let Operator::Join {
+            inner: Inner::Query(plan),
+            condition,
+            method: JoinMethod::NestedLoop { probe: None },
+            ..
+        } = node else { return None };
+        if !condition.lateral || !condition.on_probes.is_empty() || condition.parent_width != 0
+            || condition.left_nulls.is_some() || condition.reuse != InnerReuse::Scan
+            || condition.output != (JoinOutput::PreserveLeft { null_width: result.len() })
+        {
+            return None;
+        }
+        let [test] = condition.predicates.as_slice() else { return None };
+        let slot = InputSlot(driver.iter().position(|&id| id == self.column)?);
+        let predicate = lateral_join::filter(test, driver.len())?;
+        // Evaluate ON above DISTINCT and LIMIT, before null extension.
+        wrap_filter(&mut plan.root, vec![predicate]);
+        condition.predicates = Default::default();
+        condition.reuse = InnerReuse::MemoizeBinary { first: slot, second: None };
+        // Only this strict equality's own key cannot be NULL on a match.
+        if matches!(filters.as_slice(), [query::Predicate::NullTest {
+            operand: Expr::Column(ColumnRef::Column(var)), negated: false, row_width: None,
+        }] if var.relation.0 == 1 && var.identity == query::ColumnIdentity::Output(self.output)) {
+            filters.clear();
+            condition.output = JoinOutput::Anti;
+            return Some(result.len());
+        }
+        None
+    }
+}
+
 // Only plain integer comparisons are safe to bypass when a row fails
 // the copied predicate. In particular, do not suppress a volatile ON
 // call or an error produced by another qualification.
