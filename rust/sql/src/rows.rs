@@ -1423,49 +1423,42 @@ impl ReadCatalog for &Access<'_> {
         Ok(Some(index.storage))
     }
 
+    fn parallel_index_range(&self, table: &BindingId, index: &Oid, lower: i64, upper: i64, slots: &[usize])
+        -> error::Result<Option<optimizer::physical_planner::ParallelScan>> {
+        let Some((count, rows)) = self.parallel_workers_for(table, true, true, 1)? else { return Ok(None) };
+        let relation = self.resolve(table)?;
+        if lower >= upper || relation.primary_index_oid() == Some(*index)
+            || slots.iter().any(|&slot| slot >= relation.codec().layout().len()) {
+            return Ok(None);
+        }
+        let target = relation.index_target(*index)?;
+        if target.encoding != row_store::IndexEncoding::Signed || target.predicate.is_some() {
+            return Ok(None);
+        }
+        // Divide only at sampled keys inside this index range. With no useful
+        // split, a single serial cursor costs less than handing it to a worker.
+        let leader = self.settings.is_some_and(|(_, settings)| settings.boolean(variables::Key::ParallelLeaderParticipation));
+        let bounds = self.resolver()?.integer_partitions(relation.oid(), target.column, count + usize::from(leader))?;
+        let mut bounds = bounds.into_iter().filter(|&n| n >= lower && n < upper).peekable();
+        if bounds.peek().is_none() { return Ok(None); }
+        let leader_end = if leader { bounds.next() } else { None };
+        Ok(Some(optimizer::physical_planner::ParallelScan {
+            estimated_rows: rows, splits: bounds.collect(), leader_end,
+        }))
+    }
+
     fn parallel_scan(&self, table: &BindingId, index: bool, bounded_output: bool, branches: usize)
         -> error::Result<Option<optimizer::physical_planner::ParallelScan>> {
-        use variables::{Key, Value};
-        let Some((_, settings)) = self.settings else { return Ok(None) };
-        let integer = |key| match settings.get(key) {
-            Some(Value::Integer(value)) => *value,
-            _ => 0,
+        let Some((count, rows)) = self.parallel_workers_for(table, index, bounded_output, branches)? else {
+            return Ok(None);
         };
-        let cost = |key| match settings.get(key) {
-            Some(Value::Text(value)) => value.parse::<f64>().unwrap_or(f64::INFINITY),
-            _ => f64::INFINITY,
-        };
-        let workers = integer(Key::MaxParallelWorkersPerGather);
-        if workers == 0 || table.is_virtual() { return Ok(None); }
         let relation = self.resolve(table)?;
-        if relation.is_temporary() || relation.has_row_security() || relation.has_descendants()
-            || !relation.codec().compact_primary() || relation.is_partitioned() || relation.codec().has_virtual_columns()
-        {
-            return Ok(None);
-        }
-        // Each Gather owns scoped OS threads. Bound the per-statement
-        // fanout even if both configuration limits are very large.
-        let requested = self.resolver()?.parallel_workers(relation.oid())?;
-        let count = requested.unwrap_or(branches.max(2)).min(workers as usize).min(8);
-        if count == 0 { return Ok(None); }
-        let rows = f64::from(self.resolver()?.estimated_rows(relation.oid())?.unwrap_or(1000.));
-        let width = if index { 16 } else { 28 + 4 * relation.codec().layout().len() };
-        let pages = (rows * width as f64 / 8192.).ceil();
-        let min = if index { Key::MinParallelIndexScanSize } else { Key::MinParallelTableScanSize };
-        // An ungrouped partial aggregate or a worker applying LIMIT 1
-        // transfers at most one row. Explicit worker counts override the
-        // minimum relation size, but not the Gather cost comparison.
-        let transfer = if bounded_output { count as f64 } else { rows };
-        let overhead = cost(Key::ParallelSetupCost) + transfer * cost(Key::ParallelTupleCost);
-        if (requested.is_none() && pages < integer(min) as f64) || overhead >= (pages + 0.01 * rows) / 2. {
-            return Ok(None);
-        }
         let mut splits = Vec::new();
         let mut leader_end = None;
         if !index && has_heap_locator(&relation) {
             // Divide the estimated locator span, always scanning both
             // unbounded tails even when statistics are stale.
-            let leader = settings.boolean(Key::ParallelLeaderParticipation);
+            let leader = self.settings.is_some_and(|(_, settings)| settings.boolean(variables::Key::ParallelLeaderParticipation));
             let streams = count + usize::from(leader);
             for i in 1..streams {
                 let end = (rows.max(streams as f64) * i as f64 / streams as f64) as i64;
@@ -1477,7 +1470,7 @@ impl ReadCatalog for &Access<'_> {
             // An explicit signed primary key has no known density.
             splits.push(-1);
         }
-        Ok(Some(optimizer::physical_planner::ParallelScan { splits, leader_end }))
+        Ok(Some(optimizer::physical_planner::ParallelScan { estimated_rows: rows, splits, leader_end }))
     }
 
     fn seqscan_enabled(&self) -> bool {
@@ -1563,6 +1556,48 @@ impl ReadCatalog for &Access<'_> {
             }
         }
         Ok(None)
+    }
+}
+
+impl Access<'_> {
+    fn parallel_workers_for(&self, table: &BindingId, index: bool, bounded_output: bool, branches: usize)
+        -> error::Result<Option<(usize, f64)>> {
+        use variables::{Key, Value};
+        let Some((_, settings)) = self.settings else { return Ok(None) };
+        let integer = |key| match settings.get(key) {
+            Some(Value::Integer(value)) => *value,
+            _ => 0,
+        };
+        let cost = |key| match settings.get(key) {
+            Some(Value::Text(value)) => value.parse::<f64>().unwrap_or(f64::INFINITY),
+            _ => f64::INFINITY,
+        };
+        let workers = integer(Key::MaxParallelWorkersPerGather);
+        if workers == 0 || table.is_virtual() { return Ok(None); }
+        let relation = self.resolve(table)?;
+        if relation.is_temporary() || relation.has_row_security() || relation.has_descendants()
+            || !relation.codec().compact_primary() || relation.is_partitioned() || relation.codec().has_virtual_columns()
+        {
+            return Ok(None);
+        }
+        // Each Gather owns scoped OS threads. Bound the per-statement
+        // fanout even if both configuration limits are very large.
+        let requested = self.resolver()?.parallel_workers(relation.oid())?;
+        let count = requested.unwrap_or(branches.max(2)).min(workers as usize).min(8);
+        if count == 0 { return Ok(None); }
+        let rows = f64::from(self.resolver()?.estimated_rows(relation.oid())?.unwrap_or(1000.));
+        let width = if index { 16 } else { 28 + 4 * relation.codec().layout().len() };
+        let pages = (rows * width as f64 / 8192.).ceil();
+        let min = if index { Key::MinParallelIndexScanSize } else { Key::MinParallelTableScanSize };
+        // An ungrouped partial aggregate or a worker applying LIMIT 1
+        // transfers at most one row. Explicit worker counts override the
+        // minimum relation size, but not the Gather cost comparison.
+        let transfer = if bounded_output { count as f64 } else { rows };
+        let overhead = cost(Key::ParallelSetupCost) + transfer * cost(Key::ParallelTupleCost);
+        if (requested.is_none() && pages < integer(min) as f64) || overhead >= (pages + 0.01 * rows) / 2. {
+            return Ok(None);
+        }
+        Ok(Some((count, rows)))
     }
 }
 

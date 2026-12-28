@@ -726,7 +726,7 @@ pub trait PartitionedReader: IndexReader {
     }
     fn snapshot<'a>(
         &'a self, table: &'a Self::Storage,
-        index: Option<(&'a Self::Probe, &'a physical_plan::TupleSearch)>,
+        index: Option<(&'a Self::Probe, &'a physical_plan::IndexSearch)>,
     ) -> Result<impl PartitionReader<Error = Self::Error> + 'a, Self::Error>;
 }
 

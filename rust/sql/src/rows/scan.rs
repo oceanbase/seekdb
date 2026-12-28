@@ -1502,7 +1502,8 @@ struct WorkerRead<'a> {
     table: &'a Relation,
     reads: Vec<(usize, OpenRead, Option<&'a [u32]>)>,
     extended: Option<&'a RowLayout>,
-    index: Option<(Oid, OpenRead)>,
+    index: Option<(Oid, OpenRead, &'a physical_plan::IndexSearch)>,
+    locator_offset: i64,
 }
 
 struct WorkerIo(engine::WorkerIo);
@@ -1544,24 +1545,44 @@ impl PartitionedReader for Access<'_> {
     fn snapshot<'a>(
         &'a self,
         base: &'a BaseRead,
-        index: Option<(&'a Probe, &'a physical_plan::TupleSearch)>,
+        index: Option<(&'a Probe, &'a physical_plan::IndexSearch)>,
     ) -> error::Result<impl PartitionReader<Error = error::Error> + 'a> {
         let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::unsupported()) };
         let open = |read: &TabletRead| Box::new(read.worker_factory()) as OpenRead;
         let index = match index {
             None => None,
-            Some((Probe::Clustered, key)) if table.codec().compact_primary()
-                && key.bound.is_empty() && !key.bitmap && key.heap.is_none() && extended.is_none() => {
+            Some((Probe::Clustered, search @ physical_plan::IndexSearch::Tuple(key)))
+                if table.codec().compact_primary() && key.bound.is_empty() && !key.bitmap
+                    && key.heap.is_none() && extended.is_none() => {
                 let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
-                Some((table.primary_index_oid().ok_or_else(sql_error::invalid_row)?, open(read)))
+                Some((table.primary_index_oid().ok_or_else(sql_error::invalid_row)?, open(read), search))
             }
-            Some((Probe::Secondary(read, IndexEncoding::Tuple | IndexEncoding::Signed, oid, _), key))
+            Some((Probe::Secondary(read, IndexEncoding::Tuple | IndexEncoding::Signed, oid, _),
+                  search @ physical_plan::IndexSearch::Tuple(key)))
                 if key.bound.is_empty() && !key.bitmap && key.heap.is_none() && extended.is_none() =>
-                Some((*oid, open(read))),
+                Some((*oid, open(read), search)),
+            Some((Probe::Secondary(read, IndexEncoding::Signed, oid, _),
+                  search @ physical_plan::IndexSearch::SignedRange { .. }))
+                if extended.is_none() && reads.len() == 1 => Some((*oid, open(read), search)),
             _ => return Err(sql_error::unsupported()),
         };
+        // Heap locators are allocated across tables, whereas the planner
+        // divides the row estimate starting at one. Anchor all participant
+        // boundaries to one visible key on this statement's snapshot.
+        let locator_offset = match reads.as_slice() {
+            [(_, read)] if index.is_none() && super::has_heap_locator(table) => {
+                let mut first = read.scan(engine::ScanRange {
+                    lower: Unbounded, upper: Unbounded, reverse: false, limit: 1,
+                })?;
+                match first.next().transpose()? {
+                    Some((key, _)) => row_store::LocatorBitmap::locator(&key)?.saturating_sub(1).max(0),
+                    None => 0,
+                }
+            }
+            _ => 0,
+        };
         let reads = reads.iter().map(|(leaf, read)| (*leaf, open(read), read.columns())).collect();
-        Ok(WorkerRead { table, reads, extended: extended.as_ref(), index })
+        Ok(WorkerRead { table, reads, extended: extended.as_ref(), index, locator_offset })
     }
 }
 
@@ -1571,6 +1592,11 @@ impl PartitionReader for WorkerRead<'_> {
     fn open<'a>(&'a self, keys: RangeInclusive<i64>, owner: Option<ScanOwner<'a>>)
         -> error::Result<impl Cursor<Error = error::Error> + 'a> {
         let (first, last) = keys.into_inner();
+        // The two unbounded tails always stay open, even when the estimate
+        // is stale. Reserve MAX for the final range if a split saturates.
+        let first = if first == i64::MIN { first } else { first.saturating_add(self.locator_offset) };
+        let last = if last == i64::MAX { last } else { last.saturating_add(self.locator_offset).min(i64::MAX - 1) };
+        if first > last { return QueryCursor::stored(std::iter::empty(), self.extended, owner); }
         let cursors = self.reads.iter()
             .map(|(i, read, columns)| {
                 let table = &self.table.leaves()[*i];
@@ -1581,8 +1607,26 @@ impl PartitionReader for WorkerRead<'_> {
     }
 
     fn ordered(&self, range: RangeInclusive<i64>) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + '_>> {
-        let (id, open) = self.index.as_ref().ok_or_else(sql_error::invalid_row)?;
+        let (id, open, search) = self.index.as_ref().ok_or_else(sql_error::invalid_row)?;
         let codec = self.table.codec();
+        if let physical_plan::IndexSearch::SignedRange { lower, upper } = search {
+            // Split by index key, not by heap locator. Unlike a full covering
+            // scan, a strict signed range must exclude the trailing NULLs.
+            let lower = *lower.max(range.start());
+            let upper = *upper.min(range.end());
+            if lower > upper { return Ok(Box::new(std::iter::empty())); }
+            let [(leaf, read, _)] = self.reads.as_slice() else { return Err(sql_error::invalid_row()) };
+            let leaf = &self.table.leaves()[*leaf];
+            let heap = read()?;
+            let locators = row_store::signed_range(&open()?, lower, upper)?.signed();
+            return Ok(Box::new(locators.filter_map(move |locator| {
+                let fetch = || -> error::Result<Option<Vec<ScalarValue>>> {
+                    let mut point = scan(self.table, leaf, &heap, ScanBounds::PrimaryKey(locator?))?;
+                    Ok(point.advance()?.map(values::Row::into_values))
+                };
+                fetch().transpose()
+            })));
+        }
         if self.table.primary_index_oid() == Some(*id) {
             let [(_, _, columns)] = self.reads.as_slice() else { return Err(sql_error::invalid_row()) };
             let mut rows = row_store::scan_projected(codec, &open()?, *columns,

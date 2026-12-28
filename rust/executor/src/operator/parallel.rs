@@ -54,7 +54,12 @@ fn compare_ranges(left: &[ScalarValue], right: &[ScalarValue], keys: &[SortKey])
     Ok(std::cmp::Ordering::Equal)
 }
 
-type KeySet = (usize, Vec<std::collections::HashSet<i64>>);
+type Shards<V> = Vec<std::collections::HashMap<i64, V>>;
+
+enum SharedHash {
+    Existence(usize, Shards<()>),
+    Counts(physical_expr::InputSlot, Shards<usize>),
+}
 
 fn partial<T, I, E: From<Error> + From<MemoryLimit> + From<ReadInterruption>>(
     node: &Node<T, I>,
@@ -63,12 +68,26 @@ fn partial<T, I, E: From<Error> + From<MemoryLimit> + From<ReadInterruption>>(
     eval: EvalContext<'_>,
     memory: &MemoryBudget,
     control: ExecContext<'_>,
-    semi: Option<&KeySet>,
+    shared: Option<&SharedHash>,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     // Probe only rows that survived the worker's scan qualifications.
-    if let Some((slot, set)) = semi {
-        let Node::Join { outer, .. } = node else { return Err(Error::InvalidProgram.into()) };
+    if let (Some(shared), Node::Join { outer, .. }) = (shared, node) {
+        let (slot, set) = match shared {
+            SharedHash::Counts(slot, counts) => {
+                return partial(outer, source, params, eval, memory, control, None, &mut |child| {
+                    let count = |key| counts[shard(key)].get(&key).copied().unwrap_or(0);
+                    let mut probe = |output: &mut Run<'_, E>| {
+                        super::full_hash::probe_counts(child, *slot, control, output, count)
+                    };
+                    match control.metrics {
+                        Some(metrics) => probe(&mut |pull| measure(node, metrics, pull, run)),
+                        None => probe(run),
+                    }
+                });
+            }
+            SharedHash::Existence(slot, set) => (slot, set),
+        };
         return partial(outer, source, params, eval, memory, control, None, &mut |child| {
             let mut pull = |limit| loop {
                 control.check()?;
@@ -80,7 +99,7 @@ fn partial<T, I, E: From<Error> + From<MemoryLimit> + From<ReadInterruption>>(
                         .ok_or(Error::MissingInput)?
                         .as_i64()
                         .map_err(Error::from)?;
-                    if value.is_some_and(|n| set[shard(n)].contains(&n)) {
+                    if value.is_some_and(|n| set[shard(n)].contains_key(&n)) {
                         matches.push(row);
                     }
                 }
@@ -106,7 +125,7 @@ fn partial<T, I, E: From<Error> + From<MemoryLimit> + From<ReadInterruption>>(
             memory,
             control,
             || Ok(control.check()?),
-            |child| partial(input, source, params, eval, memory, control, None, child),
+            |child| partial(input, source, params, eval, memory, control, shared, child),
             run,
         )
     };
@@ -116,6 +135,8 @@ fn partial<T, I, E: From<Error> + From<MemoryLimit> + From<ReadInterruption>>(
     }
 }
 
+/// Return false only if the shared count build needs a serial retry,
+/// before any probe rows have been read or partial counts emitted.
 pub(super) fn gather<R: StatementReader>(
     owner: &Node<R::Table, R::Index>,
     input: &Node<R::Table, R::Index>,
@@ -127,7 +148,7 @@ pub(super) fn gather<R: StatementReader>(
     control: ExecContext<'_>,
     memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
-) -> Result<(), R::Error> {
+) -> Result<bool, R::Error> {
     let mut start = match leader_end {
         None => i64::MIN,
         Some(end) if keys.is_empty() && end < splits.first().copied().unwrap_or(i64::MAX) => end + 1,
@@ -147,7 +168,9 @@ pub(super) fn gather<R: StatementReader>(
     let ranges = || worker_ranges(&planned, count);
     let leader_end = if count == 0 { Some(i64::MAX) } else { leader_end };
     let mut budget = memory.reserve();
-    let (scan_input, semi) = match input {
+    let mut leaf = input;
+    while let Some(child) = leaf.unary_input() { leaf = child; }
+    let (scan_input, shared) = match leaf {
         Node::Join {
             outer,
             inner: physical_plan::Inner::Table(table),
@@ -161,20 +184,35 @@ pub(super) fn gather<R: StatementReader>(
             && condition.predicates.is_empty()
             && !condition.lateral
             && condition.on_probes.is_empty()
-            && keys.is_empty() =>
+            && keys.is_empty() && std::ptr::eq(input, leaf) =>
         {
             let [slot] = probe.as_slice() else {
                 return Err(Error::InvalidProgram.into());
             };
-            let set = build_keys(reader, table, key.0, ranges(), leader_end, control, input)?;
+            let set = build_keys(reader, table, key.0, ranges(), leader_end, control,
+                budget.remaining_bytes(), input, |_| {})?.ok_or(MemoryLimit)?;
             budget.grow(set.iter().map(|s| s.capacity() * 16).sum())?;
-            (outer.as_ref(), Some((slot.0, set)))
+            (outer.as_ref(), Some(SharedHash::Existence(slot.0, set)))
+        }
+        Node::Join { outer, .. } if keys.is_empty() => {
+            let (_, slot, table, key) = leaf.counted_scans().ok_or(Error::InvalidProgram)?;
+            // Separate shards can reach their next capacity well before
+            // one serial table containing the same set of keys would.
+            let Some(counts) = build_keys(reader, table, key.0, ranges(), leader_end, control,
+                budget.remaining_bytes(), leaf, |n: &mut usize| *n += 1)? else { return Ok(false) };
+            if budget.grow(counts.iter().map(|s| s.capacity() * 24).sum()).is_err() {
+                return Ok(false);
+            }
+            (outer.as_ref(), Some(SharedHash::Counts(slot, counts)))
         }
         _ => (input, None),
     };
     let mut scan = scan_input;
     while let Some(child) = scan.unary_input() { scan = child; }
-    let slots = scan_input.scan_slots().ok_or(Error::MissingInput)?;
+    let slots = match &shared {
+        Some(SharedHash::Counts(slot, _)) => vec![slot.0],
+        _ => scan_input.scan_slots().ok_or(Error::MissingInput)?,
+    };
     let mut stores = Vec::new();
     let mut probe = None;
     match scan {
@@ -182,7 +220,9 @@ pub(super) fn gather<R: StatementReader>(
             let storage = reader.prepare_selected(table, &slots)?;
             match access {
                 ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => (),
-                ScanAccess::Secondary { index, key: IndexSearch::Tuple(key) } if splits.is_empty() || keys.is_empty() => {
+                ScanAccess::Secondary { index, key }
+                    if matches!(key, IndexSearch::Tuple(_) | IndexSearch::SignedRange { .. })
+                        && (splits.is_empty() || keys.is_empty()) => {
                     let mut io = R::index_io(control.io_owner(scan));
                     probe = Some((io.read(|| reader.prepare_index(&storage, index))?, key));
                 }
@@ -212,7 +252,7 @@ pub(super) fn gather<R: StatementReader>(
     let participant = control.participant(count + 1).with_cancellation_probe(&interrupted);
     // Each participant visits its slice of every branch using the
     // statement's pinned snapshots. Keep at most one heap cursor open.
-    let semi = semi.as_ref();
+    let shared = shared.as_ref();
     let open = |range: std::ops::RangeInclusive<i64>| {
         let mut arms = branches.iter();
         let stop = &stop;
@@ -273,9 +313,9 @@ pub(super) fn gather<R: StatementReader>(
             std::thread::Builder::new().name("sql-gather".into()).stack_size(4 << 20)
                 .spawn_scoped(scope, move || {
                     let _io = io.enter();
-                    let result = super::streams::with_context(participant, |eval, memory| {
+                    let result = super::streams::with_context(participant, None, |eval, memory| {
                         let mut source = open(range)?;
-                        partial(input, &mut source, params, eval, memory, participant, semi,
+                        partial(input, &mut source, params, eval, memory, participant, shared,
                             &mut |pull| super::streams::publish(pull, &send))
                     });
                     let _ = send.send(result.map(|()| None));
@@ -292,8 +332,8 @@ pub(super) fn gather<R: StatementReader>(
         };
         let mut source = open(i64::MIN..=end)?;
         super::streams::combine(streams, order, R::worker_unavailable, memory, control, &mut |workers| {
-            super::streams::with_context(participant, |eval, memory| {
-                partial(input, &mut source, params, eval, memory, participant, semi, &mut |local| {
+            super::streams::with_context(participant, None, |eval, memory| {
+                partial(input, &mut source, params, eval, memory, participant, shared, &mut |local| {
                     let mut done = false;
                     run(&mut |max| {
                         if !done {
@@ -305,7 +345,7 @@ pub(super) fn gather<R: StatementReader>(
                 })
             })
         })
-    })
+    }).map(|()| true)
 }
 
 const SHARDS: usize = 32;
@@ -316,28 +356,36 @@ fn shard(key: i64) -> usize {
 
 /// Build against the pinned statement snapshot. The join barrier ends the
 /// mutable phase before probe workers see the immutable key shards.
-fn build_keys<R: StatementReader>(
+fn build_keys<R: StatementReader, V: Default + Send>(
     reader: &R,
     table: &R::Table,
     slot: usize,
     ranges: impl Iterator<Item = RangeInclusive<i64>>,
     leader_end: Option<i64>,
     control: ExecContext<'_>,
+    limit: usize,
     owner: &Node<R::Table, R::Index>,
-) -> Result<Vec<std::collections::HashSet<i64>>, R::Error> {
+    increment: impl Fn(&mut V) + Sync,
+) -> Result<Option<Shards<V>>, R::Error> {
     use std::sync::{atomic::AtomicUsize, Mutex};
     let storage = reader.prepare_selected(table, &[slot])?;
     let snapshot = reader.snapshot(&storage, None)?;
     let layout = R::layout(&storage);
     let shards = (0..SHARDS)
-        .map(|_| Mutex::new(std::collections::HashSet::new()))
+        .map(|_| Mutex::new(std::collections::HashMap::new()))
         .collect::<Vec<_>>();
     let bytes = AtomicUsize::new(0);
     let build = |range| -> Result<(), R::Error> {
-        let mut cursor = snapshot.open(range, control.io_owner(owner))?;
+        let source = match owner {
+            Node::Join { inner: physical_plan::Inner::Query(plan), .. } => plan.root.unary_input(),
+            _ => None,
+        };
+        let mut sample = control.metrics.and_then(|metrics| Some(Invocation::new(metrics, source?)));
+        let mut cursor = snapshot.open(range, control.io_owner(source.unwrap_or(owner)))?;
         let (mut read, mut inserted) = (0, 0);
-        while let Some(row) = cursor.advance()? {
+        while let Some(row) = Invocation::row(&mut sample, || cursor.advance())? {
             control.check()?;
+            if bytes.load(Ordering::Relaxed) > limit { return Ok(()); }
             read += 1;
             let values = row.into_row_values(layout).map_err(Error::from)?;
             let Some(n) = values
@@ -349,16 +397,17 @@ fn build_keys<R: StatementReader>(
                 continue;
             };
             let mut part = shards[shard(n)].lock().map_err(|_| Error::InvalidProgram)?;
-            if part.contains(&n) {
+            if let Some(value) = part.get_mut(&n) {
+                increment(value);
                 continue;
             }
             let before = part.capacity();
             part.try_reserve(1).map_err(|_| MemoryLimit)?;
-            let extra = (part.capacity() - before) * 16;
-            if bytes.fetch_add(extra, Ordering::Relaxed) + extra > control.memory_budget_bytes() {
-                return Err(MemoryLimit.into());
+            let extra = (part.capacity() - before) * (16 + size_of::<V>());
+            if bytes.fetch_add(extra, Ordering::Relaxed) + extra > limit {
+                return Ok(());
             }
-            part.insert(n);
+            increment(part.entry(n).or_default());
             inserted += 1;
         }
         if let Some(metrics) = control.metrics {
@@ -391,8 +440,9 @@ fn build_keys<R: StatementReader>(
         }
         Ok(())
     })?;
+    if bytes.load(Ordering::Relaxed) > limit { return Ok(None); }
     shards
         .into_iter()
         .map(|s| s.into_inner().map_err(|_| Error::InvalidProgram.into()))
-        .collect()
+        .collect::<Result<_, _>>().map(Some)
 }

@@ -817,7 +817,7 @@ pub(super) fn cache_pair<C: PlanCatalog>(
         || condition.parent_width != 0
         || condition.output != JoinOutput::Matches
         || condition.left_nulls.is_some()
-        || !retained_group::full_scan(outer)
+        || super::shape::full_scan(outer).is_none()
         || !catalog.can_prefilter_scan(table)?
     {
         return Ok(());

@@ -2686,6 +2686,9 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
             let key = if parents.is_empty() { None } else {
                 parameterized::lateral_key(catalog, &outer, &filters)?
             };
+            let array_candidate = parents.is_empty() && !catalog.seqscan_enabled()
+                && catalog.index_scans_enabled() && catalog.join_methods().nested_loop
+                && matches!(&outer, LogicalPlan::Scan { lock: None, table, .. } if table.index_hints.is_none());
             let target = take_lock(&mut outer);
             if !parents.is_empty() && target.is_some() { return Err(Unsupported.into()); }
             let mut scopes = parents.to_vec();
@@ -2721,6 +2724,17 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
                 post_plans.extend(build_probes(vec![probe], scopes, false, catalog, &mut parameters)?);
             }
             let post = post_plans;
+            let array = if array_candidate && slots.len() == 1 {
+                values_join::array(catalog, &root, &slots[0], &filters, &pre)?
+            } else { None };
+            if let Some((path, target, key)) = array {
+                let probes = build_probes(pre.into_iter().map(|(_, p)| p).collect(), &[], false, catalog, &mut parameters)?;
+                root = path.apply_array(root, probes, target, &mut spec, key)?;
+                let bindings = PhysicalExprBuilder::new(&slots[0]);
+                let mut plan = builder::project_with_probes(spec, bindings, root, limit, post_ids.into_iter().zip(post).collect())?;
+                plan.parameter_types.extend(parameters);
+                return Ok((plan, ColumnOrigins::Relations(origins)));
+            }
             let (ids, probes): (Vec<_>, Vec<_>) = pre.into_iter().unzip();
             let semi = filters.iter().find_map(|p| {
                 let query::Predicate::Exists { query: query::Expr::Subquery { index, .. }, negated: false } = p else { return None };

@@ -1113,6 +1113,29 @@ impl<T, I> Operator<T, I> {
         Some((table, slots))
     }
 
+    /// A counted hash join has no payload and the build projects just
+    /// its key. Range workers can read it directly only for plain heaps.
+    pub fn counted_scans(&self) -> Option<(&T, InputSlot, &T, InputSlot)> {
+        let Self::Join {
+            outer,
+            inner: Inner::Query(build),
+            method: JoinMethod::CountedHash { probe },
+            condition,
+        } = self else { return None };
+        if condition.output != JoinOutput::Matches || condition.left_nulls.is_some()
+            || condition.lateral || !condition.on_probes.is_empty() || !condition.predicates.is_empty()
+            || condition.parent_width != 0 || condition.reuse != InnerReuse::Scan {
+            return None;
+        }
+        let Self::Scan {
+            table,
+            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+        } = &**outer else { return None };
+        let (inner, columns) = build.root.forwarded_scan()?;
+        let [key] = columns.as_slice() else { return None };
+        Some((table, *probe, inner, InputSlot(*key)))
+    }
+
     pub fn scan_slots(&self) -> Option<Vec<usize>> {
         scan_slots(self)
     }

@@ -442,30 +442,42 @@ impl Counts {
     where
         E: From<Error> + From<ReadInterruption>,
     {
-        let mut remaining = 0;
-        run(&mut |max| {
-            let mut output = Vec::new();
-            while output.len() < max.get() {
-                control.check()?;
-                if remaining == 0 {
-                    let Some(rows) = input(NonZeroUsize::MIN)? else {
-                        break;
-                    };
-                    let [row] = rows.as_slice() else {
-                        return Err(Error::InvalidProgram.into());
-                    };
-                    let key = row
-                        .get(slot.0)
-                        .ok_or(Error::MissingInput)?
-                        .as_i64()
-                        .map_err(Error::from)?;
-                    remaining = key.map_or(0, |n| self.entries.count(n));
-                }
-                let take = remaining.min(max.get() - output.len());
-                output.resize_with(output.len() + take, Vec::new);
-                remaining -= take;
-            }
-            Ok((!output.is_empty()).then_some(output))
-        })
+        probe_counts(input, slot, control, run, |key| self.entries.count(key))
     }
+}
+
+// A shared count table and a private one have the same output contract.
+// Keep the remaining duplicate count across bounded pulls in either case.
+pub(super) fn probe_counts<E: From<Error> + From<ReadInterruption>>(
+    input: &mut Pull<'_, E>,
+    slot: InputSlot,
+    control: ExecContext<'_>,
+    run: &mut Run<'_, E>,
+    count: impl Fn(i64) -> usize,
+) -> Result<(), E> {
+    let mut remaining = 0;
+    run(&mut |max| {
+        let mut output = Vec::new();
+        while output.len() < max.get() {
+            control.check()?;
+            if remaining == 0 {
+                let Some(rows) = input(NonZeroUsize::MIN)? else {
+                    break;
+                };
+                let [row] = rows.as_slice() else {
+                    return Err(Error::InvalidProgram.into());
+                };
+                let key = row
+                    .get(slot.0)
+                    .ok_or(Error::MissingInput)?
+                    .as_i64()
+                    .map_err(Error::from)?;
+                remaining = key.map_or(0, &count);
+            }
+            let take = remaining.min(max.get() - output.len());
+            output.resize_with(output.len() + take, Vec::new);
+            remaining -= take;
+        }
+        Ok((!output.is_empty()).then_some(output))
+    })
 }

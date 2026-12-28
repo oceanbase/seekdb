@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Split unordered collection aggregates at a heap scan. Keep SQL evaluation
+//! Split aggregates across disjoint ranges. Keep SQL evaluation
 //! that needs a session, including anonymous row construction, on the leader.
-use super::{AggregateExpr as Agg, Node, PlanCatalog};
-use physical_plan::{Projection, ProjectionItem, ScanAccess};
+use super::{AggregateExpr as Agg, Node, PlanCatalog, PrimaryKeySelection};
+use physical_plan::{IndexSearch, PrimaryScan, Projection, ProjectionItem, ScanAccess};
 use physical_expr::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
 use sql_types::{ColumnDesc, Oid, RowLayout};
 
@@ -44,22 +44,42 @@ fn safe(expr: &PhysicalExpr) -> bool {
     }
 }
 
-fn simple<T, I>(node: &Node<T, I>) -> Option<&T> {
-    let Node::Projection {
-        input,
-        expressions: Projection::Expressions { items, .. },
-    } = node
-    else {
-        return None;
+// Standalone workers can evaluate built-in integer comparisons. Do not
+// admit user-defined operators or expressions that need session services.
+fn safe_filter(expr: &PhysicalExpr) -> bool {
+    let operand = |arg: &PhysicalExpr| {
+        arg.result_type().is_signed_integer()
+            && matches!(arg.kind(), Kind::Input(_) | Kind::Constant(_) | Kind::Parameter { .. })
     };
-    let table = super::super::shape::full_scan(input)?;
-    items
-        .iter()
-        .all(|i| match i {
-            ProjectionItem::Compute { expr, .. } => safe(expr),
-            _ => true,
-        })
-        .then_some(table)
+    match expr.kind() {
+        Kind::NativeCompare(_, _, left, right) => operand(left) && operand(right),
+        Kind::Call { function, arguments, volatility, .. } => {
+            *volatility == sql_types::postgres::routines::Volatility::Immutable
+                && function.oid().0 < Oid::FIRST_USER.0
+                && function.is_comparison() && function.row_function().is_none()
+                && arguments.len() == 2 && arguments.iter().all(|arg| operand(arg))
+        }
+        Kind::IsNull(input) | Kind::IsNotNull(input) => operand(input),
+        Kind::Truth(input) | Kind::Not(input) => safe_filter(input),
+        Kind::And(inputs) | Kind::Or(inputs) => inputs.iter().all(|arg| safe_filter(arg)),
+        _ => false,
+    }
+}
+
+fn aggregate_scan<T, I>(node: &Node<T, I>) -> Option<(&T, &ScanAccess<I>)> {
+    let Node::Projection { input, expressions } = node else { return None };
+    if let Projection::Expressions { items, .. } = expressions {
+        if items.iter().any(|item| matches!(item, ProjectionItem::Compute { expr, .. } if !safe(expr))) {
+            return None;
+        }
+    }
+    let scan = match &**input {
+        Node::Filter { input, predicates }
+            if predicates.iter().all(|expr| safe_filter(expr)) => &**input,
+        child => child,
+    };
+    let Node::Scan { table, access } = scan else { return None };
+    Some((table, access))
 }
 
 pub(in crate::physical_planner::query) fn rewrite<C: PlanCatalog>(
@@ -114,7 +134,21 @@ fn rewrite_input<C: PlanCatalog>(
     else {
         return Ok(());
     };
-    if !sets.is_empty() || !keys.is_empty() && !catalog.hash_aggregation_enabled() {
+    if !sets.is_empty() || catalog.locks_rows() { return Ok(()); }
+    let exact = expressions.iter().all(|expr| matches!(expr, Agg::Call(_) | Agg::GroupKey(_)));
+    let merge = !keys.is_empty() && !*hashed && exact;
+    if merge {
+        // Range Gather Merge currently compares ascending signed integers
+        // with the default operator and NULLs last. Keep each local sort.
+        let Node::Sort { keys: order, presorted: 0, .. } = &**input else { return Ok(()) };
+        if order.len() != keys.len() || order.iter().zip(keys.iter()).any(|(sort, key)| {
+            sort.slot != key.slot || sort.descending || key.descending || sort.nulls_first
+                || key.nulls_first || sort.comparison != key.comparison
+                || key.comparison != sql_types::query::SortComparison::Default
+        }) {
+            return Ok(());
+        }
+    } else if !keys.is_empty() && !catalog.hash_aggregation_enabled() {
         return Ok(());
     }
     if expressions.iter().any(|a| {
@@ -129,7 +163,7 @@ fn rewrite_input<C: PlanCatalog>(
         // Anonymous records have no transferable descriptor. Gather the
         // projected base columns and construct each record in the parent.
         if let Node::Projection { input: source, .. } = &mut **input {
-            if let Some(table) = simple(source) {
+            if let Some((table, ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)))) = aggregate_scan(source) {
                 if let Some(scan) = catalog.parallel_scan(table, false, false, 1)? {
                     let child = std::mem::replace(source, Box::new(Node::OneRow));
                     **source = Node::Gather {
@@ -150,8 +184,40 @@ fn rewrite_input<C: PlanCatalog>(
         } if order.len() == keys.len() => &**input,
         source => source,
     };
-    let (table, append) = if let Some(table) = simple(source) {
+    let mut range = None;
+    let mut private_hash = false;
+    let (table, append) = if let Some((table, access)) = aggregate_scan(source) {
+        match access {
+            ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => {}
+            ScanAccess::Secondary { index, key: IndexSearch::SignedRange { lower, upper } }
+                if keys.is_empty() && exact => {
+                range = Some((index, *lower, *upper));
+            }
+            _ => return Ok(()),
+        }
         (table, None)
+    } else if let Some((probe, _, build, _)) = source.unary_input().and_then(Node::counted_scans) {
+        if !matches!(source, Node::Projection { expressions: Projection::Prefix(0), .. })
+            || !keys.is_empty() || !expressions.iter().all(|e| matches!(e, Agg::Call(c) if c.is_row_count()))
+            || !catalog.join_methods().hash {
+            return Ok(());
+        }
+        let Some(scan) = catalog.parallel_scan(probe, false, true, 1)? else { return Ok(()) };
+        if scan.splits.is_empty() { return Ok(()); }
+        let Some(build_scan) = catalog.parallel_scan(build, false, true, 1)? else { return Ok(()) };
+        private_hash = !catalog.join_methods().parallel_hash;
+        if private_hash {
+            // Each worker builds the entire inner table. The leader also
+            // gets a share of the statement budget, even without a range.
+            let workers = scan.splits.len() + 1;
+            let worker_budget = sql_function::DEFAULT_MEMORY_BUDGET_BYTES / (workers + 1);
+            // Counts charges 24 bytes per slot. Allow for doubling the
+            // capacity and assume every build row has a distinct key.
+            if build_scan.estimated_rows > (worker_budget / (2 * 24)) as f64 {
+                return Ok(());
+            }
+        }
+        (probe, Some(scan))
     } else if let Node::Projection {
         input, expressions: Projection::Expressions { items, .. },
     } = source {
@@ -185,22 +251,12 @@ fn rewrite_input<C: PlanCatalog>(
     let mut columns = Vec::new();
     let mut partial = Vec::new();
     let mut combine = Vec::new();
-    let mut final_keys = keys.clone();
-    for key in &mut final_keys {
-        let Some(i) = expressions
-            .iter()
-            .position(|a| matches!(a, Agg::GroupKey(s) if *s == key.slot))
-        else {
-            return Ok(());
-        };
-        key.slot = InputSlot(i);
-    }
     let mut collection = false;
     for (i, expr) in expressions.iter().enumerate() {
         let output = InputSlot(i);
         let column = ColumnDesc::new(Oid::BYTEA.sql_type(), true);
         match *expr {
-            Agg::Call(ref call) if append.is_some() => {
+            Agg::Call(ref call) => {
                 let Some((worker, leader)) = call.parallel_calls(output) else { return Ok(()) };
                 collection = true;
                 columns.push(column);
@@ -268,25 +324,49 @@ fn rewrite_input<C: PlanCatalog>(
     if !collection {
         return Ok(());
     }
+    let mut final_keys = keys.clone();
+    for key in &mut final_keys {
+        // SELECT count(*) GROUP BY k still needs k between the two
+        // aggregation stages. Never expose these worker-only columns.
+        let slot = key.slot;
+        let position = match partial.iter().position(|a| matches!(a, Agg::GroupKey(s) if *s == slot)) {
+            Some(position) => position,
+            None => {
+                let Some(column) = input_layout.column(slot.0) else { return Ok(()) };
+                columns.push(column.clone());
+                partial.push(Agg::GroupKey(slot));
+                partial.len() - 1
+            }
+        };
+        key.slot = InputSlot(position);
+    }
     let is_append = append.is_some();
-    let mut scan = match append {
-        Some(scan) => scan,
-        None => {
+    let mut scan = match (append, range) {
+        (Some(scan), _) => scan,
+        (_, Some((index, lower, upper))) => {
+            let Some(slots) = source.scan_slots() else { return Ok(()) };
+            let Some(scan) = catalog.parallel_index_range(table, index, lower, upper, &slots)? else { return Ok(()) };
+            scan
+        }
+        _ => {
             let Some(scan) = catalog.parallel_scan(table, false, keys.is_empty(), 1)? else { return Ok(()) };
             scan
         }
     };
     let index = match source {
-        Node::Projection { expressions: Projection::Expressions { items, .. }, .. }
-            if !is_append && keys.is_empty() && catalog.index_scans_enabled() => match items.as_slice() {
+        Node::Projection { input, expressions: Projection::Expressions { items, .. } }
+            if !is_append && range.is_none() && matches!(&**input, Node::Scan { .. })
+                && keys.is_empty() && catalog.index_scans_enabled() => match items.as_slice() {
                 [ProjectionItem::Forward(slot)] => catalog.parallel_aggregate_index(table, slot.0, &mut scan)?,
                 _ => None,
             },
         _ => None,
     };
     let mut source = std::mem::replace(input, Box::new(Node::OneRow));
-    if let Node::Sort { input, .. } = *source {
-        source = input;
+    if !merge {
+        if let Node::Sort { input, .. } = *source {
+            source = input;
+        }
     }
     if let (Some(index), Node::Projection { input, .. }) = (index, &mut *source) {
         if let Node::Scan { access, .. } = &mut **input {
@@ -295,7 +375,27 @@ fn rewrite_input<C: PlanCatalog>(
             }) };
         }
     }
-    *hashed = !keys.is_empty();
+    let mode = if private_hash {
+        // The inner table is scanned in full by each participant. Only
+        // the probe ranges are assigned to workers by this Gather.
+        let Node::Projection { input, .. } = &mut *source else { unreachable!() };
+        let Node::Join { outer, .. } = &mut **input else { unreachable!() };
+        let Node::Scan { access, .. } = &mut **outer else { unreachable!() };
+        let mut start = i64::MIN;
+        let mut ranges = Vec::new();
+        for end in scan.splits.drain(..) {
+            ranges.push(start..=end);
+            start = end + 1;
+        }
+        ranges.push(start..=i64::MAX);
+        let workers = ranges.len();
+        *access = ScanAccess::Table(PrimaryScan::ParallelRanges(ranges.into_boxed_slice()));
+        scan.leader_end = None;
+        physical_plan::GatherMode::Partitions { workers, owners: vec![] }
+    } else {
+        physical_plan::GatherMode::Ranges
+    };
+    *hashed = !keys.is_empty() && !merge;
     let local = Node::Aggregate {
         input: source,
         input_layout: input_layout.clone(),
@@ -305,11 +405,11 @@ fn rewrite_input<C: PlanCatalog>(
         expressions: partial,
     };
     **input = Node::Gather {
-        mode: physical_plan::GatherMode::Ranges,
+        mode,
         input: Box::new(local),
         splits: scan.splits,
-        leader_end: scan.leader_end,
-        keys: vec![],
+        leader_end: if merge { None } else { scan.leader_end },
+        keys: if merge { keys.clone() } else { vec![] },
     };
     *expressions = combine;
     *input_layout = RowLayout::new(columns).into();

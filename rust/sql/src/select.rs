@@ -197,6 +197,8 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> { Ok(None) }
     fn parallel_aggregate_index(&self, _table: &Self::Table, _slot: usize, _scan: &mut optimizer::physical_planner::ParallelScan)
         -> error::Result<Option<Self::Index>> { Ok(None) }
+    fn parallel_index_range(&self, _table: &Self::Table, _index: &Self::Index, _lower: i64, _upper: i64, _slots: &[usize])
+        -> error::Result<Option<optimizer::physical_planner::ParallelScan>> { Ok(None) }
     fn parallel_scan(&self, _table: &Self::Table, _index: bool, _first: bool, _branches: usize)
         -> error::Result<Option<optimizer::physical_planner::ParallelScan>> { Ok(None) }
     fn sort_enabled(&self) -> bool { true }
@@ -1459,6 +1461,11 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     fn parallel_aggregate_index(&self, table: &Self::Table, slot: usize, scan: &mut optimizer::physical_planner::ParallelScan)
         -> error::Result<Option<Self::Index>> {
         self.catalog.parallel_aggregate_index(table, slot, scan)
+    }
+
+    fn parallel_index_range(&self, table: &Self::Table, index: &Self::Index, lower: i64, upper: i64, slots: &[usize])
+        -> error::Result<Option<optimizer::physical_planner::ParallelScan>> {
+        self.catalog.parallel_index_range(table, index, lower, upper, slots)
     }
 
     fn parallel_scan(&self, table: &Self::Table, index: bool, first: bool, branches: usize)

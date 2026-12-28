@@ -598,7 +598,8 @@ fn instantiate_node<R: StatementReader>(
             method:physical_plan::JoinMethod::CountedHash{probe}, .. } => {
             instantiate(&build.root, inputs, reader, control, eval, memory, &mut |keys| {
                 let counts=crate::operator::full_hash::Counts::build(keys,control,memory,node)?;
-                instantiate(outer,inputs,reader,control,eval,memory,&mut |rows|counts.probe(rows,*probe,control,run))
+                let context = Context { inputs, reader, control, eval, memory };
+                counted_probe_input(outer, context, &mut |rows| counts.probe(rows, *probe, control, run))
             })
         }
         Operator::Join { outer, inner, method, condition } => {
@@ -1182,17 +1183,27 @@ fn instantiate_node<R: StatementReader>(
         }
         Operator::Gather { input, keys, mode: physical_plan::GatherMode::Partitions { workers, owners }, .. } => {
             let workers = control.reserve_workers(*workers);
+            if workers.count() > 0 && partition_workers::gather(
+                node, input, workers.count(), owners, keys, params, reader, control, memory, run,
+            )? {
+                return Ok(());
+            }
+            control.check()?;
             if workers.count() == 0 {
                 if let Some(metrics) = control.metrics { metrics.record_workers(node, 0); }
-                // The leader owns every branch and the entire range of each shared scan.
-                let worker = Some(PartitionWorker { id: 0, count: 1, owners });
-                instantiate(input, Inputs { worker, ..inputs }, reader, control.without_workers(), eval, memory, run)
-            } else {
-                partition_workers::gather(node, input, workers.count(), owners, keys, params, reader, control, memory, run)
             }
+            // With no workers or a discarded private build, run once with
+            // the full statement budget and ownership of every range.
+            let worker = Some(PartitionWorker { id: 0, count: 1, owners });
+            instantiate(input, Inputs { worker, ..inputs }, reader, control.without_workers(), eval, memory, run)
         }
-        Operator::Gather { input, splits, leader_end, keys, mode: physical_plan::GatherMode::Ranges } =>
-            crate::operator::parallel::gather(node, input, splits, *leader_end, keys, params, reader, control, memory, run),
+        Operator::Gather { input, splits, leader_end, keys, mode: physical_plan::GatherMode::Ranges } => {
+            if crate::operator::parallel::gather(node, input, splits, *leader_end, keys, params, reader, control, memory, run)? {
+                return Ok(());
+            }
+            control.check()?;
+            instantiate(input, inputs, reader, control.without_workers(), eval, memory, run)
+        }
         Operator::Scan { .. } => scan(node, inputs, reader, control, eval.outer, run),
         Operator::IndexNestedLoopJoin(join) => {
             let mut probes = control.metrics.map(|_| crate::operator::ProbeStats::default());
@@ -1511,6 +1522,38 @@ fn index_rows<'a, R: IndexReader>(
             return Ok(Some(row));
         }
     })))
+}
+
+fn counted_probe_input<R: StatementReader>(
+    outer: &Operator<R::Table, R::Index>,
+    context: Context<'_, R>,
+    run: &mut Run<'_, R::Error>,
+) -> Result<(), R::Error> {
+    let Context { inputs, reader, control, eval, memory } = context;
+    let (Some(worker), Operator::Scan {
+        table, access: ScanAccess::Table(PrimaryScan::ParallelRanges(ranges)),
+    }) = (inputs.worker, outer) else {
+        return instantiate(outer, inputs, reader, control, eval, memory, run);
+    };
+    // The private hash build is serial per worker. Only its probe uses
+    // planner ranges, which the snapshot anchors to the first heap locator.
+    control.check()?;
+    let range = crate::operator::parallel::worker_ranges(ranges, worker.count)
+        .nth(worker.id).ok_or(Error::InvalidProgram)?;
+    let storage = match inputs.scan_slots {
+        Some(slots) => reader.prepare_selected(table, slots)?,
+        None => reader.prepare(table)?,
+    };
+    let layout = R::layout(&storage);
+    let snapshot = reader.snapshot(&storage, None)?;
+    let mut cursor = snapshot.open(range, control.io_owner(outer))?;
+    send_rows(Scan(|| {
+        control.check()?;
+        next_index_row(&mut cursor, layout)
+    }), &mut |pull| match control.metrics {
+        Some(metrics) => measure(outer, metrics, pull, run),
+        None => run(pull),
+    })
 }
 
 fn scan<R: StatementReader>(
@@ -1910,6 +1953,7 @@ fn run_worker<R: StatementReader>(
     worker: Option<PartitionWorker<'_>>,
     reader: R,
     control: ExecContext<'_>,
+    budget: Option<MemoryBudget>,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
     let slots = crate::operator::projection::scan_slots(input);
@@ -1919,7 +1963,7 @@ fn run_worker<R: StatementReader>(
         scan_slots: slots.as_deref(),
         constants: &apply::Constants::default(),
     };
-    super::streams::with_context(control, |eval, memory| {
+    super::streams::with_context(control, budget, |eval, memory| {
         instantiate(input, inputs, &reader, control, eval, memory, run)
     })
 }

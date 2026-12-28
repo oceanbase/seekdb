@@ -113,6 +113,8 @@ pub struct PartitionParallelism {
 }
 
 pub struct ParallelScan {
+    /// Estimated rows in the whole relation before dividing it into ranges.
+    pub estimated_rows: f64,
     pub leader_end: Option<i64>,
     pub splits: Vec<i64>,
 }
@@ -235,6 +237,11 @@ pub trait PlanCatalog {
         _slot: usize,
         _scan: &mut ParallelScan,
     ) -> Result<Option<Self::Index>, Self::Error> {
+        Ok(None)
+    }
+    fn parallel_index_range(
+        &self, _table: &Self::Table, _index: &Self::Index, _lower: i64, _upper: i64, _slots: &[usize],
+    ) -> Result<Option<ParallelScan>, Self::Error> {
         Ok(None)
     }
     fn parallel_scan(

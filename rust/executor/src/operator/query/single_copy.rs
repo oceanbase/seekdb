@@ -47,6 +47,7 @@ pub(super) fn gather<R: StatementReader>(
                     None,
                     open(),
                     worker_control,
+                    None,
                     &mut |pull| {
                         while let Ok(n) = requests.recv() {
                             let rows = pull(n)?;

@@ -2167,9 +2167,9 @@ impl<'a> Description<'a> {
                         method,
                         condition,
                     } => {
-                        // parallel::gather only accepts a direct, single-key
-                        // semi join over a table and an unordered Gather.
-                        if range_worker && !(matches!(todo.last(),
+                        // Range workers can probe a counted build below a
+                        // partial aggregate, or a direct single-key semi join.
+                        if range_worker && node.counted_scans().is_none() && !(matches!(todo.last(),
                             Some(Task::Finish(Gather { keys, .. })) if keys.is_empty())
                             && matches!(inner, Inner::Table(_))
                             && matches!(method, JoinMethod::Hash { outer, .. } if outer.len() == 1)

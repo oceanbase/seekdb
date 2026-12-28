@@ -1,0 +1,42 @@
+QUERY PLAN
+Finalize Aggregate (actual rows=1.00 loops=1)
+  ->  Gather (actual rows=3.00 loops=1)
+        Workers Planned: 2
+        Workers Launched: 2
+        ->  Partial Aggregate (actual rows=1.00 loops=3)
+              ->  Hash Join (actual rows=6666.67 loops=3)
+                    Hash Cond: (r.id = s.id)
+                    ->  Parallel Seq Scan on hash_source r (actual rows=6667.00 loops=3)
+                    ->  Parallel Hash (actual rows=6666.67 loops=3)
+                          ->  Parallel Seq Scan on hash_source s (actual rows=6667.00 loops=3)
+count
+20000
+count
+9
+count
+26891
+count
+26891
+QUERY PLAN
+Finalize Aggregate
+  ->  Gather
+        Workers Planned: 2
+        ->  Partial Aggregate
+              ->  Hash Join
+                    Hash Cond: (r.id = s.id)
+                    ->  Parallel Seq Scan on hash_source r
+                    ->  Hash
+                          ->  Seq Scan on hash_source s
+count
+26891
+count
+26891
+QUERY PLAN
+Aggregate
+  ->  Hash Join
+        Hash Cond: (r.id = s.id)
+        ->  Seq Scan on hash_source r
+        ->  Hash
+              ->  Seq Scan on hash_source s
+count
+26891

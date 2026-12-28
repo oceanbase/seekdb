@@ -51,6 +51,15 @@ impl MemoryBudget {
         }
     }
 
+    pub(super) fn private_count_worker(&self, participants: usize, control: crate::operator::ExecContext<'_>)
+        -> (Self, Arc<AtomicBool>) {
+        let mut worker = Self::from_context(control);
+        worker.limit = worker.limit.min(self.reserve().remaining_bytes() / participants);
+        let exhausted = Arc::new(AtomicBool::new(false));
+        worker.exhausted = Some(exhausted.clone());
+        (worker, exhausted)
+    }
+
     /// Suspended portals share session accounting. A statement or parallel
     /// participant may further restrict the limits without resetting usage.
     pub fn for_execution(&self, control: crate::operator::ExecContext<'_>) -> Self {
