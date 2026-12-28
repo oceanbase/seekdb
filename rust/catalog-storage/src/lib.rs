@@ -208,11 +208,20 @@ pub trait Bootstrap {
     ) -> Result<(), E>;
 }
 
+/// The planner cannot use a building index. Writers can still project its
+/// entries from the row images supplied by the base table.
+pub struct OnlineIndex {
+    pub lock: LockObject,
+    pub project: Box<dyn Fn(&[u8], &[u8]) -> error::Result<storage_row::IndexRows> + Send + Sync>,
+    /// Unvalidated unique keys cannot arbitrate between business transactions.
+    pub candidates: Option<TabletId>,
+}
+
 pub struct IndexSource {
     pub tablet: TabletId,
     pub revision: NonZeroU64,
     /// Concurrent builds defer the write fence until after the scan.
-    pub concurrent_lock: Option<LockObject>,
+    pub online: Option<OnlineIndex>,
 }
 
 /// Only a newly staged index can be backfilled without reading existing rows.

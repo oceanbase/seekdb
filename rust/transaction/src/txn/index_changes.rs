@@ -14,55 +14,20 @@
 
 use super::*;
 
-/// Collect distinct keys while an unpublished index scans a stable snapshot.
-/// The guard also removes the observer on cancellation or a failed build.
-pub struct IndexChanges<'a> {
-    engine: &'a Engine,
-    tablet: TabletId,
-}
-
 impl Engine {
-    pub fn track_index_changes(
-        &self,
-        tx: &Transaction,
-        tablet: TabletId,
-        relation: NonZeroU64,
-    ) -> Result<IndexChanges<'_>> {
-        self.reader.check_owner(&tx.owner)?;
-        {
-            let mut state = self.reader.state.write().unwrap();
-            state.running()?;
-            state.check_write_target(tx.id, tablet)?;
-            let Entry::Vacant(slot) = state.live.index_builds.entry(tablet) else {
-                return Err(TxFailure::Conflict.into());
-            };
-            slot.insert(Mutex::default());
-        }
-        let guard = IndexChanges { engine: self, tablet };
-        self.wait_for_holders(tx, relation, ObjectLockMode::Share, Some(tablet))?;
-        Ok(guard)
+    pub fn wait_for_index_writers(
+        &self, tx: &Transaction, tablet: TabletId, relation: NonZeroU64,
+    ) -> Result<()> {
+        self.wait_for_holders(tx, relation, ObjectLockMode::Share, Some(tablet))
     }
-}
 
-impl IndexChanges<'_> {
-    /// The caller has fenced new writes and drained prior writers.
-    pub fn finish(self) -> BTreeSet<Vec<u8>> {
-        let state = self.engine.reader.state.read().unwrap();
-        let mut keys = state.live.index_builds[&self.tablet].lock().unwrap();
-        std::mem::take(&mut *keys)
+    /// The caller must first admit the source mutation in the same statement.
+    pub fn write_index_projection(
+        &self, tx: &Transaction, statement: &Statement, tablet: TabletId, mutation: Mutation<'_>,
+    ) -> Result<()> {
+        self.apply_batch(tx, tablet.into(), &[mutation], statement, WriteMode::IndexProjection, None, None).map(|_| ())
     }
-}
 
-impl Drop for IndexChanges<'_> {
-    fn drop(&mut self) {
-        let mut state = self.engine.reader.state.write().unwrap();
-        let removed = state.live.index_builds.remove(&self.tablet);
-        drop(state);
-        drop(removed);
-    }
-}
-
-impl Engine {
     /// Never queue a Share request behind a writer. A queued request would
     /// also stop later RowExclusive requests, even for unrelated keys.
     pub fn reserve_index_publication(

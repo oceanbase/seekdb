@@ -367,23 +367,19 @@ impl SchemaChange for CatalogTransaction<'_> {
     }
 }
 
-fn visit_index_keys(
-    source: &crate::TabletRead,
-    keys: &BTreeSet<Vec<u8>>,
+fn visit_candidates(
+    changes: &crate::TabletRead, version: u64,
     mut visit: impl FnMut(&[u8], &[u8]) -> error::Result<()>,
 ) -> error::Result<()> {
-    let mut remaining = keys.iter().map(Vec::as_slice);
-    loop {
-        let batch: Vec<_> = remaining.by_ref().take(128).collect();
-        if batch.is_empty() {
-            return Ok(());
-        }
-        for (key, row) in batch.iter().zip(source.get_many(&batch)?) {
-            if let Some(row) = row {
-                visit(key, &row.value)?;
-            }
+    for change in changes.scan(ScanRange {
+        lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
+    })? {
+        let (primary, row) = change?;
+        if matches!(row.version, transaction::VisibleVersion::Committed { version: v } if v > version) {
+            visit(&primary, &row.value)?;
         }
     }
+    Ok(())
 }
 
 impl NewIndex for StagedTablet<'_> {
@@ -394,36 +390,17 @@ impl NewIndex for StagedTablet<'_> {
         mut project: impl FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows>,
         duplicate: impl Fn(TabletId, &[u8], &[u8], error::Error) -> error::Result<()>,
     ) -> error::Result<()> {
-        let catalog_storage::IndexSource { tablet, revision, concurrent_lock } = source;
+        let catalog_storage::IndexSource { tablet, revision, online } = source;
         let storage = self.storage;
         let tx = self.tx;
-        let tracking = if let Some(lock) = concurrent_lock {
-            let changes = storage.engine.track_index_changes(&tx.0, tablet, lock.id)
-                .map_err(crate::TransactionError::classify)?;
-            Some((lock, changes))
+        let tracking = if let Some(online) = online {
+            let lock = online.lock;
+            let candidates = online.candidates;
+            let registration = storage.register_index(tx, tablet, self.id(), revision, online)?;
+            Some((lock, candidates, registration))
         } else {
             storage.stage_tablet_write_revision(tx, tablet, revision)?;
             None
-        };
-
-        let insert = |statement: &crate::Statement, primary: &[u8], row: &[u8], entries: storage_row::IndexRows| {
-            for entry in entries {
-                let value = entry.value_or(primary);
-                let mutation = if unique {
-                    Mutation::insert(&entry.key, value)
-                } else {
-                    Mutation::put(&entry.key, value)
-                };
-                if let Err(error) = storage.write_in_statement(tx, statement, self.id().into(), mutation) {
-                    let error = error::Error::from(error);
-                    if matches!(crate::transaction_failure(&error), Some(error::transaction::Failure::DuplicateKey { .. })) {
-                        return duplicate(self.id(), primary, row, error);
-                    }
-                    return Err(error);
-                }
-                crate::catalog_step("backfill");
-            }
-            Ok(())
         };
 
         let snapshot = storage.catalog_snapshot(tx)?;
@@ -451,31 +428,56 @@ impl NewIndex for StagedTablet<'_> {
         }
         runs.finish()?;
 
-        let Some((lock, changes)) = tracking else { return Ok(()) };
+        let Some((lock, candidates, _registration)) = tracking else { return Ok(()) };
         storage.engine.reserve_index_publication(&tx.0, tablet, lock.id, revision)
             .map_err(crate::TransactionError::classify)?;
         crate::catalog_step("revision");
-        let keys = changes.finish();
-        if keys.is_empty() {
-            return Ok(());
-        }
-        // Remove all old entries before inserting any new ones. Two rows
-        // can exchange unique values while the initial scan is running.
+        let Some(candidates) = candidates else { return Ok(()) };
+        let latest = storage.catalog_snapshot(tx)?;
+        let changes = storage.read(candidates, &latest, None)?;
+        let current = storage.read(tablet, &latest, None)?;
+        // Delete the old keys in a separate pass so a key exchange between
+        // two rows cannot cause a spurious uniqueness violation.
         run_statement(storage, tx, |statement| {
-            visit_index_keys(&initial, &keys, |primary, row| {
-                for entry in project(primary, row)? {
-                    self.write(statement, Mutation::delete(&entry.key))?;
+            visit_candidates(&changes, snapshot.version(), |primary, _| {
+                if let Some(row) = initial.get_many(&[primary])?.pop().flatten() {
+                    for entry in project(primary, &row.value)? {
+                        self.write(statement, Mutation::delete(&entry.key))?;
+                    }
                 }
                 Ok(())
             })
         })?;
-        let latest = storage.catalog_snapshot(tx)?;
-        let current = storage.read(tablet, &latest, None)?;
         run_statement(storage, tx, |statement| {
-            visit_index_keys(&current, &keys, |primary, row| {
-                insert(statement, primary, row, project(primary, row)?)
+            visit_candidates(&changes, snapshot.version(), |primary, mut value| {
+                let source = || current.get_many(&[primary])?.pop().flatten().ok_or(TabletError::InvalidExport);
+                if value == [0] {
+                    // Reproduce the expression failure in the builder with
+                    // normal SQL diagnostics. Rolled-back rows never get here.
+                    project(primary, &source()?.value)?;
+                    return Err(TabletError::InvalidExport.into());
+                }
+                while !value.is_empty() {
+                    let (lengths, rest) = value.split_at_checked(8).ok_or(TabletError::InvalidExport)?;
+                    let key_len = u32::from_be_bytes(lengths[..4].try_into().unwrap()) as usize;
+                    let data_len = u32::from_be_bytes(lengths[4..].try_into().unwrap()) as usize;
+                    let (key, rest) = rest.split_at_checked(key_len).ok_or(TabletError::InvalidExport)?;
+                    let (data, rest) = rest.split_at_checked(data_len).ok_or(TabletError::InvalidExport)?;
+                    value = rest;
+                    let mutation = if unique { Mutation::insert(key, data) } else { Mutation::put(key, data) };
+                    if let Err(error) = storage.write_in_statement(tx, statement, self.id().into(), mutation) {
+                        let error = error::Error::from(error);
+                        if matches!(crate::transaction_failure(&error), Some(error::transaction::Failure::DuplicateKey { .. })) {
+                            return duplicate(self.id(), primary, &source()?.value, error);
+                        }
+                        return Err(error);
+                    }
+                }
+                Ok(())
             })
-        })
+        })?;
+        storage.stage_retire_tablets(tx, &[candidates])?;
+        Ok(())
     }
 }
 

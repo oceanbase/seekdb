@@ -31,7 +31,6 @@ pub use export::SnapshotImport;
 pub use xid::{TransactionIds, TransactionStatus};
 pub(crate) use directory::TransactionDirectory;
 mod index_changes;
-pub use index_changes::IndexChanges;
 mod lock_waits;
 
 use lock_waits::{LockWaits, WaitEnd};
@@ -265,6 +264,7 @@ pub enum TabletWriteBarrier {
 
 enum WriteMode<'a> {
     Write,
+    IndexProjection,
     Insert(InsertBase<'a>),
 }
 
@@ -1729,7 +1729,6 @@ pub(crate) struct State {
 #[derive(Default)]
 struct LiveState {
     serializable: Arc<Mutex<serializable::History>>,
-    index_builds: BTreeMap<TabletId, Mutex<BTreeSet<Vec<u8>>>>,
     generations: BTreeMap<u16, u64>,
     last_invalidation: u64,
     statement_readers: [Mutex<Vec<NonZeroU64>>; SNAPSHOT_SHARDS],
@@ -4621,10 +4620,14 @@ impl Engine {
             }
             let visibility = Arc::clone(&entry.visibility);
             let serial = entry.workspace().serial.clone();
-            let read_version = statement_version.or(match tx.isolation {
+            let read_version = if matches!(mode, WriteMode::IndexProjection) {
+                // The base row was admitted first. This private key is scoped
+                // to that same primary key and has no independent read.
+                None
+            } else { statement_version.or(match tx.isolation {
                 Isolation::RepeatableRead | Isolation::Serializable => reserved_version,
                 Isolation::ReadCommitted => None,
-            });
+            }) };
             let view = ReadView {
                 version: state.latest_version,
                 transaction: Some(OwnWrites { tx: tx.id, sequence: entry.current_sequence(), view_clock }),
@@ -4658,16 +4661,6 @@ impl Engine {
                     continue;
                 }
             };
-            // Registration and writer publication use the same state lock.
-            // Even an aborted write is safe to revisit using the two snapshots.
-            if let Some(changes) = state.live.index_builds.get(&tablet) {
-                let mut keys = changes.lock().unwrap();
-                for row in mutations {
-                    if !keys.contains(row.key()) {
-                        keys.insert(row.key().to_vec());
-                    }
-                }
-            }
             let mut writer = entry.workspace().writer.lock().unwrap();
             let previous = writer.tablets.get(&tablet).copied();
             let write = writer.tablets.entry(tablet).or_insert(ActiveTabletWrite {
@@ -4693,7 +4686,7 @@ impl Engine {
             drop(writer);
             drop(state);
 
-            let base = match mode { WriteMode::Insert(base) => Some(base), WriteMode::Write => None };
+            let base = match mode { WriteMode::Insert(base) => Some(base), WriteMode::Write | WriteMode::IndexProjection => None };
             let stage = guards.stage(&chains.frozen, first, mutations, view, read_version, base, affected_rows.is_some(), &visibility, retained.as_ref());
             drop(guards);
             drop(chains.active);

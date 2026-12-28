@@ -733,7 +733,8 @@ impl StorageEngine {
             self.engine
                 .write_statement_batch(&tx.0, &statement.0, target, &[mutation])
                 .map_err(TabletError::transaction)
-        }
+        }?;
+        self.project_online_indexes(tx, statement, target, mutation)
     }
 
     /// Execute one mutation as a complete statement in an existing transaction.

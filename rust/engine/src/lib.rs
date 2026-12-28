@@ -21,6 +21,7 @@ mod access;
 mod database;
 pub use database::DatabaseStore;
 mod catalog;
+mod online_index;
 pub use catalog::CatalogTransaction;
 pub use access::{
     AdvisoryKey, AdvisoryScope, LockWaitKind, RowLockMode, SnapshotImport, TransactionIds, TransactionStatus,
@@ -176,6 +177,7 @@ pub fn transaction_failure(error: &error::Error) -> Option<error::transaction::F
 
 pub struct StorageEngine {
     engine: Arc<Engine>,
+    indexes: online_index::Builds,
     tablets: Arc<TabletStore>,
     stream: Stream,
     wal: Env,
