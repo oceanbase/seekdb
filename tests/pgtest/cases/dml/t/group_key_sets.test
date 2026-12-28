@@ -6,3 +6,8 @@ SELECT * FROM (SELECT generate_series(1,n) AS g, count(*) FROM spans GROUP BY 1)
 SELECT * FROM (SELECT n,generate_series(1,n) AS k FROM spans) s WHERE n=3 AND k>1 ORDER BY k;
 SELECT * FROM (SELECT n,count(*) AS c FROM spans GROUP BY 1) s WHERE n>1 AND c=2;
 SELECT * FROM (SELECT 7 AS x, generate_series(1,3) AS g LIMIT 2) s WHERE g=3;
+-- Only the grouping key is eligible for pushdown. NULL and aggregate results stay observable.
+SELECT n,c FROM (SELECT n,count(*) AS c FROM spans GROUP BY n) s WHERE n>0+1 AND c>1 ORDER BY n;
+SELECT n,c FROM (SELECT n,count(*) AS c FROM spans GROUP BY n HAVING count(*)=1) s WHERE n IS NULL;
+-- Applying the outer predicate before LIMIT would select a different group.
+SELECT n,c FROM (SELECT n,count(*) AS c FROM spans GROUP BY n ORDER BY n LIMIT 1) s WHERE n>1;

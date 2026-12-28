@@ -64,3 +64,16 @@ CREATE AGGREGATE balk(int4)
 
 SELECT balk(x) FROM generate_series(1,4) x;
 ROLLBACK;
+
+-- Removing a unique right input exposes the surviving NOT NULL scan.
+BEGIN;
+CREATE TEMP TABLE cnt_driver (k int NOT NULL, v int);
+CREATE TEMP TABLE cnt_unique (k int PRIMARY KEY);
+INSERT INTO cnt_driver VALUES (1, NULL), (2, 20), (2, 30);
+INSERT INTO cnt_unique VALUES (1);
+EXPLAIN (COSTS OFF, VERBOSE)
+SELECT count(d.k), count(d.v) FROM cnt_driver d LEFT JOIN cnt_unique u ON d.k = u.k;
+SELECT count(d.k), count(d.v) FROM cnt_driver d LEFT JOIN cnt_unique u ON d.k = u.k;
+-- A referenced right key is nullable after null extension, even with a primary key.
+SELECT count(d.k), count(u.k) FROM cnt_driver d LEFT JOIN cnt_unique u ON d.k = u.k;
+ROLLBACK;

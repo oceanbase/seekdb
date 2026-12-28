@@ -44,3 +44,12 @@ count	count
 0	0
 balk
 NULL
+QUERY PLAN
+Aggregate
+  Output: count(*), count(d.v)
+  ->  Seq Scan on pg_temp.cnt_driver d
+        Output: d.v
+count	count
+3	2
+count	count
+3	1
