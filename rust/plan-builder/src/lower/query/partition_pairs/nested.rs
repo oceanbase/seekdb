@@ -16,10 +16,10 @@
 //! Project after joining its inputs, so a computed key can use both rows.
 use super::super::lateral_join::{equality, remap};
 use super::*;
+use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
 use physical_plan::{
     IndexNestedLoopJoin, IndexProbe, IndexSearch, Projection, ProjectionItem as Item, ScanAccess,
 };
-use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
 use std::sync::Arc;
 type Test = Arc<PhysicalExpr>;
 mod associate;
@@ -126,6 +126,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     slots: &[Vec<u64>],
     columns: &[ColumnDesc],
     (x, y): (usize, usize),
+    method: &optimizer::physical_planner::partition::derived::Pair,
 ) -> Result<(), C::Error> {
     let [l, r] = slots else { return Ok(()) };
     let w = l.len();
@@ -200,7 +201,10 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         return Ok(());
     };
     if let Node::Append { children } = local.as_ref() {
-        if catalog.join_methods().hash && items.len() == r.len() {
+        if let optimizer::physical_planner::partition::derived::Pair::Associate(leaves) = method {
+            if items.len() != r.len() {
+                return Ok(());
+            }
             let path = associate::Path {
                 target,
                 key,
@@ -212,15 +216,15 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                 check,
                 eq,
             };
-            if let Some(result) = path.build(catalog, children)? {
+            if let Some(result) = path.build(catalog, children, leaves)? {
                 **input = result;
             }
         }
         return Ok(());
     }
-    if catalog.join_methods().hash {
+    let optimizer::physical_planner::partition::derived::Pair::Nested(leaves) = method else {
         return Ok(());
-    }
+    };
     let Node::Filter {
         input: pair,
         predicates,
@@ -231,7 +235,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let [filter] = predicates.as_slice() else {
         return Ok(());
     };
-    let Some((field, filter)) = restriction(filter, x) else {
+    let Some((_, filter)) = restriction(filter, x) else {
         return Ok(());
     };
     let Node::Join {
@@ -253,23 +257,6 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         return Ok(());
     };
     if !matches!(items.get(projected.0),Some(Item::Forward(i)) if *i==a) || items.len() != r.len() {
-        return Ok(());
-    }
-    let (Some(base_id), Some(driver_id), Some(field_id)) = (
-        catalog.stored_column(base, a.0)?,
-        catalog.stored_column(driver, b.0)?,
-        catalog.stored_column(driver, field)?,
-    ) else {
-        return Ok(());
-    };
-    let pairs =
-        catalog.aligned_partitions([target, base], [l[key.0], base_id], i64::MIN..=i64::MAX)?;
-    if pairs.is_empty() {
-        return Ok(());
-    }
-    let others =
-        catalog.aligned_partitions([base, driver], [base_id, driver_id], i64::MIN..=i64::MAX)?;
-    if others.len() != pairs.len() {
         return Ok(());
     }
     let swap = |i: usize| {
@@ -295,28 +282,15 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     };
     let target_layout = RowLayout::new(columns[..w].to_vec());
     let pair_layout = RowLayout::new(columns[w..].iter().chain(&columns[..w]).cloned().collect());
-    let ids = [l[key.0], l[text]];
     let mut children = vec![];
-    for ([(target, _), (base, _)], [_, (driver, rows)]) in pairs.into_iter().zip(others) {
-        let Some(index) = catalog.leaf_covering_index(&target, &ids)? else {
-            return Ok(());
-        };
-        if index.fetch_heap || index.positions.len() != 2 {
-            return Ok(());
-        }
-        // Parent-created indexes can use tuple encoding even for a
-        // single integer field. The point cursor accepts both encodings.
-        let Some(point) = catalog.leaf_covering_index(&base, &[base_id])? else {
-            return Ok(());
-        };
-        if point.positions != [0] {
-            return Ok(());
-        }
-        let point = point.storage;
-        let distinct = catalog.leaf_key(&driver, field_id)?.0.unwrap_or(1.).max(1.);
-        // A parameterized pair is inexpensive for one or two driver
-        // rows. Otherwise keep the first lookup open across the scan.
-        let nested = rows / distinct <= 2.;
+    for leaf in leaves {
+        let target = catalog.bind_leaf(target, leaf.position)?;
+        let base = catalog.bind_leaf(base, leaf.position)?;
+        let driver = catalog.bind_leaf(driver, leaf.driver)?;
+        let point = catalog.bind_index(&base, leaf.point)?;
+        let storage = catalog.bind_index(&target, leaf.covering.index)?;
+        let index = &leaf.covering;
+        let nested = leaf.nested;
         let mut source = Some(Node::Filter {
             input: Box::new(outer_node(Inner::Table(driver))),
             predicates: physical_expr::ExpressionGroup::predicates(vec![filter.clone()]),
@@ -363,7 +337,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         let lookup = Node::Scan {
             table: target,
             access: ScanAccess::Secondary {
-                index: index.storage,
+                index: storage,
                 key: IndexSearch::OuterTuple {
                     slots,
                     covered: true,

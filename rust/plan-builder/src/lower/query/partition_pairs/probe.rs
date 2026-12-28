@@ -17,120 +17,12 @@
 //! values below the join so they are evaluated in their original scope.
 use super::super::lateral_join;
 use super::*;
-use physical_plan::{
-    IndexNestedLoopJoin, IndexProbe, Projection, ProjectionItem,
-};
 use physical_expr::PhysicalExprKind as Kind;
-
-pub(in super::super) enum Input {
-    Single,
-    Pair(usize, usize),
-}
-
-pub(in super::super) fn candidate<C: PlanCatalog>(
-    node: &LogicalOperator<'_>,
-    catalog: &C,
-) -> Option<Input> {
-    let LogicalOperator::Join {
-        left,
-        right,
-        kind: JoinKind::Left,
-        conditions,
-        on_probes,
-        lock: None, ..
-    } = node
-    else {
-        return None;
-    };
-    let [Predicate::Compare {
-        left: a,
-        right: b,
-        operator,
-        ..
-    }] = conditions.as_slice()
-    else {
-        return None;
-    };
-    if access::key_comparison(*operator) != Some(query::Comparison::Eq)
-        || a.sql_type() != b.sql_type()
-        || plain_scan(left) != Some(0)
-        || !on_probes.is_empty()
-        || !conditions.iter().all(Predicate::is_immutable)
-    {
-        return None;
-    }
-    let LogicalOperator::Inline {
-        input,
-        lateral: false,
-        row_presence: false,
-        ..
-    } = right.as_ref()
-    else {
-        return None;
-    };
-    let LogicalOperator::Project {
-        input,
-        columns,
-        final_outputs,
-        ..
-    } = input.as_ref()
-    else {
-        return None;
-    };
-    if !final_outputs.is_empty() || !columns.iter().all(|c| c.expression.is_immutable()) {
-        return None;
-    }
-    let scan = match input.as_ref() {
-        LogicalOperator::Filter { input, predicates }
-            if predicates.iter().all(Predicate::is_immutable) =>
-        {
-            input.as_ref()
-        }
-        n => n,
-    };
-    if plain_scan(scan) == Some(0) {
-        return Some(Input::Single);
-    }
-    let LogicalOperator::Join {
-        left,
-        right,
-        kind: JoinKind::Inner,
-        conditions,
-        on_probes,
-        lock: None, ..
-    } = scan
-    else {
-        return None;
-    };
-    let [Predicate::Compare {
-        left: a,
-        right: b,
-        operator,
-        ..
-    }] = conditions.as_slice()
-    else {
-        return None;
-    };
-    if plain_scan(left) != Some(0)
-        || plain_scan(right) != Some(1)
-        || !on_probes.is_empty()
-        || access::key_comparison(*operator) != Some(query::Comparison::Eq)
-        || a.sql_type() != b.sql_type()
-        || !catalog.covering_scans_enabled()
-    {
-        return None;
-    }
-    let width = |n: &LogicalOperator<'_>| {
-        let LogicalOperator::Scan { table, .. } = n else {
-            return None;
-        };
-        catalog.scan_width(table)
-    };
-    Some(Input::Pair(width(left)?, width(right)?))
-}
+use physical_plan::{IndexNestedLoopJoin, IndexProbe, Projection, ProjectionItem};
 
 pub(in super::super) fn apply<C: PlanCatalog>(
     catalog: &C,
+    leaves: &[(usize, sql_types::Oid)],
     root: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
 ) -> Result<(), C::Error> {
@@ -212,7 +104,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Some(items) = shape::unmemoized_items(expressions) else {
         return Ok(());
     };
-    let Some(ProjectionItem::Forward(key)) = items.get(b.0) else {
+    let Some(ProjectionItem::Forward(_)) = items.get(b.0) else {
         return Ok(());
     };
     if items.len() != r.len() {
@@ -225,13 +117,6 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Some(right) = shape::full_scan(source) else {
         return Ok(());
     };
-    let Some(id) = catalog.stored_column(right, key.0)? else {
-        return Ok(());
-    };
-    let leaves = catalog.aligned_partitions([left, right], [l[a.0], id], i64::MIN..=i64::MAX)?;
-    if leaves.is_empty() {
-        return Ok(());
-    }
     let width = l.len() + r.len();
     let swap = |i: usize| {
         if i < l.len() {
@@ -252,10 +137,10 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         return Ok(());
     };
     let mut children = Vec::new();
-    for [(table, _), (driver, _)] in leaves {
-        let (_, Some(index)) = catalog.leaf_key(&table, l[a.0])? else {
-            return Ok(());
-        };
+    for &(position, index) in leaves {
+        let table = catalog.bind_leaf(left, position)?;
+        let driver = catalog.bind_leaf(right, position)?;
+        let index = catalog.bind_index(&table, index)?;
         let mut node = outer_node(Inner::Table(driver));
         if !filters.is_empty() {
             node = Node::Filter {

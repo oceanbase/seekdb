@@ -102,6 +102,7 @@ impl<T, I> Path<'_, T, I> {
         &self,
         catalog: &C,
         children: &[Node<T, I>],
+        leaves: &[optimizer::physical_planner::partition::derived::Association],
     ) -> Result<Option<Node<T, I>>, C::Error> {
         let Some(branches) = children
             .iter()
@@ -129,18 +130,7 @@ impl<T, I> Path<'_, T, I> {
         else {
             return Ok(None);
         };
-        let (Some(x), Some(y)) = (
-            catalog.stored_column(&base, a.0)?,
-            catalog.stored_column(&driver, b.0)?,
-        ) else {
-            return Ok(None);
-        };
-        let id = self.left[self.key.0];
-        let source =
-            catalog.aligned_partitions([self.target, &driver], [id, y], i64::MIN..=i64::MAX)?;
-        let probes =
-            catalog.aligned_partitions([self.target, &base], [id, x], i64::MIN..=i64::MAX)?;
-        if source.len() != branches.len() || probes.len() != branches.len() {
+        if leaves.len() != branches.len() {
             return Ok(None);
         }
         let w = self.left.len();
@@ -157,15 +147,11 @@ impl<T, I> Path<'_, T, I> {
             return Ok(None);
         };
         let mut parts = Vec::new();
-        for (([(target, _), (driver, _)], [_, (base, _)]), branch) in
-            source.into_iter().zip(probes).zip(branches)
-        {
-            let Some(point) = catalog.leaf_covering_index(&base, &[x])? else {
-                return Ok(None);
-            };
-            if point.positions != [0] {
-                return Ok(None);
-            }
+        for (leaf, branch) in leaves.iter().zip(branches) {
+            let target = catalog.bind_leaf(self.target, leaf.position)?;
+            let driver = catalog.bind_leaf(&driver, leaf.position)?;
+            let base = catalog.bind_leaf(&base, leaf.position)?;
+            let point = catalog.bind_index(&base, leaf.point)?;
             let filtered = Node::Filter {
                 input: Box::new(outer_node(Inner::Table(driver))),
                 predicates: physical_expr::ExpressionGroup::predicates(branch.filters.to_vec()),
@@ -187,7 +173,7 @@ impl<T, I> Path<'_, T, I> {
                 outer: Box::new(hash),
                 inner: IndexProbe {
                     table: base,
-                    index: point.storage,
+                    index: point,
                 },
                 outer_slot: self.key,
                 suffix: None,
@@ -199,7 +185,10 @@ impl<T, I> Path<'_, T, I> {
             };
             parts.push(Node::Filter {
                 input: Box::new(projected),
-                predicates: physical_expr::ExpressionGroup::predicates(vec![self.condition.predicates[0].clone(), self.eq.clone()]),
+                predicates: physical_expr::ExpressionGroup::predicates(vec![
+                    self.condition.predicates[0].clone(),
+                    self.eq.clone(),
+                ]),
             });
         }
         Ok(Some(Node::Append { children: parts }))

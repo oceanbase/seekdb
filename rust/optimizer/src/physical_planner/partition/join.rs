@@ -25,6 +25,7 @@ pub struct JoinPaths {
     pub levels: Option<Arc<levels::Plan>>,
     pub computed: Option<Arc<computed::Computed>>,
     pub aligned: Option<Arc<Aligned>>,
+    pub derived: Option<Arc<derived::Probe>>,
     pub external: Option<Arc<External>>,
     pub full: Option<Arc<Full>>,
     pub grouped: Option<Arc<Grouped>>,
@@ -99,6 +100,14 @@ pub(in crate::physical_planner) fn select<C: Statistics>(
     } else {
         None
     };
+    let derived = if methods.nested_loop
+        && catalog.index_scans_enabled()
+        && filter.iter().all(Predicate::is_immutable)
+    {
+        derived::select(catalog, node, spec)?.map(Arc::new)
+    } else {
+        None
+    };
     let grouped = grouped(catalog, node, spec)?.map(Arc::new);
     if outer.is_none()
         && global.is_none()
@@ -107,6 +116,7 @@ pub(in crate::physical_planner) fn select<C: Statistics>(
         && partitions.is_none()
         && full.is_none()
         && external.is_none()
+        && derived.is_none()
         && grouped.is_none()
     {
         return Ok(None);
@@ -119,6 +129,7 @@ pub(in crate::physical_planner) fn select<C: Statistics>(
         aligned: partitions,
         external,
         full,
+        derived,
         grouped,
     })))
 }

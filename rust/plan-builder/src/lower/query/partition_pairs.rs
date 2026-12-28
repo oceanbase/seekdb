@@ -14,7 +14,7 @@
 
 //! Use a separate join for each aligned pair of range partitions.
 use super::{
-    LogicalOperator, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, access, outer_node, product,
+    LogicalOperator, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, outer_node, product,
     shape,
 };
 use physical_expr::InputSlot;
@@ -37,7 +37,6 @@ pub(super) mod probe;
 pub(super) mod projected;
 pub(super) mod record;
 
-use optimizer::physical_planner::join::fractional::plain_scan;
 use optimizer::physical_planner::partition::Aligned;
 pub(super) struct Path {
     path: std::sync::Arc<Aligned>,

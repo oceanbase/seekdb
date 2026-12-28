@@ -2527,23 +2527,9 @@ fn build_source<'sql, C: PlanCatalog>(
             let local_widths = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty() {
                 lateral_join::independent::widths(catalog, &node)
             } else { None };
-            let partition_probe = if methods.partitionwise && methods.nested_loop
-                && target.is_none() && parents.is_empty() && catalog.index_scans_enabled()
-                && spec.filter.iter().all(query::Predicate::is_immutable)
-            {
-                partition_pairs::probe::candidate(&node, catalog).filter(|input| match input {
-                    partition_pairs::probe::Input::Single => !methods.hash && !methods.merge,
-                    partition_pairs::probe::Input::Pair(..) => methods.hash || !methods.merge,
-                })
-            } else { None };
             let mut probe_columns = Vec::new();
             let mut full_columns = Vec::new();
-            let ordered_key = methods.partitionwise && methods.hash && methods.merge && methods.nested_loop
-                && target.is_none() && parents.is_empty() && !catalog.seqscan_enabled()
-                && catalog.index_scans_enabled() && catalog.covering_scans_enabled()
-                && spec.filter.iter().all(query::Predicate::is_immutable)
-                && spec.projection.iter().all(|t| t.expression.is_immutable())
-                && partition_pairs::ordered_key::candidate(&node);
+            use optimizer::physical_planner::partition::derived::Probe as DerivedProbe;
             use optimizer::physical_planner::join::projection::Reorder;
             let (chain,reorder,lateral,partition_paths) = match &mut node {
                 LogicalOperator::Join { strategy: Some(JoinPlan{projected:Some(projected),..}), .. } if target.is_none() => {
@@ -2556,7 +2542,7 @@ fn build_source<'sql, C: PlanCatalog>(
                 _ => (None,None,None,None),
             };
             use optimizer::physical_planner::partition::join::{Grouped,JoinPaths};
-            let JoinPaths{outer:outer_join,global,levels,computed:expressions,aligned,full,external,grouped}=partition_paths.map(|p|*p).unwrap_or_default();
+            let JoinPaths{outer:outer_join,global,levels,computed:expressions,aligned,full,external,grouped,derived}=partition_paths.map(|p|*p).unwrap_or_default();
             let repeated=lateral.as_ref().is_some_and(|plan|plan.repeated);
             let (independent,append_key)=if let Some(plan)=lateral{
                 let key=if let Some(key)=plan.append{
@@ -2675,7 +2661,7 @@ fn build_source<'sql, C: PlanCatalog>(
                     .or_else(|| group_join.as_mut().map(|p| &mut p.columns))
                     .or_else(|| full.is_some().then_some(&mut full_columns))
                     .or_else(|| grouped.is_some().then_some(&mut group_columns))
-                    .or_else(|| (external.is_some() || ordered_key || matches!(partition_probe,Some(partition_pairs::probe::Input::Pair(..))))
+                    .or_else(|| (external.is_some() || matches!(derived.as_deref(),Some(DerivedProbe::Pair{..}|DerivedProbe::Ordered(_))))
                         .then_some(&mut probe_columns));
                 let request = JoinRequest {
                     preceding: &[],
@@ -2778,15 +2764,11 @@ fn build_source<'sql, C: PlanCatalog>(
             if let Some(ids) = external {
                 partition_pairs::external::apply(catalog, &mut plan.plan.root, &slots, &probe_columns, &ids)?;
             }
-            if ordered_key {
-                partition_pairs::ordered_key::apply(catalog, &mut plan.plan.root, &slots, &probe_columns)?;
-            }
-            match partition_probe {
-                Some(partition_pairs::probe::Input::Single) =>
-                    partition_pairs::probe::apply(catalog, &mut plan.plan.root, &slots)?,
-                Some(partition_pairs::probe::Input::Pair(x,y)) =>
-                    partition_pairs::nested::apply(catalog, &mut plan.plan.root, &slots, &probe_columns, (x,y))?,
-                None => {}
+            match derived.as_deref(){
+                Some(DerivedProbe::Ordered(path))=>partition_pairs::ordered_key::apply(catalog,path,&mut plan.plan.root,&slots,&probe_columns)?,
+                Some(DerivedProbe::Single(leaves))=>partition_pairs::probe::apply(catalog,leaves,&mut plan.plan.root,&slots)?,
+                Some(DerivedProbe::Pair{widths,method})=>partition_pairs::nested::apply(catalog,&mut plan.plan.root,&slots,&probe_columns,*widths,method)?,
+                None=>{}
             }
             if let Some(request)=group_join {
                 request.apply(catalog,&mut plan.plan.root,&slots)?;

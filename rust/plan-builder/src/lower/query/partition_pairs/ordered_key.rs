@@ -17,58 +17,12 @@
 //! cross-product input can then be replayed without disturbing that order.
 use super::super::{lateral_join::remap, ordered_union};
 use super::*;
+use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
 use physical_plan::{
     HeapFetch, IndexNestedLoopJoin, IndexProbe, IndexSearch, Projection, ProjectionItem as Item,
     ScanAccess, TupleSearch,
 };
-use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
 use values::ScalarValue;
-
-pub(in super::super) fn candidate(node: &LogicalOperator<'_>) -> bool {
-    let LogicalOperator::Join {
-        left,
-        right,
-        kind: JoinKind::Left | JoinKind::Inner,
-        lock: None,
-        on_probes,
-        ..
-    } = node
-    else {
-        return false;
-    };
-    if !on_probes.is_empty() || plain_scan(left) != Some(0) {
-        return false;
-    }
-    let LogicalOperator::Inline {
-        input,
-        lateral: false,
-        row_presence: false,
-        ..
-    } = right.as_ref()
-    else {
-        return false;
-    };
-    let LogicalOperator::Project {
-        input,
-        columns,
-        final_outputs,
-        ..
-    } = input.as_ref()
-    else {
-        return false;
-    };
-    final_outputs.is_empty()
-        && columns
-            .iter()
-            .all(|c| c.expression.is_immutable() && !c.expression.contains_set_returning_call())
-        && matches!(
-            input.as_ref(),
-            LogicalOperator::Join {
-                kind: JoinKind::Inner,
-                ..
-            }
-        )
-}
 
 fn same(a: &PhysicalExpr, b: &PhysicalExpr) -> bool {
     if a.result_type() != b.result_type() || !a.result_type().is_signed_integer() {
@@ -153,6 +107,7 @@ fn condition<T, I>() -> JoinCondition<T, I> {
 
 pub(in super::super) fn apply<C: PlanCatalog>(
     catalog: &C,
+    selected: &optimizer::physical_planner::partition::derived::Ordered,
     root: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
     columns: &[ColumnDesc],
@@ -307,48 +262,25 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     ) else {
         return Ok(());
     };
-    let (Some(a), Some(b)) = (
-        catalog.stored_column(&left, join_key.0)?,
-        catalog.stored_column(&right, other.0)?,
-    ) else {
-        return Ok(());
-    };
-    let Some(&id) = l.get(field.0) else {
-        return Ok(());
-    };
-    let mut matches = catalog.aligned_partitions([driver, &left], [id, a], number..=number)?;
-    if matches.len() != 1 {
-        return Ok(());
+    if l.get(field.0) != Some(&selected.column) || number != selected.number {
+        return Err(optimizer::Unsupported.into());
     }
-    let [(driver, _), _] = matches.pop().unwrap();
-    let Some(index) = catalog.leaf_key(&driver, id)?.1 else {
-        return Ok(());
-    };
+    let driver = catalog.bind_leaf(driver, selected.driver)?;
+    let index = catalog.bind_index(&driver, selected.index)?;
     let driver = path(driver, index, Some(value.clone()));
-    let pairs = catalog.aligned_partitions([&left, &right], [a, b], i64::MIN..=i64::MAX)?;
-    if pairs.len() < 2 {
-        return Ok(());
-    }
     let mut streams = vec![];
-    for [(left, n), (right, m)] in pairs {
-        let (Some(li), Some(ri)) = (
-            catalog.leaf_covering_index(&left, &[a])?,
-            catalog.leaf_covering_index(&right, &[b])?,
-        ) else {
-            return Ok(());
-        };
-        if li.positions != [0] || ri.positions != [0] {
-            return Ok(());
-        }
-        let right = path(right, ri.storage, None);
-        // Compare scanning the left index with a binary search for
-        // each right row, in units of four key comparisons per tuple.
-        let join = if m * n.max(2.).log2() < 4. * n {
+    for stream in &selected.leaves {
+        let left = catalog.bind_leaf(&left, stream.position)?;
+        let right = catalog.bind_leaf(&right, stream.position)?;
+        let li = catalog.bind_index(&left, stream.indexes[0])?;
+        let ri = catalog.bind_index(&right, stream.indexes[1])?;
+        let right = path(right, ri, None);
+        let join = if stream.probe {
             let joined = Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
                 outer: Box::new(right),
                 inner: IndexProbe {
                     table: left,
-                    index: li.storage,
+                    index: li,
                 },
                 outer_slot: other,
                 suffix: None,
@@ -366,7 +298,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
             }
         } else {
             Node::Join {
-                outer: Box::new(path(left, li.storage, None)),
+                outer: Box::new(path(left, li, None)),
                 inner: Inner::Query(Box::new(PhysicalPlan {
                     root: right,
                     output: layout.clone(),
