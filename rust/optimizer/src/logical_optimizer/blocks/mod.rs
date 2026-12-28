@@ -18,7 +18,6 @@
 mod associate;
 mod full;
 use super::fields;
-mod inline;
 mod pull_up;
 mod prune;
 mod self_join;
@@ -30,7 +29,6 @@ use sql_types::Oid;
 
 use super::constant_value;
 pub use full::UnsupportedFullJoin;
-pub use inline::Inline;
 pub use view::{inexpensive_filter, order_view_filters};
 
 /// Facts read from the same statement snapshot as binding.

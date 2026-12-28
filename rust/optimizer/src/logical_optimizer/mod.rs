@@ -22,6 +22,8 @@ mod distinct;
 mod eliminate;
 mod empty;
 mod fields;
+mod inline;
+pub use inline::FunctionSource;
 mod scalar_projection;
 mod scalar_source;
 mod startup;
@@ -72,6 +74,9 @@ impl Optimizer {
         catalog: &C,
         purpose: crate::Purpose<'_>,
     ) -> Result<(), C::Error> {
+        if matches!(purpose, crate::Purpose::Read { .. }) {
+            inline::expand(&mut plan.root, catalog);
+        }
         if let crate::Purpose::Read { parameters: Some(parameters) } = purpose {
             plan.scan_cost = values_array::specialize(&mut plan.root, catalog, parameters)?;
         }

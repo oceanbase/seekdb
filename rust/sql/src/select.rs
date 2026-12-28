@@ -451,6 +451,7 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     pub(crate) query: query::Query<'sql>,
     pub(crate) write_input: Option<crate::write::WriteInput>,
     pub(crate) guard_write: bool,
+    function_settings: Option<crate::CompileSettings>,
     stored_access: Option<StoredAccess>,
     views: std::collections::BTreeSet<catalog_types::Oid>,
     catalog: C,
@@ -640,7 +641,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     for table in &tables {
         catalog.authorize_select(&table.handle)?;
     }
-    let mut bound = bound?.ok_or_else(sql_error::unsupported)?;
+    let bound = bound?.ok_or_else(sql_error::unsupported)?;
     let clause = if matches!(purpose, SelectPurpose::Returning { .. }) {
         Some("RETURNING")
     } else if query.values_list() && !matches!(purpose, SelectPurpose::WriteSource(_)) {
@@ -655,14 +656,9 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         }
     }
     checks.enforce(&bound)?;
-    if matches!(purpose, SelectPurpose::Execute(_) | SelectPurpose::Explain(_)) {
-        if let [source] = &mut bound.relations[..] {
-            if let Some(derived) = inline::expand(resolver, settings, source) {
-                *source = derived;
-            }
-        }
-    }
     Ok(AnalyzedSelect {
+        function_settings: matches!(purpose, SelectPurpose::Execute(_) | SelectPurpose::Explain(_))
+            .then_some(settings),
         query: bound,
         write_input: None, guard_write: false,
         stored_access: None,
@@ -724,7 +720,7 @@ fn plan_definition<'q, C: ReadCatalog>(
         resolver.require_execute(oid)?;
     }
     Ok(AnalyzedSelect {
-        query, catalog, write_input: None, guard_write: false, stored_access: Some(access), views: Default::default(), tables: Vec::new(),
+        query, catalog, write_input: None, guard_write: false, function_settings: None, stored_access: Some(access), views: Default::default(), tables: Vec::new(),
         parallel: false, index_scan: true, joins: plan_builder::JoinMethods::default(), collapse: Default::default(), timeout_hint_us: None,
     })
 }
@@ -848,6 +844,7 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
         query: mut bound,
         write_input,
         guard_write,
+        function_settings,
         stored_access,
         views,
         mut catalog,
@@ -933,7 +930,7 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     let search = (!has_write_target).then_some(join::Search {
         collapse_limit: collapse.join, geqo_threshold: collapse.geqo_threshold,
     });
-    let mut storage = StorageCatalog { sampler: None, parallel, search, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
+    let mut storage = StorageCatalog { function_settings, sampler: None, parallel, search, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
     let mut init_plans = None;
     if let Some(indices) = retained {
         let [query::RangeTableEntry::Derived { query, .. }] = bound.relations.as_mut_slice() else {
@@ -988,6 +985,7 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
 }
 
 struct StorageCatalog<'a, 'b, C: ReadCatalog> {
+    function_settings: Option<crate::CompileSettings>,
     sampler: Option<&'a ScanSampler<'a, C::Metadata>>,
     parallel: bool,
     search: Option<join::Search>,
@@ -1011,6 +1009,12 @@ impl<C: ReadCatalog> StorageCatalog<'_, '_, C> {
 
 impl<C: ReadCatalog> Statistics for StorageCatalog<'_, '_, C> {
     type Error = error::Error;
+
+    fn function_source(&self, function: &query::SqlFunction)
+        -> Option<optimizer::logical_optimizer::FunctionSource>
+    {
+        inline::bind(self.resolver, self.function_settings?, function)
+    }
 
     fn sample_parameters(&self) -> bool {
         self.sampler.is_some() && !self.parallel && !self.locks_rows
