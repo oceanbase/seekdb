@@ -17,6 +17,7 @@
 mod properties;
 pub mod probe;
 pub mod membership;
+pub mod cte;
 pub mod partition_exists;
 
 #[derive(Clone,Copy,PartialEq,Eq)]

@@ -2594,7 +2594,24 @@ fn build_source<'sql, C: PlanCatalog>(
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
-        LogicalOperator::SubqueryFilter { outer, inner, predicates, test, negated, pairs:chosen_pairs } => {
+        LogicalOperator::SubqueryFilter {outer,inner,test,common:Some(choice),..} => {
+            let mut parameters=Default::default();
+            let left=input(*outer,&[],&[],&[],catalog,&mut parameters)?;
+            let right=input(*inner,&[],&[],&[],catalog,&mut parameters)?;
+            let mut columns=Vec::new();
+            left.append_columns(&mut columns)?;
+            let mut fields=Vec::new();
+            right.append_columns(&mut fields)?;
+            let [column]=fields.as_slice() else{return Err(Unsupported.into())};
+            let mut bindings=PhysicalExprBuilder::join(vec![&left.slots]);
+            let (_,test)=builder::subquery(&mut bindings,&right.slots,&[],&test)?;
+            let (Inner::Table(base),Inner::Table(table))=(left.source,right.source) else{return Err(Unsupported.into())};
+            let root=super::membership::bind(catalog,choice,base,table,sql_types::RowLayout::new(columns),column.clone(),test)?;
+            let mut plan=builder::project_query(spec,bindings,root,limit)?;
+            plan.parameter_types.extend(parameters);
+            Ok((plan,ColumnOrigins::Relations(vec![left.origin])))
+        }
+        LogicalOperator::SubqueryFilter { outer, inner, predicates, test, negated, pairs:chosen_pairs, common:None } => {
             if !negated && !first_row && parents.is_empty() && catalog.join_methods().hash {
                 if let Some(required)=nullable_any::request(&outer,&inner,&predicates,&test,&spec) {
                     return required.build(*outer,*inner,&predicates,&test,spec,limit,catalog);

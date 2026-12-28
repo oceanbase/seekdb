@@ -30,6 +30,7 @@ pub(crate) enum Step {
     Materialize,
     PartitionedDelete(Box<super::partition_exists::DeleteProbe>),
     Pairs(Box<super::membership::UniquePairs>),
+    Membership(super::cte::Membership),
     Order(super::OrderStrategy),
     Scan(Box<ScanStrategy>),
     Distinct(super::distinct::DistinctStrategy),
@@ -108,7 +109,7 @@ impl<C: Statistics> Search<'_, C> {
         let mut selected = parent;
         let mut child = match node {
             Project { .. } | Aggregate { .. } | Window { .. } => join::select(self.catalog, node)?,
-            Filter { .. } => selected.take(),
+            Filter { .. } | Order { .. } => selected.take(),
             Scope(_) => return Err(Unsupported.into()),
             _ => None,
         };
@@ -359,6 +360,9 @@ impl<C: Statistics> Search<'_, C> {
                     }
                 }
             }
+            (LogicalOperator::SubqueryFilter { common, .. }, Step::Membership(plan)) => {
+                *common=Some(plan);
+            }
             (LogicalOperator::SubqueryFilter { pairs, .. }, Step::Pairs(choice)) => {
                 *pairs = Some(choice)
             }
@@ -376,6 +380,7 @@ impl<C: Statistics> Search<'_, C> {
 pub(crate) fn select<C: Statistics>(
     catalog: &mut C,
     root: &mut LogicalOperator<'_>,
+    linked: Option<Alternatives>,
     sample: bool,
     partition_delete: bool,
     empty: bool,
@@ -387,7 +392,10 @@ pub(crate) fn select<C: Statistics>(
             Ok::<_, C::Error>(())
         })?;
     }
-    let mut access = scan::select(catalog, root, sample)?;
+    let mut access = match linked {
+        Some(path)=>Some(path),
+        None=>scan::select(catalog, root, sample)?,
+    };
     if partition_delete {
         if let Some(probe) = super::partition_exists::select(catalog,root)? {
             access = Some(Alternatives::rule(Step::PartitionedDelete(Box::new(probe))));

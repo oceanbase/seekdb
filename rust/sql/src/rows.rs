@@ -848,6 +848,9 @@ impl ReadCatalog for &Access<'_> {
         })?.ok_or_else(|| crate::diagnostic::missing_relation(name.table))
     }
 
+    fn common_input(&self, source:&Source,ordinal:usize)->bool {
+        matches!(source,Source::Common(_,slot) if *slot==ordinal)
+    }
     fn is_working_table(&self, table: &BindingId) -> bool {
         table.common_slot().and_then(|slot| self.common.get(slot))
             .is_some_and(|entry| entry.implicit_suffix.is_some())

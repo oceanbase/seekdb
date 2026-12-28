@@ -124,6 +124,7 @@ pub(crate) trait ReadCatalog {
     fn catalog_index(&self, _table: &Self::Table, _encoding: row_store::IndexEncoding, _slots: &[usize])
         -> error::Result<Option<Self::Index>> { Ok(None) }
     fn authorize_select(&mut self, _metadata: &Self::Metadata) -> error::Result<()> { Ok(()) }
+    fn common_input(&self, _: &Self::Metadata, _:usize)->bool {false}
     fn is_working_table(&self, _: &Self::Table) -> bool { false }
 
     fn prepare_scan(&mut self, metadata: Self::Metadata, instance: usize, only: bool,
@@ -470,6 +471,28 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
 }
 
 impl AnalyzedSelect<'_, &crate::rows::Access<'_>> {
+    /// A direct column has a complete descriptor at bind time. The CTE
+    /// visitor can expose it to its single consumer without building a scan.
+    pub(crate) fn direct_column(&self) -> Option<SelectColumn> {
+        let [table]=self.tables.as_slice() else{return None};
+        let [target]=self.query.projection.as_slice() else{return None};
+        let [query::RangeTableEntry::Table(source)]=self.query.relations.as_slice() else{return None};
+        let Expr::Column(query::ColumnRef::Column(var))=&target.expression else{return None};
+        let id=var.catalog_id()?.0;
+        let column=table.columns.columns.iter().find(|c|c.id==id)?;
+        if var.generated || !matches!(table.handle,crate::rows::Source::Stored(..))
+            || self.query.set.is_some() || self.query.grouping.is_some() || !self.views.is_empty()
+            || self.query.lock.is_some() || self.query.options.distinct || !self.query.filter.is_empty()
+            || self.query.limit.is_some() || !self.query.subqueries.is_empty() || !self.query.common_tables.is_empty()
+        {return None}
+        Some(SelectColumn{
+            procedure_labels:None,descriptor:column.column_type.clone(),display_length:None,computed:false,
+            primary_key:table.row_key.contains(&id)&&table.row_key.first()!=Some(&catalog::TABLE_OID_COLUMN),
+            schema:table.columns.schema.clone(),table:source.alias.as_deref().unwrap_or(&source.name).to_vec(),
+            original_table:table.name.clone(),name:target.display_name.to_vec(),
+            original_name:target.original_name.as_deref().unwrap_or_default().to_vec(),
+        })
+    }
     pub(crate) fn cursor_locator(&mut self) -> error::Result<Option<::catalog::RelationVersion>> {
         let [table] = self.tables.as_slice() else { return Ok(None) };
         let query = &mut self.query;
@@ -856,11 +879,24 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
 /// A statement owns its authorized inputs until the entire logical plan
 /// has been selected. A materialized CTE and its consumer can therefore
 /// be planned together while keeping independent authorization scopes.
-struct ReadInput<'sql,'a,'b,C:ReadCatalog>{
+pub(crate) struct ReadInput<'sql,'a,'b,C:ReadCatalog>{
     plan: optimizer::LogicalPlan<'sql>,
     rules:&'static optimizer::Optimizer,
     purpose:optimizer::Purpose<'a>,
     context:ReadContext<'a,'b,C>,
+}
+
+impl<'sql,'a,'b,C:ReadCatalog> ReadInput<'sql,'a,'b,C> {
+    pub(crate) fn command(resolver: ::catalog::Resolver<'a,'a>, analyzed:AnalyzedSelect<'sql,C>,
+        observer:Option<&'b mut dyn PlanOrigins<C::Table,C::Index>>) ->error::Result<Self>{
+        prepare_read(resolver,analyzed,ScanParameters::Execute(&[]),observer, |_|Ok(()),None)
+    }
+    pub(crate) fn membership<P:ReadCatalog<Table=C::Table,Index=C::Index>>(mut self,mut source:Option<ReadInput<'_,'_,'_,P>>)->error::Result<(Option<CompiledQuery<C::Table,C::Index>>,CompiledQuery<C::Table,C::Index>)>{
+        let producer=source.as_mut().map(|input| (&mut input.plan,&mut input.context.storage,input.purpose));
+        optimizer::optimize_membership(producer,(&mut self.plan,&mut self.context.storage,self.purpose),self.rules)?;
+        let first=source.map(|input|input.context.generate(input.plan).map(|(plan,_)| plan)).transpose()?;
+        Ok((first,self.context.generate(self.plan)?.0))
+    }
 }
 
 struct ReadContext<'a,'b,C:ReadCatalog>{
@@ -1127,6 +1163,9 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
     }
     fn parallel_access(&self, source:&optimizer::ScanBinding<'_>, index:bool, first:bool) -> error::Result<Option<plan_builder::ParallelScan>> {
         self.catalog.parallel_scan(self.ready(source)?, index, first, 1)
+    }
+    fn common_input(&self,source:&optimizer::ScanBinding<'_>,ordinal:usize)->error::Result<bool> {
+        Ok(matches!(&self.tables.get(source)?.handle, InputHandle::Source(meta) if self.catalog.common_input(meta,ordinal)))
     }
     fn debug_worker(&self)->bool { self.catalog.debug_worker() }
     fn worker_source(&self, source:&optimizer::ScanBinding<'_>)->bool {

@@ -169,6 +169,7 @@ pub enum LogicalOperator<'sql> {
     },
     SubqueryFilter {
         pairs:Option<Box<crate::physical_planner::membership::UniquePairs>>,
+        common:Option<crate::physical_planner::cte::Membership>,
         negated: bool,
         outer: Box<Self>,
         inner: Box<Self>,

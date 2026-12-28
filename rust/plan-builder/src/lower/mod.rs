@@ -33,7 +33,7 @@ pub use catalog::{
     TargetObserver, TargetOrigin,
 };
 
-pub mod membership;
+mod membership;
 mod partition_exists;
 
 type LoweredBlock<'sql, T, I> = (builder::PlannedBlock<'sql, T, I>, ColumnOrigins);

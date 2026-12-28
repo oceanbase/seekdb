@@ -124,7 +124,6 @@ impl Command {
         part: QuerySource<'_>,
         types: Parameters<'_>,
         observation: Option<&mut Observation>,
-        membership: Option<(QuerySource<'_>, &mut [Command])>,
     ) -> error::Result<Self> {
         let inputs = part
             .node
@@ -135,10 +134,7 @@ impl Command {
         let operation = if part.node.as_query().is_some() {
             let resolver = scope.resolver()?;
             let bound = crate::select::analyze_select(resolver, b"", part, crate::select::SelectPurpose::Execute(types), || Ok(scope))?;
-            let (mut planned, origins) = crate::session::explain::Origins::nested(resolver, bound, observation.is_some())?;
-            if let Some((query, definitions)) = membership {
-                membership::optimize(scope, query, definitions, planned.root_mut());
-            }
+            let (planned, origins) = crate::session::explain::Origins::nested(resolver, bound, observation.is_some())?;
             if let Some(observer) = observation {
                 observer.read(origins.ok_or_else(sql_error::invalid_row)?);
             }
@@ -684,26 +680,43 @@ fn bind_group(
     query: QuerySource<'_>, types: Parameters<'_>, mut observation: Option<&mut Observation>,
 ) -> error::Result<(Vec<CommonRows>, Vec<Command>, parser::Node)> {
     let mut commands = Vec::new();
-    let common =
-        super::cte::walk_definitions(access, query, types, control, &[], |scope, part| {
-            let command =
-                Command::bind(scope, writer, part, types, observation.as_deref_mut(), None)?;
-            let columns = command.columns().to_vec();
-            commands.push(command);
-            Ok((columns, Vec::new()))
-        })?;
+    let linked = membership::candidate(query);
+    let source = access.with_common(access.common);
+    let mut pending = None;
+    let common = super::cte::walk_definitions(access, query, types, control, &[], |scope, part| {
+        let command = if let Some(definition) = query.node.with_clause().definitions().next().filter(|definition|
+            linked && definition.query.as_query().is_some() && !definition.query.requires_cte_materialization()
+            && std::ptr::eq(definition.query,part.node))
+        {
+            let resolver = source.resolver()?;
+            let bound = crate::select::analyze_select(resolver, b"", QuerySource {node:definition.query,..query},
+                crate::select::SelectPurpose::Execute(types), || Ok(&source))?;
+            if let Some(column) = bound.direct_column() {
+                pending=Some(bound);
+                return Ok((vec![column],Vec::new()));
+            }
+            let (read, origins) = crate::session::explain::Origins::nested(resolver,bound,observation.is_some())?;
+            if let Some(observer) = observation.as_deref_mut() {
+                observer.read(origins.ok_or_else(sql_error::invalid_row)?);
+            }
+            Command{inputs:Vec::new(),operation:Operation::Read(Box::new(read)),bindings:source.bindings.take()}
+        } else {
+            Command::bind(scope, writer, part, types, observation.as_deref_mut())?
+        };
+        let columns = command.columns().to_vec();
+        commands.push(command);
+        Ok((columns, Vec::new()))
+    })?;
     let body = query.node.without_with_clause();
-    let main = Command::bind(
-        &access.with_common(&common),
-        writer,
-        QuerySource {
-            node: &body,
-            ..query
-        },
-        types,
-        observation,
-        membership::candidate(query).then_some((query, &mut commands)),
-    )?;
+    let scope = access.with_common(&common);
+    let part=QuerySource { node:&body,..query };
+    let main = if pending.is_some() || linked && membership::singleton_insert(query,&commands,&common) {
+        let (producer,main)=membership::bind(&source,pending,&scope,part,types,observation)?;
+        if let Some(producer)=producer {commands.push(producer);}
+        main
+    } else {
+        Command::bind(&scope,writer,part,types,observation)?
+    };
     commands.push(main);
 
     Ok((common, commands, body))
