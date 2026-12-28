@@ -17,3 +17,59 @@
 pub mod access;
 mod covering;
 pub use covering::{covering_point, CoveringPoint};
+
+use crate::{LogicalOperator, Statistics};
+use values::PrimaryKeySelection;
+
+/// A serial table with no competing secondary index or partition binding.
+pub struct BaseScan {
+    pub key: Option<u64>,
+    pub allow_lookup: bool,
+}
+
+/// Resolve ordinary key probes and full scans on the root input. More
+/// complex scans require a catalog-specific descriptor for each index.
+pub(crate) fn select<C: Statistics>(catalog: &C, root: &mut LogicalOperator<'_>) {
+    use LogicalOperator::*;
+    let Project { input, columns, .. } = root else {
+        return;
+    };
+    if !columns
+        .iter()
+        .all(|item| matches!(item.expression, query::Expr::Column(_)))
+    {
+        return;
+    }
+    let (source, filters): (_, &[query::Predicate]) = match input.as_mut() {
+        Filter { input, predicates }
+            if predicates.len() == 1
+                && matches!(
+                    predicates[0],
+                    query::Predicate::Compare { .. } | query::Predicate::Between { .. }
+                ) =>
+        {
+            (input.as_mut(), predicates)
+        }
+        source => (source, &[]),
+    };
+    let Scan {
+        table,
+        lock: None,
+        primary,
+        ..
+    } = source
+    else {
+        return;
+    };
+    if table.sampling.is_some() || table.index_hints.is_some() || table.snapshot.is_some() {
+        return;
+    }
+    let Some(path) = catalog.base_scan(table) else {
+        return;
+    };
+    *primary = Some(if path.allow_lookup && !filters.is_empty() {
+        access::primary_access(&access::search_keys(filters), path.key)
+    } else {
+        PrimaryKeySelection::Full
+    });
+}

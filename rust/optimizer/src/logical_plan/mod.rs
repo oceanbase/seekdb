@@ -61,7 +61,7 @@ pub fn logical_scan<'a, 'sql>(
         LogicalOperator::Scan {
             table,
             relation,
-            lock: None,
+            lock: None, ..
         } if table.sampling.is_none() && table.index_hints.is_none() => Some((*relation, table)),
         _ => None,
     }

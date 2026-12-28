@@ -102,7 +102,7 @@ impl Path {
             let LogicalOperator::Scan {
                 table,
                 relation,
-                lock: None,
+                lock: None, ..
             } = scan
             else {
                 return Ok(None);

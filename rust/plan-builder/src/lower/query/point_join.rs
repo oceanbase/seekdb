@@ -563,7 +563,7 @@ pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>)
         let LogicalOperator::Scan {
             relation,
             table,
-            lock: None,
+            lock: None, ..
         } = right.as_ref()
         else {
             return None;

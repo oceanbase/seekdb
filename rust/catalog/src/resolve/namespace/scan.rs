@@ -181,6 +181,15 @@ impl Reader<'_> {
 }
 
 impl ScanSource {
+    /// True only when no child, partition, or secondary index can compete
+    /// with the base scan. Never open the relation just to enumerate paths.
+    pub fn base_only(&self) -> bool {
+        !self.descendants && match &self.root {
+            Root::Cached(table) => table.indexes().is_empty() && !table.is_partitioned(),
+            Root::Columns(data) => data.0.relkind == "r" && data.0.relhasindex == 0,
+        }
+    }
+
     pub fn is_partitioned(&self) -> bool {
         matches!(&self.root, Root::Columns(data) if data.0.relkind == "p")
     }

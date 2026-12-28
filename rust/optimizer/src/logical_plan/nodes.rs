@@ -123,6 +123,8 @@ pub enum LogicalOperator<'sql> {
         seed: Option<Expr>,
     },
     Scan {
+        /// A serial base path can be determined without consuming a handle.
+        primary: Option<values::PrimaryKeySelection>,
         lock: Option<query::QueryLock>,
         relation: RelationIndex,
         table: RelationRef<'sql>,

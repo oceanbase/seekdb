@@ -221,6 +221,7 @@ pub(crate) struct ReadTable<T> {
     pub slots: Vec<u64>,
     pub primary_key: Option<u64>,
     pub row_key: Vec<u64>,
+    pub base_only: bool,
     pub ordinary_columns: bool,
     pub fulltext_columns: bool,
 }
@@ -900,7 +901,7 @@ pub(crate) fn plan_with_origins<'sql, C: ReadCatalog>(
     let search = (!has_write_target).then_some(join::Search {
         collapse_limit: collapse.join, geqo_threshold: collapse.geqo_threshold,
     });
-    let mut storage = StorageCatalog { search, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
+    let mut storage = StorageCatalog { parallel, search, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
     let mut init_plans = None;
     if let Some(indices) = retained {
         let [query::RangeTableEntry::Derived { query, .. }] = bound.relations.as_mut_slice() else {
@@ -946,6 +947,7 @@ pub(crate) fn plan_with_origins<'sql, C: ReadCatalog>(
 }
 
 struct StorageCatalog<'a, 'b, C: ReadCatalog> {
+    parallel: bool,
     search: Option<join::Search>,
     locks_rows: bool,
     origins_observer: Option<&'b mut dyn PlanOrigins<C::Table, C::Index>>,
@@ -967,6 +969,20 @@ impl<C: ReadCatalog> StorageCatalog<'_, '_, C> {
 
 impl<C: ReadCatalog> Statistics for StorageCatalog<'_, '_, C> {
     type Error = error::Error;
+
+    fn base_scan(&self, source: &RelationRef<'_>) -> Option<optimizer::physical_planner::scan::BaseScan> {
+        let [input] = self.tables.as_slice() else { return None };
+        if self.parallel || self.locks_rows || !input.base_only
+            || input.columns.id != source.id || input.columns.version != source.version
+            || !input.ordinary_columns || input.primary_key.is_none() && !input.row_key.is_empty()
+        {
+            return None;
+        }
+        Some(optimizer::physical_planner::scan::BaseScan {
+            key: input.primary_key,
+            allow_lookup: self.index_scan,
+        })
+    }
 
     fn join_search(&self) -> Option<join::Search> { self.search }
 

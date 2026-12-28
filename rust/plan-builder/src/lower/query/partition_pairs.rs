@@ -55,7 +55,7 @@ fn plain_scan(scan: &LogicalOperator<'_>) -> Option<usize> {
     let LogicalOperator::Scan {
         table,
         relation,
-        lock: None,
+        lock: None, ..
     } = scan
     else {
         return None;

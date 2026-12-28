@@ -67,7 +67,7 @@ fn scan<'a, 'sql>(
         LogicalOperator::Scan {
             table,
             relation,
-            lock: None,
+            lock: None, ..
         } if relation.0 == slot
             && table.index_hints.is_none()
             && table.partitions.is_none()

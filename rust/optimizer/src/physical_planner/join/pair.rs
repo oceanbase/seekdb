@@ -65,7 +65,7 @@ fn base<'a, 'sql>(node: &'a LogicalOperator<'sql>, slot: usize) -> Option<Base<'
     let LogicalOperator::Scan {
         table,
         relation,
-        lock: None,
+        lock: None, ..
     } = node
     else {
         return None;

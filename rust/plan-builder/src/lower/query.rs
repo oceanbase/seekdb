@@ -2432,7 +2432,7 @@ fn build_source<'sql, C: PlanCatalog>(
     let catalog = &mut *builder.catalog;
     let parallel = builder.parallel;
     match node {
-        LogicalOperator::Scan { relation, table, lock } => {
+        LogicalOperator::Scan { relation, table, lock, primary } => {
             let mut input = catalog.take_table(&table, &spec.filter)?;
             if let Some(policy) = lock {
                 if parallel || !input.ordinary { return Err(Unsupported.into()); }
@@ -2454,9 +2454,12 @@ fn build_source<'sql, C: PlanCatalog>(
                     return Ok((plan, ColumnOrigins::SingleTable(input.origin)));
                 }
             }
-            let mut access = scan(
-                &mut spec, relation, &table, &mut input, catalog, parallel, limit,
-            )?;
+            let mut access = if let Some(primary) = primary {
+                catalog.require_base(&input.handle)?;
+                AccessStrategy::Base(primary)
+            } else {
+                scan(&mut spec, relation, &table, &mut input, catalog, parallel, limit)?
+            };
             if spec.lock.is_some() && matches!(access, AccessStrategy::Fulltext { .. }) {
                 return Err(Unsupported.into());
             }

@@ -112,7 +112,7 @@ fn key_operand(expression: &Expr) -> Option<PrimaryKeyOperand> {
     }
 }
 
-fn primary_access(keys: &[SearchKey<'_>], key_id: Option<u64>) -> PrimaryKeySelection {
+pub(super) fn primary_access(keys: &[SearchKey<'_>], key_id: Option<u64>) -> PrimaryKeySelection {
     use std::ops::Bound::{Excluded, Included, Unbounded};
     let Some(id) = key_id else {
         return PrimaryKeySelection::Full;

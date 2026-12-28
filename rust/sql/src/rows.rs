@@ -1656,6 +1656,7 @@ fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, 
     columns.columns.extend(hidden_columns);
     Ok(ReadTable {
         virtuals, name, columns, slots, primary_key, row_key,
+        base_only: !system_table && source.base_only(),
         ordinary_columns: true,
         fulltext_columns: false,
         handle: Source::Stored(source, snapshot.clone(), policy),
@@ -1688,7 +1689,7 @@ fn common_table(slot: usize, entry: &CommonRows) -> error::Result<ReadTable<Sour
         columns: catalog_types::Table {
             schema: Vec::new(), id: Oid::INVALID, version, columns,
         },
-        primary_key: None, row_key: Vec::new(), ordinary_columns: true, fulltext_columns: false, virtuals: Default::default(),
+        primary_key: None, row_key: Vec::new(), base_only: false, ordinary_columns: true, fulltext_columns: false, virtuals: Default::default(),
     })
 }
 
@@ -1712,7 +1713,7 @@ fn virtual_table(
         },
         primary_key: None, row_key: Vec::new(),
 
-        ordinary_columns: true,
+        base_only: false, ordinary_columns: true,
         fulltext_columns: false,
         virtuals: Default::default(),
     })
