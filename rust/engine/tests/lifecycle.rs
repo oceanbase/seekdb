@@ -991,6 +991,40 @@ fn pinned_root_keeps_two_sealed_indexes_and_releases_both_after_handoff() {
 }
 
 #[test]
+fn workers_keep_the_pinned_reader_across_checkpoint() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let read_across_checkpoint = |value: &[u8]| {
+        put(&db, id, value);
+        let snapshot = db.snapshot(None).unwrap();
+        let reader = db.read(id, &snapshot, None).unwrap();
+        let open_worker = reader.worker_factory();
+
+        flush(&db, id);
+        db.checkpoint().unwrap();
+        let worker = open_worker().unwrap();
+        for view in [&reader, &worker] {
+            let rows = view.get_many(&[b"k"]).unwrap();
+            assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), value);
+        }
+        (reader, open_worker)
+    };
+
+    let (first, without_base) = read_across_checkpoint(b"first");
+    drop(first);
+    test_support::flush_and_reclaim(&db, id, Instant::now() + Duration::from_secs(10));
+    db.checkpoint().unwrap();
+
+    // The second reader still needs the first root after its rows leave memory.
+    let (_second, _) = read_across_checkpoint(b"second");
+    assert!(matches!(
+        without_base(),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Internal(_)))
+    ));
+}
+
+#[test]
 fn published_pending_versions_keep_conflicts_and_savepoints_without_frozen_indexes() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
