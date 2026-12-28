@@ -34,5 +34,7 @@ pub mod join;
 pub mod scan;
 pub(crate) mod search;
 pub mod set;
+mod statement;
+pub use statement::Statement;
 mod statistics;
 pub use statistics::{JoinMethods, Statistics};

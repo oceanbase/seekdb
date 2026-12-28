@@ -76,6 +76,7 @@ pub struct LogicalPlan<'sql> {
     pub(crate) scan_cost: Option<f64>,
     pub(crate) startup: Vec<query::Expr>,
     pub(crate) empty: bool,
+    pub(crate) statement: crate::physical_planner::Statement,
     pub(crate) root: LogicalOperator<'sql>,
     pub(crate) discarded: Vec<ScanBinding<'sql>>,
 }
@@ -84,7 +85,7 @@ impl<'sql> LogicalPlan<'sql> {
     pub(crate) fn scoped(scope: Scope<'sql>) -> Self {
         Self {
             root: LogicalOperator::Scope(Box::new(scope)),
-            sources: Vec::new(), retained: None, discarded: Vec::new(), scan_cost: None, startup: Vec::new(), empty: false,
+            sources: Vec::new(), retained: None, discarded: Vec::new(), scan_cost: None, startup: Vec::new(), empty: false, statement: Default::default(),
         }
     }
 
@@ -102,8 +103,8 @@ impl<'sql> LogicalPlan<'sql> {
 
     /// The root can produce no rows. Keep its output and bindings for
     /// result description, authorization and EXPLAIN.
-    pub fn known_empty(&self) -> bool {
-        self.empty
+    pub fn statement(&self) -> crate::physical_planner::Statement {
+        self.statement
     }
 
     /// Tests evaluated once by the write command, before opening its source.

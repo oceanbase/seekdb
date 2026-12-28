@@ -204,7 +204,8 @@ pub(crate) trait ReadCatalog {
     fn seqscan_enabled(&self) -> bool { true }
     fn memoize_enabled(&self) -> bool { true }
     fn work_mem_bytes(&self) -> Option<usize> { None }
-    fn debug_worker(&self, _root: &Operator<Self::Table, Self::Index>) -> bool { false }
+    fn debug_worker(&self) -> bool { false }
+    fn worker_source(&self, _table:&Self::Table)->bool { false }
     fn presorted_aggregate_enabled(&self) -> bool { true }
     fn incremental_sort_enabled(&self) -> bool { true }
     fn eager_aggregate_enabled(&self) -> bool { true }
@@ -933,6 +934,7 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     } else {
         (&*OPTIMIZER, optimizer::Purpose::Read {
             parameters: prepared.as_ref().map(|request| request.parameters),
+            allow_worker: !locks_rows && !requires_transaction,
         })
     };
     let plan = optimizer::logical_plan::build(bound)?;
@@ -955,7 +957,6 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     let scan_cost = plan.scan_cost();
     let options = plan_builder::QueryOptions {
         parallel,
-        worker_allowed: !locks_rows && !requires_transaction && init_plans.is_none(),
     };
     let built = plan_builder::build_query(plan, &mut storage, options)?;
     if storage.tables.remaining != 0 { return Err(sql_error::unsupported()); }
@@ -1083,6 +1084,10 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
     }
     fn parallel_access(&self, source:&optimizer::ScanBinding<'_>, index:bool, first:bool) -> error::Result<Option<plan_builder::ParallelScan>> {
         self.catalog.parallel_scan(self.ready(source)?, index, first, 1)
+    }
+    fn debug_worker(&self)->bool { self.catalog.debug_worker() }
+    fn worker_source(&self, source:&optimizer::ScanBinding<'_>)->bool {
+        self.ready(source).is_ok_and(|table| self.catalog.worker_source(table))
     }
     fn join_leaves(&self, tables:[&optimizer::ScanBinding<'_>;2], keys:[u64;2], inner:&Expr, ordered:bool)
         ->error::Result<Vec<optimizer::physical_planner::join::fractional::Leaf>>{
@@ -1682,10 +1687,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
             CatalogKey::PackedColumn => row_store::IndexEncoding::PackedColumn,
         };
         self.catalog.catalog_index(table, encoding, slots)
-    }
-
-    fn debug_worker(&self, root: &Operator<Self::Table, Self::Index>) -> bool {
-        self.catalog.debug_worker(root)
     }
 
 

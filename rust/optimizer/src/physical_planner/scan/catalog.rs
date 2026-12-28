@@ -78,6 +78,8 @@ pub trait AccessCatalog {
     ) -> Result<Vec<catalog_types::FulltextIndex>, Self::AccessError>;
     fn forced_parallel(&self) -> bool;
     fn index_scans_enabled(&self) -> bool;
+    fn debug_worker(&self)->bool;
+    fn worker_source(&self,source:&ScanBinding<'_>)->bool;
     fn seqscan_enabled(&self) -> bool;
 
     fn ordered_access(

@@ -31,7 +31,7 @@ pub use physical_planner::{scan::access, Statistics};
 /// Initialization plans inherit neither a write guard nor a statement gate.
 #[derive(Clone, Copy)]
 pub enum Purpose<'a> {
-    Read { parameters: Option<logical_optimizer::Parameters<'a>> },
+    Read { parameters: Option<logical_optimizer::Parameters<'a>>, allow_worker: bool },
     WriteSource { guard: bool, partition_delete: bool },
     Init,
 }
@@ -63,8 +63,11 @@ fn select<C: Statistics>(
         physical_planner::set::select(catalog, node)?;
         physical_planner::join::reorder(catalog, node)
     })?;
-    let sample = matches!(purpose, Purpose::Read { parameters: Some(_) });
+    let sample = matches!(purpose, Purpose::Read { parameters: Some(_), .. });
     let partition_delete = matches!(purpose, Purpose::WriteSource { partition_delete: true, .. });
-    plan.scan_cost = physical_planner::search::select(catalog, &mut plan.root, sample, partition_delete)?.or(plan.scan_cost);
+    let allow_worker = plan.retained.is_none() && matches!(purpose, Purpose::Read { allow_worker: true, .. });
+    let (cost, statement) = physical_planner::search::select(catalog, &mut plan.root, sample, partition_delete, plan.empty, allow_worker)?;
+    plan.scan_cost = cost.or(plan.scan_cost);
+    plan.statement = statement;
     Ok(())
 }

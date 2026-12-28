@@ -53,7 +53,6 @@ pub fn build_init<C: PlanCatalog>(
 /// Initialization plans have a separate entry point and cannot inherit these.
 pub struct QueryOptions {
     pub parallel: bool,
-    pub worker_allowed: bool,
 }
 
 pub fn build_query<C: PlanCatalog>(
@@ -61,7 +60,7 @@ pub fn build_query<C: PlanCatalog>(
     catalog: &mut C,
     options: QueryOptions,
 ) -> Result<BuiltQuery<C::Table, C::Index>, C::Error> {
-    let empty = plan.known_empty();
+    let statement = plan.statement();
     let startup = plan
         .startup()
         .iter()
@@ -98,7 +97,7 @@ pub fn build_query<C: PlanCatalog>(
             })
         })
         .collect::<Result<_, PlanBuildError>>()?;
-    built.plan.root = lower::statement_root(built.plan.root, catalog, empty, options.worker_allowed)?;
+    built.plan.root = lower::statement_root(built.plan.root, catalog, statement)?;
     Ok(BuiltQuery {
         plan: built.plan,
         startup,

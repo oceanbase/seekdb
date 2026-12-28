@@ -67,11 +67,10 @@ fn false_gate() -> physical_expr::ExpressionGroup {
 pub(super) fn statement_root<C: PlanCatalog>(
     mut root: physical_plan::Operator<C::Table, C::Index>,
     catalog: &mut C,
-    empty: bool,
-    worker_allowed: bool,
+    statement: optimizer::physical_planner::Statement,
 ) -> Result<physical_plan::Operator<C::Table, C::Index>, C::Error> {
     use physical_plan::{GatherMode, Operator};
-    if empty {
+    if statement == optimizer::physical_planner::Statement::Empty {
         let predicates = false_gate();
         let [gate] = predicates.as_slice() else { return Err(optimizer::Unsupported.into()) };
         catalog.observe_rejection(gate, &root);
@@ -83,7 +82,7 @@ pub(super) fn statement_root<C: PlanCatalog>(
     if catalog.index_scans_enabled() && catalog.join_methods().nested_loop {
         catalog_paths::restrict(catalog, &mut root)?;
     }
-    if worker_allowed && catalog.debug_worker(&root) {
+    if statement == optimizer::physical_planner::Statement::SingleCopy {
         root = Operator::Gather {
             input: Box::new(root),
             mode: GatherMode::SingleCopy,

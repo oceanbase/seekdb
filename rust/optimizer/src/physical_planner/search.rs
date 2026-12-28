@@ -373,7 +373,9 @@ pub(crate) fn select<C: Statistics>(
     root: &mut LogicalOperator<'_>,
     sample: bool,
     partition_delete: bool,
-) -> Result<Option<f64>, C::Error> {
+    empty: bool,
+    allow_worker: bool,
+) -> Result<(Option<f64>,super::Statement), C::Error> {
     if !catalog.hash_aggregation_enabled() {
         root.walk(crate::logical_optimizer::Traversal::TopDown, &mut |node| {
             super::distinct::complete_order(node);
@@ -402,6 +404,7 @@ pub(crate) fn select<C: Statistics>(
             ..Default::default()
         },
     )?;
+    let statement=super::statement::choose(search.catalog,root,&search.paths,winner,empty,allow_worker);
     search.extract(root, winner)?;
-    Ok(search.sample)
+    Ok((search.sample,statement))
 }

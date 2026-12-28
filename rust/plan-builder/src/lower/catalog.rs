@@ -108,7 +108,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
         key: super::CatalogKey,
         slots: &[usize],
     ) -> Result<Option<Self::Index>, Self::Error>;
-    fn debug_worker(&self, root: &Operator<Self::Table, Self::Index>) -> bool;
 
     fn retain_probe_layouts(&self) -> bool {
         false

@@ -25,7 +25,6 @@ use sql_types::postgres::acl::Privileges;
 
 mod exclusion;
 mod scan;
-mod single_copy;
 mod tuple;
 pub(crate) mod write;
 mod views;
@@ -1491,8 +1490,14 @@ impl ReadCatalog for &Access<'_> {
         self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableSort))
     }
 
-    fn debug_worker(&self, root: &physical_plan::Operator<BindingId, Oid>) -> bool {
-        single_copy::enabled(self, root)
+    fn debug_worker(&self) -> bool {
+        use variables::{Key, Value};
+        let Some((_, settings)) = self.settings else {return false};
+        matches!(settings.get(Key::DebugParallelQuery), Some(Value::Text(mode)) if mode.eq_ignore_ascii_case("on"))
+            && matches!(settings.get(Key::MaxParallelWorkersPerGather), Some(Value::Integer(n)) if *n > 0)
+    }
+    fn worker_source(&self, table:&BindingId)->bool {
+        self.binding(table).is_ok_and(|binding| !binding.table.is_temporary() && !binding.table.has_row_security())
     }
 
     fn work_mem_bytes(&self) -> Option<usize> {
