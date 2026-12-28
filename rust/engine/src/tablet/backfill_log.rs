@@ -20,7 +20,7 @@ use transaction::{SnapshotId, TabletId, TabletPublication};
 use super::Error;
 
 const HEADER_SIZE: usize = 32;
-const MAX_BYTES: usize = 3 * 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 3 * 1024 * 1024;
 
 /// The identity of one scan of a held snapshot into an index tablet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,7 +108,7 @@ pub(crate) fn decode_rows(mut payload: &[u8]) -> Result<Vec<(&[u8], &[u8])>, Err
     Ok(rows)
 }
 
-fn valid_lengths(key: &[u8], value: &[u8]) -> bool {
+pub(super) fn valid_lengths(key: &[u8], value: &[u8]) -> bool {
     // Tablet prefix, separator, and version take 19 bytes. Zero bytes in
     // the logical key take two bytes in the physical key.
     key.len() <= super::MAX_ENCODED_KEY_BYTES - 19

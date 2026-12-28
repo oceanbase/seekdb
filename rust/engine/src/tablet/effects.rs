@@ -24,6 +24,7 @@ use super::{Error, TabletStore};
 // Metadata key families owned by the storage installer.
 pub(super) const STAGE_BACKFILL: EffectKind = EffectKind::External(ExternalEffectId::new(8).unwrap());
 pub(super) const FINISH_BACKFILL: EffectKind = EffectKind::External(ExternalEffectId::new(9).unwrap());
+pub(super) const RESERVE_INDEX: EffectKind = EffectKind::External(ExternalEffectId::new(10).unwrap());
 pub(crate) const RESERVE_TABLET_IDS: EffectKind = EffectKind::RowIdBound;
 
 
@@ -38,6 +39,10 @@ impl TabletStore {
     ) -> Result<(), Error> {
         let payload = effect.payload.as_ref();
         match effect.kind {
+            RESERVE_INDEX => {
+                let id = TabletId(u64::from_be_bytes(payload.try_into().map_err(|_| Error::InvalidExport)?));
+                self.register_roots(&[id], Some(super::Backfill::Reserved))
+            }
             STAGE_BACKFILL => self.apply_backfill_record(payload, version),
             FINISH_BACKFILL => self.apply_backfill_finish(payload, version, lsn, source_rows),
             _ => Err(Error::InvalidExport),

@@ -88,6 +88,7 @@ impl std::ops::Deref for DatabaseStore {
 pub(crate) struct DatabaseTransaction {
     private: OnceLock<Box<sequence::PrivatePositions>>,
     dropped: OnceLock<Mutex<Vec<Retired>>>,
+    pub(crate) indexes: OnceLock<Mutex<Vec<crate::tablet::index::PrivateIndex>>>,
 }
 
 enum Retired {

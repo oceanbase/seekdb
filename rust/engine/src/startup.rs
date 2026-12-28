@@ -134,14 +134,16 @@ impl StorageEngine {
         let engine = recovery.promote().map_err(Error::transaction)?;
         engine.set_resident_pressure(std::num::NonZeroUsize::new(crate::maintenance::RESIDENT_PRESSURE).unwrap());
         tracing::info!(checkpoint_scn, "storage recovery complete");
-        Ok(Self {
+        let storage = Self {
             engine: Arc::new(engine),
             maintenance: Mutex::new(Default::default()),
             tablets: Arc::new(tablets),
             stream,
             wal,
             checkpoint: CheckpointStore::new(checkpoint_scn),
-        })
+        };
+        storage.discard_unfinished_indexes()?;
+        Ok(storage)
     }
 }
 

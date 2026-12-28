@@ -15,6 +15,7 @@
 //! Durable committed tablet versions and their publication boundary.
 
 mod backfill_log;
+pub(crate) mod index;
 pub(crate) mod effects;
 mod flush;
 use backfill_log::BackfillAttempt;
@@ -425,7 +426,7 @@ impl TabletRead {
     fn scan_window(&self, scope: ScanScope) -> Result<ScanWindow, Error> {
         let mut window = ScanWindow {
             after: 0,
-            through: if self.physical.coverage.is_some() { self.version } else { 0 },
+            through: if self.physical.coverage.is_some() || self.physical.attempt.is_some() { self.version } else { 0 },
             base_only: false,
         };
         match scope {
@@ -617,7 +618,7 @@ impl TabletRead {
     fn physical_row_projection(&self, key: &[u8], upper_version: u64, include_values: bool) -> Result<Option<PhysicalRow>, Error> {
         let upper = upper_version.min(self.version);
         self.physical.check_history(upper)?;
-        if self.physical.coverage.is_none() {
+        if self.physical.coverage.is_none() && self.physical.attempt.is_none() {
             return Ok(None);
         }
         if !self.physical.tables.iter().any(|table| table.has_pending()) {
@@ -852,7 +853,7 @@ impl TabletStore {
         summary: &mut file_io::DirectorySyncSummary,
     ) -> Result<Self, Error> {
         // Row storage shares this backend with other users of the instance.
-        let store = store.restrict_families(Key::Decision as u8);
+        let store = store.restrict_families(Key::BuildingIndex as u8);
         let tables = sstable_manifest::Store::open(
             store.clone(),
             &directory.join("sstables"),

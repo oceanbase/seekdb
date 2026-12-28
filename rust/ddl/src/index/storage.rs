@@ -213,7 +213,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             // Resolve namespace collisions before allocating a root or
             // checking data uniqueness. The catalog key arbitrates concurrent DDL.
             let (oid, tablet, index_name) = catalog.allocate_index(&edit, index_name, false, false)?;
-            let target = self.storage.stage_index(tablet)?;
             let index = Index {
                 timing: match kind {
                     IndexKind::Exclusion(timing) => timing,
@@ -240,7 +239,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 revision: table.revision,
                 concurrent_lock: concurrently.then(|| catalog.index_build_lock(table.oid)).transpose()?,
             };
-            if !separate_build {
+            if separate_build {
+                self.storage.stage_roots(&[tablet])?;
+            } else {
+                let target = self.storage.stage_index(tablet)?;
                 let exclusion = if let catalog::IndexAccess::GistExclusion(_) = access {
                     let relation = table.clone().into_descriptor()?.in_schema(&edit.namespace);
                     gist_exclusion(&relation, relation.index_target(oid)?)?

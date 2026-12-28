@@ -120,6 +120,7 @@ impl TabletStore {
             Err(Error::UnregisteredTablet(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
+        if view.backfill.is_some_and(super::Backfill::is_pending) { return Ok(None); }
         let boundary = engine.decision_boundary().map_err(Error::transaction)?;
         let advance = engine.reader().oldest_readable_version().map_err(Error::transaction)?
             .min(view.flushed_through()) > view.history_floor;

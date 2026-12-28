@@ -352,7 +352,8 @@ impl SchemaChange for CatalogTransaction<'_> {
     }
 
     fn stage_index(&self, tablet: TabletId) -> error::Result<impl NewIndex + '_> {
-        Ok(self.engine.stage_root(self.tx, tablet)?)
+        self.engine.reserve_index(self.tx, tablet)?;
+        Ok(StagedTablet { storage: self.engine, tx: self.tx, id: tablet })
     }
 
     fn retire(&self, tablets: &[TabletId]) -> error::Result<()> {
@@ -413,7 +414,7 @@ impl NewIndex for StagedTablet<'_> {
                 } else {
                     Mutation::put(&entry.key, value)
                 };
-                if let Err(error) = self.write(statement, mutation) {
+                if let Err(error) = storage.write_in_statement(tx, statement, self.id().into(), mutation) {
                     let error = error::Error::from(error);
                     if matches!(crate::transaction_failure(&error), Some(error::transaction::Failure::DuplicateKey { .. })) {
                         return duplicate(self.id(), primary, row, error);
@@ -434,13 +435,21 @@ impl NewIndex for StagedTablet<'_> {
             limit: usize::MAX,
         })?;
 
-        run_statement(storage, tx, |statement| {
-            for row in rows {
-                let (primary, row) = row?;
-                insert(statement, &primary, &row.value, project(&primary, &row.value)?)?;
+        let mut runs = crate::tablet::index::IndexRuns::start(storage, tx, self.id(), snapshot.version())?;
+        for row in rows {
+            let (primary, row) = row?;
+            for entry in project(&primary, &row.value)? {
+                if let Err(error) = runs.append(&entry.key, entry.value_or(&primary), unique) {
+                    let error = error::Error::from(error);
+                    if matches!(crate::transaction_failure(&error), Some(error::transaction::Failure::DuplicateKey { .. })) {
+                        return duplicate(self.id(), &primary, &row.value, error);
+                    }
+                    return Err(error);
+                }
+                crate::catalog_step("backfill");
             }
-            Ok(())
-        })?;
+        }
+        runs.finish()?;
 
         let Some((lock, changes)) = tracking else { return Ok(()) };
         storage.engine.reserve_index_publication(&tx.0, tablet, lock.id, revision)

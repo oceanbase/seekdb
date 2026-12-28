@@ -29,7 +29,7 @@ use catalog_storage::METADATA_TABLET;
 pub struct StagedTablet<'a> {
     pub(super) storage: &'a StorageEngine,
     pub(super) tx: &'a Transaction,
-    id: TabletId,
+    pub(super) id: TabletId,
 }
 
 impl StagedTablet<'_> {

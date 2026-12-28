@@ -153,6 +153,15 @@ fn write_metadata(
             }
         }
     }
+    let building = |view: &TabletView| view.backfill.is_some_and(Backfill::is_pending);
+    if old.is_some_and(building) != next.is_some_and(building) {
+        let key = Key::BuildingIndex.for_tablet(id);
+        if next.is_some_and(building) {
+            txn.put(&key, &[])?;
+        } else {
+            txn.erase(&key)?;
+        }
+    }
     // Retirement leaves auxiliary records for bounded cleanup under the tombstone.
     if let Some(view) = next {
         if view.history_floor != old.map_or(0, |v| v.history_floor) {
