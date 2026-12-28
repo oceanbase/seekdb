@@ -45,3 +45,26 @@ DROP TABLE rule_base, rule_log;
 if ($initial != $catalog_state) {
   --die view or rule metadata still present
 }
+
+-- A rejected rewrite must leave RETURNING, statement triggers and command tags intact.
+BEGIN;
+CREATE TEMP TABLE retained(key_id int PRIMARY KEY, v int);
+INSERT INTO retained VALUES (1,3);
+--delimiter //
+CREATE FUNCTION on_rewrite() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE NOTICE 'action %', TG_OP; RETURN NULL; END;
+$$//
+--delimiter ;
+CREATE TRIGGER on_del AFTER DELETE ON retained FOR EACH STATEMENT EXECUTE FUNCTION on_rewrite();
+CREATE TRIGGER on_update AFTER UPDATE OF v ON retained FOR EACH STATEMENT EXECUTE FUNCTION on_rewrite();
+CREATE TRIGGER on_key AFTER UPDATE OF key_id ON retained FOR EACH STATEMENT EXECUTE FUNCTION on_rewrite();
+SAVEPOINT before_rule;
+--error 0A000
+CREATE RULE update_it AS ON DELETE TO retained DO INSTEAD
+  UPDATE retained SET v=old.v+5 WHERE key_id=old.key_id RETURNING *;
+ROLLBACK TO before_rule;
+--enable_command_tag
+DELETE FROM retained WHERE key_id=1 RETURNING old.v, new.v;
+DELETE FROM retained WHERE key_id=5 RETURNING old.v, new.v;
+--disable_command_tag
+ROLLBACK;

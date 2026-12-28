@@ -23,3 +23,9 @@ k	v	score
 3	15	5
 1	22	9
 conname
+[]
+[]
+[Partition key of the failing row contains (bucket) = (42).]
+[]
+[Partition key of the failing row contains ((k + 0)) = (2).]
+[Failing row contains (2).]

@@ -9,3 +9,13 @@ SELECT k, 'pg_class'::regclass FROM locked_rows WHERE k = 2 FOR UPDATE;
 --error 22012
 SELECT k, 1/(2-k) FROM locked_rows ORDER BY k FOR UPDATE;
 SELECT k FROM locked_rows ORDER BY k;
+
+--disable_abort_on_error
+SELECT min(k) FROM locked_rows FOR UPDATE;
+SELECT 1 FROM locked_rows ORDER BY max(k) FOR KEY SHARE;
+SELECT min(k) FROM locked_rows HAVING min(k)>1 FOR NO KEY UPDATE;
+SELECT DISTINCT k FROM locked_rows FOR SHARE;
+SELECT row_number() OVER () FROM locked_rows FOR SHARE;
+SELECT generate_series(1,k) FROM locked_rows FOR UPDATE;
+--enable_abort_on_error
+SELECT (SELECT min(k) FROM locked_rows) AS nested FROM locked_rows WHERE k=1 FOR SHARE;
