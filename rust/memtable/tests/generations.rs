@@ -399,3 +399,50 @@ fn batch_prefixes_follow_each_generations_boundaries_and_allow_unrelated_writes(
         ]
     );
 }
+
+#[test]
+fn competing_reservations_after_a_read_share_one_slot_and_pin_the_generation() {
+    use std::sync::{Arc, Barrier};
+
+    let mut tablet = Tablet::<Arc<u32>>::default();
+    let key = b"contended";
+    let read = tablet.read_key(key);
+    let ready = Barrier::new(9);
+    let reservations = std::thread::scope(|scope| {
+        let jobs = (0..8)
+            .map(|id| {
+                let tablet = &tablet;
+                let ready = &ready;
+                scope.spawn(move || {
+                    let blocked = tablet.try_reserve_one(key);
+                    ready.wait();
+                    let mut index = blocked.err().expect("reader still holds this partition");
+                    loop {
+                        drop(index.wait_for_admission(id));
+                        match tablet.try_reserve_one(key) {
+                            Ok(reservation) => return reservation,
+                            Err(busy) => index = busy,
+                        }
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        ready.wait();
+        assert!(read.lookup(key).next().is_none());
+        drop(read);
+        jobs.into_iter()
+            .map(|job| job.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(reservations.iter().filter(|(_, new, _)| *new).count(), 1);
+    {
+        let read = tablet.read_key(key);
+        let stored = read.lookup(key).next().unwrap();
+        assert!(reservations
+            .iter()
+            .all(|(row, _, _)| Arc::ptr_eq(row, stored)));
+    }
+    assert!(tablet.freeze(None).is_err());
+    drop(reservations);
+    assert!(tablet.freeze(None).unwrap().is_some());
+}
