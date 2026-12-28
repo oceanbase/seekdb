@@ -790,14 +790,14 @@ impl StorageEngine {
         target: WriteTarget,
         mutation: Mutation<'_>,
     ) -> Result<(), WriteError> {
+        let watch = |target: WriteTarget, key: &[u8]| {
+            let release = self.engine.watch_statement_write_blocker(&tx.0, &statement.0, target, &[key])
+                .map_err(|e| WriteError::Tablet(TabletError::transaction(e)))?;
+            Err(WriteError::Conflict(release.map(LockRelease)))
+        };
         match self.write_in_statement(tx, statement, target, mutation) {
-            Err(TabletError::Transaction(TransactionError::Outcome(TxFailure::Conflict))) => {
-                let release = self
-                    .engine
-                    .watch_statement_write_blocker(&tx.0, &statement.0, target, &[mutation.key()])
-                    .map_err(|e| WriteError::Tablet(TabletError::transaction(e)))?;
-                Err(WriteError::Conflict(release.map(LockRelease)))
-            }
+            Err(TabletError::Transaction(TransactionError::Outcome(TxFailure::Conflict))) => watch(target, mutation.key()),
+            Err(TabletError::IndexWriteConflict { tablet, key }) => watch(tablet.into(), &key),
             result => result.map_err(WriteError::Tablet),
         }
     }

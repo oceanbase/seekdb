@@ -18,12 +18,9 @@ use crate::{
     Mutation, Statement, StorageEngine, TabletError, TabletId, Transaction, TransactionError, WriteTarget,
 };
 use catalog_storage::OnlineIndex;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
-use std::sync::{
-    Arc, RwLock,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::{Arc, Mutex, RwLock};
 use storage_row::{Dml, RowData};
 
 #[derive(Default)]
@@ -35,7 +32,9 @@ struct Build {
     online: OnlineIndex,
     output: Arc<crate::tablet::index::PrivateIndex>,
     revision: NonZeroU64,
-    candidates_written: AtomicU64,
+    // A failed projection is not a failure of the business statement.
+    // Only its transaction decision tells us whether it needs validation.
+    failed: Mutex<Option<BTreeSet<transaction::TxId>>>,
 }
 
 pub(crate) struct Registration<'a> {
@@ -45,8 +44,36 @@ pub(crate) struct Registration<'a> {
 }
 
 impl Registration<'_> {
-    pub(crate) fn generation(&self) -> u64 {
-        self.build.candidates_written.load(Ordering::Acquire)
+    pub(crate) fn publish(
+        &self,
+        storage: &StorageEngine,
+        tx: &Transaction,
+        mut validate: impl FnMut() -> error::Result<()>,
+    ) -> error::Result<()> {
+        let build = &self.build;
+        if build.online.unique_name.is_some() || build.online.validate_expression {
+            // The last baseline run is installed. Later writers probe the
+            // complete index and may stay active through publication.
+            storage.engine.wait_for_index_writers(&tx.0, self.source, build.online.lock.id)
+                .map_err(TransactionError::classify)?;
+            loop {
+                let failed = std::mem::take(self.build.failed.lock().unwrap().as_mut().unwrap());
+                storage.engine.wait_for_failed_projections(&tx.0, failed)
+                    .map_err(TransactionError::classify)?;
+                validate()?;
+                let mut failed = build.failed.lock().unwrap();
+                if failed.as_ref().unwrap().is_empty() {
+                    // An in-flight expression failure after this point must
+                    // retry against the published catalog, never slip through.
+                    *failed = None;
+                    break;
+                }
+            }
+        }
+        storage.engine.reserve_index_publication(&tx.0, self.source, build.revision)
+            .map_err(TransactionError::classify)?;
+        crate::catalog_step("revision");
+        Ok(())
     }
 }
 
@@ -66,18 +93,13 @@ impl StorageEngine {
         revision: NonZeroU64,
         online: OnlineIndex,
     ) -> error::Result<Registration<'a>> {
-        if let Some(changes) = online.candidates {
-            self.reserve_index(tx, changes)?;
-        }
-        let output =
-            tx.1.private_index(online.candidates.unwrap_or(index))
-                .ok_or(crate::Error::InvalidTabletEffect)?;
+        let output = tx.1.private_index(index).ok_or(crate::Error::InvalidTabletEffect)?;
         let relation = online.lock.id;
         let build = Arc::new(Build {
             online,
             output,
             revision,
-            candidates_written: AtomicU64::new(0),
+            failed: Mutex::new(Some(BTreeSet::new())),
         });
         {
             let mut tables = self.indexes.tables.write().unwrap();
@@ -137,56 +159,65 @@ impl StorageEngine {
             }
             _ => return Err(TabletError::InvalidExport),
         };
-        let write = |tablet, change| {
-            self.engine
-                .write_index_projection(&tx.0, &statement.0, tablet, change)
-                .map_err(TabletError::transaction)
+        let tablet = build.output.tablet;
+        let project = |row| match (build.online.project)(key, row) {
+            Ok(entries) => Ok(entries),
+            Err(_) if build.online.validate_expression => {
+                let mut failed = build.failed.lock().unwrap();
+                let Some(writers) = failed.as_mut() else {
+                    return Err(TabletError::transaction(error::transaction::Failure::Conflict.into()));
+                };
+                writers.insert(tx.0.id());
+                Ok(storage_row::IndexRows::new())
+            }
+            Err(_) => Err(TabletError::InvalidExport),
         };
-        let project = |row| (build.online.project)(key, row);
-        if let Some(changes) = build.online.candidates {
-            // Do not arbitrate an unvalidated unique key or reject a row on
-            // expression failure. Keep the last candidate for each primary,
-            // including deletions, under normal statement undo and commit.
-            let mut value = Vec::new();
-            if let Some(row) = after {
-                match project(row) {
-                    Ok(entries) => {
-                        for entry in entries {
-                            crate::tablet::backfill_log::encode_row(
-                                &mut value,
-                                &entry.key,
-                                entry.value_or(key),
-                            );
-                        }
-                    }
-                    Err(_) => value.push(0),
+        let old = before.map(project).transpose()?.unwrap_or_default();
+        let new = after.map(project).transpose()?.unwrap_or_default();
+        let unique = build.online.unique_name.as_ref();
+        let write = |change: Mutation<'_>, check: bool| -> Result<(), TabletError> {
+            let apply = |base: Option<transaction::InsertBase<'_>>| {
+                self.engine.write_index_projection(&tx.0, &statement.0, tablet, change, base)
+            };
+            let result = if check {
+                // A repeatable-read writer may have a snapshot older than
+                // the baseline. Uniqueness always uses the current key.
+                let snapshot = self.engine.catalog_snapshot(&tx.0).map_err(TabletError::transaction)?;
+                self.tablets.with_insert_base(&snapshot, tablet, &[change], |base| apply(Some(base)))?
+            } else {
+                apply(None)
+            };
+            result.map_err(|error| match error {
+                transaction::Error::Outcome(error::transaction::Failure::DuplicateKey { .. }) => {
+                    TabletError::DuplicateIndexKey(unique.unwrap().clone())
+                }
+                transaction::Error::Outcome(error::transaction::Failure::Conflict) => {
+                    TabletError::IndexWriteConflict { tablet, key: change.key().to_vec() }
+                }
+                error => TabletError::transaction(error),
+            })
+        };
+        for entry in &old {
+            if new.iter().any(|next| next.key == entry.key) {
+                continue;
+            }
+            if unique.is_some() {
+                // Before the baseline is complete, a different primary may
+                // already own this key. Do not erase its projection on a swap.
+                let snapshot = self.engine.catalog_snapshot(&tx.0).map_err(TabletError::transaction)?;
+                let read = self.tablets.pin_read(tablet, &snapshot)?;
+                if read.get_many(&[&entry.key])?.pop().flatten()
+                    .is_some_and(|row| row.value.as_ref() != entry.value_or(key))
+                {
+                    continue;
                 }
             }
-            write(changes, Mutation::put(key, &value))?;
-            build.candidates_written.fetch_add(1, Ordering::Release);
-            return Ok(());
-        }
-        let old = before
-            .map(project)
-            .transpose()
-            .map_err(|_| TabletError::InvalidExport)?
-            .unwrap_or_default();
-        let new = after
-            .map(project)
-            .transpose()
-            .map_err(|_| TabletError::InvalidExport)?
-            .unwrap_or_default();
-        for entry in &old {
-            if !new.iter().any(|next| next.key == entry.key) {
-                write(build.output.tablet, Mutation::delete_storage_key(&entry.key))?;
-            }
+            write(Mutation::delete_storage_key(&entry.key), false)?;
         }
         for entry in &new {
             if !old.contains(entry) {
-                write(
-                    build.output.tablet,
-                    Mutation::put(&entry.key, entry.value_or(key)),
-                )?;
+                let insert = unique.is_some() && !old.iter().any(|prior| prior.key == entry.key);
+                write(Mutation::put(&entry.key, entry.value_or(key)), insert)?;
             }
         }
         Ok(())

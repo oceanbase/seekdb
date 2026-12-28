@@ -68,6 +68,10 @@ pub enum Error {
     CommitUnknown(#[source] Box<Error>),
     #[error("failed to persist allocation: {0}")]
     Reservation(#[source] Box<crate::Error>),
+    #[error("duplicate key in write-only index {0}")]
+    DuplicateIndexKey(String),
+    #[error("write conflict in write-only index {tablet:?}")]
+    IndexWriteConflict { tablet: TabletId, key: Vec<u8> },
     #[error("invalid tablet")]
     InvalidTablet,
     #[error("unregistered tablet {0:?}")]

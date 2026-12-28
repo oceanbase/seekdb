@@ -213,8 +213,9 @@ pub trait Bootstrap {
 pub struct OnlineIndex {
     pub lock: LockObject,
     pub project: Box<dyn Fn(&[u8], &[u8]) -> error::Result<storage_row::IndexRows> + Send + Sync>,
-    /// Unvalidated unique keys cannot arbitrate between business transactions.
-    pub candidates: Option<TabletId>,
+    /// A write-only key is absent from the writer's catalog descriptor.
+    pub unique_name: Option<String>,
+    pub validate_expression: bool,
 }
 
 pub struct IndexSource {

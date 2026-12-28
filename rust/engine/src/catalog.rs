@@ -367,21 +367,6 @@ impl SchemaChange for CatalogTransaction<'_> {
     }
 }
 
-fn visit_candidates(
-    changes: &crate::TabletRead, version: u64,
-    mut visit: impl FnMut(&[u8], &[u8]) -> error::Result<()>,
-) -> error::Result<()> {
-    for change in changes.scan(ScanRange {
-        lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
-    })? {
-        let (primary, row) = change?;
-        if matches!(row.version, transaction::VisibleVersion::Committed { version: v } if v > version) {
-            visit(&primary, &row.value)?;
-        }
-    }
-    Ok(())
-}
-
 impl NewIndex for StagedTablet<'_> {
     fn backfill(
         self,
@@ -394,10 +379,7 @@ impl NewIndex for StagedTablet<'_> {
         let storage = self.storage;
         let tx = self.tx;
         let tracking = if let Some(online) = online {
-            let lock = online.lock;
-            let candidates = online.candidates;
-            let registration = storage.register_index(tx, tablet, self.id(), revision, online)?;
-            Some((lock, candidates, registration))
+            Some(storage.register_index(tx, tablet, self.id(), revision, online)?)
         } else {
             storage.stage_tablet_write_revision(tx, tablet, revision)?;
             None
@@ -439,72 +421,41 @@ impl NewIndex for StagedTablet<'_> {
         }
         runs.finish()?;
 
-        let Some((lock, candidates, registration)) = tracking else { return Ok(()) };
-        let reserve = || -> error::Result<()> {
-            storage.engine.reserve_index_publication(&tx.0, tablet, lock.id, revision, candidates.is_some())
-                .map_err(crate::TransactionError::classify)?;
-            crate::catalog_step("revision");
-            Ok(())
-        };
-        let Some(candidates) = candidates else { return reserve() };
-        let mut validate = |previous: &Snapshot, latest: &Snapshot| -> error::Result<()> {
-            let initial = storage.read(tablet, previous, None)?;
-            let changes = storage.read(candidates, latest, None)?;
-            let current = storage.read(tablet, latest, None)?;
-            // Delete the old keys in a separate pass so a key exchange between
-            // two rows cannot cause a spurious uniqueness violation.
-            run_statement(storage, tx, |statement| {
-                visit_candidates(&changes, previous.version(), |primary, _| {
-                    if let Some(row) = initial.get_many(&[primary])?.pop().flatten() {
-                        for entry in project(primary, &row.value)? {
-                            self.write(statement, Mutation::delete_storage_key(&entry.key))?;
+        drop(initial);
+        drop(snapshot);
+        let Some(registration) = tracking else { return Ok(()) };
+        registration.publish(storage, tx, || {
+            // Both sides must see the same decisions. A concurrent transaction
+            // changes the base row and all its entries in a single commit.
+            let view = storage.snapshot(None)?;
+            let source = storage.read(tablet, &view, None)?;
+            let index = storage.read(self.id(), &view, None)?;
+            let all = || ScanRange {
+                lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
+            };
+            let mut expected = 0usize;
+            for row in source.scan(all())? {
+                let (primary, row) = row?;
+                for entry in project(&primary, &row.value)? {
+                    let found = index.get_many(&[&entry.key])?.pop().flatten().ok_or(TabletError::InvalidExport)?;
+                    if found.value.as_ref() != entry.value_or(&primary) {
+                        if unique {
+                            let conflict = crate::TransactionError::Outcome(error::transaction::Failure::DuplicateKey { row: 0 });
+                            return duplicate(self.id(), &primary, &row.value, conflict.into());
                         }
-                    }
-                    Ok(())
-                })
-            })?;
-            run_statement(storage, tx, |statement| {
-                visit_candidates(&changes, previous.version(), |primary, value| {
-                    let source = || current.get_many(&[primary])?.pop().flatten().ok_or(TabletError::InvalidExport);
-                    if value == [0] {
-                        // Reproduce the expression failure in the builder with
-                        // normal SQL diagnostics. Rolled-back rows never get here.
-                        project(primary, &source()?.value)?;
                         return Err(TabletError::InvalidExport.into());
                     }
-                    for (key, data) in crate::tablet::backfill_log::decode_rows(value)? {
-                        let mutation = if unique { Mutation::insert(key, data) } else { Mutation::put(key, data) };
-                        if let Err(error) = storage.write_in_statement(tx, statement, self.id().into(), mutation) {
-                            let error = error::Error::from(error);
-                            if matches!(crate::transaction_failure(&error), Some(error::transaction::Failure::DuplicateKey { .. })) {
-                                return duplicate(self.id(), primary, &source()?.value, error);
-                            }
-                            return Err(error);
-                        }
-                    }
-                    Ok(())
-                })
-            })?;
+                    expected += 1;
+                }
+            }
+            // Matching every locator proves inclusion. Equal cardinality
+            // rules out orphaned entries, including stale predicate matches.
+            let actual = index.scan_keys(all())?.try_fold(0usize, |n, key| key.map(|_| n + 1))?;
+            if actual != expected {
+                return Err(TabletError::InvalidExport.into());
+            }
             Ok(())
-        };
-
-        // Drain the writers that already supplied candidates, but let new
-        // writers through while validating the potentially large first batch.
-        // Any writer missed by the drain advances the generation before it
-        // commits. Only its newer versions need validation under the fence.
-        let generation = registration.generation();
-        storage.engine.wait_for_index_writers(&tx.0, tablet, lock.id)
-            .map_err(crate::TransactionError::classify)?;
-        let validated = storage.catalog_snapshot(tx)?;
-        if registration.generation() != 0 {
-            validate(&snapshot, &validated)?;
-        }
-        reserve()?;
-        if registration.generation() != generation {
-            validate(&validated, &storage.catalog_snapshot(tx)?)?;
-        }
-        storage.stage_retire_tablets(tx, &[candidates])?;
-        Ok(())
+        })
     }
 }
 

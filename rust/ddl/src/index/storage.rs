@@ -288,14 +288,16 @@ fn online_index(
 ) -> error::Result<catalog_storage::OnlineIndex> {
     let relation = table.clone().into_descriptor()?;
     relation.index_target(id)?;
-    let checked = unique || table.indexes.iter().any(|index| index.oid == id &&
-        (index.predicate.is_some() || index.parts.iter().any(|p| matches!(p, catalog::IndexPart::Expression(..)))));
+    let index = table.indexes.iter().find(|index| index.oid == id).ok_or(catalog::Error::InvalidCatalog)?;
+    let validate_expression = index.predicate.is_some()
+        || index.parts.iter().any(|p| matches!(p, catalog::IndexPart::Expression(..)));
     Ok(catalog_storage::OnlineIndex {
         lock: catalog.index_build_lock(table.oid)?,
         project: Box::new(move |primary, row| {
             Ok(relation.index_target(id)?.backfill(relation.codec(), primary, row)?)
         }),
-        candidates: if checked { Some(catalog.new_tablets(1)?[0]) } else { None },
+        unique_name: unique.then(|| String::from_utf8_lossy(&index.name).into_owned()),
+        validate_expression,
     })
 }
 

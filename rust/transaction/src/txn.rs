@@ -264,7 +264,7 @@ pub enum TabletWriteBarrier {
 
 enum WriteMode<'a> {
     Write,
-    IndexProjection,
+    IndexProjection(Option<InsertBase<'a>>),
     Insert(InsertBase<'a>),
 }
 
@@ -4599,8 +4599,14 @@ impl Engine {
                 let read = entry.read_state();
                 (read.version(), read.view_clock())
             };
-            if let WriteMode::Insert(base) = mode {
-                let base_limit = reserved_version.unwrap_or(state.latest_version);
+            let projection = matches!(mode, WriteMode::IndexProjection(_));
+            let base = match mode {
+                WriteMode::Insert(base) => Some(base),
+                WriteMode::IndexProjection(base) => base,
+                WriteMode::Write => None,
+            };
+            if let Some(base) = base {
+                let base_limit = if projection { state.latest_version } else { reserved_version.unwrap_or(state.latest_version) };
                 let discarded = state.discarded_through(tablet)?;
                 if state.required_root(tablet)?.is_some_and(|required| {
                     // Publishing pending images can advance the root beyond the
@@ -4621,9 +4627,9 @@ impl Engine {
             }
             let visibility = Arc::clone(&entry.visibility);
             let serial = entry.workspace().serial.clone();
-            let read_version = if matches!(mode, WriteMode::IndexProjection) {
-                // The base row was admitted first. This private key is scoped
-                // to that same primary key and has no independent read.
+            let read_version = if projection {
+                // The base row already passed the isolation check. A private
+                // unique key arbitrates against the current committed view.
                 None
             } else { statement_version.or(match tx.isolation {
                 Isolation::RepeatableRead | Isolation::Serializable => reserved_version,
@@ -4687,7 +4693,6 @@ impl Engine {
             drop(writer);
             drop(state);
 
-            let base = match mode { WriteMode::Insert(base) => Some(base), WriteMode::Write | WriteMode::IndexProjection => None };
             let stage = guards.stage(&chains.frozen, first, mutations, view, read_version, base, affected_rows.is_some(), &visibility, retained.as_ref());
             drop(guards);
             drop(chains.active);

@@ -39,13 +39,6 @@ impl PrivateIndex {
             .map_err(Error::transaction)?;
         if let Err(error) = self.engine.stage_tablet_removal(&tx, &[self.tablet]) {
             let _ = self.engine.abort(&tx);
-            // Validation retires its candidate tablet in the DDL decision.
-            if matches!(
-                error,
-                transaction::Error::Outcome(error::transaction::Failure::StaleWrite)
-            ) {
-                return Ok(());
-            }
             return Err(Error::transaction(error));
         }
         if let transaction::CommitProgress::Install(commit) =
