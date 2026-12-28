@@ -1,0 +1,43 @@
+rust/json/src/lib.rs
+  s_6e573b2ada4587::t_912f8155410631 413,531-541
+rust/json/src/postgres/jsonpath/input.rs
+  s_6e573b2ada4587::t_e6573832a78fd9 162
+rust/sql-function/src/builtins/jsonpath/methods.rs
+  s_6e573b2ada4587::t_cba49a78fef3ba 178,180-190,193,210,217,231-233
+rust/sql-function/src/builtins/jsonpath/mutability.rs
+  s_6e573b2ada4587::t_25963a2fce33fb 89
+rust/sql-function/src/builtins/jsonpath/scalar.rs
+  s_6e573b2ada4587::t_75ae5ef40c73f9 15,17-19
+rust/sql-function/src/builtins/jsonpath/scalar/strings.rs
+  s_6e573b2ada4587::t_f1551d2085042b 15,20,170,172,175-184,186,188,190-194
+rust/sql-function/src/builtins/temporal_format.rs
+  s_6e573b2ada4587::t_7d1839e9b7238d 293,311-313
+rust/sql-types/src/postgres/timestamp.rs
+  s_6e573b2ada4587::t_f917b64b2754a7 46-51,53,58
+tests/pgtest/cases/dml/t/jsonpath_datetime_mask.test
+  s_1cf06bdfcc14e6::t_18af3eb4a29533 1-72
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "5fdbb54f5a16fd05779689f5ef092c9bab9c1754",
+  "prompts": {},
+  "sessions": {
+    "s_1cf06bdfcc14e6": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "2b151439-4996-4299-b4dc-fdd22e783067",
+        "model": "gemini-helium-high"
+      },
+      "human_author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    },
+    "s_6e573b2ada4587": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "dc01c18d-bfb4-4a34-adf5-f47be0b65237",
+        "model": "gemini-4-carbon-medium"
+      },
+      "human_author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  }
+}
