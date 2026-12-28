@@ -15,7 +15,17 @@
  */
 
 #define USING_LOG_PREFIX SHARE
+#include "observer/vector_index/base_snapshot_reader.h"
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <string_view>
+#include "lib/thread/threads.h"
+#include "lib/utility/ob_defer.h"
 #include "query/vector/ob_vector_index_serialize.h"
+#include "share/lob/ob_lob_text_iter_context.h"
+#include "share/ob_i_lob_read_service.h"
 #include "share/ob_lob_access_utils.h"
 #include "share/rc/ob_server_runtime.h"
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
@@ -247,6 +257,326 @@ int ObVectorIndexSerializer::deserialize(void *&index, ObIStreamBuf::CbParam &cb
       ret = OB_SUCCESS;
     } else {
     }
+  }
+  return ret;
+}
+
+namespace
+{
+// The scan and decoder stay on the caller. Each worker owns one LOB cursor.
+// Its published block remains pinned until the decoder requests another one.
+class BaseLobReader final : public lib::Threads
+{
+public:
+  static constexpr int64_t BLOCK_SIZE = ObLobTextIterCtx::OB_LOB_ITER_DEFAULT_BUFFER_LEN;
+
+  ~BaseLobReader() override
+  {
+    {
+      std::lock_guard<std::mutex> guard(mutex_);
+      stopping_ = true;
+      changed_.notify_one();
+    }
+    wait();
+  }
+
+  int open(ObILobReadService &service, int64_t deadline, ObIAllocator &allocator)
+  {
+    int ret = OB_SUCCESS;
+    service_ = &service;
+    deadline_ = deadline;
+    set_run_wrapper(server_run_wrapper());
+    if (OB_ISNULL(buffers_ = static_cast<char *>(allocator.alloc(2 * BLOCK_SIZE)))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_FAIL(start())) {
+    } else {
+      // On some platforms start() returns before the thread context is set up.
+      std::unique_lock<std::mutex> lock(mutex_);
+      if (!changed_.wait_for(lock, std::chrono::milliseconds(100), [this] { return started_; })) {
+        ret = OB_NOT_RUNNING;
+      }
+    }
+    return ret;
+  }
+
+  int submit_part(const ObString &locator)
+  {
+    int ret = OB_SUCCESS;
+    std::lock_guard<std::mutex> guard(mutex_);
+    if (reading_ || !block_.empty()) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (locator.empty() || locator.length() > BLOCK_SIZE) {
+      ret = OB_INVALID_DATA;
+    } else {
+      // Advancing the table scan invalidates its row. The complete locator
+      // includes the serialized read snapshot used by the LOB service.
+      locator_allocator_.reuse();
+      if (OB_FAIL(ob_write_string(locator_allocator_, locator, locator_))) {
+      } else {
+        reading_ = true;
+        changed_.notify_one();
+      }
+    }
+    return ret;
+  }
+
+  int next_block(char *&data, int64_t &size)
+  {
+    int ret = OB_SUCCESS;
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (borrowed_) {
+      borrowed_ = false;
+      block_.reset();
+      changed_.notify_one();
+    }
+    while (reading_ && block_.empty() && OB_SUCC(ret)) {
+      changed_.wait_for(lock, std::chrono::milliseconds(10));
+      ret = THIS_WORKER.check_status();
+    }
+    if (OB_FAIL(ret)) {
+    } else if (block_.empty()) {
+      ret = result_ == OB_SUCCESS ? OB_ITER_END : result_;
+    } else {
+      data = block_.ptr();
+      size = block_.length();
+      borrowed_ = true;
+    }
+    return ret;
+  }
+
+private:
+  void run1() override
+  {
+    THIS_WORKER.set_timeout_ts(deadline_);
+    std::unique_lock<std::mutex> lock(mutex_);
+    started_ = true;
+    changed_.notify_one();
+    while (!stopping_) {
+      changed_.wait(lock, [this] { return stopping_ || reading_; });
+      if (!stopping_) {
+        lock.unlock();
+        const int result = read_part();
+        lock.lock();
+        result_ = result;
+        reading_ = false;
+        changed_.notify_one();
+      }
+    }
+  }
+
+  int publish(const ObString &block)
+  {
+    std::unique_lock<std::mutex> lock(mutex_);
+    changed_.wait(lock, [this] { return stopping_ || block_.empty(); });
+    if (stopping_) {
+      return OB_CANCELED;
+    }
+    block_ = block;
+    changed_.notify_one();
+    return OB_SUCCESS;
+  }
+
+  int read_part()
+  {
+    int ret = OB_SUCCESS;
+    ObLobLocatorV2 locator(locator_, true);
+    ObString block;
+    int64_t remaining = 0;
+    if (!locator.is_valid(false) || OB_FAIL(locator.get_lob_data_byte_len(remaining)) || remaining <= 0) {
+      ret = OB_INVALID_DATA;
+    } else if (locator.has_inrow_data()) {
+      if (OB_FAIL(locator.get_inrow_data(block))) {
+      } else if (block.length() != remaining) {
+        ret = OB_INVALID_DATA;
+      } else {
+        ret = publish(block);
+      }
+    } else {
+      ObArenaAllocator scratch("VecBaseRead");
+      // Binary blocks have no reserved character suffix. Alternate the output
+      // buffers directly, without copying through the SQL access context.
+      ObLobTextIterCtx context(locator, *service_, deadline_, &scratch);
+      context.init();
+      ObTextStringIterState state = TEXTSTRING_ITER_INIT;
+      int next = 0;
+      while (OB_SUCC(ret) && remaining > 0) {
+        context.buff_ = buffers_ + next * BLOCK_SIZE;
+        if (THIS_WORKER.is_timeout()) {
+          ret = OB_TIMEOUT;
+        } else if (state == TEXTSTRING_ITER_INIT) {
+          ret = service_->get_first_block(context, CS_TYPE_BINARY, true, true, nullptr, block, state);
+        } else {
+          ret = service_->get_next_block_inner(context, CS_TYPE_BINARY, true, true, block, state);
+        }
+        if (ret == OB_ITER_END || (OB_SUCC(ret) && (state != TEXTSTRING_ITER_NEXT || block.empty()
+            || block.length() > remaining || block.ptr() != context.buff_))) {
+          ret = OB_INVALID_DATA;
+        } else if (OB_SUCC(ret)) {
+          remaining -= block.length();
+          ret = publish(block);
+          next ^= 1;
+        }
+      }
+      context.reuse();
+    }
+    return ret;
+  }
+
+  ObILobReadService *service_ = nullptr;
+  int64_t deadline_ = 0;
+  char *buffers_ = nullptr;
+  ObArenaAllocator locator_allocator_{"VecBaseLoc"};
+  ObString locator_;
+  std::mutex mutex_;
+  std::condition_variable changed_;
+  bool started_ = false;
+  bool stopping_ = false;
+  bool reading_ = false;
+  bool borrowed_ = false;
+  ObString block_;
+  int result_ = OB_SUCCESS;
+};
+
+class BaseSnapshotPrefetch final : public ObIStreamBuf::CbParam
+{
+public:
+  explicit BaseSnapshotPrefetch(ObTableScanIterator &rows) : rows_(rows) {}
+
+  int open(const ObLobReadOptions &options, const ObString &first)
+  {
+    int ret = OB_SUCCESS;
+    const int64_t deadline = options.timeout_ts_ > 0
+        ? std::min(options.timeout_ts_, THIS_WORKER.get_timeout_ts()) : THIS_WORKER.get_timeout_ts();
+    for (auto &reader : readers_) {
+      if (OB_FAIL(reader.open(*options.read_service_, deadline, buffers_))) {
+        break;
+      }
+    }
+    if (OB_SUCC(ret)) {
+      ret = readers_[0].submit_part(first);
+    }
+    if (OB_SUCC(ret)) {
+      outstanding_ = 1;
+    }
+    return ret;
+  }
+
+  int next_block(char *&data, int64_t &size)
+  {
+    int ret = OB_SUCCESS;
+    data = nullptr;
+    size = 0;
+    while (OB_SUCC(ret) && data == nullptr) {
+      if (OB_FAIL(THIS_WORKER.check_status())) {
+      } else if (OB_FAIL(fill_window())) {
+      } else if (outstanding_ == 0) {
+        ret = OB_ITER_END;
+      } else if (OB_FAIL(readers_[head_].next_block(data, size))) {
+        if (ret == OB_ITER_END) {
+          ret = OB_SUCCESS;
+          head_ = (head_ + 1) % WINDOW;
+          --outstanding_;
+          ++parts_;
+        }
+      } else {
+        ++blocks_;
+        bytes_ += size;
+      }
+    }
+    return ret;
+  }
+
+  TO_STRING_KV(K_(parts), K_(blocks), K_(bytes));
+
+private:
+  int fill_window()
+  {
+    int ret = OB_SUCCESS;
+    while (OB_SUCC(ret) && !finished_ && outstanding_ < WINDOW) {
+      blocksstable::ObDatumRow *row = nullptr;
+      if (OB_FAIL(ObPluginVectorIndexUtils::next_base_row(rows_, row))) {
+        if (ret == OB_ITER_END) {
+          ret = OB_SUCCESS;
+          finished_ = true;
+        }
+      } else if (OB_FAIL(readers_[(head_ + outstanding_) % WINDOW].submit_part(
+                             row->storage_datums_[1].get_string()))) {
+      } else {
+        ++outstanding_;
+      }
+    }
+    return ret;
+  }
+
+  static constexpr int WINDOW = 2;
+  ObTableScanIterator &rows_;
+  ObArenaAllocator buffers_{"VecBaseBuf"};
+  BaseLobReader readers_[WINDOW];
+  int head_ = 0;
+  int outstanding_ = 0;
+  bool finished_ = false;
+  int64_t parts_ = 0;
+  int64_t blocks_ = 0;
+  int64_t bytes_ = 0;
+};
+
+bool can_prefetch_base(ObPluginVectorIndexAdaptor &adapter, const blocksstable::ObDatumRow &row)
+{
+  const ObString key = row.storage_datums_[0].get_string();
+  const ObString raw = row.storage_datums_[1].get_string();
+  ObLobLocatorV2 locator(raw, true);
+  int64_t bytes = 0;
+  // Both the old 2 MiB and larger parts reserve a byte for stream overflow.
+  return adapter.get_index_type() == VIAT_HNSW && !adapter.is_sparse_vector_index_type()
+      && !key.empty() && std::string_view(key.ptr(), key.length()).find("_hnsw_data_part") != std::string_view::npos
+      && !raw.empty() && locator.is_valid(false) && !locator.has_inrow_data()
+      && OB_SUCCESS == locator.get_lob_data_byte_len(bytes) && bytes >= BaseLobReader::BLOCK_SIZE - 1;
+}
+} // namespace
+
+int deserialize_base_snapshot(ObPluginVectorIndexAdaptor &adapter, void *&index,
+                              ObVectorQueryConditions &query, const blocksstable::ObDatumRow &first_row)
+{
+  int ret = OB_SUCCESS;
+  auto *rows = static_cast<ObTableScanIterator *>(query.row_iter_);
+  ObArenaAllocator scratch("VectorAdaptor");
+  ObVectorIndexSerializer serializer(scratch);
+  // Bound aggregate prefetch to two cursors and 8 MiB of block buffers even
+  // when independent indexes are being restored concurrently.
+  static std::atomic_flag busy = ATOMIC_FLAG_INIT;
+  if (can_prefetch_base(adapter, first_row) && !busy.test_and_set()) {
+    DEFER(busy.clear());
+    BaseSnapshotPrefetch prefetch(*rows);
+    const int start_ret = prefetch.open(*query.lob_read_options_, first_row.storage_datums_[1].get_string());
+    if (OB_SUCCESS == start_ret) {
+      ObIStreamBuf::Callback callback = [&prefetch](char *&data, int64_t, int64_t &size, ObIStreamBuf::CbParam &) {
+        return prefetch.next_block(data, size);
+      };
+      if (OB_FAIL(adapter.try_init_snap_data(VIAT_HNSW))) {
+      } else if (OB_FAIL(serializer.deserialize(index, prefetch, callback))) {
+      } else {
+        // The decoder may finish on the last byte without probing EOF.
+        char *extra = nullptr;
+        int64_t size = 0;
+        const int end_ret = prefetch.next_block(extra, size);
+        if (end_ret != OB_ITER_END) {
+          ret = end_ret == OB_SUCCESS ? OB_INVALID_DATA : end_ret;
+        } else {
+          LOG_INFO("HNSW Base snapshot prefetch complete", K(prefetch));
+        }
+      }
+      return ret;
+    }
+    LOG_WARN("fall back to serial vector snapshot read", K(start_ret));
+  }
+
+  // The scan has not advanced and the graph has not been touched on setup
+  // failure. Never replay a partially decoded graph.
+  if (OB_FAIL(ObPluginVectorIndexUtils::iter_table_rescan(*query.scan_param_, rows))) {
+  } else {
+    ObHNSWDeserializeCallback::CbParam param(query.row_iter_, &scratch, *query.lob_read_options_);
+    ObIStreamBuf::Callback callback = ObHNSWDeserializeCallback(&adapter);
+    ret = serializer.deserialize(index, param, callback);
   }
   return ret;
 }

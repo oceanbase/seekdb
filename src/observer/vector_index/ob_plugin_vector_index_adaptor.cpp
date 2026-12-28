@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SHARE
 
 #include "rust/config.h"
+#include "observer/vector_index/base_snapshot_reader.h"
 #include "observer/vector_index/delta_checkpoint.h"
 #include "observer/vector_index/heap_vector_reader.h"
 #include <algorithm>
@@ -4226,26 +4227,19 @@ int ObPluginVectorIndexAdaptor::deserialize_snap_data(ObVectorQueryConditions *q
   int ret = OB_SUCCESS;
   ObVectorIndexAlgorithmType index_type;
   ObString key_prefix;
-  ObTableScanIterator *table_scan_iter = static_cast<ObTableScanIterator *>(query_cond->row_iter_);
-  ObArenaAllocator tmp_allocator("VectorAdaptor", OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObArenaAllocator allocator;
-  if (OB_ISNULL(table_scan_iter) || OB_ISNULL(query_cond)) {
+  if (OB_ISNULL(query_cond) || OB_ISNULL(query_cond->row_iter_) || OB_ISNULL(query_cond->scan_param_)
+      || OB_ISNULL(query_cond->lob_read_options_) || OB_ISNULL(query_cond->lob_read_options_->read_service_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_ISNULL(row) || row->get_column_count() < 2) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(ob_write_string(allocator, row->storage_datums_[0].get_string(), key_prefix))) {
-  } else if (OB_FAIL(ObPluginVectorIndexUtils::iter_table_rescan(*query_cond->scan_param_, table_scan_iter))) {
   } else {
-    ObHNSWDeserializeCallback::CbParam param(
-        query_cond->row_iter_, &tmp_allocator, *query_cond->lob_read_options_);
-    ObHNSWDeserializeCallback callback(static_cast<void*>(this));
-    ObIStreamBuf::Callback cb = callback;
-    ObVectorIndexSerializer index_seri(tmp_allocator);
     TCWLockGuard lock_guard(snap_data_->mem_data_rwlock_);
     ObString target_prefix;
     if (!get_snapshot_key_prefix().empty() && key_prefix.prefix_match(get_snapshot_key_prefix()) && !snap_data_->rb_flag_) {
       // skip deserialize, already been deserialized by other concurrent thread
-    } else if (OB_FAIL(index_seri.deserialize(snap_data_->index_, param, cb))) {
+    } else if (OB_FAIL(deserialize_base_snapshot(*this, snap_data_->index_, *query_cond, *row))) {
     } else if (OB_FAIL(obvectorutil::immutable_optimize(snap_data_->index_))) {
     } else if (OB_FALSE_IT(index_type = get_snap_index_type())) {
     } else if (OB_FAIL(ObPluginVectorIndexUtils::get_split_snapshot_prefix(index_type, key_prefix, target_prefix))) {
