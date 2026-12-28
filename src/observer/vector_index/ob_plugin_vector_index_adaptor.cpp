@@ -3243,7 +3243,6 @@ int ObPluginVectorIndexAdaptor::prepare_delta_mem_data(roaring::api::roaring64_b
 int ObPluginVectorIndexAdaptor::serialize(ObIAllocator *allocator, ObOStreamBuf::CbParam &cb_param, ObOStreamBuf::Callback &cb)
 {
   int ret = OB_SUCCESS;
-  ObVectorIndexSerializer index_seri(*allocator);
   int64_t snap_index_size = 0;
   if (!snap_data_->is_inited()) {
     ret = OB_NOT_INIT;
@@ -3251,11 +3250,34 @@ int ObPluginVectorIndexAdaptor::serialize(ObIAllocator *allocator, ObOStreamBuf:
   } else if (snap_index_size == 0) {
     // do nothing
     LOG_INFO("[vec index] empty snap index, do not need to serialize");
-  } else if (OB_FAIL(index_seri.serialize(snap_data_->index_, cb_param, cb))) {
   } else {
-    // for multi-version snapshot
-    // rb_flag is true means need check snapshot next query.
-    snap_data_->rb_flag_ = true;
+    if (get_index_type() == VIAT_HNSW && get_snap_index_type() == VIAT_HNSW) {
+      // Each part opens a new LOB scan on restore. Keep the write buffer
+      // separate from the locators that outlive serialization during OPTIMIZE.
+      ObArenaAllocator stream_allocator("VecSnapWrite");
+      ObVectorIndexSerializer serializer(stream_allocator);
+      constexpr int64_t MAX_BUFFER_SIZE = 32LL << 20;
+      int64_t dim = 0;
+      int64_t bytes = 0;
+      if (OB_SUCCESS == get_dim(dim) && dim > 0
+          && snap_index_size > MAX_BUFFER_SIZE / static_cast<int64_t>(sizeof(float)) / dim) {
+        // The vectors alone fill a part. Avoid counting every graph edge.
+        ret = serializer.serialize(snap_data_->index_, cb_param, cb, MAX_BUFFER_SIZE);
+      } else if (OB_SUCCESS == obvectorutil::get_serialize_size(snap_data_->index_, bytes) && bytes > 0) {
+        // ObOStreamBuf reserves one byte for overflow().
+        const int64_t capacity = std::min(bytes, MAX_BUFFER_SIZE - 1) + 1;
+        ret = serializer.serialize(snap_data_->index_, cb_param, cb, capacity);
+      } else {
+        ret = serializer.serialize(snap_data_->index_, cb_param, cb);
+      }
+    } else {
+      ObVectorIndexSerializer serializer(*allocator);
+      ret = serializer.serialize(snap_data_->index_, cb_param, cb);
+    }
+    if (OB_SUCC(ret)) {
+      // Check the multi-version snapshot on the next query.
+      snap_data_->rb_flag_ = true;
+    }
   }
   return ret;
 }

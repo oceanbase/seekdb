@@ -186,12 +186,24 @@ int ObVectorIndexSerializer::serialize(void *index, ObOStreamBuf::CbParam &cb_pa
 {
   int ret = OB_SUCCESS;
   char *data = nullptr;
-  if (OB_ISNULL(index) || 0 > capacity) {
+  int64_t buffer_size = capacity;
+  if (OB_ISNULL(index) || capacity <= 1) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(data = static_cast<char*>(allocator_.alloc(capacity * sizeof(char))))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    ObOStreamBuf streambuf(data, capacity, cb_param, cb);
+    data = static_cast<char *>(allocator_.alloc(buffer_size));
+    if (OB_ISNULL(data) && buffer_size > DEFAULT_OUTBUF_CAPACITY) {
+      // Only retry before the first callback. A retry after a partial
+      // write would append duplicate parts to the snapshot.
+      LOG_WARN("fall back to default vector snapshot buffer", K(buffer_size));
+      buffer_size = DEFAULT_OUTBUF_CAPACITY;
+      data = static_cast<char *>(allocator_.alloc(buffer_size));
+    }
+    if (OB_ISNULL(data)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    }
+  }
+  if (OB_SUCC(ret)) {
+    ObOStreamBuf streambuf(data, buffer_size, cb_param, cb);
     std::ostream out(&streambuf);
     lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
     if (OB_FAIL(obvectorutil::fserialize(index, out))) {
@@ -201,6 +213,8 @@ int ObVectorIndexSerializer::serialize(void *index, ObOStreamBuf::CbParam &cb_pa
     } else {
       streambuf.check_finish(); // do last callback to ensure all the data is written
       if (OB_FAIL(streambuf.get_error_code())) {
+      } else if (!out.good()) {
+        ret = OB_SERIALIZE_ERROR;
       }
     }
   }
@@ -286,7 +300,7 @@ int ObHNSWDeserializeCallback::operator()(char*& data, const int64_t data_size, 
         } else {
           key_datum = row->storage_datums_[0];
           data_datum = row->storage_datums_[1];
-          LOG_INFO("[vec index debug] show key and data for vsag deserialize", K(key_datum), K(data_datum));
+          LOG_DEBUG("read vector snapshot part", K(key_datum));
           if (OB_ISNULL(str_iter = OB_NEWx(ObTextStringIter, allocator, ObLongTextType, CS_TYPE_BINARY, data_datum.get_string(), true))) {
             ret = OB_ALLOCATE_MEMORY_FAILED;
           } else if (OB_FAIL(str_iter->init(0, param.lob_read_options_, allocator))) {
@@ -380,8 +394,7 @@ int ObHNSWSerializeCallback::operator()(const char *data, const int64_t data_siz
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(lob_mngr->append(lob_param, src_lob))) {
   } else {
-    LOG_INFO("[vec index debug] success write one data into lob tablet", K(src_lob),
-              K(lob_param.lob_meta_tablet_id_), KPC(lob_param.tx_desc_));
+    LOG_DEBUG("wrote vector snapshot part", K(data_size), K(lob_param.lob_meta_tablet_id_));
     ObString dest_str(lob_param.handle_size_, (char*)lob_param.lob_common_);
     if (OB_FAIL(vctx->get_vals().push_back(dest_str))) {
     }
