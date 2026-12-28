@@ -3655,6 +3655,7 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
             let mut root = if let Some(path) = direct {
                 path.apply(catalog, root, &slots)?
             } else { root };
+            let mut buffered_range = false;
             if target.is_none() && !spec.window_presorted {
                 if catalog.join_methods().hash && spec.filter.is_empty() {
                     lateral_join::reduce(&mut root, &slots, repeated,
@@ -3670,7 +3671,7 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
                     memoize::forwarded_group(&mut root, &slots);
                 }
                 if buffer_range && lateral_join::range::cacheable(&root, catalog)? {
-                    lateral_join::range::apply(&mut root, &slots, &mut spec.filter);
+                    buffered_range = lateral_join::range::apply(&mut root, &slots, &mut spec.filter).is_some();
                 }
                 lateral_join::scan_equality(&mut root,&slots);
                 lateral_join::function_filter(&mut root, &slots, &mut spec.filter,
@@ -3699,6 +3700,9 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
             bind_lock(&mut spec, target, &origins, &slots)?;
             let bindings = PhysicalExprBuilder::join(slots.iter().map(Vec::as_slice).collect());
             let mut plan = builder::project_query(spec, bindings, root, limit)?;
+            if buffered_range {
+                lateral_join::range::compose(&mut plan.plan.root);
+            }
             if unlocked && parents.is_empty() && methods.partitionwise && methods.nested_loop
                 && catalog.index_scans_enabled() {
                 lateral_join::partitions::count(catalog, &mut plan.plan.root, &slots)?;

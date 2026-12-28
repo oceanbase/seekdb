@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A batch of a predicate-free nested loop is one outer tuple and a
-//! contiguous slice of its saved inner. Expand only when values are needed.
+//! Replay one outer tuple against a saved inner slice. A strict integer
+//! predicate can select matching pairs before expanding any output rows.
 use super::*;
 use crate::operator::{MemoryLimit, ProbeStats, Reservation};
+use physical_expr::InputSlot;
 use physical_plan::{Inner, InnerReuse, JoinMethod, JoinOutput, Projection, ProjectionItem};
+use sql_types::postgres::Comparison;
 
 pub(super) type Stream<'a, E> =
     dyn FnMut(NonZeroUsize, Option<&mut Vec<Row>>) -> Result<Option<NonZeroUsize>, E> + 'a;
@@ -24,7 +26,8 @@ pub(super) type Stream<'a, E> =
 pub(super) struct Product<'a, T, I> {
     join: &'a Operator<T, I>,
     outer: &'a Operator<T, I>,
-    inner: &'a PhysicalPlan<T, I>,
+    inner: &'a Inner<T, I>,
+    comparison: Option<(Comparison, InputSlot, InputSlot)>,
     null_width: Option<usize>,
     projection: Option<&'a Operator<T, I>>,
     columns: Columns<'a>,
@@ -40,7 +43,7 @@ impl<'a, T, I> Product<'a, T, I> {
         };
         let Operator::Join {
             outer,
-            inner: Inner::Query(inner),
+            inner,
             method: JoinMethod::NestedLoop { probe: None },
             condition,
         } = join
@@ -51,12 +54,17 @@ impl<'a, T, I> Product<'a, T, I> {
             || condition.lateral
             || condition.left_nulls.is_some()
             || condition.parent_width != 0
-            || !condition.predicates.is_empty()
             || !condition.on_probes.is_empty()
-            || inner.root.parameterized_function().is_some()
         {
             return None;
         }
+        let comparison = match (inner, condition.predicates.as_slice()) {
+            (Inner::Query(plan), []) if plan.root.parameterized_function().is_none() => None,
+            (Inner::Table(_), [test]) if condition.output == JoinOutput::Matches => {
+                Some(physical_plan::integer_slot_comparison(test)?)
+            }
+            _ => return None,
+        };
         let null_width = match condition.output {
             JoinOutput::Matches => None,
             JoinOutput::PreserveLeft { null_width } => Some(null_width),
@@ -66,6 +74,7 @@ impl<'a, T, I> Product<'a, T, I> {
             join,
             outer,
             inner,
+            comparison,
             null_width,
             projection,
             columns,
@@ -93,10 +102,22 @@ impl<'a, T, I> Product<'a, T, I> {
             eval,
             memory,
             &mut |outer| {
-                let saved = inner::materialize(self.inner, inputs, reader, control, eval, memory)?;
-                let inner::Prepared::Rows { values, layout, .. } = &saved else {
-                    return Err(Error::InvalidProgram.into());
+                let mut saved =
+                    inner::prepare(self.inner, inputs, reader, control, eval, memory, self.join)?;
+                if matches!(self.inner, Inner::Table(table) if reader.cacheable(table)) {
+                    saved =
+                        saved.reuse(reader, InnerReuse::Materialize, control, memory, |_| {
+                            Ok(true)
+                        })?;
+                }
+                let layout = saved.layout::<R>();
+                let values: &[Row] = match &saved {
+                    inner::Prepared::Rows { values, .. }
+                    | inner::Prepared::Buffered { values, .. } => values,
+                    inner::Prepared::Table(..) => &[],
+                    _ => return Err(Error::InvalidProgram.into()),
                 };
+                let mut scan = None;
                 let mut measured = control
                     .metrics
                     .map(|metrics| Invocation::new(metrics, self.join));
@@ -113,11 +134,37 @@ impl<'a, T, I> Product<'a, T, I> {
                     probes: control.metrics.map(|_| ProbeStats::default()),
                     reservation: memory.reserve(),
                     held: Vec::new(),
+                    rejected: 0,
                     checked: 0,
-                    position: values.len(),
+                    position: if self.comparison.is_some() {
+                        0
+                    } else {
+                        values.len()
+                    },
+                };
+                // A table that exceeded the reservation must be reopened
+                // for each probe. Keep the cursor across batch boundaries.
+                let mut rescan = |start: bool| {
+                    if !matches!(saved, inner::Prepared::Table(..)) {
+                        return Ok(None);
+                    }
+                    if start {
+                        scan = Some(saved.scan(reader, ScanBounds::Full, None)?);
+                    }
+                    let row = scan.as_mut().ok_or(Error::InvalidProgram)?.advance()?;
+                    row.map(|row| {
+                        row.into_row_values(layout)
+                            .map_err(|error| R::Error::from(Error::from(error)))
+                    })
+                    .transpose()
                 };
                 let result = consume(&mut |max, output| {
-                    let next = || cursor.pull(outer, control, max, output);
+                    let next = || match self.comparison {
+                        None => cursor.pull(outer, control, max, output),
+                        Some(test) => {
+                            cursor.pull_matching(outer, control, max, output, test, &mut rescan)
+                        }
+                    };
                     let pull = || match &mut measured {
                         Some(sample) => sample.pull(next, |size| size.get()),
                         None => next(),
@@ -129,6 +176,12 @@ impl<'a, T, I> Product<'a, T, I> {
                 });
                 if let (Some(metrics), Some(probes)) = (control.metrics, cursor.probes) {
                     metrics.record_probes(self.join, probes);
+                    if self.comparison.is_some() {
+                        metrics.record_filter(self.join, cursor.rejected);
+                        let kept = matches!(saved, inner::Prepared::Buffered { .. })
+                            .then_some(values.len());
+                        metrics.record_build(self.join, values.len() as u64, kept);
+                    }
                 }
                 result
             },
@@ -205,11 +258,101 @@ struct ProductCursor<'a> {
     probes: Option<ProbeStats>,
     reservation: Reservation,
     held: Row,
+    rejected: u64,
     checked: usize,
     position: usize,
 }
 
 impl ProductCursor<'_> {
+    fn advance_outer<E: From<Error> + From<MemoryLimit>>(
+        &mut self,
+        outer: &mut Pull<'_, E>,
+    ) -> Result<bool, E> {
+        let Some(mut batch) = outer(NonZeroUsize::MIN)? else {
+            return Ok(false);
+        };
+        if batch.len() != 1 {
+            return Err(Error::InvalidRow.into());
+        }
+        self.held = batch.pop().ok_or(Error::InvalidRow)?;
+        self.reservation.resize(row_bytes(&self.held))?;
+        if let Some(stats) = &mut self.probes {
+            stats.loops += 1;
+        }
+        self.position = 0;
+        Ok(true)
+    }
+
+    // Only forwarding projections can use this cursor. A consumer which
+    // discards values still evaluates the predicate on every candidate.
+    fn pull_matching<E: From<Error> + From<MemoryLimit> + From<ReadInterruption>>(
+        &mut self,
+        outer: &mut Pull<'_, E>,
+        control: ExecContext<'_>,
+        max: NonZeroUsize,
+        mut output: Option<&mut Vec<Row>>,
+        (comparison, first, second): (Comparison, InputSlot, InputSlot),
+        mut rescan: impl FnMut(bool) -> Result<Option<Row>, E>,
+    ) -> Result<Option<NonZeroUsize>, E> {
+        loop {
+            control.check()?;
+            if self.position == 0 && !self.advance_outer(outer)? {
+                return Ok(None);
+            }
+            let width = self.held.len() + self.layout.len();
+            let mut accepted = 0;
+            while accepted < max.get() {
+                if self.position.is_multiple_of(256) {
+                    control.check()?;
+                }
+                let current;
+                let right = if self.values.is_empty() {
+                    current = rescan(self.position == 0)?;
+                    current.as_ref()
+                } else {
+                    self.values.get(self.position)
+                };
+                let Some(right) = right else { break };
+                self.position += 1;
+                if let Some(stats) = &mut self.probes {
+                    stats.rows += 1;
+                }
+                let read = |slot: InputSlot| -> Result<Option<i64>, Error> {
+                    let value = if slot.0 < self.held.len() {
+                        &self.held[slot.0]
+                    } else {
+                        right
+                            .get(slot.0 - self.held.len())
+                            .ok_or(Error::MissingInput)?
+                    };
+                    Ok(value.as_i64()?)
+                };
+                if !read(first)?
+                    .zip(read(second)?)
+                    .is_some_and(|(a, b)| comparison.test(a.cmp(&b)))
+                {
+                    self.rejected += 1;
+                    continue;
+                }
+                if matches!(self.columns, Columns::Prefix(n) | Columns::Slots(_, n) if *n > width) {
+                    return Err(Error::InvalidRow.into());
+                }
+                if let Some(rows) = &mut output {
+                    rows.push(self.columns.expand(&self.held, Some(right), width));
+                }
+                accepted += 1;
+            }
+            if accepted < max.get() || self.position == self.values.len() {
+                self.position = 0;
+                self.held = Vec::new();
+                self.reservation.resize(0)?;
+            }
+            if let Some(size) = NonZeroUsize::new(accepted) {
+                return Ok(Some(size));
+            }
+        }
+    }
+
     fn pull<E: From<Error> + From<MemoryLimit> + From<ReadInterruption>>(
         &mut self,
         outer: &mut Pull<'_, E>,
@@ -219,18 +362,9 @@ impl ProductCursor<'_> {
     ) -> Result<Option<NonZeroUsize>, E> {
         control.check()?;
         while self.position == self.values.len() {
-            let Some(mut batch) = outer(NonZeroUsize::MIN)? else {
+            if !self.advance_outer(outer)? {
                 return Ok(None);
-            };
-            if batch.len() != 1 {
-                return Err(Error::InvalidRow.into());
             }
-            self.held = batch.pop().ok_or(Error::InvalidRow)?;
-            self.reservation.resize(row_bytes(&self.held))?;
-            if let Some(stats) = &mut self.probes {
-                stats.loops += 1;
-            }
-            self.position = 0;
             if !self.values.is_empty() || self.null_width.is_some() {
                 break;
             }

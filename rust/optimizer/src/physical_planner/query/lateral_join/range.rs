@@ -235,3 +235,46 @@ pub(in super::super) fn apply<T, I>(
     }
     Some(())
 }
+
+// Bypass the LATERAL output map only when the parent is also a pure
+// forwarding projection. Retain repetitions and omit hidden scan slots.
+pub(in super::super) fn compose<T, I>(node: &mut Node<T, I>) {
+    let Node::Projection {
+        input,
+        expressions:
+            Projection::Expressions {
+                items: output,
+                memo_slots: 0,
+                ..
+            },
+    } = node
+    else {
+        return;
+    };
+    let Node::Projection {
+        input: join,
+        expressions:
+            Projection::Expressions {
+                items,
+                memo_slots: 0,
+                ..
+            },
+    } = input.as_mut()
+    else {
+        return;
+    };
+    if !items.iter().all(|item| matches!(item, Item::Forward(_)))
+        || !output
+            .iter()
+            .all(|item| matches!(item, Item::Forward(slot) if slot.0 < items.len()))
+    {
+        return;
+    }
+    for item in output {
+        let Item::Forward(slot) = item else {
+            unreachable!()
+        };
+        *item = items[slot.0].clone();
+    }
+    **input = std::mem::replace(join.as_mut(), Node::OneRow);
+}
