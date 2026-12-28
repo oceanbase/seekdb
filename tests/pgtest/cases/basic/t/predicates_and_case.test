@@ -1,0 +1,68 @@
+--disable_query_log
+CREATE TABLE truth_grid (id int PRIMARY KEY, b bool);
+INSERT INTO truth_grid VALUES (1, true), (2, false), (3, NULL);
+SELECT l.id AS lid, r.id AS rid, l.b AND r.b AS and_v, l.b OR r.b AS or_v FROM truth_grid l CROSS JOIN truth_grid r ORDER BY l.id, r.id;
+SELECT id, b, NOT b AS not_v, b IS TRUE AS is_t, b IS NOT TRUE AS not_t, b IS FALSE AS is_f, b IS NOT FALSE AS not_f, b IS UNKNOWN AS is_u, b IS NOT UNKNOWN AS not_u, b IS NULL AS is_n, b IS NOT NULL AS not_n FROM truth_grid ORDER BY id;
+DROP TABLE truth_grid;
+SELECT 2 BETWEEN 1 AND 3 AS b1, 2 BETWEEN ASYMMETRIC 3 AND 1 AS b2, 2 BETWEEN SYMMETRIC 3 AND 1 AS b3, 2 NOT BETWEEN SYMMETRIC 3 AND 1 AS b4, 4 NOT BETWEEN SYMMETRIC 3 AND 1 AS b5;
+SELECT 2 BETWEEN SYMMETRIC NULL AND 1 AS sym_n1, 2 BETWEEN SYMMETRIC NULL AND 3 AS sym_n2, 0 BETWEEN SYMMETRIC NULL AND 3 AS sym_n3, 0 NOT BETWEEN SYMMETRIC NULL AND 3 AS nsym_n3, 9007199254740992 BETWEEN SYMMETRIC 9007199254740993 AND 9007199254740991 AS sym_53bit;
+BEGIN;
+SELECT set_config('application_name', 'init', false) AS s0;
+SELECT CASE WHEN 1 = 0 THEN 1 / 0 WHEN false THEN length(set_config('application_name', 'bad1', false)) WHEN 2 IN (1, 2, 3) THEN 100 ELSE length(set_config('application_name', 'bad2', false)) END AS searched_lazy;
+SELECT COALESCE(NULL, 'hit', set_config('application_name', 'bad3', false)) AS coal_lazy;
+SELECT false AND (set_config('application_name', 'bad4', false) = 'bad4') AS and_lazy, true OR (set_config('application_name', 'bad5', false) = 'bad5') AS or_lazy;
+SELECT current_setting('application_name') AS untouched_setting;
+ROLLBACK;
+SELECT CASE NULL::int4 WHEN NULL THEN 'wrong' ELSE 'null_never_eq_null' END AS simple_null_case, CASE 9007199254740993 WHEN 9007199254740992::float8 THEN 'float_collision' WHEN 9007199254740993 THEN 'exact_match' ELSE 'other' END AS case_53bit;
+SELECT NULLIF(5, 5) AS nif_eq, NULLIF(5, 6) AS nif_ne, NULLIF(NULL::int4, 5) AS nif_null_lhs, NULLIF(5, NULL::int4) AS nif_null_rhs, pg_typeof(NULLIF(1::int2, 2::int8)) AS nif_lhs_type, COALESCE(NULL, 1::int2, 2::int8) AS coal_val, pg_typeof(COALESCE(NULL, 1::int2, 2::int8)) AS coal_ty;
+CREATE TABLE pred_items (id int PRIMARY KEY, score int, grade text);
+INSERT INTO pred_items VALUES (1, 95, 'U'), (2, 75, 'U'), (3, 50, 'U'), (4, NULL, 'U');
+BEGIN;
+UPDATE pred_items SET grade = CASE WHEN score BETWEEN SYMMETRIC 100 AND 90 THEN 'A' WHEN score BETWEEN SYMMETRIC 70 AND 89 THEN 'B' WHEN score IS NULL THEN COALESCE(NULL, 'NA') ELSE 'C' END;
+SAVEPOINT sp1;
+DELETE FROM pred_items WHERE score NOT BETWEEN SYMMETRIC 100 AND 70;
+SELECT id, score, grade FROM pred_items ORDER BY id;
+ROLLBACK TO sp1;
+COMMIT;
+SELECT id, score, grade FROM pred_items ORDER BY id;
+CREATE VIEW v_pred AS SELECT id, score BETWEEN SYMMETRIC 89 AND 70 AS mid_band, COALESCE(NULLIF(grade, 'NA'), 'missing') AS clean_grade FROM pred_items;
+--kill
+--start
+SELECT id, mid_band, clean_grade FROM v_pred ORDER BY id;
+DROP VIEW v_pred;
+DROP TABLE pred_items;
+--error 42804
+SELECT 1 WHERE 1;
+--error 42804
+SELECT 1 WHERE 0.0;
+--error 42804
+SELECT NOT 1;
+--error 42804
+SELECT 1 AND true;
+--error 42804
+SELECT false OR 0;
+--error 42804
+SELECT 1 IS TRUE;
+--error 42804
+SELECT 't'::text IS FALSE;
+--error 42804
+SELECT CASE WHEN 1 THEN 'a' END;
+--error 42804
+SELECT CASE WHEN 't'::varchar THEN 'a' END;
+--error 42804
+SELECT 1 WHERE 't'::text;
+--error 42804
+SELECT COALESCE(1, '2'::text);
+--error 22P02
+SELECT 1 WHERE 'notabool';
+--error 22P02
+SELECT CASE 1 WHEN 1 THEN 10 ELSE 'not_int' END;
+PREPARE p_pred AS SELECT $1 + 1 AS plus_one, $1::numeric AS as_num, POSITION($2 IN $3) AS pos, TRIM(BOTH $4 FROM $5) AS trimmed, $6 LIKE $7 ESCAPE $8 AS liked, $1::int4 BETWEEN SYMMETRIC $9 AND $10 AS sym, CASE WHEN $11 THEN COALESCE($3, 'none') ELSE 'off' END AS gated;
+EXECUTE p_pred(5, 'om', 'Thomas', 'xyz', 'yxTomxx', 'a_c', 'a#_c', '#', 10, 1, 'true');
+EXECUTE p_pred(NULL, 'om', NULL, 'x', 'xx', 'abc', 'a%', '#', 10, 1, 'false');
+--error 22025
+EXECUTE p_pred(5, 'om', 'Thomas', 'xyz', 'yxTomxx', 'a_c', 'a#_c', '##', 10, 1, 'true');
+--error 22P02
+EXECUTE p_pred(5, 'om', 'Thomas', 'xyz', 'yxTomxx', 'a_c', 'a#_c', '#', 10, 1, 'invalid_bool');
+EXECUTE p_pred(15, 'ma', 'Thomas', 'T', 'Thomas', 'T_omas', 'T#_omas', '#', 10, 1, 'yes');
+DEALLOCATE PREPARE p_pred;

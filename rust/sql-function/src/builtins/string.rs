@@ -19,11 +19,23 @@ use sql_types::Oid;
 use values::{ScalarValue, ScalarValueView};
 
 pub(crate) fn lower(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    call.text_result(&call.text(0)?.to_lowercase())
+    let text = call.text(0)?;
+    let result = if call.input_collation() == Some(Oid::UNICODE_FAST_COLLATION) {
+        text.to_lowercase()
+    } else {
+        text.to_ascii_lowercase()
+    };
+    call.text_result(&result)
 }
 
 pub(crate) fn upper(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    call.text_result(&call.text(0)?.to_uppercase())
+    let text = call.text(0)?;
+    let result = if call.input_collation() == Some(Oid::UNICODE_FAST_COLLATION) {
+        text.to_uppercase()
+    } else {
+        text.to_ascii_uppercase()
+    };
+    call.text_result(&result)
 }
 
 pub(crate) fn reverse_text(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
@@ -317,7 +329,30 @@ pub(crate) fn rtrim_bytes(call: &FunctionCall<'_>) -> Result<ScalarValue, Functi
 }
 
 pub(crate) fn initcap(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    call.text_result(&initcap_c(&call.text(0)?))
+    let text = call.text(0)?;
+    if call.input_collation() == Some(Oid::UNICODE_FAST_COLLATION) && !text.is_ascii() {
+        use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+        use unicode_titlecase::TitleCase;
+        // Lowercase with the full input as context (notably for final sigma).
+        // Both edges of an alphanumeric run are word boundaries in PG.
+        let lower = text.to_lowercase();
+        let mut mapped = lower.chars();
+        let mut out = String::with_capacity(text.len());
+        let mut previous = None;
+        for c in text.chars() {
+            let alnum = c.is_alphabetic() || c.general_category() == GeneralCategory::DecimalNumber;
+            let part = mapped.by_ref().take(c.to_lowercase().count());
+            if previous == Some(alnum) {
+                out.extend(part);
+            } else {
+                part.for_each(drop);
+                out.extend(TitleCase::to_titlecase(c));
+            }
+            previous = Some(alnum);
+        }
+        return call.text_result(&out);
+    }
+    call.text_result(&initcap_c(&text))
 }
 
 fn initcap_c(source: &str) -> String {

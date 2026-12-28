@@ -18,7 +18,6 @@
 use super::PreparedMetadata;
 use crate::session::explain::Origins;
 use crate::{rows::Access, select, session::ReadPlan, QuerySource};
-use binding::state::Parameters;
 use optimizer::physical_planner::scan::prepared::{
     sequential_cost, Equality, Estimate, PROBE_LIMIT,
 };
@@ -50,7 +49,7 @@ pub(in crate::session) fn plan(
     values: &[ScalarValue],
     explain: bool,
 ) -> error::Result<(ReadPlan, Option<Box<Origins>>, PlanChoice)> {
-    let types = Parameters::Prepared(&metadata.parameters);
+    let types = metadata.binding_parameters();
     let resolver = access.resolver()?;
     metadata.records.validate(resolver, true)?;
     let settings = access.settings.ok_or_else(sql_error::invalid_row)?.1;

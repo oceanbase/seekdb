@@ -1,8 +1,10 @@
 --disable_query_log
 create table choices(i int);
 insert into choices values(2),(5);
---error 22012
+# A nonselected arm is not evaluated.
 select case when i>100 then 1/0 else 0 end from choices;
+--error 22012
+select case when i=5 then 1/0 else 0 end from choices where i=5;
 select case when false then 1/0 when true then i else 2/0 end from choices order by 1;
 explain (costs off) select * from choices where nullif(3,3) is not null;
 select * from choices where nullif(3,3) is not null;

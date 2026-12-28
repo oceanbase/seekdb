@@ -716,6 +716,11 @@ impl Resolver<'_, '_> {
     pub fn format_type(self, oid: Oid, typmod: Option<i32>) -> Result<String> {
         if let Some(ty) = Oid::as_builtin(oid) {
             let m = typmod.unwrap_or(-1);
+            if m >= 0 && ty.is_true_array() {
+                if let Some(element) = ty.array_element() {
+                    return Ok(format!("{}[]", self.format_type(element, typmod)?));
+                }
+            }
             return Ok(match ty {
                 Oid::BIT if typmod == Some(-1) => "\"bit\"".into(),
                 Oid::BIT | Oid::VARBIT if m >= 1 => format!("{}({m})", oid.display_name()),
@@ -1487,6 +1492,10 @@ impl Resolver<'_, '_> {
                 if check.contypid != Oid::INVALID && !explicit(ObjectAddress::row_type(check.contypid)) {
                     objects.push(format!("constraint {}", identifier(&check.conname)));
                 }
+                continue;
+            }
+            if column.class_id == Operator::DEF.oid {
+                objects.push(self.operator_label(column.object_id)?);
                 continue;
             }
             if column.class_id == Cast::DEF.oid {

@@ -41,6 +41,13 @@
 
 - Unless a task explicitly states otherwise, all features target newly deployed clusters and do not require backward compatibility with previous product versions. This applies to persisted data and indexes, storage formats, interfaces, protocols, configuration, and observable behavior. Do not preserve legacy designs solely for compatibility or treat the absence of backward compatibility alone as a defect or migration blocker; evaluate new designs on their own correctness, simplicity, and maintainability.
 
+### Weigh the cost of dialect compatibility
+
+- Start with the user-visible contract. Protect query results and types, NULL and short-circuit semantics, data integrity, transaction effects, and errors or protocol details that clients rely on. Identify the affected workload before adding compatibility code.
+- Prefer existing parser, binder, optimizer and executor mechanisms. Do not introduce a separate planning pass, duplicated evaluator, private cache or dependency solely to reproduce incidental behavior such as error timing in an unused expression, diagnostic wording, unordered row order or exact EXPLAIN rendering.
+- Treat a difference between success and failure as observable. Check writes, side effects, transaction state and client retry behavior before accepting it. Document the tradeoff and a reproducer when exact compatibility is outside the agreed scope.
+- Use upstream regressions as evidence. Keep their original expectations intact and report known differences separately. Never special-case a test or change unrelated behavior to obtain a passing result.
+
 ## Refactoring
 
 - Pin what the code does.

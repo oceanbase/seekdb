@@ -39,7 +39,7 @@ pub fn decode_signed(bytes: &[u8]) -> Result<i64, Error> {
 enum Encoding {
     #[default]
     Scalar,
-    Text(TextCollation, Padding),
+    Text(TextCollation, Padding, Oid),
     Interval,
     TimeTz,
     TsVector,
@@ -100,6 +100,13 @@ impl KeyFormat {
         }
     }
 
+    pub(super) fn collation(&self) -> Option<Oid> {
+        match self.encoding {
+            Encoding::Text(_, _, oid) => Some(oid),
+            _ => None,
+        }
+    }
+
     pub fn new(ty: &SqlType, order: KeyOrder) -> Self {
         let ty = ty.base_type();
         if let Some(oid) = ty.domain_array_storage() {
@@ -122,7 +129,7 @@ impl KeyFormat {
                 } else {
                     Padding::Preserve
                 };
-                Encoding::Text(collation, padding)
+                Encoding::Text(collation, padding, ty.collation_oid())
             }
             _ => Encoding::Scalar,
         };
@@ -180,7 +187,7 @@ impl KeyFormat {
                     key.extend_from_slice(&(west ^ i32::MIN).to_be_bytes());
                 }
                 Encoding::Array(ref ty) => array::append(key, field, ty)?,
-                Encoding::Text(collation, padding) => {
+                Encoding::Text(collation, padding, _) => {
                     let bytes = field.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?;
                     key.push(0);
                     append_bytes(key, collation.sort_key(bytes, padding));
@@ -378,7 +385,7 @@ impl KeyFormat {
     pub(crate) fn compact_image(&self) -> bool {
         matches!(
             self.encoding,
-            Encoding::Text(_, Padding::TrimTrailingSpaces)
+            Encoding::Text(_, Padding::TrimTrailingSpaces, _)
                 | Encoding::Record(_)
                 | Encoding::RecordArray(_)
                 | Encoding::Jsonb
@@ -394,7 +401,7 @@ impl KeyFormat {
         mut put: impl FnMut(&[u8]),
     ) -> Result<(), Error> {
         match self.encoding {
-            Encoding::Text(collation, Padding::TrimTrailingSpaces) => {
+            Encoding::Text(collation, Padding::TrimTrailingSpaces, _) => {
                 let bytes = field.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?;
                 let trimmed = collation.sort_key(bytes, Padding::TrimTrailingSpaces);
                 let spaces =

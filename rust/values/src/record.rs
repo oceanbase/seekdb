@@ -14,6 +14,63 @@
 
 //! Split a PostgreSQL record without losing quoted empty strings or escapes.
 use super::Error;
+use sql_types::{postgres::DateStyle, Oid};
+
+/// Render canonical record fields only when session formatting can affect
+/// the result. SQL casts, variadic output and the wire share this path.
+pub fn output<'a>(
+    text: &'a str, types: &[Oid], array: bool, style: DateStyle, zone: Option<&dyn crate::TimestampTimeZone>,
+) -> Result<std::borrow::Cow<'a, str>, Error> {
+    if !types.iter().any(|t| matches!(*t, Oid::TIMESTAMPTZ | Oid::TIMESTAMPTZ_ARRAY) ||
+        (!matches!(style, DateStyle::Iso) && matches!(*t, Oid::DATE | Oid::TIMESTAMP | Oid::DATE_ARRAY | Oid::TIMESTAMP_ARRAY))) {
+        return Ok(text.into());
+    }
+    if array {
+        // Decode array quoting before applying the record's field escaping.
+        let mut array = sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY)
+            .ok_or(Error::InvalidRow)?;
+        for row in array.elements.iter_mut().flatten() {
+            *row = format_record(row, types, style, zone)?;
+        }
+        return Ok(array.to_string().into());
+    }
+    Ok(format_record(text, types, style, zone)?.into())
+}
+
+fn format_record(
+    text: &str, types: &[Oid], style: sql_types::postgres::DateStyle,
+    zone: Option<&dyn crate::TimestampTimeZone>,
+) -> Result<String, Error> {
+    let fields = parse(text.as_bytes())?;
+    if fields.len() != types.len() { return Err(Error::InvalidRow); }
+    let mut out = vec![b'('];
+    for (i, (field, &oid)) in fields.into_iter().zip(types).enumerate() {
+        if i > 0 { out.push(b','); }
+        let Some(field) = field else { continue };
+        let formatted = match oid {
+            oid if oid.is_calendar_array() => {
+                crate::array::calendar_text(std::str::from_utf8(&field).map_err(|_| Error::InvalidRow)?, oid, style,
+                    |s| crate::text_output::zone_at(zone?, s)).ok_or(Error::InvalidRow)?
+            }
+            Oid::DATE => {
+                crate::array::date_value(std::str::from_utf8(&field).map_err(|_| Error::InvalidRow)?)
+                    .ok_or(Error::InvalidRow)?.text(style)
+            }
+            Oid::TIMESTAMP | Oid::TIMESTAMPTZ => {
+                let micros = crate::array::timestamp_micros(std::str::from_utf8(&field).map_err(|_| Error::InvalidRow)?).ok_or(Error::InvalidRow)?;
+                crate::text_output::timestamp_output(micros, oid == Oid::TIMESTAMPTZ, style,
+                    |s| crate::text_output::zone_at(zone?, s)).ok_or(Error::InvalidRow)?
+            }
+            _ => {
+                append(&mut out, &field);
+                continue;
+            }
+        };
+        append(&mut out, formatted.as_bytes());
+    }
+    out.push(b')');
+    String::from_utf8(out).map_err(|_| Error::InvalidRow)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Descriptor {

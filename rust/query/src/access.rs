@@ -18,6 +18,23 @@ use sql_types::postgres::routines::Implementation;
 use sql_types::Oid;
 use std::collections::BTreeSet;
 
+impl crate::Predicate {
+    // WHERE, HAVING and JOIN store predicates directly, while SELECT embeds
+    // them in Expr. Their operator routines need the same execution context.
+    fn operator_calls(&self) -> impl Iterator<Item = Oid> {
+        use crate::ComparisonOperator::*;
+        let ids = match self {
+            Self::Compare { operator, .. } | Self::Membership { operator, .. } => match *operator {
+                UserComparison(id) | NamedComparison { procedure: id, .. } => [id, Oid::INVALID, Oid::INVALID],
+                HashedMembership { comparison, equality, hash } => [comparison, equality, hash],
+                Catalog(_) | Native(_) | BooleanTest => [Oid::INVALID; 3],
+            },
+            _ => [Oid::INVALID; 3],
+        };
+        ids.into_iter().filter(|id| *id != Oid::INVALID)
+    }
+}
+
 impl Expr {
     pub fn regclass_constants(&self) -> BTreeSet<Oid> {
         let mut ids = BTreeSet::new();
@@ -43,16 +60,7 @@ impl Expr {
     /// call. Only invoked procedures need EXECUTE from the statement's role.
     pub fn called_function(&self) -> Option<Oid> {
         let (function, operands, return_type) = match self {
-            Self::Predicate(p) => return match p.as_ref() {
-                crate::Predicate::Compare {
-                    operator: crate::ComparisonOperator::NamedComparison { procedure, .. }, ..
-                } => Some(*procedure),
-                crate::Predicate::Membership {
-                    operator: crate::ComparisonOperator::UserComparison(oid)
-                        | crate::ComparisonOperator::HashedMembership { comparison: oid, .. }, ..
-                } => Some(*oid),
-                _ => None,
-            },
+            Self::Predicate(p) => return p.operator_calls().next(),
             // A declared ordered-set aggregate can reuse a built-in
             // execution kernel. Check EXECUTE on the SQL-visible owner.
             Self::Aggregate(aggregate) => return aggregate.ordered_alias.or_else(|| aggregate.function.map(|f| f.oid)),
@@ -82,19 +90,14 @@ impl Expr {
     }
 
     fn collect_functions(&self, calls: &mut BTreeSet<Oid>) {
-        if let Some(oid) = self.called_function() {
+        if let Self::Predicate(p) = self {
+            calls.extend(p.operator_calls());
+        } else if let Some(oid) = self.called_function() {
             calls.insert(oid);
         }
         if let Self::Call { sql: Some(def), .. } = self {
             if let crate::FunctionBody::Expression(body) = &def.body {
                 body.collect_functions(calls);
-            }
-        }
-        if let Self::Predicate(p) = self {
-            if let crate::Predicate::Membership {
-                operator: crate::ComparisonOperator::HashedMembership { equality, hash, .. }, ..
-            } = p.as_ref() {
-                calls.extend([*equality, *hash]);
             }
         }
         calls.extend(self.case_functions());
@@ -173,12 +176,7 @@ impl Expr {
                     LastValue | AdvisoryLock(_) | TryAdvisoryLock(_) | AdvisoryXactLock(_) |
                     TryAdvisoryXactLock(_)))))
             || self.case_functions().next().is_some()
-            || matches!(self, Self::Predicate(p) if matches!(p.as_ref(), crate::Predicate::Compare {
-                operator: crate::ComparisonOperator::NamedComparison { .. }, ..
-            }))
-            || matches!(self, Self::Predicate(p) if matches!(p.as_ref(), crate::Predicate::Membership {
-                operator: crate::ComparisonOperator::UserComparison(_) | crate::ComparisonOperator::HashedMembership { .. }, ..
-            }))
+            || matches!(self, Self::Predicate(p) if p.operator_calls().next().is_some())
             || matches!(self, Self::Call { function: Function::NullIf(crate::ComparisonOperator::UserComparison(_)), .. })
             || self.any_child(Self::requires_transaction)
     }
@@ -198,7 +196,9 @@ impl<'sql> Query<'sql> {
     }
 
     pub fn requires_transaction(&self) -> bool {
-        self.any_root(&mut Expr::requires_transaction)
+        self.any_local(&mut Expr::requires_transaction)
+            || self.predicates().any(|p| p.operator_calls().next().is_some())
+            || self.any_child(&mut |q, _| q.requires_transaction())
     }
 
     pub fn contains_volatile_calls(&self) -> bool {
@@ -207,11 +207,20 @@ impl<'sql> Query<'sql> {
 
     pub fn called_functions(&self) -> BTreeSet<Oid> {
         let mut calls = BTreeSet::new();
-        self.any_root(&mut |expr| {
-            expr.collect_functions(&mut calls);
+        self.collect_functions(&mut calls);
+        calls
+    }
+
+    fn collect_functions(&self, calls: &mut BTreeSet<Oid>) {
+        self.any_local(&mut |expr| {
+            expr.collect_functions(calls);
             false
         });
-        calls
+        calls.extend(self.predicates().flat_map(crate::Predicate::operator_calls));
+        self.any_child(&mut |q, _| {
+            q.collect_functions(calls);
+            false
+        });
     }
 
     /// Bound regclass constants can introduce dependencies even without FROM.
@@ -382,12 +391,16 @@ impl<'sql> Query<'sql> {
             || self.any_non_projection(test)
     }
 
+    fn predicates(&self) -> impl Iterator<Item = &crate::Predicate> {
+        let joins = self.sources.nodes.iter().filter_map(|(_, source)| match source {
+            Source::Join { conditions, .. } => Some(conditions.iter()),
+            _ => None,
+        });
+        self.filter.iter().chain(&self.having).chain(joins.flatten())
+    }
+
     fn any_non_projection(&self, test: &mut impl FnMut(&Expr) -> bool) -> bool {
-        self.filter.iter().chain(&self.having).any(|p| p.any_child(&mut *test))
-            || self.sources.nodes.iter().any(|(_, source)| {
-                matches!(source,
-                Source::Join { conditions, .. } if conditions.iter().any(|p| p.any_child(&mut *test)))
-            })
+        self.predicates().any(|p| p.any_child(&mut *test))
             || self
                 .order
                 .iter()

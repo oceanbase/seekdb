@@ -92,7 +92,7 @@ pub(crate) fn make_timestamp(call: &FunctionCall<'_>) -> Result<ScalarValue, Err
     let east = if call.return_type().oid() == Oid::TIMESTAMP {
         0
     } else if call.arguments().len() == 7 {
-        super::extended::time_zone::constructor_offset(&call.text(6)?, seconds)?
+        super::extended::time_zone::constructor_offset(&call.text(6)?, seconds, call.context().services.time_zone())?
     } else {
         call.context()
             .services

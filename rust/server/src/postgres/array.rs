@@ -21,7 +21,7 @@ use pgwire::error::PgWireResult;
 use pgwire::types::{format::FormatOptions, ToSqlText};
 use postgres_types::{to_sql_checked, IsNull, ToSql, Type};
 use sql_error::SqlState;
-use sql_types::postgres::{Array, ArrayDimension, FloatText, Oid, TupleId, Uuid};
+use sql_types::postgres::{time::Time, DateStyle, Array, ArrayDimension, FloatText, Oid, TupleId, Uuid};
 use values::ScalarValue;
 
 use super::catalog_value::SystemId;
@@ -55,6 +55,13 @@ pub(super) fn binary_parameter(ty: Oid, bytes: &[u8]) -> PgWireResult<ScalarValu
     let mut scratch = String::new();
     while let Some(item) = values.next().map_err(|_| invalid())? {
         elements.push(match item {
+            Some(raw) if element == Oid::DATE => {
+                Some(super::types::binary_date(raw)?.text(DateStyle::Iso))
+            }
+            Some(raw) if matches!(element, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) => {
+                let micros = super::types::binary_timestamp(raw)?;
+                Some(values::array::timestamp_text(micros).ok_or_else(invalid)?)
+            }
             Some(raw) => Some(decode_element(element, raw, &mut scratch).ok_or_else(invalid)?.to_owned()),
             None => None,
         });
@@ -82,6 +89,11 @@ fn decode_element<'a>(element: Oid, raw: &'a [u8], scratch: &'a mut String) -> O
         Oid::BYTEA => {
             *scratch = sql_types::postgres::bytea_output(raw, false);
             return Some(scratch);
+        }
+        Oid::TIME => {
+            let micros = i64::from_be_bytes(raw.try_into().ok()?);
+            if !(0..=86_400_000_000).contains(&micros) { return None; }
+            write!(scratch, "{}", Time { micros, east: None })
         }
         Oid::UUID => write!(scratch, "{}", Uuid::from_slice(raw).ok()?),
         Oid::TID => write!(
@@ -193,6 +205,18 @@ fn encode_element(element: Oid, value: &str, out: &mut BytesMut) -> Option<()> {
         Oid::FLOAT8 => {
             out.put_i32(8);
             out.put_f64(value.parse().ok()?);
+        }
+        Oid::DATE => {
+            out.put_i32(4);
+            out.put_i32(values::array::date_value(value)?.wire_days());
+        }
+        Oid::TIMESTAMP | Oid::TIMESTAMPTZ => {
+            out.put_i32(8);
+            out.put_i64(values::array::timestamp_micros(value)?);
+        }
+        Oid::TIME => {
+            out.put_i32(8);
+            out.put_i64(values::array::time_micros(value)?);
         }
         Oid::INT2 => {
             out.put_i32(2);

@@ -1,0 +1,184 @@
+# Stage 2 kernel regression: PG19 lexical/string/Unicode/dollar-quote/numeric diagnostics,
+# operator precedence, ConstCharacter vs unbounded bpchar, VARIADIC, array element casts,
+# SIMILAR TO, OVERLAY, table/CTE/derived column aliases, crash recovery, and PREPARE/EXECUTE.
+
+--disable_query_log
+# 1. Standard strings, E'...' escapes, Unicode strings/identifiers, dollar quotes, nested comments
+SELECT 'a\nb' AS std_str,
+       E'a\nb\x41\102\u0043\U00000044' AS esc_str,
+       U&'d\0061t\+000061' AS ustr_default,
+       U&'d!0061t!+000061' UESCAPE '!' AS ustr_bang,
+       $$dollar 'body'$$ AS dq_empty,
+       $tag$inner $$ text$tag$ AS dq_tagged,
+       /* outer /* nested */ comment */ 42 AS nested_comment;
+
+SELECT 'line1'
+-- comment between continued string segments
+'line2' AS continued_literal;
+
+SELECT U&"\0063\006f\006c" AS "col" FROM (SELECT 7 AS col) AS s;
+SELECT s.U&"!0063!006f!006c" UESCAPE '!' AS ucol FROM (SELECT 9 AS col) AS s;
+
+# Same-line string concatenation, empty delimited identifiers, and malformed UESCAPE / escapes
+--error 42601
+SELECT 'same' 'line';
+--error 42601
+SELECT "" FROM (SELECT 1 AS a) AS s;
+--error 42601
+SELECT U&"" FROM (SELECT 1 AS a) AS s;
+--error 42601
+SELECT U&'abc' UESCAPE 'ab';
+--error 42601
+SELECT U&'abc' UESCAPE '+';
+--error 22025
+SELECT E'\u12';
+--error 42601
+SELECT E'\uD800';
+--error 42601
+SELECT E'\U00110000';
+--error 42601
+SELECT U&'\D800';
+
+# 2. PG19 numeric literals, underscores, non-decimal bases, and trailing-junk rejection
+SELECT 1_000_000 AS dec_u,
+       0x1f_ff AS hex_u,
+       0o7_7 AS oct_u,
+       0b1010_0101 AS bin_u,
+       1_000.5e+2 AS sci_u;
+
+--error 42601
+SELECT 123abc;
+--error 42601
+SELECT 0x1g;
+--error 42601
+SELECT 0b102;
+--error 42601
+SELECT 1_000_;
+--error 42601
+SELECT 1__000;
+--error 42601
+SELECT 1e+;
+--error 42601
+SELECT _1_000.5;
+
+# 3. PG19 operator precedence & qualified operators (arithmetic binds tighter than Op)
+CREATE FUNCTION stage2_combine(int4, int4) RETURNS int4 LANGUAGE sql IMMUTABLE STRICT AS $$SELECT $1 * 10 + $2$$;
+CREATE OPERATOR ~@ (LEFTARG = int4, RIGHTARG = int4, FUNCTION = stage2_combine);
+
+SELECT 1 + 2 & 3 AS add_before_bitand,
+       4 | 1 + 2 AS add_before_bitor,
+       1 + 2 ~@ 3 * 4 AS custom_op_after_arith,
+       1 + 2 OPERATOR(public.~@) 3 * 4 AS qual_binary_op;
+
+DROP OPERATOR ~@ (int4, int4);
+DROP FUNCTION stage2_combine(int4, int4);
+
+# 4. ConstCharacter (CHAR 'abc', N'abc') vs CHAR(n) / 'abc'::char
+SELECT CHAR 'hello' AS const_char_unbounded,
+       CHARACTER 'hello' AS const_character_unbounded,
+       NCHAR 'hello' AS const_nchar_unbounded,
+       N'hello' AS national_unbounded,
+       CHAR(3) 'hello' AS const_char_3,
+       'hello'::char AS cast_char_1,
+       'hello'::bpchar AS cast_bpchar_unbounded;
+
+# 5. VARIADIC calls, S[] -> T[] element-wise array casts, SIMILAR TO, and OVERLAY
+SELECT concat(VARIADIC ARRAY[1, 2, 3]) AS c_int,
+       concat(VARIADIC NULL::int[]) IS NULL AS c_null,
+       concat(VARIADIC '{}'::int[]) = '' AS c_empty,
+       concat_ws(',', VARIADIC ARRAY[1, 2, 3]) AS cws_int,
+       concat_ws(',', VARIADIC NULL::int[]) IS NULL AS cws_null,
+       format('%s, %s', VARIADIC ARRAY[true, false]) AS fmt_bool_arr,
+       format('%s, %s', VARIADIC ARRAY[true, false]::text[]) AS fmt_text_arr,
+       format('%2$s, %1$s', VARIADIC ARRAY['first', 'second']) AS fmt_pos,
+       format('Hello', VARIADIC NULL::int[]) AS fmt_null_arr;
+
+--error 42804
+SELECT concat_ws(',', VARIADIC 10);
+
+SELECT 'abcdefg' SIMILAR TO '_bcd%' AS sim_t,
+       'abcdefg' SIMILAR TO 'bcd%' AS sim_f,
+       'abcd%' SIMILAR TO '_bcd#%' ESCAPE '#' AS sim_esc_t,
+       'abcd\efg' SIMILAR TO '_bcd\%' ESCAPE '' AS sim_empty_esc,
+       'abcdefg' SIMILAR TO '_bcd%' ESCAPE NULL AS sim_null_esc;
+
+--error 22025
+SELECT 'abcdefg' SIMILAR TO '_bcd#%' ESCAPE '##';
+
+SELECT OVERLAY('abcdef' PLACING '45' FROM 4) AS ov1,
+       OVERLAY('yabadoo' PLACING 'daba' FROM 5 FOR 0) AS ov2,
+       OVERLAY('babosa' PLACING 'ubb' FROM 2 FOR 4) AS ov3,
+       OVERLAY(E'\\x11223344'::bytea PLACING E'\\xaabb'::bytea FROM 2 FOR 2) AS ov_bytea;
+
+--error 22011
+SELECT OVERLAY('abcdef' PLACING 'x' FROM 0);
+
+# 6. Persistent table with unbounded bpchar & typed arrays, DDL, view, aliases, crash recovery & PREPARE
+CREATE TABLE stage2_items (
+    id int PRIMARY KEY,
+    code bpchar NOT NULL UNIQUE,
+    flags bool[] NOT NULL,
+    nums int8[] NOT NULL
+);
+
+INSERT INTO stage2_items VALUES
+    (1, CHAR 'alpha', ARRAY[true, false], ARRAY[10, 20]),
+    (2, N'beta  ', ARRAY[false, true], ARRAY[30, 40]);
+
+SELECT attname, format_type(atttypid, atttypmod) AS decl
+FROM pg_attribute
+WHERE attrelid = 'stage2_items'::regclass AND attnum > 0
+ORDER BY attnum;
+
+# Table, derived, and CTE column aliases + 42P10 overflow diagnostics
+SELECT f.k, length(f.label), f.fl::text[]
+FROM stage2_items AS f(k, label, fl)
+ORDER BY f.k;
+
+WITH cte(a, b) AS (SELECT id, code FROM stage2_items)
+SELECT u.x, u.y, octet_length(u.y) FROM cte AS u(x, y) ORDER BY u.x;
+
+--error 42P10
+SELECT * FROM stage2_items AS bad(a, b, c, d, e);
+--error 42P10
+SELECT * FROM (TABLE stage2_items) AS bad_sub(a, b, c, d, e);
+--error 42P10
+WITH bad_cte(a, b, c) AS (SELECT 1, 2) SELECT * FROM bad_cte;
+
+ALTER TABLE stage2_items ADD COLUMN note bpchar DEFAULT CHAR 'init';
+CREATE VIEW stage2_view AS
+SELECT id,
+       code,
+       format('%s/%s', VARIADIC flags::text[]) AS flag_str,
+       concat_ws('-', VARIADIC nums) AS num_str,
+       OVERLAY(note PLACING 'OK' FROM 1 FOR 2) AS patched_note
+FROM stage2_items;
+
+PREPARE p_stage2(bpchar, bool[]) AS
+SELECT id, format('%s:%s', VARIADIC $2::text[]), concat_ws(',', VARIADIC nums)
+FROM stage2_items
+WHERE code = $1;
+
+EXECUTE p_stage2('alpha', ARRAY[true, false]);
+DEALLOCATE p_stage2;
+
+--kill
+--start
+
+# Verify metadata, stored rows, index lookup, view, and fresh PREPARE after crash recovery
+SELECT attname, format_type(atttypid, atttypmod) AS decl
+FROM pg_attribute
+WHERE attrelid = 'stage2_items'::regclass AND attnum > 0
+ORDER BY attnum;
+
+SELECT * FROM stage2_view ORDER BY id;
+
+PREPARE p_stage2_after(bpchar) AS
+SELECT id, code, note FROM stage2_items WHERE code = $1;
+
+EXECUTE p_stage2_after('alpha');
+EXECUTE p_stage2_after('beta  ');
+DEALLOCATE p_stage2_after;
+
+DROP VIEW stage2_view;
+DROP TABLE stage2_items;

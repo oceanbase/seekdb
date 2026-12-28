@@ -208,6 +208,7 @@ pub(crate) enum PredicateInput<'sql> {
         negated: bool,
         binary_pattern: bool,
         insensitive: bool,
+        position: usize,
     },
     Logical(LogicalOperator, Vec<(OperandInput<'sql>, usize)>),
     Not(OperandInput<'sql>, Option<usize>),
@@ -233,6 +234,7 @@ impl<'sql> PredicateInput<'sql> {
                 },
                 negated: like.negated,
                 binary_pattern: like.binary_pattern,
+                position: offset(node),
                 insensitive: like.insensitive,
             });
         }
@@ -395,21 +397,14 @@ impl<'sql> PredicateInput<'sql> {
                     return Ok(Some(Predicate::null_test(left, *negated, location, scope, context.sql_auto_is_null, parameters)?));
                 };
                 let test = Predicate::Compare {
-                    operator: query::ComparisonOperator::Native(Comparison::NullSafeEq),
+                    operator: query::ComparisonOperator::BooleanTest,
                     comparison_type: query::ComparisonType::Value,
                     left,
                     right: Expr::Boolean(*expected),
                 };
                 if *negated { Predicate::Not(Expr::Predicate(Box::new(test))) } else { test }
             }
-            Self::Truth(value, pos) => {
-                let label = match location {
-                    ColumnScope::On => "JOIN/ON",
-                    ColumnScope::Having => "HAVING",
-                    _ => "WHERE",
-                };
-                Predicate::Truth(boolean(bind!(value), label, *pos)?)
-            }
+            Self::Truth(value, pos) => Predicate::Truth(boolean(bind!(value), condition_label(location), *pos)?),
             Self::Not(value, pos) => {
                 let value = bind!(value);
                 let value = match pos {
@@ -578,6 +573,16 @@ impl<'sql> PredicateInput<'sql> {
                 } else {
                     (bind!(left), bind!(right))
                 };
+                // A bare NULL in IS [NOT] DISTINCT FROM denotes a scalar null
+                // test. Typed nulls continue through operator resolution.
+                if !row_comparison && *operator == Comparison::NullSafeEq
+                    && (matches!(left, Expr::Null) || matches!(right, Expr::Null))
+                    && [&left, &right].iter().all(|v| !matches!(v, Expr::Row(_))
+                        && !v.try_return_type().is_some_and(|t|
+                            t.base_type().is_composite() || t.base_type().oid() == sql_types::Oid::RECORD)) {
+                    let operand = if matches!(left, Expr::Null) { right } else { left };
+                    return Ok(Some(Predicate::NullTest { operand, negated: false, row_width: None }));
+                }
                 if let Some(catalog) = parameters.builtins().filter(|_| !row_comparison) {
                     if *operator != Comparison::NullSafeEq {
                         return catalog_comparison(catalog, *operator, left, right)
@@ -671,11 +676,32 @@ impl<'sql> PredicateInput<'sql> {
                     Predicate::membership(subject, values, comparison_type, operator, *negated)
                 }
             }
-            Self::Like { operands: [subject, pattern], escape, negated, binary_pattern, insensitive } => {
+            Self::Like { operands: [subject, pattern], escape, negated, binary_pattern, insensitive, .. } => {
                 let operands = [bind!(subject), bind!(pattern)];
                 let escape = match escape {
                     Some(escape) => Some(bind!(escape)),
                     None => None,
+                };
+                let (operands, escape) = if let Some(catalog) = parameters.builtins() {
+                    let symbol = match (*negated, *insensitive) {
+                        (false, false) => "~~",
+                        (true, false) => "!~~",
+                        (false, true) => "~~*",
+                        (true, true) => "!~~*",
+                    };
+                    let call = crate::overload::like_operator(catalog, symbol, operands, escape)?;
+                    // Index probes are valid only for the matching built-in operator.
+                    match call {
+                        Expr::Call { function: query::Function::Procedure(proc), operands, .. }
+                            if proc.operator.and_then(sql_types::postgres::builtins::procedure::operator)
+                                .is_some_and(|op| op.name.symbol() == symbol) => {
+                            let pair = operands.into_vec().try_into().map_err(|_| sql_error::unsupported())?;
+                            (pair, None)
+                        }
+                        other => return Ok(Some(Predicate::Truth(other))),
+                    }
+                } else {
+                    (operands, escape)
                 };
                 return Ok(Predicate::like(operands, escape, *negated, *binary_pattern, *insensitive, context));
             }
@@ -779,6 +805,14 @@ fn catalog_comparison(
 #[derive(Default)]
 pub(crate) struct Conditions<'sql>(Vec<PredicateInput<'sql>>);
 
+fn condition_label(location: ColumnScope) -> &'static str {
+    match location {
+        ColumnScope::On => "JOIN/ON",
+        ColumnScope::Having => "HAVING",
+        _ => "WHERE",
+    }
+}
+
 impl<'sql> Conditions<'sql> {
     pub(crate) fn read(node: Option<&'sql Node>, context: BindingContext<'_>) -> Option<Self> {
         let mut conditions = Vec::new();
@@ -820,6 +854,13 @@ impl<'sql> Conditions<'sql> {
         for input in &self.0 {
             let Some(predicate) = input.bind(scope, context, location, parameters)? else {
                 return Ok(None);
+            };
+            // An overloaded pattern operator can return any scalar type.
+            // Only a condition imposes a boolean result.
+            let predicate = match (input, predicate, parameters.builtins()) {
+                (PredicateInput::Like { position, .. }, Predicate::Truth(expr), Some(catalog)) =>
+                    Predicate::Truth(crate::boolean::coerce(catalog, expr, condition_label(location), *position)?),
+                (_, predicate, _) => predicate,
             };
             if context.defer_predicate_rewrite && !context.catalog_types {
                 result.push(predicate);

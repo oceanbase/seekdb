@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TABLE code_list (code character(8) UNIQUE, id integer);
+INSERT INTO code_list VALUES ('x',1), ('xyz',2), ('abc',3), ('你好',4), (NULL,5);
+CREATE VIEW code_labels AS SELECT id, code, code::bpchar AS label FROM code_list;
+EXPLAIN (VERBOSE, COSTS OFF) SELECT * FROM code_labels WHERE code::bpchar = 'abc';
+SELECT id FROM code_labels WHERE code::bpchar = 'abc   ';
+SELECT id FROM code_labels WHERE '你好' = code::bpchar;
+SELECT id FROM code_labels WHERE code::character(1) = 'x' ORDER BY id;
+SELECT id FROM code_labels WHERE code::bpchar = 'abcdefghi';
+CREATE VIEW first_code AS SELECT * FROM code_list ORDER BY id LIMIT 1;
+SELECT id FROM first_code WHERE code::bpchar = 'xyz';
+DROP VIEW first_code;
+DROP VIEW code_labels;
+DROP TABLE code_list;
+--enable_query_log

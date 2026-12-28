@@ -47,7 +47,7 @@ pub(super) fn plan<'a>(
         parsed = saved.parse(query.settings)?;
         let query = saved.select(&parsed)?;
         let values = session.execute_arguments(access, &saved.metadata, args.unwrap_or_default())?;
-        (query, Parameters::Prepared(saved.metadata.parameters.as_slice()), values)
+        (query, saved.metadata.binding_parameters(), values)
     } else {
         (query, Parameters::Simple, Vec::new())
     };

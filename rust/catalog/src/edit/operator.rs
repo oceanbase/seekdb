@@ -19,6 +19,7 @@ pub struct OperatorOptions<'a> {
     pub restrict: Oid,
     pub commutes: bool,
     pub merges: bool,
+    pub hashes: bool,
     pub negator: Option<(&'a str, Option<Oid>)>,
 }
 
@@ -98,6 +99,7 @@ impl CatalogEdit<'_> {
             oid,
             oprcom: if options.commutes { oid } else { Oid::INVALID },
             oprcanmerge: i64::from(options.merges),
+            oprcanhash: i64::from(options.hashes),
             oprnegate: previous.as_ref().map_or(Oid::INVALID, |op| op.oprnegate),
             oprname: name.table.into(),
             oprnamespace: ns.oid,
@@ -110,7 +112,8 @@ impl CatalogEdit<'_> {
             oprresult: p.prorettype,
         };
         if !op.accepts(&p) || (options.commutes && left != right)
-            || ((options.merges || options.negator.is_some() || op.oprnegate != Oid::INVALID)
+            || ((options.merges || options.hashes) && left == Oid::INVALID)
+            || ((options.merges || options.hashes || options.negator.is_some() || op.oprnegate != Oid::INVALID)
                 && p.prorettype != Oid::BOOL)
         {
             return Err(Error::UnsupportedConstraint);
@@ -144,7 +147,7 @@ impl CatalogEdit<'_> {
                 let shell = Operator {
                     oid: w.oid()?, oprname: symbol.into(), oprcode: Oid::INVALID,
                     oprresult: Oid::INVALID, oprrest: Oid::INVALID, oprnegate: oid, oprcom: Oid::INVALID,
-                    oprcanmerge: 0, ..op.clone()
+                    oprcanmerge: 0, oprcanhash: 0, ..op.clone()
                 };
                 op.oprnegate = shell.oid;
                 w.change_owned(None, Some(&shell))?;

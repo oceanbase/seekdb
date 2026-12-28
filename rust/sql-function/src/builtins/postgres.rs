@@ -219,16 +219,15 @@ pub(crate) fn regex(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     };
     let input = call.text(0)?;
     let pattern = call.text(1)?;
-    use crate::info::CachedPattern;
     let cache = &call.info.pattern;
     let error = |e| Error::Function(Box::new(e));
     let matched = match cache.get() {
-        Some(CachedPattern::Regex(re)) if re.source == pattern => re.is_match(&input),
+        Some(re) if re.source == pattern => re.is_match(&input),
         cached => {
             let re = super::regexp::Pattern::compile(&pattern, if insensitive { "i" } else { "" }).map_err(error)?;
             let matched = re.is_match(&input);
             if cached.is_none() {
-                let _ = cache.set(CachedPattern::Regex(re.into()));
+                let _ = cache.set(re.into());
             }
             matched
         }
@@ -269,6 +268,12 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         let marker = if call.arguments().len() > 2 && !call.is_null(2)? {
             Some(call.text(2)?)
         } else { None };
+        let mut array = array;
+        if ty.is_calendar_array() {
+            let services = call.context().services;
+            values::array::format_calendar_elements(&mut array, ty, services.date_style(),
+                |s| values::text_output::zone_at(services.time_zone()?, s)).ok_or(Error::InvalidTemporal)?;
+        }
         let parts = array.elements.iter().filter_map(|item| item.as_deref().or(marker.as_deref()));
         return Ok(text(parts.collect::<Vec<_>>().join(&separator)));
     }

@@ -1,9 +1,9 @@
 Warnings:
-NOTICE	00000	return type tick is only a shell
+NOTICE	42809	return type tick is only a shell
 Warnings:
-NOTICE	00000	argument type tick is only a shell
+NOTICE	42809	argument type tick is only a shell
 Warnings:
-NOTICE	00000	argument type tick is only a shell
+NOTICE	42809	argument type tick is only a shell
 k	matched	missed
 10	f	t
 9	t	f

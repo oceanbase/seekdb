@@ -1,13 +1,13 @@
 QUERY PLAN
 ProjectSet
-  Output: generate_series(0, 2), generate_series(int4((random() * float8('0.1'::numeric))), 2)
+  Output: generate_series(0, 2), generate_series(int4((random() * '0.1'::double precision)), 2)
   ->  Result
 QUERY PLAN
 Sort
-  Output: generate_series(0, 2), generate_series(int4((random() * float8('0.1'::numeric))), 2)
-  Sort Key: (generate_series(int4((random() * float8('0.1'::numeric))), 2)) DESC
+  Output: generate_series(0, 2), generate_series(int4((random() * '0.1'::double precision)), 2)
+  Sort Key: (generate_series(int4((random() * '0.1'::double precision)), 2)) DESC
   ->  ProjectSet
-        Output: generate_series(0, 2), generate_series(int4((random() * float8('0.1'::numeric))), 2)
+        Output: generate_series(0, 2), generate_series(int4((random() * '0.1'::double precision)), 2)
         ->  Result
 QUERY PLAN
 Limit

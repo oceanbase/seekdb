@@ -171,7 +171,7 @@ pub(crate) fn execute(
                             let kind = if incoming { "return" } else { "argument" };
                             let mut notice = sql_error::Notice::new(
                                 "NOTICE",
-                                SqlState::SUCCESSFUL_COMPLETION,
+                                SqlState::WRONG_OBJECT_TYPE,
                                 format!("{kind} type {label} is only a shell"),
                             );
                             if !incoming {

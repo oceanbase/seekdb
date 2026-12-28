@@ -1,0 +1,63 @@
+oid	proname	ret	args	provolatile	proisstrict
+6210	pg_input_is_valid	boolean	25 25	s	t
+6211	pg_input_error_info	record	25 25	s	t
+b_ok	b_bad	c4_pad_ok	c4_long_bad	vc4_pad_ok	vc4_long_bad
+t	f	t	f	t	f
+message	detail	hint	sql_error_code
+NULL	NULL	NULL	NULL
+message	detail	hint	sql_error_code
+invalid input syntax for type boolean: "junk"	NULL	NULL	22P02
+message	detail	hint	sql_error_code
+value too long for type character(4)	NULL	NULL	22001
+message	detail	hint	sql_error_code
+value too long for type character varying(4)	NULL	NULL	22001
+i2_bin_ok	i2_hex_ok	i2_oct_min_ok	i2_lead_us_bad	i2v_ok
+t	t	t	f	t
+message	detail	hint	sql_error_code
+value "50000" is out of range for type smallint	NULL	NULL	22003
+message	detail	hint	sql_error_code
+invalid input syntax for type smallint: "_100"	NULL	NULL	22P02
+message	detail	hint	sql_error_code
+invalid input syntax for type smallint: "asdf"	NULL	NULL	22P02
+message	detail	hint	sql_error_code
+value "50000" is out of range for type smallint	NULL	NULL	22003
+message	detail	hint	sql_error_code
+"1e400" is out of range for type real	NULL	NULL	22003
+message	detail	hint	sql_error_code
+"1e4000" is out of range for type double precision	NULL	NULL	22003
+message	detail	hint	sql_error_code
+numeric field overflow	A field with precision 7, scale 4 must round to an absolute value less than 10^3.	NULL	22003
+message	detail	hint	sql_error_code
+date/time field value out of range: "25:00:00"	NULL	NULL	22008
+message	detail	hint	sql_error_code
+invalid input syntax for type time: "15:36:39 America/New_York"	NULL	NULL	22007
+message	detail	hint	sql_error_code
+invalid hexadecimal data: odd number of digits	NULL	NULL	22023
+message	detail	hint	sql_error_code
+invalid hexadecimal digit: "x"	NULL	NULL	22023
+message	detail	hint	sql_error_code
+invalid input syntax for type bytea	NULL	NULL	22P02
+enum_ok	enum_bad	dom_ok	dom_bad
+t	f	t	f
+sql_error_code	message
+22P02	invalid input value for enum diag_stage: "bogus"
+sql_error_code
+23514
+f8_i8_min
+-9223372036854775808
+id	code	valid	sql_error_code	message
+1	i2	t	NULL	NULL
+2	i2e	f	22003	value "50000" is out of range for type smallint
+3	vc4	f	22001	value too long for type character varying(4)
+4	vcok	t	NULL	NULL
+id	code	valid	err_code
+1	i2	t	NULL
+2	i2e	f	22003
+3	vc4	f	22001
+4	vcok	t	NULL
+ok	code	msg
+f	22003	numeric field overflow
+ok	code	msg
+t	NULL	NULL
+ok	code	msg
+NULL	NULL	NULL

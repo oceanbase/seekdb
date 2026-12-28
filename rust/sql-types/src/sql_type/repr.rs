@@ -17,7 +17,7 @@
 //! typmod (01), a string width outside the typmod domain (10), or a LOB
 //! capacity (11). These flags describe modifiers only.
 //!
-//! [modifier:32][collation:10][type OID:20][format:2]
+//! [modifier:32][collation:13][type OID:17][format:2]
 //! Only validated built-ins and the untyped NULL sentinel are inline.
 //! Shared definitions keep all 32 bits of each catalog OID.
 
@@ -33,7 +33,7 @@ const WIDTH: u64 = 2;
 const LOB: u64 = 3;
 
 const OID_SHIFT: u32 = 2;
-const COLLATION_SHIFT: u32 = 22;
+const COLLATION_SHIFT: u32 = 19;
 const DATA_SHIFT: u32 = 32;
 const OID_LIMIT: u32 = 1 << (COLLATION_SHIFT - OID_SHIFT);
 const COLLATION_LIMIT: u32 = 1 << (DATA_SHIFT - COLLATION_SHIFT);
@@ -42,7 +42,11 @@ const _: () = {
     assert!(align_of::<TypeInfo>() >= 4);
     assert!(size_of::<usize>() <= size_of::<u64>());
     assert!(Oid::DEFAULT_COLLATION.0 < COLLATION_LIMIT);
-    assert!(Oid::C_COLLATION.0 < COLLATION_LIMIT);
+    let mut i = 0;
+    while i < crate::postgres::COLLATIONS.len() {
+        assert!(crate::postgres::COLLATIONS[i].0.0 < COLLATION_LIMIT);
+        i += 1;
+    }
     let mut index = 0;
     while index < Oid::BUILTINS.len() {
         assert!(Oid::BUILTINS[index].0 < OID_LIMIT);

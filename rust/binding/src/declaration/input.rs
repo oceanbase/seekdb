@@ -129,12 +129,7 @@ fn length_declaration(oid: Oid, label: &str, length: i32, max: i32) -> error::Re
 fn builtin_declaration(builtin: Oid, name: &str, sizes: &[i32]) -> error::Result<SqlType> {
     match (builtin, sizes) {
         (Oid::INTERVAL, [n]) => builtin.declared(*n as u32),
-        (Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ, [n])
-            if (0..=6).contains(n) =>
-        {
-            SqlType::from_catalog(builtin, *n, builtin.default_collation())
-        }
-        (Oid::BIT, []) if name == "bit" => builtin.declared(1),
+        (ty, [n]) if ty.accepts_time_precision() => SqlType::from_catalog(ty, *n, Oid::INVALID),
         (Oid::BPCHAR, []) if name == "char" => builtin.declared(1),
         (_, []) => Some(builtin.sql_type()),
         (Oid::BIT | Oid::VARBIT, [n]) => {
@@ -203,14 +198,7 @@ pub fn input_type(catalog: &dyn Builtins, raw: &str) -> error::Result<(Oid, i32)
     })?;
     let schema = spec.schema.as_deref();
     let oid = cast_type_oid(catalog, schema, &spec.name)?;
-    // Only the SQL keyword BIT implies length one. A quoted or qualified
-    // catalog name denotes the underlying type without a length modifier.
-    let modifier = if oid == Oid::BIT
-        && spec.modifiers.is_empty()
-        && (schema.is_some() || raw.trim_start().starts_with('"'))
-    {
-        -1
-    } else if let Some(builtin) = Oid::as_builtin(oid) {
+    let modifier = if let Some(builtin) = Oid::as_builtin(oid) {
         builtin_declaration(builtin, &spec.name, &spec.modifiers)?.typmod()
     } else if spec.modifiers.is_empty() {
         -1

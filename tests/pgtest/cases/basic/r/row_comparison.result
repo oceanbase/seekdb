@@ -11,3 +11,7 @@ a	b
 a	b
 1	NULL
 NULL	1
+hit	miss	unknown_hit
+t	f	NULL
+all_null	mixed	present	unknown_null
+t	f	t	t
