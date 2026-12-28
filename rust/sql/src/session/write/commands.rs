@@ -135,7 +135,7 @@ impl Command {
         let operation = if part.node.as_query().is_some() {
             let resolver = scope.resolver()?;
             let bound = crate::select::analyze_select(resolver, b"", part, crate::select::SelectPurpose::Execute(types), || Ok(scope))?;
-            let (mut planned, origins) = crate::session::explain::Origins::optimize_nested(resolver, bound, observation.is_some())?;
+            let (mut planned, origins) = crate::session::explain::Origins::nested(resolver, bound, observation.is_some())?;
             if let Some((query, definitions)) = membership {
                 membership::optimize(scope, query, definitions, planned.root_mut());
             }

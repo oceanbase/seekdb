@@ -17,8 +17,16 @@ use super::*;
 use query::{Expr, Predicate, SubqueryKind, Query, RangeTableEntry, RelationIndex, SetInput, Source};
 use sql_types::query::SetOperator;
 
+/// No nested scope, relation graph or CTE references need resolving.
+pub fn single_scope(query: &Query<'_>) -> bool {
+    query.set.is_none()
+        && query.common_tables.is_empty()
+        && query.subqueries.is_empty()
+        && matches!(query.relations.as_slice(), [] | [RangeTableEntry::Table(_)])
+}
+
 pub fn build(mut query: query::BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
-    let discarded = cte::localize(&mut query)?;
+    let discarded = if single_scope(&query) { Vec::new() } else { cte::localize(&mut query)? };
     let root = build_block(query, false)?;
     Ok(LogicalPlan { root, discarded, scan_cost: None })
 }
@@ -34,11 +42,13 @@ pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<Logical
         return Err(Unsupported);
     }
     let join_scope = JoinScope::from_query(&query);
-    query.inline_window_subqueries();
-    singleton::pull_up(&mut query);
-    witness::pull_up(&mut query);
-    joined_exists::pull_up(&mut query);
-    constant_join::pull_up(&mut query);
+    if !single_scope(&query) {
+        query.inline_window_subqueries();
+        singleton::pull_up(&mut query);
+        witness::pull_up(&mut query);
+        joined_exists::pull_up(&mut query);
+        constant_join::pull_up(&mut query);
+    }
     grouping::add_dependent_keys(&mut query);
     let mut distinct = query.options.distinct;
     // The semi-join path has a single, flat inner scan. Nested and

@@ -17,7 +17,7 @@
 
 mod associate;
 mod full;
-mod fields;
+use super::fields;
 mod inline;
 mod pull_up;
 mod prune;
@@ -61,12 +61,13 @@ pub fn fold_sources(query: &mut Query<'_>) {
 
 /// Removed scans still own authorized handles. EXPLAIN also needs the
 /// retained CTE definitions before the main tree consumes them.
+#[derive(Default)]
 pub struct Prepared<'sql> {
     pub retained: Option<Vec<usize>>,
     pub discarded: Vec<RelationRef<'sql>>,
 }
 
-pub fn rewrite<'sql, C: Catalog>(
+pub fn prepare_scopes<'sql, C: Catalog>(
     catalog: C,
     query: &mut Query<'sql>,
     from_limit: usize,

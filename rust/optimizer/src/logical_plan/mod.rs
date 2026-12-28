@@ -36,7 +36,7 @@ mod singleton;
 pub use singleton::grouped_scan;
 
 mod builder;
-pub use builder::{build, key_output};
+pub use builder::{build, key_output, single_scope};
 pub(crate) use builder::{final_outputs, row_limit};
 use builder::{build_block, simple_exists_projection, simple_subquery};
 
@@ -49,6 +49,10 @@ pub struct LogicalPlan<'sql> {
 }
 
 impl<'sql> LogicalPlan<'sql> {
+    pub fn root(&self) -> &LogicalOperator<'sql> {
+        &self.root
+    }
+
     /// Estimated cost for the prepared statement cache, when sampled.
     pub fn scan_cost(&self) -> Option<f64> {
         self.scan_cost

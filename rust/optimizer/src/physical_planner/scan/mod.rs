@@ -15,8 +15,8 @@
 //! Choose a scan and its output layout from the query block's requirements.
 
 pub mod access;
-pub mod prepared;
 mod covering;
+pub mod prepared;
 pub use covering::{covering_point, CoveringPoint};
 
 use crate::{LogicalOperator, Statistics};
@@ -25,7 +25,10 @@ use values::PrimaryKeySelection;
 /// Store only a catalog identity and typed key, never an open index handle.
 pub enum ScanStrategy {
     Primary(PrimaryKeySelection),
-    Index { index: sql_types::Oid, value: values::ScalarValue },
+    Index {
+        index: sql_types::Oid,
+        value: values::ScalarValue,
+    },
 }
 
 /// A serial table with no competing secondary index or partition binding.
@@ -37,7 +40,8 @@ pub struct BaseScan {
 /// Resolve ordinary key probes and full scans on the root input. More
 /// complex scans require a catalog-specific descriptor for each index.
 pub(crate) fn select<C: Statistics>(
-    catalog: &C, root: &mut LogicalOperator<'_>,
+    catalog: &C,
+    root: &mut LogicalOperator<'_>,
 ) -> Result<Option<f64>, C::Error> {
     if catalog.sample_parameters() {
         if let Some(cost) = prepared::select(catalog, root)? {
@@ -86,9 +90,11 @@ fn base<C: Statistics>(catalog: &C, root: &mut LogicalOperator<'_>) {
     let Some(path) = catalog.base_scan(table) else {
         return;
     };
-    *strategy = Some(ScanStrategy::Primary(if path.allow_lookup && !filters.is_empty() {
-        access::primary_access(&access::search_keys(filters), path.key)
-    } else {
-        PrimaryKeySelection::Full
-    }));
+    *strategy = Some(ScanStrategy::Primary(
+        if path.allow_lookup && !filters.is_empty() {
+            access::primary_access(&access::search_keys(filters), path.key)
+        } else {
+            PrimaryKeySelection::Full
+        },
+    ));
 }

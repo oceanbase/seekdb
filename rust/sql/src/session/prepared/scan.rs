@@ -18,9 +18,7 @@
 use super::PreparedMetadata;
 use crate::session::explain::Origins;
 use crate::{rows::Access, select, session::ReadPlan, QuerySource};
-use optimizer::physical_planner::scan::prepared::{
-    sequential_cost, Estimate, PROBE_LIMIT,
-};
+use optimizer::physical_planner::scan::prepared::{sequential_cost, Estimate, PROBE_LIMIT};
 use std::sync::atomic::Ordering;
 use values::ScalarValue;
 use variables::{Key, Value};
@@ -83,7 +81,9 @@ pub(in crate::session) fn plan(
         resolver,
         analyzed,
         select::ScanParameters::Execute(values),
-        origins.as_deref_mut().map(|o| o as &mut dyn select::PlanOrigins<_, _>),
+        origins
+            .as_deref_mut()
+            .map(|o| o as &mut dyn select::PlanOrigins<_, _>),
         |_| Ok(()),
         Some(&|source, key, columns| {
             let crate::rows::Source::Stored(source, ..) = source else {
@@ -92,10 +92,15 @@ pub(in crate::session) fn plan(
             let Some(relation) = source.sample_relation(resolver)? else {
                 return Ok(None);
             };
-            if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned() {
+            if relation.has_row_security()
+                || relation.has_descendants()
+                || relation.is_partitioned()
+            {
                 return Ok(None);
             }
-            let value = values.get(key.parameter).ok_or_else(sql_error::invalid_row)?;
+            let value = values
+                .get(key.parameter)
+                .ok_or_else(sql_error::invalid_row)?;
             let rows = f64::from(resolver.estimated_rows(relation.oid())?.unwrap_or_default());
             if !rows.is_finite() || rows <= 0.0 {
                 return Ok(None);
@@ -104,8 +109,13 @@ pub(in crate::session) fn plan(
                 generic_plan.set(true);
                 return Ok(None);
             }
-            let covered = columns.iter().all(|id|
-                relation.codec().columns().iter().any(|column| column.id == *id));
+            let covered = columns.iter().all(|id| {
+                relation
+                    .codec()
+                    .columns()
+                    .iter()
+                    .any(|column| column.id == *id)
+            });
             let probe = if covered
                 && !value.is_null()
                 && settings.boolean(Key::EnableIndexscan)

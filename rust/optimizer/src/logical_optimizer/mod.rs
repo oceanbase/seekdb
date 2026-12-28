@@ -14,13 +14,14 @@
 
 //! Structural and predicate rewrites over bound plans.
 
-pub mod blocks;
-mod eliminate;
-mod distinct;
 mod aggregate;
-mod derived;
-mod scalar_projection;
+pub mod blocks;
 mod constant;
+mod derived;
+mod distinct;
+mod eliminate;
+mod fields;
+mod scalar_projection;
 pub use constant::{constant_integer, constant_value};
 mod conditions;
 pub use conditions::{contradiction, order_scan_filters};
@@ -61,9 +62,12 @@ impl Optimizer {
     }
 
     pub fn rewrite<C: crate::Statistics>(
-        &self, plan: &mut crate::LogicalPlan<'_>, catalog: &C,
+        &self,
+        plan: &mut crate::LogicalPlan<'_>,
+        catalog: &C,
     ) -> Result<(), C::Error> {
         plan.root.walk(Traversal::TopDown, &mut |node| {
+            fields::project_inputs(node);
             // A parent restriction may fix a DISTINCT ON key in its child.
             derived::push_filters(node);
             distinct::simplify(node);

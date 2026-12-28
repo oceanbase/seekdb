@@ -1057,9 +1057,9 @@ impl WritePlan {
             partition_exists::Request::choose(&analyzed.query, analyzed.range_slots(0))
         } else { None };
         let describe = input.settings.explain_write;
-        let (mut planned, mut origins) = super::explain::Origins::optimize_nested(resolver, analyzed, describe.is_some())?;
+        let (mut source, mut origins) = super::explain::Origins::nested(resolver, analyzed, describe.is_some())?;
         if let Some(probe) = partition_probe {
-            probe.apply(planned.root_mut(), |table| !table.is_virtual(), |target, column| -> error::Result<_> {
+            probe.apply(source.root_mut(), |table| !table.is_virtual(), |target, column| -> error::Result<_> {
                 let scans = access.null_scans(&target, column)?;
                 if !scans.is_empty() {
                     if let Some(observer) = origins.as_deref_mut() {
@@ -1069,7 +1069,6 @@ impl WritePlan {
                 Ok(scans)
             })?;
         }
-        let source = planned;
         if let (Some(options), Some(origins)) = (describe, origins) {
             let terms = target.terms.as_mut().ok_or_else(sql_error::invalid_row)?;
             terms.source = Some(Box::new(super::WriteSourcePlan::new(origins, options, access, &startup, action_filter)?));

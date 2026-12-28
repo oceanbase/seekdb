@@ -654,7 +654,9 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     }
     checks.enforce(&bound)?;
     if matches!(purpose, SelectPurpose::Execute(_) | SelectPurpose::Explain(_)) {
-        blocks::fold_sources(&mut bound);
+        if !optimizer::logical_plan::single_scope(&bound) {
+            blocks::fold_sources(&mut bound);
+        }
         if let [source] = &mut bound.relations[..] {
             if let Some(derived) = inline::expand(resolver, settings, source) {
                 *source = derived;
@@ -903,9 +905,13 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     }));
     let records = record_references(&bound);
     rewrite::normalize(&mut bound);
-    let blocks::Prepared { retained, discarded } = blocks::rewrite(
-        QueryCatalog(resolver), &mut bound, collapse.from, collapse.join, has_write_target,
-    )?;
+    let blocks::Prepared { retained, discarded } = if optimizer::logical_plan::single_scope(&bound) {
+        blocks::Prepared::default()
+    } else {
+        blocks::prepare_scopes(
+            QueryCatalog(resolver), &mut bound, collapse.from, collapse.join, has_write_target,
+        )?
+    };
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
     let reject = blocks::rejects_all(&bound).then(plan_builder::false_gate);
