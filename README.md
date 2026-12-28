@@ -66,7 +66,7 @@ MySQL-compatible · Embedded or Server · Hybrid Vector + Full-text Search · CO
 
 ## Product Introduction
 
-[Watch the seekdb product introduction](https://obcommunityprod.oss-cn-shanghai.aliyuncs.com/prod/oblearning/2026-12/product-intro/Seekdb%20EN.mov)
+https://github.com/user-attachments/assets/aa568c82-beb9-4433-aa7b-885677db02dd
 
 ## ⚡ Performance at a Glance
 
