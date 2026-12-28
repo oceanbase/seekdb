@@ -96,6 +96,16 @@ impl JoinScope {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum SetBranchExecution {
+    #[default]
+    Read,
+    /// Retain the typed input to a binary operator without scanning it.
+    Empty,
+    /// Remove the input and simplify the parent operation.
+    Pruned,
+}
+
 pub enum LogicalOperator<'sql> {
     OneRow,
     Recursive {
@@ -129,7 +139,7 @@ pub enum LogicalOperator<'sql> {
         relation: RelationIndex,
         table: RelationRef<'sql>,
     },
-    Set { values: bool, branches: Vec<(Self, query::SetBranchExecution)>, operator: sql_types::query::SetOperator },
+    Set { values: bool, branches: Vec<(Self, SetBranchExecution)>, operator: sql_types::query::SetOperator },
     Values {
         cells: Vec<Expr>,
     },

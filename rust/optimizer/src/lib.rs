@@ -23,7 +23,7 @@ pub use logical_optimizer::Optimizer;
 pub use logical_plan::{
     fixed_exists, key_output,
     LogicalPlan, prune_scalar_outputs, JoinScope, LogicalOperator, RecursiveAnchor, RowLimit,
-    RowProbe, ScalarProbe, SubqueryTest, Unsupported, WorkTable,
+    RowProbe, ScalarProbe, SetBranchExecution, SubqueryTest, Unsupported, WorkTable,
 };
 pub use physical_planner::{scan::access, Statistics};
 

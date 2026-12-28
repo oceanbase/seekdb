@@ -3512,7 +3512,7 @@ fn build_source<'sql, C: PlanCatalog>(
                     || spec.hash_record && c.sql_type.is_composite()
                     || !matches!(operator, SetOperator::Union | SetOperator::UnionAll)
                         && c.sql_type.builtin() == Some(sql_types::Oid::NAME));
-            use query::SetBranchExecution::{Read, Empty, Pruned};
+            use optimizer::SetBranchExecution::{Read, Empty, Pruned};
             let live = branches.iter().filter(|(_, state)| *state != Pruned).count();
             if operator == SetOperator::Union && hashable {
                 spec.hash_distinct = spec.order.is_empty() || live == 1;

@@ -205,19 +205,6 @@ impl TraversalSpec {
 pub struct SetBranch<'sql> {
     pub query: Query<'sql>,
     pub pull_up: bool,
-    /// Planning decision, never part of a stored query.
-    #[serde(skip)]
-    pub execution: SetBranchExecution,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub enum SetBranchExecution {
-    #[default]
-    Read,
-    /// Retain the typed input to a binary operator without scanning it.
-    Empty,
-    /// Remove the input and simplify the parent operation.
-    Pruned,
 }
 
 pub enum SampleClause {

@@ -19,7 +19,8 @@ use physical_plan::{
     HeapFetch, IndexSearch, Inner, Operator as Node, PrimaryKeySelection, PrimaryScan,
     ScanAccess, SortKey, TupleSearch,
 };
-use query::{ColumnIdentity, ColumnRef, Expr, SetBranchExecution};
+use optimizer::SetBranchExecution;
+use query::{ColumnIdentity, ColumnRef, Expr};
 use physical_expr::InputSlot;
 use sql_types::query::SetOperator;
 use std::sync::Arc;

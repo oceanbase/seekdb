@@ -136,7 +136,7 @@ pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<Logical
             SetInput::Compound(branches) => LogicalOperator::Set {
                 values: query.options.values_list,
                 operator: set.operator,
-                branches: branches.into_iter().map(|b| build_block(b.query, lateral).map(|p| (p, b.execution))).collect::<Result<_, _>>()?,
+                branches: branches.into_iter().map(|b| build_block(b.query, lateral).map(|p| (p, SetBranchExecution::Read))).collect::<Result<_, _>>()?,
             },
             SetInput::Recursive(terms, traversal) => {
                 let [anchor, mut step] = *terms;

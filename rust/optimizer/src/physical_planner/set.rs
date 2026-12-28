@@ -15,7 +15,8 @@
 //! INTERSECT can build on either input, including for bag intersection.
 //! Only the children move. The parent keeps the original names and types.
 use crate::{LogicalOperator, Statistics};
-use query::{ColumnRef, Expr, SetBranchExecution};
+use crate::SetBranchExecution;
+use query::{ColumnRef, Expr};
 use sql_types::query::SetOperator;
 
 // For a plain column, ANALYZE gives a group estimate directly. Do not

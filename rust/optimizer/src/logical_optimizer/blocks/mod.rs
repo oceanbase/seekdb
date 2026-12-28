@@ -21,12 +21,10 @@ use super::fields;
 mod pull_up;
 mod prune;
 mod self_join;
-mod set_inputs;
 
-use query::{ColumnRef, Expr, Query, RelationRef};
+use query::{Expr, Query, RelationRef};
 use sql_types::Oid;
 
-use super::constant_value;
 pub use full::UnsupportedFullJoin;
 
 /// Facts read from the same statement snapshot as binding.
@@ -63,7 +61,6 @@ pub fn prepare_scopes<'sql, C: Catalog>(
     crate::logical_plan::visit_scoped_expressions(query, 0, |expr, _| fields::project(expr));
     pull_up::rewrite(query);
     debug_assert!(query.has_valid_conditions());
-    set_inputs::plan(query);
     let mut discarded = Vec::new();
     let retained = crate::prune_scalar_outputs(query, &mut discarded);
     crate::logical_plan::collapse_from(query, from_limit);

@@ -19,7 +19,8 @@ use physical_plan::{
     IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
 };
-use query::{ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate, SetBranchExecution};
+use optimizer::SetBranchExecution;
+use query::{ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate};
 use physical_expr::InputSlot;
 use sql_types::{query::SetOperator, ColumnDesc, RowLayout};
 

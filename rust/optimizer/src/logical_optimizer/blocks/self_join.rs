@@ -357,9 +357,7 @@ pub(super) fn merge<'s, C: Catalog>(
         q.set.as_deref_mut().map(|set| &mut set.input)
     {
         for branch in branches {
-            if branch.execution == query::SetBranchExecution::Read {
-                merge(r, &mut branch.query, discarded)?;
-            }
+            merge(r, &mut branch.query, discarded)?;
         }
         return Ok(());
     }

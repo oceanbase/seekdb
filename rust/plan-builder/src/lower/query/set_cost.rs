@@ -14,7 +14,8 @@
 
 //! Estimate the cost of eliminating duplicates after pruning UNION arms.
 use super::{LogicalOperator, PlanCatalog};
-use query::{ColumnRef, Expr, SetBranchExecution};
+use optimizer::SetBranchExecution;
+use query::{ColumnRef, Expr};
 use sql_types::query::SetOperator;
 
 fn projected_groups<C: PlanCatalog>(

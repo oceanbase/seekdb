@@ -26,6 +26,7 @@ mod inline;
 pub use inline::FunctionSource;
 mod scalar_projection;
 mod scalar_source;
+mod set_inputs;
 mod startup;
 mod values_array;
 mod view;
@@ -94,6 +95,7 @@ impl Optimizer {
             fields::project_inputs(node);
             // A parent restriction may fix a DISTINCT ON key in its child.
             view::push_filters(node, catalog)?;
+            set_inputs::push_filters(node);
             derived::push_filters(node);
             distinct::simplify(node);
             Ok::<_, C::Error>(())
@@ -101,6 +103,7 @@ impl Optimizer {
         eliminate::left_join(plan, catalog)?;
         let mut count_star = None;
         plan.root.walk(Traversal::BottomUp, &mut |node| {
+            set_inputs::prune(node);
             distinct::fold_limit(node);
             aggregate::prune_source(node, &mut plan.discarded);
             distinct::consumer_order(node);

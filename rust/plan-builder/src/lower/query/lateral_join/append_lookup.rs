@@ -58,7 +58,7 @@ fn branch<'a, 's>(mut n: &'a LogicalOperator<'s>) -> Option<(&'a query::Relation
                 branches,
                 values: false,
             } => {
-                let (LogicalOperator::Project { input, columns, .. }, query::SetBranchExecution::Read) =
+                let (LogicalOperator::Project { input, columns, .. }, optimizer::SetBranchExecution::Read) =
                     branches.first()?
                 else {
                     return None;

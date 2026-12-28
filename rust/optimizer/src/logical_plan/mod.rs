@@ -19,7 +19,7 @@ mod source;
 use source::source;
 pub(crate) use source::visit_scoped_expressions;
 pub(crate) mod join;
-pub use nodes::{JoinScope, LogicalOperator, RecursiveAnchor, RowLimit, RowProbe, ScalarProbe,
+pub use nodes::{JoinScope, LogicalOperator, RecursiveAnchor, RowLimit, RowProbe, ScalarProbe, SetBranchExecution,
     SubqueryTest, Unsupported, WorkTable};
 pub(crate) mod cte;
 pub use cte::prune_scalar_outputs;
