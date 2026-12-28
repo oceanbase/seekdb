@@ -63,18 +63,7 @@ BEGIN;
 INSERT INTO posting VALUES (4,'temporary');
 --switch default
 COMMIT;
---let $polls = 1000
---let $blocked = f
-while ($blocked != t) {
-  --let $blocked = `SELECT pg_catalog.pg_isolation_test_session_is_blocked($waiter_pid,'{$observer_pid}')`
-  if ($blocked != t) {
-    --dec $polls
-    if ($polls == 0) {
-      --die expected the index builder to wait for the concurrent writer
-    }
-    --sleep 0.005
-  }
-}
+--source include/wait_for_index_writer.inc
 --switch observer
 UPDATE posting SET v='Alpha' WHERE id=4;
 COMMIT;
@@ -121,18 +110,7 @@ BEGIN;
 INSERT INTO crossing VALUES (3,30);
 --switch default
 COMMIT;
---let $polls = 1000
---let $blocked = f
-while ($blocked != t) {
-  --let $blocked = `SELECT pg_catalog.pg_isolation_test_session_is_blocked($waiter_pid,'{$observer_pid}')`
-  if ($blocked != t) {
-    --dec $polls
-    if ($polls == 0) {
-      --die unique validation missed an outstanding writer
-    }
-    --sleep 0.005
-  }
-}
+--source include/wait_for_index_writer.inc
 SET lock_timeout='1500ms';
 INSERT INTO crossing VALUES (4,40);
 --switch observer
@@ -145,12 +123,13 @@ COMMIT;
 SELECT id,k FROM crossing WHERE k IN (13,40) ORDER BY id;
 -- A writer admitted after registration can commit after a non-unique
 -- index becomes visible. Its private entries must follow the base row.
+DROP INDEX crossing_k, crossing_both;
 BEGIN;
 UPDATE crossing SET k=14 WHERE id=1;
 --switch waiter
 SET lock_timeout='2500ms';
 --send
-CREATE INDEX CONCURRENTLY crossing_late ON crossing(id,k);
+CREATE INDEX CONCURRENTLY crossing_late ON crossing(k);
 --source include/wait_for_ddl_lock.inc
 --switch observer
 BEGIN;
@@ -164,11 +143,12 @@ COMMIT;
 --switch waiter
 --reap
 --switch default
-SELECT id,k FROM crossing WHERE id>=3 ORDER BY id,k;
+EXPLAIN (COSTS OFF) SELECT id,k FROM crossing WHERE k>=30 ORDER BY k;
+SELECT id,k FROM crossing WHERE k>=30 ORDER BY k;
 --switch observer
 COMMIT;
 --switch default
-SELECT id,k FROM crossing WHERE id>=3 ORDER BY id,k;
+SELECT id,k FROM crossing WHERE k>=30 ORDER BY k;
 -- A real change to the same base row still invalidates a stale write.
 BEGIN ISOLATION LEVEL REPEATABLE READ;
 SELECT k FROM crossing WHERE id=5;
@@ -196,6 +176,7 @@ INSERT INTO crossing VALUES (6,31);
 ROLLBACK TO undo;
 --switch default
 COMMIT;
+--source include/wait_for_index_writer.inc
 --switch observer
 COMMIT;
 --switch waiter
@@ -204,6 +185,33 @@ COMMIT;
 --error 23505
 INSERT INTO crossing VALUES (6,31);
 SELECT id,k FROM crossing WHERE k IN (31,40) ORDER BY k;
+SELECT id,k FROM crossing WHERE k=99;
+-- The builder owns failures from an unvalidated expression. The base
+-- transaction remains usable, including the row that cannot be indexed.
+BEGIN;
+UPDATE crossing SET k=16 WHERE id=1;
+--switch waiter
+--send
+CREATE INDEX CONCURRENTLY crossing_expr ON crossing ((1/(k-77)));
+--source include/wait_for_ddl_lock.inc
+--switch observer
+BEGIN;
+INSERT INTO crossing VALUES (6,76);
+--switch default
+COMMIT;
+--source include/wait_for_index_writer.inc
+--switch observer
+UPDATE crossing SET k=77 WHERE id=6;
+COMMIT;
+--switch waiter
+--error 22012
+--reap
+--switch default
+SELECT k FROM crossing WHERE id=6;
+UPDATE crossing SET k=78 WHERE id=6;
+REINDEX INDEX crossing_expr;
+--error 22012
+UPDATE crossing SET k=77 WHERE id=6;
 DROP TABLE crossing;
 --disconnect observer
 --disconnect waiter
