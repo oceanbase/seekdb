@@ -78,6 +78,41 @@ pub(super) fn series_size(argument: &Expr) -> Option<u64> {
     u64::try_from(size).ok()
 }
 
+/// Replay an independent series for each sorted row. A nested loop drains
+/// one probe before advancing the outer input, so discarding the series
+/// column preserves the full outer order, including duplicate keys.
+pub(super) fn expand_sorted<T, I>(
+    outer: Operator<T, I>,
+    width: usize,
+    series: Box<PhysicalPlan<T, I>>,
+) -> Operator<T, I> {
+    if let Operator::Distinct { input, input_layout, keys } = outer {
+        return Operator::Distinct {
+            input: Box::new(expand_sorted(*input, width, series)),
+            input_layout,
+            keys,
+        };
+    }
+    let join = Operator::Join {
+        outer: Box::new(outer),
+        inner: Inner::Query(series),
+        method: JoinMethod::NestedLoop { probe: None },
+        condition: JoinCondition {
+            reuse: InnerReuse::Rescan,
+            on_probes: Vec::new(),
+            predicates: Default::default(),
+            output: JoinOutput::Matches,
+            left_nulls: None,
+            lateral: false,
+            parent_width: 0,
+        },
+    };
+    Operator::Projection {
+        input: Box::new(join),
+        expressions: Projection::Prefix(width),
+    }
+}
+
 pub(super) fn local_filter(p: &Predicate) -> Option<usize> {
     let Predicate::Compare { left, right, .. } = p else {
         return None;

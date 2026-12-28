@@ -1,0 +1,33 @@
+--disable_query_log
+BEGIN;
+SET LOCAL enable_hashagg = off;
+SET LOCAL enable_incremental_sort = off;
+SET LOCAL max_parallel_workers_per_gather = 0;
+CREATE TABLE series_keys(label name, k integer);
+INSERT INTO series_keys VALUES ('x',2),('z',1),('x',1),('x',1),(NULL,2),('a',NULL);
+
+-- Sort six input rows, then expand each row three times. DISTINCT consumes
+-- the ordered stream including duplicates from different input rows.
+--replace_regex /Memory: [0-9]+kB/Memory: NkB/
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF) SELECT DISTINCT s.k, label FROM series_keys t, LATERAL (SELECT t.k FROM generate_series(1,3)) s;
+SELECT DISTINCT s.k, label FROM series_keys t, LATERAL (SELECT t.k FROM generate_series(1,3)) s ORDER BY 1,2;
+EXPLAIN (COSTS OFF) SELECT s.k, label FROM series_keys t, LATERAL (SELECT t.k FROM generate_series(1,2)) s ORDER BY 1 DESC NULLS LAST,2 NULLS FIRST;
+SELECT s.k, label FROM series_keys t, LATERAL (SELECT t.k FROM generate_series(1,2)) s ORDER BY 1 DESC NULLS LAST,2 NULLS FIRST;
+
+-- Compute immutable keys once, including the implicit name-to-text cast.
+EXPLAIN (COSTS OFF) SELECT DISTINCT s.k, md5(label) FROM series_keys t, LATERAL (SELECT t.k FROM generate_series(1,3)) s;
+SELECT DISTINCT s.k, md5(label) FROM series_keys t, LATERAL (SELECT t.k FROM generate_series(1,3)) s ORDER BY 1,2;
+EXPLAIN (COSTS OFF) SELECT s.k, md5(label) FROM series_keys t, LATERAL (SELECT t.k FROM generate_series(1,3)) s ORDER BY 1,2;
+SELECT s.k, md5(label) FROM series_keys t, LATERAL (SELECT t.k FROM generate_series(1,2)) s ORDER BY 1,2;
+
+-- A volatile key has a separate value on every match.
+CREATE SEQUENCE series_calls;
+SELECT DISTINCT s.k, nextval('series_calls') AS n FROM series_keys t, LATERAL (SELECT t.k FROM generate_series(1,2)) s ORDER BY 2;
+EXPLAIN (COSTS OFF) SELECT s.k, label || random()::text FROM series_keys t, LATERAL (SELECT t.k FROM generate_series(1,3)) s ORDER BY 1,2;
+
+-- An empty probe must suppress evaluation. An inner column cannot be
+-- discarded, and a failed outer join must still null-extend its output.
+SELECT s.k, 1/(t.k-t.k) FROM series_keys t, LATERAL (SELECT t.k FROM generate_series(2,1)) s ORDER BY 1,2;
+SELECT s.k, s.i FROM series_keys t, LATERAL (SELECT t.k, i FROM generate_series(1,2) i) s ORDER BY 1,2;
+SELECT DISTINCT s.k, label FROM series_keys t LEFT JOIN LATERAL (SELECT t.k FROM generate_series(1,3)) s ON false ORDER BY 1,2;
+ROLLBACK;

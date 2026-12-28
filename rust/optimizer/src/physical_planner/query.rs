@@ -16,6 +16,7 @@
 
 use super::shape;
 mod product;
+mod series_order;
 mod dimensions;
 pub use dimensions::order_scan_filters;
 use dimensions::LoopQuals;
@@ -3274,6 +3275,8 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
             } else { None };
             let direct = values_join::Direct::candidate(catalog, &node, &spec.filter)?;
             let target = take_lock(&mut node);
+            let ordered_series = target.is_none() && parents.is_empty() && methods.nested_loop
+                && series_order::eligible(&node, &spec);
             let local_widths = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty() {
                 lateral_join::independent::widths(catalog, &node)
             } else { None };
@@ -3690,6 +3693,9 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
                 lateral_join::group_forward(&mut plan.plan.root, &slots, catalog.join_methods().hash);
             }
             memoize::reject_missing(&mut plan.plan.root, &slots, catalog.memoize_enabled());
+            if ordered_series {
+                series_order::apply(&mut plan.plan.root, &slots);
+            }
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
