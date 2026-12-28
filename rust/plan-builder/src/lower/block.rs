@@ -85,7 +85,10 @@ impl<'sql> Block<'sql> {
         {
             bind_ranges(order, input, columns)?;
         }
-        let mut aggregate = Default::default();
+        let mut aggregate = optimizer::physical_planner::aggregate::AggregateStrategy::default();
+        if let LogicalOperator::Window{strategy,..}=&mut node{
+            aggregate.windows=strategy.take().ok_or(Unsupported)?;
+        }
         let (input, projection, final_outputs, group_keys, group_sets, having) = match node {
             LogicalOperator::Aggregate {
                 strategy,
@@ -106,6 +109,7 @@ impl<'sql> Block<'sql> {
                 ..
             }
             | LogicalOperator::Window {
+                strategy:_,
                 input,
                 columns,
                 final_outputs,

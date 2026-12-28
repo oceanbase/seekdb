@@ -77,6 +77,7 @@ pub(super) struct ProjectionSpec<'sql> {
     /// Positions in the grouping prefix supplied in order by the input.
     pub input_order: Vec<usize>,
     pub window_presorted: bool,
+    pub windows:optimizer::physical_planner::window::WindowStrategy,
     pub target_observer: Option<super::TargetObserver>,
     pub presort_aggregates: bool,
     pub lock: Option<(Vec<LockInput>, physical_plan::LockPolicy)>,
@@ -311,25 +312,12 @@ fn sum_expression(
 
 /// Calls with matching partition and order keys can share a sorted stream.
 struct WindowGroup<'a> {
+    redundant:usize,
     frame: Option<&'a query::Window>,
     partition: &'a [Expr],
     order: &'a [SortKey],
     rows: Vec<(physical_expr::InputSlot, &'a query::Window)>,
     aggregates: Vec<(physical_expr::InputSlot, &'a query::Window)>,
-}
-
-// Equality with a partition key makes this ordering term constant for
-// the sort, but not dispensable as an input to a RANGE offset comparison.
-fn partition_constant(key:&Expr, partition:&[Expr], filters:&[Predicate]) -> bool {
-    if !matches!(key,Expr::Column(_)) { return false; }
-    if partition.contains(key) { return true; }
-    filters.iter().any(|test| {
-        let Predicate::Compare {left,right,operator,..}=test else {return false};
-        optimizer::access::key_comparison(*operator) == Some(query::Comparison::Eq)
-            && [left,right].iter().all(|e| matches!(e,Expr::Column(_))
-                && e.sql_type().is_some_and(|t|t.is_signed_integer()))
-            && ((left==key && partition.contains(right)) || (right==key && partition.contains(left)))
-    })
 }
 
 // First occurrence wins. Preserve projection order among equal keys and
@@ -364,41 +352,6 @@ fn matching_order(available: &[PhysicalSortKey], requested: &[PhysicalSortKey]) 
     ).count()
 }
 
-// Window specifications with a common prefix must see the same peer order.
-// Plan the most specific first, giving the final ORDER BY keys the lowest
-// reference numbers so they are sorted last.
-fn order_windows<'a>(windows: &mut [WindowGroup<'a>], spec: &'a ProjectionSpec<'_>) {
-    if windows.len() < 2 { return; }
-    let mut refs = Vec::<&Expr>::new();
-    for key in &spec.order {
-        let expr = match &key.expression {
-            Expr::OutputRef { index, .. } => {
-                let Some(item) = spec.projection.get(index.0) else { continue };
-                &item.expression
-            }
-            expr => expr,
-        };
-        if !refs.contains(&expr) { refs.push(expr); }
-    }
-    for group in windows.iter() {
-        for expr in group.partition.iter().chain(group.order.iter().map(|key| &key.expression)) {
-            if !refs.contains(&expr) { refs.push(expr); }
-        }
-    }
-    windows.sort_by_cached_key(|group| {
-        let mut keys = Vec::new();
-        let partition = group.partition.iter().map(|expr| (expr, false, false));
-        let order = group.order.iter().map(|key| (&key.expression, key.descending, key.nulls_first));
-        for (expr, descending, nulls_first) in partition.chain(order) {
-            let id = refs.iter().position(|item| *item == expr).expect("registered window key");
-            if !keys.iter().any(|&(index, _, _)| index == id) {
-                keys.push((id, descending, nulls_first));
-            }
-        }
-        std::cmp::Reverse(keys)
-    });
-}
-
 pub(super) fn project_query<'sql, T, I>(
     query: ProjectionSpec<'sql>,
     bindings: PhysicalExprBuilder<'_>,
@@ -428,7 +381,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
     let mut ordering = None;
     let mut aggregates = Vec::new();
     let mut sources = query.target_observer.as_ref().map(|_| Vec::new());
-    let mut windows = Vec::<WindowGroup>::new();
+    let mut calls = Vec::new();
     let mut group_keys = Vec::new();
     for key in &query.group_keys {
         // AggregateExpr::GroupKey forwards this value to the result. A key
@@ -535,30 +488,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
         let mut condition = None;
         let (expression,column) = match target {
             Expr::Window(expression) => {
-                use sql_types::postgres::builtins::procedure as proc;
-                let positional = matches!(expression.function.oid,
-                    proc::ROW_NUMBER | proc::RANK | proc::DENSE_RANK | proc::PERCENT_RANK |
-                    proc::CUME_DIST | proc::NTILE | proc::LAG | proc::LAG_OFFSET | proc::LAG_DEFAULT |
-                    proc::LEAD | proc::LEAD_OFFSET | proc::LEAD_DEFAULT);
-                let frame = (expression.frame_written && !positional).then_some(expression.as_ref());
-                let spec = &expression.specification;
-                let slot = physical_expr::InputSlot(slots.len());
-                let index = windows.iter().position(|group|
-                    group.partition == spec.partition && group.order == spec.order
-                    && group.frame.map(|w| (w.frame, &w.frame_offsets)) == frame.map(|w| (w.frame, &w.frame_offsets)))
-                    .unwrap_or_else(|| {
-                        windows.push(WindowGroup {
-                            frame,
-                            partition: &spec.partition, order: &spec.order, rows: Vec::new(), aggregates: Vec::new(),
-                        });
-                        windows.len() - 1
-                    });
-                let group = &mut windows[index];
-                if positional || matches!(expression.function.oid, proc::FIRST_VALUE | proc::LAST_VALUE | proc::NTH_VALUE) {
-                    group.rows.push((slot, expression));
-                } else {
-                    group.aggregates.push((slot, expression));
-                }
+                calls.push((physical_expr::InputSlot(slots.len()),expression.as_ref()));
                 // The window operator fills this output slot after sorting.
                 slots.push(physical_expr::PhysicalExpr::constant(
                     values::ScalarValue::NULL,
@@ -976,7 +906,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
         }
         slot_expressions.push(expression);
     }
-    if !aggregates.is_empty() && (aggregates.len() != target_count || !windows.is_empty()) {
+    if !aggregates.is_empty() && (aggregates.len() != target_count || !calls.is_empty()) {
         return Err(PlanBuildError::Unsupported);
     }
     if aggregates.is_empty() && !group_keys.is_empty() && query.group_sets.is_empty() {
@@ -1023,7 +953,22 @@ pub(super) fn project_with_probes<'sql, T, I>(
         }
         ordering = Some(keys);
     }
-    order_windows(&mut windows, &query);
+    let mut windows=Vec::with_capacity(query.windows.groups.len());
+    let mut consumed=0;
+    for group in &query.windows.groups {
+        let bind=|indices:&[usize]|indices.iter().map(|&ordinal|calls.get(ordinal).copied().ok_or(PlanBuildError::Unsupported))
+            .collect::<Result<Vec<_>,_>>();
+        let rows=bind(&group.rows)?;
+        let aggregates=bind(&group.aggregates)?;
+        let (_,first)=rows.first().or(aggregates.first()).copied().ok_or(PlanBuildError::Unsupported)?;
+        consumed+=rows.len()+aggregates.len();
+        windows.push(WindowGroup{
+            rows,aggregates,redundant:group.redundant,
+            frame:group.framed.then_some(first),
+            partition:&first.specification.partition,order:&first.specification.order,
+        });
+    }
+    if consumed!=calls.len(){return Err(PlanBuildError::Unsupported)}
     let window_sources = query.target_observer.as_ref().map(|observe| {
         let slots = windows.iter().flat_map(|group| group.rows.iter().chain(&group.aggregates))
             .map(|(slot, window)| (*slot, window.function.oid, window.reference.clone())).collect::<Vec<_>>();
@@ -1075,9 +1020,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             keys.push(compile_key(&order.expression, order.descending, order.nulls_first)?);
         }
         let peers = keys[partition.len()..].to_vec();
-        let redundant = group.order.iter().rev().take_while(|key|
-            partition_constant(&key.expression,group.partition,&query.filter)).count();
-        keys.truncate(keys.len()-redundant);
+        keys.truncate(keys.len().checked_sub(group.redundant).ok_or(PlanBuildError::Unsupported)?);
         let mut rows = Vec::with_capacity(group.rows.len());
         for ((slot, window), (deferred_value, default)) in group.rows.into_iter().zip(deferred) {
             use physical_plan::{WindowInput, WindowValue};

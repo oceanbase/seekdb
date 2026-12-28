@@ -1925,6 +1925,7 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
             input_order: block.input_order, order: block.order, distinct: block.distinct.is_some(), hash_distinct: block.distinct.as_ref().is_some_and(|strategy| strategy.hash),
             requested_order: block.requested_order, distinct_on: block.distinct_on,
             projection: block.projection, final_outputs: block.final_outputs,
+            windows:block.aggregate.windows,
             group_sets: block.group_sets, group_keys: block.group_keys, having: block.having,
             ..Default::default()
         };

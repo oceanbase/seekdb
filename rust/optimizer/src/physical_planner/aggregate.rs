@@ -20,6 +20,7 @@ use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, SortKey, TargetEnt
 
 #[derive(Default)]
 pub struct AggregateStrategy {
+    pub windows:super::window::WindowStrategy,
     pub method: AggregateMethod,
     pub dependent_keys: Vec<usize>,
     pub hash_record: bool,

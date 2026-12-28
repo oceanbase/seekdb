@@ -212,6 +212,7 @@ pub enum LogicalOperator<'sql> {
         columns: Vec<TargetEntry<'sql>>,
     },
     Window {
+        strategy:Option<crate::physical_planner::window::WindowStrategy>,
         final_outputs: Vec<usize>,
         input: Box<Self>,
         columns: Vec<TargetEntry<'sql>>,

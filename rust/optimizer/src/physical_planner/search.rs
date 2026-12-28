@@ -36,6 +36,7 @@ pub(crate) enum Step {
     Distinct(super::distinct::DistinctStrategy),
     Join(JoinStrategy,join::Probe),
     Aggregate(super::aggregate::AggregateStrategy),
+    Window(super::window::WindowStrategy),
     Set(Box<super::set::SetStrategy>),
 }
 
@@ -149,8 +150,12 @@ impl<C: Statistics> Search<'_, C> {
             }
         }
         if matches!(node, Aggregate { .. }) {
-            let strategy = super::aggregate::select(self.catalog, node, order)?;
+            let mut strategy = super::aggregate::select(self.catalog, node, order)?;
+            strategy.windows=super::window::select(node,order);
             selected = Some(Alternatives::rule(Step::Aggregate(strategy)));
+        }
+        if matches!(node,Window{..}) {
+            selected=Some(Alternatives::rule(Step::Window(super::window::select(node,order))));
         }
         if child.is_none() {
             let group = match &selected {
@@ -391,6 +396,7 @@ impl<C: Statistics> Search<'_, C> {
             (LogicalOperator::Join { strategy, .. }, Step::Join(method,probe)) => {
                 *strategy = Some(join::JoinPlan{method,probe})
             }
+            (LogicalOperator::Window{strategy,..},Step::Window(plan))=> *strategy=Some(plan),
             (LogicalOperator::Aggregate { strategy, .. }, Step::Aggregate(method)) => {
                 *strategy = Some(method)
             }

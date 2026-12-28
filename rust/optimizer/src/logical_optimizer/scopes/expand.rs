@@ -279,11 +279,9 @@ pub(super) fn build_block(mut query: Scope<'_>, lateral: bool) -> Result<Logical
             keys: query.group.map(|g| g.keys).unwrap_or_default(),
             columns,
         }
-    } else if columns
-        .iter()
-        .any(|c| matches!(c.expression, Expr::Window(_)))
+    } else if columns.iter().any(|c| c.expression.contains_window())
     {
-        LogicalOperator::Window { input, final_outputs: final_outputs(&columns, &query.order, distinct), columns }
+        LogicalOperator::Window { strategy:None,input, final_outputs: final_outputs(&columns, &query.order, distinct), columns }
     } else {
         // Ordinary DISTINCT compares every projected column. DISTINCT
         // ON compares an ordering prefix, so non-key sets can expand

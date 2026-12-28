@@ -127,8 +127,8 @@ pub(super) fn expand<C: Statistics>(
     });
     let target = vec![body.target];
     let final_outputs = crate::logical_plan::final_outputs(&target, &[], false);
-    let inner = if matches!(target[0].expression, Expr::Window(_)) {
-        Window { input, final_outputs, columns: target }
+    let inner = if target[0].expression.contains_window() {
+        Window { strategy:None,input, final_outputs, columns: target }
     } else {
         Project { join_scope: crate::JoinScope::Fixed, input, final_outputs, columns: target }
     };

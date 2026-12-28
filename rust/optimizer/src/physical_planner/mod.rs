@@ -30,6 +30,7 @@ pub enum OrderStrategy {
 }
 
 pub mod aggregate;
+pub mod window;
 pub mod distinct;
 pub mod cost;
 pub mod join;
