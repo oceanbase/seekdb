@@ -1,0 +1,26 @@
+tests/pgtest/cases/basic/r/time_and_clocks.result
+  s_c84c60aede5aa0::t_d5df2bd040e9a6 108-109
+rust/sql-types/src/postgres/time.rs
+  s_c84c60aede5aa0::t_d5df2bd040e9a6 199
+tests/pgtest/cases/basic/t/time_and_clocks.test
+  s_c84c60aede5aa0::t_d5df2bd040e9a6 120-136
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "f9b50947892c5a30f087d4ceebb77713107bc7f6",
+  "prompts": {},
+  "sessions": {
+    "s_c84c60aede5aa0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27458-f994-7d51-8ccd-7fb54b48ad6e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  },
+  "trace_turns": {
+    "t_d5df2bd040e9a6": 48
+  }
+}
