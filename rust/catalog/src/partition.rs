@@ -19,6 +19,8 @@ mod array_hash;
 mod attributes;
 mod conflict;
 mod tree;
+mod scan;
+pub use scan::{ScanBranch, ScanBound};
 mod join;
 pub use join::JoinRestriction;
 pub(crate) use tree::Dispatch;

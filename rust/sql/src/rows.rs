@@ -24,6 +24,7 @@ use std::cell::RefCell;
 use sql_types::postgres::acl::Privileges;
 
 mod exclusion;
+mod partition;
 mod scan;
 mod single_copy;
 pub(crate) use scan::CursorIo;
@@ -839,13 +840,13 @@ impl ReadCatalog for &Access<'_> {
         // Description needs the root's columns and permissions, never a leaf binding.
         // Each execution opens its own selection in the current catalog snapshot.
         let only = only || (source.is_partitioned() && matches!(parameters, ScanParameters::Describe));
-        let equal = match parameters {
+        let branches = match parameters {
             ScanParameters::Execute(values) if source.is_partitioned() && !only && self.partition_pruning_enabled() => {
-                partition_equalities(filters, values)
+                partition::branches(filters, values)
             }
             _ => Vec::new(),
         };
-        let table = source.open(resolver, only, &equal, virtuals)?;
+        let table = source.open(resolver, only, &branches, virtuals)?;
         let table = resolver.with_search_path(self.path).secure_rows(table, actor)?;
         if table.has_descendants() {
             // An ordinary child can be altered independently of the parent.
@@ -1636,18 +1637,7 @@ pub(crate) fn partition_equalities<'a>(
         } = predicate else { continue; };
         if optimizer::access::key_comparison(*operator) != Some(sql_types::postgres::Comparison::Eq) { continue; }
         let (key, constant) = if left.depends_on_row() { (left, right) } else { (right, left) };
-        let text = key.sql_type().is_some_and(|t| t.oid() == Oid::TEXT)
-            && constant.sql_type().is_some_and(|t| matches!(t.oid(), Oid::TEXT | Oid::VARCHAR));
-        if !key.depends_on_row() || (!text && key.sql_type() != constant.sql_type()) {
-            continue;
-        }
-        let datum = |value: &values::ScalarValue| catalog::partition::Datum::from_value(value).ok();
-        let value = match constant {
-            query::Expr::Parameter(query::BoundParameter::Prepare { index, .. }
-                | query::BoundParameter::Value { index, .. }) => parameters.get(*index).and_then(datum),
-            _ => crate::select::constant_value(constant).as_ref().and_then(datum),
-        };
-        if let Some(datum) = value {
+        if let Some(datum) = partition::datum(key, constant, parameters, sql_types::postgres::Comparison::Eq) {
             let key = catalog::partition::RestrictionKey {
                 expression: key,
                 collation: query::input_collation([left, right]),

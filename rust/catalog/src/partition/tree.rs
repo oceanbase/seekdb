@@ -30,6 +30,7 @@ enum Target {
 
 /// The comparison's collation can come from either operand. IS NULL and
 /// comparisons of noncollatable types have no collation requirement.
+#[derive(Clone, Copy)]
 pub struct RestrictionKey<'a> {
     pub expression: &'a query::Expr,
     pub collation: Option<Oid>,
@@ -218,7 +219,7 @@ impl Reader<'_> {
     /// or open a child descriptor before its parent bound has been checked.
     pub(crate) fn open_partition_scan(
         self, class: &Class, schema: VersionedColumns, only: bool,
-        equal: &[Equality<'_>], virtuals: query::VirtualColumns,
+        filters: &[ScanBranch<'_>], virtuals: query::VirtualColumns,
     ) -> Result<Relation> {
         let root = (!only).then(|| self.partition_children(class, &schema, false)).transpose()?;
         let codec = row_store::RowCodec::new(schema).map_err(|_| Error::InvalidCatalog)?;
@@ -226,17 +227,15 @@ impl Reader<'_> {
         let mut leaves = Vec::new();
         let mut pending = Vec::new();
         if let Some((map, children)) = root {
-            let range = map.scan_range(&codec, equal)?;
-            pending.extend(children.into_iter().take(range.end).skip(range.start).rev());
+            map.scan_children(&codec, children, &filters.iter().collect::<Vec<_>>(), &mut pending)?;
         }
-        while let Some(child) = pending.pop() {
+        while let Some((child, active)) = pending.pop() {
             if child.relkind == "p" {
                 if !seen.insert(child.oid) { return Err(Error::InvalidCatalog); }
                 let schema = self.column_schema(&child)?;
                 let (mut map, children) = self.partition_children(&child, &schema, false)?;
                 map.use_root_layout(&codec, &schema)?;
-                let range = map.scan_range(&codec, equal)?;
-                pending.extend(children.into_iter().take(range.end).skip(range.start).rev());
+                map.scan_children(&codec, children, &active, &mut pending)?;
             } else {
                 let ns = self.require::<Namespace>(child.relnamespace)?;
                 let leaf = self.cached_relation(&child, || self.open(&child))?

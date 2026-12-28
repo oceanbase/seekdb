@@ -193,7 +193,7 @@ impl ScanSource {
         self,
         resolver: Resolver<'_, '_>,
         only: bool,
-        equal: &[crate::partition::Equality<'_>],
+        filters: &[crate::partition::ScanBranch<'_>],
         virtuals: query::VirtualColumns,
     ) -> Result<Relation> {
         let reader = resolver.reader;
@@ -206,7 +206,7 @@ impl ScanSource {
                 let (class, schema, namespace) = *data;
                 if class.relkind == "p" {
                     return Ok(reader
-                        .open_partition_scan(&class, schema, only, equal, virtuals)?
+                        .open_partition_scan(&class, schema, only, filters, virtuals)?
                         .in_schema(&namespace));
                 }
                 reader
