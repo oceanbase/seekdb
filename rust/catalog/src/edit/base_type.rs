@@ -189,8 +189,11 @@ impl CatalogEdit<'_> {
         // LIKE copies the physical layout. The input and output routines
         // still determine the representation exposed to the executor.
         let io = w.read.base_storage(&next)?;
+        next.typcategory = "U".into();
         match layout {
-            crate::BaseLayout::Like { storage, collatable } => {
+            crate::BaseLayout::Like { storage, collatable, category } => {
+                if !category.is_ascii_graphic() { return Err(Error::UnsupportedConstraint); }
+                next.typcategory = char::from(category).to_string();
                 if io == Oid::BYTEA || !compatible_layout(io, storage) || (collatable && storage != Oid::TEXT) {
                     return Err(Error::UnsupportedConstraint);
                 }
@@ -210,7 +213,6 @@ impl CatalogEdit<'_> {
             }
         }
         next.typisdefined = 1;
-        next.typcategory = "U".into();
         w.change(Some(&old), Some(&next))?;
         let array = self.bound_type(old.typarray)?;
         w.change(Some(&array), Some(&next.array_row(array.typname.clone())))?;

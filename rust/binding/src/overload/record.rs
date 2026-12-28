@@ -205,6 +205,8 @@ pub(crate) fn bind_json_rows(
     use sql_types::postgres::routines::SessionFunction;
     let mut direct = false;
     let (values, keys): (&mut [Expr], bool) = match expr {
+        Expr::Call { function: Function::SqlJson(op), operands, .. } =>
+            (operands, matches!(op, sql_types::postgres::sql_json::SqlJson::Object { .. })),
         Expr::Call { function: Function::JsonArray { .. }, operands, .. } => (operands, false),
         Expr::Call { function, operands, .. } => match function.implementation() {
             Some(Implementation::Session(SessionFunction::ToJson(_))) => {

@@ -66,6 +66,12 @@ pub trait FunctionCatalog {
     fn range_subtype(&self, oid: Oid) -> Result<Option<Oid>, Self::Error> {
         Ok(oid.as_builtin().and_then(|ty| ty.sql_type().range_subtype()))
     }
+    fn multirange_type(&self, oid: Oid) -> Result<Option<Oid>, Self::Error> {
+        Ok(oid.range_family().filter(|f| f.range == oid).map(|f| f.multi))
+    }
+    fn multirange_owner(&self, oid: Oid) -> Result<Option<Oid>, Self::Error> {
+        Ok(oid.range_family().filter(|f| f.multi == oid).map(|f| f.range))
+    }
     fn named_array_element(&self, _array: Oid) -> Result<Option<Oid>, Self::Error> {
         Ok(None)
     }

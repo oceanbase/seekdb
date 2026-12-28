@@ -1,0 +1,420 @@
+jsonpath
+$
+jsonpath
+strict $
+jsonpath
+$
+jsonpath
+$."a"
+jsonpath
+$."a"."v"
+jsonpath
+$."a".*
+jsonpath
+$.*[*]
+jsonpath
+$."a"[*]
+jsonpath
+$."a"[*][*]
+jsonpath
+$[*]
+jsonpath
+$[0]
+jsonpath
+$[*][0]
+jsonpath
+$[*]."a"
+jsonpath
+$[*][0]."a"."b"
+jsonpath
+$."a".**."b"
+jsonpath
+$."a".**{2}."b"
+jsonpath
+$."a".**{2}."b"
+jsonpath
+$."a".**{2 to 5}."b"
+jsonpath
+$."a".**{0 to 5}."b"
+jsonpath
+$."a".**{5 to last}."b"
+jsonpath
+$."a".**{last}."b"
+jsonpath
+$."a".**{last to 5}."b"
+jsonpath
+($ + 1)
+jsonpath
+($ - 1)
+jsonpath
+($ - -1)
+jsonpath
+($."a" / -1)
+jsonpath
+(1 * 2 + 4 % -3 != false)
+jsonpath
+"\b\f\r\n\t\u000b\"'\\"
+jsonpath
+"PgSQL"
+jsonpath
+$."fooPgSQL\t\"bar"
+jsonpath
+"z"
+jsonpath
+$."g"?($."a" == 1)
+jsonpath
+$."g"?(@ == 1)
+jsonpath
+$."g"?(@."a" == 1)
+jsonpath
+$."g"?(@."a" == 1 || @."a" == 4)
+jsonpath
+$."g"?(@."a" == 1 && @."a" == 4)
+jsonpath
+$."g"?(@."a" == 1 || @."a" == 4 && @."b" == 7)
+jsonpath
+$."g"?(@."a" == 1 || !(@."a" == 4) && @."b" == 7)
+jsonpath
+$."g"?(@."a" == 1 || !(@."x" >= 123 || @."a" == 4) && @."b" == 7)
+jsonpath
+$."g"?(@."x" >= @[*]?(@."a" > "abc"))
+jsonpath
+$."g"?((@."x" >= 123 || @."a" == 4) is unknown)
+jsonpath
+$."g"?(exists (@."x"))
+jsonpath
+$."g"?(exists (@."x"?(@ == 14)))
+jsonpath
+$."g"?((@."x" >= 123 || @."a" == 4) && exists (@."x"?(@ == 14)))
+jsonpath
+$."g"?(+@."x" >= +(-(+@."a" + 2)))
+jsonpath
+$"a"
+jsonpath
+$"a"."b"
+jsonpath
+$"a"[*]
+jsonpath
+$."g"?(@."zip" == $"zip")
+jsonpath
+$."a"[1,2,3 to 16]
+jsonpath
+$."a"[$"a" + 1,$"b"[*] to -($[0] * 2)]
+jsonpath
+$."a"[$."a".size() - 3]
+jsonpath
+"last"
+jsonpath
+$."last"
+jsonpath
+$[last]
+jsonpath
+$[$[0]?(last > 0)]
+jsonpath
+null.type()
+jsonpath
+(1).type()
+jsonpath
+(1.2).type()
+jsonpath
+"aaa".type()
+jsonpath
+true.type()
+jsonpath
+$.double().floor().ceiling().abs()
+jsonpath
+$.keyvalue()."key"
+jsonpath
+$.datetime()
+jsonpath
+$.datetime("datetime template")
+jsonpath
+$.bigint().integer().number().decimal()
+jsonpath
+$.boolean()
+jsonpath
+$.date()
+jsonpath
+$.decimal(4,2)
+jsonpath
+$.string()
+jsonpath
+$.replace("hello","bye")
+jsonpath
+$.lower()
+jsonpath
+$.upper()
+jsonpath
+$.lower().upper().lower().replace("hello","bye")
+jsonpath
+$.ltrim()
+jsonpath
+$.ltrim("xyz")
+jsonpath
+$.rtrim()
+jsonpath
+$.rtrim("xyz")
+jsonpath
+$.btrim()
+jsonpath
+$.btrim("xyz")
+jsonpath
+$.initcap()
+jsonpath
+$.split_part("~@~",2)
+jsonpath
+$."lower"
+jsonpath
+$."upper"
+jsonpath
+$."initcap"
+jsonpath
+$."replace"
+jsonpath
+$."split_part"
+jsonpath
+$."ltrim"
+jsonpath
+$."rtrim"
+jsonpath
+$."btrim"
+jsonpath
+$.time()
+jsonpath
+$.time(6)
+jsonpath
+$.time_tz()
+jsonpath
+$.time_tz(4)
+jsonpath
+$.timestamp()
+jsonpath
+$.timestamp(2)
+jsonpath
+$.timestamp_tz()
+jsonpath
+$.timestamp_tz(0)
+jsonpath
+$?(@ starts with "abc")
+jsonpath
+$?(@ starts with $"var")
+jsonpath
+$?(@ like_regex "pattern")
+jsonpath
+$?(@ like_regex "pattern")
+jsonpath
+$?(@ like_regex "pattern" flag "i")
+jsonpath
+$?(@ like_regex "pattern" flag "is")
+jsonpath
+$?(@ like_regex "pattern" flag "ism")
+jsonpath
+$?(@ like_regex "pattern" flag "q")
+jsonpath
+$?(@ like_regex "pattern" flag "iq")
+jsonpath
+$?(@ like_regex "pattern" flag "ismxq")
+jsonpath
+($ < 1)
+jsonpath
+($ < 1 || $."a"."b" <= $"x")
+jsonpath
+$."a"."b"
+jsonpath
+$."a"."b"."c"."d"
+jsonpath
+($."a"."b" + -$."x"."y")."c"."d"
+jsonpath
+(-(+$."a"."b"))."c"."d"
+jsonpath
+(1 + ($."a"."b" + 2)."c"."d")
+jsonpath
+(1 + ($."a"."b" > 2)."c"."d")
+jsonpath
+$
+jsonpath
+$
+jsonpath
+(($ + 1)."a" + (2)."b"?(@ > 1 || exists (@."c")))
+jsonpath
+$?(@."a" < 1)
+jsonpath
+$?(@."a" < -1)
+jsonpath
+$?(@."a" < 1)
+jsonpath
+$?(@."a" < 0.1)
+jsonpath
+$?(@."a" < -0.1)
+jsonpath
+$?(@."a" < 0.1)
+jsonpath
+$?(@."a" < 0.1)
+jsonpath
+$?(@."a" < -0.1)
+jsonpath
+$?(@."a" < 0.1)
+jsonpath
+$?(@."a" < 10.1)
+jsonpath
+$?(@."a" < -10.1)
+jsonpath
+$?(@."a" < 10.1)
+jsonpath
+$?(@."a" < 10)
+jsonpath
+$?(@."a" < -10)
+jsonpath
+$?(@."a" < 10)
+jsonpath
+$?(@."a" < 1)
+jsonpath
+$?(@."a" < -1)
+jsonpath
+$?(@."a" < 1)
+jsonpath
+$?(@."a" < 1)
+jsonpath
+$?(@."a" < -1)
+jsonpath
+$?(@."a" < 1)
+jsonpath
+$?(@."a" < 101)
+jsonpath
+$?(@."a" < -101)
+jsonpath
+$?(@."a" < 101)
+jsonpath
+$?(@."a" < 0.1)
+jsonpath
+$?(@."a" < -0.1)
+jsonpath
+$?(@."a" < 0.1)
+jsonpath
+$?(@."a" < 0.01)
+jsonpath
+$?(@."a" < -0.01)
+jsonpath
+$?(@."a" < 0.01)
+jsonpath
+$?(@."a" < 0.01)
+jsonpath
+$?(@."a" < -0.01)
+jsonpath
+$?(@."a" < 0.01)
+jsonpath
+$?(@."a" < 1.01)
+jsonpath
+$?(@."a" < -1.01)
+jsonpath
+$?(@."a" < 1.01)
+jsonpath
+$?(@."a" < 10)
+jsonpath
+$?(@."a" < -10)
+jsonpath
+$?(@."a" < 10)
+jsonpath
+$?(@."a" < 1)
+jsonpath
+$?(@."a" < -1)
+jsonpath
+$?(@."a" < 1)
+jsonpath
+$?(@."a" < 1)
+jsonpath
+$?(@."a" < -1)
+jsonpath
+$?(@."a" < 1)
+jsonpath
+$?(@."a" < 101)
+jsonpath
+$?(@."a" < -101)
+jsonpath
+$?(@."a" < 101)
+jsonpath
+0
+jsonpath
+0.0
+jsonpath
+0.000
+jsonpath
+0.00
+jsonpath
+0.0
+jsonpath
+0
+jsonpath
+0.0010
+jsonpath
+0.00010
+jsonpath
+0.010
+jsonpath
+0.10
+jsonpath
+0.001
+jsonpath
+0.01
+jsonpath
+1
+jsonpath
+10
+jsonpath
+(1.2)."e"
+jsonpath
+(1.2)."e"
+jsonpath
+1000
+jsonpath
+1000
+jsonpath
+(1000)."e"
+jsonpath
+(1000)."e4"
+jsonpath
+1200
+jsonpath
+(1.2)."e3"
+jsonpath
+(1.2)."e3"
+jsonpath
+(1)."e"
+jsonpath
+(1)."e3"
+jsonpath
+(1)."e"
+jsonpath
+(1)."e3"
+jsonpath
+(1)?(2 > 3)
+jsonpath
+37
+jsonpath
+187
+jsonpath
+1071
+jsonpath
+1000000
+jsonpath
+123
+jsonpath
+518979583
+jsonpath
+187
+jsonpath
+37
+jsonpath
+1000.000005
+jsonpath
+1000
+jsonpath
+0.000005
+jsonpath
+10005
+jsonpath	ok	sql_error_code	message	detail	hint
+$ ? (@ like_regex "pattern" flag "smixq")	t	NULL	NULL	NULL	NULL
+$ ? (@ like_regex "pattern" flag "a")	f	42601	invalid input syntax for type jsonpath	Unrecognized flag character "a" in LIKE_REGEX predicate.	NULL
+@ + 1	f	42601	@ is not allowed in root expressions	NULL	NULL
+00	f	42601	trailing junk after numeric literal at or near "00" of jsonpath input	NULL	NULL
+1a	f	42601	trailing junk after numeric literal at or near "1a" of jsonpath input	NULL	NULL

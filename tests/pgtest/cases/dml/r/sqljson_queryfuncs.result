@@ -1,0 +1,472 @@
+json_exists
+NULL
+json_exists
+t
+json_exists
+t
+json_exists
+t
+json_exists
+t
+json_exists
+t
+json_exists
+f
+json_exists
+f
+json_exists
+f
+json_exists
+f
+json_exists
+f
+json_exists
+t
+json_exists
+f
+json_exists
+t
+json_exists
+f
+json_exists
+t
+json_exists
+f
+json_exists
+t
+json_exists
+f
+json_exists
+t
+json_exists
+f
+json_exists
+t
+json_exists
+t
+json_value
+NULL
+json_value
+NULL
+json_value
+NULL
+json_value
+t
+json_value
+t
+json_value
+123
+?column?
+357
+json_value
+123
+json_value
+\x313233
+json_value
+1.23
+json_value
+NULL
+json_value
+1.23
+json_value
+aaa
+json_value
+aaa
+json_value
+aaa  
+json_value
+NULL
+json_value
+aaa
+json_value
+"aaa"
+json_value
+"aaa"
+json_value
+"aaa"
+json_value
+"aaa"
+json_value
+"\"aaa\""
+json_value
+"\"aaa\""
+json_value
+NULL
+json_value
+111
+?column?
+357
+?column?
+2017-03-01
+json_value
+2
+json_value
+NULL
+is_null	jv
+f	1
+t	1
+f	1
+json_value
+NULL
+json_value
+NULL
+json_value
+NULL
+json_value
+error
+json_value
+NULL
+json_value
+2
+json_value
+NULL
+json_value
+2
+json_value
+NULL
+json_value
+2
+json_value
+0
+json_value
+5
+json_value
+1
+json_value
+NULL
+json_value
+NULL
+x	y
+0	-2
+1	2
+2	-1
+is_null	jv
+f	42
+t	NULL
+f	42
+is_null	jv
+f	42
+t	NULL
+f	42
+is_null	jv
+f	42
+t	NULL
+f	42
+is_null	jq
+f	"empty"
+t	NULL
+f	"empty"
+is_null	je
+f	t
+t	NULL
+f	t
+is_null	je
+f	f
+t	NULL
+f	f
+json_value
+(1,2)
+json_value
+(1,2)
+json_value
+(1,2)
+json_value
+2018-02-21 10:34:56+08
+json_value
+2018-02-21 10:34:56+08
+json_value
+2018-02-21 10:34:56
+json_value
+2018-02-21
+json_value
+12:34:56
+json_value
+12:34:56+10
+json_value
+2018-02-21 12:34:56
+json_value
+"2018-02-21T02:34:56+00:00"
+json_value
+"2018-02-21T02:34:56+00:00"
+json_value
+NULL
+unspec	without	with cond	with uncond	with
+null	null	null	[null]	[null]
+12.3	12.3	12.3	[12.3]	[12.3]
+true	true	true	[true]	[true]
+"aaa"	"aaa"	"aaa"	["aaa"]	["aaa"]
+[1, null, "2"]	[1, null, "2"]	[1, null, "2"]	[[1, null, "2"]]	[[1, null, "2"]]
+{"a": 1, "b": [2]}	{"a": 1, "b": [2]}	{"a": 1, "b": [2]}	[{"a": 1, "b": [2]}]	[{"a": 1, "b": [2]}]
+unspec	without	with cond	with uncond	with
+NULL	NULL	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	NULL
+null	null	null	[null]	[null]
+12.3	12.3	12.3	[12.3]	[12.3]
+true	true	true	[true]	[true]
+"aaa"	"aaa"	"aaa"	["aaa"]	["aaa"]
+[1, 2, 3]	[1, 2, 3]	[1, 2, 3]	[[1, 2, 3]]	[[1, 2, 3]]
+{"a": 1, "b": [2]}	{"a": 1, "b": [2]}	{"a": 1, "b": [2]}	[{"a": 1, "b": [2]}]	[{"a": 1, "b": [2]}]
+NULL	NULL	[1, "2", null, [3]]	[1, "2", null, [3]]	[1, "2", null, [3]]
+json_query
+"aaa"
+json_query
+"aaa"
+json_query
+"aaa"
+json_query
+aaa
+json_query
+aaa
+json_query
+\x616161
+json_query
+NULL
+json_query
+aaa
+json_query
+bb
+json_query
+bb
+json_query
+"1"
+json_query
+["1"]
+json_query
+["1"]
+json_query
+1
+json_query
+"1"
+json_query
+{1,2,3}
+json_query
+NULL
+json_query
+[1,3)
+json_query
+NULL
+json_query
+1
+json_query
+1
+json_query
+NULL
+json_query
+NULL
+json_query
+[]
+json_query
+[]
+json_query
+{}
+json_query
+"empty"
+json_query
+NULL
+json_query
+"empty"
+json_query
+[1, 2]
+json_query
+[1, 2]
+json_query
+[1, 2]
+json_query
+[1, 2]
+json_query
+[1, 2]
+json_query
+[1, 2]    
+json_query
+[1, 2]
+json_query
+\x5b312c20325d
+json_query
+\x5b312c20325d
+json_query
+\x7b7d
+json_query
+\x7b7d
+json_query
+{}
+json_query
+{}
+json_query
+123.1
+x	y	list
+0	0	[]
+0	1	1
+0	2	[1, 2]
+0	3	[1, 2, 3]
+0	4	[1, 2, 3, 4]
+1	0	[]
+1	1	1
+1	2	[1, 2]
+1	3	[1, 2, 3]
+1	4	[1, 2, 3, 4]
+2	0	[]
+2	1	[]
+2	2	2
+2	3	[2, 3]
+2	4	[2, 3, 4]
+3	0	[]
+3	1	[]
+3	2	[]
+3	3	3
+3	4	[3, 4]
+4	0	[]
+4	1	[]
+4	2	[]
+4	3	[]
+4	4	4
+json_query
+(abc,42,"2003-01-02 00:00:00")
+json_query
+NULL
+json_query
+(1,aaa,"[1, ""2"", {}]","{""x"": [1, ""2"", {}]}",)
+json_query
+NULL
+unnest
+{"a": 1, "b": ["foo"]}
+{"a": 2, "c": {}}
+123
+a	t	js	jb	jsa
+1	["foo", []]	NULL	NULL	NULL
+2	NULL	NULL	[{}, true]	NULL
+json_query
+NULL
+json_query
+{1,2,NULL,3}
+json_query
+NULL
+a	t	js	jb	jsa
+1	["foo", []]	NULL	NULL	NULL
+2	NULL	NULL	[{}, true]	NULL
+json_query
+1
+json_query
+"2018-02-21T02:34:56+00:00"
+json_query
+"2018-02-21T02:34:56+00:00"
+json_query
+"2018-02-21T02:34:56+00:00"
+attname	type	attnotnull	default_expr
+js	text	f	NULL
+i	integer	f	NULL
+x	jsonb	f	JSON_QUERY('[1, 2]'::jsonb, '$[*]' RETURNING jsonb WITH UNCONDITIONAL WRAPPER KEEP QUOTES)
+conname	pg_get_constraintdef
+test_jsonb_constraint1	CHECK (js IS JSON)
+test_jsonb_constraint2	CHECK (JSON_EXISTS(js::jsonb, '$."a"' PASSING i + 5 AS "int", i::text AS "TXT", ARRAY[1, 2, 3] AS arr))
+test_jsonb_constraint3	CHECK (JSON_VALUE(js::jsonb, '$."a"' RETURNING integer DEFAULT 12 ON EMPTY ERROR ON ERROR) > i)
+test_jsonb_constraint4	CHECK (JSON_QUERY(js::jsonb, '$."a"' RETURNING jsonb WITH CONDITIONAL WRAPPER KEEP QUOTES EMPTY OBJECT ON ERROR) = '[10]'::jsonb)
+test_jsonb_constraint5	CHECK (JSON_QUERY(js::jsonb, '$."a"' RETURNING character(5) WITHOUT WRAPPER OMIT QUOTES EMPTY ARRAY ON EMPTY) > ('a'::bpchar COLLATE "C"))
+check_clause
+(JSON_QUERY((js)::jsonb, '$."a"' RETURNING character(5) WITHOUT WRAPPER OMIT QUOTES EMPTY ARRAY ON EMPTY) > ('a'::bpchar COLLATE "C"))
+(JSON_QUERY((js)::jsonb, '$."a"' RETURNING jsonb WITH CONDITIONAL WRAPPER KEEP QUOTES EMPTY OBJECT ON ERROR) = '[10]'::jsonb)
+(JSON_VALUE((js)::jsonb, '$."a"' RETURNING integer DEFAULT 12 ON EMPTY ERROR ON ERROR) > i)
+(js IS JSON)
+JSON_EXISTS((js)::jsonb, '$."a"' PASSING (i + 5) AS "int", (i)::text AS "TXT", ARRAY[1, 2, 3] AS arr)
+pg_get_expr
+JSON_QUERY('[1, 2]'::jsonb, '$[*]' RETURNING jsonb WITH UNCONDITIONAL WRAPPER KEEP QUOTES)
+json_value
+foo1
+json_value
+"foo1"
+json_value
+foo1
+json_exists
+t
+json_value
+123
+json_value
+foo
+json_query
+123
+json_query
+[123]
+json_exists
+t
+json_query
+NULL
+json_value
+"aaa"
+json_query
+1
+json_query
+1
+json_query
+1
+full_size_rows
+2
+ok
+t
+t
+json_exists
+t
+json_query	to_jsonb
+"ab "	"ab "
+json_value
+abc
+json_query
+"abc"
+json_query
+"ab "
+v
+abc
+Warnings:
+NOTICE return type queryfuncs_str is only a shell
+Warnings:
+NOTICE argument type queryfuncs_str is only a shell
+json_query
+"abc"
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects
+json_value
+11
+json_query
+{11}
+json_value
+11
+json_query
+{11}
+json_query
+NULL
+json_query
+(1,11)
+json_query
+NULL
+json_query
+1 
+json_query
+1 
+json_value
+1 
+json_value
+1 
+json_value
+010
+json_value
+001
+json_value	json_value
+NULL	123
+json_value
+1
+NULL
+2
+json_value
+1
+NULL
+2
+json_value
+1
+NULL
+2
+json_value
+1
+NULL
+2
+json_value
+1
+NULL
+2

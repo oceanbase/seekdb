@@ -26,6 +26,33 @@ impl CatalogEdit<'_> {
         self.lock_relation_path(class, catalog_storage::ObjectLockMode::AccessExclusive)
     }
 
+    pub fn change_type_owner(&self, oid: Oid, target: &str) -> Result<(), Error> {
+        let read = self.writer().read;
+        let ty = self.bound_type(oid)?;
+        if !ty.is_declared_scalar() && ty.typtype != "c" {
+            return Err(Error::WrongObjectType);
+        }
+        let owner = read.role_id(target)?;
+        if ty.typowner == owner {
+            return Ok(());
+        }
+        if ty.typtype == "c" {
+            self.lock_declared_composite(&ty)?;
+        } else {
+            self.owned_scalar_type(oid, false)?;
+        }
+        if !self.superuser()? {
+            if !read.role_privilege(self.actor, owner, "SET")? {
+                return Err(Error::CannotSetRole(target.into()));
+            }
+            if !read.schema_access(owner, ty.typnamespace, sql_types::postgres::acl::Privileges::CREATE)? {
+                let ns = read.require::<Namespace>(ty.typnamespace)?;
+                return Err(Error::RelationPermission("schema", ns.nspname));
+            }
+        }
+        self.reassign_object(ObjectAddress::row_type(oid), owner)
+    }
+
     pub fn rename_type(&self, oid: Oid, domain: bool, dest: &str) -> Result<(), Error> {
         check_name(dest)?;
         let w = self.writer();

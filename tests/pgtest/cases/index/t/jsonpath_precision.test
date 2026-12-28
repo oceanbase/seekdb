@@ -1,0 +1,26 @@
+--disable_query_log
+SELECT jsonb_path_query_array('[9007199254740992,9007199254740993]',
+       '$[*] ? (@ == 9007199254740993)') AS exact_id,
+       jsonb_path_query_array('[1.00000000000000001,1.00000000000000002]',
+       '$[*] ? (@ < 1.00000000000000002)') AS exact_decimal;
+SELECT jsonb_path_query_array('[{"x":1},{}]', 'strict $[*].x', '{}', true) AS prefix,
+       jsonb_path_match('[{"x":true},{}]', 'strict $[*].x', '{}', true) AS matched,
+       '["1",2,0,3]'::jsonb @? '-$[*]' AS lax_exists;
+CREATE TABLE path_recheck(k int, d jsonb);
+INSERT INTO path_recheck VALUES
+ (1, '{"bucket":1,"id":9007199254740992}'),
+ (2, '{"bucket":1,"id":9007199254740993}'),
+ (3, '{"bucket":2,"id":9007199254740993}'),
+ (4, '{"bucket":1,"id":7}');
+SELECT k FROM path_recheck WHERE d @@ '$.bucket == 1 && $.id == 9007199254740993' ORDER BY k;
+SELECT k FROM path_recheck WHERE d @? '$.id ? (@ == 9007199254740993)' ORDER BY k;
+CREATE INDEX path_recheck_ops ON path_recheck USING gin(d jsonb_ops);
+SET enable_seqscan=off;
+SELECT k FROM path_recheck WHERE d @@ '$.bucket == 1 && $.id == 9007199254740993' ORDER BY k;
+SELECT k FROM path_recheck WHERE d @? '$.id ? (@ == 9007199254740993)' ORDER BY k;
+DROP INDEX path_recheck_ops;
+CREATE INDEX path_recheck_paths ON path_recheck USING gin(d jsonb_path_ops);
+SELECT k FROM path_recheck WHERE d @@ '$.bucket == 1 && $.id == 9007199254740993' ORDER BY k;
+SELECT k FROM path_recheck WHERE d @? '$.id ? (@ == 9007199254740993)' ORDER BY k;
+RESET enable_seqscan;
+DROP TABLE path_recheck;

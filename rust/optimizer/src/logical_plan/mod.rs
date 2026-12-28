@@ -84,6 +84,12 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         for item in &mut query.projection {
             projected_membership(&mut item.expression);
         }
+        // Generator arguments consume the value of IN/ANY, including false and NULL.
+        for relation in &mut query.relations {
+            if let RangeTableEntry::Generator { argument, .. } = relation {
+                projected_membership(argument);
+            }
+        }
     }
     let mut row_tests = RowTests::new(query.subqueries.len());
     if !query.subqueries.is_empty() {
@@ -761,11 +767,13 @@ fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
             RangeTableEntry::CommonTable { reference, .. } => query.common_tables.get(reference.index)
                 .is_some_and(|table| independent_probe(&table.query, depth)),
             RangeTableEntry::Generator { argument, .. } => !outside(argument),
-            RangeTableEntry::Derived { query, lateral: false, snapshot: None, .. }
-                if query.options.values_list => independent_probe(query, depth),
-            // Inlining a constant WITH input introduces a derived relation
-            // even when a filter or an outer join prevents singleton folding.
-            other => singleton::literal_source(other),
+            // A non-LATERAL derived table inherits the containing block's
+            // parent namespace. Inspect its dependencies at the same depth:
+            // wrapping a query does not by itself make it row-dependent.
+            RangeTableEntry::Derived {
+                query, lateral: false, snapshot: None, hybrid_search: false, ..
+            } => independent_probe(query, depth),
+            _ => false,
         })
         && query.subqueries.iter().all(|child| independent_probe(child, depth + 1))
 }

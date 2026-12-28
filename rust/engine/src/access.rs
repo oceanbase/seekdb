@@ -303,6 +303,11 @@ pub struct StatementWrites<'a> {
 }
 
 impl StatementWrites<'_> {
+    pub fn link_heap_version(&self, tablet: TabletId, old: &[u8], new: &[u8]) -> error::Result<()> {
+        self.storage.engine.link_heap_version(&self.tx.0, &self.statement.0, tablet, old, new)
+            .map_err(|e| TransactionError::classify(e).into())
+    }
+
     /// Reserve an arbiter or tuple key without staging a data mutation.
     /// The caller releases the statement snapshot before waiting and retrying.
     pub fn lock_key(&self, tablet: TabletId, key: &[u8]) -> error::Result<()> {

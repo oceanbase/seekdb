@@ -1,0 +1,609 @@
+textrange
+empty
+textrange
+(" empty"," empty ")
+textrange
+("  a   a ","  z   z  ")
+textrange
+(a,)
+textrange
+(,z]
+textrange
+[a,)
+textrange
+(,)
+textrange
+[" "," "]
+textrange
+["",""]
+textrange
+[",",","]
+textrange
+["\\","\\"]
+textrange
+("\\",a)
+textrange
+("(",z)
+textrange
+("[",z)
+textrange
+(!,"(")
+textrange
+(!,"[")
+textrange
+[a,a]
+textrange
+empty
+textrange
+empty
+textrange
+empty
+pg_input_is_valid
+t
+pg_input_is_valid
+f
+message	detail	hint	sql_error_code
+malformed range literal: "(1,4"	Unexpected end of input.	NULL	22P02
+pg_input_is_valid
+f
+message	detail	hint	sql_error_code
+range lower bound must be less than or equal to range upper bound	NULL	NULL	22000
+pg_input_is_valid
+f
+message	detail	hint	sql_error_code
+invalid input syntax for type integer: "zed"	NULL	NULL	22P02
+pg_input_is_valid
+f
+message	detail	hint	sql_error_code
+integer out of range	NULL	NULL	22003
+pg_input_is_valid
+f
+message	detail	hint	sql_error_code
+date out of range	NULL	NULL	22008
+nr	isempty	lower	upper
+(,)	f	NULL	NULL
+[3,)	f	3	NULL
+(,5)	f	NULL	5
+[1.1,2.2)	f	1.1	2.2
+empty	t	NULL	NULL
+[1.7,1.7]	f	1.7	1.7
+nr	lower_inc	lower_inf	upper_inc	upper_inf
+(,)	f	t	f	t
+[3,)	t	f	f	t
+(,5)	f	t	f	f
+[1.1,2.2)	t	f	f	f
+empty	f	f	f	f
+[1.7,1.7]	t	f	t	f
+nr
+(,)
+(,5)
+[1.1,2.2)
+nr
+(,)
+nr
+(,)
+(,5)
+nr
+(,)
+(,5)
+[1.1,2.2)
+nr
+empty
+nr
+nr
+[1.1,2.2)
+nr
+nr
+(,)
+(,5)
+empty
+nr
+(,)
+(,5)
+empty
+nr
+(,)
+[3,)
+(,5)
+[1.1,2.2)
+empty
+[1.7,1.7]
+nr
+empty
+nr
+(,)
+[3,)
+(,5)
+[1.1,2.2)
+empty
+[1.7,1.7]
+nr
+(,)
+[3,)
+(,5)
+[1.1,2.2)
+[1.7,1.7]
+nr
+[3,)
+[1.1,2.2)
+[1.7,1.7]
+nr
+[3,)
+[1.1,2.2)
+[1.7,1.7]
+nr
+?column?
+t
+range_adjacent
+f
+range_adjacent
+f
+?column?
+t
+?column?
+t
+range_adjacent
+t
+?column?
+t
+?column?
+f
+?column?
+[1.1,2.0)
+?column?
+[1.1,2.2)
+?column?
+[1.1,2.0)
+range_minus
+[10.1,12.2]
+range_minus
+empty
+range_minus_multi
+range_minus_multi
+[1.1,2.2)
+range_minus_multi
+[1.1,2.0)
+range_minus_multi
+[1.1,2.2)
+range_minus_multi
+[1.1,2.0)
+range_minus_multi
+[1.0,1.5)
+[2.0,3.0)
+range_minus_multi
+[10.1,12.2]
+range_minus_multi
+range_minus_multi
+[1.0,1.5]
+(2.0,3.0]
+?column?
+t
+?column?
+t
+?column?
+f
+?column?
+t
+?column?
+f
+?column?
+t
+?column?
+f
+?column?
+f
+?column?
+[1.0,3.0)
+?column?
+[1.0,3.0)
+range_merge
+[1.0,3.0)
+range_merge
+[1.0,3.0)
+range_merge
+[1.0,3.0)
+?column?
+empty
+?column?
+[1.5,2.0)
+?column?
+empty
+range_intersect_agg
+empty
+range_intersect_agg
+NULL
+range_intersect_agg
+[3,5)
+nr
+empty
+nr
+[1.1,2.2)
+[1.1,2.2)
+nr
+nr
+empty
+(,5)
+[1.1,2.2)
+[1.1,2.2)
+nr
+empty
+(,5)
+[1.1,2.2)
+[1.1,2.2)
+nr
+empty
+(,5)
+[1.1,2.2)
+[1.1,2.2)
+tr	isempty	lower	upper
+(,)	f	NULL	NULL
+[a,)	f	a	NULL
+(,q)	f	NULL	q
+[b,g)	f	b	g
+empty	t	NULL	NULL
+[d,d]	f	d	d
+tr	lower_inc	lower_inf	upper_inc	upper_inf
+(,)	f	t	f	t
+[a,)	t	f	f	t
+(,q)	f	t	f	f
+[b,g)	t	f	f	f
+empty	f	f	f	f
+[d,d]	t	f	t	f
+tr
+(,)
+[a,)
+(,q)
+[b,g)
+tr
+(,)
+[a,)
+tr
+(,)
+(,q)
+tr
+(,)
+[a,)
+(,q)
+[b,g)
+tr
+empty
+tr
+tr
+[b,g)
+tr
+int4range
+[1,11)
+int4range
+[1,10)
+int4range
+[2,11)
+int4range
+[2,10)
+int4range
+empty
+daterange
+[2000-01-10,2000-01-21)
+daterange
+[2000-01-10,2000-01-20)
+daterange
+[2000-01-11,2000-01-21)
+daterange
+[2000-01-11,2000-01-20)
+daterange
+empty
+daterange
+[2000-01-11,2000-01-12)
+daterange
+(-infinity,2000-01-01)
+daterange
+[-infinity,2000-01-01)
+daterange
+[2000-01-01,infinity)
+daterange
+[2000-01-01,infinity]
+count
+6200
+count
+2
+count
+130
+count
+111
+count
+158
+count
+1062
+count
+189
+count
+3554
+count
+1029
+count
+4794
+count
+5
+count
+6200
+count
+107
+count
+271
+count
+1060
+count
+189
+count
+3554
+count
+1029
+count
+4794
+count
+5
+count
+6200
+count
+2
+count
+130
+count
+111
+count
+158
+count
+1062
+count
+189
+count
+3554
+count
+1029
+count
+4794
+count
+5
+count
+6200
+count
+107
+count
+271
+count
+1060
+count
+189
+count
+3554
+count
+1029
+count
+4794
+count
+5
+count
+6200
+count
+2
+count
+130
+count
+111
+count
+158
+count
+1062
+count
+189
+count
+3554
+count
+1029
+count
+4794
+count
+5
+count
+6200
+count
+107
+count
+271
+count
+1060
+count
+189
+count
+3554
+count
+1029
+count
+4794
+count
+5
+count
+6200
+count
+2
+count
+130
+count
+111
+count
+158
+count
+1062
+count
+189
+count
+3554
+count
+1029
+count
+4794
+count
+5
+count
+6200
+count
+2
+count
+130
+count
+111
+count
+158
+count
+1062
+count
+189
+count
+3554
+count
+1029
+count
+4794
+count
+5
+count
+6200
+count
+2
+count
+130
+count
+111
+count
+158
+count
+1062
+count
+189
+count
+3554
+count
+1029
+count
+4794
+count
+5
+QUERY PLAN
+Sort
+  Sort Key: ir
+  ->  Index Only Scan using test_range_spgist_idx on test_range_spgist
+        Index Cond: (ir -|- '[10,20)'::int4range)
+ir
+[20,30)
+[20,30)
+[20,10020)
+count
+40
+QUERY PLAN
+Aggregate
+  ->  Index Scan using test_range_elem_int4range_idx on test_range_elem
+        Index Cond: (int4range(i, (i + 10)) <@ '[10,30)'::int4range)
+count
+11
+int8range
+[10000000001,20000000001)
+tstzrange
+["2009-12-31 22:00:00-08","2010-01-01 02:00:00-08")
+Warnings:
+NOTICE	00000	drop cascades to type myrange
+?column?
+t
+f8r	i
+[-100.00007,1111113000)	42
+?column?
+t
+Warnings:
+NOTICE	00000	drop cascades to type mydomainrange
+?column?
+f
+?column?
+t
+anyarray_anyrange_func
+11
+range_add_bounds
+18
+range_add_bounds
+124.1231
+rangetypes_sql
+12
+anycompatiblearray_anycompatiblerange_func
+11
+anycompatiblearray_anycompatiblerange_func
+11
+array
+{"[1.1,1.2)","[12.3,155.5)"}
+f1	f2
+42	{"[1,10)","[2,20)"}
+arrayrange
+["{1,2}","{2,1}")
+?column?
+f
+?column?
+t
+t	u
+["(1,2)","(3,4)")	{"a":3,"b":4}
+["(5,6)","(7,8)")	{"a":7,"b":8}
+Warnings:
+NOTICE	00000	drop cascades to type two_ints_range
+varbitrange
+(01,10)
+r	t
+[1,2)	foo
+lu	ul
+{1,11}	{11,1}
+r	t
+{2}	foo
+i	r
+2	[1,2)
+l	u
+1	11
+QUERY PLAN
+Result
+  Output: false
+QUERY PLAN
+Result
+  Output: true
+QUERY PLAN
+Result
+  Output: (CURRENT_DATE >= '2000-01-01'::date)
+QUERY PLAN
+Result
+  Output: (CURRENT_DATE < '2000-01-02'::date)
+QUERY PLAN
+Result
+  Output: ((CURRENT_DATE > '-infinity'::date) AND (CURRENT_DATE < '1997-04-10'::date))
+QUERY PLAN
+Result
+  Output: ((CURRENT_DATE >= '-infinity'::date) AND (CURRENT_DATE < '1997-04-10'::date))
+QUERY PLAN
+Result
+  Output: ((CURRENT_DATE >= '2002-09-25'::date) AND (CURRENT_DATE < 'infinity'::date))
+QUERY PLAN
+Result
+  Output: ((CURRENT_DATE >= '2002-09-25'::date) AND (CURRENT_DATE <= 'infinity'::date))
+QUERY PLAN
+Result
+  Output: ((CURRENT_DATE > '-infinity'::date) AND (CURRENT_DATE < '1997-04-10'::date))
+QUERY PLAN
+Result
+  Output: ((CURRENT_DATE >= '2002-09-25'::date) AND (CURRENT_DATE <= 'infinity'::date))
+QUERY PLAN
+Result
+  Output: ((now() >= '2024-01-20 00:00:00+08'::timestamp with time zone) AND (now() < '2024-01-21 00:00:00+08'::timestamp with time zone))
+QUERY PLAN
+Result
+  Output: (clock_timestamp() <@ '["2024-01-20 00:00:00+08","2024-01-21 00:00:00+08")'::tstzrange)
+QUERY PLAN
+Result
+  Output: (clock_timestamp() >= '2024-01-20 00:00:00+08'::timestamp with time zone)
+QUERY PLAN
+Seq Scan on text_support_test
+  Filter: ((t ~>=~ 'a'::text) AND (t ~<~ 'd'::text))
+t
+a
+c
+ch

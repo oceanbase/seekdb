@@ -30,7 +30,7 @@ pub(super) fn create(
         [first, ..] if first.storage_parameter().is_some() => {
             complete_fixed_type(runtime, ddl, resolver, name, options)
         }
-        [input, output, storage] | [input, output, storage, _] => {
+        [input, output, storage, modifiers @ ..] => {
             let id = resolver
                 .type_oid(Some(name.schema), name.table)?
                 .ok_or_else(sql_error::unsupported)?;
@@ -48,13 +48,27 @@ pub(super) fn create(
             let input = function(input, Oid::CSTRING)?;
             let output = function(output, id)?;
             let storage = binding::declaration::signature_type(resolver, storage)?.oid();
+            let mut category = None;
+            let mut collatable = false;
+            for option in modifiers {
+                if option.kind() == parser::NodeKind::Missing && !collatable {
+                    collatable = true;
+                } else if let [value] = option.as_text() {
+                    if category.replace(*value).is_some() {
+                        return Err(sql_error::syntax());
+                    }
+                } else {
+                    return Err(sql_error::syntax());
+                }
+            }
             ddl.complete_base_type(
                 id,
                 input,
                 output,
                 catalog::BaseLayout::Like {
                     storage,
-                    collatable: options.len() == 4,
+                    collatable,
+                    category: category.unwrap_or(b'U'),
                 },
             )
         }

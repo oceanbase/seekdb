@@ -19,6 +19,7 @@ mod budget;
 mod prefix;
 mod ast;
 mod command;
+mod sql_json;
 mod ddl;
 mod defaults;
 mod diagnostic;
@@ -39,7 +40,7 @@ pub use ast::{
     BinaryOperator, ColumnDefinition, ColumnGeneration, ColumnPosition, ColumnReference,
     ExpressionInfo, ExpressionLiteral, ExpressionRootFunction, FrameBound, FrameIntervalUnit,
     FrameUnit, FulltextMode, GeometryType, IndexHintKind,
-    JoinCondition, JoinKind, JsonColumnKind, LiteralKind, LiteralReference,
+    JoinCondition, JoinKind, LiteralKind, LiteralReference,
     MembershipSource, NodeKind,
     ParallelPolicy, ParseDiagnostic, ParseErrorKind, ParseMode,
     PartitionKind, ReadConsistency,

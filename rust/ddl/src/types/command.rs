@@ -50,6 +50,7 @@ enum Action<'a> {
 }
 
 enum NameChange<'a> {
+    Owner(&'a str),
     Rename(&'a str),
     SetSchema(&'a str),
 }
@@ -89,11 +90,13 @@ impl<'sql> TypeCommand<'sql> {
             (K::CreateComposite, _) => Composite(elements),
             (K::AlterComposite, _) => AlterComposite(alter::attributes(elements)?),
             (
-                kind @ (K::MoveComposite | K::MoveDomain | K::RenameType | K::RenameDomain),
+                kind @ (K::TypeOwner | K::MoveComposite | K::MoveDomain | K::RenameType | K::RenameDomain),
                 [dest],
             ) => {
                 let dest = std::str::from_utf8(dest.as_text())?;
-                let change = if matches!(kind, K::RenameType | K::RenameDomain) {
+                let change = if kind == K::TypeOwner {
+                    NameChange::Owner(dest)
+                } else if matches!(kind, K::RenameType | K::RenameDomain) {
                     NameChange::Rename(dest)
                 } else {
                     NameChange::SetSchema(dest)
@@ -281,6 +284,21 @@ fn alter_name(
                 return Err(error.into());
             }
             ddl.execute(|catalog| Ok(catalog.rename_type(oid, domain, dest)?))?;
+        }
+        NameChange::Owner(owner) => {
+            if let Some(range) = resolver.multirange_owner(oid)? {
+                let label = resolver.format_type(oid, None)?;
+                let parent = resolver.format_type(range, None)?;
+                let mut error = sql_error::Diagnostic::error(
+                    sql_error::SqlState::WRONG_OBJECT_TYPE,
+                    format!("cannot alter multirange type {label}"),
+                );
+                error.hint = Some(format!(
+                    "You can alter type {parent}, which will alter the multirange type as well."
+                ));
+                return Err(error.into());
+            }
+            ddl.execute(|catalog| Ok(catalog.change_type_owner(oid, owner)?))?;
         }
         NameChange::SetSchema(schema) => {
             let object = if row.typtype == "c" {

@@ -127,9 +127,9 @@ impl Step {
                     emit(Cache(cache));
                 }
             }
-            Operator::Function { call, .. } => {
+            Operator::Function { call, table, .. } => {
                 if let Some(call) = call {
-                    emit(Text("Function Call", call));
+                    emit(Text(if *table {"Table Function Call"} else {"Function Call"}, call));
                 }
             }
             Operator::Gather {

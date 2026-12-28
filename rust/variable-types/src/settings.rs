@@ -100,6 +100,7 @@ settings! {
     DebugParallelQuery => debug_parallel_query: SessionDefault, Text(Cow::Borrowed("off")), "parallel query testing mode";
     DefaultStatisticsTarget => default_statistics_target: SessionDefault, Integer(100) { min: 1, max: 10000, unit: Unit::Plain }, "default number of statistics entries per column";
     DefaultTextSearchConfig => default_text_search_config: SessionDefault, Text(Cow::Borrowed("pg_catalog.english")), "default text search configuration";
+    DefaultToastCompression => default_toast_compression: SessionDefault, Text(Cow::Borrowed("pglz")), "compression method for new values";
     DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
     DefaultReadOnly => default_transaction_read_only: SessionDefault, Bool(false), "read-only default for new transactions", report = true;
     EnableBitmapscan => enable_bitmapscan: SessionDefault, Bool(true), "enable bitmap scan plans";
@@ -204,7 +205,7 @@ impl Key {
             ApplicationName => "Reporting and Logging / What to Log",
             IntegerDatetimes | ServerEncoding | ServerVersion | ServerVersionNum => "Preset Options",
             ByteaOutput | ClientMinMessages |
-                DefaultIsolation | DefaultReadOnly | LockTimeout |
+                DefaultIsolation | DefaultReadOnly | DefaultToastCompression | LockTimeout |
                 RestrictNonsystemRelationKind | SearchPath | SessionReplicationRole |
                 StatementTimeout | TransactionIsolation |
                 TransactionReadOnly | TransactionTimeout => "Client Connection Defaults / Statement Behavior",
@@ -294,6 +295,7 @@ impl Key {
 
     pub fn choices(self) -> Option<&'static [&'static str]> {
         match self {
+            Self::DefaultToastCompression => Some(&["pglz"]),
             Self::DefaultIsolation | Self::TransactionIsolation => Some(&["read committed", "repeatable read", "serializable"]),
             Self::PlpgsqlVariableConflict => Some(&["error", "use_variable", "use_column"]),
             Self::ClientMinMessages => Some(&["debug5","debug4","debug3","debug2","debug1","log","notice","warning","error"]),
@@ -587,9 +589,9 @@ enum Kind {
 
 fn parse_bool(text: &str) -> Option<bool> {
     let is = |name: &str| text.eq_ignore_ascii_case(name);
-    if ["true", "yes", "on", "1"].into_iter().any(is) {
+    if ["t", "tr", "tru", "true", "y", "ye", "yes", "on", "1"].into_iter().any(is) {
         Some(true)
-    } else if ["false", "no", "off", "0"].into_iter().any(is) {
+    } else if ["f", "fa", "fal", "fals", "false", "n", "no", "of", "off", "0"].into_iter().any(is) {
         Some(false)
     } else {
         None

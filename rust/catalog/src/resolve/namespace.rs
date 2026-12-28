@@ -596,6 +596,10 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(Some((oid, row.accepts(ty))))
     }
 
+    pub fn range_opclass(self, oid: Oid) -> Result<Option<Oid>> {
+        Ok(self.reader.get::<RangeDefinition>(oid)?.map(|r| r.rngsubopc))
+    }
+
     pub fn range_subtype(self, oid: Oid) -> Result<Option<Oid>> {
         if let Some(ty) = oid.as_builtin() {
             return Ok(ty.sql_type().range_subtype());
@@ -603,7 +607,14 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(self.reader.get::<RangeDefinition>(oid)?.map(|r| r.rngsubtype))
     }
 
+    pub fn multirange_type(self,oid:Oid)->Result<Option<Oid>> {
+        Ok(self.reader.get::<RangeDefinition>(oid)?.map(|r|r.rngmultitypid))
+    }
+
     pub fn multirange_owner(self, oid: Oid) -> Result<Option<Oid>> {
+        if oid.is_builtin() {
+            return Ok(oid.range_family().filter(|f| f.multi == oid).map(|f| f.range));
+        }
         let key = i64::from(oid).to_be_bytes();
         Ok(self.reader.lookup::<RangeDefinition>(Oid(2228), &key)?.map(|r| r.rngtypid))
     }

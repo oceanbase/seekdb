@@ -71,6 +71,7 @@ pub trait StatementWriter {
         before: &[ScalarValue],
         after: &[ScalarValue],
         columns: &[u64],
+        partial: bool,
     ) -> Result<bool, Self::Error>;
 }
 
@@ -186,6 +187,7 @@ impl<W: StatementWriter> WriteState<'_, W> {
                 let workspace = layout.workspace(0);
                 let (offset, rows) = batch.images(rows, writer, storage, parameters, eval, control)?;
                 let mut matched = 0;
+                let partial = assignments.iter().any(|a| matches!(a.value, WriteValue::Partial(_)));
                 let columns = assignments
                     .iter()
                     .map(|assignment| W::column_id(storage, assignment.slot.0))
@@ -203,7 +205,7 @@ impl<W: StatementWriter> WriteState<'_, W> {
                         after.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
                     }
                     let (before, after) = (before.values(), after.values());
-                    if writer.update(storage, before, after, &columns)? {
+                    if writer.update(storage, before, after, &columns, partial)? {
                         matched += 1;
                         changed += u64::from(before != after);
                     }

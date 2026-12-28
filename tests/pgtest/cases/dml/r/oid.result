@@ -1,0 +1,59 @@
+f1
+1234
+1235
+987
+4294966256
+99999999
+5
+10
+15
+pg_input_is_valid
+t
+pg_input_is_valid
+f
+message	detail	hint	sql_error_code
+invalid input syntax for type oid: "01XYZ"	NULL	NULL	22P02
+pg_input_is_valid
+f
+message	detail	hint	sql_error_code
+value "9999999999" is out of range for type oid	NULL	NULL	22003
+pg_input_is_valid
+t
+pg_input_is_valid
+f
+message	detail	hint	sql_error_code
+invalid input syntax for type oid: "XYZ"	NULL	NULL	22P02
+pg_input_is_valid
+f
+message	detail	hint	sql_error_code
+value "9999999999" is out of range for type oid	NULL	NULL	22003
+f1
+1234
+f1
+1235
+987
+4294966256
+99999999
+5
+10
+15
+f1
+1234
+987
+5
+10
+15
+f1
+987
+5
+10
+15
+f1
+1234
+1235
+4294966256
+99999999
+f1
+1235
+4294966256
+99999999

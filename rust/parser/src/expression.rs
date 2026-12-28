@@ -14,7 +14,7 @@
 
 use crate::ast::{
     AggregateQuantifier, BinaryNotation, BinaryOperator, ExpressionLiteral,
-    FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode, GeometryType, JsonColumnKind,
+    FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode, GeometryType,
     LiteralKind, MembershipSource, TypeName,
     TypeSyntax, UnaryOperator,
 };
@@ -328,7 +328,7 @@ pub fn call_name(call: &Node) -> &str {
     match call.kind {
         Kind::GroupConcat => "group_concat",
         Kind::ArrayLiteral | Kind::ArrayConstructor => "array",
-        Kind::JsonArray => "json_array",
+        Kind::SqlJson(op) => op.name(),
         Kind::ArrayMembership => "array_contains",
         Kind::MapLiteral => "map",
         Kind::ArrayAgg => "array_agg",
@@ -423,19 +423,28 @@ impl Node {
         Some((lower, upper))
     }
 
-    /// Values, ABSENT ON NULL and the optional RETURNING type.
-    pub fn json_array(&self) -> Option<(&[Node], bool, Option<&'static str>)> {
+    pub fn sql_json(&self) -> Option<(sql_types::postgres::sql_json::SqlJson, &[Node])> {
         let call = self.unparenthesized();
-        if call.kind != Kind::JsonArray { return None; }
-        let result = match call.value >> 1 {
-            0 => None,
-            1 => Some("json"),
-            2 => Some("jsonb"),
-            3 => Some("text"),
-            4 => Some("bytea"),
-            _ => return None,
+        let Kind::SqlJson(op) = call.kind else { return None };
+        Some((op, call_arguments(call)))
+    }
+
+    pub fn json_returning(&self) -> Option<(Option<&str>, &str, &[Node])> {
+        let target = child(self.unparenthesized(), Kind::CastType)?;
+        let (schema, modifiers) = match target.children.as_slice() {
+            [first, rest @ ..] if first.kind == Kind::Ident => (Some(first.text.as_str()), rest),
+            rest => (None, rest),
         };
-        Some((call_arguments(call), call.value & 1 == 0, result))
+        Some((schema, target.text.as_str(), modifiers))
+    }
+
+    pub fn json_behavior_offset(&self, empty: bool) -> Option<usize> {
+        child(self.unparenthesized(), Kind::JsonBehavior(empty)).map(|node| node.start)
+    }
+
+    pub fn json_format(&self) -> Option<(usize, Option<&Node>)> {
+        let format = child(self.unparenthesized(), Kind::JsonFormat)?;
+        Some((format.start, format.children.first()))
     }
 
     pub fn array_constructor_elements(&self) -> Option<&[Node]> {
@@ -1177,38 +1186,6 @@ pub(crate) fn fulltext_mode(expression: &Node) -> FulltextMode {
         4 => FulltextMode::Phrase,
         _ => unreachable!(),
     }
-}
-
-pub fn json_document(expression: &Node) -> &Node {
-    &expression.children[0]
-}
-pub fn json_path(expression: &Node) -> &Node {
-    if expression.kind == Kind::JsonColumn {
-        &expression.children[if expression.value == 5 { 0 } else { 3 }]
-    } else {
-        &expression.children[1]
-    }
-}
-pub fn json_table_columns(table: &Node) -> &[Node] {
-    &table.children[3].children
-}
-pub fn json_column_kind(column: &Node) -> JsonColumnKind {
-    match column.value {
-        1 => JsonColumnKind::Ordinality,
-        2 => JsonColumnKind::Exists,
-        4 => JsonColumnKind::Value,
-        5 => JsonColumnKind::Nested,
-        _ => unreachable!(),
-    }
-}
-pub fn json_column_name(column: &Node) -> &Node {
-    &column.children[0]
-}
-pub fn json_column_type(column: &Node) -> &Node {
-    &column.children[1]
-}
-pub fn json_nested_columns(column: &Node) -> &[Node] {
-    &column.children[1].children
 }
 
 pub fn equivalent_expressions(left: &Node, right: &Node) -> bool {

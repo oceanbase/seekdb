@@ -61,6 +61,73 @@ pub(super) fn record(args: &[ScalarValue]) -> error::Result<String> {
     Ok(out)
 }
 
+pub(super) fn constructor(
+    op: sql_types::postgres::sql_json::SqlJson, returning: Oid, modifier:i32, args: &[ScalarValue],
+) -> error::Result<ScalarValue> {
+    use sql_types::postgres::sql_json::{JsonKind, SqlJson};
+    use ::json::postgres::{unique_keys, validate};
+    if !op.accepts_arity(args.len()) { return Err(sql_error::invalid_row()); }
+    let binary = returning == Oid::JSONB;
+    let duplicate = |key: Option<&str>| {
+        let mut msg = "duplicate JSON object key value".to_owned();
+        if let Some(key) = key {
+            msg.push_str(": ");
+            msg.push_str(key);
+        }
+        Diagnostic::error(SqlState::DUPLICATE_JSON_OBJECT_KEY_VALUE, msg)
+    };
+    let value = match op {
+        SqlJson::Object { absent, unique } => {
+            let mut seen = std::collections::HashSet::new();
+            let mut fields = Vec::with_capacity(args.len());
+            for pair in args.chunks_exact(2) {
+                // An omitted pair still participates in the uniqueness check.
+                if unique && !pair[0].is_null() {
+                    let key = text_arg(&pair[0])?;
+                    if !seen.insert(key) { return Err(duplicate((!binary).then_some(key)).into()); }
+                }
+                if !absent || !pair[1].is_null() || pair[0].is_null() {
+                    fields.extend_from_slice(pair);
+                }
+            }
+            build(&fields,true,binary)?
+        }
+        SqlJson::Array { absent: true } if args.iter().any(ScalarValue::is_null) => {
+            let fields = args.iter().filter(|v| !v.is_null()).cloned().collect::<Vec<_>>();
+            build(&fields,false,binary)?
+        }
+        SqlJson::Array { .. } => build(args,false,binary)?,
+        SqlJson::Scalar | SqlJson::Aggregate { .. } => args[0].clone(),
+        _ => {
+            let raw = text_arg(&args[0])?;
+            if raw.as_bytes().contains(&0) {
+                return Err(Diagnostic::error(SqlState::CHARACTER_NOT_IN_REPERTOIRE,
+                    "invalid byte sequence for encoding \"UTF8\": 0x00").into());
+            }
+            if let SqlJson::Is { kind, unique, negated } = op {
+                let first = raw.trim_start().as_bytes().first();
+                let valid = match kind {
+                    JsonKind::Object => first == Some(&b'{'),
+                    JsonKind::Array => first == Some(&b'['),
+                    JsonKind::Scalar => !matches!(first,Some(b'{'|b'[')),
+                    JsonKind::Value => true,
+                } && validate(raw).is_ok() && (!unique || unique_keys(raw).unwrap_or(false));
+                return Ok(ScalarValue::boolean(valid != negated));
+            }
+            let value = physical_expr::postgres_input(raw.to_owned(), if binary { Oid::JSONB } else { Oid::JSON }, -1)?;
+            if matches!(op,SqlJson::Parse { unique: true }) && !unique_keys(raw).map_err(|_| physical_expr::Error::InvalidText)? {
+                return Err(duplicate(None).into());
+            }
+            value
+        }
+    };
+    match returning {
+        Oid::JSON | Oid::JSONB | Oid::TEXT => Ok(value),
+        Oid::BYTEA => Ok(ScalarValue::binary(text_arg(&value)?.as_bytes().into())),
+        _ => Ok(physical_expr::postgres_input(text_arg(&value)?.to_owned(), returning, modifier)?),
+    }
+}
+
 pub(super) fn build(args: &[ScalarValue], object: bool, binary: bool) -> error::Result<ScalarValue> {
     if object && !args.len().is_multiple_of(2) {
         let mut error = Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,

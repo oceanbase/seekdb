@@ -20,6 +20,29 @@ use super::{
 use sql_types::{Oid, SqlType};
 
 impl Calls<'_> {
+    /// A named array stores text-escaped records. Remove the array
+    /// escaping before the row escaping, then use each field's input type.
+    pub(super) fn unnest_named(&self, raw:&ScalarValue, result:&SqlType) -> error::Result<Vec<Vec<ScalarValue>>> {
+        if raw.is_null() {return Ok(Vec::new());}
+        let array = sql_types::postgres::Array::parse(text_arg(raw)?,Oid::TEXT_ARRAY)
+            .ok_or_else(sql_error::invalid_row)?;
+        let fields = result.record_fields();
+        let mut rows = Vec::with_capacity(array.elements.len());
+        for item in array.elements {
+            let Some(s) = item else {
+                rows.push(vec![ScalarValue::NULL;fields.map_or(1, |cols| cols.len())]);
+                continue;
+            };
+            let Some(fields) = fields else {
+                rows.push(vec![self.read_input(&text(s),result)?]);
+                continue;
+            };
+            let types = fields.iter().map(|(_, ty)| ty.clone()).collect();
+            rows.push(physical_expr::record::expand(&text(s), types)?);
+        }
+        Ok(rows)
+    }
+
     pub(super) fn input_error_fields(
         &self,
         value: &ScalarValue,
@@ -147,7 +170,10 @@ impl Calls<'_> {
             Err(error) => {
                 let report = crate::into_diagnostic(error)?;
                 let code = report.state.code();
-                if code.starts_with("22")
+                // jsonpath reports grammar errors as 42601 even when it is
+                // called as a type input function on a single field.
+                if (oid == Oid::JSONPATH && report.state == SqlState::SYNTAX_ERROR)
+                    || code.starts_with("22")
                     || code.starts_with("23")
                     || matches!(
                         report.state,
