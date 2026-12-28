@@ -16,12 +16,12 @@
 //! EXISTS may invert that test: NOT IN must retain its NULL handling.
 use super::super::Input;
 use super::*;
-use physical_plan::{ScanAccess, SubqueryTest};
 use physical_expr::PhysicalExpr;
+use physical_plan::{ScanAccess, SubqueryTest};
 use std::sync::Arc;
 
-pub(in super::super) mod driver;
 mod bitmap;
+pub(in super::super) mod driver;
 mod overlap;
 
 fn filtered<T, I>(table: T, predicates: &[Arc<PhysicalExpr>]) -> Node<T, I> {
@@ -38,9 +38,10 @@ fn filtered<T, I>(table: T, predicates: &[Arc<PhysicalExpr>]) -> Node<T, I> {
 
 pub(in super::super) fn build<C: PlanCatalog>(
     catalog: &C,
+    path: optimizer::physical_planner::partition::membership::Membership,
     outer: &Node<C::Table, C::Index>,
     slots: &[u64],
-    columns:&[catalog_types::Column],
+    columns: &[catalog_types::Column],
     inner: &Input<C::Table, C::Index>,
     conditions: &[Predicate],
     test: &optimizer::SubqueryTest,
@@ -52,27 +53,60 @@ pub(in super::super) fn build<C: PlanCatalog>(
     let Inner::Table(right) = &inner.source else {
         return Ok(None);
     };
-    if let optimizer::SubqueryTest::Quantified { left: lhs, right: rhs @ Expr::Call { .. }, operator, any:true } = test {
-        if access::key_comparison(*operator) == Some(query::Comparison::Eq) {
-            return computed::semi::build(catalog, left, slots, columns, inner, conditions, [lhs, rhs], filters);
+    use optimizer::physical_planner::partition::membership::Membership;
+    let leaves = match path {
+        Membership::Computed { leaves, merge } => {
+            let optimizer::SubqueryTest::Quantified {
+                left: lhs,
+                right: rhs,
+                ..
+            } = test
+            else {
+                return Err(optimizer::Unsupported.into());
+            };
+            return computed::semi::build(
+                catalog,
+                leaves,
+                merge,
+                left,
+                slots,
+                columns,
+                inner,
+                conditions,
+                [lhs, rhs],
+                filters,
+            );
         }
-    }
-    if !catalog.join_methods().hash { return Ok(None); }
-    let local = |p: &Predicate| product::local_filter(p) == Some(0);
-    if !filters.iter().all(local) {
-        return Ok(None);
-    }
-    if let optimizer::SubqueryTest::Exists { negated } = test {
-        if let Some(join) = overlap::build(catalog, [left, right], slots, inner, conditions, *negated, filters)? {
-            return Ok(Some(join));
+        Membership::Overlap {
+            routes,
+            groups,
+            anti,
+        } => {
+            return overlap::build(
+                catalog,
+                [left, right],
+                slots,
+                inner,
+                routes,
+                groups,
+                anti,
+                filters,
+            );
         }
-    }
-    if matches!(test, optimizer::SubqueryTest::Exists { negated: true })
-        && conditions.len() >= 2 && catalog.join_methods().nested_loop && catalog.index_scans_enabled()
-        && conditions.iter().chain(filters).all(Predicate::is_immutable)
-    {
-        return bitmap::build(catalog, [left, right], slots, inner, conditions, test, filters);
-    }
+        Membership::Bitmap => {
+            return bitmap::build(
+                catalog,
+                [left, right],
+                slots,
+                inner,
+                conditions,
+                test,
+                filters,
+            );
+        }
+        Membership::Columns(leaves) => leaves,
+        Membership::Driver { .. } => return Err(optimizer::Unsupported.into()),
+    };
     let mut bindings = PhysicalExprBuilder::join(vec![slots]);
     let (keys, qual, output, rhs) = match test {
         optimizer::SubqueryTest::Quantified {
@@ -80,7 +114,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
             right: Expr::Column(ColumnRef::Column(_)) | Expr::OutputRef { .. },
             any: true,
             ..
-        } if conditions.iter().all(local) => {
+        } => {
             let (
                 _,
                 SubqueryTest::Quantified {
@@ -121,14 +155,6 @@ pub(in super::super) fn build<C: PlanCatalog>(
         _ => return Ok(None),
     };
     let (l, r) = keys;
-    let pairs = catalog.aligned_partitions(
-        [left, right],
-        [slots[l.0], inner.slots[r.0]],
-        i64::MIN..=i64::MAX,
-    )?;
-    if pairs.is_empty() {
-        return Ok(None);
-    }
     let mut columns = Vec::new();
     inner.append_columns(&mut columns)?;
     let outer_tests = filters
@@ -141,12 +167,10 @@ pub(in super::super) fn build<C: PlanCatalog>(
         .map(|p| sub.predicate(p))
         .collect::<Result<Vec<_>, _>>()?;
     let mut children = Vec::new();
-    for [(left, n), (right, m)] in pairs {
-        let n = Path::filtered_rows(catalog, &left, filters, n)?.round();
-        let m = Path::filtered_rows(catalog, &right, rhs, m)?.round();
-        // Prefer a buffered scan if there are fewer candidate comparisons
-        // than key insertions and probes for a hash table.
-        let loops = catalog.join_methods().nested_loop && n * m < n + m;
+    for leaf in leaves {
+        let left = catalog.bind_leaf(left, leaf.position)?;
+        let right = catalog.bind_leaf(right, leaf.position)?;
+        let loops = leaf.buffered;
         children.push(Node::Join {
             outer: Box::new(filtered(left, &outer_tests)),
             inner: Inner::Query(Box::new(PhysicalPlan {
@@ -227,8 +251,7 @@ pub(in super::super) fn extend<C: PlanCatalog>(
         if *widths != (left.len(), right.len()) || condition.output != JoinOutput::Matches {
             return Ok(false);
         }
-        let Some(table) = shape::full_scan(if first { outer.as_ref() } else { &input.root })
-        else {
+        let Some(table) = shape::full_scan(if first { outer.as_ref() } else { &input.root }) else {
             return Ok(false);
         };
         leaves.push(table);

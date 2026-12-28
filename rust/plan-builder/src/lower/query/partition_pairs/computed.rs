@@ -29,21 +29,7 @@ pub(in super::super) struct Request {
     pub(in super::super) columns: Vec<ColumnDesc>,
 }
 
-fn local(expr: &Expr, side: usize) -> Option<Expr> {
-    if !expr.is_immutable() || !expr.sql_type()?.is_signed_integer() {
-        return None;
-    }
-    let mut key = expr.clone();
-    let mut found = false;
-    let mut valid = true;
-    key.substitute_columns(&mut |mut v, levels| {
-        found = true;
-        valid &= levels == 0 && v.relation.0 == side && v.catalog_id().is_some();
-        v.relation = RelationIndex(0);
-        Some(Expr::Column(ColumnRef::Column(v)))
-    });
-    (found && valid).then_some(key)
-}
+use optimizer::physical_planner::partition::local;
 
 fn keyed<T, I>(
     table: T,

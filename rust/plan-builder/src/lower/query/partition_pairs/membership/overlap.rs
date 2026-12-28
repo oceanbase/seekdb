@@ -16,74 +16,25 @@
 //! multi-column join can use any subset of its equalities for routing,
 //! but hashes and checks the whole key.
 use super::*;
-use sql_types::Oid;
-
-fn equality(p: &Predicate) -> Option<[u64; 2]> {
-    let Predicate::Compare {
-        left,
-        right,
-        operator,
-        ..
-    } = p
-    else {
-        return None;
-    };
-    if access::key_comparison(*operator) != Some(query::Comparison::Eq) {
-        return None;
-    }
-    let (a, b) = (left.sql_type()?, right.sql_type()?);
-    if !(a.is_signed_integer() && a == b)
-        && ![a, b].iter().all(|ty| {
-            matches!(ty.oid(), Oid::TEXT | Oid::VARCHAR)
-                && ty.text_collation() == Some(charset::TextCollation::C)
-        })
-    {
-        return None;
-    }
-    let (x, y) = if left.references_outer() {
-        (left, right)
-    } else {
-        (right, left)
-    };
-    let Expr::OuterColumn {
-        levels: 1,
-        value: ColumnRef::Column(l),
-    } = x
-    else {
-        return None;
-    };
-    let Expr::Column(ColumnRef::Column(r)) = y else {
-        return None;
-    };
-    Some([l.catalog_id()?.0, r.catalog_id()?.0])
-}
-
 pub(super) fn build<C: PlanCatalog>(
     catalog: &C,
     tables: [&C::Table; 2],
     slots: &[u64],
     inner: &Input<C::Table, C::Index>,
-    conditions: &[Predicate],
+    routes: Vec<[u64; 2]>,
+    groups: optimizer::physical_planner::partition::LeafGroups,
     anti: bool,
     filters: &[Predicate],
 ) -> Result<Option<Node<C::Table, C::Index>>, C::Error> {
-    if conditions.is_empty() {
-        return Ok(None);
-    }
-    let Some(routes) = conditions.iter().map(equality).collect::<Option<Vec<_>>>() else {
-        return Ok(None);
-    };
-    let groups = catalog.join_subtrees(
-        tables,
-        &routes,
-        [filters, &[]],
-        Some(query::PartitionJoinBounds {
-            preserve: [anti, false],
-            interval: None,
-        }),
-    )?;
-    if groups.is_empty() {
-        return Ok(None);
+    let mut bound = Vec::with_capacity(groups.len());
+    for [a, b] in groups {
+        let bind = |parent, leaves: Vec<(usize, f32)>| {
+            leaves
+                .into_iter()
+                .map(|(position, _)| catalog.bind_leaf(parent, position))
+                .collect::<Result<Vec<_>, C::Error>>()
+        };
+        bound.push([bind(tables[0], a)?, bind(tables[1], b)?]);
     }
     let Some(keys) = routes
         .iter()
@@ -105,10 +56,10 @@ pub(super) fn build<C: PlanCatalog>(
         .iter()
         .map(|p| bindings.predicate(p))
         .collect::<Result<Vec<_>, _>>()?;
-    let branch = |leaves: Vec<(C::Table, f32)>, conditions: &[Arc<PhysicalExpr>]| {
+    let branch = |leaves: Vec<C::Table>, conditions: &[Arc<PhysicalExpr>]| {
         let mut children = leaves
             .into_iter()
-            .map(|(t, _)| filtered(t, conditions))
+            .map(|t| filtered(t, conditions))
             .collect::<Vec<_>>();
         if children.len() == 1 {
             children.pop().unwrap()
@@ -116,7 +67,7 @@ pub(super) fn build<C: PlanCatalog>(
             Node::Append { children }
         }
     };
-    let mut children: Vec<_> = groups
+    let mut children: Vec<_> = bound
         .into_iter()
         .map(|[a, b]| Node::Join {
             outer: Box::new(branch(a, &predicates)),

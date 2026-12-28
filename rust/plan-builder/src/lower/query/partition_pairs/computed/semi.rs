@@ -19,6 +19,8 @@ use super::*;
 
 pub(in super::super) fn build<C: PlanCatalog>(
     catalog: &C,
+    positions: Vec<usize>,
+    merge: bool,
     left: &C::Table,
     slots: &[u64],
     fields: &[catalog_types::Column],
@@ -30,21 +32,15 @@ pub(in super::super) fn build<C: PlanCatalog>(
     let Inner::Table(right) = &inner.source else {
         return Ok(None);
     };
-    if !matches!(lhs, Expr::Column(ColumnRef::Column(_)))
-        || lhs.sql_type() != rhs.sql_type()
-        || local(lhs, 0).is_none()
-        || local(rhs, 0).is_none()
-        || !conditions
-            .iter()
-            .chain(filters)
-            .all(|p| product::local_filter(p) == Some(0))
-    {
-        return Ok(None);
-    }
-    let leaves = catalog.expression_partitions([left, right], &[[lhs, rhs]])?;
-    if leaves.is_empty() {
-        return Ok(None);
-    }
+    let leaves = positions
+        .into_iter()
+        .map(|position| {
+            Ok([
+                catalog.bind_leaf(left, position)?,
+                catalog.bind_leaf(right, position)?,
+            ])
+        })
+        .collect::<Result<Vec<_>, C::Error>>()?;
     let mut l = PhysicalExprBuilder::join(vec![slots]);
     let mut r = PhysicalExprBuilder::join(vec![&inner.slots]);
     let Some(key) = l.expression(lhs)?.input_slot() else {
@@ -59,7 +55,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
         .iter()
         .map(|p| r.predicate(p))
         .collect::<Result<Vec<_>, _>>()?;
-    let merge_fields = if !catalog.join_methods().hash {
+    let merge_fields = if merge {
         let Some(v) = merge::fields(slots, fields) else {
             return Ok(None);
         };
@@ -84,7 +80,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
     .map_err(|_| optimizer::Unsupported)?;
     let children = leaves
         .into_iter()
-        .map(|[(a, _), (b, _)]| {
+        .map(|[a, b]| {
             let mut outer = outer_node(Inner::Table(a));
             if !tests.is_empty() {
                 outer = Node::Filter {

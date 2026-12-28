@@ -19,6 +19,26 @@ use crate::{LogicalOperator, ScanBinding, Statistics, access};
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
 use std::sync::Arc;
 
+pub fn local(expr: &Expr, side: usize) -> Option<Expr> {
+    if !expr.is_immutable() || !expr.sql_type()?.is_signed_integer() {
+        return None;
+    }
+    let mut key = expr.clone();
+    let mut found = false;
+    let mut valid = true;
+    key.substitute_columns(&mut |mut v, levels| {
+        found = true;
+        valid &= levels == 0 && v.relation.0 == side && v.catalog_id().is_some();
+        v.relation = RelationIndex(0);
+        Some(Expr::Column(ColumnRef::Column(v)))
+    });
+    (found && valid).then_some(key)
+}
+
+pub mod membership;
+
+pub type LeafGroups = Vec<[Vec<(usize, f32)>; 2]>;
+
 pub enum Keys<'a> {
     Columns([u64; 2]),
     Expressions(&'a [[&'a Expr; 2]]),

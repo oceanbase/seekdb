@@ -175,6 +175,8 @@ pub(crate) trait ReadCatalog {
     fn partition_slot(&self, _: &Self::Table) -> error::Result<Option<usize>> { Ok(None) }
     fn join_subtrees(&self, _tables: [&Self::Table; 2], _keys: &[[u64; 2]],
         _filters: [&[query::Predicate]; 2], _bounds: Option<query::PartitionJoinBounds>) -> error::Result<Vec<[Vec<(Self::Table, f32)>; 2]>> { Ok(Vec::new()) }
+    fn join_groups(&self,_tables:[&Self::Table;2],_keys:&[[u64;2]],_filters:[&[query::Predicate];2],_bounds:Option<query::PartitionJoinBounds>)
+        ->error::Result<optimizer::physical_planner::partition::LeafGroups>{Ok(vec![])}
     fn aligned_leaves(&self,_tables:[&Self::Table;2],_keys:optimizer::physical_planner::partition::Keys<'_>,_bounds:std::ops::RangeInclusive<i64>)
         ->error::Result<Vec<optimizer::physical_planner::partition::Leaves>> {Ok(vec![])}
     fn leaf_statistics_at(&self,_table:&Self::Table,_position:usize,_column:u64)
@@ -1176,6 +1178,10 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
             CatalogKey::PackedColumn=>row_store::IndexEncoding::PackedColumn,
         };
         Ok(self.catalog.catalog_index(self.ready(source)?,encoding,&slots)?.map(Into::into))
+    }
+    fn join_groups(&self,tables:[&optimizer::ScanBinding<'_>;2],keys:&[[u64;2]],filters:[&[query::Predicate];2],bounds:Option<query::PartitionJoinBounds>)
+        ->error::Result<optimizer::physical_planner::partition::LeafGroups>{
+        self.catalog.join_groups([self.ready(tables[0])?,self.ready(tables[1])?],keys,filters,bounds)
     }
     fn aligned_leaves(&self,tables:[&optimizer::ScanBinding<'_>;2],keys:optimizer::physical_planner::partition::Keys<'_>,bounds:std::ops::RangeInclusive<i64>)
         ->error::Result<Vec<optimizer::physical_planner::partition::Leaves>> {

@@ -2154,7 +2154,7 @@ fn build_source<'sql, C: PlanCatalog>(
         }
         LogicalOperator::SubqueryFilter { outer,inner,predicates,test,negated,strategy } => {
             use optimizer::physical_planner::subquery::{Probe,SubqueryStrategy};
-            let Probe {joined,pairs:chosen_pairs,semi,parallel,expansion,restrict_driver,merge_inner:merge,
+            let Probe {partitions,joined,pairs:chosen_pairs,semi,parallel,expansion,restrict_driver,merge_inner:merge,
                        anti,right_anti,point_anti,merge_anti,merge_outer,member,comparison,values,branch,unique_probe,filtered} = match *strategy.ok_or(super::InvalidPlan::MissingStrategy("subquery filter"))? {
                 SubqueryStrategy::Common(choice) => {
                     let mut parameters=Default::default();
@@ -2204,11 +2204,8 @@ fn build_source<'sql, C: PlanCatalog>(
             } else {
                 join_inputs(outer, &[], &mut spec.filter, catalog, &mut parameters)?
             };
-            let unlocked = target.is_none();
-            let allow_semi = !negated && target.is_none() && slots.len() == 1 && catalog.join_methods().hash;
             bind_lock(&mut spec, target, &origins, &slots)?;
             let mut outer = outer;
-            let methods = catalog.join_methods();
             let mut inner = if let Some(path)=branch {
                 branch_membership::build(path,*inner,catalog,&mut parameters)?
             } else {input(*inner, &[], &[], &[], catalog, &mut parameters)?};
@@ -2222,27 +2219,22 @@ fn build_source<'sql, C: PlanCatalog>(
                     return Ok((plan, ColumnOrigins::Relations(origins)));
                 }
             }
-            let merge_semi = !negated && unlocked && slots.len()==1 && !methods.hash
-                && !methods.nested_loop && methods.merge && catalog.sort_enabled();
-            if (allow_semi || merge_semi) && methods.partitionwise && parents.is_empty() && !first_row {
-                if (merge_semi || methods.nested_loop && methods.merge && catalog.index_scans_enabled())
-                    && catalog.sort_enabled() && predicates.is_empty() {
-                    if let Some(root) = partition_pairs::membership::driver::build(
-                        catalog, &outer, &slots[0], &columns, &mut inner, &test, &spec,
-                    )? {
-                        spec.filter.clear();
-                        spec.order.clear();
-                        let mut plan = builder::project_query(spec, bindings, root, limit)?;
-                        plan.parameter_types.extend(parameters);
-                        return Ok((plan, ColumnOrigins::Relations(origins)));
-                    }
-                }
-                if let Some(root) = partition_pairs::membership::build(catalog, &outer, &slots[0],
-                    &columns, &inner, &predicates, &test, &spec.filter)? {
+            if let Some(path)=partitions {
+                use optimizer::physical_planner::partition::membership::Membership;
+                let [layout]=slots.as_slice() else{return Err(Unsupported.into())};
+                let driver=matches!(path,Membership::Driver{..});
+                let root=match path {
+                    Membership::Driver{merge}=>partition_pairs::membership::driver::build(
+                        catalog, merge, &outer, layout, &columns, &mut inner, &test, &spec)?,
+                    path=>partition_pairs::membership::build(catalog, path, &outer,layout,
+                        &columns, &inner, &predicates, &test, &spec.filter)?,
+                };
+                if let Some(root)=root {
                     spec.filter.clear();
-                    let mut plan = builder::project_query(spec, bindings, root, limit)?;
+                    if driver{spec.order.clear();}
+                    let mut plan=builder::project_query(spec,bindings,root,limit)?;
                     plan.parameter_types.extend(parameters);
-                    return Ok((plan, ColumnOrigins::Relations(origins)));
+                    return Ok((plan,ColumnOrigins::Relations(origins)));
                 }
             }
             if let Some(path) = parallel {

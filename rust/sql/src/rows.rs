@@ -1146,8 +1146,8 @@ impl ReadCatalog for &Access<'_> {
             _ => None,
         })
     }
-    fn join_subtrees(&self, tables: [&BindingId; 2], keys: &[[u64; 2]],
-        filters: [&[query::Predicate]; 2], bounds: Option<query::PartitionJoinBounds>) -> error::Result<Vec<[Vec<(BindingId, f32)>; 2]>> {
+    fn join_groups(&self, tables: [&BindingId; 2], keys: &[[u64; 2]],
+        filters: [&[query::Predicate]; 2], bounds: Option<query::PartitionJoinBounds>) -> error::Result<optimizer::physical_planner::partition::LeafGroups> {
         for t in tables {
             if t.is_virtual() || self.binding(t)?.selected.is_some() {
                 return Ok(vec![]);
@@ -1166,9 +1166,18 @@ impl ReadCatalog for &Access<'_> {
         let groups = self.resolver()?.join_subtrees(inputs.each_ref(), &keys,
             terms.each_ref().map(Vec::as_slice), choices.each_ref().map(Vec::as_slice), bounds)?;
         if groups.is_empty() { return Ok(vec![]) }
-        let scans = [self.leaf_scans(tables[0])?,self.leaf_scans(tables[1])?];
+        let scans = [self.leaf_estimates(tables[0])?,self.leaf_estimates(tables[1])?];
         Ok(groups.into_iter().map(|pair| std::array::from_fn(|i|
             pair[i].iter().map(|&j| scans[i][j]).collect())).collect())
+    }
+
+    fn join_subtrees(&self, tables: [&BindingId; 2], keys: &[[u64; 2]],
+        filters: [&[query::Predicate]; 2], bounds: Option<query::PartitionJoinBounds>) -> error::Result<Vec<[Vec<(BindingId, f32)>; 2]>> {
+        let groups=self.join_groups(tables,keys,filters,bounds)?;
+        if groups.is_empty(){return Ok(vec![]);}
+        let scans = [self.leaf_scans(tables[0])?,self.leaf_scans(tables[1])?];
+        Ok(groups.into_iter().map(|pair| std::array::from_fn(|i|
+            pair[i].iter().map(|&(j,_)| scans[i][j]).collect())).collect())
     }
 
     fn aligned_leaves(&self,tables:[&BindingId;2],keys:optimizer::physical_planner::partition::Keys<'_>,bounds:std::ops::RangeInclusive<i64>)

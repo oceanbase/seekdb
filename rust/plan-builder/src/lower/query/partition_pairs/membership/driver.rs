@@ -146,6 +146,7 @@ fn project<T, I>(node: Node<T, I>, slots: impl IntoIterator<Item = InputSlot>) -
 
 pub(in super::super::super) fn build<C: PlanCatalog>(
     catalog: &C,
+    merge:bool,
     outer: &Node<C::Table, C::Index>,
     slots: &[u64],
     columns: &[catalog_types::Column],
@@ -271,7 +272,7 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
     let [field] = plan.output.columns() else {
         return Ok(None);
     };
-    if !catalog.join_methods().hash {
+    if merge {
         if !spec.filter.is_empty()
             || first.equivalent.is_some()
             || !children.iter().all(|n| {
