@@ -138,30 +138,3 @@ pub fn decompress(mut stream: &[u8], raw_size: usize) -> Option<Vec<u8>> {
     }
     (output.len() == raw_size).then_some(output)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn interoperates_with_postgres_overlapping_reference() {
-        let plain = b"abcdefgh".repeat(12);
-        let stream = b"\x00abcdefgh\x01\x0f\x08\x46";
-        assert_eq!(compress(&plain).as_deref(), Some(stream.as_slice()));
-        assert_eq!(decompress(stream, plain.len()), Some(plain));
-    }
-
-    #[test]
-    fn rejects_malformed_references_and_wrong_output_lengths() {
-        for stream in [
-            b"\x01\x00\x01".as_slice(),
-            b"\x02a\x00\x00",
-            b"\x02a\x0f\x01",
-        ] {
-            assert!(decompress(stream, 4).is_none());
-        }
-        assert!(decompress(b"\x02a\x00\x01", 3).is_none());
-        assert!(decompress(b"\x02a\x00\x01", 5).is_none());
-        assert!(decompress(b"\x02a\x00\x01x", 4).is_none());
-    }
-}

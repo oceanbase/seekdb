@@ -77,10 +77,7 @@ pub fn expand(
     }
     let mut copies = Vec::new();
     for clause in table.elements.iter().filter_map(parser::Node::like_clause) {
-        let source = binding::declaration::table_name(parser::TableReference {
-            schema: clause.source.schema.map(parser::Node::as_text),
-            name: clause.source.table.as_text(),
-        })?;
+        let source = binding::declaration::object_name(&clause.source)?;
         let source = resolver.relation(source)?.ok_or_else(|| {
             let name = if source.schema.is_empty() {
                 source.table.to_owned()

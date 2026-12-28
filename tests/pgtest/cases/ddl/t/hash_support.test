@@ -1,20 +1,24 @@
 --disable_query_log
---delimiter //
-CREATE FUNCTION shifted(value int4, salt int8) RETURNS int8 AS $$ SELECT salt + value + 1; $$ LANGUAGE sql STRICT IMMUTABLE PARALLEL SAFE//
---delimiter ;
+CREATE FUNCTION shifted(value int4, salt int8) RETURNS int8 AS 'SELECT salt + value + 1' LANGUAGE sql STRICT IMMUTABLE PARALLEL SAFE;
+--error 0A000
 CREATE OPERATOR CLASS shifted_ops FOR TYPE int4 USING hash AS OPERATOR 1 =, FUNCTION 2 shifted(int4, int8);
-CREATE TABLE readings(k int) PARTITION BY HASH(k shifted_ops);
+CREATE OPERATOR FAMILY custom_hash USING hash;
+--error 0A000
+ALTER OPERATOR FAMILY custom_hash USING hash ADD FUNCTION 2 shifted(int4, int8);
+DROP OPERATOR FAMILY custom_hash USING hash;
+DROP FUNCTION shifted(int4,int8);
+CREATE OPERATOR CLASS custom_ops FOR TYPE int4 USING hash AS OPERATOR 1 =, FUNCTION 1 hashint4(int4);
+--error 0A000
+CREATE TABLE readings(k int) PARTITION BY HASH(k custom_ops);
+DROP OPERATOR CLASS custom_ops USING hash;
+DROP OPERATOR FAMILY custom_ops USING hash;
+CREATE TABLE readings(k int) PARTITION BY HASH(k int4_ops);
 CREATE TABLE r0 PARTITION OF readings FOR VALUES WITH (modulus 2, remainder 0);
 CREATE TABLE r1 PARTITION OF readings FOR VALUES WITH (modulus 2, remainder 1);
-SELECT c.opcmethod, a.amprocnum, a.amproclefttype,a.amprocrighttype FROM pg_opclass c JOIN pg_amproc a ON c.opcfamily=a.amprocfamily WHERE c.opcname='shifted_ops';
+INSERT INTO readings VALUES (1),(2),(3),(-1),(NULL);
 --kill
 --start
-INSERT INTO readings VALUES (1),(2),(3),(-1),(NULL);
-SELECT * FROM r0 ORDER BY 1;
-SELECT * FROM r1 ORDER BY 1;
---error 2BP01
-DROP OPERATOR CLASS shifted_ops USING hash;
+UPDATE readings SET k=7 WHERE k=2;
+SELECT k FROM readings ORDER BY k;
+SELECT count(*) FROM pg_opclass WHERE opcname IN ('shifted_ops', 'custom_ops');
 DROP TABLE readings;
-DROP OPERATOR CLASS shifted_ops USING hash;
-DROP OPERATOR FAMILY shifted_ops USING hash;
-DROP FUNCTION shifted(int4,int8);

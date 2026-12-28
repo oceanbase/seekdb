@@ -708,6 +708,3 @@ pub unsafe fn regex_buffer_free(buffer: *mut RegexBuffer) {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

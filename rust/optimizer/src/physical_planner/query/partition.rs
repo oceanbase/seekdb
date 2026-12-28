@@ -59,11 +59,7 @@ pub(super) fn rewrite<C: PlanCatalog>(
     else {
         return Ok(());
     };
-    let Node::Scan {
-        table,
-        access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    } = &**scan
-    else {
+    let Some(table) = super::shape::full_scan(scan) else {
         return Ok(());
     };
     let Some((_, combine)) = split(expressions) else {

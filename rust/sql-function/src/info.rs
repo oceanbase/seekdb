@@ -45,13 +45,6 @@ pub struct FunctionInfo {
     pub(crate) pattern: OnceLock<Arc<crate::builtins::regexp::Pattern>>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl FunctionInfo {
-    pub fn description(&self) -> &CallDescription {
-        &self.description
-    }
-}
-
 impl std::fmt::Debug for FunctionInfo {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.description.fmt(formatter)

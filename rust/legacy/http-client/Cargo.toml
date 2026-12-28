@@ -6,6 +6,3 @@ publish = false
 
 [dependencies]
 cxx = "=1.0.202"
-
-[target.'cfg(not(target_os = "emscripten"))'.dev-dependencies]
-rustls = { version = "=0.23.46", default-features = false, features = ["std", "tls12", "ring"] }

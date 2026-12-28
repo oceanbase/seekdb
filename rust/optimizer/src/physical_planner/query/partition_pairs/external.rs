@@ -165,7 +165,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Some((scan, middle)) = split(ab) else {
         return Ok(());
     };
-    let Some(left) = probe::scan(scan) else {
+    let Some(left) = shape::full_scan(scan) else {
         return Ok(());
     };
     let move_slot = |s: usize| {

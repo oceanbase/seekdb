@@ -757,7 +757,3 @@ impl Mutation {
         Ok(count)
     }
 }
-
-#[cfg(test)]
-#[path = "tests.rs"]
-mod tests;

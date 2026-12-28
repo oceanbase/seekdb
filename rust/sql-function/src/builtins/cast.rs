@@ -129,12 +129,6 @@ pub(super) fn text(value: String) -> ScalarValue {
     ScalarValue::text(value.into_bytes().into(), TextCollation::C).expect("Rust strings are UTF-8")
 }
 
-pub fn validate_time(value: &str, target: Oid) -> Result<(), FunctionError> {
-    // As with relative dates, validation must not read the transaction clock.
-    if super::clock::is_now(value.trim()) { return Ok(()); }
-    postgres_input(value.to_owned(), target, -1).map(|_| ())
-}
-
 pub fn validate_date(value: &str, order: sql_types::postgres::DateOrder) -> Result<(), FunctionError> {
     let literal = temporal_fields(value);
     // Relative keywords require a transaction clock. Resolve them on execution.

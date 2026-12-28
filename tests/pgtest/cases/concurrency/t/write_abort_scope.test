@@ -1,0 +1,22 @@
+--disable_query_log
+create table conflict_scope(k int primary key, v int);
+insert into conflict_scope values (1, 1);
+begin isolation level repeatable read;
+savepoint old_scope;
+select v from conflict_scope;
+--connect concurrent
+update conflict_scope set v = 2 where k = 1;
+--switch default
+--error 40001
+update conflict_scope set v = 3 where k = 1;
+rollback;
+begin;
+declare survivor cursor for select v from conflict_scope;
+savepoint fresh;
+declare discard_me cursor for select 0;
+rollback to fresh;
+fetch next from survivor;
+select name from pg_cursors order by name;
+commit;
+--disconnect concurrent
+drop table conflict_scope;

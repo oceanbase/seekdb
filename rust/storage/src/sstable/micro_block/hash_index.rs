@@ -109,45 +109,19 @@ impl Trailer {
     }
 }
 
-pub(crate) enum Bucket {
-    Vacant,
-    Collision,
-    Row(u8),
-}
-
-pub(crate) struct Buckets<'a>(&'a [u8]);
-
-impl<'a> Buckets<'a> {
-    pub(crate) fn parse(bytes: &'a [u8]) -> Result<Self> {
-        let [RESERVED, low, high, buckets @ ..] = bytes else {
-            return Err(Error::InvalidData);
-        };
-        let count = usize::from(u16::from_le_bytes([*low, *high]));
-        if count != buckets.len() || count == 0 || count > MAX_BUCKETS {
+/// Every bucket must be empty, a collision, or a row in this block.
+pub(super) fn validate(bytes: &[u8], row_count: usize) -> Result<()> {
+    let [RESERVED, low, high, buckets @ ..] = bytes else {
+        return Err(Error::InvalidData);
+    };
+    let count = usize::from(u16::from_le_bytes([*low, *high]));
+    if count != buckets.len() || count == 0 || count > MAX_BUCKETS {
+        return Err(Error::InvalidData);
+    }
+    for &bucket in buckets {
+        if !matches!(bucket, VACANT | COLLISION) && usize::from(bucket) >= row_count.min(MAX_ENTRIES) {
             return Err(Error::InvalidData);
         }
-        Ok(Self(buckets))
     }
-
-    pub(crate) fn validate_rows(&self, row_count: usize) -> Result<()> {
-        for &bucket in self.0 {
-            Self::decode_bucket(bucket, row_count)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn lookup(&self, hash: u64, row_count: usize) -> Result<Bucket> {
-        Self::decode_bucket(self.0[hash as u32 as usize % self.0.len()], row_count)
-    }
-
-    fn decode_bucket(bucket: u8, row_count: usize) -> Result<Bucket> {
-        Ok(match bucket {
-            VACANT => Bucket::Vacant,
-            COLLISION => Bucket::Collision,
-            row if usize::from(row) < MAX_ENTRIES && usize::from(row) < row_count => {
-                Bucket::Row(row)
-            }
-            _ => return Err(Error::InvalidData),
-        })
-    }
+    Ok(())
 }

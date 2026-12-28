@@ -14,3 +14,19 @@ select E'\uDC01';
 select E'\U00110000';
 --error 42601
 select E'\u0000';
+--error 22021
+select E'\0';
+--error 22021
+select E'\x00';
+--error 22021
+select E'\xc3;';
+--error 42601
+select E'\uD800\uD800';
+--error 42601
+select E'\Uffffffff';
+--error 42601
+select E'a' 'b';
+--error 42601
+select E'a' E'b';
+--error 42601
+select $$a$$ $$b$$;

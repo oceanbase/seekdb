@@ -144,7 +144,7 @@ fn levels<'a, T, I>(
     for (l, s) in levels.iter().zip(&slots[1..]) {
         ids.push(s[l.keys[0].1 .0]);
     }
-    Some((probe::scan(node)?, levels, ids))
+    Some((shape::full_scan(node)?, levels, ids))
 }
 
 fn join<T, I>(

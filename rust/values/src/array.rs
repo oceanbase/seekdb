@@ -42,7 +42,9 @@ pub fn supports_order(ty: &SqlType) -> bool {
         || ty.enum_element().is_some()
 }
 
-pub(crate) fn compare(ty: &SqlType, left: &[u8], right: &[u8]) -> Option<Ordering> {
+/// Compare stored arrays using their declared element order, then shape and bounds.
+/// Both scalar expressions and partition routing use this SQL ordering.
+pub fn compare(ty: &SqlType, left: &[u8], right: &[u8]) -> Option<Ordering> {
     // Enum arrays store OIDs, not labels. The declared rank determines order.
     let oid = ty.builtin().or_else(|| ty.domain_array_storage()).unwrap_or(Oid::TEXT_ARRAY);
     let parse = |bytes: &[u8]| Array::parse(std::str::from_utf8(bytes).ok()?, oid);

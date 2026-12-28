@@ -15,7 +15,7 @@
 //! A lateral projection may escape its join only if the projection
 //! produces NULL for any null-extended input it crosses. Keep an outer-only
 //! value inside a nullable child, where a miss must mask it.
-use super::Unsupported;
+use super::{shape, Unsupported};
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
     Projection, ProjectionItem as Item,
@@ -49,6 +49,13 @@ pub(super) mod projected;
 mod array;
 
 type Keys = (InputSlot, InputSlot);
+
+fn project<T, I>(input: Node<T, I>, items: Vec<Item>) -> Node<T, I> {
+    Node::Projection {
+        input: Box::new(input),
+        expressions: Projection::from_items(items, 0),
+    }
+}
 
 pub(super) fn equality<T, I>(condition: &JoinCondition<T, I>, width: usize) -> Option<Keys> {
     if !condition.on_probes.is_empty()
@@ -97,6 +104,42 @@ pub(super) fn remap(
         .try_map_children(|child| remap(&child, map).ok_or(()))
         .ok()?;
     PhysicalExpr::try_new(kind, ty).ok()
+}
+
+/// The joined row begins with the outer columns. The lateral projection
+/// stores slots in the already bound input, including that same prefix.
+struct ProjectionSlots<'a> {
+    width: usize,
+    items: &'a [Item],
+}
+
+impl ProjectionSlots<'_> {
+    fn forwarded(&self, position: usize) -> Option<usize> {
+        let Item::Forward(slot) = self.items.get(position)? else {
+            return None;
+        };
+        Some(slot.0)
+    }
+
+    fn on(&self, test: &Arc<PhysicalExpr>) -> Option<Arc<PhysicalExpr>> {
+        remap(test, &|slot| {
+            if slot < self.width {
+                Some(slot)
+            } else {
+                self.forwarded(slot - self.width)
+            }
+        })
+    }
+
+    fn on_predicates(&self, tests: &[Arc<PhysicalExpr>]) -> Option<Vec<Arc<PhysicalExpr>>> {
+        tests.iter().map(|test| self.on(test)).collect()
+    }
+
+    // To prove null rejection above an outer join, both operands must
+    // pass through the nullable projection, even a forwarded outer slot.
+    fn post_filter(&self, test: &Arc<PhysicalExpr>) -> Option<Arc<PhysicalExpr>> {
+        remap(test, &|slot| self.forwarded(slot.checked_sub(self.width)?))
+    }
 }
 
 struct Shape {
@@ -166,19 +209,8 @@ impl Shape {
             }
             _ => return None,
         };
-        let Node::Projection {
-            input,
-            expressions:
-                Projection::Expressions {
-                    items,
-                    memo_slots: 0,
-                    ..
-                },
-        } = &derived.root
-        else {
-            return None;
-        };
-        if !matches!(&**input,Node::BindOuter{input} if matches!(&**input,Node::Scan{..})) {
+        let (input, items) = shape::projection(&derived.root)?;
+        if !matches!(input,Node::BindOuter{input} if matches!(&**input,Node::Scan{..})) {
             return None;
         }
         let (head, local) = items.split_first()?;
@@ -605,15 +637,7 @@ pub(super) fn sample<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>], memoize: b
     if rate.0 >= width {
         return None;
     }
-    let test = remap(condition.predicates.first()?, &|s| {
-        if s < width {
-            return Some(s);
-        }
-        let Item::Forward(local) = items.get(s - width)? else {
-            return None;
-        };
-        Some(local.0)
-    })?;
+    let test = ProjectionSlots { width, items }.on(condition.predicates.first()?)?;
     let child = std::mem::replace(&mut **input, Node::OneRow);
     **input = Node::Filter {
         input: Box::new(child),
@@ -790,15 +814,7 @@ pub(super) fn scan_equality<T, I>(node: &mut Node<T, I>, slots: &[Vec<u64>]) -> 
             Item::Forward(_)|Item::Constant(_)=>true,
             Item::Compute{expr,..}=>matches!(expr.kind(),Kind::FirstNonNull{inputs,..} if inputs.iter().all(|e|safe_value(e))),
         }) {return None}
-    let check = remap(&condition.predicates[0], &|i| {
-        if i < width {
-            return Some(i);
-        }
-        let Item::Forward(slot) = items.get(i - width)? else {
-            return None;
-        };
-        Some(slot.0)
-    })?;
+    let check = ProjectionSlots { width, items }.on(&condition.predicates[0])?;
     super::wrap_filter(input.as_mut(), vec![check]);
     condition.predicates = Default::default();
     Some(())

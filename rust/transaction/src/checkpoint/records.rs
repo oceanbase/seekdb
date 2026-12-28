@@ -19,7 +19,7 @@ mod pages;
 pub use pages::PageSource;
 pub(crate) use pages::Pages;
 use super::{
-    Checkpoint, Decoder, FrozenCheckpoint, OBJECT_LOCK_SIZE, TabletPublication, put_number,
+    Checkpoint, Decoder, Format, FrozenCheckpoint, TabletPublication, put_number,
 };
 use crate::{Error, Result, TabletId, TxId};
 use std::{
@@ -92,13 +92,10 @@ impl RecordSection {
     }
 
     fn rows(self, value: &[u8]) -> Result<u64> {
-        let width = match self {
-            Transaction => return Ok(1),
-            ObjectLock => OBJECT_LOCK_SIZE + 24,
-            PhysicalDependency => 32,
-            LiveTablet => 8,
-            _ => 16,
-        };
+        if self == Transaction {
+            return Ok(1);
+        }
+        let width = self.layout().minimum_bytes;
         if value.is_empty() || !value.len().is_multiple_of(width) {
             return Err(Error::InvalidCheckpoint);
         }
@@ -264,7 +261,7 @@ impl FrozenCheckpoint {
         // adjacent records while encoding, before allocating any KV keys.
         let mut offsets = [0; SECTIONS];
         let mut spans: Vec<(Key, Range<usize>, u64)> = Vec::new();
-        let checkpoint = Checkpoint::encode(self, true, |section, span, image| {
+        let checkpoint = Checkpoint::encode(self, Format::Native, |section, span, image| {
             if span.is_empty() {
                 offsets[section as usize - 1] = span.start;
                 return;

@@ -1,31 +1,19 @@
 --disable_query_log
-CREATE TABLE things(k int PRIMARY KEY, v int);
-CREATE TABLE misc(k int);
+CREATE TABLE things(k int, v int);
+INSERT INTO things VALUES (1,20),(2,10);
 CREATE INDEX things_v ON things(v);
-CREATE INDEX misc_k ON misc(k);
-CREATE INDEX things_partial ON things(v) WHERE v > 0;
---error 42704
-ALTER TABLE things CLUSTER ON nonexisting;
---error 42809
-ALTER TABLE things CLUSTER ON misc_k;
 --error 0A000
-ALTER TABLE things CLUSTER ON things_partial;
-DROP INDEX things_partial;
-BEGIN;
+CLUSTER things USING things_v;
+--error 0A000
+CLUSTER things;
+--error 0A000
+CLUSTER;
+--error 0A000
 ALTER TABLE things CLUSTER ON things_v;
-SELECT relation::regclass AS rel,mode FROM pg_locks WHERE relation IN ('things'::regclass,'things_v'::regclass) ORDER BY relation::regclass::text;
-COMMIT;
-ALTER TABLE things ALTER v TYPE bigint;
-SELECT indexrelid::regclass FROM pg_index WHERE indrelid='things'::regclass AND indisclustered;
-BEGIN;
-ALTER TABLE things CLUSTER ON things_pkey;
-ROLLBACK;
-SELECT indexrelid::regclass FROM pg_index WHERE indrelid='things'::regclass AND indisclustered;
-ALTER TABLE things CLUSTER ON things_pkey;
-ALTER TABLE things ALTER k TYPE bigint;
+--error 0A000
+ALTER TABLE things SET WITHOUT CLUSTER;
 --kill
 --start
-SELECT indexrelid::regclass FROM pg_index WHERE indrelid='things'::regclass AND indisclustered;
-ALTER TABLE things SET WITHOUT CLUSTER;
 SELECT count(*) FROM pg_index WHERE indrelid='things'::regclass AND indisclustered;
-DROP TABLE things,misc;
+SELECT k,v FROM things ORDER BY _rowid;
+DROP TABLE things;

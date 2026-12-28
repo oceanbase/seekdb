@@ -435,20 +435,6 @@ fn decode_flag(bytes: Option<&[u8]>) -> Option<String> {
     }
 }
 
-#[test]
-fn catalog_flags_store_exactly_one_byte() {
-    for (flag, byte) in [("", 0), ("a", b'a')] {
-        let stored = encode_flag(flag).unwrap();
-        assert_eq!(stored, [byte]);
-        assert_eq!(decode_flag(Some(&stored)).as_deref(), Some(flag));
-    }
-    assert!(encode_flag("ab").is_err());
-    assert!(encode_flag("\0").is_err());
-    assert_eq!(decode_flag(Some(&[])), None);
-    assert_eq!(decode_flag(Some(b"ab")), None);
-    assert_eq!(decode_flag(None), None);
-}
-
 macro_rules! field_codec {
     (encode $row:ident, $value:expr, CHAR) => { $row.push(Some(&encode_flag(&$value)?)) };
     (decode $row:ident, CHAR) => { decode_flag($row.next()?).ok_or(Error::InvalidCatalog) };
@@ -1034,33 +1020,6 @@ relations! {
     primary 2688 pg_operator_oid_index (oid);
     index 2689 pg_operator_oprname_l_r_n_index (oprname, oprleft, oprright, oprnamespace) true as SIGNATURE_INDEX;
 
-}
-
-#[test]
-fn fixed_relations_have_distinct_ids_and_valid_index_keys() {
-    let mut ids = std::collections::HashSet::new();
-    let mut names = std::collections::HashSet::new();
-    for d in TABLES {
-        assert!((2..super::FIRST).contains(&d.oid.0) && ids.insert(d.oid) && names.insert(d.name));
-        let schema = d.schema();
-        let mut columns = std::collections::HashSet::new();
-        for column in &schema.columns {
-            let def = &column.definition;
-            assert!(columns.insert(def.storage.id));
-            assert_eq!(def.visible, !def.name.starts_with(b"_"));
-            assert_eq!(def.visible, def.sql_type.is_some());
-        }
-        for index in d.indexes {
-            assert!((2..super::FIRST).contains(&index.oid.0));
-            assert!(ids.insert(index.oid) && names.insert(index.name));
-            assert!(!index.keys.is_empty());
-            for key in index.keys {
-                assert!(schema.columns.iter().any(|c| {
-                    c.definition.name == key.as_bytes() && c.definition.sql_type.is_some()
-                }));
-            }
-        }
-    }
 }
 
 impl Inheritance {

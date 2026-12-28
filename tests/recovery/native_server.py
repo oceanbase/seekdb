@@ -361,8 +361,10 @@ def run_error_fields(binary, work):
             assert cursor.fetchone() == ("infinity",)
             cursor.execute("SELECT CAST('2026-02-28' AS DATE) IS NULL")
             assert cursor.fetchone() == (False,)
-            for literal in ("TIME '24:00:00'", "CAST(NULL AS DATETIME(3))"):
-                expect_error(cursor, f"SELECT {literal} IS NULL", "0A000")
+            cursor.execute("SELECT TIME '24:00:00'::text")
+            assert cursor.fetchone() == ("24:00:00",)
+            expect_error(cursor, "SELECT TIME '24:00:00.01' IS NULL", "22008")
+            expect_error(cursor, "SELECT CAST(NULL AS DATETIME(3)) IS NULL", "0A000")
             for text in ("not-a-date", "2000-01-01", None):
                 try:
                     cursor.execute("SELECT CAST(%s AS DATETIME) IS NULL", (text,), prepare=True)
@@ -376,6 +378,21 @@ def run_error_fields(binary, work):
                 with client.cursor(binary=binary) as numeric:
                     numeric.execute("SELECT 3.50, -3.50, 0.00")
                     assert [str(v) for v in numeric.fetchone()] == ["3.50", "-3.50", "0.00"]
+            # The wire reports character positions, even after multibyte text.
+            for query, state, token in (
+                ("DO $tag$begin; end;$TAG$", "42601", "$tag$"),
+                (r"SELECT E'a\'", "42601", "E'"),
+                (r"SELECT E'\uD800\u0041'", "42601", r"\u0041"),
+                (r"SELECT E'\uD800'", "42601", "'"),
+                (r"SELECT '中文', E'\u123g'", "22025", r"\u123"),
+                (r"CREATE FUNCTION f() RETURNS int AS E'\u0000' LANGUAGE plpgsql", "42601", r"\u0000"),
+                ("SELECT $1$tag$open", "42601", "$tag$"),
+                ("SELECT $q$literal $4$q$, $1", "42P02", "$1"),
+            ):
+                diag = expect_error(cursor, query, state)
+                assert diag.statement_position == str(query.rindex(token) + 1), (query, diag.statement_position)
+            diag = expect_error(cursor, r"SELECT E'\400'", "22021")
+            assert diag.statement_position is None
             query = "   SELECT '测试', )"
             diag = expect_error(cursor, query, "42601")
             assert diag.statement_position == str(query.index(")") + 1)
@@ -463,7 +480,10 @@ def run_database_login(binary, work):
 
 def check_type_metadata(client):
     # pgtest catalog.row_description covers text results. Check binary values and Parse/Describe here.
-    types = dict(client.execute("SELECT oid,typlen FROM pg_type WHERE typtype='b'"))
+    # pg_attribute.attmissingval and pg_statistic.stavalues* use the anyarray pseudo-type.
+    types = dict(client.execute(
+        "SELECT oid,typlen FROM pg_type WHERE typtype='b' OR (typtype='p' AND typname='anyarray')"))
+    assert types[2277] == -1
 
     def check_fields(result):
         assert result.nfields > 0
@@ -608,7 +628,7 @@ def run_catalog(binary, work):
     log = work / "catalog.log"
     lookup = "SELECT oid, relnamespace, relkind FROM pg_class WHERE relname = %s"
     query = "SELECT payload FROM public.renamed_events WHERE id = %s"
-    update = "UPDATE public.renamed_events SET payload = 'updated' WHERE id = %s"
+    update = b"UPDATE public.renamed_events SET payload = 'updated' WHERE id = $1"
     with server(binary, directory, None, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, "")) as client:
             check_type_metadata(client)
@@ -642,14 +662,22 @@ def run_catalog(binary, work):
         with closing(connect(port, "")) as client, closing(connect(port, "")) as ddl:
             client.prepare_threshold = 5
             assert client.execute(query, (1,), prepare=True).fetchone() == ("kept",)
-            client.execute(update, (99,), prepare=True)
+            pg = client.pgconn
+            assert pg.prepare(b"old_update", update).status == ExecStatus.COMMAND_OK
+            assert pg.exec_prepared(b"old_update", [b"99"]).command_tuples == 0
             ddl.execute("DROP TABLE public.renamed_events")
             ddl.execute(
                 "CREATE TABLE public.renamed_events (id BIGINT PRIMARY KEY, payload VARCHAR(30))"
             )
             ddl.execute("INSERT INTO public.renamed_events VALUES (1, 'replacement')")
             assert client.execute(query, (1,), prepare=True).fetchone() == ("replacement",)
-            assert client.execute(update, (1,), prepare=True).rowcount == 1
+            # Reads may rebind, but a stale write must not reach a replacement table.
+            for _ in range(2):
+                result = pg.exec_prepared(b"old_update", [b"1"])
+                assert result.error_field(DiagnosticField.SQLSTATE) == b"0A000", result.error_message
+                assert ddl.execute(query, (1,)).fetchone() == ("replacement",)
+            assert pg.prepare(b"new_update", update).status == ExecStatus.COMMAND_OK
+            assert pg.exec_prepared(b"new_update", [b"1"]).command_tuples == 1
             assert ddl.execute(query, (1,)).fetchone() == ("updated",)
             ddl.execute("ALTER TABLE renamed_events RENAME TO archived")
             ddl.execute("CREATE TABLE renamed_events (id BIGINT PRIMARY KEY, payload INT)")
@@ -752,12 +780,12 @@ def run_prepared_path(binary, work):
         db.execute("SET application_name='second'")
         assert db.execute(setting, ("application_name",), prepare=True).fetchone() == ("second",)
 
-        # A path can change without SET. Rebind reads and writes after DDL
-        # from a different session, keeping the prepared result contract.
+        # Another session can shadow a prepared target without a SET in this session.
         db.execute("SET search_path TO shadow, public")
+        insert = b"INSERT INTO items VALUES ($1)"
         for name, source in [
             (b"where_am_i", b"SELECT current_schema"),
-            (b"add_item", b"INSERT INTO items VALUES ($1)"),
+            (b"add_item", insert),
         ]:
             result = pg.prepare(name, source)
             assert result.status == psycopg.pq.ExecStatus.COMMAND_OK, result.error_message
@@ -766,7 +794,12 @@ def run_prepared_path(binary, work):
             writer.execute("CREATE SCHEMA shadow")
             assert pg.exec_prepared(b"where_am_i", []).get_value(0, 0) == b"shadow"
             writer.execute("CREATE TABLE shadow.items(k INT)")
-            result = pg.exec_prepared(b"add_item", [b"3"])
+            stale = pg.exec_prepared(b"add_item", [b"3"])
+            assert stale.error_field(DiagnosticField.SQLSTATE) == b"0A000", stale.error_message
+            assert writer.execute("SELECT k FROM public.items").fetchall() == [(1,)]
+            assert writer.execute("SELECT k FROM shadow.items").fetchall() == []
+            assert pg.prepare(b"add_shadow", insert).status == ExecStatus.COMMAND_OK
+            result = pg.exec_prepared(b"add_shadow", [b"3"])
             assert result.status == psycopg.pq.ExecStatus.COMMAND_OK, result.error_message
             assert pg.exec_prepared(b"local", []).get_value(0, 0) == b"3"
             assert pg.exec_prepared(b"fixed", []).get_value(0, 0) == b"1"
@@ -801,6 +834,16 @@ def check_predicate_analysis(pg):
         assert result.error_field(DiagnosticField.MESSAGE_PRIMARY) == message.encode(), result.error_message
         position = str(sql.rindex(operand) + 1).encode()
         assert result.error_field(DiagnosticField.STATEMENT_POSITION) == position, (sql, result.error_message)
+
+    # The comparison determines $1 before its use in the result arm.
+    result = pg.prepare(b"choose", b"SELECT CASE 1 WHEN $1 THEN $1::text ELSE 'other' END")
+    assert result.status == ExecStatus.COMMAND_OK, result.error_message
+    desc = pg.describe_prepared(b"choose")
+    assert desc.nparams == 1 and desc.param_type(0) == 23, desc.error_message
+    for sql in (b"SELECT CASE 1 WHEN 'bad' THEN 0 WHEN false THEN 1 END",
+                b"SELECT NULLIF('invalid', 1)", b"SELECT NULLIF(true, '3')"):
+        result = pg.prepare(b"", sql)
+        assert result.error_field(DiagnosticField.SQLSTATE) == b"22P02", (sql, result.error_message)
 
     result = pg.prepare(b"flag", b"select 1 where $1")
     assert result.status == ExecStatus.COMMAND_OK, result.error_message
@@ -1090,10 +1133,58 @@ def run_extended_protocol(binary, work):
             check_extended_protocol(client)
 
 
+def check_prepared_cte_targets(client):
+    # A sequence detects work performed before checking the last write target,
+    # even when the statement itself rolls back.
+    client.execute("CREATE SEQUENCE attempts")
+    client.execute("CREATE TABLE src(i int)")
+    client.execute("CREATE TABLE dst(i int)")
+    client.execute("""
+        PREPARE copy_rows(int) AS WITH RECURSIVE
+            r(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM r WHERE i<$1),
+            w AS (INSERT INTO src SELECT nextval('attempts') FROM r RETURNING i),
+            d AS (INSERT INTO dst(i) SELECT i FROM w RETURNING i)
+        SELECT * FROM d
+    """)
+    execute = "EXECUTE copy_rows(2)"
+    analyze = "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF) " + execute
+    client.execute("EXPLAIN " + execute)
+    assert client.execute("SELECT i FROM src").fetchall() == []
+    client.execute(analyze)
+    client.execute("ALTER TABLE dst ADD COLUMN extra int")
+    with client.cursor() as cursor:
+        for statement in (analyze, execute):
+            expect_error(cursor, statement, "0A000")
+    assert client.execute("SELECT i FROM src ORDER BY i").fetchall() == [(1,), (2,)]
+    assert client.execute("SELECT i FROM dst ORDER BY i").fetchall() == [(1,), (2,)]
+    assert client.execute("SELECT nextval('attempts')").fetchone() == (3,)
+
+
 def run_prepared_statements(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "prepared", password, work / "prepared.log", stop=signal.SIGTERM) as port:
         with closing(connect(port, password)) as connection, closing(connect(port, password)) as observer:
+            check_prepared_cte_targets(connection)
+            # Quoted semicolons stay in the first result. The second statement
+            # joins the two UTF-8 octets before decoding the string.
+            batch = connection.execute(
+                r"SELECT $$$$, $_2$$$_2$, $外层$inside $x; $1$外层$, E'quote \'a; $1 -- text\''; "
+                "SELECT E'\\303'\n'\\251', E'abc\\041' --comment\r\n  '\\101\\102', "
+                r"E'\b\f\n\r\t\v\\\%\_\Z\xq\'ab''cd', e'\1\11\1111\141\78\101\501\x42f\x2b\q'"
+            )
+            assert batch.fetchall() == [("", "$", "inside $x; $1", "quote 'a; $1 -- text'")]
+            assert batch.nextset()
+            assert batch.fetchall() == [("é", "abc!AB", "\b\f\n\r\t\v\\%_Zxq'ab'cd", "\x01\tI1a\x078AABf+q")]
+            assert not batch.nextset()
+
+            # The quoted $4 must not add a bind parameter.
+            result = connection.pgconn.exec_params(
+                b"SELECT $tag$one $TAG$ ' $4; $$ /*$tag$ AS col$x$, $2::int, $1::int", [b"2", b"3"]
+            )
+            assert result.status == ExecStatus.TUPLES_OK, result.error_message
+            assert result.fname(0) == b"col$x$"
+            assert [result.get_value(0, i) for i in range(3)] == [b"one $TAG$ ' $4; $$ /*", b"3", b"2"]
+
             connection.prepare_threshold = 5
             # Use libpq names directly so driver-side caching cannot mask a
             # server that acknowledges DEALLOCATE without releasing anything.
@@ -1256,8 +1347,8 @@ def run_utf8_collations(binary, work):
                 "CREATE TABLE bad(id INT PRIMARY KEY, s VARCHAR(4) CHARACTER SET binary)",
             ]:
                 expect_error(first, statement, "42601")
-            assert first.execute("SELECT COLLATION('a'), 'straße' = 'STRASSE'").fetchone() == (
-                "C", 0,
+            assert first.execute("SELECT COLLATION FOR ('a'::text), 'straße' = 'STRASSE'").fetchone() == (
+                '"default"', False,
             )
             first.execute("CREATE DATABASE words")
             # The qualifier in a two-part name is now a schema. Open the
@@ -1272,12 +1363,13 @@ def run_utf8_collations(binary, work):
 
     with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, password, "words")) as client:
-            raw = client.execute(r"SELECT b, CHARSET(b), COLLATION(b) FROM raw_bytes WHERE b = '\xff00'::bytea")
-            assert raw.fetchall() == [(b"\xff\x00", None, "binary")]
+            raw = client.execute(r"SELECT b, pg_typeof(b)::text, COLLATION FOR (b) "
+                                 r"FROM raw_bytes WHERE b = '\xff00'::bytea")
+            assert raw.fetchall() == [(b"\xff\x00", "bytea", None)]
             rows = client.execute("SELECT id FROM items WHERE name = 'strasse' ORDER BY id")
             assert rows.fetchall() == []
             assert client.execute("SELECT id FROM items WHERE name = 'straße'").fetchall() == [(1,)]
-            assert client.execute("SELECT COLLATION('a')").fetchone() == ("C",)
+            assert client.execute("SELECT COLLATION FOR ('a'::text)").fetchone() == ('"default"',)
             assert client.execute("SELECT id FROM items WHERE code = 'a'").fetchall() == [(2,)]
             expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) CHARACTER SET binary", "42601")
             expect_error(client, "ALTER TABLE labels ADD COLUMN invalid VARCHAR(4) COLLATE utf8_bin", "42704")
@@ -1290,9 +1382,9 @@ def run_utf8_collations(binary, work):
             assert client.execute("SELECT id FROM labels WHERE code = 'a'").fetchall() == [(2,)]
             assert client.execute("SELECT id * 2 FROM labels WHERE name = 'strasse' ORDER BY id").fetchall() == []
             assert client.execute("SELECT id * 2 FROM labels WHERE name = 'STRASSE'").fetchall() == [(4,)]
-            assert client.execute("SELECT CHARSET(code), COLLATION(code), COLLATION(name) FROM labels WHERE id=1").fetchone() == (
-                "utf8mb4", "C", "C",
-            )
+            assert client.execute("SHOW server_encoding").fetchone() == ("UTF8",)
+            assert client.execute("SELECT COLLATION FOR (code), COLLATION FOR (name) "
+                                  "FROM labels WHERE id=1").fetchone() == ('"default"', '"C"')
 
 
 def run_c_ordering(binary, work):
@@ -1328,8 +1420,8 @@ def run_c_ordering(binary, work):
                 assert result.fetchall() == ([] if s is None else [(s,), (s,)])
             client.execute('CREATE TABLE letters(id INT PRIMARY KEY, a CHAR(2), b CHAR(6), t VARCHAR(10) COLLATE "C")')
             client.execute("INSERT INTO letters VALUES (1,'a','a   ','a '),(2,'a','a\t ','a'),(3,'a','a\u00a0','a')")
-            assert client.execute("SELECT a=b,a=t,COLLATION(t) FROM letters ORDER BY id").fetchall() == [
-                (True, True, "C"), (False, True, "C"), (False, True, "C"),
+            assert client.execute("SELECT a=b,a=t,COLLATION FOR (t) FROM letters ORDER BY id").fetchall() == [
+                (True, True, '"C"'), (False, True, '"C"'), (False, True, '"C"'),
             ]
 
 
@@ -1493,6 +1585,9 @@ def run_row_lock_waits(binary, work):
     with server(binary, work / "row-locks", password, work / "row-locks.log", stop=signal.SIGTERM) as port:
         with ExitStack() as resources:
             connections = [resources.enter_context(closing(connect(port, password))) for _ in range(3)]
+            pids = [c.info.backend_pid for c in connections]
+            assert len(set(pids)) == len(connections), pids
+            assert [c.execute("SELECT pg_backend_pid()").fetchone()[0] for c in connections] == pids
             holder, waiter, observer = [resources.enter_context(c.cursor()) for c in connections]
             connections[1].prepare_threshold = 5
             pool = resources.enter_context(ThreadPoolExecutor(max_workers=1))

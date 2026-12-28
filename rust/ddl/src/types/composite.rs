@@ -62,11 +62,8 @@ pub(super) fn alter_composite(
             format!(r#"column "{field}" of relation "{}" already exists"#, name.table),
         )
     };
-    let mut table_notices = Notices::default();
-    let cascade = actions.iter().all(|a| a.behavior == crate::DropBehavior::Cascade);
     let dropped = ddl.alter_composite(
         owner.name(),
-        cascade,
         ddl.path,
         |schema| {
             let mut changes = storage::CompositeChanges::default();
@@ -136,21 +133,8 @@ pub(super) fn alter_composite(
                 }
             })
         },
-        |table| {
-            use crate::table::alter::{AlterTable, AlterTableCmd};
-            let target = TableReference { schema: Some(table.schema.as_bytes()), name: table.table.as_bytes() };
-            let commands = actions.iter().map(|a| AlterTableCmd::Column(a.change)).collect();
-            let changes = AlterTable {
-                origin: crate::table::alter::AlterOrigin::Composite,
-                only: false,
-                if_exists: false,
-                commands,
-            };
-            crate::table::alter_table::execute(ddl, runtime, target, changes, &mut table_notices)
-        },
     )?;
     crate::notices::report_dropped(dropped, notices);
-    notices.0.extend(table_notices.0);
     Ok(())
 }
 

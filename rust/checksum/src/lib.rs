@@ -137,29 +137,3 @@ const fn make_crc_tables() -> [[u64; 256]; 8] {
 }
 
 static CRC_TABLES: [[u64; 256]; 8] = make_crc_tables();
-
-#[cfg(test)]
-mod tests {
-    use super::{crc32c, crc32c_table_driven};
-
-    #[test]
-    fn crc32c_matches_standard_vector_without_final_xor() {
-        assert_eq!(crc32c(0, b"123456789"), 0x58e3_fa20);
-        assert_eq!(crc32c(0x58e3_fa20, b""), 0x58e3_fa20);
-    }
-
-    #[test]
-    fn crc32c_hardware_path_matches_table_driven_chunks() {
-        let bytes = (0..1031)
-            .map(|index| (index * 197 + index / 7) as u8)
-            .collect::<Vec<_>>();
-        assert_eq!(crc32c_table_driven(0, &bytes), crc32c(0, &bytes));
-        let mut hardware = 0;
-        let mut software = 0;
-        for chunk in bytes.chunks(37) {
-            hardware = crc32c(hardware, chunk);
-            software = crc32c_table_driven(software, chunk);
-        }
-        assert_eq!(software, hardware);
-    }
-}

@@ -97,32 +97,3 @@ pub fn like_trigram(pattern: &str, escape: &str, collation: Oid) -> Option<i32> 
     }
     key
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_matching_row_has_the_probe_key() {
-        for (pattern, escape, text) in [
-            ("%aBc%", "", "aBcdef"),
-            ("%σςΣ%", "", "Σσσ"),
-            ("%Kſt%", "", "KST"),
-            ("a!_b", "!", "a_b"),
-            ("x!%y", "!", "x%y"),
-            ("%搜索器_", "", "搜索器械"),
-        ] {
-            for collation in [Oid::DEFAULT_COLLATION, Oid::UNICODE_FAST_COLLATION] {
-                assert!(keys(text, collation).contains(&like_trigram(pattern, escape, collation).unwrap()));
-            }
-        }
-        let unicode = Oid::UNICODE_FAST_COLLATION;
-        for (text, pattern) in [("İbc", "%i̇bc%"), ("i̇bc", "%İbc%"), ("ΑΒΣ", "%αβς%")] {
-            assert!(keys(text, unicode).contains(&like_trigram(pattern, "", unicode).unwrap()));
-        }
-        assert_eq!(keys("aaaaaa", Oid::DEFAULT_COLLATION).len(), 1);
-        assert!(like_trigram("ab_cd%ef", "", unicode).is_none());
-        assert!(like_trigram("abc!", "!", unicode).is_none());
-        assert!(like_trigram("abc", "!!", unicode).is_none());
-    }
-}

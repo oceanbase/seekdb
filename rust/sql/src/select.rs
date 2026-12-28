@@ -22,11 +22,10 @@ pub use executor::QueryBatches;
 use query::{Expr, RelationRef, CatalogColumnId};
 use catalog_types::FulltextIndex;
 use optimizer::physical_planner::{ColumnOrigin, PlanCatalog, ScanTable};
-use physical_plan::{PrimaryKeySelection, Operator, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
+use physical_plan::{PrimaryKeySelection, Operator, PhysicalPlan, PrimaryScan, ScanAccess};
 use sql_types::{ColumnDesc, SqlType};
 use values::ScalarValue;
 use std::collections::BTreeMap;
-use std::fmt::Write;
 
 use binding::state::{Binder, StatementCatalog};
 use catalog_types::{RelationLookup, TableName};
@@ -258,12 +257,6 @@ pub(crate) struct CompiledQuery<T, I> {
     timeout_hint_us: Option<u64>,
 }
 
-pub(crate) struct SelectExplanation<'a, T> {
-    pub table: &'a T,
-    pub access: &'static [u8],
-    pub key: Option<&'a [u8]>,
-}
-
 impl<T, I> CompiledQuery<T, I> {
     pub(crate) fn into_physical(self) -> PhysicalPlan<T, I> { self.plan }
 
@@ -327,14 +320,6 @@ impl<T, I> CompiledQuery<T, I> {
         (0..count).map(|slot| self.parameter_type(slot).cloned()).collect()
     }
 
-    pub fn explain<'a>(
-        &'a self, index_name: impl FnOnce(&'a I) -> &'a [u8],
-    ) -> Option<SelectExplanation<'a, T>> {
-        let (table, access) = self.scan()?;
-        let (access, key) = scan_explanation(access, index_name);
-        Some(SelectExplanation { table, access, key })
-    }
-
     pub(crate) fn streaming_scan(&self) -> Option<&T> {
         self.plan.streaming_scan()
     }
@@ -391,21 +376,13 @@ impl<T, I> CompiledQuery<T, I> {
         }
     }
 
-    fn scan(&self) -> Option<(&T, &ScanAccess<I>)> {
+    pub(crate) fn scan(&self) -> Option<(&T, &ScanAccess<I>)> {
         let mut node = &self.plan.root;
         while let Some(input) = node.unary_input() {
             node = input;
         }
         let Operator::Scan { table, access } = node else { return None };
         Some((table, access))
-    }
-
-    pub fn explain_extended<'a>(
-        &'a self, table_name: impl Fn(&'a T) -> &'a [u8], index_name: impl Fn(&'a I) -> &'a [u8],
-    ) -> String {
-        let mut description = String::new();
-        describe_node(&mut description, &self.plan.root, 0, &table_name, &index_name).unwrap();
-        description
     }
 
     /// Only the main scan is supplied by the writer. Nested reads, including
@@ -446,247 +423,6 @@ impl<T, I> CompiledQuery<T, I> {
     {
         executor::execute(&self.plan, parameters, reader, control, eval, consume)
     }
-}
-
-fn scan_explanation<'a, I>(
-    access: &'a ScanAccess<I>, index_name: impl FnOnce(&'a I) -> &'a [u8],
-) -> (&'static [u8], Option<&'a [u8]>) {
-    match access {
-        ScanAccess::BitmapOr(_) | ScanAccess::BitmapProbes { .. } => (b"BITMAP HEAP SCAN", None),
-        ScanAccess::Fulltext(search) => (b"FULLTEXT INDEX SEARCH", Some(&search.index_name)),
-        ScanAccess::Ann(search) => (b"HNSW INDEX SEARCH", Some(&search.index_name)),
-        ScanAccess::Table(PrimaryScan::ParallelRanges(_)) => (b"PARALLEL TABLE SCAN", None),
-        ScanAccess::Table(PrimaryScan::Point(_) | PrimaryScan::Serial(PrimaryKeySelection::Point(_))) => (b"PRIMARY KEY LOOKUP", Some(b"PRIMARY")),
-        ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Range { .. })) => (b"PRIMARY KEY RANGE SCAN", Some(b"PRIMARY")),
-        ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => (b"TABLE SCAN", None),
-        ScanAccess::Secondary { index, key: physical_plan::IndexSearch::SignedRange { .. } } =>
-            (b"SECONDARY INDEX RANGE SCAN", Some(index_name(index))),
-        ScanAccess::Secondary { index, .. } => (b"SECONDARY INDEX LOOKUP", Some(index_name(index))),
-    }
-}
-
-// HashPairs describes logical left/right rows. EXPLAIN presents the
-// probe input first, so building the left input reverses the labels.
-pub(crate) fn hash_pair_type(output: physical_plan::JoinOutput, right_preserved: bool, build_left: bool) -> &'static str {
-    use physical_plan::JoinOutput::*;
-    match (output, right_preserved, build_left) {
-        (Matches, false, _) => "Inner",
-        (PreserveLeft { .. }, true, _) => "Full",
-        (PreserveLeft { .. }, false, false) | (Matches, true, true) => "Left",
-        (PreserveLeft { .. }, false, true) | (Matches, true, false) => "Right",
-        (Semi, _, false) => "Semi",
-        (Semi, _, true) => "Right Semi",
-        (Anti, _, false) => "Anti",
-        (Anti, _, true) => "Right Anti",
-    }
-}
-
-// The physical fallback also reaches clients via EXPLAIN. Debug-printing a
-// compiled expression exposes addresses and can expand cached execution state.
-fn describe_routines(description: &mut String, expr: &physical_expr::PhysicalExpr) {
-    expr.visit_functions(&mut |oid| {
-        write!(description, " function_oid: {oid:?}").expect("writing to a String cannot fail");
-    });
-}
-
-fn describe_keys(description: &mut String, keys: &[physical_plan::SortKey]) -> std::fmt::Result {
-    use sql_types::query::SortComparison;
-    for key in keys {
-        let comparison = match key.comparison {
-            SortComparison::Default => "",
-            SortComparison::TextPattern => " text pattern",
-            SortComparison::RecordImage => " record image",
-        };
-        let direction = if key.descending { "DESC" } else { "ASC" };
-        let nulls = if key.nulls_first { "FIRST" } else { "LAST" };
-        write!(description, " (slot {}{comparison} {direction} NULLS {nulls})", key.slot.0)?;
-    }
-    Ok(())
-}
-
-fn describe_window(
-    description: &mut String,
-    partition: &[physical_plan::SortKey],
-    peers: &[physical_plan::SortKey],
-) -> std::fmt::Result {
-    if !partition.is_empty() {
-        description.push_str(" PARTITION BY");
-        describe_keys(description, partition)?;
-    }
-    if !peers.is_empty() {
-        description.push_str(" ORDER BY");
-        describe_keys(description, peers)?;
-    }
-    Ok(())
-}
-
-fn describe_node<'a, T, I>(
-    description: &mut String, node: &'a Operator<T, I>, indent: usize,
-    table_name: &impl Fn(&'a T) -> &'a [u8], index_name: &impl Fn(&'a I) -> &'a [u8],
-) -> std::fmt::Result {
-    let inner_plan = |description: &mut String, inner: &'a physical_plan::Inner<T, I>, probe: bool| {
-        writeln!(description)?;
-        match inner {
-            physical_plan::Inner::Table(table) => write!(description, "{:width$}{} on {}", "",
-                if probe { "PRIMARY KEY PROBE" } else { "TABLE SCAN" },
-                String::from_utf8_lossy(table_name(table)), width = indent + 2),
-            physical_plan::Inner::Query(plan) =>
-                describe_node(description, &plan.root, indent + 2, table_name, index_name),
-        }
-    };
-    let name = |bytes| String::from_utf8_lossy(bytes);
-    write!(description, "{:indent$}", "")?;
-    match node {
-        Operator::Gather { keys, .. } =>
-            write!(description, "{}", if keys.is_empty() { "Gather" } else { "Gather Merge" }),
-        Operator::Recursive { .. } => write!(description, "Recursive Union"),
-        Operator::Sample { block, .. } => write!(description, "Sample Scan ({})", if *block { "system" } else { "bernoulli" }),
-        Operator::OneRow => write!(description, "One row"),
-        Operator::Images { .. } => write!(description, "Returning rows"),
-        Operator::Values { rows } => write!(description, "Values ({} rows)", rows.len()),
-        Operator::BindOuter { .. } => write!(description, "Correlated input"),
-        Operator::FunctionScan { .. } => write!(description, "Function scan"),
-        Operator::ProjectSet { .. } => write!(description, "ProjectSet"),
-        Operator::MergeAppend { children, .. } => {
-            description.push_str("Merge Append");
-            for child in children.iter() {
-                description.push('\n');
-                describe_node(description, child, indent + 2, table_name, index_name)?;
-            }
-            Ok(())
-        }
-        Operator::Append { children } | Operator::ValueRows { children } => {
-            let label = if matches!(node, Operator::ValueRows { .. }) { "Values Scan" } else { "Append" };
-            description.push_str(label);
-            for child in children {
-                description.push('\n');
-                describe_node(description, child, indent + 2, table_name, index_name)?;
-            }
-            Ok(())
-        }
-        Operator::ScalarApply { outer, probes } => {
-            writeln!(description, "Scalar subqueries")?;
-            describe_node(description, outer, indent + 2, table_name, index_name)?;
-            for probe in probes {
-                description.push('\n');
-                describe_node(description, &probe.input, indent + 2, table_name, index_name)?;
-            }
-            Ok(())
-        }
-        Operator::ScalarSubquery { .. } => write!(description, "Scalar subquery"),
-        Operator::Scan { table, access } => {
-            let (access, key) = scan_explanation(access, index_name);
-            write!(description, "{} on {}", name(access), name(table_name(table)))?;
-            if let Some(key) = key {
-                write!(description, " using {}", name(key))?;
-            }
-            Ok(())
-        }
-        Operator::Filter { predicates, .. } => {
-            write!(description, "Filter ({} predicates)", predicates.len())?;
-            for predicate in predicates {
-                describe_routines(description, predicate);
-            }
-            Ok(())
-        }
-        Operator::Projection { expressions: Projection::Expressions { items, .. }, .. } => {
-            write!(description, "Projection ({} columns)", items.len())?;
-            for item in items {
-                if let physical_plan::ProjectionItem::Compute { expr, .. } = item {
-                    describe_routines(description, expr);
-                }
-            }
-            Ok(())
-        }
-        Operator::Projection { expressions: Projection::Prefix(width), .. } =>
-            write!(description, "Projection (first {width} columns)"),
-        Operator::Sort { keys, .. } => {
-            description.push_str("Sort");
-            describe_keys(description, keys)
-        }
-        Operator::SetOp { operator, hashed, .. } => write!(description, "{}SetOp {}", if *hashed { "Hash" } else { "" }, operator.command()),
-        Operator::Distinct { keys, .. } => {
-            description.push_str("Distinct");
-            describe_keys(description, keys)
-        }
-        Operator::Aggregate { keys, expressions, hashed, sets, .. } => {
-            let strategy = if *hashed { "HashAggregate" } else { "Aggregate" };
-            write!(description, "{strategy} ({} expressions)", expressions.len())?;
-            if !sets.is_empty() {
-                write!(description, " ({} grouping sets)", sets.len())?;
-            }
-            describe_keys(description, keys)
-        }
-        Operator::WindowAggregates { partition, peers, outputs, .. } => {
-            write!(description, "Window aggregates ({} outputs)", outputs.len())?;
-            describe_window(description, partition, peers)
-        }
-        Operator::WindowRows { partition, peers, outputs, .. } => {
-            match outputs.as_slice() {
-                [(slot, physical_plan::WindowValue::RowNumber)] => write!(description, "Row number into slot {}", slot.0)?,
-                _ => write!(description, "Window rows ({} outputs)", outputs.len())?,
-            }
-            describe_window(description, partition, peers)
-        }
-        Operator::LockRows { .. } => write!(description, "LockRows"),
-        Operator::Page { count, offset, .. } => match offset {
-            Some(offset) => write!(description, "Limit {count} Offset {offset}"),
-            None => write!(description, "Limit {count}"),
-        },
-        Operator::Limit { count, offset, .. } => match (*count, *offset) {
-            (_, 0) => write!(description, "Limit {count}"),
-            (u64::MAX, _) => write!(description, "Offset {offset}"),
-            _ => write!(description, "Limit {count} Offset {offset}"),
-        },
-        Operator::SubqueryFilter { outer, inner, .. } => {
-            writeln!(description, "Subquery filter")?;
-            describe_node(description, outer, indent + 2, table_name, index_name)?;
-            inner_plan(description, inner, false)
-        }
-        Operator::Join { outer, inner, method, condition } => {
-            use physical_plan::JoinMethod;
-            let hash_label;
-            let (label, probe) = match method {
-                JoinMethod::NestedLoop { probe } => ("Nested loop join", probe.is_some()),
-                JoinMethod::Hash { .. } | JoinMethod::RecordHash { .. } => ("Hash Join", false),
-                JoinMethod::HashPairs { build_left, .. } => {
-                    let kind = hash_pair_type(condition.output, condition.left_nulls.is_some(), *build_left);
-                    if kind == "Inner" {
-                        ("Hash Join", false)
-                    } else {
-                        hash_label = format!("Hash {kind} Join");
-                        (hash_label.as_str(), false)
-                    }
-                }
-                JoinMethod::CountedHash { .. } => ("Hash Join",false),
-                JoinMethod::HashRightSemi { .. } => ("Hash Right Semi Join",false),
-                JoinMethod::MergeRightAnti { .. } => ("Merge Right Anti Join", false),
-                JoinMethod::ConstantFull { .. } => ("Merge Full Join", false),
-                JoinMethod::Merge { .. } | JoinMethod::RecordMerge { .. } | JoinMethod::MergeUsing { .. } | JoinMethod::MergeFromRight { .. } | JoinMethod::MergeDescending { .. } | JoinMethod::OrderedFull { .. } => ("Merge Join", false),
-            };
-            write!(description, "{label}")?;
-            if matches!(method, JoinMethod::HashPairs { build_left: true, .. }) {
-                inner_plan(description, inner, false)?;
-                writeln!(description)?;
-                describe_node(description, outer, indent + 2, table_name, index_name)
-            } else {
-                writeln!(description)?;
-                describe_node(description, outer, indent + 2, table_name, index_name)?;
-                inner_plan(description, inner, probe)
-            }
-        }
-        Operator::IndexNestedLoopJoin(join) => {
-            writeln!(description, "Index nested loop join (outer slot {})", join.outer_slot.0)?;
-            describe_node(description, &join.outer, indent + 2, table_name, index_name)?;
-            write!(description, "\n{:width$}INDEX PROBE on {} using {}", "", name(table_name(&join.inner.table)),
-                name(index_name(&join.inner.index)), width = indent + 2)
-        }
-    }?;
-    if let Some(input) = node.unary_input() {
-        description.push('\n');
-        describe_node(description, input, indent + 2, table_name, index_name)?;
-    }
-    Ok(())
 }
 
 pub(crate) enum SelectPurpose<'a> {

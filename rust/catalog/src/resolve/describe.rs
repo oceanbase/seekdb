@@ -43,7 +43,7 @@ impl Resolver<'_, '_> {
         let mut tables = Vec::new();
         for class in self.reader.all::<Class>()? {
             if class.oid < Oid(FIRST) || class.relfilenode.0 == 0
-                || !matches!(class.relkind.as_str(), "r" | "m") || class.relispopulated == 0 {
+                || class.relkind != "r" {
                 continue;
             }
             let schema = self.reader.require::<Namespace>(class.relnamespace)?.nspname;
@@ -1344,7 +1344,7 @@ impl Resolver<'_, '_> {
                 let Some(c) = self.reader.get::<Class>(oid)? else { return Ok(None) };
                 let label = self.relation_label(oid)?.ok_or(Error::InvalidCatalog)?;
                 let kind = match c.relkind.as_str() {
-                    "m"=>"materialized view", "v"=>"view", "i"|"I"=>"index", "S"=>"sequence",
+                    "v"=>"view", "i"|"I"=>"index", "S"=>"sequence",
                     "f"=>"foreign table", _=>"table",
                 };
                 if sub == 0 { format!("{kind} {label}") } else {
@@ -1521,15 +1521,7 @@ impl Resolver<'_, '_> {
                 views.insert(rule.ev_class);
                 continue;
             }
-            if column.class_id != Class::DEF.oid {
-                continue;
-            }
-            if column.sub_id == 0 {
-                let class = r.require::<Class>(column.object_id)?;
-                if class.reloftype == oid {
-                    let name = self.relation_label(class.oid)?.ok_or(Error::InvalidCatalog)?;
-                    objects.push(format!("table {name}"));
-                }
+            if column.class_id != Class::DEF.oid || column.sub_id == 0 {
                 continue;
             }
             let table = column.parent();

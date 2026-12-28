@@ -163,3 +163,20 @@ EXECUTE choose_arm(1);
 DEALLOCATE choose_arm;
 DROP TABLE fold_auto;
 RESET plan_cache_mode;
+
+# The selector runs once. An error in the chosen arm rolls back its side effect.
+SET application_name = '';
+SELECT CASE set_config('application_name', current_setting('application_name') || 'x', false)
+       WHEN 'no' THEN 0 WHEN 'x' THEN 1 ELSE 1/0 END AS selected;
+SHOW application_name;
+--error 22012
+SELECT CASE set_config('application_name', 'y', false) WHEN 'no' THEN 1 ELSE 1/0 END;
+SHOW application_name;
+RESET application_name;
+
+PREPARE branch(bool, bigint) AS SELECT CASE WHEN $1 THEN 7 ELSE $2 + 1 END AS chosen;
+EXECUTE branch(true, 9223372036854775807);
+--error 22003
+EXECUTE branch(false, 9223372036854775807);
+EXECUTE branch(true, 9223372036854775807);
+DEALLOCATE branch;

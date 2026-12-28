@@ -301,15 +301,6 @@ impl IndexMethod {
         }
     }
 
-    /// Partition bounds use the B-tree comparator or the seeded hash
-    /// support procedure. Both take two arguments.
-    pub fn partition_support(self, input: Oid) -> (u64, [Oid; 2], Oid) {
-        match self {
-            Self::Btree => (1, [input, input], Oid::INT4),
-            Self::Hash => (2, [input, Oid::INT8], Oid::INT8),
-        }
-    }
-
     pub(crate) fn native_integer_order(oid: Oid) -> bool {
         use sql_types::postgres::builtins::procedure;
         matches!(oid, procedure::BTINT4CMP | procedure::BTINT8CMP)
@@ -319,18 +310,18 @@ impl IndexMethod {
         input == Oid::INT4_ARRAY && function.prolang == Oid(12) && function.prosrc == "btarraycmp"
     }
 
-    pub(crate) fn accepts_hash(self, input: Oid, function: &Proc) -> bool {
-        self == Self::Hash && function.proargtypes == argument_vector(&[input])
-            && function.prorettype == Oid::INT4 && function.proretset == 0
-            && function.prokind == sql_types::postgres::routines::ProcedureKind::Function
-    }
-
     pub(crate) fn accepts_support(self, input: Oid, function: &Proc) -> bool {
-        let (_, arguments, result) = self.partition_support(input);
-        (matches!(function.prolang, Proc::SQL | Proc::PLPGSQL)
-            || Self::native_integer_order(function.oid) || Self::native_array_order(input, function))
-            && function.proargtypes == argument_vector(&arguments)
-            && function.prorettype == result && function.proretset == 0
+        if function.prorettype != Oid::INT4 || function.proretset != 0 {
+            return false;
+        }
+        match self {
+            Self::Hash => function.proargtypes == argument_vector(&[input])
+                && function.prokind == sql_types::postgres::routines::ProcedureKind::Function,
+            Self::Btree => matches!(input, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::INT4_ARRAY)
+                && function.proargtypes == argument_vector(&[input, input])
+                && (matches!(function.prolang, Proc::SQL | Proc::PLPGSQL)
+                    || Self::native_integer_order(function.oid) || Self::native_array_order(input, function)),
+        }
     }
 
     pub(crate) fn oid(self) -> Oid {
@@ -374,19 +365,8 @@ impl OperatorClass {
         self.support_member(reader)?.ok_or(Error::UnsupportedConstraint)
     }
 
-    pub(crate) fn hash_member(&self, reader: Reader<'_>) -> Result<Option<AccessProcedure>> {
-        if self.opcmethod != HASH { return Ok(None); }
-        let key = member_key(self.opcfamily, self.opcintype, 1);
-        reader.lookup::<AccessProcedure>(Oid(2655), &key)
-    }
-
     pub(crate) fn support_member(&self, reader: Reader<'_>) -> Result<Option<AccessProcedure>> {
-        let method = IndexMethod::from_oid(self.opcmethod)?;
-        let number = match method {
-            IndexMethod::Btree => 1,
-            IndexMethod::Hash => 2,
-        };
-        let key = member_key(self.opcfamily, self.opcintype, number);
+        let key = member_key(self.opcfamily, self.opcintype, 1);
         reader.lookup::<AccessProcedure>(Oid(2655), &key)
     }
 

@@ -16,11 +16,7 @@ ALTER TABLE old_parent ATTACH PARTITION old_child FOR VALUES IN (1);
 ALTER TABLE root SET (parallel_workers=2);
 --error 42P01
 ALTER TABLE root ATTACH PARTITION absent FOR VALUES IN (1);
-CREATE TYPE key_row AS (a int);
-CREATE TABLE owned OF key_row;
---error 42809
-ALTER TABLE root ATTACH PARTITION owned FOR VALUES IN (1);
-ALTER TABLE owned NOT OF;
+CREATE TABLE owned(a int);
 ALTER TABLE root ATTACH PARTITION owned FOR VALUES IN (1);
 --error 42809
 ALTER TABLE owned NO INHERIT old_parent;
@@ -30,7 +26,6 @@ INSERT INTO old_child VALUES(2);
 SELECT * FROM old_parent;
 SELECT * FROM root;
 DROP TABLE root, old_child, old_parent;
-DROP TYPE key_row;
 CREATE TABLE required(a int NOT NULL) PARTITION BY LIST(a);
 CREATE TABLE local_only(a int NOT NULL NO INHERIT);
 --error 42P17

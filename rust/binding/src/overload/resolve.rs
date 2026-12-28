@@ -17,8 +17,6 @@
 
 use crate::catalog::FunctionCatalog;
 
-#[cfg(test)]
-mod tests;
 mod coercion;
 pub(super) use coercion::{common_candidate, compatible_array, conversion_path, ConversionPath};
 

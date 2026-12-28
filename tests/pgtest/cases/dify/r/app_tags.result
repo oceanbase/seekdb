@@ -1,0 +1,19 @@
+name	description	status
+Library search	Find titles by keyword	normal
+id
+id	name	type	binding_count
+00000000-0000-4000-8000-000000000004	Reference	app	1
+count_1
+2
+target_id
+00000000-0000-4000-8000-000000000002
+count_1
+1
+name	mode
+Library search	workflow
+id
+00000000-0000-4000-8000-000000000005
+id	name	type	binding_count
+00000000-0000-4000-8000-000000000004	Reference	app	0
+target_id
+id	name	type	binding_count

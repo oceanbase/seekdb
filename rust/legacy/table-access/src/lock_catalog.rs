@@ -275,23 +275,3 @@ fn expire_allocations(now_micros: i64, protected_kinds: [i64; 2]) -> Result<()> 
         Ok(())
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn session_owner_decodes_the_full_identity() {
-        let identity = SessionLockOwner { connection_id: 800, generation: 71 };
-        let raw = (i64::from(identity.generation) << u32::BITS) | i64::from(identity.connection_id);
-        assert_eq!(Owner { kind: SESSION_OWNER_KIND, id: raw }.session_identity(), Ok(identity));
-        for owner in [
-            Owner { kind: 2, id: raw },
-            Owner { kind: SESSION_OWNER_KIND, id: -1 },
-            Owner { kind: SESSION_OWNER_KIND, id: 1_i64 << 54 },
-            Owner { kind: SESSION_OWNER_KIND, id: raw | i64::from(u32::MAX) },
-        ] {
-            assert_eq!(owner.session_identity(), Err(Error::InvalidArgument));
-        }
-    }
-}

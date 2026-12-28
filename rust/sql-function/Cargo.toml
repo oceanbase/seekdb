@@ -8,15 +8,15 @@ publish = false
 checksum = { workspace = true }
 compression = { workspace = true }
 sql-error = { workspace = true }
-base64 = "0.22.1"
+base64 = { workspace = true }
 encoding_rs = "0.8.34"
-math = { path = "../math" }
+math = { workspace = true }
 memchr = "=2.8.3"
 md5 = "0.8.1"
-sha2 = "0.11.3"
+sha2 = { workspace = true }
 jiff = { workspace = true }
-uuid-generator = { path = "../uuid-generator" }
-pg_interval = { version = "0.6", default-features = false }
+uuid-generator = { workspace = true }
+pg_interval = { workspace = true }
 fastrand = "2.5"
 regex = "1"
 fancy-regex = "0.20"
@@ -26,15 +26,12 @@ serde_json = { workspace = true }
 unicode-normalization = "=0.1.25"
 unicode_titlecase = "=2.5.0"
 unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
-xml-parser = { path = "../xml-parser" }
+xml-parser = { workspace = true }
 json = { workspace = true }
 charset = { workspace = true }
 sql-session = { workspace = true }
 sql-types = { workspace = true }
 values = { workspace = true }
-
-[features]
-test-support = []
 
 [lints.clippy]
 disallowed_methods = "deny"

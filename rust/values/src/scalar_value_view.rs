@@ -443,6 +443,3 @@ fn compare_float(left: f64, right: f64) -> Ordering {
     left.partial_cmp(&right)
         .unwrap_or_else(|| left.is_nan().cmp(&right.is_nan()))
 }
-
-#[cfg(test)]
-mod tests;

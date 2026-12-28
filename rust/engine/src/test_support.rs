@@ -16,11 +16,10 @@
 //! Keep the live transaction engine and tablet store private even in tests.
 
 use std::num::{NonZeroU64, NonZeroUsize};
-use std::path::Path;
 use std::time::Instant;
 use transaction::{SnapshotId, SnapshotPoint};
 
-use crate::{kv, Snapshot, StorageEngine, TabletId, TabletStore, Transaction};
+use crate::{Snapshot, StorageEngine, TabletId, Transaction};
 
 pub fn flush(db: &StorageEngine, id: TabletId, eviction: Option<NonZeroUsize>) -> usize {
     let evict = flush_before_eviction(db, id);
@@ -132,66 +131,6 @@ pub fn delay_wal_application(db: &StorageEngine) -> impl FnOnce() {
     };
     let receipt = db.stream.submit_for_apply(marker.payload, 0).unwrap().wait().unwrap();
     move || receipt.mark_applied().unwrap()
-}
-
-/// Rebuild a copy with a deliberately inconsistent tablet publication.
-pub fn copy_roots(
-    db: &StorageEngine,
-    destination: &Path,
-    metadata: kv::Store,
-    position: impl Fn(TabletId) -> (u64, u64),
-) {
-    let store = TabletStore::open_with_store(destination, metadata).unwrap();
-    for root in db.tablets.pin_all().unwrap() {
-        let (through, lsn) = position(root.id());
-        let mut image = Vec::new();
-        root.write_image(&mut image, through, lsn).unwrap();
-        store.read_image(&root, through, image.as_slice()).unwrap();
-    }
-}
-
-/// Read back an installed image using the same transaction snapshot as its source.
-pub fn image_read(
-    db: &StorageEngine, tablet: TabletId, destination: &Path, metadata: kv::Store, snapshot: &Snapshot,
-) -> crate::TabletRead {
-    let store = TabletStore::open_with_store(destination, metadata).unwrap();
-    let root = db.tablets.pin(tablet).unwrap();
-    let (scn, lsn) = wal_position(db);
-    let mut bytes = Vec::new();
-    root.write_image(&mut bytes, scn, lsn).unwrap();
-    store.read_image(&root, scn, bytes.as_slice()).unwrap();
-    store.pin_read(tablet, &snapshot.view).unwrap()
-}
-
-pub fn remove_empty_root(db: &StorageEngine, id: TabletId) {
-    db.tablets
-        .remove_retired_tablets(&[id], NonZeroUsize::MIN)
-        .unwrap();
-}
-
-/// Keep a multi-key mutation in a single batch for backfill and merge tests.
-pub fn write_batch(
-    db: &StorageEngine,
-    tx: &Transaction,
-    target: crate::WriteTarget,
-    rows: &[crate::Mutation<'_>],
-) {
-    let statement = db.begin_statement(tx).unwrap();
-    write_statement_batch(db, tx, &statement, target, rows).unwrap();
-    db.end_statement(tx, &statement, false).unwrap();
-}
-
-/// Keep the caller's statement boundary for tests of write admission and rollback.
-pub fn write_statement_batch(
-    db: &StorageEngine,
-    tx: &Transaction,
-    statement: &crate::Statement,
-    target: crate::WriteTarget,
-    rows: &[crate::Mutation<'_>],
-) -> Result<(), crate::TransactionError> {
-    db.engine
-        .write_statement_batch(&tx.0, &statement.0, target, rows)
-        .map_err(crate::TransactionError::classify)
 }
 
 pub fn frozen_count(db: &StorageEngine, id: TabletId) -> usize {

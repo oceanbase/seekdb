@@ -485,7 +485,6 @@ impl Reader<'_> {
     pub(super) fn record_dependents(self, ty: Oid) -> Result<Vec<Dependency>, Error> {
         let mut records = Vec::new();
         for dep in self.incoming(ObjectAddress::row_type(ty))? {
-            // A typed table has its own row type and follows ALTER TABLE.
             // Include users of a companion array without treating the
             // internally generated pg_type row as a stored datum.
             if dep.classid == TypeDefinition::DEF.oid {
@@ -516,12 +515,8 @@ impl Reader<'_> {
                     }
                 }
             }
-            if dep.classid == Class::DEF.oid && dep.objsubid == 0 {
-                // Neither the type's descriptor nor a typed table stores
-                // a value of this type. ALTER propagates to typed tables.
-                if dep.deptype == "i" || self.require::<Class>(dep.objid)?.reloftype == ty {
-                    continue;
-                }
+            if dep.classid == Class::DEF.oid && dep.objsubid == 0 && dep.deptype == "i" {
+                continue;
             }
             records.push(dep);
         }

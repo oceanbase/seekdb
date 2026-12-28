@@ -254,10 +254,8 @@ impl Table {
         if self.oid < Oid(crate::FIRST) {
             codec.bind_catalog_acls();
         }
-        let mut materialized_scan = false;
         if let Some(reader) = reader.filter(|_| self.oid >= Oid(crate::FIRST)) {
             let class = reader.require::<Class>(self.oid)?;
-            materialized_scan = class.relkind == "m";
             if let Some(options) = class.reloptions {
                 if let Some(target) = options.trim_matches(['{', '}']).split(',')
                     .find_map(|option| option.strip_prefix("toast_tuple_target="))
@@ -332,19 +330,7 @@ impl Table {
                 name: index.name,
                 column: index.column,
             });
-            let predicate = match compiler.predicate(index.predicate.as_deref()) {
-                // A scan cannot invoke a language handler to fold a constant
-                // predicate. Keep the index partial and reject any attempt to
-                // maintain it through this read-only descriptor. REFRESH builds
-                // a separate descriptor after evaluating the predicate as owner.
-                Err(Error::UnsupportedConstraint) if materialized_scan && index.predicate.as_deref()
-                    .is_some_and(|expr| !expr.depends_on_row() && !expr.uses_parameter()
-                        && !expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)) =>
-                {
-                    Some(row_store::RowExpression::new(0, |_, _, _, _, _| Err(Error::UnsupportedConstraint.into())))
-                }
-                result => result?,
-            };
+            let predicate = compiler.predicate(index.predicate.as_deref())?;
             targets.push(IndexTarget {
                 predicate,
                 parts,

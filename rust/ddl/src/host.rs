@@ -88,11 +88,9 @@ pub trait Execution {
     }
 }
 
-/// Constant predicates and stored queries must run under the same owner,
-/// restricted privileges and maintenance search path.
+/// Fold constant index predicates under the owner's restricted privileges.
 pub trait Maintenance {
     fn predicate(&self, expr: &query::Expr) -> error::Result<bool>;
-    fn populate(&self, target: catalog::Table, query: query::Query<'static>) -> error::Result<()>;
 }
 
 /// The planner owns the source snapshot, parameter values and any EXPLAIN
@@ -100,15 +98,10 @@ pub trait Maintenance {
 pub trait QueryPlan {
     type Output;
     fn columns(&self) -> impl ExactSizeIterator<Item = (&[u8], &sql_types::SqlType)>;
+    /// No destination means EXPLAIN without ANALYZE or WITH NO DATA.
     fn execution(
         &mut self,
-    ) -> error::Result<impl FnOnce(Option<Destination<'_>>) -> error::Result<Self::Output> + '_>;
-}
-
-/// No destination means EXPLAIN without ANALYZE or WITH NO DATA.
-pub struct Destination<'a> {
-    pub name: catalog::TableName<'a>,
-    pub restricted: bool,
+    ) -> error::Result<impl FnOnce(Option<catalog::TableName<'_>>) -> error::Result<Self::Output> + '_>;
 }
 
 /// Reading the control file and parsing the script are separate. The script

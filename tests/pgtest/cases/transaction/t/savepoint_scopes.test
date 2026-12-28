@@ -1,0 +1,38 @@
+--disable_query_log
+create table scope_values(k int constraint scope_key unique deferrable initially deferred);
+begin;
+set local application_name = 'outer';
+insert into scope_values values (1);
+declare keep cursor for select 1 as n union all select 2;
+savepoint same;
+fetch next from keep;
+declare older cursor for select 3 as n;
+set local application_name = 'middle';
+insert into scope_values values (2);
+savepoint same;
+set local application_name = 'inner';
+declare newer cursor for select 4 as n;
+insert into scope_values values (2);
+--error 23505
+set constraints scope_key immediate;
+rollback to same;
+show application_name;
+select name from pg_cursors order by name;
+select k from scope_values order by k;
+savepoint child;
+insert into scope_values values (3);
+release same;
+--error 3B001
+rollback to child;
+rollback to same;
+show application_name;
+select name from pg_cursors order by name;
+fetch next from keep;
+select k from scope_values order by k;
+insert into scope_values values (5);
+rollback to same;
+set constraints scope_key immediate;
+release same;
+commit;
+select k from scope_values order by k;
+drop table scope_values;

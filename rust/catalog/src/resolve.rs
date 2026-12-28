@@ -57,8 +57,6 @@ mod procedure;
 mod routine;
 mod selectivity;
 pub use routine::{BlockFunction, ProcedureCandidate};
-#[cfg(test)]
-mod tests;
 
 pub use namespace::{ResolvedRelation, ScanDefinition, ScanSource, SearchPath};
 

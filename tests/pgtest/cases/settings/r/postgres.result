@@ -36,6 +36,10 @@ d
 2024-05-06
 d
 2024-06-05
+characters
+4
+characters
+3
 name	setting	unit	source
 statement_timeout	120000	ms	session
 statement_timeout

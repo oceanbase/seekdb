@@ -111,15 +111,11 @@ impl Reader<'_> {
                 }
                 operators += 1;
             }
-            let partition = class.support_member(self)?;
-            ensure(partition.is_some() || method == IndexMethod::Hash)?;
-            for support in partition.into_iter().chain(class.hash_member(self)?) {
+            let support = class.support_member(self)?;
+            ensure(support.is_some() || method == IndexMethod::Hash)?;
+            if let Some(support) = support {
                 let function = self.require::<Proc>(support.amproc)?;
-                if method == IndexMethod::Hash && support.amprocnum == 1 {
-                    ensure(method.accepts_hash(class.opcintype, &function))?;
-                } else {
-                    ensure(class.opcintype.is_builtin() && method.accepts_support(class.opcintype, &function))?;
-                }
+                ensure(method.accepts_support(class.opcintype, &function))?;
                 let member = Address::whole(AccessProcedure::DEF.oid, support.oid);
                 consume(member, owner, Internal)?;
                 consume(member, Address::procedure(support.amproc), Normal)?;

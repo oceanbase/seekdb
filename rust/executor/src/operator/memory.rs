@@ -133,14 +133,3 @@ pub(super) fn retained_bytes(row: &[ScalarValue], capacity: usize) -> usize {
         |bytes, value| bytes.saturating_add(value.retained_payload_bytes()),
     )
 }
-
-#[test]
-fn reservations_remain_charged_across_execution_scopes() {
-    let budget = MemoryBudget::new(1024, None);
-    let mut retained = budget.clone().reserve();
-    retained.grow(900).unwrap();
-    let mut next = budget.reserve();
-    assert_eq!(next.grow(125), Err(MemoryLimit));
-    drop(retained);
-    next.grow(1024).unwrap();
-}

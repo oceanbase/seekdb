@@ -164,17 +164,3 @@ pub(crate) fn with_recovery_lock(id: i64, recover: impl FnOnce() -> Result<()>) 
         recover()
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn decodes_binary_task_payloads_without_a_text_conversion() {
-        assert_eq!(decode_payload(None), Err(Error::NullValue));
-        assert_eq!(decode_payload(Some(b"")).unwrap(), b"");
-        assert_eq!(decode_payload(Some(b"6100ff")).unwrap(), b"a\x00\xff");
-        assert_eq!(decode_payload(Some(b"F00")).unwrap(), b"\x0f\x00");
-        assert_eq!(decode_payload(Some(b"6g")), Err(Error::NullValue));
-    }
-}

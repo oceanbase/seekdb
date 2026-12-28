@@ -88,7 +88,7 @@ pub(crate) fn prepare<'sql>(
     Ok(CreateTable {
         on_commit: syntax.on_commit,
         storage: crate::table::options::bind(syntax.storage, false, syntax.partition.is_some())?,
-        inherits: syntax.inherits.iter().map(|parent| parser::TableNameSyntax::from_relation(parent).into()).collect(),
+        inherits: TableReference::from_relations(syntax.inherits),
         target: table_target(syntax.name, syntax.temporary, syntax.unlogged)?,
         if_not_exists: syntax.if_not_exists,
         unlogged: syntax.unlogged,

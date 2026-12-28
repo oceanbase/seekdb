@@ -168,12 +168,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.rename_constraint(name, expected, from, to, only)?))
     }
 
-    pub(crate) fn set_cluster_index(
-        &self, name: TableName<'_>, expected: catalog::RelationVersion, index: Option<&str>,
-    ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.set_cluster_index(name, expected, index)?))
-    }
-
     pub(crate) fn alter_attribute_settings(
         &self,
         name: TableName<'_>,

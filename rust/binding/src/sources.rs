@@ -42,10 +42,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 pub(crate) enum GeneratedSourceKind {
-    View,
-    Temp,
     AnonymousView,
-    Function,
     Values,
 }
 
@@ -56,10 +53,7 @@ impl GeneratedSourceKind {
         mut is_taken: impl FnMut(&[u8]) -> bool,
     ) -> Option<(i64, Vec<u8>)> {
         let prefix = match self {
-            Self::View => "VIEW",
-            Self::Temp => "TEMP",
             Self::AnonymousView => "ANONYMOUS_VIEW",
-            Self::Function => "FUNC_TABLE",
             Self::Values => "VALUES_TABLE",
         };
         loop {
@@ -1601,29 +1595,7 @@ fn bind_function_columns(
     }
     let mut fields = Vec::new();
     for column in columns {
-        let (schema, name, modifiers) = column
-            .function_column_type()
-            .ok_or_else(sql_error::syntax)?;
-        let oid = crate::overload::cast_type_oid(catalog, schema, name)?;
-        let ty = if oid.is_builtin() {
-            let sizes = modifiers
-                .iter()
-                .map(|m| {
-                    std::str::from_utf8(m.as_text())
-                        .ok()
-                        .and_then(|s| s.parse::<i32>().ok())
-                        .ok_or_else(sql_error::syntax)
-                })
-                .collect::<error::Result<Vec<_>>>()?;
-            crate::overload::builtin_declaration(oid, name, &sizes)?
-        } else if let Some(domain) = catalog.domain_type(oid)? {
-            domain
-        } else if let Some(array) = catalog.named_array_type(oid)? {
-            array
-        } else {
-            catalog.composite_fields(oid)?;
-            SqlType::composite(oid).ok_or_else(sql_error::unsupported)?
-        };
+        let ty = crate::declaration::input::record_column(catalog, column)?;
         let label = std::str::from_utf8(column.as_text())?.to_owned();
         if fields.iter().any(|(name, _)| name == &label) {
             return Err(Diagnostic::error(

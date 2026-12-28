@@ -18,45 +18,25 @@ use crate::operator::memory::MemoryBudget;
 use physical_plan::{IndexSearch, Operator as Node, PrimaryKeySelection, PrimaryScan, ScanAccess, SortKey};
 use crate::operator::{Cursor, ExecContext, MemoryLimit, PartitionReader, ReadInterruption, Scan, StatementReader};
 use physical_expr::{Error, EvalContext};
-use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver};
+use std::sync::mpsc::sync_channel;
 use values::{RowAccess, ScalarValue};
 
 type Row = Vec<ScalarValue>;
-type Message<E> = Result<Option<Vec<Row>>, E>;
 
 use crate::operator::reader::Invocation;
 
-struct Stream<E> {
-    channel: Receiver<Message<E>>,
-    batch: std::iter::Peekable<std::vec::IntoIter<Row>>,
-    done: bool,
-}
-
-impl<E> Stream<E> {
-    fn head(&mut self, unavailable: fn() -> E) -> Result<Option<&Row>, E> {
-        while !self.done && self.batch.len() == 0 {
-            match self.channel.recv().map_err(|_| unavailable())?? {
-                None => self.done = true,
-                Some(rows) => self.batch = rows.into_iter().peekable(),
-            }
-        }
-        Ok(self.batch.peek())
-    }
-}
-
-// The planner only admits ascending signed keys with NULLS LAST.
-fn precedes(left: &Row, right: &Row, keys: &[SortKey]) -> Result<bool, Error> {
+// Range plans only admit ascending signed keys with NULLS LAST.
+fn compare_ranges(left: &[ScalarValue], right: &[ScalarValue], keys: &[SortKey]) -> Result<std::cmp::Ordering, Error> {
     for key in keys {
-        let value = |row: &Row| -> Result<_, Error> {
+        let value = |row: &[ScalarValue]| -> Result<_, Error> {
             let v = row.get(key.slot.0).ok_or(Error::MissingInput)?.as_i64()?;
             Ok((v.is_none(), v))
         };
         let order = value(left)?.cmp(&value(right)?);
-        if !order.is_eq() { return Ok(order.is_lt()); }
+        if !order.is_eq() { return Ok(order); }
     }
-    Ok(false)
+    Ok(std::cmp::Ordering::Equal)
 }
 
 type KeySet = (usize, Vec<std::collections::HashSet<i64>>);
@@ -253,23 +233,14 @@ pub(super) fn gather<R: StatementReader>(
         let mut streams = Vec::new();
         for range in ranges {
             let (send, channel) = sync_channel(0);
-            streams.push(Stream { channel, batch: Vec::new().into_iter().peekable(), done: false });
+            streams.push(channel);
             let open = &open;
             std::thread::Builder::new().name("sql-gather".into()).stack_size(4 << 20)
                 .spawn_scoped(scope, move || {
-                    let result: Result<(), R::Error> = physical_expr::with_standalone_context(|eval| {
-                        let control = participant;
-                        let execution = control.execution();
-                        let eval = eval.with_control(&execution);
-                        let mut memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
-                        memory.sort_target = control.sort_target;
+                    let result = super::streams::with_context(participant, |eval, memory| {
                         let mut source = open(range)?;
-                        partial(input, &mut source, params, eval, &memory, control, semi, &mut |pull| {
-                            while let Some(batch) = pull(NonZeroUsize::new(64).unwrap())? {
-                                if send.send(Ok(Some(batch))).is_err() { break; }
-                            }
-                            Ok(())
-                        })
+                        partial(input, &mut source, params, eval, memory, participant, semi,
+                            &mut |pull| super::streams::publish(pull, &send))
                     });
                     let _ = send.send(result.map(|()| None));
                 }).map_err(|_| R::worker_unavailable())?;
@@ -278,50 +249,26 @@ pub(super) fn gather<R: StatementReader>(
         if let Some(metrics) = control.metrics {
             metrics.record_workers(owner, streams.len());
         }
-        // Retain only the current batch per worker. Closing the receivers
-        // releases blocked sends when the parent reaches LIMIT or errors out.
-        let mut next = || {
-            control.check()?;
-            let mut best = None;
-            for (i, stream) in streams.iter_mut().enumerate() {
-                if let Some(row) = stream.head(R::worker_unavailable)? {
-                    if let Some((_, prev)) = best {
-                        if !precedes(row, prev, keys)? { continue; }
-                    }
-                    best = Some((i, row));
-                    if keys.is_empty() { break; }
-                }
-            }
-            let Some((slot, _)) = best else { return Ok(None); };
-            Ok(streams[slot].batch.next())
+        let compare = |a: &[ScalarValue], b: &[ScalarValue]| compare_ranges(a, b, keys);
+        let order: Option<&super::streams::Compare<'_>> = if keys.is_empty() { None } else { Some(&compare) };
+        let Some(end) = leader_end else {
+            return super::streams::combine(streams, order, R::worker_unavailable, memory, control, run);
         };
-        if let Some(end) = leader_end {
-            let mut source = open(i64::MIN..=end)?;
-            physical_expr::with_standalone_context(|eval| {
-                let control = participant;
-                let execution = control.execution();
-                let eval = eval.with_control(&execution);
-                let mut memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
-                memory.sort_target = control.sort_target;
-                partial(input, &mut source, params, eval, &memory, control, semi, &mut |local| {
+        let mut source = open(i64::MIN..=end)?;
+        super::streams::combine(streams, order, R::worker_unavailable, memory, control, &mut |workers| {
+            super::streams::with_context(participant, |eval, memory| {
+                partial(input, &mut source, params, eval, memory, participant, semi, &mut |local| {
                     let mut done = false;
                     run(&mut |max| {
                         if !done {
                             if let Some(batch) = local(max)? { return Ok(Some(batch)); }
                             done = true;
                         }
-                        let mut batch = Vec::new();
-                        while batch.len() < max.get() {
-                            let Some(row) = next()? else { break };
-                            batch.push(row);
-                        }
-                        Ok((!batch.is_empty()).then_some(batch))
+                        workers(max)
                     })
                 })
             })
-        } else {
-            send_rows(Scan(next), run)
-        }
+        })
     })
 }
 

@@ -16,7 +16,7 @@
 //! rejects NULL extensions between the equality and its lateral consumer.
 //! A table arm can seek the outer key while literal arms keep their own
 //! equality checks, including duplicates.
-use super::super::{LogicalPlan, PlanCatalog, PrimaryKeySelection, PrimaryScan};
+use super::super::{LogicalPlan, PlanCatalog};
 use super::*;
 use physical_plan::{IndexSearch, ScanAccess};
 use query::{ColumnRef, Expr};
@@ -103,21 +103,6 @@ pub(in super::super) fn request<C: PlanCatalog>(
     Ok(Some(Key { slot, column }))
 }
 
-fn expressions<T, I>(node: &Node<T, I>) -> Option<(&Node<T, I>, &[Item])> {
-    let Node::Projection {
-        input,
-        expressions:
-            Projection::Expressions {
-                items,
-                memo_slots: 0,
-                ..
-            },
-    } = node
-    else {
-        return None;
-    };
-    Some((input, items))
-}
 fn pair<T, I>(
     node: &Node<T, I>,
 ) -> Option<(&Node<T, I>, &PhysicalPlan<T, I>, &JoinCondition<T, I>)> {
@@ -180,7 +165,7 @@ fn inspect<'a, T, I>(root: &'a Node<T, I>, slot: usize) -> Option<Lookup<'a, T>>
     if !matches!(&**input,Node::BindOuter{input} if matches!(**input,Node::OneRow)) {
         return None;
     }
-    let (filter, [Item::Forward(InputSlot(selected))]) = expressions(left)? else {
+    let (filter, [Item::Forward(InputSlot(selected))]) = shape::projection(left)? else {
         return None;
     };
     let Node::Filter { input, predicates } = filter else {
@@ -192,7 +177,7 @@ fn inspect<'a, T, I>(root: &'a Node<T, I>, slot: usize) -> Option<Lookup<'a, T>>
     let Kind::IsNotNull(field) = test.kind() else {
         return None;
     };
-    let (join, items) = expressions(input)?;
+    let (join, items) = shape::projection(input)?;
     let (projected, singleton, c) = pair(join)?;
     if c.lateral
         || !qualify::unconditional(c)
@@ -201,7 +186,7 @@ fn inspect<'a, T, I>(root: &'a Node<T, I>, slot: usize) -> Option<Lookup<'a, T>>
     {
         return None;
     }
-    let (source, expressions) = expressions(projected)?;
+    let (source, expressions) = shape::projection(projected)?;
     if *selected >= expressions.len()
         || !matches!(items.get(*selected),Some(Item::Forward(i)) if i.0==*selected)
         || !matches!(
@@ -252,17 +237,12 @@ fn inspect<'a, T, I>(root: &'a Node<T, I>, slot: usize) -> Option<Lookup<'a, T>>
     let scan = match first {
         Node::Projection { input, expressions: Projection::Prefix(1) } if slot == 0 => input.as_ref(),
         _ => {
-            let (scan, [Item::Forward(i)]) = self::expressions(first)? else { return None };
+            let (scan, [Item::Forward(i)]) = shape::projection(first)? else { return None };
             if i.0 != slot { return None; }
             scan
         }
     };
-    let Node::Scan {
-        table,
-        access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    } = scan else {
-        return None;
-    };
+    let table = shape::full_scan(scan)?;
     let mut columns = Vec::new();
     let projected=expressions.iter().map(|item|match item{
         Item::Forward(i) if i.0<2=>{
@@ -280,12 +260,6 @@ fn inspect<'a, T, I>(root: &'a Node<T, I>, slot: usize) -> Option<Lookup<'a, T>>
         guard: remap(test, &|i| 1usize.checked_sub(i))?,
         columns,
     })
-}
-fn project<T, I>(input: Node<T, I>, items: Vec<Item>) -> Node<T, I> {
-    Node::Projection {
-        input: Box::new(input),
-        expressions: Projection::from_items(items, 0),
-    }
 }
 pub(in super::super) fn apply<C: PlanCatalog>(
     root: &mut Node<C::Table, C::Index>,

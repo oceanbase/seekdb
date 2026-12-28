@@ -5,8 +5,8 @@ edition = "2021"
 publish = false
 
 [dependencies]
-num-bigint = "0.4"
-peg = "=0.8.6"
+num-bigint = { workspace = true }
+peg = { workspace = true }
 sql-types = { workspace = true }
 
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]

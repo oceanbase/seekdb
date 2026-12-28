@@ -190,8 +190,7 @@ pub(super) fn correlated<'sql, C: PlanCatalog>(
     use physical_plan::{Operator as Node, Projection, ProjectionItem};
     let Some((id, reverse)) = extremum(spec) else { return Ok(None) };
     let Node::BindOuter { input } = root else { return Ok(None) };
-    let Node::Scan { table, access: ScanAccess::Table(super::PrimaryScan::Serial(super::PrimaryKeySelection::Full)) }
-        = &**input else { return Ok(None) };
+    let Some(table) = super::shape::full_scan(input) else { return Ok(None) };
     let [predicate @ Predicate::Compare { operator, left, right, .. }] = spec.filter.as_slice() else {
         return Ok(None);
     };

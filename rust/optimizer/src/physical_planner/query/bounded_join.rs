@@ -16,8 +16,7 @@
 //! build for pairs of small analyzed inputs.
 use super::{access, lateral_join, outer_node, LogicalPlan, PlanCatalog};
 use physical_plan::{
-    Inner, InnerReuse, JoinMethod, Operator as Node, PrimaryKeySelection, PrimaryScan,
-    Projection, ProjectionItem, ScanAccess,
+    Inner, InnerReuse, JoinMethod, Operator as Node, Projection, ProjectionItem,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
 
@@ -125,17 +124,9 @@ pub(super) fn choose<C: PlanCatalog>(
         }
         return Ok(None);
     }
-    let LogicalPlan::Scan {
-        table: b,
-        lock: None,
-        ..
-    } = right
-    else {
+    let Some((_, b)) = super::shape::logical_scan(right) else {
         return Ok(None);
     };
-    if b.sampling.is_some() || b.index_hints.is_some() {
-        return Ok(None);
-    }
     let Some(r) = catalog.estimated_rows(b)?.filter(|n| super::scan_cost::cheap_rescan(*n)) else {
         return Ok(None);
     };
@@ -254,14 +245,7 @@ pub(super) fn drive_right<T, I>(
         .iter()
         .map(|p| lateral_join::remap(p, &map))
         .collect();
-    let (
-        Some(predicates),
-        Node::Scan {
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-            ..
-        },
-    ) = (predicates, &*outer)
-    else {
+    let (Some(predicates), Some(_)) = (predicates, super::shape::full_scan(&outer)) else {
         return Node::Join {
             outer,
             inner,

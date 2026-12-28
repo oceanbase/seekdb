@@ -157,12 +157,6 @@ impl Node {
         ))
     }
 
-    pub fn cluster_table(&self) -> Option<(TableNameSyntax<'_>, Option<&[u8]>)> {
-        (self.kind == Kind::ClusterTable).then(|| (
-            TableNameSyntax::from_relation(&self.children[0]), self.children.get(1).map(Node::as_text)
-        ))
-    }
-
     pub fn reindex_relation(&self) -> Option<(TableNameSyntax<'_>, bool)> {
         matches!(self.kind, Kind::ReindexIndex | Kind::ReindexTable)
             .then(|| (TableNameSyntax::from_relation(&self.children[0]), self.value != 0))
@@ -170,19 +164,6 @@ impl Node {
 
     pub fn attach_index(&self) -> Option<(&[Node], bool)> {
         (self.kind == Kind::AttachIndex).then_some((&self.children, self.value != 0))
-    }
-
-    pub fn materialized_view(&self) -> Option<(TableNameSyntax<'_>, &Node, &[Node], bool, bool)> {
-        (self.kind == Kind::CreateMaterializedView).then(|| (
-            TableNameSyntax::from_relation(&self.children[0]), &self.children[1], &self.children[2..],
-            self.value & 1 != 0, self.value & 2 != 0,
-        ))
-    }
-
-    pub fn refresh_materialized_view(&self) -> Option<(TableNameSyntax<'_>, bool, bool)> {
-        (self.kind == Kind::RefreshMaterializedView).then(|| (
-            TableNameSyntax::from_relation(&self.children[0]), self.value & 1 != 0, self.value & 2 != 0,
-        ))
     }
 
     pub fn reindex_table(&self) -> Option<TableNameSyntax<'_>> {
@@ -1153,18 +1134,6 @@ impl Node {
         })
     }
 
-    pub fn create_typed_table(&self) -> Option<(TableNameSyntax<'_>, TableNameSyntax<'_>, &[Node])> {
-        (self.kind == Kind::CreateTypedTable).then(|| (
-            TableNameSyntax::from_relation(&self.children[0]),
-            TableNameSyntax::from_relation(&self.children[1]),
-            &self.children[2..],
-        ))
-    }
-
-    pub fn table_of(&self) -> Option<Option<TableNameSyntax<'_>>> {
-        (self.kind == Kind::TableOf).then(|| self.children.first().map(TableNameSyntax::from_relation))
-    }
-
     pub fn composite_action(&self) -> Option<&Node> {
         if self.kind != Kind::CompositeAction { return None }
         self.children.first()
@@ -1319,7 +1288,7 @@ pub(crate) fn drop_if_exists(node: &Node) -> bool {
     child(node, Kind::IfExists).is_some()
 }
 pub(crate) fn drop_relations(node: &Node) -> &[Node] {
-    if matches!(node.kind, Kind::DropView | Kind::DropMaterializedView) {
+    if node.kind == Kind::DropView {
         &node.children[2].children
     } else {
         list(node, Kind::TableList)
@@ -1602,7 +1571,7 @@ pub enum TableMutationSyntax<'a> {
 impl Node {
     pub fn table_mutation(&self) -> Option<TableMutationSyntax<'_>> {
         match self.kind {
-            Kind::DropView | Kind::DropMaterializedView | Kind::DropTable => Some(TableMutationSyntax::Drop {
+            Kind::DropView | Kind::DropTable => Some(TableMutationSyntax::Drop {
                 relations: drop_relations(self),
                 view: self.kind == Kind::DropView,
                 if_exists: drop_if_exists(self),
