@@ -105,7 +105,7 @@ impl<'sql> ProjectionSpec<'sql> {
                 return;
             }
             if !self.definitions.contains_key(&function.oid) && result.is_ok() {
-                result = catalog.aggregate(function).map(|def| { self.definitions.insert(function.oid, def); });
+                result = catalog.aggregate_definition(function).map(|def| { self.definitions.insert(function.oid, def); });
             }
         };
         for target in targets.clone().filter(|target| target.contains_window()) {

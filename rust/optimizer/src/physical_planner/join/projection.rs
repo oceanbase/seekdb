@@ -25,6 +25,7 @@ pub mod driver;
 pub mod group;
 pub mod inner;
 mod lateral;
+pub mod output;
 pub use lateral::{Append, Lateral, Restriction, append_source};
 mod seek;
 pub use seek::{Method as SeekMethod, Seek};
@@ -46,6 +47,7 @@ pub use lookup::LookupOrder;
 /// than a single binary join in the left-deep input.
 #[derive(Clone)]
 pub struct Projected {
+    pub output: output::Output,
     pub values: Option<driver::ValuesPath>,
     pub nested: Option<driver::Projection>,
     pub group: Option<Box<group::Group>>,
@@ -201,6 +203,13 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
     } else {
         None
     };
+    let output = output::select(
+        catalog,
+        join,
+        &spec,
+        demand,
+        matches!(node, Aggregate { .. }),
+    );
     let values = if matches!(node, Aggregate { .. }) {
         driver::values(catalog, join)?
     } else {
@@ -244,7 +253,8 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
     } else {
         None
     };
-    Ok((values.is_some()
+    Ok((output != output::Output::default()
+        || values.is_some()
         || nested.is_some()
         || group.is_some()
         || inner.is_some()
@@ -256,6 +266,7 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
         || partitions.is_some()
         || partition_lateral.is_some())
     .then_some(Projected {
+        output,
         values,
         nested,
         group,

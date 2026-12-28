@@ -21,7 +21,7 @@ use physical_plan::{
     HeapFetch, IndexSearch, Inner, JoinMethod, Operator as Node, PhysicalPlan, ScanAccess, SortKey,
     TupleSearch,
 };
-use query::{ColumnRef, Comparison, Expr, Predicate};
+use query::{Comparison, Predicate};
 use sql_types::{ColumnDesc, Oid, RowLayout};
 
 pub(super) fn sort<T, I>(
@@ -150,34 +150,14 @@ pub(super) fn bind<C: PlanCatalog>(
 /// A DISTINCT ON input keeps its key order while a ProjectSet repeats
 /// each key. Merge on that order if it also satisfies the final ORDER BY.
 pub(super) fn ordered_sets<T, I>(
+    column: u64,
     root: &mut Node<T, I>,
     slots: &[Vec<u64>],
     spec: &mut super::ProjectionSpec<'_>,
 ) -> Option<()> {
-    let [order] = spec.order.as_slice() else {
-        return None;
-    };
-    if order.descending
-        || order.nulls_first
-        || order.comparison != sql_types::query::SortComparison::Default
-        || spec.distinct
-        || !spec.group_keys.is_empty()
-        || !spec.group_sets.is_empty()
-        || !spec.input_order.is_empty()
-        || spec
-            .projection
-            .iter()
-            .any(|p| p.expression.contains_window() || p.expression.contains_aggregate())
-    {
+    if !spec.input_order.is_empty() {
         return None;
     }
-    let expr = match &order.expression {
-        Expr::OutputRef { index, .. } => &spec.projection.get(index.0)?.expression,
-        e => e,
-    };
-    let Expr::Column(ColumnRef::Column(key)) = expr else {
-        return None;
-    };
     let Node::Join {
         method,
         condition,
@@ -201,8 +181,7 @@ pub(super) fn ordered_sets<T, I>(
         || condition.lateral
         || condition.predicates.len() != 1
         || !condition.on_probes.is_empty()
-        || key.relation.0 != 0
-        || *slots.first()?.get(left.0)? != key.catalog_id()?.0
+        || *slots.first()?.get(left.0)? != column
     {
         return None;
     }

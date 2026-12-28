@@ -25,7 +25,7 @@ pub(super) fn scan_width<C: PlanCatalog>(node: &LogicalOperator<'_>, catalog: &C
     let LogicalOperator::Scan { table, .. } = &**input else {
         return None;
     };
-    catalog.scan_width(table)
+    catalog.input_width(table)
 }
 
 /// For a single expected pass, forward the scan directly to the loop.

@@ -24,7 +24,7 @@ pub use expression::{build_default_assignment, build_row_assignment, build_sessi
 pub use expression_builder::{build_row_expression, PlanBuildError};
 pub use lower::{
     ColumnOrigin, ColumnOrigins,
-    InvalidPlan, JoinMethods, JoinPartition, OrderedIndex, ParallelScan, PartitionParallelism,
+    InvalidPlan, JoinPartition, OrderedIndex, ParallelScan, PartitionParallelism,
     PlanCatalog, ScanTable, TargetObserver, TargetOrigin,
 };
 pub use projection::{build_row_projection, RowProjection};

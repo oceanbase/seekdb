@@ -199,7 +199,7 @@ impl<'a> Groups<'a> {
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
             keys,
-            left_width: catalog.scan_width(l)?,
+            left_width: catalog.input_width(l)?,
             right_layout: catalog.scan_layout(r)?,
             routes,
         })

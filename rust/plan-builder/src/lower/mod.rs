@@ -27,7 +27,7 @@ mod query;
 mod shape;
 pub use builder::PlanBuildError;
 pub use catalog::{
-    ColumnOrigin, ColumnOrigins, JoinMethods,
+    ColumnOrigin, ColumnOrigins,
     JoinPartition, OrderedIndex, ParallelScan, PartitionParallelism, PlanCatalog, ScanTable,
     TargetObserver, TargetOrigin,
 };

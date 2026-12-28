@@ -87,7 +87,7 @@ pub(in super::super) fn bind<C: PlanCatalog>(
     }
     Some(Request {
         values: plan.output.columns().to_vec(),
-        width: catalog.scan_width(table)?,
+        width: catalog.input_width(table)?,
     })
 }
 

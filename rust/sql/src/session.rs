@@ -581,7 +581,7 @@ impl Session {
         settings.collapse.from = limit(Key::FromCollapseLimit);
         settings.collapse.join = limit(Key::JoinCollapseLimit);
         settings.collapse.geqo_threshold = current.boolean(Key::Geqo).then(|| limit(Key::GeqoThreshold));
-        settings.joins = plan_builder::JoinMethods {
+        settings.joins = optimizer::physical_planner::JoinMethods {
             partitionwise: current.boolean(Key::EnablePartitionwiseJoin),
             nested_loop: current.boolean(Key::EnableNestloop),
             hash: current.boolean(Key::EnableHashjoin),

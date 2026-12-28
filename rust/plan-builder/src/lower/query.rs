@@ -2486,7 +2486,11 @@ fn build_source<'sql, C: PlanCatalog>(
         LogicalOperator::Join { .. } | LogicalOperator::FunctionScan { .. } | LogicalOperator::Sample { .. } => {
             if access::match_predicate(&spec.filter).is_some() {return Err(Unsupported.into());}
             let mut parameters = Default::default();
-            let methods = catalog.join_methods();
+            use optimizer::physical_planner::join::projection::output::{Group,LocalGroup};
+            let output=match &node{
+                LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_ref().map(|plan|plan.output).unwrap_or_default(),
+                _=>Default::default(),
+            };
             let (values_path,nested_path)=match &node{
                 LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_ref().map(|p|(p.values,p.nested)).unwrap_or_default(),
                 _=>(None,None)
@@ -2698,17 +2702,17 @@ fn build_source<'sql, C: PlanCatalog>(
                 values_join::direct(index,catalog,root,&slots)?
             } else { root };
             if target.is_none() && !spec.window_presorted {
-                if catalog.join_methods().hash && spec.filter.is_empty() {
+                if output.reduce_lateral && spec.filter.is_empty() {
                     lateral_join::reduce(&mut root, &slots, repeated,
                         |old, new| catalog.rebind_function(old, new))?;
                     if let Some(path)=nested_path {
                         lateral_join::projected::reduce(path,catalog, &mut root, &slots)?;
                     }
                 }
-                if catalog.join_methods().nested_loop && spec.filter.is_empty() && !first_row && limit.count.is_none() {
+                if output.flatten && spec.filter.is_empty() {
                     lateral_join::gates::flatten(&mut root,&slots);
                 }
-                if catalog.memoize_enabled() && parents.is_empty() {
+                if output.forward_cache {
                     memoize::forwarded_group(&mut root, &slots);
                 }
                 lateral_join::scan_equality(&mut root,&slots);
@@ -2730,8 +2734,8 @@ fn build_source<'sql, C: PlanCatalog>(
             if let Some(PartitionLateral::Scan(path))=partition_lateral.as_deref(){
                 lateral_join::partitions::apply(catalog,path,&mut root,&slots)?;
             }
-            if target.is_none() && catalog.join_methods().merge && catalog.sort_enabled() {
-                merge_group::ordered_sets(&mut root, &slots, &mut spec);
+            if let Some(column)=output.ordered_set {
+                merge_group::ordered_sets(column,&mut root, &slots, &mut spec);
             }
             let unlocked = target.is_none();
             bind_lock(&mut spec, target, &origins, &slots)?;
@@ -2780,12 +2784,12 @@ fn build_source<'sql, C: PlanCatalog>(
             if let Some(path)=runs{
                 merge_group::count_runs(path,catalog, &mut plan.plan.root, &slots)?;
             }
-            if unlocked && parents.is_empty() && methods.partitionwise && catalog.partition_aggregation_enabled() {
-                partition_pairs::grouped::local::apply(&mut plan.plan.root, catalog.hash_aggregation_enabled());
+            if let Some(group)=output.local_group{
+                partition_pairs::grouped::local::apply(&mut plan.plan.root, matches!(group,LocalGroup::Hash));
             }
             dimensions::nullable::apply(&mut plan.plan.root,&slots,&lateral_columns);
             if unlocked {
-                if parents.is_empty() && methods.nested_loop && !methods.hash && !methods.merge {
+                if output.buffer_key {
                     lateral_join::filtered::buffer_key(&mut plan.plan, &slots);
                 }
                 if let Some(path) = independent {
@@ -2804,9 +2808,11 @@ fn build_source<'sql, C: PlanCatalog>(
                 if let Some(path)=values_path{
                     lateral_join::value_probe::apply(path,&mut plan.plan.root, &slots, catalog)?;
                 }
-                lateral_join::group_forward(&mut plan.plan.root, &slots, catalog.join_methods().hash);
+                if let Some(group)=output.group{
+                    lateral_join::group_forward(&mut plan.plan.root, &slots, matches!(group,Group::Hash));
+                }
             }
-            memoize::reject_missing(&mut plan.plan.root, &slots, catalog.memoize_enabled());
+            memoize::reject_missing(&mut plan.plan.root, &slots, output.cache_marker);
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }

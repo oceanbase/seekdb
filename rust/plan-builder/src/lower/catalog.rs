@@ -12,11 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Authorized storage handles, statistics and statement settings available
-//! to the physical planner. No executor or SQL session dependency.
+//! Bind selected paths to authorized storage handles and input layouts.
+//! Cost estimates and method settings belong to the optimizer.
 
 use super::builder::PlanBuildError;
-pub use optimizer::physical_planner::JoinMethods;
 use optimizer::Unsupported;
 use physical_plan::{Inner, Operator};
 use query::{RelationIndex, RelationRef};
@@ -94,7 +93,10 @@ pub type TargetObserver = std::rc::Rc<
 
 /// Metadata lookups borrow the statement snapshot. Taking or discarding
 /// a table consumes its previously authorized binding exactly once.
-pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<super::InvalidPlan>> {
+pub trait PlanCatalog {
+    type Error: From<Unsupported> + From<PlanBuildError> + From<super::InvalidPlan>;
+    type Bindings;
+    fn input_width(&self,source:&RelationRef<'_>)->Option<usize>;
     fn has_binding(&self,source:&optimizer::ScanBinding<'_>)->bool;
     fn discard(&mut self, source: &optimizer::ScanBinding<'_>) -> Result<(), Self::Error>;
     fn retain_probe_layouts(&self) -> bool {
@@ -174,8 +176,7 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     }
     fn bind_groups(&mut self,table:&Self::Table,instance:usize)
         ->Result<Vec<Vec<(Self::Table,f32)>>,Self::Error>;
-    /// A separate scan handle for each selected leaf, paired with an
-    /// ascending, NULLS LAST index on the requested expression if available.
+    /// Record the parent of a bound partition for EXPLAIN.
     fn observe_leaf(&self, parent:&Self::Table, leaf:&Self::Table);
     fn observe_write_partitions(&mut self, parent:&Self::Table, leaves:&[Self::Table]) -> Result<(), Self::Error>;
     fn bind_probe(&self,table:&Self::Table)->Result<Self::Table,Self::Error>;
@@ -186,6 +187,8 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     fn finish_bindings(&self)->Result<(),Self::Error>;
 
     fn function_type(&self, oid: sql_types::Oid) -> Result<sql_types::SqlType, Self::Error>;
+    fn aggregate_definition(&self,function:query::ProcedureRef)
+        ->Result<sql_types::postgres::routines::AggregateDefinition,Self::Error>;
     fn user_aggregate(
         &self,
         _oid: sql_types::Oid,

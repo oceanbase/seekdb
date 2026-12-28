@@ -437,7 +437,7 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     tables: Vec<ReadTable<C::Metadata>>,
     parallel: bool,
     index_scan: bool,
-    joins: plan_builder::JoinMethods,
+    joins: optimizer::physical_planner::JoinMethods,
     collapse: crate::settings::CollapseLimits,
     timeout_hint_us: Option<u64>,
 }
@@ -722,7 +722,7 @@ fn plan_definition<'q, C: ReadCatalog>(
     }
     Ok(AnalyzedSelect {
         query, catalog, write_input: None, guard_write: false, write_action: None, function_settings: None, stored_access: Some(access), views: Default::default(), tables: Vec::new(),
-        parallel: false, index_scan: true, joins: plan_builder::JoinMethods::default(), collapse: Default::default(), timeout_hint_us: None,
+        parallel: false, index_scan: true, joins: optimizer::physical_planner::JoinMethods::default(), collapse: Default::default(), timeout_hint_us: None,
     })
 }
 
@@ -1072,7 +1072,7 @@ struct StorageCatalog<'a, 'b, C: ReadCatalog> {
     scans: ScanParameters<'a>,
     resolver: ::catalog::Resolver<'a, 'a>,
     index_scan: bool,
-    joins: plan_builder::JoinMethods,
+    joins: optimizer::physical_planner::JoinMethods,
     catalog: C,
     tables: AuthorizedInputs<C::Metadata,C::Table>,
 }
@@ -1480,7 +1480,7 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
         self.catalog.presorted_aggregate_enabled()
     }
 
-    fn join_methods(&self) -> plan_builder::JoinMethods {
+    fn join_methods(&self) -> optimizer::physical_planner::JoinMethods {
         self.joins
     }
     fn strict_join_columns(&self, source: &RelationRef<'_>, columns: &[u64]) -> error::Result<bool> {
@@ -1529,6 +1529,16 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
 }
 
 impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
+    type Error=error::Error;
+    type Bindings=AuthorizedInputs<C::Metadata,C::Table>;
+    fn aggregate_definition(&self,function:query::ProcedureRef)
+        ->error::Result<sql_types::postgres::routines::AggregateDefinition>{
+        Statistics::aggregate(self,function)
+    }
+    fn input_width(&self,source:&RelationRef<'_>)->Option<usize>{
+        self.tables.iter().find(|table|table.columns.id==source.id&&table.columns.version==source.version)
+            .map(|table|table.slots.len())
+    }
     fn function_type(&self, oid: sql_types::Oid) -> error::Result<SqlType> { Ok(self.resolver.function_type(oid)?) }
     type Table = C::Table;
     fn install_bindings(&mut self,bindings:Self::Bindings)->error::Result<()>{
