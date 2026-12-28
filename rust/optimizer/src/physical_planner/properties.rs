@@ -205,7 +205,7 @@ pub(super) fn delivered(
             properties.order = input.and_then(|input| input.order);
             properties.parallel = input.is_some_and(|input| input.parallel);
         }
-        (Step::Order(super::OrderStrategy::Sort), _) => {
+        (Step::Order(super::OrderStrategy::Sort|super::OrderStrategy::Merge(_)), _) => {
             properties.order = order.map(|(id, _)| id);
         }
         (Step::Distinct(method), _) if !method.hash => {

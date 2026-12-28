@@ -14,11 +14,11 @@
 
 //! Use a common leading order of two derived inputs for a merge join.
 //! Extra equalities remain join filters, including repeated keys.
-use super::{reduce, LogicalOperator, PlanCatalog};
+use super::{reduce, PlanCatalog};
 use physical_plan::{
     Inner, JoinMethod, Operator as Node, PrimaryKeySelection, PrimaryScan, ScanAccess, SortKey,
 };
-use query::{Expr, Predicate};
+use query::Predicate;
 use physical_expr::InputSlot;
 
 pub(super) fn merge_extension<T, I>(
@@ -45,32 +45,6 @@ pub(super) fn merge_extension<T, I>(
     }
     let (l, r) = reduce::subtree_key(conditions, width, bindings)?;
     (r.0 == 0).then_some(JoinMethod::MergeFromRight { keys: vec![(l, r)] })
-}
-
-pub(super) fn order_column(node: &LogicalOperator<'_>) -> Option<Expr> {
-    let LogicalOperator::Inline {
-        input,
-        lateral: false,
-        ..
-    } = node
-    else {
-        return None;
-    };
-    let LogicalOperator::Order { input, keys, .. } = input.as_ref() else {
-        return None;
-    };
-    let [key] = keys.as_slice() else { return None };
-    let LogicalOperator::Project { input, columns, .. } = input.as_ref() else {
-        return None;
-    };
-    if !matches!(input.as_ref(), LogicalOperator::Scan { .. }) {
-        return None;
-    }
-    let expr = match &key.expression {
-        Expr::OutputRef { index, .. } => &columns.get(index.0)?.expression,
-        other => other,
-    };
-    matches!(expr, Expr::Column(_)).then(|| expr.clone())
 }
 
 fn ascending(key: &SortKey, slot: InputSlot) -> bool {
@@ -114,7 +88,7 @@ pub(super) fn common<T, I>(
 pub(super) fn order_scan<C: PlanCatalog>(
     catalog: &C,
     inner: &mut Inner<C::Table, C::Index>,
-    expr: &Expr,
+    (position, index): (usize, sql_types::Oid),
 ) -> Result<(), C::Error> {
     use physical_plan::{Projection, ProjectionItem};
     let Inner::Query(plan) = inner else {
@@ -126,7 +100,7 @@ pub(super) fn order_scan<C: PlanCatalog>(
     let [key] = keys.as_slice() else {
         return Ok(());
     };
-    if !ascending(key, key.slot) || !expr.sql_type().is_some_and(|t| t.is_signed_integer()) {
+    if !ascending(key, key.slot) {
         return Ok(());
     }
     let Node::Projection {
@@ -148,14 +122,8 @@ pub(super) fn order_scan<C: PlanCatalog>(
     ) {
         return Ok(());
     }
-    let mut paths = catalog.ordered_leaves(table, expr)?;
-    if paths.len() != 1 {
-        return Ok(());
-    }
-    let Some((handle, Some(index))) = paths.pop() else {
-        return Ok(());
-    };
-    *table = handle;
+    *table = catalog.bind_leaf(table, position)?;
+    let index = catalog.bind_index(table, index)?;
     *access = super::merge_group::scan(super::OrderedIndex {
         storage: index,
         positions: vec![0],

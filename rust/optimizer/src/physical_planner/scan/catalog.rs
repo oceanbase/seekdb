@@ -67,6 +67,8 @@ pub trait AccessCatalog {
     fn covering_scans_enabled(&self)->bool;
     fn leaf_covering(&self,table:&ScanBinding<'_>,position:usize,keys:&[u64])
         ->Result<Option<OrderedIndex>,Self::AccessError>;
+    fn ordered_leaves(&self,table:&ScanBinding<'_>,key:&query::Expr)
+        ->Result<Vec<(usize,Option<Oid>)>,Self::AccessError>;
     fn leaf_bitmap(&self,table:&ScanBinding<'_>,position:usize,key:u64,range:bool)
         ->Result<Option<Oid>,Self::AccessError>;
     fn leaf_parameter(&self,table:&ScanBinding<'_>,position:usize,key:&query::Expr)

@@ -14,116 +14,29 @@
 
 //! Merge ordered UNION ALL scans under a simple derived table. Local
 //! projections run against the parent layout, including for reordered leaves.
-use super::{Input, LogicalOperator, PlanCatalog, ProjectionSpec};
-use physical_plan::{
-    HeapFetch, IndexSearch, Inner, Operator as Node, PrimaryKeySelection, PrimaryScan,
-    ScanAccess, SortKey, TupleSearch,
-};
-use optimizer::SetBranchExecution;
-use query::{ColumnIdentity, ColumnRef, Expr};
+use super::{Input, PlanCatalog, ProjectionSpec};
+use optimizer::Unsupported;
 use physical_expr::InputSlot;
-use sql_types::query::SetOperator;
+use physical_plan::{
+    HeapFetch, IndexSearch, Inner, Operator as Node, PrimaryKeySelection, PrimaryScan, ScanAccess,
+    SortKey, TupleSearch,
+};
 use std::sync::Arc;
-
-pub(super) struct Order {
-    slot: usize,
-    expressions: Vec<Expr>,
-}
-
-pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Option<Order> {
-    let [key] = spec.order.as_slice() else {
-        return None;
-    };
-    if key.descending
-        || key.nulls_first
-        || spec.distinct
-        || !spec.group_keys.is_empty()
-        || !spec.group_sets.is_empty()
-        || !spec.having.is_empty()
-        || !spec.filter.is_empty()
-        || !spec.input_order.is_empty()
-        || spec
-            .projection
-            .iter()
-            .any(|t| t.expression.contains_set_returning_call())
-    {
-        return None;
-    }
-    let expr = match &key.expression {
-        Expr::OutputRef { index, .. } => &spec.projection.get(index.0)?.expression,
-        other => other,
-    };
-    let Expr::Column(ColumnRef::Column(var)) = expr else {
-        return None;
-    };
-    let ColumnIdentity::Output(index) = var.identity else {
-        return None;
-    };
-    let LogicalOperator::Inline {
-        input,
-        lateral: false,
-        ..
-    } = node
-    else {
-        return None;
-    };
-    let LogicalOperator::Project { input, .. } = &**input else {
-        return None;
-    };
-    let LogicalOperator::Set {
-        values: false,
-        operator: SetOperator::UnionAll,
-        branches,
-        ..
-    } = &**input
-    else {
-        return None;
-    };
-    let mut expressions = Vec::new();
-    for (branch, state) in branches {
-        if *state != SetBranchExecution::Read {
-            return None;
-        }
-        let LogicalOperator::Project { input, columns, .. } = branch else {
-            return None;
-        };
-        let LogicalOperator::Scan {
-            table, lock: None, ..
-        } = &**input
-        else {
-            return None;
-        };
-        if table.sampling.is_some()
-            || table.index_hints.is_some()
-            || table.snapshot.is_some()
-            || columns
-                .iter()
-                .any(|c| !c.expression.is_immutable() || c.expression.contains_set_returning_call())
-        {
-            return None;
-        }
-        expressions.push(columns.get(index.0)?.expression.clone());
-    }
-    Some(Order {
-        slot: index.0,
-        expressions,
-    })
-}
 
 pub(super) fn apply<C: PlanCatalog>(
     spec: &mut ProjectionSpec<'_>,
     child: &mut Input<C::Table, C::Index>,
-    order: Order,
+    order: optimizer::physical_planner::order::Merge,
     catalog: &C,
 ) -> Result<(), C::Error> {
     let Inner::Query(plan) = &mut child.source else {
-        return Ok(());
+        return Err(Unsupported.into());
     };
     let Node::Append { children } = &plan.root else {
-        return Ok(());
+        return Err(Unsupported.into());
     };
-    if children.len() != order.expressions.len() || children.len() < 2 {
-        return Ok(());
+    if children.len() != order.branches.len() || children.len() < 2 {
+        return Err(Unsupported.into());
     }
     let key = SortKey {
         comparison: sql_types::query::SortComparison::Default,
@@ -132,27 +45,24 @@ pub(super) fn apply<C: PlanCatalog>(
         nulls_first: false,
     };
     let layout = Arc::new(plan.output.clone());
-    let mut indexed = 0;
-    let mut leaves = 0;
     let mut arms = Vec::new();
-    for (branch, expr) in children.iter().zip(&order.expressions) {
+    for (branch, paths) in children.iter().zip(order.branches) {
         let (scan, projection) = match branch {
             Node::Projection { input, expressions } => (&**input, Some(expressions)),
             node => (node, None),
         };
         let Some(table) = super::shape::full_scan(scan) else {
-            return Ok(());
+            return Err(Unsupported.into());
         };
-        let paths = catalog.ordered_leaves(table, expr)?;
         if paths.is_empty() {
-            return Ok(());
+            return Err(Unsupported.into());
         }
         let mut streams = Vec::new();
-        for (table, index) in paths {
+        for (position, index) in paths {
+            let table = catalog.bind_leaf(table, position)?;
             let sorted = index.is_some();
-            leaves += 1;
             let access = if let Some(index) = index {
-                indexed += 1;
+                let index = catalog.bind_index(&table, index)?;
                 ScanAccess::Secondary {
                     index,
                     key: IndexSearch::Tuple(TupleSearch {
@@ -175,7 +85,8 @@ pub(super) fn apply<C: PlanCatalog>(
             if !sorted {
                 stream = Node::Sort {
                     input: Box::new(stream),
-                    presorted: 0, window_order: false,
+                    presorted: 0,
+                    window_order: false,
                     keys: vec![key],
                     input_layout: layout.clone(),
                 };
@@ -183,10 +94,6 @@ pub(super) fn apply<C: PlanCatalog>(
             streams.push(stream);
         }
         arms.push(merge(streams, key, &layout));
-    }
-    // Avoid scattering a full sort into mostly unsorted input streams.
-    if indexed == 0 || (catalog.sort_enabled() && indexed * 2 < leaves) {
-        return Ok(());
     }
     plan.root = merge(arms, key, &layout);
     spec.input_order.push(0);
@@ -214,7 +121,10 @@ pub(super) fn merge_keys<T, I>(
     }
     let right = nodes.split_off(nodes.len() / 2);
     Node::MergeAppend {
-        children: Box::new([merge_keys(nodes, keys, layout), merge_keys(right, keys, layout)]),
+        children: Box::new([
+            merge_keys(nodes, keys, layout),
+            merge_keys(right, keys, layout),
+        ]),
         keys: keys.to_vec(),
         input_layout: layout.clone(),
     }

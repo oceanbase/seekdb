@@ -191,7 +191,7 @@ pub(crate) trait ReadCatalog {
     fn null_partitions(&self,_table:&Self::Table, _column:&Expr) -> error::Result<Vec<usize>> {Ok(vec![])}
     fn bind_leaf(&self,_table:&Self::Table,_position:usize)->error::Result<Self::Table>{Err(sql_error::invalid_row())}
     fn ordered_leaves(&self, _table: &Self::Table, _key: &query::Expr)
-        -> error::Result<Vec<(Self::Table, Option<Self::Index>)>> { Ok(Vec::new()) }
+        -> error::Result<Vec<(usize, Option<catalog::Oid>)>> { Ok(Vec::new()) }
     fn parameter_index(&self, _table: &Self::Table, _key: &query::Expr)
         -> error::Result<Option<(Self::Index, usize)>> { Ok(None) }
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
@@ -1179,6 +1179,9 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
         ->error::Result<Option<optimizer::physical_planner::scan::OrderedIndex>>{
         self.catalog.leaf_covering(self.ready(table)?,position,keys)
     }
+    fn ordered_leaves(&self,table:&optimizer::ScanBinding<'_>,key:&Expr)->error::Result<Vec<(usize,Option<catalog::Oid>)>>{
+        self.catalog.ordered_leaves(self.ready(table)?,key)
+    }
     fn leaf_bitmap(&self,table:&optimizer::ScanBinding<'_>,position:usize,key:u64,range:bool)
         ->error::Result<Option<catalog::Oid>>{
         self.catalog.leaf_bitmap(self.ready(table)?,position,key,range)
@@ -1733,17 +1736,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         let leaf=self.catalog.bind_leaf(table,position)?;
         if let Some(observer)=&self.origins_observer {observer.partition(table,&leaf);}
         Ok(leaf)
-    }
-
-    fn ordered_leaves(&self, table: &Self::Table, key: &query::Expr)
-        -> error::Result<Vec<(Self::Table, Option<Self::Index>)>> {
-        let paths = self.catalog.ordered_leaves(table, key)?;
-        if let Some(observer) = &self.origins_observer {
-            for (leaf, _) in &paths {
-                observer.partition(table, leaf);
-            }
-        }
-        Ok(paths)
     }
 
     fn parameter_index(&self, table: &Self::Table, key: &query::Expr)

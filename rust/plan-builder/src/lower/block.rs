@@ -32,6 +32,7 @@ pub(super) struct Block<'sql> {
     pub distinct_on: usize,
     pub order: Vec<SortKey>,
     pub input_order: Vec<usize>,
+    pub union_order: Option<Box<optimizer::physical_planner::order::Merge>>,
     pub limit: RowLimit,
 }
 
@@ -47,6 +48,7 @@ impl<'sql> Block<'sql> {
             node = *input;
         }
         let mut order = Vec::new();
+        let mut union_order = None;
         let mut input_order = Vec::new();
         if let LogicalOperator::Order {
             input,
@@ -54,8 +56,11 @@ impl<'sql> Block<'sql> {
             strategy,
         } = node
         {
-            if strategy.ok_or(Unsupported)? == optimizer::physical_planner::OrderStrategy::Input {
-                input_order.extend(0..keys.len());
+            use optimizer::physical_planner::OrderStrategy;
+            match strategy.ok_or(Unsupported)? {
+                OrderStrategy::Input => input_order.extend(0..keys.len()),
+                OrderStrategy::Sort => {}
+                OrderStrategy::Merge(path) => union_order = Some(path),
             }
             order = keys;
             node = *input;
@@ -136,6 +141,7 @@ impl<'sql> Block<'sql> {
             requested_order,
             order,
             input_order,
+            union_order,
             limit,
         };
         Ok(block)

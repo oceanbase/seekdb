@@ -299,7 +299,7 @@ pub(super) fn extremum_leaves(
 /// expressions in each leaf's own column namespace.
 pub(super) fn ordered_leaves(
     access: &Access<'_>, table: &BindingId, expr: &Expr,
-) -> error::Result<Vec<(BindingId, Option<Oid>)>> {
+) -> error::Result<Vec<(usize, Option<Oid>)>> {
     if table.is_virtual() || access.settings.is_some_and(|(_, s)| !s.boolean(variables::Key::EnableIndexscan)) {
         return Ok(Vec::new());
     }
@@ -352,12 +352,7 @@ pub(super) fn ordered_leaves(
         }
         paths.push((slot, path));
     }
-    let mut bindings = access.bindings.borrow_mut();
-    Ok(paths.into_iter().map(|(slot, path)| {
-        let id = BindingId { version: table.version, source: super::ScanSource::Stored(bindings.len()) };
-        bindings.push(super::Binding { table: relation.clone(), selected: Some(vec![slot]), partition_locks: None });
-        (id, path)
-    }).collect())
+    Ok(paths)
 }
 
 pub(crate) fn signed_bound(predicate: &Predicate) -> Option<(u64, Comparison, i64)> {

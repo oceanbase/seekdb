@@ -24,8 +24,12 @@ pub mod partition;
 pub mod partition_exists;
 pub mod write;
 
-#[derive(Clone,Copy,PartialEq,Eq)]
+pub mod order;
+
+#[derive(Clone, PartialEq, Eq)]
 pub enum OrderStrategy {
+    /// Merge ordered append arms, sorting only leaves with no usable index.
+    Merge(Box<order::Merge>),
     /// All requested keys are supplied by the selected child.
     Input,
     /// The consumer must establish the missing order, reusing any prefix.

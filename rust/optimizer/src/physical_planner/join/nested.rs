@@ -36,6 +36,7 @@ pub struct Probe {
     pub small: bool,
     pub prefer_merge: bool,
     pub ordered_extension: bool,
+    pub ordered_scan:Option<(usize,sql_types::Oid)>,
 }
 
 pub struct JoinPlan {
@@ -380,6 +381,9 @@ pub(crate) fn chain<C: Statistics>(
                 small,
                 prefer_merge,
                 ordered_extension,
+                ordered_scan:if simple&&independent&&!first_row&&methods.merge&&catalog.index_scans_enabled(){
+                    super::super::order::inner(catalog,right)?
+                }else{None},
             },
             driver,
             inner,

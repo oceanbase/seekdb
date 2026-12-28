@@ -1380,7 +1380,7 @@ impl ReadCatalog for &Access<'_> {
     }
 
     fn ordered_leaves(&self, table: &BindingId, key: &query::Expr)
-        -> error::Result<Vec<(BindingId, Option<Oid>)>> {
+        -> error::Result<Vec<(usize, Option<Oid>)>> {
         tuple::ordered_leaves(self, table, key)
     }
 

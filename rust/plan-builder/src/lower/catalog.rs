@@ -214,13 +214,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     fn observe_write_partitions(&mut self, parent:&Self::Table, leaves:&[Self::Table]) -> Result<(), Self::Error>;
     fn bind_probe(&self,table:&Self::Table)->Result<Self::Table,Self::Error>;
     fn bind_leaf(&self,table:&Self::Table,position:usize)->Result<Self::Table,Self::Error>;
-    fn ordered_leaves(
-        &self,
-        _table: &Self::Table,
-        _key: &query::Expr,
-    ) -> Result<Vec<(Self::Table, Option<Self::Index>)>, Self::Error> {
-        Ok(Vec::new())
-    }
     fn parameter_index(
         &self,
         _table: &Self::Table,

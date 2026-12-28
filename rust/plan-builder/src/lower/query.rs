@@ -640,7 +640,6 @@ fn join_tree<C: PlanCatalog>(
             && policy.single_pass_product;
         let small=policy.small;
         let empty=matches!(strategy,Some(JoinStrategy::Loop{inner:Rescan::Empty,..}));
-        let order_column = sorted_inputs::order_column(&right);
         let mut subtree = None;
         let singleton_left = kind == query::JoinKind::Left
             && (full_keys::singleton(&root) || matches!(&root, Operator::Values { rows } if rows.len() == 1));
@@ -1142,10 +1141,8 @@ fn join_tree<C: PlanCatalog>(
             } else {
                 sorted_inputs::common(&root, &inner.source, &conditions, width, &mut bindings)
             };
-            if method.is_some() && catalog.index_scans_enabled() {
-                if let Some(expr) = &order_column {
-                    sorted_inputs::order_scan(catalog, &mut inner.source, expr)?;
-                }
+            if let Some(scan) = policy.ordered_scan.filter(|_| method.is_some()) {
+                sorted_inputs::order_scan(catalog, &mut inner.source, scan)?;
             }
         }
         if (joined_input || pushed) && methods.hash && !first_row && !lateral && probes.is_empty()
@@ -1895,7 +1892,7 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
         if parallel && !matches!(node, LogicalOperator::Scan { .. }) {
             return Err(Unsupported.into());
         }
-        build_source(self, node, parents, first_row, spec, limit, group_width)
+        build_source(self, node, parents, first_row, spec, limit, group_width, block.union_order)
     }
 }
 
@@ -1909,6 +1906,7 @@ fn build_source<'sql, C: PlanCatalog>(
     mut spec: ProjectionSpec<'sql>,
     limit: optimizer::RowLimit,
     group_width: Option<usize>,
+    union_order: Option<Box<optimizer::physical_planner::order::Merge>>,
 ) -> Result<PlannedQuery<'sql, C::Table, C::Index>, C::Error> {
     let catalog = &mut *builder.catalog;
     let parallel = builder.parallel;
@@ -2917,11 +2915,10 @@ fn build_source<'sql, C: PlanCatalog>(
             ColumnOrigins::Relations(vec![]),
         )),
         LogicalOperator::Inline { .. } => {
-            let order = ordered_union::request(&spec, &node);
             let mut parameters = Default::default();
             let mut child = input(node, &[], &[], &[], catalog, &mut parameters)?;
-            if let Some(order) = order {
-                ordered_union::apply(&mut spec, &mut child, order, catalog)?;
+            if let Some(order) = union_order {
+                ordered_union::apply(&mut spec, &mut child, *order, catalog)?;
             }
             merge_prefix::merge_ordered_prefix(&mut spec, &mut child);
             catalog.observe_inline(&child.origin, &child.source, &[], &[]);

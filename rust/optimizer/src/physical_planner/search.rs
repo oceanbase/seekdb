@@ -343,9 +343,13 @@ impl<C: Statistics> Search<'_, C> {
             inputs.push(path);
             // Retain the preferred input if it actually supplies the requested
             // order. Otherwise select its sort enforcer on the same concrete child.
+            let enforcer=match super::order::merge(self.catalog,input,keys)?{
+                Some(plan)=>super::OrderStrategy::Merge(plan),
+                None=>super::OrderStrategy::Sort,
+            };
             selected = Some(Alternatives::Pair {
                 first: (Step::Order(super::OrderStrategy::Input), Cost::Rule),
-                second: (Step::Order(super::OrderStrategy::Sort), Cost::Rule),
+                second: (Step::Order(enforcer), Cost::Rule),
                 tolerance: 1.,
             });
             request.order = Some(id);
