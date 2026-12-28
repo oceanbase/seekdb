@@ -20,3 +20,13 @@ count
 1
 count
 2
+QUERY PLAN
+Limit
+  With Ties: a, b
+  ->  Index Scan using peers_pkey on peers
+a
+1
+a
+1
+count
+2

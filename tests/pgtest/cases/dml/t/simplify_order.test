@@ -17,4 +17,12 @@ SELECT count(*) FROM (SELECT id,v FROM tr_a WHERE v=7 AND k=1
     ORDER BY k,v FETCH FIRST ROW WITH TIES) AS s;
 SELECT count(*) FROM (SELECT id,v FROM tr_a WHERE v=7
     ORDER BY v,v FETCH FIRST ROW WITH TIES) AS s;
+-- A primary-key scan still needs the hidden second peer key.
+CREATE TEMP TABLE peers(a int, b int, c int, PRIMARY KEY(a,b));
+INSERT INTO peers VALUES (1,1,9),(1,2,8);
+EXPLAIN (COSTS OFF) SELECT a FROM peers ORDER BY a,b,c DESC FETCH FIRST ROW WITH TIES;
+SELECT a FROM peers ORDER BY a,b,c DESC FETCH FIRST ROW WITH TIES;
+SELECT a FROM peers ORDER BY a,b,b FETCH FIRST ROW WITH TIES;
+-- With only a as the hidden peer key both rows must survive.
+SELECT count(*) FROM (SELECT c FROM peers ORDER BY a,a FETCH FIRST ROW WITH TIES) s;
 ROLLBACK;

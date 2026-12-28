@@ -2288,7 +2288,13 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
                         if matches!(**input, Operator::Sort { .. }) => &**input,
                     node => node,
                 };
-                if let Operator::Sort { keys, input_layout, .. } = ordered {
+                if let Some((layout, mut keys)) = plan.hidden_order.take() {
+                    if keys.len() < order.len() {
+                        return Err(Unsupported.into());
+                    }
+                    keys.truncate(order.len());
+                    Some((layout, keys))
+                } else if let Operator::Sort { keys, input_layout, .. } = ordered {
                     Some((input_layout.clone(), keys.get(..order.len()).ok_or(Unsupported)?.to_vec()))
                 } else {
                     let keys = order.iter().map(|key| {
