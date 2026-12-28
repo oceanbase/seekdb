@@ -1213,6 +1213,12 @@ impl Reader<'_> {
                 ensure(edges.remove(&edge(Address::relation(idx.oid), Address::relation(rel), DependencyKind::PartitionSecondary)))?;
             }
             let clustered = entry.is_clustered_key(idx);
+            // Only a partitioned parent or a standalone secondary index
+            // can be incomplete. Constraints must always have valid storage.
+            let standalone = idx.relkind == "i" && !clustered && entry.indisprimary == 0
+                && entry.indisexclusion == 0 && !owned.contains_key(&id);
+            ensure(entry.indisready == 1 && (entry.indisvalid == 1
+                || (entry.indisvalid == 0 && (idx.relkind == "I" || standalone))))?;
             if clustered {
                 ensure(base.relkind == "r" && entry.indisunique == 1 && entry.indimmediate == 1
                     && entry.indnkeyatts > 0 && entry.indexprs.is_none() && entry.indpred.is_none())?;
@@ -1228,10 +1234,6 @@ impl Reader<'_> {
                     idx.relnatts == parts.len() as i64
                         && idx.relnamespace == base.relnamespace
                         && entry.indislive == 1
-                        && entry.indisready == 1
-                        && (entry.indisvalid == 1 || (entry.indisvalid == 0
-                            && (idx.relkind == "I" || (idx.relkind == "i" && !clustered
-                                && entry.indisprimary == 0 && entry.indisexclusion == 0 && !owned.contains_key(&id)))))
                         && matches!(entry.indisunique, 0 | 1),
                 )?;
                 let attrs = attributes;
@@ -1265,9 +1267,6 @@ impl Reader<'_> {
                     && num > 0
                     && num <= base.relnatts
                     && idx.relnamespace == base.relnamespace
-                    && entry.indisready == 1
-                    && (entry.indisvalid == 1 || (entry.indisvalid == 0 && !clustered
-                        && entry.indisprimary == 0 && !owned.contains_key(&id)))
                     && matches!(entry.indisunique, 0 | 1)
                     && matches!(entry.indisprimary, 0 | 1),
             )?;

@@ -119,10 +119,15 @@ impl TabletStore {
             Err(Error::UnregisteredTablet(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
-        if view.backfill.is_some_and(super::Backfill::is_pending) { return Ok(None); }
+        let oldest = engine.reader().oldest_readable_version().map_err(Error::transaction)?;
+        // The builder pins its source snapshot until the last run. Once
+        // that version is no longer readable, an interrupted build must
+        // not prevent compaction of subsequent write-only changes.
+        if matches!(view.backfill, Some(super::Backfill::Pending(v)) if oldest <= v.get()) {
+            return Ok(None);
+        }
         let boundary = engine.decision_boundary().map_err(Error::transaction)?;
-        let advance = engine.reader().oldest_readable_version().map_err(Error::transaction)?
-            .min(view.flushed_through()) > view.history_floor;
+        let advance = oldest.min(view.flushed_through()) > view.history_floor;
         let Some(inputs) = select_inputs(&view, boundary, advance, sweep)? else { return Ok(None) };
         Ok(Some(HistoryPlan { view, inputs, boundary }))
     }

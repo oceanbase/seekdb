@@ -205,9 +205,9 @@ fn index_keys<'a>(
     // Stable primary bytes mean that unassigned ordinary columns have
     // identical postings, including any covering image. Expressions and
     // partial indexes may depend on columns outside their visible key.
-    preferred.chain(others).map(|index| (index, false))
-        .chain(table.write_only.iter().map(|index| (index, true)))
-        .filter(move |(index, _)| {
+    let readable = preferred.chain(others).map(|index| (index, false));
+    let write_only = table.write_only.iter().map(|index| (index, true));
+    readable.chain(write_only).filter(move |(index, _)| {
         let Some(ids) = assigned else { return true };
         if table.codec.has_virtual_columns() || index.predicate.is_some() { return true; }
         if index.parts.is_empty() {
@@ -222,7 +222,7 @@ fn index_keys<'a>(
     }).map(move |(index, write_only)| {
         let encode = |row, old| match index.entries_as(&table.codec, primary, row, notice, actor) {
             // A bad historical row may itself be the reason for REINDEX.
-            // Allow its owner to delete or repair it without evaluating it again.
+            // Allow deletes and repairs even if the old key cannot be computed.
             Err(_) if write_only && (old || writes.defer_projection_error(index.tablet).map_err(Error::Engine)?) =>
                 Ok(storage_row::IndexRows::new()),
             result => result,

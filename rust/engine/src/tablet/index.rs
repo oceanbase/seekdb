@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A private index accepts transactional changes while its sorted snapshot
-//! runs are built. Only the catalog owner's decision publishes the baseline.
+//! Ordinary builds reserve private roots. Concurrent builds register their
+//! roots in the catalog before writing any sorted snapshot runs.
 
 use super::{Backfill, Error, Key, TabletStore, backfill_log, backfill_log::Baseline, effects};
 use crate::{StorageEngine, TabletId, Transaction, TransactionError};
@@ -65,6 +65,14 @@ impl Drop for PrivateIndex {
 }
 
 impl StorageEngine {
+    pub(crate) fn register_index(&self, tx: &Transaction, tablet: TabletId) -> Result<(), crate::Error> {
+        self.stage_roots(tx, &[tablet])?;
+        self.engine.stage_storage_effect(&tx.0, StorageEffect {
+            kind: effects::REGISTER_INDEX,
+            payload: &tablet.0.to_be_bytes(),
+        }).map_err(crate::Error::transaction)
+    }
+
     pub(crate) fn reserve_index(&self, owner: &Transaction, tablet: TabletId) -> Result<(), crate::Error> {
         let tx = self
             .begin(crate::Isolation::ReadCommitted, false)

@@ -27,6 +27,7 @@ pub(super) const FINISH_BACKFILL: EffectKind = EffectKind::External(ExternalEffe
 pub(super) const RESERVE_INDEX: EffectKind = EffectKind::External(ExternalEffectId::new(10).unwrap());
 pub(super) const START_BACKFILL: EffectKind = EffectKind::External(ExternalEffectId::new(11).unwrap());
 pub(super) const COMPLETE_BACKFILL: EffectKind = EffectKind::External(ExternalEffectId::new(12).unwrap());
+pub(super) const REGISTER_INDEX: EffectKind = EffectKind::External(ExternalEffectId::new(13).unwrap());
 pub(crate) const RESERVE_TABLET_IDS: EffectKind = EffectKind::RowIdBound;
 
 
@@ -39,9 +40,14 @@ impl TabletStore {
     ) -> Result<(), Error> {
         let payload = effect.payload.as_ref();
         match effect.kind {
-            RESERVE_INDEX => {
+            RESERVE_INDEX | REGISTER_INDEX => {
                 let id = TabletId(u64::from_be_bytes(payload.try_into().map_err(|_| Error::InvalidExport)?));
-                self.register_roots(&[id], Some(super::Backfill::Reserved))
+                let state = if effect.kind == REGISTER_INDEX {
+                    super::Backfill::Registered
+                } else {
+                    super::Backfill::Reserved
+                };
+                self.register_roots(&[id], Some(state))
             }
             START_BACKFILL => {
                 let id = TabletId(u64::from_be_bytes(payload.try_into().map_err(|_| Error::InvalidExport)?));

@@ -21,13 +21,18 @@ use std::sync::Mutex;
 use storage_row::Dml;
 
 #[derive(Default)]
-pub(crate) struct Validation(Mutex<BTreeMap<TabletId, BTreeSet<transaction::TxId>>>);
+pub(crate) struct Validation {
+    failed: Mutex<BTreeMap<TabletId, BTreeSet<transaction::TxId>>>,
+}
 
-struct Check<'a>(&'a Validation, TabletId);
+struct ExpressionCheck<'a> {
+    validation: &'a Validation,
+    index: TabletId,
+}
 
-impl Drop for Check<'_> {
+impl Drop for ExpressionCheck<'_> {
     fn drop(&mut self) {
-        self.0.0.lock().unwrap().remove(&self.1);
+        self.validation.failed.lock().unwrap().remove(&self.index);
     }
 }
 
@@ -35,7 +40,7 @@ impl StorageEngine {
     pub(crate) fn defer_projection_error(
         &self, tx: &Transaction, index: TabletId,
     ) -> error::Result<bool> {
-        let mut checks = self.validation.0.lock().unwrap();
+        let mut checks = self.validation.failed.lock().unwrap();
         if let Some(writers) = checks.get_mut(&index) {
             writers.insert(tx.0.id());
             return Ok(true);
@@ -53,8 +58,8 @@ impl StorageEngine {
         mut validate: impl FnMut() -> error::Result<()>,
     ) -> error::Result<()> {
         let check = online.validate_expression.then(|| {
-            self.validation.0.lock().unwrap().insert(index, BTreeSet::new());
-            Check(&self.validation, index)
+            self.validation.failed.lock().unwrap().insert(index, BTreeSet::new());
+            ExpressionCheck { validation: &self.validation, index }
         });
         finish()?;
         if !unique && check.is_none() {
@@ -64,15 +69,13 @@ impl StorageEngine {
         // writers arbitrate against all keys and need not stop publication.
         self.engine.wait_for_index_writers(&tx.0, source, online.lock.id)
             .map_err(TransactionError::classify)?;
+        let Some(_check) = check else { return validate() };
         loop {
-            if check.is_some() {
-                let failed = std::mem::take(self.validation.0.lock().unwrap().get_mut(&index).unwrap());
-                self.engine.wait_for_failed_projections(&tx.0, failed)
-                    .map_err(TransactionError::classify)?;
-            }
+            let failed = std::mem::take(self.validation.failed.lock().unwrap().get_mut(&index).unwrap());
+            self.engine.wait_for_failed_projections(&tx.0, failed)
+                .map_err(TransactionError::classify)?;
             validate()?;
-            if check.is_none() { break; }
-            let mut checks = self.validation.0.lock().unwrap();
+            let mut checks = self.validation.failed.lock().unwrap();
             if checks[&index].is_empty() {
                 checks.remove(&index);
                 break;

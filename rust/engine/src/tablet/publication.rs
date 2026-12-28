@@ -85,6 +85,7 @@ impl StagedFlush {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Backfill {
     Reserved,
+    Registered,
     Pending(NonZeroU64),
     Ready(NonZeroU64),
     Published(NonZeroU64),
@@ -97,7 +98,7 @@ impl Backfill {
 
     fn version(self) -> Option<NonZeroU64> {
         match self {
-            Self::Reserved => None,
+            Self::Reserved | Self::Registered => None,
             Self::Pending(v) | Self::Ready(v) | Self::Published(v) => Some(v),
         }
     }
@@ -113,6 +114,7 @@ impl Backfill {
         let mut bytes = [0; 16];
         bytes[0] = match self {
             Self::Reserved => 1,
+            Self::Registered => 5,
             Self::Pending(_) => 2,
             Self::Ready(_) => 3,
             Self::Published(_) => 4,
@@ -131,6 +133,7 @@ impl Backfill {
         Ok(match (bytes[0], version) {
             (0, None) => None,
             (1, None) => Some(Self::Reserved),
+            (5, None) => Some(Self::Registered),
             (2, Some(v)) => Some(Self::Pending(v)),
             (3, Some(v)) => Some(Self::Ready(v)),
             (4, Some(v)) => Some(Self::Published(v)),
@@ -298,9 +301,9 @@ impl TabletStore {
         if old.backfill.and_then(Backfill::version) == Some(version) {
             return Ok(());
         }
-        // A catalog registration owns an ordinary root from its first
-        // commit. Only single-transaction builds reserve a private root.
-        if !matches!(old.backfill, None | Some(Backfill::Reserved)) {
+        // Never let a stale request install a baseline on an ordinary
+        // table or an index that has already started a scan.
+        if !matches!(old.backfill, Some(Backfill::Reserved | Backfill::Registered)) {
             return Err(Error::StaleRoot);
         }
         let mut next = old.with_tables(old.tables.clone());
@@ -369,7 +372,7 @@ impl TabletStore {
             return Err(Error::StaleRoot);
         }
         let mut next = old.with_tables(old.tables.clone());
-        next.history_floor = base.version.get();
+        next.history_floor = old.history_floor.max(base.version.get());
         next.backfill = Some(Backfill::Published(base.version));
         self.tables.publish(Change::Replace(old.view, next))?;
         Ok(())

@@ -356,6 +356,11 @@ impl SchemaChange for CatalogTransaction<'_> {
         Ok(StagedTablet { storage: self.engine, tx: self.tx, id: tablet })
     }
 
+    fn register_index(&self, tablet: TabletId) -> error::Result<()> {
+        self.engine.register_index(self.tx, tablet)?;
+        Ok(())
+    }
+
     fn registered_index(&self, tablet: TabletId) -> error::Result<impl NewIndex + '_> {
         Ok(StagedTablet { storage: self.engine, tx: self.tx, id: tablet })
     }
@@ -431,9 +436,13 @@ impl NewIndex for StagedTablet<'_> {
             }
         }
         drop(initial);
-        drop(snapshot);
         let Some(online) = online else { return runs.finish() };
-        storage.validate_index(tx, tablet, self.id(), online, unique, || runs.finish(), || {
+        let finish = || {
+            runs.finish()?;
+            drop(snapshot);
+            Ok(())
+        };
+        storage.validate_index(tx, tablet, self.id(), online, unique, finish, || {
             // Both sides must see the same decisions. A concurrent transaction
             // changes the base row and all its entries in a single commit.
             let view = storage.snapshot(None)?;

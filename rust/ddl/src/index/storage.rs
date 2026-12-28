@@ -259,7 +259,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let table = edit.table();
             let build = concurrently.then(|| IndexBuild { id: oid, owner: table.version() });
             if concurrently {
-                self.storage.stage_roots(&[tablet])?;
+                self.storage.register_index(tablet)?;
                 self.storage.stage_index_revision(table.tablet, table.revision)?;
             } else {
                 let source = IndexSource { tablet: table.tablet, revision: table.revision, online: None };

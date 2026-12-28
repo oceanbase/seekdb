@@ -244,6 +244,9 @@ pub trait SchemaChange: Edit {
     ) -> error::Result<T>;
     fn read(&self, tablet: TabletId) -> error::Result<impl RowRead>;
     fn stage_index(&self, tablet: TabletId) -> error::Result<impl NewIndex + '_>;
+    /// Create a write-only root in the registration transaction.
+    fn register_index(&self, tablet: TabletId) -> error::Result<()>;
+    /// Open that same root for the second transaction's baseline.
     fn registered_index(&self, tablet: TabletId) -> error::Result<impl NewIndex + '_>;
     fn stage_index_revision(&self, tablet: TabletId, revision: NonZeroU64) -> error::Result<()>;
     fn retire(&self, tablets: &[TabletId]) -> error::Result<()>;
