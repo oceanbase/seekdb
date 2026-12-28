@@ -47,6 +47,7 @@ pub trait Catalog: Copy {
     fn security_barrier(self, view: Oid) -> Result<bool, Self::Error>;
     fn count_star_equivalent(self) -> Result<bool, Self::Error>;
     fn repeatable_scan(self, _: Oid, _: bool) -> Result<bool, Self::Error> { Ok(false) }
+    fn has_row_security(self, _: Oid) -> Result<bool, Self::Error> { Ok(true) }
     fn strict_join_key(self, table: Oid, only: bool, columns: &[u64]) -> Result<bool, Self::Error>;
     /// A key that is unique even under GROUP BY's NULL equality.
     fn grouping_key(self, _: Oid, _: bool, _: &[u64]) -> Result<Option<Vec<u64>>, Self::Error> {
