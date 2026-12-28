@@ -18,7 +18,9 @@
 #include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
 #include "observer/vector_index/delta_checkpoint_store.h"
+#include "observer/vector_index/heap_vector_reader.h"
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
+#include "share/schema/ob_col_desc.h"
 #include "sql/resolver/ddl/ob_vec_index_builder_util.h"
 #include "storage/ls/ob_ls.h"
 #include "storage/tx_storage/ob_ls_service.h"
@@ -140,7 +142,25 @@ int ObPluginVectorIndexUtils::get_extra_info_objs(storage::ObTableScanParam &sca
   return ret;
 }
 
-int ObPluginVectorIndexUtils::read_object_from_data_table_iter(ObObj *&input_obj, 
+static int rescan_vector_data(uint64_t table_id, ObRowkey &first, ObRowkey *last,
+                              storage::ObTableScanParam &scan_param, common::ObNewRowIterator *iter)
+{
+  int ret = OB_SUCCESS;
+  auto *access = server_service<storage::ObAccessService>();
+  // A range scan can be followed by a point lookup. In both cases release
+  // the previous iterators before add_key_ranges recycles their scan arena.
+  if (OB_ISNULL(access)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(access->reuse_scan_iter(false, iter))) {
+  } else if (OB_FAIL(last == nullptr
+      ? ObPluginVectorIndexUtils::add_key_ranges(table_id, first, scan_param)
+      : ObPluginVectorIndexUtils::add_key_ranges(table_id, first, *last, scan_param))) {
+  } else if (OB_FAIL(access->table_rescan(scan_param, iter))) {
+  }
+  return ret;
+}
+
+int ObPluginVectorIndexUtils::read_object_from_data_table_iter(ObObj *&input_obj,
                                                                int32_t data_table_rowkey_count,
                                                                uint64_t table_id, 
                                                                storage::ObTableScanParam &scan_param, 
@@ -154,10 +174,8 @@ int ObPluginVectorIndexUtils::read_object_from_data_table_iter(ObObj *&input_obj
 {
   INIT_SUCC(ret);
   ObRowkey rowkey(input_obj, data_table_rowkey_count);
-  
-  ObString vector;
-  if (OB_FAIL(add_key_ranges(table_id, rowkey, scan_param))) {
-  } else if (OB_FAIL(iter_table_rescan(scan_param, iter))) {
+
+  if (OB_FAIL(rescan_vector_data(table_id, rowkey, nullptr, scan_param, iter))) {
   } else {
     blocksstable::ObDatumRow *datum_row = nullptr;
     storage::ObTableScanIterator *scan_iter = dynamic_cast<storage::ObTableScanIterator *>(iter);
@@ -413,13 +431,116 @@ int ObPluginVectorIndexUtils::get_data_table_out_column_id(
   return ret;
 }
 
-int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapter, 
-                                               ObIAllocator &allocator, 
-                                               SCN target_scn, 
-                                               ObVectorQueryAdaptorResultContext &ada_ctx,
-                                               int64_t *null_vector_count)
+namespace
+{
+bool supports_heap_vector_scan(ObPluginVectorIndexAdaptor &adapter,
+                               ObVectorQueryAdaptorResultContext &ctx,
+                               const schema::ObTableParam &table, int64_t extra_column_count)
+{
+  const auto *param = static_cast<const ObVectorIndexParam *>(adapter.get_algo_data());
+  const auto &projector = table.get_output_projector();
+  const auto &columns = table.get_read_info().get_columns_desc();
+  // The heap projection must be [embedding, __pk_increment].
+  return !adapter.get_is_need_vid() && !adapter.is_hybrid_index()
+      && param != nullptr && param->type_ == VIAT_HNSW && param->sync_mode_async_
+      && !ctx.is_sparse_vector() && ctx.get_dim() > 0 && ctx.get_dim() == param->dim_
+      && extra_column_count == 0 && ctx.get_extra_column_count() == 0
+      && table.get_read_info().get_schema_rowkey_count() == 1
+      && columns.count() > 0 && columns.at(0).col_id_ == common::OB_HIDDEN_PK_INCREMENT_COLUMN_ID
+      && projector.count() == 2 && projector.at(1) == 0;
+}
+
+bool use_heap_vector_range(const ObObj *vids, int64_t count)
+{
+  // Bound the number of intervening keys to at most one per requested VID.
+  if (count < 2 || vids[count - 1].get_uint64() - vids[0].get_uint64() >= 2 * static_cast<uint64_t>(count)) {
+    return false;
+  }
+  for (int64_t i = 1; i < count; ++i) {
+    if (vids[i - 1].get_uint64() >= vids[i].get_uint64()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+int read_heap_vector_range(storage::ObTableScanParam &scan_param, common::ObNewRowIterator *iter,
+                           ObVectorQueryAdaptorResultContext &ctx, ObIAllocator &batch_allocator,
+                           ObObj *vectors, IHeapVectorConsumer *consumer, int64_t *null_vector_count)
+{
+  int ret = OB_SUCCESS;
+  auto *scan_iter = dynamic_cast<storage::ObTableScanIterator *>(iter);
+  ObObj *vids = ctx.get_vids() + ctx.get_curr_idx();
+  const int64_t count = ctx.get_vec_cnt();
+  const int64_t vector_bytes = ctx.get_dim() * sizeof(float);
+  for (int64_t i = 0; i < count; ++i) {
+    vids[i].meta_.set_uint64();
+    vectors[i].reset();
+  }
+  ObRowkey first(vids, 1);
+  ObRowkey last(vids + count - 1, 1);
+  if (OB_ISNULL(scan_iter)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ret = rescan_vector_data(scan_param.table_param_->get_table_id(), first, &last, scan_param, iter);
+  }
+
+  int64_t index = 0;
+  while (OB_SUCC(ret) && index < count) {
+    blocksstable::ObDatumRow *row = nullptr;
+    if (OB_FAIL(scan_iter->get_next_row(row))) {
+      if (ret == OB_ITER_END) {
+        ret = OB_SUCCESS;
+      }
+      break;
+    } else if (OB_ISNULL(row) || !row->is_valid() || row->get_column_count() != 2
+               || row->storage_datums_[1].is_null() || row->storage_datums_[1].len_ != sizeof(uint64_t)
+               || OB_ISNULL(row->storage_datums_[1].ptr_)) {
+      ret = OB_ERR_UNEXPECTED;
+      break;
+    }
+    // Missing keys stay empty, as in point lookups. Only a matching row can
+    // establish a SQL NULL. Ignore visible rows in gaps between requested VIDs.
+    const uint64_t vid = row->storage_datums_[1].get_uint64();
+    while (index < count && vids[index].get_uint64() < vid) {
+      ++index;
+    }
+    if (index == count || vids[index].get_uint64() != vid) {
+      continue;
+    }
+    const auto &embedding = row->storage_datums_[0];
+    if (embedding.is_null()) {
+      if (null_vector_count != nullptr) {
+        ++*null_vector_count;
+      }
+    } else if (embedding.len_ != 0) {
+      const ObString vector = embedding.get_string();
+      char *copy = nullptr;
+      if (embedding.is_ext() || vector.length() != vector_bytes || OB_ISNULL(vector.ptr())) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (consumer != nullptr) {
+        ret = consumer->consume(vid, vector);
+      } else if (OB_ISNULL(copy = static_cast<char *>(batch_allocator.alloc(vector_bytes)))) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else {
+        MEMCPY(copy, vector.ptr(), vector_bytes);
+        vectors[index].set_string(ObVarcharType, copy, vector_bytes);
+      }
+    }
+    ++index;
+  }
+  return ret;
+}
+
+int read_vector_info_impl(ObPluginVectorIndexAdaptor *adapter, ObIAllocator &allocator, SCN target_scn,
+                          ObVectorQueryAdaptorResultContext &ada_ctx, int64_t *null_vector_count,
+                          IHeapVectorConsumer *consumer)
 {
   INIT_SUCC(ret);
+  using Utils = ObPluginVectorIndexUtils;
+  if (ada_ctx.get_count() == 0) {
+    return OB_SUCCESS;
+  }
   const bool is_hybrid_vector = adapter->is_hybrid_index();
   uint64_t vid_id_table_table_id = adapter->get_vid_rowkey_table_id();
   uint64_t data_table_table_id = is_hybrid_vector? adapter->get_embedded_table_id(): adapter->get_data_table_id();
@@ -442,11 +563,9 @@ int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapt
     uint32_t alloc_size = (ada_ctx.get_count() > ObVectorParamData::VI_PARAM_DATA_BATCH_SIZE) 
                           ? ObVectorParamData::VI_PARAM_DATA_BATCH_SIZE
                           : ada_ctx.get_count(); 
-    if (ada_ctx.get_count() == 0) {
-      // do noting
-    } else if (OB_ISNULL(output_vec_obj = static_cast<ObObj *>(allocator.alloc(sizeof(ObObj) * alloc_size)))) { // use lots of memory
+    if (OB_ISNULL(output_vec_obj = static_cast<ObObj *>(allocator.alloc(sizeof(ObObj) * alloc_size)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (adapter->get_is_need_vid() && OB_FAIL(read_local_tablet(adapter,
+    } else if (adapter->get_is_need_vid() && OB_FAIL(Utils::read_local_tablet(adapter,
                                         target_scn, 
                                         type,
                                         allocator,
@@ -454,7 +573,7 @@ int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapt
                                         vid_id_scan_param,
                                         vid_table_param,
                                         vid_id_iter))) {
-    } else if (OB_FAIL(read_local_tablet(adapter,
+    } else if (OB_FAIL(Utils::read_local_tablet(adapter,
                                         target_scn, 
                                         data_table_type,
                                         allocator,
@@ -464,14 +583,19 @@ int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapt
                                         data_iter,
                                         nullptr,
                                         is_hybrid_vector))) {
-    } else if (OB_FAIL(get_extra_column_count(*adapter, extra_column_count))) {
+    } else if (OB_FAIL(Utils::get_extra_column_count(*adapter, extra_column_count))) {
     } else if (extra_column_count > 0) {
       if (OB_ISNULL(output_extra_info_obj = static_cast<ObVecExtraInfoObj *>(allocator.alloc(sizeof(ObVecExtraInfoObj) * extra_column_count * alloc_size)))) { // use lots of memory
         ret = OB_ALLOCATE_MEMORY_FAILED;
       }
     } 
 
+    const bool heap_scan = OB_SUCC(ret)
+        && supports_heap_vector_scan(*adapter, ada_ctx, data_table_param, extra_column_count);
     if (OB_FAIL(ret)) {
+    } else if (consumer != nullptr && (adapter->get_is_need_vid() || is_hybrid_vector
+               || extra_column_count != 0 || data_table_param.get_read_info().get_schema_rowkey_count() != 1)) {
+      ret = OB_NOT_SUPPORTED;
     } else if (adapter->get_is_need_vid()) {
       bool get_data = false;
       void *buf = nullptr;
@@ -495,7 +619,7 @@ int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapt
           vid_id_scan_param.key_ranges_.pop_back();
           data_scan_param.key_ranges_.pop_back();
           obj_ptr[data_table_rowkey_count].set_int(ada_ctx.get_vids()[i+j].get_int());
-          if (OB_FAIL(read_object_from_vid_rowkey_table_iter(&(ada_ctx.get_vids()[i+j]), 
+          if (OB_FAIL(Utils::read_object_from_vid_rowkey_table_iter(&(ada_ctx.get_vids()[i+j]),
                                                   vid_id_table_table_id, 
                                                   vid_id_scan_param, 
                                                   vid_id_iter, 
@@ -513,7 +637,7 @@ int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapt
                 }
               }
             }
-          } else if (is_hybrid_vector && OB_FAIL(read_object_from_embedded_table_iter(obj_ptr,
+          } else if (is_hybrid_vector && OB_FAIL(Utils::read_object_from_embedded_table_iter(obj_ptr,
                                                                                        data_table_rowkey_count,
                                                                                        data_table_table_id, 
                                                                                        data_scan_param, 
@@ -523,7 +647,7 @@ int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapt
                                                                                        extra_column_count,
                                                                                        OB_NOT_NULL(output_extra_info_obj) ? &(output_extra_info_obj[i * extra_column_count]) : nullptr,
                                                                                        get_data))) {
-          } else if (!is_hybrid_vector && OB_FAIL(read_object_from_data_table_iter(obj_ptr,
+          } else if (!is_hybrid_vector && OB_FAIL(Utils::read_object_from_data_table_iter(obj_ptr,
                                                               data_table_rowkey_count,
                                                               data_table_table_id,
                                                               data_scan_param,
@@ -550,49 +674,50 @@ int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapt
           }
         }
       }
-    } else if (!adapter->get_is_need_vid()) {
+    } else {
       bool get_data = false;
-      int32_t data_table_rowkey_count = 1;
-      
-      for (int64_t j = 0; OB_SUCC(ret) && j < ada_ctx.get_count(); j += ObVectorParamData::VI_PARAM_DATA_BATCH_SIZE) {
+      while (OB_SUCC(ret) && ada_ctx.if_next_batch()) {
         batch_temp_allocator.reuse();
-        int64_t vec_cnt = ada_ctx.get_vec_cnt();
-        for (int64_t i = 0; OB_SUCC(ret) && i < vec_cnt; i++) {
-          data_scan_param.key_ranges_.pop_back();
-          ObObj *input_obj = &(ada_ctx.get_vids()[i+j]);
-          input_obj->meta_.set_uint64();
-          if (!is_hybrid_vector && OB_FAIL(read_object_from_data_table_iter(input_obj,
-                                                       data_table_rowkey_count,
-                                                       data_table_table_id,
-                                                       data_scan_param,
-                                                       data_iter,
-                                                       INDEX_TYPE_IS_NOT,
-                                                       batch_temp_allocator,
-                                                       output_vec_obj[i],
-                                                       extra_column_count,
-                                                       nullptr,
-                                                       null_vector_count))) {
-          } else if (is_hybrid_vector && OB_FAIL(read_object_from_embedded_table_iter(input_obj,
-                                                                                       0,
-                                                                                       data_table_table_id, 
-                                                                                       data_scan_param, 
-                                                                                       data_iter, 
-                                                                                       batch_temp_allocator,
-                                                                                       output_vec_obj[i],
-                                                                                       extra_column_count,
-                                                                                       OB_NOT_NULL(output_extra_info_obj) ? &(output_extra_info_obj[i * extra_column_count]) : nullptr,
-                                                                                       get_data))) {
+        ObObj *vids = ada_ctx.get_vids() + ada_ctx.get_curr_idx();
+        const int64_t vec_cnt = ada_ctx.get_vec_cnt();
+        if (heap_scan && use_heap_vector_range(vids, vec_cnt)) {
+          ret = read_heap_vector_range(data_scan_param, data_iter, ada_ctx, batch_temp_allocator,
+                                       output_vec_obj, consumer, null_vector_count);
+        } else {
+          for (int64_t i = 0; OB_SUCC(ret) && i < vec_cnt; ++i) {
+            ObObj *input_obj = &vids[i];
+            input_obj->meta_.set_uint64();
+            if (is_hybrid_vector) {
+              data_scan_param.key_ranges_.pop_back();
+              ret = Utils::read_object_from_embedded_table_iter(input_obj, 0, data_table_table_id,
+                        data_scan_param, data_iter, batch_temp_allocator, output_vec_obj[i], extra_column_count,
+                        output_extra_info_obj != nullptr ? &output_extra_info_obj[i * extra_column_count] : nullptr,
+                        get_data);
+            } else {
+              ret = Utils::read_object_from_data_table_iter(input_obj, 1, data_table_table_id,
+                        data_scan_param, data_iter, INDEX_TYPE_IS_NOT, batch_temp_allocator,
+                        output_vec_obj[i], extra_column_count, nullptr, null_vector_count);
+            }
+            if (OB_SUCC(ret) && consumer != nullptr && !output_vec_obj[i].is_null()) {
+              const ObString vector = output_vec_obj[i].get_string();
+              if (vector.length() != ada_ctx.get_dim() * sizeof(float)) {
+                ret = OB_ERR_UNEXPECTED;
+              } else {
+                ret = consumer->consume(input_obj->get_uint64(), vector);
+              }
+            }
           }
-        } 
-
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
+          if (OB_ITER_END == ret && consumer == nullptr) {
+            ret = OB_SUCCESS;
+          }
         }
 
-        if (OB_SUCC(ret)) {
+        if (OB_FAIL(ret)) {
+        } else if (consumer != nullptr) {
+          ada_ctx.do_next_batch();
+        } else {
           ada_ctx.set_vectors(output_vec_obj);
-          if (OB_FAIL(adapter->complete_delta_buffer_table_data(&ada_ctx))) {
-          }
+          ret = adapter->complete_delta_buffer_table_data(&ada_ctx);
         }
       }
     }
@@ -600,25 +725,34 @@ int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapt
       K(vid_id_scan_allocator.used()), K(vid_id_scan_allocator.total()),
       K(data_scan_allocator.used()), K(data_scan_allocator.total()),
       K(batch_temp_allocator.used()), K(batch_temp_allocator.total()));
-  }
-
-  if (OB_NOT_NULL(tsc_service)) {
-    int tmp_ret = OB_SUCCESS;
-    if (OB_NOT_NULL(vid_id_iter)) {
-      tmp_ret = tsc_service->revert_scan_iter(vid_id_iter);
-      if (tmp_ret != OB_SUCCESS) {
+    // Release scan iterators while their scan parameters and arenas are still alive.
+    if (OB_NOT_NULL(tsc_service)) {
+      if (OB_NOT_NULL(vid_id_iter)) {
+        tsc_service->revert_scan_iter(vid_id_iter);
+      }
+      if (OB_NOT_NULL(data_iter)) {
+        tsc_service->revert_scan_iter(data_iter);
       }
     }
-    vid_id_iter = nullptr;
-    if (OB_NOT_NULL(data_iter)) {
-      tmp_ret = tsc_service->revert_scan_iter(data_iter);
-      if (tmp_ret != OB_SUCCESS) {
-      }
-    }
-    vid_id_iter = nullptr;
   }
 
   return ret;
+}
+} // namespace
+
+int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapter,
+                                               ObIAllocator &allocator, SCN target_scn,
+                                               ObVectorQueryAdaptorResultContext &ada_ctx,
+                                               int64_t *null_vector_count)
+{
+  return read_vector_info_impl(adapter, allocator, target_scn, ada_ctx, null_vector_count, nullptr);
+}
+
+int read_heap_vectors(ObPluginVectorIndexAdaptor &adapter, common::ObIAllocator &allocator, SCN target_scn,
+                      ObVectorQueryAdaptorResultContext &ctx, IHeapVectorConsumer &consumer,
+                      int64_t *null_vector_count)
+{
+  return read_vector_info_impl(&adapter, allocator, target_scn, ctx, null_vector_count, &consumer);
 }
 
 // debug interface, remove later
