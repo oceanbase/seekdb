@@ -32,17 +32,26 @@ create table lp_bc partition of lp for values in ('b', 'c');
 create table lp_g partition of lp for values in ('g');
 create table lp_null partition of lp for values in (null);
 explain (costs off) select * from lp;
-explain (costs off) select * from lp where a > 'a' and a < 'd';
-explain (costs off) select * from lp where a > 'a' and a <= 'd';
+insert into lp values ('a'), ('b'), ('c'), ('d'), ('e'), ('f'), ('g'), ('z'), (null);
+SELECT core_scans(core_plan($plan$explain (costs off) select * from lp where a > 'a' and a < 'd'$plan$)) AS partitions;
+select tableoid::regclass, * from lp where a > 'a' and a < 'd' order by a;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from lp where a > 'a' and a <= 'd'$plan$)) AS partitions;
+select tableoid::regclass, * from lp where a > 'a' and a <= 'd' order by a;
 explain (costs off) select * from lp where a = 'a';
 explain (costs off) select * from lp where 'a' = a;	/* commuted */
-explain (costs off) select * from lp where a is not null;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from lp where a is not null$plan$)) AS partitions;
+select tableoid::regclass, * from lp where a is not null order by a;
 explain (costs off) select * from lp where a is null;
-explain (costs off) select * from lp where a = 'a' or a = 'c';
-explain (costs off) select * from lp where a is not null and (a = 'a' or a = 'c');
-explain (costs off) select * from lp where a <> 'g';
-explain (costs off) select * from lp where a <> 'a' and a <> 'd';
-explain (costs off) select * from lp where a not in ('a', 'd');
+SELECT core_scans(core_plan($plan$explain (costs off) select * from lp where a = 'a' or a = 'c'$plan$)) AS partitions;
+select tableoid::regclass, * from lp where a = 'a' or a = 'c' order by a;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from lp where a is not null and (a = 'a' or a = 'c')$plan$)) AS partitions;
+select tableoid::regclass, * from lp where a is not null and (a = 'a' or a = 'c') order by a;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from lp where a <> 'g'$plan$)) AS partitions;
+select tableoid::regclass, * from lp where a <> 'g' order by a;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from lp where a <> 'a' and a <> 'd'$plan$)) AS partitions;
+select tableoid::regclass, * from lp where a <> 'a' and a <> 'd' order by a;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from lp where a not in ('a', 'd')$plan$)) AS partitions;
+select tableoid::regclass, * from lp where a not in ('a', 'd') order by a;
 
 -- collation matches the partitioning collation, pruning works
 create table coll_pruning (a text collate "C") partition by list (a);
@@ -51,7 +60,9 @@ create table coll_pruning_b partition of coll_pruning for values in ('b');
 create table coll_pruning_def partition of coll_pruning default;
 explain (costs off) select * from coll_pruning where a collate "C" = 'a' collate "C";
 -- collation doesn't match the partitioning collation, no pruning occurs
-explain (costs off) select * from coll_pruning where a collate "POSIX" = 'a' collate "POSIX";
+insert into coll_pruning values ('a'), ('b'), ('other');
+SELECT core_scans(core_plan($plan$explain (costs off) select * from coll_pruning where a collate "POSIX" = 'a' collate "POSIX"$plan$)) AS partitions;
+select tableoid::regclass, * from coll_pruning where a collate "POSIX" = 'a' collate "POSIX" order by a;
 
 create table rlp (a int, b varchar) partition by range (a);
 create table rlp_default partition of rlp default partition by list (a);
@@ -80,43 +91,71 @@ create table rlp5_1 partition of rlp5 for values from (31) to (40);
 
 explain (costs off) select * from rlp where a < 1;
 explain (costs off) select * from rlp where 1 > a;	/* commuted */
-explain (costs off) select * from rlp where a <= 1;
+insert into rlp values (0, 'ab'), (1, 'ab'), (3, 'cd'), (10, 'ab'), (11, 'ef'),
+  (15, 'ab'), (15, 'ef'), (15, 'xy'), (15, 'zz'), (15, null), (16, 'aa'),
+  (16, 'ab'), (16, 'cd'), (16, 'ef'), (16, 'xy'), (16, null), (16, 'not'),
+  (19, 'ab'), (20, 'ab'), (24, 'ab'), (25, 'ab'), (29, 'ab'), (30, 'ab'),
+  (31, 'ab'), (32, 'ab'), (40, 'ab'), (null, 'ab');
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a <= 1$plan$)) AS partitions;
 explain (costs off) select * from rlp where a = 1;
-explain (costs off) select * from rlp where a = 1::bigint;		/* same as above */
-explain (costs off) select * from rlp where a = 1::numeric;		/* no pruning */
-explain (costs off) select * from rlp where a <= 10;
-explain (costs off) select * from rlp where a > 10;
-explain (costs off) select * from rlp where a < 15;
-explain (costs off) select * from rlp where a <= 15;
-explain (costs off) select * from rlp where a > 15 and b = 'ab';
-explain (costs off) select * from rlp where a = 16;
-explain (costs off) select * from rlp where a = 16 and b in ('not', 'in', 'here');
-explain (costs off) select * from rlp where a = 16 and b < 'ab';
-explain (costs off) select * from rlp where a = 16 and b <= 'ab';
-explain (costs off) select * from rlp where a = 16 and b is null;
-explain (costs off) select * from rlp where a = 16 and b is not null;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a = 1::bigint$plan$)) AS partitions;		/* same as above */
+select tableoid::regclass, * from rlp where a = 1::bigint order by a, b;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a = 1::numeric$plan$)) AS partitions;		/* no pruning */
+select tableoid::regclass, * from rlp where a = 1::numeric order by a, b;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a <= 10$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a > 10$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a < 15$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a <= 15$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a > 15 and b = 'ab'$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a = 16$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a = 16 and b in ('not', 'in', 'here')$plan$)) AS partitions;
+select tableoid::regclass, * from rlp where a = 16 and b in ('not', 'in', 'here') order by a, b;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a = 16 and b < 'ab'$plan$)) AS partitions;
+select tableoid::regclass, * from rlp where a = 16 and b < 'ab' order by a, b;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a = 16 and b <= 'ab'$plan$)) AS partitions;
+select tableoid::regclass, * from rlp where a = 16 and b <= 'ab' order by a, b;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a = 16 and b is null$plan$)) AS partitions;
+select tableoid::regclass, * from rlp where a = 16 and b is null order by a, b;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a = 16 and b is not null$plan$)) AS partitions;
+select tableoid::regclass, * from rlp where a = 16 and b is not null order by a, b;
 explain (costs off) select * from rlp where a is null;
-explain (costs off) select * from rlp where a is not null;
-explain (costs off) select * from rlp where a > 30;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a is not null$plan$)) AS partitions;
+SELECT plan LIKE '%Scan on rlp5_1%' AS range_start,
+       plan LIKE '%Scan on rlp5_default%' AS range_tail
+FROM (SELECT core_plan($plan$explain (costs off) select * from rlp where a > 30$plan$) AS plan) AS p;
+select tableoid::regclass, * from rlp where a > 30 order by a, b;
 explain (costs off) select * from rlp where a = 30;	/* only default is scanned */
-explain (costs off) select * from rlp where a <= 31;
+SELECT plan LIKE '%Scan on rlp_default_30%' AS includes_30,
+       plan LIKE '%Scan on rlp5_1%' AS includes_31
+FROM (SELECT core_plan($plan$explain (costs off) select * from rlp where a <= 31$plan$) AS plan) AS p;
+select tableoid::regclass, * from rlp where a <= 31 order by a, b;
+set enable_partition_pruning = off;
+select tableoid::regclass, * from rlp where a <= 31 order by a, b;
+reset enable_partition_pruning;
 explain (costs off) select * from rlp where a = 1 or a = 7;
-explain (costs off) select * from rlp where a = 1 or b = 'ab';
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a = 1 or b = 'ab'$plan$)) AS partitions;
 
-explain (costs off) select * from rlp where a > 20 and a < 27;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a > 20 and a < 27$plan$)) AS partitions;
 explain (costs off) select * from rlp where a = 29;
-explain (costs off) select * from rlp where a >= 29;
-explain (costs off) select * from rlp where a < 1 or (a > 20 and a < 25);
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a >= 29$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a < 1 or (a > 20 and a < 25)$plan$)) AS partitions;
 
 -- where clause contradicts sub-partition's constraint
-explain (costs off) select * from rlp where a = 20 or a = 40;
-explain (costs off) select * from rlp3 where a = 20;   /* empty */
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a = 20 or a = 40$plan$)) AS partitions;
+select tableoid::regclass, * from rlp3 where a = 19;
+select * from rlp3 where a = 20;
+insert into rlp3 (a, b) values (20, 'ab');  -- outside the parent bound
 
 -- redundant clauses are eliminated
 explain (costs off) select * from rlp where a > 1 and a = 10;	/* only default */
-explain (costs off) select * from rlp where a > 1 and a >=15;	/* rlp3 onwards, including default */
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a > 1 and a >=15$plan$)) AS partitions;	/* rlp3 onwards, including default */
 explain (costs off) select * from rlp where a = 1 and a = 3;	/* empty */
-explain (costs off) select * from rlp where (a = 1 and a = 3) or (a > 1 and a = 15);
+SELECT plan LIKE '%Scan on rlp3abcd%' AS letters,
+       plan LIKE '%Scan on rlp3efgh%' AS other_letters,
+       plan LIKE '%Scan on rlp3nullxy%' AS mixed_leaf,
+       plan LIKE '%Scan on rlp3_default%' AS fallback
+FROM (SELECT core_plan($plan$explain (costs off) select * from rlp where (a = 1 and a = 3) or (a > 1 and a = 15)$plan$) AS plan) AS p;
+select tableoid::regclass, * from rlp where (a = 1 and a = 3) or (a > 1 and a = 15) order by a, b;
 
 -- Test cases for range partitioned tables with IN clauses.
 create table rangepart (a int) partition by range (a);
@@ -125,16 +164,21 @@ create table rangepart2 partition of rangepart for values from (10) to (20);
 create table rangepart_def partition of rangepart default;
 
 -- Ensure we scan all apart from the default partition
-explain (costs off) select * from rangepart where a in(5,15);
+insert into rangepart values (-1), (5), (15), (20), (21), (null);
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rangepart where a in(5,15)$plan$)) AS partitions;
+select tableoid::regclass, * from rangepart where a in(5,15) order by a;
 
 -- Ensure we scan only the default
-explain (costs off) select * from rangepart where a in(20,21);
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rangepart where a in(20,21)$plan$)) AS partitions;
+select tableoid::regclass, * from rangepart where a in(20,21) order by a;
 
 -- Ensure we scan only the default
-explain (costs off) select * from rangepart where a in(-1,20);
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rangepart where a in(-1,20)$plan$)) AS partitions;
+select tableoid::regclass, * from rangepart where a in(-1,20) order by a;
 
 -- Ensure we scan all partitions
-explain (costs off) select * from rangepart where a is not null and a in(-1,5,15,20);
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rangepart where a is not null and a in(-1,5,15,20)$plan$)) AS partitions;
+select tableoid::regclass, * from rangepart where a is not null and a in(-1,5,15,20) order by a;
 
 drop table rangepart;
 
@@ -150,25 +194,49 @@ create table mc3p5 partition of mc3p for values from (11, 1, 1) to (20, 10, 10);
 create table mc3p6 partition of mc3p for values from (20, 10, 10) to (20, 20, 20);
 create table mc3p7 partition of mc3p for values from (20, 20, 20) to (maxvalue, maxvalue, maxvalue);
 
-explain (costs off) select * from mc3p where a = 1;
-explain (costs off) select * from mc3p where a = 1 and abs(b) < 1;
-explain (costs off) select * from mc3p where a = 1 and abs(b) = 1;
-explain (costs off) select * from mc3p where a = 1 and abs(b) = 1 and c < 8;
-explain (costs off) select * from mc3p where a = 10 and abs(b) between 5 and 35;
-explain (costs off) select * from mc3p where a > 10;
-explain (costs off) select * from mc3p where a >= 10;
-explain (costs off) select * from mc3p where a < 10;
-explain (costs off) select * from mc3p where a <= 10 and abs(b) < 10;
+insert into mc3p values
+  (0, 1, 1), (1, 0, 1), (1, 1, 0), (1, 1, 1), (1, -1, 1), (1, 1, 2),
+  (1, 1, 8), (1, 1, null), (1, null, 1), (2, 1, 1),
+  (10, 5, 9), (10, 5, 10), (10, -9, 10), (10, 10, 10), (10, -10, 20),
+  (10, 35, 20), (10, 36, 20), (11, 0, 1), (12, 1, 1), (20, 10, 10),
+  (20, 10, 100), (20, 20, 20), (21, 5, 1), (null, 1, 1);
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc3p where a = 1$plan$)) AS partitions;
+select tableoid::regclass, * from mc3p where a = 1 order by a, b, c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc3p where a = 1 and abs(b) < 1$plan$)) AS partitions;
+select tableoid::regclass, * from mc3p where a = 1 and abs(b) < 1 order by a, b, c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc3p where a = 1 and abs(b) = 1$plan$)) AS partitions;
+select tableoid::regclass, * from mc3p where a = 1 and abs(b) = 1 order by a, b, c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc3p where a = 1 and abs(b) = 1 and c < 8$plan$)) AS partitions;
+select tableoid::regclass, * from mc3p where a = 1 and abs(b) = 1 and c < 8 order by a, b, c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc3p where a = 10 and abs(b) between 5 and 35$plan$)) AS partitions;
+select tableoid::regclass, * from mc3p where a = 10 and abs(b) between 5 and 35 order by a, b, c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc3p where a > 10$plan$)) AS partitions;
+select tableoid::regclass, * from mc3p where a > 10 order by a, b, c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc3p where a >= 10$plan$)) AS partitions;
+select tableoid::regclass, * from mc3p where a >= 10 order by a, b, c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc3p where a < 10$plan$)) AS partitions;
+select tableoid::regclass, * from mc3p where a < 10 order by a, b, c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc3p where a <= 10 and abs(b) < 10$plan$)) AS partitions;
+select tableoid::regclass, * from mc3p where a <= 10 and abs(b) < 10 order by a, b, c;
 explain (costs off) select * from mc3p where a = 11 and abs(b) = 0;
-explain (costs off) select * from mc3p where a = 20 and abs(b) = 10 and c = 100;
-explain (costs off) select * from mc3p where a > 20;
-explain (costs off) select * from mc3p where a >= 20;
-explain (costs off) select * from mc3p where (a = 1 and abs(b) = 1 and c = 1) or (a = 10 and abs(b) = 5 and c = 10) or (a > 11 and a < 20);
-explain (costs off) select * from mc3p where (a = 1 and abs(b) = 1 and c = 1) or (a = 10 and abs(b) = 5 and c = 10) or (a > 11 and a < 20) or a < 1;
-explain (costs off) select * from mc3p where (a = 1 and abs(b) = 1 and c = 1) or (a = 10 and abs(b) = 5 and c = 10) or (a > 11 and a < 20) or a < 1 or a = 1;
-explain (costs off) select * from mc3p where a = 1 or abs(b) = 1 or c = 1;
-explain (costs off) select * from mc3p where (a = 1 and abs(b) = 1) or (a = 10 and abs(b) = 10);
-explain (costs off) select * from mc3p where (a = 1 and abs(b) = 1) or (a = 10 and abs(b) = 9);
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc3p where a = 20 and abs(b) = 10 and c = 100$plan$)) AS partitions;
+select tableoid::regclass, * from mc3p where a = 20 and abs(b) = 10 and c = 100 order by a, b, c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc3p where a > 20$plan$)) AS partitions;
+select tableoid::regclass, * from mc3p where a > 20 order by a, b, c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc3p where a >= 20$plan$)) AS partitions;
+select tableoid::regclass, * from mc3p where a >= 20 order by a, b, c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc3p where (a = 1 and abs(b) = 1 and c = 1) or (a = 10 and abs(b) = 5 and c = 10) or (a > 11 and a < 20)$plan$)) AS partitions;
+select tableoid::regclass, * from mc3p where (a = 1 and abs(b) = 1 and c = 1) or (a = 10 and abs(b) = 5 and c = 10) or (a > 11 and a < 20) order by a, b, c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc3p where (a = 1 and abs(b) = 1 and c = 1) or (a = 10 and abs(b) = 5 and c = 10) or (a > 11 and a < 20) or a < 1$plan$)) AS partitions;
+select tableoid::regclass, * from mc3p where (a = 1 and abs(b) = 1 and c = 1) or (a = 10 and abs(b) = 5 and c = 10) or (a > 11 and a < 20) or a < 1 order by a, b, c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc3p where (a = 1 and abs(b) = 1 and c = 1) or (a = 10 and abs(b) = 5 and c = 10) or (a > 11 and a < 20) or a < 1 or a = 1$plan$)) AS partitions;
+select tableoid::regclass, * from mc3p where (a = 1 and abs(b) = 1 and c = 1) or (a = 10 and abs(b) = 5 and c = 10) or (a > 11 and a < 20) or a < 1 or a = 1 order by a, b, c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc3p where a = 1 or abs(b) = 1 or c = 1$plan$)) AS partitions;
+select tableoid::regclass, * from mc3p where a = 1 or abs(b) = 1 or c = 1 order by a, b, c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc3p where (a = 1 and abs(b) = 1) or (a = 10 and abs(b) = 10)$plan$)) AS partitions;
+select tableoid::regclass, * from mc3p where (a = 1 and abs(b) = 1) or (a = 10 and abs(b) = 10) order by a, b, c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc3p where (a = 1 and abs(b) = 1) or (a = 10 and abs(b) = 9)$plan$)) AS partitions;
+select tableoid::regclass, * from mc3p where (a = 1 and abs(b) = 1) or (a = 10 and abs(b) = 9) order by a, b, c;
 
 -- a simpler multi-column keys case
 create table mc2p (a int, b int) partition by range (a, b);
@@ -180,13 +248,20 @@ create table mc2p3 partition of mc2p for values from (2, minvalue) to (2, 1);
 create table mc2p4 partition of mc2p for values from (2, 1) to (2, maxvalue);
 create table mc2p5 partition of mc2p for values from (2, maxvalue) to (maxvalue, maxvalue);
 
-explain (costs off) select * from mc2p where a < 2;
-explain (costs off) select * from mc2p where a = 2 and b < 1;
-explain (costs off) select * from mc2p where a > 1;
-explain (costs off) select * from mc2p where a = 1 and b > 1;
+insert into mc2p values (0, 1), (1, 0), (1, 1), (1, 2), (1, 10), (1, null),
+  (2, 0), (2, 1), (3, 1);
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc2p where a < 2$plan$)) AS partitions;
+select tableoid::regclass, * from mc2p where a < 2 order by a, b;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc2p where a = 2 and b < 1$plan$)) AS partitions;
+select tableoid::regclass, * from mc2p where a = 2 and b < 1 order by a, b;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc2p where a > 1$plan$)) AS partitions;
+select tableoid::regclass, * from mc2p where a > 1 order by a, b;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc2p where a = 1 and b > 1$plan$)) AS partitions;
+select tableoid::regclass, * from mc2p where a = 1 and b > 1 order by a, b;
 
 -- all partitions but the default one should be pruned
-explain (costs off) select * from mc2p where a = 1 and b is null;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc2p where a = 1 and b is null$plan$)) AS partitions;
+select tableoid::regclass, * from mc2p where a = 1 and b is null order by a, b;
 explain (costs off) select * from mc2p where a is null and b is null;
 explain (costs off) select * from mc2p where a is null and b = 1;
 explain (costs off) select * from mc2p where a is null;
@@ -199,7 +274,8 @@ create table mc2ap3 partition of mc2ap for values from (4, 8) to (6, 9);
 create table mc2ap_def partition of mc2ap default;
 
 -- Ensure we scan all partitions apart from mc2ap3
-explain (costs off) select count(*) from mc2ap where a <= 1;
+SELECT core_scans(core_plan($plan$explain (costs off) select count(*) from mc2ap where a <= 1$plan$)) AS partitions;
+select count(*) from mc2ap where a <= 1;
 
 drop table mc2ap;
 
@@ -219,15 +295,19 @@ create table mc2pdmax_default partition of mc2pdmax default;
 create table mc2pdmax1 partition of mc2pdmax for values from (13, 0) to (19, maxvalue);
 
 -- Ensure we only scan the default partition in the following two cases
-explain (costs off) select * from mc2pdmax where a = 32 and b >= -7;
+insert into mc2pdmax values (19, 4), (19, 5), (20, 5), (32, -7);
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc2pdmax where a = 32 and b >= -7$plan$)) AS partitions;
+select tableoid::regclass, * from mc2pdmax where a = 32 and b >= -7 order by a, b;
 explain (costs off) select * from mc2pdmax where a >= 25 and b >= 0;
 
 -- Ensure we don't scan the default when the MAXVALUE bound makes it so
 -- no rows matching the WHERE clause can exist there.
-explain (costs off) select * from mc2pdmax where a = 19 and b >= 5;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc2pdmax where a = 19 and b >= 5$plan$)) AS partitions;
+select tableoid::regclass, * from mc2pdmax where a = 19 and b >= 5 order by a, b;
 
 -- Ensure we do scan the default to get the values with a > 19.
-explain (costs off) select * from mc2pdmax where a >= 19 and b >= 5;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc2pdmax where a >= 19 and b >= 5$plan$)) AS partitions;
+select tableoid::regclass, * from mc2pdmax where a >= 19 and b >= 5 order by a, b;
 
 drop table mc2pdmax;
 
@@ -236,14 +316,18 @@ create table mc2pdmin_default partition of mc2pdmin default;
 create table mc2pdmin1 partition of mc2pdmin for values from (13, minvalue) to (19, 5);
 
 -- Ensure we only scan the default
-explain (costs off) select * from mc2pdmin where a = 5 and b <= 7;
+insert into mc2pdmin values (13, 8), (13, 7), (12, 7), (5, 7);
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc2pdmin where a = 5 and b <= 7$plan$)) AS partitions;
+select tableoid::regclass, * from mc2pdmin where a = 5 and b <= 7 order by a, b;
 
 -- Ensure we don't scan the default when the MINVALUE bound results in no rows
 -- matching in the default partition.
-explain (costs off) select * from mc2pdmin where a = 13 and b <= 7;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc2pdmin where a = 13 and b <= 7$plan$)) AS partitions;
+select tableoid::regclass, * from mc2pdmin where a = 13 and b <= 7 order by a, b;
 
 -- Ensure we do scan the default to get rows with a < 13.
-explain (costs off) select * from mc2pdmin where a <= 13 and b <= 7;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc2pdmin where a <= 13 and b <= 7$plan$)) AS partitions;
+select tableoid::regclass, * from mc2pdmin where a <= 13 and b <= 7 order by a, b;
 
 drop table mc2pdmin;
 
@@ -254,8 +338,11 @@ create table mc2pinf2 partition of mc2pinf for values from (minvalue, minvalue) 
 
 -- Ensure the default partition is still pruned when the first key is
 -- unbounded
-explain (costs off) select * from mc2pinf where a = 32 and b >= -7;
-explain (costs off) select * from mc2pinf where a = -32 and b <= 7;
+insert into mc2pinf values (32, -7), (32, -8), (-32, 7), (-32, 8);
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc2pinf where a = 32 and b >= -7$plan$)) AS partitions;
+select tableoid::regclass, * from mc2pinf where a = 32 and b >= -7 order by a, b;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from mc2pinf where a = -32 and b <= 7$plan$)) AS partitions;
+select tableoid::regclass, * from mc2pinf where a = -32 and b <= 7 order by a, b;
 
 drop table mc2pinf;
 
@@ -266,14 +353,14 @@ create table boolpart_t partition of boolpart for values in ('true');
 create table boolpart_f partition of boolpart for values in ('false');
 insert into boolpart values (true), (false), (null);
 
-explain (costs off) select * from boolpart where a in (true, false);
-explain (costs off) select * from boolpart where a = false;
-explain (costs off) select * from boolpart where not a = false;
-explain (costs off) select * from boolpart where a is true or a is not true;
-explain (costs off) select * from boolpart where a is not true;
-explain (costs off) select * from boolpart where a is not true and a is not false;
-explain (costs off) select * from boolpart where a is unknown;
-explain (costs off) select * from boolpart where a is not unknown;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from boolpart where a in (true, false)$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from boolpart where a = false$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from boolpart where not a = false$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from boolpart where a is true or a is not true$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from boolpart where a is not true$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from boolpart where a is not true and a is not false$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from boolpart where a is unknown$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from boolpart where a is not unknown$plan$)) AS partitions;
 
 select * from boolpart where a in (true, false);
 select * from boolpart where a = false;
@@ -289,10 +376,10 @@ delete from boolpart where a is null;
 create table boolpart_null partition of boolpart for values in (null);
 insert into boolpart values(null);
 
-explain (costs off) select * from boolpart where a is not true;
-explain (costs off) select * from boolpart where a is not true and a is not false;
-explain (costs off) select * from boolpart where a is not false;
-explain (costs off) select * from boolpart where a is not unknown;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from boolpart where a is not true$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from boolpart where a is not true and a is not false$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from boolpart where a is not false$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from boolpart where a is not unknown$plan$)) AS partitions;
 
 select * from boolpart where a is not true;
 select * from boolpart where a is not true and a is not false;
@@ -312,14 +399,18 @@ create table iboolpart_f partition of iboolpart for values in ('true');
 create table iboolpart_t partition of iboolpart for values in ('false');
 insert into iboolpart values (true), (false), (null);
 
-explain (costs off) select * from iboolpart where a in (true, false);
-explain (costs off) select * from iboolpart where a = false;
-explain (costs off) select * from iboolpart where not a = false;
-explain (costs off) select * from iboolpart where a is true or a is not true;
-explain (costs off) select * from iboolpart where a is not true;
-explain (costs off) select * from iboolpart where a is not true and a is not false;
-explain (costs off) select * from iboolpart where a is unknown;
-explain (costs off) select * from iboolpart where a is not unknown;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from iboolpart where a in (true, false)$plan$)) AS partitions;
+SELECT plan LIKE '%Scan on iboolpart_f%' AS includes_match
+FROM (SELECT core_plan($plan$explain (costs off) select * from iboolpart where a = false$plan$) AS plan) AS p;
+select tableoid::regclass, * from iboolpart where a = false order by a;
+SELECT plan LIKE '%Scan on iboolpart_t%' AS includes_match
+FROM (SELECT core_plan($plan$explain (costs off) select * from iboolpart where not a = false$plan$) AS plan) AS p;
+select tableoid::regclass, * from iboolpart where not a = false order by a;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from iboolpart where a is true or a is not true$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from iboolpart where a is not true$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from iboolpart where a is not true and a is not false$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from iboolpart where a is unknown$plan$)) AS partitions;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from iboolpart where a is not unknown$plan$)) AS partitions;
 
 select * from iboolpart where a in (true, false);
 select * from iboolpart where a = false;
@@ -351,10 +442,17 @@ create table boolrangep_null partition of boolrangep default;
 explain (costs off)  select * from boolrangep where not a and not b and c = 25;
 
 -- ensure we prune boolrangep_tf
-explain (costs off)  select * from boolrangep where a is not true and not b and c = 25;
+insert into boolrangep values (true, false, 25), (false, true, 25),
+  (false, false, 25), (false, false, 75), (null, false, 25);
+SELECT plan LIKE '%Scan on boolrangep_ff1%' AS false_leaf,
+       plan LIKE '%Scan on boolrangep_null%' AS null_leaf,
+       plan NOT LIKE '%Scan on boolrangep_tf%' AS excludes_tf
+FROM (SELECT core_plan($plan$explain (costs off)  select * from boolrangep where a is not true and not b and c = 25$plan$) AS plan) AS p;
+select tableoid::regclass, * from boolrangep where a is not true and not b and c = 25 order by a, b, c;
 
 -- ensure we prune everything apart from boolrangep_tf and boolrangep_null
-explain (costs off)  select * from boolrangep where a is not false and not b and c = 25;
+SELECT core_scans(core_plan($plan$explain (costs off)  select * from boolrangep where a is not false and not b and c = 25$plan$)) AS partitions;
+select tableoid::regclass, * from boolrangep where a is not false and not b and c = 25 order by a, b, c;
 
 -- test scalar-to-array operators
 create table coercepart (a varchar) partition by list (a);
@@ -362,15 +460,24 @@ create table coercepart_ab partition of coercepart for values in ('ab');
 create table coercepart_bc partition of coercepart for values in ('bc');
 create table coercepart_cd partition of coercepart for values in ('cd');
 
-explain (costs off) select * from coercepart where a in ('ab', to_char(125, '999'));
-explain (costs off) select * from coercepart where a ~ any ('{ab}');
-explain (costs off) select * from coercepart where a !~ all ('{ab}');
-explain (costs off) select * from coercepart where a ~ any ('{ab,bc}');
-explain (costs off) select * from coercepart where a !~ all ('{ab,bc}');
-explain (costs off) select * from coercepart where a = any ('{ab,bc}');
-explain (costs off) select * from coercepart where a = any ('{ab,null}');
+insert into coercepart values ('ab'), ('bc'), ('cd');
+SELECT core_scans(core_plan($plan$explain (costs off) select * from coercepart where a in ('ab', to_char(125, '999'))$plan$)) AS partitions;
+select tableoid::regclass, * from coercepart where a in ('ab', to_char(125, '999')) order by a;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from coercepart where a ~ any ('{ab}')$plan$)) AS partitions;
+select tableoid::regclass, * from coercepart where a ~ any ('{ab}') order by a;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from coercepart where a !~ all ('{ab}')$plan$)) AS partitions;
+select tableoid::regclass, * from coercepart where a !~ all ('{ab}') order by a;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from coercepart where a ~ any ('{ab,bc}')$plan$)) AS partitions;
+select tableoid::regclass, * from coercepart where a ~ any ('{ab,bc}') order by a;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from coercepart where a !~ all ('{ab,bc}')$plan$)) AS partitions;
+select tableoid::regclass, * from coercepart where a !~ all ('{ab,bc}') order by a;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from coercepart where a = any ('{ab,bc}')$plan$)) AS partitions;
+select tableoid::regclass, * from coercepart where a = any ('{ab,bc}') order by a;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from coercepart where a = any ('{ab,null}')$plan$)) AS partitions;
+select tableoid::regclass, * from coercepart where a = any ('{ab,null}') order by a;
 explain (costs off) select * from coercepart where a = any (null::text[]);
-explain (costs off) select * from coercepart where a = all ('{ab}');
+SELECT core_scans(core_plan($plan$explain (costs off) select * from coercepart where a = all ('{ab}')$plan$)) AS partitions;
+select tableoid::regclass, * from coercepart where a = all ('{ab}') order by a;
 explain (costs off) select * from coercepart where a = all ('{ab,bc}');
 explain (costs off) select * from coercepart where a = all ('{ab,null}');
 explain (costs off) select * from coercepart where a = all (null::text[]);
@@ -386,8 +493,14 @@ ALTER TABLE part ATTACH PARTITION part_rev FOR VALUES IN (3);  -- fail
 ALTER TABLE part_rev DROP COLUMN c;
 ALTER TABLE part ATTACH PARTITION part_rev FOR VALUES IN (3);  -- now it's ok
 INSERT INTO part VALUES (-1,-1), (1,1), (2,NULL), (NULL,-2),(NULL,NULL);
-EXPLAIN (COSTS OFF) SELECT tableoid::regclass as part, a, b FROM part WHERE a IS NULL ORDER BY 1, 2, 3;
-EXPLAIN (VERBOSE, COSTS OFF) SELECT * FROM part p(x) ORDER BY x;
+insert into part values (3, 42);
+SELECT core_scans(core_plan($plan$EXPLAIN (COSTS OFF) SELECT tableoid::regclass as part, a, b FROM part WHERE a IS NULL ORDER BY 1, 2, 3$plan$)) AS partitions;
+SELECT tableoid::regclass as part, a, b FROM part WHERE a IS NULL ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Output: p.x, p.b%' AS projected,
+       plan LIKE '%Sort Key: p.x%' AS ordered
+FROM (SELECT core_plan($plan$EXPLAIN (VERBOSE, COSTS OFF) SELECT * FROM part p(x) ORDER BY x$plan$) AS plan) AS p;
+SELECT * FROM part p(x) ORDER BY x, b;
 
 --
 -- some more cases
@@ -397,39 +510,69 @@ EXPLAIN (VERBOSE, COSTS OFF) SELECT * FROM part p(x) ORDER BY x;
 -- pruning for partitioned table appearing inside a sub-query
 --
 -- pruning won't work for mc3p, because some keys are Params
-explain (costs off) select * from mc2p t1, lateral (select count(*) from mc3p t2 where t2.a = t1.b and abs(t2.b) = 1 and t2.c = 1) s where t1.a = 1;
+SELECT plan LIKE '%a = t1.b%' AS outer_key,
+       plan LIKE '%Scan on mc3p0%' AS prefix_boundary,
+       plan LIKE '%Scan on mc3p1%' AS next_range
+FROM (SELECT core_plan($plan$explain (costs off) select * from mc2p t1, lateral (select count(*) from mc3p t2 where t2.a = t1.b and abs(t2.b) = 1 and t2.c = 1) s where t1.a = 1$plan$) AS plan) AS p;
+select * from mc2p t1, lateral (select count(*) from mc3p t2 where t2.a = t1.b and abs(t2.b) = 1 and t2.c = 1) s where t1.a = 1 order by t1.b;
+set enable_partition_pruning = off;
+select * from mc2p t1, lateral (select count(*) from mc3p t2 where t2.a = t1.b and abs(t2.b) = 1 and t2.c = 1) s where t1.a = 1 order by t1.b;
+reset enable_partition_pruning;
 
 -- pruning should work fine, because values for a prefix of keys (a, b) are
 -- available
-explain (costs off) select * from mc2p t1, lateral (select count(*) from mc3p t2 where t2.c = t1.b and abs(t2.b) = 1 and t2.a = 1) s where t1.a = 1;
+SELECT plan LIKE '%c = t1.b%' AS suffix_key,
+       plan LIKE '%Scan on mc3p0%' AS below_boundary,
+       plan LIKE '%Scan on mc3p1%' AS at_boundary
+FROM (SELECT core_plan($plan$explain (costs off) select * from mc2p t1, lateral (select count(*) from mc3p t2 where t2.c = t1.b and abs(t2.b) = 1 and t2.a = 1) s where t1.a = 1$plan$) AS plan) AS p;
+select * from mc2p t1, lateral (select count(*) from mc3p t2 where t2.c = t1.b and abs(t2.b) = 1 and t2.a = 1) s where t1.a = 1 order by t1.b;
+set enable_partition_pruning = off;
+select * from mc2p t1, lateral (select count(*) from mc3p t2 where t2.c = t1.b and abs(t2.b) = 1 and t2.a = 1) s where t1.a = 1 order by t1.b;
+reset enable_partition_pruning;
 
 -- also here, because values for all keys are provided
-explain (costs off) select * from mc2p t1, lateral (select count(*) from mc3p t2 where t2.a = 1 and abs(t2.b) = 1 and t2.c = 1) s where t1.a = 1;
+SELECT plan LIKE '%Scan on mc3p1%' AS fixed_key,
+       plan LIKE '%c = 1%' AS fixed_suffix
+FROM (SELECT core_plan($plan$explain (costs off) select * from mc2p t1, lateral (select count(*) from mc3p t2 where t2.a = 1 and abs(t2.b) = 1 and t2.c = 1) s where t1.a = 1$plan$) AS plan) AS p;
+select * from mc2p t1, lateral (select count(*) from mc3p t2 where t2.a = 1 and abs(t2.b) = 1 and t2.c = 1) s where t1.a = 1 order by t1.b;
+set enable_partition_pruning = off;
+select * from mc2p t1, lateral (select count(*) from mc3p t2 where t2.a = 1 and abs(t2.b) = 1 and t2.c = 1) s where t1.a = 1 order by t1.b;
+reset enable_partition_pruning;
 
 --
 -- pruning with clauses containing <> operator
 --
 
--- doesn't prune range partitions
+-- The interval [1, 2) contains only 1 for this discrete key.
 create table rp (a int) partition by range (a);
 create table rp0 partition of rp for values from (minvalue) to (1);
 create table rp1 partition of rp for values from (1) to (2);
 create table rp2 partition of rp for values from (2) to (maxvalue);
 
-explain (costs off) select * from rp where a <> 1;
-explain (costs off) select * from rp where a <> 1 and a <> 2;
+insert into rp values (0), (1), (2), (3);
+SELECT plan LIKE '%Scan on rp0%' AS includes_below,
+       plan LIKE '%Scan on rp2%' AS includes_above
+FROM (SELECT core_plan($plan$explain (costs off) select * from rp where a <> 1$plan$) AS plan) AS p;
+select tableoid::regclass, * from rp where a <> 1 order by a;
+SELECT plan LIKE '%Scan on rp0%' AS includes_below,
+       plan LIKE '%Scan on rp2%' AS includes_above
+FROM (SELECT core_plan($plan$explain (costs off) select * from rp where a <> 1 and a <> 2$plan$) AS plan) AS p;
+select tableoid::regclass, * from rp where a <> 1 and a <> 2 order by a;
 
 -- null partition should be eliminated due to strict <> clause.
-explain (costs off) select * from lp where a <> 'a';
+SELECT core_scans(core_plan($plan$explain (costs off) select * from lp where a <> 'a'$plan$)) AS partitions;
+select tableoid::regclass, * from lp where a <> 'a' order by a;
 
 -- ensure we detect contradictions in clauses; a can't be NULL and NOT NULL.
 explain (costs off) select * from lp where a <> 'a' and a is null;
-explain (costs off) select * from lp where (a <> 'a' and a <> 'd') or a is null;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from lp where (a <> 'a' and a <> 'd') or a is null$plan$)) AS partitions;
+select tableoid::regclass, * from lp where (a <> 'a' and a <> 'd') or a is null order by a;
 
 -- check that it also works for a partitioned table that's not root,
 -- which in this case are partitions of rlp that are themselves
 -- list-partitioned on b
-explain (costs off) select * from rlp where a = 15 and b <> 'ab' and b <> 'cd' and b <> 'xy' and b is not null;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a = 15 and b <> 'ab' and b <> 'cd' and b <> 'xy' and b is not null$plan$)) AS partitions;
+select tableoid::regclass, * from rlp where a = 15 and b <> 'ab' and b <> 'cd' and b <> 'xy' and b is not null order by a, b;
 
 --
 -- different collations for different keys with same expression
@@ -440,10 +583,13 @@ create table coll_pruning_multi2 partition of coll_pruning_multi for values from
 create table coll_pruning_multi3 partition of coll_pruning_multi for values from ('b', 'a') to ('b', 'e');
 
 -- no pruning, because no value for the leading key
-explain (costs off) select * from coll_pruning_multi where substr(a, 1) = 'e' collate "C";
+insert into coll_pruning_multi values ('a'), ('b');
+SELECT core_scans(core_plan($plan$explain (costs off) select * from coll_pruning_multi where substr(a, 1) = 'e' collate "C"$plan$)) AS partitions;
+select tableoid::regclass, * from coll_pruning_multi where substr(a, 1) = 'e' collate "C" order by a;
 
 -- pruning, with a value provided for the leading key
-explain (costs off) select * from coll_pruning_multi where substr(a, 1) = 'a' collate "POSIX";
+SELECT core_scans(core_plan($plan$explain (costs off) select * from coll_pruning_multi where substr(a, 1) = 'a' collate "POSIX"$plan$)) AS partitions;
+select tableoid::regclass, * from coll_pruning_multi where substr(a, 1) = 'a' collate "POSIX" order by a;
 
 -- pruning, with values provided for both keys
 explain (costs off) select * from coll_pruning_multi where substr(a, 1) = 'e' collate "C" and substr(a, 1) = 'a' collate "POSIX";
@@ -454,7 +600,9 @@ explain (costs off) select * from coll_pruning_multi where substr(a, 1) = 'e' co
 create table like_op_noprune (a text) partition by list (a);
 create table like_op_noprune1 partition of like_op_noprune for values in ('ABC');
 create table like_op_noprune2 partition of like_op_noprune for values in ('BCD');
-explain (costs off) select * from like_op_noprune where a like '%BC';
+insert into like_op_noprune values ('ABC'), ('BCD');
+SELECT core_scans(core_plan($plan$explain (costs off) select * from like_op_noprune where a like '%BC'$plan$)) AS partitions;
+select tableoid::regclass, * from like_op_noprune where a like '%BC' order by a;
 
 --
 -- tests wherein clause value requires a cross-type comparison function
@@ -471,7 +619,9 @@ create table rparted_by_int2_16384 partition of rparted_by_int2 for values from 
 explain (costs off) select * from rparted_by_int2 where a > 100_000_000_000_000;
 create table rparted_by_int2_maxvalue partition of rparted_by_int2 for values from (16384) to (maxvalue);
 -- all partitions but rparted_by_int2_maxvalue pruned
-explain (costs off) select * from rparted_by_int2 where a > 100_000_000_000_000;
+insert into rparted_by_int2 values (1), (16384), (32767);
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rparted_by_int2 where a > 100_000_000_000_000$plan$)) AS partitions;
+select tableoid::regclass, * from rparted_by_int2 where a > 100_000_000_000_000 order by a;
 
 drop table lp, coll_pruning, rlp, mc3p, mc2p, boolpart, iboolpart, boolrangep, rp, coll_pruning_multi, like_op_noprune, lparted_by_int2, rparted_by_int2;
 
@@ -481,18 +631,37 @@ create table asptab (id int primary key) partition by range (id);
 create table asptab0 partition of asptab for values from (0) to (1);
 create table asptab1 partition of asptab for values from (1) to (2);
 
-explain (costs off)
+insert into asptab values (0), (1);
+SELECT core_scans(core_plan($plan$explain (costs off)
+select * from
+  (select exists (select 1 from int4_tbl tinner where f1 = touter.f1) as b
+   from int4_tbl touter) ss,
+  asptab
+where asptab.id > ss.b::int$plan$)) AS partitions;
 select * from
   (select exists (select 1 from int4_tbl tinner where f1 = touter.f1) as b
    from int4_tbl touter) ss,
   asptab
 where asptab.id > ss.b::int;
 
+-- The false case probes id=1, while a true EXISTS cannot match either leaf.
+prepare asp_probe(int) as
+select * from (select exists (select 1 from int4_tbl where f1 = $1) as b) ss, asptab
+where asptab.id > ss.b::int;
+execute asp_probe(0);
+execute asp_probe(42);
+execute asp_probe(0);
+deallocate asp_probe;
+
 -- check that a SubPlan in a pruning expression is not used for startup-time
 -- pruning, which has no parent PlanState to evaluate the SubPlan with
 
-explain (costs off)
+SELECT core_scans(core_plan($plan$explain (costs off)
+select * from asptab where id = (null::int in (select f1 from int4_tbl))::int$plan$)) AS partitions;
 select * from asptab where id = (null::int in (select f1 from int4_tbl))::int;
+select * from asptab where id = (null::int in (select f1 from int4_tbl where false))::int;
+select * from asptab a
+where id = (null::int in (select f1 from int4_tbl where f1 < a.id and f1 >= 0))::int;
 
 drop table asptab;
 
@@ -516,23 +685,32 @@ insert into hp values (1, 'abcde', 5);
 select tableoid::regclass, * from hp order by c;
 
 -- partial keys won't prune, nor would non-equality conditions
-explain (costs off) select * from hp where a = 1;
-explain (costs off) select * from hp where b = 'xxx';
-explain (costs off) select * from hp where a is null;
-explain (costs off) select * from hp where b is null;
-explain (costs off) select * from hp where a < 1 and b = 'xxx';
-explain (costs off) select * from hp where a <> 1 and b = 'yyy';
-explain (costs off) select * from hp where a <> 1 and b <> 'xxx';
+SELECT core_scans(core_plan($plan$explain (costs off) select * from hp where a = 1$plan$)) AS partitions;
+select tableoid::regclass, * from hp where a = 1 order by c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from hp where b = 'xxx'$plan$)) AS partitions;
+select tableoid::regclass, * from hp where b = 'xxx' order by c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from hp where a is null$plan$)) AS partitions;
+select tableoid::regclass, * from hp where a is null order by c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from hp where b is null$plan$)) AS partitions;
+select tableoid::regclass, * from hp where b is null order by c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from hp where a < 1 and b = 'xxx'$plan$)) AS partitions;
+select tableoid::regclass, * from hp where a < 1 and b = 'xxx' order by c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from hp where a <> 1 and b = 'yyy'$plan$)) AS partitions;
+select tableoid::regclass, * from hp where a <> 1 and b = 'yyy' order by c;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from hp where a <> 1 and b <> 'xxx'$plan$)) AS partitions;
+select tableoid::regclass, * from hp where a <> 1 and b <> 'xxx' order by c;
 
 -- pruning should work if either a value or a IS NULL clause is provided for
 -- each of the keys
 explain (costs off) select * from hp where a is null and b is null;
-explain (costs off) select * from hp where a = 1 and b is null;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from hp where a = 1 and b is null$plan$)) AS partitions;
+select tableoid::regclass, * from hp where a = 1 and b is null order by c;
 explain (costs off) select * from hp where a = 1 and b = 'xxx';
 explain (costs off) select * from hp where a is null and b = 'xxx';
 explain (costs off) select * from hp where a = 2 and b = 'xxx';
 explain (costs off) select * from hp where a = 1 and b = 'abcde';
-explain (costs off) select * from hp where (a = 1 and b = 'abcde') or (a = 2 and b = 'xxx') or (a is null and b is null);
+SELECT core_scans(core_plan($plan$explain (costs off) select * from hp where (a = 1 and b = 'abcde') or (a = 2 and b = 'xxx') or (a is null and b is null)$plan$)) AS partitions;
+select tableoid::regclass, * from hp where (a = 1 and b = 'abcde') or (a = 2 and b = 'xxx') or (a is null and b is null) order by c;
 
 -- test pruning when not all the partitions exist
 drop table hp1;
@@ -567,32 +745,46 @@ create table ab_a3_b3 partition of ab_a3 for values in (3);
 set enable_indexonlyscan = off;
 
 prepare ab_q1 (int, int, int) as
-select * from ab where a between $1 and $2 and b <= $3;
+select * from ab where a between $1 and $2 and b <= $3 order by a, b;
 
-explain (analyze, costs off, summary off, timing off, buffers off) execute ab_q1 (2, 2, 3);
-explain (analyze, costs off, summary off, timing off, buffers off) execute ab_q1 (1, 2, 3);
+insert into ab select a, b from generate_series(1, 3) a, generate_series(1, 3) b;
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off) execute ab_q1 (2, 2, 3)$plan$)) AS partitions;
+execute ab_q1 (2, 2, 3);
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off) execute ab_q1 (1, 2, 3)$plan$)) AS partitions;
+execute ab_q1 (1, 2, 3);
 
 deallocate ab_q1;
 
 -- Runtime pruning after optimizer pruning
 prepare ab_q1 (int, int) as
-select a from ab where a between $1 and $2 and b < 3;
+select a from ab where a between $1 and $2 and b < 3 order by a;
 
-explain (analyze, costs off, summary off, timing off, buffers off) execute ab_q1 (2, 2);
-explain (analyze, costs off, summary off, timing off, buffers off) execute ab_q1 (2, 4);
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off) execute ab_q1 (2, 2)$plan$)) AS partitions;
+execute ab_q1 (2, 2);
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off) execute ab_q1 (2, 4)$plan$)) AS partitions;
+execute ab_q1 (2, 4);
 
 -- Ensure a mix of PARAM_EXTERN and PARAM_EXEC Params work together at
 -- different levels of partitioning.
 prepare ab_q2 (int, int) as
 select a from ab where a between $1 and $2 and b < (select 3);
 
-explain (analyze, costs off, summary off, timing off, buffers off) execute ab_q2 (2, 2);
+SELECT plan LIKE '%a >= $1%a <= $2%' AS bound_range,
+       plan LIKE '%b < (InitPlan%' AS subquery_key
+FROM (SELECT core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off) execute ab_q2 (2, 2)$plan$) AS plan) AS p;
+execute ab_q2 (2, 2);
+execute ab_q2 (1, 1);
 
 -- As above, but swap the PARAM_EXEC Param to the first partition level
 prepare ab_q3 (int, int) as
-select a from ab where b between $1 and $2 and a < (select 3);
+select a, b from ab where b between $1 and $2 and a < (select 3) order by a, b;
 
-explain (analyze, costs off, summary off, timing off, buffers off) execute ab_q3 (2, 2);
+SELECT plan LIKE '%b >= $1%b <= $2%' AS bound_range,
+       plan LIKE '%a < (InitPlan%' AS subquery_key
+FROM (SELECT core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off) execute ab_q3 (2, 2)$plan$) AS plan) AS p;
+execute ab_q3 (2, 2);
+execute ab_q3 (1, 1);
+execute ab_q3 (4, 4);
 
 --
 -- Test runtime pruning with hash partitioned tables
@@ -607,7 +799,10 @@ create table hp3 partition of hp for values with (modulus 4, remainder 3);
 prepare hp_q1 (text) as
 select * from hp where a is null and b = $1;
 
-explain (costs off) execute hp_q1('xxx');
+insert into hp values (null, 'xxx', 9);
+SELECT core_scans(core_plan($plan$explain (costs off) execute hp_q1('xxx')$plan$)) AS partitions;
+execute hp_q1('xxx');
+execute hp_q1(null);
 
 deallocate hp_q1;
 
@@ -642,13 +837,26 @@ begin;
 create function list_part_fn(int) returns int as $$ begin return $1; end;$$ language plpgsql stable;
 
 -- Ensure pruning works using a stable function containing no Vars
-explain (analyze, costs off, summary off, timing off, buffers off) select * from list_part where a = list_part_fn(1);
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off) select * from list_part where a = list_part_fn(1)$plan$)) AS partitions;
+select * from list_part where a = list_part_fn(1) order by a;
 
 -- Ensure pruning does not take place when the function has a Var parameter
-explain (analyze, costs off, summary off, timing off, buffers off) select * from list_part where a = list_part_fn(a);
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off) select * from list_part where a = list_part_fn(a)$plan$)) AS partitions;
+select * from list_part where a = list_part_fn(a) order by a;
 
 -- Ensure pruning does not take place when the expression contains a Var.
-explain (analyze, costs off, summary off, timing off, buffers off) select * from list_part where a = list_part_fn(1) + a;
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off) select * from list_part where a = list_part_fn(1) + a$plan$)) AS partitions;
+select * from list_part where a = list_part_fn(1) + a order by a;
+
+-- A generic plan must read STABLE session state on each execution.
+create function list_session_key() returns int language plpgsql stable as
+$$ begin return current_setting('extra_float_digits')::int; end; $$;
+prepare session_prune as select tableoid::regclass, a from list_part where a = list_session_key();
+set local extra_float_digits = 1;
+execute session_prune;
+set local extra_float_digits = 3;
+execute session_prune;
+deallocate session_prune;
 
 rollback;
 
@@ -695,20 +903,38 @@ set parallel_tuple_cost = 0;
 set min_parallel_table_scan_size = 0;
 set max_parallel_workers_per_gather = 2;
 
-select explain_parallel_append('execute ab_q4 (2, 2)');
+SELECT core_scans(string_agg(line, E'\n')) AS started_leaves
+FROM explain_parallel_append('execute ab_q4 (2, 2)') AS p(line);
+execute ab_q4 (2, 2);
 
 -- Test run-time pruning with IN lists.
 prepare ab_q5 (int, int, int) as
 select avg(a) from ab where a in($1,$2,$3) and b < 4;
 
-select explain_parallel_append('execute ab_q5 (1, 1, 1)');
-select explain_parallel_append('execute ab_q5 (2, 3, 3)');
+SELECT core_scans(string_agg(line, E'\n')) AS started_leaves
+FROM explain_parallel_append('execute ab_q5 (1, 1, 1)') AS p(line);
+execute ab_q5 (1, 1, 1);
+SELECT core_scans(string_agg(line, E'\n')) AS started_leaves
+FROM explain_parallel_append('execute ab_q5 (2, 3, 3)') AS p(line);
+execute ab_q5 (2, 3, 3);
 
 -- Try some params whose values do not belong to any partition.
-select explain_parallel_append('execute ab_q5 (33, 44, 55)');
+SELECT core_scans(string_agg(line, E'\n')) AS started_leaves
+FROM explain_parallel_append('execute ab_q5 (33, 44, 55)') AS p(line);
+execute ab_q5 (33, 44, 55);
 
 -- Test Parallel Append with PARAM_EXEC Params
-select explain_parallel_append('select count(*) from ab where (a = (select 1) or a = (select 3)) and b = 2');
+SELECT bool_or(line LIKE '%a = (InitPlan%') AS dynamic_key
+FROM explain_parallel_append('select count(*) from ab where (a = (select 1) or a = (select 3)) and b = 2') AS p(line);
+select count(*) from ab where (a = (select 1) or a = (select 3)) and b = 2;
+
+-- The same bindings and rows with parallel workers disabled.
+set max_parallel_workers_per_gather = 0;
+execute ab_q4 (2, 2);
+execute ab_q5 (1, 1, 1);
+execute ab_q5 (2, 3, 3);
+execute ab_q5 (33, 44, 55);
+set max_parallel_workers_per_gather = 2;
 
 -- Test pruning during parallel nested loop query
 create table lprt_a (a int not null);
@@ -734,20 +960,33 @@ set enable_hashjoin = 0;
 set enable_mergejoin = 0;
 set enable_memoize = 0;
 
-select explain_parallel_append('select avg(ab.a) from ab inner join lprt_a a on ab.a = a.a where a.a in(0, 0, 1)');
+SELECT bool_or(line LIKE '%a = a.a%') AS join_key
+FROM explain_parallel_append('select avg(ab.a) from ab inner join lprt_a a on ab.a = a.a where a.a in(0, 0, 1)') AS p(line);
+select avg(ab.a) from ab inner join lprt_a a on ab.a = a.a where a.a in(0, 0, 1);
 
 -- Ensure the same partitions are pruned when we make the nested loop
 -- parameter an Expr rather than a plain Param.
-select explain_parallel_append('select avg(ab.a) from ab inner join lprt_a a on ab.a = a.a + 0 where a.a in(0, 0, 1)');
+SELECT bool_or(line LIKE '%a = (a.a + 0)%') AS join_key
+FROM explain_parallel_append('select avg(ab.a) from ab inner join lprt_a a on ab.a = a.a + 0 where a.a in(0, 0, 1)') AS p(line);
+select avg(ab.a) from ab inner join lprt_a a on ab.a = a.a + 0 where a.a in(0, 0, 1);
 
 insert into lprt_a values(3),(3);
 
-select explain_parallel_append('select avg(ab.a) from ab inner join lprt_a a on ab.a = a.a where a.a in(1, 0, 3)');
-select explain_parallel_append('select avg(ab.a) from ab inner join lprt_a a on ab.a = a.a where a.a in(1, 0, 0)');
+SELECT bool_or(line LIKE '%a = a.a%') AS join_key
+FROM explain_parallel_append('select avg(ab.a) from ab inner join lprt_a a on ab.a = a.a where a.a in(1, 0, 3)') AS p(line);
+select avg(ab.a) from ab inner join lprt_a a on ab.a = a.a where a.a in(1, 0, 3);
+select a.a, s.matches
+from lprt_a a cross join lateral (select count(*) as matches from ab where ab.a = a.a) s
+where a.a <> 0 order by a.a;
+SELECT bool_or(line LIKE '%a = a.a%') AS join_key
+FROM explain_parallel_append('select avg(ab.a) from ab inner join lprt_a a on ab.a = a.a where a.a in(1, 0, 0)') AS p(line);
+select avg(ab.a) from ab inner join lprt_a a on ab.a = a.a where a.a in(1, 0, 0);
 
 delete from lprt_a where a = 1;
 
-select explain_parallel_append('select avg(ab.a) from ab inner join lprt_a a on ab.a = a.a where a.a in(1, 0, 0)');
+SELECT bool_or(line LIKE '%a = a.a%') AS join_key
+FROM explain_parallel_append('select avg(ab.a) from ab inner join lprt_a a on ab.a = a.a where a.a in(1, 0, 0)') AS p(line);
+select avg(ab.a) from ab inner join lprt_a a on ab.a = a.a where a.a in(1, 0, 0);
 
 reset enable_hashjoin;
 reset enable_mergejoin;
@@ -758,16 +997,24 @@ reset min_parallel_table_scan_size;
 reset max_parallel_workers_per_gather;
 
 -- Test run-time partition pruning with an initplan
-explain (analyze, costs off, summary off, timing off, buffers off)
+SELECT plan LIKE '%b = (InitPlan%' AS dynamic_key
+FROM (SELECT core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+select * from ab where a = (select max(a) from lprt_a) and b = (select max(a)-1 from lprt_a)$plan$) AS plan) AS p;
+select * from ab where a = (select max(a) from lprt_a) and b = (select max(a)-1 from lprt_a) order by a, b;
+truncate lprt_a;
 select * from ab where a = (select max(a) from lprt_a) and b = (select max(a)-1 from lprt_a);
 
 -- Test run-time partition pruning with UNION ALL parents
-explain (analyze, costs off, summary off, timing off, buffers off)
-select * from (select * from ab where a = 1 union all select * from ab) ab where b = (select 1);
+SELECT plan LIKE '%b = (InitPlan%' AS dynamic_key
+FROM (SELECT core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+select * from (select * from ab where a = 1 union all select * from ab) ab where b = (select 1)$plan$) AS plan) AS p;
+select * from (select * from ab where a = 1 union all select * from ab) ab where b = (select 1) order by a, b;
 
 -- A case containing a UNION ALL with a non-partitioned child.
-explain (analyze, costs off, summary off, timing off, buffers off)
-select * from (select * from ab where a = 1 union all (values(10,5)) union all select * from ab) ab where b = (select 1);
+SELECT plan LIKE '%b = (InitPlan%' AS dynamic_key
+FROM (SELECT core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+select * from (select * from ab where a = 1 union all (values(10,5)) union all select * from ab) ab where b = (select 1)$plan$) AS plan) AS p;
+select * from (select * from ab where a = 1 union all (values(10,5)) union all select * from ab) ab where b = (select 1) order by a, b;
 
 -- Another UNION ALL test, but containing a mix of exec init and exec run-time pruning.
 create table xy_1 (x int, y int);
@@ -786,7 +1033,9 @@ union all
 ) ab where a = $1 and b = (select -10);
 
 -- Ensure the xy_1 subplan is not pruned.
-explain (analyze, costs off, summary off, timing off, buffers off) execute ab_q6(1);
+SELECT plan LIKE '%Scan on xy_1%' AS plain_branch
+FROM (SELECT core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off) execute ab_q6(1)$plan$) AS plan) AS p;
+execute ab_q6(1);
 
 -- Ensure we see just the xy_1 row.
 execute ab_q6(100);
@@ -802,16 +1051,21 @@ deallocate ab_q5;
 deallocate ab_q6;
 
 -- UPDATE on a partition subtree has been seen to have problems.
+truncate ab;
 insert into ab values (1,2);
-select explain_analyze('
-update ab_a1 set b = 3 from ab where ab.a = 1 and ab.a = ab_a1.a;');
+SELECT bool_or(line LIKE '%Update on ab_a1%') AS subtree_update
+FROM explain_analyze('
+update ab_a1 set b = 3 from ab where ab.a = 1 and ab.a = ab_a1.a;') AS p(line);
 table ab;
+select tableoid::regclass, * from ab;
+select count(*) from ab_a1_b2;
 
 -- Test UPDATE where source relation has run-time pruning enabled
 truncate ab;
 insert into ab values (1, 1), (1, 2), (1, 3), (2, 1);
-select explain_analyze('
-update ab_a1 set b = 3 from ab_a2 where ab_a2.b = (select 1);');
+SELECT bool_or(line LIKE '%Update on ab_a1%') AS subtree_update
+FROM explain_analyze('
+update ab_a1 set b = 3 from ab_a2 where ab_a2.b = (select 1);') AS p(line);
 select tableoid::regclass, * from ab;
 
 drop table ab, lprt_a;
@@ -841,11 +1095,11 @@ insert into tprt values (10), (20), (501), (502), (505), (1001), (4500);
 set enable_hashjoin = off;
 set enable_mergejoin = off;
 
-explain (analyze, costs off, summary off, timing off, buffers off)
-select * from tbl1 join tprt on tbl1.col1 > tprt.col1;
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+select * from tbl1 join tprt on tbl1.col1 > tprt.col1$plan$)) AS partitions;
 
-explain (analyze, costs off, summary off, timing off, buffers off)
-select * from tbl1 join tprt on tbl1.col1 = tprt.col1;
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+select * from tbl1 join tprt on tbl1.col1 = tprt.col1$plan$)) AS partitions;
 
 select tbl1.col1, tprt.col1 from tbl1
 inner join tprt on tbl1.col1 > tprt.col1
@@ -857,11 +1111,11 @@ order by tbl1.col1, tprt.col1;
 
 -- Multiple partitions
 insert into tbl1 values (1001), (1010), (1011);
-explain (analyze, costs off, summary off, timing off, buffers off)
-select * from tbl1 inner join tprt on tbl1.col1 > tprt.col1;
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+select * from tbl1 inner join tprt on tbl1.col1 > tprt.col1$plan$)) AS partitions;
 
-explain (analyze, costs off, summary off, timing off, buffers off)
-select * from tbl1 inner join tprt on tbl1.col1 = tprt.col1;
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+select * from tbl1 inner join tprt on tbl1.col1 = tprt.col1$plan$)) AS partitions;
 
 select tbl1.col1, tprt.col1 from tbl1
 inner join tprt on tbl1.col1 > tprt.col1
@@ -874,8 +1128,8 @@ order by tbl1.col1, tprt.col1;
 -- Last partition
 delete from tbl1;
 insert into tbl1 values (4400);
-explain (analyze, costs off, summary off, timing off, buffers off)
-select * from tbl1 join tprt on tbl1.col1 < tprt.col1;
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+select * from tbl1 join tprt on tbl1.col1 < tprt.col1$plan$)) AS partitions;
 
 select tbl1.col1, tprt.col1 from tbl1
 inner join tprt on tbl1.col1 < tprt.col1
@@ -884,8 +1138,8 @@ order by tbl1.col1, tprt.col1;
 -- No matching partition
 delete from tbl1;
 insert into tbl1 values (10000);
-explain (analyze, costs off, summary off, timing off, buffers off)
-select * from tbl1 join tprt on tbl1.col1 = tprt.col1;
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+select * from tbl1 join tprt on tbl1.col1 = tprt.col1$plan$)) AS partitions;
 
 select tbl1.col1, tprt.col1 from tbl1
 inner join tprt on tbl1.col1 = tprt.col1
@@ -927,12 +1181,16 @@ select * from listp where b = 1;
 -- which match the given parameter.
 prepare q1 (int,int) as select * from listp where b in ($1,$2);
 
-explain (analyze, costs off, summary off, timing off, buffers off)  execute q1 (1,1);
+insert into listp values (1, 1), (2, 2);
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)  execute q1 (1,1)$plan$)) AS partitions;
+execute q1 (1,1);
 
-explain (analyze, costs off, summary off, timing off, buffers off)  execute q1 (2,2);
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)  execute q1 (2,2)$plan$)) AS partitions;
+execute q1 (2,2);
 
 -- Try with no matching partitions.
-explain (analyze, costs off, summary off, timing off, buffers off)  execute q1 (0,0);
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)  execute q1 (0,0)$plan$)) AS partitions;
+execute q1 (0,0);
 
 deallocate q1;
 
@@ -940,14 +1198,19 @@ deallocate q1;
 prepare q1 (int,int,int,int) as select * from listp where b in($1,$2) and $3 <> b and $4 <> b;
 
 -- Both partitions allowed by IN clause, but one disallowed by <> clause
-explain (analyze, costs off, summary off, timing off, buffers off)  execute q1 (1,2,2,0);
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)  execute q1 (1,2,2,0)$plan$)) AS partitions;
+execute q1 (1,2,2,0);
 
 -- Both partitions allowed by IN clause, then both excluded again by <> clauses.
-explain (analyze, costs off, summary off, timing off, buffers off)  execute q1 (1,2,2,1);
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)  execute q1 (1,2,2,1)$plan$)) AS partitions;
+execute q1 (1,2,2,1);
 
 -- Ensure Params that evaluate to NULL properly prune away all partitions
-explain (analyze, costs off, summary off, timing off, buffers off)
+SELECT plan LIKE '%a = (InitPlan%' AS dynamic_key
+FROM (SELECT core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+select * from listp where a = (select null::int)$plan$) AS plan) AS p;
 select * from listp where a = (select null::int);
+select * from listp where a = (select 1);
 
 drop table listp;
 
@@ -963,32 +1226,111 @@ create table stable_qual_pruning3 partition of stable_qual_pruning
   for values from ('3000-02-01') to ('3000-03-01');
 
 -- comparison against a stable value requires run-time pruning
-explain (analyze, costs off, summary off, timing off, buffers off)
-select * from stable_qual_pruning where a < localtimestamp;
+insert into stable_qual_pruning values ('2000-01-31 23:59:59'), ('2000-02-01'),
+  ('2000-02-01 00:00:01'), ('3000-02-01');
+SELECT plan LIKE '%a < LOCALTIMESTAMP%' AS stable_time
+FROM (SELECT core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+select * from stable_qual_pruning where a < localtimestamp$plan$) AS plan) AS p;
+select * from stable_qual_pruning where a < localtimestamp order by a;
+set enable_partition_pruning = off;
+select * from stable_qual_pruning where a < localtimestamp order by a;
+reset enable_partition_pruning;
 
 -- timestamp < timestamptz comparison is only stable, not immutable
-explain (analyze, costs off, summary off, timing off, buffers off)
-select * from stable_qual_pruning where a < '2000-02-01'::timestamptz;
+SELECT plan LIKE '%a < %timestamp with time zone%' AS timezone_comparison
+FROM (SELECT core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+select * from stable_qual_pruning where a < '2000-02-01'::timestamptz$plan$) AS plan) AS p;
+select * from stable_qual_pruning where a < '2000-02-01'::timestamptz order by a;
+set enable_partition_pruning = off;
+select * from stable_qual_pruning where a < '2000-02-01'::timestamptz order by a;
+reset enable_partition_pruning;
 
 -- check ScalarArrayOp cases
-explain (analyze, costs off, summary off, timing off, buffers off)
 select * from stable_qual_pruning
-  where a = any(array['2010-02-01', '2020-01-01']::timestamp[]);
-explain (analyze, costs off, summary off, timing off, buffers off)
+  where a = any(array['2010-02-01', '2020-01-01']::timestamp[]) order by a;
+set enable_partition_pruning = off;
 select * from stable_qual_pruning
-  where a = any(array['2000-02-01', '2010-01-01']::timestamp[]);
-explain (analyze, costs off, summary off, timing off, buffers off)
+  where a = any(array['2010-02-01', '2020-01-01']::timestamp[]) order by a;
+reset enable_partition_pruning;
+SELECT plan LIKE '%Scan on stable_qual_pruning2%' AS boundary_leaf,
+       plan LIKE '%a = ANY%' AS array_test
+FROM (SELECT core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
 select * from stable_qual_pruning
-  where a = any(array['2000-02-01', localtimestamp]::timestamp[]);
-explain (analyze, costs off, summary off, timing off, buffers off)
+  where a = any(array['2000-02-01', '2010-01-01']::timestamp[])$plan$) AS plan) AS p;
 select * from stable_qual_pruning
-  where a = any(array['2010-02-01', '2020-01-01']::timestamptz[]);
-explain (analyze, costs off, summary off, timing off, buffers off)
+  where a = any(array['2000-02-01', '2010-01-01']::timestamp[]) order by a;
+set enable_partition_pruning = off;
 select * from stable_qual_pruning
-  where a = any(array['2000-02-01', '2010-01-01']::timestamptz[]);
-explain (analyze, costs off, summary off, timing off, buffers off)
+  where a = any(array['2000-02-01', '2010-01-01']::timestamp[]) order by a;
+reset enable_partition_pruning;
+SELECT plan LIKE '%Scan on stable_qual_pruning2%' AS boundary_leaf,
+       plan LIKE '%a = ANY%' AS array_test
+FROM (SELECT core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
 select * from stable_qual_pruning
-  where a = any(null::timestamptz[]);
+  where a = any(array['2000-02-01', localtimestamp]::timestamp[])$plan$) AS plan) AS p;
+select * from stable_qual_pruning
+  where a = any(array['2000-02-01', localtimestamp]::timestamp[]) order by a;
+set enable_partition_pruning = off;
+select * from stable_qual_pruning
+  where a = any(array['2000-02-01', localtimestamp]::timestamp[]) order by a;
+reset enable_partition_pruning;
+select * from stable_qual_pruning
+  where a = any(array['2010-02-01', '2020-01-01']::timestamptz[]) order by a;
+set enable_partition_pruning = off;
+select * from stable_qual_pruning
+  where a = any(array['2010-02-01', '2020-01-01']::timestamptz[]) order by a;
+reset enable_partition_pruning;
+SELECT plan LIKE '%Scan on stable_qual_pruning2%' AS boundary_leaf,
+       plan LIKE '%a = ANY%' AS array_test
+FROM (SELECT core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+select * from stable_qual_pruning
+  where a = any(array['2000-02-01', '2010-01-01']::timestamptz[])$plan$) AS plan) AS p;
+select * from stable_qual_pruning
+  where a = any(array['2000-02-01', '2010-01-01']::timestamptz[]) order by a;
+set enable_partition_pruning = off;
+select * from stable_qual_pruning
+  where a = any(array['2000-02-01', '2010-01-01']::timestamptz[]) order by a;
+reset enable_partition_pruning;
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+select * from stable_qual_pruning
+  where a = any(null::timestamptz[])$plan$)) AS partitions;
+select * from stable_qual_pruning
+  where a = any(null::timestamptz[]) order by a;
+set enable_partition_pruning = off;
+select * from stable_qual_pruning
+  where a = any(null::timestamptz[]) order by a;
+reset enable_partition_pruning;
+
+-- Use one absolute instant and move the execution time zone across midnight.
+begin;
+set local time zone 'UTC';
+prepare time_boundary as
+select a from stable_qual_pruning where a < '2000-02-01 00:00:00+00'::timestamptz order by a;
+prepare array_boundary as
+select a from stable_qual_pruning
+where a = any(array['2000-02-01 00:00:00+00', '2010-01-01 00:00:00+00']::timestamptz[]) order by a;
+execute time_boundary;
+execute array_boundary;
+set local time zone 'Asia/Tokyo';
+execute time_boundary;
+execute array_boundary;
+deallocate time_boundary;
+deallocate array_boundary;
+rollback;
+
+-- Include the transaction timestamp itself, without printing wall clock values.
+create table stable_qual_now partition of stable_qual_pruning default;
+prepare current_bound as
+select count(*) from stable_qual_pruning where a < localtimestamp;
+begin;
+insert into stable_qual_pruning values
+  (localtimestamp - interval '1 day'), (localtimestamp), (localtimestamp + interval '1 day');
+execute current_bound;
+select tableoid::regclass, a = localtimestamp as current_value from stable_qual_pruning
+where a = any(array['2000-02-01', localtimestamp]::timestamp[]) order by a;
+commit;
+execute current_bound;
+deallocate current_bound;
 
 drop table stable_qual_pruning;
 
@@ -1006,8 +1348,9 @@ create table mc3p2 partition of mc3p
   for values from (2, minvalue, minvalue) to (3, maxvalue, maxvalue);
 insert into mc3p values (0, 1, 1), (1, 1, 1), (2, 1, 1);
 
-explain (analyze, costs off, summary off, timing off, buffers off)
-select * from mc3p where a < 3 and abs(b) = 1;
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+select * from mc3p where a < 3 and abs(b) = 1$plan$)) AS partitions;
+select * from mc3p where a < 3 and abs(b) = 1 order by a;
 
 --
 -- Check that pruning with composite range partitioning works correctly when
@@ -1016,14 +1359,24 @@ select * from mc3p where a < 3 and abs(b) = 1;
 --
 prepare ps1 as
   select * from mc3p where a = $1 and abs(b) < (select 3);
-explain (analyze, costs off, summary off, timing off, buffers off)
+SELECT plan LIKE '%a = $1%' AS first_key,
+       plan LIKE '%abs(b) < (InitPlan%' AS subquery_bound
+FROM (SELECT core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+execute ps1(1)$plan$) AS plan) AS p;
 execute ps1(1);
+execute ps1(2);
 deallocate ps1;
 prepare ps2 as
-  select * from mc3p where a <= $1 and abs(b) < (select 3);
-explain (analyze, costs off, summary off, timing off, buffers off)
+  select * from mc3p where a <= $1 and abs(b) < (select 3) order by a;
+SELECT plan LIKE '%a <= $1%' AS first_key,
+       plan LIKE '%abs(b) < (InitPlan%' AS subquery_bound
+FROM (SELECT core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+execute ps2(1)$plan$) AS plan) AS p;
 execute ps2(1);
+execute ps2(2);
 deallocate ps2;
+select * from mc3p where a <= 2 and abs(b) < (select 1) order by a;
+select * from mc3p where a <= 2 and abs(b) < (select 2) order by a;
 
 drop table mc3p;
 
@@ -1035,10 +1388,18 @@ create table boolp (a bool) partition by list (a);
 create table boolp_t partition of boolp for values in('t');
 create table boolp_f partition of boolp for values in('f');
 
-explain (analyze, costs off, summary off, timing off, buffers off)
+insert into boolp values (true), (false);
+SELECT plan LIKE '%a = (InitPlan%' AS dynamic_key
+FROM (SELECT core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+select * from boolp where a = (select value from boolvalues where value)$plan$) AS plan) AS p;
 select * from boolp where a = (select value from boolvalues where value);
 
-explain (analyze, costs off, summary off, timing off, buffers off)
+SELECT plan LIKE '%a = (InitPlan%' AS dynamic_key
+FROM (SELECT core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+select * from boolp where a = (select value from boolvalues where not value)$plan$) AS plan) AS p;
+select * from boolp where a = (select value from boolvalues where not value);
+truncate boolvalues;
+select * from boolp where a = (select value from boolvalues where value);
 select * from boolp where a = (select value from boolvalues where not value);
 
 drop table boolp;
@@ -1058,12 +1419,12 @@ create index on ma_test (b);
 analyze ma_test;
 prepare mt_q1 (int) as select a from ma_test where a >= $1 and a % 10 = 5 order by b;
 
-explain (analyze, costs off, summary off, timing off, buffers off) execute mt_q1(15);
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off) execute mt_q1(15)$plan$)) AS partitions;
 execute mt_q1(15);
-explain (analyze, costs off, summary off, timing off, buffers off) execute mt_q1(25);
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off) execute mt_q1(25)$plan$)) AS partitions;
 execute mt_q1(25);
 -- Ensure MergeAppend behaves correctly when no subplans match
-explain (analyze, costs off, summary off, timing off, buffers off) execute mt_q1(35);
+SELECT core_scans(core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off) execute mt_q1(35)$plan$)) AS partitions;
 execute mt_q1(35);
 
 deallocate mt_q1;
@@ -1071,12 +1432,17 @@ deallocate mt_q1;
 prepare mt_q2 (int) as select * from ma_test where a >= $1 order by b limit 1;
 
 -- Ensure output list looks sane when the MergeAppend has no subplans.
-explain (analyze, verbose, costs off, summary off, timing off, buffers off) execute mt_q2 (35);
+SELECT core_scans(core_plan($plan$explain (analyze, verbose, costs off, summary off, timing off, buffers off) execute mt_q2 (35)$plan$)) AS partitions;
+execute mt_q2 (35);
 
 deallocate mt_q2;
 
 -- ensure initplan params properly prune partitions
-explain (analyze, costs off, summary off, timing off, buffers off) select * from ma_test where a >= (select min(b) from ma_test_p2) order by b;
+SELECT plan LIKE '%a >= (InitPlan%' AS dynamic_limit,
+       plan LIKE '%Sort Key:%b%' AS ordered
+FROM (SELECT core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off) select * from ma_test where a >= (select min(b) from ma_test_p2) order by b$plan$) AS plan) AS p;
+select * from ma_test where a >= (select min(b) from ma_test_p2) order by b;
+select * from ma_test where a >= (select min(b) from ma_test_p2 where b < 0) order by b;
 
 reset enable_seqscan;
 reset enable_sort;
@@ -1096,7 +1462,9 @@ create table pp_arrpart1 partition of pp_arrpart for values in ('{1}');
 create table pp_arrpart2 partition of pp_arrpart for values in ('{2, 3}', '{4, 5}');
 explain (costs off) select * from pp_arrpart where a = '{1}';
 explain (costs off) select * from pp_arrpart where a = '{1, 2}';
-explain (costs off) select * from pp_arrpart where a in ('{4, 5}', '{1}');
+insert into pp_arrpart values ('{1}'), ('{2,3}'), ('{4,5}');
+SELECT core_scans(core_plan($plan$explain (costs off) select * from pp_arrpart where a in ('{4, 5}', '{1}')$plan$)) AS partitions;
+select tableoid::regclass, * from pp_arrpart where a in ('{4, 5}', '{1}') order by a::text;
 explain (costs off) update pp_arrpart set a = a where a = '{1}';
 explain (costs off) delete from pp_arrpart where a = '{1}';
 drop table pp_arrpart;
@@ -1108,8 +1476,10 @@ create table pph_arrpart2 partition of pph_arrpart for values with (modulus 2, r
 insert into pph_arrpart values ('{1}'), ('{1, 2}'), ('{4, 5}');
 select tableoid::regclass, * from pph_arrpart order by 1;
 explain (costs off) select * from pph_arrpart where a = '{1}';
-explain (costs off) select * from pph_arrpart where a = '{1, 2}';
-explain (costs off) select * from pph_arrpart where a in ('{4, 5}', '{1}');
+SELECT core_scans(core_plan($plan$explain (costs off) select * from pph_arrpart where a = '{1, 2}'$plan$)) AS partitions;
+select tableoid::regclass, * from pph_arrpart where a = '{1, 2}' order by a::text;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from pph_arrpart where a in ('{4, 5}', '{1}')$plan$)) AS partitions;
+select tableoid::regclass, * from pph_arrpart where a in ('{4, 5}', '{1}') order by a::text;
 drop table pph_arrpart;
 
 -- enum type list partition key
@@ -1127,7 +1497,9 @@ create type pp_rectype as (a int, b int);
 create table pp_recpart (a pp_rectype) partition by list (a);
 create table pp_recpart_11 partition of pp_recpart for values in ('(1,1)');
 create table pp_recpart_23 partition of pp_recpart for values in ('(2,3)');
-explain (costs off) select * from pp_recpart where a = '(1,1)'::pp_rectype;
+insert into pp_recpart values ('(1,1)'), ('(2,3)');
+SELECT core_scans(core_plan($plan$explain (costs off) select * from pp_recpart where a = '(1,1)'::pp_rectype$plan$)) AS partitions;
+select tableoid::regclass, * from pp_recpart where a = '(1,1)'::pp_rectype order by a::text;
 explain (costs off) select * from pp_recpart where a = '(1,2)'::pp_rectype;
 drop table pp_recpart;
 drop type pp_rectype;
@@ -1156,13 +1528,13 @@ set enable_partition_pruning = off;
 
 set constraint_exclusion = 'partition'; -- this should not affect the result.
 
-explain (costs off) select * from pp_lp where a = 1;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from pp_lp where a = 1$plan$)) AS partitions;
 explain (costs off) update pp_lp set value = 10 where a = 1;
 explain (costs off) delete from pp_lp where a = 1;
 
 set constraint_exclusion = 'off'; -- this should not affect the result.
 
-explain (costs off) select * from pp_lp where a = 1;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from pp_lp where a = 1$plan$)) AS partitions;
 explain (costs off) update pp_lp set value = 10 where a = 1;
 explain (costs off) delete from pp_lp where a = 1;
 
@@ -1176,10 +1548,29 @@ create table inh_lp2 (a int, value int, check(a = 2)) inherits (inh_lp);
 
 set constraint_exclusion = 'partition';
 
--- inh_lp2 should be removed in the following 3 cases.
-explain (costs off) select * from inh_lp where a = 1;
-explain (costs off) update inh_lp set value = 10 where a = 1;
-explain (costs off) delete from inh_lp where a = 1;
+-- Compare inheritance exclusion with and without the CHECK constraints.
+-- Verify which rows the UPDATE and DELETE actually modify.
+insert into inh_lp values (1, 0);
+insert into inh_lp1 values (1, 1);
+insert into inh_lp2 values (2, 2), (null, 3);
+SELECT core_scans(core_plan($plan$explain (costs off) select * from inh_lp where a = 1$plan$)) AS partitions;
+begin;
+set local constraint_exclusion = 'off';
+select core_scans(core_plan($plan$explain (costs off) select * from inh_lp where a = 1$plan$)) as relations;
+update inh_lp set value = 10 where a = 1 returning tableoid::regclass, *;
+delete from inh_lp where a = 1 returning tableoid::regclass, *;
+select tableoid::regclass, * from inh_lp order by a;
+rollback;
+SELECT plan LIKE '%Scan on inh_lp %' AS parent,
+       plan LIKE '%Scan on inh_lp1%' AS matching_child
+FROM (SELECT core_plan($plan$explain (costs off) update inh_lp set value = 10 where a = 1$plan$) AS plan) AS p;
+update inh_lp set value = 10 where a = 1 returning tableoid::regclass, *;
+select tableoid::regclass, * from inh_lp order by a, value;
+SELECT plan LIKE '%Scan on inh_lp %' AS parent,
+       plan LIKE '%Scan on inh_lp1%' AS matching_child
+FROM (SELECT core_plan($plan$explain (costs off) delete from inh_lp where a = 1$plan$) AS plan) AS p;
+delete from inh_lp where a = 1 returning tableoid::regclass, *;
+select tableoid::regclass, * from inh_lp order by a, value;
 
 -- Ensure we don't exclude normal relations when we only expect to exclude
 -- inheritance children
@@ -1212,7 +1603,9 @@ create temp table q22 partition of q2 for values in (2);
 
 insert into q22 values (2, 2, 3);
 
-explain (costs off)
+SELECT plan LIKE '%Scan on p1%' AS first_branch,
+       plan LIKE '%Scan on q111%' AS second_branch
+FROM (SELECT core_plan($plan$explain (costs off)
 select *
 from (
       select * from p
@@ -1221,7 +1614,7 @@ from (
       union all
       select 1, 1, 1
      ) s(a, b, c)
-where s.a = 1 and s.b = 1 and s.c = (select 1);
+where s.a = 1 and s.b = 1 and s.c = (select 1)$plan$) AS plan) AS p;
 
 select *
 from (
@@ -1244,8 +1637,18 @@ from (
      ) s(a, b, c)
 where s.a = $1 and s.b = $2 and s.c = (select 1);
 
-explain (costs off) execute q (1, 1);
+SELECT plan LIKE '%Scan on p1%' AS first_branch,
+       plan LIKE '%Scan on q111%' AS second_branch
+FROM (SELECT core_plan($plan$explain (costs off) execute q (1, 1)$plan$) AS plan) AS p;
 execute q (1, 1);
+
+insert into p1 values (1, 1, 1);
+insert into q111 values (1, 1, 1);
+select * from (
+  select * from p union all select * from q1 union all select 1, 1, 1
+) s(a, b, c) where s.a = 1 and s.b = 1 and s.c = (select 1);
+execute q (1, 1);
+deallocate q;
 
 drop table p, q;
 
@@ -1256,8 +1659,13 @@ create table listp1 partition of listp for values in(1);
 create table listp2 partition of listp for values in(2) partition by list(b);
 create table listp2_10 partition of listp2 for values in (10);
 
-explain (analyze, costs off, summary off, timing off, buffers off)
+insert into listp values (1, 1), (2, 10);
+SELECT plan LIKE '%a = (InitPlan%' AS first_level,
+       plan LIKE '%b <> 10%' AS second_level
+FROM (SELECT core_plan($plan$explain (analyze, costs off, summary off, timing off, buffers off)
+select * from listp where a = (select 2) and b <> 10$plan$) AS plan) AS p;
 select * from listp where a = (select 2) and b <> 10;
+select * from listp where a = (select 2) and b = 10;
 
 --
 -- check that a partition directly accessed in a query is excluded with
@@ -1271,10 +1679,14 @@ set enable_partition_pruning to off;
 set constraint_exclusion to 'partition';
 explain (costs off) select * from listp1 where a = 2;
 explain (costs off) update listp1 set a = 1 where a = 2;
+select * from listp1 where a = 2;
+update listp1 set a = 1 where a = 2 returning *;
 -- constraint exclusion enabled
 set constraint_exclusion to 'on';
-explain (costs off) select * from listp1 where a = 2;
-explain (costs off) update listp1 set a = 1 where a = 2;
+select * from listp1 where a = 2;
+update listp1 set a = 1 where a = 2 returning *;
+table listp1;
+insert into listp1 values (2, 10); -- violates the partition constraint
 
 reset constraint_exclusion;
 reset enable_partition_pruning;
@@ -1297,15 +1709,23 @@ alter table listp_12_1 set (parallel_workers = 0);
 
 -- Ensure that listp_12_2 is not scanned.  (The nested Append is not seen in
 -- the plan as it's pulled in setref.c due to having just a single subnode).
-select explain_parallel_append('select * from listp where a = (select 1);');
+insert into listp values (1), (2);
+SELECT bool_or(line LIKE '%a = (InitPlan%') AS dynamic_key
+FROM explain_parallel_append('select * from listp where a = (select 1);') AS p(line);
+select * from listp where a = (select 1);
+select * from listp where a = (select 2);
 
 -- Like the above but throw some more complexity at the planner by adding
 -- a UNION ALL.  We expect both sides of the union not to scan the
 -- non-required partitions.
-select explain_parallel_append(
+SELECT core_scans(string_agg(line, E'\n')) AS started_leaves
+FROM explain_parallel_append(
 'select * from listp where a = (select 1)
   union all
-select * from listp where a = (select 2);');
+select * from listp where a = (select 2);') AS p(line);
+select * from listp where a = (select 1)
+  union all
+select * from listp where a = (select 2) order by 1;
 
 drop table listp;
 reset parallel_tuple_cost;
@@ -1324,7 +1744,13 @@ create table rangep_100_to_200 partition of rangep for values from (100) to (200
 create index on rangep (a);
 
 -- Ensure run-time pruning works on the nested Merge Append
-explain (analyze on, costs off, timing off, summary off, buffers off)
+insert into rangep values (3, 1), (2, 2), (1, 1), (4, 3),
+  (102, 2), (101, 1), (103, 3);
+SELECT plan LIKE '%Scan%on rangep_0_to_100_1%' AS first_leaf,
+       plan LIKE '%Scan%on rangep_0_to_100_2%' AS second_leaf,
+       plan LIKE '%Scan%on rangep_100_to_200%' AS upper_range
+FROM (SELECT core_plan($plan$explain (analyze on, costs off, timing off, summary off, buffers off)
+select * from rangep where b IN((select 1),(select 2)) order by a$plan$) AS plan) AS p;
 select * from rangep where b IN((select 1),(select 2)) order by a;
 reset enable_sort;
 drop table rangep;
@@ -1340,7 +1766,9 @@ create table rp_prefix_test1_p2 partition of rp_prefix_test1 for values from (2,
 
 -- Don't call get_steps_using_prefix() with the last partition key b plus
 -- an empty prefix
-explain (costs off) select * from rp_prefix_test1 where a <= 1 and b = 'a';
+insert into rp_prefix_test1 values (1, 'a'), (2, 'a');
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rp_prefix_test1 where a <= 1 and b = 'a'$plan$)) AS partitions;
+select tableoid::regclass, * from rp_prefix_test1 where a <= 1 and b = 'a' order by a;
 
 create table rp_prefix_test2 (a int, b int, c int) partition by range(a, b, c);
 create table rp_prefix_test2_p1 partition of rp_prefix_test2 for values from (1, 1, 0) to (1, 1, 10);
@@ -1348,7 +1776,9 @@ create table rp_prefix_test2_p2 partition of rp_prefix_test2 for values from (2,
 
 -- Don't call get_steps_using_prefix() with the last partition key c plus
 -- an invalid prefix (ie, b = 1)
-explain (costs off) select * from rp_prefix_test2 where a <= 1 and b = 1 and c >= 0;
+insert into rp_prefix_test2 values (1, 1, 0), (2, 2, 0);
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rp_prefix_test2 where a <= 1 and b = 1 and c >= 0$plan$)) AS partitions;
+select tableoid::regclass, * from rp_prefix_test2 where a <= 1 and b = 1 and c >= 0 order by a;
 
 create table rp_prefix_test3 (a int, b int, c int, d int) partition by range(a, b, c, d);
 create table rp_prefix_test3_p1 partition of rp_prefix_test3 for values from (1, 1, 1, 0) to (1, 1, 1, 10);
@@ -1356,12 +1786,16 @@ create table rp_prefix_test3_p2 partition of rp_prefix_test3 for values from (2,
 
 -- Test that get_steps_using_prefix() handles a prefix that contains multiple
 -- clauses for the partition key b (ie, b >= 1 and b >= 2)
-explain (costs off) select * from rp_prefix_test3 where a >= 1 and b >= 1 and b >= 2 and c >= 2 and d >= 0;
+insert into rp_prefix_test3 values (1, 1, 1, 0), (2, 2, 2, 0);
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rp_prefix_test3 where a >= 1 and b >= 1 and b >= 2 and c >= 2 and d >= 0$plan$)) AS partitions;
+select tableoid::regclass, * from rp_prefix_test3 where a >= 1 and b >= 1 and b >= 2 and c >= 2 and d >= 0 order by a;
 
 -- Test that get_steps_using_prefix() handles a prefix that contains multiple
 -- clauses for the partition key b (ie, b >= 1 and b = 2)  (This also tests
 -- that the caller arranges clauses in that prefix in the required order)
-explain (costs off) select * from rp_prefix_test3 where a >= 1 and b >= 1 and b = 2 and c = 2 and d >= 0;
+SELECT core_scans(core_plan($plan$explain (costs off) select * from rp_prefix_test3 where a >= 1 and b >= 1 and b = 2 and c = 2 and d >= 0$plan$)) AS partitions;
+select tableoid::regclass, * from rp_prefix_test3 where a >= 1 and b >= 1 and b = 2 and c = 2 and d >= 0 order by a;
+select * from rp_prefix_test3 where a >= 1 and b = 2 and b >= 1 and c = 2 and d >= 0;
 
 drop table rp_prefix_test1;
 drop table rp_prefix_test2;
@@ -1397,8 +1831,9 @@ from
 -- output to reduce the size of the expected results.
 \t on
 select
-  'explain (costs off) select tableoid::regclass,* from hp_prefix_test where ' ||
-  string_agg(c.colname || case when g.s & (1 << c.colpos) = 0 then ' is null' else ' = ' || (colpos+1)::text end, ' and ' order by c.colpos)
+  'select core_scans(core_plan($plan$explain (costs off) select tableoid::regclass,* from hp_prefix_test where ' ||
+  string_agg(c.colname || case when g.s & (1 << c.colpos) = 0 then ' is null' else ' = ' || (colpos+1)::text end, ' and ' order by c.colpos) ||
+  '$plan$)) as partition_scans'
 from (values('a',0),('b',1),('c',2),('d',3)) c(colname, colpos), generate_Series(0,15) g(s)
 group by g.s
 order by g.s;
@@ -1428,33 +1863,56 @@ insert into part_abc values (1, 'b', true);
 insert into part_abc values (2, 'c', true);
 create view part_abc_view as select * from part_abc where b <> 'a' with check option;
 prepare update_part_abc_view as update part_abc_view set b = $2 where a = $1 returning *;
--- Only the unpruned partition should be shown in the list of relations to be
--- updated
-explain (verbose, costs off) execute update_part_abc_view (1, 'd');
+-- Check each target leaf, view projection and write result.
+SELECT plan LIKE '%Update on public.part_abc_1%' AS target,
+       plan LIKE '%a = $1%' AS parameter
+FROM (SELECT core_plan($plan$explain (verbose, costs off) execute update_part_abc_view (1, 'd')$plan$) AS plan) AS p;
 execute update_part_abc_view (1, 'd');
-explain (verbose, costs off) execute update_part_abc_view (2, 'a');
+select tableoid::regclass, * from part_abc order by a;
+SELECT plan LIKE '%Update on public.part_abc_2%' AS target,
+       plan LIKE '%a = $1%' AS parameter
+FROM (SELECT core_plan($plan$explain (verbose, costs off) execute update_part_abc_view (2, 'a')$plan$) AS plan) AS p;
 execute update_part_abc_view (2, 'a');
--- All pruned.
-explain (verbose, costs off) execute update_part_abc_view (3, 'a');
+select tableoid::regclass, * from part_abc order by a;
+-- Key 3 is outside both partitions.  Check that the generic plan either
+-- removes both scans or restricts every retained leaf by the parameter.
+SELECT plan ~ 'Update on public[.]part_abc\n' AS target,
+       plan ~ 'Output: [^\n]*[.]a, [^\n]*[.]b, [^\n]*[.]c' AS projection,
+       (plan LIKE '%Subplans Removed: 2%' AND plan NOT LIKE '%Scan on public.part_abc_%')
+       OR (plan LIKE '%Scan on public.part_abc_%'
+           AND (plan NOT LIKE '%Scan on public.part_abc_1%'
+                OR plan ~ 'Filter: [^\n]*part_abc_1[.]a = [$]1')
+           AND (plan NOT LIKE '%Scan on public.part_abc_2%'
+                OR plan ~ 'Filter: [^\n]*part_abc_2[.]a = [$]1')) AS restricted
+FROM (SELECT core_plan($plan$explain (verbose, costs off) execute update_part_abc_view (3, 'a')$plan$) AS plan) AS p;
 execute update_part_abc_view (3, 'a');
+select tableoid::regclass, * from part_abc order by a;
+begin;
+execute update_part_abc_view (2, 'probe');
+select tableoid::regclass, * from part_abc order by a;
+rollback;
 deallocate update_part_abc_view;
 
 -- Runtime pruning on MERGE using a stable function
 create function stable_one() returns int as $$ begin return 1; end; $$ language plpgsql stable;
-explain (costs off)
+SELECT plan LIKE '%Scan on part_abc_1%' AS source,
+       plan LIKE '%stable_one()%' AS source_key
+FROM (SELECT core_plan($plan$explain (costs off)
 merge into part_abc_view pt
 using (select stable_one() as pid) as q join part_abc_1 pt1 on (q.pid = pt1.a) on pt.a = pt1.a
-when matched then delete returning pt.a;
+when matched then delete returning pt.a$plan$) AS plan) AS p;
 merge into part_abc_view pt
 using (select stable_one() as pid) as q join part_abc_1 pt1 on (q.pid = pt1.a) on pt.a = pt1.a
 when matched then delete returning pt.a;
 table part_abc_view;
 
 -- All pruned.
-explain (costs off)
+SELECT plan LIKE '%Scan on part_abc_1%' AS source,
+       plan LIKE '%stable_one() + 2%' AS source_key
+FROM (SELECT core_plan($plan$explain (costs off)
 merge into part_abc_view pt
 using (select stable_one() + 2 as pid) as q join part_abc_1 pt1 on (q.pid = pt1.a) on pt.a = pt1.a
-when matched then delete returning pt.a;
+when matched then delete returning pt.a$plan$) AS plan) AS p;
 merge into part_abc_view pt
 using (select stable_one() + 2 as pid) as q join part_abc_1 pt1 on (q.pid = pt1.a) on pt.a = pt1.a
 when matched then delete returning pt.a;
@@ -1462,26 +1920,31 @@ table part_abc_view;
 
 -- MERGE ... INSERT when all pruned from MERGE source.
 begin;
-explain (costs off)
+SELECT plan LIKE '%Scan on part_abc_2%' AS source,
+       plan LIKE '%stable_one() + 1%' AS source_key
+FROM (SELECT core_plan($plan$explain (costs off)
 merge into part_abc_view pt
 using (select stable_one() + 1 as pid) as q join part_abc_2 pt2 on (q.pid = pt2.a) on pt.a = stable_one() + 2
-when not matched then insert values (1, 'd', false) returning pt.a;
+when not matched then insert values (1, 'd', false) returning pt.a$plan$) AS plan) AS p;
 merge into part_abc_view pt
 using (select stable_one() + 1 as pid) as q join part_abc_2 pt2 on (q.pid = pt2.a) on pt.a = stable_one() + 2
 when not matched then insert values (1, 'd', false) returning pt.a;
 table part_abc_view;
+select tableoid::regclass, * from part_abc order by a;
 rollback;
 
 -- A case with multiple ModifyTable nodes.
 begin;
 create table part_abc_log (action text, a int, b text, c bool);
-explain (costs off)
+SELECT plan LIKE '%Scan on part_abc_2%' AS source,
+       plan LIKE '%stable_one() + 1%' AS source_key
+FROM (SELECT core_plan($plan$explain (costs off)
 with t as (
   merge into part_abc_view pt
   using (select stable_one() + 1 as pid) as q join part_abc_2 pt2 on (q.pid = pt2.a) on pt.a = stable_one() + 2
   when not matched then insert values (1, 'd', false) returning merge_action(), pt.*
 )
-insert into part_abc_log select * from t returning *;
+insert into part_abc_log select * from t returning *$plan$) AS plan) AS p;
 with t as (
   merge into part_abc_view pt
   using (select stable_one() + 1 as pid) as q join part_abc_2 pt2 on (q.pid = pt2.a) on pt.a = stable_one() + 2
@@ -1490,6 +1953,7 @@ with t as (
 insert into part_abc_log select * from t returning *;
 table part_abc_view;
 table part_abc_log;
+select tableoid::regclass, * from part_abc order by a;
 rollback;
 
 -- A case with nested MergeAppend with its own PartitionPruneInfo.
@@ -1499,10 +1963,23 @@ create table part_abc_3 partition of part_abc for values in (3, 4) partition by 
 create table part_abc_3_1 partition of part_abc_3 for values from (minvalue) to (1);
 create table part_abc_3_2 partition of part_abc_3 for values from (1) to (100);
 create table part_abc_3_3 partition of part_abc_3 for values from (100) to (maxvalue);
-explain (costs off)
+insert into part_abc values (1, 'below', true, 1), (2, 'null', true, null),
+  (3, 'low', true, 0), (3, 'both', true, 1), (4, 'high', true, 100);
+SELECT plan LIKE '%d <= stable_one()%' AS lower_bound,
+       plan LIKE '%d >= stable_one()%' AS upper_bound,
+       plan LIKE '%WindowAgg%WindowAgg%' AS windows
+FROM (SELECT core_plan($plan$explain (costs off)
 select min(a) over (partition by a order by a) from part_abc where a >= stable_one() + 1 and d <= stable_one()
 union all
-select min(a) over (partition by a order by a) from part_abc where a >= stable_one() + 1 and d >= stable_one();
+select min(a) over (partition by a order by a) from part_abc where a >= stable_one() + 1 and d >= stable_one()$plan$) AS plan) AS p;
+select min(a) over (partition by a order by a) from part_abc where a >= stable_one() + 1 and d <= stable_one()
+union all
+select min(a) over (partition by a order by a) from part_abc where a >= stable_one() + 1 and d >= stable_one() order by 1;
+-- Identify the two branches that contribute the d=1 row.
+select 'low' as branch, a, d from part_abc where a >= stable_one() + 1 and d <= stable_one()
+union all
+select 'high', a, d from part_abc where a >= stable_one() + 1 and d >= stable_one()
+order by 1, 2, 3;
 
 drop view part_abc_view;
 drop table part_abc;
@@ -1519,40 +1996,49 @@ create table phv_part_null partition of phv_part for values in (null);
 insert into phv_part values (1, 'one'), (2, 'two'), (null, 'null');
 
 -- OpExpr: PHV-wrapped operand matched via equal()
-explain (costs off)
+SELECT plan LIKE '%Key:%Filter:%' AS filtered_below_grouping,
+       plan LIKE '%Scan on phv_part_1%' AS matching_leaf
+FROM (SELECT core_plan($plan$explain (costs off)
 select * from (select a, b from phv_part) t
   where a = 1
-  group by grouping sets (a, b);
+  group by grouping sets (a, b)$plan$) AS plan) AS p;
 
 select * from (select a, b from phv_part) t
   where a = 1
   group by grouping sets (a, b);
 
 -- OpExpr with RelabelType: PHV wrapped around a casted column
-explain (costs off)
+SELECT plan LIKE '%Key:%Filter:%' AS filtered_below_grouping,
+       plan LIKE '%Scan on phv_part_1%' AS matching_leaf
+FROM (SELECT core_plan($plan$explain (costs off)
 select * from (select a::oid as x, b from phv_part) t
   where x::int = 1
-  group by grouping sets (x, b);
+  group by grouping sets (x, b)$plan$) AS plan) AS p;
 
 select * from (select a::oid as x, b from phv_part) t
   where x::int = 1
   group by grouping sets (x, b);
+select pg_typeof(x) from (select a::oid as x from phv_part) t where x::int = 1;
 
 -- ScalarArrayOpExpr: IN clause with PHV-wrapped operand
-explain (costs off)
+SELECT plan LIKE '%Key:%Filter:%' AS filtered_below_grouping,
+       plan LIKE '%Scan on phv_part_1%' AS matching_leaf
+FROM (SELECT core_plan($plan$explain (costs off)
 select * from (select a, b from phv_part) t
   where a in (1, null)
-  group by grouping sets (a, b);
+  group by grouping sets (a, b)$plan$) AS plan) AS p;
 
 select * from (select a, b from phv_part) t
   where a in (1, null)
   group by grouping sets (a, b);
 
 -- NullTest: IS NULL with PHV-wrapped operand
-explain (costs off)
+SELECT plan LIKE '%Key:%Filter:%' AS filtered_below_grouping,
+       plan LIKE '%Scan on phv_part_null%' AS matching_leaf
+FROM (SELECT core_plan($plan$explain (costs off)
 select * from (select a, b from phv_part) t
   where a is null
-  group by grouping sets (a, b);
+  group by grouping sets (a, b)$plan$) AS plan) AS p;
 
 select * from (select a, b from phv_part) t
   where a is null
@@ -1567,10 +2053,12 @@ create table phv_boolpart_f partition of phv_boolpart for values in (false);
 create table phv_boolpart_null partition of phv_boolpart default;
 insert into phv_boolpart values (true, 'yes'), (false, 'no'), (null, 'unknown');
 
-explain (costs off)
+SELECT plan LIKE '%Key:%Filter:%' AS filtered_below_grouping,
+       plan LIKE '%Scan on phv_boolpart_t%' AS matching_leaf
+FROM (SELECT core_plan($plan$explain (costs off)
 select * from (select a, b from phv_boolpart) t
   where a is true
-  group by grouping sets (a, b);
+  group by grouping sets (a, b)$plan$) AS plan) AS p;
 
 select * from (select a, b from phv_boolpart) t
   where a is true

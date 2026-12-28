@@ -248,3 +248,15 @@ begin
   return plan_text;
 end;
 $$;
+
+-- For the unquoted partition names in these tests, report base scans in a
+-- stable order.  EXPLAIN ANALYZE also lists children that never started.
+-- An eliminated scan ("Replaces: Scan on ...") is not a base scan.
+create function core_scans(plan_text text) returns text[]
+language sql strict as $$
+  select coalesce(array_agg(distinct fields[1] order by fields[1]), '{}'::text[])
+  from regexp_matches(plan_text,
+      '(?:^|\n) *(?:-> +)?(?:Parallel )?(?:Seq|Index(?: Only)?|Bitmap Heap|Tid(?: Range)?) Scan(?: Backward)?(?: using [^ ]+)? on (?:public[.])?([a-z0-9_]+)([^\n]*)',
+      'g') as scan(fields)
+  where fields[2] not like '%(never executed)%'
+$$;
