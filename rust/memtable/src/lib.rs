@@ -395,24 +395,44 @@ impl<C> Tablet<C> {
         }
     }
 
-    pub fn try_begin_write(&self) -> Admission<C, (ActiveRows<'_, C>, WritePin<C>)> {
+    /// Reserve a sorted batch. On contention no slot is published and the
+    /// caller keeps its prepared entries for retry.
+    pub fn try_reserve_batch(
+        &self,
+        prepared: &mut Vec<Slot<C>>,
+        mut reserved: impl FnMut(usize, C, bool),
+    ) -> Admission<C, WritePin<C>>
+    where
+        C: Default + Clone,
+    {
         if self.draining() {
             return Err(self.active.first.clone());
         }
-        // Acquire in key order before publishing any slot. Drop partial
-        // acquisitions on contention and report the exact queue to wait on.
-        let parts = self
-            .active
-            .parts()
-            .map(|m| m.try_write().ok_or_else(|| m.clone()))
-            .collect::<Result<_, _>>()?;
-        Ok((
-            ActiveRows {
-                generation: &self.active,
-                parts,
-            },
-            self.pin_writer(),
-        ))
+        // Each partition covers one consecutive run. Acquire only those
+        // partitions, in key order, before consuming any entries.
+        assert!(prepared.is_sorted_by(|a, b| a.0 <= b.0));
+        let mut runs = SmallVec::<[_; 1]>::new();
+        let mut start = 0;
+        while start < prepared.len() {
+            let part = self.active.position(&prepared[start].0);
+            let index = self.active.at(part);
+            let rows = index.try_write().ok_or_else(|| index.clone())?;
+            let len = match self.active.extra.get(part) {
+                Some(next) => prepared[start..].partition_point(|(key, _)| key < &next.lower),
+                None => prepared.len() - start,
+            };
+            runs.push((len, rows));
+            start += len;
+        }
+        let pin = self.pin_writer();
+        let mut entries = prepared.drain(..).enumerate();
+        for (len, rows) in &mut runs {
+            for (i, (key, candidate)) in entries.by_ref().take(*len) {
+                let (value, inserted) = rows.insert_or_get(key, || candidate);
+                reserved(i, value, inserted);
+            }
+        }
+        Ok(pin)
     }
 
     fn pin_writer(&self) -> WritePin<C> {

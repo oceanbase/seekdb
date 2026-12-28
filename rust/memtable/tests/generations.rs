@@ -18,13 +18,20 @@ use std::time::{Duration, Instant};
 #[test]
 fn reserved_write_prevents_rotation_and_old_cursors_never_see_new_slots() {
     let mut tablet = Tablet::<u32>::default();
-    let (mut rows, pin) = tablet.try_begin_write().ok().unwrap();
-    rows.reserve(b"middle", true);
-    drop(rows);
+    let mut batch = vec![(b"middle".as_slice().into(), 0)];
+    let pin = tablet
+        .try_reserve_batch(&mut batch, |_, _, inserted| assert!(inserted))
+        .ok()
+        .unwrap();
     let drain = tablet.drain().unwrap();
     assert!(tablet.draining());
     assert!(tablet.freeze(None).is_err());
-    assert!(tablet.try_begin_write().is_err());
+    batch.push((b"blocked".as_slice().into(), 1));
+    assert!(
+        tablet
+            .try_reserve_batch(&mut batch, |_, _, _| unreachable!())
+            .is_err()
+    );
     drop(pin);
     drain.wait_until(Instant::now() + Duration::from_secs(1));
     let mut first = tablet.freeze(Some(10)).unwrap().unwrap();
@@ -182,9 +189,33 @@ fn split_preserves_inflight_chains_and_drain_covers_every_range() {
     assert!(tablet.try_reserve_one(&[0, 0]).is_err());
     drop(low);
     let high = tablet.read_key(&key);
-    assert!(tablet.try_begin_write().is_err());
-    assert!(tablet.try_reserve_one(&[0, 0]).is_ok());
+    let mut batch = vec![
+        (Arc::from([0, 0, 1]), Arc::new(10)),
+        (Arc::from(key), Arc::new(20)),
+    ];
+    assert!(
+        tablet
+            .try_reserve_batch(&mut batch, |_, _, _| unreachable!())
+            .is_err()
+    );
+    assert_eq!(batch.len(), 2);
+    let mut low_only = vec![batch[0].clone()];
+    let mut inserted = Vec::new();
+    drop(
+        tablet
+            .try_reserve_batch(&mut low_only, |_, value, new| inserted.push((*value, new)))
+            .ok()
+            .unwrap(),
+    );
+    assert_eq!(inserted, [(10, true)]);
     drop(high);
+    let mut values = Vec::new();
+    let batch_pin = tablet
+        .try_reserve_batch(&mut batch, |i, value, new| values.push((i, *value, new)))
+        .ok()
+        .unwrap();
+    assert_eq!(values, [(0, 10, false), (1, 2047, false)]);
+    drop(batch_pin);
 
     let (again, pending) = tablet.try_pin_existing(|get| get(&key)).unwrap();
     assert!(Arc::ptr_eq(&again, &chain));
@@ -254,7 +285,7 @@ fn split_respects_paged_exports_and_preserves_order_after_batch_edits() {
     assert!(tablet.try_reserve_one(&[7, 255]).is_ok());
     drop(low);
     {
-        let (mut rows, _pin) = tablet.try_begin_write().ok().unwrap();
+        let mut rows = tablet.write_active();
         for n in (0..2048_u16).step_by(3) {
             let key = n.to_be_bytes();
             assert_eq!(rows.remove(&key).1, n as usize);
@@ -262,6 +293,19 @@ fn split_respects_paged_exports_and_preserves_order_after_batch_edits() {
             assert!(!rows.reserve(&key, true).1);
         }
     }
+    // Probe every key in one batch, including all exact partition boundaries.
+    let mut batch = (0..2048_u16)
+        .map(|n| (n.to_be_bytes().into(), usize::MAX))
+        .collect();
+    let mut found = Vec::new();
+    let pin = tablet
+        .try_reserve_batch(&mut batch, |_, value, new| found.push((value, new)))
+        .ok()
+        .unwrap();
+    drop(pin);
+    let expected = (0..2048).map(|n| (if n % 3 == 0 { n + 1000 } else { n }, false));
+    assert!(found.into_iter().eq(expected));
+
     let rows = tablet.read_active();
     let range = (Excluded(&[0, 7][..]), Included(&[7, 245][..]));
     let expected = (8..=2037)

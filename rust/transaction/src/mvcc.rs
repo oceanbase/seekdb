@@ -716,14 +716,13 @@ impl<'a> ReservationPlan<'a> {
             prepared.extend(keys.iter().map(|&key| (Arc::from(key), VersionChain::default())));
         }
         let mut key_bytes = 0;
-        let (mut rows, pin) = table.try_begin_write()?;
-        for (&key, (owned, candidate)) in keys.iter().zip(prepared.drain(..)) {
-            let (chain, inserted) = rows.reserve_prepared(owned, candidate);
+        let pin = table.try_reserve_batch(prepared, |i, chain, inserted| {
+            let key = keys[i];
             if inserted {
                 key_bytes += resident_key_bytes(key);
             }
             slots.push((key, chain));
-        }
+        })?;
         Ok((BatchChains::Many(slots), pin, key_bytes))
     }
 }
