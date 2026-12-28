@@ -32,12 +32,28 @@ pub(super) fn encoded_len(cx: &Context<'_>, text: &str) -> Result<usize> {
     Ok(len)
 }
 
+// serde_json writes complete UTF-8 fragments and ASCII escapes. Append
+// them directly to the reserved string without a second output buffer.
+struct JsonText(String);
+
+impl std::io::Write for JsonText {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let fragment = postgres_utf8(bytes).map_err(|_| std::io::ErrorKind::InvalidData)?;
+        self.0.push_str(fragment);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn quoted(cx: &Context<'_>, text: &str) -> Result<String> {
     let len = encoded_len(cx, text)? + 2;
     let _output = cx.reserve(len)?;
-    let mut result = Vec::with_capacity(len);
+    let mut result = JsonText(String::with_capacity(len));
     serde_json::to_writer(&mut result, text).map_err(|_| Error::InvalidText)?;
-    String::from_utf8(result).map_err(|_| Error::InvalidText)
+    Ok(result.0)
 }
 
 // Search overlapping windows so that a missing separator also yields.
