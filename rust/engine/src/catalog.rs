@@ -446,7 +446,7 @@ impl NewIndex for StagedTablet<'_> {
                 visit_candidates(&changes, previous.version(), |primary, _| {
                     if let Some(row) = initial.get_many(&[primary])?.pop().flatten() {
                         for entry in project(primary, &row.value)? {
-                            self.write(statement, Mutation::delete(&entry.key))?;
+                            self.write(statement, Mutation::delete_storage_key(&entry.key))?;
                         }
                     }
                     Ok(())

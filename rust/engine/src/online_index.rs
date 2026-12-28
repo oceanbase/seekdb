@@ -178,7 +178,7 @@ impl StorageEngine {
             .unwrap_or_default();
         for entry in &old {
             if !new.iter().any(|next| next.key == entry.key) {
-                write(build.output.tablet, Mutation::delete(&entry.key))?;
+                write(build.output.tablet, Mutation::delete_storage_key(&entry.key))?;
             }
         }
         for entry in &new {
