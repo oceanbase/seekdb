@@ -238,7 +238,7 @@ fn input<C: PlanCatalog>(
             slots: Vec::new(),
             origin: ColumnOrigin::default(),
         }),
-        LogicalOperator::FunctionScan { argument, ordinality, probes, alias, columns } => {
+        LogicalOperator::FunctionScan { argument, ordinality, probes, alias, columns, .. } => {
             let (ids, probes): (Vec<_>, Vec<_>) = probes.into_iter().unzip();
             let mut bindings = PhysicalExprBuilder::correlated(parents, previous).with_scalar_ids(ids);
             let arguments = match &argument {

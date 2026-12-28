@@ -110,6 +110,7 @@ pub enum LogicalOperator<'sql> {
         projection: Vec<TargetEntry<'sql>>,
     },
     FunctionScan {
+        cast: bool,
         alias: std::borrow::Cow<'sql, [u8]>,
         columns: Vec<Vec<u8>>,
         argument: Expr,

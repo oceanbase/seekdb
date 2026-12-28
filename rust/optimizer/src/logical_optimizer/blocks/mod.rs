@@ -21,10 +21,8 @@ use super::fields;
 mod inline;
 mod pull_up;
 mod prune;
-mod scalar_source;
 mod self_join;
 mod set_inputs;
-mod values_array;
 mod view;
 
 use query::{ColumnRef, Expr, Query, RelationRef};
@@ -33,7 +31,6 @@ use sql_types::Oid;
 use super::constant_value;
 pub use full::UnsupportedFullJoin;
 pub use inline::Inline;
-pub use values_array::fold as fold_values;
 pub use view::{inexpensive_filter, order_view_filters};
 
 /// Facts read from the same statement snapshot as binding.
@@ -50,12 +47,6 @@ pub trait Catalog: Copy {
     ) -> Result<bool, Self::Error>;
     fn required_attributes(self, table: Oid) -> Result<Vec<u64>, Self::Error>;
     fn estimated_rows(self, table: Oid) -> Result<Option<f32>, Self::Error>;
-}
-
-/// Fold only for execution and EXPLAIN. Stored definitions keep their sources.
-pub fn fold_sources(query: &mut Query<'_>) {
-    values_array::plan(query);
-    scalar_source::fold(query);
 }
 
 /// Removed scans still own authorized handles. EXPLAIN also needs the

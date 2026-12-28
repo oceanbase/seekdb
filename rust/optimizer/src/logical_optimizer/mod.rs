@@ -23,7 +23,10 @@ mod eliminate;
 mod empty;
 mod fields;
 mod scalar_projection;
+mod scalar_source;
 mod startup;
+mod values_array;
+pub use values_array::Parameters;
 pub use constant::{constant_integer, constant_value};
 mod conditions;
 pub use conditions::{contradiction, order_scan_filters};
@@ -67,8 +70,11 @@ impl Optimizer {
         &self,
         plan: &mut crate::LogicalPlan<'_>,
         catalog: &C,
-        purpose: crate::Purpose,
+        purpose: crate::Purpose<'_>,
     ) -> Result<(), C::Error> {
+        if let crate::Purpose::Read { parameters: Some(parameters) } = purpose {
+            plan.scan_cost = values_array::specialize(&mut plan.root, catalog, parameters)?;
+        }
         if matches!(purpose, crate::Purpose::WriteSource { guard: true }) {
             startup::extract(plan);
         }
@@ -76,6 +82,8 @@ impl Optimizer {
             plan.empty = empty::proven(&plan.root);
         }
         plan.root.walk(Traversal::TopDown, &mut |node| {
+            scalar_source::fold(node);
+            values_array::simplify(node);
             fields::project_inputs(node);
             // A parent restriction may fix a DISTINCT ON key in its child.
             derived::push_filters(node);

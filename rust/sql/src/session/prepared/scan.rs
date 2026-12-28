@@ -55,28 +55,23 @@ pub(in crate::session) fn plan(
         return Err(sql_error::invalid_row());
     };
     let usage = &metadata.usage;
-    let mut generic = values.is_empty() || mode == "force_generic_plan";
-    let mut analyzed = select::analyze_select(
+    let generic = values.is_empty() || mode == "force_generic_plan";
+    let analyzed = select::analyze_select(
         resolver,
         b"",
         source,
         select::SelectPurpose::Execute(types),
         || Ok(access),
     )?;
-    let mut sample = None;
-    if matches!(analyzed.query.subqueries.as_slice(), [q] if q.options.values_list) && !generic {
-        let q = &mut analyzed.query;
-        if let [query::RangeTableEntry::Table(t)] = q.relations.as_slice() {
-            let rows = resolver.estimated_rows(t.id)?.unwrap_or(1000.);
-            let cost = sequential_cost(f64::from(rows));
-            generic = mode == "auto" && usage.prefer_generic(cost);
-            if !generic && optimizer::logical_optimizer::blocks::fold_values(q, values).is_some() {
-                sample = Some(cost);
-            }
-        }
-    }
     let mut origins = explain.then(|| Box::new(Origins::new(&analyzed.query)));
     let generic_plan = std::cell::Cell::new(generic);
+    let prefer_generic = |cost| {
+        let use_generic = generic || mode == "auto" && usage.prefer_generic(cost);
+        if use_generic {
+            generic_plan.set(true);
+        }
+        use_generic
+    };
     let (plan, estimate) = select::plan_with_sample(
         resolver,
         analyzed,
@@ -85,59 +80,59 @@ pub(in crate::session) fn plan(
             .as_deref_mut()
             .map(|o| o as &mut dyn select::PlanOrigins<_, _>),
         |_| Ok(()),
-        Some(&|source, key, columns| {
-            let crate::rows::Source::Stored(source, ..) = source else {
-                return Ok(None);
-            };
-            let Some(relation) = source.sample_relation(resolver)? else {
-                return Ok(None);
-            };
-            if relation.has_row_security()
-                || relation.has_descendants()
-                || relation.is_partitioned()
-            {
-                return Ok(None);
-            }
-            let value = values
-                .get(key.parameter)
-                .ok_or_else(sql_error::invalid_row)?;
-            let rows = f64::from(resolver.estimated_rows(relation.oid())?.unwrap_or_default());
-            if !rows.is_finite() || rows <= 0.0 {
-                return Ok(None);
-            }
-            if generic || mode == "auto" && usage.prefer_generic(sequential_cost(rows)) {
-                generic_plan.set(true);
-                return Ok(None);
-            }
-            let covered = columns.iter().all(|id| {
-                relation
-                    .codec()
-                    .columns()
-                    .iter()
-                    .any(|column| column.id == *id)
-            });
-            let probe = if covered
-                && !value.is_null()
-                && settings.boolean(Key::EnableIndexscan)
-                && settings.boolean(Key::EnableIndexonlyscan)
-            {
-                sample_index(access, &relation, key.column, value)?
-            } else {
-                None
-            };
-            Ok(Some(Estimate { rows, probe }))
+        Some(select::PreparedScan {
+            parameters: optimizer::logical_optimizer::Parameters { values, prefer_generic: &prefer_generic },
+            equality: &|source, key, columns| {
+                let crate::rows::Source::Stored(source, ..) = source else {
+                    return Ok(None);
+                };
+                let Some(relation) = source.sample_relation(resolver)? else {
+                    return Ok(None);
+                };
+                if relation.has_row_security()
+                    || relation.has_descendants()
+                    || relation.is_partitioned()
+                {
+                    return Ok(None);
+                }
+                let value = values
+                    .get(key.parameter)
+                    .ok_or_else(sql_error::invalid_row)?;
+                let rows = f64::from(resolver.estimated_rows(relation.oid())?.unwrap_or_default());
+                if !rows.is_finite() || rows <= 0.0 {
+                    return Ok(None);
+                }
+                if prefer_generic(sequential_cost(rows)) {
+                    return Ok(None);
+                }
+                let covered = columns.iter().all(|id| {
+                    relation
+                        .codec()
+                        .columns()
+                        .iter()
+                        .any(|column| column.id == *id)
+                });
+                let probe = if covered
+                    && !value.is_null()
+                    && settings.boolean(Key::EnableIndexscan)
+                    && settings.boolean(Key::EnableIndexonlyscan)
+                {
+                    sample_index(access, &relation, key.column, value)?
+                } else {
+                    None
+                };
+                Ok(Some(Estimate { rows, probe }))
+            },
         }),
     )?;
-    generic = generic_plan.get();
-    sample = estimate.or(sample);
     metadata.validate_result(plan.columns())?;
     Ok((
         plan,
         origins,
         PlanChoice {
             usage: usage.clone(),
-            generic,
-            cost: sample,
+            generic: generic_plan.get(),
+            cost: estimate,
         },
     ))
 }

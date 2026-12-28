@@ -656,9 +656,6 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     }
     checks.enforce(&bound)?;
     if matches!(purpose, SelectPurpose::Execute(_) | SelectPurpose::Explain(_)) {
-        if !optimizer::logical_plan::single_scope(&bound) {
-            blocks::fold_sources(&mut bound);
-        }
         if let [source] = &mut bound.relations[..] {
             if let Some(derived) = inline::expand(resolver, settings, source) {
                 *source = derived;
@@ -834,13 +831,18 @@ type ScanSampler<'a, M> = dyn Fn(
     &M, &prepared::Equality, &std::collections::BTreeSet<u64>,
 ) -> error::Result<Option<prepared::Estimate>> + 'a;
 
+pub(crate) struct PreparedScan<'a, M> {
+    pub parameters: optimizer::logical_optimizer::Parameters<'a>,
+    pub equality: &'a ScanSampler<'a, M>,
+}
+
 pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
     analyzed: AnalyzedSelect<'sql, C>,
     scans: ScanParameters<'_>,
     mut origins_observer: Option<&mut dyn PlanOrigins<C::Table, C::Index>>,
     observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
-    sampler: Option<&ScanSampler<'_, C::Metadata>>,
+    prepared: Option<PreparedScan<'_, C::Metadata>>,
 ) -> error::Result<SampledQuery<C::Table, C::Index>> {
     let AnalyzedSelect {
         query: mut bound,
@@ -959,10 +961,12 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     let (rules, purpose) = if has_write_target {
         (&*WRITE_OPTIMIZER, optimizer::Purpose::WriteSource { guard: guard_write })
     } else {
-        (&*OPTIMIZER, optimizer::Purpose::Read)
+        (&*OPTIMIZER, optimizer::Purpose::Read {
+            parameters: prepared.as_ref().map(|request| request.parameters),
+        })
     };
     // A retained definition must never consume a main-query sample.
-    storage.sampler = sampler;
+    storage.sampler = prepared.map(|request| request.equality);
     let plan = optimizer::logical_plan::build(bound)?;
     let plan = optimizer::optimize(plan, &storage, rules, purpose)?;
     let scan_cost = plan.scan_cost();

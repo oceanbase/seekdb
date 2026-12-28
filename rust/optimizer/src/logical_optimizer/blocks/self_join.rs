@@ -1094,7 +1094,7 @@ fn membership<'s, C: Catalog>(
     {
         return Ok(());
     }
-    let Some(test) = super::values_array::points(restriction, op, left) else {
+    let Some(test) = crate::logical_optimizer::values_array::points(restriction, op, left) else {
         return Ok(());
     };
     q.filter[pos] = test;

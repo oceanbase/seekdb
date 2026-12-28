@@ -30,8 +30,8 @@ pub use physical_planner::{scan::access, Statistics};
 /// The consumer determines which statement-level transformations are legal.
 /// Initialization plans inherit neither a write guard nor a statement gate.
 #[derive(Clone, Copy)]
-pub enum Purpose {
-    Read,
+pub enum Purpose<'a> {
+    Read { parameters: Option<logical_optimizer::Parameters<'a>> },
     WriteSource { guard: bool },
     Init,
 }
@@ -41,7 +41,7 @@ pub fn optimize<'sql, C: Statistics>(
     mut plan: LogicalPlan<'sql>,
     catalog: &C,
     optimizer: &Optimizer,
-    purpose: Purpose,
+    purpose: Purpose<'_>,
 ) -> Result<LogicalPlan<'sql>, C::Error> {
     optimizer.rewrite(&mut plan, catalog, purpose)?;
     plan.root.walk(logical_optimizer::Traversal::BottomUp, &mut |node| {
@@ -49,6 +49,6 @@ pub fn optimize<'sql, C: Statistics>(
         physical_planner::join::reorder(catalog, node)?;
         physical_planner::join::select(catalog, node)
     })?;
-    plan.scan_cost = physical_planner::scan::select(catalog, &mut plan.root)?;
+    plan.scan_cost = physical_planner::scan::select(catalog, &mut plan.root)?.or(plan.scan_cost);
     Ok(plan)
 }

@@ -182,8 +182,8 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
                 alias: alias.unwrap_or(name).into_owned(),
             });
         }
-        RangeTableEntry::Generator { argument, ordinality, alias, columns, function_source: true, .. } =>
-            return Ok(LogicalOperator::FunctionScan { argument, ordinality, alias, columns, probes: Vec::new() }),
+        RangeTableEntry::Generator { argument, ordinality, alias, columns, cast, function_source: true, .. } =>
+            return Ok(LogicalOperator::FunctionScan { argument, ordinality, alias, columns, cast, probes: Vec::new() }),
         RangeTableEntry::Table(table) => table,
         RangeTableEntry::Derived { query, snapshot: None, hybrid_search: false, lateral, alias, column_aliases, .. } => {
             return Ok(LogicalOperator::Inline {
