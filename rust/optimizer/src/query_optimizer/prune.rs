@@ -534,35 +534,56 @@ fn impossible_bounds(q: &Query<'_>) -> bool {
         && crate::logical_optimizer::incompatible(q.filter.iter().chain(tests))
 }
 
-pub(crate) fn empty_filter(q: &Query<'_>) -> bool {
+pub(super) fn empty_filter<C: Catalog>(catalog: C, q: &Query<'_>) -> Result<bool, C::Error> {
+    if !rejects_source(q, true) {
+        return Ok(false);
+    }
+    // Inferred bounds would skip every input, including siblings of a
+    // rejected derived table. Keep explicit gates such as ON NULL even
+    // when we cannot elide a scan based on its integer ranges.
+    for entry in &q.relations {
+        if !can_discard(catalog, entry)? {
+            return Ok(rejects_source(q, false));
+        }
+    }
+    Ok(true)
+}
+
+fn rejects_source(q: &Query<'_>, infer_bounds: bool) -> bool {
+    fn contradiction(tests: &[Predicate], infer_bounds: bool) -> bool {
+        (infer_bounds || tests.iter().all(|p| matches!(p, Predicate::Truth(_))))
+            && crate::physical_planner::contradiction(tests)
+    }
+
     let bounded = matches!(q.relations.as_slice(),[RangeTableEntry::Derived {
         query:child, lateral:false, snapshot:None, hybrid_search:false, ..
     }] if child.limit.is_some() && child.common_tables.is_empty());
     // A restriction on the preserved input can empty the join. A
     // contradiction on the nullable side only produces null extensions.
-    fn rejects(q: &Query<'_>, id: SourceId) -> bool {
+    fn rejects(q: &Query<'_>, id: SourceId, infer_bounds: bool) -> bool {
         if let Some(Source::Table(i)) = q.sources.get(id) {
             return matches!(q.relations.get(i.0), Some(RangeTableEntry::Derived {
                 query: child, lateral: false, snapshot: None, hybrid_search: false, ..
-            }) if child.relations.iter().all(plain_table) && empty_filter(child));
+            }) if child.relations.iter().all(plain_table) && rejects_source(child, infer_bounds));
         }
         let Some(Source::Join { kind, left, right, conditions, .. }) = q.sources.get(id) else {
             return false;
         };
         match kind {
-            JoinKind::Inner => crate::physical_planner::contradiction(conditions) || rejects(q, *left) || rejects(q, *right),
-            JoinKind::Left => rejects(q, *left),
-            JoinKind::Right => rejects(q, *right),
-            JoinKind::Full => rejects(q, *left) && rejects(q, *right),
+            JoinKind::Inner => contradiction(conditions, infer_bounds)
+                || rejects(q, *left, infer_bounds) || rejects(q, *right, infer_bounds),
+            JoinKind::Left => rejects(q, *left, infer_bounds),
+            JoinKind::Right => rejects(q, *right, infer_bounds),
+            JoinKind::Full => rejects(q, *left, infer_bounds) && rejects(q, *right, infer_bounds),
             _ => false,
         }
     }
     let join = q.relations.len() >= 2;
     let filter = bounded || join && q.filter.iter().any(|p| matches!(p, Predicate::Truth(_)))
         || q.filter.len() >= 2 && !q.relations.is_empty() && q.relations.iter().all(plain_table);
-    (filter && crate::physical_planner::contradiction(&q.filter)
-        || join && q.sources.roots.iter().any(|id| rejects(q, *id))
-        || impossible_bounds(q))
+    (filter && contradiction(&q.filter, infer_bounds)
+        || join && q.sources.roots.iter().any(|id| rejects(q, *id, infer_bounds))
+        || infer_bounds && impossible_bounds(q))
         && q.grouping.is_none()
         && q.having.is_empty()
         && !q.locks_rows()

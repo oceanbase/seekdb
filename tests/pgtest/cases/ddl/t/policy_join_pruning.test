@@ -8,6 +8,14 @@ CREATE POLICY guard ON r FOR SELECT USING (1/(id-1)>0);
 ALTER TABLE r ENABLE ROW LEVEL SECURITY;
 GRANT SELECT ON l,r TO join_reader;
 SET ROLE join_reader;
+-- Contradictory integer bounds must not skip the scan's policy.
+--error 22012
+SELECT id FROM r WHERE id > 1 AND id < 2;
+--error 22012
+SELECT id FROM r WHERE id=1 AND id=2;
+-- The outer gate can also infer emptiness from a derived input.
+--error 22012
+SELECT l.id FROM l JOIN (SELECT id FROM r WHERE id > 1 AND id < 2) d ON l.id=d.id;
 -- The right input still evaluates its policy even if copies cannot affect the result.
 --error 22012
 SELECT DISTINCT l.id FROM l LEFT JOIN r ON l.id=r.id;
