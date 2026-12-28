@@ -15,7 +15,7 @@
 //! Bind worker-local DISTINCT and aggregate paths over a shared snapshot.
 mod collections;
 use super::PlanCatalog;
-pub(super) use collections::rewrite as collections;
+pub(super) use collections::{rewrite as collections,take as collection_plan};
 use optimizer::physical_planner::scan::choose::parallel::Gather;
 use physical_plan::{AggregateExpr, GroupingSet, Operator as Node};
 

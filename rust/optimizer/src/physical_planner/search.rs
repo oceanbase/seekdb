@@ -160,6 +160,9 @@ impl<C: Statistics> Search<'_, C> {
         if matches!(node, Aggregate { .. }) {
             let mut strategy = super::aggregate::select(self.catalog, node, order)?;
             strategy.partition=self.grouping.take();
+            if !demand.correlated&&!self.catalog.forced_parallel(){
+                strategy.parallel=super::aggregate::collections::select(self.catalog,node)?;
+            }
             if result==ResultId(0)&&!self.catalog.forced_parallel()&&self.catalog.partition_aggregation_enabled(){
                 strategy.scalar=super::aggregate::partition::scalar(self.catalog,node)?.map(Box::new);
             }

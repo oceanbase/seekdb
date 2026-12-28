@@ -47,6 +47,8 @@ pub trait AccessCatalog {
         source: &ScanBinding<'_>,
     ) -> Result<ScanMetadata<'_>, Self::AccessError>;
     fn parallel_safe(&self, oid: Oid) -> Result<bool, Self::AccessError>;
+    fn parallel_aggregate_access(&self,source:&ScanBinding<'_>,column:u64,scan:&mut super::ParallelScan)
+        ->Result<Option<Oid>,Self::AccessError>;
     fn parallel_access(
         &self,
         source: &ScanBinding<'_>,

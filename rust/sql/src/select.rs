@@ -1146,6 +1146,11 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
     fn parallel_safe(&self, oid: sql_types::Oid) -> error::Result<bool> {
         Ok(self.resolver.routine_parallel_safe(oid)?)
     }
+    fn parallel_aggregate_access(&self,source:&optimizer::ScanBinding<'_>,column:u64,scan:&mut plan_builder::ParallelScan)
+        ->error::Result<Option<sql_types::Oid>>{
+        let slot=self.tables.get(source)?.slots.iter().position(|id|*id==column).ok_or_else(sql_error::invalid_row)?;
+        Ok(self.catalog.parallel_aggregate_index(self.ready(source)?,slot,scan)?.map(Into::into))
+    }
     fn parallel_access(&self, source:&optimizer::ScanBinding<'_>, index:bool, first:bool, branches:usize) -> error::Result<Option<plan_builder::ParallelScan>> {
         self.catalog.parallel_scan(self.ready(source)?, index, first, branches)
     }
@@ -1793,17 +1798,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         -> error::Result<Option<plan_builder::OrderedIndex<Self::Index>>> {
         self.catalog.distinct_index(table, keys, required)
     }
-
-    fn parallel_aggregate_index(&self, table: &Self::Table, slot: usize, scan: &mut plan_builder::ParallelScan)
-        -> error::Result<Option<Self::Index>> {
-        self.catalog.parallel_aggregate_index(table, slot, scan)
-    }
-
-    fn parallel_scan(&self, table: &Self::Table, index: bool, first: bool, branches: usize)
-        -> error::Result<Option<plan_builder::ParallelScan>> {
-        self.catalog.parallel_scan(table, index, first, branches)
-    }
-
 
     fn incremental_sort_enabled(&self) -> bool { self.catalog.incremental_sort_enabled() }
     fn eager_aggregate_enabled(&self) -> bool { self.catalog.eager_aggregate_enabled() }

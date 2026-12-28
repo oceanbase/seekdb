@@ -158,23 +158,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
         _aliases: &[std::borrow::Cow<'_, [u8]>],
     ) {
     }
-    fn parallel_aggregate_index(
-        &self,
-        _table: &Self::Table,
-        _slot: usize,
-        _scan: &mut ParallelScan,
-    ) -> Result<Option<Self::Index>, Self::Error> {
-        Ok(None)
-    }
-    fn parallel_scan(
-        &self,
-        _table: &Self::Table,
-        _index: bool,
-        _first: bool,
-        _branches: usize,
-    ) -> Result<Option<ParallelScan>, Self::Error> {
-        Ok(None)
-    }
     fn scan_slot(&self, _: &RelationRef<'_>, _: u64) -> Option<usize> {
         None
     }

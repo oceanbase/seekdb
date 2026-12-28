@@ -1633,6 +1633,7 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
         &mut self,
         mut node: LogicalOperator<'sql>,
     ) -> Result<PlannedQuery<'sql, C::Table, C::Index>, C::Error> {
+        let mut collection=parallel::collection_plan(&mut node);
         let scalar=match &mut node{
             LogicalOperator::Aggregate{strategy:Some(plan),..}=>plan.scalar.take(),
             _=>None,
@@ -1647,7 +1648,7 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
             if let Some(path)=scalar{
                 partition::bind(*path,&mut result.0.plan.root,self.catalog)?;
             }
-            parallel::collections(&mut result.0.plan.root, self.catalog)?;
+            parallel::collections(&mut result.0.plan.root, self.catalog,&mut collection)?;
         }
         self.catalog.observe_root(replaced_aggregate);
         Ok(result)
