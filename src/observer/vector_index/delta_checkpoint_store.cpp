@@ -215,6 +215,7 @@ bool DeltaCheckpointStore::has_candidate(ObPluginVectorIndexAdaptor &adapter, SC
 int DeltaCheckpointStore::load(ObPluginVectorIndexAdaptor &adapter, SCN read_scn, const DeltaCheckpointKey &key,
                                int64_t before_generation, ObIAllocator &allocator, ObString &blob, int64_t &generation)
 {
+  const int64_t start = ObTimeUtility::current_time();
   int ret = OB_SUCCESS;
   blob.reset();
   generation = 0;
@@ -239,6 +240,8 @@ int DeltaCheckpointStore::load(ObPluginVectorIndexAdaptor &adapter, SCN read_scn
     } else if (bytes != blob.length() || checkpoint_checksum(key, generation, blob) != candidate.checksum_) {
       ret = OB_INVALID_DATA;
     }
+    const int64_t load_us = ObTimeUtility::current_time() - start;
+    LOG_INFO("HNSW delta checkpoint load", K(ret), K(key.index_id_), K(generation), K(bytes), K(load_us));
   }
   return ret;
 }
