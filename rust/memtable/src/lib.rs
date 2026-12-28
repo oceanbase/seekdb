@@ -149,6 +149,12 @@ impl<C> MemTable<C> {
 // A bounded reservoir replaces physical row numbers for estimates. Entries
 // are hints only. A dead key is ignored and no version is kept alive.
 const SAMPLE_SIZE: usize = 1024;
+
+fn sample_position(n: usize) -> usize {
+    let bits = BuildHasherDefault::<DefaultHasher>::default().hash_one(n);
+    ((bits as u128 * n as u128) >> 64) as usize
+}
+
 impl<C: Clone> MemTable<C> {
     pub fn get(&self, key: &[u8]) -> Option<C> {
         self.rows.get_cloned(key)
@@ -162,9 +168,22 @@ impl<C: Clone> MemTable<C> {
             .map(|(key, c)| (key.0, c))
     }
     pub fn sampled(&self) -> impl Iterator<Item = Entry<C>> + '_ {
-        self.sample_keys()
-            .into_iter()
-            .filter_map(|key| self.get(&key).map(|c| (key, c)))
+        // Callers may stop after a short prefix. Draw without replacement
+        // so the first inserted keys do not dominate small budgets.
+        let mut keys = self.sample_keys();
+        std::iter::from_fn(move || {
+            while !keys.is_empty() {
+                let key = keys.swap_remove(sample_position(keys.len()));
+                // A reader may still own a removed key after reinsertion.
+                let entry = self.rows.read(key.as_ref(), |stored, value| {
+                    Arc::ptr_eq(&key, &stored.0).then(|| value.clone())
+                });
+                if let Some(Some(value)) = entry {
+                    return Some((key, value));
+                }
+            }
+            None
+        })
     }
     pub fn sample_keys(&self) -> Vec<Arc<[u8]>> {
         self.sample
@@ -179,8 +198,7 @@ impl<C: Clone> MemTable<C> {
         let pos = if n <= SAMPLE_SIZE {
             n - 1
         } else {
-            let bits = BuildHasherDefault::<DefaultHasher>::default().hash_one(n);
-            ((bits as u128 * n as u128) >> 64) as usize
+            sample_position(n)
         };
         if pos < SAMPLE_SIZE {
             let mut sample = self.sample.lock().unwrap();

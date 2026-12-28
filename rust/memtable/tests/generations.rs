@@ -390,3 +390,19 @@ fn cursor_survives_growth_between_pages_without_revisiting_keys() {
     }
     assert_eq!((evens, last), (2048, 4094));
 }
+
+#[test]
+fn a_retained_key_cannot_count_a_reinserted_row_twice() {
+    let table = Tablet::<u32>::default();
+    let rows = table.active();
+    for key in 0..32u8 {
+        assert!(rows.reserve(&[key], true).1);
+    }
+    let retained = rows.remove(&[0]);
+    assert!(rows.reserve_prepared(std::sync::Arc::from([0]), 99).1);
+    let hits: Vec<_> = rows.sampled()
+        .filter(|(key, _)| key == &retained.0)
+        .map(|(_, value)| value)
+        .collect();
+    assert_eq!(hits, [99]);
+}
