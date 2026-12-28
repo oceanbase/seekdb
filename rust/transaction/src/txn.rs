@@ -68,7 +68,7 @@ use crate::{
     checkpoint::{Checkpoint, CheckpointRecords, CommittedTablet, FrozenCheckpoint, FrozenTablet, TabletPublication},
     log::{self, Event},
     mvcc::{
-        Dml, FrozenTabletRow, Mutation, OwnedScanRow, PointChange, PointReads,
+        Dml, FrozenTabletRow, Mutation, OwnedScanRow, PointChange,
         ReservationPlan, Rows, ScanChange, ScanPage, ScanPageRow, ScanRange, TabletId,
         TabletRowsExport, VisibleVersion,
     },
@@ -856,8 +856,6 @@ pub struct PhysicalReadLease {
     tablet: TabletId,
     coverage: Option<crate::TabletPublication>,
     projection: Vec<u32>,
-    points: Option<Arc<PointReads>>,
-    point_batches: AtomicUsize,
     live_at_snapshot: OnceLock<bool>,
 }
 
@@ -964,14 +962,6 @@ impl PhysicalReadLease {
             }
             return Ok(Some((0..keys.len()).map(|_| None).collect()));
         }
-        // Only standalone committed views share an index. Transactional
-        // reads still validate own writes and record serializable conflicts.
-        if let Some(index) = self.points.as_ref().and_then(|points| points.index()) {
-            if !self.is_live()? { return Ok(None); }
-            if let Some(batch) = index.read(view, keys, self.coverage, &self.projection)? {
-                return Ok(Some(batch));
-            }
-        }
         let reader = &self.snapshot.handles.reader;
         let state = reader.state.read().unwrap();
         reader.validate_snapshot(&state, &self.snapshot)?;
@@ -980,11 +970,6 @@ impl PhysicalReadLease {
         }
         if let Some(serial) = self.snapshot.serial() {
             serial.points(self.tablet, keys);
-        }
-        if let Some(points) = &self.points {
-            if view.version <= state.latest_version {
-                points.observe(&state.rows, self.tablet, &self.point_batches, keys);
-            }
         }
         state.rows.point_changes(self.tablet, view, keys, self.coverage, &self.projection).map(Some)
     }
@@ -3046,7 +3031,6 @@ pub struct Engine {
     append_lifetime: Arc<RwLock<()>>,
     redo_buffer_budget: AtomicUsize,
     buffered_redo_bytes: Arc<AtomicUsize>,
-    point_index_bytes: Arc<AtomicUsize>,
     pressure: ResidentPressure,
     reserve_ids: Mutex<()>,
     checkpoint_generation: AtomicU64,
@@ -3083,11 +3067,9 @@ struct DurableCommit {
     redo: Vec<DurableApply>,
 }
 
-/// Byte estimates from the existing transaction accounts. The row estimate
-/// excludes the point index so callers can report it separately.
+/// Retained MVCC rows and buffered transaction redo, in bytes.
 pub struct MemoryUsage {
     pub row_bytes: usize,
-    pub point_index_bytes: usize,
     pub buffered_redo_bytes: usize,
 }
 
@@ -3100,7 +3082,6 @@ impl Engine {
     pub fn memory_usage(&self) -> MemoryUsage {
         MemoryUsage {
             row_bytes: self.pressure.bytes.load(Ordering::Relaxed),
-            point_index_bytes: self.point_index_bytes.load(Ordering::Relaxed),
             buffered_redo_bytes: self.buffered_redo_bytes.load(Ordering::Relaxed),
         }
     }
@@ -3677,12 +3658,8 @@ impl Engine {
         let (deferred, receiver) = mpsc::sync_channel(1024);
         let (spills, spill_rx) = mpsc::sync_channel(128);
         let deadlines = Arc::new(DeadlineQueue::default());
-        let (resident_bytes, point_index_bytes) = {
-            let state = reader.state.read().unwrap();
-            (state.rows.retained_bytes.clone(), state.rows.point_index_bytes.clone())
-        };
+        let resident_bytes = reader.state.read().unwrap().rows.retained_bytes.clone();
         let engine = Self {
-            point_index_bytes,
             pressure: ResidentPressure {
                 bytes: resident_bytes,
                 threshold: Arc::new(AtomicUsize::new(usize::MAX)),

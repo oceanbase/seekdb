@@ -491,7 +491,7 @@ fn random_values(count: usize) -> Vec<[u8; 128]> {
 }
 
 #[test]
-fn memory_usage_tracks_transactions_shared_reads_and_flush() {
+fn memory_usage_stays_stable_during_repeated_point_reads_and_tracks_flush() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
     let id = create(&db);
@@ -526,15 +526,12 @@ fn memory_usage_tracks_transactions_shared_reads_and_flush() {
         for i in (0..values.len()).cycle().take(4096) {
             get(&first, i);
         }
-        let indexed = db.memory_usage();
-        assert!(indexed.point_index_bytes > committed.point_index_bytes);
-        assert_eq!(indexed.row_bytes, committed.row_bytes);
-        assert_eq!(indexed.row_bytes + indexed.point_index_bytes, test_support::resident_bytes(&db));
+        assert_eq!(db.memory_usage().row_bytes, committed.row_bytes);
+        assert_eq!(test_support::resident_bytes(&db), committed.row_bytes);
         drop(first);
         get(&second, 0);
-        assert_eq!(db.memory_usage().point_index_bytes, indexed.point_index_bytes);
     }
-    assert_eq!(db.memory_usage().point_index_bytes, committed.point_index_bytes);
+    assert_eq!(test_support::resident_bytes(&db), committed.row_bytes);
 
     flush(&db, id);
     let reader = db.read(id, &snapshot, None).unwrap();

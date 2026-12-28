@@ -179,7 +179,6 @@ pub fn transaction_failure(error: &error::Error) -> Option<error::transaction::F
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryUsage {
     pub row_bytes: usize,
-    pub point_index_bytes: usize,
     pub buffered_redo_bytes: usize,
     pub sstable_index_bytes: usize,
     /// Unavailable if a cache shard could not be sampled without waiting.
@@ -207,7 +206,6 @@ impl StorageEngine {
         let cache = self.tablets.cache_usage();
         MemoryUsage {
             row_bytes: tx.row_bytes,
-            point_index_bytes: tx.point_index_bytes,
             buffered_redo_bytes: tx.buffered_redo_bytes,
             sstable_index_bytes: cache.index_bytes,
             span_cache_bytes: cache.span_bytes,
