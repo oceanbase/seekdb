@@ -501,8 +501,10 @@ pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>)
     if key_product(spec, node).is_some() {
         return Some(Access::KeyProduct);
     }
-    if let Some(key) = nested_key(spec, node) {
-        return Some(key);
+    if let LogicalOperator::Join { strategy: Some(plan), .. } = node {
+        if let Some((column, value)) = plan.probe.nested_key {
+            return Some(Access::NestedKey { column, value });
+        }
     }
     if filtered_key(spec, node) {
         return Some(Access::Lookup);
@@ -796,89 +798,6 @@ fn filtered_key(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> bool {
             .any(|p| p.any_child(|e| matches!(e, Expr::Case(_) | Expr::Coalesce { .. })))
         && spec.filter.iter().all(|p| !p.any_child(|e| !safe(e, key)))
         && spec.projection.iter().all(|p| safe(&p.expression, key))
-}
-
-// A LEFT (B LEFT C) ON B.k = constant may restrict the preserved
-// input B, but must retain every matching C and the lower ON predicate.
-fn nested_key(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Option<Access> {
-    let LogicalOperator::Join {
-        left,
-        right,
-        kind: JoinKind::Left,
-        conditions,
-        on_probes,
-        lock: None, ..
-    } = node
-    else {
-        return None;
-    };
-    let LogicalOperator::Join {
-        left: b,
-        right: c,
-        kind: JoinKind::Left,
-        conditions: child,
-        on_probes: probes,
-        lock: None, ..
-    } = &**right
-    else {
-        return None;
-    };
-    let (
-        LogicalOperator::Scan { lock: None, .. },
-        LogicalOperator::Scan {
-            lock: None,
-            relation,
-            ..
-        },
-        LogicalOperator::Scan { lock: None, .. },
-        [test],
-    ) = (&**left, &**b, &**c, conditions.as_slice())
-    else {
-        return None;
-    };
-    if !on_probes.is_empty()
-        || !probes.is_empty()
-        || !test.is_immutable()
-        || !child.iter().all(Predicate::is_immutable)
-        || !spec.filter.is_empty()
-        || !spec.order.is_empty()
-        || !spec.group_keys.is_empty()
-        || !spec.group_sets.is_empty()
-        || !spec.having.is_empty()
-        || spec.lock.is_some()
-    {
-        return None;
-    }
-    let mut proof = Proof::default();
-    proof.constant(test, relation.0)?;
-    let column = proof.keys[&relation.0];
-    // Only use a covering path if all consumers can be supplied from
-    // the key. Reject opaque references such as whole-row arguments.
-    fn covered(e: &Expr, side: usize, id: u64) -> bool {
-        match e {
-            Expr::Column(ColumnRef::Column(v)) => {
-                v.relation.0 != side || v.catalog_id().is_some_and(|c| c.0 == id)
-            }
-            Expr::Column(_) | Expr::OuterColumn { .. } | Expr::Subquery { .. } => false,
-            _ => !e.any_child(|c| !covered(c, side, id)),
-        }
-    }
-    if !spec
-        .projection
-        .iter()
-        .all(|p| covered(&p.expression, relation.0, column))
-        || !child.iter().all(|p| {
-            let mut ok = true;
-            p.for_each_child(|e| ok &= covered(e, relation.0, column));
-            ok
-        })
-    {
-        return None;
-    }
-    Some(Access::NestedKey {
-        column,
-        value: proof.seed?.1,
-    })
 }
 
 pub(super) fn restrict_nested<C: PlanCatalog>(

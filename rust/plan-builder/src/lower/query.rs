@@ -394,7 +394,7 @@ fn join_tree<C: PlanCatalog>(
     if matches!(node, LogicalOperator::OneRow) {
         return Ok((Operator::OneRow, Vec::new(), Vec::new()));
     }
-    if parents.is_empty() && catalog.join_methods().hash && reduce::unused_extension(&node, filters) {
+    if matches!(&node,LogicalOperator::Join{strategy:Some(JoinPlan{method:JoinStrategy::AntiExtension,..}),..}) {
         let LogicalOperator::Join { left, right, conditions, .. } = node else { unreachable!() };
         let LogicalOperator::Join { left: build, right: unused, .. } = *right else { unreachable!() };
         let left = input(*left, &[], &[], parents, catalog, parameters)?;
@@ -665,10 +665,10 @@ fn join_tree<C: PlanCatalog>(
         // once per enclosing row, even when the local left side is empty.
         let preserved_inline = preserve_right(kind)
             && matches!(right, LogicalOperator::Inline { lateral: true, .. });
-        let external = !preserved_inline && base > 0 && lateral_join::reads_prefix(&right, base);
+        let external = !preserved_inline && base > 0 && optimizer::physical_planner::join::reads_prefix(&right, base);
         let mut lateral = !preserved_inline && matches!(first, LogicalOperator::Inline { lateral: true, .. })
             || matches!(&right, LogicalOperator::FunctionScan { probes, .. } if !probes.is_empty())
-            || matches!(&right,LogicalOperator::Join{..}) && lateral_join::reads_prefix(&right,slots.len());
+            || matches!(&right,LogicalOperator::Join{..}) && optimizer::physical_planner::join::reads_prefix(&right,slots.len());
         if left_nulls.is_some()
             && (lateral
                 || matches!(&right, LogicalOperator::FunctionScan { argument, .. } if argument.depends_on_row()))
@@ -727,10 +727,7 @@ fn join_tree<C: PlanCatalog>(
         let mut inner = if matches!(right, LogicalOperator::Join { .. }) {
             let mut columns = Vec::new();
             let impossible = reduce::impossible_branch(&right);
-            let mut right_filters = if kind == query::JoinKind::Left && parents.is_empty()
-                && on_probes.is_empty() && (catalog.join_methods().hash && reduce::unused_extension(&right, &conditions)
-                    || !lateral && !matches!(access_path, Some(point_join::Access::NestedKey {..}))
-                        && reduce::preserved_restriction(&right, &conditions, relation.0)) {
+            let mut right_filters = if policy.push_right {
                 std::mem::take(&mut conditions)
             } else { Vec::new() };
             let (root, child_slots, child_origins) = join_tree(

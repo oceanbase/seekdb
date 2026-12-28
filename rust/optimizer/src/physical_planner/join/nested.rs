@@ -23,6 +23,8 @@ use query::{Expr, JoinKind, Predicate};
 pub struct Probe {
     pub unmatched: Option<u64>,
     pub repeated: bool,
+    pub push_right: bool,
+    pub nested_key: Option<(u64, i64)>,
     pub restricted_driver: bool,
     pub first_rows: Option<f32>,
     pub driver_floor: Option<f32>,
@@ -318,11 +320,18 @@ pub(crate) fn chain<C: Statistics>(
         } else {
             Rescan::Scan
         };
+        let push_right = kind == JoinKind::Left
+            && independent
+            && simple
+            && demand.nested_key.is_none()
+            && super::restriction::push_filters(right, conditions, width, methods.hash);
         result.push(Candidate {
             base,
             split: width,
             probe: Probe {
                 unmatched: None,
+                push_right,
+                nested_key: demand.nested_key,
                 repeated,
                 restricted_driver,
                 first_rows,

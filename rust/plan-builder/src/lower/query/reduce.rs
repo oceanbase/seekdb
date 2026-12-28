@@ -65,36 +65,6 @@ pub(super) fn install_scan<C: PlanCatalog>(
     Ok(true)
 }
 
-/// In A LEFT JOIN (B LEFT JOIN C), a strict A=B match cannot
-/// survive a post-join test for B.key IS NULL. C can neither suppress
-/// B nor change whether it matches A. Its multiplicity is immaterial,
-/// and all additional null tests on B or C hold on unmatched rows.
-pub(super) fn unused_extension(node: &LogicalOperator<'_>, filters: &[Predicate]) -> bool {
-    use LogicalOperator::{Join, Scan};
-    let Join { left, right, kind: JoinKind::Left, conditions, on_probes, lock: None, .. } = node
-        else { return false };
-    let Join { left:b, right:c, kind:JoinKind::Left, conditions:extra, on_probes:more, lock:None, .. } = &**right
-        else { return false };
-    let (Scan { relation: a, lock: None, .. }, Scan { relation: b, lock: None, .. },
-         Scan { relation: c, lock: None, .. }, [on], [extension]) =
-        (&**left, &**b, &**c, conditions.as_slice(), extra.as_slice()) else { return false };
-    if !on_probes.is_empty() || !more.is_empty() || b.0 != a.0+1 || c.0 != b.0+1
-        || !extension.is_immutable() || !access::join_equality(extension,*c)
-            .is_some_and(|(v,_)| v.relation == *b && v.column_type.sql_type.is_signed_integer()) {
-        return false;
-    }
-    let Some((probe, key)) = access::hash_equality(on, *b) else { return false };
-    if probe.relation != *a || !probe.column_type.sql_type.is_signed_integer() { return false; }
-    let mut rejects_match = false;
-    for p in filters {
-        let Predicate::NullTest { row_width: None, operand: Expr::Column(query::ColumnRef::Column(v)), negated:false } = p
-            else { return false };
-        if v.relation != *b && v.relation != *c { return false; }
-        rejects_match |= v.relation == *b && v.catalog_id().is_some_and(|id| id.0 == key);
-    }
-    rejects_match
-}
-
 pub(super) fn null_extend(left: usize, right: usize) -> physical_plan::Projection {
     use physical_plan::{Projection, ProjectionItem};
     let items = (0..left).map(|i| ProjectionItem::Forward(physical_expr::InputSlot(i)))
@@ -400,36 +370,4 @@ pub(super) fn impossible_branch(node: &LogicalOperator<'_>) -> bool {
         }
     }
     empty(node) == Some(true)
-}
-
-/// The driver of a left-join subtree survives every match. A restriction
-/// referencing that driver alone may therefore run before any extension.
-pub(super) fn preserved_restriction(
-    mut node: &LogicalOperator<'_>,
-    on: &[Predicate],
-    relation: usize,
-) -> bool {
-    if on.is_empty()
-        || !on.iter().all(|p| {
-            super::product::local_filter(p) == Some(relation)
-                && access::prefix_filter(p, relation + 1)
-        })
-    {
-        return false;
-    }
-    while let LogicalOperator::Join {
-        left,
-        kind: JoinKind::Left,
-        conditions,
-        on_probes,
-        lock: None,
-        ..
-    } = node
-    {
-        if !on_probes.is_empty() || !conditions.iter().all(Predicate::is_immutable) {
-            return false;
-        }
-        node = left;
-    }
-    matches!(node, LogicalOperator::Scan{relation:i,lock:None,..} if i.0==relation)
 }

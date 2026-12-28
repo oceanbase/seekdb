@@ -175,6 +175,10 @@ impl<C: Statistics> Search<'_, C> {
         if let Some(probe)=&mut candidate{
             probe.probe.unmatched=join::preserve::unmatched(self.catalog,node,demand,*probe)?;
         }
+        if !demand.prefix && !demand.correlated && self.catalog.join_methods().hash
+            && join::restriction::unused_extension(node,demand.filters) {
+            selected=Some(Alternatives::rule(Step::join(JoinStrategy::AntiExtension)));
+        }
         if matches!(node, Join { .. }) && selected.is_none(){
             let hash=if demand.ranges.is_empty(){join::hash::select(self.catalog,node,demand)?}else{None};
             let candidate=candidate.ok_or(Unsupported)?;
@@ -223,12 +227,23 @@ impl<C: Statistics> Search<'_, C> {
         } else if let Project{input,join_scope:crate::JoinScope::Ordered(ranges),..}=node {
             inputs.push(self.enumerate(input,child,Demand{ranges,..demand})?);
         } else if matches!(node,Join{..}) {
-            let Join{left,kind,..}=node else {unreachable!()};
+            let Join{left,kind,conditions,..}=node else {unreachable!()};
+            let pushed=if candidate.is_some_and(|choice|choice.probe.push_right) {
+                conditions.clone()
+            } else {Vec::new()};
             let nullable=demand.nullable || matches!(kind,query::JoinKind::Full|query::JoinKind::Right);
             let prefix=matches!(left.as_ref(),Join{..});
             let mut ordinal=0;
             node.visit_scoped_inputs(&mut |input,depth|{
-                let next=if ordinal==0&&prefix{Demand{prefix:true,nullable,chain:&chain[..chain.len()-1],..demand}}else{Demand{correlated:demand.correlated||depth>0,..Default::default()}};
+                let next = if ordinal == 0 && prefix {
+                    Demand { prefix: true, nullable, chain: &chain[..chain.len()-1], ..demand }
+                } else {
+                    Demand {
+                        correlated: demand.correlated || depth > 0,
+                        filters: if ordinal == 1 { &pushed } else { &[] },
+                        ..Default::default()
+                    }
+                };
                 ordinal+=1;
                 inputs.push(self.enumerate(input,None,next)?);
                 Ok::<_, C::Error>(())
@@ -288,6 +303,9 @@ impl<C: Statistics> Search<'_, C> {
                     if matches!(input.as_ref(), Scan { .. } | Filter { .. } | Join { .. }) =>
                 {
                     Demand {
+                        nested_key: if demand.order.is_empty() {
+                            join::restriction::nested_key(node)
+                        } else { None },
                         correlated:demand.correlated,
                         root_projection:result==ResultId(0)&&matches!(node,Project{..}),
                         grouped:matches!(node,Aggregate{keys,..} if !keys.is_empty()),

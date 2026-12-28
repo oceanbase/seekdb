@@ -34,6 +34,7 @@ pub enum Rescan {
 }
 
 pub enum JoinStrategy {
+    AntiExtension,
     Window(super::window::WindowJoin),
     Record {outer:super::Field,inner:super::Field},
     Merge(super::MergeKeys),
