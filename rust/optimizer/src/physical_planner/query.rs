@@ -904,6 +904,11 @@ fn join_tree<C: PlanCatalog>(
             LogicalPlan::Scan { table, .. } if preserve_left && left_nulls.is_none() => catalog.estimated_rows(table)?,
             _ => None,
         };
+        let candidate_table = match &right {
+            LogicalPlan::Scan { table, .. } if right_rows.is_some() && !on_probes.is_empty()
+                && kind == query::JoinKind::Left && !lateral => Some(table.clone()),
+            _ => None,
+        };
         let buffer_scan = binary && !first_row && parents.is_empty()
             && kind == query::JoinKind::Inner && !lateral && on_probes.is_empty()
             && matches!(&root, Operator::Projection { input, .. }
@@ -1118,7 +1123,8 @@ fn join_tree<C: PlanCatalog>(
         let mut pushed = false;
         if kind == query::JoinKind::Left && !lateral && subtree.is_none() {
             if catalog.join_methods().hash {
-                (inner, pushed) = correlated_semi::restrict_right(inner, relation, &mut conditions,
+                (inner, pushed) = correlated_semi::restrict_right(inner, relation, right_rows,
+                    candidate_table.as_ref(), &mut conditions,
                     &mut on_probes, catalog, parameters)?;
             }
             if !pushed {

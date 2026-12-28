@@ -23,7 +23,7 @@ use physical_plan::{
 use crate::{LogicalPlan, ScalarProbe, SubqueryTest};
 use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex, Var};
 use physical_expr::{PhysicalExpr, PhysicalExprKind};
-use sql_types::{Oid, RowLayout};
+use sql_types::{postgres::builtins::procedure, Oid, RowLayout};
 use std::collections::BTreeMap;
 
 pub(super) struct Keys(Vec<(u64, u64)>);
@@ -154,7 +154,16 @@ impl Keys {
         slots: &[u64],
         inner: Input<T, I>,
     ) -> Result<Node<T, I>, Unsupported> {
-        let inner = distinct(inner, self.0.iter().map(|k| k.1))?;
+        let inner = grouped(inner, self.0.iter().map(|k| k.1), None)?;
+        self.join_unique(outer, slots, inner)
+    }
+
+    fn join_unique<T, I>(
+        self,
+        outer: Node<T, I>,
+        slots: &[u64],
+        inner: Inner<T, I>,
+    ) -> Result<Node<T, I>, Unsupported> {
         let keys = self
             .0
             .iter()
@@ -175,9 +184,82 @@ fn slot(slots: &[u64], id: u64) -> Result<InputSlot, Unsupported> {
     ))
 }
 
-fn distinct<T, I>(
+struct Extremum {
+    column: u64,
+    procedure: Oid,
+    observe: Option<crate::physical_planner::TargetObserver>,
+}
+
+// The MIN index orders the value, not the correlation column. A missing
+// group exhausts the index. Prefer a parameterized lookup only when both
+// fields of the memo key estimate a single combination, so a miss is reused.
+fn ordered_minimum<C: PlanCatalog>(
+    catalog: &C,
+    candidate: Option<&query::RelationRef<'_>>,
+    source: &LogicalPlan<'_>,
+    keys: &Keys,
+) -> Result<Option<u64>, C::Error> {
+    let (Some(candidate), LogicalPlan::Scan { table, .. }, [(group, foreign), (subject, value)]) =
+        (candidate, source, keys.0.as_slice())
+    else {
+        return Ok(None);
+    };
+    if !catalog.index_scans_enabled()
+        || !catalog.memoize_enabled()
+        || catalog.estimated_groups(candidate, *group)? != Some(1.0)
+        || catalog.estimated_groups(candidate, *subject)? != Some(1.0)
+    {
+        return Ok(None);
+    }
+    let (Some(rows), Some(groups)) =
+        (catalog.analyzed_rows(table)?, catalog.estimated_groups(table, *foreign)?)
+    else {
+        return Ok(None);
+    };
+    // One tree descent and, for uniformly distributed values, one index
+    // entry per group on average before the first match.
+    let rows = f64::from(rows).max(1.0);
+    let visits = rows.log2() + f64::from(groups).max(1.0);
+    Ok((visits * catalog.random_page_cost().max(1.0) < rows).then_some(*value))
+}
+
+// Keep the parameterized probe for small candidate sets. A grouped build
+// cannot spill, so require a cardinality estimate for the correlation key.
+fn prefer_grouped_extremum<C: PlanCatalog>(
+    catalog: &C,
+    candidates: Option<f32>,
+    source: &LogicalPlan<'_>,
+    keys: &Keys,
+) -> Result<bool, C::Error> {
+    let (LogicalPlan::Scan { table, .. }, [(_, group), _]) = (source, keys.0.as_slice()) else {
+        return Ok(false);
+    };
+    if !catalog.eager_aggregate_enabled()
+        || !catalog.hash_aggregation_enabled()
+        || catalog.locks_rows()
+        || candidates.is_none_or(super::scan_cost::cheap_rescan)
+        || !catalog.can_reorder_scan(table)
+        || table.snapshot.is_some()
+        || table.index_hints.is_some()
+        || table.partitions.is_some()
+    {
+        return Ok(false);
+    }
+    let Some(groups) = catalog.estimated_groups(table, *group)? else {
+        return Ok(false);
+    };
+    // Include both transition states, key storage and the hash table resize.
+    let state = size_of::<sql_function::AggregateState>() + 2 * size_of::<values::ScalarValue>();
+    let slots = 4 * (size_of::<usize>() + 3 * size_of::<Vec<u8>>());
+    let per_group = 2 * state + 2 * size_of::<values::ScalarValue>() + slots;
+    let bytes = f64::from(groups) * per_group as f64 + catalog.single_key_build_bytes(groups as usize);
+    Ok(bytes <= catalog.work_mem_bytes().unwrap_or_default() as f64)
+}
+
+fn grouped<T, I>(
     inner: Input<T, I>,
     ids: impl Iterator<Item = u64>,
+    extremum: Option<Extremum>,
 ) -> Result<Inner<T, I>, Unsupported> {
     let mut layout = Vec::new();
     inner.append_columns(&mut layout)?;
@@ -195,10 +277,32 @@ fn distinct<T, I>(
         });
         expressions.push(AggregateExpr::GroupKey(i));
     }
+    let input_layout = RowLayout::new(layout).into();
+    if let Some(extremum) = extremum {
+        let field = slot(&inner.slots, extremum.column)?;
+        if let Some(observe) = extremum.observe {
+            observe(
+                &input_layout,
+                InputSlot(expressions.len()),
+                extremum.procedure,
+                crate::physical_planner::TargetOrigin::Aggregate {
+                    filter: None,
+                    star: false,
+                    order: Some(Vec::new()),
+                },
+            );
+        }
+        output.push(sql_types::ColumnDesc::new(Oid::INT4.sql_type(), true));
+        expressions.push(AggregateExpr::Extremum {
+            slot: field,
+            maximum: extremum.procedure == procedure::MAX_INT4,
+            phase: physical_plan::TransitionPhase::Serial,
+        });
+    }
     let root = Node::Aggregate {
         hashed: true,
         input: Box::new(outer_node(inner.source)),
-        input_layout: RowLayout::new(layout).into(),
+        input_layout,
         keys: group,
         sets: Vec::new(),
         expressions,
@@ -259,7 +363,7 @@ fn on_keys(
     probes: &[(usize, ScalarProbe<'_>)],
     relation: RelationIndex,
     tested: RelationIndex,
-) -> Option<(Keys, bool)> {
+) -> Option<(Keys, Option<Oid>)> {
     let [Predicate::Truth(Expr::Call {
         function: query::Function::ArrayMember,
         operands,
@@ -284,10 +388,14 @@ fn on_keys(
     {
         return None;
     }
-    let (target, minimum) = match &probe.target.expression {
+    let (target, extremum) = match &probe.target.expression {
         Expr::Aggregate(agg)
             if relation == tested
-                && agg.function?.oid == sql_types::postgres::builtins::procedure::MIN_INT4
+                && probe.kind == query::SubqueryKind::Array
+                && matches!(&probe.input, LogicalPlan::Scan { table, .. } if table.sampling.is_none())
+                && matches!(agg.function?.oid, procedure::MIN_INT4 | procedure::MAX_INT4)
+                && agg.ordered_alias.is_none()
+                && !agg.distinct
                 && agg.filter.is_none()
                 && agg.order.is_empty()
                 && probe.predicates.len() == 1 =>
@@ -295,13 +403,13 @@ fn on_keys(
             let [e] = agg.arguments.as_slice() else {
                 return None;
             };
-            (e, true)
+            (e, Some(agg.function?.oid))
         }
-        e => (e, false),
+        e => (e, None),
     };
     Some((
         Keys::new(subject, target, &probe.predicates, relation, tested)?,
-        minimum,
+        extremum,
     ))
 }
 
@@ -389,6 +497,8 @@ fn existence(
 pub(super) fn restrict_right<C: PlanCatalog>(
     mut input: Input<C::Table, C::Index>,
     relation: RelationIndex,
+    candidates: Option<f32>,
+    candidate_table: Option<&query::RelationRef<'_>>,
     conditions: &mut Vec<Predicate>,
     probes: &mut Vec<(usize, ScalarProbe<'_>)>,
     catalog: &mut C,
@@ -433,17 +543,47 @@ pub(super) fn restrict_right<C: PlanCatalog>(
         conditions.remove(index);
         return Ok((input, true));
     }
-    let Some((keys, minimum)) = on_keys(conditions, probes, relation, relation) else {
+    let Some((keys, extremum)) = on_keys(conditions, probes, relation, relation) else {
         return Ok((input, false));
     };
     let Some((_, ScalarProbe::Rows(probe))) = probes.pop() else {
         return Err(Unsupported.into());
     };
+    let preaggregate = extremum.is_some()
+        && prefer_grouped_extremum(catalog, candidates, &probe.input, &keys)?;
+    // Check logical statistics before input() consumes the scan's binding.
+    let ordered = if preaggregate && extremum == Some(procedure::MIN_INT4) {
+        ordered_minimum(catalog, candidate_table, &probe.input, &keys)?
+    } else {
+        None
+    };
     let inner = super::input(probe.input, &[], &[], &[], catalog, parameters)?;
+    let prefer_ordered = match (&inner.source, ordered) {
+        (Inner::Table(scan), Some(value)) =>
+            catalog.positive_key_index(scan, slot(&inner.slots, value)?.0)?.is_some(),
+        _ => false,
+    };
     let mut columns = Vec::new();
     input.append_columns(&mut columns)?;
-    let root = if minimum {
-        minimum_join(
+    let root = match extremum {
+        Some(procedure) if preaggregate && !prefer_ordered
+            && matches!(&inner.source, Inner::Table(table) if catalog.can_prefilter_scan(table)?) =>
+        {
+            // A positive membership test needs only TRUE. Missing groups,
+            // NULL keys and all-NULL extrema cannot pass either equality.
+            // One aggregate tuple per key preserves duplicate candidate rows.
+            let [(_, group), (_, value)] = keys.0.as_slice() else {
+                return Err(Unsupported.into());
+            };
+            let aggregate = Extremum {
+                column: *value,
+                procedure,
+                observe: catalog.target_observer(),
+            };
+            let unique = grouped(inner, std::iter::once(*group), Some(aggregate))?;
+            keys.join_unique(outer_node(input.source), &input.slots, unique)?
+        }
+        Some(_) => extremum_join(
             outer_node(input.source),
             &input.slots,
             inner,
@@ -452,9 +592,8 @@ pub(super) fn restrict_right<C: PlanCatalog>(
             probe.predicates,
             relation,
             catalog,
-        )?
-    } else {
-        keys.join(outer_node(input.source), &input.slots, inner)?
+        )?,
+        None => keys.join(outer_node(input.source), &input.slots, inner)?,
     };
     input.source = Inner::Query(Box::new(PhysicalPlan {
         root,
@@ -482,7 +621,7 @@ pub(super) fn split<C: PlanCatalog>(
     filters: &[Predicate],
     catalog: &C,
 ) -> Result<Option<Split>, C::Error> {
-    let Some((keys, false)) = on_keys(conditions, probes, RelationIndex(1), RelationIndex(0))
+    let Some((keys, None)) = on_keys(conditions, probes, RelationIndex(1), RelationIndex(0))
     else {
         return Ok(None);
     };
@@ -528,7 +667,7 @@ impl Split {
     ) -> Result<Node<T, I>, Unsupported> {
         let first = hash(
             left,
-            distinct(keys, self.group.into_iter())?,
+            grouped(keys, self.group.into_iter(), None)?,
             vec![(slot(a, self.subject)?, InputSlot(1))],
             (a.len(), 2),
             false,
@@ -555,7 +694,7 @@ impl Split {
 /// Evaluate the aggregate for a right-hand candidate, before null extension.
 /// The ordered path stops at the first qualifying non-null value. An empty
 /// scan yields SQL NULL, just as the ordinary aggregate does.
-fn minimum_join<C: PlanCatalog>(
+fn extremum_join<C: PlanCatalog>(
     outer: Node<C::Table, C::Index>,
     slots: &[u64],
     inner: Input<C::Table, C::Index>,
@@ -592,7 +731,9 @@ fn minimum_join<C: PlanCatalog>(
         )
         .map_err(|_| Unsupported)
     };
-    let index = if catalog.index_scans_enabled() {
+    let minimum = matches!(&target.expression, Expr::Aggregate(agg)
+        if agg.function.is_some_and(|proc| proc.oid == procedure::MIN_INT4));
+    let index = if minimum && catalog.index_scans_enabled() {
         catalog.positive_key_index(&table, field.0)?
     } else {
         None
