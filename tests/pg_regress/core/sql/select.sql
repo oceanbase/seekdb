@@ -246,7 +246,7 @@ select unique2 from onek2 where unique2 = 11 and stringu1 < 'C';
 -- partial index implies clause, but bitmap scan must recheck predicate anyway
 SET enable_indexscan TO off;
 select plan ~ $re$Bitmap Heap Scan on onek2$re$
-   and plan ~ $re$Recheck Cond: [^\n]*unique2 = 11\).*stringu1 < 'B'$re$
+   and plan ~ $re$Recheck Cond: [^\n]*unique2 = 11\) AND \(stringu1 < 'B'$re$
    and plan ~ $re$Bitmap Index Scan on onek2_u2_prtl$re$
    and plan ~ $re$Index Cond: [^\n]*unique2 = 11\)$re$ as bitmap_recheck
 from (select core_plan($plan$
@@ -258,6 +258,7 @@ select unique2 from onek2 where unique2 = 11 and stringu1 < 'B';
 select plan ~ 'BitmapOr'
    and plan ~ 'Bitmap Index Scan on onek2_u2_prtl.*Index Cond: [^\n]*unique2 = 11\)'
    and plan ~ 'Bitmap Index Scan on onek2_u1_prtl.*Index Cond: [^\n]*unique1 = 0\)'
+   and plan ~ $re$Recheck Cond: [^\n]*unique2 = 11\)[^\n]* OR \(unique1 = 0\)$re$
    and plan ~ $re$Filter: [^\n]*stringu1 < 'B'$re$ as common_filter
 from (select core_plan($plan$
 explain (costs off)
@@ -270,7 +271,7 @@ select plan ~ 'BitmapOr'
    and plan ~ 'Bitmap Index Scan on onek2_u2_prtl.*Index Cond: [^\n]*unique2 = 11\)'
    and plan ~ 'Bitmap Index Scan on onek2_u1_prtl.*Index Cond: [^\n]*unique1 = 0\)'
    and plan !~ 'Filter:'
-   and plan ~ $re$Recheck Cond: [^\n]*stringu1 < 'B'.* OR .*unique1 = 0$re$ as branch_filter
+   and plan ~ $re$Recheck Cond: [^\n]*unique2 = 11\) AND \(stringu1 < 'B'[^\n]* OR \(unique1 = 0\)$re$ as branch_filter
 from (select core_plan($plan$
 explain (costs off)
 select unique1, unique2 from onek2
