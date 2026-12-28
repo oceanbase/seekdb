@@ -158,6 +158,7 @@ fn invoke<L: Language + Default + 'static>(input: &[u8]) -> SqlResult<Returned> 
                 Invocation::Function(
                     Call {
                         oid,
+                        program: None,
                         signature: &signature,
                         definition: routine.definition(),
                         arguments: &arguments,

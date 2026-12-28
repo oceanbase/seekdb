@@ -44,6 +44,7 @@ pub(super) fn stack_bounds() -> parser::StackBounds {
 /// Statement-local function entry, like the resolved call information at
 /// a SQL call site. No frame, arguments, access, or transaction are retained.
 struct Routine {
+    program: Option<sql_spi::ProgramSlot>,
     projection: OnceCell<Option<statement::Projection>>,
     types: types::TypeNames,
     name: String,
@@ -254,13 +255,17 @@ impl Session {
                         .specialize(polymorphic, |oid| resolver.function_type(oid))?;
                 }
                 let handler = self.instance.languages.handler(resolver, language)?;
-                let routine = Routine {
-                    name, block, signature, handler, types: Default::default(), projection: Default::default(),
+                let mut routine = Routine {
+                    name, block, signature, handler,
+                    program: None, types: Default::default(), projection: Default::default(),
                 };
                 let vacant = bound.and_then(|(entries, generation)| {
                     entries.vacant(&routine, caller).map(|slot| (slot, generation))
                 });
                 if let Some((slot, generation)) = vacant {
+                    // Only a statement entry can prove on the next lookup
+                    // that the definition and its resolution scope still match.
+                    routine.program = Some(sql_spi::ProgramSlot::default());
                     let entry = slot.get_or_init(|| Box::new(Entry {
                         oid, generation, settings: caller.plan_settings(), routine,
                     }));
@@ -386,6 +391,7 @@ impl Session {
             sql_spi::Invocation::Function(
                 Call {
                     oid,
+                    program: routine.program.as_ref(),
                     signature,
                     types: &schema,
                     arguments: args,

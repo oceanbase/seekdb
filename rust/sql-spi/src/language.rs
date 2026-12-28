@@ -19,6 +19,9 @@ use sql_types::{
     postgres::routines::{FunctionNotice, OutputBinding},
     Oid, SqlType,
 };
+use std::any::Any;
+use std::cell::RefCell;
+use std::sync::{Arc, Weak};
 use values::ScalarValue;
 
 pub struct Definition<'a> {
@@ -86,7 +89,27 @@ pub struct Set<'a> {
     pub receiver: &'a mut dyn RowReceiver,
 }
 
+/// A statement's link to a language-owned, immutable program. Each language
+/// chooses its own program type. Expiration or a different type is a miss.
+/// Never put an invocation's arguments, variables or SQL services here.
+#[derive(Default)]
+pub struct ProgramSlot(RefCell<Option<Weak<dyn Any + Send + Sync>>>);
+
+impl ProgramSlot {
+    pub fn get<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        self.0.borrow().as_ref()?.upgrade()?.downcast().ok()
+    }
+
+    pub fn remember<T: Any + Send + Sync>(&self, program: &Arc<T>) {
+        let weak = Arc::downgrade(program);
+        self.0.replace(Some(weak));
+    }
+}
+
 pub struct Call<'a> {
+    /// Offer the same slot only while the definition, execution identity
+    /// and type resolution environment are unchanged. Process-local only.
+    pub program: Option<&'a ProgramSlot>,
     pub oid: Oid,
     pub signature: &'a str,
     pub definition: Definition<'a>,
@@ -144,5 +167,27 @@ pub trait Language: Sync {
     }
     fn unresolved_argument(&self, _name: &str, _ty: Oid) -> error::Error {
         sql_error::unsupported()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, ProgramSlot};
+
+    #[test]
+    fn statement_slot_borrows_only_live_programs_of_the_requested_type() {
+        let slot = ProgramSlot::default();
+        let program = Arc::new(String::from("first"));
+        slot.remember(&program);
+        assert!(slot.get::<Vec<u8>>().is_none());
+        let active = slot.get::<String>().unwrap();
+        drop(program);
+        assert_eq!(active.as_str(), "first");
+        drop(active);
+        assert!(slot.get::<String>().is_none());
+
+        let next = Arc::new(String::from("second"));
+        slot.remember(&next);
+        assert!(Arc::ptr_eq(&slot.get::<String>().unwrap(), &next));
     }
 }

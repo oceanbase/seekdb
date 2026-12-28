@@ -67,9 +67,12 @@ struct Compiled {
 
 impl Handler {
     fn program(&self, call: &Call<'_>) -> error::Result<Arc<Program>> {
+        if let Some(program) = call.program.and_then(sql_spi::ProgramSlot::get) {
+            return Ok(program);
+        }
         let def = &call.definition;
-        // Check the full definition even on an OID hit. Resolve local type
-        // names against this caller's catalog after releasing the lock.
+        // Across statement entries an OID alone is insufficient. Check the
+        // whole definition and resolve local types outside the handler lock.
         let cacheable = !def.returns_set
             && def.outputs.is_empty()
             && def.bindings.is_empty()
@@ -86,6 +89,9 @@ impl Handler {
                 .map(|entry| entry.program.clone());
             if let Some(program) = cached {
                 if program.types_match(call.types)? {
+                    if let Some(slot) = call.program {
+                        slot.remember(&program);
+                    }
                     return Ok(program);
                 }
             }
@@ -123,6 +129,9 @@ impl Handler {
                 result: def.result.clone(),
                 program: program.clone(),
             });
+            if let Some(slot) = call.program {
+                slot.remember(&program);
+            }
         }
         Ok(program)
     }
