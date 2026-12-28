@@ -34,7 +34,7 @@ pub(super) struct Clock {
     since_midnight: Option<i32>,
     ms: Option<i32>,
     us: Option<i32>,
-    precision: Option<i32>,
+    pub(super) precision: Option<i32>,
     west: bool,
     zone_hours: Option<i32>,
     zone_minutes: Option<i32>,
@@ -117,6 +117,7 @@ impl Clock {
                 ));
             }
             "TZ" | "OF" | "TZH" => {
+                self.abbreviation = None;
                 if input.starts_with(['+', '-', ' ']) {
                     self.west = input.starts_with('-');
                     *input = &input[1..];
@@ -137,11 +138,12 @@ impl Clock {
                     )?;
                 }
             }
-            "TZM" => set(
-                &mut self.zone_minutes,
-                take_number(input, name, 2, fixed)?,
-                name,
-            )?,
+            "TZM" => {
+                if self.abbreviation.take().is_some() {
+                    self.west = false;
+                }
+                set(&mut self.zone_minutes, take_number(input, name, 2, fixed)?, name)?;
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -153,12 +155,14 @@ impl Clock {
         raw: &str,
         default: Option<&dyn TimestampTimeZone>,
     ) -> Result<i64, FunctionError> {
-        let overflow = || {
-            FunctionError::Function(Box::new(Diagnostic::error(
-                SqlState::DATETIME_FIELD_OVERFLOW,
-                format!(r#"date/time field value out of range: "{raw}""#),
-            )))
-        };
+        let precision = self.precision.unwrap_or(6);
+        let (time, zone) = self.parts(raw)?;
+        let wall = wall_time(date, time).ok_or_else(|| overflow(raw))?;
+        let utc = timestamp_input::resolve_zone(raw, wall, Oid::TIMESTAMPTZ, zone, default)?;
+        timestamp::round(utc, precision).ok_or_else(|| overflow(raw))
+    }
+
+    pub(super) fn parts(self, raw: &str) -> Result<(i64, Option<Zone>), FunctionError> {
         let total = self.since_midnight.unwrap_or(0);
         let mut hour = self.hour.unwrap_or(total / 3600);
         let minute = self.minute.unwrap_or(total / 60 % 60);
@@ -181,9 +185,13 @@ impl Clock {
             || !(0..60).contains(&second)
             || !(0..1_000_000).contains(&fraction)
         {
-            return Err(overflow());
+            return Err(overflow(raw));
         }
-        let zone = if self.zone_hours.is_some() || self.zone_minutes.is_some() {
+        // The last zone source wins. Retain earlier numeric fields for
+        // conflict checks even when a subsequent TZ takes precedence.
+        let zone = if self.abbreviation.is_some() {
+            self.abbreviation
+        } else if self.zone_hours.is_some() || self.zone_minutes.is_some() {
             let hours = self.zone_hours.unwrap_or(0);
             let minutes = self.zone_minutes.unwrap_or(0);
             if !(0..=15).contains(&hours) || !(0..60).contains(&minutes) {
@@ -196,14 +204,20 @@ impl Clock {
                 (hours * 3600 + minutes * 60) * if self.west { -1 } else { 1 },
             ))
         } else {
-            self.abbreviation
+            None
         };
         let time = i64::from(hour * 3600 + minute * 60 + second) * 1_000_000 + fraction;
-        let wall = i64::from(date.wire_days())
-            .checked_mul(timestamp::DAY)
-            .and_then(|midnight| midnight.checked_add(time))
-            .ok_or_else(overflow)?;
-        let utc = timestamp_input::resolve_zone(raw, wall, Oid::TIMESTAMPTZ, zone, default)?;
-        timestamp::round(utc, self.precision.unwrap_or(6)).ok_or_else(overflow)
+        Ok((time, zone))
     }
+}
+
+pub(super) fn wall_time(date: Date, time: i64) -> Option<i64> {
+    i64::from(date.wire_days()).checked_mul(timestamp::DAY)?.checked_add(time)
+}
+
+fn overflow(raw: &str) -> FunctionError {
+    FunctionError::Function(Box::new(Diagnostic::error(
+        SqlState::DATETIME_FIELD_OVERFLOW,
+        format!(r#"date/time field value out of range: "{raw}""#),
+    )))
 }

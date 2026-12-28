@@ -22,7 +22,6 @@ regex = "1"
 fancy-regex = "0.20"
 rust-stemmers = "1.2.0"
 serde_json = { workspace = true }
-sql-json-path = "=0.2.0"
 # Match PostgreSQL 19 Unicode 17.0 data for normalization, title casing and assignment.
 unicode-normalization = "=0.1.25"
 unicode_titlecase = "=2.5.0"

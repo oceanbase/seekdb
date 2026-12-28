@@ -175,15 +175,22 @@ impl<'d> Context<'d> {
                 result.datetime = None;
                 return self.push(dest, result);
             }
-            "string" if matches!(ty, "boolean" | "number") => self.scalar(value, step)?,
+            "string" if matches!(ty, "boolean" | "number") => quote(value),
             "string" => return Err(invalid("a boolean, string, numeric, or datetime value")),
-            "integer" | "bigint" if ty == "string" => {
-                let s = self.decode_text(value)?;
-                sql_types::postgres::integer::signed(&s)
-                    .ok()
+            "integer" | "bigint" => {
+                let decoded;
+                let (text, integer) = match ty {
+                    "string" => {
+                        decoded = self.decode_text(value)?;
+                        (decoded.as_str(), sql_types::postgres::integer::signed(&decoded).ok())
+                    }
+                    "number" => (&**value, numeric(value).map(|n| n.round_to_i128_saturating())),
+                    _ => return Err(invalid("a string or numeric value")),
+                };
+                integer
                     .and_then(|n| i64::try_from(n).ok())
                     .filter(|&n| name == "bigint" || i32::try_from(n).is_ok())
-                    .ok_or_else(|| argument(name, name, &s))?
+                    .ok_or_else(|| argument(name, name, text))?
                     .to_string()
             }
             // PG accepts unique boolean prefixes but rejects scaled numerics like 1.00.
@@ -200,19 +207,14 @@ impl<'d> Context<'d> {
                 };
                 truth.to_string()
             }
-            "integer" | "bigint" | "number" | "decimal" | "double" if !matches!(ty, "number" | "string") => {
+            "number" | "decimal" | "double" if !matches!(ty, "number" | "string") => {
                 return Err(invalid("a string or numeric value"))
             }
-            "integer" | "bigint" => self.scalar(value, step)?,
             "double" => double(self,value)?,
             "number" | "decimal" => decimal(self,name, value, args)?,
             _ if ty != "string" => return Err(invalid("a string")),
             "date" | "datetime" | "time" | "time_tz" | "timestamp" | "timestamp_tz" => {
-                let text = if matches!(args.first(), Some(Expr::String(_))) {
-                    unquote(&self.scalar(value, step)?)?
-                } else {
-                    self.decode_text(value)?
-                };
+                let text = self.decode_text(value)?;
                 let dt = datetime::parse(&text, name, args, self)?;
                 return self.push(
                     dest,
@@ -226,7 +228,9 @@ impl<'d> Context<'d> {
             "lower" | "upper" | "initcap" => {
                 return self.push(dest, self.map_case(value, name)?);
             }
-            "replace" | "split_part" | "btrim" | "ltrim" | "rtrim" => self.scalar(value, step)?,
+            "replace" | "split_part" | "btrim" | "ltrim" | "rtrim" => {
+                scalar::string_method(self, value, name, args)?
+            }
             _ => return Err(Error::InvalidProgram),
         };
         self.push(dest, v)

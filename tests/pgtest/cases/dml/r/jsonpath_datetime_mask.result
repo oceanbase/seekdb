@@ -1,0 +1,26 @@
+year_only	combined	bc_timestamp
+"2024-01-01"	"2024-01-01T13:12:00"	"0001-01-31T12:01:00 BC"
+literal	zoned	local_time
+"date"	"time with time zone"	"time without time zone"
+invalid_zone	valid_zone
+t	t
+milliseconds	end_of_day	end_with_zone
+"12:34:56.124"	"24:00:00"	"24:00:00+08:00"
+carry_day	before_epoch	carry_zoned
+"2024-03-02T00:00:00"	"1999-12-31T23:59:59.99"	"2024-03-02T00:00:00+08:00"
+date_only	valid_instant	rounded_limit
+"300000-01-01"	"294277-01-01T00:00:00+08:00"	"294277-01-01T00:00:00"
+overflow_suppressed	leap_day	ordinary_timestamp
+t	2024-02-29	2024-03-02 00:00:00
+local_cst	implicit_cst	same_instant
+"2024-01-01T12:00:00+08:00"	"2024-01-01T12:00:00+08:00"	t
+default_cst	historical_msk	current_msk
+"2024-01-01T12:00:00-06:00"	"2012-01-01T12:00:00+04:00"	"2024-01-01T12:00:00+03:00"
+abbreviation_last	displacement_last	sql_zone
+"2024-01-01T12:00:00+00:00"	"2024-01-01T12:00:00+08:00"	2024-01-01 20:00:00
+rounded_clock	rounded_zoned_clock	next_month
+"24:00:00"	"24:00:00+08:00"	"2024-03-01T00:00:00"
+before_utc_epoch	after_utc_epoch	valid_utc
+"2000-01-01T00:00:00+01:00"	"2000-01-01T00:00:00-01:00"	"294277-01-01T00:00:00+08:00"
+quiet	date_allowed
+t	"300000-01-01"

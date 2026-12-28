@@ -12,14 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Admission to the library's non-interruptible string operations. Keep
-//! small calls there and stream work that would exceed a check interval
-//! or collect an unbounded list of fields.
+//! Streaming string methods share one budget and cancellation policy.
 use super::*;
 
 const CHUNK: usize = 2048;
 
-pub(super) fn encoded_len(cx: &Context<'_>, text: &str) -> Result<usize> {
+fn encoded_len(cx: &Context<'_>, text: &str) -> Result<usize> {
     let mut len = 0;
     for byte in text.bytes() {
         cx.poll()?;
@@ -169,78 +167,29 @@ fn trim<'a>(cx: &Context<'_>, mut text: &'a str, name: &str, set: &str) -> Resul
     Ok(text)
 }
 
-// 0.2.0 collects split fields, copies its result and cannot parse \uXXXX.
-// Check decoded arguments, preserving a literal backslash followed by 'u'.
-pub(super) fn prepare(
+pub(in crate::builtins::jsonpath) fn string_method(
     cx: &Context<'_>,
-    scratch: &mut Charge,
-    text: &str,
+    raw: &str,
     name: &str,
     args: &[Expr],
-) -> Result<Option<String>> {
-    let mut stream = text.len() > CHUNK;
-    for arg in args {
-        if let Expr::String(s) = arg {
-            stream |=
-                s.len() > CHUNK || s.bytes().any(|b| b < 32 && !matches!(b, 8..=10 | 12 | 13));
-        }
-    }
-    // Charge library copies of decoded and encoded output only on the
-    // library path. The streaming path reserves the selected field instead.
-    let mut decoded = text.len();
-    let mut encoded = if stream { 0 } else { encoded_len(cx, text)? };
-    let copies = |decoded: usize, encoded: usize| {
-        decoded
-            .saturating_mul(2)
-            .saturating_add((encoded + 2).saturating_mul(2).max(128))
-    };
-    match (name, args) {
-        ("replace", [Expr::String(from), Expr::String(to)]) => {
-            if !stream && !from.is_empty() {
-                let count = text.matches(from).count();
-                decoded = text.len() - count * from.len() + count * to.len();
-                encoded = encoded - count * encoded_len(cx, from)? + count * encoded_len(cx, to)?;
-            }
-            if stream
-                || from.is_empty()
-                || decoded > CHUNK
-                || copies(decoded, encoded) > cx.available()
-            {
-                return replace(cx, text, from, to).map(Some);
-            }
-        }
-        ("split_part", [Expr::String(sep), Expr::Number(field_no)]) => {
-            let n = field_no
-                .parse::<i32>()
-                .map_err(|_| diagnostic(name, EvalError::SplitPartOutOfRange))?;
+) -> Result<String> {
+    let _decoded = cx.reserve(raw.len())?;
+    let text = &cx.decode_text(raw)?;
+    let selected = match (name, args) {
+        ("replace", [Expr::String(from), Expr::String(to)]) => return replace(cx, text, from, to),
+        ("split_part", [Expr::String(sep), Expr::Number(position)]) => {
+            let bad = |reason| method_error(name, format!(
+                "field position of jsonpath item method .split_part() {reason}"
+            ));
+            let n = position.parse().map_err(|_| bad("is out of range for type integer"))?;
             if n == 0 {
-                return Err(diagnostic(name, EvalError::SplitPartZero));
+                return Err(bad("must not be zero"));
             }
-            let parts = (text.len() + 1).saturating_mul(2 * size_of::<&str>());
-            if stream
-                || sep.is_empty()
-                || parts.saturating_add(copies(decoded, encoded)) > cx.available()
-            {
-                return quoted(cx, field(cx, text, sep, n)?).map(Some);
-            }
-            scratch.add(cx, parts)?;
+            field(cx, text, sep, n)?
         }
-        ("ltrim" | "rtrim" | "btrim", _) => {
-            let set = match args {
-                [Expr::String(set)] => set.as_str(),
-                _ => " ",
-            };
-            if stream
-                || text.len() * set.len() > CHUNK * 8
-                || copies(decoded, encoded) > cx.available()
-            {
-                return quoted(cx, trim(cx, text, name, set)?).map(Some);
-            }
-        }
-        // Date/time templates use the library regardless of input length.
-        _ if stream => encoded = encoded_len(cx, text)?,
-        _ => {}
-    }
-    scratch.add(cx, copies(decoded, encoded))?;
-    Ok(None)
+        ("ltrim" | "rtrim" | "btrim", []) => trim(cx, text, name, " ")?,
+        ("ltrim" | "rtrim" | "btrim", [Expr::String(set)]) => trim(cx, text, name, set)?,
+        _ => return Err(Error::InvalidProgram),
+    };
+    quoted(cx, selected)
 }

@@ -86,27 +86,7 @@ fn inspect(expr: &Expr, current: Time, lax: bool, vars: &[(&str, Oid)]) -> Optio
                         "datetime" => match &args[..] {
                             [] => Unknown,
                             [Expr::String(template)] => {
-                                let mut quoted = false;
-                                let mut zone = false;
-                                for (i, c) in template.char_indices() {
-                                    if c == '"' {
-                                        quoted = !quoted;
-                                    }
-                                    if !quoted
-                                        && template[i..].get(..2).is_some_and(|s| {
-                                            s.eq_ignore_ascii_case("TZ")
-                                                || s.eq_ignore_ascii_case("OF")
-                                        })
-                                    {
-                                        zone = true;
-                                        break;
-                                    }
-                                }
-                                if zone {
-                                    Zoned
-                                } else {
-                                    Local
-                                }
+                                if super::super::date_mask::has_zone(template) { Zoned } else { Local }
                             }
                             _ => Other,
                         },

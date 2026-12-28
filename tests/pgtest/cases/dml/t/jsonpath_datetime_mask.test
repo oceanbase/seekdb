@@ -1,0 +1,72 @@
+--disable_query_log
+-- Template fields determine the SQL/JSON type, including fields outside the calendar mode.
+SELECT jsonb_path_query('"2,024"', '$.datetime("Y,YYY")') AS year_only,
+       jsonb_path_query('"2,024 13:12"', '$.datetime("Y,YYY HH24:MI")') AS combined,
+       jsonb_path_query('"31 12:01"', '$.datetime("DD HH24:MI")') AS bc_timestamp;
+SELECT jsonb_path_query('"2024-03-01TZ"', '$.datetime("YYYY-MM-DD\"TZ\"").type()') AS literal,
+       jsonb_path_query('"12:30 +05:30"', '$.datetime("HH24:MI TZH:TZM").type()') AS zoned,
+       jsonb_path_query('"12:30"', '$.datetime("HH24:MI").type()') AS local_time;
+--disable_result_log ONCE
+--error 22007
+SELECT jsonb_path_query('"2024-01-02 +08"', '$.datetime("YYYY-MM-DD TZH")');
+--disable_result_log ONCE
+--error 22009
+SELECT jsonb_path_query('"2024-01-02 +21"', '$.datetime("YYYY-MM-DD TZH")');
+--disable_result_log ONCE
+--error 22007
+SELECT jsonb_path_query('"04"', '$.datetime("IW")');
+SELECT jsonb_path_exists('"2024-01-02 +08"', '$.datetime("YYYY-MM-DD TZH")', '{}', true) IS NULL AS invalid_zone,
+       jsonb_path_exists('"2024-01-02 12:00 +08"', '$.datetime("YYYY-MM-DD HH24:MI TZH")', '{}', true) AS valid_zone;
+-- A time may reach 24:00. A timestamp must carry into the following date.
+SELECT jsonb_path_query('"12:34:56.12356"', '$.datetime("HH24:MI:SS.FF3")') AS milliseconds,
+       jsonb_path_query('"23:59:59.9999"', '$.datetime("HH24:MI:SS.FF2")') AS end_of_day,
+       jsonb_path_query('"23:59:59.999+08"', '$.datetime("HH24:MI:SS.FF2TZH")') AS end_with_zone;
+SELECT jsonb_path_query('"2024-03-01 23:59:59.9999"', '$.datetime("YYYY-MM-DD HH24:MI:SS.FF2")') AS carry_day,
+       jsonb_path_query('"1999-12-31 23:59:59.995"', '$.datetime("YYYY-MM-DD HH24:MI:SS.FF2")') AS before_epoch,
+       jsonb_path_query('"2024-03-01 23:59:59.9999 +08"', '$.datetime("YYYY-MM-DD HH24:MI:SS.FF2 TZH")') AS carry_zoned;
+-- Check the timestamp instant before rounding, allowing local dates outside the UTC range.
+--disable_result_log ONCE
+--error 22008
+SELECT jsonb_path_query('"300000-01-01 12:34"', '$.datetime("YYYY-MM-DD HH24:MI")');
+--disable_result_log ONCE
+--error 22008
+SELECT jsonb_path_query('"294276-12-31 23:00:00 -08"', '$.datetime("YYYY-MM-DD HH24:MI:SS TZH")');
+SELECT jsonb_path_query('"300000-01-01"', '$.datetime("YYYY-MM-DD")') AS date_only,
+       jsonb_path_query('"294277-01-01 00:00:00 +08"', '$.datetime("YYYY-MM-DD HH24:MI:SS TZH")') AS valid_instant,
+       jsonb_path_query('"294276-12-31 23:59:59.9999"', '$.datetime("YYYY-MM-DD HH24:MI:SS.FF2")') AS rounded_limit;
+SELECT jsonb_path_exists('"300000-01-01 12:34"', '$.datetime("YYYY-MM-DD HH24:MI")', '{}', true) IS NULL AS overflow_suppressed,
+       to_date('2024-02-29', 'YYYY-MM-DD') AS leap_day,
+       to_timestamp('2024-03-01 23:59:59.9999 +00', 'YYYY-MM-DD HH24:MI:SS.FF2 TZH') AT TIME ZONE 'UTC' AS ordinary_timestamp;
+-- The session abbreviation and historical offset must be shared by both input forms.
+SET TIME ZONE 'Asia/Shanghai';
+SELECT jsonb_path_query('"2024-01-01 12:00 CST"', '$.datetime("YYYY-MM-DD HH24:MI TZ")') AS local_cst,
+       jsonb_path_query('"2024-01-01T12:00:00CST"', '$.datetime()') AS implicit_cst,
+       jsonb_path_match('{"a":"2024-01-01 12:00 CST","b":"2024-01-01 12:00 +08"}',
+                        '$.a.datetime("YYYY-MM-DD HH24:MI TZ") == $.b.datetime("YYYY-MM-DD HH24:MI TZH")') AS same_instant;
+SET TIME ZONE 'UTC';
+SELECT jsonb_path_query('"2024-01-01 12:00 CST"', '$.datetime("YYYY-MM-DD HH24:MI TZ")') AS default_cst,
+       jsonb_path_query('"2012-01-01T12:00:00MSK"', '$.datetime()') AS historical_msk,
+       jsonb_path_query('"2024-01-01 12:00 MSK"', '$.datetime("YYYY-MM-DD HH24:MI TZ")') AS current_msk;
+SELECT jsonb_path_query('"2024-01-01 12:00 +08 UTC"', '$.datetime("YYYY-MM-DD HH24:MI TZH TZ")') AS abbreviation_last,
+       jsonb_path_query('"2024-01-01 12:00 UTC +08"', '$.datetime("YYYY-MM-DD HH24:MI TZ TZH")') AS displacement_last,
+       to_timestamp('2024-01-01 12:00 +08:30 PST','YYYY-MM-DD HH24:MI OF TZ') AT TIME ZONE 'UTC' AS sql_zone;
+-- Time retains 24:00. Timestamptz ties are rounded relative to the UTC epoch.
+SELECT jsonb_path_query('"23:59:59.9999"', '$.time(2)') AS rounded_clock,
+       jsonb_path_query('"23:59:59.9999+08:00"', '$.time_tz(2)') AS rounded_zoned_clock,
+       jsonb_path_query('"2024-02-29T23:59:59.9999"', '$.timestamp(2)') AS next_month;
+SELECT jsonb_path_query('"2000-01-01T00:00:00.005+01:00"', '$.timestamp_tz(2)') AS before_utc_epoch,
+       jsonb_path_query('"1999-12-31T23:59:59.995-01:00"', '$.timestamp_tz(2)') AS after_utc_epoch,
+       jsonb_path_query('"294277-01-01T00:00:00+08:00"', '$.timestamp_tz(2)') AS valid_utc;
+-- Default format search errors differ from overflow when casting an already parsed date.
+--disable_result_log ONCE
+--error 22031
+SELECT jsonb_path_query('"300000-01-01T12:34:56"', '$.datetime()');
+--disable_result_log ONCE
+--error 22031
+SELECT jsonb_path_query('"294276-12-31T23:59:59-01:00"', '$.timestamp_tz()');
+--disable_result_log ONCE
+--error 22008
+SELECT jsonb_path_query('"300000-01-01"', '$.timestamp()');
+SELECT jsonb_path_exists('"300000-01-01T12:34:56"', '$.datetime()', '{}', true) IS NULL AS quiet,
+       jsonb_path_query('"300000-01-01"', '$.date()') AS date_allowed;
+RESET TIME ZONE;

@@ -273,7 +273,6 @@ pub(crate) fn format_temporal(call: &FunctionCall<'_>) -> Result<ScalarValue, Er
         return Ok(ScalarValue::NULL);
     };
     let mask = call.text(1)?;
-    let upper = mask.to_ascii_uppercase();
     let mut result = String::new();
     let mut quoted = false;
     let mut fill = false;
@@ -291,7 +290,7 @@ pub(crate) fn format_temporal(call: &FunctionCall<'_>) -> Result<ScalarValue, Er
             i += 1 + ch.len_utf8();
             continue;
         }
-        let Some(code) = token(&upper[i..]).filter(|_| !quoted) else {
+        let Some(code) = token(tail).filter(|_| !quoted) else {
             let ch = tail.chars().next().unwrap();
             result.push(ch);
             i += ch.len_utf8();
@@ -309,7 +308,9 @@ pub(crate) fn format_temporal(call: &FunctionCall<'_>) -> Result<ScalarValue, Er
         let text = fields.field(code, &tail[..code.len()], fill)?;
         result.push_str(&text);
         fill = false;
-        if upper[i..].starts_with("TH") && text.ends_with(|c: char| c.is_ascii_digit()) {
+        if mask.get(i..i + 2).is_some_and(|s| s.eq_ignore_ascii_case("TH"))
+            && text.ends_with(|c: char| c.is_ascii_digit())
+        {
             let suffix = ordinal(&text);
             if mask.as_bytes()[i] == b'T' {
                 result.push_str(&suffix.to_ascii_uppercase());

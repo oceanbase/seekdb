@@ -61,11 +61,21 @@ fn run(
     path: &str,
     control: ExecControl<'_>,
 ) -> Result<ScalarValue, Error> {
+    run_with_silent(plan, doc, path, control, true)
+}
+
+fn run_with_silent(
+    plan: &PhysicalExpr,
+    doc: &str,
+    path: &str,
+    control: ExecControl<'_>,
+    silent: bool,
+) -> Result<ScalarValue, Error> {
     let inputs = [
         postgres_input(doc.to_owned(), Oid::JSONB, -1).unwrap(),
         postgres_input(path.to_owned(), Oid::JSONPATH, -1).unwrap(),
         postgres_input("{}".into(), Oid::JSONB, -1).unwrap(),
-        ScalarValue::boolean(true),
+        ScalarValue::boolean(silent),
     ];
     with_standalone_context(|ctx| plan.evaluate_with_context(&inputs, ctx.with_control(&control)))
 }
@@ -360,4 +370,81 @@ fn long_trim_sets_and_string_scans_yield_to_cancellation() {
         run(&array, r#""界ax界""#, &path, ExecControl::default()),
         Ok(postgres_input(r#"["x"]"#.into(), Oid::JSONB, -1).unwrap())
     );
+}
+
+#[test]
+fn datetime_templates_keep_the_type_offset_and_rounded_date() {
+    let array = expression(procedure::JSONB_PATH_QUERY_ARRAY);
+    for (input, template, expected) in [
+        ("2,024 13:12", "Y,YYY HH24:MI", "2024-01-01T13:12:00"),
+        ("23:59:59.999+08", "HH24:MI:SS.FF2TZH", "24:00:00+08:00"),
+        ("12:34:56.12356", "HH24:MI:SS.FF3", "12:34:56.124"),
+        (
+            "2024-02-29 23:59:59.9999 +05:30",
+            "YYYY-MM-DD HH24:MI:SS.FF2 TZH:TZM",
+            "2024-03-01T00:00:00+05:30",
+        ),
+        (
+            "294277-01-01 00:00:00 +08",
+            "YYYY-MM-DD HH24:MI:SS TZH",
+            "294277-01-01T00:00:00+08:00",
+        ),
+    ] {
+        let path = format!(r#"$.datetime("{template}")"#);
+        let result = postgres_input(format!(r#"["{expected}"]"#), Oid::JSONB, -1).unwrap();
+        let doc = format!(r#""{input}""#);
+        assert_eq!(run(&array, &doc, &path, ExecControl::default()), Ok(result), "{path}");
+    }
+}
+
+#[test]
+fn datetime_errors_preserve_sqlstate_and_silent_exists_returns_null() {
+    use sql_error::SqlState;
+    let exists = expression(procedure::JSONB_PATH_EXISTS);
+    for (input, template, state) in [
+        ("2024-01-02 +08", "YYYY-MM-DD TZH", SqlState::INVALID_DATETIME_FORMAT),
+        ("2024-01-02 +21", "YYYY-MM-DD TZH", SqlState::INVALID_TIME_ZONE_DISPLACEMENT_VALUE),
+        ("300000-01-01 12:34", "YYYY-MM-DD HH24:MI", SqlState::DATETIME_FIELD_OVERFLOW),
+        (
+            "294276-12-31 23:00:00 -08",
+            "YYYY-MM-DD HH24:MI:SS TZH",
+            SqlState::DATETIME_FIELD_OVERFLOW,
+        ),
+    ] {
+        let doc = format!(r#""{input}""#);
+        let path = format!(r#"$.datetime("{template}")"#);
+        let strict = run_with_silent(&exists, &doc, &path, ExecControl::default(), false);
+        assert!(matches!(strict, Err(Error::Function(d)) if d.state == state), "{input}");
+        assert_eq!(run(&exists, &doc, &path, ExecControl::default()), Ok(ScalarValue::NULL));
+    }
+}
+
+#[test]
+fn jsonpath_default_formats_share_clock_and_instant_semantics() {
+    let array = expression(procedure::JSONB_PATH_QUERY_ARRAY);
+    for (input, method, expected) in [
+        ("23:59:59.9999", "time(2)", "24:00:00"),
+        ("23:59:59.9999+08:00", "time_tz(2)", "24:00:00+08:00"),
+        ("2000-01-01T00:00:00.005+01:00", "timestamp_tz(2)", "2000-01-01T00:00:00+01:00"),
+        ("2012-01-01T12:00:00MSK", "datetime()", "2012-01-01T12:00:00+04:00"),
+        ("2024-01-01 12:00 +08 UTC", r#"datetime("YYYY-MM-DD HH24:MI TZH TZ")"#,
+            "2024-01-01T12:00:00+00:00"),
+    ] {
+        let doc = format!(r#""{input}""#);
+        let path = format!("$.{method}");
+        let result = postgres_input(format!(r#"["{expected}"]"#), Oid::JSONB, -1).unwrap();
+        assert_eq!(run(&array, &doc, &path, ExecControl::default()), Ok(result), "{input}");
+    }
+}
+
+#[test]
+fn default_timestamp_overflow_is_checked_before_cast_and_silent_filtering() {
+    let exists = expression(procedure::JSONB_PATH_EXISTS);
+    let doc = r#""300000-01-01T12:34:56""#;
+    for path in ["$.datetime()", "$.timestamp()", "$.date()", "$.time()"] {
+        let result = run_with_silent(&exists, doc, path, ExecControl::default(), false);
+        assert!(matches!(result, Err(Error::Function(d))
+            if d.state == sql_error::SqlState::INVALID_ARGUMENT_FOR_SQL_JSON_DATETIME_FUNCTION));
+        assert_eq!(run(&exists, doc, path, ExecControl::default()), Ok(ScalarValue::NULL));
+    }
 }

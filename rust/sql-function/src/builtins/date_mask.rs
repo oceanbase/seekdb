@@ -17,7 +17,7 @@ mod clock;
 use clock::Clock;
 use crate::{FunctionCall, FunctionError};
 use sql_error::{Diagnostic, SqlState};
-use sql_types::postgres::Date;
+use sql_types::postgres::{time::Time, timestamp, Date};
 use values::ScalarValue;
 
 pub(crate) fn to_date(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
@@ -50,6 +50,8 @@ fn set(slot: &mut Option<i32>, value: i32, name: &str) -> Result<(), Diagnostic>
 
 #[derive(Default)]
 struct Fields {
+    dated: bool,
+    timed: bool,
     year: Option<i32>,
     short_year: bool,
     century: Option<i32>,
@@ -79,7 +81,7 @@ impl Fields {
         Ok(())
     }
 
-    fn resolve(self, raw: &str) -> Result<Date, Diagnostic> {
+    fn resolve(&self, raw: &str) -> Result<Date, Diagnostic> {
         let overflow = || {
             Diagnostic::error(
                 SqlState::DATETIME_FIELD_OVERFLOW,
@@ -172,16 +174,35 @@ impl Fields {
 pub(super) const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 pub(super) const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
+// Match the longest prefix first within each initial. Separators and
+// non-ASCII literals cannot start a field. Keep the original spelling for
+// diagnostics, quoted text and case-sensitive output.
 pub(super) fn token(mask: &str) -> Option<&'static str> {
-    [
-        "Y,YYY", "SSSSS", "SSSS", "A.M.", "P.M.", "A.D.", "B.C.", "TZH", "TZM", "TZ", "OF", "RM",
-        "AM", "PM", "MS", "US", "FF1", "FF2", "FF3", "FF4", "FF5", "FF6",
-        "IYYY", "IDDD", "YYYY", "MONTH", "HH24", "HH12", "IYY", "YYY", "DDD", "MON", "DAY", "CC", "YY", "MM",
-        "DD", "BC", "AD", "WW", "IW", "ID", "IY", "DY", "HH", "MI", "SS", "FM", "FX", "I", "Y", "J", "W",
-        "Q", "D",
-    ]
-    .into_iter()
-    .find(|field| mask.starts_with(field))
+    let bytes = mask.as_bytes();
+    let candidates: &[&str] = match bytes.first()?.to_ascii_uppercase() {
+        b'A' => &["A.M.", "A.D.", "AM", "AD"],
+        b'B' => &["B.C.", "BC"],
+        b'C' => &["CC"],
+        b'D' => &["DDD", "DAY", "DD", "DY", "D"],
+        b'F' => &["FF1", "FF2", "FF3", "FF4", "FF5", "FF6", "FM", "FX"],
+        b'H' => &["HH24", "HH12", "HH"],
+        b'I' => &["IYYY", "IDDD", "IYY", "IW", "ID", "IY", "I"],
+        b'J' => &["J"],
+        b'M' => &["MONTH", "MON", "MS", "MM", "MI"],
+        b'O' => &["OF"],
+        b'P' => &["P.M.", "PM"],
+        b'Q' => &["Q"],
+        b'R' => &["RM"],
+        b'S' => &["SSSSS", "SSSS", "SS"],
+        b'T' => &["TZH", "TZM", "TZ"],
+        b'U' => &["US"],
+        b'W' => &["WW", "W"],
+        b'Y' => &["Y,YYY", "YYYY", "YYY", "YY", "Y"],
+        _ => return None,
+    };
+    candidates.iter().copied().find(|field| {
+        bytes.get(..field.len()).is_some_and(|s| s.eq_ignore_ascii_case(field.as_bytes()))
+    })
 }
 
 fn prefix(s: &str, chars: usize) -> &str {
@@ -251,51 +272,151 @@ fn take_name(input: &mut &str, name: &str, names: &[&str], short: bool) -> Resul
 }
 
 fn parse(raw: &str, format: &str) -> Result<(Date, Clock), Diagnostic> {
+    let (fields, clock) = decode(raw, format, false)?;
+    Ok((fields.resolve(raw)?, clock))
+}
+
+// SQL/JSON preserves which components the template supplies. In particular,
+// a time alone must not acquire a date or the session's time zone.
+pub(super) fn parse_datetime(
+    raw: &str,
+    format: &str,
+    services: &dyn crate::ExecutionServices,
+) -> Result<(Option<Date>, Option<Time>, i32), FunctionError> {
+    use super::{extended::time_zone::ZoneTime, timestamp_input::Zone};
+    let error = |d| FunctionError::Function(Box::new(d));
+    let (fields, clock) = decode(raw, format, true).map_err(error)?;
+    let date = fields.dated.then(|| fields.resolve(raw)).transpose().map_err(error)?;
+    let precision = clock.precision.unwrap_or(6);
+    // Validate the displacement even when the template supplies no time.
+    let (micros, zone) = clock.parts(raw)?;
+    if !fields.timed {
+        return match (date, zone) {
+            (Some(d), None) => Ok((Some(d), None, precision)),
+            (Some(_), Some(_)) => Err(error(format_error("datetime format is zoned but not timed"))),
+            (None, _) => Err(error(format_error("datetime format is not dated and not timed"))),
+        };
+    }
+    let east = match zone {
+        Some(Zone::Fixed(seconds)) => Some(seconds),
+        None => None,
+        Some(Zone::Abbreviation(name)) => {
+            let at = match date {
+                Some(d) => {
+                    let wall = clock::wall_time(d, micros).ok_or_else(|| error(
+                        Diagnostic::error(SqlState::DATETIME_FIELD_OVERFLOW, "timestamptz out of range")
+                    ))?;
+                    ZoneTime::Local(timestamp::unix_seconds(wall))
+                }
+                None => ZoneTime::Instant(services.transaction_micros().unwrap_or(0).div_euclid(1_000_000)),
+            };
+            let utc = jiff::tz::TimeZone::UTC;
+            let session = services.time_zone().unwrap_or(&utc);
+            Some(at.abbreviation(&name, session)
+                .ok_or_else(|| error(format_error("time zone abbreviation is not recognized")))?
+                .seconds())
+        }
+        Some(Zone::Region(_)) => return Err(error(format_error("time zone requires a fixed offset"))),
+    };
+    Ok((date, Some(Time { micros, east }), precision))
+}
+
+fn format_error(message: impl Into<String>) -> Diagnostic {
+    Diagnostic::error(SqlState::INVALID_DATETIME_FORMAT, message.into())
+}
+
+fn zone_field(field: &str) -> bool {
+    matches!(field, "TZ" | "TZH" | "TZM" | "OF")
+}
+
+enum Part {
+    Quote,
+    EscapedQuote,
+    Literal(char),
+    Field(&'static str),
+}
+
+// Both the mutability check and execution must ignore quoted zone names.
+fn take_part(mask: &mut &str, quoted: &mut bool) -> Part {
+    if let Some(rest) = mask.strip_prefix("\\\"") {
+        *mask = rest;
+        return Part::EscapedQuote;
+    }
+    if let Some(rest) = mask.strip_prefix('"') {
+        *quoted = !*quoted;
+        *mask = rest;
+        return Part::Quote;
+    }
+    if let Some(field) = token(mask).filter(|_| !*quoted) {
+        *mask = &mask[field.len()..];
+        return Part::Field(field);
+    }
+    let ch = mask.chars().next().unwrap();
+    *mask = &mask[ch.len_utf8()..];
+    Part::Literal(ch)
+}
+
+pub(super) fn has_zone(mut mask: &str) -> bool {
+    let mut quoted = false;
+    while !mask.is_empty() {
+        if matches!(take_part(&mut mask, &mut quoted), Part::Field(f) if zone_field(f)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn decode(raw: &str, mut mask: &str, strict: bool) -> Result<(Fields, Clock), Diagnostic> {
     let mut clock = Clock::default();
     let mut extra = 0isize;
-    let upper = format.to_ascii_uppercase();
-    let mut mask = upper.as_str();
     let mut input = raw;
     let mut fields = Fields::default();
-    let mut exact = false;
+    let mut exact = strict;
     let mut fill = false;
     let mut quoted = false;
     let mut after_field = false;
-    while !mask.is_empty() && !input.is_empty() {
+    while !mask.is_empty() && (strict || !input.is_empty()) {
+        if strict && input.is_empty() && !mask.starts_with('"') {
+            return Err(format_error("input string is too short for datetime format"));
+        }
         if std::mem::take(&mut after_field) && !exact {
             let trimmed = input.trim_start();
             extra = (input.len() - trimmed.len()) as isize;
             input = trimmed;
             if input.is_empty() { break; }
         }
-        if mask.starts_with("\\\"") {
-            mask = &mask[2..];
-            input = &input[prefix(input, 1).len()..];
-            continue;
-        }
-        if mask.starts_with('"') {
-            quoted = !quoted;
-            mask = &mask[1..];
-            continue;
-        }
-        let Some(field) = token(mask).filter(|_| !quoted) else {
-            let ch = mask.chars().next().unwrap();
-            mask = &mask[ch.len_utf8()..];
-            if !exact && !quoted && !ch.is_alphanumeric() {
-                extra -= 1;
-                if let Some(c) = input.chars().next().filter(|c| !c.is_alphanumeric()) {
-                    input = &input[c.len_utf8()..];
-                    extra += 1;
-                }
-            } else if !exact && extra > 0 {
-                extra -= 1;
-            } else {
+        let before = mask;
+        let field = match take_part(&mut mask, &mut quoted) {
+            Part::Field(field) => field,
+            Part::Quote => continue,
+            Part::EscapedQuote => {
                 input = &input[prefix(input, 1).len()..];
+                continue;
             }
-            continue;
+            Part::Literal(ch) => {
+                if strict {
+                    if !quoted && !ch.is_ascii_punctuation() && !ch.is_ascii_whitespace() {
+                        return Err(format_error(format!(r#"invalid datetime format separator: "{ch}""#)));
+                    }
+                    input = input.strip_prefix(ch).ok_or_else(|| {
+                        let kind = if quoted { "character" } else { "separator" };
+                        format_error(format!(r#"unmatched format {kind} "{ch}""#))
+                    })?;
+                } else if !exact && !quoted && !ch.is_alphanumeric() {
+                    extra -= 1;
+                    if let Some(c) = input.chars().next().filter(|c| !c.is_alphanumeric()) {
+                        input = &input[c.len_utf8()..];
+                        extra += 1;
+                    }
+                } else if !exact && extra > 0 {
+                    extra -= 1;
+                } else {
+                    input = &input[prefix(input, 1).len()..];
+                }
+                continue;
+            }
         };
-        let name = &format[format.len() - mask.len()..][..field.len()];
-        mask = &mask[field.len()..];
+        let name = &before[..field.len()];
         if field == "FM" {
             fill = true;
             continue;
@@ -312,14 +433,17 @@ fn parse(raw: &str, format: &str) -> Result<(Date, Clock), Diagnostic> {
         if input.is_empty() {
             break;
         }
-        let fixed = !fill && token(mask).is_some_and(|next| !matches!(next,
+        let fixed = !fill && token(mask).is_some_and(|next| !(strict && next == "TZH") && !matches!(next,
             "MON" | "MONTH" | "DY" | "DAY" | "AM" | "PM" | "AD" | "BC" | "TZ" | "OF" | "FM"));
         fill = false;
         let minus = extra > 0 && raw[..raw.len() - input.len()].ends_with('-');
         after_field = true;
         if clock.consume(field, name, &mut input, fixed, minus)? {
+            fields.timed |= !zone_field(field);
             continue;
         }
+        // As in DCH_datetime_type, an ISO week alone does not supply a date.
+        fields.dated |= field != "IW";
         match field {
             "IYYY" | "IYY" | "IY" | "I" | "IDDD" | "IW" | "ID" => fields.calendar(true)?,
             "YYYY" | "YYY" | "YY" | "Y" | "MM" | "MON" | "MONTH" | "DD" | "DDD" | "W" | "WW" => {
@@ -412,5 +536,8 @@ fn parse(raw: &str, format: &str) -> Result<(Date, Clock), Diagnostic> {
             _ => unreachable!(),
         }
     }
-    Ok((fields.resolve(raw)?, clock))
+    if strict && !input.is_empty() {
+        return Err(format_error("trailing characters remain in input string after datetime format"));
+    }
+    Ok((fields, clock))
 }

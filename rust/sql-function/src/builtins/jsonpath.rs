@@ -128,7 +128,6 @@ struct Context<'a> {
     silent: bool,
     ticks: Cell<usize>,
     retained: std::rc::Rc<Cell<usize>>,
-    method_cache: scalar::MethodCache,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -358,7 +357,6 @@ fn execute<'d>(
         with_ids: path.uses_keyvalue,
         ticks: Cell::new(0),
         retained,
-        method_cache: scalar::MethodCache::default(),
     };
     let result = cx.evaluate(&path.expr, Scope::default(), false, true);
     control.check()?;

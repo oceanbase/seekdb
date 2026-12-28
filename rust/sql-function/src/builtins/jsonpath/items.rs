@@ -110,9 +110,6 @@ impl Charge {
     }
 
     pub(super) fn add(&mut self, cx: &Context<'_>, bytes: usize) -> Result<()> {
-        if bytes > cx.available() {
-            cx.method_cache.evict();
-        }
         self.grow(&cx.retained, cx.control, bytes)
     }
 
@@ -228,12 +225,6 @@ impl<'d> Context<'d> {
 // Transfer a reservation to the finished value. No second, uncharged
 // concatenation buffer is needed for a generated object.
 impl Context<'_> {
-    pub(super) fn available(&self) -> usize {
-        self.control
-            .memory_budget_bytes()
-            .saturating_sub(self.retained.get())
-    }
-
     pub(super) fn reserve(&self, bytes: usize) -> Result<Charge> {
         let mut charge = Charge::default();
         charge.add(self, bytes)?;

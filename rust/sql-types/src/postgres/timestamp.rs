@@ -42,13 +42,18 @@ pub fn midnight(day: Date) -> Option<i64> {
     finite(i64::from(day.wire_days()).checked_mul(DAY)?)
 }
 
-/// Round ties away from the PostgreSQL epoch, including pre-2000 values.
 pub fn round(micros: i64, precision: i32) -> Option<i64> {
+    finite(adjust_precision(micros, precision)?)
+}
+
+/// Round ties away from the PostgreSQL epoch, including pre-2000 values.
+/// SQL/JSON validates the instant before this adjustment, ordinary casts after it.
+pub fn adjust_precision(micros: i64, precision: i32) -> Option<i64> {
     if !(0..6).contains(&precision) {
-        return finite(micros);
+        return Some(micros);
     }
     let unit = 10_i128.pow(6 - precision as u32);
     let value = i128::from(micros);
     let rounded = (value + value.signum() * (unit / 2)) / unit * unit;
-    finite(rounded.try_into().ok()?)
+    rounded.try_into().ok()
 }

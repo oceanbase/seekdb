@@ -14,7 +14,7 @@
 
 //! SQL/JSON datetime items retain their SQL type and original displacement.
 //! Only casts across a time-zone boundary can consult the session zone.
-use sql_types::postgres::time::{fixed_offset, Time};
+use sql_types::postgres::time::Time;
 use super::*;
 use sql_types::postgres::{timestamp, Date, DateStyle};
 use std::cmp::Ordering;
@@ -81,12 +81,19 @@ impl Value {
     pub(super) fn text(&self) -> String {
         let mut result = self.date.map_or_else(String::new, |d| d.text(DateStyle::Iso));
         if let Some(micros) = self.time {
+            let bc = result.ends_with(" BC");
             if self.date.is_some() {
+                if bc {
+                    result.truncate(result.len() - 3);
+                }
                 result.push('T');
             }
             result.push_str(&Time { micros, east: self.east }.to_string());
             if self.east.is_some_and(|east| east % 3600 == 0) {
                 result.push_str(":00");
+            }
+            if bc {
+                result.push_str(" BC");
             }
         }
         result
@@ -114,6 +121,26 @@ impl Value {
         self.time = Some(wall.rem_euclid(timestamp::DAY));
         Ok(())
     }
+    // A clock can round to 24:00. A timestamp instead carries to the next
+    // day, rounding the UTC instant before restoring the supplied offset.
+    fn adjust(&mut self, precision: i32) -> Result<()> {
+        let Some(micros) = self.time else { return Ok(()) };
+        if self.date.is_none() {
+            let mut time = Time { micros, east: self.east };
+            time.round_to(precision);
+            self.time = Some(time.micros);
+            return Ok(());
+        }
+        let offset = i64::from(self.east.unwrap_or(0)) * SECOND;
+        let wall = i64::try_from(self.wall() - i128::from(offset)).ok()
+            .and_then(timestamp::finite)
+            .and_then(|t| timestamp::adjust_precision(t, precision))
+            .and_then(|t| t.checked_add(offset))
+            .ok_or_else(|| report(SqlState::DATETIME_FIELD_OVERFLOW,
+                if self.east.is_some() { "timestamptz out of range" } else { "timestamp out of range" }))?;
+        self.set_time(wall)
+    }
+
     fn to_local(mut self, cx: &Context<'_>) -> Result<Self> {
         let east = self.east.ok_or(Error::InvalidProgram)?;
         let instant = (self.wall() - i128::from(east) * i128::from(SECOND))
@@ -219,57 +246,55 @@ impl Value {
     }
 }
 
-// DCH_TZ consumes an adjacent abbreviation or falls through to TZH[:TZM].
-// Generic SQL time input also accepts HHMM and offset seconds.
-fn displacement(suffix: &str) -> Option<i32> {
-    let zone = suffix.trim_start();
-    let Some(offset) = zone.strip_prefix(['+', '-']) else {
-        return fixed_offset(suffix).ok();
+// Select the shape of one of PG's default templates. All field parsing,
+// time-zone lookup and validation go through the explicit template path.
+fn implicit_mask(raw: &str) -> &'static str {
+    let Some((head, rest)) = raw.split_once(':') else { return "YYYY-MM-DD" };
+    let seconds = rest.split_once(':').map_or("", |(_, s)| s);
+    let tail = seconds.trim_start_matches(|c: char| c.is_ascii_digit());
+    let fraction = tail.strip_prefix('.');
+    let zone = fraction.map_or(tail, |s| s.trim_start_matches(|c: char| c.is_ascii_digit()));
+    let masks = if head.contains('T') {
+        [r#"YYYY-MM-DD"T"HH24:MI:SS"#, r#"YYYY-MM-DD"T"HH24:MI:SSTZ"#,
+         r#"YYYY-MM-DD"T"HH24:MI:SS.US"#, r#"YYYY-MM-DD"T"HH24:MI:SS.USTZ"#]
+    } else if head.contains(' ') {
+        ["YYYY-MM-DD HH24:MI:SS", "YYYY-MM-DD HH24:MI:SSTZ",
+         "YYYY-MM-DD HH24:MI:SS.US", "YYYY-MM-DD HH24:MI:SS.USTZ"]
+    } else {
+        ["HH24:MI:SS", "HH24:MI:SSTZ", "HH24:MI:SS.US", "HH24:MI:SS.USTZ"]
     };
-    let (h, m) = offset.split_once(':').unwrap_or((offset, "0"));
-    let (h, m) = (h.parse::<u8>().ok()?, m.parse::<u8>().ok()?);
-    if h > 15 || m > 59 {
-        return None;
-    }
-    let sign = if zone.starts_with('-') { -1 } else { 1 };
-    Some(sign * (i32::from(h) * 3600 + i32::from(m) * 60))
+    masks[2 * usize::from(fraction.is_some()) + usize::from(!zone.is_empty())]
 }
 
-fn iso(raw: &str) -> Option<Value> {
-    let (head, tail) = raw.split_at(raw.find(['T', ' ']).unwrap_or(raw.len()));
-    let (date, rest) = if head.find('-').is_some_and(|i| head[..i].bytes().all(|b| b.is_ascii_digit())) {
-        let (year, md) = head.split_once('-')?;
-        let (month, day) = md.split_once('-')?;
-        let date = Some(Date::from_calendar(year.parse().ok()?, month.parse().ok()?, day.parse().ok()?)?);
-        if tail.is_empty() {
-            return Some(Value { date, time: None, east: None });
-        }
-        (date, tail[1..].trim_start())
-    } else {
-        (None, raw)
+fn from_mask(raw: &str, mask: &str, cx: &Context<'_>) -> Result<Value> {
+    let (date, clock, precision) = super::super::date_mask::parse_datetime(raw, mask, cx.services)?;
+    let mut value = Value {
+        date,
+        time: clock.as_ref().map(|t| t.micros),
+        east: clock.and_then(|t| t.east),
     };
-    let end = rest.find(|ch: char| !ch.is_ascii_digit() && !matches!(ch, ':' | '.')).unwrap_or(rest.len());
-    let (clock, suffix) = rest.split_at(end);
-    // The implicit HH24:MI:SS[.US][TZ] templates disallow 24:00 and leap seconds.
-    let hms = if let Some((hms, fraction)) = clock.split_once('.') {
-        if !(1..=6).contains(&fraction.len()) {
-            return None;
-        }
-        hms
-    } else {
-        clock
-    };
-    if hms.matches(':').count() != 2 || hms.rsplit(':').next()?.parse::<u8>().ok()? > 59 {
-        return None;
-    }
-    let east = if suffix.is_empty() { None } else { Some(displacement(suffix)?) };
-    let micros = Time::parse(clock, None).ok()?.micros;
-    (micros < timestamp::DAY).then_some(Value { date, time: Some(micros), east })
+    value.adjust(precision)?;
+    Ok(value)
 }
 
 pub(super) fn parse(raw: &str, name: &str, args: &[Expr], cx: &Context<'_>) -> Result<Value> {
-    let mut value = iso(raw).ok_or_else(|| unknown(raw, name))?;
-    value = value.cast(cx, raw, name)?;
+    let explicit = match args {
+        [Expr::String(mask)] => Some(mask.as_str()),
+        _ => None,
+    };
+    cx.control.check()?;
+    let parsed = from_mask(raw, explicit.unwrap_or_else(|| implicit_mask(raw)), cx);
+    cx.control.check()?;
+    if explicit.is_some() {
+        return parsed;
+    }
+    // PG reports a failed default-format search as 22031, before casting.
+    let input = parsed.map_err(|e| if soft(&e) { unknown(raw, name) } else { e })?;
+    let mut value = input.cast(cx, raw, name)?;
+    if input.time.is_none() && value.time.is_some() {
+        value.adjust(6).map_err(|_| report(SqlState::DATETIME_FIELD_OVERFLOW,
+            "date out of range for timestamp"))?;
+    }
     if let Some(Expr::Number(n)) = args.first() {
         let p = n.parse::<i32>().map_err(|_| {
             report(
@@ -282,8 +307,7 @@ pub(super) fn parse(raw: &str, name: &str, args: &[Expr], cx: &Context<'_>) -> R
             let suffix = if value.east.is_some() { " WITH TIME ZONE" } else { "" };
             (cx.warn)(format!("{kind}({p}){suffix} precision reduced to maximum allowed, 6"));
         }
-        let micros = value.wall().try_into().map_err(|_| unknown(raw, name))?;
-        value.set_time(timestamp::round(micros, p).ok_or_else(|| unknown(raw, name))?)?;
+        value.adjust(p)?;
     }
     Ok(value)
 }
