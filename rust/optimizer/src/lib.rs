@@ -37,7 +37,6 @@ pub enum Purpose<'a> {
     },
     WriteSource {
         guard: bool,
-        partition_delete: bool,
     },
     Init,
 }
@@ -110,13 +109,7 @@ fn select<C: Statistics>(
             ..
         }
     );
-    let partition_delete = matches!(
-        purpose,
-        Purpose::WriteSource {
-            partition_delete: true,
-            ..
-        }
-    );
+    let partition_delete = plan.action == Some(logical_plan::SourceAction::Delete);
     let allow_worker = plan.retained.is_none()
         && matches!(
             purpose,

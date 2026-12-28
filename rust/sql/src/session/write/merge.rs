@@ -35,7 +35,6 @@ pub(super) struct Capture {
     pub joined: Option<std::sync::Arc<pair::Joined>>,
 }
 mod matched;
-mod singleton;
 
 pub(super) fn can_inline_scalar(q: &query::Query<'_>) -> bool {
     use query::{Expr, RangeTableEntry};
@@ -50,7 +49,6 @@ pub(super) fn can_inline_scalar(q: &query::Query<'_>) -> bool {
         && child.filter.iter().all(query::Predicate::is_immutable)
 }
 
-pub(super) use singleton::inline_values;
 pub(super) use matched::MatchedJoin;
 
 /// A join match does not consume a target row. BEFORE can suppress an

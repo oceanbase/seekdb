@@ -26,6 +26,7 @@ mod inline;
 pub use inline::FunctionSource;
 mod scalar_projection;
 mod outer_join;
+mod write_source;
 mod scalar_source;
 mod set_inputs;
 mod startup;
@@ -78,6 +79,9 @@ impl Optimizer {
         catalog: &C,
         purpose: crate::Purpose<'_>,
     ) -> Result<(), C::Error> {
+        if let (LogicalOperator::Scope(scope),Some(action))=(&mut plan.root,plan.action) {
+            plan.action_filter=write_source::rewrite(scope,action);
+        }
         if !matches!(purpose, crate::Purpose::Init) {
             let (from_limit, join_limit) = catalog.collapse_limits();
             plan.retained = scopes::rewrite_scopes(
@@ -92,7 +96,7 @@ impl Optimizer {
         if let crate::Purpose::Read { parameters: Some(parameters), .. } = purpose {
             plan.scan_cost = values_array::specialize(&mut plan.root, catalog, parameters)?;
         }
-        if matches!(purpose, crate::Purpose::WriteSource { guard: true, .. }) {
+        if matches!(purpose, crate::Purpose::WriteSource { guard: true }) {
             startup::extract(plan);
         }
         if !matches!(purpose, crate::Purpose::Init) {

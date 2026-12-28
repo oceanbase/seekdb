@@ -256,6 +256,7 @@ impl SelectColumn {
 }
 
 pub(crate) struct CompiledQuery<T, I> {
+    pub(crate) action_filter: bool,
     pub(crate) startup: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
     pub(crate) records: Vec<RecordReference>,
     pub(crate) scalar_safety: Option<query::ParallelSafety>,
@@ -297,7 +298,7 @@ impl<T, I> CompiledQuery<T, I> {
         let output = sql_types::RowLayout::new(columns.iter().map(|c| c.descriptor.clone()).collect());
         Ok(Self {
             plan: PhysicalPlan { root: Operator::Values { rows }, output },
-            columns, startup: Vec::new(), records: Vec::new(), scalar_safety: None, requires_transaction: false, expanded: false, locks_rows: false, retained_ctes: None,
+            columns, action_filter: false, startup: Vec::new(), records: Vec::new(), scalar_safety: None, requires_transaction: false, expanded: false, locks_rows: false, retained_ctes: None,
             parameter_types: BTreeMap::new(), timeout_hint_us: None,
         })
     }
@@ -457,7 +458,7 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     pub(crate) query: query::Query<'sql>,
     pub(crate) write_input: Option<crate::write::WriteInput>,
     pub(crate) guard_write: bool,
-    pub(crate) partition_delete: bool,
+    pub(crate) write_action: Option<optimizer::logical_plan::SourceAction>,
     function_settings: Option<crate::CompileSettings>,
     stored_access: Option<StoredAccess>,
     views: std::collections::BTreeSet<catalog_types::Oid>,
@@ -689,7 +690,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         function_settings: matches!(purpose, SelectPurpose::Execute(_) | SelectPurpose::Explain(_))
             .then_some(settings),
         query: bound,
-        write_input: None, guard_write: false, partition_delete: false,
+        write_input: None, guard_write: false, write_action: None,
         stored_access: None,
         views,
         catalog,
@@ -749,7 +750,7 @@ fn plan_definition<'q, C: ReadCatalog>(
         resolver.require_execute(oid)?;
     }
     Ok(AnalyzedSelect {
-        query, catalog, write_input: None, guard_write: false, partition_delete: false, function_settings: None, stored_access: Some(access), views: Default::default(), tables: Vec::new(),
+        query, catalog, write_input: None, guard_write: false, write_action: None, function_settings: None, stored_access: Some(access), views: Default::default(), tables: Vec::new(),
         parallel: false, index_scan: true, joins: plan_builder::JoinMethods::default(), collapse: Default::default(), timeout_hint_us: None,
     })
 }
@@ -919,7 +920,7 @@ fn prepare_read<'sql,'a,'b, C: ReadCatalog>(
     let AnalyzedSelect {
         query: mut bound,
         write_input,
-        guard_write, partition_delete,
+        guard_write, write_action,
         function_settings,
         stored_access,
         views,
@@ -999,14 +1000,14 @@ fn prepare_read<'sql,'a,'b, C: ReadCatalog>(
         collapse_limit: collapse.join, geqo_threshold: collapse.geqo_threshold,
     });
     let (rules, purpose) = if has_write_target {
-        (&*WRITE_OPTIMIZER, optimizer::Purpose::WriteSource { guard: guard_write, partition_delete })
+        (&*WRITE_OPTIMIZER, optimizer::Purpose::WriteSource { guard: guard_write })
     } else {
         (&*OPTIMIZER, optimizer::Purpose::Read {
             parameters: prepared.as_ref().map(|request| request.parameters),
             allow_worker: !locks_rows && !requires_transaction,
         })
     };
-    let plan = optimizer::logical_plan::build(bound)?;
+    let plan = optimizer::logical_plan::build(bound)?.for_action(write_action);
     let tables = AuthorizedInputs::bind(tables, plan.sources())?;
     let storage = StorageCatalog { function_settings, sampler: prepared.as_ref().map(|request| request.equality), parallel, search, collapse, resolver, scans, locks_rows, origins_observer, catalog, tables, index_scan, joins };
     Ok(ReadInput{plan,rules,purpose,context:ReadContext{
@@ -1033,6 +1034,7 @@ impl<C:ReadCatalog> ReadContext<'_, '_, C>{
             init_plans = Some(plans);
         }
         let scan_cost = plan.scan_cost();
+        let action_filter = plan.action_filter();
         let options = plan_builder::QueryOptions {
             parallel,
         };
@@ -1040,6 +1042,7 @@ impl<C:ReadCatalog> ReadContext<'_, '_, C>{
         if storage.tables.remaining != 0 { return Err(sql_error::unsupported()); }
         let mut plan = make_plan(built);
         plan.retained_ctes = init_plans;
+        plan.action_filter = action_filter;
         plan.scalar_safety = scalar_safety;
         plan.records = records;
         plan.requires_transaction = requires_transaction;
@@ -1842,7 +1845,7 @@ fn make_plan<T, I>(built: plan_builder::BuiltQuery<T, I>) -> CompiledQuery<T, I>
             original_name: column.original_name,
         }
     }).collect();
-    CompiledQuery { startup, records: Vec::new(), scalar_safety: None, requires_transaction: false, locks_rows: false, expanded: false, retained_ctes: None, plan, parameter_types, columns, timeout_hint_us: None }
+    CompiledQuery { startup, action_filter:false, records: Vec::new(), scalar_safety: None, requires_transaction: false, locks_rows: false, expanded: false, retained_ctes: None, plan, parameter_types, columns, timeout_hint_us: None }
 }
 
 // Only a single, uncorrelated routine projection can use the debug worker.

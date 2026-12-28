@@ -101,6 +101,7 @@ pub(crate) enum Operand<'sql> {
         alias: Cow<'sql, [u8]>,
     },
     Values {
+        single: bool,
         cells: Vec<Expr>,
     },
     JsonTable {
@@ -173,7 +174,9 @@ impl<'sql> Scope<'sql> {
                         hybrid_search,
                         lateral,
                     },
-                    Entry::Values { cells, .. } => Operand::Values { cells },
+                    Entry::Values { cells, column_types, generated } => Operand::Values {
+                        single: generated.is_none() && cells.len() == column_types.len(), cells,
+                    },
                     Entry::CommonTable {
                         reference,
                         name,

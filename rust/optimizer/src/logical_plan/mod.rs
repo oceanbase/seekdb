@@ -51,6 +51,9 @@ pub struct SourceIdentity {
     pub version: std::num::NonZeroU64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SourceAction { Insert, Update, Delete }
+
 /// A direct mutation has one target. Keep the target column identities
 /// in assignments and tests until the write builder knows their layout.
 pub enum Modification {
@@ -93,6 +96,8 @@ pub struct LogicalPlan<'sql> {
     pub(crate) scan_cost: Option<f64>,
     pub(crate) startup: Vec<query::Expr>,
     pub(crate) empty: bool,
+    pub(crate) action: Option<SourceAction>,
+    pub(crate) action_filter: bool,
     pub(crate) statement: crate::physical_planner::Statement,
     pub(crate) root: LogicalOperator<'sql>,
     pub(crate) discarded: Vec<ScanBinding<'sql>>,
@@ -105,7 +110,7 @@ impl<'sql> LogicalPlan<'sql> {
 
     fn new(root:LogicalOperator<'sql>)->Self{
         Self {
-            root,
+            root, action:None, action_filter:false,
             sources: Vec::new(), retained: None, discarded: Vec::new(), scan_cost: None, startup: Vec::new(), empty: false, statement: Default::default(),
         }
     }
@@ -113,6 +118,13 @@ impl<'sql> LogicalPlan<'sql> {
     pub fn take_initializers(&mut self) -> Option<Initializers<'sql>> {
         self.retained.take().map(|plans| *plans)
     }
+
+    pub fn for_action(mut self, action: Option<SourceAction>) -> Self {
+        self.action=action;
+        self
+    }
+
+    pub fn action_filter(&self) -> bool {self.action_filter}
 
     pub fn sources(&self) -> &[SourceIdentity] {
         &self.sources
