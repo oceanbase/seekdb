@@ -88,7 +88,7 @@ impl std::ops::Deref for DatabaseStore {
 pub(crate) struct DatabaseTransaction {
     private: OnceLock<Box<sequence::PrivatePositions>>,
     dropped: OnceLock<Mutex<Vec<Retired>>>,
-    pub(crate) indexes: OnceLock<Mutex<Vec<crate::tablet::index::PrivateIndex>>>,
+    indexes: OnceLock<Mutex<BTreeMap<TabletId, Arc<crate::tablet::index::PrivateIndex>>>>,
 }
 
 enum Retired {
@@ -97,6 +97,15 @@ enum Retired {
 }
 
 impl DatabaseTransaction {
+    pub(crate) fn keep_index(&self, guard: &Arc<crate::tablet::index::PrivateIndex>) {
+        self.indexes.get_or_init(Default::default).lock().unwrap()
+            .entry(guard.tablet).or_insert_with(|| guard.clone());
+    }
+
+    pub(crate) fn private_index(&self, id: TabletId) -> Option<Arc<crate::tablet::index::PrivateIndex>> {
+        self.indexes.get()?.lock().unwrap().get(&id).cloned()
+    }
+
     fn push(&self, item: Retired) {
         self.dropped
             .get_or_init(Default::default)

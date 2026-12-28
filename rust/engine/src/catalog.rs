@@ -428,54 +428,70 @@ impl NewIndex for StagedTablet<'_> {
         }
         runs.finish()?;
 
-        let Some((lock, candidates, _registration)) = tracking else { return Ok(()) };
-        storage.engine.reserve_index_publication(&tx.0, tablet, lock.id, revision, candidates.is_some())
-            .map_err(crate::TransactionError::classify)?;
-        crate::catalog_step("revision");
-        let Some(candidates) = candidates else { return Ok(()) };
-        let latest = storage.catalog_snapshot(tx)?;
-        let changes = storage.read(candidates, &latest, None)?;
-        let current = storage.read(tablet, &latest, None)?;
-        // Delete the old keys in a separate pass so a key exchange between
-        // two rows cannot cause a spurious uniqueness violation.
-        run_statement(storage, tx, |statement| {
-            visit_candidates(&changes, snapshot.version(), |primary, _| {
-                if let Some(row) = initial.get_many(&[primary])?.pop().flatten() {
-                    for entry in project(primary, &row.value)? {
-                        self.write(statement, Mutation::delete(&entry.key))?;
-                    }
-                }
-                Ok(())
-            })
-        })?;
-        run_statement(storage, tx, |statement| {
-            visit_candidates(&changes, snapshot.version(), |primary, mut value| {
-                let source = || current.get_many(&[primary])?.pop().flatten().ok_or(TabletError::InvalidExport);
-                if value == [0] {
-                    // Reproduce the expression failure in the builder with
-                    // normal SQL diagnostics. Rolled-back rows never get here.
-                    project(primary, &source()?.value)?;
-                    return Err(TabletError::InvalidExport.into());
-                }
-                while !value.is_empty() {
-                    let (lengths, rest) = value.split_at_checked(8).ok_or(TabletError::InvalidExport)?;
-                    let key_len = u32::from_be_bytes(lengths[..4].try_into().unwrap()) as usize;
-                    let data_len = u32::from_be_bytes(lengths[4..].try_into().unwrap()) as usize;
-                    let (key, rest) = rest.split_at_checked(key_len).ok_or(TabletError::InvalidExport)?;
-                    let (data, rest) = rest.split_at_checked(data_len).ok_or(TabletError::InvalidExport)?;
-                    value = rest;
-                    let mutation = if unique { Mutation::insert(key, data) } else { Mutation::put(key, data) };
-                    if let Err(error) = storage.write_in_statement(tx, statement, self.id().into(), mutation) {
-                        let error = error::Error::from(error);
-                        if matches!(crate::transaction_failure(&error), Some(error::transaction::Failure::DuplicateKey { .. })) {
-                            return duplicate(self.id(), primary, &source()?.value, error);
+        let Some((lock, candidates, registration)) = tracking else { return Ok(()) };
+        let reserve = || -> error::Result<()> {
+            storage.engine.reserve_index_publication(&tx.0, tablet, lock.id, revision, candidates.is_some())
+                .map_err(crate::TransactionError::classify)?;
+            crate::catalog_step("revision");
+            Ok(())
+        };
+        let Some(candidates) = candidates else { return reserve() };
+        let mut validate = |previous: &Snapshot, latest: &Snapshot| -> error::Result<()> {
+            let initial = storage.read(tablet, previous, None)?;
+            let changes = storage.read(candidates, latest, None)?;
+            let current = storage.read(tablet, latest, None)?;
+            // Delete the old keys in a separate pass so a key exchange between
+            // two rows cannot cause a spurious uniqueness violation.
+            run_statement(storage, tx, |statement| {
+                visit_candidates(&changes, previous.version(), |primary, _| {
+                    if let Some(row) = initial.get_many(&[primary])?.pop().flatten() {
+                        for entry in project(primary, &row.value)? {
+                            self.write(statement, Mutation::delete(&entry.key))?;
                         }
-                        return Err(error);
                     }
-                }
-                Ok(())
-            })
-        })?;
+                    Ok(())
+                })
+            })?;
+            run_statement(storage, tx, |statement| {
+                visit_candidates(&changes, previous.version(), |primary, value| {
+                    let source = || current.get_many(&[primary])?.pop().flatten().ok_or(TabletError::InvalidExport);
+                    if value == [0] {
+                        // Reproduce the expression failure in the builder with
+                        // normal SQL diagnostics. Rolled-back rows never get here.
+                        project(primary, &source()?.value)?;
+                        return Err(TabletError::InvalidExport.into());
+                    }
+                    for (key, data) in crate::tablet::backfill_log::decode_rows(value)? {
+                        let mutation = if unique { Mutation::insert(key, data) } else { Mutation::put(key, data) };
+                        if let Err(error) = storage.write_in_statement(tx, statement, self.id().into(), mutation) {
+                            let error = error::Error::from(error);
+                            if matches!(crate::transaction_failure(&error), Some(error::transaction::Failure::DuplicateKey { .. })) {
+                                return duplicate(self.id(), primary, &source()?.value, error);
+                            }
+                            return Err(error);
+                        }
+                    }
+                    Ok(())
+                })
+            })?;
+            Ok(())
+        };
+
+        // Drain the writers that already supplied candidates, but let new
+        // writers through while validating the potentially large first batch.
+        // Any writer missed by the drain advances the generation before it
+        // commits. Only its newer versions need validation under the fence.
+        let generation = registration.generation();
+        storage.engine.wait_for_index_writers(&tx.0, tablet, lock.id)
+            .map_err(crate::TransactionError::classify)?;
+        let validated = storage.catalog_snapshot(tx)?;
+        if registration.generation() != 0 {
+            validate(&snapshot, &validated)?;
+        }
+        reserve()?;
+        if registration.generation() != generation {
+            validate(&validated, &storage.catalog_snapshot(tx)?)?;
+        }
         storage.stage_retire_tablets(tx, &[candidates])?;
         Ok(())
     }

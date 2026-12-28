@@ -89,6 +89,13 @@ pub(crate) fn decode_finish(
     Ok(group)
 }
 
+pub(crate) fn encode_row(payload: &mut Vec<u8>, key: &[u8], value: &[u8]) {
+    payload.extend_from_slice(&(key.len() as u32).to_be_bytes());
+    payload.extend_from_slice(&(value.len() as u32).to_be_bytes());
+    payload.extend_from_slice(key);
+    payload.extend_from_slice(value);
+}
+
 pub(crate) fn decode_rows(mut payload: &[u8]) -> Result<Vec<(&[u8], &[u8])>, Error> {
     let mut previous = &[][..];
     let mut rows = Vec::new();

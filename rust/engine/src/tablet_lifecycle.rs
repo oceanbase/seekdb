@@ -139,11 +139,15 @@ impl StorageEngine {
 
     /// Commit a transaction and install its durable storage effects before visibility.
     pub fn commit(&self, tx: &Transaction) -> Result<u64, Error> {
+        self.commit_storage(tx, true)
+    }
+
+    pub(super) fn commit_storage(&self, tx: &Transaction, catalog: bool) -> Result<u64, Error> {
         match self.engine.commit_with_storage(&tx.0).map_err(Error::transaction)? {
             CommitProgress::Published(version) => Ok(version),
             CommitProgress::Install(commit) => commit
                 .install(|commit| {
-                    crate::catalog_step("durable");
+                    if catalog { crate::catalog_step("durable"); }
                     install_effects(
                         &self.tablets, commit.effects(), commit.version(), commit.lsn(),
                         |tablet, lower, through| commit.stream_source_rows(tablet, lower, through),
@@ -155,7 +159,7 @@ impl StorageEngine {
                         EffectCommitError::Transaction(error) => Error::transaction(error),
                     };
                     Error::CommitUnknown(Box::new(cause))
-                }).inspect(|_| crate::catalog_step("published")),
+                }).inspect(|_| if catalog { crate::catalog_step("published"); }),
         }
     }
 }
