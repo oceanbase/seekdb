@@ -35,7 +35,7 @@ pub(crate) enum Step {
     Order(super::OrderStrategy),
     Scan(Box<ScanStrategy>),
     Distinct(super::distinct::DistinctStrategy),
-    Join(JoinStrategy,join::Probe,Option<Box<join::projection::Projected>>),
+    Join(join::JoinPlan),
     Aggregate(super::aggregate::AggregateStrategy),
     Window(super::window::WindowStrategy),
     Set(Box<super::set::SetStrategy>),
@@ -43,7 +43,7 @@ pub(crate) enum Step {
 
 impl Step {
     pub(crate) fn join(method:JoinStrategy)->Self {
-        Self::Join(method,join::Probe::default(),None)
+        Self::Join(join::JoinPlan{method,probe:join::Probe::default(),projected:None,sequence:None})
     }
 }
 
@@ -202,6 +202,11 @@ impl<C: Statistics> Search<'_, C> {
             }
             _=>None
         };
+        let sequence=match candidate {
+            Some(info) if !demand.prefix && info.base==0 && !demand.correlated =>
+                join::sequence::select(self.catalog,node,demand)?.map(Box::new),
+            _=>None,
+        };
         if let Some(probe)=&mut candidate{
             probe.probe.unmatched=join::preserve::unmatched(self.catalog,node,demand,*probe)?;
         }
@@ -276,7 +281,7 @@ impl<C: Statistics> Search<'_, C> {
             let nullable=demand.nullable || matches!(kind,query::JoinKind::Full|query::JoinKind::Right);
             let prefix=matches!(left.as_ref(),Join{..});
             let singleton = match &selected {
-                Some(Alternatives::One((Step::Join(JoinStrategy::Singleton(plan), ..), _))) => {
+                Some(Alternatives::One((Step::Join(join::JoinPlan{method:JoinStrategy::Singleton(plan),..}), _))) => {
                     Some(std::slice::from_ref(&plan.restriction))
                 }
                 _ => None,
@@ -406,14 +411,15 @@ impl<C: Statistics> Search<'_, C> {
             if demand.root_projection {
                 if let Step::Scan(scan)=&mut strategy{scan.specialize(self.catalog);}
             }
-            if let Step::Join(_,probe,access)=&mut strategy {
-                *access=projected.clone();
-                *probe=candidate.ok_or(Unsupported)?.probe;
+            if let Step::Join(plan)=&mut strategy {
+                plan.projected=projected.clone();
+                plan.sequence=sequence.clone();
+                plan.probe=candidate.ok_or(Unsupported)?.probe;
             }
-            if let Step::Join(JoinStrategy::Loop {
+            if let Step::Join(join::JoinPlan{method:JoinStrategy::Loop {
                 driver,
                 inner: join::Rescan::Materialize,
-            },..) = &strategy
+            },..}) = &strategy
             {
                 let inner=match (&mut inputs,driver){
                     (Inputs::Pair(_,right),join::Side::Left)=>right,
@@ -479,8 +485,8 @@ impl<C: Statistics> Search<'_, C> {
             (LogicalOperator::Distinct { strategy, .. }, Step::Distinct(method)) => {
                 *strategy = Some(method)
             }
-            (LogicalOperator::Join { strategy, .. }, Step::Join(method,probe,projected)) => {
-                *strategy = Some(join::JoinPlan{method,probe,projected})
+            (LogicalOperator::Join { strategy, .. }, Step::Join(plan)) => {
+                *strategy = Some(plan)
             }
             (LogicalOperator::Window{strategy,..},Step::Window(plan))=> *strategy=Some(plan),
             (node @ LogicalOperator::Aggregate { .. }, Step::Aggregate(mut method)) => {

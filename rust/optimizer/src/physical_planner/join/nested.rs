@@ -38,6 +38,7 @@ pub struct Probe {
 }
 
 pub struct JoinPlan {
+    pub sequence:Option<Box<super::sequence::Sequence>>,
     pub projected:Option<Box<super::projection::Projected>>,
     pub method: JoinStrategy,
     pub probe: Probe,

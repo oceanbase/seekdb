@@ -390,8 +390,18 @@ fn join_tree<C: PlanCatalog>(
         _ => None,
     };
     let access_path = point.as_ref();
-    let movable = (base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
-        && catalog.index_scans_enabled()).then(|| movable::request(&node, filters)).flatten();
+    use optimizer::physical_planner::join::sequence::Sequence;
+    let sequence=match &mut node{
+        LogicalOperator::Join{strategy:Some(plan),..}=>plan.sequence.take().map(|path|*path),
+        _=>None,
+    };
+    let (mut fixed_keys,movable,inherited,tail)=match sequence{
+        Some(Sequence::Constant(steps))=>(Some(steps),None,None,None),
+        Some(Sequence::Movable(path))=>(None,Some(path),None,None),
+        Some(Sequence::Inherited(path))=>(None,None,Some(path),None),
+        Some(Sequence::Probe(path))=>(None,None,None,Some(path)),
+        None=>(None,None,None,None)
+    };
     if matches!(node, LogicalOperator::OneRow) {
         return Ok((Operator::OneRow, Vec::new(), Vec::new()));
     }
@@ -430,11 +440,6 @@ fn join_tree<C: PlanCatalog>(
         filters.clear();
         return Ok((root, slots, vec![left.origin, build.origin, unused.origin]));
     }
-    let inherited = (base == 0 && parents.is_empty() && !first_row && catalog.index_scans_enabled()
-        && catalog.join_methods().nested_loop).then(|| coalesced::inherited(&node, filters)).flatten();
-    let mut fixed_keys = if base == 0 && parents.is_empty() && catalog.join_methods().merge {
-        full_constant::request(&node, filters)
-    } else { None };
     if fixed_keys.is_some() { filters.clear(); }
     let mut inputs = Vec::new();
     let mut strategies = Vec::new();
@@ -462,10 +467,7 @@ fn join_tree<C: PlanCatalog>(
     let ordered_extension=policy.ordered_extension;
     let prefer_merge=policy.prefer_merge;
     let input_count = inputs.len();
-    let chain = base == 0 && parents.is_empty() && !first_row && input_count >= 2
-        && catalog.index_scans_enabled() && catalog.join_methods().nested_loop
-        && inputs.iter().all(|(_,kind,_,probes)| *kind == query::JoinKind::Left && probes.is_empty())
-        && probe_chain::candidate(&node, &inputs[0].0, filters, &inputs[0].2);
+    let chain=tail.is_some();
     let split = policy.split;
     use optimizer::physical_planner::join::Cache;
     let (series_key, cache_key, sample_cache, filtered_projection) = match policy.cache {
@@ -836,7 +838,7 @@ fn join_tree<C: PlanCatalog>(
                 let predicate = PhysicalExprBuilder::join(Vec::new()).with_scalar_ids(ids).predicate(test)?;
                 Some(full_constant::Gate { probes, predicate })
             } else { None };
-            let (joined, fields, origin) = step.build::<C>(catalog, root, &slots, inner, gate, std::mem::take(&mut gated_columns), prefer_merge)?;
+            let (joined, fields, origin) = full_constant::build::<C>(step,catalog, root, &slots, inner, gate, std::mem::take(&mut gated_columns), prefer_merge)?;
             root = joined;
             slots.push(fields);
             origins.push(origin);
@@ -853,7 +855,7 @@ fn join_tree<C: PlanCatalog>(
             return Ok((joined, slots, origins));
         }
         if let Some(path) = &inherited {
-            lateral |= path.apply(catalog, &slots, &mut inner)?;
+            lateral |= coalesced::apply(path,catalog, &slots, &mut inner)?;
         }
         let methods = catalog.join_methods();
         let ordered = if binary && !first_row && kind == query::JoinKind::Inner
@@ -1366,8 +1368,8 @@ fn join_tree<C: PlanCatalog>(
         if let Some(test) = startup_product.take() {
             root = product::gate_right(root, &mut projected, slots[prefix].len(), test, filters);
         }
-        if chain && prefix == input_count {
-            probe_chain::bind(catalog, &mut root, &slots, prefix, &conditions, &inner.columns)?;
+        if let Some(tail)=tail.filter(|_| prefix==input_count) {
+            probe_chain::bind(tail,catalog, &mut root, &slots, prefix, &conditions, &inner.columns)?;
         }
         if binary && joined_input && kind == query::JoinKind::Left && parents.is_empty()
             && conditions.iter().all(query::Predicate::is_immutable)
@@ -1418,7 +1420,7 @@ fn join_tree<C: PlanCatalog>(
         lateral_join::append::nested(&mut root, &slots[base..]);
     }
     if let Some(request) = movable {
-        request.apply(catalog, &mut root, &slots)?;
+        movable::apply(request,catalog, &mut root, &slots)?;
     }
     slots.drain(..base);
     Ok((root, slots, origins))

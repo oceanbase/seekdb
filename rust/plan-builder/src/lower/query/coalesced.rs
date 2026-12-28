@@ -14,20 +14,20 @@
 
 //! Parameterize equality scans with the surviving side of a FULL USING
 //! column. Keep the original qualification for recheck after the fetch.
-use super::{access, Input, PhysicalExprBuilder, PlanCatalog};
-use physical_plan::{
-    IndexSearch, Inner, Operator as Node, PhysicalPlan, ScanAccess,
-};
-use query::{ColumnRef, Comparison, Expr, Predicate};
+use super::{Input, PhysicalExprBuilder, PlanCatalog, access};
 use physical_expr::InputSlot;
+use physical_plan::{IndexSearch, Inner, Operator as Node, PhysicalPlan, ScanAccess};
+use query::{ColumnRef, Comparison, Expr, Predicate};
 
 fn parameter(slots: &[Vec<u64>], conditions: &[Predicate]) -> Option<(u64, Vec<InputSlot>)> {
-    let [Predicate::Compare {
-        left,
-        right,
-        operator,
-        ..
-    }] = conditions
+    let [
+        Predicate::Compare {
+            left,
+            right,
+            operator,
+            ..
+        },
+    ] = conditions
     else {
         return None;
     };
@@ -80,11 +80,13 @@ pub(super) fn probe<C: PlanCatalog>(
 pub(super) fn constant(filters: &[Predicate], on: &[Predicate]) -> Option<IndexSearch> {
     let [p] = on else { return None };
     let (key, _) = access::join_equality(p, query::RelationIndex(1))?;
-    let [Predicate::Compare {
-        left: Expr::Column(ColumnRef::Column(v)),
-        right: Expr::SignedInteger { .. },
-        ..
-    }] = filters
+    let [
+        Predicate::Compare {
+            left: Expr::Column(ColumnRef::Column(v)),
+            right: Expr::SignedInteger { .. },
+            ..
+        },
+    ] = filters
     else {
         return None;
     };
@@ -122,158 +124,41 @@ pub(super) fn indexed<C: PlanCatalog>(
     Ok(true)
 }
 
-// A restriction on the completed left input can also supply a constant
-// for a later equality scan. It cannot be pushed below the first LEFT
-// JOIN: there COALESCE still needs to see the null-extended row.
-pub(super) struct Inherited {
-    outer: u64,
-    member: u64,
-    target: u64,
-    value: values::ScalarValue,
-}
+use optimizer::physical_planner::join::sequence::Inherited;
 
-pub(super) fn inherited(
-    node: &optimizer::LogicalOperator<'_>,
-    filters: &[Predicate],
-) -> Option<Inherited> {
-    use optimizer::LogicalOperator::Join;
-    let Join {
-        kind: query::JoinKind::Left,
-        left,
-        right,
-        conditions,
-        on_probes,
-        lock: None,
-        ..
-    } = node
-    else {
-        return None;
+pub(super) fn apply<C: PlanCatalog>(
+    path: &Inherited,
+    catalog: &C,
+    slots: &[Vec<u64>],
+    inner: &mut Input<C::Table, C::Index>,
+) -> Result<bool, C::Error> {
+    let Inner::Table(table) = &inner.source else {
+        return Ok(false);
     };
-    let Join {
-        kind: query::JoinKind::Left,
-        left: a,
-        right: b,
-        conditions: first,
-        on_probes: lower,
-        lock: None,
-        ..
-    } = left.as_ref()
-    else {
-        return None;
-    };
-    if !on_probes.is_empty()
-        || !lower.is_empty()
-        || ![a, b, right].into_iter().all(|n| super::shape::logical_scan(n).is_some())
-    {
-        return None;
-    }
-    let [join] = first.as_slice() else {
-        return None;
-    };
-    let (outer, member) = access::join_equality(join, query::RelationIndex(1))?;
-    if outer.relation.0 != 0 || !outer.column_type.sql_type.is_signed_integer() {
-        return None;
-    }
-    let [Predicate::Compare {
-        left,
-        right,
-        operator,
-        ..
-    }] = conditions.as_slice()
-    else {
-        return None;
-    };
-    let (col, key) = if matches!(left, Expr::Column(_)) {
-        (left, right)
-    } else {
-        (right, left)
-    };
-    let Expr::Column(ColumnRef::Column(c)) = col else {
-        return None;
-    };
-    let Expr::Coalesce { operands, .. } = key else {
-        return None;
-    };
-    if c.relation.0 != 2
-        || !col.sql_type()?.is_signed_integer()
-        || col.sql_type()? != key.sql_type()?
-        || access::key_comparison(*operator) != Some(Comparison::Eq)
-        || !operands
-            .iter()
-            .all(|e| matches!(e,Expr::Column(ColumnRef::Column(v)) if v.relation.0<2))
-    {
-        return None;
-    }
-    let [x, y] = filters else { return None };
-    let (driver, eq) = if access::prefix_filter(x, 1) {
-        (x, y)
-    } else {
-        (y, x)
-    };
-    if !matches!(driver,Predicate::Compare{left:Expr::Column(ColumnRef::Column(v)),right:Expr::SignedInteger{..},..} if v.relation.0==0 && v.column_type.sql_type.is_signed_integer())
-    {
-        return None;
-    }
-    let Predicate::Compare {
-        left: e,
-        right: Expr::SignedInteger { .. },
-        operator,
-        ..
-    } = eq
-    else {
-        return None;
-    };
-    if key != e || access::key_comparison(*operator) != Some(Comparison::Eq) {
-        return None;
-    }
-    let mut restriction = eq.clone();
-    if let Predicate::Compare { left, .. } = &mut restriction {
-        *left = col.clone();
-    }
-    let target = c.catalog_id()?.0;
-    let IndexSearch::Point(value) =
-        access::index_search_key(&access::search_keys(&[restriction]), target, false)?
-    else {
-        return None;
-    };
-    Some(Inherited {
-        outer: outer.catalog_id()?.0,
-        member,
-        target,
-        value,
-    })
-}
-
-impl Inherited {
-    pub(super) fn apply<C: PlanCatalog>(
-        &self,
-        catalog: &C,
-        slots: &[Vec<u64>],
-        inner: &mut Input<C::Table, C::Index>,
-    ) -> Result<bool, C::Error> {
-        let Inner::Table(table) = &inner.source else {
-            return Ok(false);
-        };
-        match slots {
-            [a] => {
-                let Some(i) = a.iter().position(|id| *id == self.outer) else {
-                    return Ok(false);
-                };
-                let Some(index) = catalog.bitmap_key(table, self.member, false)? else {
-                    return Ok(false);
-                };
-                indexed::<C>(inner, index, IndexSearch::OuterBitmap(InputSlot(i)))
-            }
-            [_, _] => {
-                if let Some(path) = catalog
-                    .covering_index(table, &[self.target], &[self.target])?
-                    .filter(|p| p.positions == [0])
-                {
-                    indexed::<C>(inner, path.storage, IndexSearch::Point(self.value.clone()))?;
-                }
-                Ok(false)
-            }
-            _ => Ok(false),
+    match slots {
+        [a] => {
+            let Some(i) = a.iter().position(|id| *id == path.outer) else {
+                return Ok(false);
+            };
+            let Some(index) = path.member else {
+                return Ok(false);
+            };
+            indexed::<C>(
+                inner,
+                catalog.bind_index(table, index)?,
+                IndexSearch::OuterBitmap(InputSlot(i)),
+            )
         }
+        [_, _] => {
+            if let Some(index) = path.target {
+                indexed::<C>(
+                    inner,
+                    catalog.bind_index(table, index)?,
+                    IndexSearch::Point(path.value.clone()),
+                )?;
+            }
+            Ok(false)
+        }
+        _ => Ok(false),
     }
 }

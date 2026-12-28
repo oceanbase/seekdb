@@ -12,66 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Narrow a LEFT JOIN chain with a range scan and use its surviving
-//! prefix to parameterize the last scan or an entire inner join group.
-use super::{access, lateral_join, LogicalOperator, PlanCatalog};
+use super::{PlanCatalog, access, lateral_join};
+use physical_expr::InputSlot;
 use physical_plan::{
     IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, Projection, ProjectionItem, ScanAccess,
 };
-use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
-use physical_expr::InputSlot;
+use query::{Predicate, RelationIndex};
 use sql_types::RowLayout;
 
-pub(super) fn candidate(
-    head: &LogicalOperator<'_>,
-    tail: &LogicalOperator<'_>,
-    filter: &[Predicate],
-    on: &[Predicate],
-) -> bool {
-    let [Predicate::Compare {
-        left: Expr::Column(ColumnRef::Column(v)),
-        right: Expr::SignedInteger { .. },
-        operator,
-        ..
-    }] = filter
-    else {
-        return false;
-    };
-    if v.relation.0 != 0
-        || !v.column_type.sql_type.is_signed_integer()
-        || !matches!(
-            access::key_comparison(*operator),
-            Some(
-                query::Comparison::Lt
-                    | query::Comparison::Le
-                    | query::Comparison::Gt
-                    | query::Comparison::Ge
-            )
-        )
-    {
-        return false;
-    }
-    if super::shape::logical_scan(head).is_none() || on.len() < 2 || !on.iter().all(Predicate::is_immutable) {
-        return false;
-    }
-    match tail {
-        LogicalOperator::Join {
-            kind: JoinKind::Inner,
-            left,
-            right,
-            lock: None,
-            on_probes,
-            conditions, ..
-        } => {
-            super::shape::logical_scan(left).is_some()
-                && super::shape::logical_scan(right).is_some()
-                && on_probes.is_empty()
-                && conditions.iter().all(Predicate::is_immutable)
-        }
-        n => super::shape::logical_scan(n).is_some(),
-    }
-}
+use optimizer::physical_planner::join::sequence::{Key, Tail};
 
 fn forward<T, I>(node: Node<T, I>, start: usize, n: usize) -> Node<T, I> {
     Node::Projection {
@@ -193,26 +143,22 @@ fn single<T, I>(
     };
 }
 
-fn binding(
-    on: &[Predicate],
-    slots: &[Vec<u64>],
-    prefix: usize,
-    side: usize,
-) -> Option<(usize, u64, InputSlot)> {
-    on.iter().enumerate().find_map(|(i, p)| {
-        let (v, id) = access::join_equality(p, RelationIndex(side))?;
-        let r = v.relation.0;
-        if r >= prefix || !v.column_type.sql_type.is_signed_integer() {
-            return None;
-        }
-        let key = v.catalog_id()?.0;
-        let slot = slots[..r].iter().map(Vec::len).sum::<usize>()
-            + slots[r].iter().position(|k| *k == key)?;
-        Some((i, id, InputSlot(slot)))
-    })
+fn binding(key: Key, slots: &[Vec<u64>]) -> Option<InputSlot> {
+    let leading = slots
+        .get(..key.relation)?
+        .iter()
+        .map(Vec::len)
+        .sum::<usize>();
+    Some(InputSlot(
+        leading
+            + slots
+                .get(key.relation)?
+                .iter()
+                .position(|&id| id == key.column)?,
+    ))
 }
-
 pub(super) fn bind<C: PlanCatalog>(
+    tail: Tail,
     catalog: &C,
     node: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
@@ -220,7 +166,7 @@ pub(super) fn bind<C: PlanCatalog>(
     on: &[Predicate],
     columns: &[catalog_types::Column],
 ) -> Result<(), C::Error> {
-    if slots.len() == prefix + 1 {
+    if matches!(tail, Tail::Single) && slots.len() == prefix + 1 {
         single(node, slots, prefix, on, columns);
         return Ok(());
     }
@@ -261,24 +207,15 @@ pub(super) fn bind<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Some((i, x, u)) = binding(on, slots, prefix, prefix) else {
+    let Tail::Pair([x, y]) = tail else {
         return Ok(());
     };
-    let Some((j, y, v)) = binding(on, slots, prefix, prefix + 1) else {
-        return Ok(());
-    };
-    let Some(first) = catalog
-        .covering_index(a, &[x], &[x])?
-        .filter(|p| p.positions == [0])
-    else {
-        return Ok(());
-    };
-    let Some(second) = catalog
-        .covering_index(b, &[y], &[y])?
-        .filter(|p| p.positions == [0])
-    else {
-        return Ok(());
-    };
+    let i = x.predicate;
+    let j = y.predicate;
+    let u = binding(x, slots).ok_or(optimizer::Unsupported)?;
+    let v = binding(y, slots).ok_or(optimizer::Unsupported)?;
+    let first = catalog.bind_index(a, x.index)?;
+    let second = catalog.bind_index(b, y.index)?;
     let width = slots[..prefix].iter().map(Vec::len).sum::<usize>();
     let Some(mut tests) = local
         .predicates
@@ -314,10 +251,10 @@ pub(super) fn bind<C: PlanCatalog>(
     local.reuse = InnerReuse::Scan;
     let branch = Node::Join {
         outer: Box::new(Node::BindOuter {
-            input: Box::new(scan(a, first.storage, u)),
+            input: Box::new(scan(a, first, u)),
         }),
         inner: Inner::Query(Box::new(PhysicalPlan {
-            root: scan(b, second.storage, v),
+            root: scan(b, second, v),
             output: layout,
         })),
         condition: local,
