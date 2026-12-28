@@ -1,0 +1,241 @@
+Local declarations and invocation cost   2026-12-28
+Before  9448e073d904862ec88d6a4be4072c00ff9552a0   eBefore
+After frame, program and expression changes  78f6b8e15b4df9588f12a73726944bd9d1457a85   eFirst
+After local type and expression eligibility changes  27e16aa161786d2417dbc301a9c764648db67ba4   eTyped
+Tested cases and additional profile  8c0e60771e989d6c2b055aff86b8cf68999bb7b9
+The changes after 27e16aa161 through this revision only affect tests. Product build inputs are identical.
+Manifests cover rust/, extensions/, the workspace manifests, the pinned toolchain and .cargo/.
+08ff31bc9071f65f0b92b709654ce105b59b2813c6f8c81aa9adc1e17e3701b2  base  1366 files verified
+693e923038becd879b615f1b5487e7e6bd8acafdbe0a04336ab26eb90bb37ad3  eFirst  1366 files verified
+40e3ec6f0dd03c6a4856951e7e8cadecedc01d8d004735e7c7400fe590ed5d45  eTyped  1366 files verified
+8afaed68898a766c647c5f0cc933b18dd3bcdc34988cc85b7a8c8f756d2fd8d8  tests  222 files verified
+Original and reconstructed native overlays matched byte for byte on all three revisions.
+f4b02ca5b89b6d63fdf5f4d75b1f0dccf0c7c39c3eb3de685bee40c6f446d253  tests/pgtest/plpgsql_bench.py at 8c0e60771e
+Actual CLI with service names, three services including PG 19, three rounds. 234 + 180 + 126 samples, all returned checked results and cleaned up.
+New prepared array read sequence also run directly on PG 19 with force_generic_plan. Returned 11, 2, NULL, 22012 and 23.
+Native execution is confined to a measurement copy. The P suffix uses the shipping language component.
+Host 6.13.153.80, Linux x86_64, Xeon Platinum 8369B, rustc 1.100.0, PostgreSQL 19.0, jit off
+Timing on CPU 6. pgtest on CPUs 4 and 5 with two workers. Each run used an isolated directory.
+
+Artifact SHA-256
+176e5034856b16c29bb0bdff9523698e993141d7fbb0267f1b89771fd2648e06  eBefore
+bf522582c84392fecea7dee192fd37dcbf290daf376d7e6606252d250a627f57  eBeforeP
+c82395343d5ab09753ff810c9b0a1b80497c74de875276567ec690761259981d  eBeforeDist
+eb4025d7953874021fbc0d7fcb8bd5c0e708c9d2c642c19a7d0222db7ebfdfcc  eFirst
+a620b888eb3cd6f57eaca71681162785de6917eff23229bcf3eae384d4b06985  eFirstP
+25aa891121e8c058afcbcfcc19b0158ba4243f084a62e8835c7c0bb59a65071c  eFirstDist
+4e41aa0b772e4a28073decf712fc1796349d36c24a003736be750ee08dbf85fe  eTyped
+361c2fa6b9f277ae2951550dc59aec761ad9f905308495070b209e3f13cebae4  eTypedP
+f489ebe7fd4c713b535392c1d7a6c101d149c856a4de1e43fafc43b891845ed6  eTypedDist
+f7114d673fb2f17151738671b7840d76fdd36abc676c7bbfa8cbc27bbeaa2168  eBeforeP plpgsql.wasm  2894524 bytes
+8c8e764911e3f27beea14845e870e7f88f75797c09077c4880d5cd8ae2d2d442  eFirstP plpgsql.wasm  2896352 bytes
+8fdfabeb56539f532ec81acfef9f20ac484bc70c3966944179bd0b9a41a82126  eTypedP plpgsql.wasm  2896417 bytes
+bee6399dba3175c03f5b451501a85a50383014bf80d9d19b86c279eb0b81de4d  scripts/benchPublished.py
+ff5e39de5e2d30c4fffd94d643ea9d5a944561d64031bcbb054f46d8d53fc8b9  scripts/lazynative.patch
+eeaf255b156c0095b0e33e352df73e9fbca2666fe692fdd4833dade9684f618d  scripts/bundle/measurePublished.py
+b4aad3efc805d7e015945b34b7e9567eca5ffca155e783c381e3c1f16a4c708d  scripts/bundle/testShape.py
+5102e5794fd92a7dcc8c8ad1f506cb6918ac69c980855540cc9e326134b1a97e  scripts/bundle/typeSem.py
+eb4a7ab6450856a8243fca734880253403e9104a40a58d690eff248c266a6eb2  scripts/bundle/moreTypes.py
+605462ade1ebf9b80764e37ab09dfee5585e7cdb9e1554de502d81baa64c0cba  scripts/entryEvents.py
+26e7adea17619c235a0cd195a061a52bfc2e0be1dc3d63602d7c3b6d771632a7  scripts/alloc.py
+Before cleanup  75 executable paths verified, including two hard links for mixed package tests.
+After cleanup  rechecked the six retained servers, two packages and three measurement inputs.
+Verified package digests for each mixed deployment. eBaseHost is the old host with the new component.
+The temporary PG 19 instance had no client sessions, benchmark tables or routines left and was stopped.
+
+
+pgtest  111 repository cases plus a temporary search_path check in the 112-case runs
+stockBefore  [SUMMARY] total=101 passed=101 failed=0 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=0 recovered=0 elapsed=9.87s
+stockAfter  [SUMMARY] total=101 passed=101 failed=0 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=0 recovered=0 elapsed=9.943s
+pkgNativeBase  [SUMMARY] total=101 passed=101 failed=0 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=0 recovered=0 elapsed=10.097s
+pkgNativeFirst  [SUMMARY] total=101 passed=101 failed=0 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=0 recovered=0 elapsed=9.85s
+pkgDistBase  [SUMMARY] total=101 passed=101 failed=0 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=0 recovered=0 elapsed=7.327s
+pkgDistFirst  [SUMMARY] total=101 passed=101 failed=0 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=0 recovered=0 elapsed=7.389s
+finaleBefore  [SUMMARY] total=112 passed=112 failed=0 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=0 recovered=0 elapsed=9.921s
+finaleBeforeP  [SUMMARY] total=112 passed=112 failed=0 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=0 recovered=0 elapsed=10.059s
+finaleBeforeDist  [SUMMARY] total=112 passed=112 failed=0 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=0 recovered=0 elapsed=7.559s
+finaleTyped  [SUMMARY] total=112 passed=112 failed=0 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=0 recovered=0 elapsed=9.675s
+finaleTypedP  [SUMMARY] total=112 passed=112 failed=0 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=0 recovered=0 elapsed=9.823s
+finaleTypedDist  [SUMMARY] total=112 passed=112 failed=0 skipped=0 interrupted=0 not_run=0 startup_errors=0 retried=0 recovered=0 elapsed=7.519s
+PG 19 confirmed both new case outputs and SQLSTATEs  22003, 22003 and 22003, 42804
+Existing difference when search_path changes inside a SELECT  PG 19 returns two rows, all tested SeekDB entries report 23514. ROLLBACK restores sum 18.
+
+stockRustBase  test result: ok. 44 passed; 0 failed; 0 ignored; 0 measured; 167 filtered out; finished in 10.08s
+stockRust  test result: ok. 44 passed; 0 failed; 0 ignored; 0 measured; 167 filtered out; finished in 10.44s
+nativeRust  test result: ok. 44 passed; 0 failed; 0 ignored; 0 measured; 167 filtered out; finished in 4.50s
+firstRust  test result: ok. 44 passed; 0 failed; 0 ignored; 0 measured; 167 filtered out; finished in 14.18s
+typedPTests  test result: ok. 44 passed; 0 failed; 0 ignored; 0 measured; 167 filtered out; finished in 4.64s
+typedNTests  test result: ok. 44 passed; 0 failed; 0 ignored; 0 measured; 167 filtered out; finished in 7.92s
+beforeArray  test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 91 filtered out; finished in 0.00s
+typedArray  test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 91 filtered out; finished in 0.00s
+SQL lib test filters  tests::execution::  session::tests::plpgsql::  select::scalar::  session::prepared::template::  session::point_reads::
+sql-spi 3/3 and PL interpreter 3/3 in both stages
+Clippy diagnostics in scope unchanged after sorting and removing locations  21 SQL and SPI, 12 language side
+
+Mutation checks in disposable copies
+firstSlot  2 failed, no startup errors  ddl.routine_local_inputs
+firstNull  1 failed, no startup errors  expected SQLSTATE 22003, statement succeeded
+noWidth  1 failed, no startup errors  expected SQLSTATE 22003, statement succeeded
+lateIndex  1 failed, no startup errors  expected SQLSTATE 42804, got ERROR: division by zero
+nameFail  1 failed, no startup errors  expected SQLSTATE 23514, statement succeeded
+Replacing the weak program slot with a strong reference failed the sql-spi lifetime test.
+The earlier test missed a swallowed expression error. After adding the late overflow assertion the mutant fails.
+
+Budget sweeps with a full re-reservation after each query. Same outcomes for both entry paths.
+1,010 results at 505 limits, 1,024 to 65,536 bytes in increments of 128. Sums 822 and 824.
+765 results at 255 limits, 256 to 32,768 bytes in increments of 128. SQLSTATE 22012, then results 22 and 842.
+
+probes  34 matched all five services
+  baseline, warm, strict, shadow, effect, effect_count, lazy, lazy_count, dml, count, rolled_back, catch_dml, caught_count, remaining, error, after_error, caught, repeat, replace, undo, restored, ddl_in_loop, path_in_loop, path_restore, function_config, config_restore, granted, denied, definer, original_role, recursion, recursive_calls, timeout, recovery
+isolation  15 matched all five services
+  session1_0, session2_0, session1_1, session2_1, session1_2, session2_2, external_replace, external_rollback, peer_path, role_on, external_revoke, external_grant, cancel, resumed, peer_steady
+stress  12 matched all five services
+  many2, many1, many3, anyelement, other_type, cardinality, resumed, volatile, count, permanent, temporary, after_temp
+36 function body size / replacement boundaries matched PG 19.
+Cancellation and timeout compare SQLSTATE 57014 and the primary message. Position can vary.
+Existing concurrent DDL difference. Two calls complete before a change within one SELECT.
+PG 19  replacement 14, revoke 50. SeekDB  replacement 32, revoke 42501. All resumed with 23.
+
+Additional declaration probes  35. Native before and after matched including metadata and error fields.
+Differences in value or SQLSTATE compared with PG 19  chararr0, chararr1, shadowA, shadowN
+PG 19 returns 22001 on a long varchar[] element where SeekDB returns pqrs, and retains the earlier type binding for both shadow probes.
+Matching values or SQLSTATE can still have different column descriptors and error context.
+Official package before and after also matched for all 35 probes.
+Official package value or SQLSTATE differences relative to native  []
+
+Independent counters for 10 calls, never used for timing
+numeric(8,2) assignment  eFirst compiles 10 times, eTyped once then zero on the next statement.
+Array read and write, warmed  eFirst parses 30 expressions, eTyped zero. 20 direct binds and 10 index rebinds.
+
+Downstream review requested  skip pending for MySQL-specific jobs
+seekdb_test revision and unchanged cases examined
+a1474a517d6fce90f9875b2ea19c79d9f0d3e01c
+singlejob/mysqltest/cases/aggregate_mysql_sqlqa/t/aggregate_case_1_mysql.test
+singlejob/mysqltest/cases/definer_mysql_sqlqa/t/definer_function_mysql.test
+singlejob/mysqltest/cases/expr/t/expr_arith.test
+singlejob/mysqltest/cases/pl/t/pl_case_when_mysql.test
+singlejob/mysqltest/cases/pl/t/pl_definer_mysql.test
+singlejob/mysqltest/cases/pl/t/pl_support_case_when_in_decl_default_mysql.test
+singlejob/mysqltest/cases/pl_inner_function_addcase_sqlqa/t/pl_inner_function_mysql.test
+singlejob/mysqltest/cases/pl_subquery_mysql_sqlqa/t/pl_subquery_function_mysql.test
+singlejob/mysqltest/cases/static_engine/t/expr_arith.test
+singlejob/mysqltest/cases/t/query_timeout.test
+singlejob/mysqltest/cases/trx/t/trans_savepoint.test
+singlejob/mysqltest/cases/array/t/array_arith_op_mysql.test
+singlejob/mysqltest/cases/array/t/array_filter_mysql.test
+singlejob/mysqltest/cases/array/t/array_append_mysql.test
+singlejob/mysqltest/cases/array3_mysql_sqlqa/t/utf_pl_array3_mysql.test
+
+Full list of 112 checks  routine_frame_names is the temporary search_path test
+basic.timestamp_shift
+basic.timestamptz
+catalog.cache_invalidation
+catalog.overloads
+catalog.prepared_rebind
+catalog.search_path
+concurrency.nested_snapshot
+concurrency.routine_read_view
+ddl.alter_casts
+ddl.binary_cast
+ddl.block_alias
+ddl.block_anyarray
+ddl.block_array_assignment
+ddl.block_array_slices
+ddl.block_assignment_cast
+ddl.block_character
+ddl.block_composite_return
+ddl.block_conflict_parameters
+ddl.block_diagnostics
+ddl.block_domain_array
+ddl.block_dynamic_command
+ddl.block_exception
+ddl.block_exceptions
+ddl.block_handler
+ddl.block_integer_for
+ddl.block_labeled_field
+ddl.block_loop
+ddl.block_loop_targets
+ddl.block_nested_writes
+ddl.block_numeric_array
+ddl.block_order_alias
+ddl.block_parameter_names
+ddl.block_raise
+ddl.block_repeated_assignment
+ddl.block_row_loop
+ddl.block_rowtype
+ddl.block_sql_targets
+ddl.block_strict_params
+ddl.block_type_reference
+ddl.block_variable_conflict
+ddl.cast_context
+ddl.conditional_trigger
+ddl.domain_branch
+ddl.domain_routine_check
+ddl.function_acl_builtin
+ddl.function_acl_expressions
+ddl.function_cast
+ddl.function_defaults
+ddl.function_grants
+ddl.function_volatility
+ddl.guarded_definer
+ddl.language_privileges
+ddl.local_timestamp_view
+ddl.nested_read_only
+ddl.on_commit_drop
+ddl.physical_aclprojection
+ddl.plpgsql_attempt_settings
+ddl.plpgsql_language
+ddl.plpgsql_loop_control
+ddl.plpgsql_parallel
+ddl.plpgsql_parallel_access
+ddl.plpgsql_point_array
+ddl.plpgsql_polymorphic
+ddl.plpgsql_polymorphic_edges
+ddl.plpgsql_scope
+ddl.plpgsql_variadic
+ddl.procedure_access
+ddl.procedure_rebind
+ddl.routine_call_frames
+ddl.routine_diagnostic_stack
+ddl.routine_domain_usage
+ddl.routine_drop
+ddl.routine_execution_scope
+ddl.routine_expression_inputs
+ddl.routine_frame_names
+ddl.routine_local_inputs
+ddl.routine_local_types
+ddl.routine_nested_bindings
+ddl.routine_nested_calls
+ddl.routine_read_view
+dml.aggregate_callback
+dml.array_constructor_cast
+dml.array_element_types
+dml.array_subscripts
+dml.at_time_zone
+dml.date_trunc
+dml.expression_evaluation
+dml.expression_inputs
+dml.expression_metadata
+dml.expression_rebind
+dml.json_row_arrays
+dml.json_text_builders
+dml.jsonb_subscripts
+dml.jsonb_whole_row
+dml.physical_subscripts
+dml.pl_array_assignment
+dml.point_subscripts
+dml.temporal_format
+dml.timestamp_series
+dml.timestamp_to_clock
+settings.expressions
+settings.function_scope
+settings.named_time_zone
+settings.pg_sleep
+settings.plan_cache_mode
+settings.set_values
+settings.time_zone
+transaction.modes
+transaction.transaction_characteristics
+transaction.transaction_function_modes
+transaction.transaction_function_visibility
+transaction.transaction_temp_write
