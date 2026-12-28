@@ -37,6 +37,7 @@ pub use singleton::grouped_scan;
 
 mod builder;
 pub use builder::{build, key_output};
+pub(crate) use builder::{final_outputs, row_limit};
 use builder::{build_block, simple_exists_projection, simple_subquery};
 
 /// Own the relational tree and the authorized inputs that became unused

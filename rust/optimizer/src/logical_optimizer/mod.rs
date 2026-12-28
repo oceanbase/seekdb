@@ -16,6 +16,7 @@
 
 pub mod blocks;
 mod eliminate;
+mod distinct;
 mod aggregate;
 mod derived;
 mod scalar_projection;
@@ -62,11 +63,18 @@ impl Optimizer {
     pub fn rewrite<C: crate::Statistics>(
         &self, plan: &mut crate::LogicalPlan<'_>, catalog: &C,
     ) -> Result<(), C::Error> {
+        plan.root.walk(Traversal::TopDown, &mut |node| {
+            // A parent restriction may fix a DISTINCT ON key in its child.
+            derived::push_filters(node);
+            distinct::simplify(node);
+            Ok::<_, C::Error>(())
+        })?;
         eliminate::left_join(plan, catalog)?;
         let mut count_star = None;
         plan.root.walk(Traversal::BottomUp, &mut |node| {
+            distinct::fold_limit(node);
             aggregate::prune_source(node, &mut plan.discarded);
-            derived::push_filters(node);
+            distinct::consumer_order(node);
             scalar_projection::pull_up(node);
             aggregate::simplify_count(catalog, node, &mut count_star)
         })?;

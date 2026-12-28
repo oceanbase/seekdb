@@ -14,7 +14,7 @@
 
 //! Transform related query blocks while range and output identities are in scope.
 
-use query::{Expr, Predicate, Query, RangeTableEntry};
+use query::{Expr, Query, RangeTableEntry};
 
 mod exists;
 mod lateral;
@@ -61,16 +61,4 @@ pub(super) fn rewrite(block: &mut Query<'_>) {
     exists::lift(block);
     lateral::pull_up(block);
     product::lift(block);
-    // Simple integer equalities supply fixed grouping keys. As in the
-    // planner's equivalence-class pass, append these implied restrictions
-    // after the ordinary filters. Never move a call with observable effects.
-    if block.options.distinct && block.filter.len() > 1 && block.filter.iter().all(|p| {
-        let Predicate::Compare { left, right, operator, .. } = p else { return false };
-        operator.operation().is_some() && [left, right].iter().all(|e|
-            matches!(e, Expr::Column(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. })
-                && e.sql_type().is_some_and(|t| t.is_signed_integer()))
-    }) {
-        block.filter.sort_by_key(|p| matches!(p, Predicate::Compare { operator, .. }
-            if operator.operation() == Some(query::Comparison::Eq)));
-    }
 }

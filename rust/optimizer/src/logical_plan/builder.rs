@@ -40,7 +40,6 @@ pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<Logical
     joined_exists::pull_up(&mut query);
     constant_join::pull_up(&mut query);
     grouping::add_dependent_keys(&mut query);
-    let single_group = query.options.distinct && query.set.is_none() && fixed_distinct_keys(&query);
     let mut distinct = query.options.distinct;
     // The semi-join path has a single, flat inner scan. Nested and
     // sibling subqueries need independent probes on the current row.
@@ -252,40 +251,12 @@ pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<Logical
     if !query.common_tables.is_empty() && !matches!(root, LogicalOperator::Inline { .. }) {
         return Err(Unsupported);
     }
-    // Fixed distinct keys yield at most one group. Plain DISTINCT has
-    // no tie breakers. DISTINCT ON must still pick the requested winner.
-    if single_group {
-        if query.options.distinct_on == 0 {
-            query.order.clear();
-        } else {
-            query.order.drain(..query.options.distinct_on);
-        }
-        distinct = false;
-    }
     order_derived_union(&mut query, &mut root);
     if !query.filter.is_empty() {
-        // An unordered DISTINCT in a derived table need not preserve
-        // input order for the outer restriction.
-        if let LogicalOperator::Inline { input, .. } = &mut root {
-            if let LogicalOperator::Distinct { prefix: 0, unordered_consumer, .. } = input.as_mut() {
-                *unordered_consumer = true;
-            }
-        }
         root = LogicalOperator::Filter {
             input: Box::new(root),
             predicates: query.filter,
         };
-    }
-    // Counting a derived result or projecting only the same outer tuple
-    // for every group cannot observe the order of distinct keys.
-    if let LogicalOperator::Inline { input, .. } = &mut root {
-        if let LogicalOperator::Distinct { prefix: 0, unordered_consumer, .. } = input.as_mut() {
-            use sql_types::postgres::builtins::procedure;
-            *unordered_consumer = !query.projection.is_empty() && query.projection.iter().all(|item|
-                matches!(&item.expression, Expr::OuterColumn { .. }) ||
-                matches!(&item.expression, Expr::Aggregate(a) if a.filter.is_none() && a.order.is_empty()
-                    && a.function.is_some_and(|f| f.oid == procedure::COUNT_STAR)));
-        }
     }
     let input = Box::new(root);
     let columns = query.projection;
@@ -335,14 +306,9 @@ pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<Logical
             keys: query.order,
         };
     }
-    if single_group {
-        root = LogicalOperator::Limit {
-            input: Box::new(root), limit: RowLimit { count: Some(1), offset: 0 },
-        };
-    }
     if let Some(limit) = query.limit {
         root = match row_limit(&limit) {
-            _ if single_group || limit.with_ties => LogicalOperator::Page { input: Box::new(root), limit },
+            _ if distinct || limit.with_ties => LogicalOperator::Page { input: Box::new(root), limit },
             Ok(limit) => LogicalOperator::Limit { input: Box::new(root), limit },
             Err(_) => LogicalOperator::Page { input: Box::new(root), limit },
         };
@@ -382,42 +348,6 @@ fn order_derived_union(query: &mut Query<'_>, root: &mut LogicalOperator<'_>) {
     query.order.clear();
 }
 
-fn fixed_distinct_keys(query: &Query<'_>) -> bool {
-    let prefix = query.options.distinct_on;
-    if query.order.len() < prefix || query.grouping.is_some() || !query.having.is_empty()
-        || query.projection.iter().any(|c| c.expression.contains_set_returning_call() || c.expression.contains_aggregate())
-    {
-        return false;
-    }
-    let fixed = |column: &Expr| {
-        if matches!(column, Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. } | Expr::Null | Expr::Boolean(_)) {
-            return true;
-        }
-        if !matches!(column, Expr::Column(_)) {
-            return false;
-        }
-        if column.sql_type().is_some_and(|ty| ty.is_composite()) {
-            return query.filter.iter().any(|p| p.fixes_record_key(column));
-        }
-        column.sql_type().is_some_and(|ty| ty.is_signed_integer())
-            && query.filter.iter().any(|predicate| {
-                let Predicate::Compare { left, operator, right, .. } = predicate else { return false };
-                if operator.operation() != Some(query::Comparison::Eq) { return false; }
-                let value = if left == column { right } else if right == column { left } else { return false };
-                value.sql_type().is_some_and(|ty| ty.is_signed_integer())
-                    && value.is_immutable() && !value.depends_on_row()
-            })
-    };
-    if prefix == 0 {
-        !query.projection.is_empty() && query.projection.iter().all(|item| fixed(&item.expression))
-    } else {
-        query.order[..prefix].iter().all(|key| match &key.expression {
-            Expr::OutputRef { index, .. } => query.projection.get(index.0).is_some_and(|item| fixed(&item.expression)),
-            expr => fixed(expr),
-        })
-    }
-}
-
 /// An alias or ordinal names a specific output, even for a volatile call.
 /// Independently written expressions must not share session reads or writes.
 pub fn key_output(columns: &[query::TargetEntry<'_>], expression: &Expr) -> Option<usize> {
@@ -430,7 +360,7 @@ pub fn key_output(columns: &[query::TargetEntry<'_>], expression: &Expr) -> Opti
 
 /// Mark whole expression trees for the final projection. Unordered LIMIT is
 /// already demand driven. Group and DISTINCT inputs stay before their consumer.
-fn final_outputs(columns: &[query::TargetEntry<'_>], order: &[query::SortKey], distinct: bool) -> Vec<usize> {
+pub(crate) fn final_outputs(columns: &[query::TargetEntry<'_>], order: &[query::SortKey], distinct: bool) -> Vec<usize> {
     if distinct {
         return Vec::new();
     }
@@ -470,7 +400,7 @@ fn final_outputs(columns: &[query::TargetEntry<'_>], order: &[query::SortKey], d
     }).collect()
 }
 
-fn row_limit(limit: &query::Limit) -> Result<RowLimit, Unsupported> {
+pub(crate) fn row_limit(limit: &query::Limit) -> Result<RowLimit, Unsupported> {
     let integer = |value: &query::LimitValue| match value.expression {
         Expr::SignedInteger { value, .. } => u64::try_from(value).map_err(|_| Unsupported),
         Expr::UnsignedInteger { value, .. } => Ok(value),
