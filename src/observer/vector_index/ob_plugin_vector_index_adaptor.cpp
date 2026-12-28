@@ -253,6 +253,30 @@ public:
     return adapter.is_mem_data_init_atomic(VIRT_SNAP) ? adapter.get_snap_index() : nullptr;
   }
 
+  static ObPluginVectorIndexAdaptor &select(ObPluginVectorIndexAdaptor &live, VectorQueryBitmapView *view)
+  {
+    auto *load = view != nullptr ? view->initial_base_ : nullptr;
+    return load != nullptr && load->historical_ ? load->candidate_ : live;
+  }
+
+  // A snapshot predating the first Base still needs a private Delta. In
+  // particular, a pre-filter retry must not materialize those VIDs in live.
+  static int use_empty_base(ObPluginVectorIndexAdaptor &live, ObVectorQueryAdaptorResultContext &ctx)
+  {
+    auto &load = ctx.get_bitmaps()->initial_base_;
+    if (load != nullptr && load->historical_) {
+      return OB_SUCCESS;
+    }
+    void *storage = ctx.get_tmp_allocator()->alloc(sizeof(InitialBaseLoad));
+    if (storage == nullptr) {
+      return OB_ALLOCATE_MEMORY_FAILED;
+    }
+    load = new (storage) InitialBaseLoad(live);
+    const int ret = load->prepare(live);
+    load->historical_ = OB_SUCCESS == ret;
+    return ret;
+  }
+
   static void release(VectorQueryBitmapView *view)
   {
     if (view != nullptr && view->initial_base_ != nullptr) {
@@ -521,6 +545,11 @@ int sync_initial_base(ObPluginVectorIndexAdaptor &adapter, ObVectorQueryConditio
 {
   InitialBaseLoad loader(adapter);
   return loader.complete(adapter, query, first_row, true);
+}
+
+ObPluginVectorIndexAdaptor &ObPluginVectorIndexAdaptor::query_adapter(ObVectorQueryAdaptorResultContext &ctx)
+{
+  return InitialBaseLoad::select(*this, ctx.get_bitmaps());
 }
 
 ObVectorQueryAdaptorResultContext::~ObVectorQueryAdaptorResultContext() {
@@ -4109,7 +4138,10 @@ private:
     }
     if (OB_SUCC(ret) && OB_SUCC(tail_.check_status())) {
       DeltaCheckpoint::try_restore(adapter_, local, bits->read_scn_);
-      if (OB_FAIL(tail_.check_status())) {
+      if (DeltaCheckpoint::needs_replay(adapter_)) {
+        // A different Base is current. The caller will use its own graphs.
+        ret = OB_NOT_RUNNING;
+      } else if (OB_FAIL(tail_.check_status())) {
       } else if (OB_FAIL(prepare_query_tail(adapter_, local, query))) {
       } else if (local.if_next_batch() && OB_FAIL(tail_.scan(adapter_, local, limit_, values_, results_))) {
       } else {
@@ -4670,7 +4702,8 @@ int ObPluginVectorIndexAdaptor::query_result(ObVectorQueryAdaptorResultContext *
     // A burst of simultaneous first reads must not create one extra
     // storage worker per connection. Busy callers use the serial path.
     static std::atomic_flag busy = ATOMIC_FLAG_INIT;
-    const bool acquired = flat_tail && can_scan_tail(*ctx, *query_cond)
+    const bool acquired = flat_tail && !ctx->bitmaps_->verify_base_version_
+        && !is_mem_data_init_atomic(VIRT_SNAP) && can_scan_tail(*ctx, *query_cond)
         && ctx->bitmaps_->insert_bitmap_ != nullptr && ctx->bitmaps_->delete_bitmap_ != nullptr
         && !roaring64_bitmap_is_empty(ctx->bitmaps_->insert_bitmap_) && !busy.test_and_set();
     DEFER(if (acquired) { busy.clear(); });
@@ -4739,14 +4772,26 @@ int ObPluginVectorIndexAdaptor::query_result(ObVectorQueryAdaptorResultContext *
   }
 
   if (OB_SUCC(ret) && PVQ_REFRESH != ctx->status_) {
-    if (flat_tail && prefetched == nullptr) {
-      DeltaCheckpoint::try_restore(*this, *ctx, ctx->bitmaps_->read_scn_);
+    if (flat_tail && prefetched == nullptr && &query_adapter(*ctx) == this) {
+      auto &view = *ctx->bitmaps_;
+      if (view.base_missing_ && (view.verify_base_version_ || is_mem_data_init_atomic(VIRT_SNAP))) {
+        ret = InitialBaseLoad::use_empty_base(*this, *ctx);
+      } else {
+        DeltaCheckpoint::try_restore(*this, *ctx, view.read_scn_);
+        if (view.base_missing_ && DeltaCheckpoint::needs_replay(*this)) {
+          ret = InitialBaseLoad::use_empty_base(*this, *ctx);
+        }
+      }
     }
-    if (flat_tail && prefetched == nullptr && check_if_complete_delta(ctx->bitmaps_->insert_bitmap_, 0)
-        && OB_FAIL(prepare_query_tail(*this, *ctx, *query_cond))) {
+    // A completed prefetch partitioned the allowlist against the live
+    // Delta. Otherwise keep all graph fills local to the selected Base.
+    auto &reader = prefetched != nullptr ? *this : query_adapter(*ctx);
+    if (OB_FAIL(ret)) {
+    } else if (flat_tail && prefetched == nullptr && reader.check_if_complete_delta(ctx->bitmaps_->insert_bitmap_, 0)
+        && OB_FAIL(prepare_query_tail(reader, *ctx, *query_cond))) {
     } else if (query_cond->only_complete_data_) {
-      // The caller searches the completed graph directly.
-    } else if (OB_FAIL(vsag_query_vids(ctx, query_cond, dim, query_vector, vids_iter, prefetched))) {
+      // DAS borrows this same adapter for lookup and distance release.
+    } else if (OB_FAIL(reader.vsag_query_vids(ctx, query_cond, dim, query_vector, vids_iter, prefetched))) {
     } else if (need_load_data_from_table) {
       close_snap_data_rb_flag();
     }

@@ -737,6 +737,19 @@ bool DeltaCheckpoint::restore(ObPluginVectorIndexAdaptor &adapter,
     LOG_WARN("cannot verify HNSW delta checkpoint base", K(ret), K(read_scn));
     return false;
   }
+  if (target == RestoreTarget::LIVE_DELTA && query != nullptr) {
+    // A pinned reader can race the first load after OPTIMIZE. Its snapshot
+    // and checkpoint agree with each other, but not necessarily with live.
+    // Do not consume the live adapter's one-shot probe on a mismatch.
+    auto *txs = server_service<transaction::ObTransService>();
+    SCN latest;
+    DeltaCheckpointKey current;
+    if (OB_ISNULL(txs) || OB_FAIL(txs->get_read_snapshot_version(THIS_WORKER.get_timeout_ts(), latest))
+        || OB_FAIL(read_checkpoint_key(metadata, latest, current))
+        || current.base_version_ != key.base_version_ || current.fingerprint_ != key.fingerprint_) {
+      return false;
+    }
+  }
   // A cold heap query installs Base in the shared slot. Its parallel Delta
   // read can proceed even before Base has published its prefix.
   if (key.base_version_ > 0 && adapter.get_create_type() == CreateTypeComplete

@@ -685,6 +685,8 @@ public:
 
   int get_dim(int64_t &dim);
   int get_hnsw_param(ObVectorIndexParam *&param);
+  // Borrowed until the query context releases its historical graphs.
+  ObPluginVectorIndexAdaptor &query_adapter(ObVectorQueryAdaptorResultContext &ctx);
   int vsag_query_vids(float *vector,
                       const int64_t *vids,
                       int64_t count,
