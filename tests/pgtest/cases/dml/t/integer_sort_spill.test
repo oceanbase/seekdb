@@ -31,4 +31,10 @@ FROM (
 -- Check input order at the end of one peer group and the start of the next.
 SELECT id FROM mixed_sort
 ORDER BY k, label DESC NULLS LAST, tag NULLS FIRST LIMIT 4 OFFSET 14;
+
+-- One oversized key fits the query budget, in either input order.
+SELECT i FROM generate_series(1, 2) i
+ORDER BY repeat('a', CASE WHEN i = 1 THEN 18000000 ELSE 1 END);
+SELECT i FROM generate_series(1, 2) i
+ORDER BY repeat('a', CASE WHEN i = 2 THEN 18000000 ELSE 1 END);
 ROLLBACK;

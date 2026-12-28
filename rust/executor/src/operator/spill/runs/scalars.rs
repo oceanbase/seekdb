@@ -19,6 +19,7 @@
 
 use super::{Error, Reader, SortRow, Spill, BLOCK_BYTES, FIELD_BYTES};
 use sql_types::Oid;
+use std::sync::Arc;
 use values::ScalarValue;
 
 const NULL: u8 = 0;
@@ -28,19 +29,27 @@ const NATIVE: u8 = 3;
 const STORED: u8 = 4;
 const COMPRESSED: u8 = 5;
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct HeadSizes {
+    pub(super) largest: usize,
+    pub(super) second: usize,
+}
+
 /// Measure the first pass before streaming it. Merging preserves the
 /// encoded size, so each subsequent run just adds the input lengths.
 pub(super) fn measure<E: From<Error>>(
     rows: &[SortRow],
+    heads: &mut HeadSizes,
     check: &dyn Fn() -> Result<(), E>,
-) -> Result<(u64, usize), E> {
+) -> Result<u64, E> {
     let mut length = 0u64;
-    let mut head = 0;
     for (index, row) in rows.iter().enumerate() {
         if index.is_multiple_of(1024) {
             check()?;
         }
-        head = head.max(row.retained_bytes());
+        let size = row.retained_bytes();
+        heads.second = heads.second.max(size.min(heads.largest));
+        heads.largest = heads.largest.max(size);
         for value in row.values()? {
             let bytes = value.as_bytes().ok().flatten().map_or(0, <[u8]>::len);
             length = length
@@ -49,7 +58,7 @@ pub(super) fn measure<E: From<Error>>(
                 .ok_or(Error::SpillLimit)?;
         }
     }
-    Ok((length, head))
+    Ok(length)
 }
 
 pub(super) struct Block {
@@ -166,30 +175,33 @@ impl Reader {
                     let length = u32::from_ne_bytes(field[1..5].try_into().unwrap()) as usize;
                     remaining = remaining.checked_sub(length).ok_or(Error::InvalidRow)?;
                     let available = self.block.len() - self.position;
-                    let mut scratch = Vec::new();
+                    let declaration = Oid::TEXT.sql_type();
                     let bytes = if length <= available {
                         self.position += length;
-                        &self.block[self.position - length..self.position]
+                        let bytes = &self.block[self.position - length..self.position];
+                        if field[0] == TEXT {
+                            values.push(ScalarValue::from_bytes(&declaration, bytes)?);
+                            continue;
+                        }
+                        Arc::from(bytes)
                     } else {
                         if (length - available) as u64 > self.end - self.offset {
                             return Err(Error::InvalidRow);
                         }
-                        scratch
-                            .try_reserve_exact(length)
-                            .map_err(|_| Error::SpillMemory)?;
-                        scratch.resize(length, 0);
-                        self.read_exact(file, &mut scratch)?;
-                        &scratch[..]
+                        // Collecting an exact-length repeat allocates the final Arc
+                        // directly. Fill it before sharing, even for very large fields.
+                        let mut bytes: Arc<[u8]> = std::iter::repeat_n(0, length).collect();
+                        self.read_exact(file, Arc::get_mut(&mut bytes).ok_or(Error::InvalidRow)?)?;
+                        bytes
                     };
-                    let declaration = Oid::TEXT.sql_type();
                     match field[0] {
-                        TEXT => ScalarValue::from_bytes(&declaration, bytes)?,
-                        NATIVE => ScalarValue::native_text(bytes.into()),
+                        TEXT => ScalarValue::bytes(&declaration, bytes)?,
+                        NATIVE => ScalarValue::native_text(bytes),
                         _ => {
                             let size = u32::from_ne_bytes(field[5..].try_into().unwrap()) as usize;
                             ScalarValue::stored_bytes(
                                 &declaration,
-                                bytes.into(),
+                                bytes,
                                 size,
                                 field[0] == COMPRESSED,
                             )?

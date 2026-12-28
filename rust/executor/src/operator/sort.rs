@@ -83,7 +83,27 @@ pub(super) fn compare_rows(
         let slot = key.slot.0;
         let a = left.get(slot).ok_or(Error::InvalidRow)?;
         let b = right.get(slot).ok_or(Error::InvalidRow)?;
-        if declaration.oid() == sql_types::Oid::RECORD_ARRAY {
+        // The bound layout gives both slots the same type. During heap and
+        // merge comparisons, avoid rebuilding two views for each simple key.
+        // Keep NULL placement and specialized operator families below.
+        if key.comparison == sql_types::query::SortComparison::Default && !a.is_null() && !b.is_null() {
+            let order = match declaration.builtin() {
+                Some(Oid::INT2 | Oid::INT4 | Oid::INT8) => Some(a.as_i64()?.cmp(&b.as_i64()?)),
+                Some(Oid::TEXT | Oid::VARCHAR) => {
+                    let rule = declaration.text_collation().ok_or(Error::InvalidProgram)?;
+                    Some(rule.compare(
+                        a.as_bytes()?.ok_or(Error::InvalidRow)?,
+                        b.as_bytes()?.ok_or(Error::InvalidRow)?,
+                    ))
+                }
+                _ => None,
+            };
+            if let Some(order) = order {
+                if order.is_eq() { continue; }
+                return Ok(if key.descending { order.reverse() } else { order });
+            }
+        }
+        if declaration.oid() == Oid::RECORD_ARRAY {
             if let (Some(x), Some(y)) = (a.record_array_types(), b.record_array_types()) {
                 let order = physical_expr::record::array_order((a, x), (b, y))?;
                 if order.is_eq() {

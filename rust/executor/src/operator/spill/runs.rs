@@ -23,15 +23,14 @@ use super::{BoundSortKey, Error, RowData, SortRow, Spill, SpillBudget};
 use crate::operator::sort::{compare, sift};
 use crate::{MemoryLimit, Reservation};
 
-const MAX_FAN_IN: usize = 256;
+const MAX_FAN_IN: usize = 512;
 const BLOCK_BYTES: usize = 8192;
 
 pub(crate) struct SortRuns {
     file: Spill,
     count: usize,
-    // Fixed-width runs keep their compact signed representation. Mixed
-    // runs use the largest retained row to budget one head per reader.
-    scalar_head: Option<usize>,
+    // Fixed-width signed runs do not need row size measurements.
+    scalar_heads: Option<scalars::HeadSizes>,
     readers: Vec<Reader>,
     heads: Vec<SortRow>,
 }
@@ -63,13 +62,15 @@ impl Reader {
         file: &mut Spill,
         width: usize,
         ordinal: usize,
-        scalar_head: Option<usize>,
+        scalar_heads: Option<scalars::HeadSizes>,
     ) -> Result<Option<SortRow>, Error> {
         if !self.fill(file)? {
             return Ok(None);
         }
-        if let Some(head) = scalar_head {
-            return self.read_scalars(file, width, ordinal, head).map(Some);
+        if let Some(heads) = scalar_heads {
+            return self
+                .read_scalars(file, width, ordinal, heads.largest)
+                .map(Some);
         }
         let end = self.position + width * FIELD_BYTES;
         let bytes = self
@@ -95,7 +96,7 @@ impl SortRuns {
         Ok(Self {
             file: Spill::create(budget)?,
             count: 0,
-            scalar_head: None,
+            scalar_heads: None,
             readers: Vec::new(),
             heads: Vec::new(),
         })
@@ -113,9 +114,7 @@ impl SortRuns {
                 .and_then(|n| n.checked_mul(FIELD_BYTES))
                 .ok_or(Error::SpillLimit)? as u64,
             RowData::Scalars { .. } => {
-                let (length, head) = scalars::measure(&rows, check)?;
-                self.scalar_head = Some(head.max(self.scalar_head.unwrap_or_default()));
-                length
+                scalars::measure(&rows, self.scalar_heads.get_or_insert_default(), check)?
             }
         };
         let mut rows = rows.into_iter();
@@ -130,7 +129,7 @@ impl SortRuns {
     ) -> Result<(), E> {
         self.file.append(&length.to_ne_bytes())?;
         let start = self.file.length;
-        if self.scalar_head.is_some() {
+        if self.scalar_heads.is_some() {
             let mut block = scalars::Block::new();
             while let Some(row) = next()? {
                 check()?;
@@ -168,24 +167,25 @@ impl SortRuns {
         if width == 0 {
             return Err(Error::InvalidRow.into());
         }
-        let stride = match self.scalar_head {
-            Some(_) => 1,
-            None => width.checked_mul(FIELD_BYTES).ok_or(MemoryLimit)?,
+        // The heads and the replacement row all come from distinct input
+        // rows. Charge the largest once and the second largest per reader,
+        // including when two rows tie for the maximum.
+        let (stride, retained, replacement) = match self.scalar_heads {
+            Some(heads) => (1, heads.second, heads.largest),
+            None => (
+                width.checked_mul(FIELD_BYTES).ok_or(MemoryLimit)?,
+                width.saturating_mul(size_of::<Option<i64>>()),
+                0,
+            ),
         };
-        let retained = self
-            .scalar_head
-            .unwrap_or_else(|| width.saturating_mul(size_of::<Option<i64>>()));
         let head = retained.saturating_add(size_of::<Reader>() + size_of::<SortRow>());
-        // A variable-sized replacement may coexist with the winning head
-        // and a scratch copy of a field straddling two input blocks.
-        let scratch = self.scalar_head.unwrap_or_default().saturating_mul(2);
         // A value wider than work_mem still needs two readers to make
         // progress. Reserve real blocks even when the soft target is spent.
         let minimum = head.saturating_add(1024).saturating_mul(2);
         let available = peak
-            .saturating_sub(scratch)
+            .saturating_sub(replacement)
             .max(minimum)
-            .min(memory.remaining_bytes().saturating_sub(scratch));
+            .min(memory.remaining_bytes().saturating_sub(replacement));
         let fan_in = (available / head.saturating_add(stride.max(1024))).clamp(2, MAX_FAN_IN);
         let block = (available / fan_in).saturating_sub(head).min(BLOCK_BYTES);
         let block = (block / stride).max(1) * stride;
@@ -193,7 +193,7 @@ impl SortRuns {
         memory.grow(
             capacity
                 .saturating_mul(head.saturating_add(block))
-                .saturating_add(scratch),
+                .saturating_add(replacement),
         )?;
         self.readers
             .try_reserve_exact(capacity)
@@ -203,7 +203,7 @@ impl SortRuns {
             .map_err(|_| MemoryLimit)?;
         while self.count > fan_in {
             let mut output = Self::new(&self.file.budget)?;
-            output.scalar_head = self.scalar_head;
+            output.scalar_heads = self.scalar_heads;
             let mut offset = 0;
             for start in (0..self.count).step_by(fan_in) {
                 check()?;
@@ -253,7 +253,7 @@ impl SortRuns {
             *offset = reader.end;
             self.heads.push(
                 reader
-                    .next(&mut self.file, width, ordinal, self.scalar_head)?
+                    .next(&mut self.file, width, ordinal, self.scalar_heads)?
                     .ok_or(Error::InvalidRow)?,
             );
             self.readers.push(reader);
@@ -290,7 +290,7 @@ impl SortRuns {
             RowData::Scalars { values, .. } => values.len(),
         };
         let row =
-            match self.readers[ordinal].next(&mut self.file, width, ordinal, self.scalar_head)? {
+            match self.readers[ordinal].next(&mut self.file, width, ordinal, self.scalar_heads)? {
                 Some(next) => std::mem::replace(first, next),
                 None => self.heads.swap_remove(0),
             };
