@@ -912,6 +912,7 @@ enum Operator {
         prefilter: Option<Id>,
     },
     Window {
+        storage: Option<executor::WindowStats>,
         definition: String,
         run: Vec<String>,
         pass: bool,
@@ -1760,6 +1761,9 @@ impl<'a> Description<'a> {
                         Some(s) if s.loops > 0 => {
                             if let Operator::LockRows { skipped, .. } = &mut step.op {
                                 *skipped = s.rows_removed.map(|n| n as f64 / s.loops as f64);
+                            }
+                            if let Operator::Window { storage, .. } = &mut step.op {
+                                *storage = s.window;
                             }
                             if let Operator::Sort { stats, .. } = &mut step.op {
                                 *stats = s.sort.map(SortRun::from);

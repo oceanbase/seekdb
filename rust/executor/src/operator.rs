@@ -30,7 +30,7 @@ pub use access::ScanBounds;
 
 mod reader;
 pub use reader::{
-    BuildStats, CacheStats, MergeInputStats, NodeStats, PlanMetrics, ProbeStats, RecursiveStats, ScanIo, ScanIoRecorder, ScanOwner, SortStats,
+    BuildStats, CacheStats, MergeInputStats, NodeStats, PlanMetrics, ProbeStats, RecursiveStats, ScanIo, ScanIoRecorder, ScanOwner, SortStats, WindowStats,
     AnnReader, Cursor, FulltextReader, IndexIo, IndexReader, PartitionReader, PartitionedReader,
     ExecContext, ReadInterruption, ReadTypes, ScanReader, StatementReader, WorkerIo, WorkerReservation,
 };

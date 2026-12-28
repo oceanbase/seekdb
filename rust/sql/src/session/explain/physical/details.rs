@@ -29,6 +29,7 @@ pub(super) enum Detail<'a> {
     Cache(&'a executor::CacheStats),
     Rescan(&'static str, u64),
     Sort(&'a SortRun),
+    Storage(&'static str, u64),
     Runs(u64, u64),
     Sets(&'a [Grouping]),
     Targets(&'a Action),
@@ -165,6 +166,7 @@ impl Step {
                 }
             }
             Operator::Window {
+                storage,
                 definition,
                 run,
                 pass,
@@ -175,6 +177,10 @@ impl Step {
                 }
                 if *pass {
                     emit(Flag("Pass Through", true));
+                }
+                if let Some(stats) = storage {
+                    let medium = if stats.spilled { "Disk" } else { "Memory" };
+                    emit(Storage(medium, stats.bytes.div_ceil(1024)));
                 }
             }
             Operator::ReplacedAggregate(name) => emit(Text("Replaces", name)),

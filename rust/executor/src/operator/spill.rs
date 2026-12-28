@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Temporary storage for sorted runs and non-key byte payloads.
+//! Temporary storage for signed rows, sorted runs and non-key byte payloads.
 
+mod signed;
+pub(super) use signed::SignedSpool;
 mod runs;
 pub(super) use runs::SignedRuns;
 

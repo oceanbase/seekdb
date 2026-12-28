@@ -1269,17 +1269,27 @@ fn instantiate_node<R: StatementReader>(
         Operator::WindowAggregates { input, input_layout, partition, peers, conditions, expressions, outputs } => {
             let layout = crate::operator::groups::comparison_layout(input_layout, partition.iter().chain(peers), eval)?;
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                crate::operator::groups::window_aggregates(child, partition, peers, &layout, expressions, outputs, eval, &check, memory,
+                let mut storage = control.metrics.map(|_| crate::operator::WindowStats::default());
+                crate::operator::groups::window_aggregates(child, partition, peers, &layout, expressions, outputs, eval, &check, memory, storage.as_mut(),
                     &mut |rows| crate::operator::groups::run_condition::apply(rows, partition, &layout, conditions, memory,
-                        control.metrics.map(|metrics| |n| metrics.record_filter(node, n)), run))
+                        control.metrics.map(|metrics| |n| metrics.record_filter(node, n)), run))?;
+                if let (Some(metrics), Some(storage)) = (control.metrics, storage) {
+                    metrics.record_window(node, storage);
+                }
+                Ok(())
             })
         }
         Operator::WindowRows { input, input_layout, partition, peers, conditions, outputs, frame } => {
             let layout = crate::operator::groups::comparison_layout(input_layout, partition.iter().chain(peers), eval)?;
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                crate::operator::groups::window_rows(child, partition, peers, &layout, outputs, frame.as_deref(), conditions, eval, &check, memory,
+                let mut storage = control.metrics.map(|_| crate::operator::WindowStats::default());
+                crate::operator::groups::window_rows(child, partition, peers, &layout, outputs, frame.as_deref(), conditions, eval, &check, memory, storage.as_mut(),
                     &mut |rows| crate::operator::groups::run_condition::apply(rows, partition, &layout, conditions, memory,
-                        control.metrics.map(|metrics| |n| metrics.record_filter(node, n)), run))
+                        control.metrics.map(|metrics| |n| metrics.record_filter(node, n)), run))?;
+                if let (Some(metrics), Some(storage)) = (control.metrics, storage) {
+                    metrics.record_window(node, storage);
+                }
+                Ok(())
             })
         }
         Operator::LockRows { input, marks, policy } => {

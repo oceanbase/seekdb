@@ -117,6 +117,7 @@ pub struct NodeStats {
     pub failed: u64,
     pub rows: u64,
     pub sort: Option<SortStats>,
+    pub window: Option<WindowStats>,
     pub rows_removed: Option<u64>,
     /// Subset of rows_removed first rejected by the bitmap recheck.
     pub recheck_removed: Option<u64>,
@@ -182,6 +183,21 @@ pub struct SortStats {
     pub bounded: bool,
     pub bytes: usize,
     pub spilled: bool,
+}
+
+/// One store is reused across peer groups, partitions and rescans. A
+/// smaller disk-backed group still changes the reported storage medium.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct WindowStats {
+    pub bytes: u64,
+    pub spilled: bool,
+}
+
+impl WindowStats {
+    pub(super) fn observe(&mut self, bytes: u64, spilled: bool) {
+        self.bytes = self.bytes.max(bytes);
+        self.spilled |= spilled;
+    }
 }
 
 /// Identifies an explicit scan or the implicit table input of an operator.
@@ -366,6 +382,14 @@ impl PlanMetrics {
 
     pub(crate) fn record_recheck<T, I>(&self, node: &physical_plan::Operator<T, I>, removed: u64) {
         self.update(node, |stats| *stats.recheck_removed.get_or_insert(0) += removed);
+    }
+
+    pub(crate) fn record_window<T, I>(&self, node: &physical_plan::Operator<T, I>, window: WindowStats) {
+        if window.bytes != 0 {
+            self.update(node, |stats| {
+                stats.window.get_or_insert_default().observe(window.bytes, window.spilled);
+            });
+        }
     }
 
     pub(crate) fn record_sort<T, I>(&self, node: &physical_plan::Operator<T, I>, sort: SortStats) {

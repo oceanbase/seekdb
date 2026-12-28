@@ -234,7 +234,11 @@ impl<'a> NestedSql<'a> {
     // Use the settings snapshot for this attempt.
     fn statement_control(&self, access: &Access<'_>) -> ExecContext<'a> {
         match access.settings {
-            Some((_, settings)) => self.session.statement_limits(self.control, settings, &self.session.instance.active_workers),
+            Some((_, settings)) => self.session.statement_limits(
+                self.control.with_sort_target(settings.work_mem_bytes()),
+                settings,
+                &self.session.instance.active_workers,
+            ),
             None => self.control,
         }
     }

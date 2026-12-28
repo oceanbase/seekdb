@@ -16,11 +16,11 @@
 //! Each run starts with a row count. A merge pass can therefore open just
 //! its current input runs, even when a small work_mem produces thousands.
 
+use super::signed::{decode, SignedBlock, FIELD_BYTES};
 use super::{BoundSortKey, Error, RowData, SortRow, Spill, SpillBudget};
 use crate::operator::sort::{compare, sift};
 use crate::{MemoryLimit, Reservation};
 
-const FIELD_BYTES: usize = 1 + size_of::<i64>();
 const MAX_FAN_IN: usize = 256;
 const BLOCK_BYTES: usize = 8192;
 
@@ -65,9 +65,7 @@ impl Reader {
             .as_chunks::<FIELD_BYTES>()
             .0
             .iter()
-            .map(|field| {
-                (field[0] != 0).then(|| i64::from_ne_bytes(field[1..].try_into().unwrap()))
-            })
+            .map(decode)
             .collect();
         Ok(Some(SortRow {
             ordinal,
@@ -93,25 +91,17 @@ impl SignedRuns {
         mut next: impl FnMut() -> Result<Option<SortRow>, E>,
     ) -> Result<(), E> {
         self.file.append(&(count as u64).to_ne_bytes())?;
-        let mut buffer = [0; FIELD_BYTES * 256];
-        let mut used = 0;
+        let mut block = SignedBlock::new();
         while let Some(row) = next()? {
             check()?;
             let RowData::Signed(values) = row.data else {
                 return Err(Error::InvalidRow.into());
             };
             for value in values.iter() {
-                if used == buffer.len() {
-                    self.file.append(&buffer)?;
-                    used = 0;
-                }
-                buffer[used] = u8::from(value.is_some());
-                buffer[used + 1..used + FIELD_BYTES]
-                    .copy_from_slice(&value.unwrap_or_default().to_ne_bytes());
-                used += FIELD_BYTES;
+                block.push(&mut self.file, *value)?;
             }
         }
-        self.file.append(&buffer[..used])?;
+        block.flush(&mut self.file)?;
         self.count += 1;
         Ok(())
     }

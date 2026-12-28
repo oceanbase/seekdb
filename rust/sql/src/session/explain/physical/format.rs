@@ -355,6 +355,7 @@ impl Plan {
                         "Hits: {}  Misses: {}  Overflows: {}",
                         c.hits, c.misses, c.overflows
                     ),
+                    Storage(medium, kb) => format!("Storage: {medium}  Maximum Storage: {kb}kB"),
                     Runs(sorted, ordered) => {
                         format!("Sort Runs: {sorted}  Presorted Runs: {ordered}")
                     }
@@ -479,6 +480,10 @@ impl Plan {
                         plan["Cache Hits"] = json!(c.hits);
                         plan["Cache Misses"] = json!(c.misses);
                         plan["Cache Overflows"] = json!(c.overflows);
+                    }
+                    Storage(medium, kb) => {
+                        plan["Storage"] = json!(medium);
+                        plan["Maximum Storage"] = json!(kb);
                     }
                     Runs(sorted, ordered) => {
                         plan["Sort Runs"] = json!(sorted);

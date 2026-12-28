@@ -174,6 +174,7 @@ pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
     eval: physical_expr::EvalContext<'_>,
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
+    mut storage: Option<&mut crate::operator::WindowStats>,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     let bound_keys = SortKey::bind_all(keys, layout)?;
@@ -191,14 +192,21 @@ pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
     let mut state_memory = budget.reserve();
     let mut pending = Vec::<Vec<ScalarValue>>::new().into_iter();
     let mut ready = Vec::<Vec<ScalarValue>>::new().into_iter();
+    // The input layout supplies the declarations on replay. Unsupported
+    // payloads stay in memory under the existing statement reservation.
+    let spill = budget.spill.as_ref().zip(budget.sort_target).filter(|_| {
+        !layout.is_empty() && layout.columns().iter().all(|column| column.sql_type.accepts_signed(0))
+    });
+    let mut disk = None::<crate::operator::spill::SignedSpool>;
     let mut end = false;
     let mut memory = budget.reserve();
     let bytes = |row: &Vec<ScalarValue>| row_bytes(row).saturating_add(size_of::<Vec<ScalarValue>>());
     run(&mut |max| {
-        if ready.len() == 0 {
+        if ready.len() == 0 && disk.is_none() {
             totals.clear();
             result_memory.resize(0)?;
             let mut rows = Vec::new();
+            let mut buffered = 0;
             let mut key: Option<Vec<ScalarValue>> = None;
             let mut key_memory = budget.reserve();
             loop {
@@ -237,23 +245,52 @@ pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
                     key = Some(values);
                 }
                 group.accumulate::<E>(row, expressions, layout, eval, &mut state_memory)?;
+                buffered += bytes(row);
                 rows.push(pending.next().unwrap());
+                if let Some((budget, _)) = spill.filter(|(_, target)| buffered > *target) {
+                    if disk.is_none() {
+                        disk = Some(crate::operator::spill::SignedSpool::new(budget, layout.len())?);
+                    }
+                    // Encoded spill records can be smaller than their in-memory rows.
+                    if let Some(storage) = &mut storage {
+                        storage.observe(buffered as u64, false);
+                    }
+                    disk.as_mut().unwrap().write(std::mem::take(&mut rows), check)?;
+                    memory.release(buffered);
+                    buffered = 0;
+                }
             }
-            if rows.is_empty() {
+            if let Some(file) = &mut disk {
+                if !rows.is_empty() {
+                    file.write(std::mem::take(&mut rows), check)?;
+                    memory.release(buffered);
+                }
+                if let Some(storage) = &mut storage {
+                    storage.observe(file.bytes(), true);
+                }
+            } else if rows.is_empty() {
                 return Ok(None);
+            } else if let Some(storage) = &mut storage {
+                storage.observe(buffered as u64, false);
             }
-            totals = group.window_result(expressions,eval)?;
+            totals = group.window_result(expressions, eval)?;
             result_memory.resize(row_bytes(&totals))?;
             ready = rows.into_iter();
         }
         check()?;
-        let mut result = Vec::with_capacity(max.get().min(ready.len()));
-        for mut row in ready.by_ref().take(max.get()) {
-            memory.release(bytes(&row));
+        let mut result = if let Some(file) = &mut disk {
+            let result = file.read(max.get())?;
+            if file.exhausted() {
+                disk = None;
+            }
+            result
+        } else {
+            ready.by_ref().take(max.get()).inspect(|row| memory.release(bytes(row))).collect()
+        };
+        for row in &mut result {
             for (total, slot) in totals.iter().zip(outputs) {
                 *row.get_mut(slot.0).ok_or(Error::MissingInput)? = total.clone();
             }
-            result.push(row);
         }
         Ok(Some(result))
     })

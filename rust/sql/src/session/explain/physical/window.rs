@@ -270,6 +270,7 @@ impl<'a> Description<'a> {
             tests(&conditions.recheck, &input.slots)?
         };
         let op = Operator::Window {
+            storage: None,
             definition,
             run,
             pass: conditions.pass_through,
