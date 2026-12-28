@@ -34,9 +34,15 @@ pub(crate) enum Step {
     Order(super::OrderStrategy),
     Scan(Box<ScanStrategy>),
     Distinct(super::distinct::DistinctStrategy),
-    Join(JoinStrategy),
+    Join(JoinStrategy,join::Probe),
     Aggregate(super::aggregate::AggregateStrategy),
     Set(Box<super::set::SetStrategy>),
+}
+
+impl Step {
+    pub(crate) fn join(method:JoinStrategy)->Self {
+        Self::Join(method,join::Probe::default())
+    }
 }
 
 pub(crate) enum Alternatives {
@@ -108,7 +114,7 @@ impl<C: Statistics> Search<'_, C> {
         request.row_goal = goal;
         let mut selected = parent;
         let mut child = match node {
-            Project { .. } | Aggregate { .. } | Window { .. } if !matches!(node,Aggregate{keys,..} if !keys.is_empty()) => join::select(self.catalog, node)?,
+            Project { .. } | Aggregate { .. } | Window { .. } if !demand.correlated && !matches!(node,Aggregate{keys,..} if !keys.is_empty()) => join::select(self.catalog, node)?,
             Filter { .. } | Order { .. } => selected.take(),
             Scope(_) | Modify { .. } => return Err(Unsupported.into()),
             _ => None,
@@ -119,13 +125,13 @@ impl<C: Statistics> Search<'_, C> {
 
         if result == ResultId(0) {
             if let Some(join) = join::catalog::select(self.catalog,node)? {
-                child = Some(Alternatives::rule(Step::Join(JoinStrategy::Catalog(Box::new(join)))));
+                child = Some(Alternatives::rule(Step::join(JoinStrategy::Catalog(Box::new(join)))));
             }
         }
         if let Some(partitions) = join::fractional::select(self.catalog,node,demand)? {
-            child = Some(Alternatives::rule(Step::Join(JoinStrategy::Partitioned(Box::new(partitions)))));
+            child = Some(Alternatives::rule(Step::join(JoinStrategy::Partitioned(Box::new(partitions)))));
         } else if let Some(probe) = join::parameterized::select(self.catalog,node,demand)? {
-            child = Some(Alternatives::rule(Step::Join(JoinStrategy::Parameterized(Box::new(probe)))));
+            child = Some(Alternatives::rule(Step::join(JoinStrategy::Parameterized(Box::new(probe)))));
         }
         if let Some(pairs) =
             super::membership::select(self.catalog, node, order, demand.distinct.is_some())?
@@ -152,13 +158,22 @@ impl<C: Statistics> Search<'_, C> {
                 child = Some(Alternatives::rule(Step::Scan(Box::new(strategy))));
             }
         }
+        let owned;
+        let chain=if matches!(node,Join{..}) && demand.chain.is_empty(){
+            owned=join::nested::chain(self.catalog,node,demand)?;
+            owned.as_slice()
+        } else {demand.chain};
+        let candidate=chain.last().copied();
         if matches!(node, Join { .. }) && selected.is_none(){
             let hash=if demand.ranges.is_empty(){join::hash::select(self.catalog,node,demand)?}else{None};
             let method=match hash {
                 Some(strategy)=>Some(strategy),
                 None=>join::equality::select(self.catalog,node,demand)?,
             };
-            selected=method.map(|method|Alternatives::rule(Step::Join(method)));
+            let candidate=candidate.ok_or(Unsupported)?;
+            selected=Some(Alternatives::rule(Step::join(method.unwrap_or(JoinStrategy::Loop{
+                driver:candidate.driver,inner:candidate.inner,
+            }))));
         }
         if matches!(node, Scan { .. }) && selected.is_none() {
             let access = ScanStrategy::primary(values::PrimaryKeySelection::Full);
@@ -201,8 +216,8 @@ impl<C: Statistics> Search<'_, C> {
             let nullable=demand.nullable || matches!(kind,query::JoinKind::Full|query::JoinKind::Right);
             let prefix=matches!(left.as_ref(),Join{..});
             let mut ordinal=0;
-            node.visit_inputs(&mut |input|{
-                let next=if ordinal==0&&prefix{Demand{prefix:true,nullable,merge_prefix,..demand}}else{Demand{correlated:demand.correlated,..Default::default()}};
+            node.visit_scoped_inputs(&mut |input,depth|{
+                let next=if ordinal==0&&prefix{Demand{prefix:true,nullable,merge_prefix,chain:&chain[..chain.len()-1],..demand}}else{Demand{correlated:demand.correlated||depth>0,..Default::default()}};
                 ordinal+=1;
                 inputs.push(self.enumerate(input,None,next)?);
                 Ok::<_, C::Error>(())
@@ -276,7 +291,8 @@ impl<C: Statistics> Search<'_, C> {
                 }
                 _ => Demand{correlated:demand.correlated,..Default::default()},
             };
-            node.visit_inputs(&mut |input| {
+            node.visit_scoped_inputs(&mut |input,depth| {
+                let next=Demand{correlated:next.correlated||depth>0,..next};
                 inputs.push(self.enumerate(input, child.take(), next)?);
                 Ok::<_, C::Error>(())
             })?;
@@ -289,18 +305,20 @@ impl<C: Statistics> Search<'_, C> {
             request.available = &outer;
         }
         request.allow_parallel = demand.parallel;
-        let mut path = |strategy: Step, cost, mut inputs: Inputs| -> Result<PathId, Unsupported> {
+        let mut path = |mut strategy: Step, cost, mut inputs: Inputs| -> Result<PathId, Unsupported> {
+            if let Step::Join(_,probe)=&mut strategy {
+                *probe=candidate.ok_or(Unsupported)?.probe;
+            }
             if let Step::Join(JoinStrategy::Loop {
                 driver,
                 inner: join::Rescan::Materialize,
-            }) = &strategy
+            },_) = &strategy
             {
-                let Inputs::Pair(left, right) = &mut inputs else {
-                    return Err(Unsupported);
-                };
-                let inner = match driver {
-                    join::Side::Left => right,
-                    join::Side::Right => left,
+                let inner=match (&mut inputs,driver){
+                    (Inputs::Pair(_,right),join::Side::Left)=>right,
+                    (Inputs::Pair(left,_),join::Side::Right)=>left,
+                    (Inputs::Many(inputs),side)=>inputs.get_mut(usize::from(*side==join::Side::Left)).ok_or(Unsupported)?,
+                    _=>return Err(Unsupported),
                 };
                 *inner = self.rewind(*inner)?;
             }
@@ -360,8 +378,8 @@ impl<C: Statistics> Search<'_, C> {
             (LogicalOperator::Distinct { strategy, .. }, Step::Distinct(method)) => {
                 *strategy = Some(method)
             }
-            (LogicalOperator::Join { strategy, .. }, Step::Join(method)) => {
-                *strategy = Some(method)
+            (LogicalOperator::Join { strategy, .. }, Step::Join(method,probe)) => {
+                *strategy = Some(join::JoinPlan{method,probe})
             }
             (LogicalOperator::Aggregate { strategy, .. }, Step::Aggregate(method)) => {
                 *strategy = Some(method)

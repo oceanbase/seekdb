@@ -196,7 +196,7 @@ fn bind_ranges(
                 strategy,
                 ..
             } if on_probes.is_empty() => {
-                if let Some(optimizer::physical_planner::join::JoinStrategy::Equality(keys))=strategy {
+                if let Some(optimizer::physical_planner::join::JoinStrategy::Equality(keys))=strategy.as_mut().map(|choice|&mut choice.method) {
                     for key in &mut keys.outer {
                         let Some(Expr::Column(ColumnRef::Column(mapped)))=bind(key.clone(),0) else {return Err(Unsupported)};
                         *key=mapped;

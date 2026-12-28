@@ -1392,6 +1392,10 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
         self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)
             .map(|table| table.slots.len())
     }
+    fn nonnull_fraction(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
+        Ok(self.resolver.nonnull_fraction(source.id, column)?)
+    }
+
     fn estimated_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
         if let Some(rows) = self.analyzed_rows(source)? {
             return Ok(Some(rows));
@@ -1573,10 +1577,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
 
     fn estimated_join_keys(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
         Ok(self.resolver.estimated_join_keys(source.id, column)?)
-    }
-
-    fn nonnull_fraction(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
-        Ok(self.resolver.nonnull_fraction(source.id, column)?)
     }
 
     fn scan_layout(&self, source: &RelationRef<'_>) -> Option<Vec<sql_types::ColumnDesc>> {

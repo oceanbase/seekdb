@@ -236,20 +236,7 @@ pub(super) fn build<C: PlanCatalog>(
 }
 
 // For an uncorrelated Cartesian join, cache the smaller relation. With
-// equal base cardinality a restriction on just the left side breaks ties.
-pub(super) fn smaller_left<C: PlanCatalog>(
-    left: &query::RelationRef<'_>, right: &query::RelationRef<'_>, catalog: &C,
-) -> Result<bool, C::Error> {
-    if left.only != right.only || [left, right].iter().any(|t|
-        t.sampling.is_some() || t.snapshot.is_some() || t.partitions.is_some() || t.index_hints.is_some())
-    {
-        return Ok(false);
-    }
-    // A singleton driver opens its partner once, so reversing the
-    // product would pay for buffering without eliminating any rescans.
-    Ok(matches!((catalog.product_rows(left)?, catalog.product_rows(right)?),
-        (Some(a),Some(b)) if a > 1.0 && a < b))
-}
+use optimizer::physical_planner::join::smaller_left;
 
 /// Buffer the smaller scan for an unparameterized product, including
 /// the first pair of a longer join. Restore SQL slots before testing ON.

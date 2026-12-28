@@ -200,9 +200,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     fn estimated_join_keys(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> {
         Ok(None)
     }
-    fn nonnull_fraction(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> {
-        Ok(None)
-    }
     /// Input slots before projection, including hidden attributes.
     fn scan_layout(&self, _: &RelationRef<'_>) -> Option<Vec<sql_types::ColumnDesc>> {
         None

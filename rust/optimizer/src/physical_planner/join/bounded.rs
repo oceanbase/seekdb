@@ -27,6 +27,8 @@ pub enum Side {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Rescan {
+    Empty,
+    Filtered,
     Scan,
     Materialize,
 }
@@ -143,7 +145,7 @@ fn choose<C: Statistics>(
             )
             && group_count(input, catalog)?.is_some_and(|n| n <= 1.)
         {
-            return Ok(Some(Alternatives::rule(Step::Join(JoinStrategy::Loop {
+            return Ok(Some(Alternatives::rule(Step::join(JoinStrategy::Loop {
                 driver: Side::Right,
                 inner: Rescan::Scan,
             }))));
@@ -181,7 +183,7 @@ fn choose<C: Statistics>(
                 .iter()
                 .all(|p| p.is_immutable() && super::placement::prefix_filter(p, 1))
         {
-            return Ok(Some(Alternatives::rule(Step::Join(JoinStrategy::Loop {
+            return Ok(Some(Alternatives::rule(Step::join(JoinStrategy::Loop {
                 driver: Side::Left,
                 inner: Rescan::Scan,
             }))));
@@ -189,7 +191,7 @@ fn choose<C: Statistics>(
         return Ok(None);
     }
     if kind == JoinKind::Inner && (l <= 1. || r <= 1.) {
-        return Ok(Some(Alternatives::rule(Step::Join(JoinStrategy::Loop {
+        return Ok(Some(Alternatives::rule(Step::join(JoinStrategy::Loop {
             driver: if r < l { Side::Right } else { Side::Left },
             inner: Rescan::Scan,
         }))));
@@ -197,7 +199,7 @@ fn choose<C: Statistics>(
     if lhs.is_empty() {
         return Ok(
             (kind == JoinKind::Inner && l > 1. && l >= r).then_some(Alternatives::rule(
-                Step::Join(JoinStrategy::Loop {
+                Step::join(JoinStrategy::Loop {
                     driver: Side::Left,
                     inner: Rescan::Materialize,
                 }),
@@ -252,7 +254,7 @@ fn choose<C: Statistics>(
                 // tolerance. Both alternatives use these exact inputs.
                 return Ok(Some(Alternatives::Pair {
                     first: (
-                        Step::Join(JoinStrategy::Loop {
+                        Step::join(JoinStrategy::Loop {
                             driver: Side::Left,
                             inner: Rescan::Materialize,
                         }),
@@ -265,7 +267,7 @@ fn choose<C: Statistics>(
                         },
                     ),
                     second: (
-                        Step::Join(hash(build_left, lhs, rhs)),
+                        Step::join(hash(build_left, lhs, rhs)),
                         Cost::Estimated {
                             startup: 0.,
                             total: Estimate {
@@ -279,7 +281,7 @@ fn choose<C: Statistics>(
             }
         }
     }
-    Ok(Some(Alternatives::rule(Step::Join(hash(
+    Ok(Some(Alternatives::rule(Step::join(hash(
         build_left, lhs, rhs,
     )))))
 }

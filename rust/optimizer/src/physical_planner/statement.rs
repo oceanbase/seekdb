@@ -90,7 +90,7 @@ fn safe<C: Statistics>(
                     .enumerate()
                     .all(|(index, (branch, _))| child(branch, index))
         }
-        (Join { left, right, .. }, Step::Join(JoinStrategy::Partitioned(plan))) => {
+        (Join { left, right, .. }, Step::Join(JoinStrategy::Partitioned(plan),_)) => {
             matches!(plan.choice, Choice::Lookup | Choice::Hash)
                 && child(left, 0)
                 && child(right, 1)

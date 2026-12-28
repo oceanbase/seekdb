@@ -16,6 +16,8 @@
 //! by estimated intermediate sizes and hash build work. Keep SQL order
 //! among ties. The selected layout is bound only after search completes.
 mod bounded;
+pub(crate) mod nested;
+pub use nested::{JoinPlan, Probe, smaller_left};
 pub mod hash;
 pub mod equality;
 pub mod catalog;

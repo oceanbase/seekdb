@@ -95,6 +95,7 @@ pub(super) fn check<C: PlanCatalog>(
         &mut |node| {
             match node {
                 Scope(_) => return Err(InvalidPlan::UnexpandedScope),
+                Join { strategy: None, .. } => return Err(InvalidPlan::MissingStrategy("join")),
                 Scan { strategy: None, .. } => return Err(InvalidPlan::MissingStrategy("scan")),
                 Aggregate { strategy: None, .. } => {
                     return Err(InvalidPlan::MissingStrategy("aggregate"));

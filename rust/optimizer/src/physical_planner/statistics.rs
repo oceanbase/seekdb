@@ -95,6 +95,9 @@ pub trait Statistics: super::scan::AccessCatalog<AccessError=Self::Error> {
     ) -> Result<Option<f64>, Self::Error>;
     fn constant_integer(&self, expression: &query::Expr) -> Option<i64>;
 
+    fn nonnull_fraction(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> {
+        Ok(None)
+    }
     fn estimated_groups(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> {
         Ok(None)
     }

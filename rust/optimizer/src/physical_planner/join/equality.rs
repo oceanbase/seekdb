@@ -128,7 +128,7 @@ pub(in crate::physical_planner) fn select<C: Statistics>(
     else {
         return Ok(None);
     };
-    let direct = !demand.prefix && !demand.startup;
+    let direct = !demand.correlated && !demand.prefix && !demand.startup;
     let source = match left.as_ref() {
         Scan { table, .. } => Some(table),
         _ => None,
@@ -199,7 +199,7 @@ pub(in crate::physical_planner) fn select<C: Statistics>(
             }
         }
     }
-    let repeated = !demand.startup
+    let repeated = !demand.correlated && !demand.startup
         && (demand.prefix
             || matches!(&**left, Join { .. })
             || relation.0 > 1 && demand.ranges.is_empty());

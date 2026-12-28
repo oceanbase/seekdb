@@ -69,7 +69,7 @@ mod sorted_inputs;
 
 use query::{RelationRef, RelationIndex};
 use optimizer::{LogicalOperator, Unsupported};
-use optimizer::physical_planner::join::{JoinStrategy,Side,Rescan,equality};
+use optimizer::physical_planner::join::{JoinPlan,JoinStrategy,Side,Rescan,equality};
 use physical_plan::{
     LockPolicy, LockSource, Inner, IndexNestedLoopJoin, IndexProbe, Operator, PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
@@ -430,13 +430,6 @@ fn join_tree<C: PlanCatalog>(
         filters.clear();
         return Ok((root, slots, vec![left.origin, build.origin, unused.origin]));
     }
-    let prefer_merge = parents.is_empty() && (base == 0 || filters.is_empty())
-        && equality::outer_merge(&node, filters, catalog, first_row)?;
-    let request = match &mut node {
-        LogicalOperator::Join { strategy, .. } if matches!(strategy, Some(JoinStrategy::Parameterized(_))) =>
-            match strategy.take() { Some(JoinStrategy::Parameterized(request)) => Some(request), _ => unreachable!() },
-        _ => None,
-    };
     let inherited = (base == 0 && parents.is_empty() && !first_row && catalog.index_scans_enabled()
         && catalog.join_methods().nested_loop).then(|| coalesced::inherited(&node, filters)).flatten();
     let mut fixed_keys = if base == 0 && parents.is_empty() && catalog.join_methods().merge {
@@ -445,8 +438,15 @@ fn join_tree<C: PlanCatalog>(
     if fixed_keys.is_some() { filters.clear(); }
     let mut inputs = Vec::new();
     let mut strategies = Vec::new();
+    let mut probes = Vec::new();
+    let mut request=None;
     while let LogicalOperator::Join { left, right, kind, conditions, on_probes, lock, strategy: choice } = node {
-        strategies.push(choice);
+        let JoinPlan{method,probe}=choice.ok_or(super::InvalidPlan::MissingStrategy("join"))?;
+        probes.push(probe);
+        match method {
+            JoinStrategy::Parameterized(path) if inputs.is_empty()=>{request=Some(path);strategies.push(None);}
+            method=>strategies.push(Some(method)),
+        }
         // A lock must be lifted above the completed join before planning its inputs.
         if lock.is_some() { return Err(Unsupported.into()); }
         inputs.push((*right, kind, conditions, on_probes));
@@ -458,18 +458,9 @@ fn join_tree<C: PlanCatalog>(
         filters.extend(predicates);
         node = *input;
     }
-    let ordered_extension = base == 0 && parents.is_empty() && !first_row && catalog.sort_enabled()
-        && catalog.join_methods().merge && matches!(inputs.first(),
-            Some((right, query::JoinKind::Left, _, _)) if equality::forwards_join_key(right));
-    let prefer_merge = prefer_merge || fixed_keys.is_some() && inputs.len()>1 && match (&node,inputs.last()) {
-        (LogicalOperator::Scan{table:a,..},Some((LogicalOperator::Scan{table:b,relation,..},_,on,_)))=>
-            match on.iter().find_map(|p|access::join_equality(p,*relation)) {
-                Some((v,key)) if v.column_type.sql_type.is_signed_integer()=>
-                    equality::prefer_merge(catalog,a,v.catalog_id().ok_or(Unsupported)?.0,b,key)?,
-                _=>false,
-            },
-        _=>false,
-    };
+    let policy=probes.first().copied().unwrap_or_default();
+    let ordered_extension=policy.ordered_extension;
+    let prefer_merge=policy.prefer_merge;
     let input_count = inputs.len();
     let chain = base == 0 && parents.is_empty() && !first_row && input_count >= 2
         && catalog.index_scans_enabled() && catalog.join_methods().nested_loop
@@ -519,29 +510,7 @@ fn join_tree<C: PlanCatalog>(
             strategies[0].as_ref().filter(|plan|matches!(plan,JoinStrategy::Hash{..}|JoinStrategy::Loop{..})),
         _ => None,
     };
-    let reverse_first = match (&node, inputs.last()) {
-        (LogicalOperator::Scan { table: left, lock: None, .. },
-         Some((LogicalOperator::Scan { table: right, lock: None, .. }, query::JoinKind::Inner, on, probes)))
-            if base == 0 && parents.is_empty() && !first_row && probes.is_empty() && filters.is_empty()
-                && on.iter().all(|p| p.is_immutable() && access::join_keys(p, RelationIndex(1)).is_none()) =>
-            product::smaller_left(left, right, catalog)?,
-        _ => false,
-    };
-    // A repeated probe into a small relation becomes costly when it
-    // sits below a further join. Build a reusable input for these paths.
-    let repeated = !first_row && parents.is_empty() && (base > 0 || inputs.len() > 1);
-    // With no hash or merge alternative, an analyzed small relation
-    // joined to itself is cheaper to reuse than to probe once per row.
-    let small_self = match (&node, inputs.as_slice()) {
-        (LogicalOperator::Scan { table: a, lock: None, .. },
-            [(LogicalOperator::Scan { table: b, lock: None, .. }, query::JoinKind::Inner, _, _)])
-            if !first_row && base == 0 && parents.is_empty() && a.id == b.id
-                && a.sampling.is_none() && b.sampling.is_none() && b.index_hints.is_none()
-                && !catalog.join_methods().merge && !catalog.join_methods().hash
-                && catalog.join_methods().nested_loop && catalog.seqscan_enabled() =>
-            catalog.estimated_rows(b)?.is_some_and(scan_cost::cheap_rescan),
-        _ => false,
-    };
+    let repeated=policy.repeated;
     // A fixed strict unique key drives at most one pass over the
     // product. Buffering the grouped input cannot avoid any rescans.
     let single_driver = match (&node, access_path, filters.as_slice()) {
@@ -564,37 +533,9 @@ fn join_tree<C: PlanCatalog>(
                 && catalog.join_methods().nested_loop => catalog.strict_join_key(table, key)?,
         _ => false,
     };
-    let restricted_driver = base == 0 && parents.is_empty() && !grouped && !filters.is_empty()
-        && filters.iter().all(|p| matches!(p, query::Predicate::NullTest { row_width: None,
-            negated: true, operand: query::Expr::Column(query::ColumnRef::Column(v))
-        } if v.relation.0 == 0))
-        && inputs.iter().all(|(input,kind,_,probes)| *kind == query::JoinKind::Inner
-            && probes.is_empty() && matches!(input, LogicalOperator::Scan { lock: None, .. }));
-    let first_rows = match &node {
-        LogicalOperator::Scan { table, .. } if (repeated || restricted_driver)
-            && (base == 0 || !filters.is_empty()) =>
-            catalog.estimated_rows(table)?,
-        LogicalOperator::Inline { .. } if repeated => reduce::filtered_fanout(catalog, &node)?,
-        _ => None,
-    };
-    // An unrestricted chain of left joins cannot emit fewer rows than
-    // its driver. Use that lower bound even inside a materialized branch,
-    // where earlier tables occupy empty slot lists.
-    let driver_floor = if repeated && !grouped && filters.is_empty()
-        && catalog.join_methods().hash && catalog.seqscan_enabled()
-        && inputs.iter().all(|(_, kind, _, probes)| *kind == query::JoinKind::Left && probes.is_empty())
-    {
-        match shape::logical_scan(&node) {
-            Some((_, table)) => {
-                if base == 0 { first_rows } else { catalog.estimated_rows(table)? }
-            }
-            _ => None,
-        }
-    } else { None };
-    let mut estimates = reduce::ProbeEstimate::new(first_rows, base);
-    if let (true, LogicalOperator::Scan { table, .. }) = (restricted_driver, &node) {
-        estimates.driver_statistics(catalog, table, filters)?;
-    }
+    let restricted_driver=policy.restricted_driver;
+    let first_rows=policy.first_rows;
+    let driver_floor=policy.driver_floor;
     let mut slots = vec![Vec::new(); base];
     // A LATERAL first operand binds the preceding row supplied by the
     // caller. It is not a local input to the join, even on a FULL miss.
@@ -690,7 +631,7 @@ fn join_tree<C: PlanCatalog>(
         && lateral_join::unit::constant(&root);
     let mut middle_columns=Vec::new();
     let binary = base == 0 && inputs.len() == 1;
-    for ((right, kind, mut conditions, mut on_probes),strategy) in inputs.into_iter().zip(strategies.iter()).rev() {
+    for (((right, kind, mut conditions, mut on_probes),strategy),policy) in inputs.into_iter().zip(strategies.iter()).zip(probes).rev() {
         let anti = kind == query::JoinKind::Anti;
         let preserve_left = matches!(kind, query::JoinKind::Left | query::JoinKind::Full);
         let left_nulls = preserve_right(kind).then(|| slots.iter().map(Vec::len).sum());
@@ -701,7 +642,6 @@ fn join_tree<C: PlanCatalog>(
         let prefix = access::JoinPrefix { width: slots.len(), kind, nullable: nullable_prefix };
         let early = prefix.take_filters(filters, trailing_product, restricted_driver);
         if !early.is_empty() {
-            estimates.filter(&early);
             if key_product && point_access && slots.len() == 1 {
                 point_join::seek_covered(catalog, &mut root, &early)?;
             } else if (composite || point_access || fixed_group && catalog.index_scans_enabled() || derived.is_some() || movable.is_some() || inherited.is_some() || chain) && slots.len() == 1 {
@@ -737,12 +677,7 @@ fn join_tree<C: PlanCatalog>(
         {
             return Err(Unsupported.into());
         }
-        // On a small analyzed inner table the startup cost of repeated
-        // probes dominates. Reuse its rows or hash them for a filtered join.
-        let right_rows = match &right {
-            LogicalOperator::Scan { table, .. } if preserve_left && left_nulls.is_none() => catalog.estimated_rows(table)?,
-            _ => None,
-        };
+        let right_rows=policy.right_rows;
         let buffer_scan = binary && !first_row && parents.is_empty()
             && kind == query::JoinKind::Inner && !lateral && on_probes.is_empty()
             && matches!(&root, Operator::Projection { input, .. }
@@ -775,32 +710,11 @@ fn join_tree<C: PlanCatalog>(
             lateral_join::qualify::driver_keys(&right)
         } else { None };
         let group_fields = retained_group::direct_columns(&right);
-        let probe_rows = match &right {
-            LogicalOperator::Scan { table, .. } if restricted_driver && repeated => catalog.estimated_rows(table)?,
-            _ => right_rows,
-        };
-        let rescan = estimates.extend(probe_rows, &conditions) && !full_keys::singleton(&root);
+        let rescan=policy.rescan && !full_keys::singleton(&root);
         let single_pass_product = preserve_left && !first_row && !lateral && rescan
             && product::single_pass(&right, catalog)?;
-        // A non-indexed inequality revisits the entire inner scan. Cost
-        // buffering its rows once, before consuming the logical table.
-        let range_size = match (&right, right_rows, conditions.as_slice()) {
-            (LogicalOperator::Scan { table, .. }, Some(rows),
-             [test @ query::Predicate::Compare { operator, left, right, .. }])
-                if repeated && rescan && preserve_left && on_probes.is_empty() && test.is_immutable()
-                    && left.sql_type().is_some_and(|t| t.is_signed_integer())
-                    && right.sql_type().is_some_and(|t| t.is_signed_integer())
-                    && matches!(access::key_comparison(*operator), Some(query::Comparison::Lt
-                        | query::Comparison::Gt | query::Comparison::Le | query::Comparison::Ge)) =>
-                Some((rows, catalog.estimated_payload(table)?)),
-            _ => None,
-        };
-        let small = small_self || right_rows.is_some_and(scan_cost::cheap_rescan);
-        let empty = preserve_left && left_nulls.is_none() && on_probes.is_empty()
-            && matches!(conditions.as_slice(), [query::Predicate::Truth(e)] if e.is_null_literal()
-                || matches!(e, query::Expr::Boolean(false))
-                || matches!(e, query::Expr::Call { function: query::Function::Cast, operands, .. }
-                    if matches!(operands.as_ref(), [query::Expr::Null])));
+        let small=policy.small;
+        let empty=matches!(strategy,Some(JoinStrategy::Loop{inner:Rescan::Empty,..}));
         let order_column = sorted_inputs::order_column(&right);
         let mut subtree = None;
         let singleton_left = kind == query::JoinKind::Left
@@ -1192,10 +1106,6 @@ fn join_tree<C: PlanCatalog>(
             }
         }
         let prefix = slots.len();
-        let range_rescan = matches!(inner.source, Inner::Table(_))
-            && range_size.zip(catalog.work_mem_bytes()).is_some_and(|((rows, payload), limit)|
-                optimizer::physical_planner::cost::fits_buffer(rows, payload, inner.slots.len(), limit, catalog.join_buffer_bytes()));
-        let cache_small = small && (range_size.is_none() || range_rescan);
         let joined_input = subtree.is_some();
         let mut build_columns = Vec::new();
         if binary && !parents.is_empty() && !lateral && kind == query::JoinKind::Left
@@ -1434,32 +1344,18 @@ fn join_tree<C: PlanCatalog>(
         } else { None };
         // Reopening a small table for every result of a projected
         // index join costs more than buffering it once.
-        let buffer_scan = (buffer_scan || small_self && rescan) && method.is_none() && probe.is_none()
+        let buffer_scan = buffer_scan && method.is_none() && probe.is_none()
             && index_probe.is_none() && matches!(inner.source, Inner::Table(_));
-        let filtered_left = binary && kind == query::JoinKind::Left && !early.is_empty()
-            && !first_row && !lateral && parents.is_empty() && on_probes.is_empty()
-            && method.is_none() && probe.is_none() && index_probe.is_none()
-            && matches!(inner.source, Inner::Table(_)) && cache_small;
-        // When only a loop is available, compound ON conditions must
-        // be rechecked for each preserved row. Reuse the unfiltered
-        // inner scan instead of opening it for each comparison.
-        let compound_loop = binary && kind == query::JoinKind::Left && early.is_empty()
-            && !methods.hash && !methods.merge && methods.nested_loop && on_probes.is_empty()
-            && matches!(inner.source, Inner::Table(_)) && conditions.len() > 1
-            && right_rows.is_some_and(|rows| rows > 1.0);
-        let reusable = filtered_left || buffer_scan || (rescan || covered_driver) && !lateral && left_nulls.is_none() && !anti && !first_row
+        let reusable = buffer_scan || (rescan || covered_driver) && !lateral && left_nulls.is_none() && !anti && !first_row
             && method.is_none() && probe.is_none() && index_probe.is_none() && parents.is_empty()
-            && (compound_loop || range_rescan || joined_input || repeat_append || (repeated || projected_join
-                || unconditional_left && (projected_scan || matches!(inner.source, Inner::Table(_)))) && (conditions.is_empty() || matches!(conditions.as_slice(),
-                [query::Predicate::Truth(query::Expr::Boolean(true))])));
-        let local = rescan && repeated && cache_small && method.is_none() && on_probes.is_empty() && !lateral
-            && !conditions.is_empty() && matches!(inner.source, Inner::Table(_))
-            && conditions.iter().all(|p| product::local_filter(p) == Some(relation.0));
+            && (joined_input || repeat_append || (projected_join || unconditional_left && projected_scan)
+                && (conditions.is_empty() || matches!(conditions.as_slice(),
+                    [query::Predicate::Truth(query::Expr::Boolean(true))])));
         // A false ON clause produces only the null extension. Avoid
         // instantiating a correlated right plan for every outer tuple.
         if empty && matches!(inner.source, Inner::Query(_)) { lateral = false; }
-        let reuse = if let Some(JoinStrategy::Loop { inner, .. }) = &bounded {
-            if *inner == Rescan::Materialize { physical_plan::InnerReuse::Materialize } else { physical_plan::InnerReuse::Scan }
+        let reuse = if empty {
+            physical_plan::InnerReuse::Empty
         } else if let Some(column) = series_key {
             let slot = InputSlot(slots[0].iter().position(|&id| id == column).ok_or(Unsupported)?);
             lateral = true;
@@ -1473,18 +1369,16 @@ fn join_tree<C: PlanCatalog>(
             }
         } else if let Some(strategy) = forwarded {
             strategy
-        } else if empty {
-            physical_plan::InnerReuse::Empty
-        } else if local {
+        } else if matches!(strategy,Some(JoinStrategy::Loop {inner:Rescan::Filtered,..}))
+            && method.is_none() && !lateral && rescan && matches!(inner.source,Inner::Table(_)) {
             physical_plan::InnerReuse::Filtered { outer_width: width }
         } else if filtered_scan || single_driver && prefix == 1
             || trailing_product && matches!(early.as_slice(), [query::Predicate::NullTest { negated: false, .. }]) {
             physical_plan::InnerReuse::Scan
-        } else if projected_scalar && rescan || bitmap_anti || reusable || method.is_none() && (pushed || (!on_probes.is_empty() && !lateral && left_nulls.is_none()
-            && probe.is_none() && index_probe.is_none()) || (cache_small && rescan) || (grouped && !lateral && !anti && !nullable_prefix
-            && matches!(inner.source, Inner::Table(_)) && probe.is_none() && index_probe.is_none()
-            && (conditions.is_empty() || matches!(conditions.as_slice(),
-                [query::Predicate::Truth(query::Expr::Boolean(true))])))) {
+        } else if projected_scalar && rescan || bitmap_anti || reusable || method.is_none() && (pushed
+            || (!on_probes.is_empty() && !lateral && left_nulls.is_none() && probe.is_none() && index_probe.is_none())
+            || (matches!(strategy,Some(JoinStrategy::Loop{inner:Rescan::Materialize,..}))
+                && !lateral && probe.is_none() && index_probe.is_none() && !full_keys::singleton(&root))) {
             physical_plan::InnerReuse::Materialize
         } else {
             physical_plan::InnerReuse::Scan
@@ -1604,11 +1498,12 @@ fn join_tree<C: PlanCatalog>(
                 input: Box::new(root), expressions: reduce::null_extend(width, rhs),
             };
         }
-        if matches!(&bounded, Some(JoinStrategy::Loop { driver: Side::Right, .. })) {
-            root = bounded_join::drive_right(root, slots[0].len(), slots[1].len());
-        }
-        if reverse_first && slots.len() == 2 {
-            root = product::buffer_left(root, slots[0].len(), slots[1].len());
+        if let Some(JoinStrategy::Loop{driver:Side::Right,inner})=strategy {
+            root=if *inner==Rescan::Materialize {
+                product::buffer_left(root,slots[0].len(),slots[1].len())
+            }else{
+                bounded_join::drive_right(root,slots[0].len(),slots[1].len())
+            };
         }
         if anti {
             slots.truncate(prefix);
@@ -2846,7 +2741,7 @@ fn build_source<'sql, C: PlanCatalog>(
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
-        LogicalOperator::Join {left,right,conditions,strategy: Some(JoinStrategy::Catalog(choice)),..} => {
+        LogicalOperator::Join {left,right,conditions,strategy: Some(JoinPlan{method:JoinStrategy::Catalog(choice),..}),..} => {
             let mut parameters=Default::default();
             let left=input(*left,&[],&[],&[],catalog,&mut parameters)?;
             let right=input(*right,&[],&[],&[],catalog,&mut parameters)?;
@@ -2857,7 +2752,7 @@ fn build_source<'sql, C: PlanCatalog>(
             plan.parameter_types.extend(parameters);
             Ok((plan,ColumnOrigins::Relations(vec![left.origin,right.origin])))
         }
-        LogicalOperator::Join { left, right, strategy: Some(JoinStrategy::Partitioned(join)), .. } => {
+        LogicalOperator::Join { left, right, strategy: Some(JoinPlan{method:JoinStrategy::Partitioned(join),..}), .. } => {
             let mut parameters=Default::default();
             let left=input(*left,&[],&[],&[],catalog,&mut parameters)?;
             let right=input(*right,&[],&[],&[],catalog,&mut parameters)?;
