@@ -1280,8 +1280,22 @@ impl ReadCatalog for &Access<'_> {
         Ok(self.leaf_scans(table)?.into_iter().map(|(leaf, rows)| (leaf, *probe, rows)).collect())
     }
 
+    fn bind_leaf(&self, table:&BindingId,position:usize)->error::Result<BindingId>{
+        let relation={
+            let binding=self.binding(table)?;
+            if !binding.leaves().any(|(slot,_)|slot==position) {
+                return Err(sql_error::invalid_row());
+            }
+            binding.table.clone()
+        };
+        let mut bindings=self.bindings.borrow_mut();
+        let id=BindingId{version:table.version,source:ScanSource::Stored(bindings.len())};
+        bindings.push(Binding{table:relation,selected:Some(vec![position]),partition_locks:None});
+        Ok(id)
+    }
+
     fn extremum_leaves(&self, table: &BindingId, column: u64)
-        -> error::Result<Vec<plan_builder::ExtremumPath<BindingId, Oid>>> {
+        -> error::Result<Vec<optimizer::physical_planner::scan::LeafIndex>> {
         tuple::extremum_leaves(self, table, column)
     }
 

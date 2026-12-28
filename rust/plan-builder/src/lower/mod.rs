@@ -27,7 +27,7 @@ mod shape;
 pub use access::{full_hash_clause, integer_intervals};
 pub use builder::PlanBuildError;
 pub use catalog::{
-    ColumnOrigin, ColumnOrigins, ExtremumPath, JoinMethods,
+    ColumnOrigin, ColumnOrigins, JoinMethods,
     JoinPartition, OrderedIndex, ParallelScan, PartitionParallelism, PlanCatalog, ScanTable,
     TargetObserver, TargetOrigin,
 };

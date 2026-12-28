@@ -25,7 +25,7 @@ pub use temporal::{
 };
 
 mod key;
-pub use key::{HeapFetch, TupleSearch, KeyArgument, PrimaryKeyOperand, PrimaryKeySelection};
+pub use key::{IndexEndpoint,HeapFetch, TupleSearch, KeyArgument, PrimaryKeyOperand, PrimaryKeySelection};
 mod row;
 mod scalar_value;
 mod scalar_value_view;

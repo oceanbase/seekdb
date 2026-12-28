@@ -43,6 +43,7 @@ mod full_keys;
 mod full_constant;
 mod window_join;
 mod extrema;
+mod probe;
 mod exists;
 mod anti;
 mod right_anti;
@@ -1834,28 +1835,6 @@ fn probe_kind(kind: query::SubqueryKind, output: sql_types::RowLayout, describe:
 // ScalarApply owns its constants for one invocation. References two or
 // more levels up are fixed for that invocation, even though they must be
 // rebound on the next rescan of the enclosing LATERAL query.
-fn fixed_for_scan(probe: &optimizer::RowProbe<'_>) -> bool {
-    fn current_row(expr: &query::Expr) -> bool {
-        matches!(expr, query::Expr::OuterColumn { levels: 1, .. }
-            | query::Expr::OuterOutput { .. } | query::Expr::Subquery { .. })
-            || expr.any_child(current_row)
-    }
-    let eligible = match probe.kind {
-        query::SubqueryKind::Scalar => matches!(probe.input, LogicalOperator::OneRow),
-        query::SubqueryKind::Array => {
-            (matches!(probe.input, LogicalOperator::OneRow)
-                || matches!(&probe.input, LogicalOperator::Scan { table, lock: None, .. }
-                    if table.sampling.is_none()))
-                && probe.target.expression.is_immutable()
-                && probe.predicates.iter().all(query::Predicate::is_immutable)
-        }
-        _ => false,
-    };
-    eligible && probe.children.is_empty() && probe.order.is_empty()
-        && !current_row(&probe.target.expression)
-        && !probe.predicates.iter().any(|p| p.any_child(current_row))
-}
-
 // A quantified WHERE test may scan the inner relation for every driver
 // row. Evaluate cheap, non-throwing local restrictions first. Keep the
 // original evaluation order if either side can have visible side effects.
@@ -1931,9 +1910,11 @@ fn build_probes<C: PlanCatalog>(
                 continue;
             }
         };
+        use optimizer::physical_planner::probe::ProbeMethod;
+        let strategy=probe.strategy.ok_or(Unsupported)?;
         let scope = if probe.independent {
             ProbeScope::Statement
-        } else if cached_probes && parents.len() > 1 && fixed_for_scan(&probe) {
+        } else if cached_probes && parents.len() > 1 && strategy.fixed_for_scan {
             ProbeScope::Scan
         } else {
             ProbeScope::Row
@@ -1942,11 +1923,8 @@ fn build_probes<C: PlanCatalog>(
             LogicalOperator::Scan { lock, .. } => lock.take(),
             _ => None,
         };
-        let cover_array = probe.kind == query::SubqueryKind::Array
-            && values_join::prefer_covering(catalog, &probe)?;
         let (mut input, slots, origins) = join_inputs(probe.input, parents, &mut Vec::new(), catalog, parameters)?;
-        if probe.kind == query::SubqueryKind::Set && !parents.is_empty()
-            && probe.predicates.is_empty() && catalog.join_methods().nested_loop {
+        if strategy.first_match && !parents.is_empty() {
             product::first_match(&mut input);
         }
         let lock = if let Some(policy) = policy {
@@ -1959,22 +1937,19 @@ fn build_probes<C: PlanCatalog>(
         let mut child = PhysicalExprBuilder::correlated(parents, &slots).with_scalar_ids(ids);
         // Only ScalarApply has the indexed lookup cache. ON, functions
         // and post-aggregate probes evaluate their full input directly.
-        if cached_probes && !probe.distinct && lock.is_none() && probe.kind == query::SubqueryKind::Scalar && probe.limit.count != Some(0) && probe.limit.offset == 0
-            && children.is_empty() && probe.order.is_empty() && matches!(input, Operator::Scan { .. })
-        {
-            if let Some(kind) = crate::lower::builder::integer_lookup(&mut child, &probe.predicates, &probe.target.expression, width, probe.limit.count == Some(1)) {
+        if cached_probes {
+            let kind=match &strategy.method {
+                ProbeMethod::Lookup { key, column, first_only } =>
+                    Some(probe::lookup(&mut child,key,column,&probe.target.expression,width,*first_only)?),
+                ProbeMethod::Exists => {
+                    let (outer,inner)=child.integer_correlation(&probe.predicates,width).ok_or(Unsupported)?;
+                    Some(ProbeKind::IntegerExists {outer,inner,strategy:physical_plan::ExistsStrategy::HashInner})
+                }
+                _=>None,
+            };
+            if let Some(kind)=kind {
                 parameters.extend(child.parameter_types());
-                plans.push(physical_plan::ScalarProbe { input, kind, scope: ProbeScope::Row });
-                continue;
-            }
-        }
-        if cached_probes && probe.kind == query::SubqueryKind::Set && children.is_empty()
-            && probe.limit.count != Some(0) && probe.limit.offset == 0 && probe.order.is_empty() && matches!(input, Operator::Scan { .. })
-        {
-            if let Some((outer, inner)) = child.integer_correlation(&probe.predicates, width) {
-                plans.push(physical_plan::ScalarProbe {
-                    input, kind: ProbeKind::IntegerExists { outer, inner, strategy: physical_plan::ExistsStrategy::HashInner }, scope: ProbeScope::Row,
-                });
+                plans.push(physical_plan::ScalarProbe{input,kind,scope:ProbeScope::Row});
                 continue;
             }
         }
@@ -1996,17 +1971,13 @@ fn build_probes<C: PlanCatalog>(
             ..Default::default()
         };
         projection.resolve_aggregates(catalog)?;
-        if cover_array && probe.limit.count.is_none()
-            && probe.limit.offset == 0 && !probe.distinct {
-            values_join::cover_array(catalog, &mut root, &projection, &mut child, width)?;
-        }
-        let endpoint = if probe.kind == query::SubqueryKind::Scalar && probe.limit.count.is_none()
-            && probe.limit.offset == 0 && projection.order.is_empty() {
-            extrema::correlated(&mut projection, &mut root, &mut child, width, catalog)?
-        } else { None };
-        let plan = match endpoint {
-            Some(plan) => plan,
-            None => builder::project_query(projection, child, root, probe.limit)?,
+        let plan = match strategy.method {
+            ProbeMethod::Extremum { access, hash } => probe::extremum(catalog,projection,root,&mut child,width,*access,hash)?,
+            ProbeMethod::Array {index,outer} => {
+                probe::array(catalog,&mut root,&mut child,width,index,outer)?;
+                builder::project_query(projection,child,root,probe.limit)?
+            }
+            _=>builder::project_query(projection,child,root,probe.limit)?,
         };
         parameters.extend(plan.parameter_types);
         let kind = probe_kind(probe.kind, plan.plan.output, catalog.retain_probe_layouts())?;
@@ -2284,7 +2255,7 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
         let limit = block.limit;
         node = block.input;
         let mut spec = ProjectionSpec {
-            order: block.order, distinct: block.distinct.is_some(), hash_distinct: block.distinct.as_ref().is_some_and(|strategy| strategy.hash),
+            input_order: block.input_order, order: block.order, distinct: block.distinct.is_some(), hash_distinct: block.distinct.as_ref().is_some_and(|strategy| strategy.hash),
             requested_order: block.requested_order, distinct_on: block.distinct_on,
             projection: block.projection, final_outputs: block.final_outputs,
             group_sets: block.group_sets, group_keys: block.group_keys, having: block.having,
@@ -2304,7 +2275,7 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
             if let Some(hash_record) = strategy.hash_record {
                 spec.hash_record = hash_record;
             }
-            spec.input_order=strategy.input_order;
+            if !strategy.input_order.is_empty() { spec.input_order = strategy.input_order; }
             spec.fixed_distinct = strategy.fixed;
         }
         if let LogicalOperator::Filter { input, predicates } = node {
@@ -2384,25 +2355,13 @@ fn build_source<'sql, C: PlanCatalog>(
                 if parallel || !input.ordinary { return Err(Unsupported.into()); }
                 spec.lock = Some(scan_lock(policy, &input.origin, &input.slots, 0)?);
             }
-            if !parallel && table.index_hints.is_none() && table.sampling.is_none()
-                && table.snapshot.is_none() && limit.count.is_none() && limit.offset == 0 {
-                if input.ordinary {
-                    if let Some(value) = extrema::constant(&spec) {
-                        let plan = extrema::first_row(spec, input.handle, value)?;
-                        return Ok((plan, ColumnOrigins::SingleTable(input.origin)));
-                    }
-                }
-                if let Some(plan) = extrema::inherited(&mut spec, &input, catalog)? {
-                    return Ok((plan, ColumnOrigins::SingleTable(input.origin)));
-                }
-                if let Some(access) = extrema::choose(&spec, &input, catalog)? {
-                    let plan = extrema::project(spec, Operator::Scan { table: input.handle, access }, catalog.hash_aggregation_enabled())?;
-                    return Ok((plan, ColumnOrigins::SingleTable(input.origin)));
-                }
-            }
             use optimizer::physical_planner::scan::AccessMethod;
             let chosen = strategy.ok_or(Unsupported)?;
-            spec.input_order = chosen.input_order;
+            if spec.input_order.is_empty() {
+                spec.input_order = chosen.input_order;
+            } else if spec.input_order != chosen.input_order {
+                return Err(Unsupported.into());
+            }
             spec.group_path = chosen.group_path;
             spec.group_sequence = chosen.group_sequence;
             if chosen.consume_order {
@@ -2414,6 +2373,20 @@ fn build_source<'sql, C: PlanCatalog>(
                 catalog.require_base(&input.handle)?;
             }
             let access = match chosen.access {
+                AccessMethod::Extremum(endpoint) => {
+                    use optimizer::physical_planner::scan::Extremum;
+                    let plan=match *endpoint {
+                        Extremum::Constant(value)=>extrema::first_row(spec,input.handle,value)?,
+                        Extremum::Merge(paths)=>extrema::inherited(&mut spec,&input,catalog,paths)?,
+                        Extremum::Endpoint{index,bounds,hash}=>{
+                            let index=catalog.bind_index(&input.handle,index)?;
+                            let key=physical_plan::IndexSearch::Endpoint(bounds.bind(|_|Err(Unsupported))?);
+                            let access=physical_plan::ScanAccess::Secondary{index,key};
+                            extrema::project(spec,Operator::Scan{table:input.handle,access},hash)?
+                        }
+                    };
+                    return Ok((plan,ColumnOrigins::SingleTable(input.origin)));
+                }
                 AccessMethod::Base(primary) => AccessStrategy::Base(primary),
                 AccessMethod::Point(args) => AccessStrategy::Point(args),
                 AccessMethod::ParallelScan => AccessStrategy::ParallelScan,

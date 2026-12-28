@@ -28,11 +28,15 @@ pub(crate) struct ResultId(pub usize);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PathId(usize);
 
-/// Orders are interned by the search that owns their complete logical keys.
+/// The result of an Order node owns the entire typed key list. A child can
+/// borrow its identity only after checking the exact ordering requested.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OrderId(pub ResultId);
+
 /// A parameter is a column of a binding in the enclosing lexical scope.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Properties {
-    pub order: Option<ResultId>,
+    pub order: Option<OrderId>,
     pub parallel: bool,
     pub rewindable: bool,
     pub outer: Vec<OuterColumn>,
@@ -41,13 +45,13 @@ pub(crate) struct Properties {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OuterColumn {
     pub levels: usize,
-    pub relation: query::RelationIndex,
+    pub relation: Option<query::RelationIndex>,
     pub column: query::ColumnIdentity,
 }
 
 pub(crate) struct Request<'a> {
     pub result: ResultId,
-    pub order: Option<ResultId>,
+    pub order: Option<OrderId>,
     pub allow_parallel: bool,
     pub rewindable: bool,
     pub available: &'a [OuterColumn],

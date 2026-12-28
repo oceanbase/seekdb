@@ -21,7 +21,7 @@ pub(crate) fn complete_order(root: &mut LogicalOperator<'_>) {
     use LogicalOperator::*;
     let mut implicit = Vec::new();
     let (distinct, order) = match root {
-        Order { input, keys } => (input.as_mut(), keys),
+        Order { input, keys, .. } => (input.as_mut(), keys),
         Distinct { .. } => (&mut *root, &mut implicit),
         _ => return,
     };
@@ -68,6 +68,7 @@ pub(crate) fn complete_order(root: &mut LogicalOperator<'_>) {
     if !implicit.is_empty() {
         let input = Box::new(std::mem::replace(root, Values { cells: Vec::new() }));
         *root = Order {
+            strategy: None,
             input,
             keys: implicit,
         };
@@ -195,7 +196,7 @@ fn ordered_subquery(
     else {
         return;
     };
-    let LogicalOperator::Order { input, keys } = input.as_mut() else {
+    let LogicalOperator::Order { input, keys, .. } = input.as_mut() else {
         return;
     };
     let LogicalOperator::Project {

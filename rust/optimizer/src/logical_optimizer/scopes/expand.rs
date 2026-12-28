@@ -308,6 +308,7 @@ pub(super) fn build_block(mut query: Scope<'_>, lateral: bool) -> Result<Logical
     }
     if !query.order.is_empty() {
         root = LogicalOperator::Order {
+            strategy:None,
             input: Box::new(root),
             keys: query.order,
         };
@@ -350,7 +351,7 @@ fn order_derived_union(query: &mut Scope<'_>, root: &mut LogicalOperator<'_>) {
         Some(key)
     }).collect::<Option<Vec<_>>>() else { return };
     let child = std::mem::replace(input, Box::new(LogicalOperator::OneRow));
-    **input = LogicalOperator::Order { input: child, keys };
+    **input = LogicalOperator::Order { input: child, keys, strategy:None };
     query.order.clear();
 }
 
@@ -835,6 +836,7 @@ fn plan_probes<'sql>(
             *lock = policy;
         }
         Ok(ScalarProbe::Rows(Box::new(RowProbe {
+            strategy:None,
             kind, distinct, children, order, limit, independent, input, predicates: child.predicates, target,
         })))
     }).collect()

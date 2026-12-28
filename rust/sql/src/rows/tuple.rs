@@ -248,7 +248,7 @@ pub(crate) fn text_equality(predicate: &Predicate) -> Option<(&Expr, ScalarValue
 /// covers the aggregate even though it cannot cover a general scan.
 pub(super) fn extremum_leaves(
     access: &Access<'_>, table: &BindingId, column: u64,
-) -> error::Result<Vec<plan_builder::ExtremumPath<BindingId, Oid>>> {
+) -> error::Result<Vec<optimizer::physical_planner::scan::LeafIndex>> {
     use row_store::{IndexEncoding, KeyOrder, KeyPart};
     if table.is_virtual() || access.settings.is_some_and(|(_, s)|
         !s.boolean(variables::Key::EnableIndexscan) || !s.boolean(variables::Key::EnableIndexonlyscan)) {
@@ -283,14 +283,11 @@ pub(super) fn extremum_leaves(
             break;
         }
         let Some((index, order)) = best else { return Ok(Vec::new()) };
-        paths.push((slot, index, order));
+        paths.push(optimizer::physical_planner::scan::LeafIndex{
+            position:slot,index,descending:order.descending,nulls_first:order.nulls_first,
+        });
     }
-    let mut bindings = access.bindings.borrow_mut();
-    Ok(paths.into_iter().map(|(slot, index, order)| {
-        let id = BindingId { version: table.version, source: super::ScanSource::Stored(bindings.len()) };
-        bindings.push(super::Binding { table: relation.clone(), selected: Some(vec![slot]), partition_locks: None });
-        plan_builder::ExtremumPath { table: id, index, descending: order.descending, nulls_first: order.nulls_first }
-    }).collect())
+    Ok(paths)
 }
 
 /// Keep the parent row shape for the executor, but compare index

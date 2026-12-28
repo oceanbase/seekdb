@@ -121,7 +121,7 @@ fn order_filters(filters: &mut [Predicate]) {
 pub(super) fn simplify(node: &mut LogicalOperator<'_>) {
     use LogicalOperator::*;
     let (distinct, order) = match &mut *node {
-        Order { input, keys } => (input.as_mut(), keys.as_slice()),
+        Order { input, keys, .. } => (input.as_mut(), keys.as_slice()),
         other => (other, &[][..]),
     };
     let Distinct { input, prefix, .. } = distinct else {
@@ -141,7 +141,7 @@ pub(super) fn simplify(node: &mut LogicalOperator<'_>) {
     }
     let prefix = *prefix;
     let (distinct, mut keys) = match std::mem::replace(node, OneRow) {
-        Order { input, keys } => (*input, keys),
+        Order { input, keys, .. } => (*input, keys),
         other => (other, Vec::new()),
     };
     let Distinct { mut input, .. } = distinct else {
@@ -166,7 +166,7 @@ pub(super) fn simplify(node: &mut LogicalOperator<'_>) {
         *final_outputs = logical_plan::final_outputs(columns, &keys, false);
     }
     if !keys.is_empty() {
-        input = Box::new(Order { input, keys });
+        input = Box::new(Order { input, keys, strategy:None });
     }
     *node = Limit {
         input,

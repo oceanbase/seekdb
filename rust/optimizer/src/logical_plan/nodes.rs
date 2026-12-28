@@ -40,6 +40,7 @@ pub enum ScalarProbe<'sql> {
 }
 
 pub struct RowProbe<'sql> {
+    pub strategy:Option<Box<crate::physical_planner::probe::ProbeStrategy>>,
     pub distinct: bool,
     pub independent: bool,
     pub limit: RowLimit,
@@ -217,6 +218,7 @@ pub enum LogicalOperator<'sql> {
         unordered_consumer: bool,
     },
     Order {
+        strategy: Option<crate::physical_planner::OrderStrategy>,
         input: Box<Self>,
         keys: Vec<SortKey>,
     },

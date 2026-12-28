@@ -20,13 +20,14 @@ use super::{
     join::{self, JoinStrategy},
     scan::{self, ScanStrategy},
 };
-use crate::path::{Cost, Inputs, Path, PathId, Paths, Properties, Request, ResultId};
+use crate::path::{Cost, Inputs, OrderId, Path, PathId, Paths, Request, ResultId};
 use crate::{LogicalOperator, Unsupported};
 
 #[derive(Default)]
 pub(crate) enum Step {
     #[default]
     Operator,
+    Order(super::OrderStrategy),
     Scan(Box<ScanStrategy>),
     Distinct(super::distinct::DistinctStrategy),
     Join(JoinStrategy),
@@ -110,33 +111,52 @@ impl<C: Statistics> Search<'_, C> {
             selected = Some(Alternatives::rule(Step::Scan(Box::new(access))));
         }
         let mut inputs = Inputs::None;
+        let mut requested = demand.order_id.map(|id| (id, order.len()));
         if let (Set { branches, .. }, Some(Alternatives::One((Step::Set(set), _)))) =
-            (&mut *node, &selected)
+            (&mut *node, &mut selected)
         {
-            for ((branch, _), required) in branches.iter_mut().zip(&set.arms) {
-                let keys = match required {
-                    super::set::ArmOrder::Request(keys) => keys.as_slice(),
-                    _ => &[],
-                };
+            if branches.len() != set.arms.len() {
+                return Err(Unsupported.into());
+            }
+            for ((branch, _), required) in branches.iter_mut().zip(&mut set.arms) {
+                if let super::set::ArmOrder::Request(keys) = required {
+                    let input = Box::new(std::mem::replace(branch, OneRow));
+                    *branch = Order {
+                        strategy: None,
+                        input,
+                        keys: std::mem::take(keys),
+                    };
+                }
                 inputs.push(self.enumerate(
                     branch,
                     None,
                     Demand {
-                        order: keys,
                         set_member: set.full_input,
                         ..Default::default()
                     },
                 )?);
             }
-        } else if let Order { input, keys } = node {
-            inputs.push(self.enumerate(
+        } else if let Order { input, keys, .. } = node {
+            let id = OrderId(result);
+            requested = Some((id, keys.len()));
+            let path = self.enumerate(
                 input,
                 child,
                 Demand {
                     order: keys,
+                    order_id: Some(id),
                     ..demand
                 },
-            )?);
+            )?;
+            inputs.push(path);
+            // Retain the preferred input if it actually supplies the requested
+            // order. Otherwise select its sort enforcer on the same concrete child.
+            selected = Some(Alternatives::Pair {
+                first: (Step::Order(super::OrderStrategy::Input), Cost::Rule),
+                second: (Step::Order(super::OrderStrategy::Sort), Cost::Rule),
+                tolerance: 1.,
+            });
+            request.order = Some(id);
         } else {
             let next = match node {
                 Limit { limit, .. } => Demand {
@@ -167,6 +187,17 @@ impl<C: Statistics> Search<'_, C> {
                     }
                 }
                 Filter { .. } => demand,
+                Project { input, .. } | Window { input, .. } | Aggregate { input, .. }
+                    if matches!(input.as_ref(), Scan { .. } | Filter { .. }) =>
+                {
+                    Demand {
+                        order: demand.order,
+                        order_id: demand.order_id,
+                        limit: demand.limit,
+                        parallel: demand.parallel,
+                        ..Default::default()
+                    }
+                }
                 _ => Demand::default(),
             };
             node.visit_inputs(&mut |input| {
@@ -175,17 +206,30 @@ impl<C: Statistics> Search<'_, C> {
             })?;
         }
 
-        let mut path = |strategy, cost, inputs| {
+        let outer = super::properties::required(node, &self.paths, &inputs)?;
+        // The independent root has no enclosing row. Intermediate results
+        // may use only the external references of their logical expressions.
+        if result != ResultId(0) {
+            request.available = &outer;
+        }
+        request.allow_parallel = demand.parallel;
+        let mut path = |strategy: Step, cost, inputs: Inputs| {
+            let first = inputs.get(0).map(|id| &self.paths.get(id).properties);
+            let properties =
+                super::properties::delivered(node, &strategy, first, outer.clone(), requested);
             self.paths.add(Path {
                 result,
                 inputs,
                 strategy,
-                properties: Properties::default(),
+                properties,
                 cost,
             })
         };
         let winner = match selected.unwrap_or_else(|| Alternatives::rule(Step::Operator)) {
-            Alternatives::One((step, cost)) => path(step, cost, inputs),
+            Alternatives::One((step, cost)) => {
+                let only = path(step, cost, inputs);
+                self.paths.choose(&request, [only]).ok_or(Unsupported)?
+            }
             Alternatives::Pair {
                 first,
                 second,
@@ -228,22 +272,11 @@ impl<C: Statistics> Search<'_, C> {
             (LogicalOperator::Aggregate { strategy, .. }, Step::Aggregate(method)) => {
                 *strategy = Some(method)
             }
-            (
-                LogicalOperator::Set {
-                    strategy, branches, ..
-                },
-                Step::Set(mut selected),
-            ) => {
-                for ((branch, _), order) in branches.iter_mut().zip(&mut selected.arms) {
-                    if let super::set::ArmOrder::Request(keys) = order {
-                        let input = Box::new(std::mem::replace(branch, LogicalOperator::OneRow));
-                        *branch = LogicalOperator::Order {
-                            input,
-                            keys: std::mem::take(keys),
-                        };
-                    }
-                }
+            (LogicalOperator::Set { strategy, .. }, Step::Set(selected)) => {
                 *strategy = Some(selected);
+            }
+            (LogicalOperator::Order { strategy, .. }, Step::Order(method)) => {
+                *strategy = Some(method)
             }
             (LogicalOperator::Filter { input, predicates }, Step::Operator) => {
                 // An index recheck references positions in the original predicate list.

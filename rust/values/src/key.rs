@@ -65,3 +65,50 @@ pub struct TupleSearch {
     pub bound: Vec<crate::ScalarValue>,
     pub bitmap: bool,
 }
+
+/// A covering scan projecting one signed key after an equality prefix.
+#[derive(Clone)]
+pub struct IndexEndpoint<P> {
+    pub parameter: Option<(P, sql_types::postgres::Comparison)>,
+    pub descending: bool,
+    pub nulls_first: bool,
+    pub prefix: Vec<i64>,
+    pub lower: i64,
+    pub upper: i64,
+    pub reverse: bool,
+}
+
+impl<P> IndexEndpoint<P> {
+    pub fn bind<Q,E>(self, map: impl FnOnce(P)->Result<Q,E>)->Result<IndexEndpoint<Q>,E>{
+        let Self{parameter,descending,nulls_first,prefix,lower,upper,reverse}=self;
+        let parameter=match parameter {
+            Some((key,comparison))=>Some((map(key)?,comparison)),
+            None=>None,
+        };
+        Ok(IndexEndpoint{parameter,descending,nulls_first,prefix,lower,upper,reverse})
+    }
+
+    /// Intersect the physical bounds with a new outer-row comparison.
+    /// An open boundary at a type extreme represents an empty scan.
+    pub fn restrict(&mut self, op: sql_types::postgres::Comparison, value: i64) -> bool {
+        use sql_types::postgres::Comparison::*;
+        match op {
+            Lt => {
+                let Some(n) = value.checked_sub(1) else { return false };
+                self.upper = self.upper.min(n);
+            }
+            Le => self.upper = self.upper.min(value),
+            Gt => {
+                let Some(n) = value.checked_add(1) else { return false };
+                self.lower = self.lower.max(n);
+            }
+            Ge => self.lower = self.lower.max(value),
+            Eq => {
+                self.lower = self.lower.max(value);
+                self.upper = self.upper.min(value);
+            }
+            _ => return false,
+        }
+        self.lower <= self.upper
+    }
+}

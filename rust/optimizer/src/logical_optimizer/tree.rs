@@ -62,47 +62,56 @@ impl<'sql> LogicalOperator<'sql> {
         &mut self,
         visit: &mut impl FnMut(&mut Self) -> Result<(), E>,
     ) -> Result<(), E> {
+        self.visit_scoped_inputs(&mut |node, _| visit(node))
+    }
+
+    /// A probe input can be nested inside another row probe. Its edge
+    /// then crosses every intervening row scope, not just the first one.
+    pub(crate) fn visit_scoped_inputs<E>(
+        &mut self,
+        visit: &mut impl FnMut(&mut Self, usize) -> Result<(), E>,
+    ) -> Result<(), E> {
         use LogicalOperator::*;
         match self {
             Scope(_) | Scan { .. } | OneRow | Sample { .. } | Values { .. } => {}
-            Recursive { anchor, .. } => visit(&mut anchor.input)?,
-            FunctionScan { probes, .. } => walk_probes(probes, visit)?,
+            Recursive { anchor, .. } => visit(&mut anchor.input, 0)?,
+            FunctionScan { probes, .. } => walk_probes(probes, 1, visit)?,
+            Inline { input, lateral, .. } => visit(input, usize::from(*lateral))?,
+            ScalarSubquery { input } => visit(input, 1)?,
             Page { input, .. }
-            | Inline { input, .. }
-            | ScalarSubquery { input }
             | Filter { input, .. }
             | Project { input, .. }
             | Aggregate { input, .. }
             | Window { input, .. }
             | Distinct { input, .. }
             | Order { input, .. }
-            | Limit { input, .. } => visit(input)?,
+            | Limit { input, .. } => visit(input, 0)?,
             Join {
                 left,
                 right,
                 on_probes,
                 ..
             } => {
-                visit(left)?;
-                visit(right)?;
-                walk_probes(on_probes, visit)?;
+                visit(left, 0)?;
+                visit(right, 0)?;
+                walk_probes(on_probes, 1, visit)?;
             }
             SubqueryFilter {
                 outer: left,
                 inner: right,
                 ..
             } => {
-                visit(left)?;
-                visit(right)?;
+                visit(left, 0)?;
+                visit(right, 1)?;
             }
             Set { branches, .. } => {
                 for (branch, _) in branches {
-                    visit(branch)?;
+                    visit(branch, 0)?;
                 }
             }
             ScalarApply { outer, probes } => {
-                visit(outer)?;
-                walk_probes(probes, visit)?;
+                visit(outer, 0)?;
+                walk_probes(probes, 1, visit)?;
             }
         }
         Ok(())
@@ -111,16 +120,17 @@ impl<'sql> LogicalOperator<'sql> {
 
 fn walk_probes<'sql, E>(
     probes: &mut [(usize, ScalarProbe<'sql>)],
-    visit: &mut impl FnMut(&mut LogicalOperator<'sql>) -> Result<(), E>,
+    depth: usize,
+    visit: &mut impl FnMut(&mut LogicalOperator<'sql>, usize) -> Result<(), E>,
 ) -> Result<(), E> {
     for (_, probe) in probes {
         match probe {
             ScalarProbe::Rows(rows) => {
-                visit(&mut rows.input)?;
-                walk_probes(&mut rows.children, visit)?;
+                visit(&mut rows.input, depth)?;
+                walk_probes(&mut rows.children, depth + 1, visit)?;
             }
             ScalarProbe::RowTest { input, .. } | ScalarProbe::Query { input, .. } => {
-                visit(input)?;
+                visit(input, depth)?;
             }
         }
     }

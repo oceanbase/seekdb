@@ -36,7 +36,26 @@ pub enum IndexKey {
     SignedRange { lower: i64, upper: i64 },
 }
 
+/// A leaf is relative to the selected, authorized parent binding.
+pub struct LeafIndex {
+    pub position: usize,
+    pub index: sql_types::Oid,
+    pub descending: bool,
+    pub nulls_first: bool,
+}
+
+pub enum Extremum {
+    Constant(values::ScalarValue),
+    Merge(Vec<(bool, Vec<LeafIndex>)>),
+    Endpoint {
+        index: sql_types::Oid,
+        bounds: values::IndexEndpoint<query::Expr>,
+        hash: bool,
+    },
+}
+
 pub enum AccessMethod {
+    Extremum(Box<Extremum>),
     Base(PrimaryKeySelection),
     Point(Vec<values::KeyArgument>),
     ParallelScan,

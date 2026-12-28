@@ -129,7 +129,7 @@ pub(super) fn push_filters(node: &mut LogicalOperator<'_>) {
     };
 
     let (child, order): (_, &[SortKey]) = match child.as_mut() {
-        Order { input, keys } => (input.as_mut(), keys),
+        Order { input, keys, .. } => (input.as_mut(), keys),
         other => (other, &[]),
     };
     let (child, distinct) = match child {

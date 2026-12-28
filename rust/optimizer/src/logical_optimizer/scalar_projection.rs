@@ -85,6 +85,7 @@ pub(super) fn pull_up(plan: &mut LogicalOperator<'_>) {
         expanded.push((
             id,
             ScalarProbe::Rows(Box::new(RowProbe {
+            strategy:None,
                 kind: row.kind,
                 independent: row.independent,
                 distinct: false,

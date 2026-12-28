@@ -23,6 +23,7 @@ use catalog_types::name_matches;
 use query::{FulltextMatch, Predicate, RelationIndex, SortKey, TargetEntry};
 use values::{HeapFetch, PrimaryKeySelection, ScalarValue, TupleSearch};
 pub mod covering;
+pub(crate) mod extrema;
 mod grouping;
 pub mod parallel;
 
@@ -32,6 +33,7 @@ pub mod parallel;
 pub(crate) struct Demand<'a> {
     pub limit: RowLimit,
     pub order: &'a [SortKey],
+    pub order_id: Option<crate::path::OrderId>,
     pub distinct: Option<usize>,
     pub hash_distinct: bool,
     pub requested_order: usize,
@@ -75,6 +77,7 @@ pub(crate) fn prepare<C: Statistics>(
     root: &mut LogicalOperator<'_>,
 ) -> Result<(), C::Error> {
     root.walk(crate::logical_optimizer::Traversal::TopDown, &mut |node| {
+        crate::physical_planner::probe::select(catalog, node)?;
         if let Some((LogicalOperator::Scan { table, .. }, predicates)) = direct(node) {
             catalog.prepare_access(table, predicates)?;
         }
@@ -154,6 +157,12 @@ pub(crate) fn select<C: Statistics>(
         _ => return Err(Unsupported.into()),
     }
     let input = catalog.scan_metadata(table)?;
+    if input.ordinary && matches!(node, Aggregate { .. }) {
+        if let Some(strategy) = extrema::select(catalog, table, &spec, demand)? {
+            spec.selected.access = AccessMethod::Extremum(Box::new(strategy));
+            return Ok(Some(spec.selected));
+        }
+    }
     spec.selected.access = choose(
         &mut spec,
         *relation,

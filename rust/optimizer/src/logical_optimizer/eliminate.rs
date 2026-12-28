@@ -90,7 +90,7 @@ pub(super) fn left_join<C: Statistics>(
     loop {
         match node {
             Limit { input, .. } | Page { input, .. } | Distinct { input, .. } => node = input,
-            Order { input, keys } => {
+            Order { input, keys, .. } => {
                 for key in keys {
                     require(&key.expression, &mut needed);
                 }

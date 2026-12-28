@@ -79,7 +79,7 @@ pub(super) fn derived_path(node: &LogicalOperator<'_>, spec: &mut ProjectionSpec
     else {
         return;
     };
-    let LogicalOperator::Order { input, keys } = input.as_ref() else {
+    let LogicalOperator::Order { input, keys, .. } = input.as_ref() else {
         return;
     };
     let LogicalOperator::Project { columns, .. } = input.as_ref() else {

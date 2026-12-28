@@ -185,7 +185,8 @@ pub(crate) trait ReadCatalog {
     fn aggregation_partitions(&self, _table: &Self::Table)
         -> error::Result<Vec<(Self::Table, f32)>> { Ok(Vec::new()) }
     fn extremum_leaves(&self, _table: &Self::Table, _column: u64)
-        -> error::Result<Vec<plan_builder::ExtremumPath<Self::Table, Self::Index>>> { Ok(Vec::new()) }
+        -> error::Result<Vec<optimizer::physical_planner::scan::LeafIndex>> { Ok(Vec::new()) }
+    fn bind_leaf(&self,_table:&Self::Table,_position:usize)->error::Result<Self::Table>{Err(sql_error::invalid_row())}
     fn ordered_leaves(&self, _table: &Self::Table, _key: &query::Expr)
         -> error::Result<Vec<(Self::Table, Option<Self::Index>)>> { Ok(Vec::new()) }
     fn parameter_index(&self, _table: &Self::Table, _key: &query::Expr)
@@ -1074,6 +1075,9 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
     fn parallel_access(&self, source:&optimizer::ScanBinding<'_>, index:bool, first:bool) -> error::Result<Option<plan_builder::ParallelScan>> {
         self.catalog.parallel_scan(self.ready(source)?, index, first, 1)
     }
+    fn endpoint_indexes(&self,source:&optimizer::ScanBinding<'_>,column:u64)->error::Result<Vec<optimizer::physical_planner::scan::LeafIndex>>{
+        self.catalog.extremum_leaves(self.ready(source)?,column)
+    }
     fn fulltext_access(&self, source: &optimizer::ScanBinding<'_>) -> error::Result<Vec<FulltextIndex>> {
         self.catalog.fulltext_indexes(self.ready(source)?)
     }
@@ -1115,6 +1119,15 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
     type Error = error::Error;
     type ScopeCatalog = QueryCatalog<'a, 'a>;
 
+    fn aggregate(
+        &self,
+        function: query::ProcedureRef,
+    ) -> error::Result<sql_types::postgres::routines::AggregateDefinition> {
+        if function.operator.is_some() {
+            return Err(sql_error::unsupported());
+        }
+        Ok(self.resolver.aggregate(function.oid)?)
+    }
     fn scope_catalog(&self) -> Self::ScopeCatalog { QueryCatalog(self.resolver) }
     fn collapse_limits(&self) -> (usize, usize) { (self.collapse.from, self.collapse.join) }
 
@@ -1395,15 +1408,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(std::sync::Arc::new(transition))
     }
 
-    fn aggregate(
-        &self,
-        function: query::ProcedureRef,
-    ) -> error::Result<sql_types::postgres::routines::AggregateDefinition> {
-        if function.operator.is_some() {
-            return Err(sql_error::unsupported());
-        }
-        Ok(self.resolver.aggregate(function.oid)?)
-    }
+
 
 
     fn foreign_join(&self, child: &RelationRef<'_>, parent: &RelationRef<'_>, pairs: &[(u64,u64)])
@@ -1578,15 +1583,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(leaves)
     }
 
-    fn extremum_leaves(&self, table: &Self::Table, column: u64)
-        -> error::Result<Vec<plan_builder::ExtremumPath<Self::Table, Self::Index>>> {
-        let leaves = self.catalog.extremum_leaves(table, column)?;
-        if let Some(observer) = &self.origins_observer {
-            for leaf in &leaves {
-                observer.partition(table, &leaf.table);
-            }
-        }
-        Ok(leaves)
+    fn bind_leaf(&self,table:&Self::Table,position:usize)->error::Result<Self::Table>{
+        let leaf=self.catalog.bind_leaf(table,position)?;
+        if let Some(observer)=&self.origins_observer {observer.partition(table,&leaf);}
+        Ok(leaf)
     }
 
     fn ordered_leaves(&self, table: &Self::Table, key: &query::Expr)

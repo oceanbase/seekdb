@@ -16,7 +16,7 @@
 
 mod expression;
 mod grouped_window;
-pub(super) use expression::{integer_lookup, subquery};
+pub(super) use expression::subquery;
 pub use expression_builder::{PhysicalExprBuilder, PlanBuildError, target_column, output_column, visit_group_inputs};
 mod set;
 pub(super) use set::{set_groups, project_set_output, finish_set, build_set_values};

@@ -17,7 +17,7 @@
 use super::{Input, PlanCatalog, Unsupported};
 use physical_plan::{
     AggregateExpr, IndexNestedLoopJoin, IndexProbe, Inner, InnerReuse, JoinCondition, JoinOutput,
-    Operator as Node, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
+    Operator as Node, Projection, ProjectionItem,
     SortKey, SubqueryTest,
 };
 use query::{ColumnRef, Expr};
@@ -585,140 +585,6 @@ pub(super) fn filter_probe<T, I>(
         expressions: Projection::from_items(items, 0),
     };
     filters.clear();
-    Ok(())
-}
-
-pub(super) fn prefer_covering<C: PlanCatalog>(
-    catalog: &C,
-    probe: &optimizer::RowProbe<'_>,
-) -> Result<bool, C::Error> {
-    let optimizer::LogicalOperator::Scan { table, .. } = &probe.input else {
-        return Ok(false);
-    };
-    if !matches!(
-        probe.predicates.as_slice(),
-        [query::Predicate::Truth(Expr::Call {
-            function: query::Function::ArrayComparison { .. },
-            ..
-        })]
-    ) {
-        return Ok(true);
-    }
-    // A non-sargable expression must visit every index key. Compare
-    // estimated heap pages with a descent and 90% full btree leaf pages.
-    let Some(n) = catalog.estimated_rows(table)? else {
-        return Ok(false);
-    };
-    let rows = f64::from(n);
-    let heap = super::scan_cost::heap_pages(rows, catalog.estimated_payload(table)?);
-    Ok(heap > super::scan_cost::index_pages_cost(rows, 8))
-}
-
-/// A projected array needs only the selected key. A correlated equality
-/// can seek that key, while an expression on it can use a covering scan.
-pub(super) fn cover_array<C: PlanCatalog>(
-    catalog: &C,
-    root: &mut Node<C::Table, C::Index>,
-    spec: &crate::lower::builder::ProjectionSpec<'_>,
-    bindings: &mut super::PhysicalExprBuilder<'_>,
-    width: usize,
-) -> Result<(), C::Error> {
-    use physical_plan::{IndexSearch, TupleSearch};
-    use query::{Comparison, Function, Predicate};
-    if !catalog.index_scans_enabled() || spec.lock.is_some() || !spec.order.is_empty() {
-        return Ok(());
-    }
-    let [target] = spec.projection.as_slice() else {
-        return Ok(());
-    };
-    let Expr::Column(ColumnRef::Column(v)) = &target.expression else {
-        return Ok(());
-    };
-    let Some(id) = v.catalog_id() else {
-        return Ok(());
-    };
-    if !v.column_type.sql_type.is_signed_integer() {
-        return Ok(());
-    }
-    let Node::BindOuter { input } = root else {
-        return Ok(());
-    };
-    let Node::Scan { table, access } = input.as_mut() else {
-        return Ok(());
-    };
-    if !matches!(
-        access,
-        ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full))
-    ) {
-        return Ok(());
-    }
-    let key = match spec.filter.as_slice() {
-        [Predicate::Compare {
-            left,
-            operator,
-            right: outer @ Expr::OuterColumn { .. },
-            ..
-        }] if left == &target.expression
-            && super::access::key_comparison(*operator) == Some(Comparison::Eq)
-            && outer.sql_type().is_some_and(|t| t.is_signed_integer()) =>
-        {
-            let Some(slot) = bindings
-                .expression(outer)?
-                .input_slot()
-                .filter(|s| s.0 < width)
-            else {
-                return Ok(());
-            };
-            IndexSearch::Outer {
-                slot,
-                position: 0,
-                covered: true,
-            }
-        }
-        [Predicate::Truth(Expr::Call {
-            function: Function::ArrayComparison { .. },
-            operands,
-            ..
-        })] => {
-            let [subject, Expr::Literal(_)] = operands.as_ref() else {
-                return Ok(());
-            };
-            let mut expr = subject;
-            while let Expr::Call {
-                function: Function::Cast | Function::CatalogCast { .. },
-                operands,
-                ..
-            } = expr
-            {
-                let [item] = operands.as_ref() else {
-                    return Ok(());
-                };
-                expr = item;
-            }
-            if expr != &target.expression {
-                return Ok(());
-            }
-            IndexSearch::Tuple(TupleSearch {
-                heap: Some(physical_plan::HeapFetch::Member {
-                    position: 0,
-                    covered: true,
-                }),
-                bound: Vec::new(),
-                comparison: Comparison::Eq,
-                bitmap: false,
-            })
-        }
-        _ => return Ok(()),
-    };
-    if let Some(path) = catalog
-        .covering_index(table, &[id.0], &[id.0])?
-        .filter(|p| !p.fetch_heap && p.positions == [0])
-    {
-        *access = ScanAccess::Secondary {
-            index: path.storage,
-            key,
-        };
-    }
     Ok(())
 }
 

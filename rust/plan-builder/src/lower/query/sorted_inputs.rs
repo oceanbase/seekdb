@@ -102,7 +102,7 @@ pub(super) fn order_column(node: &LogicalOperator<'_>) -> Option<Expr> {
     else {
         return None;
     };
-    let LogicalOperator::Order { input, keys } = input.as_ref() else {
+    let LogicalOperator::Order { input, keys, .. } = input.as_ref() else {
         return None;
     };
     let [key] = keys.as_slice() else { return None };

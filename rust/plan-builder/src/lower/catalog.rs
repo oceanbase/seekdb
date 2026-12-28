@@ -73,13 +73,6 @@ pub struct JoinPartition<T, I> {
     pub rows: f32,
 }
 
-pub struct ExtremumPath<T, I> {
-    pub table: T,
-    pub index: I,
-    pub descending: bool,
-    pub nulls_first: bool,
-}
-
 pub struct PartitionParallelism {
     pub workers: usize,
     pub setup: f32,
@@ -382,13 +375,7 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError>> {
     }
     /// A separate scan handle for each selected leaf, paired with an
     /// ascending, NULLS LAST index on the requested expression if available.
-    fn extremum_leaves(
-        &self,
-        _table: &Self::Table,
-        _column: u64,
-    ) -> Result<Vec<ExtremumPath<Self::Table, Self::Index>>, Self::Error> {
-        Ok(Vec::new())
-    }
+    fn bind_leaf(&self,table:&Self::Table,position:usize)->Result<Self::Table,Self::Error>;
     fn ordered_leaves(
         &self,
         _table: &Self::Table,
@@ -449,10 +436,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError>> {
     ) -> Result<std::sync::Arc<physical_plan::Transition>, Self::Error> {
         Err(Unsupported.into())
     }
-    fn aggregate(
-        &self,
-        function: query::ProcedureRef,
-    ) -> Result<sql_types::postgres::routines::AggregateDefinition, Self::Error>;
     fn take_table(
         &mut self,
         source: &optimizer::ScanBinding<'_>,

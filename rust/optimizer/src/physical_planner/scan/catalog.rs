@@ -52,6 +52,11 @@ pub trait AccessCatalog {
         index: bool,
         first: bool,
     ) -> Result<Option<super::ParallelScan>, Self::AccessError>;
+    fn endpoint_indexes(
+        &self,
+        source: &ScanBinding<'_>,
+        column: u64,
+    ) -> Result<Vec<super::LeafIndex>, Self::AccessError>;
     fn fulltext_access(
         &self,
         source: &ScanBinding<'_>,

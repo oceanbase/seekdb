@@ -14,6 +14,17 @@
 
 //! Physical choices on logical inputs. Search has no access to execution state.
 
+mod properties;
+pub mod probe;
+
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub enum OrderStrategy {
+    /// All requested keys are supplied by the selected child.
+    Input,
+    /// The consumer must establish the missing order, reusing any prefix.
+    Sort,
+}
+
 pub mod aggregate;
 pub mod distinct;
 pub mod cost;

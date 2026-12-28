@@ -43,43 +43,7 @@ pub struct FulltextSearch {
 
 pub use values::{HeapFetch, TupleSearch};
 
-/// A covering scan projecting one signed key after an equality prefix.
-#[derive(Clone)]
-pub struct IndexEndpoint {
-    pub parameter: Option<(InputSlot, sql_types::postgres::Comparison)>,
-    pub descending: bool,
-    pub nulls_first: bool,
-    pub prefix: Vec<i64>,
-    pub lower: i64,
-    pub upper: i64,
-    pub reverse: bool,
-}
-
-impl IndexEndpoint {
-    /// Intersect the physical bounds with a new outer-row comparison.
-    /// An open boundary at a type extreme represents an empty scan.
-    pub fn restrict(&mut self, op: sql_types::postgres::Comparison, value: i64) -> bool {
-        use sql_types::postgres::Comparison::*;
-        match op {
-            Lt => {
-                let Some(n) = value.checked_sub(1) else { return false };
-                self.upper = self.upper.min(n);
-            }
-            Le => self.upper = self.upper.min(value),
-            Gt => {
-                let Some(n) = value.checked_add(1) else { return false };
-                self.lower = self.lower.max(n);
-            }
-            Ge => self.lower = self.lower.max(value),
-            Eq => {
-                self.lower = self.lower.max(value);
-                self.upper = self.upper.min(value);
-            }
-            _ => return false,
-        }
-        self.lower <= self.upper
-    }
-}
+pub type IndexEndpoint = values::IndexEndpoint<InputSlot>;
 
 pub enum IndexSearch {
     Endpoint(IndexEndpoint),
