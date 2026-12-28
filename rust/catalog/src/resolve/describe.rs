@@ -985,6 +985,19 @@ impl Resolver<'_, '_> {
         Ok(false)
     }
 
+    /// A parent's local constraints need not hold for inherited rows.
+    /// NOT VALID sets attnotnull before existing rows have been checked.
+    pub fn read_required_attributes(self, table: Oid, only: bool) -> Result<Vec<u64>> {
+        let Some(class) = self.reader.get::<Class>(table)? else { return Ok(Vec::new()) };
+        if class.relkind != "r" || (!only && class.relhassubclass != 0)
+            || self.reader.constraints(table)?.iter().any(|c|
+                c.contype == "n" && (c.convalidated == 0 || c.conenforced == 0))
+        {
+            return Ok(Vec::new());
+        }
+        self.required_attributes(table)
+    }
+
     /// Read the base constraint after an outer join that previously
     /// made its output nullable has been reduced.
     pub fn required_attributes(self, table: Oid) -> Result<Vec<u64>> {

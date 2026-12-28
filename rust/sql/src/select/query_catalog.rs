@@ -48,6 +48,9 @@ impl optimizer::query_optimizer::Catalog for QueryCatalog<'_, '_> {
     ) -> error::Result<bool> {
         Ok(self.0.self_join_key(table, only, columns, expressions)?)
     }
+    fn read_required_attributes(self, table: Oid, only: bool) -> error::Result<Vec<u64>> {
+        Ok(self.0.read_required_attributes(table, only)?)
+    }
     fn required_attributes(self, table: Oid) -> error::Result<Vec<u64>> {
         Ok(self.0.required_attributes(table)?)
     }

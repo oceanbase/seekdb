@@ -20,6 +20,7 @@ mod constant;
 mod full;
 mod inline;
 mod normalize;
+mod null_tests;
 mod prune;
 mod scalar_source;
 mod self_join;
@@ -50,6 +51,7 @@ pub trait Catalog: Copy {
         columns: &[u64],
         expressions: &[Expr],
     ) -> Result<bool, Self::Error>;
+    fn read_required_attributes(self, table: Oid, only: bool) -> Result<Vec<u64>, Self::Error>;
     fn required_attributes(self, table: Oid) -> Result<Vec<u64>, Self::Error>;
     fn estimated_rows(self, table: Oid) -> Result<Option<f32>, Self::Error>;
     fn estimated_groups(self, table: Oid, column: u64) -> Result<Option<f32>, Self::Error>;
@@ -76,6 +78,7 @@ pub fn prepare<'sql, C: Catalog>(
     write_target: bool,
 ) -> Result<Prepared<'sql>, C::Error> {
     debug_assert!(query.has_valid_conditions());
+    null_tests::simplify(catalog, query)?;
     normalize(query);
     debug_assert!(query.has_valid_conditions());
     simplify_count(catalog, query)?;
