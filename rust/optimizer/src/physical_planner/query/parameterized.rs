@@ -376,6 +376,202 @@ pub(super) fn reverse<T, I>(
     }
 }
 
+/// A scalar returning a parent column needs only the matching keys from
+/// the inner table. Keep every match, even when the output is constant,
+/// so the normal scalar executor can reject a second row.
+pub(super) fn scalar_key(catalog: &impl PlanCatalog, probe: &crate::RowProbe<'_>) -> Option<u64> {
+    let LogicalPlan::Scan {
+        table, lock: None, ..
+    } = &probe.input
+    else {
+        return None;
+    };
+    if probe.kind != query::SubqueryKind::Scalar
+        || probe.independent
+        || !matches!(probe.target.expression, Expr::OuterColumn { .. })
+        || !probe.children.is_empty()
+        || !probe.order.is_empty()
+        || table.sampling.is_some()
+        || table.index_hints.is_some()
+        || table.snapshot.is_some()
+        || !catalog.index_scans_enabled()
+        || !catalog.can_reorder_scan(table)
+    {
+        return None;
+    }
+    let (column, parameter) = correlation(&probe.predicates)?;
+    if column.generated || parameter.generated {
+        return None;
+    }
+    Some(column.catalog_id()?.0)
+}
+
+fn correlation(filters: &[Predicate]) -> Option<(&query::Var, &query::Var)> {
+    let [Predicate::Compare {
+        left,
+        right,
+        operator,
+        ..
+    }] = filters
+    else {
+        return None;
+    };
+    if crate::access::key_comparison(*operator) != Some(query::Comparison::Eq) {
+        return None;
+    }
+    let (column, parameter) = match (left, right) {
+        (
+            Expr::Column(ColumnRef::Column(v)),
+            Expr::OuterColumn {
+                value: ColumnRef::Column(p),
+                ..
+            },
+        )
+        | (
+            Expr::OuterColumn {
+                value: ColumnRef::Column(p),
+                ..
+            },
+            Expr::Column(ColumnRef::Column(v)),
+        ) => (v, p),
+        _ => return None,
+    };
+    let ty = &column.column_type.sql_type;
+    (ty.is_signed_integer() && parameter.column_type.sql_type.oid() == ty.oid())
+        .then_some((column, parameter))
+}
+
+pub(super) fn bind_scalar<C: PlanCatalog>(
+    catalog: &C,
+    id: u64,
+    root: &mut Node<C::Table, C::Index>,
+    bindings: &super::PhysicalExprBuilder<'_>,
+    width: usize,
+    filters: &[Predicate],
+) -> Result<(), C::Error> {
+    let Node::Scan { table, access } = root else {
+        return Ok(());
+    };
+    let Some((slot, _)) = bindings.integer_correlation(filters, width) else {
+        return Ok(());
+    };
+    let Some(path) = catalog
+        .strict_point_index(table, id)?
+        .filter(|p| p.positions == [0] && !p.fetch_heap)
+    else {
+        return Ok(());
+    };
+    *access = ScanAccess::Secondary {
+        index: path.storage,
+        key: IndexSearch::Outer {
+            slot,
+            position: 0,
+            covered: true,
+        },
+    };
+    Ok(())
+}
+
+/// The series contributes only multiplicity. A non-empty, constant range
+/// guarantees that each driver row would have demanded the same scalar
+/// result at least once, including a possible cardinality violation.
+pub(super) fn repeat_after_lookup(
+    catalog: &impl PlanCatalog,
+    outer: &LogicalPlan<'_>,
+    probes: &[(usize, crate::ScalarProbe<'_>)],
+    spec: &super::ProjectionSpec<'_>,
+) -> bool {
+    let LogicalPlan::Join {
+        left,
+        right,
+        kind: JoinKind::Inner,
+        conditions,
+        on_probes,
+        lock: None,
+    } = outer
+    else {
+        return false;
+    };
+    let LogicalPlan::Scan {
+        table, lock: None, ..
+    } = &**left
+    else {
+        return false;
+    };
+    let LogicalPlan::FunctionScan {
+        argument,
+        probes: arguments,
+        ordinality: false,
+        ..
+    } = &**right
+    else {
+        return false;
+    };
+    if !conditions.is_empty()
+        || !on_probes.is_empty()
+        || !arguments.is_empty()
+        || !super::product::series_size(argument).is_some_and(|n| n > 1)
+        || table.sampling.is_some()
+        || table.snapshot.is_some()
+        || table.index_hints.is_some()
+        || !catalog.can_reorder_scan(table)
+        || catalog.locks_rows()
+        || !spec.filter.is_empty()
+        || !spec.group_keys.is_empty()
+        || !spec.group_sets.is_empty()
+        || !spec.having.is_empty()
+        || !spec.final_outputs.is_empty()
+        || spec.hash_distinct
+        || spec.distinct_on > 0
+        || (!spec.distinct && spec.order.is_empty())
+        || spec
+            .order
+            .iter()
+            .any(|key| crate::key_output(&spec.projection, &key.expression).is_none())
+    {
+        return false;
+    }
+    let driver = |v: &query::Var| v.relation.0 == 0 && !v.generated && v.catalog_id().is_some();
+    spec.projection
+        .iter()
+        .all(|target| match &target.expression {
+            Expr::Column(ColumnRef::Column(v)) => driver(v),
+            Expr::Subquery {
+                kind: query::SubqueryKind::Scalar,
+                width: 1,
+                ..
+            } => true,
+            _ => false,
+        })
+        && probes.iter().all(|(_, probe)| {
+            let crate::ScalarProbe::Rows(row) = probe else {
+                return false;
+            };
+            scalar_key(catalog, row).is_some()
+                && matches!(&row.target.expression, Expr::OuterColumn {
+                levels: 1, value: ColumnRef::Column(v),
+            } if driver(v))
+                && correlation(&row.predicates).is_some_and(|(_, var)| driver(var))
+        })
+}
+
+pub(super) fn covered_lookup<T, I>(probe: &physical_plan::ScalarProbe<T, I>) -> bool {
+    let mut node = &probe.input;
+    while let Some(child) = node.unary_input() {
+        node = child;
+    }
+    matches!(
+        node,
+        Node::Scan {
+            access: ScanAccess::Secondary {
+                key: IndexSearch::Outer { covered: true, .. },
+                ..
+            },
+            ..
+        }
+    )
+}
+
 /// A correlated arm can seek its own index before BindOuter prefixes
 /// the row. Keep the original restriction to recheck every candidate.
 pub(super) fn lateral_key<C: PlanCatalog>(
@@ -392,28 +588,7 @@ pub(super) fn lateral_key<C: PlanCatalog>(
     if !catalog.index_scans_enabled() || table.sampling.is_some() || table.index_hints.is_some() {
         return Ok(None);
     }
-    let [Predicate::Compare {
-        left,
-        right,
-        operator,
-        ..
-    }] = filters
-    else {
-        return Ok(None);
-    };
-    if crate::access::key_comparison(*operator) != Some(query::Comparison::Eq) {
-        return Ok(None);
-    }
-    let (column, parameter) = match (left, right) {
-        (Expr::Column(ColumnRef::Column(v)), expr @ Expr::OuterColumn { .. })
-        | (expr @ Expr::OuterColumn { .. }, Expr::Column(ColumnRef::Column(v))) => (v, expr),
-        _ => return Ok(None),
-    };
-    let ty = &column.column_type.sql_type;
-    if !ty.is_signed_integer() || parameter.sql_type().is_none_or(|p| p.oid() != ty.oid()) {
-        return Ok(None);
-    }
-    let Some(id) = column.catalog_id() else {
+    let Some(id) = correlation(filters).and_then(|(column, _)| column.catalog_id()) else {
         return Ok(None);
     };
     let (Some(rows), Some(groups)) = (

@@ -1,0 +1,38 @@
+QUERY PLAN
+Result (actual rows=5.00 loops=1)
+  ->  Seq Scan on driver d (actual rows=5.00 loops=1)
+  SubPlan expr_1
+    ->  Index Only Scan using lookup_keys_k_key on lookup_keys i (actual rows=0.60 loops=5)
+          Index Cond: (k = d.k)
+          Filter: (i.k = d.k)
+n	v
+11	11
+12	12
+13	NULL
+14	NULL
+15	15
+n	v
+11	11
+12	12
+13	NULL
+14	NULL
+15	15
+QUERY PLAN
+Result
+  ->  Seq Scan on driver d
+  SubPlan expr_1
+    ->  Index Only Scan using matches_k on matches i
+          Index Cond: (k = d.k)
+          Filter: (d.k = i.k)
+n	v
+11	NULL
+12	NULL
+13	NULL
+14	NULL
+15	15
+n	v
+11	11
+12	12
+13	NULL
+14	NULL
+15	15

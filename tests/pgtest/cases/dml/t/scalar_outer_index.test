@@ -1,0 +1,24 @@
+--disable_query_log
+create temp table driver (n int, k int);
+insert into driver values (11,1),(12,1),(13,2),(14,null),(15,3);
+create temp table lookup_keys (k int unique);
+insert into lookup_keys values (1),(3),(null);
+-- The parameter and the projected outer column need not be the same.
+explain (analyze, costs off, buffers off, timing off, summary off)
+select d.n, (select d.n from lookup_keys i where i.k=d.k) as v from driver d;
+select d.n, (select d.n from lookup_keys i where d.k=i.k) as v
+from driver d order by 1;
+-- A second scope must preserve the original driver's binding.
+select d.n, (select (select d.n from lookup_keys i where i.k=d.k)
+             from generate_series(1,1) x) as v from driver d order by 1;
+-- Nonunique index probes must observe every match, including identical outputs.
+create temp table matches (k int);
+create index matches_k on matches(k);
+insert into matches values (1),(1),(3),(null);
+explain (costs off) select (select d.n from matches i where d.k=i.k) from driver d;
+select d.n, case when d.k<>1 then (select d.n from matches i where i.k=d.k) end as v
+from driver d order by 1;
+select d.n, (select d.n from matches i where i.k=d.k limit 1) as v
+from driver d order by 1;
+--error 21000
+select (select d.n from matches i where i.k=d.k) from driver d;

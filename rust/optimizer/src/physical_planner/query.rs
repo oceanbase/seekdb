@@ -2030,6 +2030,7 @@ fn build_probes<C: PlanCatalog>(
         } else {
             ProbeScope::Row
         };
+        let scalar_key = parameterized::scalar_key(catalog, &probe);
         let policy = match &mut probe.input {
             LogicalPlan::Scan { lock, .. } => lock.take(),
             _ => None,
@@ -2049,6 +2050,9 @@ fn build_probes<C: PlanCatalog>(
         };
         let (ids, children): (Vec<_>, Vec<_>) = probe.children.into_iter().unzip();
         let mut child = PhysicalExprBuilder::correlated(parents, &slots).with_scalar_ids(ids);
+        if let Some(id) = scalar_key {
+            parameterized::bind_scalar(catalog, id, &mut input, &child, width, &probe.predicates)?;
+        }
         // Only ScalarApply has the indexed lookup cache. ON, functions
         // and post-aggregate probes evaluate their full input directly.
         if cached_probes && !probe.distinct && lock.is_none() && probe.kind == query::SubqueryKind::Scalar && probe.limit.count != Some(0) && probe.limit.offset == 0
@@ -2675,6 +2679,16 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
                 }
             }
             let mut parameters = Default::default();
+            let mut series = if parents.is_empty() && filters.is_empty() && !first_row
+                && limit.count.is_none() && limit.offset == 0
+                && parameterized::repeat_after_lookup(catalog, &outer, &probes, &spec)
+            {
+                let LogicalPlan::Join { left, right, .. } = outer else { unreachable!() };
+                outer = *left;
+                let Inner::Query(series) = input(*right, &[], &[], &[], catalog, &mut parameters)?.source
+                    else { return Err(Unsupported.into()) };
+                Some(series)
+            } else { None };
             let semi_build = if parents.is_empty() && !first_row && catalog.join_methods().hash
                 && probes.len() == 1 {
                 lateral_join::semi_filter::estimate(catalog, &outer)?
@@ -2754,6 +2768,13 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
             scopes.push(&slots);
             if !probes.is_empty() {
                 let mut plans = build_probes(probes, &scopes, true, catalog, &mut parameters)?;
+                // Without a covering probe, reading the inner table may run
+                // row policies. Retain the original number of evaluations.
+                if series.is_some() && !plans.iter().all(parameterized::covered_lookup) {
+                    if let Some(series) = series.take() {
+                        root = product::expand_sorted(root, slots[0].len(), series);
+                    }
+                }
                 if let Some(path) = pair_probe {
                     if let Some(keys) = path.apply(catalog, &mut root, &slots, &mut plans)? {
                         let bindings = PhysicalExprBuilder::join(keys.iter().map(std::slice::from_ref).collect());
@@ -2845,6 +2866,9 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
             let mut plan = builder::project_with_probes(
                 spec, bindings, root, limit, post_ids.into_iter().zip(post).collect(),
             )?;
+            if let Some(series) = series {
+                plan.plan.root = product::expand_sorted(plan.plan.root, plan.plan.output.len(), series);
+            }
             if let Some(build_left) = semi_build.filter(|_| unlocked) {
                 lateral_join::semi_filter::apply(&mut plan.plan.root, &slots, build_left);
             }
