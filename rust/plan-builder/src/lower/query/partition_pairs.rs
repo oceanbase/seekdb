@@ -61,39 +61,6 @@ impl Path {
         }
     }
 
-    fn filtered_rows<C: PlanCatalog>(
-        catalog: &C,
-        table: &C::Table,
-        tests: &[Predicate],
-        mut rows: f32,
-    ) -> Result<f32, C::Error> {
-        for p in tests {
-            let divisor = match p {
-                Predicate::Compare {
-                    operator,
-                    left,
-                    right,
-                    ..
-                } if operator.operation() == Some(query::Comparison::Eq) => {
-                    let id = match (left, right) {
-                        (Expr::Column(ColumnRef::Column(v)), Expr::SignedInteger { .. })
-                        | (Expr::SignedInteger { .. }, Expr::Column(ColumnRef::Column(v))) => {
-                            v.catalog_id()
-                        }
-                        _ => None,
-                    };
-                    match id {
-                        Some(id) => catalog.leaf_key(table, id.0)?.0.unwrap_or(200.),
-                        None => 200.,
-                    }
-                }
-                _ => 3.,
-            };
-            rows = (rows / divisor.max(1.)).max(1.);
-        }
-        Ok(rows)
-    }
-
     pub(super) fn apply<C: PlanCatalog>(
         self,
         catalog: &C,

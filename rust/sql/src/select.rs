@@ -172,13 +172,14 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Vec<[(Self::Table, f32); 2]>> { Ok(Vec::new()) }
     fn leaf_fraction(&self, _: &Self::Table, _: usize, _: u64, _: &[(i64,i64)])
         -> error::Result<Option<f32>> { Ok(None) }
-    fn partition_slot(&self, _: &Self::Table) -> error::Result<Option<usize>> { Ok(None) }
     fn join_subtrees(&self, _tables: [&Self::Table; 2], _keys: &[[u64; 2]],
         _filters: [&[query::Predicate]; 2], _bounds: Option<query::PartitionJoinBounds>) -> error::Result<Vec<[Vec<(Self::Table, f32)>; 2]>> { Ok(Vec::new()) }
     fn join_groups(&self,_tables:[&Self::Table;2],_keys:&[[u64;2]],_filters:[&[query::Predicate];2],_bounds:Option<query::PartitionJoinBounds>)
         ->error::Result<optimizer::physical_planner::partition::LeafGroups>{Ok(vec![])}
     fn aligned_leaves(&self,_tables:[&Self::Table;2],_keys:optimizer::physical_planner::partition::Keys<'_>,_bounds:std::ops::RangeInclusive<i64>)
         ->error::Result<Vec<optimizer::physical_planner::partition::Leaves>> {Ok(vec![])}
+    fn leaf_bitmap(&self,_table:&Self::Table,_position:usize,_key:u64,_range:bool)
+        ->error::Result<Option<catalog::Oid>>{Ok(None)}
     fn leaf_parameter(&self,_table:&Self::Table,_position:usize,_key:&Expr)
         ->error::Result<Option<catalog::Oid>>{Ok(None)}
     fn leaf_statistics_at(&self,_table:&Self::Table,_position:usize,_column:u64)
@@ -1193,6 +1194,10 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
         ->error::Result<Option<f32>>{
         self.catalog.leaf_fraction(self.ready(table)?,position,column,ranges)
     }
+    fn leaf_bitmap(&self,table:&optimizer::ScanBinding<'_>,position:usize,key:u64,range:bool)
+        ->error::Result<Option<catalog::Oid>>{
+        self.catalog.leaf_bitmap(self.ready(table)?,position,key,range)
+    }
     fn leaf_parameter(&self,table:&optimizer::ScanBinding<'_>,position:usize,key:&Expr)->error::Result<Option<catalog::Oid>>{
         self.catalog.leaf_parameter(self.ready(table)?,position,key)
     }
@@ -1745,9 +1750,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
             observer.partition_pairs(tables, &pairs);
         }
         Ok(pairs)
-    }
-    fn partition_slot(&self, table: &Self::Table) -> error::Result<Option<usize>> {
-        self.catalog.partition_slot(table)
     }
     fn join_subtrees(&self, tables: [&Self::Table; 2], keys: &[[u64; 2]],
         filters: [&[query::Predicate]; 2], bounds: Option<query::PartitionJoinBounds>) -> error::Result<Vec<[Vec<(Self::Table, f32)>; 2]>> {

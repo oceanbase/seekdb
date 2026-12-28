@@ -17,7 +17,7 @@
 use super::*;
 
 pub(in super::super::super) use optimizer::physical_planner::join::fractional::{
-    equality, variables,
+    equality,
 };
 
 pub(in super::super::super) struct Request<'a> {

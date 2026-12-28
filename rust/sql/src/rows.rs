@@ -234,6 +234,19 @@ impl Access<'_> {
         Ok((distinct, None))
     }
 
+    fn bitmap_index(&self,relation:&Relation,key:u64,range:bool)->error::Result<Option<Oid>>{
+        let key = relation.leaf_ids(&[key])?[0];
+        for index in relation.indexes().iter().filter(|i| !i.partial && i.column == key) {
+            let target = relation.index_target(index.oid)?;
+            if target.tablet != relation.leaf()?.base.tablet &&
+                (target.encoding == row_store::IndexEncoding::Signed
+                || (!range && tuple::default_prefix(target, relation.codec(), key))) {
+                return Ok(Some(index.oid));
+            }
+        }
+        Ok(None)
+    }
+
     fn parameter_key(&self,relation:&Relation,key:&query::Expr) -> error::Result<Option<(Oid,usize)>> {
         if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned() {
             return Ok(None);
@@ -990,16 +1003,7 @@ impl ReadCatalog for &Access<'_> {
             || (binding.table.is_partitioned() && binding.selected.is_none()) {
             return Ok(None);
         }
-        let key = relation.leaf_ids(&[key])?[0];
-        for index in relation.indexes().iter().filter(|i| !i.partial && i.column == key) {
-            let target = relation.index_target(index.oid)?;
-            if target.tablet != relation.leaf()?.base.tablet &&
-                (target.encoding == row_store::IndexEncoding::Signed
-                || (!range && tuple::default_prefix(target, relation.codec(), key))) {
-                return Ok(Some(index.oid));
-            }
-        }
-        Ok(None)
+        self.bitmap_index(relation,key,range)
     }
 
     fn covering_index(&self, table: &BindingId, keys: &[u64], required: &[u64])
@@ -1138,12 +1142,6 @@ impl ReadCatalog for &Access<'_> {
         }
         Ok(Some(fraction.min(1.) as f32))
     }
-    fn partition_slot(&self, table: &BindingId) -> error::Result<Option<usize>> {
-        Ok(match self.binding(table)?.selected.as_deref() {
-            Some([slot]) => Some(*slot),
-            _ => None,
-        })
-    }
     fn join_groups(&self, tables: [&BindingId; 2], keys: &[[u64; 2]],
         filters: [&[query::Predicate]; 2], bounds: Option<query::PartitionJoinBounds>) -> error::Result<optimizer::physical_planner::partition::LeafGroups> {
         for t in tables {
@@ -1202,6 +1200,16 @@ impl ReadCatalog for &Access<'_> {
         positions.into_iter().map(|position|Ok(Leaves{position,rows:[
             estimate(&left.leaves()[position])?,estimate(&right.leaves()[position])?,
         ]})).collect()
+    }
+
+    fn leaf_bitmap(&self,table:&BindingId,position:usize,key:u64,range:bool)->error::Result<Option<Oid>>{
+        if table.is_virtual() || self.settings.is_some_and(|(_,s)|!s.boolean(variables::Key::EnableBitmapscan)){
+            return Ok(None);
+        }
+        let parent=self.resolve(table)?;
+        if parent.has_descendants()||parent.has_row_security(){return Ok(None);}
+        let leaf=parent.leaves().get(position).ok_or_else(sql_error::invalid_row)?;
+        self.bitmap_index(leaf,key,range)
     }
 
     fn leaf_parameter(&self,table:&BindingId,position:usize,key:&query::Expr)->error::Result<Option<Oid>>{

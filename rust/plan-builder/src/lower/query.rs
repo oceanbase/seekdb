@@ -2566,15 +2566,15 @@ fn build_source<'sql, C: PlanCatalog>(
                 partition_pairs::projected::multi::Request::choose(&node)
             } else { None };
             use optimizer::physical_planner::join::projection::Reorder;
-            let (chain,reorder,lateral,aligned,expressions,levels) = match &mut node {
+            let (chain,reorder,lateral,aligned,expressions,levels,global) = match &mut node {
                 LogicalOperator::Join { strategy: Some(JoinPlan{projected:Some(projected),..}), .. } if target.is_none() => {
                     let chain = if matches!(projected.point,Some(point_join::Access::Chain(_))) {
                         let Some(point_join::Access::Chain(chain)) = projected.point.take() else {unreachable!()};
                         Some(chain)
                     } else {None};
-                    (chain,projected.reorder.take(),projected.lateral.take(),projected.partitions.take(),projected.computed.take(),projected.levels.take())
+                    (chain,projected.reorder.take(),projected.lateral.take(),projected.partitions.take(),projected.computed.take(),projected.levels.take(),projected.global.take())
                 }
-                _ => (None,None,None,None,None,None),
+                _ => (None,None,None,None,None,None,None),
             };
             let repeated=lateral.as_ref().is_some_and(|plan|plan.repeated);
             let (independent,append_key)=if let Some(plan)=lateral{
@@ -2674,10 +2674,8 @@ fn build_source<'sql, C: PlanCatalog>(
                 let computed = target.is_none() && parents.is_empty() && !startup && window.is_none()
                     && !ordered && !methods.hash && methods.merge && catalog.sort_enabled()
                     && lateral_join::computed::eligible(&spec);
-                let global = if methods.partitionwise && target.is_none() && parents.is_empty()
-                    && !startup && window.is_none() && !ordered && !regroup && !aggregate_lookup {
-                    partition_pairs::global::Request::choose(catalog, &node, &spec)
-                } else { None };
+                let global=global.as_deref().filter(|_|window.is_none()&&!ordered&&!regroup&&!aggregate_lookup)
+                    .and_then(|path|partition_pairs::global::Request::bind(path,catalog,&node));
                 use optimizer::physical_planner::partition::levels::Plan as PartitionPlan;
                 let (mut empty_side,mut levels)=match levels.as_deref().filter(|_|window.is_none()&&!ordered){
                     Some(PartitionPlan::Empty(path))=>(Some(partition_pairs::projected::empty::Request::new(path)),None),

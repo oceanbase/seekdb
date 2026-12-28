@@ -36,6 +36,7 @@ pub fn local(expr: &Expr, side: usize) -> Option<Expr> {
 }
 
 pub mod computed;
+pub mod global;
 pub mod levels;
 pub mod membership;
 

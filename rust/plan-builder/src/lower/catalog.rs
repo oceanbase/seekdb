@@ -247,10 +247,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     ) -> Result<Vec<[(Self::Table, f32); 2]>, Self::Error> {
         Ok(Vec::new())
     }
-    /// Position of a single selected leaf in its parent's partition map.
-    fn partition_slot(&self, _: &Self::Table) -> Result<Option<usize>, Self::Error> {
-        Ok(None)
-    }
     fn join_subtrees(
         &self,
         _tables: [&Self::Table; 2],

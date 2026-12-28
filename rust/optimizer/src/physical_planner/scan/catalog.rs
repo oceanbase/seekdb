@@ -64,6 +64,8 @@ pub trait AccessCatalog {
         ->Result<Vec<crate::physical_planner::partition::Leaves>,Self::AccessError>;
     fn leaf_fraction(&self,table:&ScanBinding<'_>,position:usize,column:u64,ranges:&[(i64,i64)])
         ->Result<Option<f32>,Self::AccessError>;
+    fn leaf_bitmap(&self,table:&ScanBinding<'_>,position:usize,key:u64,range:bool)
+        ->Result<Option<Oid>,Self::AccessError>;
     fn leaf_parameter(&self,table:&ScanBinding<'_>,position:usize,key:&query::Expr)
         ->Result<Option<Oid>,Self::AccessError>;
     fn leaf_statistics(&self,table:&ScanBinding<'_>,position:usize,column:u64)
