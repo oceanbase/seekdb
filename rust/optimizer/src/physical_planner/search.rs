@@ -29,7 +29,7 @@ pub(crate) enum Step {
     Operator,
     Materialize,
     PartitionedDelete(Box<super::partition_exists::DeleteProbe>),
-    Pairs(Box<super::membership::UniquePairs>),
+    Subquery(Box<super::subquery::SubqueryStrategy>),
     Membership(super::cte::Membership),
     Order(super::OrderStrategy),
     Scan(Box<ScanStrategy>),
@@ -137,10 +137,11 @@ impl<C: Statistics> Search<'_, C> {
         } else if let Some(probe) = join::parameterized::select(self.catalog,node,demand)? {
             child = Some(Alternatives::rule(Step::join(JoinStrategy::Parameterized(Box::new(probe)))));
         }
-        if let Some(pairs) =
-            super::membership::select(self.catalog, node, order, demand.distinct.is_some())?
-        {
-            child = Some(Alternatives::rule(Step::Pairs(Box::new(pairs))));
+        if child.is_none() {
+            let pairs=super::membership::select(self.catalog,node,order,demand.distinct.is_some())?;
+            if let Some(strategy)=super::subquery::select(self.catalog,node,demand,pairs.map(Box::new))? {
+                child=Some(Alternatives::rule(Step::Subquery(Box::new(strategy))));
+            }
         }
         if let Project { input, columns, .. } = node {
             if let Some(set) =
@@ -485,11 +486,11 @@ impl<C: Statistics> Search<'_, C> {
                     }
                 }
             }
-            (LogicalOperator::SubqueryFilter { common, .. }, Step::Membership(plan)) => {
-                *common=Some(plan);
+            (LogicalOperator::SubqueryFilter { strategy, .. }, Step::Membership(plan)) => {
+                *strategy=Some(Box::new(super::subquery::SubqueryStrategy::Common(plan)));
             }
-            (LogicalOperator::SubqueryFilter { pairs, .. }, Step::Pairs(choice)) => {
-                *pairs = Some(choice)
+            (LogicalOperator::SubqueryFilter { strategy, .. }, Step::Subquery(plan)) => {
+                *strategy = Some(plan)
             }
             (LogicalOperator::ScalarApply { probes, .. }, Step::PartitionedDelete(choice)) => {
                 let [(_,crate::ScalarProbe::Rows(probe))] = probes.as_mut_slice() else {return Err(Unsupported)};

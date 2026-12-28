@@ -409,45 +409,6 @@ pub(super) fn projected<C: super::PlanCatalog>(
     )))
 }
 
-/// A small set of candidates can check absence without building the
-/// complete exclusion set. Only use equality after the NOT IN null proof.
-pub(super) fn prefer_points<C: super::PlanCatalog>(
-    catalog: &C,
-    outer: &super::LogicalOperator<'_>,
-    inner: &super::LogicalOperator<'_>,
-    test: &SubqueryTest,
-) -> Result<bool, C::Error> {
-    use super::LogicalOperator::Scan;
-    if !catalog.join_methods().nested_loop
-        || !catalog.index_scans_enabled()
-        || !matches!(
-            test,
-            SubqueryTest::Exists { negated: true } | SubqueryTest::Quantified { any: false, .. }
-        )
-    {
-        return Ok(false);
-    }
-    let (
-        Scan {
-            table: left,
-            lock: None,
-            ..
-        },
-        Scan {
-            table: right,
-            lock: None,
-            ..
-        },
-    ) = (outer, inner)
-    else {
-        return Ok(false);
-    };
-    Ok(
-        matches!((catalog.estimated_rows(left)?,catalog.estimated_rows(right)?),
-        (Some(n),Some(m)) if n*3.0<m),
-    )
-}
-
 pub(super) fn point<C: super::PlanCatalog>(
     catalog: &C,
     source: &mut Inner<C::Table, C::Index>,

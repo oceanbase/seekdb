@@ -17,6 +17,7 @@
 mod properties;
 pub mod probe;
 pub mod membership;
+pub mod subquery;
 pub mod cte;
 pub mod partition_exists;
 pub mod write;

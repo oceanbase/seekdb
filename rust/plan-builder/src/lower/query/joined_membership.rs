@@ -16,64 +16,6 @@
 //! the projected key. Only reason about direct, strict equalities.
 use super::*;
 use physical_plan::{InnerReuse, JoinMethod, JoinOutput, Operator as Node};
-use query::{Expr, JoinKind, Predicate};
-
-pub(super) fn prefer_merge<C: PlanCatalog>(
-    catalog: &C,
-    mut node: &LogicalOperator<'_>,
-) -> Result<bool, C::Error> {
-    if !catalog.join_methods().merge || !catalog.sort_enabled() {
-        return Ok(false);
-    }
-    loop {
-        match node {
-            LogicalOperator::Inline {
-                input,
-                lateral: false,
-                ..
-            }
-            | LogicalOperator::Project { input, .. }
-            | LogicalOperator::Filter { input, .. } => node = input,
-            LogicalOperator::Join {
-                left,
-                right,
-                kind,
-                conditions,
-                on_probes,
-                lock: None, ..
-            } if on_probes.is_empty() && matches!(kind, JoinKind::Inner | JoinKind::Left) => {
-                if *kind == JoinKind::Left
-                    && matches!(
-                        conditions.as_slice(),
-                        [] | [Predicate::Truth(Expr::Boolean(true))]
-                    )
-                {
-                    node = left;
-                    continue;
-                }
-                let (
-                    LogicalOperator::Scan { table: l, .. },
-                    LogicalOperator::Scan { table: r, .. },
-                    [predicate],
-                ) = (&**left, &**right, conditions.as_slice())
-                else {
-                    return Ok(false);
-                };
-                let Some((var, id)) = access::join_equality(predicate, RelationIndex(1)) else {
-                    return Ok(false);
-                };
-                let Some(key) = var.catalog_id() else {
-                    return Ok(false);
-                };
-                if !var.column_type.sql_type.is_signed_integer() {
-                    return Ok(false);
-                }
-                return equality::prefer_merge(catalog, l, key.0, r, id);
-            }
-            _ => return Ok(false),
-        }
-    }
-}
 
 #[derive(Default)]
 pub(super) struct Proof {
@@ -321,68 +263,6 @@ pub(super) fn restrict_preserved<C: PlanCatalog>(
     Ok(*outer)
 }
 
-/// Estimate a grouped scan with ProjectSet and an equality between
-/// two projected columns. A nested loop can return its first match before
-/// consuming the inner, so prefer it when total costs agree within 1%.
-pub(super) fn hash_expansion<C: PlanCatalog>(
-    catalog: &C,
-    outer: &LogicalOperator<'_>,
-    inner: &LogicalOperator<'_>,
-) -> Result<bool, C::Error> {
-    if !catalog.join_methods().hash {
-        return Ok(false);
-    }
-    if !catalog.join_methods().nested_loop {
-        return Ok(true);
-    }
-    let LogicalOperator::Scan { table: left, .. } = outer else {
-        return Ok(false);
-    };
-    let LogicalOperator::Inline { input, .. } = inner else {
-        return Ok(false);
-    };
-    let LogicalOperator::Aggregate { input, columns, .. } = &**input else {
-        return Ok(false);
-    };
-    let LogicalOperator::Scan { table: right, .. } = &**input else {
-        return Ok(false);
-    };
-    fn expansion(e: &Expr) -> Option<u64> {
-        if e.returns_set() {
-            return product::series_size(e);
-        }
-        let Expr::Call { operands, .. } = e else {
-            return None;
-        };
-        operands.iter().filter_map(expansion).max()
-    }
-    let Some(factor) = columns
-        .iter()
-        .filter_map(|c| expansion(&c.expression))
-        .max()
-    else {
-        return Ok(false);
-    };
-    let (Some(n), Some(m)) = (
-        catalog.estimated_rows(left)?,
-        catalog.estimated_rows(right)?,
-    ) else {
-        return Ok(false);
-    };
-    let (outer, groups) = (f64::from(n).max(1.), f64::from(m).max(1.));
-    let expanded = groups * factor.max(1) as f64;
-    let inner = (expanded * 0.005).round().max(1.);
-    // Two scans, grouping, series evaluation, result projection and filter.
-    let tuple = 0.01;
-    let op = 0.0025;
-    let common =
-        2.0 + outer * tuple + groups * (2. * tuple + 3. * op) + expanded * (2. * tuple + 5. * op);
-    let materialize = inner * 2. * op + (outer - 1.) * inner * op;
-    let nested = common + materialize + outer * inner * (tuple + op);
-    let hash = common + inner * (tuple + op) + outer * op + tuple;
-    Ok(nested > hash * 1.01 && outer > 1.)
-}
-
 /// In a positive semijoin (x,x) = (a,b) can only succeed when a=b.
 /// Restrict the fully projected inner rows before materialization. In
 /// particular a set-returning expression must run before this restriction.
@@ -453,21 +333,4 @@ pub(super) fn repeated_key<T, I>(
         output: JoinOutput::Semi,
         left_nulls: None,
     }))
-}
-
-/// A positive equality test against a unique base key cannot multiply
-/// outer rows. Keep the comparison recheck and hide the extra columns.
-pub(super) fn unique_member<C: PlanCatalog>(
-    catalog: &C,
-    inner: &LogicalOperator<'_>,
-    test: &optimizer::SubqueryTest,
-) -> Result<bool, C::Error> {
-    let Some((_, table)) = super::shape::logical_scan(inner) else { return Ok(false) };
-    let optimizer::SubqueryTest::Quantified {
-        operator, right: Expr::Column(query::ColumnRef::Column(v)), any: true, ..
-    } = test else { return Ok(false) };
-    let Some(id) = v.catalog_id() else { return Ok(false) };
-    Ok(access::key_comparison(*operator) == Some(query::Comparison::Eq)
-        && v.column_type.sql_type.is_signed_integer()
-        && catalog.grouping_key(table, &[id.0])?.is_some())
 }

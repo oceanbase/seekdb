@@ -19,32 +19,6 @@ use physical_plan::{InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalP
 use optimizer::fixed_exists::Restrictions;
 use query::Predicate;
 
-pub(super) fn choose(
-    outer: &LogicalOperator<'_>,
-    inner: &LogicalOperator<'_>,
-    predicates: &[Predicate],
-) -> Option<Restrictions> {
-    if !shape::scan_at(inner, 0) {
-        return None;
-    }
-    let width = match outer {
-        n if shape::scan_at(n, 0) => 1,
-        LogicalOperator::Join {
-            left,
-            right,
-            kind: query::JoinKind::Inner,
-            conditions,
-            on_probes,
-            lock: None, ..
-        } if shape::scan_at(left, 0)
-            && shape::scan_at(right, 1)
-            && conditions.is_empty()
-            && on_probes.is_empty() => 2,
-        _ => return None,
-    };
-    optimizer::fixed_exists::restrictions(predicates, width)
-}
-
 fn join<T, I>(
     outer: Operator<T, I>,
     inner: PhysicalPlan<T, I>,

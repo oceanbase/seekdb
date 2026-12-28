@@ -19,8 +19,9 @@ use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator, PhysicalPlan,
     Projection, ProjectionItem,
 };
-use query::{ColumnRef, Expr, Function, JoinKind, Predicate};
-use sql_types::{postgres::builtins::procedure::*, RowLayout, SqlType};
+use query::{ColumnRef, Expr, JoinKind, Predicate};
+use optimizer::physical_planner::subquery::series_size;
+use sql_types::{RowLayout, SqlType};
 use std::collections::BTreeMap;
 
 fn cardinality(node: &LogicalOperator<'_>) -> Option<u64> {
@@ -37,45 +38,6 @@ fn cardinality(node: &LogicalOperator<'_>) -> Option<u64> {
         return None;
     }
     series_size(argument)
-}
-
-pub(super) fn series_size(argument: &Expr) -> Option<u64> {
-    let Expr::Call {
-        function: Function::Procedure(p),
-        operands,
-        ..
-    } = argument
-    else {
-        return None;
-    };
-    if !matches!(
-        p.oid,
-        GENERATE_SERIES
-            | GENERATE_SERIES_STEP
-            | GENERATE_SERIES_BIGINT
-            | GENERATE_SERIES_BIGINT_STEP
-    ) {
-        return None;
-    }
-    let integer = |e: &Expr| match e {
-        Expr::SignedInteger { value, .. } => Some(i128::from(*value)),
-        _ => None,
-    };
-    let first = integer(operands.first()?)?;
-    let last = integer(operands.get(1)?)?;
-    let step = match operands.get(2) {
-        Some(e) => integer(e)?,
-        None => 1,
-    };
-    if step == 0 {
-        return None;
-    }
-    let size = if (last - first) * step.signum() < 0 {
-        0
-    } else {
-        (last - first) / step + 1
-    };
-    u64::try_from(size).ok()
 }
 
 pub(super) use optimizer::physical_planner::join::hash::local_filter;

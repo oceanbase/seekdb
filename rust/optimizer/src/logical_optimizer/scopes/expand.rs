@@ -989,7 +989,7 @@ fn subquery_filter<'sql>(query: &mut Scope<'sql>, correlation: Option<Predicate>
         source(&mut child)?
     };
     Ok(LogicalOperator::SubqueryFilter {
-        pairs:None, common:None,
+        strategy: None,
         negated,
         outer: Box::new(source(query)?),
         inner: Box::new(inner),

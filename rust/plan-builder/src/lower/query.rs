@@ -2256,42 +2256,34 @@ fn build_source<'sql, C: PlanCatalog>(
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
-        LogicalOperator::SubqueryFilter {outer,inner,test,common:Some(choice),..} => {
-            let mut parameters=Default::default();
-            let left=input(*outer,&[],&[],&[],catalog,&mut parameters)?;
-            let right=input(*inner,&[],&[],&[],catalog,&mut parameters)?;
-            let mut columns=Vec::new();
-            left.append_columns(&mut columns)?;
-            let mut fields=Vec::new();
-            right.append_columns(&mut fields)?;
-            let [column]=fields.as_slice() else{return Err(Unsupported.into())};
-            let mut bindings=PhysicalExprBuilder::join(vec![&left.slots]);
-            let (_,test)=builder::subquery(&mut bindings,&right.slots,&[],&test)?;
-            let (Inner::Table(base),Inner::Table(table))=(left.source,right.source) else{return Err(Unsupported.into())};
-            let root=super::membership::bind(catalog,choice,base,table,sql_types::RowLayout::new(columns),column.clone(),test)?;
-            let mut plan=builder::project_query(spec,bindings,root,limit)?;
-            plan.parameter_types.extend(parameters);
-            Ok((plan,ColumnOrigins::Relations(vec![left.origin])))
-        }
-        LogicalOperator::SubqueryFilter { outer, inner, predicates, test, negated, pairs:chosen_pairs, common:None } => {
-            if !negated && !first_row && parents.is_empty() && catalog.join_methods().hash {
-                if let Some(required)=nullable_any::request(&outer,&inner,&predicates,&test,&spec) {
-                    return required.build(*outer,*inner,&predicates,&test,spec,limit,catalog);
+        LogicalOperator::SubqueryFilter { outer,inner,predicates,test,negated,strategy } => {
+            use optimizer::physical_planner::subquery::{Probe,SubqueryStrategy};
+            let Probe {pairs:chosen_pairs,semi_rows,hash_expansion,merge_inner:merge,
+                       point_anti,merge_outer,unique_member} = match *strategy.ok_or(super::InvalidPlan::MissingStrategy("subquery filter"))? {
+                SubqueryStrategy::Common(choice) => {
+                    let mut parameters=Default::default();
+                    let left=input(*outer,&[],&[],&[],catalog,&mut parameters)?;
+                    let right=input(*inner,&[],&[],&[],catalog,&mut parameters)?;
+                    let mut columns=Vec::new();
+                    left.append_columns(&mut columns)?;
+                    let mut fields=Vec::new();
+                    right.append_columns(&mut fields)?;
+                    let [column]=fields.as_slice() else{return Err(Unsupported.into())};
+                    let mut bindings=PhysicalExprBuilder::join(vec![&left.slots]);
+                    let (_,test)=builder::subquery(&mut bindings,&right.slots,&[],&test)?;
+                    let (Inner::Table(base),Inner::Table(table))=(left.source,right.source) else{return Err(Unsupported.into())};
+                    let root=super::membership::bind(catalog,choice,base,table,sql_types::RowLayout::new(columns),column.clone(),test)?;
+                    let mut plan=builder::project_query(spec,bindings,root,limit)?;
+                    plan.parameter_types.extend(parameters);
+                    return Ok((plan,ColumnOrigins::Relations(vec![left.origin])));
                 }
-            }
-            if !negated && parents.is_empty() && spec.filter.is_empty()
-                && matches!(&*test, optimizer::SubqueryTest::Exists { negated: false })
-            {
-                if let Some(keys) = fixed_exists::choose(&outer, &inner, &predicates) {
-                    return fixed_exists::build(*outer, *inner, keys, spec, limit, catalog);
+                SubqueryStrategy::Required(required) => {
+                    return nullable_any::build(required,*outer,*inner,&predicates,&test,spec,limit,catalog);
                 }
-            }
-            let semi_rows=match outer.as_ref() {
-                LogicalOperator::Scan{table,lock:None,..} if !negated && catalog.join_methods().hash
-                    && matches!(test.as_ref(),optimizer::SubqueryTest::Exists{negated:false})
-                    && !spec.filter.is_empty() && !first_row =>
-                    catalog.estimated_rows(table)?,
-                _=>None,
+                SubqueryStrategy::Fixed(keys) => {
+                    return fixed_exists::build(*outer,*inner,keys,spec,limit,catalog);
+                }
+                SubqueryStrategy::Probe(probe) => probe,
             };
             let values = if !negated && predicates.is_empty() {
                 values_join::estimate(catalog, &outer, &inner, &test)?
@@ -2304,14 +2296,6 @@ fn build_source<'sql, C: PlanCatalog>(
                 && matches!(test.as_ref(), optimizer::SubqueryTest::Quantified { any: true, .. }) {
                 partition_pairs::membership::joined(&outer, &inner, &spec)
             } else { None };
-            let hash_expansion = !negated && predicates.is_empty()
-                && joined_membership::hash_expansion(catalog, &outer, &inner)?;
-            let merge = joined_membership::prefer_merge(catalog, &inner)?;
-            let point_anti = !negated && parents.is_empty() && spec.filter.is_empty()
-                && anti::prefer_points(catalog, &outer, &inner, &test)?;
-            let merge_outer = !negated && predicates.is_empty()
-                && matches!(&*test, optimizer::SubqueryTest::Quantified { any: false, .. })
-                && joined_membership::prefer_merge(catalog, &outer)?;
             let mut parameters = Default::default();
             let mut outer = *outer;
             let target = take_lock(&mut outer);
@@ -2340,9 +2324,6 @@ fn build_source<'sql, C: PlanCatalog>(
                 && catalog.index_scans_enabled() && matches!(outer,Operator::Scan{..}) {
                 branch_membership::choose(&inner,&test)
             } else {None};
-            let unique_member = if allow_semi && predicates.is_empty() && !first_row && spec.filter.is_empty() {
-                joined_membership::unique_member(catalog, &inner, &test)?
-            } else { false };
             let unique_probe = if unlocked && !negated && !first_row && parents.is_empty()
                 && spec.filter.is_empty() && slots.len() == 1 && matches!(outer, Operator::Scan { .. })
                 && matches!(test.as_ref(), optimizer::SubqueryTest::Exists { negated: false })

@@ -97,6 +97,7 @@ pub(super) fn check<C: PlanCatalog>(
         &mut |node| {
             match node {
                 Scope(_) => return Err(InvalidPlan::UnexpandedScope),
+                SubqueryFilter { strategy: None, .. } => return Err(InvalidPlan::MissingStrategy("subquery filter")),
                 Window { strategy: None, .. } => return Err(InvalidPlan::MissingStrategy("window")),
                 Join { strategy: None, .. } => return Err(InvalidPlan::MissingStrategy("join")),
                 Scan { strategy: None, .. } => return Err(InvalidPlan::MissingStrategy("scan")),
