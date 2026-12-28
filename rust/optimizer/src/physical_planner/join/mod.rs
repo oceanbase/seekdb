@@ -16,6 +16,7 @@
 //! by estimated intermediate sizes and hash build work. Keep SQL order
 //! among ties. The selected layout is bound only after search completes.
 mod bounded;
+pub mod catalog;
 pub mod fractional;
 pub(crate) mod parameterized;
 pub use parameterized::Parameterized;

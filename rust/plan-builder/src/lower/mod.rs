@@ -22,7 +22,6 @@ use block::Block;
 mod access;
 mod catalog;
 mod catalog_paths;
-pub use catalog_paths::CatalogKey;
 mod builder;
 mod query;
 mod shape;
@@ -78,9 +77,6 @@ pub(super) fn statement_root<C: PlanCatalog>(
             input: Box::new(Operator::OneRow),
             predicates,
         });
-    }
-    if catalog.index_scans_enabled() && catalog.join_methods().nested_loop {
-        catalog_paths::restrict(catalog, &mut root)?;
     }
     if statement == optimizer::physical_planner::Statement::SingleCopy {
         root = Operator::Gather {

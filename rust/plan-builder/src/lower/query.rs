@@ -3014,6 +3014,17 @@ fn build_source<'sql, C: PlanCatalog>(
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
+        LogicalOperator::Join {left,right,conditions,strategy: Some(JoinStrategy::Catalog(choice)),..} => {
+            let mut parameters=Default::default();
+            let left=input(*left,&[],&[],&[],catalog,&mut parameters)?;
+            let right=input(*right,&[],&[],&[],catalog,&mut parameters)?;
+            let Inner::Table(table)=right.source else{return Err(Unsupported.into())};
+            let slots=[left.slots.as_slice(),right.slots.as_slice()];
+            let root=super::catalog_paths::bind(catalog,*choice,outer_node(left.source),table,slots,&conditions)?;
+            let mut plan=builder::project_query(spec,PhysicalExprBuilder::join(slots.to_vec()),root,limit)?;
+            plan.parameter_types.extend(parameters);
+            Ok((plan,ColumnOrigins::Relations(vec![left.origin,right.origin])))
+        }
         LogicalOperator::Join { left, right, strategy: Some(JoinStrategy::Partitioned(join)), .. } => {
             let mut parameters=Default::default();
             let left=input(*left,&[],&[],&[],catalog,&mut parameters)?;

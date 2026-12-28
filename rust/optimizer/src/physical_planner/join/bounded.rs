@@ -32,6 +32,7 @@ pub enum Rescan {
 }
 
 pub enum JoinStrategy {
+    Catalog(Box<super::catalog::CatalogJoin>),
     Partitioned(Box<super::fractional::PartitionJoin>),
     Parameterized(Box<super::Parameterized>),
     Hash { build: Side, keys: Vec<(u64, u64)> },

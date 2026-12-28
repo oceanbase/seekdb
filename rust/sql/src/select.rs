@@ -1089,6 +1089,18 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
     fn worker_source(&self, source:&optimizer::ScanBinding<'_>)->bool {
         self.ready(source).is_ok_and(|table| self.catalog.worker_source(table))
     }
+    fn catalog_access(&self, source:&optimizer::ScanBinding<'_>, key:optimizer::physical_planner::join::catalog::CatalogKey, columns:&[u64])
+        ->error::Result<Option<sql_types::Oid>>{
+        use optimizer::physical_planner::join::catalog::CatalogKey;
+        let metadata = self.tables.get(source)?;
+        let slots=columns.iter().map(|id|metadata.slots.iter().position(|item|item==id)
+            .ok_or_else(sql_error::invalid_row)).collect::<error::Result<Vec<_>>>()?;
+        let encoding=match key {
+            CatalogKey::NamePrefix=>row_store::IndexEncoding::NamePrefix,
+            CatalogKey::PackedColumn=>row_store::IndexEncoding::PackedColumn,
+        };
+        Ok(self.catalog.catalog_index(self.ready(source)?,encoding,&slots)?.map(Into::into))
+    }
     fn join_leaves(&self, tables:[&optimizer::ScanBinding<'_>;2], keys:[u64;2], inner:&Expr, ordered:bool)
         ->error::Result<Vec<optimizer::physical_planner::join::fractional::Leaf>>{
         self.catalog.join_leaves([self.ready(tables[0])?,self.ready(tables[1])?],keys,inner,ordered)
@@ -1678,17 +1690,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         self.tables.take(source)?;
         Ok(())
     }
-
-    fn catalog_index(&self, table: &Self::Table, key: plan_builder::CatalogKey, slots: &[usize])
-        -> error::Result<Option<Self::Index>> {
-        use plan_builder::CatalogKey;
-        let encoding = match key {
-            CatalogKey::NamePrefix => row_store::IndexEncoding::NamePrefix,
-            CatalogKey::PackedColumn => row_store::IndexEncoding::PackedColumn,
-        };
-        self.catalog.catalog_index(table, encoding, slots)
-    }
-
 
     fn is_working_table(&self, table: &Self::Table) -> bool {
         self.catalog.is_working_table(table)

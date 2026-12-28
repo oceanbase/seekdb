@@ -102,13 +102,6 @@ pub type TargetObserver = std::rc::Rc<
 pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<super::InvalidPlan>> {
     fn has_binding(&self,source:&optimizer::ScanBinding<'_>)->bool;
     fn discard(&mut self, source: &optimizer::ScanBinding<'_>) -> Result<(), Self::Error>;
-    fn catalog_index(
-        &self,
-        table: &Self::Table,
-        key: super::CatalogKey,
-        slots: &[usize],
-    ) -> Result<Option<Self::Index>, Self::Error>;
-
     fn retain_probe_layouts(&self) -> bool {
         false
     }

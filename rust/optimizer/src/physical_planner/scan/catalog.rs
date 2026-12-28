@@ -52,6 +52,8 @@ pub trait AccessCatalog {
         index: bool,
         first: bool,
     ) -> Result<Option<super::ParallelScan>, Self::AccessError>;
+    fn catalog_access(&self, source:&ScanBinding<'_>, key:crate::physical_planner::join::catalog::CatalogKey, columns:&[u64])
+        ->Result<Option<Oid>,Self::AccessError>;
     fn join_leaves(&self, tables:[&ScanBinding<'_>;2], keys:[u64;2], inner:&query::Expr, ordered:bool)
         ->Result<Vec<crate::physical_planner::join::fractional::Leaf>,Self::AccessError>;
     fn null_partitions(&self, source: &ScanBinding<'_>, column: &query::Expr) -> Result<Vec<usize>, Self::AccessError>;
