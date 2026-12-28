@@ -179,6 +179,10 @@ pub enum LogicalOperator<'sql> {
         columns: Vec<TargetEntry<'sql>>,
     },
     Aggregate {
+        /// An explicit grouping clause, even GROUP BY (), has its own semantics.
+        implicit_group: bool,
+        /// ORDER BY may contain an aggregate absent from the target list.
+        order_uses_input: bool,
         input: Box<Self>,
         sets: Vec<Vec<usize>>,
         having: Vec<Predicate>,

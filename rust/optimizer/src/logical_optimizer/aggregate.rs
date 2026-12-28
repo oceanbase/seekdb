@@ -66,3 +66,60 @@ pub(super) fn simplify_count<C: Statistics>(
     }
     Ok(())
 }
+
+// Without GROUP BY, HAVING tests one implicit group even for empty input.
+// Only plain table sources can be discarded. Keep subplans, CTE readers,
+// outer bindings and locks in their own scope.
+pub(super) fn prune_source<'sql>(
+    node: &mut LogicalOperator<'sql>,
+    unused: &mut Vec<query::RelationRef<'sql>>,
+) {
+    use crate::logical_plan::needs_row;
+    use LogicalOperator::*;
+    fn plain(node: &LogicalOperator<'_>) -> bool {
+        match node {
+            Scan { lock: None, .. } | OneRow | Sample { .. } => true,
+            Filter { input, .. } => plain(input),
+            Join {
+                lock: None,
+                left,
+                right,
+                on_probes,
+                ..
+            } => on_probes.is_empty() && plain(left) && plain(right),
+            _ => false,
+        }
+    }
+    fn discard<'sql>(node: LogicalOperator<'sql>, unused: &mut Vec<query::RelationRef<'sql>>) {
+        match node {
+            Scan { table, .. } | Sample { table, .. } => unused.push(table),
+            Filter { input, .. } => discard(*input, unused),
+            Join { left, right, .. } => {
+                discard(*left, unused);
+                discard(*right, unused);
+            }
+            OneRow => {}
+            _ => unreachable!("checked the complete source before pruning"),
+        }
+    }
+    let Aggregate {
+        implicit_group: true,
+        order_uses_input: false,
+        input,
+        columns,
+        having,
+        ..
+    } = node
+    else {
+        return;
+    };
+    if !having.is_empty()
+        && !columns.iter().any(|item| needs_row(&item.expression))
+        && !having
+            .iter()
+            .any(|predicate| predicate.any_child(needs_row))
+        && plain(input)
+    {
+        discard(std::mem::replace(input.as_mut(), OneRow), unused);
+    }
+}

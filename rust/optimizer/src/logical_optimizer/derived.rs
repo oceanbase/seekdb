@@ -143,6 +143,7 @@ pub(super) fn push_filters(node: &mut LogicalOperator<'_>) {
             keys,
             sets,
             having,
+            ..
         } if distinct.is_none()
             && !keys.is_empty()
             && sets.is_empty()

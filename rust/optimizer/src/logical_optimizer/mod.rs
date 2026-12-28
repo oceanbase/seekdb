@@ -65,6 +65,7 @@ impl Optimizer {
         eliminate::left_join(plan, catalog)?;
         let mut count_star = None;
         plan.root.walk(Traversal::BottomUp, &mut |node| {
+            aggregate::prune_source(node, &mut plan.discarded);
             derived::push_filters(node);
             scalar_projection::pull_up(node);
             aggregate::simplify_count(catalog, node, &mut count_star)

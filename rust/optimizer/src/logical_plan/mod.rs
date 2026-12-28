@@ -24,6 +24,7 @@ pub use nodes::{JoinScope, LogicalOperator, RecursiveAnchor, RowLimit, RowProbe,
 pub(crate) mod cte;
 pub use cte::prune_scalar_outputs;
 mod grouping;
+pub(crate) use grouping::needs_row;
 mod existence;
 pub mod fixed_exists;
 pub mod joined_exists;

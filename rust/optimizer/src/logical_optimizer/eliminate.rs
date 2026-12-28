@@ -112,6 +112,7 @@ pub(super) fn left_join<C: Statistics>(
             keys,
             sets,
             having,
+            ..
         } if keys.is_empty() && sets.is_empty() && having.is_empty() => (input, columns, None),
         Window { input, columns, .. } => (input, columns, None),
         _ => return Ok(()),

@@ -295,6 +295,8 @@ pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<Logical
             .any(|c| c.expression.contains_aggregate())
     {
         LogicalOperator::Aggregate {
+            implicit_group: query.grouping.is_none(),
+            order_uses_input: query.order.iter().any(|key| grouping::needs_row(&key.expression)),
             input,
             having: query.having,
             sets: query.grouping.as_mut().map(|g| std::mem::take(&mut g.sets)).unwrap_or_default(),

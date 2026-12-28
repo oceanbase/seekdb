@@ -73,6 +73,7 @@ impl<'sql> Block<'sql> {
                 keys,
                 sets,
                 columns,
+                ..
             } => (input, columns, Vec::new(), keys, sets, having),
             LogicalOperator::Project {
                 input,

@@ -14,52 +14,7 @@
 
 //! Grouping transformations on already checked queries.
 
-use query::{ColumnRef, Expr, Query, RangeTableEntry, RelationRef, SortKey};
-
-// A HAVING clause with no grouping keys or aggregate inputs represents
-// a single candidate row, even when WHERE would produce no source rows.
-fn independent_having(query: &Query<'_>) -> bool {
-    fn needs_row(expr: &Expr) -> bool {
-        matches!(
-            expr,
-            Expr::Column(_) | Expr::Aggregate(_) | Expr::Window(_) | Expr::Subquery { .. }
-        ) || expr.any_child(needs_row)
-    }
-    !query.having.is_empty()
-        && query.grouping.is_none()
-        && query.subqueries.is_empty()
-        && query.common_tables.is_empty()
-        && query.lock.is_none()
-        && !query
-            .projection
-            .iter()
-            .any(|item| needs_row(&item.expression))
-        && !query.order.iter().any(|item| needs_row(&item.expression))
-        && !query
-            .having
-            .iter()
-            .any(|predicate| predicate.any_child(needs_row))
-}
-
-pub(super) fn prune_source<'sql>(query: &mut Query<'sql>, unused: &mut Vec<RelationRef<'sql>>) {
-    if !independent_having(query)
-        || query.set.is_some()
-        || !query
-            .relations
-            .iter()
-            .all(|rel| matches!(rel, RangeTableEntry::Table(_)))
-    {
-        return;
-    }
-    for relation in query.relations.drain(..) {
-        if let RangeTableEntry::Table(table) = relation {
-            unused.push(table);
-        }
-    }
-    query.sources.nodes.clear();
-    query.sources.roots.clear();
-    query.filter.clear();
-}
+use query::{ColumnRef, Expr, Query, SortKey};
 
 // A dependent value is constant within a group. Carry it through the
 // existing group-key slots after binding and view dependency collection,
@@ -111,4 +66,11 @@ pub(super) fn add_dependent_keys(query: &mut Query<'_>) {
             nulls_first: false,
         });
     }
+}
+
+pub(crate) fn needs_row(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Column(_) | Expr::Aggregate(_) | Expr::Window(_) | Expr::Subquery { .. }
+    ) || expr.any_child(needs_row)
 }
