@@ -15,139 +15,43 @@
 //! Positive IN used as a filter only needs TRUE matches. Grouping the
 //! correlation columns with the selected key removes multiplicity before
 //! joining, without changing NULL semantics of projected or negated IN.
-use super::{access, outer_node, Input, InputSlot, PlanCatalog, Unsupported};
+use super::{Input, InputSlot, PlanCatalog, Unsupported, access, outer_node};
+use optimizer::{ScalarProbe, SubqueryTest};
+use physical_expr::{PhysicalExpr, PhysicalExprKind};
 use physical_plan::{
     AggregateExpr, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, Projection, SortKey,
 };
-use optimizer::{LogicalOperator, ScalarProbe, SubqueryTest};
-use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex, Var};
-use physical_expr::{PhysicalExpr, PhysicalExprKind};
+use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex};
 use sql_types::{Oid, RowLayout};
 use std::collections::BTreeMap;
 
-pub(super) struct Keys(Vec<(u64, u64)>);
+use optimizer::physical_planner::subquery::semi::{Restriction, SemiJoin, Split};
 
-fn key(var: &Var, relation: RelationIndex) -> Option<u64> {
-    if var.relation != relation || var.column_type.sql_type.builtin() != Some(Oid::INT4) {
-        return None;
-    }
-    Some(var.catalog_id()?.0)
-}
-
-impl Keys {
-    fn new(
-        subject: &Expr,
-        target: &Expr,
-        filters: &[Predicate],
-        relation: RelationIndex,
-        tested: RelationIndex,
-    ) -> Option<Self> {
-        if filters.is_empty() {
-            return None;
-        }
-        let mut pairs = Vec::new();
-        for filter in filters {
-            let Predicate::Compare {
-                left,
-                right,
-                operator,
-                ..
-            } = filter
-            else {
-                return None;
-            };
-            if access::key_comparison(*operator) != Some(Comparison::Eq) {
-                return None;
-            }
-            let (outer, inner) = match (left, right) {
-                (
-                    Expr::OuterColumn {
-                        levels: 1,
-                        value: ColumnRef::Column(a),
-                    },
-                    Expr::Column(ColumnRef::Column(b)),
-                )
-                | (
-                    Expr::Column(ColumnRef::Column(b)),
-                    Expr::OuterColumn {
-                        levels: 1,
-                        value: ColumnRef::Column(a),
-                    },
-                ) => (a, b),
-                _ => return None,
-            };
-            pairs.push((key(outer, relation)?, key(inner, RelationIndex(0))?));
-        }
-        let (Expr::Column(ColumnRef::Column(a)), Expr::Column(ColumnRef::Column(b))) =
-            (subject, target)
-        else {
-            return None;
-        };
-        pairs.push((key(a, tested)?, key(b, RelationIndex(0))?));
-        Some(Self(pairs))
-    }
-
-    /// In a positive WHERE test, (x,y) IN (SELECT k,k ...) implies
-    /// x = y. Filter those rows first and group the build key only once.
-    pub(super) fn repeated(
-        test: &SubqueryTest,
-        slots: &[u64],
-    ) -> Option<(Self, std::sync::Arc<PhysicalExpr>)> {
-        let SubqueryTest::Quantified {
-            left: Expr::Row(lhs),
-            right: Expr::Row(rhs),
-            operator,
-            any: true,
-        } = test
-        else {
-            return None;
-        };
-        if access::key_comparison(*operator) != Some(Comparison::Eq) {
-            return None;
-        }
-        let columns = |fields: &[Expr]| {
-            let [Expr::Column(ColumnRef::Column(x)), Expr::Column(ColumnRef::Column(y))] = fields
-            else {
-                return None;
-            };
-            Some((key(x, RelationIndex(0))?, key(y, RelationIndex(0))?))
-        };
-        let (a, b) = columns(rhs)?;
-        let (x, y) = columns(lhs)?;
-        if a != b || x == y {
-            return None;
-        }
-        let input = |id| {
-            Some(PhysicalExpr::input(
-                slot(slots, id).ok()?,
-                Oid::INT4.sql_type(),
-            ))
-        };
-        let restriction = PhysicalExpr::try_new(
-            PhysicalExprKind::NativeCompare(Comparison::Eq, None, input(x)?, input(y)?),
+pub(super) fn bind<T, I>(
+    plan: SemiJoin,
+    mut outer: Node<T, I>,
+    slots: &[u64],
+    inner: Input<T, I>,
+) -> Result<Node<T, I>, Unsupported> {
+    if let Some([a, b]) = plan.equal {
+        let input =
+            |id| Ok::<_, Unsupported>(PhysicalExpr::input(slot(slots, id)?, Oid::INT4.sql_type()));
+        let predicate = PhysicalExpr::try_new(
+            PhysicalExprKind::NativeCompare(Comparison::Eq, None, input(a)?, input(b)?),
             Oid::BOOL.sql_type(),
         )
-        .ok()?;
-        Some((Self(vec![(x, a)]), restriction))
-    }
-
-    pub(super) fn filter(test: &SubqueryTest, filters: &[Predicate]) -> Option<Self> {
-        let SubqueryTest::Quantified {
-            left,
-            right,
-            operator,
-            any: true,
-        } = test
-        else {
-            return None;
+        .map_err(|_| Unsupported)?;
+        outer = Node::Filter {
+            input: Box::new(outer),
+            predicates: physical_expr::ExpressionGroup::predicates(vec![predicate]),
         };
-        if access::key_comparison(*operator) != Some(Comparison::Eq) {
-            return None;
-        }
-        Self::new(left, right, filters, RelationIndex(0), RelationIndex(0))
     }
+    Keys(plan.keys.0).join(outer, slots, inner)
+}
 
+struct Keys(Vec<(u64, u64)>);
+impl Keys {
     pub(super) fn join<T, I>(
         self,
         outer: Node<T, I>,
@@ -254,136 +158,6 @@ fn hash<T, I>(
     })
 }
 
-fn on_keys(
-    conditions: &[Predicate],
-    probes: &[(usize, ScalarProbe<'_>)],
-    relation: RelationIndex,
-    tested: RelationIndex,
-) -> Option<(Keys, bool)> {
-    let [Predicate::Truth(Expr::Call {
-        function: query::Function::ArrayMember,
-        operands,
-        ..
-    })] = conditions
-    else {
-        return None;
-    };
-    let [Expr::Subquery { index, .. }, subject] = operands.as_ref() else {
-        return None;
-    };
-    let [(id, ScalarProbe::Rows(probe))] = probes else {
-        return None;
-    };
-    if id != index
-        || !probe.children.is_empty()
-        || probe.limit.count.is_some()
-        || probe.limit.offset != 0
-        || !probe.order.is_empty()
-        || probe.distinct
-        || !matches!(probe.input, LogicalOperator::Scan { lock: None, .. })
-    {
-        return None;
-    }
-    let (target, minimum) = match &probe.target.expression {
-        Expr::Aggregate(agg)
-            if relation == tested
-                && agg.function?.oid == sql_types::postgres::builtins::procedure::MIN_INT4
-                && agg.filter.is_none()
-                && agg.order.is_empty()
-                && probe.predicates.len() == 1 =>
-        {
-            let [e] = agg.arguments.as_slice() else {
-                return None;
-            };
-            (e, true)
-        }
-        e => (e, false),
-    };
-    Some((
-        Keys::new(subject, target, &probe.predicates, relation, tested)?,
-        minimum,
-    ))
-}
-
-/// Restrict the nullable input of a left join by a right-only EXISTS.
-/// Preserve the join equality as ON, including its residual recheck.
-/// A parameter gate applies before opening the membership scan and is
-/// rebound for each execution of a prepared statement.
-fn existence(
-    conditions: &[Predicate],
-    probes: &[(usize, ScalarProbe<'_>)],
-    relation: RelationIndex,
-) -> Option<(usize, usize)> {
-    let [(id, ScalarProbe::Rows(probe))] = probes else {
-        return None;
-    };
-    if probe.kind != query::SubqueryKind::Set
-        || !probe.children.is_empty()
-        || probe.limit.count.is_some()
-        || probe.limit.offset != 0
-        || !probe.order.is_empty()
-        || probe.distinct
-        || !matches!(&probe.input,LogicalOperator::Scan {table, lock:None,..} if table.sampling.is_none())
-        || !matches!(
-            probe.target.expression,
-            Expr::SignedInteger { .. }
-                | Expr::UnsignedInteger { .. }
-                | Expr::Boolean(_)
-                | Expr::Column(_)
-                | Expr::Null
-        )
-        || conditions.len() != 2
-    {
-        return None;
-    }
-    let index = conditions.iter().position(|p| {
-        matches!(p, Predicate::Exists {query:Expr::Subquery{index,..},negated:false}
-        | Predicate::Truth(Expr::Subquery{index,..}) if index==id)
-    })?;
-    access::hash_equality(&conditions[1 - index], relation)?;
-    let mut key = None;
-    for (i, p) in probe.predicates.iter().enumerate() {
-        match p {
-            Predicate::Compare {
-                left,
-                right,
-                operator,
-                ..
-            } if access::key_comparison(*operator) == Some(Comparison::Eq) => {
-                let (outer, inner) = match (left, right) {
-                    (
-                        Expr::OuterColumn {
-                            levels: 1,
-                            value: ColumnRef::Column(v),
-                        },
-                        Expr::Column(ColumnRef::Column(w)),
-                    )
-                    | (
-                        Expr::Column(ColumnRef::Column(w)),
-                        Expr::OuterColumn {
-                            levels: 1,
-                            value: ColumnRef::Column(v),
-                        },
-                    ) => (v, w),
-                    _ => return None,
-                };
-                if key.is_some()
-                    || outer.relation != relation
-                    || inner.relation.0 != 0
-                    || !outer.column_type.sql_type.is_signed_integer()
-                    || !inner.column_type.sql_type.is_signed_integer()
-                {
-                    return None;
-                }
-                key = Some(i);
-            }
-            Predicate::Truth(Expr::Parameter(_) | Expr::Boolean(_) | Expr::Null) => (),
-            _ => return None,
-        }
-    }
-    Some((index, key?))
-}
-
 /// For LEFT JOIN, only the null-extended input may be restricted this way.
 /// Keys::new checks both the tested column and every correlated reference.
 pub(super) fn restrict_right<C: PlanCatalog>(
@@ -397,7 +171,17 @@ pub(super) fn restrict_right<C: PlanCatalog>(
     if !matches!(input.source, Inner::Table(_)) {
         return Ok((input, false));
     }
-    if let Some((index, key)) = existence(conditions, probes, relation) {
+    let [(_, ScalarProbe::Rows(probe))] = probes.as_mut_slice() else {
+        return Ok((input, false));
+    };
+    let Some(choice) = probe.strategy.as_mut().ok_or(Unsupported)?.semi.take() else {
+        return Ok((input, false));
+    };
+    if let Restriction::Exists {
+        condition: index,
+        key,
+    } = *choice
+    {
         let Some((_, ScalarProbe::Rows(mut probe))) = probes.pop() else {
             return Err(Unsupported.into());
         };
@@ -420,7 +204,8 @@ pub(super) fn restrict_right<C: PlanCatalog>(
                 predicates: physical_expr::ExpressionGroup::predicates(gates),
             };
         }
-        let (predicates, test) = crate::lower::builder::subquery(&mut bindings,
+        let (predicates, test) = crate::lower::builder::subquery(
+            &mut bindings,
             &inner.slots,
             &[equality],
             &SubqueryTest::Exists { negated: false },
@@ -438,8 +223,14 @@ pub(super) fn restrict_right<C: PlanCatalog>(
         conditions.remove(index);
         return Ok((input, true));
     }
-    let Some((keys, minimum)) = on_keys(conditions, probes, relation, relation) else {
-        return Ok((input, false));
+    let (keys, minimum) = match *choice {
+        Restriction::Exists { .. } => return Err(Unsupported.into()),
+        Restriction::Minimum {
+            keys,
+            index,
+            memoize,
+        } => (Keys(keys.0), Some((index, memoize))),
+        Restriction::Member(keys) => (Keys(keys.0), None),
     };
     let Some((_, ScalarProbe::Rows(probe))) = probes.pop() else {
         return Err(Unsupported.into());
@@ -447,7 +238,7 @@ pub(super) fn restrict_right<C: PlanCatalog>(
     let inner = super::input(probe.input, &[], &[], &[], catalog, parameters)?;
     let mut columns = Vec::new();
     input.append_columns(&mut columns)?;
-    let root = if minimum {
+    let root = if let Some((index, memoize)) = minimum {
         minimum_join(
             outer_node(input.source),
             &input.slots,
@@ -456,6 +247,8 @@ pub(super) fn restrict_right<C: PlanCatalog>(
             probe.target,
             probe.predicates,
             relation,
+            index,
+            memoize,
             catalog,
         )?
     } else {
@@ -469,92 +262,37 @@ pub(super) fn restrict_right<C: PlanCatalog>(
     Ok((input, true))
 }
 
-pub(super) struct Split {
-    subject: u64,
-    correlated: u64,
-    group: [u64; 2],
-    build_left: bool,
-}
-
-/// An inner join may test a column of A against C correlated only to B.
-/// Join A to distinct (correlation, selected) tuples first. The second
-/// equality restores B; each (A,B) pair then has at most one match.
-pub(super) fn split<C: PlanCatalog>(
-    left: &query::RelationRef<'_>,
-    right: &query::RelationRef<'_>,
-    conditions: &[Predicate],
-    probes: &[(usize, ScalarProbe<'_>)],
-    filters: &[Predicate],
-    catalog: &C,
-) -> Result<Option<Split>, C::Error> {
-    let Some((keys, false)) = on_keys(conditions, probes, RelationIndex(1), RelationIndex(0))
-    else {
-        return Ok(None);
-    };
-    let [(correlated, x), (subject, y)] = keys.0.as_slice() else {
-        return Ok(None);
-    };
-    let ScalarProbe::Rows(probe) = &probes[0].1 else {
-        return Ok(None);
-    };
-    let LogicalOperator::Scan { table, .. } = &probe.input else {
-        return Ok(None);
-    };
-    let rows = catalog.estimated_rows(table)?.unwrap_or(1000.).max(1.);
-    let estimate = |n: Option<f32>| n.unwrap_or(200.).clamp(1., rows);
-    let distinct = estimate(catalog.estimated_groups(table, *y)?);
-    let pairs = match catalog.estimated_groups(table, *x)? {
-        Some(n) => (n * distinct).min(rows),
-        None => 200f32.min(rows),
-    };
-    let selectivity = if filters.iter().any(|p| access::prefix_filter(p, 1)) {
-        1. / 3.
-    } else {
-        1.
-    };
-    let matched = catalog.estimated_rows(left)?.unwrap_or(1000.) * selectivity * pairs / distinct;
-    let build_left = matched < catalog.estimated_rows(right)?.unwrap_or(1000.);
-    Ok(Some(Split {
-        subject: *subject,
-        correlated: *correlated,
-        group: [*x, *y],
-        build_left,
-    }))
-}
-
-impl Split {
-    pub(super) fn join<T, I>(
-        &self,
-        left: Node<T, I>,
-        a: &[u64],
-        right: Inner<T, I>,
-        b: &[u64],
-        keys: Input<T, I>,
-    ) -> Result<Node<T, I>, Unsupported> {
-        let first = hash(
-            left,
-            distinct(keys, self.group.into_iter())?,
-            vec![(slot(a, self.subject)?, InputSlot(1))],
-            (a.len(), 2),
-            false,
-        )?;
-        let width = a.len() + 2;
-        let joined = hash(
-            first,
-            right,
-            vec![(InputSlot(a.len()), slot(b, self.correlated)?)],
-            (width, b.len()),
-            self.build_left,
-        )?;
-        let items = (0..a.len())
-            .chain(width..width + b.len())
-            .map(|i| physical_plan::ProjectionItem::Forward(InputSlot(i)))
-            .collect();
-        Ok(Node::Projection {
-            input: Box::new(joined),
-            expressions: Projection::from_items(items, 0),
-        })
-    }
+pub(super) fn split<T, I>(
+    split: &Split,
+    left: Node<T, I>,
+    a: &[u64],
+    right: Inner<T, I>,
+    b: &[u64],
+    keys: Input<T, I>,
+) -> Result<Node<T, I>, Unsupported> {
+    let first = hash(
+        left,
+        distinct(keys, split.group.into_iter())?,
+        vec![(slot(a, split.subject)?, InputSlot(1))],
+        (a.len(), 2),
+        false,
+    )?;
+    let width = a.len() + 2;
+    let joined = hash(
+        first,
+        right,
+        vec![(InputSlot(a.len()), slot(b, split.correlated)?)],
+        (width, b.len()),
+        split.build_left,
+    )?;
+    let items = (0..a.len())
+        .chain(width..width + b.len())
+        .map(|i| physical_plan::ProjectionItem::Forward(InputSlot(i)))
+        .collect();
+    Ok(Node::Projection {
+        input: Box::new(joined),
+        expressions: Projection::from_items(items, 0),
+    })
 }
 
 /// Evaluate the aggregate for a right-hand candidate, before null extension.
@@ -568,9 +306,11 @@ fn minimum_join<C: PlanCatalog>(
     target: query::TargetEntry<'_>,
     predicates: Vec<Predicate>,
     relation: RelationIndex,
+    index: Option<Oid>,
+    memoize: bool,
     catalog: &C,
 ) -> Result<Node<C::Table, C::Index>, C::Error> {
-    use super::{builder, PhysicalExprBuilder, ProjectionSpec};
+    use super::{PhysicalExprBuilder, ProjectionSpec, builder};
     use physical_plan::{IndexSearch, ProjectionItem, ScanAccess};
     let [(group, foreign), (subject, value)] = keys.0.as_slice() else {
         return Err(Unsupported.into());
@@ -597,11 +337,9 @@ fn minimum_join<C: PlanCatalog>(
         )
         .map_err(|_| Unsupported)
     };
-    let index = if catalog.index_scans_enabled() {
-        catalog.positive_key_index(&table, field.0)?
-    } else {
-        None
-    };
+    let index = index
+        .map(|index| catalog.bind_index(&table, index))
+        .transpose()?;
     let result = if let Some(index) = index {
         let scan = Node::Scan {
             table,
@@ -639,7 +377,8 @@ fn minimum_join<C: PlanCatalog>(
             ..Default::default()
         };
         spec.resolve_aggregates(catalog)?;
-        let bindings = PhysicalExprBuilder::correlated(&[&scope], std::slice::from_ref(&inner.slots));
+        let bindings =
+            PhysicalExprBuilder::correlated(&[&scope], std::slice::from_ref(&inner.slots));
         let scan = Node::BindOuter {
             input: Box::new(outer_node(Inner::Table(table))),
         };
@@ -652,7 +391,7 @@ fn minimum_join<C: PlanCatalog>(
         predicates: physical_expr::ExpressionGroup::predicates(vec![eq(InputSlot(0), subject)?]),
     };
     let output = RowLayout::new(vec![sql_types::ColumnDesc::new(ty, true)]);
-    let reuse = if catalog.memoize_enabled() {
+    let reuse = if memoize {
         InnerReuse::MemoizePair {
             slots: [subject, group],
         }
@@ -782,7 +521,10 @@ impl FilteredKey {
         } else {
             Node::Projection {
                 input: Box::new(filtered),
-                expressions: Projection::from_items(vec![physical_plan::ProjectionItem::Forward(self.column)], 0),
+                expressions: Projection::from_items(
+                    vec![physical_plan::ProjectionItem::Forward(self.column)],
+                    0,
+                ),
             }
         };
         let join = Node::Join {

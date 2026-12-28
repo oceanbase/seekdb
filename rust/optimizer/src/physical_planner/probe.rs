@@ -24,6 +24,7 @@ pub struct ProbeStrategy {
     pub fixed_for_scan: bool,
     pub first_match: bool,
     pub anti: Option<super::subquery::anti::AntiJoin>,
+    pub semi: Option<Box<super::subquery::semi::Restriction>>,
 }
 
 pub enum ProbeMethod {
@@ -71,7 +72,9 @@ pub(super) fn select<C: Statistics>(
         } => {
             choose(catalog, on_probes, false)?;
             if *kind == query::JoinKind::Left {
+                let semi = super::subquery::semi::restrict(catalog, conditions, on_probes, right)?;
                 if let [(id, ScalarProbe::Rows(row))] = on_probes.as_mut_slice() {
+                    row.strategy.as_mut().ok_or(crate::Unsupported)?.semi = semi;
                     let anti =
                         super::subquery::anti::restriction(catalog, right, conditions, *id, row)?;
                     row.strategy.as_mut().ok_or(crate::Unsupported)?.anti = anti;
@@ -96,6 +99,7 @@ fn choose<C: Statistics>(
         choose(catalog, &mut row.children, true)?;
         let strategy = ProbeStrategy {
             anti: None,
+            semi: None,
             method: method(catalog, row, cache)?,
             fixed_for_scan: cache && fixed_for_scan(row),
             first_match: row.kind == SubqueryKind::Set

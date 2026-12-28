@@ -462,13 +462,7 @@ fn join_tree<C: PlanCatalog>(
         && catalog.index_scans_enabled() && catalog.join_methods().nested_loop
         && inputs.iter().all(|(_,kind,_,probes)| *kind == query::JoinKind::Left && probes.is_empty())
         && probe_chain::candidate(&node, &inputs[0].0, filters, &inputs[0].2);
-    let split = match (&node, inputs.as_slice()) {
-        (LogicalOperator::Scan { table: left, lock: None, .. },
-         [(LogicalOperator::Scan { table: right, lock: None, .. }, query::JoinKind::Inner, conditions, probes)])
-            if base == 0 && parents.is_empty() && catalog.join_methods().hash && !first_row =>
-                correlated_semi::split(left, right, conditions, probes, filters, catalog)?,
-        _ => None,
-    };
+    let split = policy.split;
     let series_key = match (&node, inputs.as_slice()) {
         (LogicalOperator::Scan { table, .. }, [(LogicalOperator::FunctionScan { argument, probes, .. },
             query::JoinKind::Inner, on, tests)])
@@ -834,7 +828,7 @@ fn join_tree<C: PlanCatalog>(
         if let Some(split) = &split {
             let Some((_, optimizer::ScalarProbe::Rows(probe))) = on_probes.pop() else { return Err(Unsupported.into()) };
             let keys = input(probe.input, &[], &[], &[], catalog, parameters)?;
-            let root = split.join(root, &slots[0], inner.source, &inner.slots, keys)?;
+            let root = correlated_semi::split(split,root, &slots[0], inner.source, &inner.slots, keys)?;
             slots.push(inner.slots);
             origins.push(inner.origin);
             return Ok((root, slots, origins));
@@ -862,10 +856,8 @@ fn join_tree<C: PlanCatalog>(
         }
         let mut pushed = false;
         if kind == query::JoinKind::Left && !lateral && subtree.is_none() {
-            if catalog.join_methods().hash {
-                (inner, pushed) = correlated_semi::restrict_right(inner, relation, &mut conditions,
-                    &mut on_probes, catalog, parameters)?;
-            }
+            (inner, pushed) = correlated_semi::restrict_right(inner, relation, &mut conditions,
+                &mut on_probes, catalog, parameters)?;
             if !pushed {
                 (inner, pushed) = anti::restrict_right(inner, relation, &mut conditions, &mut on_probes,
                     catalog, parameters)?;
@@ -2242,7 +2234,7 @@ fn build_source<'sql, C: PlanCatalog>(
         }
         LogicalOperator::SubqueryFilter { outer,inner,predicates,test,negated,strategy } => {
             use optimizer::physical_planner::subquery::{Probe,SubqueryStrategy};
-            let Probe {pairs:chosen_pairs,parallel,hash_expansion,merge_inner:merge,
+            let Probe {pairs:chosen_pairs,semi,parallel,hash_expansion,merge_inner:merge,
                        anti,right_anti,point_anti,merge_anti,merge_outer,unique_member,values,branch,unique_probe,filtered} = match *strategy.ok_or(super::InvalidPlan::MissingStrategy("subquery filter"))? {
                 SubqueryStrategy::Common(choice) => {
                     let mut parameters=Default::default();
@@ -2374,22 +2366,11 @@ fn build_source<'sql, C: PlanCatalog>(
                 plan.parameter_types.extend(parameters);
                 return Ok((plan,ColumnOrigins::Relations(origins)));
             }
-            if allow_semi && matches!(inner.source, Inner::Table(_)) && matches!(outer, Operator::Scan { .. }) {
-                if predicates.is_empty() && catalog.hash_aggregation_enabled() && !first_row {
-                    if let Some((keys, predicate)) = correlated_semi::Keys::repeated(&test, &slots[0]) {
-                        let filtered = Operator::Filter { input: Box::new(outer), predicates: physical_expr::ExpressionGroup::predicates(vec![predicate])};
-                        let root = keys.join(filtered, &slots[0], inner)?;
-                        let mut plan = builder::project_query(spec, bindings, root, limit)?;
-                        plan.parameter_types.extend(parameters);
-                        return Ok((plan, ColumnOrigins::Relations(origins)));
-                    }
-                }
-                if let Some(keys) = correlated_semi::Keys::filter(&test, &predicates) {
-                    let root = keys.join(outer, &slots[0], inner)?;
-                    let mut plan = builder::project_query(spec, bindings, root, limit)?;
-                    plan.parameter_types.extend(parameters);
-                    return Ok((plan, ColumnOrigins::Relations(origins)));
-                }
+            if let Some(path) = semi {
+                let root = correlated_semi::bind(path, outer, &slots[0], inner)?;
+                let mut plan = builder::project_query(spec, bindings, root, limit)?;
+                plan.parameter_types.extend(parameters);
+                return Ok((plan, ColumnOrigins::Relations(origins)));
             }
             if let Some(path) = right_anti {
                 let path = right_anti::bind(catalog, path, &outer, &inner, &slots[0])?;

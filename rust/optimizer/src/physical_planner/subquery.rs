@@ -17,6 +17,7 @@
 pub mod anti;
 mod branch;
 mod parallel;
+pub mod semi;
 pub use branch::BranchPlan;
 pub use parallel::ParallelSemi;
 pub(crate) mod values;
@@ -40,6 +41,7 @@ pub struct Probe {
     pub filtered: Option<bool>,
     pub values: Option<ValuesProbe>,
     pub pairs: Option<Box<UniquePairs>>,
+    pub semi: Option<semi::SemiJoin>,
     pub parallel: Option<ParallelSemi>,
     pub hash_expansion: bool,
     pub merge_inner: bool,
@@ -191,6 +193,19 @@ pub(crate) fn select<C: Statistics>(
         values,
         pairs,
         parallel,
+        semi: if positive
+            && methods.hash
+            && matches!(outer.as_ref(), Scan { lock: None, .. })
+            && matches!(inner.as_ref(), Scan { .. })
+        {
+            semi::select(
+                test,
+                predicates,
+                catalog.hash_aggregation_enabled() && !demand.startup,
+            )
+        } else {
+            None
+        },
         hash_expansion: simple && hash_expansion(catalog, outer, inner)?,
         merge_inner: prefer_merge(catalog, inner)?,
         anti,

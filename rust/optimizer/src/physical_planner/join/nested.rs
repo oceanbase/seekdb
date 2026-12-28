@@ -21,6 +21,7 @@ use query::{Expr, JoinKind, Predicate};
 
 #[derive(Clone, Copy, Default)]
 pub struct Probe {
+    pub split: Option<super::super::subquery::semi::Split>,
     pub unmatched: Option<u64>,
     pub repeated: bool,
     pub push_right: bool,
@@ -91,6 +92,16 @@ pub(crate) fn chain<C: Statistics>(
     let first_row = demand.startup;
     let methods = catalog.join_methods();
     let independent = !demand.correlated;
+    let split = if binary && independent && !first_row && methods.hash {
+        match (first, node) {
+            (Scan{table:a,lock:None,..}, Join{right,kind:JoinKind::Inner,conditions,on_probes,..}) => {
+                if let Scan{table:b,lock:None,..}=right.as_ref(){
+                    super::super::subquery::semi::split(a,b,conditions,on_probes,&filters,catalog)?
+                }else{None}
+            }
+            _=>None
+        }
+    }else{None};
     let repeated = !first_row && independent && !binary;
     let restricted_driver=base==0 && independent && !demand.grouped && !filters.is_empty()
         && filters.iter().all(|p|matches!(p,Predicate::NullTest{row_width:None,negated:true,operand:Expr::Column(query::ColumnRef::Column(v))}
@@ -329,6 +340,7 @@ pub(crate) fn chain<C: Statistics>(
             base,
             split: width,
             probe: Probe {
+                split,
                 unmatched: None,
                 push_right,
                 nested_key: demand.nested_key,
