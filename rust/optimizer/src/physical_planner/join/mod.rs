@@ -22,7 +22,7 @@ mod pair;
 pub mod placement;
 
 use super::Statistics;
-use crate::path::{Estimate, Paths};
+use crate::path::{Cost, Estimate, Inputs, Path, Paths, Properties, Request, ResultId};
 use crate::logical_plan::join::Spine;
 use crate::{JoinScope, LogicalOperator};
 use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate};
@@ -73,27 +73,61 @@ impl Graph {
         path.cost
     }
 
-    /// Keep one left-deep prefix per subset. Skip Cartesian steps and
-    /// retain the written order if the graph is disconnected or tied.
+    /// Each subset denotes one logical result in this join region. Keep
+    /// both the prefix and the base input by ID. A cheaper prefix found
+    /// later cannot change the meaning of an already costed parent.
     fn dynamic(&self) -> Option<Vec<usize>> {
+        enum Step { Scan(usize), Extend }
         let n = self.rows.len();
         let full = (1usize << n) - 1;
         let mut paths = Paths::new(full);
-        for mask in 0..full {
-            let Some(prefix) = paths.best(mask) else { continue };
+        let mut best = vec![None; full + 1];
+        for (i, &rows) in self.rows.iter().enumerate() {
+            let mask = 1 << i;
+            best[mask] = Some(paths.add(Path {
+                result: ResultId(mask), strategy: Step::Scan(i), inputs: Inputs::None,
+                properties: Properties::default(),
+                cost: Cost::Estimated { startup: 0., total: Estimate { cost: 0., rows } },
+            }));
+        }
+        for mask in 1..full {
+            let Some(prefix) = best[mask] else { continue };
+            let estimate = paths.get(prefix).cost.estimate()?;
             for i in 0..n {
                 let bit = 1 << i;
-                if mask & bit != 0
-                    || (mask != 0 && !self.edges[i].iter().any(|&(j, _)| mask & (1 << j) != 0))
-                {
+                if mask & bit != 0 || !self.edges[i].iter().any(|&(j, _)| mask & (1 << j) != 0) {
                     continue;
                 }
-                let next = self.extend(prefix, mask as u64, i);
-                paths.consider(mask, i, next);
+                let next = mask | bit;
+                let total = self.extend(estimate, mask as u64, i);
+                if !total.cost.is_finite() { continue; }
+                let request = Request::serial(ResultId(next));
+                let candidate = paths.add(Path {
+                    result: request.result, strategy: Step::Extend,
+                    inputs: Inputs::Pair(prefix, best[bit]?),
+                    properties: Properties::default(),
+                    cost: Cost::Estimated { startup: 0., total },
+                });
+                best[next] = paths.choose(&request, best[next].into_iter().chain([candidate]));
             }
         }
         let original: Vec<_> = (0..n).collect();
-        paths.extract_if_cheaper(full, self.cost(&original))
+        let mut current = best[full]?;
+        if paths.get(current).cost.estimate()?.cost >= self.cost(&original) { return None; }
+        let mut order = Vec::with_capacity(n);
+        loop {
+            let path = paths.get(current);
+            match path.strategy {
+                Step::Scan(relation) => { order.push(relation); break; }
+                Step::Extend => {
+                    let Step::Scan(relation) = paths.get(path.inputs.get(1)?).strategy else { return None };
+                    order.push(relation);
+                    current = path.inputs.get(0)?;
+                }
+            }
+        }
+        order.reverse();
+        Some(order)
     }
 
     fn genetic(&self) -> Option<Vec<usize>> {

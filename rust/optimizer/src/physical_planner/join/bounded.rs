@@ -13,7 +13,8 @@
 // limitations under the License.
 
 //! Choose a hash build or a single-pass or buffered loop on a small pair.
-use crate::path::{Estimate, Path};
+use super::super::search::{Alternatives, Step};
+use crate::path::{Cost, Estimate};
 use crate::physical_planner::cost;
 use crate::{access, LogicalOperator, Statistics};
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
@@ -72,7 +73,7 @@ fn choose<C: Statistics>(
     kind: JoinKind,
     on: &[Predicate],
     filters: &[Predicate],
-) -> Result<Option<JoinStrategy>, C::Error> {
+) -> Result<Option<Alternatives>, C::Error> {
     let LogicalOperator::Scan {
         table: a,
         lock: None,
@@ -119,10 +120,10 @@ fn choose<C: Statistics>(
             )
             && group_count(input, catalog)?.is_some_and(|n| n <= 1.)
         {
-            return Ok(Some(JoinStrategy::Loop {
+            return Ok(Some(Alternatives::rule(Step::Join(JoinStrategy::Loop {
                 reverse: true,
                 buffer: false,
-            }));
+            }))));
         }
         return Ok(None);
     }
@@ -157,25 +158,27 @@ fn choose<C: Statistics>(
                 .iter()
                 .all(|p| p.is_immutable() && super::placement::prefix_filter(p, 1))
         {
-            return Ok(Some(JoinStrategy::Loop {
+            return Ok(Some(Alternatives::rule(Step::Join(JoinStrategy::Loop {
                 reverse: false,
                 buffer: false,
-            }));
+            }))));
         }
         return Ok(None);
     }
     if kind == JoinKind::Inner && (l <= 1. || r <= 1.) {
-        return Ok(Some(JoinStrategy::Loop {
+        return Ok(Some(Alternatives::rule(Step::Join(JoinStrategy::Loop {
             reverse: r < l,
             buffer: false,
-        }));
+        }))));
     }
     if lhs.is_empty() {
         return Ok(
-            (kind == JoinKind::Inner && l > 1. && l >= r).then_some(JoinStrategy::Loop {
-                reverse: false,
-                buffer: true,
-            }),
+            (kind == JoinKind::Inner && l > 1. && l >= r).then_some(Alternatives::rule(
+                Step::Join(JoinStrategy::Loop {
+                    reverse: false,
+                    buffer: true,
+                }),
+            )),
         );
     }
     // A unique build avoids chains of duplicate matches. Prefer it
@@ -222,52 +225,55 @@ fn choose<C: Statistics>(
                     rhs.len(),
                 );
                 let rows = f64::from(l);
-                let nested = Path {
-                    strategy: JoinStrategy::Loop {
-                        reverse: false,
-                        buffer: true,
-                    },
-                    estimate: Estimate {
-                        rows,
-                        cost: nested_cost,
-                    },
-                };
-                let hash = Path {
-                    strategy: JoinStrategy::Hash { build_left },
-                    estimate: Estimate {
-                        rows,
-                        cost: hash_cost,
-                    },
-                };
-                // Within the standard 1% cost tolerance, prefer the lower
-                // startup cost of a loop without a hash build.
-                const STD_FUZZ_FACTOR: f64 = 1.01;
-                return Ok(Some(
-                    if nested.estimate.cost <= hash.estimate.cost * STD_FUZZ_FACTOR {
-                        nested.strategy
-                    } else {
-                        hash.strategy
-                    },
-                ));
+                // Prefer a buffered loop within the standard one percent
+                // tolerance. Both alternatives use these exact inputs.
+                return Ok(Some(Alternatives::Pair {
+                    first: (
+                        Step::Join(JoinStrategy::Loop {
+                            reverse: false,
+                            buffer: true,
+                        }),
+                        Cost::Estimated {
+                            startup: 0.,
+                            total: Estimate {
+                                rows,
+                                cost: nested_cost,
+                            },
+                        },
+                    ),
+                    second: (
+                        Step::Join(JoinStrategy::Hash { build_left }),
+                        Cost::Estimated {
+                            startup: 0.,
+                            total: Estimate {
+                                rows,
+                                cost: hash_cost,
+                            },
+                        },
+                    ),
+                    tolerance: 1.01,
+                }));
             }
         }
     }
-    Ok(Some(JoinStrategy::Hash { build_left }))
+    Ok(Some(Alternatives::rule(Step::Join(JoinStrategy::Hash {
+        build_left,
+    }))))
 }
 
 /// Only a complete query block supplies all its restrictions. Prefixes
 /// of a larger join do not inherit the enclosing block's filter.
 pub(crate) fn select<C: Statistics>(
     catalog: &C,
-    node: &mut LogicalOperator<'_>,
-) -> Result<(), C::Error> {
+    node: &LogicalOperator<'_>,
+) -> Result<Option<Alternatives>, C::Error> {
     use LogicalOperator::*;
     let input = match node {
         Project { input, .. } | Aggregate { input, .. } | Window { input, .. } => input,
-        _ => return Ok(()),
+        _ => return Ok(None),
     };
-    let (join, filters): (_, &[Predicate]) = match input.as_mut() {
-        Filter { input, predicates } => (input.as_mut(), predicates),
+    let (join, filters): (_, &[Predicate]) = match input.as_ref() {
+        Filter { input, predicates } => (input.as_ref(), predicates),
         input => (input, &[]),
     };
     let Join {
@@ -276,14 +282,13 @@ pub(crate) fn select<C: Statistics>(
         kind,
         conditions,
         on_probes,
-        strategy,
         ..
     } = join
     else {
-        return Ok(());
+        return Ok(None);
     };
     if !on_probes.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let combined;
     let (driver, filters) = match left.as_ref() {
@@ -296,6 +301,5 @@ pub(crate) fn select<C: Statistics>(
         }
         driver => (driver, filters),
     };
-    *strategy = choose(catalog, driver, right, *kind, conditions, filters)?;
-    Ok(())
+    choose(catalog, driver, right, *kind, conditions, filters)
 }

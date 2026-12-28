@@ -46,14 +46,27 @@ impl<'sql> LogicalOperator<'sql> {
         order: Traversal,
         visit: &mut impl FnMut(&mut Self) -> Result<(), E>,
     ) -> Result<(), E> {
-        use LogicalOperator::*;
         if order == Traversal::TopDown {
             visit(self)?;
         }
+        self.visit_inputs(&mut |input| input.walk(order, visit))?;
+        if order == Traversal::BottomUp {
+            visit(self)?;
+        }
+        Ok(())
+    }
+
+    /// Visit direct relational inputs in binding order, including probe
+    /// roots. Search and extraction must consume exactly the same edges.
+    pub(crate) fn visit_inputs<E>(
+        &mut self,
+        visit: &mut impl FnMut(&mut Self) -> Result<(), E>,
+    ) -> Result<(), E> {
+        use LogicalOperator::*;
         match self {
             Scope(_) | Scan { .. } | OneRow | Sample { .. } | Values { .. } => {}
-            Recursive { anchor, .. } => anchor.input.walk(order, visit)?,
-            FunctionScan { probes, .. } => walk_probes(probes, order, visit)?,
+            Recursive { anchor, .. } => visit(&mut anchor.input)?,
+            FunctionScan { probes, .. } => walk_probes(probes, visit)?,
             Page { input, .. }
             | Inline { input, .. }
             | ScalarSubquery { input }
@@ -63,37 +76,34 @@ impl<'sql> LogicalOperator<'sql> {
             | Window { input, .. }
             | Distinct { input, .. }
             | Order { input, .. }
-            | Limit { input, .. } => input.walk(order, visit)?,
+            | Limit { input, .. } => visit(input)?,
             Join {
                 left,
                 right,
                 on_probes,
                 ..
             } => {
-                left.walk(order, visit)?;
-                right.walk(order, visit)?;
-                walk_probes(on_probes, order, visit)?;
+                visit(left)?;
+                visit(right)?;
+                walk_probes(on_probes, visit)?;
             }
             SubqueryFilter {
                 outer: left,
                 inner: right,
                 ..
             } => {
-                left.walk(order, visit)?;
-                right.walk(order, visit)?;
+                visit(left)?;
+                visit(right)?;
             }
             Set { branches, .. } => {
                 for (branch, _) in branches {
-                    branch.walk(order, visit)?;
+                    visit(branch)?;
                 }
             }
             ScalarApply { outer, probes } => {
-                outer.walk(order, visit)?;
-                walk_probes(probes, order, visit)?;
+                visit(outer)?;
+                walk_probes(probes, visit)?;
             }
-        }
-        if order == Traversal::BottomUp {
-            visit(self)?;
         }
         Ok(())
     }
@@ -101,17 +111,16 @@ impl<'sql> LogicalOperator<'sql> {
 
 fn walk_probes<'sql, E>(
     probes: &mut [(usize, ScalarProbe<'sql>)],
-    order: Traversal,
     visit: &mut impl FnMut(&mut LogicalOperator<'sql>) -> Result<(), E>,
 ) -> Result<(), E> {
     for (_, probe) in probes {
         match probe {
             ScalarProbe::Rows(rows) => {
-                rows.input.walk(order, visit)?;
-                walk_probes(&mut rows.children, order, visit)?;
+                visit(&mut rows.input)?;
+                walk_probes(&mut rows.children, visit)?;
             }
             ScalarProbe::RowTest { input, .. } | ScalarProbe::Query { input, .. } => {
-                input.walk(order, visit)?;
+                visit(input)?;
             }
         }
     }

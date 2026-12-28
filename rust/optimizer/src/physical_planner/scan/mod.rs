@@ -19,6 +19,7 @@ mod covering;
 pub mod prepared;
 pub use covering::{covering_point, CoveringPoint};
 
+use super::search::{Alternatives, Step};
 use crate::{LogicalOperator, Statistics};
 use values::PrimaryKeySelection;
 
@@ -41,30 +42,29 @@ pub struct BaseScan {
 /// complex scans require a catalog-specific descriptor for each index.
 pub(crate) fn select<C: Statistics>(
     catalog: &C,
-    root: &mut LogicalOperator<'_>,
+    root: &LogicalOperator<'_>,
     sample: bool,
-) -> Result<Option<f64>, C::Error> {
+) -> Result<Option<Alternatives>, C::Error> {
     if sample && catalog.sample_parameters() {
         if let Some(cost) = prepared::select(catalog, root)? {
             return Ok(Some(cost));
         }
     }
-    base(catalog, root);
-    Ok(None)
+    Ok(base(catalog, root).map(|strategy| Alternatives::rule(Step::Scan(strategy))))
 }
 
-fn base<C: Statistics>(catalog: &C, root: &mut LogicalOperator<'_>) {
+fn base<C: Statistics>(catalog: &C, root: &LogicalOperator<'_>) -> Option<ScanStrategy> {
     use LogicalOperator::*;
     let Project { input, columns, .. } = root else {
-        return;
+        return None;
     };
     if !columns
         .iter()
         .all(|item| matches!(item.expression, query::Expr::Column(_)))
     {
-        return;
+        return None;
     }
-    let (source, filters): (_, &[query::Predicate]) = match input.as_mut() {
+    let (source, filters): (_, &[query::Predicate]) = match input.as_ref() {
         Filter { input, predicates }
             if predicates.len() == 1
                 && matches!(
@@ -72,30 +72,27 @@ fn base<C: Statistics>(catalog: &C, root: &mut LogicalOperator<'_>) {
                     query::Predicate::Compare { .. } | query::Predicate::Between { .. }
                 ) =>
         {
-            (input.as_mut(), predicates)
+            (input.as_ref(), predicates)
         }
         source => (source, &[]),
     };
     let Scan {
-        table,
-        lock: None,
-        strategy,
-        ..
+        table, lock: None, ..
     } = source
     else {
-        return;
+        return None;
     };
     if table.sampling.is_some() || table.index_hints.is_some() || table.snapshot.is_some() {
-        return;
+        return None;
     }
     let Some(path) = catalog.base_scan(table) else {
-        return;
+        return None;
     };
-    *strategy = Some(ScanStrategy::Primary(
+    Some(ScanStrategy::Primary(
         if path.allow_lookup && !filters.is_empty() {
             access::primary_access(&access::search_keys(filters), path.key)
         } else {
             PrimaryKeySelection::Full
         },
-    ));
+    ))
 }

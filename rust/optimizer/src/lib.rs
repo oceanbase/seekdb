@@ -61,10 +61,9 @@ fn select<C: Statistics>(
 ) -> Result<(), C::Error> {
     plan.root.walk(logical_optimizer::Traversal::BottomUp, &mut |node| {
         physical_planner::set::select(catalog, node)?;
-        physical_planner::join::reorder(catalog, node)?;
-        physical_planner::join::select(catalog, node)
+        physical_planner::join::reorder(catalog, node)
     })?;
     let sample = matches!(purpose, Purpose::Read { parameters: Some(_) });
-    plan.scan_cost = physical_planner::scan::select(catalog, &mut plan.root, sample)?.or(plan.scan_cost);
+    plan.scan_cost = physical_planner::search::select(catalog, &mut plan.root, sample)?.or(plan.scan_cost);
     Ok(())
 }

@@ -14,8 +14,9 @@
 
 //! Estimate a parameterized equality scan on the authorized statement
 //! snapshot. Compare the bounded probe with a full scan before binding.
+use super::super::search::{Alternatives, Step};
 use super::ScanStrategy;
-use crate::path::{self, Path};
+use crate::path::{self, Cost};
 use crate::{LogicalOperator, Statistics};
 use query::{BoundParameter, ColumnRef, Comparison, Expr, Predicate};
 use std::collections::BTreeSet;
@@ -73,7 +74,7 @@ pub struct Estimate {
 }
 
 impl Estimate {
-    fn choose(self) -> Path<ScanStrategy> {
+    fn alternatives(self) -> Alternatives {
         // Once the bounded sample stops early, the true selectivity is
         // unknown. In that case we keep the full scan as the only path.
         let rows = self
@@ -81,33 +82,40 @@ impl Estimate {
             .as_ref()
             .filter(|(_, hits, _)| *hits < PROBE_LIMIT)
             .map_or(self.rows, |(_, hits, _)| *hits as f64);
-        let sequential = Path {
-            strategy: ScanStrategy::Primary(values::PrimaryKeySelection::Full),
-            estimate: path::Estimate {
-                rows,
-                cost: sequential_cost(self.rows),
+        let sequential = (
+            Step::Scan(ScanStrategy::Primary(values::PrimaryKeySelection::Full)),
+            Cost::Estimated {
+                startup: 0.,
+                total: path::Estimate {
+                    rows,
+                    cost: sequential_cost(self.rows),
+                },
             },
+        );
+        let Some((index, _, value)) = self.probe.filter(|(_, hits, _)| *hits < PROBE_LIMIT) else {
+            return Alternatives::One(sequential);
         };
-        let Some((index, hits, value)) = self.probe else {
-            return sequential;
-        };
-        if hits >= PROBE_LIMIT {
-            return sequential;
+        Alternatives::Pair {
+            first: sequential,
+            second: (
+                Step::Scan(ScanStrategy::IndexOnly { index, value }),
+                Cost::Estimated {
+                    startup: 4.,
+                    total: path::Estimate {
+                        rows,
+                        cost: 4.0 + rows * 0.025,
+                    },
+                },
+            ),
+            tolerance: 1.,
         }
-        sequential.cheaper(Path {
-            strategy: ScanStrategy::IndexOnly { index, value },
-            estimate: path::Estimate {
-                rows,
-                cost: 4.0 + rows * 0.025,
-            },
-        })
     }
 }
 
 pub(super) fn select<C: Statistics>(
     catalog: &C,
-    root: &mut LogicalOperator<'_>,
-) -> Result<Option<f64>, C::Error> {
+    root: &LogicalOperator<'_>,
+) -> Result<Option<Alternatives>, C::Error> {
     use LogicalOperator::*;
     let (input, columns) = match root {
         Project { input, columns, .. } => (input, columns),
@@ -121,18 +129,15 @@ pub(super) fn select<C: Statistics>(
         } if keys.is_empty() && sets.is_empty() && having.is_empty() => (input, columns),
         _ => return Ok(None),
     };
-    let Filter { input, predicates } = input.as_mut() else {
+    let Filter { input, predicates } = input.as_ref() else {
         return Ok(None);
     };
     let Some(key) = Equality::capture(predicates) else {
         return Ok(None);
     };
     let Scan {
-        table,
-        lock: None,
-        strategy,
-        ..
-    } = input.as_mut()
+        table, lock: None, ..
+    } = input.as_ref()
     else {
         return Ok(None);
     };
@@ -153,7 +158,5 @@ pub(super) fn select<C: Statistics>(
     let Some(estimate) = catalog.equality_sample(table, &key, &columns_read)? else {
         return Ok(None);
     };
-    let best = estimate.choose();
-    *strategy = Some(best.strategy);
-    Ok(Some(best.estimate.cost))
+    Ok(Some(estimate.alternatives()))
 }

@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Candidates are local to one search. A leaf or a pair with fixed inputs
-//! compares paths directly. Left-deep join search also stores the exact
-//! prefix of each candidate in an arena until extraction.
+//! Append-only alternatives for a single search. Result identities are
+//! local to the search. A parent records concrete inputs, never a mutable
+//! pointer to the current winner of an equivalence class.
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Estimate {
@@ -22,87 +22,182 @@ pub(crate) struct Estimate {
     pub rows: f64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ResultId(pub usize);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PathId(usize);
+
+/// Orders are interned by the search that owns their complete logical keys.
+/// A parameter is a column of a binding in the enclosing lexical scope.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct Properties {
+    pub order: Option<ResultId>,
+    pub parallel: bool,
+    pub rewindable: bool,
+    pub outer: Vec<OuterColumn>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OuterColumn {
+    pub levels: usize,
+    pub relation: query::RelationIndex,
+    pub column: query::ColumnIdentity,
+}
+
+pub(crate) struct Request<'a> {
+    pub result: ResultId,
+    pub order: Option<ResultId>,
+    pub allow_parallel: bool,
+    pub rewindable: bool,
+    pub available: &'a [OuterColumn],
+    pub row_goal: Option<u64>,
+    pub tolerance: f64,
+}
+
+impl Request<'_> {
+    pub fn serial(result: ResultId) -> Self {
+        Self {
+            result,
+            order: None,
+            allow_parallel: false,
+            rewindable: false,
+            available: &[],
+            row_goal: None,
+            tolerance: 1.,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) enum Inputs {
+    #[default]
+    None,
+    One(PathId),
+    Pair(PathId, PathId),
+    Many(Vec<PathId>),
+}
+
+impl Inputs {
+    pub fn push(&mut self, id: PathId) {
+        *self = match std::mem::take(self) {
+            Self::None => Self::One(id),
+            Self::One(first) => Self::Pair(first, id),
+            Self::Pair(first, second) => Self::Many(vec![first, second, id]),
+            Self::Many(mut ids) => {
+                ids.push(id);
+                Self::Many(ids)
+            }
+        };
+    }
+
+    pub fn get(&self, index: usize) -> Option<PathId> {
+        match (self, index) {
+            (Self::One(id) | Self::Pair(id, _), 0) | (Self::Pair(_, id), 1) => Some(*id),
+            (Self::Many(ids), _) => ids.get(index).copied(),
+            _ => None,
+        }
+    }
+}
+
+/// Rule-only decisions have no cardinality or cost. Never let an unknown
+/// cost compete as a free alternative with a measured one.
 #[derive(Clone, Copy)]
-struct PathId(usize);
+pub(crate) enum Cost {
+    Rule,
+    Estimated { startup: f64, total: Estimate },
+}
+
+impl Cost {
+    pub fn estimate(self) -> Option<Estimate> {
+        match self {
+            Self::Estimated { total, .. } => Some(total),
+            Self::Rule => None,
+        }
+    }
+
+    fn score(self, goal: Option<u64>) -> Option<f64> {
+        let Self::Estimated { startup, total } = self else {
+            return None;
+        };
+        let fraction = match goal {
+            Some(n) if total.rows > n as f64 => n as f64 / total.rows,
+            _ => 1.,
+        };
+        Some(startup + (total.cost - startup) * fraction)
+    }
+}
 
 pub(crate) struct Path<S> {
+    pub result: ResultId,
+    pub inputs: Inputs,
     pub strategy: S,
-    pub estimate: Estimate,
+    pub properties: Properties,
+    pub cost: Cost,
 }
 
 impl<S> Path<S> {
-    /// A tie retains the existing alternative and hence the written order.
-    pub fn cheaper(self, candidate: Self) -> Self {
-        if candidate.estimate.improves(self.estimate.cost) {
-            candidate
-        } else {
-            self
-        }
+    pub fn satisfies(&self, request: &Request<'_>) -> bool {
+        let delivered = &self.properties;
+        self.result == request.result
+            && (request.order.is_none() || request.order == delivered.order)
+            && (request.allow_parallel || !delivered.parallel)
+            && (!request.rewindable || delivered.rewindable)
+            && delivered
+                .outer
+                .iter()
+                .all(|column| request.available.contains(column))
     }
 }
 
-impl Estimate {
-    fn improves(&self, cost: f64) -> bool {
-        self.cost.is_finite() && self.cost < cost
-    }
+pub(crate) struct Paths<S> {
+    entries: Vec<Path<S>>,
 }
 
-struct JoinStep {
-    prefix: Option<PathId>,
-    relation: usize,
-}
-
-pub(crate) struct Paths {
-    entries: Vec<Path<JoinStep>>,
-    best: Vec<Option<PathId>>,
-}
-
-impl Paths {
-    pub fn new(full: usize) -> Self {
+impl<S> Paths<S> {
+    pub fn new(capacity: usize) -> Self {
         Self {
-            entries: Vec::with_capacity(full),
-            best: vec![None; full + 1],
+            entries: Vec::with_capacity(capacity),
         }
     }
 
-    pub fn best(&self, subset: usize) -> Option<Estimate> {
-        if subset == 0 {
-            return Some(Estimate::default());
-        }
-        Some(self.entries[self.best[subset]?.0].estimate)
+    pub fn add(&mut self, path: Path<S>) -> PathId {
+        let id = PathId(self.entries.len());
+        self.entries.push(path);
+        id
     }
 
-    /// Only alternatives producing the same subset in the same scope
-    /// compete here. A parent keeps its exact input even when that subset
-    /// later acquires a cheaper alternative.
-    pub fn consider(&mut self, subset: usize, relation: usize, estimate: Estimate) {
-        let next = subset | (1 << relation);
-        let current = self.best(next).map_or(f64::INFINITY, |old| old.cost);
-        if !estimate.improves(current) {
-            return;
-        }
-        let prefix = self.best[subset];
-        debug_assert!(subset == 0 || prefix.is_some());
-        self.best[next] = Some(PathId(self.entries.len()));
-        self.entries.push(Path {
-            strategy: JoinStep { prefix, relation },
-            estimate,
-        });
+    pub fn get(&self, id: PathId) -> &Path<S> {
+        &self.entries[id.0]
     }
 
-    pub fn extract_if_cheaper(self, full: usize, original: f64) -> Option<Vec<usize>> {
-        let mut current = self.best[full]?;
-        if !self.entries[current.0].estimate.improves(original) {
-            return None;
-        }
-        let mut order = Vec::with_capacity(full.count_ones() as usize);
-        loop {
-            let path = &self.entries[current.0].strategy;
-            order.push(path.relation);
-            let Some(prefix) = path.prefix else { break };
-            current = prefix;
-        }
-        order.reverse();
-        Some(order)
+    /// Keep the first feasible path on a tie. Callers supply the old
+    /// winner first when incrementally extending a frontier.
+    pub fn choose(
+        &self,
+        request: &Request<'_>,
+        candidates: impl IntoIterator<Item = PathId>,
+    ) -> Option<PathId> {
+        candidates
+            .into_iter()
+            .filter(|id| self.get(*id).satisfies(request))
+            .reduce(|old, new| {
+                let score = |id| self.get(id).cost.score(request.row_goal);
+                match (score(old), score(new)) {
+                    (Some(previous), Some(next))
+                        if next.is_finite() && next * request.tolerance < previous =>
+                    {
+                        new
+                    }
+                    _ => old,
+                }
+            })
+    }
+
+    pub fn take_strategy(&mut self, id: PathId) -> S
+    where
+        S: Default,
+    {
+        std::mem::take(&mut self.entries[id.0].strategy)
     }
 }
