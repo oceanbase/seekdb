@@ -19,6 +19,7 @@ use query::{
     ColumnRef, Comparison, ComparisonOperator, ComparisonType, Expr, Function, LogicalOperator,
     Predicate, Query, RangeTableEntry, Source,
 };
+use sql_types::{Oid, postgres::routines::CastMethod};
 
 pub(super) fn simplify<C: Catalog>(catalog: C, block: &mut Query<'_>) -> Result<(), C::Error> {
     let mut known = std::collections::BTreeMap::new();
@@ -46,25 +47,211 @@ pub(super) fn simplify<C: Catalog>(catalog: C, block: &mut Query<'_>) -> Result<
         };
         Ok(columns.contains(&id.0))
     };
-    for filter in &mut block.filter {
-        reduce(filter, &mut required)?;
-    }
+    simplify_conditions(&mut block.filter, &mut required)?;
     block
         .filter
         .retain(|filter| !matches!(filter, Predicate::Truth(Expr::Boolean(true))));
     for (_, input) in &mut block.sources.nodes {
         if let Source::Join { conditions, .. } = input {
-            for condition in conditions {
-                reduce(condition, &mut required)?;
-            }
+            simplify_conditions(conditions, &mut required)?;
         }
     }
     Ok(())
 }
 
+fn simplify_conditions<E>(
+    conditions: &mut [Predicate],
+    required: &mut impl FnMut(&Expr) -> Result<bool, E>,
+) -> Result<(), E> {
+    // Binding splits top-level ANDs. A new constant false can suppress
+    // evaluation of every other conjunct through the startup filter.
+    for test in &mut *conditions {
+        test.try_for_each_child_mut(|value| simplify_coalesce(value, required))?;
+    }
+    let can_reject = conditions.len() <= 1 || conditions.iter().all(safe_predicate);
+    for test in conditions {
+        reduce(test, required, can_reject)?;
+    }
+    Ok(())
+}
+
+fn constant_null(value: &Expr) -> bool {
+    matches!(value, Expr::Null)
+        || matches!(value, Expr::Call {
+            function: Function::Cast, sql: None, operands, return_type, ..
+        } if matches!(operands.as_ref(), [Expr::Null]) && !return_type.is_domain())
+}
+
+// Binding has already chosen a common type and inserted any conversions.
+// Keep the original operand order, including every potentially evaluated call.
+fn simplify_coalesce<E>(
+    value: &mut Expr,
+    required: &mut impl FnMut(&Expr) -> Result<bool, E>,
+) -> Result<(), E> {
+    let Expr::Coalesce {
+        operands,
+        return_type,
+        ..
+    } = value
+    else {
+        return value.try_for_each_child_mut(|child| simplify_coalesce(child, required));
+    };
+    // The subquery slots belong to the whole block. A local rewrite
+    // cannot discard the only reference to a slot, even in a dead arm.
+    let last_probe = operands.iter().rposition(crate::logical_plan::contains_probe);
+    let mut retained = 0;
+    for index in 0..operands.len() {
+        let item = &mut operands[index];
+        simplify_coalesce(item, required)?;
+        if constant_null(item) {
+            continue;
+        }
+        let last = non_null(item, required)?;
+        operands.swap(retained, index);
+        retained += 1;
+        if last && last_probe.is_none_or(|probe| probe <= index) {
+            break;
+        }
+    }
+    // In an all-NULL list keep one typed NULL, never an empty COALESCE.
+    if retained <= 1 && operands.first().and_then(Expr::try_return_type) == Some(return_type) {
+        *value = std::mem::replace(&mut operands[0], Expr::Null);
+    } else if retained > 0 && retained < operands.len() {
+        let mut items = std::mem::take(operands).into_vec();
+        items.truncate(retained);
+        *operands = items.into();
+    }
+    Ok(())
+}
+
+fn simple_scalar(value: &Expr) -> bool {
+    matches!(
+        value.try_return_type().and_then(|t| t.builtin()),
+        Some(Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::BOOL)
+    )
+}
+
+fn safe_predicate(predicate: &Predicate) -> bool {
+    let safe = match predicate {
+        Predicate::NullTest {
+            row_width: None, ..
+        } => true,
+        Predicate::Compare {
+            operator,
+            comparison_type: ComparisonType::Value,
+            left,
+            right,
+        } => {
+            operator.is_immutable()
+                && crate::access::key_comparison(*operator).is_some()
+                && simple_scalar(left)
+                && simple_scalar(right)
+        }
+        Predicate::Not(_) | Predicate::Truth(_) | Predicate::Logical { .. } => true,
+        _ => false,
+    };
+    safe && !predicate.any_child(|child| !safe_to_skip(child))
+}
+
+// Immutability alone does not exclude errors (division, conversions or
+// mismatched dimensions of a multidimensional ARRAY, for example).
+fn safe_to_skip(value: &Expr) -> bool {
+    let safe = match value {
+        Expr::Column(ColumnRef::Column(column)) => {
+            !column.generated && column.catalog_id().is_some()
+        }
+        Expr::Boolean(_) | Expr::SignedInteger { .. } | Expr::Coalesce { .. } => true,
+        Expr::Case(case) => case.operand.is_none() && case.comparisons.is_empty(),
+        Expr::Predicate(predicate) => return safe_predicate(predicate),
+        Expr::Call {
+            function: Function::ArrayConstructor,
+            sql: None,
+            operands,
+            ..
+        } => operands.iter().all(|item| {
+            item.try_return_type()
+                .and_then(|t| t.builtin())
+                .is_some_and(|oid| !oid.is_true_array())
+        }),
+        Expr::Call {
+            function: Function::MinMax { .. },
+            sql: None,
+            ..
+        } => simple_scalar(value),
+        Expr::Call {
+            function: Function::CatalogCast { cast, .. },
+            sql: None,
+            ..
+        } => {
+            cast.method == CastMethod::Binary && cast.source == Oid::INT4 && cast.target == Oid::OID
+        }
+        _ => constant_null(value),
+    };
+    safe && !value.any_child(|child| !safe_to_skip(child))
+}
+
+// A proof permits dropping the entire evaluation. Check every reachable
+// argument even when one of them alone guarantees the result is non-null.
+fn non_null<E>(
+    value: &Expr,
+    required: &mut impl FnMut(&Expr) -> Result<bool, E>,
+) -> Result<bool, E> {
+    Ok(safe_to_skip(value) && proves_non_null(value, required)?)
+}
+
+fn proves_non_null<E>(
+    value: &Expr,
+    required: &mut impl FnMut(&Expr) -> Result<bool, E>,
+) -> Result<bool, E> {
+    match value {
+        Expr::Column(_) => required(value),
+        Expr::Boolean(_) | Expr::SignedInteger { .. } => Ok(true),
+        Expr::Coalesce { operands, .. }
+        | Expr::Call {
+            function: Function::MinMax { .. },
+            operands,
+            ..
+        } => {
+            for operand in operands {
+                if proves_non_null(operand, required)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        Expr::Call {
+            function: Function::ArrayConstructor,
+            ..
+        } => Ok(true),
+        Expr::Call {
+            function: Function::CatalogCast { .. },
+            operands,
+            ..
+        } => proves_non_null(&operands[0], required),
+        Expr::Case(case) => {
+            for [_, result] in &case.arms {
+                if !proves_non_null(result, required)? {
+                    return Ok(false);
+                }
+            }
+            proves_non_null(&case.otherwise, required)
+        }
+        Expr::Predicate(predicate) => Ok(matches!(
+            &**predicate,
+            Predicate::NullTest { .. }
+                | Predicate::Compare {
+                    operator: ComparisonOperator::Native(Comparison::NullSafeEq) | ComparisonOperator::BooleanTest,
+                    ..
+                }
+        )),
+        _ => Ok(false),
+    }
+}
+
 fn reduce<E>(
     test: &mut Predicate,
     required: &mut impl FnMut(&Expr) -> Result<bool, E>,
+    can_reject: bool,
 ) -> Result<(), E> {
     match test {
         Predicate::Logical { operator, operands } if *operator != LogicalOperator::Xor => {
@@ -72,7 +259,7 @@ fn reduce<E>(
             let mut changed = false;
             for value in &mut *operands {
                 if let Expr::Predicate(inner) = value {
-                    reduce(inner, required)?;
+                    reduce(inner, required, can_reject)?;
                     if let Predicate::Truth(Expr::Boolean(result)) = inner.as_ref() {
                         *value = Expr::Boolean(*result);
                         changed = true;
@@ -91,7 +278,7 @@ fn reduce<E>(
                     other => Predicate::Truth(other),
                 };
             } else if operands.contains(&Expr::Boolean(!identity))
-                && operands.iter().all(Expr::is_immutable)
+                && operands.iter().all(safe_to_skip)
             {
                 *test = Predicate::Truth(Expr::Boolean(!identity));
             }
@@ -100,7 +287,7 @@ fn reduce<E>(
             operand,
             row_width: None,
             negated,
-        } if required(operand)? => {
+        } if (*negated || can_reject) && non_null(operand, required)? => {
             *test = Predicate::Truth(Expr::Boolean(*negated));
         }
         _ => {
@@ -109,7 +296,7 @@ fn reduce<E>(
                 _ => (&*test, false),
             };
             let Predicate::Compare {
-                operator: ComparisonOperator::Native(Comparison::NullSafeEq),
+                operator: ComparisonOperator::Native(Comparison::NullSafeEq) | ComparisonOperator::BooleanTest,
                 comparison_type: ComparisonType::Value,
                 left,
                 right,

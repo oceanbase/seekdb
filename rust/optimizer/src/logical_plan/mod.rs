@@ -451,7 +451,7 @@ pub fn key_output(columns: &[query::TargetEntry<'_>], expression: &Expr) -> Opti
     }
 }
 
-fn contains_probe(value: &Expr) -> bool {
+pub(crate) fn contains_probe(value: &Expr) -> bool {
     matches!(value, Expr::Subquery { .. }) || value.any_child(contains_probe)
 }
 

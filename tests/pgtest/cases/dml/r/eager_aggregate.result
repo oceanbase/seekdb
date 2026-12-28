@@ -92,7 +92,7 @@ Sort
         Group Key: p.a
         ->  Hash Join
               Hash Cond: (p.b = f.b)
-              Join Filter: (random() > float8('0.5'::numeric))
+              Join Filter: (random() > '0.5'::double precision)
               ->  Seq Scan on probes p
               ->  Hash
                     ->  Seq Scan on facts f

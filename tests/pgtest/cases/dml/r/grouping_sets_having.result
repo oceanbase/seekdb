@@ -56,7 +56,7 @@ GroupAggregate
   Group Key: a, b
   Sort Key: a
   Group Key: a
-  Filter: ((a > 1) AND (random() > float8('0.5'::numeric)))
+  Filter: ((a > 1) AND (random() > '0.5'::double precision))
   ->  Seq Scan on groups_input
 a	b	count
 2	2	1
