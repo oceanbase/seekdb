@@ -762,10 +762,12 @@ fn binary_scan_keys_survive_batch_refills_and_alternating_consumers() {
     let db = open(dir.path(), true);
     let id = create(&db);
     let keys: Vec<_> = (0u32..768).map(|i| {
-        let mut key = i.to_be_bytes().to_vec();
-        key.extend_from_slice(&[0, 255, 0]);
-        key.resize(7 + (i % 37) as usize, i as u8);
-        if i % 101 == 0 { key.extend_from_slice(&[0; 1024]); }
+        // Keys share a prefix across children. Adjacent pairs differ only by a trailing zero.
+        let mut key = b"tenant\0shared\xff".to_vec();
+        key.extend_from_slice(&(i / 2).to_be_bytes());
+        key.resize(key.len() + (i / 2 % 37) as usize, (i / 2) as u8);
+        if i / 2 % 101 == 0 { key.extend_from_slice(&[0; 1024]); }
+        if i % 2 == 1 { key.push(0); }
         key
     }).collect();
     for start in [0, 1] {
@@ -777,6 +779,15 @@ fn binary_scan_keys_survive_batch_refills_and_alternating_consumers() {
         flush(&db, id);
     }
     let reader = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    for pair in keys.chunks_exact(2) {
+        let mut missing = pair[1].clone();
+        missing.push(0);
+        let rows = reader.get_many(&[&pair[1], &missing, &pair[0], &pair[1]]).unwrap();
+        assert_eq!(&*rows[0].as_ref().unwrap().value, pair[1]);
+        assert!(rows[1].is_none());
+        assert_eq!(&*rows[2].as_ref().unwrap().value, pair[0]);
+        assert_eq!(rows[3].as_ref().unwrap().value, rows[0].as_ref().unwrap().value);
+    }
     for reverse in [false, true] {
         let mut scan = reader.scan(ScanRange {
             lower: Bound::Excluded(&keys[7]),
