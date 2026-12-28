@@ -18,10 +18,10 @@ use super::*;
 use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
 
 pub(in super::super::super) fn candidate(
-    node: &LogicalPlan<'_>,
+    node: &LogicalOperator<'_>,
     spec: &ProjectionSpec<'_>,
 ) -> bool {
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Right,

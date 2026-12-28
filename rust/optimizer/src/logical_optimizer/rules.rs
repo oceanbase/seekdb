@@ -94,11 +94,11 @@ impl PredicateRule for FoldIntegerKeys {
 pub struct PruneRanges;
 
 impl PlanRule for PruneRanges {
-    fn rewrite(&self, node: &mut crate::LogicalPlan<'_>) -> Result<(), crate::Unsupported> {
-        let crate::LogicalPlan::Filter { predicates, input } = node else {
+    fn rewrite(&self, node: &mut crate::LogicalOperator<'_>) -> Result<(), crate::Unsupported> {
+        let crate::LogicalOperator::Filter { predicates, input } = node else {
             return Ok(());
         };
-        if matches!(input.as_ref(), crate::LogicalPlan::Scan { .. }) {
+        if matches!(input.as_ref(), crate::LogicalOperator::Scan { .. }) {
             // The access path may need all original terms for index rechecks.
             return Ok(());
         }

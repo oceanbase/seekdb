@@ -51,7 +51,7 @@ pub(super) fn local(expr: &Expr, input: &Input, side: usize) -> Option<(Expr, us
 impl Continuation {
     pub(super) fn choose(
         pair: &Request,
-        right: &LogicalPlan<'_>,
+        right: &LogicalOperator<'_>,
         a: &Expr,
         b: &Expr,
     ) -> Option<Self> {

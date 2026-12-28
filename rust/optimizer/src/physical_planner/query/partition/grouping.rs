@@ -17,7 +17,7 @@
 mod workers;
 use super::*;
 use physical_plan::{Projection, SortKey};
-use crate::LogicalPlan;
+use crate::LogicalOperator;
 use query::{Expr, Predicate};
 use physical_expr::PhysicalExpr;
 use std::sync::Arc;
@@ -33,7 +33,7 @@ pub(in super::super) struct Request {
 
 impl Request {
     pub(in super::super) fn capture<C: PlanCatalog>(
-        node: &LogicalPlan<'_>,
+        node: &LogicalOperator<'_>,
         catalog: &C,
     ) -> Result<Option<Self>, C::Error> {
         let Some((mut request, table)) = Self::read(node) else {
@@ -52,19 +52,19 @@ impl Request {
         Ok(Some(request))
     }
 
-    fn read<'a, 's>(mut node: &'a LogicalPlan<'s>) -> Option<(Self, &'a query::RelationRef<'s>)> {
+    fn read<'a, 's>(mut node: &'a LogicalOperator<'s>) -> Option<(Self, &'a query::RelationRef<'s>)> {
         let mut ordered = false;
         loop {
             match node {
-                LogicalPlan::Order { input, .. } => {
+                LogicalOperator::Order { input, .. } => {
                     ordered = true;
                     node = input
                 }
-                LogicalPlan::Limit { input, .. } => node = input,
+                LogicalOperator::Limit { input, .. } => node = input,
                 _ => break,
             }
         }
-        let LogicalPlan::Aggregate {
+        let LogicalOperator::Aggregate {
             keys,
             columns,
             having,
@@ -90,10 +90,10 @@ impl Request {
             })
             .collect::<Option<Vec<_>>>()?;
         let (source, conditions) = match input.as_ref() {
-            LogicalPlan::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
+            LogicalOperator::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
             n => (n, &[][..]),
         };
-        let LogicalPlan::Scan {
+        let LogicalOperator::Scan {
             table, lock: None, ..
         } = source
         else {

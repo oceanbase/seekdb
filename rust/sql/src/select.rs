@@ -15,6 +15,7 @@
 mod query_catalog;
 use query_catalog::QueryCatalog;
 use optimizer::physical_planner::join;
+use optimizer::Statistics;
 mod presence;
 use catalog_types::Table;
 use executor::{ExecContext, StatementReader};
@@ -918,6 +919,7 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
         (table.columns.id, (&table.virtuals, presence))
     }));
     let records = record_references(&bound);
+    rewrite::normalize(&mut bound);
     let query_optimizer::Prepared { retained, discarded } = query_optimizer::prepare(
         QueryCatalog(resolver), &mut bound, collapse.from, collapse.join, has_write_target,
     )?;
@@ -949,7 +951,9 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
         // normally for EXPLAIN, without opening a scan at execution.
         for &i in indices.iter().rev() {
             let definition = query.common_tables.remove(i);
-            let optimized = optimizer::optimize(definition.query, &mut storage, parallel, &OPTIMIZER)?;
+            let plan = optimizer::logical_plan::build(definition.query)?;
+            let plan = optimizer::optimize(plan, &storage, &OPTIMIZER)?;
+            let optimized = optimizer::physical_planner::plan(plan, &mut storage, parallel)?;
             plans.push((i, optimized));
         }
         plans.reverse();
@@ -959,7 +963,9 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
         storage.take_handle(&source)?;
     }
     let rules = if has_write_target { &WRITE_OPTIMIZER } else { &OPTIMIZER };
-    let mut optimized = optimizer::optimize(bound, &mut storage, parallel, rules)?;
+    let plan = optimizer::logical_plan::build(bound)?;
+    let plan = optimizer::optimize(plan, &storage, rules)?;
+    let mut optimized = optimizer::physical_planner::plan(plan, &mut storage, parallel)?;
     if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
     optimizer::physical_planner::finish_statement(
         &mut optimized, &mut storage, reject,
@@ -990,10 +996,7 @@ impl<C: ReadCatalog> StorageCatalog<'_, '_, C> {
     }
 }
 
-impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
-    fn function_type(&self, oid: sql_types::Oid) -> error::Result<SqlType> { Ok(self.resolver.function_type(oid)?) }
-    type Table = C::Table;
-    type Index = C::Index;
+impl<C: ReadCatalog> Statistics for StorageCatalog<'_, '_, C> {
     type Error = error::Error;
 
     fn join_search(&self) -> Option<join::Search> { self.search }
@@ -1018,6 +1021,32 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         constant_integer(expression)
     }
 
+    fn estimated_groups(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
+        Ok(self.resolver.estimated_groups(source.id, column)?)
+    }
+
+    fn analyzed_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
+        Ok(self.resolver.estimated_rows(source.id)?)
+    }
+
+    fn count_star_equivalent(&self) -> error::Result<bool> {
+        use sql_types::postgres::builtins::procedure as proc;
+        let input = self.resolver.aggregate(proc::COUNT_ANY)?;
+        let star = self.resolver.aggregate(proc::COUNT_STAR)?;
+        Ok(
+            self.resolver.routine_support(proc::COUNT_ANY)? == proc::INT8INC_SUPPORT
+                && input.transition == proc::INT8INC_ANY
+                && star.transition == proc::INT8INC
+                && input.initial_value == star.initial_value
+                && input.final_function == star.final_function,
+        )
+    }
+}
+
+impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
+    fn function_type(&self, oid: sql_types::Oid) -> error::Result<SqlType> { Ok(self.resolver.function_type(oid)?) }
+    type Table = C::Table;
+    type Index = C::Index;
     fn observe_work_table(&mut self, key: &std::sync::Arc<physical_expr::PhysicalExpr>,
         work: &optimizer::WorkTable<'_>, columns: &[query::TargetEntry<'_>]) {
         if let Some(observer) = &mut self.origins_observer { observer.work_table(key, work, columns); }
@@ -1196,10 +1225,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(self.resolver.nonnull_fraction(source.id, column)?)
     }
 
-    fn estimated_groups(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
-        Ok(self.resolver.estimated_groups(source.id, column)?)
-    }
-
     fn product_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
         if let Some(rows) = self.estimated_rows(source)? { return Ok(Some(rows)); }
         // A product needs a relative size even when a heap has variable
@@ -1224,10 +1249,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     fn scan_width(&self, source: &RelationRef<'_>) -> Option<usize> {
         self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)
             .map(|table| table.slots.len())
-    }
-
-    fn analyzed_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
-        Ok(self.resolver.estimated_rows(source.id)?)
     }
 
     fn estimated_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {

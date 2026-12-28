@@ -19,6 +19,8 @@ pub use block::Block;
 
 pub mod cost;
 pub mod join;
+mod statistics;
+pub use statistics::Statistics;
 pub mod scan;
 
 mod access;
@@ -44,7 +46,10 @@ pub fn plan<'sql, C: PlanCatalog>(
     catalog: &mut C,
     parallel: bool,
 ) -> Result<crate::plan::OptimizedPlan<'sql, C::Table, C::Index>, C::Error> {
-    let (selected, origins) = query::PhysicalPlanBuilder::new(catalog, parallel).build_tree(logical)?;
+    for source in logical.discarded {
+        catalog.discard(&source)?;
+    }
+    let (selected, origins) = query::PhysicalPlanBuilder::new(catalog, parallel).build_tree(logical.root)?;
     Ok(crate::plan::OptimizedPlan {
         root: selected.plan.root,
         output: selected.plan.output,

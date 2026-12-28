@@ -14,7 +14,7 @@
 
 //! Drive a product membership test from distinct pairs. Only the lookup
 //! side loses duplicates. Both product inputs must retain every match.
-use super::{access, Input, LogicalPlan, ParallelScan, PlanCatalog, ProjectionSpec, Unsupported};
+use super::{access, Input, LogicalOperator, ParallelScan, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
     AggregateExpr, IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput,
     Operator as Node, PhysicalPlan, Projection, ProjectionItem, ScanAccess, SortKey,
@@ -30,12 +30,12 @@ pub(super) mod paired;
 
 pub(super) fn candidate<C: PlanCatalog>(
     catalog: &C,
-    outer: &LogicalPlan<'_>,
-    inner: &LogicalPlan<'_>,
+    outer: &LogicalOperator<'_>,
+    inner: &LogicalOperator<'_>,
     test: &crate::SubqueryTest,
     spec: &ProjectionSpec<'_>,
 ) -> Result<bool, C::Error> {
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         kind: query::JoinKind::Inner,
@@ -47,12 +47,12 @@ pub(super) fn candidate<C: PlanCatalog>(
         return Ok(false);
     };
     let (
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table: l,
             lock: None,
             ..
         },
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table: r,
             lock: None,
             ..
@@ -76,10 +76,10 @@ pub(super) fn candidate<C: PlanCatalog>(
        !fields.iter().enumerate().all(|(i,e)|matches!(e,Expr::Column(ColumnRef::Column(v)) if v.relation.0==i && v.column_type.sql_type.is_signed_integer())) ||
        !spec.projection.iter().all(|item|matches!(item.expression,Expr::Column(ColumnRef::Column(_)))){return Ok(false)}
     let source = match inner {
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table, lock: None, ..
         } if catalog.join_methods().nested_loop => table,
-        LogicalPlan::Inline {
+        LogicalOperator::Inline {
             input,
             lateral: false,
             ..
@@ -87,10 +87,10 @@ pub(super) fn candidate<C: PlanCatalog>(
             && catalog.hash_aggregation_enabled()
             && catalog.index_scans_enabled() =>
         {
-            let LogicalPlan::Project { input, columns, .. } = &**input else {
+            let LogicalOperator::Project { input, columns, .. } = &**input else {
                 return Ok(false);
             };
-            let LogicalPlan::Scan {
+            let LogicalOperator::Scan {
                 table, lock: None, ..
             } = &**input
             else {

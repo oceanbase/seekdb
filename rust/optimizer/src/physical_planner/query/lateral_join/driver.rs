@@ -15,7 +15,7 @@
 //! Put a base scan outside a small VALUES driver when a lateral membership
 //! test needs both. The dependent subtree must still see its parameters in
 //! the original order, including hidden columns of the base relation.
-use super::super::{LogicalPlan, PlanCatalog};
+use super::super::{LogicalOperator, PlanCatalog};
 use super::*;
 use physical_plan::ProbeKind;
 use sql_types::ColumnDesc;
@@ -28,7 +28,7 @@ pub(in super::super) struct Request {
 pub(in super::super) fn request<C: PlanCatalog>(
     catalog: &C,
     outer: &Inner<C::Table, C::Index>,
-    right: &LogicalPlan<'_>,
+    right: &LogicalOperator<'_>,
 ) -> Option<Request> {
     let Inner::Query(plan) = outer else {
         return None;
@@ -45,7 +45,7 @@ pub(in super::super) fn request<C: PlanCatalog>(
     {
         return None;
     }
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         input,
         lateral: true,
         ..
@@ -53,13 +53,13 @@ pub(in super::super) fn request<C: PlanCatalog>(
     else {
         return None;
     };
-    let LogicalPlan::Project { input, .. } = input.as_ref() else {
+    let LogicalOperator::Project { input, .. } = input.as_ref() else {
         return None;
     };
-    let LogicalPlan::Filter { input, .. } = input.as_ref() else {
+    let LogicalOperator::Filter { input, .. } = input.as_ref() else {
         return None;
     };
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         kind: query::JoinKind::Inner,
@@ -70,13 +70,13 @@ pub(in super::super) fn request<C: PlanCatalog>(
     else {
         return None;
     };
-    if !matches!(**right, LogicalPlan::Inline { lateral: true, .. })
+    if !matches!(**right, LogicalOperator::Inline { lateral: true, .. })
         || !conditions.is_empty()
         || !on_probes.is_empty()
     {
         return None;
     }
-    let LogicalPlan::Scan {
+    let LogicalOperator::Scan {
         table, lock: None, ..
     } = left.as_ref()
     else {

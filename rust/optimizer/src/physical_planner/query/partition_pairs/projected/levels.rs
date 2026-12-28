@@ -88,10 +88,10 @@ pub(in super::super::super) struct Request {
 
 impl Request {
     pub(in super::super::super) fn choose(
-        node: &LogicalPlan<'_>,
+        node: &LogicalOperator<'_>,
         spec: &ProjectionSpec<'_>,
     ) -> Option<Self> {
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left,
             right,
             kind,

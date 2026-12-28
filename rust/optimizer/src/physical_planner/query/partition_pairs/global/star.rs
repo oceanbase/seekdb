@@ -47,13 +47,13 @@ fn keys(tests: &[Predicate], side: usize) -> Option<Vec<[u64; 2]>> {
 impl Path {
     pub(super) fn choose<C: PlanCatalog>(
         catalog: &C,
-        left: &LogicalPlan<'_>,
-        right: &LogicalPlan<'_>,
+        left: &LogicalOperator<'_>,
+        right: &LogicalOperator<'_>,
         kind: JoinKind,
         conditions: &[Predicate],
         spec: &ProjectionSpec<'_>,
     ) -> Option<Self> {
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left: a,
             right: b,
             conditions: first,

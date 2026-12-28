@@ -24,8 +24,8 @@ use physical_plan::{
 use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
 use values::ScalarValue;
 
-pub(in super::super) fn candidate(node: &LogicalPlan<'_>) -> bool {
-    let LogicalPlan::Join {
+pub(in super::super) fn candidate(node: &LogicalOperator<'_>) -> bool {
+    let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Left | JoinKind::Inner,
@@ -39,7 +39,7 @@ pub(in super::super) fn candidate(node: &LogicalPlan<'_>) -> bool {
     if !on_probes.is_empty() || plain_scan(left) != Some(0) {
         return false;
     }
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         row_presence: false,
@@ -48,7 +48,7 @@ pub(in super::super) fn candidate(node: &LogicalPlan<'_>) -> bool {
     else {
         return false;
     };
-    let LogicalPlan::Project {
+    let LogicalOperator::Project {
         input,
         columns,
         final_outputs,
@@ -63,7 +63,7 @@ pub(in super::super) fn candidate(node: &LogicalPlan<'_>) -> bool {
             .all(|c| c.expression.is_immutable() && !c.expression.contains_set_returning_call())
         && matches!(
             input.as_ref(),
-            LogicalPlan::Join {
+            LogicalOperator::Join {
                 kind: JoinKind::Inner,
                 ..
             }

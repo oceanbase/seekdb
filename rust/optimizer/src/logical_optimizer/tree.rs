@@ -15,7 +15,7 @@
 //! Traverse each owned logical input, including nested scalar probes.
 //! A rule is responsible for respecting query scopes and binding identities.
 
-use crate::{LogicalPlan, ScalarProbe, Unsupported};
+use crate::{LogicalOperator, ScalarProbe, Unsupported};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Traversal {
@@ -29,16 +29,16 @@ pub trait PlanRule: Sync {
     fn traversal(&self) -> Traversal {
         Traversal::BottomUp
     }
-    fn rewrite(&self, node: &mut LogicalPlan<'_>) -> Result<(), Unsupported>;
+    fn rewrite(&self, node: &mut LogicalOperator<'_>) -> Result<(), Unsupported>;
 }
 
-impl LogicalPlan<'_> {
+impl LogicalOperator<'_> {
     pub fn apply_rule(&mut self, rule: &dyn PlanRule) -> Result<(), Unsupported> {
         self.walk(rule.traversal(), &mut |node| rule.rewrite(node))
     }
 }
 
-impl<'sql> LogicalPlan<'sql> {
+impl<'sql> LogicalOperator<'sql> {
     /// Top-down visits the replacement's children. Bottom-up visits the
     /// original children first and does not revisit the replacement.
     pub fn walk<E>(
@@ -46,7 +46,7 @@ impl<'sql> LogicalPlan<'sql> {
         order: Traversal,
         visit: &mut impl FnMut(&mut Self) -> Result<(), E>,
     ) -> Result<(), E> {
-        use LogicalPlan::*;
+        use LogicalOperator::*;
         if order == Traversal::TopDown {
             visit(self)?;
         }
@@ -102,7 +102,7 @@ impl<'sql> LogicalPlan<'sql> {
 fn walk_probes<'sql, E>(
     probes: &mut [(usize, ScalarProbe<'sql>)],
     order: Traversal,
-    visit: &mut impl FnMut(&mut LogicalPlan<'sql>) -> Result<(), E>,
+    visit: &mut impl FnMut(&mut LogicalOperator<'sql>) -> Result<(), E>,
 ) -> Result<(), E> {
     for (_, probe) in probes {
         match probe {

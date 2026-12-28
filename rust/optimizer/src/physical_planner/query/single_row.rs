@@ -15,7 +15,7 @@
 //! Choose an index path for equality against a single projected row.
 //! When the scan must preserve unmatched keys it needs the entire index.
 //! Otherwise the constant key supplies an exact index bound.
-use super::{access, LogicalPlan, PlanCatalog, ProjectionSpec};
+use super::{access, LogicalOperator, PlanCatalog, ProjectionSpec};
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, InnerReuse, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, Projection, ProjectionItem as Item, ScanAccess, TupleSearch,
@@ -31,8 +31,8 @@ pub(super) struct Request {
     kind: JoinKind,
 }
 
-pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Request> {
-    let LogicalPlan::Join {
+pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Option<Request> {
+    let LogicalOperator::Join {
         kind,
         left,
         right,
@@ -44,7 +44,7 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Opti
         return None;
     };
     super::shape::logical_scan(left)?;
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         row_presence: false,
@@ -53,7 +53,7 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Opti
     else {
         return None;
     };
-    if !matches!(input.as_ref(),LogicalPlan::Project {input,..} if matches!(**input, LogicalPlan::OneRow))
+    if !matches!(input.as_ref(),LogicalOperator::Project {input,..} if matches!(**input, LogicalOperator::OneRow))
         || !on_probes.is_empty()
         || !spec.order.is_empty()
         || !spec.group_keys.is_empty()

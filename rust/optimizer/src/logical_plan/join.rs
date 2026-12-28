@@ -12,25 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::LogicalPlan;
+use crate::LogicalOperator;
 use query::{JoinKind, Predicate};
 
 /// A left-deep chain of unlocked inner joins over plain scans. Borrowing
 /// keeps the tree intact when the search declines or costs tie.
 pub(crate) struct Spine<'a, 'sql> {
-    pub(crate) tables: Vec<&'a mut LogicalPlan<'sql>>,
+    pub(crate) tables: Vec<&'a mut LogicalOperator<'sql>>,
     pub(crate) joins: Vec<&'a mut Vec<Predicate>>,
 }
 
 impl<'a, 'sql> Spine<'a, 'sql> {
-    pub(crate) fn borrow(mut node: &'a mut LogicalPlan<'sql>, n: usize) -> Option<Self> {
+    pub(crate) fn borrow(mut node: &'a mut LogicalOperator<'sql>, n: usize) -> Option<Self> {
         if n < 2 {
             return None;
         }
         let mut tables = Vec::with_capacity(n);
         let mut joins = Vec::with_capacity(n - 1);
         for slot in (1..n).rev() {
-            let LogicalPlan::Join {
+            let LogicalOperator::Join {
                 left,
                 right,
                 kind: JoinKind::Inner,
@@ -56,15 +56,15 @@ impl<'a, 'sql> Spine<'a, 'sql> {
 }
 
 fn scan<'a, 'sql>(
-    node: &'a mut LogicalPlan<'sql>,
+    node: &'a mut LogicalOperator<'sql>,
     slot: usize,
-) -> Option<&'a mut LogicalPlan<'sql>> {
+) -> Option<&'a mut LogicalOperator<'sql>> {
     let leaf = match &*node {
-        LogicalPlan::Filter { input, .. } => input.as_ref(),
+        LogicalOperator::Filter { input, .. } => input.as_ref(),
         input => input,
     };
     match leaf {
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table,
             relation,
             lock: None,

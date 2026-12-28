@@ -37,13 +37,13 @@ fn restriction(p: &Predicate, range: usize) -> bool {
         && ((local(left) && constant(right)) || (local(right) && constant(left)))
 }
 
-pub(in super::super) fn eligible(mut node: &LogicalPlan<'_>) -> bool {
+pub(in super::super) fn eligible(mut node: &LogicalOperator<'_>) -> bool {
     for (index, expected) in [
         (3, JoinKind::Left),
         (2, JoinKind::Right),
         (1, JoinKind::Inner),
     ] {
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left,
             right,
             kind,
@@ -76,13 +76,13 @@ pub(in super::super) fn eligible(mut node: &LogicalPlan<'_>) -> bool {
 }
 
 pub(in super::super) fn build<C: PlanCatalog>(
-    mut node: LogicalPlan<'_>,
+    mut node: LogicalOperator<'_>,
     catalog: &mut C,
     parameters: &mut BTreeMap<usize, SqlType>,
 ) -> Result<(Node<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
     let mut predicates = Vec::new();
     let mut leaves = Vec::new();
-    while let LogicalPlan::Join {
+    while let LogicalOperator::Join {
         left,
         right,
         mut conditions,

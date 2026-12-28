@@ -137,10 +137,10 @@ pub(super) struct Inherited {
 }
 
 pub(super) fn inherited(
-    node: &crate::LogicalPlan<'_>,
+    node: &crate::LogicalOperator<'_>,
     filters: &[Predicate],
 ) -> Option<Inherited> {
-    use crate::LogicalPlan::Join;
+    use crate::LogicalOperator::Join;
     let Join {
         kind: query::JoinKind::Left,
         left,

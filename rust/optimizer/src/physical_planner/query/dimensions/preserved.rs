@@ -17,8 +17,8 @@
 //! nullable prefix stay on that completed prefix, above null extension.
 use super::*;
 
-pub(in super::super) fn request(node: &LogicalPlan<'_>) -> Option<Predicate> {
-    let LogicalPlan::Join {
+pub(in super::super) fn request(node: &LogicalOperator<'_>) -> Option<Predicate> {
+    let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Right,
@@ -29,7 +29,7 @@ pub(in super::super) fn request(node: &LogicalPlan<'_>) -> Option<Predicate> {
     else {
         return None;
     };
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         row_presence: false,
@@ -38,13 +38,13 @@ pub(in super::super) fn request(node: &LogicalPlan<'_>) -> Option<Predicate> {
     else {
         return None;
     };
-    let LogicalPlan::Project { input, columns, .. } = input.as_ref() else {
+    let LogicalOperator::Project { input, columns, .. } = input.as_ref() else {
         return None;
     };
     let [field] = columns.as_slice() else {
         return None;
     };
-    if !matches!(**input, LogicalPlan::OneRow)
+    if !matches!(**input, LogicalOperator::OneRow)
         || !matches!(field.expression, Expr::SignedInteger { .. })
         || !on_probes.is_empty()
     {
@@ -66,7 +66,7 @@ pub(in super::super) fn request(node: &LogicalPlan<'_>) -> Option<Predicate> {
     access::key_comparison(*operator)?;
     let mut spine = left.as_ref();
     let mut count = 1;
-    while let LogicalPlan::Join {
+    while let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Inner | JoinKind::Left,
@@ -79,7 +79,7 @@ pub(in super::super) fn request(node: &LogicalPlan<'_>) -> Option<Predicate> {
             || conditions.iter().any(|p| !p.is_immutable())
             || !matches!(
                 right.as_ref(),
-                LogicalPlan::Scan { lock: None, .. } | LogicalPlan::Inline { lateral: false, .. }
+                LogicalOperator::Scan { lock: None, .. } | LogicalOperator::Inline { lateral: false, .. }
             )
         {
             return None;
@@ -90,7 +90,7 @@ pub(in super::super) fn request(node: &LogicalPlan<'_>) -> Option<Predicate> {
     if count < 3
         || !matches!(
             spine,
-            LogicalPlan::Scan {
+            LogicalOperator::Scan {
                 relation: RelationIndex(0),
                 lock: None,
                 ..
@@ -126,12 +126,12 @@ fn prior(e: &Expr, limit: usize) -> bool {
 }
 
 pub(in super::super) fn build<C: PlanCatalog>(
-    node: LogicalPlan<'_>,
+    node: LogicalOperator<'_>,
     restriction: Predicate,
     catalog: &mut C,
     parameters: &mut BTreeMap<usize, SqlType>,
 ) -> Result<(Node<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         mut left, right, ..
     } = node
     else {
@@ -139,7 +139,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
     };
     let mut local = Vec::new();
     let mut buffer_prefix = false;
-    if let LogicalPlan::Join {
+    if let LogicalOperator::Join {
         kind: JoinKind::Inner,
         left: prior_input,
         right,
@@ -147,7 +147,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
         ..
     } = left.as_mut()
     {
-        if let LogicalPlan::Scan {
+        if let LogicalOperator::Scan {
             relation, table, ..
         } = right.as_ref()
         {
@@ -224,11 +224,11 @@ pub(in super::super) fn build<C: PlanCatalog>(
 // Cost a sequence of optional products after the leading inequality.
 // The empty input of a constant-false join contributes one null row.
 fn prefix_rows<C: PlanCatalog>(
-    mut node: &LogicalPlan<'_>,
+    mut node: &LogicalOperator<'_>,
     catalog: &C,
 ) -> Result<Option<f32>, C::Error> {
     let mut multiplier = 1.;
-    while let LogicalPlan::Join {
+    while let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Left,
@@ -236,19 +236,19 @@ fn prefix_rows<C: PlanCatalog>(
     } = node
     {
         match right.as_ref() {
-            LogicalPlan::Scan { table, .. } => {
+            LogicalOperator::Scan { table, .. } => {
                 let Some(n) = catalog.estimated_rows(table)? else {
                     return Ok(None);
                 };
                 multiplier *= n.max(1.);
             }
-            LogicalPlan::Inline { input, .. } if matches!(input.as_ref(),LogicalPlan::Project{input,..} if matches!(**input, LogicalPlan::OneRow)) =>
+            LogicalOperator::Inline { input, .. } if matches!(input.as_ref(),LogicalOperator::Project{input,..} if matches!(**input, LogicalOperator::OneRow)) =>
                 {}
             _ => return Ok(None),
         }
         node = left;
     }
-    let LogicalPlan::Scan { table, .. } = node else {
+    let LogicalOperator::Scan { table, .. } = node else {
         return Ok(None);
     };
     Ok(catalog

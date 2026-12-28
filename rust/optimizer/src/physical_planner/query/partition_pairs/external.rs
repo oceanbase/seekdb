@@ -19,10 +19,10 @@ use super::*;
 use physical_plan::{IndexSearch, Projection, ProjectionItem as Item, ScanAccess};
 
 fn edge<'a, 'sql>(
-    n: &'a LogicalPlan<'sql>,
+    n: &'a LogicalOperator<'sql>,
     side: usize,
-) -> Option<(&'a LogicalPlan<'sql>, &'a [Predicate])> {
-    let LogicalPlan::Join {
+) -> Option<(&'a LogicalOperator<'sql>, &'a [Predicate])> {
+    let LogicalOperator::Join {
         kind: JoinKind::Inner,
         left,
         right,
@@ -40,7 +40,7 @@ fn edge<'a, 'sql>(
 }
 
 pub(in super::super) fn request(
-    n: &LogicalPlan<'_>,
+    n: &LogicalOperator<'_>,
     spec: &ProjectionSpec<'_>,
 ) -> Option<([u64; 3], usize)> {
     let (abc, tests) = edge(n, 3)?;

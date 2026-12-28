@@ -14,7 +14,7 @@
 
 //! Choose between building a set of inner keys and probing an index for
 //! each candidate. EXISTS beneath OR must retain its boolean result.
-use super::{LogicalPlan, PlanCatalog};
+use super::{LogicalOperator, PlanCatalog};
 use physical_plan::{
     HeapFetch, IndexSearch, Operator as Node, ProbeKind, ScalarProbe, ScanAccess, TupleSearch,
 };
@@ -30,12 +30,12 @@ pub(super) struct Choice {
 }
 
 pub(super) fn estimate<C: PlanCatalog>(
-    outer: &LogicalPlan<'_>,
+    outer: &LogicalOperator<'_>,
     filters: &[Predicate],
     probes: &[(usize, crate::ScalarProbe<'_>)],
     catalog: &C,
 ) -> Result<Option<Choice>, C::Error> {
-    let LogicalPlan::Scan {
+    let LogicalOperator::Scan {
         table: lhs,
         lock: None,
         ..
@@ -46,7 +46,7 @@ pub(super) fn estimate<C: PlanCatalog>(
     let [(id, crate::ScalarProbe::Rows(probe))] = probes else {
         return Ok(None);
     };
-    let LogicalPlan::Scan {
+    let LogicalOperator::Scan {
         table: rhs,
         lock: None,
         ..
@@ -415,12 +415,12 @@ pub(super) fn parallel_semi<C: PlanCatalog>(
 /// Local restrictions still have to be checked on that row.
 pub(super) fn unique_probe<C: PlanCatalog>(
     catalog: &C,
-    inner: &LogicalPlan<'_>,
+    inner: &LogicalOperator<'_>,
     slots: &[u64],
     predicates: &[Predicate],
 ) -> Result<Option<(physical_expr::InputSlot, u64)>, C::Error> {
     let methods = catalog.join_methods();
-    let LogicalPlan::Scan {
+    let LogicalOperator::Scan {
         table, lock: None, ..
     } = inner
     else {

@@ -36,15 +36,15 @@ pub struct RowLimit {
 
 pub enum ScalarProbe<'sql> {
     Rows(Box<RowProbe<'sql>>),
-    RowTest { input: Box<LogicalPlan<'sql>>, test: Box<SubqueryTest>, correlated:bool },
-    Query { kind: query::SubqueryKind, input: Box<LogicalPlan<'sql>>, independent: bool },
+    RowTest { input: Box<LogicalOperator<'sql>>, test: Box<SubqueryTest>, correlated:bool },
+    Query { kind: query::SubqueryKind, input: Box<LogicalOperator<'sql>>, independent: bool },
 }
 
 pub struct RowProbe<'sql> {
     pub distinct: bool,
     pub independent: bool,
     pub limit: RowLimit,
-    pub input: LogicalPlan<'sql>,
+    pub input: LogicalOperator<'sql>,
     pub predicates: Vec<Predicate>,
     pub kind: query::SubqueryKind,
     pub children: Vec<(usize, ScalarProbe<'sql>)>,
@@ -61,7 +61,7 @@ pub struct WorkTable<'sql> {
 }
 
 pub struct RecursiveAnchor<'sql> {
-    pub input: LogicalPlan<'sql>,
+    pub input: LogicalOperator<'sql>,
     pub work: WorkTable<'sql>,
 }
 
@@ -96,7 +96,7 @@ impl JoinScope {
     }
 }
 
-pub enum LogicalPlan<'sql> {
+pub enum LogicalOperator<'sql> {
     OneRow,
     Recursive {
         traversal: Option<(Box<query::TraversalSpec>, Vec<TargetEntry<'sql>>)>,

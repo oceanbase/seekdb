@@ -20,8 +20,8 @@ use crate::fixed_exists::Restrictions;
 use query::Predicate;
 
 pub(super) fn choose(
-    outer: &LogicalPlan<'_>,
-    inner: &LogicalPlan<'_>,
+    outer: &LogicalOperator<'_>,
+    inner: &LogicalOperator<'_>,
     predicates: &[Predicate],
 ) -> Option<Restrictions> {
     if !shape::scan_at(inner, 0) {
@@ -29,7 +29,7 @@ pub(super) fn choose(
     }
     let width = match outer {
         n if shape::scan_at(n, 0) => 1,
-        LogicalPlan::Join {
+        LogicalOperator::Join {
             left,
             right,
             kind: query::JoinKind::Inner,
@@ -67,15 +67,15 @@ fn join<T, I>(
 }
 
 pub(super) fn build<'s, C: PlanCatalog>(
-    outer: LogicalPlan<'s>,
-    inner: LogicalPlan<'s>,
+    outer: LogicalOperator<'s>,
+    inner: LogicalOperator<'s>,
     keys: Restrictions,
     spec: ProjectionSpec<'s>,
     limit: crate::RowLimit,
     catalog: &mut C,
 ) -> Result<PlannedQuery<'s, C::Table, C::Index>, C::Error> {
     let mut params = Default::default();
-    let mut scan = |node: LogicalPlan<'s>, tests: &[Predicate]| -> Result<_, C::Error> {
+    let mut scan = |node: LogicalOperator<'s>, tests: &[Predicate]| -> Result<_, C::Error> {
         let table = input(node, tests, &[], &[], catalog, &mut params)?;
         let mut columns = vec![];
         table.append_columns(&mut columns)?;
@@ -94,7 +94,7 @@ pub(super) fn build<'s, C: PlanCatalog>(
         Ok((plan, table.slots, table.origin))
     };
     let (first, second) = match outer {
-        LogicalPlan::Join { left, right, .. } => (*left, Some(*right)),
+        LogicalOperator::Join { left, right, .. } => (*left, Some(*right)),
         input => (input, None),
     };
     let (first, columns, origin) = scan(first, &keys.outer[0])?;

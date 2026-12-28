@@ -36,30 +36,30 @@ impl Parameter {
         }
     }
 
-    fn visit(&mut self, plan: &LogicalPlan<'_>, in_cte: bool) -> bool {
+    fn visit(&mut self, plan: &LogicalOperator<'_>, in_cte: bool) -> bool {
         match plan {
-            LogicalPlan::Project { columns, input, .. } => {
+            LogicalOperator::Project { columns, input, .. } => {
                 columns
                     .iter()
                     .all(|t| (in_cte || t.expression.is_immutable()) && self.accepts(&t.expression))
                     && self.visit(input, in_cte)
             }
-            LogicalPlan::Filter { predicates, input } => {
+            LogicalOperator::Filter { predicates, input } => {
                 predicates.iter().all(|p| {
                     (in_cte || p.is_immutable()) && !p.any_child(|expr| !self.accepts(expr))
                 }) && self.visit(input, in_cte)
             }
-            LogicalPlan::Inline {
+            LogicalOperator::Inline {
                 lateral: false,
                 input,
                 ..
             } if !in_cte => {
-                self.visit(input, true) && matches!(**input, LogicalPlan::Recursive { .. })
+                self.visit(input, true) && matches!(**input, LogicalOperator::Recursive { .. })
             }
             // The CTE is materialized once per parameter. Its own volatile
             // expressions run when populating it, unlike a volatile target
             // of the parent lateral subquery which runs for every left row.
-            LogicalPlan::Recursive {
+            LogicalOperator::Recursive {
                 anchor,
                 filter,
                 projection,
@@ -71,17 +71,17 @@ impl Parameter {
                         .all(|p| !p.any_child(|expr| !self.accepts(expr)))
                     && self.visit(&anchor.input, true)
             }
-            LogicalPlan::Scan { table, lock: None, .. } if self.relation > 0 && !in_cte =>
+            LogicalOperator::Scan { table, lock: None, .. } if self.relation > 0 && !in_cte =>
                 table.sampling.is_none() && table.snapshot.is_none(),
-            LogicalPlan::Limit { input, .. } if self.relation > 0 && !in_cte => self.visit(input,false),
-            LogicalPlan::OneRow => in_cte,
+            LogicalOperator::Limit { input, .. } if self.relation > 0 && !in_cte => self.visit(input,false),
+            LogicalOperator::OneRow => in_cte,
             _ => false,
         }
     }
 }
 
 pub(super) fn choose<C: PlanCatalog>(
-    plan: &LogicalPlan<'_>,
+    plan: &LogicalOperator<'_>,
     table: &RelationRef<'_>,
     relation: usize,
     catalog: &C,
@@ -129,11 +129,11 @@ fn simple_test(p: &query::Predicate) -> bool {
 // Keep the original WHERE equality above the LEFT join. It rejects a
 // null-extended row even when no projected row passed the copied test.
 pub(super) fn filtered_projection<C: PlanCatalog>(
-    input: &LogicalPlan<'_>, table: &RelationRef<'_>, on: &[query::Predicate],
+    input: &LogicalOperator<'_>, table: &RelationRef<'_>, on: &[query::Predicate],
     filters: &[query::Predicate], catalog: &C,
 ) -> Result<Option<(u64, query::Predicate)>, C::Error> {
-    let LogicalPlan::Project { columns, input, .. } = input else { return Ok(None) };
-    let LogicalPlan::Scan { table: base, lock: None, .. } = &**input else { return Ok(None) };
+    let LogicalOperator::Project { columns, input, .. } = input else { return Ok(None) };
+    let LogicalOperator::Scan { table: base, lock: None, .. } = &**input else { return Ok(None) };
     if base.sampling.is_some() || base.snapshot.is_some()
         || !on.iter().chain(filters).all(simple_test)
     {
@@ -462,12 +462,12 @@ pub(super) fn reject_missing<T, I>(
 /// A sampled scan may carry an additional rate parameter. If the
 /// equality key is already distinct, no pair of parameters can repeat.
 pub(super) fn sample_repeats<C: PlanCatalog>(
-    input: &LogicalPlan<'_>,
+    input: &LogicalOperator<'_>,
     table: &RelationRef<'_>,
     on: &[query::Predicate],
     catalog: &C,
 ) -> Result<bool, C::Error> {
-    if !matches!(input,LogicalPlan::Project{input,..} if matches!(**input,LogicalPlan::Sample{..}))
+    if !matches!(input,LogicalOperator::Project{input,..} if matches!(**input,LogicalOperator::Sample{..}))
     {
         return Ok(false);
     }

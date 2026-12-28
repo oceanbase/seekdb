@@ -46,8 +46,8 @@ pub(in super::super) struct Request {
     keys: (InputSlot, InputSlot),
 }
 
-fn columns(node: &LogicalPlan<'_>) -> Option<Input> {
-    let LogicalPlan::Inline {
+fn columns(node: &LogicalOperator<'_>) -> Option<Input> {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         row_presence: false,
@@ -56,7 +56,7 @@ fn columns(node: &LogicalPlan<'_>) -> Option<Input> {
     else {
         return None;
     };
-    let LogicalPlan::Project {
+    let LogicalOperator::Project {
         input,
         columns,
         final_outputs,
@@ -69,7 +69,7 @@ fn columns(node: &LogicalPlan<'_>) -> Option<Input> {
         return None;
     }
     let (scan, filters) = match input.as_ref() {
-        LogicalPlan::Filter { input, predicates }
+        LogicalOperator::Filter { input, predicates }
             if predicates.iter().all(Predicate::is_immutable) =>
         {
             (input.as_ref(), predicates.clone())
@@ -171,10 +171,10 @@ impl<'a, T> Scan<'a, T> {
 
 impl Request {
     pub(in super::super) fn choose(
-        node: &LogicalPlan<'_>,
+        node: &LogicalOperator<'_>,
         spec: &ProjectionSpec<'_>,
     ) -> Option<Self> {
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left,
             right,
             kind: JoinKind::Full | JoinKind::Left,
@@ -205,13 +205,13 @@ impl Request {
         }
         if matches!(
             left.as_ref(),
-            LogicalPlan::Join {
+            LogicalOperator::Join {
                 kind: JoinKind::Full,
                 ..
             }
         ) && matches!(
             node,
-            LogicalPlan::Join {
+            LogicalOperator::Join {
                 kind: JoinKind::Full,
                 ..
             }

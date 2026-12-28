@@ -16,7 +16,7 @@
 //! column identities in the enclosing join scope until physical slot binding.
 
 use super::PlanRule;
-use crate::{logical_plan::join::Spine, JoinScope, LogicalPlan, Unsupported};
+use crate::{logical_plan::join::Spine, JoinScope, LogicalOperator, Unsupported};
 use query::{ColumnRef, Expr, Predicate};
 
 pub struct PredicatePushDown;
@@ -52,8 +52,8 @@ fn join_key(test: &Predicate) -> bool {
 }
 
 impl PlanRule for PredicatePushDown {
-    fn rewrite(&self, node: &mut LogicalPlan<'_>) -> Result<(), Unsupported> {
-        let LogicalPlan::Project {
+    fn rewrite(&self, node: &mut LogicalOperator<'_>) -> Result<(), Unsupported> {
+        let LogicalOperator::Project {
             join_scope, input, ..
         } = node
         else {
@@ -65,7 +65,7 @@ impl PlanRule for PredicatePushDown {
             JoinScope::Fixed | JoinScope::Comma(2) => return Ok(()),
             JoinScope::Explicit(n) | JoinScope::Comma(n) => *n,
         };
-        let LogicalPlan::Filter {
+        let LogicalOperator::Filter {
             input: tree,
             predicates,
         } = input.as_mut()
@@ -94,7 +94,7 @@ impl PlanRule for PredicatePushDown {
             || spine
                 .tables
                 .iter()
-                .any(|t| !matches!(t, LogicalPlan::Scan { .. }))
+                .any(|t| !matches!(t, LogicalOperator::Scan { .. }))
         {
             return Ok(());
         }
@@ -104,17 +104,17 @@ impl PlanRule for PredicatePushDown {
                 continue;
             };
             let leaf = &mut *spine.tables[slot];
-            if let LogicalPlan::Filter { predicates, .. } = leaf {
+            if let LogicalOperator::Filter { predicates, .. } = leaf {
                 predicates.push(term);
             } else {
-                *leaf = LogicalPlan::Filter {
-                    input: Box::new(std::mem::replace(leaf, LogicalPlan::OneRow)),
+                *leaf = LogicalOperator::Filter {
+                    input: Box::new(std::mem::replace(leaf, LogicalOperator::OneRow)),
                     predicates: vec![term],
                 };
             }
         }
         if predicates.is_empty() {
-            **input = std::mem::replace(tree.as_mut(), LogicalPlan::OneRow);
+            **input = std::mem::replace(tree.as_mut(), LogicalOperator::OneRow);
         }
         Ok(())
     }

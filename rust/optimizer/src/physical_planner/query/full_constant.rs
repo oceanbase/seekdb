@@ -17,7 +17,7 @@
 //! independently. This relies on each key becoming NULL when its entire
 //! input is absent. In particular COALESCE inside a key is unsafe unless
 //! it represents an already merged column.
-use super::{access, Input, LogicalPlan, PhysicalExprBuilder, PlanCatalog};
+use super::{access, Input, LogicalOperator, PhysicalExprBuilder, PlanCatalog};
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
 };
@@ -89,16 +89,16 @@ fn local(e: &Expr, range: usize, right: bool) -> bool {
     }
 }
 
-fn leaf(n: &LogicalPlan<'_>) -> bool {
+fn leaf(n: &LogicalOperator<'_>) -> bool {
     matches!(
         n,
-        LogicalPlan::Scan { lock: None, .. }
-            | LogicalPlan::Inline { lateral: false, .. }
-            | LogicalPlan::Values { .. }
+        LogicalOperator::Scan { lock: None, .. }
+            | LogicalOperator::Inline { lateral: false, .. }
+            | LogicalOperator::Values { .. }
     )
 }
 
-pub(super) fn request(node: &LogicalPlan<'_>, filters: &[Predicate]) -> Option<Vec<Option<Step>>> {
+pub(super) fn request(node: &LogicalOperator<'_>, filters: &[Predicate]) -> Option<Vec<Option<Step>>> {
     let [filter @ Predicate::Compare {
         left: expr,
         right: value,
@@ -117,7 +117,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, filters: &[Predicate]) -> Option<V
     }
     let mut inputs = Vec::new();
     let mut first = node;
-    while let LogicalPlan::Join {
+    while let LogicalOperator::Join {
         left,
         right,
         kind,
@@ -157,7 +157,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, filters: &[Predicate]) -> Option<V
                 if *kind == JoinKind::Inner
                     && range == 1
                     && probe.independent
-                    && matches!(probe.input, LogicalPlan::OneRow) =>
+                    && matches!(probe.input, LogicalOperator::OneRow) =>
             {
                 // l = scalar and l = constant imply scalar = constant. Put
                 // the guard on this inner join only, below null extension.

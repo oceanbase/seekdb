@@ -17,8 +17,8 @@
 use super::*;
 use physical_plan::{AggregateExpr as Agg, SortKey};
 
-pub(in super::super::super) fn empty_keys(node: &LogicalPlan<'_>) -> Option<Vec<usize>> {
-    let LogicalPlan::Join {
+pub(in super::super::super) fn empty_keys(node: &LogicalOperator<'_>) -> Option<Vec<usize>> {
+    let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Left,

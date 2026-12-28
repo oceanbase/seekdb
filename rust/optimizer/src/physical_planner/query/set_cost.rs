@@ -13,18 +13,18 @@
 // limitations under the License.
 
 //! Estimate the cost of eliminating duplicates after pruning UNION arms.
-use super::{LogicalPlan, PlanCatalog};
+use super::{LogicalOperator, PlanCatalog};
 use query::{ColumnRef, Expr, SetBranchExecution};
 use sql_types::query::SetOperator;
 
 fn projected_groups<C: PlanCatalog>(
-    plan: &LogicalPlan<'_>,
+    plan: &LogicalOperator<'_>,
     catalog: &C,
 ) -> Result<Option<f32>, C::Error> {
-    let LogicalPlan::Project { input, columns, .. } = plan else {
+    let LogicalOperator::Project { input, columns, .. } = plan else {
         return Ok(None);
     };
-    let LogicalPlan::Scan { table, .. } = &**input else {
+    let LogicalOperator::Scan { table, .. } = &**input else {
         return Ok(None);
     };
     let [column] = columns.as_slice() else {
@@ -46,13 +46,13 @@ fn projected_groups<C: PlanCatalog>(
 /// Its result can be much smaller than the original table. Compare sorting
 /// and hashing this stream using the default CPU operator and tuple costs.
 pub(super) fn prefer_unique<C: PlanCatalog>(
-    plan: &LogicalPlan<'_>,
+    plan: &LogicalOperator<'_>,
     catalog: &C,
 ) -> Result<bool, C::Error> {
-    let LogicalPlan::Project { input, .. } = plan else {
+    let LogicalOperator::Project { input, .. } = plan else {
         return Ok(false);
     };
-    let LogicalPlan::Set { operator, branches, values: false } = &**input else {
+    let LogicalOperator::Set { operator, branches, values: false } = &**input else {
         return Ok(false);
     };
     if !matches!(operator, SetOperator::Except | SetOperator::Intersect) {
@@ -69,16 +69,16 @@ pub(super) fn prefer_unique<C: PlanCatalog>(
 
 /// A one-row projection contributes at most one tuple unless its target
 /// list includes a set-returning expression.
-pub(super) fn small_constant_union(branches: &[(LogicalPlan<'_>, SetBranchExecution)]) -> bool {
+pub(super) fn small_constant_union(branches: &[(LogicalOperator<'_>, SetBranchExecution)]) -> bool {
     let mut rows = 0.0;
     for (branch, state) in branches {
         if *state != SetBranchExecution::Read {
             continue;
         }
-        let LogicalPlan::Project { columns, input, .. } = branch else {
+        let LogicalOperator::Project { columns, input, .. } = branch else {
             return false;
         };
-        if !matches!(**input, LogicalPlan::OneRow)
+        if !matches!(**input, LogicalOperator::OneRow)
             || columns.iter().any(|item| {
                 item.expression.contains_set_returning_call()
                     || item

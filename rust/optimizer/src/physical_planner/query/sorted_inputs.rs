@@ -14,7 +14,7 @@
 
 //! Use a common leading order of two derived inputs for a merge join.
 //! Extra equalities remain join filters, including repeated keys.
-use super::{reduce, LogicalPlan, PlanCatalog};
+use super::{reduce, LogicalOperator, PlanCatalog};
 use physical_plan::{
     Inner, JoinMethod, Operator as Node, PrimaryKeySelection, PrimaryScan, ScanAccess, SortKey,
 };
@@ -23,8 +23,8 @@ use physical_expr::InputSlot;
 
 /// Projecting either side of a strict inner merge key preserves its
 /// order. Verify the logical column identity before it becomes a slot.
-pub(super) fn forwards_join_key(node: &LogicalPlan<'_>) -> bool {
-    let LogicalPlan::Inline {
+pub(super) fn forwards_join_key(node: &LogicalOperator<'_>) -> bool {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         ..
@@ -32,13 +32,13 @@ pub(super) fn forwards_join_key(node: &LogicalPlan<'_>) -> bool {
     else {
         return false;
     };
-    let LogicalPlan::Project { input, columns, .. } = &**input else {
+    let LogicalOperator::Project { input, columns, .. } = &**input else {
         return false;
     };
     let [item] = columns.as_slice() else {
         return false;
     };
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         kind: query::JoinKind::Inner,
         conditions,
         left,
@@ -48,7 +48,7 @@ pub(super) fn forwards_join_key(node: &LogicalPlan<'_>) -> bool {
     else {
         return false;
     };
-    let (LogicalPlan::Scan { .. }, LogicalPlan::Scan { .. }, [p]) =
+    let (LogicalOperator::Scan { .. }, LogicalOperator::Scan { .. }, [p]) =
         (&**left, &**right, conditions.as_slice())
     else {
         return false;
@@ -93,8 +93,8 @@ pub(super) fn merge_extension<T, I>(
     (r.0 == 0).then_some(JoinMethod::MergeFromRight { keys: vec![(l, r)] })
 }
 
-pub(super) fn order_column(node: &LogicalPlan<'_>) -> Option<Expr> {
-    let LogicalPlan::Inline {
+pub(super) fn order_column(node: &LogicalOperator<'_>) -> Option<Expr> {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         ..
@@ -102,14 +102,14 @@ pub(super) fn order_column(node: &LogicalPlan<'_>) -> Option<Expr> {
     else {
         return None;
     };
-    let LogicalPlan::Order { input, keys } = input.as_ref() else {
+    let LogicalOperator::Order { input, keys } = input.as_ref() else {
         return None;
     };
     let [key] = keys.as_slice() else { return None };
-    let LogicalPlan::Project { input, columns, .. } = input.as_ref() else {
+    let LogicalOperator::Project { input, columns, .. } = input.as_ref() else {
         return None;
     };
-    if !matches!(input.as_ref(), LogicalPlan::Scan { .. }) {
+    if !matches!(input.as_ref(), LogicalOperator::Scan { .. }) {
         return None;
     }
     let expr = match &key.expression {

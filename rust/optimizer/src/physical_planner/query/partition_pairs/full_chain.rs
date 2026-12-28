@@ -20,9 +20,9 @@ use physical_plan::{Projection, ProjectionItem as Item};
 use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
 use std::sync::Arc;
 
-pub(in super::super) fn candidate(mut node: &LogicalPlan<'_>) -> bool {
+pub(in super::super) fn candidate(mut node: &LogicalOperator<'_>) -> bool {
     let mut count = 0;
-    while let LogicalPlan::Join {
+    while let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Full,

@@ -14,13 +14,14 @@
 
 //! Flatten a projection of table-free scalar subqueries. A volatile
 //! subquery must stay below its consumers so one row has one value.
-use super::*;
+use crate::{LogicalOperator, RowProbe, ScalarProbe};
+use query::{Expr, SubqueryKind};
 
-pub(super) fn pull_up(plan: &mut LogicalPlan<'_>) {
-    let LogicalPlan::Project { input, columns, .. } = plan else {
+pub(super) fn pull_up(plan: &mut LogicalOperator<'_>) {
+    let LogicalOperator::Project { input, columns, .. } = plan else {
         return;
     };
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         lateral: false,
         input: child,
         ..
@@ -28,7 +29,7 @@ pub(super) fn pull_up(plan: &mut LogicalPlan<'_>) {
     else {
         return;
     };
-    let LogicalPlan::Project {
+    let LogicalOperator::Project {
         input: apply,
         columns: projected,
         ..
@@ -36,10 +37,10 @@ pub(super) fn pull_up(plan: &mut LogicalPlan<'_>) {
     else {
         return;
     };
-    let LogicalPlan::ScalarApply { outer, probes } = apply.as_mut() else {
+    let LogicalOperator::ScalarApply { outer, probes } = apply.as_mut() else {
         return;
     };
-    if !matches!(**outer, LogicalPlan::Inline { lateral: false, .. }) {
+    if !matches!(**outer, LogicalOperator::Inline { lateral: false, .. }) {
         return;
     }
     let mut targets = Vec::with_capacity(columns.len());
@@ -66,7 +67,7 @@ pub(super) fn pull_up(plan: &mut LogicalPlan<'_>) {
         let Some((_, ScalarProbe::Rows(row))) = probes.iter().find(|(i, _)| i == index) else {
             return;
         };
-        if !matches!(row.input, LogicalPlan::OneRow)
+        if !matches!(row.input, LogicalOperator::OneRow)
             || !row.children.is_empty()
             || row.target.expression.is_volatile()
             || row.target.expression.contains_set_returning_call()
@@ -88,7 +89,7 @@ pub(super) fn pull_up(plan: &mut LogicalPlan<'_>) {
                 independent: row.independent,
                 distinct: false,
                 limit: row.limit,
-                input: LogicalPlan::OneRow,
+                input: LogicalOperator::OneRow,
                 predicates: row.predicates.clone(),
                 children: vec![],
                 target: row.target.clone(),
@@ -104,5 +105,5 @@ pub(super) fn pull_up(plan: &mut LogicalPlan<'_>) {
         column.expression = expr;
     }
     *probes = expanded;
-    *input = std::mem::replace(apply, Box::new(LogicalPlan::OneRow));
+    *input = std::mem::replace(apply, Box::new(LogicalOperator::OneRow));
 }

@@ -28,10 +28,10 @@ pub(in super::super) enum Input {
 }
 
 pub(in super::super) fn candidate<C: PlanCatalog>(
-    node: &LogicalPlan<'_>,
+    node: &LogicalOperator<'_>,
     catalog: &C,
 ) -> Option<Input> {
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Left,
@@ -59,7 +59,7 @@ pub(in super::super) fn candidate<C: PlanCatalog>(
     {
         return None;
     }
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         row_presence: false,
@@ -68,7 +68,7 @@ pub(in super::super) fn candidate<C: PlanCatalog>(
     else {
         return None;
     };
-    let LogicalPlan::Project {
+    let LogicalOperator::Project {
         input,
         columns,
         final_outputs,
@@ -81,7 +81,7 @@ pub(in super::super) fn candidate<C: PlanCatalog>(
         return None;
     }
     let scan = match input.as_ref() {
-        LogicalPlan::Filter { input, predicates }
+        LogicalOperator::Filter { input, predicates }
             if predicates.iter().all(Predicate::is_immutable) =>
         {
             input.as_ref()
@@ -91,7 +91,7 @@ pub(in super::super) fn candidate<C: PlanCatalog>(
     if plain_scan(scan) == Some(0) {
         return Some(Input::Single);
     }
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Inner,
@@ -120,8 +120,8 @@ pub(in super::super) fn candidate<C: PlanCatalog>(
     {
         return None;
     }
-    let width = |n: &LogicalPlan<'_>| {
-        let LogicalPlan::Scan { table, .. } = n else {
+    let width = |n: &LogicalOperator<'_>| {
+        let LogicalOperator::Scan { table, .. } = n else {
             return None;
         };
         catalog.scan_width(table)

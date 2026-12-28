@@ -15,7 +15,7 @@
 //! Borrow operator shapes without traversing filters, samples or bindings.
 //! Only the calling rewrite knows which wrappers it can preserve.
 
-use crate::LogicalPlan;
+use crate::LogicalOperator;
 use physical_plan::{
     Operator as Node, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem as Item,
     ScanAccess,
@@ -25,10 +25,10 @@ use query::{RelationIndex, RelationRef};
 /// An unlocked logical scan without TABLESAMPLE or index hints.
 /// Rules requiring a particular snapshot, partition set or ONLY check those separately.
 pub(super) fn logical_scan<'a, 'sql>(
-    node: &'a LogicalPlan<'sql>,
+    node: &'a LogicalOperator<'sql>,
 ) -> Option<(RelationIndex, &'a RelationRef<'sql>)> {
     match node {
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table,
             relation,
             lock: None,
@@ -37,7 +37,7 @@ pub(super) fn logical_scan<'a, 'sql>(
     }
 }
 
-pub(super) fn scan_at(node: &LogicalPlan<'_>, index: usize) -> bool {
+pub(super) fn scan_at(node: &LogicalOperator<'_>, index: usize) -> bool {
     logical_scan(node).is_some_and(|(relation, _)| relation.0 == index)
 }
 

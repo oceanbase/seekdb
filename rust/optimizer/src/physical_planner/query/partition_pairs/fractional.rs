@@ -27,12 +27,12 @@ pub(in super::super) struct Request {
 
 impl Request {
     pub(in super::super) fn choose(
-        node: &LogicalPlan<'_>,
+        node: &LogicalOperator<'_>,
         spec: &ProjectionSpec<'_>,
         limit: crate::RowLimit,
     ) -> Option<Self> {
         let count = limit.count?;
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left,
             right,
             kind,

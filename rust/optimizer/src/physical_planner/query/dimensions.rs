@@ -16,7 +16,7 @@
 //! or join a fact table to its most selective dimension first. Preserve
 //! logical column order with a final permutation, including hidden slots.
 use super::{
-    access, input, outer_node, product, shape, ColumnOrigin, LogicalPlan, PhysicalExprBuilder, PlanCatalog,
+    access, input, outer_node, product, shape, ColumnOrigin, LogicalOperator, PhysicalExprBuilder, PlanCatalog,
     ProjectionSpec, Unsupported,
 };
 use physical_plan::{
@@ -70,14 +70,14 @@ fn connects(p: &Predicate, sides: &[usize]) -> bool {
 impl Path {
     pub(super) fn choose<C: PlanCatalog>(
         catalog: &C,
-        mut node: &LogicalPlan<'_>,
+        mut node: &LogicalOperator<'_>,
         spec: &ProjectionSpec<'_>,
     ) -> Result<Option<Self>, C::Error> {
         let methods = catalog.join_methods();
         if !methods.hash || !methods.nested_loop || !spec.group_keys.is_empty() || spec.distinct {
             return Ok(None);
         }
-        if !matches!(node, LogicalPlan::Join {left,..} if matches!(&**left, LogicalPlan::Join{..}))
+        if !matches!(node, LogicalOperator::Join {left,..} if matches!(&**left, LogicalOperator::Join{..}))
         {
             return Ok(None);
         }
@@ -85,7 +85,7 @@ impl Path {
         let mut tests = spec.filter.iter().collect::<Vec<_>>();
         loop {
             let (scan, prev) = match node {
-                LogicalPlan::Join {
+                LogicalOperator::Join {
                     left,
                     right,
                     conditions,
@@ -96,10 +96,10 @@ impl Path {
                     tests.extend(conditions);
                     (&**right, Some(&**left))
                 }
-                LogicalPlan::Scan { .. } => (node, None),
+                LogicalOperator::Scan { .. } => (node, None),
                 _ => return Ok(None),
             };
-            let LogicalPlan::Scan {
+            let LogicalOperator::Scan {
                 table,
                 relation,
                 lock: None,
@@ -196,13 +196,13 @@ impl Path {
 
     pub(super) fn build<C: PlanCatalog>(
         self,
-        mut node: LogicalPlan<'_>,
+        mut node: LogicalOperator<'_>,
         spec: &mut ProjectionSpec<'_>,
         catalog: &mut C,
         parameters: &mut BTreeMap<usize, SqlType>,
     ) -> Result<(Node<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
         let mut leaves = Vec::new();
-        while let LogicalPlan::Join { left, right, .. } = node {
+        while let LogicalOperator::Join { left, right, .. } = node {
             leaves.push(*right);
             node = *left;
         }
@@ -362,7 +362,7 @@ fn product<T, I>(
 // After pulling up required projections, a product can have multiple
 // fixed integer keys. Apply these restrictions to the scans themselves
 // and test comparisons against earlier inputs at the first possible join.
-pub(super) fn fixed(mut node: &LogicalPlan<'_>, filters: &[Predicate]) -> bool {
+pub(super) fn fixed(mut node: &LogicalOperator<'_>, filters: &[Predicate]) -> bool {
     if filters.len() < 3 {
         return false;
     }
@@ -397,7 +397,7 @@ pub(super) fn fixed(mut node: &LogicalPlan<'_>, filters: &[Predicate]) -> bool {
     let mut count = 0;
     loop {
         let (scan, prev) = match node {
-            LogicalPlan::Join {
+            LogicalOperator::Join {
                 left,
                 right,
                 kind: JoinKind::Inner,
@@ -405,10 +405,10 @@ pub(super) fn fixed(mut node: &LogicalPlan<'_>, filters: &[Predicate]) -> bool {
                 on_probes,
                 lock: None,
             } if conditions.is_empty() && on_probes.is_empty() => (&**right, Some(&**left)),
-            LogicalPlan::Scan { .. } => (node, None),
+            LogicalOperator::Scan { .. } => (node, None),
             _ => return false,
         };
-        if !matches!(scan,LogicalPlan::Scan{table,lock:None,..} if table.index_hints.is_none() && table.sampling.is_none() && table.snapshot.is_none() && table.partitions.is_none())
+        if !matches!(scan,LogicalOperator::Scan{table,lock:None,..} if table.index_hints.is_none() && table.sampling.is_none() && table.snapshot.is_none() && table.partitions.is_none())
         {
             return false;
         }
@@ -420,14 +420,14 @@ pub(super) fn fixed(mut node: &LogicalPlan<'_>, filters: &[Predicate]) -> bool {
 }
 
 pub(super) fn build_fixed<C: PlanCatalog>(
-    mut node: LogicalPlan<'_>,
+    mut node: LogicalOperator<'_>,
     spec: &mut ProjectionSpec<'_>,
     catalog: &mut C,
     parameters: &mut BTreeMap<usize, SqlType>,
     mut restrictions: Option<LoopQuals>,
 ) -> Result<(Node<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
     let mut leaves = Vec::new();
-    while let LogicalPlan::Join { left, right, .. } = node {
+    while let LogicalOperator::Join { left, right, .. } = node {
         leaves.push(*right);
         node = *left;
     }
@@ -783,7 +783,7 @@ impl LoopQuals {
 }
 
 pub(super) fn small_loops<C: PlanCatalog>(
-    mut node: &LogicalPlan<'_>,
+    mut node: &LogicalOperator<'_>,
     spec: &ProjectionSpec<'_>,
     catalog: &C,
 ) -> Result<Option<LoopQuals>, C::Error> {
@@ -804,7 +804,7 @@ pub(super) fn small_loops<C: PlanCatalog>(
     let mut identity = None;
     loop {
         let (scan, prev) = match node {
-            LogicalPlan::Join {
+            LogicalOperator::Join {
                 left,
                 right,
                 kind: JoinKind::Inner,
@@ -812,10 +812,10 @@ pub(super) fn small_loops<C: PlanCatalog>(
                 on_probes,
                 lock: None,
             } if conditions.is_empty() && on_probes.is_empty() => (&**right, Some(&**left)),
-            LogicalPlan::Scan { .. } => (node, None),
+            LogicalOperator::Scan { .. } => (node, None),
             _ => return Ok(None),
         };
-        let LogicalPlan::Scan {
+        let LogicalOperator::Scan {
             table, lock: None, ..
         } = scan
         else {

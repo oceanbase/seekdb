@@ -14,7 +14,7 @@
 
 //! Merge ordered UNION ALL scans under a simple derived table. Local
 //! projections run against the parent layout, including for reordered leaves.
-use super::{Input, LogicalPlan, PlanCatalog, ProjectionSpec};
+use super::{Input, LogicalOperator, PlanCatalog, ProjectionSpec};
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, Operator as Node, PrimaryKeySelection, PrimaryScan,
     ScanAccess, SortKey, TupleSearch,
@@ -29,7 +29,7 @@ pub(super) struct Order {
     expressions: Vec<Expr>,
 }
 
-pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Order> {
+pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Option<Order> {
     let [key] = spec.order.as_slice() else {
         return None;
     };
@@ -58,7 +58,7 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Opti
     let ColumnIdentity::Output(index) = var.identity else {
         return None;
     };
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         ..
@@ -66,10 +66,10 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Opti
     else {
         return None;
     };
-    let LogicalPlan::Project { input, .. } = &**input else {
+    let LogicalOperator::Project { input, .. } = &**input else {
         return None;
     };
-    let LogicalPlan::Set {
+    let LogicalOperator::Set {
         values: false,
         operator: SetOperator::UnionAll,
         branches,
@@ -82,10 +82,10 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Opti
         if *state != SetBranchExecution::Read {
             return None;
         }
-        let LogicalPlan::Project { input, columns, .. } = branch else {
+        let LogicalOperator::Project { input, columns, .. } = branch else {
             return None;
         };
-        let LogicalPlan::Scan {
+        let LogicalOperator::Scan {
             table, lock: None, ..
         } = &**input
         else {

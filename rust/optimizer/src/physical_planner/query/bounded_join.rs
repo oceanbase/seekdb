@@ -14,7 +14,7 @@
 
 //! Choose between one sequential pass, a buffered loop and a hash
 //! build for pairs of small analyzed inputs.
-use super::{access, lateral_join, outer_node, LogicalPlan, PlanCatalog};
+use super::{access, lateral_join, outer_node, LogicalOperator, PlanCatalog};
 use physical_plan::{
     Inner, InnerReuse, JoinMethod, Operator as Node, Projection, ProjectionItem,
 };
@@ -27,19 +27,19 @@ pub(super) enum Path {
 }
 
 fn group_count<C: PlanCatalog>(
-    input: &LogicalPlan<'_>,
+    input: &LogicalOperator<'_>,
     catalog: &C,
 ) -> Result<Option<f32>, C::Error> {
     let (source, fields) = match input {
-        LogicalPlan::Distinct {
+        LogicalOperator::Distinct {
             input, prefix: 0, ..
         } => {
-            let LogicalPlan::Project { input, columns, .. } = &**input else {
+            let LogicalOperator::Project { input, columns, .. } = &**input else {
                 return Ok(None);
             };
             (input, columns)
         }
-        LogicalPlan::Aggregate {
+        LogicalOperator::Aggregate {
             input,
             columns,
             keys,
@@ -49,7 +49,7 @@ fn group_count<C: PlanCatalog>(
         _ => return Ok(None),
     };
     let (
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table, lock: None, ..
         },
         [field],
@@ -68,13 +68,13 @@ fn group_count<C: PlanCatalog>(
 
 pub(super) fn choose<C: PlanCatalog>(
     catalog: &C,
-    left: &LogicalPlan<'_>,
-    right: &LogicalPlan<'_>,
+    left: &LogicalOperator<'_>,
+    right: &LogicalOperator<'_>,
     kind: JoinKind,
     on: &[Predicate],
     filters: &[Predicate],
 ) -> Result<Option<Path>, C::Error> {
-    let LogicalPlan::Scan {
+    let LogicalOperator::Scan {
         table: a,
         lock: None,
         ..
@@ -98,7 +98,7 @@ pub(super) fn choose<C: PlanCatalog>(
     let Some(l) = catalog.estimated_rows(a)?.filter(|n| super::scan_cost::cheap_rescan(*n)) else {
         return Ok(None);
     };
-    if let LogicalPlan::Inline {
+    if let LogicalOperator::Inline {
         input,
         lateral: false,
         ..

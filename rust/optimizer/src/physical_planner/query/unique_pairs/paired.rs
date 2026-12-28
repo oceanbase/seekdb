@@ -34,8 +34,8 @@ pub(in super::super) struct Request {
     pub(in super::super) columns: Vec<ColumnDesc>,
 }
 
-fn scan<'a, 's>(node: &'a LogicalPlan<'s>) -> Option<&'a query::RelationRef<'s>> {
-    let LogicalPlan::Scan {
+fn scan<'a, 's>(node: &'a LogicalOperator<'s>) -> Option<&'a query::RelationRef<'s>> {
+    let LogicalOperator::Scan {
         table, lock: None, ..
     } = node
     else {
@@ -49,9 +49,9 @@ fn scan<'a, 's>(node: &'a LogicalPlan<'s>) -> Option<&'a query::RelationRef<'s>>
 }
 
 fn join<'a, 's>(
-    node: &'a LogicalPlan<'s>,
-) -> Option<(&'a LogicalPlan<'s>, &'a LogicalPlan<'s>, &'a [Predicate])> {
-    let LogicalPlan::Join {
+    node: &'a LogicalOperator<'s>,
+) -> Option<(&'a LogicalOperator<'s>, &'a LogicalOperator<'s>, &'a [Predicate])> {
+    let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Inner,
@@ -68,8 +68,8 @@ fn join<'a, 's>(
     Some((left, right, conditions))
 }
 
-fn arm<C: PlanCatalog>(catalog: &C, node: &LogicalPlan<'_>) -> Option<Arm> {
-    let LogicalPlan::Inline {
+fn arm<C: PlanCatalog>(catalog: &C, node: &LogicalOperator<'_>) -> Option<Arm> {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         row_presence: false,
@@ -78,7 +78,7 @@ fn arm<C: PlanCatalog>(catalog: &C, node: &LogicalPlan<'_>) -> Option<Arm> {
     else {
         return None;
     };
-    let LogicalPlan::Project { input, columns, .. } = &**input else {
+    let LogicalOperator::Project { input, columns, .. } = &**input else {
         return None;
     };
     let [target] = columns.as_slice() else {
@@ -87,10 +87,10 @@ fn arm<C: PlanCatalog>(catalog: &C, node: &LogicalPlan<'_>) -> Option<Arm> {
     let Expr::Column(ColumnRef::Column(key)) = &target.expression else {
         return None;
     };
-    let LogicalPlan::ScalarApply { outer, probes } = &**input else {
+    let LogicalOperator::ScalarApply { outer, probes } = &**input else {
         return None;
     };
-    let LogicalPlan::Filter {
+    let LogicalOperator::Filter {
         input: outer,
         predicates,
     } = &**outer
@@ -155,7 +155,7 @@ fn arm<C: PlanCatalog>(catalog: &C, node: &LogicalPlan<'_>) -> Option<Arm> {
 
 pub(in super::super) fn request<C: PlanCatalog>(
     catalog: &C,
-    node: &LogicalPlan<'_>,
+    node: &LogicalOperator<'_>,
     spec: &ProjectionSpec<'_>,
 ) -> Option<Request> {
     if !catalog.index_scans_enabled()

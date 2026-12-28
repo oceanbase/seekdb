@@ -16,7 +16,7 @@
 //! Both nullable inputs must be present for the comparison to succeed.
 //! A constant driver can be evaluated on the independent product so the
 //! parent still sees exactly the same columns, including function inputs.
-use super::super::{LogicalPlan, PlanCatalog, PrimaryKeySelection, PrimaryScan};
+use super::super::{LogicalOperator, PlanCatalog, PrimaryKeySelection, PrimaryScan};
 use super::*;
 use physical_plan::ScanAccess;
 
@@ -26,7 +26,7 @@ pub(in super::super) struct Path {
 }
 
 pub(in super::super) fn request<C: PlanCatalog>(
-    node: &LogicalPlan<'_>,
+    node: &LogicalOperator<'_>,
     catalog: &C,
 ) -> Result<Option<Path>, C::Error> {
     let Some((source, driver)) = inputs(node) else {
@@ -43,15 +43,15 @@ pub(in super::super) fn request<C: PlanCatalog>(
 }
 
 fn inputs<'a, 's>(
-    node: &'a LogicalPlan<'s>,
+    node: &'a LogicalOperator<'s>,
 ) -> Option<(&'a query::RelationRef<'s>, &'a query::RelationRef<'s>)> {
     let mut n = node;
-    if let LogicalPlan::Join { left, right, .. } = n {
-        if matches!(**right, LogicalPlan::FunctionScan { .. }) {
+    if let LogicalOperator::Join { left, right, .. } = n {
+        if matches!(**right, LogicalOperator::FunctionScan { .. }) {
             n = left;
         }
     }
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         lock: None,
@@ -60,16 +60,16 @@ fn inputs<'a, 's>(
     else {
         return None;
     };
-    if !matches!(**right, LogicalPlan::Inline { lateral: true, .. }) {
+    if !matches!(**right, LogicalOperator::Inline { lateral: true, .. }) {
         return None;
     }
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         right, lock: None, ..
     } = &**left
     else {
         return None;
     };
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         ..
@@ -77,12 +77,12 @@ fn inputs<'a, 's>(
     else {
         return None;
     };
-    let LogicalPlan::Project { input, .. } = &**input else {
+    let LogicalOperator::Project { input, .. } = &**input else {
         return None;
     };
     let mut first = &**input;
     let mut side = None;
-    while let LogicalPlan::Join {
+    while let LogicalOperator::Join {
         left,
         right,
         lock: None,
@@ -93,13 +93,13 @@ fn inputs<'a, 's>(
         first = left;
     }
     let mut other = side?;
-    while let LogicalPlan::Join {
+    while let LogicalOperator::Join {
         left, lock: None, ..
     } = other
     {
         other = left;
     }
-    let LogicalPlan::Scan {
+    let LogicalOperator::Scan {
         table: driver,
         lock: None,
         ..
@@ -107,7 +107,7 @@ fn inputs<'a, 's>(
     else {
         return None;
     };
-    let LogicalPlan::Scan {
+    let LogicalOperator::Scan {
         table, lock: None, ..
     } = first
     else {

@@ -16,7 +16,7 @@
 //! nullable lookup can move after that input if the new key depends only on
 //! preserved rows. A RIGHT JOIN can supply an additional leading parameter
 //! while retaining its own unmatched rows outside the reordered subtree.
-use super::{access, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
+use super::{access, LogicalOperator, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
     IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, Projection, ProjectionItem, ScanAccess,
@@ -53,7 +53,7 @@ fn needs_heap(e: &Expr, key: u64) -> bool {
 }
 
 fn proof<'a, 's>(
-    mut node: &'a LogicalPlan<'s>,
+    mut node: &'a LogicalOperator<'s>,
     spec: &ProjectionSpec<'_>,
 ) -> Option<(Request, Vec<&'a query::RelationRef<'s>>)> {
     if !spec.filter.is_empty()
@@ -66,7 +66,7 @@ fn proof<'a, 's>(
     }
     let mut joins = vec![];
     let mut scans = vec![];
-    while let LogicalPlan::Join {
+    while let LogicalOperator::Join {
         left,
         right,
         kind,
@@ -78,7 +78,7 @@ fn proof<'a, 's>(
         if !on_probes.is_empty() || joins.len() >= 4 {
             return None;
         }
-        let LogicalPlan::Scan {
+        let LogicalOperator::Scan {
             table, lock: None, ..
         } = &**right
         else {
@@ -88,7 +88,7 @@ fn proof<'a, 's>(
         joins.push((*kind, conditions.as_slice()));
         node = left;
     }
-    let LogicalPlan::Scan {
+    let LogicalOperator::Scan {
         table, lock: None, ..
     } = node
     else {
@@ -149,7 +149,7 @@ fn proof<'a, 's>(
 
 pub(super) fn request<C: PlanCatalog>(
     catalog: &C,
-    node: &LogicalPlan<'_>,
+    node: &LogicalOperator<'_>,
     spec: &ProjectionSpec<'_>,
 ) -> Result<Option<Request>, C::Error> {
     if !catalog.index_scans_enabled() || !catalog.join_methods().nested_loop {

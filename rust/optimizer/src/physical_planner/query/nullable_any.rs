@@ -39,13 +39,13 @@ fn local(e: &Expr, child: bool) -> bool {
 }
 
 pub(super) fn request(
-    outer: &LogicalPlan<'_>,
-    inner: &LogicalPlan<'_>,
+    outer: &LogicalOperator<'_>,
+    inner: &LogicalOperator<'_>,
     predicates: &[Predicate],
     test: &SubqueryTest,
     spec: &ProjectionSpec<'_>,
 ) -> Option<Required> {
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Left,
@@ -102,15 +102,15 @@ pub(super) fn request(
 impl Required {
     pub(super) fn build<'s, C: PlanCatalog>(
         self,
-        outer: LogicalPlan<'s>,
-        inner: LogicalPlan<'s>,
+        outer: LogicalOperator<'s>,
+        inner: LogicalOperator<'s>,
         predicates: &[Predicate],
         test: &SubqueryTest,
         spec: ProjectionSpec<'s>,
         limit: crate::RowLimit,
         catalog: &mut C,
     ) -> Result<PlannedQuery<'s, C::Table, C::Index>, C::Error> {
-        let LogicalPlan::Join { left, right, .. } = outer else {
+        let LogicalOperator::Join { left, right, .. } = outer else {
             return Err(Unsupported.into());
         };
         let mut params = Default::default();

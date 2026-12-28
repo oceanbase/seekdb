@@ -31,25 +31,25 @@ pub(super) struct Estimate {
 
 pub(super) fn estimate<C: PlanCatalog>(
     catalog: &C,
-    outer: &crate::LogicalPlan<'_>,
-    mut child: &crate::LogicalPlan<'_>,
+    outer: &crate::LogicalOperator<'_>,
+    mut child: &crate::LogicalOperator<'_>,
     test: &crate::SubqueryTest,
 ) -> Result<Option<Estimate>, C::Error> {
-    use crate::LogicalPlan;
-    while let LogicalPlan::Inline { input, .. }
-    | LogicalPlan::Project { input, .. }
-    | LogicalPlan::Order { input, .. }
-    | LogicalPlan::Limit { input, .. } = child
+    use crate::LogicalOperator;
+    while let LogicalOperator::Inline { input, .. }
+    | LogicalOperator::Project { input, .. }
+    | LogicalOperator::Order { input, .. }
+    | LogicalOperator::Limit { input, .. } = child
     {
         child = input;
     }
     if !matches!(
         child,
-        LogicalPlan::Values { .. } | LogicalPlan::Set { values: true, .. }
+        LogicalOperator::Values { .. } | LogicalOperator::Set { values: true, .. }
     ) {
         return Ok(None);
     }
-    let crate::LogicalPlan::Scan {
+    let crate::LogicalOperator::Scan {
         table, lock: None, ..
     } = outer
     else {
@@ -330,11 +330,11 @@ pub(super) struct Direct {
 impl Direct {
     pub(super) fn candidate<C: PlanCatalog>(
         catalog: &C,
-        node: &crate::LogicalPlan<'_>,
+        node: &crate::LogicalOperator<'_>,
         filters: &[query::Predicate],
     ) -> Result<Option<Self>, C::Error> {
-        use crate::LogicalPlan;
-        let LogicalPlan::Join {
+        use crate::LogicalOperator;
+        let LogicalOperator::Join {
             lock: None,
             left,
             right,
@@ -345,13 +345,13 @@ impl Direct {
         else {
             return Ok(None);
         };
-        let LogicalPlan::Scan {
+        let LogicalOperator::Scan {
             table, lock: None, ..
         } = left.as_ref()
         else {
             return Ok(None);
         };
-        let LogicalPlan::Inline {
+        let LogicalOperator::Inline {
             lateral: false,
             input,
             ..
@@ -370,7 +370,7 @@ impl Direct {
         };
         if !matches!(
             input.as_ref(),
-            LogicalPlan::Project { .. } | LogicalPlan::Values { .. }
+            LogicalOperator::Project { .. } | LogicalOperator::Values { .. }
         ) || !conditions.is_empty()
             || !on_probes.is_empty()
             || !catalog.index_scans_enabled()
@@ -592,7 +592,7 @@ pub(super) fn prefer_covering<C: PlanCatalog>(
     catalog: &C,
     probe: &crate::RowProbe<'_>,
 ) -> Result<bool, C::Error> {
-    let crate::LogicalPlan::Scan { table, .. } = &probe.input else {
+    let crate::LogicalOperator::Scan { table, .. } = &probe.input else {
         return Ok(false);
     };
     if !matches!(

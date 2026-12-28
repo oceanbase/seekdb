@@ -15,7 +15,7 @@
 //! Strict equalities on both sides of a binary join reject the NULL
 //! extension. Move them to the join before choosing an access path.
 
-use super::{access, LogicalPlan, PlanCatalog, RelationIndex};
+use super::{access, LogicalOperator, PlanCatalog, RelationIndex};
 use query::{Expr, JoinKind, Predicate};
 
 /// Only the equality key is read for an existence test. Keep the original
@@ -69,8 +69,8 @@ pub(super) fn install_scan<C: PlanCatalog>(
 /// survive a post-join test for B.key IS NULL. C can neither suppress
 /// B nor change whether it matches A. Its multiplicity is immaterial,
 /// and all additional null tests on B or C hold on unmatched rows.
-pub(super) fn unused_extension(node: &LogicalPlan<'_>, filters: &[Predicate]) -> bool {
-    use LogicalPlan::{Join, Scan};
+pub(super) fn unused_extension(node: &LogicalOperator<'_>, filters: &[Predicate]) -> bool {
+    use LogicalOperator::{Join, Scan};
     let Join { left, right, kind: JoinKind::Left, conditions, on_probes, lock: None } = node
         else { return false };
     let Join { left:b, right:c, kind:JoinKind::Left, conditions:extra, on_probes:more, lock:None } = &**right
@@ -136,17 +136,17 @@ pub(super) fn unmatched_key<C: PlanCatalog>(
 /// a unique build needs only one match bit per preserved row. Estimate a
 /// nested left join's fanout before comparing the two hash inputs.
 pub(super) fn build_preserved<C: PlanCatalog>(
-    catalog: &C, left: &LogicalPlan<'_>, right: &LogicalPlan<'_>, on: &[Predicate],
+    catalog: &C, left: &LogicalOperator<'_>, right: &LogicalOperator<'_>, on: &[Predicate],
 ) -> Result<bool,C::Error> {
-    let LogicalPlan::Scan { table: l, .. } = left else { return Ok(false) };
+    let LogicalOperator::Scan { table: l, .. } = left else { return Ok(false) };
     let [equality] = on else { return Ok(false) };
     let Some((outer, key)) = access::hash_equality(equality,RelationIndex(1)) else { return Ok(false) };
     let Some(id) = outer.catalog_id() else { return Ok(false) };
     let Some(n) = catalog.estimated_rows(l)? else { return Ok(false) };
     let (r,fanout) = match right {
-        LogicalPlan::Scan { table, .. } => (table,1.),
-        LogicalPlan::Join {left, right, kind: JoinKind::Left, conditions, ..} => {
-            let (LogicalPlan::Scan {table:l,..}, LogicalPlan::Scan {table:r,relation,..}, [p]) =
+        LogicalOperator::Scan { table, .. } => (table,1.),
+        LogicalOperator::Join {left, right, kind: JoinKind::Left, conditions, ..} => {
+            let (LogicalOperator::Scan {table:l,..}, LogicalOperator::Scan {table:r,relation,..}, [p]) =
                 (&**left,&**right,conditions.as_slice()) else { return Ok(false) };
             let Some((_,k)) = access::hash_equality(p,*relation) else { return Ok(false) };
             let groups = catalog.estimated_groups(r,k)?.unwrap_or(200.).max(1.);
@@ -168,12 +168,12 @@ pub(super) fn null_extend(left: usize, right: usize) -> physical_plan::Projectio
 }
 
 pub(super) fn outer<C: PlanCatalog>(
-    node: &mut LogicalPlan<'_>,
+    node: &mut LogicalOperator<'_>,
     filters: &mut Vec<Predicate>,
     catalog: &C,
     first_row: bool,
 ) -> Result<bool, C::Error> {
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         kind,
@@ -186,8 +186,8 @@ pub(super) fn outer<C: PlanCatalog>(
     };
     if !first_row && catalog.join_methods().merge && catalog.sort_enabled()
         && on_probes.is_empty() && matches!(kind, JoinKind::Inner | JoinKind::Left) {
-        if let (LogicalPlan::Scan { table:l, relation:li, .. },
-                LogicalPlan::Scan { table:r, relation:ri, .. }) = (&**left, &**right) {
+        if let (LogicalOperator::Scan { table:l, relation:li, .. },
+                LogicalOperator::Scan { table:r, relation:ri, .. }) = (&**left, &**right) {
             let predicate = match (conditions.as_slice(), filters.as_slice()) {
                 ([on], []) => Some(on),
                 ([], [filter]) if *kind == JoinKind::Inner => Some(filter),
@@ -210,12 +210,12 @@ pub(super) fn outer<C: PlanCatalog>(
         return Ok(false);
     }
     let (
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table: l,
             relation: RelationIndex(0),
             ..
         },
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table: r,
             relation: RelationIndex(1),
             ..
@@ -500,10 +500,10 @@ impl ProbeEstimate {
 /// restriction before costing any additional gated scan.
 pub(super) fn filtered_fanout<C: PlanCatalog>(
     catalog: &C,
-    right: &LogicalPlan<'_>,
+    right: &LogicalOperator<'_>,
 ) -> Result<Option<f32>, C::Error> {
     let (branch, fanout) = match right {
-        LogicalPlan::Join {
+        LogicalOperator::Join {
             left,
             right,
             kind: JoinKind::Left,
@@ -513,7 +513,7 @@ pub(super) fn filtered_fanout<C: PlanCatalog>(
         } if on_probes.is_empty()
             && matches!(conditions.as_slice(),[p] if super::product::local_filter(p).is_some()) =>
         {
-            let LogicalPlan::Scan { table, .. } = &**right else {
+            let LogicalOperator::Scan { table, .. } = &**right else {
                 return Ok(None);
             };
             let Some(rows) = catalog.estimated_rows(table)? else {
@@ -523,7 +523,7 @@ pub(super) fn filtered_fanout<C: PlanCatalog>(
         }
         _ => (right, 1.),
     };
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         ..
@@ -531,13 +531,13 @@ pub(super) fn filtered_fanout<C: PlanCatalog>(
     else {
         return Ok(None);
     };
-    let LogicalPlan::Project { input, .. } = &**input else {
+    let LogicalOperator::Project { input, .. } = &**input else {
         return Ok(None);
     };
-    let LogicalPlan::Filter { input, predicates } = &**input else {
+    let LogicalOperator::Filter { input, predicates } = &**input else {
         return Ok(None);
     };
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Left,
@@ -548,7 +548,7 @@ pub(super) fn filtered_fanout<C: PlanCatalog>(
     else {
         return Ok(None);
     };
-    let (LogicalPlan::Scan { table: a, .. }, LogicalPlan::Scan { table: b, .. }, [on]) =
+    let (LogicalOperator::Scan { table: a, .. }, LogicalOperator::Scan { table: b, .. }, [on]) =
         (&**left, &**right, conditions.as_slice())
     else {
         return Ok(None);
@@ -576,13 +576,13 @@ pub(super) fn filtered_fanout<C: PlanCatalog>(
 /// join. Do not let post-join tests on a nullable input shrink its build.
 pub(super) fn prefer_left_build<C: PlanCatalog>(
     catalog: &C,
-    left: &LogicalPlan<'_>,
-    right: &LogicalPlan<'_>,
+    left: &LogicalOperator<'_>,
+    right: &LogicalOperator<'_>,
     kind: JoinKind,
     filters: &[Predicate],
     conditions: &[Predicate],
 ) -> Result<bool, C::Error> {
-    let LogicalPlan::Scan {
+    let LogicalOperator::Scan {
         table, lock: None, ..
     } = left
     else {
@@ -592,7 +592,7 @@ pub(super) fn prefer_left_build<C: PlanCatalog>(
         return Ok(false);
     };
     match right {
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table: rhs,
             lock: None,
             ..
@@ -627,7 +627,7 @@ pub(super) fn prefer_left_build<C: PlanCatalog>(
             }
             Ok(restricted && catalog.estimated_rows(rhs)?.is_some_and(|r| outer < r))
         }
-        LogicalPlan::Inline {
+        LogicalOperator::Inline {
             lateral: false,
             input,
             ..
@@ -635,12 +635,12 @@ pub(super) fn prefer_left_build<C: PlanCatalog>(
             // A projected left join has at least its preserved input's
             // cardinality before local restrictions. Use a conservative
             // estimate for expressions with no column statistics.
-            let LogicalPlan::Project { input, .. } = input.as_ref() else {
+            let LogicalOperator::Project { input, .. } = input.as_ref() else {
                 return Ok(false);
             };
             let mut source = input.as_ref();
             let mut scale = 1.;
-            if let LogicalPlan::Filter { input, predicates } = source {
+            if let LogicalOperator::Filter { input, predicates } = source {
                 for p in predicates {
                     let Predicate::Compare { operator, .. } = p else {
                         return Ok(false);
@@ -653,7 +653,7 @@ pub(super) fn prefer_left_build<C: PlanCatalog>(
                 }
                 source = input;
             }
-            if let LogicalPlan::Join {
+            if let LogicalOperator::Join {
                 left,
                 right,
                 kind: JoinKind::Inner,
@@ -663,8 +663,8 @@ pub(super) fn prefer_left_build<C: PlanCatalog>(
             } = source
             {
                 let (
-                    LogicalPlan::Scan { table: a, .. },
-                    LogicalPlan::Scan { table: b, .. },
+                    LogicalOperator::Scan { table: a, .. },
+                    LogicalOperator::Scan { table: b, .. },
                     [test],
                 ) = (&**left, &**right, conditions)
                 else {
@@ -699,7 +699,7 @@ pub(super) fn prefer_left_build<C: PlanCatalog>(
                     && v.relation.0 == 0
                     && catalog.grouping_key(table, &[id.0])?.is_some());
             }
-            let LogicalPlan::Join {
+            let LogicalOperator::Join {
                 left,
                 kind: JoinKind::Left,
                 ..
@@ -707,7 +707,7 @@ pub(super) fn prefer_left_build<C: PlanCatalog>(
             else {
                 return Ok(false);
             };
-            let LogicalPlan::Scan { table: rhs, .. } = left.as_ref() else {
+            let LogicalOperator::Scan { table: rhs, .. } = left.as_ref() else {
                 return Ok(false);
             };
             Ok(catalog
@@ -803,8 +803,8 @@ pub(super) fn prepend_constants<T,I>(
 /// In (A FULL B) RIGHT C on B.k = C.k an unmatched A has no B.k,
 /// so it cannot reach the output. Restrict the proof to a strict built-in
 /// comparison between the two base relations, with no residual terms.
-pub(super) fn discard_unmatched_prefix(node: &mut LogicalPlan<'_>) {
-    let LogicalPlan::Join {
+pub(super) fn discard_unmatched_prefix(node: &mut LogicalOperator<'_>) {
+    let LogicalOperator::Join {
         kind: JoinKind::Right,
         left,
         right,
@@ -835,13 +835,13 @@ pub(super) fn discard_unmatched_prefix(node: &mut LogicalPlan<'_>) {
     else {
         return;
     };
-    let LogicalPlan::Scan { relation: c, .. } = right.as_ref() else {
+    let LogicalOperator::Scan { relation: c, .. } = right.as_ref() else {
         return;
     };
-    let LogicalPlan::Join { right, kind, .. } = left.as_mut() else {
+    let LogicalOperator::Join { right, kind, .. } = left.as_mut() else {
         return;
     };
-    let LogicalPlan::Scan {
+    let LogicalOperator::Scan {
         relation: middle, ..
     } = right.as_ref()
     else {
@@ -876,11 +876,11 @@ pub(super) fn hash_right_prefix(
     })
 }
 
-pub(super) fn is_append(mut input: &LogicalPlan<'_>) -> bool {
-    while let LogicalPlan::Project { input: child, .. } = input {
+pub(super) fn is_append(mut input: &LogicalOperator<'_>) -> bool {
+    while let LogicalOperator::Project { input: child, .. } = input {
         input = child;
     }
-    matches!(input, LogicalPlan::Set { operator: sql_types::query::SetOperator::UnionAll, .. })
+    matches!(input, LogicalOperator::Set { operator: sql_types::query::SetOperator::UnionAll, .. })
 }
 
 /// When an inner join cannot match, a single false gate replaces the
@@ -1002,11 +1002,11 @@ pub fn contradiction(tests: &[Predicate]) -> bool {
 /// A contradiction empties an inner join. A left join propagates that
 /// proof only from its preserved input. Keep the proof local to scans
 /// and joins, without crossing aggregates, subqueries, or row locks.
-pub(super) fn impossible_branch(node: &LogicalPlan<'_>) -> bool {
-    fn empty(node: &LogicalPlan<'_>) -> Option<bool> {
+pub(super) fn impossible_branch(node: &LogicalOperator<'_>) -> bool {
+    fn empty(node: &LogicalOperator<'_>) -> Option<bool> {
         match node {
-            LogicalPlan::Scan { lock: None, .. } => Some(false),
-            LogicalPlan::Join {
+            LogicalOperator::Scan { lock: None, .. } => Some(false),
+            LogicalOperator::Join {
                 left,
                 right,
                 kind,
@@ -1033,7 +1033,7 @@ pub(super) fn impossible_branch(node: &LogicalPlan<'_>) -> bool {
 /// The driver of a left-join subtree survives every match. A restriction
 /// referencing that driver alone may therefore run before any extension.
 pub(super) fn preserved_restriction(
-    mut node: &LogicalPlan<'_>,
+    mut node: &LogicalOperator<'_>,
     on: &[Predicate],
     relation: usize,
 ) -> bool {
@@ -1045,7 +1045,7 @@ pub(super) fn preserved_restriction(
     {
         return false;
     }
-    while let LogicalPlan::Join {
+    while let LogicalOperator::Join {
         left,
         kind: JoinKind::Left,
         conditions,
@@ -1059,5 +1059,5 @@ pub(super) fn preserved_restriction(
         }
         node = left;
     }
-    matches!(node, LogicalPlan::Scan{relation:i,lock:None,..} if i.0==relation)
+    matches!(node, LogicalOperator::Scan{relation:i,lock:None,..} if i.0==relation)
 }

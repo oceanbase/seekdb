@@ -77,10 +77,10 @@ fn with_key<T, I>(node: Node<T, I>, width: usize, expr: &Arc<PhysicalExpr>) -> N
 
 impl Request {
     pub(in super::super) fn choose(
-        node: &LogicalPlan<'_>,
+        node: &LogicalOperator<'_>,
         spec: &ProjectionSpec<'_>,
     ) -> Option<Self> {
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left,
             right,
             kind: JoinKind::Inner,

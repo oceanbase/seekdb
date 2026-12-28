@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Prove which grouping columns are determined by retained keys.
-use super::{LogicalPlan, PlanCatalog, ProjectionSpec};
+use super::{LogicalOperator, PlanCatalog, ProjectionSpec};
 use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, Var};
 
 fn column(e: &Expr) -> Option<&Var> {
@@ -24,7 +24,7 @@ fn column(e: &Expr) -> Option<&Var> {
 }
 
 pub(super) fn reduce<C: PlanCatalog>(
-    node: &LogicalPlan<'_>,
+    node: &LogicalOperator<'_>,
     catalog: &C,
     spec: &mut ProjectionSpec<'_>,
 ) -> Result<(), C::Error> {
@@ -38,8 +38,8 @@ pub(super) fn reduce<C: PlanCatalog>(
         .collect::<Option<Vec<_>>>();
     let Some(vars) = vars else { return Ok(()) };
     let mut drop = Vec::new();
-    let mut visit = |scan: &LogicalPlan<'_>| -> Result<(), C::Error> {
-        let LogicalPlan::Scan {
+    let mut visit = |scan: &LogicalOperator<'_>| -> Result<(), C::Error> {
+        let LogicalOperator::Scan {
             relation, table, ..
         } = scan
         else {
@@ -69,8 +69,8 @@ pub(super) fn reduce<C: PlanCatalog>(
         Ok(())
     };
     match node {
-        LogicalPlan::Scan { .. } => visit(node)?,
-        LogicalPlan::Join {
+        LogicalOperator::Scan { .. } => visit(node)?,
+        LogicalOperator::Join {
             left,
             right,
             kind,
@@ -210,8 +210,8 @@ pub(super) fn merge_order(spec: &mut ProjectionSpec<'_>, pairs: Vec<(Expr, Expr)
     }
 }
 
-pub(super) fn derived_path(node: &LogicalPlan<'_>, spec: &mut ProjectionSpec<'_>) {
-    let LogicalPlan::Inline {
+pub(super) fn derived_path(node: &LogicalOperator<'_>, spec: &mut ProjectionSpec<'_>) {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         ..
@@ -219,10 +219,10 @@ pub(super) fn derived_path(node: &LogicalPlan<'_>, spec: &mut ProjectionSpec<'_>
     else {
         return;
     };
-    let LogicalPlan::Order { input, keys } = input.as_ref() else {
+    let LogicalOperator::Order { input, keys } = input.as_ref() else {
         return;
     };
-    let LogicalPlan::Project { columns, .. } = input.as_ref() else {
+    let LogicalOperator::Project { columns, .. } = input.as_ref() else {
         return;
     };
     let Some(groups) = simple_keys(spec) else {
@@ -373,14 +373,14 @@ pub(super) fn indexed_path<C: PlanCatalog>(
     }))
 }
 
-pub(super) fn scan_width<C: PlanCatalog>(node: &LogicalPlan<'_>, catalog: &C) -> Option<usize> {
-    let LogicalPlan::Inline { input, .. } = node else {
+pub(super) fn scan_width<C: PlanCatalog>(node: &LogicalOperator<'_>, catalog: &C) -> Option<usize> {
+    let LogicalOperator::Inline { input, .. } = node else {
         return None;
     };
-    let LogicalPlan::Project { input, .. } = &**input else {
+    let LogicalOperator::Project { input, .. } = &**input else {
         return None;
     };
-    let LogicalPlan::Scan { table, .. } = &**input else {
+    let LogicalOperator::Scan { table, .. } = &**input else {
         return None;
     };
     catalog.scan_width(table)

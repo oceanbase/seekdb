@@ -15,7 +15,7 @@
 //! A join to a caller can run after a local parameterized lookup. Keep
 //! its equality outside the lookup, and evaluate the local search key once
 //! per driving tuple instead of repeating the product for each caller.
-use super::super::{access, input, outer_node, ColumnOrigin, LogicalPlan, PhysicalExprBuilder, PlanCatalog};
+use super::super::{access, input, outer_node, ColumnOrigin, LogicalOperator, PhysicalExprBuilder, PlanCatalog};
 use super::*;
 use physical_plan::{IndexNestedLoopJoin, IndexProbe};
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
@@ -30,9 +30,9 @@ pub(in super::super) struct Request {
 }
 
 fn join<'a, 's>(
-    n: &'a LogicalPlan<'s>,
-) -> Option<(&'a LogicalPlan<'s>, &'a LogicalPlan<'s>, &'a [Predicate])> {
-    let LogicalPlan::Join {
+    n: &'a LogicalOperator<'s>,
+) -> Option<(&'a LogicalOperator<'s>, &'a LogicalOperator<'s>, &'a [Predicate])> {
+    let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Inner,
@@ -66,14 +66,14 @@ fn equality(p: &Predicate) -> Option<(&Expr, &Expr)> {
     }
 }
 
-pub(in super::super) fn request(n: &LogicalPlan<'_>) -> Option<Request> {
+pub(in super::super) fn request(n: &LogicalOperator<'_>) -> Option<Request> {
     let (caller, arm, []) = join(n)? else {
         return None;
     };
     if !shape::scan_at(caller, 0) {
         return None;
     }
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         lateral: true,
         input,
         row_presence: false,
@@ -82,7 +82,7 @@ pub(in super::super) fn request(n: &LogicalPlan<'_>) -> Option<Request> {
     else {
         return None;
     };
-    let LogicalPlan::Project {
+    let LogicalOperator::Project {
         input,
         columns,
         final_outputs,
@@ -98,7 +98,7 @@ pub(in super::super) fn request(n: &LogicalPlan<'_>) -> Option<Request> {
     {
         return None;
     }
-    let LogicalPlan::Filter { input, predicates } = input.as_ref() else {
+    let LogicalOperator::Filter { input, predicates } = input.as_ref() else {
         return None;
     };
     let [lookup] = predicates.as_slice() else {
@@ -127,7 +127,7 @@ pub(in super::super) fn request(n: &LogicalPlan<'_>) -> Option<Request> {
     {
         return None;
     }
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         input,
         lateral: true,
         row_presence: false,
@@ -137,12 +137,12 @@ pub(in super::super) fn request(n: &LogicalPlan<'_>) -> Option<Request> {
         return None;
     };
     let input = match input.as_ref() {
-        LogicalPlan::Limit { limit, input } if limit.offset == 0 && limit.count.is_none() => {
+        LogicalOperator::Limit { limit, input } if limit.offset == 0 && limit.count.is_none() => {
             input.as_ref()
         }
         n => n,
     };
-    let LogicalPlan::Project {
+    let LogicalOperator::Project {
         columns,
         input,
         final_outputs,
@@ -161,7 +161,7 @@ pub(in super::super) fn request(n: &LogicalPlan<'_>) -> Option<Request> {
     else {
         return None;
     };
-    if !matches!(**input, LogicalPlan::OneRow) || !final_outputs.is_empty() || v.relation.0 != 0 {
+    if !matches!(**input, LogicalOperator::OneRow) || !final_outputs.is_empty() || v.relation.0 != 0 {
         return None;
     }
     let value = Expr::Column(ColumnRef::Column(v.clone()));
@@ -241,17 +241,17 @@ pub(super) fn dependent<T, I>(outer: Node<T, I>, root: Node<T, I>, columns: Vec<
 impl Request {
     pub(in super::super) fn build<C: PlanCatalog>(
         self,
-        node: LogicalPlan<'_>,
+        node: LogicalOperator<'_>,
         catalog: &mut C,
         params: &mut BTreeMap<usize, SqlType>,
     ) -> Result<(Node<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left: outer, right, ..
         } = node
         else {
             return Err(Unsupported.into());
         };
-        let LogicalPlan::Inline {
+        let LogicalOperator::Inline {
             input: arm,
             schema,
             name,
@@ -261,7 +261,7 @@ impl Request {
         else {
             return Err(Unsupported.into());
         };
-        let LogicalPlan::Project {
+        let LogicalOperator::Project {
             input: source,
             columns,
             ..
@@ -269,15 +269,15 @@ impl Request {
         else {
             return Err(Unsupported.into());
         };
-        let LogicalPlan::Filter { input: source, .. } = *source else {
+        let LogicalOperator::Filter { input: source, .. } = *source else {
             return Err(Unsupported.into());
         };
-        let LogicalPlan::Join { left, right, .. } = *source else {
+        let LogicalOperator::Join { left, right, .. } = *source else {
             return Err(Unsupported.into());
         };
         let (driver, probe) = match (*left, *right) {
-            (LogicalPlan::Join { left, .. }, probe) => (left, Box::new(probe)),
-            (driver, LogicalPlan::Join { right, .. }) => (Box::new(driver), right),
+            (LogicalOperator::Join { left, .. }, probe) => (left, Box::new(probe)),
+            (driver, LogicalOperator::Join { right, .. }) => (Box::new(driver), right),
             _ => return Err(Unsupported.into()),
         };
         let caller = input(*outer, &[], &[], &[], catalog, params)?;

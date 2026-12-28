@@ -14,7 +14,7 @@
 
 //! Find the lowest input that can evaluate a correlated integer equality.
 //! Keep computations that read the enclosing row inside the nullable side.
-use super::super::LogicalPlan;
+use super::super::LogicalOperator;
 use super::*;
 
 fn left<T, I>(c: &JoinCondition<T, I>) -> bool {
@@ -120,8 +120,8 @@ pub(in super::super) fn pull_key<T, I>(root: &mut Node<T, I>, width: usize) -> O
 
 /// Record which output positions of a plain cross product are provided
 /// by its first scan. Physical projection ordinals include system fields.
-pub(in super::super) fn driver_keys(right: &LogicalPlan<'_>) -> Option<Vec<bool>> {
-    let LogicalPlan::Inline {
+pub(in super::super) fn driver_keys(right: &LogicalOperator<'_>) -> Option<Vec<bool>> {
+    let LogicalOperator::Inline {
         input,
         lateral: true,
         ..
@@ -129,10 +129,10 @@ pub(in super::super) fn driver_keys(right: &LogicalPlan<'_>) -> Option<Vec<bool>
     else {
         return None;
     };
-    let LogicalPlan::Project { input, columns, .. } = input.as_ref() else {
+    let LogicalOperator::Project { input, columns, .. } = input.as_ref() else {
         return None;
     };
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         kind: query::JoinKind::Inner,
@@ -142,7 +142,7 @@ pub(in super::super) fn driver_keys(right: &LogicalPlan<'_>) -> Option<Vec<bool>
     else {
         return None;
     };
-    let LogicalPlan::Scan {
+    let LogicalOperator::Scan {
         relation,
         lock: None,
         ..
@@ -150,7 +150,7 @@ pub(in super::super) fn driver_keys(right: &LogicalPlan<'_>) -> Option<Vec<bool>
     else {
         return None;
     };
-    if !conditions.is_empty() || !matches!(**right, LogicalPlan::Scan { lock: None, .. }) {
+    if !conditions.is_empty() || !matches!(**right, LogicalOperator::Scan { lock: None, .. }) {
         return None;
     }
     Some(columns.iter().map(|p|matches!(&p.expression,query::Expr::Column(query::ColumnRef::Column(v)) if v.relation==*relation)).collect())
@@ -373,10 +373,10 @@ pub(in super::super) fn empty<T, I>(root: &mut Node<T, I>,
 /// Retain the physical widths of both local inputs before binding the
 /// parameterized projection. Hidden columns count toward these offsets.
 pub(in super::super) fn partition_widths<C: super::super::PlanCatalog>(
-    right: &LogicalPlan<'_>,
+    right: &LogicalOperator<'_>,
     catalog: &C,
 ) -> Option<(usize, usize)> {
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         input,
         lateral: true,
         ..
@@ -384,10 +384,10 @@ pub(in super::super) fn partition_widths<C: super::super::PlanCatalog>(
     else {
         return None;
     };
-    let LogicalPlan::Project { input, columns, .. } = &**input else {
+    let LogicalOperator::Project { input, columns, .. } = &**input else {
         return None;
     };
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         kind: query::JoinKind::Inner,
@@ -407,12 +407,12 @@ pub(in super::super) fn partition_widths<C: super::super::PlanCatalog>(
         return None;
     }
     let (
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table: l,
             lock: None,
             ..
         },
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table: r,
             lock: None,
             ..

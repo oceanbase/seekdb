@@ -14,7 +14,7 @@
 
 //! Keep the row layout of an indexed pair when a later join reads
 //! non-key attributes of the driver. Only the probe can be index-only.
-use super::{access, LogicalPlan, PlanCatalog, ProjectionSpec};
+use super::{access, LogicalOperator, PlanCatalog, ProjectionSpec};
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, InnerReuse, JoinMethod, Operator as Node, PhysicalPlan,
     ScanAccess, TupleSearch,
@@ -27,7 +27,7 @@ pub(super) struct Path {
     pub(super) columns: Vec<ColumnDesc>,
 }
 
-pub(super) fn request(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> Option<Path> {
+pub(super) fn request(node: &LogicalOperator<'_>, spec: &ProjectionSpec<'_>) -> Option<Path> {
     let [Predicate::NullTest { row_width: None,
         operand: Expr::Column(ColumnRef::Column(key)),
         negated: true,
@@ -45,7 +45,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> Opti
     {
         return None;
     }
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         kind: JoinKind::Inner,
         left,
         right,
@@ -65,7 +65,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> Opti
     {
         return None;
     }
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         kind: JoinKind::Inner,
         left,
         right,

@@ -14,7 +14,7 @@
 
 //! Convert a monotone output bound to an execution condition. A bound
 //! reached within a partition says nothing about the next partition.
-use super::{Input, LogicalPlan, ProjectionSpec};
+use super::{Input, LogicalOperator, ProjectionSpec};
 use physical_plan::{Inner, Operator as Node, Projection, WindowCondition};
 use query::{ColumnIdentity, ColumnRef, Comparison, Expr, Predicate};
 use physical_expr::InputSlot;
@@ -70,9 +70,9 @@ fn direction(window: &query::Window, support: sql_types::Oid) -> Option<Directio
 }
 
 pub(super) fn monotonicity<C: super::PlanCatalog>(
-    node: &LogicalPlan<'_>, catalog: &C,
+    node: &LogicalOperator<'_>, catalog: &C,
 ) -> Result<Vec<Option<Direction>>, C::Error> {
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         ..
@@ -82,7 +82,7 @@ pub(super) fn monotonicity<C: super::PlanCatalog>(
     };
     // A LIMIT, DISTINCT, grouping step or set operation changes which
     // rows the enclosing filter is allowed to remove.
-    let LogicalPlan::Window { columns, .. } = &**input else {
+    let LogicalOperator::Window { columns, .. } = &**input else {
         return Ok(vec![]);
     };
     columns

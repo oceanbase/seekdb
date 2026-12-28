@@ -14,7 +14,7 @@
 
 //! Narrow a LEFT JOIN chain with a range scan and use its surviving
 //! prefix to parameterize the last scan or an entire inner join group.
-use super::{access, lateral_join, LogicalPlan, PlanCatalog};
+use super::{access, lateral_join, LogicalOperator, PlanCatalog};
 use physical_plan::{
     IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, Projection, ProjectionItem, ScanAccess,
@@ -24,8 +24,8 @@ use physical_expr::InputSlot;
 use sql_types::RowLayout;
 
 pub(super) fn candidate(
-    head: &LogicalPlan<'_>,
-    tail: &LogicalPlan<'_>,
+    head: &LogicalOperator<'_>,
+    tail: &LogicalOperator<'_>,
     filter: &[Predicate],
     on: &[Predicate],
 ) -> bool {
@@ -56,7 +56,7 @@ pub(super) fn candidate(
         return false;
     }
     match tail {
-        LogicalPlan::Join {
+        LogicalOperator::Join {
             kind: JoinKind::Inner,
             left,
             right,

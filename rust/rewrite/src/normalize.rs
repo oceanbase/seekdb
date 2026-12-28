@@ -16,41 +16,8 @@
 
 use query::{Expr, LogicalOperator, Predicate, Query, RangeTableEntry, SetInput, Source};
 
-mod exists;
-mod lateral;
-mod derived;
-mod product;
-
-/// An inline view retains its physical output width. Do not evaluate an
-/// invalidated attribute just to fill a slot the consumer never reads.
-fn discard_unused_attributes(block: &mut Query<'_>) {
-    use query::{ColumnIdentity, ColumnRef};
-    let stale = |e: &Expr| matches!(e, Expr::Column(ColumnRef::Column(v))
-        if matches!(v.identity, ColumnIdentity::Stale { .. }));
-    if !block.relations.iter().any(|r| matches!(r, RangeTableEntry::View { query, .. }
-        if query.projection.iter().any(|c| stale(&c.expression)))) { return; }
-    let mut needed = std::collections::BTreeSet::new();
-    if block.visit_selected_columns(|_, oid, id| {
-        if let Some(i) = id { needed.insert((oid, i)); }
-        false
-    }) { return; }
-    for entry in &mut block.relations {
-        let RangeTableEntry::View { table, query } = entry else { continue };
-        if !query.order.is_empty() || query.grouping.is_some() || query.options.distinct { continue; }
-        for (i, target) in query.projection.iter_mut().enumerate() {
-            if stale(&target.expression) && !needed.contains(&(table.id, i as u64 + 1)) {
-                let Some(ty) = target.sql_type.clone() else { continue };
-                target.expression = Expr::Call {
-                    function: query::Function::Cast, sql: None, operands: Box::new([Expr::Null]),
-                    return_type: ty, nullable: true,
-                };
-            }
-        }
-    }
-}
-
+/// Canonicalize expressions in every scope without changing the relation graph.
 pub fn normalize(block: &mut Query<'_>) {
-    discard_unused_attributes(block);
     for child in &mut block.subqueries {
         normalize(child);
     }
@@ -116,22 +83,6 @@ pub fn normalize(block: &mut Query<'_>) {
         }
     }
     conditions(&mut block.filter);
-    exists::lift(block);
-    lateral::pull_up(block);
-    derived::push_filters(block);
-    product::lift(block);
-    // Simple integer equalities supply fixed grouping keys. As in the
-    // planner's equivalence-class pass, append these implied restrictions
-    // after the ordinary filters. Never move a call with observable effects.
-    if block.options.distinct && block.filter.len() > 1 && block.filter.iter().all(|p| {
-        let Predicate::Compare { left, right, operator, .. } = p else { return false };
-        operator.operation().is_some() && [left, right].iter().all(|e|
-            matches!(e, Expr::Column(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. })
-                && e.sql_type().is_some_and(|t| t.is_signed_integer()))
-    }) {
-        block.filter.sort_by_key(|p| matches!(p, Predicate::Compare { operator, .. }
-            if operator.operation() == Some(query::Comparison::Eq)));
-    }
     conditions(&mut block.having);
     for (_, source) in &mut block.sources.nodes {
         if let Source::Join { conditions: on, .. } = source {

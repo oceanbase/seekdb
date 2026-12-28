@@ -182,11 +182,11 @@ pub(in super::super) fn build<C: PlanCatalog>(
 /// Partition a positive IN above a plain inner join. The member key
 /// can come from either input, with its offset in the joined row.
 pub(in super::super) fn joined(
-    outer: &LogicalPlan<'_>,
-    inner: &LogicalPlan<'_>,
+    outer: &LogicalOperator<'_>,
+    inner: &LogicalOperator<'_>,
     spec: &ProjectionSpec<'_>,
 ) -> Option<Path> {
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         kind: JoinKind::Inner,
         conditions,
         ..

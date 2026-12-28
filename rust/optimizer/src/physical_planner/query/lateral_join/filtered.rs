@@ -14,13 +14,13 @@
 
 //! Plan repeated reads of a derived scan with a constant restriction.
 //! Keep the restriction at the scan even if its projected input vanished.
-use super::super::{LogicalPlan, PlanCatalog};
+use super::super::{LogicalOperator, PlanCatalog};
 use super::*;
 use physical_plan::{IndexSearch, ScanAccess};
 use query::{ColumnRef, Expr};
 
-pub(in super::super) fn columns(node: &LogicalPlan<'_>) -> Option<Vec<Option<u64>>> {
-    let LogicalPlan::Join {
+pub(in super::super) fn columns(node: &LogicalOperator<'_>) -> Option<Vec<Option<u64>>> {
+    let LogicalOperator::Join {
         right,
         kind: query::JoinKind::Inner,
         lock: None,
@@ -29,7 +29,7 @@ pub(in super::super) fn columns(node: &LogicalPlan<'_>) -> Option<Vec<Option<u64
     else {
         return None;
     };
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         row_presence: false,
@@ -38,7 +38,7 @@ pub(in super::super) fn columns(node: &LogicalPlan<'_>) -> Option<Vec<Option<u64
     else {
         return None;
     };
-    let LogicalPlan::Project { columns, .. } = &**input else {
+    let LogicalOperator::Project { columns, .. } = &**input else {
         return None;
     };
     columns

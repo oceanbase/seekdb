@@ -20,7 +20,7 @@ use physical_plan::{
     AggregateExpr, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, Projection, SortKey,
 };
-use crate::{LogicalPlan, ScalarProbe, SubqueryTest};
+use crate::{LogicalOperator, ScalarProbe, SubqueryTest};
 use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex, Var};
 use physical_expr::{PhysicalExpr, PhysicalExprKind};
 use sql_types::{Oid, RowLayout};
@@ -280,7 +280,7 @@ fn on_keys(
         || probe.limit.offset != 0
         || !probe.order.is_empty()
         || probe.distinct
-        || !matches!(probe.input, LogicalPlan::Scan { lock: None, .. })
+        || !matches!(probe.input, LogicalOperator::Scan { lock: None, .. })
     {
         return None;
     }
@@ -323,7 +323,7 @@ fn existence(
         || probe.limit.offset != 0
         || !probe.order.is_empty()
         || probe.distinct
-        || !matches!(&probe.input,LogicalPlan::Scan {table, lock:None,..} if table.sampling.is_none())
+        || !matches!(&probe.input,LogicalOperator::Scan {table, lock:None,..} if table.sampling.is_none())
         || !matches!(
             probe.target.expression,
             Expr::SignedInteger { .. }
@@ -497,7 +497,7 @@ pub(super) fn split<C: PlanCatalog>(
     let ScalarProbe::Rows(probe) = &probes[0].1 else {
         return Ok(None);
     };
-    let LogicalPlan::Scan { table, .. } = &probe.input else {
+    let LogicalOperator::Scan { table, .. } = &probe.input else {
         return Ok(None);
     };
     let rows = catalog.estimated_rows(table)?.unwrap_or(1000.).max(1.);
@@ -694,11 +694,11 @@ impl FilteredKey {
     // hash build instead of repeatedly comparing the same inner keys.
     pub(super) fn prefer_groups<C: PlanCatalog>(
         catalog: &C,
-        inner: &LogicalPlan<'_>,
+        inner: &LogicalOperator<'_>,
         test: &SubqueryTest,
     ) -> Result<bool, C::Error> {
         let (
-            LogicalPlan::Scan { table, .. },
+            LogicalOperator::Scan { table, .. },
             SubqueryTest::Quantified {
                 right: Expr::Column(ColumnRef::Column(key)),
                 any: true,

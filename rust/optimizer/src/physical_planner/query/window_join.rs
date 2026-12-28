@@ -14,7 +14,7 @@
 
 //! Choose a covering equijoin for a bounded window. Only use an ordered
 //! input when the window's complete key is the outer equality column.
-use super::{access, Input, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
+use super::{access, Input, LogicalOperator, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
     IndexSearch, Inner, JoinMethod, Operator as Node, PhysicalPlan, ScanAccess, TupleSearch,
 };
@@ -55,7 +55,7 @@ fn right_filter(predicate: &Predicate) -> bool {
 }
 
 pub(super) fn request<C: PlanCatalog>(
-    node: &LogicalPlan<'_>,
+    node: &LogicalOperator<'_>,
     spec: &ProjectionSpec<'_>,
     limit: crate::RowLimit,
     catalog: &C,
@@ -72,7 +72,7 @@ pub(super) fn request<C: PlanCatalog>(
     {
         return Ok(None);
     }
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Inner,
@@ -84,12 +84,12 @@ pub(super) fn request<C: PlanCatalog>(
         return Ok(None);
     };
     let (
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table: l,
             lock: None,
             ..
         },
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table: r,
             lock: None,
             ..

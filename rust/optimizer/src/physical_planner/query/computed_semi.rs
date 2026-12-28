@@ -26,11 +26,11 @@ pub(super) struct Estimate {
 }
 
 pub(super) fn estimate<C: PlanCatalog>(
-    outer: &LogicalPlan<'_>,
+    outer: &LogicalOperator<'_>,
     probes: &[(usize, crate::ScalarProbe<'_>)],
     catalog: &C,
 ) -> Result<Option<Estimate>, C::Error> {
-    let LogicalPlan::Scan {
+    let LogicalOperator::Scan {
         lock: None, table, ..
     } = outer
     else {
@@ -42,7 +42,7 @@ pub(super) fn estimate<C: PlanCatalog>(
     if !last.independent || last.kind != query::SubqueryKind::Array {
         return Ok(None);
     }
-    let LogicalPlan::Scan {
+    let LogicalOperator::Scan {
         lock: None,
         table: rhs,
         ..

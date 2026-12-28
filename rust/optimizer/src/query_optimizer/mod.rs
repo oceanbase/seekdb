@@ -19,7 +19,7 @@ mod associate;
 mod constant;
 mod full;
 mod inline;
-mod normalize;
+mod pull_up;
 mod prune;
 mod scalar_source;
 mod self_join;
@@ -33,7 +33,6 @@ use sql_types::Oid;
 pub use constant::{constant_integer, constant_value};
 pub use full::UnsupportedFullJoin;
 pub use inline::Inline;
-pub use normalize::normalize;
 pub use values_array::fold as fold_values;
 pub use view::{inexpensive_filter, order_view_filters};
 
@@ -41,7 +40,6 @@ pub use view::{inexpensive_filter, order_view_filters};
 pub trait Catalog: Copy {
     type Error: From<UnsupportedFullJoin>;
     fn security_barrier(self, view: Oid) -> Result<bool, Self::Error>;
-    fn count_star_equivalent(self) -> Result<bool, Self::Error>;
     fn strict_join_key(self, table: Oid, only: bool, columns: &[u64]) -> Result<bool, Self::Error>;
     fn self_join_key(
         self,
@@ -76,9 +74,8 @@ pub fn prepare<'sql, C: Catalog>(
     write_target: bool,
 ) -> Result<Prepared<'sql>, C::Error> {
     debug_assert!(query.has_valid_conditions());
-    normalize(query);
+    pull_up::rewrite(query);
     debug_assert!(query.has_valid_conditions());
-    simplify_count(catalog, query)?;
     set_inputs::plan(catalog, query)?;
     let mut discarded = Vec::new();
     let retained = crate::prune_scalar_outputs(query, &mut discarded);
@@ -124,50 +121,4 @@ pub fn write_startup(query: &mut Query<'_>) -> Vec<std::sync::Arc<physical_expr:
 
 pub fn constant_gate(query: &Query<'_>) -> Option<physical_expr::ExpressionGroup> {
     prune::empty_filter(query).then(crate::physical_planner::false_gate)
-}
-
-/// A non-null constant or a local NOT NULL column contributes exactly
-/// one row. Don't discard computations, outer references, join-nullable
-/// columns, DISTINCT inputs or ordering requirements.
-fn simplify_count<C: Catalog>(resolver: C, bound: &mut query::Query<'_>) -> Result<(), C::Error> {
-    use query::Expr;
-    use sql_types::postgres::builtins::procedure as proc;
-
-    let plain = matches!(
-        bound.relations.as_slice(),
-        [query::RangeTableEntry::Table(_)]
-    );
-    let mut supported = None;
-    for target in &mut bound.projection {
-        let Expr::Aggregate(call) = &mut target.expression else {
-            continue;
-        };
-        let Some(function) = &mut call.function else {
-            continue;
-        };
-        if function.oid != proc::COUNT_ANY || call.distinct || !call.order.is_empty() {
-            continue;
-        }
-        let [arg] = call.arguments.as_slice() else {
-            continue;
-        };
-        if !matches!(
-            arg,
-            Expr::Literal(_)
-                | Expr::Boolean(_)
-                | Expr::SignedInteger { .. }
-                | Expr::UnsignedInteger { .. }
-        ) && !(plain && matches!(arg, Expr::Column(_)) && !arg.nullable())
-        {
-            continue;
-        }
-        if supported.is_none() {
-            supported = Some(resolver.count_star_equivalent()?);
-        }
-        if supported == Some(true) {
-            function.oid = proc::COUNT_STAR;
-            call.arguments.clear();
-        }
-    }
-    Ok(())
 }

@@ -66,8 +66,8 @@ fn keyed<T, I>(n: Node<T, I>, width: usize, tests: &[[Test; 2]], side: usize) ->
 }
 
 impl Request {
-    pub(in super::super::super) fn choose(node: &LogicalPlan<'_>) -> Option<Self> {
-        let LogicalPlan::Join {
+    pub(in super::super::super) fn choose(node: &LogicalOperator<'_>) -> Option<Self> {
+        let LogicalOperator::Join {
             left,
             right,
             kind: JoinKind::Full,

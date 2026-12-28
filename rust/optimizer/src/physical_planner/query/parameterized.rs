@@ -14,7 +14,7 @@
 
 //! Parameterize each UNION ALL arm with the other input of an inner join.
 //! Keep the original column order at the output of the reversed loop.
-use super::{Input, LogicalPlan, PlanCatalog};
+use super::{Input, LogicalOperator, PlanCatalog};
 use physical_plan::{
     IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
@@ -29,8 +29,8 @@ pub(super) struct Request {
     pub(super) filters: Vec<Predicate>,
 }
 
-pub(super) fn request(node: &LogicalPlan<'_>, first_row: bool, reverse: bool) -> Option<Request> {
-    let LogicalPlan::Join {
+pub(super) fn request(node: &LogicalOperator<'_>, first_row: bool, reverse: bool) -> Option<Request> {
+    let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Inner,
@@ -70,7 +70,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, first_row: bool, reverse: bool) ->
     if !ty.is_signed_integer() || outer.column_type.sql_type.oid() != ty.oid() {
         return None;
     }
-    if let LogicalPlan::Scan {
+    if let LogicalOperator::Scan {
         table, lock: None, ..
     } = &**left
     {
@@ -90,7 +90,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, first_row: bool, reverse: bool) ->
     if !filters.is_empty() {
         return None;
     }
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         ..
@@ -98,10 +98,10 @@ pub(super) fn request(node: &LogicalPlan<'_>, first_row: bool, reverse: bool) ->
     else {
         return None;
     };
-    let LogicalPlan::Project { input, .. } = &**input else {
+    let LogicalOperator::Project { input, .. } = &**input else {
         return None;
     };
-    let LogicalPlan::Set {
+    let LogicalOperator::Set {
         values: false,
         operator: SetOperator::UnionAll,
         branches,
@@ -114,7 +114,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, first_row: bool, reverse: bool) ->
         if *state != SetBranchExecution::Read {
             return None;
         }
-        let LogicalPlan::Project { input, columns, .. } = branch else {
+        let LogicalOperator::Project { input, columns, .. } = branch else {
             return None;
         };
         super::shape::logical_scan(input)?;
@@ -258,10 +258,10 @@ pub(super) fn reverse<T, I>(
 /// the row. Keep the original restriction to recheck every candidate.
 pub(super) fn lateral_key<C: PlanCatalog>(
     catalog: &C,
-    node: &LogicalPlan<'_>,
+    node: &LogicalOperator<'_>,
     filters: &[Predicate],
 ) -> Result<Option<u64>, C::Error> {
-    let LogicalPlan::Scan {
+    let LogicalOperator::Scan {
         table, lock: None, ..
     } = node
     else {

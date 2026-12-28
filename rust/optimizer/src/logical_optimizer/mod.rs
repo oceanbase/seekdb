@@ -14,6 +14,8 @@
 
 //! Structural and predicate rewrites over bound plans.
 
+mod aggregate;
+mod scalar_projection;
 mod predicate;
 mod push_down;
 mod rules;
@@ -24,7 +26,7 @@ pub use push_down::PredicatePushDown;
 pub use rules::{FoldIntegerKeys, PruneRanges};
 pub use tree::{PlanRule, Traversal};
 
-use crate::{LogicalPlan, Unsupported};
+use crate::{LogicalOperator, Unsupported};
 
 /// Register once and reuse the rules across statements. Each pass runs
 /// on the entire owned tree, including plans referenced by scalar probes.
@@ -50,18 +52,25 @@ impl Optimizer {
         }
     }
 
-    pub fn rewrite(&self, plan: &mut LogicalPlan<'_>) -> Result<(), Unsupported> {
-        plan.apply_rule(&self.predicates)?;
+    pub fn rewrite<C: crate::Statistics>(
+        &self, plan: &mut crate::LogicalPlan<'_>, catalog: &C,
+    ) -> Result<(), C::Error> {
+        let mut count_star = None;
+        plan.root.walk(Traversal::BottomUp, &mut |node| {
+            scalar_projection::pull_up(node);
+            aggregate::simplify_count(catalog, node, &mut count_star)
+        })?;
+        plan.root.apply_rule(&self.predicates)?;
         for &rule in &self.plan_rules {
-            plan.apply_rule(rule)?;
+            plan.root.apply_rule(rule)?;
         }
         Ok(())
     }
 }
 
 impl PlanRule for Pipeline {
-    fn rewrite(&self, node: &mut LogicalPlan<'_>) -> Result<(), Unsupported> {
-        if let LogicalPlan::Filter { predicates, .. } = node {
+    fn rewrite(&self, node: &mut LogicalOperator<'_>) -> Result<(), Unsupported> {
+        if let LogicalOperator::Filter { predicates, .. } = node {
             self.run(predicates);
         }
         Ok(())

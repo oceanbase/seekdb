@@ -20,21 +20,21 @@ use query::{Expr, JoinKind, Predicate};
 
 pub(super) fn prefer_merge<C: PlanCatalog>(
     catalog: &C,
-    mut node: &LogicalPlan<'_>,
+    mut node: &LogicalOperator<'_>,
 ) -> Result<bool, C::Error> {
     if !catalog.join_methods().merge || !catalog.sort_enabled() {
         return Ok(false);
     }
     loop {
         match node {
-            LogicalPlan::Inline {
+            LogicalOperator::Inline {
                 input,
                 lateral: false,
                 ..
             }
-            | LogicalPlan::Project { input, .. }
-            | LogicalPlan::Filter { input, .. } => node = input,
-            LogicalPlan::Join {
+            | LogicalOperator::Project { input, .. }
+            | LogicalOperator::Filter { input, .. } => node = input,
+            LogicalOperator::Join {
                 left,
                 right,
                 kind,
@@ -52,8 +52,8 @@ pub(super) fn prefer_merge<C: PlanCatalog>(
                     continue;
                 }
                 let (
-                    LogicalPlan::Scan { table: l, .. },
-                    LogicalPlan::Scan { table: r, .. },
+                    LogicalOperator::Scan { table: l, .. },
+                    LogicalOperator::Scan { table: r, .. },
                     [predicate],
                 ) = (&**left, &**right, conditions.as_slice())
                 else {
@@ -326,8 +326,8 @@ pub(super) fn restrict_preserved<C: PlanCatalog>(
 /// consuming the inner, so prefer it when total costs agree within 1%.
 pub(super) fn hash_expansion<C: PlanCatalog>(
     catalog: &C,
-    outer: &LogicalPlan<'_>,
-    inner: &LogicalPlan<'_>,
+    outer: &LogicalOperator<'_>,
+    inner: &LogicalOperator<'_>,
 ) -> Result<bool, C::Error> {
     if !catalog.join_methods().hash {
         return Ok(false);
@@ -335,16 +335,16 @@ pub(super) fn hash_expansion<C: PlanCatalog>(
     if !catalog.join_methods().nested_loop {
         return Ok(true);
     }
-    let LogicalPlan::Scan { table: left, .. } = outer else {
+    let LogicalOperator::Scan { table: left, .. } = outer else {
         return Ok(false);
     };
-    let LogicalPlan::Inline { input, .. } = inner else {
+    let LogicalOperator::Inline { input, .. } = inner else {
         return Ok(false);
     };
-    let LogicalPlan::Aggregate { input, columns, .. } = &**input else {
+    let LogicalOperator::Aggregate { input, columns, .. } = &**input else {
         return Ok(false);
     };
-    let LogicalPlan::Scan { table: right, .. } = &**input else {
+    let LogicalOperator::Scan { table: right, .. } = &**input else {
         return Ok(false);
     };
     fn expansion(e: &Expr) -> Option<u64> {
@@ -459,7 +459,7 @@ pub(super) fn repeated_key<T, I>(
 /// outer rows. Keep the comparison recheck and hide the extra columns.
 pub(super) fn unique_member<C: PlanCatalog>(
     catalog: &C,
-    inner: &LogicalPlan<'_>,
+    inner: &LogicalOperator<'_>,
     test: &crate::SubqueryTest,
 ) -> Result<bool, C::Error> {
     let Some((_, table)) = super::shape::logical_scan(inner) else { return Ok(false) };

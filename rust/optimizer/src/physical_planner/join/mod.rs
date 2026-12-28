@@ -20,9 +20,10 @@ mod pair;
 pub mod partition_exists;
 pub mod placement;
 
-use super::{Block, PlanCatalog};
+use super::Statistics;
+use crate::path::{Estimate, Paths};
 use crate::logical_plan::join::Spine;
-use crate::{JoinScope, LogicalPlan};
+use crate::{JoinScope, LogicalOperator};
 use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate};
 
 #[derive(Clone, Copy)]
@@ -33,13 +34,6 @@ pub struct Search {
 
 const DP_LIMIT: usize = 6;
 
-#[derive(Clone, Copy, Default)]
-struct Path {
-    cost: f64,
-    rows: f64,
-    last: usize,
-}
-
 struct Graph {
     rows: Vec<f64>,
     // A comparison becomes available as soon as both endpoints are joined.
@@ -47,13 +41,12 @@ struct Graph {
 }
 
 impl Graph {
-    fn extend(&self, path: Path, seen: u64, i: usize) -> Path {
+    fn extend(&self, path: Estimate, seen: u64, i: usize) -> Estimate {
         let n = self.rows[i];
         if seen == 0 {
-            return Path {
+            return Estimate {
                 cost: 0.,
                 rows: n,
-                last: i,
             };
         }
         let mut rows = path.rows * n;
@@ -63,15 +56,14 @@ impl Graph {
             }
         }
         let rows = rows.max(1.);
-        Path {
+        Estimate {
             cost: path.cost + n + rows,
             rows,
-            last: i,
         }
     }
 
     fn cost(&self, order: &[usize]) -> f64 {
-        let mut path = Path::default();
+        let mut path = Estimate::default();
         let mut seen = 0;
         for &i in order {
             path = self.extend(path, seen, i);
@@ -85,10 +77,9 @@ impl Graph {
     fn dynamic(&self) -> Option<Vec<usize>> {
         let n = self.rows.len();
         let full = (1usize << n) - 1;
-        let mut paths = vec![None; full + 1];
-        paths[0] = Some(Path::default());
+        let mut paths = Paths::new(full);
         for mask in 0..full {
-            let Some(prefix) = paths[mask] else { continue };
+            let Some(prefix) = paths.best(mask) else { continue };
             for i in 0..n {
                 let bit = 1 << i;
                 if mask & bit != 0
@@ -97,22 +88,11 @@ impl Graph {
                     continue;
                 }
                 let next = self.extend(prefix, mask as u64, i);
-                let best = &mut paths[mask | bit];
-                if next.cost.is_finite() && best.is_none_or(|old| next.cost < old.cost) {
-                    *best = Some(next);
-                }
+                paths.consider(mask, i, next);
             }
         }
-        let mut order: Vec<_> = (0..n).collect();
-        if paths[full]?.cost >= self.cost(&order) {
-            return None;
-        }
-        let mut mask = full;
-        for index in order.iter_mut().rev() {
-            *index = paths[mask]?.last;
-            mask ^= 1 << *index;
-        }
-        Some(order)
+        let original: Vec<_> = (0..n).collect();
+        paths.extract_if_cheaper(full, self.cost(&original))
     }
 
     fn genetic(&self) -> Option<Vec<usize>> {
@@ -164,25 +144,29 @@ impl Graph {
 }
 
 /// Search one rewritten block before binding its physical input slots.
-pub(super) fn reorder<C: PlanCatalog>(catalog: &C, block: &mut Block<'_>) -> Result<(), C::Error> {
-    let n = match block.join_scope {
+pub(crate) fn reorder<C: Statistics>(catalog: &C, node: &mut LogicalOperator<'_>) -> Result<(), C::Error> {
+    let LogicalOperator::Project { input, columns, join_scope, .. } = node else {
+        return Ok(());
+    };
+    let scope = *join_scope;
+    let n = match scope {
         JoinScope::Fixed => return Ok(()),
         JoinScope::Comma(n) | JoinScope::Explicit(n) => n,
     };
     let Some(search) = catalog.join_search() else {
         return Ok(());
     };
-    if !(2..=64).contains(&n) || !plain_projection(&block.projection, n) {
+    if !(2..=64).contains(&n) || !plain_projection(columns, n) {
         return Ok(());
     }
     let mut empty = Vec::new();
-    let (node, filters) = match &mut block.input {
-        LogicalPlan::Filter { input, predicates } => (input.as_mut(), predicates),
+    let (node, filters) = match input.as_mut() {
+        LogicalOperator::Filter { input, predicates } => (input.as_mut(), predicates),
         input => (input, &mut empty),
     };
-    if block.join_scope == JoinScope::Comma(2) && search.collapse_limit >= 2 && !filters.is_empty()
+    if scope == JoinScope::Comma(2) && search.collapse_limit >= 2 && !filters.is_empty()
     {
-        if let LogicalPlan::Join {
+        if let LogicalOperator::Join {
             left,
             right,
             kind: JoinKind::Inner,
@@ -192,7 +176,7 @@ pub(super) fn reorder<C: PlanCatalog>(catalog: &C, block: &mut Block<'_>) -> Res
         } = node
         {
             if conditions.is_empty() && on_probes.is_empty() {
-                pair::reorder(catalog, left, right, &mut block.projection, filters)?;
+                pair::reorder(catalog, left, right, columns, filters)?;
             }
         }
     }
@@ -200,7 +184,7 @@ pub(super) fn reorder<C: PlanCatalog>(catalog: &C, block: &mut Block<'_>) -> Res
     // GEQO may search a comma list even when explicit joins cannot be flattened.
     if (!genetic && !(3..=DP_LIMIT).contains(&n))
         || (n > search.collapse_limit
-            && (!genetic || matches!(block.join_scope, JoinScope::Explicit(_))))
+            && (!genetic || matches!(scope, JoinScope::Explicit(_))))
     {
         return Ok(());
     }
@@ -216,13 +200,13 @@ pub(super) fn reorder<C: PlanCatalog>(catalog: &C, block: &mut Block<'_>) -> Res
         graph.dynamic()
     };
     if let Some(order) = order {
-        spine.apply(&order, &mut block.projection, filters);
+        spine.apply(&order, columns, filters);
     }
     Ok(())
 }
 
 impl Spine<'_, '_> {
-    fn graph<C: PlanCatalog>(
+    fn graph<C: Statistics>(
         &self,
         catalog: &C,
         filters: &[Predicate],
@@ -347,7 +331,7 @@ impl Spine<'_, '_> {
         // Each leaf carries its own filters through the permutation.
         for node in &mut tables {
             let scan = match &mut **node {
-                LogicalPlan::Filter { input, predicates } => {
+                LogicalOperator::Filter { input, predicates } => {
                     for predicate in predicates {
                         predicate.substitute_columns(&mut remap);
                     }
@@ -355,7 +339,7 @@ impl Spine<'_, '_> {
                 }
                 scan => scan,
             };
-            let LogicalPlan::Scan { relation, .. } = scan else {
+            let LogicalOperator::Scan { relation, .. } = scan else {
                 unreachable!()
             };
             relation.0 = positions[relation.0];
@@ -374,13 +358,13 @@ impl Spine<'_, '_> {
 }
 
 fn scan_parts<'a, 'sql>(
-    leaf: &'a LogicalPlan<'sql>,
+    leaf: &'a LogicalOperator<'sql>,
 ) -> (&'a query::RelationRef<'sql>, &'a [Predicate]) {
     let (scan, filters) = match leaf {
-        LogicalPlan::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
+        LogicalOperator::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
         node => (node, &[][..]),
     };
-    let LogicalPlan::Scan { table, .. } = scan else {
+    let LogicalOperator::Scan { table, .. } = scan else {
         unreachable!()
     };
     (table, filters)
@@ -388,7 +372,7 @@ fn scan_parts<'a, 'sql>(
 
 // Use a measured distinct count for equality. Inequalities without a
 // compatible histogram use the same fallback as the two-input planner.
-fn selectivity<C: PlanCatalog>(
+fn selectivity<C: Statistics>(
     catalog: &C,
     table: &query::RelationRef<'_>,
     test: &Predicate,

@@ -15,13 +15,13 @@
 //! Drive a covering tuple lookup from independent, one-row aggregates.
 //! A key can depend on both results. Their mutual equality is still a
 //! join filter, even when an equivalent term is also an index bound.
-use super::super::{LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec};
+use super::super::{LogicalOperator, PhysicalExprBuilder, PlanCatalog, ProjectionSpec};
 use super::*;
 use physical_plan::{IndexSearch, ScanAccess};
 use query::{ColumnRef, Comparison, Expr, JoinKind};
 use sql_types::ColumnDesc;
 
-pub(in super::super) fn candidate(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> bool {
+pub(in super::super) fn candidate(node: &LogicalOperator<'_>, spec: &ProjectionSpec<'_>) -> bool {
     if !spec.order.is_empty()
         || spec.distinct
         || !spec.group_keys.is_empty()
@@ -36,7 +36,7 @@ pub(in super::super) fn candidate(node: &LogicalPlan<'_>, spec: &ProjectionSpec<
     }
     let mut current = node;
     for _ in 0..2 {
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left,
             right,
             kind: JoinKind::Inner,
@@ -49,7 +49,7 @@ pub(in super::super) fn candidate(node: &LogicalPlan<'_>, spec: &ProjectionSpec<
         };
         if !conditions.is_empty()
             || !on_probes.is_empty()
-            || !matches!(right.as_ref(), LogicalPlan::Inline { lateral: false, .. })
+            || !matches!(right.as_ref(), LogicalOperator::Inline { lateral: false, .. })
         {
             return false;
         }

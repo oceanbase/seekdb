@@ -129,7 +129,7 @@ pub(super) fn restrict_right<C: super::PlanCatalog>(
     use physical_plan::{
         InnerReuse, JoinCondition, JoinOutput, Operator as Node, PhysicalPlan,
     };
-    use crate::{LogicalPlan, ScalarProbe, Unsupported};
+    use crate::{LogicalOperator, ScalarProbe, Unsupported};
     let [Predicate::Not(Expr::Call {
         function: query::Function::ArrayMember,
         operands,
@@ -157,7 +157,7 @@ pub(super) fn restrict_right<C: super::PlanCatalog>(
         || probe.limit.offset != 0
         || !probe.order.is_empty()
         || probe.distinct
-        || !matches!(probe.input, LogicalPlan::Scan { lock: None, .. })
+        || !matches!(probe.input, LogicalOperator::Scan { lock: None, .. })
         || !matches!(&probe.target.expression,Expr::Column(ColumnRef::Column(v))
             if v.column_type.sql_type.is_signed_integer())
     {
@@ -413,11 +413,11 @@ pub(super) fn projected<C: super::PlanCatalog>(
 /// complete exclusion set. Only use equality after the NOT IN null proof.
 pub(super) fn prefer_points<C: super::PlanCatalog>(
     catalog: &C,
-    outer: &super::LogicalPlan<'_>,
-    inner: &super::LogicalPlan<'_>,
+    outer: &super::LogicalOperator<'_>,
+    inner: &super::LogicalOperator<'_>,
     test: &SubqueryTest,
 ) -> Result<bool, C::Error> {
-    use super::LogicalPlan::Scan;
+    use super::LogicalOperator::Scan;
     if !catalog.join_methods().nested_loop
         || !catalog.index_scans_enabled()
         || !matches!(

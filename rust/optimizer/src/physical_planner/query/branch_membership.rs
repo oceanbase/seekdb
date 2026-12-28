@@ -49,12 +49,12 @@ fn remember(fields: &mut [Vec<u64>], (i, key): (usize, u64)) -> Option<()> {
 
 // Verify both keys belong to the two immediate join operands. This also
 // proves a local comparison for every branch when omitting outer slots.
-fn inspect(node: &LogicalPlan<'_>, fields: &mut Vec<Vec<u64>>) -> Option<()> {
+fn inspect(node: &LogicalOperator<'_>, fields: &mut Vec<Vec<u64>>) -> Option<()> {
     match node {
         scan if super::shape::scan_at(scan, fields.len()) => {
             fields.push(vec![]);
         }
-        LogicalPlan::Join {
+        LogicalOperator::Join {
             left,
             right,
             kind: JoinKind::Left,
@@ -93,8 +93,8 @@ fn inspect(node: &LogicalPlan<'_>, fields: &mut Vec<Vec<u64>>) -> Option<()> {
     Some(())
 }
 
-fn request(plan: &LogicalPlan<'_>) -> Option<Request> {
-    let LogicalPlan::Inline {
+fn request(plan: &LogicalOperator<'_>) -> Option<Request> {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         row_presence: false,
@@ -103,7 +103,7 @@ fn request(plan: &LogicalPlan<'_>) -> Option<Request> {
     else {
         return None;
     };
-    let LogicalPlan::Project {
+    let LogicalOperator::Project {
         input,
         columns,
         final_outputs,
@@ -115,15 +115,15 @@ fn request(plan: &LogicalPlan<'_>) -> Option<Request> {
     let [item] = columns.as_slice() else {
         return None;
     };
-    let LogicalPlan::Filter { input, predicates } = input.as_ref() else {
+    let LogicalOperator::Filter { input, predicates } = input.as_ref() else {
         return None;
     };
-    let LogicalPlan::Join { left, right, .. } = input.as_ref() else {
+    let LogicalOperator::Join { left, right, .. } = input.as_ref() else {
         return None;
     };
     if !final_outputs.is_empty()
-        || !matches!(**left, LogicalPlan::Join { .. })
-        || !matches!(**right, LogicalPlan::Join { .. })
+        || !matches!(**left, LogicalOperator::Join { .. })
+        || !matches!(**right, LogicalOperator::Join { .. })
     {
         return None;
     }
@@ -170,14 +170,14 @@ fn condition<T, I>(output: JoinOutput) -> JoinCondition<T, I> {
 impl Request {
     fn branch<C: PlanCatalog>(
         &self,
-        node: LogicalPlan<'_>,
+        node: LogicalOperator<'_>,
         catalog: &mut C,
         params: &mut BTreeMap<usize, SqlType>,
         start: &mut usize,
         probe: bool,
     ) -> Result<Branch<C::Table, C::Index>, C::Error> {
         let begin = *start;
-        if let LogicalPlan::Join {
+        if let LogicalOperator::Join {
             left,
             right,
             conditions,
@@ -285,7 +285,7 @@ impl Request {
     }
 }
 
-pub(super) fn choose(plan: &LogicalPlan<'_>, test: &crate::SubqueryTest) -> Option<Request> {
+pub(super) fn choose(plan: &LogicalOperator<'_>, test: &crate::SubqueryTest) -> Option<Request> {
     let crate::SubqueryTest::Quantified {
         operator,
         any: true,
@@ -304,17 +304,17 @@ pub(super) fn choose(plan: &LogicalPlan<'_>, test: &crate::SubqueryTest) -> Opti
 
 pub(super) fn build<C: PlanCatalog>(
     path: Request,
-    node: LogicalPlan<'_>,
+    node: LogicalOperator<'_>,
     catalog: &mut C,
     params: &mut BTreeMap<usize, SqlType>,
 ) -> Result<Input<C::Table, C::Index>, C::Error> {
-    let LogicalPlan::Inline { input, .. } = node else {
+    let LogicalOperator::Inline { input, .. } = node else {
         return Err(Unsupported.into());
     };
-    let LogicalPlan::Project { input, .. } = *input else {
+    let LogicalOperator::Project { input, .. } = *input else {
         return Err(Unsupported.into());
     };
-    let LogicalPlan::Filter { input, predicates } = *input else {
+    let LogicalOperator::Filter { input, predicates } = *input else {
         return Err(Unsupported.into());
     };
     let mut start = 0;

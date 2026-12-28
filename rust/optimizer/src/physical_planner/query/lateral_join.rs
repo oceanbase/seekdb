@@ -823,8 +823,8 @@ pub(super) fn scan_equality<T, I>(node: &mut Node<T, I>, slots: &[Vec<u64>]) -> 
 /// A joined right operand may contain a lateral item that needs
 /// relations preceding the entire subtree. Its local ON clauses do not
 /// gain access to these sibling rows.
-pub(super) fn reads_prefix(node: &super::LogicalPlan<'_>, end: usize) -> bool {
-    use super::LogicalPlan as Plan;
+pub(super) fn reads_prefix(node: &super::LogicalOperator<'_>, end: usize) -> bool {
+    use super::LogicalOperator as Plan;
     use query::{ColumnRef, Expr};
     fn reads(e: &Expr, end: usize) -> bool {
         match e {

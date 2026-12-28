@@ -27,10 +27,10 @@ pub(in super::super) struct Path {
 }
 
 pub(super) fn split<'a, 's>(
-    node: &'a LogicalPlan<'s>,
+    node: &'a LogicalOperator<'s>,
     expected: JoinKind,
-) -> Option<(&'a LogicalPlan<'s>, &'a LogicalPlan<'s>, &'a [Predicate])> {
-    let LogicalPlan::Join {
+) -> Option<(&'a LogicalOperator<'s>, &'a LogicalOperator<'s>, &'a [Predicate])> {
+    let LogicalOperator::Join {
         left,
         right,
         kind,
@@ -68,7 +68,7 @@ fn key(p: &Predicate, base: usize) -> Option<(u64, usize)> {
 }
 
 impl Path {
-    pub(in super::super) fn choose(node: &LogicalPlan<'_>, filters: &[Predicate]) -> Option<Self> {
+    pub(in super::super) fn choose(node: &LogicalOperator<'_>, filters: &[Predicate]) -> Option<Self> {
         let [p] = filters else { return None };
         let Predicate::Compare {
             operator,
@@ -96,7 +96,7 @@ impl Path {
         let (base, last, []) = split(node, JoinKind::Inner)? else {
             return None;
         };
-        if !matches!(last, LogicalPlan::Inline { lateral: true, .. }) {
+        if !matches!(last, LogicalOperator::Inline { lateral: true, .. }) {
             return None;
         }
         let (a, joined, [link]) = split(base, JoinKind::Left)? else {
@@ -105,7 +105,7 @@ impl Path {
         let (b, derived, [equated]) = split(joined, JoinKind::Inner)? else {
             return None;
         };
-        let LogicalPlan::Inline {
+        let LogicalOperator::Inline {
             input,
             lateral: false,
             row_presence: false,
@@ -114,7 +114,7 @@ impl Path {
         else {
             return None;
         };
-        let LogicalPlan::Project {
+        let LogicalOperator::Project {
             input,
             columns,
             final_outputs,
@@ -193,23 +193,23 @@ impl Path {
 
     pub(in super::super) fn build<C: PlanCatalog>(
         self,
-        node: LogicalPlan<'_>,
+        node: LogicalOperator<'_>,
         catalog: &mut C,
         parameters: &mut BTreeMap<usize, SqlType>,
     ) -> Result<(Node<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left, right: last, ..
         } = node
         else {
             return Err(Unsupported.into());
         };
-        let LogicalPlan::Join { left: a, right, .. } = *left else {
+        let LogicalOperator::Join { left: a, right, .. } = *left else {
             return Err(Unsupported.into());
         };
-        let LogicalPlan::Join { left: b, right, .. } = *right else {
+        let LogicalOperator::Join { left: b, right, .. } = *right else {
             return Err(Unsupported.into());
         };
-        let LogicalPlan::Inline {
+        let LogicalOperator::Inline {
             input: sub,
             schema,
             alias,
@@ -219,7 +219,7 @@ impl Path {
         else {
             return Err(Unsupported.into());
         };
-        let LogicalPlan::Project {
+        let LogicalOperator::Project {
             input: branch,
             columns,
             ..
@@ -227,7 +227,7 @@ impl Path {
         else {
             return Err(Unsupported.into());
         };
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left: c, right: d, ..
         } = *branch
         else {

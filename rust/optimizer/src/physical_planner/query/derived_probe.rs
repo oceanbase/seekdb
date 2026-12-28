@@ -15,7 +15,7 @@
 //! Probe an unmodified key projected by the preserved input of a left
 //! join. Keep the projected expressions above that join so they observe
 //! NULL extension before any filter on the derived result.
-use super::{access, LogicalPlan, PlanCatalog, ProjectionSpec};
+use super::{access, LogicalOperator, PlanCatalog, ProjectionSpec};
 use physical_plan::{
     IndexSearch, Inner, InnerReuse, JoinMethod, Operator as Node, ScanAccess,
 };
@@ -28,8 +28,8 @@ pub(super) struct Request {
     inner: u64,
 }
 
-pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Request> {
-    let LogicalPlan::Join {
+pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Option<Request> {
+    let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Left,
@@ -71,7 +71,7 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Opti
     let ColumnIdentity::Output(field) = inner.identity else {
         return None;
     };
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         row_presence: false,
@@ -80,7 +80,7 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Opti
     else {
         return None;
     };
-    let LogicalPlan::Project { input, columns, .. } = &**input else {
+    let LogicalOperator::Project { input, columns, .. } = &**input else {
         return None;
     };
     let Expr::Column(ColumnRef::Column(key)) = &columns.get(field.0)?.expression else {
@@ -89,7 +89,7 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Opti
     if key.relation.0 != 0 || columns.iter().any(|p| !p.expression.is_immutable()) {
         return None;
     }
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Left,
@@ -103,7 +103,7 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Opti
     if super::shape::logical_scan(left).is_none() || !on_probes.is_empty() || conditions.iter().any(|p| !p.is_immutable()) {
         return None;
     }
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         row_presence: false,
@@ -112,10 +112,10 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Opti
     else {
         return None;
     };
-    let LogicalPlan::Project { input, columns, .. } = &**input else {
+    let LogicalOperator::Project { input, columns, .. } = &**input else {
         return None;
     };
-    if !matches!(**input, LogicalPlan::OneRow)
+    if !matches!(**input, LogicalOperator::OneRow)
         || columns.iter().any(|p| !p.expression.is_immutable())
     {
         return None;
@@ -201,8 +201,8 @@ pub(super) struct Reverse {
 }
 
 impl Reverse {
-    pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Self> {
-        let LogicalPlan::Join {
+    pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Option<Self> {
+        let LogicalOperator::Join {
             left,
             right,
             kind: JoinKind::Left,
@@ -221,7 +221,7 @@ impl Reverse {
         {
             return None;
         }
-        let LogicalPlan::Inline {
+        let LogicalOperator::Inline {
             input,
             lateral: false,
             row_presence: false,
@@ -230,7 +230,7 @@ impl Reverse {
         else {
             return None;
         };
-        let LogicalPlan::Project { input, columns, .. } = &**input else {
+        let LogicalOperator::Project { input, columns, .. } = &**input else {
             return None;
         };
         if super::shape::logical_scan(input).is_none()
@@ -409,8 +409,8 @@ pub(super) struct RangeProbe {
 }
 
 impl RangeProbe {
-    pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Self> {
-        let LogicalPlan::Join {
+    pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Option<Self> {
+        let LogicalOperator::Join {
             right,
             kind: JoinKind::Left,
             conditions,
@@ -421,7 +421,7 @@ impl RangeProbe {
         else {
             return None;
         };
-        let LogicalPlan::Scan { relation, .. } = &**right else {
+        let LogicalOperator::Scan { relation, .. } = &**right else {
             return None;
         };
         if super::shape::logical_scan(right).is_none()

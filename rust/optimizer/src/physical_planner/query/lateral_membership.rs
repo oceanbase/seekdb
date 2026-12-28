@@ -236,13 +236,13 @@ pub(super) fn constrain_equal_keys<T, I>(filters: &mut [Predicate], probes: &[Sc
 /// but must not depend on the candidate itself. Removing that scope
 /// reduces every reference to an ancestor by exactly one level.
 pub(super) fn right_keys<C: super::PlanCatalog>(
-    plan: &super::LogicalPlan<'_>,
+    plan: &super::LogicalOperator<'_>,
     spec: &super::ProjectionSpec<'_>,
     catalog: &C,
 ) -> Option<(u64, Expr)> {
-    use super::LogicalPlan;
+    use super::LogicalOperator;
     use query::ColumnRef;
-    let LogicalPlan::SubqueryFilter {
+    let LogicalOperator::SubqueryFilter {
         outer,
         inner,
         predicates,
@@ -256,7 +256,7 @@ pub(super) fn right_keys<C: super::PlanCatalog>(
         || !predicates.is_empty()
         || ![outer, inner]
             .iter()
-            .all(|p| matches!(p.as_ref(), LogicalPlan::Scan { lock: None, .. }))
+            .all(|p| matches!(p.as_ref(), LogicalOperator::Scan { lock: None, .. }))
         || spec.filter.is_empty()
         || spec
             .filter
@@ -298,7 +298,7 @@ pub(super) fn right_keys<C: super::PlanCatalog>(
 }
 
 pub(super) fn build_right<C: super::PlanCatalog>(
-    node: super::LogicalPlan<'_>,
+    node: super::LogicalOperator<'_>,
     (subject, key): (u64, Expr),
     parents: &[&[Vec<u64>]],
     filters: &mut Vec<Predicate>,
@@ -314,7 +314,7 @@ pub(super) fn build_right<C: super::PlanCatalog>(
 > {
     use super::{input, outer_node, PhysicalExprBuilder, Unsupported};
     use physical_plan::{InnerReuse, JoinCondition, JoinMethod, JoinOutput};
-    let super::LogicalPlan::SubqueryFilter { outer, inner, .. } = node else {
+    let super::LogicalOperator::SubqueryFilter { outer, inner, .. } = node else {
         return Err(Unsupported.into());
     };
     let candidates = input(*outer, &[], &[], &[], catalog, parameters)?;

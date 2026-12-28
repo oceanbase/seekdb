@@ -48,10 +48,10 @@ fn expression(e: &Expr) -> Option<Expr> {
 
 impl Request {
     pub(in super::super::super::super) fn choose(
-        node: &LogicalPlan<'_>,
+        node: &LogicalOperator<'_>,
         spec: &ProjectionSpec<'_>,
     ) -> Option<Self> {
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left,
             right,
             kind: JoinKind::Inner,
@@ -62,7 +62,7 @@ impl Request {
         else {
             return None;
         };
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left: a,
             right: b,
             kind: JoinKind::Inner,

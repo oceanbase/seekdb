@@ -16,7 +16,7 @@
 //! rejects NULL extensions between the equality and its lateral consumer.
 //! A table arm can seek the outer key while literal arms keep their own
 //! equality checks, including duplicates.
-use super::super::{LogicalPlan, PlanCatalog};
+use super::super::{LogicalOperator, PlanCatalog};
 use super::*;
 use physical_plan::{IndexSearch, ScanAccess};
 use query::{ColumnRef, Expr};
@@ -27,8 +27,8 @@ pub(in super::super) struct Key {
     column: u64,
 }
 
-fn branch<'a, 's>(mut n: &'a LogicalPlan<'s>) -> Option<(&'a query::RelationRef<'s>, u64)> {
-    let LogicalPlan::Join {
+fn branch<'a, 's>(mut n: &'a LogicalOperator<'s>) -> Option<(&'a query::RelationRef<'s>, u64)> {
+    let LogicalOperator::Join {
         left,
         right,
         lock: None,
@@ -37,28 +37,28 @@ fn branch<'a, 's>(mut n: &'a LogicalPlan<'s>) -> Option<(&'a query::RelationRef<
     else {
         return None;
     };
-    if !matches!(**right, LogicalPlan::Inline { lateral: true, .. }) {
+    if !matches!(**right, LogicalOperator::Inline { lateral: true, .. }) {
         return None;
     }
     n = left;
     loop {
         match n {
-            LogicalPlan::Join {
+            LogicalOperator::Join {
                 left, lock: None, ..
             } => n = left,
-            LogicalPlan::Inline {
+            LogicalOperator::Inline {
                 input,
                 lateral: false,
                 ..
             }
-            | LogicalPlan::Project { input, .. }
-            | LogicalPlan::Filter { input, .. } => n = input,
-            LogicalPlan::Set {
+            | LogicalOperator::Project { input, .. }
+            | LogicalOperator::Filter { input, .. } => n = input,
+            LogicalOperator::Set {
                 operator: sql_types::query::SetOperator::UnionAll,
                 branches,
                 values: false,
             } => {
-                let (LogicalPlan::Project { input, columns, .. }, query::SetBranchExecution::Read) =
+                let (LogicalOperator::Project { input, columns, .. }, query::SetBranchExecution::Read) =
                     branches.first()?
                 else {
                     return None;
@@ -69,7 +69,7 @@ fn branch<'a, 's>(mut n: &'a LogicalPlan<'s>) -> Option<(&'a query::RelationRef<
                 let Expr::Column(ColumnRef::Column(v)) = &entry.expression else {
                     return None;
                 };
-                let LogicalPlan::Scan {
+                let LogicalOperator::Scan {
                     table, lock: None, ..
                 } = &**input
                 else {
@@ -88,7 +88,7 @@ fn branch<'a, 's>(mut n: &'a LogicalPlan<'s>) -> Option<(&'a query::RelationRef<
     }
 }
 pub(in super::super) fn request<C: PlanCatalog>(
-    node: &LogicalPlan<'_>,
+    node: &LogicalOperator<'_>,
     catalog: &C,
 ) -> Result<Option<Key>, C::Error> {
     let Some((table, column)) = branch(node) else {

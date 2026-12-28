@@ -19,8 +19,8 @@ use physical_plan::{Projection, ProjectionItem as Item, SortKey};
 use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
 use std::sync::Arc;
 
-pub(in super::super) fn candidate(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> bool {
-    matches!(node,LogicalPlan::Join{left,right,kind:JoinKind::Inner,conditions,on_probes,lock:None}
+pub(in super::super) fn candidate(node: &LogicalOperator<'_>, spec: &ProjectionSpec<'_>) -> bool {
+    matches!(node,LogicalOperator::Join{left,right,kind:JoinKind::Inner,conditions,on_probes,lock:None}
         if plain_scan(left)==Some(0)&&plain_scan(right)==Some(1)&&on_probes.is_empty()&&conditions.is_empty())
         && spec.filter.len() == 2
         && spec.filter.iter().any(|p| p.any_child(whole_row))

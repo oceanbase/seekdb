@@ -14,28 +14,28 @@
 
 //! Build the FROM tree and resolve join keys within their original scopes.
 
-use super::{optimize_block, LogicalPlan, Unsupported};
+use super::{build_block, LogicalOperator, Unsupported};
 use query::{Expr, JoinKind, Predicate, Query, RangeTableEntry, RelationIndex, SetInput, Source};
 
 // LATERAL in a parenthesized product can reference any preceding
 // sibling. Keep the whole product on one join spine, in SQL leaf order,
 // without crossing an outer join or moving a qualification.
 fn join_operands<'sql>(
-    mut left: LogicalPlan<'sql>, right: LogicalPlan<'sql>,
+    mut left: LogicalOperator<'sql>, right: LogicalOperator<'sql>,
     kind: query::JoinKind, conditions: Vec<Predicate>, lateral: bool,
-) -> LogicalPlan<'sql> {
-    let join = |left, right, conditions| LogicalPlan::Join {
+) -> LogicalOperator<'sql> {
+    let join = |left, right, conditions| LogicalOperator::Join {
         lock: None, on_probes: Vec::new(), left: Box::new(left), right: Box::new(right), kind, conditions,
     };
     if !lateral || kind != query::JoinKind::Inner || !conditions.is_empty()
-        || !matches!(right, LogicalPlan::Join { .. })
+        || !matches!(right, LogicalOperator::Join { .. })
     {
         return join(left, right, conditions);
     }
     let mut pending = vec![right];
     while let Some(next) = pending.pop() {
         match next {
-            LogicalPlan::Join {
+            LogicalOperator::Join {
                 kind: query::JoinKind::Inner, conditions, on_probes, lock: None, left, right,
             } if conditions.is_empty() && on_probes.is_empty() => {
                 pending.push(*right);
@@ -47,9 +47,9 @@ fn join_operands<'sql>(
     left
 }
 
-pub(super) fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupported> {
+pub(super) fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalOperator<'sql>, Unsupported> {
     if query.sources.roots.is_empty() && query.relations.is_empty() {
-        return Ok(LogicalPlan::OneRow);
+        return Ok(LogicalOperator::OneRow);
     }
     let mut definitions = std::mem::take(&mut query.common_tables).into_iter()
         .map(|table| Some((table.query, table.column_aliases))).collect::<Vec<_>>();
@@ -107,7 +107,7 @@ pub(super) fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>,
                         let relation = relations.next().ok_or(Unsupported)?;
                         let input = scan(id, relation, &mut definitions)?;
                         let input = if current == first && plan.is_some() {
-                            LogicalPlan::Join {
+                            LogicalOperator::Join {
                                 left: Box::new(plan.take().ok_or(Unsupported)?), right: Box::new(input),
                                 lock: None, on_probes: Vec::new(), kind: JoinKind::Inner, conditions: Vec::new(),
                             }
@@ -147,7 +147,7 @@ pub(super) fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>,
             let right = ready.pop().ok_or(Unsupported)?;
             plan = Some(match plan {
                 None => right,
-                Some(left) => LogicalPlan::Join {
+                Some(left) => LogicalOperator::Join {
                     lock: None, on_probes: Vec::new(), kind: JoinKind::Inner, conditions: Vec::new(),
                     left: Box::new(left), right: Box::new(right),
                 },
@@ -161,16 +161,16 @@ pub(super) fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>,
 type Definition<'sql> = (Query<'sql>, Vec<std::borrow::Cow<'sql, [u8]>>);
 
 fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &mut [Option<Definition<'sql>>])
-    -> Result<LogicalPlan<'sql>, Unsupported>
+    -> Result<LogicalOperator<'sql>, Unsupported>
 {
     let table = match relation {
         RangeTableEntry::CommonTable { reference, name, alias } if reference.levels == 0 => {
             let (child, mut column_aliases) = definitions.get_mut(reference.index).and_then(Option::take).ok_or(Unsupported)?;
-            let mut input = optimize_block(child, false)?;
-            if let LogicalPlan::Recursive { anchor, .. } = &mut input {
+            let mut input = build_block(child, false)?;
+            if let LogicalOperator::Recursive { anchor, .. } = &mut input {
                 anchor.work.columns = std::mem::take(&mut column_aliases);
             }
-            return Ok(LogicalPlan::Inline {
+            return Ok(LogicalOperator::Inline {
                 view: None,
                 column_aliases,
                 row_presence: false,
@@ -182,15 +182,15 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
             });
         }
         RangeTableEntry::Generator { argument, ordinality, alias, columns, function_source: true, .. } =>
-            return Ok(LogicalPlan::FunctionScan { argument, ordinality, alias, columns, probes: Vec::new() }),
+            return Ok(LogicalOperator::FunctionScan { argument, ordinality, alias, columns, probes: Vec::new() }),
         RangeTableEntry::Table(table) => table,
         RangeTableEntry::Derived { query, snapshot: None, hybrid_search: false, lateral, alias, column_aliases, .. } => {
-            return Ok(LogicalPlan::Inline {
+            return Ok(LogicalOperator::Inline {
                 view: None,
                 column_aliases,
                 row_presence: query.options.row_presence,
                 lateral,
-                input: Box::new(optimize_block(*query, lateral)?),
+                input: Box::new(build_block(*query, lateral)?),
                 schema: Vec::new(),
                 name: alias.to_vec(),
                 alias: alias.into_owned(),
@@ -198,12 +198,12 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
         }
         RangeTableEntry::View { table, query } if table.snapshot.is_none() && table.sampling.is_none()
             && table.partitions.is_none() && table.index_hints.is_none() => {
-            return Ok(LogicalPlan::Inline {
+            return Ok(LogicalOperator::Inline {
                 view: Some(table.id),
                 column_aliases: Vec::new(),
                 row_presence: query.options.row_presence,
                 lateral: false,
-                input: Box::new(optimize_block(*query, false)?),
+                input: Box::new(build_block(*query, false)?),
                 alias: table.alias.map_or_else(|| table.name.clone(), |name| name.into_owned()),
                 schema: table.schema,
                 name: table.name,
@@ -217,9 +217,9 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
     let mut table = table;
     if let Some(sampling) = table.sampling.take() {
         let query::SampleClause::Table { block, percent, seed } = sampling else {return Err(Unsupported)};
-        return Ok(LogicalPlan::Sample { table, block, percent: *percent, seed: seed.map(|s| *s) });
+        return Ok(LogicalOperator::Sample { table, block, percent: *percent, seed: seed.map(|s| *s) });
     }
-    Ok(LogicalPlan::Scan { relation: id, table, lock: None })
+    Ok(LogicalOperator::Scan { relation: id, table, lock: None })
 }
 
 /// Visit each expression root with its parameter-frame depth. Only

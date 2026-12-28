@@ -168,7 +168,7 @@ pub(super) fn probes<C: PlanCatalog>(
     Ok(true)
 }
 
-use super::super::super::{partition_pairs, LogicalPlan};
+use super::super::super::{partition_pairs, LogicalOperator};
 use query::{JoinKind, Predicate};
 
 pub(in super::super::super) struct Groups {
@@ -180,10 +180,10 @@ pub(in super::super::super) struct Groups {
 
 impl Groups {
     pub(in super::super::super) fn choose<C: PlanCatalog>(
-        right: &LogicalPlan<'_>,
+        right: &LogicalOperator<'_>,
         catalog: &C,
     ) -> Option<Self> {
-        let LogicalPlan::Inline {
+        let LogicalOperator::Inline {
             input,
             lateral: true,
             row_presence: false,
@@ -192,7 +192,7 @@ impl Groups {
         else {
             return None;
         };
-        let LogicalPlan::Project {
+        let LogicalOperator::Project {
             input,
             columns: targets,
             final_outputs,
@@ -208,7 +208,7 @@ impl Groups {
         {
             return None;
         }
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left,
             right,
             conditions,
@@ -223,12 +223,12 @@ impl Groups {
             return None;
         }
         let (
-            LogicalPlan::Scan {
+            LogicalOperator::Scan {
                 table: l,
                 lock: None,
                 ..
             },
-            LogicalPlan::Scan {
+            LogicalOperator::Scan {
                 table: r,
                 lock: None,
                 ..

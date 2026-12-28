@@ -28,11 +28,11 @@ pub(in super::super::super) struct Request {
 
 impl Request {
     pub(in super::super::super) fn choose(
-        node: &LogicalPlan<'_>,
+        node: &LogicalOperator<'_>,
         spec: &ProjectionSpec<'_>,
     ) -> Option<Self> {
         let (pair, tail) = match node {
-            LogicalPlan::Join {
+            LogicalOperator::Join {
                 left,
                 right,
                 kind: JoinKind::Inner,
@@ -44,7 +44,7 @@ impl Request {
             }
             _ => (node, false),
         };
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left,
             right,
             kind: JoinKind::Right | JoinKind::Full,

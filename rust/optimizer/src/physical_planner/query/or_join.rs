@@ -15,7 +15,7 @@
 //! Extract necessary per-input restrictions from a disjunctive join.
 //! The full join condition is still checked on every candidate pair.
 use super::{
-    access, input, ColumnOrigin, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported,
+    access, input, ColumnOrigin, LogicalOperator, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported,
 };
 use physical_plan::{
     HeapFetch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
@@ -95,10 +95,10 @@ pub(super) struct Path {
 impl Path {
     pub(super) fn choose<C: PlanCatalog>(
         catalog: &C,
-        node: &LogicalPlan<'_>,
+        node: &LogicalOperator<'_>,
         spec: &ProjectionSpec<'_>,
     ) -> Result<Option<Self>, C::Error> {
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left,
             right,
             kind: JoinKind::Inner,
@@ -160,12 +160,12 @@ impl Path {
 
     pub(super) fn build<C: PlanCatalog>(
         self,
-        node: LogicalPlan<'_>,
+        node: LogicalOperator<'_>,
         spec: &mut ProjectionSpec<'_>,
         catalog: &mut C,
         parameters: &mut BTreeMap<usize, SqlType>,
     ) -> Result<(Node<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
-        let LogicalPlan::Join { left, right, .. } = node else {
+        let LogicalOperator::Join { left, right, .. } = node else {
             return Err(Unsupported.into());
         };
         let mut slots = Vec::new();
@@ -292,8 +292,8 @@ fn bitmap<C: PlanCatalog>(
 }
 
 /// A pure row count needs no payload from a matching index tuple.
-pub(super) fn count_alternatives(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> bool {
-    let LogicalPlan::Join {
+pub(super) fn count_alternatives(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> bool {
+    let LogicalOperator::Join {
         conditions,
         lock: None,
         ..

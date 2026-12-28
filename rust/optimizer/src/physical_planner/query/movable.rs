@@ -15,7 +15,7 @@
 //! Parameterize the preserved scan of an inner join below a LEFT JOIN.
 //! Conditions on the completed pair must run inside the right branch:
 //! an empty branch still gives the outer tuple its null extension.
-use super::{access, LogicalPlan, PhysicalExprBuilder, PlanCatalog};
+use super::{access, LogicalOperator, PhysicalExprBuilder, PlanCatalog};
 use physical_plan::{
     IndexSearch, Inner, InnerReuse, JoinMethod, JoinOutput, Operator as Node, ScanAccess,
 };
@@ -28,7 +28,7 @@ pub(super) struct Request {
     inner_key: Predicate,
 }
 
-pub(super) fn request(node: &LogicalPlan<'_>, filters: &[Predicate]) -> Option<Request> {
+pub(super) fn request(node: &LogicalOperator<'_>, filters: &[Predicate]) -> Option<Request> {
     let [Predicate::Compare {
         left: Expr::Column(ColumnRef::Column(v)),
         operator,
@@ -41,7 +41,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, filters: &[Predicate]) -> Option<R
     if v.relation.0 != 0 || access::key_comparison(*operator) != Some(Comparison::Eq) {
         return None;
     }
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Left,
@@ -55,7 +55,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, filters: &[Predicate]) -> Option<R
     if !on_probes.is_empty() || conditions.iter().any(|p| !p.is_immutable()) {
         return None;
     }
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left: middle,
         right: last,
         kind: JoinKind::Inner,

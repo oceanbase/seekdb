@@ -14,7 +14,7 @@
 
 //! Cost independent, bounded integer series under ordered DISTINCT. Local
 //! filters run at their own scans and the smaller product can be reused.
-use super::{input, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
+use super::{input, LogicalOperator, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator, PhysicalPlan,
     Projection, ProjectionItem,
@@ -23,8 +23,8 @@ use query::{ColumnRef, Expr, Function, JoinKind, Predicate};
 use sql_types::{postgres::builtins::procedure::*, RowLayout, SqlType};
 use std::collections::BTreeMap;
 
-fn cardinality(node: &LogicalPlan<'_>) -> Option<u64> {
-    let LogicalPlan::FunctionScan {
+fn cardinality(node: &LogicalOperator<'_>) -> Option<u64> {
+    let LogicalOperator::FunctionScan {
         argument,
         ordinality: false,
         probes,
@@ -93,7 +93,7 @@ pub(super) fn local_filter(p: &Predicate) -> Option<usize> {
     }
 }
 
-pub(super) fn eligible(mut node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> bool {
+pub(super) fn eligible(mut node: &LogicalOperator<'_>, spec: &ProjectionSpec<'_>) -> bool {
     if !spec.distinct
         || spec.distinct_on != 0
         || spec.order.is_empty()
@@ -111,7 +111,7 @@ pub(super) fn eligible(mut node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) ->
     }
     let mut size = 1u64;
     let mut width = 1;
-    while let LogicalPlan::Join {
+    while let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Inner,
@@ -141,13 +141,13 @@ pub(super) fn eligible(mut node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) ->
 }
 
 pub(super) fn build<C: PlanCatalog>(
-    mut node: LogicalPlan<'_>,
+    mut node: LogicalOperator<'_>,
     spec: &mut ProjectionSpec<'_>,
     catalog: &mut C,
     parameters: &mut BTreeMap<usize, SqlType>,
 ) -> Result<(Operator<C::Table, C::Index>, usize), C::Error> {
     let mut scans = Vec::new();
-    while let LogicalPlan::Join { left, right, .. } = node {
+    while let LogicalOperator::Join { left, right, .. } = node {
         scans.push(*right);
         node = *left;
     }
@@ -286,9 +286,9 @@ pub(super) fn buffer_left<T,I>(root:Operator<T,I>, lhs:usize, rhs:usize) -> Oper
 }
 
 pub(super) fn prefer_left_buffer<C: PlanCatalog>(
-    node: &LogicalPlan<'_>, filters: &[Predicate], catalog: &C,
+    node: &LogicalOperator<'_>, filters: &[Predicate], catalog: &C,
 ) -> Result<bool, C::Error> {
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Inner,
@@ -300,12 +300,12 @@ pub(super) fn prefer_left_buffer<C: PlanCatalog>(
         return Ok(false);
     };
     let (
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table: a,
             lock: None,
             ..
         },
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table: b,
             lock: None,
             ..
@@ -354,7 +354,7 @@ pub(super) fn prefer_left_buffer<C: PlanCatalog>(
 }
 
 pub(super) fn build_reversed<C: PlanCatalog>(
-    node: LogicalPlan<'_>,
+    node: LogicalOperator<'_>,
     spec: &mut ProjectionSpec<'_>,
     catalog: &mut C,
     parameters: &mut BTreeMap<usize, SqlType>,
@@ -367,10 +367,10 @@ pub(super) fn build_reversed<C: PlanCatalog>(
     ),
     C::Error,
 > {
-    let LogicalPlan::Join { left, right, .. } = node else {
+    let LogicalOperator::Join { left, right, .. } = node else {
         return Err(Unsupported.into());
     };
-    let filter_outer = matches!(&*right, LogicalPlan::Scan { table, .. }
+    let filter_outer = matches!(&*right, LogicalOperator::Scan { table, .. }
         if table.id == catalog_types::Oid::INVALID && !spec.filter.is_empty());
     let left = input(*left, &[], &[], &[], catalog, parameters)?;
     let right = input(*right, &[], &[], &[], catalog, parameters)?;
@@ -447,15 +447,15 @@ pub(super) fn build_reversed<C: PlanCatalog>(
 /// Reusing an entire derived result does not imply its own inner scan
 /// repeats. A singleton first input drives one pass over its partner.
 pub(super) fn single_pass<C: PlanCatalog>(
-    node: &LogicalPlan<'_>,
+    node: &LogicalOperator<'_>,
     catalog: &C,
 ) -> Result<bool, C::Error> {
-    let LogicalPlan::Inline { input, lateral: false, .. } = node else { return Ok(false) };
-    let LogicalPlan::Project { input, .. } = &**input else { return Ok(false) };
-    let LogicalPlan::Join { left, kind: JoinKind::Inner, conditions, .. } = &**input else {
+    let LogicalOperator::Inline { input, lateral: false, .. } = node else { return Ok(false) };
+    let LogicalOperator::Project { input, .. } = &**input else { return Ok(false) };
+    let LogicalOperator::Join { left, kind: JoinKind::Inner, conditions, .. } = &**input else {
         return Ok(false);
     };
-    let LogicalPlan::Scan { table, .. } = &**left else { return Ok(false) };
+    let LogicalOperator::Scan { table, .. } = &**left else { return Ok(false) };
     Ok(conditions.is_empty() && catalog.estimated_rows(table)?.is_some_and(|n| n <= 1.))
 }
 

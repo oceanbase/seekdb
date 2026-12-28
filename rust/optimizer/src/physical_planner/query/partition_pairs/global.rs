@@ -52,8 +52,8 @@ pub(in super::super) enum Request {
     },
 }
 
-fn columns<C: PlanCatalog>(catalog: &C, node: &LogicalPlan<'_>) -> Option<Vec<ColumnDesc>> {
-    let LogicalPlan::Scan { table, .. } = node else {
+fn columns<C: PlanCatalog>(catalog: &C, node: &LogicalOperator<'_>) -> Option<Vec<ColumnDesc>> {
+    let LogicalOperator::Scan { table, .. } = node else {
         return None;
     };
     catalog.scan_layout(table)
@@ -62,10 +62,10 @@ fn columns<C: PlanCatalog>(catalog: &C, node: &LogicalPlan<'_>) -> Option<Vec<Co
 impl Request {
     pub(in super::super) fn choose<C: PlanCatalog>(
         catalog: &C,
-        node: &LogicalPlan<'_>,
+        node: &LogicalOperator<'_>,
         spec: &ProjectionSpec<'_>,
     ) -> Option<Self> {
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left,
             right,
             kind,
@@ -132,7 +132,7 @@ impl Request {
         {
             return None;
         }
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left: a,
             right: b,
             kind: JoinKind::Inner,

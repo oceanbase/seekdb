@@ -123,10 +123,10 @@ pub(in super::super) fn keyed_hash<T, I>(
 
 impl Request {
     pub(in super::super::super) fn choose(
-        node: &LogicalPlan<'_>,
+        node: &LogicalOperator<'_>,
         spec: &ProjectionSpec<'_>,
     ) -> Option<Self> {
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left,
             right,
             kind,
@@ -137,7 +137,7 @@ impl Request {
         else {
             return None;
         };
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left: a,
             right: b,
             kind: first,

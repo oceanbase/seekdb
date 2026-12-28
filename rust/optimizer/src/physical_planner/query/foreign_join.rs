@@ -15,7 +15,7 @@
 //! Cost an equijoin with a constant key and a further lookup on a
 //! remaining member of the key. A validated foreign key changes the
 //! estimate, never which predicates must be enforced.
-use super::{access, lateral_join, LogicalPlan, PlanCatalog, ProjectionSpec};
+use super::{access, lateral_join, LogicalOperator, PlanCatalog, ProjectionSpec};
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
     PrimaryKeySelection, PrimaryScan, ScanAccess,
@@ -46,7 +46,7 @@ fn pair(p: &Predicate, relation: usize) -> Option<(u64, u64)> {
     Some((v.catalog_id()?.0, id))
 }
 
-fn inputs<'a, 's>(node: &'a LogicalPlan<'s>, spec: &ProjectionSpec<'_>) -> Option<Join<'a, 's>> {
+fn inputs<'a, 's>(node: &'a LogicalOperator<'s>, spec: &ProjectionSpec<'_>) -> Option<Join<'a, 's>> {
     let [Predicate::Compare {
         left: Expr::Column(ColumnRef::Column(v)),
         operator,
@@ -70,7 +70,7 @@ fn inputs<'a, 's>(node: &'a LogicalPlan<'s>, spec: &ProjectionSpec<'_>) -> Optio
     {
         return None;
     }
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         conditions,
@@ -88,7 +88,7 @@ fn inputs<'a, 's>(node: &'a LogicalPlan<'s>, spec: &ProjectionSpec<'_>) -> Optio
         return None;
     }
     let (x, z) = pair(p, 2)?;
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left: a,
         right: b,
         conditions,
@@ -103,17 +103,17 @@ fn inputs<'a, 's>(node: &'a LogicalPlan<'s>, spec: &ProjectionSpec<'_>) -> Optio
         return None;
     }
     let (
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table: a,
             lock: None,
             ..
         },
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table: b,
             lock: None,
             ..
         },
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table: c,
             lock: None,
             ..
@@ -149,7 +149,7 @@ fn inputs<'a, 's>(node: &'a LogicalPlan<'s>, spec: &ProjectionSpec<'_>) -> Optio
 
 pub(super) fn estimate<C: PlanCatalog>(
     catalog: &C,
-    node: &LogicalPlan<'_>,
+    node: &LogicalOperator<'_>,
     spec: &ProjectionSpec<'_>,
 ) -> Result<Option<Path>, C::Error> {
     let Some(Join {

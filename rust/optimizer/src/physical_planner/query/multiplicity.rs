@@ -34,9 +34,9 @@ fn local(expr: &Expr) -> bool {
 
 /// Repeated index probes would fetch every duplicate before testing
 /// an inner-local filter. Count the qualified build keys in one pass.
-pub(super) fn filtered_count(spec: &ProjectionSpec<'_>, node: &super::LogicalPlan<'_>) -> bool {
-    use super::LogicalPlan;
-    let LogicalPlan::Join {
+pub(super) fn filtered_count(spec: &ProjectionSpec<'_>, node: &super::LogicalOperator<'_>) -> bool {
+    use super::LogicalOperator;
+    let LogicalOperator::Join {
         left,
         right,
         kind: query::JoinKind::Inner,
@@ -52,7 +52,7 @@ pub(super) fn filtered_count(spec: &ProjectionSpec<'_>, node: &super::LogicalPla
         || spec.filter.len() < 2
         || ![left, right]
             .iter()
-            .all(|p| matches!(&***p, LogicalPlan::Scan { lock: None, .. }))
+            .all(|p| matches!(&***p, LogicalOperator::Scan { lock: None, .. }))
         || !cardinality_only(spec)
     {
         return false;

@@ -14,15 +14,15 @@
 
 //! Select a join path when the join equality covers only part of a
 //! derived GROUP BY or DISTINCT key. Each distinct tuple must survive.
-use super::{merge_group, LogicalPlan, PlanCatalog};
+use super::{merge_group, LogicalOperator, PlanCatalog};
 use physical_plan::{
     AggregateExpr, Inner, JoinMethod, Operator as Node, PhysicalPlan, Projection, ProjectionItem,
 };
 use query::{ColumnRef, Expr};
 use physical_expr::InputSlot;
 
-pub(super) fn direct_columns(right: &LogicalPlan<'_>) -> Option<Vec<u64>> {
-    let LogicalPlan::Inline {
+pub(super) fn direct_columns(right: &LogicalOperator<'_>) -> Option<Vec<u64>> {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         ..
@@ -30,10 +30,10 @@ pub(super) fn direct_columns(right: &LogicalPlan<'_>) -> Option<Vec<u64>> {
     else {
         return None;
     };
-    let LogicalPlan::Aggregate { input, columns, .. } = &**input else {
+    let LogicalOperator::Aggregate { input, columns, .. } = &**input else {
         return None;
     };
-    if !matches!(**input, LogicalPlan::Scan { .. }) {
+    if !matches!(**input, LogicalOperator::Scan { .. }) {
         return None;
     }
     columns

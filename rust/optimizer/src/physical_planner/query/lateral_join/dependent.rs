@@ -162,20 +162,20 @@ fn rebind<T, I>(root: &mut Node<T, I>, skip: usize, width: usize) -> Option<()> 
 /// matching tuple many times. A plain probe can reuse the whole projected
 /// row as its binary key, covering both scan and post-join conditions.
 pub(in super::super) fn repeated<C: super::super::PlanCatalog>(
-    node: &super::super::LogicalPlan<'_>,
+    node: &super::super::LogicalOperator<'_>,
     catalog: &C,
 ) -> Result<bool, C::Error> {
-    use super::super::{access, LogicalPlan};
-    let LogicalPlan::Join { left, right, .. } = node else {
+    use super::super::{access, LogicalOperator};
+    let LogicalOperator::Join { left, right, .. } = node else {
         return Ok(false);
     };
-    if !matches!(**right, LogicalPlan::Inline { lateral: true, .. }) || !catalog.memoize_enabled() {
+    if !matches!(**right, LogicalOperator::Inline { lateral: true, .. }) || !catalog.memoize_enabled() {
         return Ok(false);
     }
-    let LogicalPlan::Join { right, .. } = left.as_ref() else {
+    let LogicalOperator::Join { right, .. } = left.as_ref() else {
         return Ok(false);
     };
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         input,
         lateral: false,
         ..
@@ -183,10 +183,10 @@ pub(in super::super) fn repeated<C: super::super::PlanCatalog>(
     else {
         return Ok(false);
     };
-    let LogicalPlan::Project { input, .. } = input.as_ref() else {
+    let LogicalOperator::Project { input, .. } = input.as_ref() else {
         return Ok(false);
     };
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         conditions,
@@ -197,10 +197,10 @@ pub(in super::super) fn repeated<C: super::super::PlanCatalog>(
         return Ok(false);
     };
     let (
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table, relation: a, ..
         },
-        LogicalPlan::Scan { relation: b, .. },
+        LogicalOperator::Scan { relation: b, .. },
         [test],
     ) = (left.as_ref(), right.as_ref(), conditions.as_slice())
     else {

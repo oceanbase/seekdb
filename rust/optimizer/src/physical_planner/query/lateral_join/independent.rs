@@ -15,14 +15,14 @@
 //! A lateral subquery may become independent after removing unused
 //! target expressions. Join its local partitions first and retain the
 //! parent's text equality and post-join filter at the outer level.
-use super::super::{outer_node, LogicalPlan, PlanCatalog};
+use super::super::{outer_node, LogicalOperator, PlanCatalog};
 use super::*;
 
 pub(in super::super) fn widths<C: PlanCatalog>(
     catalog: &C,
-    node: &LogicalPlan<'_>,
+    node: &LogicalOperator<'_>,
 ) -> Option<(usize, usize)> {
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         kind: query::JoinKind::Left,
@@ -31,7 +31,7 @@ pub(in super::super) fn widths<C: PlanCatalog>(
     else {
         return None;
     };
-    if !matches!(left.as_ref(), LogicalPlan::Scan { lock: None, .. }) {
+    if !matches!(left.as_ref(), LogicalOperator::Scan { lock: None, .. }) {
         return None;
     }
     qualify::partition_widths(right, catalog)

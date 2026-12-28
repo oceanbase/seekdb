@@ -14,14 +14,13 @@
 
 //! Plan one query block without flattening its input or crossing a subquery.
 
-use crate::{LogicalPlan, RowLimit, Unsupported};
+use crate::{LogicalOperator, RowLimit, Unsupported};
 use query::{Predicate, SortKey, TargetEntry};
 
 /// The input tree still owns its filters, joins, locks and subqueries.
 /// These upper operations can share a projection and ordering keys.
 pub struct Block<'sql> {
-    pub join_scope: crate::JoinScope,
-    pub input: LogicalPlan<'sql>,
+    pub input: LogicalOperator<'sql>,
     pub projection: Vec<TargetEntry<'sql>>,
     pub final_outputs: Vec<usize>,
     pub group_sets: Vec<Vec<usize>>,
@@ -36,13 +35,9 @@ pub struct Block<'sql> {
 }
 
 impl<'sql> Block<'sql> {
-    pub fn split(mut node: LogicalPlan<'sql>, hash_enabled: bool) -> Result<Self, Unsupported> {
-        let join_scope = match &node {
-            LogicalPlan::Project { join_scope, .. } => *join_scope,
-            _ => crate::JoinScope::Fixed,
-        };
+    pub fn split(mut node: LogicalOperator<'sql>, hash_enabled: bool) -> Result<Self, Unsupported> {
         let mut limit = RowLimit::default();
-        if let LogicalPlan::Limit {
+        if let LogicalOperator::Limit {
             input,
             limit: bounds,
         } = node
@@ -51,15 +46,15 @@ impl<'sql> Block<'sql> {
             node = *input;
         }
         let mut order = Vec::new();
-        if let LogicalPlan::Order { input, keys } = node {
+        if let LogicalOperator::Order { input, keys } = node {
             order = keys;
             node = *input;
         }
-        let distinct = matches!(node, LogicalPlan::Distinct { .. });
+        let distinct = matches!(node, LogicalOperator::Distinct { .. });
         let mut distinct_on = 0;
         let mut requested_order = 0;
         let mut hash_distinct = false;
-        if let LogicalPlan::Distinct {
+        if let LogicalOperator::Distinct {
             input,
             prefix,
             requested_order: requested,
@@ -72,20 +67,20 @@ impl<'sql> Block<'sql> {
             node = *input;
         }
         let (input, projection, final_outputs, group_keys, group_sets, having) = match node {
-            LogicalPlan::Aggregate {
+            LogicalOperator::Aggregate {
                 input,
                 having,
                 keys,
                 sets,
                 columns,
             } => (input, columns, Vec::new(), keys, sets, having),
-            LogicalPlan::Project {
+            LogicalOperator::Project {
                 input,
                 columns,
                 final_outputs,
                 ..
             }
-            | LogicalPlan::Window {
+            | LogicalOperator::Window {
                 input,
                 columns,
                 final_outputs,
@@ -100,7 +95,6 @@ impl<'sql> Block<'sql> {
             _ => return Err(Unsupported),
         };
         let mut block = Self {
-            join_scope,
             input: *input,
             projection,
             final_outputs,
@@ -119,7 +113,7 @@ impl<'sql> Block<'sql> {
             && !hash_enabled
             && matches!(
                 block.input,
-                LogicalPlan::Scan { .. } | LogicalPlan::Inline { .. }
+                LogicalOperator::Scan { .. } | LogicalOperator::Inline { .. }
             )
             && block
                 .projection

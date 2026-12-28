@@ -129,24 +129,7 @@ pub type TargetObserver = std::rc::Rc<
 
 /// Metadata lookups borrow the statement snapshot. Taking or discarding
 /// a table consumes its previously authorized binding exactly once.
-pub trait PlanCatalog {
-    fn join_search(&self) -> Option<super::join::Search>;
-    fn security_barrier(&self, view: sql_types::Oid) -> Result<bool, Self::Error>;
-    fn has_probe_index(
-        &self,
-        table: sql_types::Oid,
-        column: &query::Var,
-    ) -> Result<bool, Self::Error>;
-    fn scalar_selectivity(
-        &self,
-        table: &RelationRef<'_>,
-        via: Option<sql_types::Oid>,
-        operator: sql_types::Oid,
-        expression: &query::Expr,
-        limit: i64,
-    ) -> Result<Option<f64>, Self::Error>;
-    fn constant_integer(&self, expression: &query::Expr) -> Option<i64>;
-
+pub trait PlanCatalog: crate::Statistics<Error: From<PlanBuildError>> {
     fn discard(&mut self, source: &RelationRef<'_>) -> Result<(), Self::Error>;
     fn catalog_index(
         &self,
@@ -277,20 +260,12 @@ pub trait PlanCatalog {
     fn nonnull_fraction(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> {
         Ok(None)
     }
-    fn estimated_groups(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> {
-        Ok(None)
-    }
     /// Input slots before projection, including hidden attributes.
     fn scan_layout(&self, _: &RelationRef<'_>) -> Option<Vec<sql_types::ColumnDesc>> {
         None
     }
     fn scan_width(&self, _: &RelationRef<'_>) -> Option<usize> {
         None
-    }
-    // Use catalog statistics only when the decision needs a measured
-    // heap size. The generic estimate can depend on unconsumed handles.
-    fn analyzed_rows(&self, table: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> {
-        self.estimated_rows(table)
     }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> {
         Ok(None)
@@ -522,7 +497,6 @@ pub trait PlanCatalog {
     }
     type Table;
     type Index;
-    type Error: From<Unsupported> + From<PlanBuildError>;
 
     fn function_type(&self, oid: sql_types::Oid) -> Result<sql_types::SqlType, Self::Error>;
     fn routine_support(&self, _oid: sql_types::Oid) -> Result<sql_types::Oid, Self::Error> {

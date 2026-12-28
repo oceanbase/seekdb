@@ -16,7 +16,7 @@
 //! bound is only a necessary condition on a nullable input. If its
 //! predecessor can be null-extended, keep the join equality as well.
 use super::{
-    access, input, outer_node, shape, ColumnOrigin, LogicalPlan, PlanCatalog, ProjectionSpec, Unsupported,
+    access, input, outer_node, shape, ColumnOrigin, LogicalOperator, PlanCatalog, ProjectionSpec, Unsupported,
 };
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput,
@@ -87,12 +87,12 @@ impl<'a, 'sql> Proof<'a, 'sql> {
     }
     // In-order traversal is valid for strict, adjacent equalities. A
     // missing predecessor cannot match any later point, even if present.
-    fn visit(&mut self, node: &'a LogicalPlan<'sql>) -> Option<()> {
+    fn visit(&mut self, node: &'a LogicalOperator<'sql>) -> Option<()> {
         match node {
-            LogicalPlan::Scan { table, .. } if shape::scan_at(node, self.scans.len()) => {
+            LogicalOperator::Scan { table, .. } if shape::scan_at(node, self.scans.len()) => {
                 self.scans.push(table)
             }
-            LogicalPlan::Join {
+            LogicalOperator::Join {
                 left,
                 right,
                 kind: JoinKind::Left,
@@ -139,7 +139,7 @@ impl<'a, 'sql> Proof<'a, 'sql> {
 }
 
 fn proof<'a, 'sql>(
-    plan: &'a LogicalPlan<'sql>,
+    plan: &'a LogicalOperator<'sql>,
     spec: &ProjectionSpec<'_>,
 ) -> Option<Proof<'a, 'sql>> {
     if !spec.order.is_empty()
@@ -185,8 +185,8 @@ impl Chain {
     // A strict equality above a FULL join rejects the NULL extension on
     // its own side. Two restrictions permit an inner product only after
     // both keys have been proven equal to the same non-null integer.
-    fn fixed_full(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> Option<Self> {
-        let LogicalPlan::Join {
+    fn fixed_full(node: &LogicalOperator<'_>, spec: &ProjectionSpec<'_>) -> Option<Self> {
+        let LogicalOperator::Join {
             left,
             right,
             kind: JoinKind::Full,
@@ -266,7 +266,7 @@ impl Chain {
 
     pub(super) fn choose<C: PlanCatalog>(
         catalog: &C,
-        plan: &LogicalPlan<'_>,
+        plan: &LogicalOperator<'_>,
         spec: &ProjectionSpec<'_>,
     ) -> Result<Option<Self>, C::Error> {
         if !catalog.index_scans_enabled() || !catalog.join_methods().nested_loop {
@@ -298,7 +298,7 @@ impl Chain {
 
     pub(super) fn build<C: PlanCatalog>(
         self,
-        plan: LogicalPlan<'_>,
+        plan: LogicalOperator<'_>,
         spec: &mut ProjectionSpec<'_>,
         catalog: &mut C,
         parameters: &mut BTreeMap<usize, SqlType>,
@@ -313,7 +313,7 @@ impl Chain {
         let mut previous = InputSlot(0);
         let mut first = InputSlot(0);
         while let Some(node) = pending.pop() {
-            if let LogicalPlan::Join { left, right, .. } = node {
+            if let LogicalOperator::Join { left, right, .. } = node {
                 if reverse {
                     pending.push(*left);
                     pending.push(*right);
@@ -482,7 +482,7 @@ pub(super) enum Access {
     NestedKey { column: u64, value: i64 },
 }
 
-pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Access> {
+pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Option<Access> {
     if let Some(key) = composite_driver(spec, node) {
         return Some(Access::Composite(key));
     }
@@ -551,7 +551,7 @@ pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> 
         return None;
     }
     let mut n = node;
-    while let LogicalPlan::Join {
+    while let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Inner,
@@ -560,7 +560,7 @@ pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> 
         lock: None,
     } = n
     {
-        let LogicalPlan::Scan {
+        let LogicalOperator::Scan {
             relation,
             table,
             lock: None,
@@ -593,7 +593,7 @@ pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> 
         }
         n = left;
     }
-    matches!(n,LogicalPlan::Scan{table,lock:None,..} if table.index_hints.is_none())
+    matches!(n,LogicalOperator::Scan{table,lock:None,..} if table.index_hints.is_none())
         .then_some(Access::Lookup)
 }
 
@@ -722,7 +722,7 @@ pub(super) fn covered_lookup<C: PlanCatalog>(
 // A left-deep chain may only need one key of its wide driving table.
 // Later unconditional joins may repeat those rows but do not need more
 // attributes from the driver.
-fn driver_key(spec: &ProjectionSpec<'_>, mut node: &LogicalPlan<'_>) -> Option<u64> {
+fn driver_key(spec: &ProjectionSpec<'_>, mut node: &LogicalOperator<'_>) -> Option<u64> {
     if !spec.filter.is_empty()
         || !spec.order.is_empty()
         || !spec.group_keys.is_empty()
@@ -738,7 +738,7 @@ fn driver_key(spec: &ProjectionSpec<'_>, mut node: &LogicalPlan<'_>) -> Option<u
         return None;
     }
     let mut trailing = false;
-    while let LogicalPlan::Join {
+    while let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Left,
@@ -747,10 +747,10 @@ fn driver_key(spec: &ProjectionSpec<'_>, mut node: &LogicalPlan<'_>) -> Option<u
         lock: None,
     } = node
     {
-        if !on_probes.is_empty() || !matches!(**right, LogicalPlan::Scan { lock: None, .. }) {
+        if !on_probes.is_empty() || !matches!(**right, LogicalOperator::Scan { lock: None, .. }) {
             return None;
         }
-        if let LogicalPlan::Scan {
+        if let LogicalOperator::Scan {
             table, lock: None, ..
         } = &**left
         {
@@ -797,8 +797,8 @@ pub(super) fn cover_driver<C: PlanCatalog>(
 }
 // An expression evaluated after null extension may read the key even
 // when it cannot be used to restrict the right scan itself.
-fn filtered_key(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> bool {
-    let LogicalPlan::Join {
+fn filtered_key(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> bool {
+    let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Left,
@@ -845,8 +845,8 @@ fn filtered_key(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> bool {
 
 // A LEFT (B LEFT C) ON B.k = constant may restrict the preserved
 // input B, but must retain every matching C and the lower ON predicate.
-fn nested_key(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Access> {
-    let LogicalPlan::Join {
+fn nested_key(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Option<Access> {
+    let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Left,
@@ -857,7 +857,7 @@ fn nested_key(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Acces
     else {
         return None;
     };
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left: b,
         right: c,
         kind: JoinKind::Left,
@@ -869,13 +869,13 @@ fn nested_key(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Acces
         return None;
     };
     let (
-        LogicalPlan::Scan { lock: None, .. },
-        LogicalPlan::Scan {
+        LogicalOperator::Scan { lock: None, .. },
+        LogicalOperator::Scan {
             lock: None,
             relation,
             ..
         },
-        LogicalPlan::Scan { lock: None, .. },
+        LogicalOperator::Scan { lock: None, .. },
         [test],
     ) = (&**left, &**b, &**c, conditions.as_slice())
     else {
@@ -994,7 +994,7 @@ pub(super) fn restrict_nested<C: PlanCatalog>(
 
 // A fixed key is still available as a dependent output of the group.
 // Keep at least one varying key so empty input never produces a row.
-pub(super) fn fixed_output(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<usize> {
+pub(super) fn fixed_output(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Option<usize> {
     let [Predicate::Compare {
         left,
         operator,
@@ -1007,7 +1007,7 @@ pub(super) fn fixed_output(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) ->
     let Expr::Column(ColumnRef::Column(v)) = left else {
         return None;
     };
-    if !matches!(node,LogicalPlan::Join{kind:JoinKind::Inner,..}) || v.relation.0!=0
+    if !matches!(node,LogicalOperator::Join{kind:JoinKind::Inner,..}) || v.relation.0!=0
         || access::key_comparison(*operator)!=Some(Comparison::Eq)
         || !spec.group_keys.is_empty() || !spec.having.is_empty() || !spec.group_sets.is_empty()
         || !spec.projection.iter().all(|t|matches!(&t.expression,Expr::Column(ColumnRef::Column(c)) if c.column_type.sql_type.is_signed_integer()))
@@ -1018,8 +1018,8 @@ pub(super) fn fixed_output(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) ->
 // A product with an independent input can use two covering lookups
 // if the first lookup supplies every output, and the trailing table
 // supplies only its join key.
-fn key_product(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<()> {
-    let LogicalPlan::Join {
+fn key_product(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Option<()> {
+    let LogicalOperator::Join {
         left,
         right,
         conditions,
@@ -1030,7 +1030,7 @@ fn key_product(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<()> 
     else {
         return None;
     };
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left: first,
         right: middle,
         conditions: cross,
@@ -1058,9 +1058,9 @@ fn key_product(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<()> 
         || !cross.is_empty()
         || !extra.is_empty()
         || !on_probes.is_empty()
-        || !matches!(**first, LogicalPlan::Scan { lock: None, .. })
-        || !matches!(**middle, LogicalPlan::Inline { lateral: false, .. })
-        || !matches!(**right, LogicalPlan::Scan { lock: None, .. })
+        || !matches!(**first, LogicalOperator::Scan { lock: None, .. })
+        || !matches!(**middle, LogicalOperator::Inline { lateral: false, .. })
+        || !matches!(**right, LogicalOperator::Scan { lock: None, .. })
         || !matches!(field,Expr::Column(ColumnRef::Column(v)) if v.relation.0==0 && v.column_type.sql_type.is_signed_integer())
         || access::key_comparison(*operator) != Some(Comparison::Eq)
         || !spec.order.is_empty()
@@ -1125,8 +1125,8 @@ pub(super) fn seek_covered<C: PlanCatalog>(
 
 // Only a projected lookup key is needed from the trailing scan. The
 // preceding lateral SELECT supplies one immutable row for every prefix.
-fn projected_key(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<()> {
-    let LogicalPlan::Join {
+fn projected_key(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Option<()> {
+    let LogicalOperator::Join {
         left,
         right,
         conditions,
@@ -1137,7 +1137,7 @@ fn projected_key(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<()
     else {
         return None;
     };
-    let LogicalPlan::Scan {
+    let LogicalOperator::Scan {
         relation,
         lock: None,
         ..
@@ -1149,7 +1149,7 @@ fn projected_key(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<()
         return None;
     };
     let (v, key) = access::join_equality(condition, *relation)?;
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         right: computed,
         kind: JoinKind::Left,
         conditions: join,
@@ -1160,7 +1160,7 @@ fn projected_key(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<()
     else {
         return None;
     };
-    let LogicalPlan::Inline {
+    let LogicalOperator::Inline {
         input,
         lateral: true,
         ..
@@ -1168,10 +1168,10 @@ fn projected_key(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<()
     else {
         return None;
     };
-    let LogicalPlan::Project { input, columns, .. } = &**input else {
+    let LogicalOperator::Project { input, columns, .. } = &**input else {
         return None;
     };
-    if !matches!(**input, LogicalPlan::OneRow)
+    if !matches!(**input, LogicalOperator::OneRow)
         || !columns
             .iter()
             .all(|t| t.expression.is_immutable() && !t.expression.contains_set_returning_call())
@@ -1201,7 +1201,7 @@ fn projected_key(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<()
 
 /// Prove that every optional relation is used only for the attributes
 /// in its equality key. All probes read the same preserved input.
-fn composite_driver(spec: &ProjectionSpec<'_>, mut node: &LogicalPlan<'_>) -> Option<u64> {
+fn composite_driver(spec: &ProjectionSpec<'_>, mut node: &LogicalOperator<'_>) -> Option<u64> {
     if !spec.group_keys.is_empty()
         || !spec.group_sets.is_empty()
         || !spec.having.is_empty()
@@ -1231,7 +1231,7 @@ fn composite_driver(spec: &ProjectionSpec<'_>, mut node: &LogicalPlan<'_>) -> Op
         .collect::<Option<Vec<_>>>()?;
     outputs.retain(|(side, _)| *side != 0);
     let mut joined = false;
-    while let LogicalPlan::Join {
+    while let LogicalOperator::Join {
         left,
         right,
         kind: JoinKind::Left,

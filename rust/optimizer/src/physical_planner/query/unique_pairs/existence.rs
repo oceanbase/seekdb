@@ -110,12 +110,12 @@ fn inspect<C: PlanCatalog>(
 
 pub(in super::super) fn choose<C: PlanCatalog>(
     catalog: &C,
-    outer: &LogicalPlan<'_>,
+    outer: &LogicalOperator<'_>,
     filters: &[Predicate],
     probes: &[(usize, crate::ScalarProbe<'_>)],
     spec: &ProjectionSpec<'_>,
 ) -> Result<Option<Choice>, C::Error> {
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         kind: query::JoinKind::Inner,
@@ -130,17 +130,17 @@ pub(in super::super) fn choose<C: PlanCatalog>(
         return Ok(None);
     };
     let (
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table: l,
             lock: None,
             ..
         },
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table: r,
             lock: None,
             ..
         },
-        LogicalPlan::Scan {
+        LogicalOperator::Scan {
             table: source,
             lock: None,
             ..

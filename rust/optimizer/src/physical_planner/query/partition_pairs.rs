@@ -14,7 +14,7 @@
 
 //! Use a separate join for each aligned pair of range partitions.
 use super::{
-    access, outer_node, product, shape, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec,
+    access, outer_node, product, shape, LogicalOperator, PhysicalExprBuilder, PlanCatalog, ProjectionSpec,
 };
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
@@ -51,8 +51,8 @@ struct Link {
     keys: [u64; 2],
 }
 
-fn plain_scan(scan: &LogicalPlan<'_>) -> Option<usize> {
-    let LogicalPlan::Scan {
+fn plain_scan(scan: &LogicalOperator<'_>) -> Option<usize> {
+    let LogicalOperator::Scan {
         table,
         relation,
         lock: None,
@@ -76,10 +76,10 @@ pub(super) struct Path {
 }
 
 impl Path {
-    pub(super) fn request(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> Option<Self> {
+    pub(super) fn request(node: &LogicalOperator<'_>, spec: &ProjectionSpec<'_>) -> Option<Self> {
         let mut node = node;
         let mut chain = Vec::new();
-        while let LogicalPlan::Join {
+        while let LogicalOperator::Join {
             left,
             right,
             kind: JoinKind::Left,
@@ -88,7 +88,7 @@ impl Path {
             lock: None,
         } = node
         {
-            if !matches!(left.as_ref(), LogicalPlan::Join { .. }) {
+            if !matches!(left.as_ref(), LogicalOperator::Join { .. }) {
                 break;
             }
             if !on_probes.is_empty() || !spec.filter.is_empty() {
@@ -119,7 +119,7 @@ impl Path {
         {
             return None;
         }
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left,
             right,
             kind,

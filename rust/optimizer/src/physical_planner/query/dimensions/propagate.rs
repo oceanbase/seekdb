@@ -51,7 +51,7 @@ fn equality(p: &Predicate, a: usize, b: usize) -> Option<(&Var, &Var)> {
 
 impl Path {
     pub(in super::super) fn choose<C: PlanCatalog>(
-        node: &LogicalPlan<'_>,
+        node: &LogicalOperator<'_>,
         spec: &ProjectionSpec<'_>,
         catalog: &C,
     ) -> Option<Self> {
@@ -94,7 +94,7 @@ impl Path {
         {
             return None;
         }
-        let LogicalPlan::Inline {
+        let LogicalOperator::Inline {
             input,
             lateral: false,
             row_presence: false,
@@ -103,7 +103,7 @@ impl Path {
         else {
             return None;
         };
-        let LogicalPlan::Project { columns, input, .. } = &**input else {
+        let LogicalOperator::Project { columns, input, .. } = &**input else {
             return None;
         };
         let [t] = columns.as_slice() else { return None };
@@ -122,13 +122,13 @@ impl Path {
         if return_type.base_type().builtin() != Some(Oid::INT4) || i32::try_from(*value).is_err() {
             return None;
         }
-        let LogicalPlan::Filter { input, predicates } = &**input else {
+        let LogicalOperator::Filter { input, predicates } = &**input else {
             return None;
         };
         let (driver, result, []) = split(input, JoinKind::Inner)? else {
             return None;
         };
-        let LogicalPlan::Inline {
+        let LogicalOperator::Inline {
             input,
             lateral: true,
             ..
@@ -136,11 +136,11 @@ impl Path {
         else {
             return None;
         };
-        let LogicalPlan::Project { input, columns, .. } = &**input else {
+        let LogicalOperator::Project { input, columns, .. } = &**input else {
             return None;
         };
         if !shape::scan_at(driver, 0)
-            || !matches!(&**input, LogicalPlan::OneRow)
+            || !matches!(&**input, LogicalOperator::OneRow)
             || !predicates.iter().all(Predicate::is_immutable)
             || columns
                 .iter()
@@ -149,7 +149,7 @@ impl Path {
         {
             return None;
         }
-        let LogicalPlan::Scan { table, .. } = driver else {
+        let LogicalOperator::Scan { table, .. } = driver else {
             return None;
         };
         Some(Self {
@@ -167,24 +167,24 @@ impl Path {
 
     pub(in super::super) fn build<C: PlanCatalog>(
         self,
-        node: LogicalPlan<'_>,
+        node: LogicalOperator<'_>,
         spec: &mut ProjectionSpec<'_>,
         catalog: &mut C,
         parameters: &mut BTreeMap<usize, SqlType>,
     ) -> Result<(Node<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
-        let LogicalPlan::Join { left, right, .. } = node else {
+        let LogicalOperator::Join { left, right, .. } = node else {
             return Err(Unsupported.into());
         };
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left: a, right: b, ..
         } = *left
         else {
             return Err(Unsupported.into());
         };
-        let LogicalPlan::Join { left: c, right, .. } = *right else {
+        let LogicalOperator::Join { left: c, right, .. } = *right else {
             return Err(Unsupported.into());
         };
-        let LogicalPlan::Join {
+        let LogicalOperator::Join {
             left: d, right: e, ..
         } = *right
         else {

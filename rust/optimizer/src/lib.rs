@@ -15,7 +15,8 @@
 //! Query normalization, logical rules and physical planning for bound SQL.
 
 pub mod logical_optimizer;
-mod logical_plan;
+pub mod logical_plan;
+mod path;
 pub mod physical_planner;
 pub mod plan;
 pub mod query_optimizer;
@@ -23,25 +24,23 @@ pub mod query_optimizer;
 pub use logical_optimizer::Optimizer;
 pub use logical_plan::{
     collapse_from, constant_join, fixed_exists, grouped_scan, joined_exists, key_output,
-    logical_plan, prune_scalar_outputs, witness, JoinScope, LogicalPlan, RecursiveAnchor, RowLimit,
+    LogicalPlan, prune_scalar_outputs, witness, JoinScope, LogicalOperator, RecursiveAnchor, RowLimit,
     RowProbe, ScalarProbe, SubqueryTest, Unsupported, WorkTable,
 };
-pub use physical_planner::{scan::access, PlanCatalog};
+pub use physical_planner::{scan::access, PlanCatalog, Statistics};
 pub use plan::OptimizedPlan;
-use query::Query;
 
-/// Build an executable operator tree using the authorized catalog bindings.
-pub fn optimize<'sql, C: PlanCatalog>(
-    mut query: Query<'sql>,
-    catalog: &mut C,
-    parallel: bool,
+/// Apply logical rules without binding physical input slots.
+pub fn optimize<'sql, C: Statistics>(
+    mut plan: LogicalPlan<'sql>,
+    catalog: &C,
     optimizer: &Optimizer,
-) -> Result<OptimizedPlan<'sql, C::Table, C::Index>, C::Error> {
-    let unused = logical_plan::cte::localize(&mut query)?;
-    let mut logical = logical_plan(query)?;
-    optimizer.rewrite(&mut logical)?;
-    for source in unused {
-        catalog.discard(&source)?;
+) -> Result<LogicalPlan<'sql>, C::Error> {
+    optimizer.rewrite(&mut plan, catalog)?;
+    if catalog.join_search().is_some() {
+        plan.root.walk(logical_optimizer::Traversal::BottomUp, &mut |node| {
+            physical_planner::join::reorder(catalog, node)
+        })?;
     }
-    physical_planner::plan(logical, catalog, parallel)
+    Ok(plan)
 }
