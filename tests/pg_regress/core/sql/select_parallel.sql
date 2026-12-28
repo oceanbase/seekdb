@@ -701,7 +701,8 @@ with measured as (
     where t1.two > t2.two
   $plan$) as report
 )
-select report ~ 'Nested Loop' and report ~ 'Filter: \(t1\.two > t2\.two\)' as join_keys,
+select split_part(report, 'Gather', 1) ~ 'Nested Loop'
+       and report ~ 'Filter: \(t1\.two > t2\.two\)' as join_keys,
        report !~ 'Parallel Seq Scan on tenk2' and report !~ 'Sort Key: ' as inner_path,
        sp_rows(report, 'Nested Loop') as joined
 from measured;
@@ -1046,12 +1047,15 @@ from (select unique1, row_number() over(order by unique1) as rn from tenk1) numb
 -- LIMIT/OFFSET within sub-selects can't be pushed to workers.
 with measured as (
   select core_plan($plan$
-    explain (costs off)
+    explain (analyze, costs off, timing off, summary off, buffers off)
       select * from tenk1 a where two in
         (select two from tenk1 b where stringu1 like '%AAAA' limit 3)
   $plan$) as report
 )
-select report ~ 'Limit' and report ~ 'stringu1 ~~ ''%AAAA''' as limited,
+-- A Gather on the outer scan is independent of the build-side limit.
+select split_part(split_part(report, '->  Hash', 2), 'Gather', 1)
+         ~ 'Limit \(actual rows=3(\.0+)? loops=1\)' as global_limit,
+       report ~ 'stringu1 ~~ ''%AAAA''' as limited,
        report ~ 'a\.two = b\.two' as membership
 from measured;
 
