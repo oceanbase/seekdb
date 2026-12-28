@@ -1,0 +1,64 @@
+QUERY PLAN
+Sort (actual rows=0.00 loops=1)
+  Sort Key: (unnest(ARRAY[]) + 1)
+  Sort Method: heapsort  Memory: 0kB
+  ->  Result (actual rows=0.00 loops=1)
+        ->  ProjectSet (actual rows=0.00 loops=1)
+              ->  Limit (actual rows=0.00 loops=1)
+                    ->  Nested Loop (never executed)
+                          ->  Seq Scan on feed a (never executed)
+                          ->  Seq Scan on feed b (never executed)
+pathkey
+QUERY PLAN
+Sort (actual rows=8.00 loops=1)
+  Sort Key: (unnest(ARRAY[4, 1]) + 1)
+  Sort Method: heapsort  Memory: 1kB
+  ->  Result (actual rows=8.00 loops=1)
+        ->  ProjectSet (actual rows=8.00 loops=1)
+              ->  Nested Loop (actual rows=4.00 loops=1)
+                    ->  Seq Scan on feed a (actual rows=2.00 loops=1)
+                    ->  Seq Scan on feed b (actual rows=2.00 loops=2)
+pathkey
+2
+2
+2
+2
+5
+5
+5
+5
+QUERY PLAN
+ProjectSet (actual rows=0.00 loops=1)
+  ->  Limit (actual rows=0.00 loops=1)
+        ->  Seq Scan on feed (never executed)
+item_type
+integer
+id	empty_label	item
+1	NULL	1
+1	NULL	NULL
+2	NULL	2
+2	NULL	NULL
+item
+item
+1
+1
+3
+3
+n	item
+currval
+2
+item
+currval
+4
+item
+id
+1
+2
+3
+QUERY PLAN
+ProjectSet (actual rows=0.00 loops=1)
+  ->  LockRows (actual rows=3.00 loops=1)
+        Row Marks: feed
+        Lock Mode: Update
+        Wait Policy: Wait
+        ->  Seq Scan on feed (actual rows=3.00 loops=1)

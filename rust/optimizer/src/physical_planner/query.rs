@@ -17,6 +17,7 @@
 use super::shape;
 mod product;
 mod series_order;
+mod empty_project_set;
 mod dimensions;
 pub use dimensions::order_scan_filters;
 use dimensions::LoopQuals;
@@ -2533,7 +2534,9 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
         if parallel && !matches!(node, LogicalPlan::Scan { .. }) {
             return Err(Unsupported.into());
         }
-        build_source(self, node, parents, first_row, spec, limit, group_width)
+        let mut result = build_source(self, node, parents, first_row, spec, limit, group_width)?;
+        empty_project_set::apply(self.catalog, &mut result.0.plan.root)?;
+        Ok(result)
     }
 }
 
