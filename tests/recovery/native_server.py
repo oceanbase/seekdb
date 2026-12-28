@@ -2194,6 +2194,32 @@ def check_serializable_commits(port, password):
         assert a.execute("SELECT sum(n) FROM counters").fetchone() == (8,)
 
 
+def check_index_backfill_writes(port, password):
+    # Start the builder at a known writer, then commit changes while it
+    # scans. The old keys need durable tombstones in the published index.
+    with ThreadPoolExecutor(max_workers=1) as pool, ExitStack() as clients:
+        holder, builder, writer = [
+            clients.enter_context(closing(connect(port, password))) for _ in range(3)
+        ]
+        holder.execute("CREATE TABLE moving(id int PRIMARY KEY, v int)")
+        with holder.cursor() as cursor, cursor.copy("COPY moving FROM STDIN") as copy:
+            copy.write("".join(f"{i}\t{i}\n" for i in range(4096)))
+        holder.execute("BEGIN")
+        holder.execute("UPDATE moving SET v=5000 WHERE id=0")
+        pending = pool.submit(builder.execute, "CREATE INDEX CONCURRENTLY moving_v ON moving(v)")
+        wait_for_blocker(writer, holder, builder, pending)
+        writer.execute("DELETE FROM moving WHERE id=1")
+        holder.execute("COMMIT")
+        for i in range(2, 10):
+            writer.execute("UPDATE moving SET v=v+5000 WHERE id=%s", (i,))
+        pending.result(timeout=30)
+        writer.execute("SET enable_seqscan=off")
+        assert writer.execute("SELECT id FROM moving WHERE v<10").fetchall() == []
+        assert writer.execute("SELECT id FROM moving WHERE v>=5000 ORDER BY v").fetchall() == [
+            (0,), *[(i,) for i in range(2, 10)]
+        ]
+
+
 def run_concurrent_clients(binary, work):
     primary = work / "concurrent-clients"
     password = secrets.token_hex(16)
@@ -2229,6 +2255,7 @@ def run_concurrent_clients(binary, work):
             assert client.execute("SELECT count(*) FROM pg_class WHERE relname='by_pair'").fetchone() == (0,)
             client.execute(sql)
             client.execute("DELETE FROM events WHERE id=3")
+        check_index_backfill_writes(port, password)
         check_serializable_commits(port, password)
 
         def increment(_):
@@ -2245,6 +2272,9 @@ def run_concurrent_clients(binary, work):
             cursor.execute("SELECT id FROM events WHERE amount=200")
             assert cursor.fetchall() == [(2,),]
             expect_error(cursor, "INSERT INTO events VALUES (7, 200)", '23505')
+            cursor.execute("SET enable_seqscan=off")
+            assert cursor.execute("SELECT count(*) FROM moving WHERE v>=5000").fetchone() == (9,)
+            assert cursor.execute("SELECT id FROM moving WHERE v<10").fetchall() == []
 
 
 def main():
