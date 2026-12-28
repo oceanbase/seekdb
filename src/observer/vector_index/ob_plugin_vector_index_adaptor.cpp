@@ -533,27 +533,22 @@ ObPluginVectorIndexAdaptor::~ObPluginVectorIndexAdaptor()
 int ObPluginVectorIndexAdaptor::init_mem(ObVectorIndexMemData *&table_info)
 {
   INIT_SUCC(ret);
-  void *table_buff = nullptr;
+  ObVectorIndexMemData *data = nullptr;
   if (OB_NOT_NULL(table_info)) {
     // do nothing
   } else if (OB_ISNULL(get_allocator())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(table_buff = static_cast<ObVectorIndexMemData *>(
-                                    get_allocator()->alloc(sizeof(ObVectorIndexMemData))))) {
+  } else if (OB_ISNULL(data = OB_NEWx(ObVectorIndexMemData, get_allocator()))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FALSE_IT(table_info = new(table_buff) ObVectorIndexMemData())) {
-  } else if (OB_ISNULL(table_info->mem_ctx_ = OB_NEWx(ObVsagMemContext, get_allocator(), all_vsag_use_mem_))) {
+  } else if (OB_ISNULL(data->mem_ctx_ = OB_NEWx(ObVsagMemContext, get_allocator(), all_vsag_use_mem_))) {
+    data->~ObVectorIndexMemData();
+    get_allocator()->free(data);
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    table_info->scn_.set_min();
-    table_info->inc_ref();
-  }
-
-  if (OB_FAIL(ret)) {
-    if (OB_NOT_NULL(table_buff)) {
-      get_allocator()->free(table_buff);
-      table_buff = nullptr;
-    }
+    // The adapter destructor must only see fully owned references.
+    data->scn_.set_min();
+    data->inc_ref();
+    table_info = data;
   }
   return ret;
 }
@@ -2943,7 +2938,10 @@ int ObPluginVectorIndexAdaptor::complete_index_mem_data_incremental(ObVectorQuer
     const bool can_omit_4th_table_scan =
         base_scn.is_valid_and_not_min() &&
         last_dml_scn.is_valid() &&
-        base_scn >= last_dml_scn;
+        base_scn >= last_dml_scn &&
+        // A change stream writer may still hold the adapter that preceded
+        // this checkpoint. Its watermark cannot cover that writer's commit.
+        !(incr_data_ != nullptr && incr_data_->recheck_async_dml_);
     if (REACH_TIME_INTERVAL(5 * 1000 * 1000)) {
       FLOG_INFO("check_scan", K(can_omit_4th_table_scan), K(base_scn), K(last_dml_scn), K(base_scn>=last_dml_scn));
     }
@@ -3084,7 +3082,7 @@ int ObPluginVectorIndexAdaptor::apply_async_delta(const SCN &dml_scn, int64_t ev
   if (event_count <= 0 || insert_count < 0 || insert_count > event_count ||
       (insert_count > 0 && (OB_ISNULL(vectors) || OB_ISNULL(vids) || dim <= 0))) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(try_init_mem_data(VIRT_INC))) {
+  } else if (OB_FAIL(DeltaCheckpoint::init_async_delta(*this))) {
   } else {
     DeltaMutationGuard mutation(*incr_data_);
     incr_data_->last_dml_scn_.inc_update(dml_scn);

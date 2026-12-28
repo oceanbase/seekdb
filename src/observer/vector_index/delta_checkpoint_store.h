@@ -47,6 +47,8 @@ public:
   static constexpr int64_t MAX_BLOB_SIZE = 64L << 20;
 
   static bool is_delta_key(const common::ObString &key);
+  static bool has_candidate(share::ObPluginVectorIndexAdaptor &adapter, share::SCN read_scn,
+                            const DeltaCheckpointKey &key);
   static int publish(share::ObPluginVectorIndexAdaptor &adapter, const DeltaCheckpointKey &key,
                      int64_t generation, const common::ObString &blob);
 

@@ -493,13 +493,15 @@ public:
   uint64_t checkpoint_saved_changes_ = 0;
   // Only the serial checkpoint scheduler reads and writes this marker.
   uint64_t checkpoint_oversized_changes_ = 0;
-  // Only cold readers take this mutex. If DML initializes the graph
-  // concurrently, the reader discards its private candidate.
+  // Cold reads and the first async write serialize graph restoration.
+  // Other DML can still win initialization and invalidate the candidate.
   lib::ObMutex checkpoint_restore_lock_;
   bool checkpoint_probed_ = false;
   bool checkpoint_restored_ = false;
   // Set by readers after an exact tail scan, consumed by the index scheduler.
   bool tail_rebuild_requested_ = false;
+  // A partial adapter can still receive an in-flight change after replacement.
+  bool recheck_async_dml_ = false;
   TCRWLock mem_data_rwlock_;
   TCRWLock bitmap_rwlock_;
   SCN scn_;

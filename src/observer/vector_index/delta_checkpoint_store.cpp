@@ -203,6 +203,15 @@ int DeltaCheckpointStore::publish(ObPluginVectorIndexAdaptor &adapter, const Del
   return ret;
 }
 
+bool DeltaCheckpointStore::has_candidate(ObPluginVectorIndexAdaptor &adapter, SCN read_scn,
+                                         const DeltaCheckpointKey &key)
+{
+  ObArenaAllocator arena("VecCkptProbe");
+  CheckpointRow candidate;
+  return OB_SUCCESS == find_checkpoint(adapter, read_scn, key, INT64_MAX, arena, candidate)
+      && candidate.generation_ > 0;
+}
+
 int DeltaCheckpointStore::load(ObPluginVectorIndexAdaptor &adapter, SCN read_scn, const DeltaCheckpointKey &key,
                                int64_t before_generation, ObIAllocator &allocator, ObString &blob, int64_t &generation)
 {
