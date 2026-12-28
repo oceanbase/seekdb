@@ -15,7 +15,7 @@
 //! Derive storage bounds without discarding residual filters.
 
 use query::{
-    BoundParameter, BoundWrite, ColumnRef, Comparison, Expr, Predicate, RelationIndex, Var,
+    BoundParameter, ColumnRef, Comparison, Expr, Predicate, RelationIndex, Var,
 };
 
 pub use query::{key_comparison, signed_key_pair};
@@ -112,7 +112,7 @@ fn key_operand(expression: &Expr) -> Option<PrimaryKeyOperand> {
     }
 }
 
-pub(super) fn primary_access(keys: &[SearchKey<'_>], key_id: Option<u64>) -> PrimaryKeySelection {
+pub(crate) fn primary_access(keys: &[SearchKey<'_>], key_id: Option<u64>) -> PrimaryKeySelection {
     use std::ops::Bound::{Excluded, Included, Unbounded};
     let Some(id) = key_id else {
         return PrimaryKeySelection::Full;
@@ -161,44 +161,6 @@ pub fn point_arguments<'a>(
         })
     }).collect::<Option<Vec<_>>>()?;
     (!args.is_empty()).then_some(args)
-}
-
-/// Writes retain their parameterized bounds. Read-only range tightening
-/// must not change which rows a mutating statement will visit.
-pub struct OptimizedWrite {
-    pub statement: BoundWrite,
-    pub selection: PrimaryKeySelection,
-    pub point: Option<Vec<values::KeyArgument>>,
-}
-
-pub fn optimize_write<'a>(
-    statement: BoundWrite,
-    keys: impl Iterator<Item = (usize, u64, &'a sql_types::SqlType)>,
-) -> OptimizedWrite {
-    let mut selection = PrimaryKeySelection::Full;
-    let mut point = None;
-    if let Some(filter) = statement.filter() {
-        if !filter.is_empty() {
-            let mut parts: Vec<_> = keys.collect();
-            let primary = match parts.as_slice() {
-                [(_, id, ty)] if ty.base_type().is_signed_integer() => Some(*id),
-                _ => None,
-            };
-            selection = primary_access(&search_keys(filter), primary);
-            if matches!(selection, PrimaryKeySelection::Full) {
-                parts.sort_unstable_by_key(|part| part.0);
-                point = point_arguments(
-                    filter,
-                    parts.into_iter().map(|(_, id, ty)| (id, ty)),
-                );
-            }
-        }
-    }
-    OptimizedWrite {
-        statement,
-        selection,
-        point,
-    }
 }
 
 /// The catalog owns the concrete index handle and its search argument.

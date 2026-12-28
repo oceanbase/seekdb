@@ -94,6 +94,31 @@ pub fn normalize(block: &mut Query<'_>) {
     }
 }
 
+/// Normalize the same predicates in a direct write and in a read source.
+/// Assignment evaluation and parameter substitution stay with execution.
+pub fn normalize_write(write: &mut query::BoundWrite) {
+    use query::BoundWrite::*;
+    let assignments = |values: &mut [query::Assignment]| {
+        for assignment in values {
+            for expr in assignment.value.expressions_mut() {
+                expression(expr);
+            }
+        }
+    };
+    match write {
+        Insert(insert) => {
+            for row in &mut insert.rows {
+                assignments(row);
+            }
+        }
+        Delete(delete) => conditions(&mut delete.filter),
+        Update(update) => {
+            conditions(&mut update.filter);
+            assignments(&mut update.assignments);
+        }
+    }
+}
+
 fn conditions(values: &mut Vec<Predicate>) {
     for value in &mut *values {
         predicate(value);
@@ -120,7 +145,13 @@ fn conditions(values: &mut Vec<Predicate>) {
 }
 
 fn conjunction(value: &Predicate) -> bool {
-    matches!(value, Predicate::Logical { operator: LogicalOperator::And, .. })
+    matches!(
+        value,
+        Predicate::Logical {
+            operator: LogicalOperator::And,
+            ..
+        }
+    )
 }
 
 fn expression(expr: &mut Expr) {

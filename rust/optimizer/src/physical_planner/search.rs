@@ -110,7 +110,7 @@ impl<C: Statistics> Search<'_, C> {
         let mut child = match node {
             Project { .. } | Aggregate { .. } | Window { .. } => join::select(self.catalog, node)?,
             Filter { .. } | Order { .. } => selected.take(),
-            Scope(_) => return Err(Unsupported.into()),
+            Scope(_) | Modify { .. } => return Err(Unsupported.into()),
             _ => None,
         };
         if matches!(node, Project { .. } | Aggregate { .. }) && selected.is_some() {

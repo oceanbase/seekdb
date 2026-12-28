@@ -17,7 +17,8 @@ use physical_plan::{
     write::{Assignment, WriteOperation, WriteRows, WriteValue},
     KeyArgument, PrimaryKeySelection,
 };
-use query::{AssignmentValue, BoundWrite};
+use query::AssignmentValue;
+use optimizer::logical_plan::Modification;
 use sql_types::SqlType;
 use std::sync::Arc;
 use values::ScalarValue;
@@ -46,20 +47,24 @@ pub enum ColumnDefault {
 }
 
 pub struct BuiltWrite {
+    pub delete_key: Option<optimizer::physical_planner::write::PrimaryKeyLookup>,
     pub parameter_types: std::collections::BTreeMap<usize, SqlType>,
     pub operation: WriteOperation,
 }
 
 pub fn build_write(
-    planned: optimizer::access::OptimizedWrite,
+    plan: optimizer::LogicalPlan<'_>,
     columns: &[WriteColumn],
 ) -> Result<BuiltWrite, PlanBuildError> {
-    let write = planned.statement;
+    let (optimizer::LogicalOperator::Modify{command,strategy:Some(planned)},discarded) = plan.into_parts()
+        else { return Err(PlanBuildError::Unsupported) };
+    if !discarded.is_empty() {return Err(PlanBuildError::Unsupported);}
+    let write=*command;
     let selection = planned.selection;
     let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
     let mut builder = PhysicalExprBuilder::new(&ids);
     let operation = match write {
-        BoundWrite::Insert(query::InsertValues { rows, on_conflict_do_nothing }) => {
+        Modification::Insert(query::InsertValues { rows, on_conflict_do_nothing }) => {
             let mut compiled = Vec::with_capacity(rows.len());
             let mut layout = WorkspaceLayout::default();
             for row in rows {
@@ -91,7 +96,7 @@ pub fn build_write(
                 layout,
             }
         }
-        BoundWrite::Update(query::UpdateRows { filter, assignments }) => {
+        Modification::Update(query::UpdateRows { filter, assignments }) => {
             let rows = select_rows(&mut builder, &filter, selection, planned.point)?;
             let mut updates = assignments
                 .into_iter()
@@ -107,7 +112,7 @@ pub fn build_write(
                 assignments: updates,
             }
         }
-        BoundWrite::Delete(query::DeleteRows { filter }) => WriteOperation::Delete(select_rows(
+        Modification::Delete(query::DeleteRows { filter }) => WriteOperation::Delete(select_rows(
             &mut builder,
             &filter,
             selection,
@@ -115,6 +120,7 @@ pub fn build_write(
         )?),
     };
     Ok(BuiltWrite {
+        delete_key:planned.delete_key,
         parameter_types: builder.parameter_types(),
         operation,
     })

@@ -19,6 +19,7 @@ pub mod probe;
 pub mod membership;
 pub mod cte;
 pub mod partition_exists;
+pub mod write;
 
 #[derive(Clone,Copy,PartialEq,Eq)]
 pub enum OrderStrategy {

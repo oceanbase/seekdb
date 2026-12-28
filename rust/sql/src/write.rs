@@ -212,37 +212,19 @@ pub(crate) struct CompiledWrite<T> {
     parameter_types: std::collections::BTreeMap<usize, SqlType>,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct PrimaryKeyLookup {
-    pub column: u64,
-    pub value: i64,
-}
-
-impl PrimaryKeyLookup {
-    fn bind(write: &query::BoundWrite) -> Option<Self> {
-        let query::BoundWrite::Delete(query::DeleteRows { filter }) = write else { return None };
-        // The executor rechecks all qualifications, including view
-        // security conditions. Only propagate an equality to the probe.
-        filter.iter().find_map(|predicate| {
-            let query::Predicate::Compare {
-                left: query::Expr::Column(query::ColumnRef::Column(var)),
-                right: query::Expr::SignedInteger { value, .. }, operator, ..
-            } = predicate else { return None };
-            if optimizer::access::key_comparison(*operator) != Some(query::Comparison::Eq)
-                || !var.column_type.sql_type.is_signed_integer() { return None; }
-            Some(Self { column: var.catalog_id()?.0, value: *value })
-        })
-    }
-}
+pub(crate) use optimizer::physical_planner::write::PrimaryKeyLookup;
 
 pub(crate) fn plan_write(
-    write: query::BoundWrite,
+    mut write: query::BoundWrite,
     columns: &[WriteColumn],
 ) -> Result<plan_builder::BuiltWrite, plan_builder::PlanBuildError> {
     let keys = columns.iter().filter_map(|column| {
         Some((column.key_position?, column.id, &column.sql_type))
     });
-    plan_builder::build_write(optimizer::access::optimize_write(write, keys), columns)
+    rewrite::normalize_write(&mut write);
+    let plan=optimizer::logical_plan::build_write(write);
+    let plan=optimizer::physical_planner::write::select(plan,keys).map_err(|_|plan_builder::PlanBuildError::Unsupported)?;
+    plan_builder::build_write(plan, columns)
 }
 
 pub fn prepare_write<T>(
@@ -378,8 +360,7 @@ pub(crate) fn lower_action<T>(
             join.push_filter(filter)?;
         }
     }
-    let delete_key = PrimaryKeyLookup::bind(&bound);
-    let plan_builder::BuiltWrite { operation, parameter_types } = plan_write(bound, &table.columns)?;
+    let plan_builder::BuiltWrite { operation, parameter_types, delete_key } = plan_write(bound, &table.columns)?;
     check_default_privileges(resolver, &table.columns)?;
     Ok(CompiledWrite {
         terms,

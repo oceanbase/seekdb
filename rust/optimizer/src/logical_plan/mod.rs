@@ -51,6 +51,23 @@ pub struct SourceIdentity {
     pub version: std::num::NonZeroU64,
 }
 
+/// A direct mutation has one target. Keep the target column identities
+/// in assignments and tests until the write builder knows their layout.
+pub enum Modification {
+    Insert(query::InsertValues),
+    Update(query::UpdateRows),
+    Delete(query::DeleteRows),
+}
+
+pub fn build_write(statement:query::BoundWrite)->LogicalPlan<'static>{
+    let command=match statement{
+        query::BoundWrite::Insert(insert)=>Modification::Insert(insert),
+        query::BoundWrite::Update(update)=>Modification::Update(update),
+        query::BoundWrite::Delete(delete)=>Modification::Delete(delete),
+    };
+    LogicalPlan::new(LogicalOperator::Modify{command:Box::new(command),strategy:None})
+}
+
 /// The initial scope owns all bindings. No lookup, elimination, folding or
 /// subquery planning is performed while importing the operator graph.
 pub fn build(query: query::BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
@@ -83,8 +100,12 @@ pub struct LogicalPlan<'sql> {
 
 impl<'sql> LogicalPlan<'sql> {
     pub(crate) fn scoped(scope: Scope<'sql>) -> Self {
+        Self::new(LogicalOperator::Scope(Box::new(scope)))
+    }
+
+    fn new(root:LogicalOperator<'sql>)->Self{
         Self {
-            root: LogicalOperator::Scope(Box::new(scope)),
+            root,
             sources: Vec::new(), retained: None, discarded: Vec::new(), scan_cost: None, startup: Vec::new(), empty: false, statement: Default::default(),
         }
     }
@@ -101,8 +122,7 @@ impl<'sql> LogicalPlan<'sql> {
         &self.root
     }
 
-    /// The root can produce no rows. Keep its output and bindings for
-    /// result description, authorization and EXPLAIN.
+    /// Policy for producing the selected statement result.
     pub fn statement(&self) -> crate::physical_planner::Statement {
         self.statement
     }

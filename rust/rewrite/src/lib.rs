@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 
 mod generated;
 mod normalize;
-pub use normalize::normalize;
+pub use normalize::{normalize,normalize_write};
 mod write;
 
 pub use generated::{expand_virtuals, expand_write, nullable_inputs};

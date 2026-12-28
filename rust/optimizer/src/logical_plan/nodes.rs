@@ -109,6 +109,10 @@ pub enum SetBranchExecution {
 }
 
 pub enum LogicalOperator<'sql> {
+    Modify {
+        command: Box<super::Modification>,
+        strategy: Option<Box<crate::physical_planner::write::WriteStrategy>>,
+    },
     /// A projection over a graph of lexical bindings, before lowering
     /// scoped references into explicit joins and scalar probes.
     Scope(Box<Scope<'sql>>),

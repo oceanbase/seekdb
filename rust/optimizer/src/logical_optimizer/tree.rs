@@ -73,7 +73,7 @@ impl<'sql> LogicalOperator<'sql> {
     ) -> Result<(), E> {
         use LogicalOperator::*;
         match self {
-            Scope(_) | Scan { .. } | OneRow | Sample { .. } | Values { .. } => {}
+            Scope(_) | Modify { .. } | Scan { .. } | OneRow | Sample { .. } | Values { .. } => {}
             Recursive { anchor, .. } => visit(&mut anchor.input, 0)?,
             FunctionScan { probes, .. } => walk_probes(probes, 1, visit)?,
             Inline { input, lateral, .. } => visit(input, usize::from(*lateral))?,
