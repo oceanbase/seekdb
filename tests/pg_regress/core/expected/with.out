@@ -3221,7 +3221,7 @@ SELECT * FROM m where k = 1;
 
 -- See EXPLAIN output for same query:
 select plan ~ $re$Merge on public[.]m$re$
-   and plan ~ $re$InitPlan$re$
+   and plan ~ $re$InitPlan expr_[0-9]+$re$
    and plan ~ $re$CTE Scan on cte_init$re$
    and plan ~ $re$cte_init[.]a = 1$re$ as independent_update
 from (select core_plan($plan$
@@ -3248,10 +3248,22 @@ SELECT * FROM m where k = 15;
  15 | merge_source_cte val(15,"merge_source_cte val") merge insert
 (1 row)
 
+-- The first MERGE inserted the key.  Exercise its UPDATE branch too.
+WITH merge_source_cte AS MATERIALIZED (SELECT 15 a, 'merge_source_cte val' b)
+MERGE INTO m USING (select * from merge_source_cte) o ON m.k=o.a
+WHEN MATCHED THEN UPDATE SET v = (SELECT b || merge_source_cte.*::text || ' merge update' FROM merge_source_cte WHERE a = 15)
+WHEN NOT MATCHED THEN INSERT VALUES(o.a, o.b || (SELECT merge_source_cte.*::text || ' merge insert' FROM merge_source_cte));
+SELECT * FROM m where k = 15;
+ k  |                              v                               
+----+--------------------------------------------------------------
+ 15 | merge_source_cte val(15,"merge_source_cte val") merge update
+(1 row)
+
 -- See EXPLAIN output for same query:
 select plan ~ $re$Merge on public[.]m$re$
-   and plan ~ $re$InitPlan$re$
+   and plan ~ $re$InitPlan expr_[0-9]+$re$
    and plan ~ $re$CTE Scan on merge_source_cte$re$
+   and plan ~ $re$Filter: [^\n]*merge_source_cte(_[0-9]+)?[.]a = 15[)]$re$
    and plan ~ $re$merge insert$re$
    and plan ~ $re$merge update$re$ as merge_cte_source
 from (select core_plan($plan$
