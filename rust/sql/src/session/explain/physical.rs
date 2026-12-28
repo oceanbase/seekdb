@@ -534,6 +534,15 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
     ) {
         if let Some((names, slots)) = self.join_inputs(input) {
             if names.len() < 2 && lateral.is_none() {
+                // The bound target labels are still valid after join removal,
+                // but the root gate can now replace a single surviving scan.
+                if names.len() == 1 {
+                    if let Some(root) = self.rejected.as_mut().filter(|root|
+                        root.gate.as_ptr() == std::sync::Arc::as_ptr(gate) && root.ranges.len() > 1)
+                    {
+                        root.ranges = names;
+                    }
+                }
                 return;
             }
             self.empty_joins.push(Eliminated {
