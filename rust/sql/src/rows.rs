@@ -811,6 +811,17 @@ impl ReadCatalog for &Access<'_> {
         matches!(source, Source::Stored(table, _, None) if table.is_single_relation())
     }
 
+    fn rows_at_most(&self, source: &query::RelationRef<'_>, limit: usize) -> error::Result<bool> {
+        let relation = self.resolver()?.stored_relation(source)?.open_for_scan()?;
+        if relation.has_row_security() || relation.is_partitioned()
+            || relation.has_descendants() || relation.codec().has_virtual_columns()
+        {
+            return Ok(false);
+        }
+        let read = self.instance.engine().read(relation.leaf()?.base.tablet, &self.snapshot, None)?;
+        Ok(read.count_rows(limit)?.is_some())
+    }
+
     // Reading ahead can evaluate a row policy or virtual expression on
     // rows that a short-circuiting probe would never visit.
     fn can_prefilter_scan(&self, table: &BindingId) -> error::Result<bool> {

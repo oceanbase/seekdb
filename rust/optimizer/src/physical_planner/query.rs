@@ -526,6 +526,12 @@ fn join_tree<C: PlanCatalog>(
          [(LogicalPlan::Scan { table: right, lock: None, .. }, query::JoinKind::Inner, conditions, probes)])
             if base == 0 && parents.is_empty() && catalog.join_methods().hash && !first_row =>
                 correlated_semi::split(left, right, conditions, probes, filters, catalog)?,
+        (LogicalPlan::Scan { table: left, relation: RelationIndex(0), lock: None },
+         [(LogicalPlan::Scan { table: right, relation: RelationIndex(1), lock: None },
+             query::JoinKind::Left, conditions, probes)])
+            if base == 0 && parents.is_empty() && !first_row && filters.is_empty()
+                && access_path.is_none() && catalog.join_methods().hash =>
+                correlated_semi::split_left(left, right, conditions, probes, catalog)?,
         _ => None,
     };
     let numeric_pair = match (&node, inputs.as_slice()) {
@@ -1091,13 +1097,25 @@ fn join_tree<C: PlanCatalog>(
             tests.clear();
             filtered_scan = true;
         }
+        if let Some(output_columns) = output_columns.as_deref_mut().filter(|_| !anti) {
+            if preserve_right(kind) {
+                for column in output_columns.iter_mut() { column.nullable = true; }
+            }
+            let start = output_columns.len();
+            inner.append_columns(output_columns)?;
+            if preserve_left {
+                for column in &mut output_columns[start..] { column.nullable = true; }
+            }
+        }
         if let Some(split) = &split {
-            let Some((_, crate::ScalarProbe::Rows(probe))) = on_probes.pop() else { return Err(Unsupported.into()) };
-            let keys = input(probe.input, &[], &[], &[], catalog, parameters)?;
-            let root = split.join(root, &slots[0], inner.source, &inner.slots, keys)?;
-            slots.push(inner.slots);
-            origins.push(inner.origin);
-            return Ok((root, slots, origins));
+            if split.can_bind(catalog, &root, &inner.source, &on_probes)? {
+                let Some((_, crate::ScalarProbe::Rows(probe))) = on_probes.pop() else { return Err(Unsupported.into()) };
+                let keys = input(probe.input, &[], &[], &[], catalog, parameters)?;
+                let root = split.join(root, &slots[0], inner.source, &inner.slots, keys)?;
+                slots.push(inner.slots);
+                origins.push(inner.origin);
+                return Ok((root, slots, origins));
+            }
         }
         if composite && !lateral && subtree.is_none() && on_probes.is_empty()
             && point_join::composite(catalog, &mut inner, &slots[0], relation, &conditions)?
@@ -1130,16 +1148,6 @@ fn join_tree<C: PlanCatalog>(
             if !pushed {
                 (inner, pushed) = anti::restrict_right(inner, relation, &mut conditions, &mut on_probes,
                     catalog, parameters)?;
-            }
-        }
-        if let Some(output_columns) = output_columns.as_deref_mut().filter(|_| !anti) {
-            if preserve_right(kind) {
-                for column in output_columns.iter_mut() { column.nullable = true; }
-            }
-            let start = output_columns.len();
-            inner.append_columns(output_columns)?;
-            if preserve_left {
-                for column in &mut output_columns[start..] { column.nullable = true; }
             }
         }
         if let Some(step) = fixed_keys.as_mut().and_then(Vec::pop).flatten() {

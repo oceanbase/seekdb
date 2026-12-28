@@ -170,7 +170,13 @@ impl Keys {
             .enumerate()
             .map(|(i, (a, _))| Ok((slot(slots, *a)?, InputSlot(i))))
             .collect::<Result<Vec<_>, Unsupported>>()?;
-        let join = hash(outer, inner, keys, (slots.len(), self.0.len()), false)?;
+        let join = hash(
+            outer,
+            inner,
+            keys,
+            (slots.len(), self.0.len()),
+            HashJoin::Inner { build_left: false },
+        )?;
         Ok(Node::Projection {
             input: Box::new(join),
             expressions: Projection::Prefix(slots.len()),
@@ -313,12 +319,18 @@ fn grouped<T, I>(
     })))
 }
 
+#[derive(Clone, Copy)]
+enum HashJoin {
+    Inner { build_left: bool },
+    PreserveRight,
+}
+
 fn hash<T, I>(
     outer: Node<T, I>,
     inner: Inner<T, I>,
     keys: Vec<(InputSlot, InputSlot)>,
     widths: (usize, usize),
-    build_left: bool,
+    kind: HashJoin,
 ) -> Result<Node<T, I>, Unsupported> {
     // Bucket hashes can collide. Recheck every equality on the compact
     // aggregate tuple, not the original heap offsets.
@@ -343,7 +355,7 @@ fn hash<T, I>(
         inner,
         method: JoinMethod::HashPairs {
             keys,
-            build_left,
+            build_left: matches!(kind, HashJoin::Inner { build_left: true }),
             widths,
         },
         condition: JoinCondition {
@@ -353,7 +365,7 @@ fn hash<T, I>(
             parent_width: 0,
             predicates: physical_expr::ExpressionGroup::predicates(predicates),
             output: JoinOutput::Matches,
-            left_nulls: None,
+            left_nulls: matches!(kind, HashJoin::PreserveRight).then_some(widths.0),
         },
     })
 }
@@ -604,10 +616,10 @@ pub(super) fn restrict_right<C: PlanCatalog>(
 }
 
 pub(super) struct Split {
-    subject: u64,
-    correlated: u64,
+    first_key: u64,
+    second_key: u64,
     group: [u64; 2],
-    build_left: bool,
+    finish: HashJoin,
 }
 
 /// An inner join may test a column of A against C correlated only to B.
@@ -649,14 +661,175 @@ pub(super) fn split<C: PlanCatalog>(
     let matched = catalog.estimated_rows(left)?.unwrap_or(1000.) * selectivity * pairs / distinct;
     let build_left = matched < catalog.estimated_rows(right)?.unwrap_or(1000.);
     Ok(Some(Split {
-        subject: *subject,
-        correlated: *correlated,
+        first_key: *subject,
+        second_key: *correlated,
         group: [*x, *y],
-        build_left,
+        finish: HashJoin::Inner { build_left },
+    }))
+}
+
+/// The two equalities in a positive ON test can use either side as
+/// the subject. Normalize them to B = group[1], A = group[0].
+/// Stream B joined to the distinct pairs into a right join preserving A.
+/// Building A avoids retaining a potentially large expansion of B.
+pub(super) fn split_left<C: PlanCatalog>(
+    left: &query::RelationRef<'_>,
+    right: &query::RelationRef<'_>,
+    conditions: &[Predicate],
+    probes: &[(usize, ScalarProbe<'_>)],
+    catalog: &C,
+) -> Result<Option<Split>, C::Error> {
+    let [(_, ScalarProbe::Rows(probe))] = probes else {
+        return Ok(None);
+    };
+    let LogicalPlan::Scan {
+        table,
+        relation: RelationIndex(0),
+        lock: None,
+    } = &probe.input
+    else {
+        return Ok(None);
+    };
+    if probe.kind != query::SubqueryKind::Array
+        || probe.independent
+        || !matches!(probe.predicates.as_slice(), [Predicate::Compare {
+            operator, comparison_type: query::ComparisonType::Value, ..
+        }] if operator.is_immutable())
+        || !catalog.hash_aggregation_enabled()
+        || !catalog.join_methods().materialize
+        || catalog.locks_rows()
+        || catalog.join_search().is_none()
+        || [left, right, table].into_iter().any(|source| {
+            source.returning_image
+                || source.sampling.is_some()
+                || source.snapshot.is_some()
+                || source.index_hints.is_some()
+                || source.partitions.is_some()
+                || !catalog.can_reorder_scan(source)
+        })
+    {
+        return Ok(None);
+    }
+    // on_keys accepts only direct int4 columns and built-in equalities.
+    // An immutable cast or expression could still fail on an unmatched row.
+    let keys = |outer, tested| {
+        let (keys, None) = on_keys(
+            conditions,
+            probes,
+            RelationIndex(outer),
+            RelationIndex(tested),
+        )?
+        else {
+            return None;
+        };
+        let [correlation, subject] = keys.0.as_slice() else {
+            return None;
+        };
+        Some((*correlation, *subject))
+    };
+    let Some(((first_key, first), (second_key, second))) =
+        keys(1, 0).or_else(|| keys(0, 1).map(|(a, b)| (b, a)))
+    else {
+        return Ok(None);
+    };
+    let (Some(rows), Some(candidates), Some(pairs), Some(work_mem)) = (
+        catalog.analyzed_rows(left)?,
+        catalog.analyzed_rows(right)?,
+        catalog.analyzed_rows(table)?,
+        catalog.work_mem_bytes(),
+    ) else {
+        return Ok(None);
+    };
+    // Cap the key-only checks below, even with unusually high work_mem.
+    const MAX_CHECK_ROWS: f32 = 16_384.0;
+    let (rows, pairs) = (rows.ceil(), pairs.ceil());
+    if super::scan_cost::cheap_rescan(rows * candidates)
+        || rows > MAX_CHECK_ROWS
+        || pairs > MAX_CHECK_ROWS
+    {
+        return Ok(None);
+    }
+    // The right join keeps all slots of A, including hidden columns.
+    // An analyzed average cannot bound a variable-size value after UPDATE.
+    let Some(layout) = catalog.scan_layout(left) else {
+        return Ok(None);
+    };
+    let width = layout.len();
+    let mut payload = 0;
+    for column in layout {
+        let bytes = match column.sql_type.builtin() {
+            Some(Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::XID) => {
+                i64::from(column.sql_type.oid().len_bytes())
+            }
+            // Charge even a non-inline name and its shared allocation header.
+            Some(Oid::NAME) => i64::from(Oid::NAME.len_bytes()) + 2 * size_of::<usize>() as i64,
+            _ => return Ok(None),
+        };
+        payload += bytes;
+    }
+    // Budget one distinct pair per input row, regardless of duplicates.
+    if !super::scan_cost::fits_buffer(rows, payload, width, work_mem)
+        || !super::scan_cost::fits_buffer(pairs, 8, 2, work_mem)
+    {
+        return Ok(None);
+    }
+    let scalar = size_of::<values::ScalarValue>();
+    let state = size_of::<sql_function::AggregateState>() + 2 * scalar;
+    let slots = 4 * (size_of::<usize>() + 3 * size_of::<Vec<u8>>());
+    let materialized = 2 * size_of::<Vec<values::ScalarValue>>() + 2 * scalar;
+    let group_bytes = slots + 2 * state + 2 * scalar + materialized;
+    let grouped = f64::from(pairs) * group_bytes as f64;
+    let pair_hash = catalog.single_key_build_bytes(pairs as usize)
+        + f64::from(pairs) * (materialized + scalar) as f64;
+    let retained = catalog.single_key_build_bytes(rows as usize)
+        + f64::from(rows) * (width.saturating_sub(1) as f64 * scalar as f64 + payload as f64);
+    let limit = InnerReuse::buffer_limit(sql_function::DEFAULT_MEMORY_BUDGET_BYTES) as f64;
+    // Both builds are non-spilling. Check live cardinalities only after
+    // the cheaper cost and layout checks have accepted the candidate.
+    if grouped > limit
+        || pair_hash + retained > limit
+        || !catalog.rows_at_most(left, rows as usize)
+        || !catalog.rows_at_most(table, pairs as usize)
+    {
+        return Ok(None);
+    }
+    Ok(Some(Split {
+        first_key,
+        second_key,
+        group: [second, first],
+        finish: HashJoin::PreserveRight,
     }))
 }
 
 impl Split {
+    /// Recheck each physical range before consuming the last handle.
+    /// References to one table can have different row policies via views.
+    pub(super) fn can_bind<C: PlanCatalog>(
+        &self,
+        catalog: &C,
+        left: &Node<C::Table, C::Index>,
+        right: &Inner<C::Table, C::Index>,
+        probes: &[(usize, ScalarProbe<'_>)],
+    ) -> Result<bool, C::Error> {
+        use physical_plan::{PrimaryKeySelection, PrimaryScan, ScanAccess};
+        if matches!(self.finish, HashJoin::Inner { .. }) {
+            return Ok(true);
+        }
+        let Node::Scan {
+            table,
+            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+        } = left
+        else {
+            return Ok(false);
+        };
+        let (Inner::Table(candidate), [(_, ScalarProbe::Rows(probe))]) = (right, probes) else {
+            return Ok(false);
+        };
+        Ok(catalog.can_prefilter_scan(table)?
+            && catalog.can_prefilter_scan(candidate)?
+            && matches!(&probe.input, LogicalPlan::Scan { table, .. } if catalog.can_reorder_scan(table)))
+    }
+
     pub(super) fn join<T, I>(
         &self,
         left: Node<T, I>,
@@ -665,23 +838,39 @@ impl Split {
         b: &[u64],
         keys: Input<T, I>,
     ) -> Result<Node<T, I>, Unsupported> {
+        let (outer, outer_slots, inner, inner_slots) = match self.finish {
+            HashJoin::Inner { .. } => (left, a, right, b),
+            HashJoin::PreserveRight => {
+                let Node::Scan { table, .. } = left else {
+                    return Err(Unsupported);
+                };
+                (outer_node(right), b, Inner::Table(table), a)
+            }
+        };
         let first = hash(
-            left,
+            outer,
             grouped(keys, self.group.into_iter(), None)?,
-            vec![(slot(a, self.subject)?, InputSlot(1))],
-            (a.len(), 2),
-            false,
+            vec![(slot(outer_slots, self.first_key)?, InputSlot(1))],
+            (outer_slots.len(), 2),
+            HashJoin::Inner { build_left: false },
         )?;
-        let width = a.len() + 2;
+        let width = outer_slots.len() + 2;
         let joined = hash(
             first,
-            right,
-            vec![(InputSlot(a.len()), slot(b, self.correlated)?)],
-            (width, b.len()),
-            self.build_left,
+            inner,
+            vec![(
+                InputSlot(outer_slots.len()),
+                slot(inner_slots, self.second_key)?,
+            )],
+            (width, inner_slots.len()),
+            self.finish,
         )?;
-        let items = (0..a.len())
-            .chain(width..width + b.len())
+        let (left_start, right_start) = match self.finish {
+            HashJoin::Inner { .. } => (0, width),
+            HashJoin::PreserveRight => (width, 0),
+        };
+        let items = (left_start..left_start + a.len())
+            .chain(right_start..right_start + b.len())
             .map(|i| physical_plan::ProjectionItem::Forward(InputSlot(i)))
             .collect();
         Ok(Node::Projection {

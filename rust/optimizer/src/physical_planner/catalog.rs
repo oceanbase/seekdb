@@ -325,6 +325,10 @@ pub trait PlanCatalog {
     fn analyzed_rows(&self, table: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> {
         self.estimated_rows(table)
     }
+    /// A hard bound on the statement snapshot for builds that cannot spill.
+    fn rows_at_most(&self, _: &RelationRef<'_>, _: usize) -> bool {
+        false
+    }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> {
         Ok(None)
     }
