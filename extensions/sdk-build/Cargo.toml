@@ -1,0 +1,10 @@
+[package]
+name = "wasm-sdk-build"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+syn = { version = "2", features = ["full", "extra-traits"] }
+quote = "1"
+prettyplease = "0.2"
