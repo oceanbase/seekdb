@@ -160,6 +160,9 @@ impl<C: Statistics> Search<'_, C> {
             strategy.order=super::aggregate::order::select(
                 node,order,self.catalog.presorted_aggregate_enabled(),&strategy.dependent_keys,
             );
+            if demand.distinct.is_none() {
+                strategy.order.output_prefix=super::aggregate::input::output_prefix(node,order,&strategy.dependent_keys);
+            }
             selected = Some(Alternatives::rule(Step::Aggregate(strategy)));
         }
         if matches!(node,Window{..}) {
@@ -453,7 +456,9 @@ impl<C: Statistics> Search<'_, C> {
                 *strategy = Some(join::JoinPlan{method,probe})
             }
             (LogicalOperator::Window{strategy,..},Step::Window(plan))=> *strategy=Some(plan),
-            (LogicalOperator::Aggregate { strategy, .. }, Step::Aggregate(method)) => {
+            (node @ LogicalOperator::Aggregate { .. }, Step::Aggregate(mut method)) => {
+                super::aggregate::input::extract(node,&mut method);
+                let LogicalOperator::Aggregate{strategy,..}=node else {unreachable!()};
                 *strategy = Some(method)
             }
             (LogicalOperator::Set { strategy, .. }, Step::Set(selected)) => {

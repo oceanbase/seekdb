@@ -114,6 +114,7 @@ fn shared_distinct(agg: &Aggregate) -> bool {
 pub struct AggregateOrder {
     pub enabled: bool,
     pub keys: Vec<SortKey>,
+    pub output_prefix: Vec<usize>,
     // Scalar projection, grouping and window expansion can duplicate or
     // deduplicate the same call. Match its logical signature in all layouts.
     consumers: Vec<Aggregate>,

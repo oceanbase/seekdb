@@ -15,23 +15,19 @@
 //! Bind selected aggregate orders to grouping and input slots.
 use query::{Aggregate, Expr, SortKey};
 
-/// Choose a grouping order whose leading comparison keys satisfy the
-/// requested result order. Output slots and input slots need not coincide.
-pub(super) fn group_prefix(
+/// The GROUP BY inputs occupy the first slots in declaration order.
+/// Keep their original positions after permuting the comparison keys.
+pub(super) fn bind_prefix(
     groups: &[physical_plan::SortKey],
     required: &[physical_plan::SortKey],
-    outputs: &[physical_plan::AggregateExpr],
+    prefix: &[usize],
 ) -> Option<Vec<physical_plan::SortKey>> {
+    if prefix.is_empty() || prefix.len() != required.len() {return None}
     let mut order = Vec::with_capacity(groups.len());
-    for key in required {
-        let physical_plan::AggregateExpr::GroupKey(slot) = outputs.get(key.slot.0)? else {
-            return None;
-        };
-        if !groups.iter().any(|g| g.slot == *slot && g.comparison == key.comparison) {
-            return None;
-        }
-        if !order.iter().any(|g: &physical_plan::SortKey| g.slot == *slot) {
-            order.push(physical_plan::SortKey { slot: *slot, ..*key });
+    for (key, &position) in required.iter().zip(prefix) {
+        let group = groups.iter().find(|group| group.slot.0 == position)?;
+        if !order.iter().any(|g: &physical_plan::SortKey| g.slot == group.slot) {
+            order.push(physical_plan::SortKey { slot: group.slot, ..*key });
         }
     }
     for group in groups {

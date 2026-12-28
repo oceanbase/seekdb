@@ -242,3 +242,98 @@ fn derived(input: &LogicalOperator<'_>, groups: &[Expr], path: &mut Vec<Expr>) {
         path.push(group.clone());
     }
 }
+
+// Resolve GROUP BY aliases before choosing a key permutation. These
+// ordinals refer to the GROUP BY list, independently of input slots.
+fn expression<'a>(
+    columns: &'a [query::TargetEntry<'_>],
+    key: &'a query::SortKey,
+) -> Option<&'a Expr> {
+    match &key.expression {
+        Expr::OutputRef { index, .. } => columns.get(index.0).map(|target| &target.expression),
+        expr => Some(expr),
+    }
+}
+
+pub(super) fn hashable<C: Statistics>(
+    catalog: &C,
+    columns: &[query::TargetEntry<'_>],
+    keys: &[query::SortKey],
+    records: bool,
+) -> bool {
+    keys.iter().all(|key| {
+        expression(columns, key)
+            .and_then(Expr::sql_type)
+            .is_some_and(|data_type| {
+                catalog.hashable_group_column(&data_type) || records && data_type.is_composite()
+            })
+    })
+}
+
+pub(crate) fn output_prefix(
+    node: &LogicalOperator<'_>,
+    order: &[query::SortKey],
+    dependent: &[usize],
+) -> Vec<usize> {
+    let LogicalOperator::Aggregate {
+        keys,
+        columns,
+        sets,
+        ..
+    } = node
+    else {
+        return Vec::new();
+    };
+    if order.is_empty() || keys.is_empty() || !sets.is_empty() {
+        return Vec::new();
+    }
+    order
+        .iter()
+        .map(|term| {
+            let output = crate::key_output(columns, &term.expression)?;
+            let expr = &columns.get(output)?.expression;
+            let index = keys.iter().position(|key| {
+                key.comparison == term.comparison && expression(columns, key) == Some(expr)
+            })?;
+            (!dependent.contains(&index)).then_some(index)
+        })
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
+}
+
+/// Consume the order delivered by the exact child selected for this
+/// aggregate. No scan or join implementation needs to renumber a group.
+pub(crate) fn extract(node: &mut LogicalOperator<'_>, strategy: &mut AggregateStrategy) {
+    let LogicalOperator::Aggregate {
+        keys,
+        columns,
+        input,
+        ..
+    } = node
+    else {
+        return;
+    };
+    if keys.is_empty() {
+        return;
+    }
+    let child = match input.as_mut() {
+        LogicalOperator::Filter { input, .. } => input.as_mut(),
+        child => child,
+    };
+    if let LogicalOperator::Scan {
+        strategy: Some(scan),
+        ..
+    } = child
+    {
+        strategy.group_path = std::mem::take(&mut scan.group_path);
+        strategy.sequence = std::mem::take(&mut scan.group_sequence);
+    }
+    if strategy.sequence.is_empty() && !strategy.group_path.is_empty() {
+        let preferred = strategy.group_path.iter().flat_map(|expr| {
+            keys.iter()
+                .enumerate()
+                .filter_map(|(i, key)| (expression(columns, key) == Some(expr)).then_some(i))
+        });
+        strategy.sequence = super::group_sequence(keys.len(), preferred);
+    }
+}

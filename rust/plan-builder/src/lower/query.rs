@@ -1918,6 +1918,7 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
             windows:block.aggregate.windows,
             aggregate_order: block.aggregate.order,
             group_path: block.aggregate.group_path,
+            group_sequence: block.aggregate.sequence,
             group_sets: block.group_sets, group_keys: block.group_keys, having: block.having,
             ..Default::default()
         };
@@ -2022,8 +2023,6 @@ fn build_source<'sql, C: PlanCatalog>(
             } else if spec.input_order != chosen.input_order {
                 return Err(Unsupported.into());
             }
-            spec.group_path = chosen.group_path;
-            spec.group_sequence = chosen.group_sequence;
             if chosen.consume_order {
                 spec.order.clear();
                 spec.requested_order = 0;

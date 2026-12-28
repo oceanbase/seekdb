@@ -320,19 +320,6 @@ struct WindowGroup<'a> {
     aggregates: Vec<(physical_expr::InputSlot, &'a query::Window)>,
 }
 
-// First occurrence wins. Preserve projection order among equal keys and
-// among keys absent from the requested ordering.
-pub(super) use optimizer::physical_planner::aggregate::group_sequence;
-
-fn order_group_keys(
-    keys: &[PhysicalSortKey], slots: &[&Expr], path: &[Expr],
-) -> Vec<PhysicalSortKey> {
-    let preferred = path.iter().flat_map(|expr| {
-        keys.iter().enumerate().filter_map(move |(i, key)| (slots[key.slot.0] == expr).then_some(i))
-    });
-    group_sequence(keys.len(), preferred).into_iter().map(|i| keys[i]).collect()
-}
-
 // Preserve input slots while projecting the dependent values from one
 // representative row. They never participate in comparisons or hashing.
 fn remove_dependent_keys(aggregates: &mut [AggregateExpr], keys: &mut Vec<PhysicalSortKey>, dependent: &[usize]) {
@@ -1205,9 +1192,9 @@ pub(super) fn project_with_probes<'sql, T, I>(
     // still address the original projection slots.
     let path = &query.group_path;
     if !query.group_sequence.is_empty() {
-        group_keys = query.group_sequence.iter().map(|&i| group_keys[i]).collect();
-    } else if !path.is_empty() {
-        group_keys = order_group_keys(&group_keys, &slot_expressions, path);
+        group_keys = query.group_sequence.iter().map(|&i| {
+            group_keys.get(i).copied().ok_or(PlanBuildError::Unsupported)
+        }).collect::<Result<Vec<_>,_>>()?;
     }
     if !query.hash_group && !query.dependent_keys.is_empty() && query.group_sets.is_empty()
         && !aggregates.iter().any(|a| matches!(a, AggregateExpr::Grouping(_) | AggregateExpr::OrderedSet(_)))
@@ -1343,10 +1330,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 group_presorted == group_order.len() || ((query.fixed_group || query.input_order.len() == group_keys.len())
                     && group_order.len() == group_keys.len()));
             let hashed = query.hash_group && !ordered_groups && sets.is_empty()
-                && !group_keys.is_empty() && group_order.len() == group_keys.len()
-                && group_keys.iter().all(|k| input_layout.column(k.slot.0)
-                    .is_some_and(|c| physical_plan::hashable_group_column(&c.sql_type)
-                        || (query.hash_record && c.sql_type.is_composite())));
+                && !group_keys.is_empty() && group_order.len() == group_keys.len();
             if hashed && !query.dependent_keys.is_empty()
                 && !aggregates.iter().any(|a| matches!(a, AggregateExpr::Grouping(_) | AggregateExpr::OrderedSet(_)))
             {
@@ -1358,7 +1342,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 && !group_keys.is_empty() && !query.group_keys.is_empty()
             {
                 if let Some(keys) = ordering.as_deref() {
-                    if let Some(order) = aggregate_order::group_prefix(&group_keys, keys, &aggregates) {
+                    if let Some(order) = aggregate_order::bind_prefix(&group_keys, keys, &query.aggregate_order.output_prefix) {
                         presorted = matching_order(&group_order[..presorted], &order);
                         group_order = order.clone();
                         group_keys = order;

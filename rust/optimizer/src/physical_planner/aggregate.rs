@@ -28,6 +28,7 @@ pub struct AggregateStrategy {
     pub windows:super::window::WindowStrategy,
     pub order: AggregateOrder,
     pub group_path: Vec<Expr>,
+    pub sequence: Vec<usize>,
     pub method: AggregateMethod,
     pub dependent_keys: Vec<usize>,
     pub hash_record: bool,
@@ -181,7 +182,8 @@ pub(super) fn select<C: Statistics>(
             && (filtered || strategy.fixed_group)
             && spec.can_hash_group_inputs();
     }
-    if hash_group && sets.is_empty() && !keys.is_empty() {
+    if hash_group && sets.is_empty() && !keys.is_empty()
+        && input::hashable(catalog, columns, keys, strategy.hash_record) {
         strategy.method = AggregateMethod::Hash;
     }
     Ok(strategy)
