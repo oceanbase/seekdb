@@ -1523,6 +1523,11 @@ impl Rows {
         let Some(table) = self.tablets.get(&tablet) else {
             return Ok(empty());
         };
+        if let [key] = keys {
+            let rows = table.read_key(key);
+            let result = Self::project_history(rows.lookup(key), view, coverage, &project)?;
+            return Ok(vec![result]);
+        }
         let mut results = Vec::with_capacity(keys.len());
         let mut remaining = keys;
         while let Some((rows, count)) = table.read_key_prefix(remaining) {
