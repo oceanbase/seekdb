@@ -843,10 +843,43 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
     analyzed: AnalyzedSelect<'sql, C>,
     scans: ScanParameters<'_>,
-    mut origins_observer: Option<&mut dyn PlanOrigins<C::Table, C::Index>>,
+    origins_observer: Option<&mut dyn PlanOrigins<C::Table, C::Index>>,
     observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
     prepared: Option<PreparedScan<'_, C::Metadata>>,
 ) -> error::Result<SampledQuery<C::Table, C::Index>> {
+    let input=prepare_read(resolver,analyzed,scans,origins_observer,observe,prepared)?;
+    let ReadInput {plan,rules,purpose, mut context}=input;
+    let plan=optimizer::optimize(plan,&mut context.storage,rules,purpose)?;
+    context.generate(plan)
+}
+
+/// A statement owns its authorized inputs until the entire logical plan
+/// has been selected. A materialized CTE and its consumer can therefore
+/// be planned together while keeping independent authorization scopes.
+struct ReadInput<'sql,'a,'b,C:ReadCatalog>{
+    plan: optimizer::LogicalPlan<'sql>,
+    rules:&'static optimizer::Optimizer,
+    purpose:optimizer::Purpose<'a>,
+    context:ReadContext<'a,'b,C>,
+}
+
+struct ReadContext<'a,'b,C:ReadCatalog>{
+    storage:StorageCatalog<'a,'b,C>,
+    records:Vec<RecordReference>,
+    requires_transaction:bool,
+    scalar_safety:Option<query::ParallelSafety>,
+    expanded:bool,
+    timeout_hint_us:Option<u64>,
+}
+
+fn prepare_read<'sql,'a,'b, C: ReadCatalog>(
+    resolver: ::catalog::Resolver<'a,'a>,
+    analyzed: AnalyzedSelect<'sql, C>,
+    scans: ScanParameters<'a>,
+    mut origins_observer: Option<&'b mut dyn PlanOrigins<C::Table, C::Index>>,
+    observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
+    prepared: Option<PreparedScan<'a, C::Metadata>>,
+) -> error::Result<ReadInput<'sql,'a,'b,C>> {
     let AnalyzedSelect {
         query: mut bound,
         write_input,
@@ -939,36 +972,46 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     };
     let plan = optimizer::logical_plan::build(bound)?;
     let tables = AuthorizedInputs::bind(tables, plan.sources())?;
-    let mut storage = StorageCatalog { function_settings, sampler: prepared.as_ref().map(|request| request.equality), parallel, search, collapse, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
-    let mut plan = optimizer::optimize(plan, &mut storage, rules, purpose)?;
-    let mut init_plans = None;
-    if let Some(retained) = plan.take_initializers() {
-        if let Some(observer) = &mut storage.origins_observer {
-            observer.retained_definitions(retained.names);
+    let storage = StorageCatalog { function_settings, sampler: prepared.as_ref().map(|request| request.equality), parallel, search, collapse, resolver, scans, locks_rows, origins_observer, catalog, tables, index_scan, joins };
+    Ok(ReadInput{plan,rules,purpose,context:ReadContext{
+        storage,records,requires_transaction,scalar_safety,expanded,timeout_hint_us,
+    }})
+}
+
+impl<C:ReadCatalog> ReadContext<'_, '_, C>{
+    fn generate(self,mut plan:optimizer::LogicalPlan<'_>)->error::Result<SampledQuery<C::Table,C::Index>>{
+        let Self{mut storage,records,requires_transaction,scalar_safety,expanded,timeout_hint_us}=self;
+        let parallel=storage.parallel;
+        let locks_rows=storage.locks_rows;
+        let mut init_plans = None;
+        if let Some(retained) = plan.take_initializers() {
+            if let Some(observer) = &mut storage.origins_observer {
+                observer.retained_definitions(retained.names);
+            }
+            let mut plans = Vec::new();
+            for (i, plan) in retained.definitions {
+                let init = plan_builder::build_init(plan, &mut storage, parallel)?;
+                plans.push((i, init));
+            }
+            plans.reverse();
+            init_plans = Some(plans);
         }
-        let mut plans = Vec::new();
-        for (i, plan) in retained.definitions {
-            let init = plan_builder::build_init(plan, &mut storage, parallel)?;
-            plans.push((i, init));
-        }
-        plans.reverse();
-        init_plans = Some(plans);
+        let scan_cost = plan.scan_cost();
+        let options = plan_builder::QueryOptions {
+            parallel,
+        };
+        let built = plan_builder::build_query(plan, &mut storage, options)?;
+        if storage.tables.remaining != 0 { return Err(sql_error::unsupported()); }
+        let mut plan = make_plan(built);
+        plan.retained_ctes = init_plans;
+        plan.scalar_safety = scalar_safety;
+        plan.records = records;
+        plan.requires_transaction = requires_transaction;
+        plan.locks_rows = locks_rows;
+        plan.expanded = expanded;
+        plan.timeout_hint_us = timeout_hint_us;
+        Ok((plan, scan_cost))
     }
-    let scan_cost = plan.scan_cost();
-    let options = plan_builder::QueryOptions {
-        parallel,
-    };
-    let built = plan_builder::build_query(plan, &mut storage, options)?;
-    if storage.tables.remaining != 0 { return Err(sql_error::unsupported()); }
-    let mut plan = make_plan(built);
-    plan.retained_ctes = init_plans;
-    plan.scalar_safety = scalar_safety;
-    plan.records = records;
-    plan.requires_transaction = requires_transaction;
-    plan.locks_rows = locks_rows;
-    plan.expanded = expanded;
-    plan.timeout_hint_us = timeout_hint_us;
-    Ok((plan, scan_cost))
 }
 
 /// Match the snapshot's original handles before any join or CTE rewrite.
@@ -1025,7 +1068,7 @@ struct StorageCatalog<'a, 'b, C: ReadCatalog> {
     resolver: ::catalog::Resolver<'a, 'a>,
     index_scan: bool,
     joins: plan_builder::JoinMethods,
-    catalog: &'a mut C,
+    catalog: C,
     tables: AuthorizedInputs<InputHandle<C::Metadata,C::Table>>,
 }
 
