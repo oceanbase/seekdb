@@ -192,14 +192,30 @@ SELECT * FROM foo ORDER BY f1 DESC NULLS LAST;
 --
 
 -- partial index is usable
+select plan ~ $re$Index Scan using onek2_u2_prtl on onek2$re$
+   and plan ~ $re$Index Cond: [^\n]*unique2 = 11\)$re$
+   and plan ~ $re$Filter: [^\n]*stringu1 = 'ATAAAA'$re$ as partial_point_scan
+from (select core_plan($plan$
 explain (costs off)
-select * from onek2 where unique2 = 11 and stringu1 = 'ATAAAA';
+select * from onek2 where unique2 = 11 and stringu1 = 'ATAAAA'
+$plan$) as plan) p;
 select * from onek2 where unique2 = 11 and stringu1 = 'ATAAAA';
 -- actually run the query with an analyze to use the partial index
+select plan ~ $re$Index Scan using onek2_u2_prtl on onek2$re$
+   and plan ~ $re$actual rows=1(\.0+)? loops=1\)$re$
+   and plan ~ $re$Index Cond: [^\n]*unique2 = 11\)$re$
+   and plan ~ $re$Filter: [^\n]*stringu1 = 'ATAAAA'$re$ as one_index_match
+from (select core_plan($plan$
 explain (costs off, analyze on, timing off, summary off, buffers off)
-select * from onek2 where unique2 = 11 and stringu1 = 'ATAAAA';
+select * from onek2 where unique2 = 11 and stringu1 = 'ATAAAA'
+$plan$) as plan) p;
+select plan ~ $re$Index Scan using onek2_u2_prtl on onek2$re$
+   and plan ~ $re$Index Cond: [^\n]*unique2 = 11\)$re$
+   and plan ~ $re$Filter: [^\n]*stringu1 = 'ATAAAA'$re$ as partial_point_scan
+from (select core_plan($plan$
 explain (costs off)
-select unique2 from onek2 where unique2 = 11 and stringu1 = 'ATAAAA';
+select unique2 from onek2 where unique2 = 11 and stringu1 = 'ATAAAA'
+$plan$) as plan) p;
 select unique2 from onek2 where unique2 = 11 and stringu1 = 'ATAAAA';
 -- partial index predicate implies clause, so no need for retest
 explain (costs off)
@@ -209,29 +225,71 @@ explain (costs off)
 select unique2 from onek2 where unique2 = 11 and stringu1 < 'B';
 select unique2 from onek2 where unique2 = 11 and stringu1 < 'B';
 -- but if it's an update target, must retest anyway
+select plan ~ $re$LockRows$re$
+   and plan ~ $re$Index Scan using onek2_u2_prtl$re$
+   and plan ~ $re$Index Cond: [^\n]*unique2 = 11\)$re$
+   and plan ~ $re$Filter: [^\n]*stringu1 < 'B'$re$ as locked_row_rechecked
+from (select core_plan($plan$
 explain (costs off)
-select unique2 from onek2 where unique2 = 11 and stringu1 < 'B' for update;
+select unique2 from onek2 where unique2 = 11 and stringu1 < 'B' for update
+$plan$) as plan) p;
 select unique2 from onek2 where unique2 = 11 and stringu1 < 'B' for update;
 -- partial index is not applicable
+select plan !~ 'onek2_u2_prtl'
+   and plan ~ 'unique2 = 11\)'
+   and plan ~ $re$stringu1 < 'C'$re$ as outside_predicate
+from (select core_plan($plan$
 explain (costs off)
-select unique2 from onek2 where unique2 = 11 and stringu1 < 'C';
+select unique2 from onek2 where unique2 = 11 and stringu1 < 'C'
+$plan$) as plan) p;
 select unique2 from onek2 where unique2 = 11 and stringu1 < 'C';
 -- partial index implies clause, but bitmap scan must recheck predicate anyway
 SET enable_indexscan TO off;
+select plan ~ $re$Bitmap Heap Scan on onek2$re$
+   and plan ~ $re$Recheck Cond: [^\n]*unique2 = 11\).*stringu1 < 'B'$re$
+   and plan ~ $re$Bitmap Index Scan on onek2_u2_prtl$re$
+   and plan ~ $re$Index Cond: [^\n]*unique2 = 11\)$re$ as bitmap_recheck
+from (select core_plan($plan$
 explain (costs off)
-select unique2 from onek2 where unique2 = 11 and stringu1 < 'B';
+select unique2 from onek2 where unique2 = 11 and stringu1 < 'B'
+$plan$) as plan) p;
 select unique2 from onek2 where unique2 = 11 and stringu1 < 'B';
 -- check multi-index cases too
+select plan ~ 'BitmapOr'
+   and plan ~ 'Bitmap Index Scan on onek2_u2_prtl.*Index Cond: [^\n]*unique2 = 11\)'
+   and plan ~ 'Bitmap Index Scan on onek2_u1_prtl.*Index Cond: [^\n]*unique1 = 0\)'
+   and plan ~ $re$Filter: [^\n]*stringu1 < 'B'$re$ as common_filter
+from (select core_plan($plan$
 explain (costs off)
 select unique1, unique2 from onek2
-  where (unique2 = 11 or unique1 = 0) and stringu1 < 'B';
+  where (unique2 = 11 or unique1 = 0) and stringu1 < 'B'
+$plan$) as plan) p;
 select unique1, unique2 from onek2
   where (unique2 = 11 or unique1 = 0) and stringu1 < 'B';
+select plan ~ 'BitmapOr'
+   and plan ~ 'Bitmap Index Scan on onek2_u2_prtl.*Index Cond: [^\n]*unique2 = 11\)'
+   and plan ~ 'Bitmap Index Scan on onek2_u1_prtl.*Index Cond: [^\n]*unique1 = 0\)'
+   and plan !~ 'Filter:'
+   and plan ~ $re$Recheck Cond: [^\n]*stringu1 < 'B'.* OR .*unique1 = 0$re$ as branch_filter
+from (select core_plan($plan$
 explain (costs off)
 select unique1, unique2 from onek2
-  where (unique2 = 11 and stringu1 < 'B') or unique1 = 0;
+  where (unique2 = 11 and stringu1 < 'B') or unique1 = 0
+$plan$) as plan) p;
 select unique1, unique2 from onek2
   where (unique2 = 11 and stringu1 < 'B') or unique1 = 0;
+-- A tuple matching both bitmap arms must appear once.  Only the second
+-- query should also keep the row outside the partial string predicate.
+begin;
+insert into onek2 (unique1, unique2, stringu1)
+  values (0, 11, 'A'), (0, 1001, 'Z');
+select unique1, unique2 from onek2
+  where (unique2 = 11 or unique1 = 0) and stringu1 < 'B'
+  order by unique1, unique2;
+select unique1, unique2 from onek2
+  where (unique2 = 11 and stringu1 < 'B') or unique1 = 0
+  order by unique1, unique2;
+rollback;
 RESET enable_indexscan;
 
 -- onek2_u2_prtl should be preferred over this index, but we have to
