@@ -23,6 +23,10 @@ use std::{
 use wasmtime::component::{Component, Func, Linker, Type, Val};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 
+// Dynamic list<u8> uses one Val per byte on the host. Bound that expansion
+// independently of the component's linear memory and instruction fuel.
+const TRANSFER_BUDGET: usize = 16 << 20;
+
 type DigestKey = [u8; 32];
 
 #[derive(Default)]
@@ -31,33 +35,41 @@ pub struct Runtime {
     cache: Mutex<VecDeque<(DigestKey, Component)>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum ScalarType {
     Bool,
     S32,
     S64,
     F32,
     F64,
+    Text,
+    Bytes,
 }
 
 impl ScalarType {
-    fn component_type(self) -> Type {
-        match self {
-            Self::Bool => Type::Bool,
-            Self::S32 => Type::S32,
-            Self::S64 => Type::S64,
-            Self::F32 => Type::Float32,
-            Self::F64 => Type::Float64,
+    fn from_component(ty: Type) -> Option<Self> {
+        match ty {
+            Type::Bool => Some(Self::Bool),
+            Type::S32 => Some(Self::S32),
+            Type::S64 => Some(Self::S64),
+            Type::Float32 => Some(Self::F32),
+            Type::Float64 => Some(Self::F64),
+            Type::String => Some(Self::Text),
+            Type::List(list) if list.ty() == Type::U8 => Some(Self::Bytes),
+            _ => None,
         }
     }
 }
 
-pub enum Scalar {
+/// Inputs borrow SQL payloads. Results own the data lifted from the component.
+pub enum Scalar<S = String, B = Vec<u8>> {
     Bool(bool),
     S32(i32),
     S64(i64),
     F32(f32),
     F64(f64),
+    Text(S),
+    Bytes(B),
 }
 
 pub struct Execution {
@@ -118,6 +130,7 @@ impl Runtime {
             .build();
         let mut store = Store::new(engine, limits);
         store.limiter(|limits| limits);
+        store.set_hostcall_fuel(TRANSFER_BUDGET);
         store.set_fuel(1_000_000)?;
         let mut linker = Linker::new(engine);
         // Rust WASIp2 components can declare ambient imports even for pure
@@ -131,9 +144,12 @@ impl Runtime {
         ensure!(
             signature
                 .params()
-                .map(|(_, ty)| ty)
-                .eq(params.iter().map(|ty| ty.component_type()))
-                && signature.results().eq([result.component_type()]),
+                .map(|(_, ty)| ScalarType::from_component(ty))
+                .eq(params.iter().copied().map(Some))
+                && signature
+                    .results()
+                    .map(ScalarType::from_component)
+                    .eq([Some(result)]),
             "component signature mismatch for {export}"
         );
         Ok(Execution {
@@ -146,12 +162,13 @@ impl Runtime {
 }
 
 impl Execution {
-    pub fn invoke<T>(
+    pub fn invoke<'a, T>(
         &mut self,
-        args: &[T],
-        convert: impl Fn(ScalarType, &T) -> Option<Scalar>,
+        args: &'a [T],
+        convert: impl Fn(ScalarType, &'a T) -> Option<Scalar<&'a str, &'a [u8]>>,
     ) -> Result<Scalar> {
         ensure!(args.len() == self.inputs.len(), "incorrect argument count");
+        let mut remaining = TRANSFER_BUDGET;
         for ((slot, &ty), arg) in self.inputs.iter_mut().zip(&self.params).zip(args) {
             *slot = match convert(ty, arg).context("invalid component argument")? {
                 Scalar::Bool(v) => Val::Bool(v),
@@ -159,18 +176,43 @@ impl Execution {
                 Scalar::S64(v) => Val::S64(v),
                 Scalar::F32(v) => Val::Float32(v),
                 Scalar::F64(v) => Val::Float64(v),
+                Scalar::Text(v) => {
+                    remaining = remaining
+                        .checked_sub(v.len())
+                        .context("component input exceeds transfer budget")?;
+                    Val::String(v.to_owned())
+                }
+                Scalar::Bytes(v) => {
+                    let cost = v.len().saturating_mul(size_of::<Val>());
+                    remaining = remaining
+                        .checked_sub(cost)
+                        .context("component input exceeds transfer budget")?;
+                    Val::List(v.iter().copied().map(Val::U8).collect())
+                }
             };
         }
         self.store.set_fuel(1_000_000)?;
         let mut result = [Val::Bool(false)];
         self.function
             .call(&mut self.store, &self.inputs, &mut result)?;
-        match result[0] {
+        let [value] = result;
+        match value {
             Val::Bool(v) => Ok(Scalar::Bool(v)),
             Val::S32(v) => Ok(Scalar::S32(v)),
             Val::S64(v) => Ok(Scalar::S64(v)),
             Val::Float32(v) => Ok(Scalar::F32(v)),
             Val::Float64(v) => Ok(Scalar::F64(v)),
+            Val::String(v) => Ok(Scalar::Text(v)),
+            Val::List(values) => {
+                let mut bytes = Vec::with_capacity(values.len());
+                for value in values {
+                    let Val::U8(byte) = value else {
+                        anyhow::bail!("unexpected component list element");
+                    };
+                    bytes.push(byte);
+                }
+                Ok(Scalar::Bytes(bytes))
+            }
             _ => anyhow::bail!("unexpected component result"),
         }
     }

@@ -22,6 +22,8 @@ fn scalar_type(oid: Oid) -> error::Result<ScalarType> {
         Oid::INT8 => Ok(ScalarType::S64),
         Oid::FLOAT4 => Ok(ScalarType::F32),
         Oid::FLOAT8 => Ok(ScalarType::F64),
+        Oid::TEXT | Oid::VARCHAR => Ok(ScalarType::Text),
+        Oid::BYTEA => Ok(ScalarType::Bytes),
         _ => Err(sql_error::unsupported()),
     }
 }
@@ -39,7 +41,7 @@ fn signature(
 
 // SQL stores booleans and signed integers in the same representation.
 // Use the declared parameter type even when the value would fit a narrower type.
-fn argument(ty: ScalarType, value: &ScalarValue) -> Option<Scalar> {
+fn argument(ty: ScalarType, value: &ScalarValue) -> Option<Scalar<&str, &[u8]>> {
     Some(match ty {
         ScalarType::Bool => Scalar::Bool(match value.as_i64().ok()?? {
             0 => false,
@@ -50,6 +52,8 @@ fn argument(ty: ScalarType, value: &ScalarValue) -> Option<Scalar> {
         ScalarType::S64 => Scalar::S64(value.as_i64().ok()??),
         ScalarType::F32 => Scalar::F32(value.as_float().ok()?? as f32),
         ScalarType::F64 => Scalar::F64(value.as_float().ok()??),
+        ScalarType::Text => Scalar::Text(super::text_arg(value).ok()?),
+        ScalarType::Bytes => Scalar::Bytes(value.as_bytes().ok()??),
     })
 }
 
@@ -136,6 +140,13 @@ impl Calls<'_> {
             Scalar::S64(v) => ScalarValue::bigint(v),
             Scalar::F32(v) => ScalarValue::float(v),
             Scalar::F64(v) => ScalarValue::double(v),
+            Scalar::Text(v) => {
+                if v.as_bytes().contains(&0) {
+                    return Err(failure("text result contains a zero byte"));
+                }
+                crate::system_view::text(v)
+            }
+            Scalar::Bytes(v) => ScalarValue::binary(v.into()),
         })
     }
 }
