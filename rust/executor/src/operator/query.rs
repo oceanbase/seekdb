@@ -610,6 +610,53 @@ fn instantiate_node<R: StatementReader>(
                         metrics.record_build(node, stored as u64, Some(stored));
                     }
                 };
+                if condition.reuse == InnerReuse::ScalarHash {
+                    let (Inner::Query(plan), JoinMethod::HashPairs { keys, widths, build_left: false }) =
+                        (inner, method) else { return Err(Error::InvalidProgram.into()) };
+                    // Stream into one bounded hash table. No probe row has
+                    // been consumed if the speculative build runs out of space.
+                    let (build, exhausted) = memory.for_inner_build();
+                    let mut table = None;
+                    let result = instantiate(&plan.root, inputs.subquery(), reader, control, eval, &build, &mut |right| {
+                        table = Some(crate::operator::full_hash::ProbeState::build(
+                            || match right(NonZeroUsize::MIN)? {
+                                Some(mut rows) if rows.len() == 1 => Ok::<_, R::Error>(rows.pop()),
+                                None => Ok(None),
+                                _ => Err(Error::InvalidRow.into()),
+                            }, keys, false, control, &build,
+                        )?);
+                        Ok(())
+                    });
+                    if let Err(error) = result {
+                        if !exhausted.load(Ordering::Relaxed) { return Err(error); }
+                        control.check()?;
+                        let mut active = crate::operator::nested_loop::JoinState::new(memory);
+                        let ctx = Context { reader, inputs: inputs.subquery(), control, eval, memory };
+                        let mut measurements = control.metrics.map(state::Measurements::new);
+                        record_build(0);
+                        return run(&mut |max| active.pull_with(
+                            child, None, None,
+                            |_, _| Ok(OperatorState::start(&plan.root, memory)),
+                            |inner, _, limit| inner.next(&plan.root, &ctx, &mut measurements, &mut None, limit),
+                            JoinOutput::Matches,
+                            |row| {
+                                let (left, right) = row.split_at(widths.0);
+                                Ok(crate::operator::full_hash::equal_keys(left, right, keys)?)
+                            },
+                            max,
+                        ));
+                    }
+                    let mut table = table.ok_or(Error::InvalidProgram)?;
+                    record_build(table.start_probing(memory));
+                    return run(&mut |limit| table.pull(
+                        || match child(NonZeroUsize::MIN)? {
+                            Some(mut rows) if rows.len() == 1 => Ok::<_, R::Error>(rows.pop()),
+                            None => Ok(None),
+                            _ => Err(Error::InvalidRow.into()),
+                        }, keys, *widths, false, JoinOutput::Matches, false, false,
+                        control, limit, |_| Ok(true),
+                    ));
+                }
                 // Read a projected hash input once, transferring each row
                 // directly to the join instead of materializing a second copy.
                 if let (

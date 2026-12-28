@@ -58,6 +58,7 @@ mod bitmap_join;
 mod values_join;
 mod lateral_membership;
 mod computed_semi;
+mod scalar_join;
 mod fixed_exists;
 mod correlated_semi;
 mod parameterized;
@@ -462,7 +463,10 @@ fn join_tree<C: PlanCatalog>(
                 },
             _ => false,
         };
-        parameterized::request(&node, first_row, reverse)
+        let repeated = if !first_row && catalog.memoize_enabled() {
+            parameterized::repeated_lookup(&node, filters, catalog)?
+        } else { None };
+        repeated.or_else(|| parameterized::request(&node, first_row, reverse))
     } else { None };
     let inherited = (base == 0 && parents.is_empty() && !first_row && catalog.index_scans_enabled()
         && catalog.join_methods().nested_loop).then(|| coalesced::inherited(&node, filters)).flatten();
@@ -516,6 +520,14 @@ fn join_tree<C: PlanCatalog>(
          [(LogicalPlan::Scan { table: right, lock: None, .. }, query::JoinKind::Inner, conditions, probes)])
             if base == 0 && parents.is_empty() && catalog.join_methods().hash && !first_row =>
                 correlated_semi::split(left, right, conditions, probes, filters, catalog)?,
+        _ => None,
+    };
+    let numeric_pair = match (&node, inputs.as_slice()) {
+        (LogicalPlan::Scan { table: left, lock: None, .. },
+         [(LogicalPlan::Scan { table: right, lock: None, .. }, query::JoinKind::Inner, on, probes)])
+            if base == 0 && parents.is_empty() && !first_row && filters.is_empty() && probes.is_empty()
+                && catalog.memoize_enabled() && catalog.join_methods().nested_loop =>
+                memoize::numeric_pair(left, right, on, catalog)?,
         _ => None,
     };
     let series_key = match (&node, inputs.as_slice()) {
@@ -1146,11 +1158,13 @@ fn join_tree<C: PlanCatalog>(
             return Ok((root, slots, origins));
         }
         if let Some(request) = &request {
-            if request.bind(&mut root, &inner, catalog)? {
+            if let Some(reuse) = request.bind(&mut root, &inner, catalog)? {
                 let mut bindings = PhysicalExprBuilder::join(vec![&[], &inner.slots]);
                 let predicates = request.filters.iter().map(|p| bindings.predicate(p)).collect::<Result<Vec<_>, _>>()?;
                 parameters.extend(bindings.parameter_types());
-                let joined = parameterized::reverse(root, inner.source, projected, inner.slots.len(), predicates);
+                // The memoized request includes the complete WHERE list.
+                if matches!(reuse, physical_plan::InnerReuse::Memoize { .. }) { filters.clear(); }
+                let joined = parameterized::reverse(root, inner.source, projected, inner.slots.len(), reuse, predicates);
                 slots.push(inner.slots);
                 origins.push(inner.origin);
                 return Ok((joined, slots, origins));
@@ -1769,6 +1783,9 @@ fn join_tree<C: PlanCatalog>(
         if binary && parents.is_empty() && kind == query::JoinKind::Inner && methods.hash
             && !first_row && !lateral && !grouped && catalog.index_scans_enabled() {
             lateral_join::probe_hash::apply(catalog, &mut root, &slots, &inner.columns, filters)?;
+        }
+        if let Some(keys) = numeric_pair {
+            memoize::cache_pair(&mut root, &slots, &inner.columns, keys, catalog)?;
         }
         if let Some(right) = group_scan.filter(|_| unconditional_left) {
             grouping::lift_optional(&mut root, width, right);
@@ -2636,6 +2653,11 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
                 LogicalPlan::Filter { input, predicates } => (*input, predicates),
                 node => (node, Vec::new()),
             };
+            if parents.is_empty() && !first_row && limit.count.is_none() && catalog.join_methods().hash {
+                if let Some(path) = scalar_join::Path::choose(catalog, &outer, &filters, &probes) {
+                    return path.build(outer, probes, spec, limit, catalog);
+                }
+            }
             let mut parameters = Default::default();
             let semi_build = if parents.is_empty() && !first_row && catalog.join_methods().hash
                 && probes.len() == 1 {

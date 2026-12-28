@@ -2211,6 +2211,7 @@ impl<'a> Description<'a> {
                             (method, InnerReuse::Scan) if join::is_merge(method) => {
                                 Source::Probes(node)
                             }
+                            (JoinMethod::Hash { .. }, InnerReuse::EagerAggregate) => Source::InnerBuild(node),
                             (JoinMethod::Hash { .. } | JoinMethod::RecordHash { .. }, InnerReuse::Scan) => Source::InnerBuild(node),
                             (JoinMethod::CountedHash { .. }, InnerReuse::Scan)
                                 if matches!(inner, Inner::Query(_)) => Source::InnerBuild(node),
@@ -2220,6 +2221,8 @@ impl<'a> Description<'a> {
                                 },
                                 InnerReuse::Scan,
                             ) => Source::Probes(node),
+                            (JoinMethod::HashPairs { build_left: false, .. }, InnerReuse::ScalarHash)
+                                if matches!(inner, Inner::Query(_)) => Source::InnerBuild(node),
                             (
                                 JoinMethod::HashPairs {
                                     build_left: false, ..

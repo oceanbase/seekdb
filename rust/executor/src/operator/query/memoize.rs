@@ -29,6 +29,8 @@ type CachedRows = (Vec<Row>, Reservation);
 enum Key {
     Null,
     Integer(i64),
+    // Lossless binary-mode key, including scale, NaN and infinities.
+    Decimal(Box<str>),
     // Retain the stored representation too. Replaying a projected value
     // must preserve its physical size and compression metadata.
     Text(std::sync::Arc<[u8]>, Option<usize>, bool),
@@ -40,6 +42,8 @@ impl Key {
             Ok(Self::Null)
         } else if let Ok(Some(n)) = value.as_i64() {
             Ok(Self::Integer(n))
+        } else if let Ok(Some(number)) = value.as_decimal() {
+            Ok(Self::Decimal(number.to_sql_text().into_boxed_str()))
         } else {
             Ok(Self::Text(
                 value.clone().into_bytes()?,
@@ -51,6 +55,7 @@ impl Key {
 
     fn payload(&self) -> usize {
         match self {
+            Self::Decimal(text) => text.len(),
             Self::Text(bytes, ..) => bytes.len() + 2 * std::mem::size_of::<usize>(),
             _ => 0,
         }

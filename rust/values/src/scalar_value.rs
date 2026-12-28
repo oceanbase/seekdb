@@ -356,8 +356,11 @@ impl ScalarValue {
                 (2 * HEADER + size_of_val(&**row)).saturating_add(row.1.len()).saturating_add(extra)
             }
             Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => HEADER.saturating_add(bytes.len()),
-            // The magnitude allocation represents at most 65 SQL digits.
-            Repr::Decimal(_) => HEADER + size_of::<Decimal>() + 64,
+            // Unconstrained NUMERIC can exceed the fixed-precision allocation.
+            Repr::Decimal(number) => {
+                let words = number.coefficient().bits().div_ceil(64) as usize;
+                HEADER + size_of::<Decimal>() + (words * 8).max(64)
+            }
             _ => 0,
         }
     }

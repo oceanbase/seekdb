@@ -139,7 +139,7 @@ fn key(row: &[ScalarValue], slots: &[(InputSlot, InputSlot)], left: bool) -> Res
     Ok(Some(hash))
 }
 
-fn equal_keys(left: &Row, right: &Row, slots: &[(InputSlot, InputSlot)]) -> Result<bool, Error> {
+pub(super) fn equal_keys(left: &[ScalarValue], right: &[ScalarValue], slots: &[(InputSlot, InputSlot)]) -> Result<bool, Error> {
     for &(l, r) in slots {
         let a = left.get(l.0).ok_or(Error::MissingInput)?;
         let b = right.get(r.0).ok_or(Error::MissingInput)?;
@@ -206,6 +206,12 @@ pub(super) struct ProbeState {
 }
 
 impl ProbeState {
+    // The build limit does not apply to the active probe tuple.
+    pub(super) fn start_probing(&mut self, budget: &MemoryBudget) -> usize {
+        self.held = budget.reserve();
+        self.rows.len()
+    }
+
     pub(super) fn build<E>(
         mut build: impl FnMut() -> Result<Option<Row>, E>,
         slots: &[(InputSlot, InputSlot)], build_left: bool,

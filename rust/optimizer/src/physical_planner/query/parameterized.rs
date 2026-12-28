@@ -12,19 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Parameterize each UNION ALL arm with the other input of an inner join.
+//! Probe a base scan or each UNION ALL arm with the other input of an inner join.
 //! Keep the original column order at the output of the reversed loop.
 use super::{Input, LogicalPlan, PlanCatalog};
+use physical_expr::InputSlot;
 use physical_plan::{
     IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
 };
 use query::{ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate, SetBranchExecution};
-use physical_expr::InputSlot;
 use sql_types::{query::SetOperator, ColumnDesc, RowLayout};
 
 pub(super) struct Request {
     outer_id: u64,
+    memoize: bool,
     keys: Vec<Expr>,
     pub(super) filters: Vec<Predicate>,
 }
@@ -83,6 +84,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, first_row: bool, reverse: bool) ->
         }
         return Some(Request {
             outer_id: outer.catalog_id()?.0,
+            memoize: false,
             keys: vec![key.clone()],
             filters,
         });
@@ -140,9 +142,114 @@ pub(super) fn request(node: &LogicalPlan<'_>, first_row: bool, reverse: bool) ->
     }
     Some(Request {
         outer_id: outer.catalog_id()?.0,
+        memoize: false,
         keys,
         filters,
     })
+}
+
+/// Cost a filtered driver with repeated values against a full pass over
+/// the other side. Keep all local filters, whether or not pushdown ran.
+/// Only the single strict integer equality is replaced by the exact seek.
+pub(super) fn repeated_lookup<C: PlanCatalog>(
+    node: &LogicalPlan<'_>,
+    filters: &[Predicate],
+    catalog: &C,
+) -> Result<Option<Request>, C::Error> {
+    use crate::physical_planner::{cost, join};
+    use query::RelationIndex;
+    let LogicalPlan::Join {
+        left,
+        right,
+        kind: JoinKind::Inner,
+        conditions,
+        on_probes,
+        lock: None,
+    } = node
+    else {
+        return Ok(None);
+    };
+    if !on_probes.is_empty() || catalog.locks_rows() {
+        return Ok(None);
+    }
+    let (right, local) = match &**right {
+        LogicalPlan::Filter { input, predicates } => (&**input, predicates.as_slice()),
+        other => (other, &[][..]),
+    };
+    let (
+        LogicalPlan::Scan {
+            table: inner,
+            lock: None,
+            ..
+        },
+        LogicalPlan::Scan {
+            table: driver,
+            lock: None,
+            ..
+        },
+    ) = (&**left, right)
+    else {
+        return Ok(None);
+    };
+    if [inner, driver].iter().any(|table| {
+        table.sampling.is_some()
+            || table.snapshot.is_some()
+            || table.index_hints.is_some()
+            || !catalog.can_reorder_scan(table)
+    }) {
+        return Ok(None);
+    }
+    let (restrictions, joins): (Vec<_>, Vec<_>) = local
+        .iter()
+        .chain(filters)
+        .chain(conditions)
+        .partition(|p| super::access::can_prefilter(p, RelationIndex(1)));
+    let [test] = joins.as_slice() else {
+        return Ok(None);
+    };
+    let Some((column, outer_id)) = super::access::join_equality(test, RelationIndex(1)) else {
+        return Ok(None);
+    };
+    if !column.column_type.sql_type.is_signed_integer() || !test.is_immutable() {
+        return Ok(None);
+    }
+    let Some(id) = column.catalog_id() else {
+        return Ok(None);
+    };
+    let (Some(rows), Some(groups), Some(inner_rows), Some(inner_keys)) = (
+        catalog.analyzed_rows(driver)?,
+        catalog.estimated_groups(driver, outer_id)?,
+        catalog.analyzed_rows(inner)?,
+        catalog.estimated_join_keys(inner, id.0)?,
+    ) else {
+        return Ok(None);
+    };
+    let mut probes = f64::from(rows);
+    for restriction in &restrictions {
+        let Some(fraction) = join::selectivity(catalog, driver, restriction, f64::from(rows))?
+        else {
+            return Ok(None);
+        };
+        probes *= fraction;
+    }
+    if groups < 1. || f64::from(groups) >= probes || inner_keys < 1. {
+        return Ok(None);
+    }
+    let rows = f64::from(inner_rows);
+    let matches = rows / f64::from(inner_keys);
+    let scan =
+        cost::heap_pages(rows, catalog.estimated_payload(inner)?) + rows * cost::CPU_TUPLE_COST;
+    let lookup = f64::from(groups) * (1. + matches) * catalog.random_page_cost()
+        + probes * cost::CPU_OPERATOR_COST;
+    if lookup >= scan {
+        return Ok(None);
+    }
+    Ok(Some(Request {
+        outer_id,
+        memoize: true,
+        keys: vec![Expr::Column(ColumnRef::Column(column))],
+        filters: restrictions.into_iter().cloned().collect(),
+    }))
 }
 
 impl Request {
@@ -151,20 +258,20 @@ impl Request {
         root: &mut Node<C::Table, C::Index>,
         outer: &Input<C::Table, C::Index>,
         catalog: &C,
-    ) -> Result<bool, C::Error> {
+    ) -> Result<Option<InnerReuse>, C::Error> {
         if !matches!(outer.source, Inner::Table(_)) {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(slot) = outer.slots.iter().position(|&id| id == self.outer_id) else {
-            return Ok(false);
+            return Ok(None);
         };
         let children = match root {
             Node::Append { children } => &mut children[..],
             Node::Scan { .. } => std::slice::from_mut(root),
-            _ => return Ok(false),
+            _ => return Ok(None),
         };
         if children.len() != self.keys.len() {
-            return Ok(false);
+            return Ok(None);
         }
         let mut paths = Vec::new();
         for (node, expr) in children.iter_mut().zip(&self.keys) {
@@ -173,27 +280,34 @@ impl Request {
                 other => other,
             };
             let Node::Scan { table, access } = scan else {
-                return Ok(false);
+                return Ok(None);
             };
             if !matches!(
                 access,
                 ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full))
             ) {
-                return Ok(false);
+                return Ok(None);
             }
             let direct = match expr {
                 Expr::Column(ColumnRef::Column(v)) => v.catalog_id(),
                 _ => None,
             };
             if let Some(id) = direct {
-                if let Some(path) = catalog.covering_index(table, &[id.0], &[id.0])?
-                    .filter(|path| path.positions == [0]) {
+                let index = if self.memoize {
+                    catalog.strict_point_index(table, id.0)?
+                } else {
+                    catalog.covering_index(table, &[id.0], &[id.0])?
+                };
+                if let Some(path) = index.filter(|path| path.positions == [0]) {
                     paths.push((access, (path.storage, 0)));
                     continue;
                 }
             }
+            if self.memoize {
+                return Ok(None);
+            }
             let Some(index) = catalog.parameter_index(table, expr)? else {
-                return Ok(false);
+                return Ok(None);
             };
             paths.push((access, index));
         }
@@ -208,7 +322,14 @@ impl Request {
                 },
             };
         }
-        Ok(true)
+        Ok(Some(if self.memoize {
+            InnerReuse::Memoize {
+                slot: InputSlot(slot),
+                column: self.outer_id,
+            }
+        } else {
+            InnerReuse::Scan
+        }))
     }
 }
 
@@ -217,6 +338,7 @@ pub(super) fn reverse<T, I>(
     source: Inner<T, I>,
     output: Vec<ColumnDesc>,
     outer_width: usize,
+    reuse: InnerReuse,
     predicates: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
 ) -> Node<T, I> {
     let width = outer_width + output.len();
@@ -235,7 +357,7 @@ pub(super) fn reverse<T, I>(
         })),
         method: JoinMethod::NestedLoop { probe: None },
         condition: JoinCondition {
-            reuse: InnerReuse::Scan,
+            reuse,
             on_probes: Vec::new(),
             predicates: Default::default(),
             output: JoinOutput::Matches,
@@ -284,9 +406,7 @@ pub(super) fn lateral_key<C: PlanCatalog>(
     }
     let (column, parameter) = match (left, right) {
         (Expr::Column(ColumnRef::Column(v)), expr @ Expr::OuterColumn { .. })
-        | (expr @ Expr::OuterColumn { .. }, Expr::Column(ColumnRef::Column(v))) => {
-            (v, expr)
-        }
+        | (expr @ Expr::OuterColumn { .. }, Expr::Column(ColumnRef::Column(v))) => (v, expr),
         _ => return Ok(None),
     };
     let ty = &column.column_type.sql_type;
