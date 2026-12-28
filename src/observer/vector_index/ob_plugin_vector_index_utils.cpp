@@ -678,6 +678,9 @@ int read_vector_info_impl(ObPluginVectorIndexAdaptor *adapter, ObIAllocator &all
     } else {
       bool get_data = false;
       while (OB_SUCC(ret) && ada_ctx.if_next_batch()) {
+        if (consumer != nullptr && OB_FAIL(consumer->check_status())) {
+          break;
+        }
         batch_temp_allocator.reuse();
         ObObj *vids = ada_ctx.get_vids() + ada_ctx.get_curr_idx();
         const int64_t vec_cnt = ada_ctx.get_vec_cnt();

@@ -25,6 +25,7 @@ class IHeapVectorConsumer
 {
 public:
   virtual ~IHeapVectorConsumer() = default;
+  virtual int check_status() const = 0;
   virtual int consume(uint64_t vid, const common::ObString &vector) = 0;
 };
 

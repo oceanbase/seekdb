@@ -591,6 +591,8 @@ struct ObVectorIndexAcquireCtx
   TO_STRING_KV(K_(inc_tablet_id), K_(vbitmap_tablet_id), K_(snapshot_tablet_id), K_(data_tablet_id), K_(embedded_tablet_id));
 };
 
+class FlatTailSearch;
+
 class ObPluginVectorIndexAdaptor
 {
 public:
@@ -926,7 +928,7 @@ private:
   int vsag_query_vids(ObVectorQueryAdaptorResultContext *ctx,
                       ObVectorQueryConditions *query_cond,
                       int64_t dim, float *query_vector,
-                      ObVectorQueryVidIterator *&vids_iter);
+                      ObVectorQueryVidIterator *&vids_iter, FlatTailSearch *prefetched);
   int get_current_scn(share::SCN &current_scn);
 
   int init_sparse_vector_type();
