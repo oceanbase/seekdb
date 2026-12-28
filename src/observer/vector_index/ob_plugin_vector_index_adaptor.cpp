@@ -275,8 +275,7 @@ public:
         task->owns_worker_ = true;
         task->scn_ = scn;
         if (task->claim() && can_load_initial_base(adapter)
-            && OB_SUCCESS == task->prepare(adapter) && OB_SUCCESS == task->start()) {
-          task->started_ = true;
+            && OB_SUCCESS == task->prepare(adapter) && task->start_reader()) {
           view->initial_base_ = task;
         } else {
           task->~InitialBaseLoad();
@@ -397,6 +396,19 @@ private:
     return ret;
   }
 
+  bool start_reader()
+  {
+    if (OB_SUCCESS != start()) {
+      return false;
+    }
+    // Thread::start can report success before ThreadRoot is initialized.
+    // Wait only for entry into run1, not for the LOB read. The caller
+    // destroys an unacknowledged task and joins it before releasing the slot.
+    started_ = true;
+    std::unique_lock<std::mutex> guard(mutex_);
+    return done_.wait_for(guard, std::chrono::milliseconds(100), [this] { return entered_; });
+  }
+
   void join_reader()
   {
     if (started_) {
@@ -407,6 +419,14 @@ private:
 
   void run1() override
   {
+    {
+      std::lock_guard<std::mutex> guard(mutex_);
+      entered_ = true;
+      done_.notify_one();
+    }
+    if (ATOMIC_LOAD(&cancelled_)) {
+      return;
+    }
     THIS_WORKER.set_timeout_ts(deadline_);
     const int64_t begin = ObTimeUtility::current_time();
     result_ = read_snapshot(scn_, true);
@@ -491,6 +511,7 @@ private:
   bool historical_ = false;
   std::mutex mutex_;
   std::condition_variable done_;
+  bool entered_ = false;
   bool finished_ = false;
   inline static std::atomic_flag worker_busy_ = ATOMIC_FLAG_INIT;
 };
