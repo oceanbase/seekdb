@@ -794,7 +794,12 @@ pub(crate) trait PlanOrigins<T, I> {
     fn rebind_function(&mut self, old: &std::sync::Arc<physical_expr::PhysicalExpr>,
         new: &std::sync::Arc<physical_expr::PhysicalExpr>);
     fn root(&mut self, replaced_aggregate: bool);
-    fn rejection_labels(&mut self, query: &query::Query<'_>, resolver: catalog::Resolver<'_, '_>);
+    fn rejection_labels(
+        &mut self,
+        query: &query::Query<'_>,
+        resolver: catalog::Resolver<'_, '_>,
+        column_name: &dyn Fn(&query::RelationRef<'_>, u64) -> Option<String>,
+    );
     fn bind_rejection(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>);
     fn empty_join(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>, input: &physical_plan::Operator<T, I>,
         lateral: Option<&physical_plan::Projection>);
@@ -953,7 +958,18 @@ fn prepare_read<'sql,'a,'b, C: ReadCatalog>(
     // observer associates them with a gate only for a proven empty plan.
     if let Some(observer) = &mut origins_observer {
         if !bound.filter.is_empty() || bound.relations.len() > 1 {
-            observer.rejection_labels(&bound, resolver);
+            // The scan metadata already contains the visible names for
+            // this snapshot. Formatting a possible rejection gate should
+            // not reopen the catalog for every ordinary projected column.
+            observer.rejection_labels(&bound, resolver, &|source, id| {
+                let table = tables.iter().find(|table| {
+                    table.columns.id == source.id && table.columns.version == source.version
+                })?;
+                let column = table.columns.columns.iter().find(|column| {
+                    column.id == id && column.visibility != catalog_types::ColumnVisibility::Hidden
+                })?;
+                String::from_utf8(column.name.clone()).ok()
+            });
         }
     }
     let scalar_safety = scalar_function_safety(&bound);

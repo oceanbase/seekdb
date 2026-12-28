@@ -485,8 +485,10 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
         &mut self,
         query: &query::Query<'_>,
         resolver: catalog::Resolver<'_, '_>,
+        column_name: &dyn Fn(&query::RelationRef<'_>, u64) -> Option<String>,
     ) {
         use query::{ColumnRef, Expr, RangeTableEntry};
+        use sql_types::postgres::identifier::quote;
         let mut ranges = Vec::new();
         for entry in &query.relations {
             if let RangeTableEntry::Table(table) = entry {
@@ -507,11 +509,16 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
             .iter()
             .map(|target| {
                 if let Expr::Column(ColumnRef::Column(col)) = &target.expression {
-                    if let RangeTableEntry::Table(table) = query.relations.get(col.relation.0)? {
+                    let entry = query.relations.get(col.relation.0)?;
+                    if let RangeTableEntry::Table(table) = entry {
                         if let Some(source) = catalog::SystemView::from_oid(table.id)
                             .and_then(|view| view.source_expression(col.catalog_id()?.0))
                         {
                             return Some(Label::Plain(source));
+                        }
+                        if let Some(column) = col.catalog_id().and_then(|id| column_name(table, id.0)) {
+                            let alias = quote(std::str::from_utf8(entry.visible_name()).ok()?.to_owned());
+                            return Some(Label::Plain(format!("{alias}.{}", quote(column))));
                         }
                     }
                 }
