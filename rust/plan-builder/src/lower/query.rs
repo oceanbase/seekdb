@@ -2259,7 +2259,7 @@ fn build_source<'sql, C: PlanCatalog>(
         LogicalOperator::SubqueryFilter { outer,inner,predicates,test,negated,strategy } => {
             use optimizer::physical_planner::subquery::{Probe,SubqueryStrategy};
             let Probe {pairs:chosen_pairs,semi_rows,hash_expansion,merge_inner:merge,
-                       point_anti,merge_outer,unique_member} = match *strategy.ok_or(super::InvalidPlan::MissingStrategy("subquery filter"))? {
+                       point_anti,merge_outer,unique_member,values} = match *strategy.ok_or(super::InvalidPlan::MissingStrategy("subquery filter"))? {
                 SubqueryStrategy::Common(choice) => {
                     let mut parameters=Default::default();
                     let left=input(*outer,&[],&[],&[],catalog,&mut parameters)?;
@@ -2285,9 +2285,6 @@ fn build_source<'sql, C: PlanCatalog>(
                 }
                 SubqueryStrategy::Probe(probe) => probe,
             };
-            let values = if !negated && predicates.is_empty() {
-                values_join::estimate(catalog, &outer, &inner, &test)?
-            } else { None };
             let pairs=chosen_pairs.is_some();
             let mut pair_columns = Vec::new();
             let methods = catalog.join_methods();
@@ -2496,18 +2493,12 @@ fn build_source<'sql, C: PlanCatalog>(
                 plan.parameter_types.extend(parameters);
                 return Ok((plan,ColumnOrigins::Relations(origins)));
             }
-            if let Some(estimate) = values {
-                if let Some(path) = estimate.choose(catalog, &outer, &inner, &physical, slots[0].len())? {
-                    let optimizer::SubqueryTest::Quantified { left, .. } = &test else { return Err(Unsupported.into()) };
-                    let key = match left {
-                        query::Expr::Row(fields) => fields.first().ok_or(Unsupported)?,
-                        e => e,
-                    };
-                    let root = path.apply(outer, inner.source, &mut spec, key)?;
-                    let mut plan = builder::project_query(spec, bindings, root, limit)?;
-                    plan.parameter_types.extend(parameters);
-                    return Ok((plan, ColumnOrigins::Relations(origins)));
-                }
+            if let Some(selected) = values {
+                let bound=values_join::bind(selected,catalog,&outer,&inner,&physical,&slots[0])?;
+                let root=bound.apply(outer,inner.source,&mut spec)?;
+                let mut plan=builder::project_query(spec,bindings,root,limit)?;
+                plan.parameter_types.extend(parameters);
+                return Ok((plan,ColumnOrigins::Relations(origins)));
             }
             if catalog.join_methods().hash && !negated && predicates.is_empty() {
                 if let (optimizer::SubqueryTest::Quantified { left, operator, right, any: true },
@@ -2711,7 +2702,10 @@ fn build_source<'sql, C: PlanCatalog>(
             let filtered = if parents.is_empty() && methods.nested_loop && !methods.hash && !methods.merge {
                 lateral_join::filtered::columns(&node)
             } else { None };
-            let direct = values_join::Direct::candidate(catalog, &node, &spec.filter)?;
+            let direct = match &node {
+                LogicalOperator::Join{strategy:Some(JoinPlan{method:JoinStrategy::Values(index),..}),..}=>Some(*index),
+                _=>None,
+            };
             let target = take_lock(&mut node);
             let local_widths = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty() {
                 lateral_join::independent::widths(catalog, &node)
@@ -2975,8 +2969,8 @@ fn build_source<'sql, C: PlanCatalog>(
                 spec.window_presorted = window.unwrap_or(false);
                 result
             };
-            let mut root = if let Some(path) = direct {
-                path.apply(catalog, root, &slots)?
+            let mut root = if let Some(index) = direct {
+                values_join::direct(index,catalog,root,&slots)?
             } else { root };
             if target.is_none() && !spec.window_presorted {
                 if catalog.join_methods().hash && spec.filter.is_empty() {

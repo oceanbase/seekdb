@@ -200,6 +200,11 @@ impl<C: Statistics> Search<'_, C> {
             && join::restriction::unused_extension(node,demand.filters) {
             selected=Some(Alternatives::rule(Step::join(JoinStrategy::AntiExtension)));
         }
+        if !demand.prefix && selected.is_none() && matches!(node, Join{..}) {
+            if let Some(index)=super::subquery::values::direct(self.catalog,node,demand.filters)? {
+                selected=Some(Alternatives::rule(Step::join(JoinStrategy::Values(index))));
+            }
+        }
         if matches!(node, Join { .. }) && selected.is_none(){
             let hash=if demand.ranges.is_empty(){join::hash::select(self.catalog,node,demand)?}else{None};
             let candidate=candidate.ok_or(Unsupported)?;

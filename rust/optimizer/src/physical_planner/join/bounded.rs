@@ -35,6 +35,7 @@ pub enum Rescan {
 
 pub enum JoinStrategy {
     AntiExtension,
+    Values(sql_types::Oid),
     GroupMerge(Box<crate::physical_planner::aggregate::GroupMerge>),
     Singleton(Box<super::Singleton>),
     Window(super::window::WindowJoin),

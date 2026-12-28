@@ -14,11 +14,13 @@
 
 //! Decide membership semantics while the original child scopes and
 //! comparison expressions are available. A child can use one strategy.
+pub(crate) mod values;
 use super::{cte, join::equality, membership::UniquePairs};
 use crate::{
     LogicalOperator, Statistics, SubqueryTest, access, fixed_exists, logical_plan::logical_scan,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
+pub use values::{Deduplicate, ValuesProbe};
 
 pub enum SubqueryStrategy {
     Common(cte::Membership),
@@ -28,6 +30,7 @@ pub enum SubqueryStrategy {
 }
 
 pub struct Probe {
+    pub values: Option<ValuesProbe>,
     pub pairs: Option<Box<UniquePairs>>,
     pub semi_rows: Option<f32>,
     pub hash_expansion: bool,
@@ -42,7 +45,7 @@ fn scan_at(node: &LogicalOperator<'_>, index: usize) -> bool {
 }
 
 pub(crate) fn select<C: Statistics>(
-    catalog: &C,
+    catalog: &mut C,
     node: &LogicalOperator<'_>,
     demand: super::scan::choose::Demand<'_>,
     pairs: Option<Box<UniquePairs>>,
@@ -114,7 +117,18 @@ pub(crate) fn select<C: Statistics>(
             Scan { lock: None, .. } | Inline { .. } | FunctionScan { .. }
         )
         && unique_member(catalog, inner, test)?;
+    let values = if simple && pairs.is_none() {
+        let columns = if demand.distinct.is_none() {
+            projection
+        } else {
+            None
+        };
+        values::membership(catalog, outer, inner, test, columns, demand.order)?
+    } else {
+        None
+    };
     Ok(Some(SubqueryStrategy::Probe(Probe {
+        values,
         pairs,
         semi_rows,
         hash_expansion: simple && hash_expansion(catalog, outer, inner)?,
