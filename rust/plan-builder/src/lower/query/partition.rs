@@ -16,10 +16,10 @@
 //! and a single aggregate over the concatenated transition tuples.
 use super::PlanCatalog;
 pub(super) mod grouping;
+use physical_expr::InputSlot;
 use physical_plan::{
     AggregateExpr as Agg, Operator as Node, PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
-use physical_expr::InputSlot;
 use sql_types::{ColumnDesc, Oid, RowLayout};
 
 fn split(calls: &[Agg]) -> Option<(Vec<Agg>, Vec<Agg>)> {
@@ -34,7 +34,8 @@ fn split(calls: &[Agg]) -> Option<(Vec<Agg>, Vec<Agg>)> {
         .collect()
 }
 
-pub(super) fn rewrite<C: PlanCatalog>(
+pub(super) fn bind<C: PlanCatalog>(
+    path: optimizer::physical_planner::aggregate::partition::Scalar,
     node: &mut Node<C::Table, C::Index>,
     catalog: &C,
 ) -> Result<(), C::Error> {
@@ -65,31 +66,22 @@ pub(super) fn rewrite<C: PlanCatalog>(
     let Some((_, combine)) = split(expressions) else {
         return Ok(());
     };
-    let leaves = catalog.aggregation_partitions(table)?;
-    if leaves.len() < 2 {
-        return Ok(());
-    }
-    // Both paths pay for scans, raw transitions and final functions.
-    // Compare the Append cost saved per row (half a tuple) against
-    // emitting each state row and combining each aggregate once per leaf.
-    let rows = leaves.iter().map(|(_, rows)| f64::from(*rows)).sum::<f64>();
-    let tuple_cost = 0.01;
-    let append_cost = 0.5 * tuple_cost;
-    let combine_cost = 0.0025 * expressions.len() as f64;
+    let leaves = path
+        .leaves
+        .into_iter()
+        .map(|position| catalog.bind_leaf(table, position))
+        .collect::<Result<Vec<_>, _>>()?;
     let full_scan = |table| Node::Scan {
         table,
         access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
     };
-    if rows * append_cost <= leaves.len() as f64 * (tuple_cost + append_cost + combine_cost) {
-        let children = leaves
-            .into_iter()
-            .map(|(table, _)| full_scan(table))
-            .collect();
+    if !path.combine {
+        let children = leaves.into_iter().map(full_scan).collect();
         **scan = Node::Append { children };
         return Ok(());
     }
     let mut children = Vec::with_capacity(leaves.len());
-    for (leaf, _) in leaves {
+    for leaf in leaves {
         let Some((partial, _)) = split(expressions) else {
             return Ok(());
         };

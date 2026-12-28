@@ -160,6 +160,9 @@ impl<C: Statistics> Search<'_, C> {
         if matches!(node, Aggregate { .. }) {
             let mut strategy = super::aggregate::select(self.catalog, node, order)?;
             strategy.partition=self.grouping.take();
+            if result==ResultId(0)&&!self.catalog.forced_parallel()&&self.catalog.partition_aggregation_enabled(){
+                strategy.scalar=super::aggregate::partition::scalar(self.catalog,node)?.map(Box::new);
+            }
             strategy.windows=super::window::select(node,order);
             if child.is_none() {
                 if let Some(merge)=super::aggregate::input::select(self.catalog,node,demand.distinct.is_some(),&mut strategy)? {

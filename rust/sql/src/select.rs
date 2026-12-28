@@ -189,8 +189,7 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Option<plan_builder::PartitionParallelism>> { Ok(None) }
     fn grouping_partitions(&self, _: &Self::Table, _: &[query::Expr])
         -> error::Result<Option<Vec<Vec<(Self::Table, f32)>>>> { Ok(None) }
-    fn aggregation_partitions(&self, _table: &Self::Table)
-        -> error::Result<Vec<(Self::Table, f32)>> { Ok(Vec::new()) }
+    fn aggregate_leaves(&self,_:&Self::Table)->error::Result<Vec<(usize,f32)>> {Ok(Vec::new())}
     fn extremum_leaves(&self, _table: &Self::Table, _column: u64)
         -> error::Result<Vec<optimizer::physical_planner::scan::LeafIndex>> { Ok(Vec::new()) }
     fn null_partitions(&self,_table:&Self::Table, _column:&Expr) -> error::Result<Vec<usize>> {Ok(vec![])}
@@ -1301,6 +1300,15 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
             physical_plan::hashable_group_column(ty) && ty.oid().array_element().is_none()))
     }
     fn partition_aggregation_enabled(&self)->bool {self.catalog.partition_aggregation_enabled()}
+    fn aggregate_leaves(&self,source:&optimizer::ScanBinding<'_>)->error::Result<Vec<(usize,f32)>>{
+        self.catalog.aggregate_leaves(self.ready(source)?)
+    }
+    fn partition_combine(&self,function:query::ProcedureRef,arity:usize)->error::Result<bool>{
+        if function.oid.0 >= sql_types::Oid::FIRST_USER.0 {return Ok(false);}
+        let definition=self.aggregate(function)?;
+        Ok(sql_function::FunctionManager::prepare_aggregate_inputs(definition,arity)
+            .and_then(|info|info.split_moments(arity==2)).is_some())
+    }
     fn partition_groups(&mut self,source:&optimizer::ScanBinding<'_>,keys:&[query::Expr])
         ->error::Result<Option<optimizer::physical_planner::aggregate::partition::Groups>>{
         let table=self.ready(source)?;
@@ -1745,16 +1753,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
             }
         }
         Ok(groups)
-    }
-    fn aggregation_partitions(&self, table: &Self::Table)
-        -> error::Result<Vec<(Self::Table, f32)>> {
-        let leaves = self.catalog.aggregation_partitions(table)?;
-        if let Some(observer) = &self.origins_observer {
-            for (leaf, _) in &leaves {
-                observer.partition(table, leaf);
-            }
-        }
-        Ok(leaves)
     }
 
     fn observe_leaf(&self, parent:&Self::Table, leaf:&Self::Table) {

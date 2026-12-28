@@ -27,6 +27,7 @@ use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, SortKey, TargetEnt
 #[derive(Default)]
 pub struct AggregateStrategy {
     pub partition:Option<Box<partition::Grouping>>,
+    pub scalar:Option<Box<partition::Scalar>>,
     pub windows:super::window::WindowStrategy,
     pub order: AggregateOrder,
     pub group_path: Vec<Expr>,

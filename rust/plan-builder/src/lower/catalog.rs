@@ -298,12 +298,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     }
     fn bind_groups(&mut self,table:&Self::Table,instance:usize)
         ->Result<Vec<Vec<(Self::Table,f32)>>,Self::Error>;
-    fn aggregation_partitions(
-        &self,
-        _table: &Self::Table,
-    ) -> Result<Vec<(Self::Table, f32)>, Self::Error> {
-        Ok(Vec::new())
-    }
     /// A separate scan handle for each selected leaf, paired with an
     /// ascending, NULLS LAST index on the requested expression if available.
     fn observe_leaf(&self, parent:&Self::Table, leaf:&Self::Table);

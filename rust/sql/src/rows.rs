@@ -1334,11 +1334,11 @@ impl ReadCatalog for &Access<'_> {
         let scans = self.leaf_scans(table)?;
         Ok(Some(groups.into_iter().map(|group| group.into_iter().map(|i| scans[i]).collect()).collect()))
     }
-    fn aggregation_partitions(&self, table: &BindingId) -> error::Result<Vec<(BindingId, f32)>> {
+    fn aggregate_leaves(&self, table: &BindingId) -> error::Result<Vec<(usize, f32)>> {
         if table.is_virtual() || !self.partition_aggregation_enabled() {
             return Ok(Vec::new());
         }
-        self.leaf_scans(table)
+        self.leaf_estimates(table)
     }
 
     fn probe_leaves(&self, table:&BindingId, probe:&BindingId) -> error::Result<Vec<(usize,f32)>> {

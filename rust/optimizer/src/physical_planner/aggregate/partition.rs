@@ -52,6 +52,71 @@ pub struct Schedule {
     pub owners: Vec<Option<usize>>,
 }
 
+pub struct Scalar {
+    pub leaves: Vec<usize>,
+    pub combine: bool,
+}
+
+/// Append raw rows or transfer the aggregate transition state of each
+/// partition. Both alternatives scan the same leaves exactly once.
+pub(in crate::physical_planner) fn scalar<C: Statistics>(
+    catalog: &C,
+    node: &LogicalOperator<'_>,
+) -> Result<Option<Scalar>, C::Error> {
+    let LogicalOperator::Aggregate {
+        input,
+        columns,
+        keys,
+        sets,
+        having,
+        ..
+    } = node
+    else {
+        return Ok(None);
+    };
+    if !keys.is_empty() || !sets.is_empty() || !having.is_empty() || columns.is_empty() {
+        return Ok(None);
+    }
+    let LogicalOperator::Scan {
+        table, lock: None, ..
+    } = input.as_ref()
+    else {
+        return Ok(None);
+    };
+    for target in columns {
+        let Expr::Aggregate(call) = &target.expression else {
+            return Ok(None);
+        };
+        let Some(function) = call.function else {
+            return Ok(None);
+        };
+        if call.distinct
+            || !call.order.is_empty()
+            || call.filter.is_some()
+            || !catalog.partition_combine(function, call.arguments.len())?
+        {
+            return Ok(None);
+        }
+    }
+    let estimates = catalog.aggregate_leaves(table)?;
+    if estimates.len() < 2 {
+        return Ok(None);
+    }
+    let rows = estimates
+        .iter()
+        .map(|&(_, rows)| f64::from(rows))
+        .sum::<f64>();
+    let tuple_cost = 0.01;
+    let append_cost = tuple_cost * 0.5;
+    let combine_cost = 0.0025 * columns.len() as f64;
+    let combine =
+        rows * append_cost > estimates.len() as f64 * (tuple_cost + append_cost + combine_cost);
+    Ok(Some(Scalar {
+        leaves: estimates.into_iter().map(|(leaf, _)| leaf).collect(),
+        combine,
+    }))
+}
+
 pub(in crate::physical_planner) fn select<C: Statistics>(
     catalog: &mut C,
     mut node: &LogicalOperator<'_>,
