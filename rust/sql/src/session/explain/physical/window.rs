@@ -206,7 +206,15 @@ impl<'a> Description<'a> {
         self.windows += 1;
         let name = match references.next() {
             Some(first) if references.all(|name| name == first) => first,
-            _ => format!("w{}", self.windows),
+            // Physical order can put an anonymous derived window before
+            // its named base. Reserve all references in this query layout.
+            _ => loop {
+                let candidate = format!("w{}", self.windows);
+                if !origins.has_window_name(layout, &candidate) {
+                    break candidate;
+                }
+                self.windows += 1;
+            },
         };
         let slots = &input.slots;
         let mut parts = vec![];

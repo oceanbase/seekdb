@@ -1,0 +1,8 @@
+planning	no_execution	no_timing	compact
+t	t	t	t
+all_phases	no_timing
+t	t
+compact_default	disabled
+t	t
+with_timing	disabled
+t	t

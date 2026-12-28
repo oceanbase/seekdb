@@ -110,7 +110,8 @@ pub(crate) fn parameter_prefix<C: crate::physical_planner::PlanCatalog>(
     let sequential = pages + rows * cpu;
     // Both paths descend once. A bitmap pays to collect locators, but
     // visits each heap page only once, in physical order.
-    let lookup = random + hits * (cpu + CPU_OPERATOR_COST);
+    let index_cost = random + hits * CPU_OPERATOR_COST;
+    let lookup = index_cost + hits * cpu;
     let direct = lookup + hits * random;
     let touched = (2. * pages * hits / (2. * pages + hits)).ceil().min(pages);
     let per_page = if touched < 2. { random } else {
@@ -122,7 +123,13 @@ pub(crate) fn parameter_prefix<C: crate::physical_planner::PlanCatalog>(
     if catalog.seqscan_enabled() && sequential <= cost {
         return Ok(None);
     }
-    Ok(Some((index, IndexSearch::ParameterPrefix { parameter, bitmap: use_bitmap, cost })))
+    Ok(Some((index, IndexSearch::ParameterPrefix {
+        parameter,
+        bitmap: use_bitmap,
+        rows: hits,
+        index_cost,
+        cost,
+    })))
 }
 
 fn simple_scan<T, I>(

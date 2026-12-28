@@ -1,0 +1,28 @@
+--disable_query_log
+BEGIN;
+SET LOCAL track_io_timing = off;
+CREATE TEMP TABLE buffer_input(n bigint);
+INSERT INTO buffer_input VALUES (1), (2);
+--delimiter //
+CREATE FUNCTION buffer_plan(options text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE doc text;
+BEGIN
+  EXECUTE 'EXPLAIN (' || options || ') SELECT * FROM buffer_input b' INTO doc;
+  RETURN doc;
+END;
+$$//
+--delimiter ;
+SELECT doc LIKE '%"Planning":{"Shared Read Blocks":%' AS planning,
+       doc NOT LIKE '%Actual %' AS no_execution,
+       doc NOT LIKE '%I/O Read Time%' AS no_timing,
+       doc NOT LIKE '%Cost%' AS compact
+  FROM (SELECT buffer_plan('buffers, format json') AS doc) q;
+SELECT doc LIKE '%Prefetch Capacity:%I/O Count:%Shared Read Blocks:%Planning:%Shared Read Blocks:%Serialization:%Format: "text"%Shared Read Blocks:%' AS all_phases,
+       doc NOT LIKE '%I/O Read Time%' AS no_timing
+  FROM (SELECT buffer_plan('analyze, serialize, buffers, io, format yaml') AS doc) q;
+SELECT buffer_plan('format json') NOT LIKE '%Shared Read Blocks%' AS compact_default,
+       buffer_plan('analyze, buffers off, serialize, format yaml') NOT LIKE '%Shared Read Blocks%' AS disabled;
+SET LOCAL track_io_timing = on;
+SELECT buffer_plan('buffers, format json') LIKE '%"Planning":%Shared I/O Read Time%Shared Read Blocks%' AS with_timing,
+       buffer_plan('buffers off, format json') NOT LIKE '%I/O Read Time%' AS disabled;
+ROLLBACK;

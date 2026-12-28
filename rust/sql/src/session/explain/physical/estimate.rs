@@ -17,7 +17,7 @@
 use super::{Description, Evidence, Node, Operator, ReadPlan, Source, Step, TablePath};
 use crate::{rows::Access, SelectColumn};
 use optimizer::physical_planner::cost::{heap_pages, CPU_OPERATOR_COST, CPU_TUPLE_COST};
-use physical_plan::{Projection, ProjectionItem};
+use physical_plan::{IndexSearch, Projection, ProjectionItem, ScanAccess};
 use physical_expr::InputSlot;
 use sql_types::{ColumnDesc, RowLayout};
 
@@ -136,7 +136,7 @@ impl Step {
     ) -> Option<Estimate> {
         // Do not report unfiltered cardinality for a restriction whose
         // selectivity is unknown, or charge the wrong input for a probe.
-        if !self.filter.is_empty() || evidence.filtered_by.is_some() {
+        if !self.filter.is_empty() {
             return None;
         }
         let node = match evidence.source {
@@ -144,6 +144,54 @@ impl Step {
             _ => return None,
         };
         match (&self.op, node) {
+            // The Filter rechecks the same equality used for the prefix.
+            // Its selectivity is already included in the chosen path.
+            (
+                Operator::Scan {
+                    index: Some(index),
+                    parallel: false,
+                    ..
+                },
+                Node::Scan {
+                    table,
+                    access: ScanAccess::Secondary {
+                        key: IndexSearch::ParameterPrefix { bitmap: true, rows, index_cost, cost, .. },
+                        ..
+                    },
+                },
+            ) if index.bitmap && index.condition_slot.is_some() => {
+                let [edge] = self.children.as_slice() else {
+                    return None;
+                };
+                let child = prior.get_mut(edge.child.0)?;
+                if !matches!(child.op, Operator::BitmapIndex { .. }) {
+                    return None;
+                }
+                let matches = rows.round() as u64;
+                child.estimate = Some(Estimate {
+                    startup: 0.0,
+                    total: *index_cost,
+                    rows: matches,
+                    width: 0,
+                });
+                let projected = output.and_then(output_width).or_else(|| {
+                    let binding = access.binding(table).ok()?;
+                    let mut leaves = binding.leaves();
+                    let (_, leaf) = leaves.next()?;
+                    if leaves.next().is_some() {
+                        return None;
+                    }
+                    Some(Estimate::sequential(access, leaf, output)?.width)
+                })?;
+                Some(Estimate {
+                    // Collect all locators before visiting the first heap page.
+                    startup: index_cost + rows * CPU_OPERATOR_COST,
+                    total: *cost,
+                    rows: matches,
+                    width: projected,
+                })
+            }
+            _ if evidence.filtered_by.is_some() => None,
             (
                 Operator::Scan {
                     path: TablePath::Sequential,

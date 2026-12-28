@@ -160,6 +160,13 @@ impl Origins {
         })
     }
 
+    pub fn has_window_name(&self, layout: &Arc<RowLayout>, candidate: &str) -> bool {
+        self.0.borrow().iter().any(|target| {
+            target.layout.as_ptr() == Arc::as_ptr(layout)
+                && matches!(&target.origin, TargetOrigin::Window(Some(name)) if name == candidate.as_bytes())
+        })
+    }
+
     pub fn window_name(&self, layout: &Arc<RowLayout>, slot: InputSlot) -> Option<String> {
         let targets = self.0.borrow();
         let target = targets

@@ -49,8 +49,8 @@ fn document(
     if let Some((used, allocated)) = memory {
         result["Planning"] = json!({"Memory Used": used, "Memory Allocated": allocated});
     }
-    if options.buffers && engine::io_timing_enabled() {
-        summary.map(|s| s.planning_reads).unwrap_or_default().json(&mut result["Planning"]);
+    if let Some(summary) = summary.filter(|_| options.buffers) {
+        summary.planning_reads.json(&mut result["Planning"]);
     }
     if let Some(report) = super::serialization::Report::new(options, summary) {
         result["Serialization"] = report.json();

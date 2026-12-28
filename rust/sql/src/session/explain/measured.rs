@@ -47,8 +47,7 @@ impl Summary {
     }
 
     pub(in crate::session) fn tracking(options: PgExplainOptions) -> Option<Self> {
-        let buffers = options.buffers && (options.output == PgExplainOutput::Text || engine::io_timing_enabled());
-        (options.summary || options.serialize.is_some() || buffers).then(Self::default)
+        (options.summary || options.serialize.is_some() || options.buffers).then(Self::default)
     }
 
     pub(in crate::session) fn planning<T>(
