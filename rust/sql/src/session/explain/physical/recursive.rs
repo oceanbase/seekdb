@@ -446,6 +446,7 @@ impl Iterations {
             estimate: None,
             memory: Default::default(),
             io: None,
+            workers: Vec::new(),
             runtime,
             filter: vec![],
             output: if verbose { columns } else { vec![] },

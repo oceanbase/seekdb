@@ -125,6 +125,7 @@ impl Plan {
                 estimate: None,
                 memory: Default::default(),
                 io: None,
+                workers: Vec::new(),
                 fallbacks: 0,
             });
         }
@@ -258,6 +259,7 @@ impl Plan {
                         estimate: None,
                         memory: Default::default(),
                         io: None,
+                        workers: Vec::new(),
                         fallbacks: 0,
                     }],
                 })
@@ -299,6 +301,7 @@ impl Plan {
                 estimate: None,
                 memory: Default::default(),
                 io,
+                workers: Vec::new(),
                 fallbacks: 0,
             }],
         }
@@ -447,6 +450,7 @@ impl Plan {
             estimate: None,
             memory: Default::default(),
             io: None,
+            workers: Vec::new(),
             fallbacks: 0,
         });
         Ok(Self { steps })
@@ -506,6 +510,7 @@ impl Plan {
                 estimate: None,
                 memory: Default::default(),
                 io: None,
+                workers: Vec::new(),
                 fallbacks: 0,
             });
         }
@@ -605,6 +610,7 @@ impl Plan {
             estimate: None,
             memory: Default::default(),
             io: None,
+            workers: Vec::new(),
             fallbacks: 0,
         })
     }

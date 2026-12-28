@@ -35,8 +35,10 @@ pub(crate) use physical::ViewFilters;
 pub(super) use physical::{Origins, Plan};
 
 pub(super) fn metrics(options: parser::query::PgExplainOptions) -> executor::PlanMetrics {
+    let workers = options.verbose && options.output == PgExplainOutput::Json;
     executor::PlanMetrics::with_timing(options.timing)
-        .with_io(options.io || engine::io_timing_enabled())
+        .with_workers(workers)
+        .with_io(options.io || engine::io_timing_enabled() || (workers && options.buffers))
 }
 
 pub(super) fn options(format: parser::query::ExplainFormat) -> error::Result<parser::query::PgExplainOptions> {

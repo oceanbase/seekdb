@@ -178,6 +178,8 @@ impl Session {
                     session.transaction_timestamp = timestamp;
                     session.worker = Some(context);
                     let _timing = io.enter();
+                    let metrics = control.worker_metrics(0);
+                    let control = metrics.as_ref().map_or(control, |m| control.with_metrics(m));
                     let result = session.run_copy(owner, plan, parameters, control.without_workers());
                     (result, session.notices.take())
                 });

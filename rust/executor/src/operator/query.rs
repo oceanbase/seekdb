@@ -2025,6 +2025,8 @@ fn run_worker<R: StatementReader>(
         scan_slots: slots.as_deref(),
         constants: &apply::Constants::default(),
     };
+    let metrics = control.worker_metrics(worker.map_or(0, |worker| worker.id));
+    let control = metrics.as_ref().map_or(control, |metrics| control.with_metrics(metrics));
     super::streams::with_context(control, budget, |eval, memory| {
         instantiate(input, inputs, &reader, control, eval, memory, run)
     })

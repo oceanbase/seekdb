@@ -20,6 +20,50 @@ use parser::query::PgExplainOptions;
 use serde_json::{json, Value};
 use sql_types::postgres::identifier::quote;
 
+impl Runtime {
+    fn json(self, plan: &mut Value, modification: bool) {
+        match self.per_loop() {
+            Runtime::Measured {
+                rows,
+                loops,
+                removed,
+                timing,
+            } => {
+                if let Some([startup, total]) = timing {
+                    plan["Actual Startup Time"] = json!(startup);
+                    plan["Actual Total Time"] = json!(total);
+                }
+                plan["Actual Rows"] =
+                    if modification && rows.fract() == 0.0 {
+                        json!(rows as u64)
+                    } else {
+                        json!(rows)
+                    };
+                plan["Actual Loops"] = json!(loops);
+                if let Some(n) = removed {
+                    plan["Rows Removed by Filter"] = json!(n);
+                }
+            }
+            Runtime::NeverExecuted => {
+                plan["Actual Rows"] = json!(0);
+                plan["Actual Loops"] = json!(0);
+            }
+            Runtime::NotRequested | Runtime::Unavailable => {}
+        }
+    }
+}
+
+impl super::SortRun {
+    fn json(&self, plan: &mut Value) {
+        plan["Sort Method"] = json!(self.method);
+        plan["Sort Space Used"] = json!(self.space_kb);
+        plan["Sort Space Type"] = json!("Memory");
+        if self.spilled {
+            plan["Spilled"] = json!(true);
+        }
+    }
+}
+
 impl Step {
     // EXPLAIN IO describes read streams only. BUFFERS can also time
     // reads from index lookups and range scans without a prefetch stream.
@@ -489,14 +533,7 @@ impl Plan {
                         plan["Sort Runs"] = json!(sorted);
                         plan["Presorted Runs"] = json!(ordered);
                     }
-                    Sort(stats) => {
-                        plan["Sort Method"] = json!(stats.method);
-                        plan["Sort Space Used"] = json!(stats.space_kb);
-                        plan["Sort Space Type"] = json!("Memory");
-                        if stats.spilled {
-                            plan["Spilled"] = json!(true);
-                        }
-                    }
+                    Sort(stats) => stats.json(&mut plan),
                     Targets(action) => {
                         plan["Target Tables"] = Value::Array(
                             action
@@ -667,33 +704,19 @@ impl Plan {
                 plan["Plan Rows"] = json!(estimate.rows);
                 plan["Plan Width"] = json!(estimate.width);
             }
-            match step.runtime.per_loop() {
-                Runtime::Measured {
-                    rows,
-                    loops,
-                    removed,
-                    timing,
-                } => {
-                    if let Some([startup, total]) = timing {
-                        plan["Actual Startup Time"] = json!(startup);
-                        plan["Actual Total Time"] = json!(total);
+            step.runtime.json(&mut plan, matches!(step.op, Operator::Modification(_)));
+            if options.verbose && options.analyze && !step.workers.is_empty() {
+                plan["Workers"] = Value::Array(step.workers.iter().map(|run| {
+                    let mut worker = json!({"Worker Number": run.number});
+                    run.runtime.json(&mut worker, false);
+                    if let Some(sort) = &run.sort {
+                        sort.json(&mut worker);
                     }
-                    plan["Actual Rows"] =
-                        if matches!(step.op, Operator::Modification(_)) && rows.fract() == 0.0 {
-                            json!(rows as u64)
-                        } else {
-                            json!(rows)
-                        };
-                    plan["Actual Loops"] = json!(loops);
-                    if let Some(n) = removed {
-                        plan["Rows Removed by Filter"] = json!(n);
+                    if options.buffers {
+                        run.reads.json(&mut worker);
                     }
-                }
-                Runtime::NeverExecuted => {
-                    plan["Actual Rows"] = json!(0);
-                    plan["Actual Loops"] = json!(0);
-                }
-                Runtime::NotRequested | Runtime::Unavailable => {}
+                    worker
+                }).collect());
             }
             if !step.children.is_empty() {
                 plan["Plans"] = Value::Array(Self::children_json(step, &mut plans));

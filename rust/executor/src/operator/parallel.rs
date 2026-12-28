@@ -13,10 +13,10 @@
 // limitations under the License.
 
 //! Stream unary plans from pinned worker cursors into Gather or Gather Merge.
-use crate::operator::query::{measure, send_rows, unary, Run};
+use crate::operator::query::{measure, unary, Run};
 use crate::operator::memory::MemoryBudget;
 use physical_plan::{IndexSearch, Operator as Node, PrimaryKeySelection, PrimaryScan, ScanAccess, SortKey};
-use crate::operator::{Cursor, ExecContext, MemoryLimit, PartitionReader, ReadInterruption, Scan, StatementReader};
+use crate::operator::{Cursor, ExecContext, MemoryLimit, PartitionReader, ReadInterruption, StatementReader};
 use physical_expr::{Error, EvalContext};
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -113,9 +113,23 @@ fn partial<T, I, E: From<Error> + From<MemoryLimit> + From<ReadInterruption>>(
             }
         });
     }
-    let open = |run: &mut Run<'_, E>| {
+    let mut open = |run: &mut Run<'_, E>| {
         if matches!(node, Node::Scan { .. } | Node::Append { .. }) {
-            return send_rows(Scan(source), run);
+            // Sort cannot spill an input batch until the scan returns it.
+            // Keep small rows batched and yield as soon as a large row uses
+            // the worker's input allowance, including an oversize first row.
+            return run(&mut |max| {
+                let mut remaining = control.memory_budget_bytes() / 2;
+                let mut rows = Vec::new();
+                while rows.len() < max.get() {
+                    let Some(row) = source()? else { break };
+                    remaining = remaining.saturating_sub(crate::operator::memory::row_bytes(&row))
+                        .saturating_sub(size_of::<Row>());
+                    rows.push(row);
+                    if remaining == 0 { break; }
+                }
+                Ok((!rows.is_empty()).then_some(rows))
+            });
         }
         let input = node.unary_input().ok_or(Error::MissingInput)?;
         unary(
@@ -253,7 +267,11 @@ pub(super) fn gather<R: StatementReader>(
     // Each participant visits its slice of every branch using the
     // statement's pinned snapshots. Keep at most one heap cursor open.
     let shared = shared.as_ref();
-    let open = |range: std::ops::RangeInclusive<i64>| {
+    let worker_metrics: Vec<_> = (0..count).map(|number| participant.worker_metrics(number)).collect();
+    let worker_context = |number: usize| worker_metrics[number].as_ref()
+        .map_or(participant, |metrics| participant.with_metrics(metrics));
+    let open = |range: std::ops::RangeInclusive<i64>, worker: Option<usize>| {
+        let control = worker.map_or(participant, worker_context);
         let mut arms = branches.iter();
         let stop = &stop;
         let mut active = None;
@@ -306,15 +324,16 @@ pub(super) fn gather<R: StatementReader>(
         let io = &io;
         let _stop = crate::operator::query::StopWorkers(&stop);
         let mut streams = Vec::new();
-        for range in ranges() {
+        for (number, range) in ranges().enumerate() {
             let (send, channel) = sync_channel(0);
             streams.push(channel);
             let open = &open;
             std::thread::Builder::new().name("sql-gather".into()).stack_size(4 << 20)
                 .spawn_scoped(scope, move || {
                     let _io = io.enter();
+                    let participant = worker_context(number);
                     let result = super::streams::with_context(participant, None, |eval, memory| {
-                        let mut source = open(range)?;
+                        let mut source = open(range, Some(number))?;
                         partial(input, &mut source, params, eval, memory, participant, shared,
                             &mut |pull| super::streams::publish(pull, &send))
                     });
@@ -330,7 +349,7 @@ pub(super) fn gather<R: StatementReader>(
         let Some(end) = leader_end else {
             return super::streams::combine(streams, order, R::worker_unavailable, memory, control, run);
         };
-        let mut source = open(i64::MIN..=end)?;
+        let mut source = open(i64::MIN..=end, None)?;
         super::streams::combine(streams, order, R::worker_unavailable, memory, control, &mut |workers| {
             super::streams::with_context(participant, None, |eval, memory| {
                 partial(input, &mut source, params, eval, memory, participant, shared, &mut |local| {
@@ -375,7 +394,7 @@ fn build_keys<R: StatementReader, V: Default + Send>(
         .map(|_| Mutex::new(std::collections::HashMap::new()))
         .collect::<Vec<_>>();
     let bytes = AtomicUsize::new(0);
-    let build = |range| -> Result<(), R::Error> {
+    let build = |range, control: ExecContext<'_>| -> Result<(), R::Error> {
         let source = match owner {
             Node::Join { inner: physical_plan::Inner::Query(plan), .. } => plan.root.unary_input(),
             _ => None,
@@ -420,20 +439,21 @@ fn build_keys<R: StatementReader, V: Default + Send>(
         let io = &io;
         let mut workers = Vec::new();
         let build = &build;
-        for range in ranges {
+        for (number, range) in ranges.enumerate() {
             workers.push(
                 std::thread::Builder::new()
                     .name("sql-parallel-hash".into())
                     .stack_size(4 << 20)
                     .spawn_scoped(scope, move || {
                         let _io = io.enter();
-                        build(range)
+                        let metrics = control.worker_metrics(number);
+                        build(range, metrics.as_ref().map_or(control, |m| control.with_metrics(m)))
                     })
                     .map_err(|_| R::worker_unavailable())?,
             );
         }
         if let Some(end) = leader_end {
-            build(i64::MIN..=end)?;
+            build(i64::MIN..=end, control)?;
         }
         for worker in workers {
             worker.join().map_err(|_| R::worker_unavailable())??;

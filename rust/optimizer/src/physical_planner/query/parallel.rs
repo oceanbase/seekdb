@@ -19,6 +19,34 @@ use super::{AccessStrategy, ParallelScan, PlanCatalog, ProjectionSpec};
 use physical_plan::{AggregateExpr, GroupingSet, IndexSearch, Operator as Node, PrimaryKeySelection};
 use query::{Expr, Predicate};
 
+/// A complete sort of forwarded columns can run separately over each
+/// range. Range Gather Merge compares ascending signed keys with NULLS LAST.
+pub(super) fn ordered_scan<C: PlanCatalog>(
+    root: &mut Node<C::Table, C::Index>,
+    catalog: &C,
+) -> Result<(), C::Error> {
+    let Node::Sort { input, input_layout, keys, presorted: 0, window_order: false } = root
+        else { return Ok(()) };
+    if keys.is_empty() || catalog.locks_rows() || !catalog.sort_enabled()
+        || keys.iter().any(|key| key.descending || key.nulls_first
+            || key.comparison != sql_types::query::SortComparison::Default
+            || !input_layout.column(key.slot.0).is_some_and(|column| column.sql_type.is_signed_integer()))
+    {
+        return Ok(());
+    }
+    let Some((table, _)) = input.forwarded_scan() else { return Ok(()) };
+    let Some(scan) = catalog.parallel_scan(table, false, false, 1)? else { return Ok(()) };
+    let keys = keys.clone();
+    *root = Node::Gather {
+        mode: physical_plan::GatherMode::Ranges,
+        input: Box::new(std::mem::replace(root, Node::OneRow)),
+        splits: scan.splits,
+        leader_end: None,
+        keys,
+    };
+    Ok(())
+}
+
 pub(super) struct Gather {
     scan: ParallelScan,
     hash: bool,

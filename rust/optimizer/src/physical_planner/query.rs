@@ -2227,6 +2227,7 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
         if !self.parallel {
             partition::rewrite(&mut result.0.plan.root, self.catalog)?;
             parallel::collections(&mut result.0.plan.root, self.catalog)?;
+            parallel::ordered_scan(&mut result.0.plan.root, self.catalog)?;
         }
         if !self.catalog.join_methods().materialize {
             materialize::disable(&mut result.0.plan.root);

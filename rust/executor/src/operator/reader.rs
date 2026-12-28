@@ -16,7 +16,9 @@
 
 use physical_plan::{AnnSearch, FulltextSearch};
 use sql_types::RowLayout;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use values::{RowAccess, ScalarValue};
@@ -69,22 +71,46 @@ impl Drop for WorkerReservation<'_> {
     }
 }
 
-type ScanReads = std::sync::Mutex<std::collections::HashMap<(usize, usize), ScanIo>>;
+#[derive(Default)]
+struct Samples<T> {
+    total: T,
+    workers: BTreeMap<usize, T>,
+}
+
+impl<T: Default> Samples<T> {
+    // A leader contributes to the total only. A worker can reopen a node
+    // or participate in separate build and probe thread scopes.
+    fn update(&mut self, worker: Option<usize>, mut record: impl FnMut(&mut T)) {
+        record(&mut self.total);
+        if let Some(number) = worker {
+            record(self.workers.entry(number).or_default());
+        }
+    }
+}
+
+type ScanReads = Mutex<HashMap<(usize, usize), Samples<ScanIo>>>;
 
 /// Measurements are scoped to one physical plan, which stays borrowed from
 /// execution through rendering. Node addresses are keys, never dereferenced.
 #[derive(Default)]
 pub struct PlanMetrics {
     timing: bool,
-    nodes: std::sync::Mutex<std::collections::HashMap<usize, NodeStats>>,
+    collect_workers: bool,
+    worker: Option<usize>,
+    counters: Arc<Counters>,
+    // Keyed by the owning node and the selected storage cursor ordinal.
+    scan_io: Option<Arc<ScanReads>>,
+}
+
+#[derive(Default)]
+struct Counters {
+    nodes: Mutex<HashMap<usize, Samples<NodeStats>>>,
     // Ordinals follow the scan's selected storage cursors or bitmap
     // inputs. A cursor can be opened but never pulled.
-    scan_inputs: std::sync::Mutex<std::collections::HashMap<usize, Vec<ProbeStats>>>,
-    // Keyed by the owning node and the selected storage cursor ordinal.
-    scan_io: Option<std::sync::Arc<ScanReads>>,
-    recursive: std::sync::Mutex<std::collections::HashMap<usize, RecursiveStats>>,
+    scan_inputs: Mutex<HashMap<usize, Vec<ProbeStats>>>,
+    recursive: Mutex<HashMap<usize, RecursiveStats>>,
     // Only executions with implicit merge inputs allocate entries here.
-    merge: std::sync::Mutex<std::collections::HashMap<usize, [MergeInputStats; 2]>>,
+    merge: Mutex<HashMap<usize, [MergeInputStats; 2]>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -211,14 +237,16 @@ pub struct ScanOwner<'a> {
 /// A suspended cursor keeps the I/O counters for its leaf without
 /// retaining a reference to the execution context that opened it.
 pub struct ScanIoRecorder {
-    scans: Option<std::sync::Arc<ScanReads>>,
+    scans: Option<Arc<ScanReads>>,
+    worker: Option<usize>,
     key: (usize, usize),
 }
 
 impl ScanIoRecorder {
     pub fn record(&self, sample: ScanIo) {
         if let Some(scans) = &self.scans {
-            *scans.lock().unwrap().entry(self.key).or_default() += sample;
+            scans.lock().unwrap().entry(self.key).or_default()
+                .update(self.worker, |reads| *reads += sample);
         }
     }
 }
@@ -233,7 +261,7 @@ impl ScanOwner<'_> {
     }
 
     pub fn io_recorder(self, ordinal: usize) -> ScanIoRecorder {
-        ScanIoRecorder { scans: self.metrics.scan_io.clone(), key: (self.key, ordinal) }
+        ScanIoRecorder { scans: self.metrics.scan_io.clone(), worker: self.metrics.worker, key: (self.key, ordinal) }
     }
 
     pub fn record_io(self, ordinal: usize, sample: ScanIo) {
@@ -322,6 +350,11 @@ impl PlanMetrics {
         Self { timing, ..Self::default() }
     }
 
+    pub fn with_workers(mut self, enabled: bool) -> Self {
+        self.collect_workers = enabled;
+        self
+    }
+
     pub fn with_io(mut self, enabled: bool) -> Self {
         self.scan_io = enabled.then(Default::default);
         self
@@ -330,16 +363,23 @@ impl PlanMetrics {
     /// None if the scan never visited data, even when its cursor was opened.
     pub fn scan_io<T, I>(&self, node: &physical_plan::Operator<T, I>, ordinal: usize) -> Option<ScanIo> {
         let key = (std::ptr::from_ref(node).addr(), ordinal);
-        self.scan_io.as_ref()?.lock().unwrap().get(&key).copied()
+        Some(self.scan_io.as_ref()?.lock().unwrap().get(&key)?.total)
+    }
+
+    pub fn worker_scan_io<T, I>(
+        &self, node: &physical_plan::Operator<T, I>, ordinal: usize, worker: usize,
+    ) -> Option<ScanIo> {
+        let key = (std::ptr::from_ref(node).addr(), ordinal);
+        self.scan_io.as_ref()?.lock().unwrap().get(&key)?.workers.get(&worker).copied()
     }
 
     pub fn bitmap_index_io<T, I>(&self, node: &physical_plan::Operator<T, I>, ordinal: usize) -> Option<ScanIo> {
         self.scan_io(node, ordinal + 1)
     }
 
-    fn update<T, I>(&self, node: &physical_plan::Operator<T, I>, f: impl FnOnce(&mut NodeStats)) {
-        let mut nodes = self.nodes.lock().unwrap();
-        f(nodes.entry(std::ptr::from_ref(node).addr()).or_default());
+    fn update<T, I>(&self, node: &physical_plan::Operator<T, I>, f: impl FnMut(&mut NodeStats)) {
+        let mut nodes = self.counters.nodes.lock().unwrap();
+        nodes.entry(std::ptr::from_ref(node).addr()).or_default().update(self.worker, f);
     }
 
     pub(crate) fn record_build<T, I>(&self, node: &physical_plan::Operator<T, I>, rows: u64, stored: Option<usize>) {
@@ -428,7 +468,14 @@ impl PlanMetrics {
     }
 
     pub fn get<T, I>(&self, node: &physical_plan::Operator<T, I>) -> Option<NodeStats> {
-        self.nodes.lock().unwrap().get(&std::ptr::from_ref(node).addr()).copied()
+        Some(self.counters.nodes.lock().unwrap().get(&std::ptr::from_ref(node).addr())?.total)
+    }
+
+    pub fn workers<T, I>(&self, node: &physical_plan::Operator<T, I>) -> Vec<(usize, NodeStats)> {
+        if !self.collect_workers { return Vec::new(); }
+        let nodes = self.counters.nodes.lock().unwrap();
+        let Some(samples) = nodes.get(&std::ptr::from_ref(node).addr()) else { return Vec::new() };
+        samples.workers.iter().map(|(&number, &stats)| (number, stats)).collect()
     }
     pub(crate) fn scan_owner<T, I>(&self, node: &physical_plan::Operator<T, I>) -> ScanOwner<'_> {
         ScanOwner { metrics: self, key: std::ptr::from_ref(node).addr() }
@@ -436,7 +483,7 @@ impl PlanMetrics {
 
     fn record_inputs(&self, key: usize, sample: Vec<ProbeStats>) {
         use std::collections::hash_map::Entry;
-        let mut map = self.scan_inputs.lock().unwrap();
+        let mut map = self.counters.scan_inputs.lock().unwrap();
         match map.entry(key) {
             Entry::Vacant(v) => { v.insert(sample); }
             Entry::Occupied(mut v) => {
@@ -449,11 +496,11 @@ impl PlanMetrics {
     }
 
     pub fn scan_input<T, I>(&self, node: &physical_plan::Operator<T, I>, index: usize) -> Option<ProbeStats> {
-        self.scan_inputs.lock().unwrap().get(&std::ptr::from_ref(node).addr())?.get(index).copied()
+        self.counters.scan_inputs.lock().unwrap().get(&std::ptr::from_ref(node).addr())?.get(index).copied()
     }
 
     pub(crate) fn record_recursive<T, I>(&self, node: &physical_plan::Operator<T, I>, sample: RecursiveStats) {
-        let mut map = self.recursive.lock().unwrap();
+        let mut map = self.counters.recursive.lock().unwrap();
         let total = map.entry(std::ptr::from_ref(node).addr()).or_default();
         total.work.loops += sample.work.loops;
         total.work.rows += sample.work.rows;
@@ -464,11 +511,11 @@ impl PlanMetrics {
     }
 
     pub fn recursive<T, I>(&self, node: &physical_plan::Operator<T, I>) -> Option<RecursiveStats> {
-        self.recursive.lock().unwrap().get(&std::ptr::from_ref(node).addr()).copied()
+        self.counters.recursive.lock().unwrap().get(&std::ptr::from_ref(node).addr()).copied()
     }
 
     pub(crate) fn record_merge<T, I>(&self, node: &physical_plan::Operator<T, I>, inputs: [MergeInputStats; 2]) {
-        let mut map = self.merge.lock().unwrap();
+        let mut map = self.counters.merge.lock().unwrap();
         let totals = map.entry(std::ptr::from_ref(node).addr()).or_default();
         for (sum, sample) in totals.iter_mut().zip(inputs) {
             sum.loops += sample.loops;
@@ -478,12 +525,25 @@ impl PlanMetrics {
     }
 
     pub fn merge_inputs<T, I>(&self, node: &physical_plan::Operator<T, I>) -> Option<[MergeInputStats; 2]> {
-        self.merge.lock().unwrap().get(&std::ptr::from_ref(node).addr()).copied()
+        self.counters.merge.lock().unwrap().get(&std::ptr::from_ref(node).addr()).copied()
     }
 
 }
 
 impl<'a> ExecContext<'a> {
+    /// Bind measurements to the Gather slot, independent of the OS thread.
+    /// The leader and non-verbose executions keep the original context.
+    pub fn worker_metrics(self, number: usize) -> Option<PlanMetrics> {
+        let metrics = self.metrics.filter(|m| m.collect_workers)?;
+        Some(PlanMetrics {
+            worker: Some(number),
+            collect_workers: true,
+            timing: metrics.timing,
+            counters: metrics.counters.clone(),
+            scan_io: metrics.scan_io.clone(),
+        })
+    }
+
     pub fn with_worker_limit(self, limit: usize, active: &'a AtomicUsize) -> Self {
         Self { workers: WorkerLimit::Shared { limit, active }, ..self }
     }

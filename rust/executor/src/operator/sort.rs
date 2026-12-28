@@ -454,9 +454,22 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             }
             return Ok((!out.is_empty()).then_some(out));
         }
-        let count = self.sorted.len().min(max_rows.get());
+        let mut count = self.sorted.len().min(max_rows.get());
         if count == 0 {
             return Ok(None);
+        }
+        // Keep the first row that would cross the byte target encoded
+        // until the next pull. Always make progress on a large first row.
+        // The budget is already divided among parallel participants.
+        if self.spill.is_some() {
+            let mut remaining = self.memory.remaining_bytes().saturating_add(self.memory.bytes()) / 2;
+            for (index, row) in self.sorted.as_slice()[..count].iter().enumerate() {
+                let Some(left) = remaining.checked_sub(row.restored_bytes()) else {
+                    count = index.max(1);
+                    break;
+                };
+                remaining = left;
+            }
         }
         let mut out = Vec::with_capacity(count);
         for row in self.sorted.by_ref().take(count) {

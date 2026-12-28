@@ -123,6 +123,16 @@ impl SortRow {
         }
     }
 
+    /// Estimate a restored row before advancing the sorted iterator. Each
+    /// payload entry in retained_bytes already covers the shared byte header.
+    pub(super) fn restored_bytes(&self) -> usize {
+        let retained = self.retained_bytes().saturating_add(size_of::<Vec<ScalarValue>>());
+        match &self.data {
+            RowData::Scalars { payloads, .. } => payloads.iter().fold(retained, |bytes, p| bytes.saturating_add(p.len)),
+            RowData::Signed(_) => retained,
+        }
+    }
+
     pub(super) fn spill(&mut self, file: &mut Spill, keys: &[BoundSortKey<'_>]) -> Result<(), Error> {
         let RowData::Scalars {
             values,

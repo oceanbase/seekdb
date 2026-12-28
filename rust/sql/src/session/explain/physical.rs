@@ -1001,6 +1001,10 @@ pub(super) enum Runtime<T = u64> {
 }
 
 impl Runtime {
+    fn from_stats(stats: executor::NodeStats, removed: Option<u64>) -> Self {
+        Self::observed(stats.loops, stats.rows, removed).with_time(stats.elapsed().map(Into::into))
+    }
+
     pub(super) fn nanos([startup, total]: [std::time::Duration; 2]) -> Option<[u64; 2]> {
         Some([
             startup.as_nanos().try_into().ok()?,
@@ -1084,6 +1088,13 @@ struct Evidence<'a> {
     filtered_by: Option<&'a Node>,
 }
 
+struct WorkerRun {
+    number: usize,
+    runtime: Runtime,
+    sort: Option<SortRun>,
+    reads: super::BufferReads,
+}
+
 struct Step {
     op: Operator,
     children: Vec<Edge>,
@@ -1092,6 +1103,7 @@ struct Step {
     estimate: Option<estimate::Estimate>,
     memory: PlanningMemory,
     io: Option<executor::ScanIo>,
+    workers: Vec<WorkerRun>,
     runtime: Runtime,
     fallbacks: u64,
 }
@@ -1195,6 +1207,7 @@ impl Plan {
             estimate: None,
             memory: Default::default(),
             io: None,
+            workers: Vec::new(),
             runtime,
             filter: Vec::new(),
             fallbacks: 0,
@@ -1553,6 +1566,56 @@ fn sort_key(k: &physical_plan::SortKey, mut label: String) -> Option<String> {
     Some(label)
 }
 
+impl Evidence<'_> {
+    fn workers(&self, metrics: &executor::PlanMetrics, step: &Step, inputs: &[Step]) -> Vec<WorkerRun> {
+        let owner = match self.source {
+            Source::Node(node) | Source::InnerBuild(node) | Source::FilteredBuild(node)
+            | Source::Hash(node) | Source::Probes(node) => node,
+            _ => return Vec::new(),
+        };
+        // A folded filter owns the output count. Its scan still owns the I/O.
+        let output = self.filtered_by.unwrap_or(owner);
+        let mut runs = Vec::new();
+        for (number, stats) in metrics.workers(output) {
+            let runtime = match self.source {
+                Source::Node(_) if stats.loops > 0 => {
+                    Runtime::from_stats(stats, stats.rows_removed.filter(|_| !step.filter.is_empty()))
+                }
+                Source::InnerBuild(_) | Source::FilteredBuild(_) | Source::Hash(_) => {
+                    let Some(build) = stats.build.filter(|b| b.attempts > 0 && b.fallbacks == 0) else { continue };
+                    let rows = if matches!(self.source, Source::InnerBuild(_)) {
+                        build.build_rows
+                    } else {
+                        build.stored_rows
+                    };
+                    let removed = matches!(self.source, Source::FilteredBuild(_))
+                        .then(|| build.build_rows - build.stored_rows);
+                    Runtime::measured(rows, build.attempts, removed)
+                }
+                Source::Probes(_) => {
+                    let Some(probes) = stats.probes.filter(|p| p.loops > 0) else { continue };
+                    Runtime::measured(probes.rows, probes.loops, None)
+                }
+                _ => continue,
+            };
+            let mut reads = super::BufferReads::default();
+            if matches!(step.op, Operator::Scan { .. }) {
+                if let Some(io) = metrics.worker_scan_io(owner, 0, number) {
+                    reads += io.into();
+                }
+            }
+            for edge in &step.children {
+                if let Some(child) = inputs[edge.child.0].workers.iter().find(|run| run.number == number) {
+                    reads += child.reads;
+                }
+            }
+            let sort = stats.sort.map(SortRun::from);
+            runs.push(WorkerRun { number, runtime, sort, reads });
+        }
+        runs
+    }
+}
+
 impl<'a> Description<'a> {
     // Every supported explicit node is instrumented by instantiate.
     // Implicit operations must provide their own evidence of execution.
@@ -1589,6 +1652,7 @@ impl<'a> Description<'a> {
                     _ => None,
                 };
             }
+            step.workers = evidence.workers(metrics, step, inputs);
             step.runtime = match evidence.source {
                 // The initial comparison can reject an invocation before
                 // it opens the scan. Count only tuples actually scanned.
@@ -1780,12 +1844,7 @@ impl<'a> Description<'a> {
                                         removed.and_then(|n| n.checked_sub(s.recheck_removed?));
                                 }
                             }
-                            Runtime::Measured {
-                                rows: s.rows,
-                                loops: s.loops,
-                                removed: removed.filter(|_| !step.filter.is_empty()),
-                                timing: s.elapsed().and_then(|times| Runtime::nanos(times.into())),
-                            }
+                            Runtime::from_stats(s, removed.filter(|_| !step.filter.is_empty()))
                         }
                         Some(_) => Runtime::NeverExecuted,
                         None => Runtime::NeverExecuted,
@@ -1875,6 +1934,7 @@ impl<'a> Description<'a> {
             estimate: None,
             memory: Default::default(),
             io: None,
+            workers: Vec::new(),
             runtime: Runtime::NotRequested,
             fallbacks: 0,
         });
