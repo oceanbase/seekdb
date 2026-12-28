@@ -1,0 +1,14 @@
+rust/sql-function/src/builtins/jsonpath/scalar/strings.rs
+  h_d52e93c5978515 35-50,54,56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "1650a9d84a1148fae80534da57c694b8163f8580",
+  "prompts": {},
+  "humans": {
+    "h_d52e93c5978515": {
+      "author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  }
+}
