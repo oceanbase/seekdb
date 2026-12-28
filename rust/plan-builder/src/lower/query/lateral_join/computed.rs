@@ -15,25 +15,10 @@
 //! Sort a computed lateral key once per driver row. An inner equality
 //! that rejects the nullable side makes it safe to merge inside the
 //! parameterized subtree, before reattaching the driver.
-use super::super::{merge_group, PlanCatalog, ProjectionSpec};
+use super::super::{OrderedIndex, PlanCatalog, merge_group};
 use super::*;
 use physical_plan::{PrimaryKeySelection, PrimaryScan, ScanAccess};
 use sql_types::ColumnDesc;
-
-pub(in super::super) fn eligible(spec: &ProjectionSpec<'_>) -> bool {
-    spec.group_keys.is_empty()
-        && spec.group_sets.is_empty()
-        && spec.having.is_empty()
-        && spec.order.is_empty()
-        && !spec.distinct
-        && spec.projection.iter().all(|t| match &t.expression {
-            query::Expr::Column(_) => true,
-            query::Expr::Aggregate(a) => {
-                a.arguments.is_empty() && a.filter.is_none() && a.order.is_empty() && !a.distinct
-            }
-            _ => false,
-        })
-}
 
 fn key<T, I>(
     c: &JoinCondition<T, I>,
@@ -81,7 +66,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     root: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
     mut columns: Vec<ColumnDesc>,
-    spec: &ProjectionSpec<'_>,
+    (column, ordered): (u64, Option<sql_types::Oid>),
 ) -> Result<(), C::Error> {
     let [driver, derived, right] = slots else {
         return Ok(());
@@ -140,15 +125,15 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Some(&id) = right.get(rhs.0) else {
         return Ok(());
     };
-    let index = if catalog.index_scans_enabled()
-        && spec
-            .projection
-            .iter()
-            .all(|t| matches!(t.expression, query::Expr::Aggregate(_)))
-    {
-        catalog
-            .covering_index(table, &[id], &[id])?
-            .filter(|p| !p.fetch_heap && p.positions == [0])
+    if id != column {
+        return Err(Unsupported.into());
+    }
+    let index = if let Some(index) = ordered {
+        Some(OrderedIndex {
+            storage: catalog.bind_index(table, index)?,
+            positions: vec![0],
+            fetch_heap: false,
+        })
     } else {
         None
     };

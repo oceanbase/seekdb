@@ -191,14 +191,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     ) -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
         self.distinct_index(table, keys, required)
     }
-    /// Only for strict comparisons. A nullable unique index may omit NULLs.
-    fn strict_point_index(
-        &self,
-        table: &Self::Table,
-        key: u64,
-    ) -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
-        self.covering_index(table, &[key], &[key])
-    }
     /// Recover the parent only for a complete ordered set of leaf scans.
     fn complete_parent(
         &self,

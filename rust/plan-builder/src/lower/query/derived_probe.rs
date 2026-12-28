@@ -15,10 +15,10 @@
 //! Probe an unmodified key projected by the preserved input of a left
 //! join. Keep the projected expressions above that join so they observe
 //! NULL extension before any filter on the derived result.
-use super::{LogicalOperator, PlanCatalog, ProjectionSpec, access};
+use super::PlanCatalog;
+use query::Predicate;
 use physical_expr::InputSlot;
 use physical_plan::{IndexSearch, Inner, InnerReuse, JoinMethod, Operator as Node, ScanAccess};
-use query::{ColumnIdentity, ColumnRef, Comparison, Expr, JoinKind, Predicate};
 
 pub(super) fn apply<C: PlanCatalog>(
     choice: optimizer::physical_planner::join::point::Derived,
@@ -177,95 +177,11 @@ pub(super) fn apply_reverse<C: PlanCatalog>(
 /// null extension. Drive a covering range scan with the projected slot,
 /// never the original literal, so a missing row cannot open the range.
 pub(super) struct RangeProbe {
-    key: u64,
-    parameter: (usize, usize),
-    comparison: Comparison,
+    pub(super) path: optimizer::physical_planner::join::projection::branches::Range,
     pub(super) columns: Vec<sql_types::ColumnDesc>,
 }
 
 impl RangeProbe {
-    pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> Option<Self> {
-        let LogicalOperator::Join {
-            right,
-            kind: JoinKind::Left,
-            conditions,
-            on_probes,
-            lock: None,
-            ..
-        } = node
-        else {
-            return None;
-        };
-        let LogicalOperator::Scan { relation, .. } = &**right else {
-            return None;
-        };
-        if super::shape::logical_scan(right).is_none()
-            || !on_probes.is_empty()
-            || !spec.filter.is_empty()
-            || !spec.group_keys.is_empty()
-        {
-            return None;
-        }
-        let [
-            test @ Predicate::Compare {
-                left: Expr::Column(ColumnRef::Column(a)),
-                right: Expr::Column(ColumnRef::Column(b)),
-                operator,
-                ..
-            },
-        ] = conditions.as_slice()
-        else {
-            return None;
-        };
-        if !test.is_immutable()
-            || !a.column_type.sql_type.is_signed_integer()
-            || !b.column_type.sql_type.is_signed_integer()
-        {
-            return None;
-        }
-        use Comparison::*;
-        let op = access::key_comparison(*operator)?;
-        let (inner, outer, comparison) = if a.relation == *relation {
-            (a, b, op)
-        } else {
-            (
-                b,
-                a,
-                match op {
-                    Lt => Gt,
-                    Le => Ge,
-                    Gt => Lt,
-                    Ge => Le,
-                    _ => return None,
-                },
-            )
-        };
-        let ColumnIdentity::Output(field) = outer.identity else {
-            return None;
-        };
-        if !matches!(comparison, Lt | Le | Gt | Ge)
-            || inner.relation != *relation
-            || outer.relation.0 >= relation.0
-        {
-            return None;
-        }
-        let key = inner.catalog_id()?.0;
-        // Only the indexed column can be reconstructed without a heap visit.
-        if !spec.projection.iter().all(|p| {
-            matches!(&p.expression, Expr::Column(ColumnRef::Column(v))
-                if v.relation.0 < relation.0
-                    || v.relation == *relation && v.catalog_id() == inner.catalog_id())
-        }) {
-            return None;
-        }
-        Some(Self {
-            key,
-            parameter: (outer.relation.0, field.0),
-            comparison,
-            columns: vec![],
-        })
-    }
-
     pub(super) fn apply<C: PlanCatalog>(
         self,
         catalog: &C,
@@ -285,13 +201,13 @@ impl RangeProbe {
         let Inner::Table(table) = inner else {
             return Ok(());
         };
-        let (pos, field) = self.parameter;
+        let (pos, field) = self.path.parameter;
         let Some((keys, prefix)) = slots.split_last() else {
             return Ok(());
         };
         if pos >= prefix.len()
             || field >= slots[pos].len()
-            || !keys.contains(&self.key)
+            || !keys.contains(&self.path.key)
             || condition.lateral
             || condition.parent_width != 0
             || condition.left_nulls.is_some()
@@ -329,18 +245,11 @@ impl RangeProbe {
         if self.columns.len() != width + keys.len() {
             return Ok(());
         }
-        // A strict inequality needs no omitted NULL key. Require the
-        // first ordered member and a covering decoder for the projected key.
-        let Some(index) = catalog
-            .strict_point_index(table, self.key)?
-            .filter(|path| path.positions == [0] && !path.fetch_heap)
-        else {
-            return Ok(());
-        };
+        let index = catalog.bind_index(table, self.path.index)?;
         let slot = InputSlot(prefix[..pos].iter().map(Vec::len).sum::<usize>() + field);
         let key = IndexSearch::OuterRange {
             slot,
-            comparison: self.comparison,
+            comparison: self.path.comparison,
         };
         let Inner::Table(table) = std::mem::replace(
             inner,
@@ -356,13 +265,10 @@ impl RangeProbe {
         };
         plan.root = Node::Scan {
             table,
-            access: ScanAccess::Secondary {
-                index: index.storage,
-                key,
-            },
+            access: ScanAccess::Secondary { index, key },
         };
         condition.lateral = true;
-        condition.reuse = if catalog.memoize_enabled() {
+        condition.reuse = if self.path.memoize {
             InnerReuse::MemoizeBinary {
                 first: slot,
                 second: None,

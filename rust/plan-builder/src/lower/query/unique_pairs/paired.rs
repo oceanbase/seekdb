@@ -17,198 +17,49 @@
 //! semi join. Do not merge the two EXISTS scopes or their candidate rows.
 use super::super::lateral_join;
 use super::*;
-use query::{ColumnIdentity, Comparison, JoinKind, Predicate, RelationIndex};
+use optimizer::physical_planner::join::projection::branches;
+use query::Comparison;
 use values::ScalarValue;
 
 struct Arm {
-    candidate: u64,
     candidate_slot: usize,
-    keys: [u64; 2],
     value: i64,
     witness_slot: usize,
     key: ColumnDesc,
 }
 pub(in super::super) struct Request {
     arms: [Arm; 2],
-    driver: usize,
+    driver: u64,
+    candidates: [sql_types::Oid; 2],
+    bitmap: sql_types::Oid,
+    pair: sql_types::Oid,
     pub(in super::super) columns: Vec<ColumnDesc>,
 }
 
-fn scan<'a, 's>(node: &'a LogicalOperator<'s>) -> Option<&'a query::RelationRef<'s>> {
-    let LogicalOperator::Scan {
-        table, lock: None, ..
-    } = node
-    else {
-        return None;
-    };
-    (table.sampling.is_none()
-        && table.index_hints.is_none()
-        && table.partitions.is_none()
-        && table.snapshot.is_none())
-    .then_some(table)
-}
-
-fn join<'a, 's>(
-    node: &'a LogicalOperator<'s>,
-) -> Option<(&'a LogicalOperator<'s>, &'a LogicalOperator<'s>, &'a [Predicate])> {
-    let LogicalOperator::Join {
-        left,
-        right,
-        kind: JoinKind::Inner,
-        conditions,
-        on_probes,
-        lock: None, ..
-    } = node
-    else {
-        return None;
-    };
-    if !on_probes.is_empty() {
-        return None;
-    }
-    Some((left, right, conditions))
-}
-
-fn arm<C: PlanCatalog>(catalog: &C, node: &LogicalOperator<'_>) -> Option<Arm> {
-    let LogicalOperator::Inline {
-        input,
-        lateral: false,
-        row_presence: false,
-        ..
-    } = node
-    else {
-        return None;
-    };
-    let LogicalOperator::Project { input, columns, .. } = &**input else {
-        return None;
-    };
-    let [target] = columns.as_slice() else {
-        return None;
-    };
-    let Expr::Column(ColumnRef::Column(key)) = &target.expression else {
-        return None;
-    };
-    let LogicalOperator::ScalarApply { outer, probes, .. } = &**input else {
-        return None;
-    };
-    let LogicalOperator::Filter {
-        input: outer,
-        predicates,
-    } = &**outer
-    else {
-        return None;
-    };
-    let [(id, optimizer::ScalarProbe::Rows(p))] = probes.as_slice() else {
-        return None;
-    };
-    if !matches!(predicates.as_slice(),[Predicate::Exists{negated:false,query:Expr::Subquery{index,..}}] if index==id)
-        || p.kind != query::SubqueryKind::Set
-        || p.independent
-        || !p.children.is_empty()
-        || !p.order.is_empty()
-        || p.limit.count.is_some()
-        || p.limit.offset != 0
-    {
-        return None;
-    }
-    let candidate = scan(outer)?;
-    let (first, other, []) = join(&p.input)? else {
-        return None;
-    };
-    let witness = scan(first)?;
-    scan(other)?;
-    let [a, b] = p.predicates.as_slice() else {
-        return None;
-    };
-    let ((parent, correlated), test) = optimizer::physical_planner::apply::pair::equality(a)
-        .map(|e| (e, b))
-        .or_else(|| optimizer::physical_planner::apply::pair::equality(b).map(|e| (e, a)))?;
-    let Predicate::Compare {
-        operator,
-        left: Expr::Column(ColumnRef::Column(fixed)),
-        right: Expr::SignedInteger { value, .. },
-        ..
-    } = test
-    else {
-        return None;
-    };
-    if parent.relation != key.relation
-        || parent.identity != key.identity
-        || fixed.relation.0 != 0
-        || fixed.identity == correlated.identity
-        || access::key_comparison(*operator) != Some(Comparison::Eq)
-        || fixed.column_type.sql_type.builtin() != Some(sql_types::Oid::INT4)
-        || i32::try_from(*value).is_err()
-    {
-        return None;
-    }
-    let keys = [fixed.catalog_id()?.0, correlated.catalog_id()?.0];
-    let candidate_id = key.catalog_id()?.0;
-    Some(Arm {
-        candidate: candidate_id,
-        candidate_slot: catalog.scan_slot(candidate, candidate_id)?,
-        keys,
-        value: *value,
-        witness_slot: catalog.scan_slot(witness, keys[1])?,
-        key: key.column_type.clone(),
-    })
-}
-
-pub(in super::super) fn request<C: PlanCatalog>(
+pub(in super::super) fn bind<C: PlanCatalog>(
     catalog: &C,
     node: &LogicalOperator<'_>,
-    spec: &ProjectionSpec<'_>,
-) -> Option<Request> {
-    if !catalog.index_scans_enabled()
-        || !catalog.hash_aggregation_enabled()
-        || !spec.filter.is_empty()
-        || !spec.order.is_empty()
-        || spec.distinct
-        || !spec.group_keys.is_empty()
-        || !spec.group_sets.is_empty()
-        || !spec.having.is_empty()
-        || !spec
-            .projection
-            .iter()
-            .all(|p| matches!(p.expression, Expr::Column(ColumnRef::Column(_))))
-    {
-        return None;
-    }
-    let (head, second, [y]) = join(node)? else {
-        return None;
+    path: branches::Qualified,
+) -> Result<Request, C::Error> {
+    let [first, second] = branches::sources(node).ok_or(Unsupported)?;
+    let bind = |[candidate, witness]: [&optimizer::ScanBinding<'_>; 2], arm: branches::Arm| {
+        Some(Arm {
+            candidate_slot: catalog.scan_slot(candidate, arm.candidate)?,
+            witness_slot: catalog.scan_slot(witness, arm.witness)?,
+            key: arm.key,
+            value: arm.value,
+        })
     };
-    let (driver, first, [x]) = join(head)? else {
-        return None;
-    };
-    let table = scan(driver)?;
-    let edge = |p: &Predicate, n| {
-        let Predicate::Compare {
-            operator,
-            left: Expr::Column(ColumnRef::Column(a)),
-            right: Expr::Column(ColumnRef::Column(b)),
-            ..
-        } = p
-        else {
-            return None;
-        };
-        let (a, b) = if a.relation.0 == 0 { (a, b) } else { (b, a) };
-        if a.relation.0 != 0
-            || b.relation != RelationIndex(n)
-            || b.identity != ColumnIdentity::Output(query::OutputOrdinal(0))
-            || a.column_type.sql_type != b.column_type.sql_type
-            || !a.column_type.sql_type.is_signed_integer()
-            || access::key_comparison(*operator) != Some(Comparison::Eq)
-        {
-            return None;
-        }
-        Some(a.catalog_id()?.0)
-    };
-    let id = edge(x, 1)?;
-    if id != edge(y, 2)? {
-        return None;
-    }
-    Some(Request {
-        driver: catalog.scan_slot(table, id)?,
-        arms: [arm(catalog, first)?, arm(catalog, second)?],
+    let [a, b] = path.arms;
+    Ok(Request {
+        arms: [
+            bind(first, a).ok_or(Unsupported)?,
+            bind(second, b).ok_or(Unsupported)?,
+        ],
+        driver: path.driver,
+        candidates: path.candidates,
+        bitmap: path.bitmap,
+        pair: path.pair,
         columns: vec![],
     })
 }
@@ -314,11 +165,11 @@ impl Request {
             return Ok(());
         };
         let width = driver.len();
-        if first.len() != 1
-            || second.len() != 1
-            || self.columns.len() != width + 2
-            || self.driver >= width
-        {
+        let driver = driver
+            .iter()
+            .position(|id| *id == self.driver)
+            .ok_or(Unsupported)?;
+        if first.len() != 1 || second.len() != 1 || self.columns.len() != width + 2 {
             return Ok(());
         }
         let Node::Join {
@@ -358,30 +209,17 @@ impl Request {
         else {
             return Ok(());
         };
-        let (Some(ka), Some(kb), Some(bitmap), Some(pair)) = (
-            catalog.strict_point_index(ak, a.candidate)?,
-            catalog.strict_point_index(bk, b.candidate)?,
-            catalog.bitmap_key(aw, a.keys[0], false)?,
-            catalog.distinct_index(bw, &b.keys, &b.keys)?,
-        ) else {
-            return Ok(());
-        };
-        if ka.fetch_heap
-            || kb.fetch_heap
-            || pair.fetch_heap
-            || ka.positions != [0]
-            || kb.positions != [0]
-            || pair.positions != [0, 1]
-        {
-            return Ok(());
-        }
+        let ka = catalog.bind_index(ak, self.candidates[0])?;
+        let kb = catalog.bind_index(bk, self.candidates[1])?;
+        let bitmap = catalog.bind_index(aw, self.bitmap)?;
+        let pair = catalog.bind_index(bw, self.pair)?;
         // The candidate from the second arm is checked first. Neither
         // candidate is uniqueified, so duplicate candidate rows survive.
         let Some(recheck) = lateral_join::remap(x, &|i| {
             if i == width {
                 Some(3)
             } else {
-                (i == self.driver).then_some(0)
+                (i == driver).then_some(0)
             }
         }) else {
             return Ok(());
@@ -390,7 +228,7 @@ impl Request {
             if i == width + 1 {
                 Some(0)
             } else {
-                (i == self.driver).then_some(i + 4)
+                (i == driver).then_some(i + 4)
             }
         }) else {
             return Ok(());
@@ -421,7 +259,7 @@ impl Request {
         };
         let matched = nested(
             groups,
-            lookup(r.key, kb.storage, &b, 0),
+            lookup(r.key, kb, &b, 0),
             condition(InnerReuse::Scan, true),
         );
         // The second witness can have a different fixed prefix.
@@ -438,7 +276,7 @@ impl Request {
         };
         let pair = scan_index(
             take(r.witness),
-            pair.storage,
+            pair,
             IndexSearch::OuterTuple {
                 slots: vec![InputSlot(2), InputSlot(0)],
                 covered: true,
@@ -454,7 +292,7 @@ impl Request {
         let checked = nested(matched, query(project(guard, []), vec![]), semi);
         let mut check = condition(InnerReuse::Scan, true);
         check.predicates.push_predicate(recheck);
-        let both = nested(checked, lookup(l.key, ka.storage, &a, 1), check);
+        let both = nested(checked, lookup(l.key, ka, &a, 1), check);
         let mut final_join = condition(InnerReuse::Scan, false);
         final_join.predicates.push_predicate(test);
         self.columns.truncate(width);

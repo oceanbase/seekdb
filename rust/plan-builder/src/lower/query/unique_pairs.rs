@@ -15,7 +15,7 @@
 //! Drive a product membership test from distinct pairs. Only the lookup
 //! side loses duplicates. Both product inputs must retain every match.
 use super::{
-    Input, LogicalOperator, ParallelScan, PlanCatalog, ProjectionSpec, Unsupported, access,
+    Input, LogicalOperator, ParallelScan, PlanCatalog, ProjectionSpec, Unsupported,
 };
 use physical_expr::InputSlot;
 use physical_plan::{
@@ -23,7 +23,6 @@ use physical_plan::{
     Operator as Node, PhysicalPlan, Projection, ProjectionItem, ScanAccess, SortKey, SubqueryTest,
     TupleSearch,
 };
-use query::{ColumnRef, Expr};
 use sql_types::{ColumnDesc, RowLayout};
 use std::sync::Arc;
 

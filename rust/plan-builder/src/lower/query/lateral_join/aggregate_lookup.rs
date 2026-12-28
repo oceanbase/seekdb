@@ -15,48 +15,11 @@
 //! Drive a covering tuple lookup from independent, one-row aggregates.
 //! A key can depend on both results. Their mutual equality is still a
 //! join filter, even when an equivalent term is also an index bound.
-use super::super::{LogicalOperator, PhysicalExprBuilder, PlanCatalog, ProjectionSpec};
+use super::super::{PhysicalExprBuilder, PlanCatalog, ProjectionSpec};
 use super::*;
 use physical_plan::{IndexSearch, ScanAccess};
-use query::{ColumnRef, Comparison, Expr, JoinKind};
+use query::{ColumnRef, Comparison, Expr};
 use sql_types::ColumnDesc;
-
-pub(in super::super) fn candidate(node: &LogicalOperator<'_>, spec: &ProjectionSpec<'_>) -> bool {
-    if !spec.order.is_empty()
-        || spec.distinct
-        || !spec.group_keys.is_empty()
-        || spec.filter.len() < 3
-        || !spec.filter.iter().all(query::Predicate::is_immutable)
-        || !spec
-            .projection
-            .iter()
-            .all(|t| matches!(&t.expression, Expr::Column(ColumnRef::Column(_))))
-    {
-        return false;
-    }
-    let mut current = node;
-    for _ in 0..2 {
-        let LogicalOperator::Join {
-            left,
-            right,
-            kind: JoinKind::Inner,
-            lock: None,
-            conditions,
-            on_probes, ..
-        } = current
-        else {
-            return false;
-        };
-        if !conditions.is_empty()
-            || !on_probes.is_empty()
-            || !matches!(right.as_ref(), LogicalOperator::Inline { lateral: false, .. })
-        {
-            return false;
-        }
-        current = left;
-    }
-    shape::logical_scan(current).is_some()
-}
 
 fn scalar<T, I>(mut n: &Node<T, I>) -> bool {
     while let Node::Projection { input, expressions } = n {
@@ -187,6 +150,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     node: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
     mut columns: Vec<ColumnDesc>,
+    (ids, index, positions): (Vec<u64>, sql_types::Oid, Vec<usize>),
     spec: &mut ProjectionSpec<'_>,
 ) -> Result<(), C::Error> {
     let Some(scan) = parts(node).and_then(parts) else {
@@ -202,16 +166,14 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     if shape::full_scan(scan).is_none() || columns.len() != n + 2 {
         return Ok(());
     }
-    let Some(idx) = catalog
-        .covering_index(table, &path.ids, &path.ids)?
-        .filter(|p| !p.fetch_heap && p.positions.len() == path.ids.len())
-    else {
-        return Ok(());
-    };
+    if ids != path.ids {
+        return Err(Unsupported.into());
+    }
+    let index = catalog.bind_index(table, index)?;
     let mut driver = columns.split_off(n);
     let mut items = vec![Item::Forward(InputSlot(0)), Item::Forward(InputSlot(1))];
     let mut keys = vec![];
-    for &i in &idx.positions {
+    for &i in &positions {
         let expr = path.keys.get(i).ok_or(Unsupported)?.clone();
         if let Some(slot) = expr.input_slot() {
             keys.push(slot);
@@ -250,7 +212,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let index = Node::Scan {
         table,
         access: ScanAccess::Secondary {
-            index: idx.storage,
+            index,
             key: IndexSearch::OuterTuple {
                 slots: keys,
                 covered: true,

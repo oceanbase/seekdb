@@ -1686,10 +1686,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         -> error::Result<Option<plan_builder::OrderedIndex<Self::Index>>> {
         self.catalog.covering_index(table, keys, required)
     }
-    fn strict_point_index(&self, table: &Self::Table, key: u64)
-        -> error::Result<Option<plan_builder::OrderedIndex<Self::Index>>> {
-        self.catalog.strict_point_index(table, key)
-    }
     fn required_input(&self, table: &Self::Table, slot: usize) -> error::Result<bool> {
         self.catalog.required_input(table, slot)
     }

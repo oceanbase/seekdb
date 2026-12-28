@@ -14,52 +14,18 @@
 
 //! Plan repeated reads of a derived scan with a constant restriction.
 //! Keep the restriction at the scan even if its projected input vanished.
-use super::super::{LogicalOperator, PlanCatalog};
+use super::super::PlanCatalog;
 use super::*;
+use optimizer::physical_planner::join::projection::inner::Filtered;
 use physical_plan::{IndexSearch, ScanAccess};
-use query::{ColumnRef, Expr};
-
-pub(in super::super) fn columns(node: &LogicalOperator<'_>) -> Option<Vec<Option<u64>>> {
-    let LogicalOperator::Join {
-        right,
-        kind: query::JoinKind::Inner,
-        lock: None,
-        ..
-    } = node
-    else {
-        return None;
-    };
-    let LogicalOperator::Inline {
-        input,
-        lateral: false,
-        row_presence: false,
-        ..
-    } = &**right
-    else {
-        return None;
-    };
-    let LogicalOperator::Project { columns, .. } = &**input else {
-        return None;
-    };
-    columns
-        .iter()
-        .map(|c| match &c.expression {
-            Expr::Column(ColumnRef::Column(v)) if v.relation.0 == 0 => {
-                Some(Some(v.catalog_id()?.0))
-            }
-            Expr::SignedInteger { .. } => Some(None),
-            _ => None,
-        })
-        .collect()
-}
 
 pub(in super::super) fn apply<C: PlanCatalog>(
     root: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
-    keys: &[Option<u64>],
+    path: Filtered,
     catalog: &C,
 ) -> Result<(), C::Error> {
-    let [left, right] = slots else { return Ok(()) };
+    let [left, _] = slots else { return Ok(()) };
     let n = left.len();
     let Node::Projection {
         input,
@@ -89,7 +55,6 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         || c.left_nulls.is_some()
         || !c.on_probes.is_empty()
         || shape::full_scan(outer).is_none()
-        || keys.len() != right.len()
     {
         return Ok(());
     }
@@ -128,7 +93,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     if !local || predicates.is_empty() {
         return Ok(());
     }
-    if qualify::unconditional(c) {
+    if matches!(path, Filtered::Buffer) && qualify::unconditional(c) {
         c.reuse = InnerReuse::Materialize;
         return Ok(());
     }
@@ -146,8 +111,8 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Some(pos) = key.input_slot().and_then(|i| i.0.checked_sub(n)) else {
         return Ok(());
     };
-    let (Some(Some(id)), Some(Item::Forward(column)), Some(desc)) =
-        (keys.get(pos), fields.get(pos), q.output.columns().get(pos))
+    let (Filtered::Lookup { output, index }, Some(Item::Forward(column)), Some(desc)) =
+        (path, fields.get(pos), q.output.columns().get(pos))
     else {
         return Ok(());
     };
@@ -156,19 +121,14 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     if external
         || !dependent::simple(expr)
         || key.result_type() != expr.result_type()
-        || !catalog.index_scans_enabled()
+        || pos != output
     {
         return Ok(());
     }
     let Node::Scan { table, access } = &mut **scan else {
         return Ok(());
     };
-    let Some(path) = catalog
-        .strict_point_index(table, *id)?
-        .filter(|p| !p.fetch_heap && p.positions == [0])
-    else {
-        return Ok(());
-    };
+    let index = catalog.bind_index(table, index)?;
     let slot = if let Some(slot) = expr.input_slot() {
         slot
     } else {
@@ -184,7 +144,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         InputSlot(n)
     };
     *access = ScanAccess::Secondary {
-        index: path.storage,
+        index,
         key: IndexSearch::Outer {
             slot,
             position: 0,

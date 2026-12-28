@@ -2511,9 +2511,10 @@ fn build_source<'sql, C: PlanCatalog>(
             if access::match_predicate(&spec.filter).is_some() {return Err(Unsupported.into());}
             let mut parameters = Default::default();
             let methods = catalog.join_methods();
-            let filtered = if parents.is_empty() && methods.nested_loop && !methods.hash && !methods.merge {
-                lateral_join::filtered::columns(&node)
-            } else { None };
+            let (filtered,inner_plan)=match &mut node{
+                LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_mut().map(|p|(p.filtered.take(),p.inner.take())).unwrap_or_default(),
+                _=> (None,None),
+            };
             let direct = match &node {
                 LogicalOperator::Join{strategy:Some(JoinPlan{method:JoinStrategy::Values(index),..}),..}=>Some(*index),
                 _=>None,
@@ -2523,6 +2524,10 @@ fn build_source<'sql, C: PlanCatalog>(
             let partition_lateral=match &node{
                 LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_deref().and_then(|p|p.partition_lateral.clone()),
                 _=>None,
+            };
+            let branches=match &mut node{
+                LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_mut().and_then(|p|p.branches.take()),
+                _=>None
             };
             let mut probe_columns = Vec::new();
             let mut full_columns = Vec::new();
@@ -2594,7 +2599,6 @@ fn build_source<'sql, C: PlanCatalog>(
                     LogicalOperator::Join{strategy:Some(JoinPlan{method:JoinStrategy::Window(path),..}),..}=>Some(path.ordered()),
                     _=>None,
                 };
-                let methods = catalog.join_methods();
                 let ordered = matches!(&node, LogicalOperator::Join {
                     strategy: Some(JoinPlan { method: JoinStrategy::GroupMerge(_), .. }), ..
                 });
@@ -2603,32 +2607,24 @@ fn build_source<'sql, C: PlanCatalog>(
                     Some(Reorder::Foreign(path)) if window.is_none()&&!ordered => (None,Some(path)),
                     _ => (None,None),
                 };
-                let regroup = methods.nested_loop && target.is_none() && !startup && !ordered
-                    && window.is_none() && spec.filter.len()==1 && spec.group_keys.is_empty()
-                    && matches!(&node,LogicalOperator::Join {right,..}
-                        if matches!(&**right,LogicalOperator::Inline { lateral:true,.. }));
-                let mut indexed = if target.is_none() && parents.is_empty() && !startup
-                    && window.is_none() && lookups.is_none() && methods.nested_loop
-                    && !catalog.seqscan_enabled() && catalog.index_scans_enabled() && !methods.hash && !methods.merge {
-                    indexed_branch::request(&node, &spec)
-                } else { None };
-                let mut paired = if target.is_none() && parents.is_empty() && !startup
-                    && window.is_none() && lookups.is_none() && indexed.is_none() && methods.nested_loop
-                    && !methods.hash && !methods.merge {
-                    unique_pairs::paired::request(catalog, &node, &spec)
-                } else { None };
-                let mut range = if target.is_none() && parents.is_empty() && !startup && methods.nested_loop
-                    && catalog.index_scans_enabled() && window.is_none() && !ordered {
-                    derived_probe::RangeProbe::request(&spec, &node)
-                } else { None };
+                use optimizer::physical_planner::join::projection::inner::Inner as InnerPlan;
+                let (regroup,aggregate,compute)=match inner_plan.filter(|_|window.is_none()){
+                    Some(InnerPlan::Regroup) if !ordered => (true,None,None),
+                    Some(InnerPlan::Aggregate{columns,index,positions}) => (false,Some((columns,index,positions)),None),
+                    Some(InnerPlan::Computed{column,index}) if !ordered => (false,None,Some((column,index))),
+                    _=>(false,None,None),
+                };
+                use optimizer::physical_planner::join::projection::branches::Branches;
+                let (mut indexed,mut paired,mut range)=match branches.filter(|_|window.is_none()){
+                    Some(Branches::Indexed{keys,indexes}) => (Some(indexed_branch::Path{keys,indexes,columns:vec![]}),None,None),
+                    Some(Branches::Qualified(path)) => (None,Some(unique_pairs::paired::bind(catalog,&node,*path)?),None),
+                    Some(Branches::Range(path)) if !ordered => (None,None,Some(derived_probe::RangeProbe{path,columns:vec![]})),
+                    _=>(None,None,None),
+                };
                 let mut aggregate_columns = Vec::new();
-                let aggregate_lookup = target.is_none() && parents.is_empty() && !startup
-                    && methods.nested_loop && catalog.index_scans_enabled() && window.is_none()
-                    && lateral_join::aggregate_lookup::candidate(&node, &spec);
+                let aggregate_lookup=aggregate.is_some();
                 let mut computed_columns = Vec::new();
-                let computed = target.is_none() && parents.is_empty() && !startup && window.is_none()
-                    && !ordered && !methods.hash && methods.merge && catalog.sort_enabled()
-                    && lateral_join::computed::eligible(&spec);
+                let computed=compute.is_some();
                 let global=global.as_deref().filter(|_|window.is_none()&&!ordered&&!regroup&&!aggregate_lookup)
                     .and_then(|path|partition_pairs::global::Request::bind(path,catalog,&node));
                 use optimizer::physical_planner::partition::levels::Plan as PartitionPlan;
@@ -2682,11 +2678,11 @@ fn build_source<'sql, C: PlanCatalog>(
                 if let Some(path) = foreign {
                     foreign_join::apply(path, reordered_columns, &mut result.0, &result.1);
                 }
-                if !aggregate_columns.is_empty() {
-                    lateral_join::aggregate_lookup::apply(catalog, &mut result.0, &result.1, aggregate_columns, &mut spec)?;
+                if let Some(path)=aggregate.filter(|_|!aggregate_columns.is_empty()){
+                    lateral_join::aggregate_lookup::apply(catalog, &mut result.0, &result.1, aggregate_columns, path, &mut spec)?;
                 }
-                if !computed_columns.is_empty() && spec.filter.is_empty() {
-                    lateral_join::computed::apply(catalog, &mut result.0, &result.1, computed_columns, &spec)?;
+                if let Some(path)=compute.filter(|_|!computed_columns.is_empty() && spec.filter.is_empty()){
+                    lateral_join::computed::apply(catalog, &mut result.0, &result.1, computed_columns, path)?;
                 }
                 if let Some(path) = empty_side {
                     path.apply(catalog, &mut result.0, &result.1, &mut spec)?;
@@ -2818,7 +2814,7 @@ fn build_source<'sql, C: PlanCatalog>(
                 lateral_join::parameter_gate::apply(&mut plan.plan.root, &slots, &lateral_columns);
                 lateral_join::append::filter(&mut plan.plan.root, &slots);
                 if let Some(keys) = filtered {
-                    lateral_join::filtered::apply(&mut plan.plan.root, &slots, &keys, catalog)?;
+                    lateral_join::filtered::apply(&mut plan.plan.root, &slots, keys, catalog)?;
                 }
                 lateral_join::value_probe::apply(&mut plan.plan.root, &slots, catalog)?;
                 lateral_join::group_forward(&mut plan.plan.root, &slots, catalog.join_methods().hash);

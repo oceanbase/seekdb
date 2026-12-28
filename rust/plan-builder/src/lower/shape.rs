@@ -20,9 +20,6 @@ use physical_plan::{
     ScanAccess,
 };
 
-pub(super) use optimizer::logical_plan::logical_scan;
-
-
 /// A serial scan of the entire table, with no range or point selection.
 pub(super) fn full_scan<T, I>(node: &Node<T, I>) -> Option<&T> {
     match node {

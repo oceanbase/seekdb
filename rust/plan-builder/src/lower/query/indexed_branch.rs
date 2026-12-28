@@ -14,94 +14,18 @@
 
 //! Keep the row layout of an indexed pair when a later join reads
 //! non-key attributes of the driver. Only the probe can be index-only.
-use super::{access, LogicalOperator, PlanCatalog, ProjectionSpec};
+use super::PlanCatalog;
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, InnerReuse, JoinMethod, Operator as Node, PhysicalPlan,
     ScanAccess, TupleSearch,
 };
-use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
+use query::Predicate;
 use sql_types::{ColumnDesc, RowLayout};
 
 pub(super) struct Path {
-    keys: [u64; 3],
+    pub(super) keys: [u64; 3],
+    pub(super) indexes: [sql_types::Oid; 3],
     pub(super) columns: Vec<ColumnDesc>,
-}
-
-pub(super) fn request(node: &LogicalOperator<'_>, spec: &ProjectionSpec<'_>) -> Option<Path> {
-    let [Predicate::NullTest { row_width: None,
-        operand: Expr::Column(ColumnRef::Column(key)),
-        negated: true,
-    }] = spec.filter.as_slice()
-    else {
-        return None;
-    };
-    if key.relation.0 != 2
-        || !key.column_type.sql_type.is_signed_integer()
-        || !spec.group_keys.is_empty()
-        || !spec.group_sets.is_empty()
-        || !spec.having.is_empty()
-        || !spec.order.is_empty()
-        || spec.distinct
-    {
-        return None;
-    }
-    let LogicalOperator::Join {
-        kind: JoinKind::Inner,
-        left,
-        right,
-        lock: None,
-        conditions,
-        on_probes, ..
-    } = node
-    else {
-        return None;
-    };
-    let [test] = conditions.as_slice() else {
-        return None;
-    };
-    if super::shape::logical_scan(right).is_none()
-        || !on_probes.is_empty()
-        || access::join_equality(test, RelationIndex(2))?.0.relation.0 != 0
-    {
-        return None;
-    }
-    let LogicalOperator::Join {
-        kind: JoinKind::Inner,
-        left,
-        right,
-        lock: None,
-        conditions,
-        on_probes, ..
-    } = &**left
-    else {
-        return None;
-    };
-    let [test] = conditions.as_slice() else {
-        return None;
-    };
-    let (a, b) = access::join_equality(test, RelationIndex(1))?;
-    if super::shape::logical_scan(left).is_none()
-        || super::shape::logical_scan(right).is_none()
-        || !on_probes.is_empty()
-        || !a.column_type.sql_type.is_signed_integer()
-    {
-        return None;
-    }
-    // A covered probe can provide just its key. Keep the existing plan
-    // when the parent needs any other attribute of that relation.
-    if !spec.projection.iter().all(|t| match &t.expression {
-        Expr::Column(ColumnRef::Column(v)) => {
-            v.relation.0 != 1 || v.catalog_id().is_some_and(|id| id.0 == b)
-        }
-        Expr::SignedInteger { .. } | Expr::Literal(_) => true,
-        _ => false,
-    }) {
-        return None;
-    }
-    Some(Path {
-        keys: [a.catalog_id()?.0, b, key.catalog_id()?.0],
-        columns: vec![],
-    })
 }
 
 impl Path {
@@ -135,7 +59,7 @@ impl Path {
             return Ok(());
         };
         let [x, y, z] = self.keys;
-        let (Some(i), Some(j), Some(k)) = (
+        let (Some(i), Some(_), Some(_)) = (
             a.iter().position(|id| *id == x),
             b.iter().position(|id| *id == y),
             c.iter().position(|id| *id == z),
@@ -149,13 +73,10 @@ impl Path {
         {
             return Ok(());
         }
-        let (Some(driver), Some(lookup), Some(range)) = (
-            catalog.positive_key_index(table, i)?,
-            catalog.positive_key_index(&pair.inner.table, j)?,
-            catalog.positive_key_index(tail, k)?,
-        ) else {
-            return Ok(());
-        };
+        let [driver, lookup, range] = self.indexes;
+        let driver = catalog.bind_index(table, driver)?;
+        let lookup = catalog.bind_index(&pair.inner.table, lookup)?;
+        let range = catalog.bind_index(tail, range)?;
         let Node::IndexNestedLoopJoin(mut pair) = std::mem::replace(&mut **outer, Node::OneRow)
         else {
             unreachable!()

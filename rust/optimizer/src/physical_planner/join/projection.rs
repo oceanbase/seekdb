@@ -19,7 +19,9 @@ use query::Predicate;
 
 pub(super) mod product;
 pub use product::Product;
+pub mod branches;
 mod dimensions;
+pub mod inner;
 mod lateral;
 pub use lateral::{Append, Lateral, Restriction, append_source};
 mod seek;
@@ -42,6 +44,9 @@ pub use lookup::LookupOrder;
 /// than a single binary join in the left-deep input.
 #[derive(Clone)]
 pub struct Projected {
+    pub inner: Option<inner::Inner>,
+    pub filtered: Option<inner::Filtered>,
+    pub branches: Option<branches::Branches>,
     pub partition_lateral:
         Option<std::sync::Arc<crate::physical_planner::partition::lateral::Lateral>>,
     pub partitions: Option<Box<crate::physical_planner::partition::join::JoinPaths>>,
@@ -191,6 +196,26 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
     } else {
         None
     };
+    let inner = if !startup {
+        inner::select(catalog, join, &spec, independent)?
+    } else {
+        None
+    };
+    let filtered = if independent && methods.nested_loop && !methods.hash && !methods.merge {
+        inner::filtered(catalog, join)?
+    } else {
+        None
+    };
+    let branches = if independent && !startup {
+        branches::select(
+            catalog,
+            join,
+            &spec,
+            matches!(reorder, Some(Reorder::Lookup(_))),
+        )?
+    } else {
+        None
+    };
     let lateral = lateral::select(catalog, join, spec.filter.len(), independent)?;
     let partition_lateral = if independent {
         crate::physical_planner::partition::lateral::select(catalog, join, filter, startup)?
@@ -203,12 +228,18 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
     } else {
         None
     };
-    Ok((point.is_some()
+    Ok((inner.is_some()
+        || filtered.is_some()
+        || branches.is_some()
+        || point.is_some()
         || reorder.is_some()
         || lateral.is_some()
         || partitions.is_some()
         || partition_lateral.is_some())
     .then_some(Projected {
+        inner,
+        filtered,
+        branches,
         partition_lateral,
         partitions,
         point,
