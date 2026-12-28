@@ -14,6 +14,8 @@
 
 //! Bind the chosen relational tree against its authorized storage and input layouts.
 
+mod validate;
+pub use validate::InvalidPlan;
 mod block;
 use block::Block;
 
@@ -43,7 +45,8 @@ pub(crate) fn build<'sql, C: PlanCatalog>(
     catalog: &mut C,
     parallel: bool,
 ) -> Result<LoweredBlock<'sql, C::Table, C::Index>, C::Error> {
-    let (root, discarded) = plan.into_parts();
+    let (mut root, discarded) = plan.into_parts();
+    validate::check(&mut root,&discarded,catalog)?;
     for source in discarded {
         catalog.discard(&source)?;
     }

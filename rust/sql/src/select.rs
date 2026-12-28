@@ -1641,6 +1641,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     fn bitmap_key(&self, table: &Self::Table, key: u64, range: bool) -> error::Result<Option<Self::Index>> {
         self.catalog.bitmap_key(table, key, range)
     }
+    fn has_binding(&self,source:&optimizer::ScanBinding<'_>)->bool{
+        self.tables.get(source).is_ok_and(|table|table.columns.id==source.id && table.columns.version==source.version)
+    }
     fn discard(&mut self, source: &optimizer::ScanBinding<'_>) -> error::Result<()> {
         self.tables.take(source)?;
         Ok(())

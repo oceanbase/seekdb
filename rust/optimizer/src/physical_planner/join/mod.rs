@@ -16,7 +16,7 @@
 //! by estimated intermediate sizes and hash build work. Keep SQL order
 //! among ties. The selected layout is bound only after search completes.
 mod bounded;
-pub use bounded::JoinStrategy;
+pub use bounded::{JoinStrategy,Side,Rescan};
 pub(crate) use bounded::select;
 mod pair;
 pub mod placement;

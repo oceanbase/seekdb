@@ -27,6 +27,7 @@ use crate::{LogicalOperator, Unsupported};
 pub(crate) enum Step {
     #[default]
     Operator,
+    Materialize,
     Order(super::OrderStrategy),
     Scan(Box<ScanStrategy>),
     Distinct(super::distinct::DistinctStrategy),
@@ -58,6 +59,33 @@ struct Search<'a, C> {
 }
 
 impl<C: Statistics> Search<'_, C> {
+    /// A buffered loop fixes a rewindable input. The consumer owns
+    /// the physical spool so extraction records it in the join strategy.
+    fn rewind(&mut self, child: PathId) -> Result<PathId, Unsupported> {
+        let input = self.paths.get(child);
+        let mut request = Request::serial(input.result);
+        request.rewindable = true;
+        if input.satisfies(&request) {
+            return Ok(child);
+        }
+        // A parameterized scan cannot be cached across different outer rows.
+        if !input.properties.outer.is_empty() || input.properties.parallel {
+            return Err(Unsupported);
+        }
+        let mut properties = input.properties.clone();
+        properties.rewindable = true;
+        let buffered = self.paths.add(Path {
+            result: input.result,
+            inputs: Inputs::One(child),
+            strategy: Step::Materialize,
+            properties,
+            cost: Cost::Rule,
+        });
+        self.paths
+            .choose(&request, [child, buffered])
+            .ok_or(Unsupported)
+    }
+
     fn enumerate(
         &mut self,
         node: &mut LogicalOperator<'_>,
@@ -213,21 +241,35 @@ impl<C: Statistics> Search<'_, C> {
             request.available = &outer;
         }
         request.allow_parallel = demand.parallel;
-        let mut path = |strategy: Step, cost, inputs: Inputs| {
+        let mut path = |strategy: Step, cost, mut inputs: Inputs| -> Result<PathId, Unsupported> {
+            if let Step::Join(JoinStrategy::Loop {
+                driver,
+                inner: join::Rescan::Materialize,
+            }) = &strategy
+            {
+                let Inputs::Pair(left, right) = &mut inputs else {
+                    return Err(Unsupported);
+                };
+                let inner = match driver {
+                    join::Side::Left => right,
+                    join::Side::Right => left,
+                };
+                *inner = self.rewind(*inner)?;
+            }
             let first = inputs.get(0).map(|id| &self.paths.get(id).properties);
             let properties =
                 super::properties::delivered(node, &strategy, first, outer.clone(), requested);
-            self.paths.add(Path {
+            Ok(self.paths.add(Path {
                 result,
                 inputs,
                 strategy,
                 properties,
                 cost,
-            })
+            }))
         };
         let winner = match selected.unwrap_or_else(|| Alternatives::rule(Step::Operator)) {
             Alternatives::One((step, cost)) => {
-                let only = path(step, cost, inputs);
+                let only = path(step, cost, inputs)?;
                 self.paths.choose(&request, [only]).ok_or(Unsupported)?
             }
             Alternatives::Pair {
@@ -235,8 +277,8 @@ impl<C: Statistics> Search<'_, C> {
                 second,
                 tolerance,
             } => {
-                let a = path(first.0, first.1, inputs.clone());
-                let b = path(second.0, second.1, inputs);
+                let a = path(first.0, first.1, inputs.clone())?;
+                let b = path(second.0, second.1, inputs)?;
                 request.tolerance = tolerance;
                 self.paths.choose(&request, [a, b]).ok_or(Unsupported)?
             }
@@ -250,6 +292,10 @@ impl<C: Statistics> Search<'_, C> {
     }
 
     fn extract(&mut self, node: &mut LogicalOperator<'_>, path: PathId) -> Result<(), Unsupported> {
+        if matches!(self.paths.get(path).strategy, Step::Materialize) {
+            let input = self.paths.get(path).inputs.get(0).ok_or(Unsupported)?;
+            return self.extract(node, input);
+        }
         let mut next = 0;
         node.visit_inputs(&mut |input| {
             let child = self.paths.get(path).inputs.get(next).ok_or(Unsupported)?;

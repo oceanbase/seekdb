@@ -69,7 +69,7 @@ mod sorted_inputs;
 
 use query::{RelationRef, RelationIndex};
 use optimizer::{LogicalOperator, Unsupported};
-use optimizer::physical_planner::join::JoinStrategy;
+use optimizer::physical_planner::join::{JoinStrategy,Side,Rescan};
 use physical_plan::{
     LockPolicy, LockSource, Inner, IndexNestedLoopJoin, IndexProbe, Operator, PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
@@ -579,10 +579,7 @@ fn join_tree<C: PlanCatalog>(
         _ => None,
     };
     let hash_build = match (&node, inputs.as_slice()) {
-        _ if bounded.is_some() => match bounded {
-            Some(JoinStrategy::Hash { build_left }) => Some(build_left),
-            _ => None,
-        },
+        _ if bounded.is_some() => None,
         (LogicalOperator::Scan { table: left, .. },
          [(LogicalOperator::Scan { table: right, .. }, query::JoinKind::Inner, conditions, _)])
             if grouped && base == 0 && catalog.join_methods().hash && conditions.len() > 1
@@ -1177,7 +1174,18 @@ fn join_tree<C: PlanCatalog>(
                 keys, build_left, widths: (slots[base].len(), inner.slots.len()),
             })
         };
-        let mut method = ordered.or_else(|| hash_build.and_then(|left| hash_pairs(left, false)));
+        let mut method = if let Some(JoinStrategy::Hash {build,keys}) = &bounded {
+            let bind=|ids:&[u64],id:u64|ids.iter().position(|&column|column==id)
+                .map(InputSlot).ok_or(super::InvalidPlan::UnboundColumn);
+            let pairs=keys.iter().map(|&(left,right)|
+                Ok((bind(&slots[base],left)?,bind(&inner.slots,right)?))
+            ).collect::<Result<Vec<_>,super::InvalidPlan>>()?;
+            Some(JoinMethod::HashPairs {
+                keys:pairs,build_left:*build==Side::Left,widths:(slots[base].len(),inner.slots.len()),
+            })
+        } else {
+            ordered.or_else(|| hash_build.and_then(|left| hash_pairs(left, false)))
+        };
         if method.is_none() && methods.hash && binary && !lateral && !first_row && parents.is_empty()
             && kind == query::JoinKind::Inner && on_probes.is_empty() && matches!(inner.source, Inner::Table(_))
         {
@@ -1646,8 +1654,8 @@ fn join_tree<C: PlanCatalog>(
         // A false ON clause produces only the null extension. Avoid
         // instantiating a correlated right plan for every outer tuple.
         if empty && matches!(inner.source, Inner::Query(_)) { lateral = false; }
-        let reuse = if let Some(JoinStrategy::Loop { buffer, .. }) = bounded {
-            if buffer { physical_plan::InnerReuse::Materialize } else { physical_plan::InnerReuse::Scan }
+        let reuse = if let Some(JoinStrategy::Loop { inner, .. }) = &bounded {
+            if *inner == Rescan::Materialize { physical_plan::InnerReuse::Materialize } else { physical_plan::InnerReuse::Scan }
         } else if let Some(column) = series_key {
             let slot = InputSlot(slots[0].iter().position(|&id| id == column).ok_or(Unsupported)?);
             lateral = true;
@@ -1792,7 +1800,7 @@ fn join_tree<C: PlanCatalog>(
                 input: Box::new(root), expressions: reduce::null_extend(width, rhs),
             };
         }
-        if matches!(bounded, Some(JoinStrategy::Loop { reverse: true, .. })) {
+        if matches!(&bounded, Some(JoinStrategy::Loop { driver: Side::Right, .. })) {
             root = bounded_join::drive_right(root, slots[0].len(), slots[1].len());
         }
         if reverse_first && slots.len() == 2 {

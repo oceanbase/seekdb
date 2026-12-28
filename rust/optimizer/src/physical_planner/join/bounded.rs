@@ -16,13 +16,31 @@
 use super::super::search::{Alternatives, Step};
 use crate::path::{Cost, Estimate};
 use crate::physical_planner::cost;
-use crate::{access, LogicalOperator, Statistics};
-use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
+use crate::{LogicalOperator, Statistics, access};
+use query::{ColumnRef, Expr, JoinKind, Predicate};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Rescan {
+    Scan,
+    Materialize,
+}
+
 pub enum JoinStrategy {
-    Hash { build_left: bool },
-    Loop { reverse: bool, buffer: bool },
+    Hash { build: Side, keys: Vec<(u64, u64)> },
+    Loop { driver: Side, inner: Rescan },
+}
+
+fn hash(build_left: bool, left: Vec<u64>, right: Vec<u64>) -> JoinStrategy {
+    JoinStrategy::Hash {
+        build: if build_left { Side::Left } else { Side::Right },
+        keys: left.into_iter().zip(right).collect(),
+    }
 }
 
 fn group_count<C: Statistics>(
@@ -121,13 +139,13 @@ fn choose<C: Statistics>(
             && group_count(input, catalog)?.is_some_and(|n| n <= 1.)
         {
             return Ok(Some(Alternatives::rule(Step::Join(JoinStrategy::Loop {
-                reverse: true,
-                buffer: false,
+                driver: Side::Right,
+                inner: Rescan::Scan,
             }))));
         }
         return Ok(None);
     }
-    let Some((_, b)) = crate::logical_plan::logical_scan(right) else {
+    let Some((inner, b)) = crate::logical_plan::logical_scan(right) else {
         return Ok(None);
     };
     let Some(r) = catalog
@@ -139,7 +157,7 @@ fn choose<C: Statistics>(
     let mut lhs = Vec::new();
     let mut rhs = Vec::new();
     for test in on {
-        if let Some((v, id)) = access::join_equality(test, RelationIndex(1)) {
+        if let Some((v, id)) = access::join_equality(test, inner) {
             if v.column_type.sql_type.builtin() != Some(sql_types::Oid::INT4) {
                 return Ok(None);
             }
@@ -159,24 +177,24 @@ fn choose<C: Statistics>(
                 .all(|p| p.is_immutable() && super::placement::prefix_filter(p, 1))
         {
             return Ok(Some(Alternatives::rule(Step::Join(JoinStrategy::Loop {
-                reverse: false,
-                buffer: false,
+                driver: Side::Left,
+                inner: Rescan::Scan,
             }))));
         }
         return Ok(None);
     }
     if kind == JoinKind::Inner && (l <= 1. || r <= 1.) {
         return Ok(Some(Alternatives::rule(Step::Join(JoinStrategy::Loop {
-            reverse: r < l,
-            buffer: false,
+            driver: if r < l { Side::Right } else { Side::Left },
+            inner: Rescan::Scan,
         }))));
     }
     if lhs.is_empty() {
         return Ok(
             (kind == JoinKind::Inner && l > 1. && l >= r).then_some(Alternatives::rule(
                 Step::Join(JoinStrategy::Loop {
-                    reverse: false,
-                    buffer: true,
+                    driver: Side::Left,
+                    inner: Rescan::Materialize,
                 }),
             )),
         );
@@ -230,8 +248,8 @@ fn choose<C: Statistics>(
                 return Ok(Some(Alternatives::Pair {
                     first: (
                         Step::Join(JoinStrategy::Loop {
-                            reverse: false,
-                            buffer: true,
+                            driver: Side::Left,
+                            inner: Rescan::Materialize,
                         }),
                         Cost::Estimated {
                             startup: 0.,
@@ -242,7 +260,7 @@ fn choose<C: Statistics>(
                         },
                     ),
                     second: (
-                        Step::Join(JoinStrategy::Hash { build_left }),
+                        Step::Join(hash(build_left, lhs, rhs)),
                         Cost::Estimated {
                             startup: 0.,
                             total: Estimate {
@@ -256,9 +274,9 @@ fn choose<C: Statistics>(
             }
         }
     }
-    Ok(Some(Alternatives::rule(Step::Join(JoinStrategy::Hash {
-        build_left,
-    }))))
+    Ok(Some(Alternatives::rule(Step::Join(hash(
+        build_left, lhs, rhs,
+    )))))
 }
 
 /// Only a complete query block supplies all its restrictions. Prefixes

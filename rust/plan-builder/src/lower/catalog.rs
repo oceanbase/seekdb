@@ -99,7 +99,8 @@ pub type TargetObserver = std::rc::Rc<
 
 /// Metadata lookups borrow the statement snapshot. Taking or discarding
 /// a table consumes its previously authorized binding exactly once.
-pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError>> {
+pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<super::InvalidPlan>> {
+    fn has_binding(&self,source:&optimizer::ScanBinding<'_>)->bool;
     fn discard(&mut self, source: &optimizer::ScanBinding<'_>) -> Result<(), Self::Error>;
     fn catalog_index(
         &self,

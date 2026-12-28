@@ -25,7 +25,7 @@ pub use expression_builder::{build_row_expression, PlanBuildError};
 pub use lower::{
     full_hash_clause, integer_intervals, membership,
     partition_exists, CatalogKey, ColumnOrigin, ColumnOrigins,
-    JoinMethods, JoinPartition, OrderedIndex, ParallelScan, PartitionParallelism,
+    InvalidPlan, JoinMethods, JoinPartition, OrderedIndex, ParallelScan, PartitionParallelism,
     PlanCatalog, ScanTable, TargetObserver, TargetOrigin,
 };
 pub use projection::{build_row_projection, RowProjection};
