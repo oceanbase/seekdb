@@ -443,6 +443,7 @@ impl<
                     | ScanAccess::Secondary {
                         key:
                             IndexSearch::Point(_)
+                            | IndexSearch::ParameterPrefix { .. }
                             | IndexSearch::SignedRange { .. }
                             | IndexSearch::Tuple(_),
                         ..

@@ -549,6 +549,11 @@ pub trait PlanCatalog {
     fn index_scans_enabled(&self) -> bool {
         true
     }
+    /// Non-partial tuple index with a direct leading key, and whether
+    /// heap locators may be collected into a bitmap.
+    fn parameter_prefix(&self, _: &Self::Table, _: u64) -> Result<Option<(Self::Index, bool)>, Self::Error> {
+        Ok(None)
+    }
     type Table;
     type Index;
     type Error: From<Unsupported> + From<PlanBuildError>;

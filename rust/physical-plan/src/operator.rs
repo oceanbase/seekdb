@@ -126,6 +126,8 @@ impl IndexEndpoint {
 
 pub enum IndexSearch {
     Endpoint(IndexEndpoint),
+    /// A statement parameter supplies the leading equality key at scan open.
+    ParameterPrefix { parameter: usize, bitmap: bool, cost: f64 },
     /// A strict signed range bound from the current outer row.
     OuterRange { slot: InputSlot, comparison: sql_types::postgres::Comparison },
     /// Fetch the matching heap rows from a signed parameterized scan.

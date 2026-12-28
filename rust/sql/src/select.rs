@@ -190,6 +190,7 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Vec<(Self::Table, Option<Self::Index>)>> { Ok(Vec::new()) }
     fn parameter_index(&self, _table: &Self::Table, _key: &query::Expr)
         -> error::Result<Option<(Self::Index, usize)>> { Ok(None) }
+    fn parameter_prefix(&self, _: &Self::Table, _: u64) -> error::Result<Option<(Self::Index, bool)>> { Ok(None) }
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
         -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> { Ok(None) }
     fn parallel_aggregate_index(&self, _table: &Self::Table, _slot: usize, _scan: &mut optimizer::physical_planner::ParallelScan)
@@ -1505,6 +1506,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
 
     fn index_scans_enabled(&self) -> bool {
         self.index_scan
+    }
+
+    fn parameter_prefix(&self, table: &Self::Table, column: u64) -> error::Result<Option<(Self::Index, bool)>> {
+        self.catalog.parameter_prefix(table, column)
     }
 
     fn can_prefilter_scan(&self, table: &Self::Table) -> error::Result<bool> {

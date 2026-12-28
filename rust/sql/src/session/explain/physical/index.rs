@@ -321,6 +321,23 @@ impl Index {
         // These are access bounds supplied by the outer row. Keep separate
         // executor predicates as rechecks, including differently typed casts.
         index.condition = match key {
+            IndexSearch::ParameterPrefix { parameter, bitmap, .. } => {
+                let slot = relation.index_slot(table, column)?;
+                let (position, value) = tests.iter().enumerate().find_map(|(position, test)| {
+                    let (Eq, left, right) = expressions::comparison(test)? else { return None };
+                    let (field, value) = if matches!(left.kind(), Expr::Input(_)) {
+                        (left, right)
+                    } else {
+                        (right, left)
+                    };
+                    (matches!(field.kind(), Expr::Input(input) if input.0 == slot)
+                        && matches!(value.kind(), Expr::Parameter { slot } if slot == parameter))
+                        .then_some((position, value))
+                })?;
+                index.condition_slot = Some(position);
+                index.bitmap = *bitmap;
+                Some(format!("({} = {})", key_name(0)?, expressions::term(access, value, labels, outer, 0)?))
+            }
             IndexSearch::Outer {
                 slot,
                 position,

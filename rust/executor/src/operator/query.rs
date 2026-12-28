@@ -53,6 +53,25 @@ impl<'a> Inputs<'a> {
         Ok(Some(Self { worker, ..self }))
     }
 
+    fn parameter_prefix(self, parameter: usize, bitmap: bool) -> Result<Option<IndexSearch>, Error> {
+        use physical_plan::{HeapFetch, TupleSearch};
+        let value = self.parameters.get(parameter).ok_or(Error::MissingInput)?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        // A point lookup on a tuple index encodes the first component and
+        // streams the entire prefix, including duplicate and NULL suffixes.
+        if !bitmap {
+            return Ok(Some(IndexSearch::Point(value.clone())));
+        }
+        Ok(Some(IndexSearch::Tuple(TupleSearch {
+            heap: Some(HeapFetch::BitmapPoints),
+            comparison: sql_types::postgres::Comparison::Eq,
+            bound: vec![value.clone()],
+            bitmap,
+        })))
+    }
+
     fn primary_bounds<'key>(self, path: &PrimaryScan, values: &'key mut Vec<ScalarValue>) -> Result<Option<ScanBounds<'key>>, Error> {
         match path {
             PrimaryScan::Point(args) => crate::operator::access::point(args, self.parameters, values),
@@ -1529,6 +1548,7 @@ fn scan<R: StatementReader>(
         ScanAccess::Secondary { index, key } => {
             // tuple_rows measures the bitmap inputs separately from heap visits.
             let bitmap = matches!(key, IndexSearch::OuterBitmap(_) | IndexSearch::OuterBitmapKeys(_)
+                | IndexSearch::ParameterPrefix { bitmap: true, .. }
                 | IndexSearch::Tuple(physical_plan::TupleSearch { bitmap: true, .. }));
             let mut io = R::index_io(control.io_owner(owner).filter(|_| !bitmap));
             let storage = io.read(prepare)?;
@@ -1551,7 +1571,16 @@ fn scan<R: StatementReader>(
                 return send_rows(Scan(move || Ok(first.take().map(|n| vec![ScalarValue::bigint(n)]))), run);
             }
             let bound;
-            let key = if let IndexSearch::OuterTuple { slots, covered } = key {
+            let key = if let IndexSearch::ParameterPrefix { parameter, bitmap, .. } = key {
+                let Some(search) = inputs.parameter_prefix(*parameter, *bitmap)? else {
+                    if let Some(metrics) = control.metrics.filter(|_| *bitmap) {
+                        metrics.record_probes(owner, crate::operator::ProbeStats::default());
+                    }
+                    return run(&mut |_| Ok(None));
+                };
+                bound = search;
+                &bound
+            } else if let IndexSearch::OuterTuple { slots, covered } = key {
                 let row = outer.ok_or(Error::MissingInput)?;
                 let mut values = Vec::with_capacity(slots.len());
                 for slot in slots {

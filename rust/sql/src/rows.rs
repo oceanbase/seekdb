@@ -1300,6 +1300,26 @@ impl ReadCatalog for &Access<'_> {
         tuple::ordered_leaves(self, table, key)
     }
 
+    fn parameter_prefix(&self, table: &BindingId, column: u64) -> error::Result<Option<(Oid, bool)>> {
+        if table.is_virtual() || self.binding(table)?.selected.as_ref().is_some_and(Vec::is_empty) {
+            return Ok(None);
+        }
+        let relation = self.resolve(table)?;
+        if relation.has_descendants() || relation.is_partitioned() || relation.has_row_security() {
+            return Ok(None);
+        }
+        for index in relation.indexes().iter().filter(|i| !i.partial && i.column == column) {
+            let target = relation.index_target(index.oid)?;
+            if target.parts.len() > 1 && tuple::default_prefix(target, relation.codec(), column)
+                && target.tablet != relation.leaf()?.base.tablet
+            {
+                let bitmap = self.settings.is_none_or(|(_, s)| s.boolean(variables::Key::EnableBitmapscan));
+                return Ok(Some((index.oid, bitmap)));
+            }
+        }
+        Ok(None)
+    }
+
     fn parameter_index(&self, table: &BindingId, key: &query::Expr) -> error::Result<Option<(Oid, usize)>> {
         if table.is_virtual() { return Ok(None); }
         let mut relation = self.resolve(table)?;

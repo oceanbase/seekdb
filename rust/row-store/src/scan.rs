@@ -388,14 +388,19 @@ impl LocatorBitmap {
         self.0.values().map(|bits| u64::from(bits.count_ones())).sum::<u64>() + self.1.len() as u64
     }
 
-    pub fn insert_entry(&mut self, codec: &RowCodec, (key, payload): storage_row::ScannedRow) -> Result<(), Error> {
+    /// Return newly retained locator bytes. Adjacent signed rows share
+    /// one 64-bit block and repeated probes need no additional space.
+    pub fn insert_entry(&mut self, codec: &RowCodec, (key, payload): storage_row::ScannedRow) -> Result<usize, Error> {
         let locator = codec.index_locator(&key, &payload)?;
         if codec.compact_primary() {
+            let before = self.0.len();
             self.insert(locator)?;
+            Ok((self.0.len() - before) * size_of::<(i64, u64)>())
+        } else if self.1.insert(crate::RowKey::from_slice(locator)) {
+            Ok(size_of::<crate::RowKey>() + locator.len())
         } else {
-            self.1.insert(crate::RowKey::from_slice(locator));
+            Ok(0)
         }
-        Ok(())
     }
 
     pub fn keys(mut self) -> impl Iterator<Item = crate::RowKey> {

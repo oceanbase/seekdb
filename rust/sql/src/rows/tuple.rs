@@ -71,7 +71,9 @@ pub(super) enum IndexUse {
 pub(super) fn ordered_index(
     access: &Access<'_>, table: &BindingId, keys: &[u64], required: &[u64], usage: IndexUse,
 ) -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Oid>>> {
-    if table.is_virtual() { return Ok(None); }
+    if table.is_virtual() || access.binding(table)?.selected.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(None);
+    }
     let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));
     let prefer_index = !enabled(variables::Key::EnableSeqscan);
     let mut relation = access.resolve(table)?;

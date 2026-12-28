@@ -4025,6 +4025,13 @@ fn scan<C: PlanCatalog>(
         if let Some((storage, key)) = catalog.tuple_index(&input.handle, &spec.filter, &[], false)? {
             return Ok(AccessStrategy::Index { storage, value: physical_plan::IndexSearch::Tuple(key) });
         }
+        if !parallel && spec.lock.is_none() && source.sampling.is_none() && source.snapshot.is_none() {
+            if let Some((storage, value)) = super::scan::prepared::parameter_prefix(
+                catalog, &input.handle, source, input.origin.primary_key, &spec.filter,
+            )? {
+                return Ok(AccessStrategy::Index { storage, value });
+            }
+        }
     }
     let allowed = |name: &[u8]| {
         hint.is_none_or(|h| {

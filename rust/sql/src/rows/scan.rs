@@ -517,6 +517,27 @@ fn resume_leaf(
     })))
 }
 
+// Hold the snapshot across pulls. Advancing a candidate
+// opens one heap point and lets the caller check cancellation before the next.
+fn resume_locators(
+    table: Relation, index: usize, extended: Option<RowLayout>, heap: Resumable,
+    mut next: impl FnMut(&row_store::RowCodec) -> Option<Result<row_store::RowKey, row_store::Error>> + Send + 'static,
+) -> executor::ScanRows<error::Error> {
+    let candidates = std::iter::from_fn(move || {
+        let leaf = &table.leaves()[index];
+        next(leaf.codec()).map(|key| {
+            let key = key?;
+            let read = heap.open()?;
+            let mut cursor = scan(&table, leaf, &read, ScanBounds::Encoded(key.as_ref()))?;
+            let Some((data, writer)) = cursor.advance_with_writer()? else { return Ok(None) };
+            let row = ScanRow { data, origin: extended.as_ref().map(|l| (l, leaf.oid(), writer)) };
+            let layout = extended.as_ref().unwrap_or_else(|| table.codec().layout());
+            Ok(Some(row.into_row_values(layout).map_err(physical_expr::Error::from)?))
+        })
+    });
+    executor::ScanRows::Candidates(Box::new(candidates))
+}
+
 impl executor::ResumableReader for Access<'_> {
     fn resume_index(
         &self, memory: &executor::MemoryBudget, base: &BaseRead, probe: &Probe,
@@ -548,6 +569,26 @@ impl executor::ResumableReader for Access<'_> {
         let heap = Resumable::new(memory, self, read, leaf.leaf()?.base.tablet);
         let mut keys = match (probe, key) {
             (Probe::Secondary(read, IndexEncoding::Tuple, id, _), IndexSearch::Tuple(bounds))
+                if bounds.bitmap && matches!(bounds.heap, Some(HeapFetch::BitmapPoints)) => {
+                let mut bitmap = row_store::LocatorBitmap::default();
+                let mut charge = memory.reserve();
+                let codec = leaf.codec();
+                let target = leaf.index_target(*id)?;
+                for value in &bounds.bound {
+                    check()?;
+                    let prefix = Some(std::slice::from_ref(value));
+                    for entry in row_store::tuple_range(read, target, prefix, prefix)? {
+                        check()?;
+                        charge.grow(bitmap.insert_entry(codec, entry?)?)?;
+                    }
+                }
+                let mut keys = bitmap.keys();
+                return Ok(resume_locators(table.clone(), *index, extended.clone(), heap, move |_| {
+                    let _keep = &charge;
+                    keys.next().map(Ok)
+                }));
+            }
+            (Probe::Secondary(read, IndexEncoding::Tuple, id, _), IndexSearch::Tuple(bounds))
                 if matches!(bounds.heap, Some(HeapFetch::Condition(_) | HeapFetch::BoundedRange)) && !bounds.bitmap
                     && leaf.index_target(*id)?.predicate.is_some() => {
                 let target = leaf.index_target(*id)?;
@@ -574,20 +615,8 @@ impl executor::ResumableReader for Access<'_> {
                 locator_cursor(&index, *encoding, format.clone(), key)?
             }
         };
-        let (table, index, extended) = (table.clone(), *index, extended.clone());
-        let candidates = std::iter::from_fn(move || {
-            let leaf = &table.leaves()[index];
-            keys.next_locator(leaf.codec()).map(|key| {
-                let key = key?;
-                let read = heap.open()?;
-                let mut cursor = scan(&table, leaf, &read, ScanBounds::Encoded(key.as_ref()))?;
-                let Some((data, writer)) = cursor.advance_with_writer()? else { return Ok(None) };
-                let row = ScanRow { data, origin: extended.as_ref().map(|l| (l, leaf.oid(), writer)) };
-                let layout = extended.as_ref().unwrap_or_else(|| table.codec().layout());
-                Ok(Some(row.into_row_values(layout).map_err(physical_expr::Error::from)?))
-            })
-        });
-        Ok(ScanRows::Candidates(Box::new(candidates)))
+        Ok(resume_locators(table.clone(), *index, extended.clone(), heap,
+            move |codec| keys.next_locator(codec)))
     }
 
     fn resume_scan(
@@ -1199,6 +1228,11 @@ impl<'tx> IndexReader for Access<'tx> {
                 Ok(())
             }
             let mut bitmap = row_store::LocatorBitmap::default();
+            // A parameter prefix owns a single bitmap through the heap
+            // scan. A BitmapAnd has separate live inputs and discards
+            // locators between probes. Keep its accounting independent.
+            let mut charge = (searches.len() == 1 && matches!(key.heap, Some(HeapFetch::BitmapPoints)))
+                .then(|| self.memory.reserve());
             for (ordinal, &(probe, key)) in searches.iter().enumerate() {
                 let stats = inputs.as_deref_mut().and_then(|s| s.get_mut(ordinal));
                 let mut entries = 0;
@@ -1217,7 +1251,10 @@ impl<'tx> IndexReader for Access<'tx> {
                         let range = row_store::tuple_range(index, leaf.index_target(*id)?, prefix, prefix)?;
                         collect(range, |entry| {
                             check()?;
-                            bitmap.insert_entry(leaf.codec(), entry?)?;
+                            let bytes = bitmap.insert_entry(leaf.codec(), entry?)?;
+                            if let Some(charge) = &mut charge {
+                                charge.grow(bytes)?;
+                            }
                             Ok(())
                         }, stats.as_ref().map(|_| &mut entries))?;
                         continue;
@@ -1252,6 +1289,7 @@ impl<'tx> IndexReader for Access<'tx> {
                 *rows = Some(bitmap.cardinality());
             }
             return Ok(heap_rows(bitmap_io, bitmap.keys().map(move |id| {
+                let _keep = &charge;
                 let mut point = scan(table, leaf, read, ScanBounds::Encoded(&id))?;
                 let (row, writer) = point.advance_with_writer()?.ok_or_else(sql_error::invalid_row)?;
                 finish(row.into_values(), writer)
