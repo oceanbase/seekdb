@@ -172,7 +172,7 @@ fn split_preserves_inflight_chains_and_drain_covers_every_range() {
         tablet.try_reserve_one(&key).err().unwrap()
     };
     let update = index.wait_for_admission(1).unwrap();
-    update(&mut tablet);
+    tablet.apply_admission_update(update);
 
     // A reader in the low range need not delay a high-key insert. A batch
     // must release earlier locks if another range is unavailable.
@@ -236,7 +236,7 @@ fn split_respects_paged_exports_and_preserves_order_after_batch_edits() {
     let request = index.wait_for_admission(2).unwrap();
     let mut cursor = tablet.pin().unwrap();
     let mut seen = cursor.page(37).unwrap();
-    request(&mut tablet);
+    tablet.apply_admission_update(request);
     assert!(index.wait_for_admission(2).is_none());
     while let Some(page) = cursor.page(37) {
         seen.extend(page);
@@ -248,7 +248,7 @@ fn split_respects_paged_exports_and_preserves_order_after_batch_edits() {
     }
     drop(cursor);
     let update = index.wait_for_admission(3).unwrap();
-    update(&mut tablet);
+    tablet.apply_admission_update(update);
     assert!(index.wait_for_admission(4).is_none());
     let low = tablet.read_key(&[0, 0]);
     assert!(tablet.try_reserve_one(&[7, 255]).is_ok());
@@ -289,7 +289,7 @@ fn split_request_after_rotation_cannot_move_frozen_keys_into_a_new_generation() 
     drop(tablet.freeze(Some(10)).unwrap());
     tablet.write_active().reserve(b"next", true);
 
-    request(&mut tablet);
+    tablet.apply_admission_update(request);
     assert_eq!(tablet.read_active().slot_count(), 1);
     drop(tablet.detach_decided(10));
     assert_eq!(tablet.read().lookup(&2047_u16.to_be_bytes()).count(), 0);
@@ -308,7 +308,7 @@ fn split_scan_includes_both_boundaries_and_leaves_unrelated_ranges_writable() {
     }
     let index = tablet.sources().next().unwrap().clone();
     let update = index.wait_for_admission(1).unwrap();
-    update(&mut tablet);
+    tablet.apply_admission_update(update);
     let bounds = (Included(&[2, 0][..]), Included(&[4, 0][..]));
     let read = tablet.read_active_range(bounds);
     assert!(read.range(bounds).map(|(_, n)| *n).eq(512..=1024));
@@ -333,7 +333,7 @@ fn late_contention_separates_key_ranges_without_losing_existing_rows() {
             tablet.try_reserve_one(&high).err().unwrap()
         };
         let update = index.wait_for_admission(1).unwrap();
-        update(&mut tablet);
+        tablet.apply_admission_update(update);
         assert!(index.wait_for_admission(2).is_none());
         // The existing index retains the prefix. A late split must not
         // relocate the entire generation under exclusive transaction state.
@@ -371,7 +371,7 @@ fn batch_prefixes_follow_each_generations_boundaries_and_allow_unrelated_writes(
         }
         let index = tablet.sources().last().unwrap().clone();
         let update = index.wait_for_admission(1).unwrap();
-        update(&mut tablet);
+        tablet.apply_admission_update(update);
         if offset == 0 {
             drop(tablet.freeze(Some(1)).unwrap());
         }
@@ -466,7 +466,7 @@ fn suspended_reclamation_protects_the_layout_until_the_last_batch() {
     let index = tablet.sources().next().unwrap().clone();
     let request = index.wait_for_admission(1).unwrap();
     let mut cursor = tablet.reclaim_cursor().unwrap();
-    request(&mut tablet);
+    tablet.apply_admission_update(request);
     assert!(index.wait_for_admission(2).is_none());
     let mut seen = vec![false; 4096];
     while !cursor.is_done() {
@@ -485,7 +485,7 @@ fn suspended_reclamation_protects_the_layout_until_the_last_batch() {
     assert!(index.wait_for_admission(3).is_none());
     drop(cancelled);
     let update = index.wait_for_admission(4).unwrap();
-    update(&mut tablet);
+    tablet.apply_admission_update(update);
     let low = tablet.read_key(&[0, 1]);
     assert!(tablet.try_reserve_one(&[15, 254]).is_ok());
     drop(low);

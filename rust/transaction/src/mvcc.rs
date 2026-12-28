@@ -874,9 +874,9 @@ impl Rows {
         Ok(None)
     }
 
-    pub(crate) fn update_tablet(&mut self, tablet: TabletId, update: impl FnOnce(&mut Tablet<VersionChain>)) {
+    pub(crate) fn update_tablet(&mut self, tablet: TabletId, update: memtable::AdmissionUpdate<'_, VersionChain>) {
         if let Some(table) = self.tablets.get_mut(&tablet) {
-            update(table);
+            table.apply_admission_update(update);
         }
     }
 

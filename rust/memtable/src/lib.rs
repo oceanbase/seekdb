@@ -73,12 +73,12 @@ pub type Admission<C, T> = Result<T, Arc<MemTable<C>>>;
 /// Only one contender requests exclusive transaction state. A drain,
 /// export or reclaim pass can still prevent the split before installation.
 /// Dropping an uninstalled request lets a later contention event retry.
-struct SplitRequest<'a, C> {
+pub struct AdmissionUpdate<'a, C> {
     index: &'a Arc<MemTable<C>>,
     installed: bool,
 }
 
-impl<C> Drop for SplitRequest<'_, C> {
+impl<C> Drop for AdmissionUpdate<'_, C> {
     fn drop(&mut self) {
         if !self.installed {
             self.index.split_requested.store(false, Ordering::Relaxed);
@@ -190,13 +190,7 @@ impl<C> MemTable<C> {
     ///
     /// If maintenance is needed, apply the returned operation to the current
     /// tablet under exclusive state. Dropping it allows another writer to retry.
-    pub fn wait_for_admission(
-        self: &Arc<Self>,
-        writer: u64,
-    ) -> Option<impl FnOnce(&mut Tablet<C>) + '_>
-    where
-        C: Default,
-    {
+    pub fn wait_for_admission(self: &Arc<Self>, writer: u64) -> Option<AdmissionUpdate<'_, C>> {
         if !self.draining() {
             let queue = &self.retries[writer as usize % self.retries.len()];
             let _turn = queue.lock().unwrap();
@@ -210,11 +204,10 @@ impl<C> MemTable<C> {
                 {
                     return None;
                 }
-                let request = SplitRequest {
+                return Some(AdmissionUpdate {
                     index: self,
                     installed: false,
-                };
-                return Some(move |tablet: &mut Tablet<C>| tablet.split_active(request));
+                });
             }
         }
         drop(
@@ -533,7 +526,7 @@ impl<C: Default> Tablet<C> {
     /// An admission waiter can outlive its generation. Revalidate under
     /// the owner's exclusive latch. Cursors retain the original slot layout,
     /// whereas admitted writers retain chains and the generation pin only.
-    fn split_active(&mut self, mut request: SplitRequest<'_, C>) {
+    pub fn apply_admission_update(&mut self, mut request: AdmissionUpdate<'_, C>) {
         let index = request.index;
         if !Arc::ptr_eq(&self.active.first, index)
             || !self.active.extra.is_empty()
