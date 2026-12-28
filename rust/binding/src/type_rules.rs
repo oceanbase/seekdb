@@ -113,11 +113,17 @@ pub fn assignment_expression(
     value: Expr,
     target: SqlType,
 ) -> error::Result<Expr> {
+    // An already typed input is assignable to its own declared type.
+    // Converting through the storage type would require a reverse cast.
+    if value.try_return_type() == Some(&target) && target.is_domain()
+        && catalog.is_base_definition(target.oid())? {
+        return Ok(value);
+    }
     let target = target.base_type().clone();
     crate::overload::coerce(
         catalog,
         value,
-        if matches!(target.builtin(), Some(Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::INTERVAL)) {
+        if target.oid().accepts_time_precision() || target.oid() == Oid::INTERVAL {
             target
         } else {
             // Storage checks text length. A varchar(n) cast would silently truncate it.

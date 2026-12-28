@@ -60,6 +60,8 @@ oid	typname	typlen
 1083	time	8
 1114	timestamp	8
 1115	_timestamp	-1
+1182	_date	-1
+1183	_time	-1
 1184	timestamptz	8
 1185	_timestamptz	-1
 1186	interval	16

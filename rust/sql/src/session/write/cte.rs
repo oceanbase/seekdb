@@ -70,12 +70,13 @@ impl Session {
         &self, access: &Access<'_>, writer: &mut Writer<'_>, control: ExecContext<'_>,
         pending: &mut DeferredChecks, mut query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]), options: PgExplainOptions,
+        expected: &[catalog::RelationVersion],
     ) -> error::Result<QueryRows> {
         if query.node.requires_cte_materialization() && super::commands::has_commands(query) {
             query.settings.explain_write = Some(options);
             let mut after = AfterQueue::default();
             let (super::commands::Output::Read(_), Some(mut group)) = self.command_group(
-                access, writer, control, pending, &mut after, query, params, None,
+                access, writer, control, pending, &mut after, query, params, expected, None,
             )? else {
                 return Err(sql_error::invalid_row());
             };
@@ -83,6 +84,9 @@ impl Session {
             after.finish(access, writer, pending)?;
             explain::Summary::executed(&mut group.summary, execution);
             return group.plan.rows(options.json, group.reads, group.summary.as_ref());
+        }
+        if query.node.requires_cte_materialization() {
+            super::commands::check_streamed(access, writer, query, expected)?;
         }
         let mut run = explain::Analysis::new(self, control, pending, params.1, options);
         let mut after = (query.node.requires_cte_materialization()
@@ -144,14 +148,16 @@ impl Session {
         pending: &mut DeferredChecks,
         query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]),
+        expected: &[catalog::RelationVersion],
     ) -> error::Result<QueryRows> {
         let mut after = AfterQueue::default();
         if super::commands::has_commands(query) {
-            let (result, _) = self.command_group(access, writer, control, pending, &mut after, query, params, None)?;
+            let (result, _) = self.command_group(access, writer, control, pending, &mut after, query, params, expected, None)?;
             let super::commands::Output::Read(rows) = result else { return Err(sql_error::invalid_row()) };
             after.finish(access, writer, pending)?;
             return Ok(rows);
         }
+        super::commands::check_streamed(access, writer, query, expected)?;
         let common = self.execute_definitions(access, writer, control, pending, &mut after, query, params)?;
         let body = query.node.without_with_clause();
         let result = self.collect_common_rows(&access.with_common(&common), control, pending,
@@ -182,7 +188,7 @@ impl Session {
                 settings: part.settings,
             };
             let result =
-                self.execute_mutation(scope, &mut writer.nested(), control, pending, after, write, params)?;
+                self.execute_mutation(scope, &mut writer.nested(), control, pending, after, write, params, &[])?;
             if result.settings.is_some() {
                 return Err(sql_error::unsupported());
             }
@@ -195,6 +201,7 @@ impl Session {
         query: QuerySource<'_>,
         hints: Parameters<'_>,
         count: usize,
+        targets: &mut Vec<catalog::RelationVersion>,
         records: &mut crate::session::record::RecordCasts,
     ) -> error::Result<(Vec<Option<sql_types::SqlType>>, Vec<crate::SelectColumn>)> {
         let mut types = vec![None; count];
@@ -213,6 +220,7 @@ impl Session {
                     settings: part.settings,
                 };
                 let plan = super::WritePlan::compile(scope, write, hints)?;
+                targets.push(plan.target_version());
                 (plan.parameter_types(count), plan.columns().to_vec())
             };
             for (i, (slot, input)) in types.iter_mut().zip(inputs).enumerate() {

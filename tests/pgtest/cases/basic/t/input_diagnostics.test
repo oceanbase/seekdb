@@ -1,0 +1,52 @@
+--disable_query_log
+SELECT oid::int, proname, prorettype::regtype::text AS ret, proargtypes::text AS args, provolatile, proisstrict FROM pg_proc WHERE oid IN (6210, 6211) ORDER BY oid;
+SELECT pg_input_is_valid('true', 'bool') AS b_ok, pg_input_is_valid('asdf', 'bool') AS b_bad, pg_input_is_valid('abcd  ', 'char(4)') AS c4_pad_ok, pg_input_is_valid('abcde', 'char(4)') AS c4_long_bad, pg_input_is_valid('abcd  ', 'varchar(4)') AS vc4_pad_ok, pg_input_is_valid('abcde', 'varchar(4)') AS vc4_long_bad;
+SELECT * FROM pg_input_error_info('true', 'bool');
+SELECT * FROM pg_input_error_info('junk', 'bool');
+SELECT * FROM pg_input_error_info('abcde', 'char(4)');
+SELECT * FROM pg_input_error_info('abcde', 'varchar(4)');
+SELECT pg_input_is_valid('0b_10_0101', 'int2') AS i2_bin_ok, pg_input_is_valid('0x7FFF', 'int2') AS i2_hex_ok, pg_input_is_valid('-0o100000', 'int2') AS i2_oct_min_ok, pg_input_is_valid('_100', 'int2') AS i2_lead_us_bad, pg_input_is_valid(' 1 3  5 ', 'int2vector') AS i2v_ok;
+SELECT * FROM pg_input_error_info('50000', 'int2');
+SELECT * FROM pg_input_error_info('_100', 'int2');
+SELECT * FROM pg_input_error_info('1 asdf', 'int2vector');
+SELECT * FROM pg_input_error_info('50000', 'int2vector');
+SELECT * FROM pg_input_error_info('1e400', 'float4');
+SELECT * FROM pg_input_error_info('1e4000', 'float8');
+SELECT * FROM pg_input_error_info('1234.567', 'numeric(7,4)');
+SELECT * FROM pg_input_error_info('25:00:00', 'time');
+SELECT * FROM pg_input_error_info('15:36:39 America/New_York', 'time');
+SELECT * FROM pg_input_error_info('\xDeAdBeE', 'bytea');
+SELECT * FROM pg_input_error_info('\xDeAdBeEx', 'bytea');
+SELECT * FROM pg_input_error_info('foo\99bar', 'bytea');
+CREATE TYPE diag_stage AS ENUM ('draft', 'ready');
+CREATE DOMAIN pos_small AS int2 CHECK (VALUE > 0);
+SELECT pg_input_is_valid('ready', 'diag_stage') AS enum_ok, pg_input_is_valid('bogus', 'diag_stage') AS enum_bad, pg_input_is_valid('12', 'pos_small') AS dom_ok, pg_input_is_valid('-5', 'pos_small') AS dom_bad;
+SELECT sql_error_code, message FROM pg_input_error_info('bogus', 'diag_stage');
+SELECT sql_error_code FROM pg_input_error_info('-5', 'pos_small');
+--error 22003
+SELECT '9223372036854775807'::float8::int8;
+SELECT '-9223372036854775808.5'::float8::int8 AS f8_i8_min;
+--error 42601
+SELECT pg_input_is_valid('1', '');
+--error 42601
+SELECT pg_input_is_valid('1', 'int4) + (1');
+--error 42704
+SELECT pg_input_is_valid('1', 'no_such_type_xyz');
+--error 22023
+SELECT pg_input_is_valid('1', 'numeric(5, 9999)');
+CREATE TABLE diag_audit (id int PRIMARY KEY, code char(4) NOT NULL, raw_val text NOT NULL, target_ty text NOT NULL);
+CREATE INDEX idx_diag_audit_code ON diag_audit(code);
+INSERT INTO diag_audit VALUES (1, 'i2  ', '0b_10_0101', 'int2'), (2, 'i2e ', '50000', 'int2'), (3, 'vc4 ', 'abcde', 'varchar(4)'), (4, 'vcok', 'abcd  ', 'varchar(4)');
+SELECT a.id, trim(a.code) AS code, pg_input_is_valid(a.raw_val, a.target_ty) AS valid, e.sql_error_code, e.message FROM diag_audit a, LATERAL pg_input_error_info(a.raw_val, a.target_ty) e ORDER BY a.id;
+ALTER TABLE diag_audit ALTER COLUMN code TYPE varchar(8);
+--kill
+--start
+SELECT a.id, a.code, pg_input_is_valid(a.raw_val, a.target_ty) AS valid, e.sql_error_code AS err_code FROM diag_audit a, LATERAL pg_input_error_info(a.raw_val, a.target_ty) e WHERE a.code >= 'i2' ORDER BY a.id;
+PREPARE p_diag AS SELECT pg_input_is_valid($1, $2) AS ok, e.sql_error_code AS code, e.message AS msg FROM pg_input_error_info($1, $2) e;
+EXECUTE p_diag('1234.567', 'numeric(7,4)');
+EXECUTE p_diag('abcd  ', 'char(4)');
+EXECUTE p_diag(NULL, 'int4');
+DEALLOCATE PREPARE p_diag;
+DROP TABLE diag_audit;
+DROP DOMAIN pos_small;
+DROP TYPE diag_stage;

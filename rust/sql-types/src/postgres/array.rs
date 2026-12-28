@@ -61,6 +61,8 @@ impl Oid {
             Self::INTERVAL_ARRAY => Self::INTERVAL,
             Self::TIMESTAMPTZ_ARRAY => Self::TIMESTAMPTZ,
             Self::TIMESTAMP_ARRAY => Self::TIMESTAMP,
+            Self::DATE_ARRAY => Self::DATE,
+            Self::TIME_ARRAY => Self::TIME,
             Self::INT2_ARRAY | Self::INT2_VECTOR => Self::INT2,
             Self::INT4_ARRAY => Self::INT4,
             Self::NUM_RANGE_ARRAY => Self::NUM_RANGE,

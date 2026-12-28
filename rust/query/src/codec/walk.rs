@@ -591,6 +591,8 @@ impl<C: Catalog> Context<'_, C> {
                             return Err(Error::InvalidDefinition);
                         }
                     }
+                    ComparisonOperator::BooleanTest if matches!(right, Expr::Boolean(_))
+                        && left.try_return_type().is_some_and(|ty| ty.base_type().oid() == TypeOid::BOOL) => {}
                     ComparisonOperator::Native(Comparison::NullSafeEq)
                         if self.row_expression || (matches!(right, Expr::Boolean(_))
                             && left.try_return_type().is_some_and(|ty| ty.base_type().oid() == TypeOid::BOOL)) => {}

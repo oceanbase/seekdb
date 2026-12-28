@@ -237,3 +237,31 @@ fn decode_escapes(input: &[u8], mut pos: usize, text: &mut Vec<u8>) -> Result<()
     }
     Ok(())
 }
+
+/// PostgreSQL scan.l takes the longest operator up to a comment. SQL
+/// operators can be immediately followed by a unary sign (as in 1+-2).
+pub(crate) fn operator(input: &[u8]) -> Option<&str> {
+    const SPECIAL: &[u8] = b"~!@#^&|?%`";
+    let mut end = 0;
+    let mut special = false;
+    while let Some(&ch) = input.get(end) {
+        if input[end..].starts_with(b"--") || input[end..].starts_with(b"/*") {
+            break;
+        }
+        if SPECIAL.contains(&ch) {
+            special = true;
+        } else if !b"+-*/<>=".contains(&ch) {
+            break;
+        }
+        end += 1;
+    }
+    if !special {
+        while end > 1 && matches!(input[end - 1], b'+' | b'-') {
+            end -= 1;
+        }
+    }
+    if end == 0 {
+        return None;
+    }
+    std::str::from_utf8(&input[..end]).ok()
+}

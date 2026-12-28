@@ -1,10 +1,10 @@
 hashint4	hashint4	hashint4	hashint4	hashint4	hashint4
 -272711505	-1905060026	385747274	-1524351049	-96758253	NULL
 Warnings:
-NOTICE	00000	return type ticket is only a shell
+NOTICE	42809	return type ticket is only a shell
 Warnings:
-NOTICE	00000	argument type ticket is only a shell
+NOTICE	42809	argument type ticket is only a shell
 Warnings:
-NOTICE	00000	argument type ticket is only a shell
+NOTICE	42809	argument type ticket is only a shell
 tickethash	hashint4	tickethash
 1509752520	1509752520	NULL

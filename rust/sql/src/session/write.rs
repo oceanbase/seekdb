@@ -639,6 +639,35 @@ impl WritePlan {
         })
     }
 
+    pub(super) fn target_version(&self) -> catalog::RelationVersion {
+        Self::version(&self.target.table)
+    }
+
+    fn version(target: &ModifyTarget<crate::rows::BindingId>) -> catalog::RelationVersion {
+        match target {
+            ModifyTarget::Table(id) => id.version,
+            ModifyTarget::View(view) => catalog::RelationVersion {
+                oid: view.metadata.id,
+                revision: view.metadata.version,
+            },
+        }
+    }
+
+    // Check the freshly bound target under its statement locks before
+    // firing triggers, evaluating the input or writing the first row.
+    fn check_targets(
+        expected: &[catalog::RelationVersion],
+        versions: impl IntoIterator<Item = catalog::RelationVersion>,
+    ) -> error::Result<()> {
+        if !expected.is_empty() && !versions.into_iter().eq(expected.iter().copied()) {
+            let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                "prepared statement write target has changed");
+            report.hint = Some("Prepare the statement again.".into());
+            return Err(report.into());
+        }
+        Ok(())
+    }
+
     pub(super) fn compile(
         access: &Access<'_>,
         write: crate::WriteSource<'_>,
@@ -1347,7 +1376,8 @@ impl Session {
     ) -> error::Result<(Reply, usize)> {
         let implicit = self.active.is_none();
         let (result, labels, notices) = self.with_statement(implicit, |session, access, writer, control, pending| {
-            let (result, notices) = session.execute_write(access, writer, control, pending, write, super::execution_parameters(prepared))?;
+            let (result, notices) = session.execute_write(access, writer, control, pending, write,
+                super::execution_parameters(prepared), super::write_targets(prepared))?;
             if let Some((metadata, _)) = prepared {
                 metadata.validate_result(result.returned.as_ref().map_or(&[], |(columns, _)| columns))?;
             }
@@ -1394,7 +1424,7 @@ impl Session {
         write: crate::WriteSource<'_>,
         params: (binding::state::Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<(u64, Option<super::QueryRows>)> {
-        let (result, _) = self.execute_write(access, writer, control, pending, write, params)?;
+        let (result, _) = self.execute_write(access, writer, control, pending, write, params, &[])?;
         let WriteResult { reply: Reply::Command(_, Some(changed)), settings: None, returned } = result else {
             return Err(sql_error::unsupported());
         };
@@ -1447,12 +1477,13 @@ impl Session {
         pending: &mut crate::rows::DeferredChecks,
         write: crate::WriteSource<'_>,
         params: (binding::state::Parameters<'_>, &[ScalarValue]),
+        expected: &[catalog::RelationVersion],
     ) -> error::Result<(WriteResult, usize)> {
         let mut after = AfterQueue::default();
         if write.settings.explain_write.is_some_and(|o| o.analyze) {
-            return self.analyze_write(access, writer, control, pending, write, params, None);
+            return self.analyze_write(access, writer, control, pending, write, params, expected, None);
         }
-        let result = self.execute_mutation(access, writer, control, pending, &mut after, write, params)?;
+        let result = self.execute_mutation(access, writer, control, pending, &mut after, write, params, expected)?;
         // COPY streams RETURNING rows between the two sets of trigger notices.
         let notices = self.notices.borrow().len();
         after.finish(access, writer, pending)?;
@@ -1477,6 +1508,7 @@ impl Session {
         &self, access: &Access<'_>, writer: &mut Writer<'_>, control: ExecContext<'_>,
         pending: &mut crate::rows::DeferredChecks, write: crate::WriteSource<'_>,
         (types, parameters): (binding::state::Parameters<'_>, &[ScalarValue]),
+        expected: &[catalog::RelationVersion],
         named: Option<&NamedWrite<'_>>,
     ) -> error::Result<(WriteResult, usize)> {
         let options = write.settings.explain_write.ok_or_else(sql_error::invalid_row)?;
@@ -1484,7 +1516,7 @@ impl Session {
         let mut after = AfterQueue::default();
         if materialized && commands::has_commands(write.into()) {
             let (commands::Output::Write(mut result), Some(mut group)) = self.command_group(
-                access, writer, control, pending, &mut after, write.into(), (types, parameters), named,
+                access, writer, control, pending, &mut after, write.into(), (types, parameters), expected, named,
             )? else {
                 return Err(sql_error::invalid_row());
             };
@@ -1502,6 +1534,11 @@ impl Session {
                 return Ok((result, self.notices.borrow().len()));
             }
         }
+        let expected = if materialized {
+            commands::check_streamed(access, writer, write.into(), expected)?
+        } else {
+            expected
+        };
         let display = named.map_or(&[][..], |n| n.display);
         let mut run = super::explain::Analysis::new(self, control, pending, parameters, options);
         let body;
@@ -1520,6 +1557,7 @@ impl Session {
         };
         let planning = Summary::start(&run.summary);
         let mut plan = self.bind_mutation(access, writer, write, types, &[])?;
+        WritePlan::check_targets(expected, [plan.target_version()])?;
         if let Some(named) = named {
             named.selected(plan.columns())?;
         }
@@ -1593,6 +1631,7 @@ impl Session {
         pending: &mut crate::rows::DeferredChecks, after: &mut AfterQueue,
         write: crate::WriteSource<'_>,
         (types, parameters): (binding::state::Parameters<'_>, &[ScalarValue]),
+        expected: &[catalog::RelationVersion],
     ) -> error::Result<WriteResult> {
         if let Some(node) = write.node.merge_read() {
             let query = crate::QuerySource { node, source: write.source, settings: write.settings };
@@ -1601,16 +1640,18 @@ impl Session {
         if write.node.requires_cte_materialization() {
             let params = (types, parameters);
             if commands::has_commands(write.into()) {
-                let (result, _) = self.command_group(access, writer, control, pending, after, write.into(), params, None)?;
+                let (result, _) = self.command_group(access, writer, control, pending, after, write.into(), params, expected, None)?;
                 let commands::Output::Write(result) = result else { return Err(sql_error::invalid_row()) };
                 return Ok(result);
             }
+            let expected = commands::check_streamed(access, writer, write.into(), expected)?;
             let common = self.execute_definitions(access, writer, control, pending, after, write.into(), params)?;
             let body = write.node.without_with_clause();
             return self.execute_mutation(&access.with_common(&common), writer, control, pending, after,
-                crate::WriteSource { node: &body, ..write }, params);
+                crate::WriteSource { node: &body, ..write }, params, expected);
         }
         let mut plan = self.bind_mutation(access, writer, write, types, &[])?;
+        WritePlan::check_targets(expected, [plan.target_version()])?;
         let parameters = crate::relation_names::bind(access, types, parameters)?;
         self.run_mutation(access, writer, control, pending, after, &mut plan,
             MutationInput { parameters: &parameters, ..Default::default() })
@@ -1624,7 +1665,7 @@ impl Session {
             return Err(sql_error::unsupported());
         }
         write.settings.explain_write = Some(options);
-        let types = binding::state::Parameters::Prepared(&metadata.parameters);
+        let types = metadata.binding_parameters();
         let generic = values.is_empty() || self.force_generic_plan();
         let display = if generic { &[][..] } else { values };
         let named = NamedWrite { metadata, display, generic, charged: Default::default() };
@@ -1640,7 +1681,7 @@ impl Session {
         self.mode_fixed = true;
         let implicit = self.active.is_none();
         let result = self.with_statement(implicit, |session, access, writer, control, pending| {
-            let (result, _) = session.analyze_write(access, writer, control, pending, write, (types, values), Some(&named))?;
+            let (result, _) = session.analyze_write(access, writer, control, pending, write, (types, values), &metadata.write_targets, Some(&named))?;
             Ok(result)
         })?;
         self.publish_settings(result.settings)?;

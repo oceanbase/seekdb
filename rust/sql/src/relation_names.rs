@@ -26,7 +26,7 @@ pub(super) fn bind<'a>(
     values: &'a [ScalarValue],
 ) -> error::Result<Cow<'a, [ScalarValue]>> {
     let mut bound = Cow::Borrowed(values);
-    if let binding::state::Parameters::Prepared(types) = types {
+    if let Some(types) = types.types() {
         for (slot, (ty, value)) in types.iter().zip(values).enumerate() {
             let Some(kind @ (Oid::REGCLASS | Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY)) = ty.as_ref().and_then(SqlType::builtin) else {
                 continue;

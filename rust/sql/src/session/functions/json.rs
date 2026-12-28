@@ -133,7 +133,7 @@ pub(in crate::session) fn json_value(
     }
     if ty == Oid::RECORD {
         if let Some(layout) = value.record_type() {
-            return json_field(access, layout.clone(), text_arg(value)?);
+            return json_field(access, clock, layout.clone(), text_arg(value)?);
         }
     }
     if matches!(ty, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
@@ -160,13 +160,13 @@ pub(in crate::session) fn json_value(
         if array.elements.len() != layouts.len() { return Err(sql_error::invalid_row()); }
         let fields = array.elements.iter().zip(layouts).map(|(item, layout)| {
             match item {
-                Some(item) => json_field(access, layout.clone(), item),
+                Some(item) => json_field(access, clock, layout.clone(), item),
                 None => Ok("null".to_owned()),
             }
         }).collect::<error::Result<Vec<_>>>()?;
         return Ok(format!("[{}]", fields.join(",")));
     }
-    json_field(access,
+    json_field(access, clock,
         ty.as_builtin()
             .map(Oid::sql_type)
             .or_else(|| SqlType::opaque(ty, -1, Oid::INVALID))
@@ -175,7 +175,7 @@ pub(in crate::session) fn json_value(
     )
 }
 
-fn json_field(access: Option<&super::Access<'_>>, ty: SqlType, text: &str) -> error::Result<String> {
+fn json_field(access: Option<&super::Access<'_>>, clock: &crate::StatementClock, ty: SqlType, text: &str) -> error::Result<String> {
     match ty.builtin() {
         Some(kind @ (Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC
             | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY)) if access.is_some() => {
@@ -194,6 +194,10 @@ fn json_field(access: Option<&super::Access<'_>>, ty: SqlType, text: &str) -> er
             Ok(text.to_owned())
         }
         Some(Oid::JSON | Oid::JSONB) => Ok(text.to_owned()),
+        Some(kind @ (Oid::TIMESTAMP | Oid::TIMESTAMPTZ)) => {
+            let micros = values::array::timestamp_micros(text).ok_or_else(sql_error::invalid_row)?;
+            json_value(access, clock, &ScalarValue::bigint(micros), kind)
+        }
         Some(array) if array.array_element().is_some() => {
             let element = array.array_element().ok_or_else(sql_error::invalid_row)?;
             let items = Array::parse(text, array).ok_or_else(sql_error::invalid_row)?;
@@ -202,7 +206,7 @@ fn json_field(access: Option<&super::Access<'_>>, ty: SqlType, text: &str) -> er
                 .iter()
                 .map(|v| match v {
                     None => Ok("null".to_owned()),
-                    Some(value) => json_field(access, element.sql_type(), value),
+                    Some(value) => json_field(access, clock, element.sql_type(), value),
                 })
                 .collect::<error::Result<Vec<_>>>()?;
             // Dims are stored separately from the row-major element list.
@@ -236,7 +240,7 @@ fn json_field(access: Option<&super::Access<'_>>, ty: SqlType, text: &str) -> er
                 .map(|((name, ty), value)| {
                     let output = match value {
                         None => "null".to_owned(),
-                        Some(bytes) => json_field(access,
+                        Some(bytes) => json_field(access, clock,
                             ty,
                             std::str::from_utf8(&bytes)
                                 .map_err(|_| sql_error::invalid_row())?,

@@ -114,7 +114,8 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         pattern: T,
         escape: T,
         insensitive: bool,
-        cache: sql_function::LikeMatcher,
+        binary: bool,
+        collation: Option<Oid>,
     },
     ArrayComparison {
         input: T,
@@ -262,8 +263,8 @@ impl<T> PhysicalExprKind<T> {
             Self::OuterInput(value) => PhysicalExprKind::OuterInput(value),
             Self::InvalidAttribute { number, current } => PhysicalExprKind::InvalidAttribute { number, current },
             Self::Parameter { slot } => PhysicalExprKind::Parameter { slot },
-            Self::Like { input, pattern, escape, cache, insensitive } => PhysicalExprKind::Like {
-                input: map(input)?, pattern: map(pattern)?, escape: map(escape)?, cache, insensitive,
+            Self::Like { input, pattern, escape, binary, collation, insensitive } => PhysicalExprKind::Like {
+                input: map(input)?, pattern: map(pattern)?, escape: map(escape)?, binary, collation, insensitive,
             },
             Self::ArrayComparison { input, array, function, all } => PhysicalExprKind::ArrayComparison {
                 input: map(input)?, array: map(array)?, function, all,

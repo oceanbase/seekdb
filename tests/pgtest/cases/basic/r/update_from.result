@@ -1,0 +1,20 @@
+k	n	label
+1	10	orig
+2	20	other
+3	NULL	NULL
+k	n	label
+1	20	x
+2	80	y
+3	NULL	NULL
+k	n	label	k	m	label
+1	7	x	1	2	x
+k	m	n	old_value
+2	4	84	80
+k	n	label
+1	7	x
+2	8	y
+3	85	NULL
+k	n	label
+3	85	NULL
+11	7	x
+12	8	y

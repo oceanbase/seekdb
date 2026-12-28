@@ -15,7 +15,7 @@
 //! PostgreSQL compares element values (NULL last), then the number of
 //! elements, rank, all dimension lengths, and finally all lower bounds.
 use super::{append_bytes, decode_signed, float_key, read_bytes, restore_float, take, Error};
-use sql_types::postgres::{interval::Interval, Array, ArrayDimension, FloatText, Network, TupleId};
+use sql_types::postgres::{interval::Interval, time::Time, DateStyle, DateValue, Array, ArrayDimension, FloatText, Network, TupleId};
 use sql_types::{Oid, SqlType};
 use values::{Decimal, ScalarValue};
 
@@ -47,6 +47,13 @@ pub(super) fn append(out: &mut Vec<u8>, field: &ScalarValue, ty: &SqlType) -> Re
                     out.extend_from_slice(&crate::key(n.parse().map_err(|_| Error::InvalidRow)?));
                 }
                 out.push(0);
+            }
+            Oid::DATE_ARRAY => {
+                let date = values::array::date_value(s).ok_or(Error::InvalidRow)?;
+                out.extend_from_slice(&crate::key(i64::from(date.days())));
+            }
+            Oid::TIME_ARRAY => {
+                out.extend_from_slice(&crate::key(values::array::time_micros(s).ok_or(Error::InvalidRow)?));
             }
             Oid::TIMESTAMP_ARRAY | Oid::TIMESTAMPTZ_ARRAY => {
                 let n = values::array::timestamp_micros(s).ok_or(Error::InvalidRow)?;
@@ -168,6 +175,11 @@ pub(super) fn restore(key: &mut &[u8], ty: &SqlType) -> Result<ScalarValue, Erro
                 }
                 s
             }
+            Oid::DATE_ARRAY => {
+                let days = i32::try_from(decode_signed(&take::<8>(key)?)?).map_err(|_| Error::InvalidRow)?;
+                DateValue::from_days(days).ok_or(Error::InvalidRow)?.text(DateStyle::Iso)
+            }
+            Oid::TIME_ARRAY => Time { micros: decode_signed(&take::<8>(key)?)?, east: None }.to_string(),
             Oid::TIMESTAMP_ARRAY | Oid::TIMESTAMPTZ_ARRAY => {
                 values::array::timestamp_text(decode_signed(&take::<8>(key)?)?)
                     .ok_or(Error::InvalidRow)?

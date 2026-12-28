@@ -1252,6 +1252,7 @@ impl PartitionedReader for Access<'_> {
         Some(move || Access {
             memory,
             instance, path, snapshot, bindings: std::cell::RefCell::new(bindings),
+            transaction_micros: None,
             statement_settings: None, prepared: None, cursors: None,
             common: &[], transition_tables: &[], settings: None, owner: None,
             statement: None, reads: None,

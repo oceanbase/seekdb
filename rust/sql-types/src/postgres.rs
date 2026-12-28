@@ -80,7 +80,7 @@ mod search_config;
 pub use search_config::SearchConfig;
 pub use tsvector::{TsVector, VectorError};
 mod hash;
-pub use hash::{hash_bytes_extended, hash_int4};
+pub use hash::{hash_bytes_extended, hash_int4, hash_integer_extended};
 
 /// Encodings available for conversion from a UTF-8 database.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -184,6 +184,7 @@ impl Oid {
     pub const DEFAULT_COLLATION: Self = Self(100);
     pub const C_COLLATION: Self = Self(950);
     pub const POSIX_COLLATION: Self = Self(951);
+    pub const UNICODE_FAST_COLLATION: Self = Self(6411);
 }
 
 impl From<Oid> for i64 {
@@ -297,6 +298,8 @@ types! {
     TIMESTAMPTZ_ARRAY = 1185, "_timestamptz", -1;
     INTERVAL_ARRAY = 1187, "_interval", -1;
     TIMESTAMP_ARRAY = 1115, "_timestamp", -1;
+    DATE_ARRAY = 1182, "_date", -1;
+    TIME_ARRAY = 1183, "_time", -1;
     INT2_ARRAY = 1005, "_int2", -1;
     INT4_ARRAY = 1007, "_int4", -1;
     TEXT_ARRAY = 1009, "_text", -1;
@@ -467,6 +470,7 @@ pub const COLLATIONS: &[(Oid, &str, &str)] = &[
     (Oid(100), "default", "d"),
     (Oid(950), "C", "c"),
     (Oid::POSIX_COLLATION, "POSIX", "c"),
+    (Oid::UNICODE_FAST_COLLATION, "pg_unicode_fast", "b"),
 ];
 
 /// PostgreSQL's internal "char" accepts a three-digit octal escape or
@@ -508,6 +512,10 @@ pub fn parse_boolean(input: &str) -> Option<bool> {
 }
 
 impl Oid {
+    pub const fn is_calendar_array(self) -> bool {
+        matches!(self, Self::DATE_ARRAY | Self::TIMESTAMP_ARRAY | Self::TIMESTAMPTZ_ARRAY)
+    }
+
     pub fn array_type(self) -> Option<Self> {
         Self::BUILTINS.iter().copied().find(|ty| {
             !matches!(*ty, Self::INT2_VECTOR | Self::OID_VECTOR) && ty.array_element() == Some(self)
@@ -577,6 +585,8 @@ impl Oid {
             Self::TIMESTAMPTZ_ARRAY => "timestamp with time zone[]",
             Self::INTERVAL_ARRAY => "interval[]",
             Self::TIMESTAMP_ARRAY => "timestamp without time zone[]",
+            Self::DATE_ARRAY => "date[]",
+            Self::TIME_ARRAY => "time without time zone[]",
             Self::INT2_ARRAY => "smallint[]",
             Self::BOOL_ARRAY => "boolean[]",
             Self::BYTEA_ARRAY => "bytea[]",
@@ -650,6 +660,7 @@ impl Oid {
             | Self::XID_ARRAY
             | Self::OID_VECTOR_ARRAY
             | Self::TIMESTAMPTZ_ARRAY | Self::INTERVAL_ARRAY | Self::TIMESTAMP_ARRAY
+            | Self::DATE_ARRAY | Self::TIME_ARRAY
             | Self::INT2_ARRAY
             | Self::BOOL_ARRAY | Self::BYTEA_ARRAY | Self::NUMERIC_ARRAY | Self::OID_ARRAY | Self::REGCLASS_ARRAY | Self::REGTYPE_ARRAY
             | Self::POINT_ARRAY | Self::CHAR_ARRAY

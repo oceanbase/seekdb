@@ -1,0 +1,89 @@
+--disable_query_log
+SELECT 3.5e2 AS sci_a, 1.50e2 AS sci_b, 1.500e2 AS sci_c, 1.925e-3 AS sci_d, 0e5 AS sci_z1, 0.00e-2 AS sci_z2, -2.5e-2 AS sci_neg, +5E+2 AS sci_pos, .25e2 AS sci_lead_dot, 4.e1 AS sci_trail_dot;
+SELECT pg_typeof(2147483647) AS i4_max, pg_typeof(2147483648) AS i8_promote, pg_typeof(-2147483648) AS i4_min, pg_typeof(-2147483649) AS i8_neg_promote, pg_typeof(-9223372036854775808) AS i8_min, pg_typeof(9223372036854775808) AS num_promote, pg_typeof(-9223372036854775809) AS num_neg_promote, pg_typeof(3.14) AS dec_ty, pg_typeof(3.5e2) AS sci_ty;
+SELECT 9.007199254740993e15 = 9007199254740993 AS exact_sci_eq, 9.007199254740993e15 > 9007199254740992 AS exact_sci_gt, (9007199254740993::float8 = 9007199254740992::float8) AS float8_loses_lsb;
+SELECT pg_typeof(1::int2 + 2::int4) AS add_24, pg_typeof(2::int4 * 3::int8) AS mul_48, pg_typeof(3::int8 + 1.5) AS add_8n, pg_typeof(1.5 + 2::float4) AS add_nf4, 7 / 2 AS int_div, -7 / 2 AS neg_div, -7 % 3 AS neg_mod, 7.0 / 2 AS num_div, +(-3.5e1) AS unary_pm;
+SELECT 1_500_000 AS int_u, 1_2.3_4e+0_1 AS sci_u, .5_0e+0_1 AS dot_u, 0x_10_ff AS hex_u, 0b_1010_0101 AS bin_u, 0o_7_5_5 AS oct_u;
+SELECT smallint '-32768' AS lit_i2, int '42' AS lit_int, integer '-42' AS lit_integer, bigint '9000000000' AS lit_i8, numeric '12.340' AS lit_num, numeric(4,1) '12.36' AS lit_num41, decimal(4,1) '1.236e1' AS lit_dec_sci, real '1.5' AS lit_f4, double precision '2.5' AS lit_f8, pg_typeof(float '1.5') AS flt_def, pg_typeof(float(24) '1.5') AS flt_24, pg_typeof(float(25) '1.5') AS flt_25, pg_typeof(float(53) '1.5') AS flt_53, boolean 'yes' AS lit_bool, pg_catalog.int4 '99' AS lit_qual;
+SELECT char 'c' = char 'c' AS ch_eq, char(4) 'ok' AS ch4, character(4) 'ok' AS character4, varchar(3) 'abcd' AS vc3, character varying(3) 'abcd' AS cv3;
+SELECT 'hello'
+-- line comment between segments
+
+  'world' AS joined, 'Dianne''s horse' AS doubled_q, $$quote 'inside' dollar$$ AS dollar_q, $$raw \n backslash$$ AS raw_dollar, E'a\tb\\c' AS esc_str;
+SELECT 'NaN'::float8 = 'NaN'::float8 AS nan_eq, 'NaN'::float8 > 'Infinity'::float8 AS nan_gt_inf, '-Infinity'::float8 < (-1e308)::float8 AS ninf_lt, (+1e308)::float8 < 'Infinity'::float8 AS uplus_wide_ok, (1e308 + 1.0::float8) < 'Infinity'::float8 AS arith_wide_ok, '-0.0'::float8 = '0.0'::float8 AS signed_zero_eq, '0.0e-500'::float8 AS zero_mantissa_ok;
+--error 42601
+SELECT 1._0;
+--error 42601
+SELECT 1_.0;
+--error 42601
+SELECT 1__000;
+--error 42601
+SELECT 100_;
+--error 42601
+SELECT 1e_2;
+--error 42601
+SELECT 1e+_2;
+--error 42601
+SELECT 1e2_;
+--error 42601
+SELECT 0x10_;
+--error 42601
+SELECT 0x1__0;
+--error 42601
+SELECT 'same' 'line';
+--error 42601
+SELECT 'block' /*
+*/ 'comment';
+--error 42601
+SELECT 1 'single_quote_alias';
+--error 22012
+SELECT 1 / 0;
+--error 22012
+SELECT 1.0 / 0.0;
+--error 22012
+SELECT 5 % 0;
+--error 22003
+SELECT 32767::int2 + 1::int2;
+--error 22003
+SELECT (-2147483648)::int4 - 1::int4;
+--error 22003
+SELECT '1e400'::float8;
+--error 22003
+SELECT '-1e400'::float8;
+--error 22003
+SELECT '1e-400'::float8;
+--error 22003
+SELECT '1e40'::float4;
+--error 22003
+SELECT '1e-50'::float4;
+--error 22P02
+SELECT CASE WHEN false THEN int4 'abc' END;
+--error 22P02
+SELECT CASE WHEN false THEN numeric 'abc' END;
+--error 22003
+SELECT CASE WHEN false THEN float8 '1e400' END;
+--error 22023
+SELECT float(0) '1.5';
+--error 22023
+SELECT float(54) '1.5';
+--error 22023
+SELECT '1.5'::float(54);
+--error 22023
+SELECT CAST('1.5' AS float(0));
+CREATE TABLE num_ledger (id int PRIMARY KEY, amount numeric(8,2) NOT NULL DEFAULT 1.5e2, ratio float8, f_short float(10) DEFAULT 1.25, f_long float(30) DEFAULT 2.5);
+SELECT attname, format_type(atttypid, atttypmod) AS decl FROM pg_attribute WHERE attrelid = 'num_ledger'::regclass AND attnum > 0 ORDER BY attnum;
+CREATE INDEX idx_num_ledger_amount ON num_ledger(amount);
+INSERT INTO num_ledger (id, amount, ratio) VALUES (1, 1.234e2, '1.25e1'::float8), (2, -2.5e1, '-0.5'::float8);
+INSERT INTO num_ledger (id, ratio) VALUES (3, 'Infinity'::float8);
+SELECT id, amount, ratio FROM num_ledger WHERE amount BETWEEN 100 AND 200 ORDER BY id;
+ALTER TABLE num_ledger ALTER COLUMN amount TYPE numeric(10,3);
+--kill
+--start
+SELECT id, amount, ratio FROM num_ledger ORDER BY id;
+PREPARE p_num AS SELECT $1::numeric(6,2) + 1.5e1 AS total, $2::float4 AS f4;
+EXECUTE p_num('12.345', '2.5');
+--error 22003
+EXECUTE p_num('12.34', '1e40');
+EXECUTE p_num(NULL, '-3.25');
+DEALLOCATE PREPARE p_num;
+DROP TABLE num_ledger;

@@ -12,144 +12,251 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::info::CachedPattern;
 use crate::{FunctionCall, FunctionError as Error};
-use std::sync::OnceLock;
+use sql_types::{postgres::builtins::procedure::*, Oid};
+use std::borrow::Cow;
 use values::ScalarValue;
 
-/// One entry per expression, including when a prepared plan is reused with
-/// different parameters. A different pattern never replaces the cached one.
-#[derive(Clone, Default)]
-pub struct LikeMatcher(OnceLock<CachedPattern>);
+fn utf8(bytes: &[u8]) -> Result<Cow<'_, str>, Error> {
+    crate::call::decode_text(bytes, charset::TextCollation::C)
+}
 
-impl std::fmt::Debug for LikeMatcher {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LikeMatcher").finish_non_exhaustive()
+/// As in PG like_escape, convert an explicit ESCAPE to the internal backslash
+/// form before case conversion.
+fn normalize<'a>(pattern: &'a [u8], escape: &[u8], binary: bool) -> Result<Cow<'a, [u8]>, Error> {
+    if escape == b"\\" {
+        return Ok(Cow::Borrowed(pattern));
     }
-}
-
-pub(crate) struct LikePattern {
-    pattern: Box<[u8]>,
-    escape: Box<[u8]>,
-    insensitive: bool,
-    regex: regex::Regex,
-}
-
-impl LikeMatcher {
-    pub fn evaluate(
-        &self, input: &ScalarValue, pattern: &ScalarValue, escape: &ScalarValue, insensitive: bool,
-    ) -> Result<ScalarValue, Error> {
-        if pattern.is_null() || escape.is_null() {
-            return Ok(ScalarValue::NULL);
+    let too_long = if binary { escape.len() > 1 } else { utf8(escape)?.chars().nth(1).is_some() };
+    if too_long {
+        let mut error = sql_error::Diagnostic::error(
+            sql_error::SqlState::INVALID_ESCAPE_SEQUENCE,
+            "invalid escape string",
+        );
+        error.hint = Some("Escape string must be empty or one character.".into());
+        return Err(Error::Function(Box::new(error)));
+    }
+    let mut result = Vec::with_capacity(pattern.len());
+    let mut rest = pattern;
+    while !rest.is_empty() {
+        if !escape.is_empty() && rest.starts_with(escape) {
+            result.push(b'\\');
+            rest = &rest[escape.len()..];
+            if rest.is_empty() {
+                break;
+            }
+        } else if rest[0] == b'\\' {
+            result.push(b'\\');
         }
-        let pattern = pattern.as_bytes()?.ok_or(Error::TypeMismatch)?;
-        let escape = escape.as_bytes()?.ok_or(Error::TypeMismatch)?;
-        let matcher = prepare(&self.0, pattern, escape, insensitive)?;
-        let Some(input) = input.as_bytes()? else { return Ok(ScalarValue::NULL) };
-        let input = charset::decode_utf8(input).map_err(|_| Error::InvalidText)?;
-        Ok(ScalarValue::boolean(matcher.compile()?.is_match(input)))
+        result.push(rest[0]);
+        rest = &rest[1..];
     }
+    Ok(Cow::Owned(result))
 }
 
-// LIKE validates ESCAPE and translates the pattern before inspecting a
-// nullable operand. Only compile the expression if it will actually run.
-enum Matcher<'a> {
-    Cached(&'a regex::Regex),
-    Pending {
-        cache: &'a OnceLock<CachedPattern>,
-        pattern: &'a [u8],
-        escape: &'a [u8],
-        insensitive: bool,
-        source: String,
-    },
+pub(crate) fn like_escape(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let pattern = call.value(0)?.as_bytes()?.ok_or(Error::TypeMismatch)?;
+    let escape = call.value(1)?.as_bytes()?.ok_or(Error::TypeMismatch)?;
+    let binary = call.info.description.function_oid == LIKE_ESCAPE_BYTEA;
+    Ok(ScalarValue::binary(normalize(pattern, escape, binary)?.into_owned().into()))
 }
 
-fn prepare<'a>(
-    cache: &'a OnceLock<CachedPattern>, pattern: &'a [u8], escape: &'a [u8], insensitive: bool,
-) -> Result<Matcher<'a>, Error> {
-    match cache.get() {
-        Some(CachedPattern::Like(entry))
-            if entry.insensitive == insensitive
-                && entry.escape.as_ref() == escape
-                && entry.pattern.as_ref() == pattern => Ok(Matcher::Cached(&entry.regex)),
-        _ => Ok(Matcher::Pending {
-            cache, pattern, escape, insensitive, source: translate(pattern, escape)?,
-        }),
+fn dangling_escape() -> Error {
+    Error::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::INVALID_ESCAPE_SEQUENCE,
+        "LIKE pattern must not end with escape character",
+    )))
+}
+
+// Read a mandatory literal run, removing escapes only when present.
+// match_like validates the trailing escape before starting the search.
+fn literal(pattern: &[u8]) -> (Cow<'_, [u8]>, &[u8]) {
+    let mut start = 0;
+    let mut copied = 0;
+    let mut bytes = Vec::new();
+    let end = loop {
+        let Some(offset) = memchr::memchr3(b'%', b'_', b'\\', &pattern[start..]) else {
+            break pattern.len();
+        };
+        let at = start + offset;
+        if pattern[at] != b'\\' || at + 1 == pattern.len() { break at; }
+        bytes.extend_from_slice(&pattern[copied..at]);
+        copied = at + 1;
+        start = at + 2;
+    };
+    let run = if copied == 0 {
+        Cow::Borrowed(&pattern[..end])
+    } else {
+        bytes.extend_from_slice(&pattern[copied..end]);
+        Cow::Owned(bytes)
+    };
+    (run, &pattern[end..])
+}
+
+// Consume exactly one character (one byte for bytea). Literal searches
+// begin on UTF-8 boundaries because their first byte cannot be a continuation.
+fn advance(input: &[u8], binary: bool) -> &[u8] {
+    let mut rest = &input[1..];
+    if !binary {
+        while rest.first().is_some_and(|b| b & 0xc0 == 0x80) { rest = &rest[1..]; }
     }
+    rest
 }
 
-impl<'a> Matcher<'a> {
-    fn compile(self) -> Result<std::borrow::Cow<'a, regex::Regex>, Error> {
-        use std::borrow::Cow;
-        match self {
-            Self::Cached(re) => Ok(Cow::Borrowed(re)),
-            Self::Pending { cache, pattern, escape, insensitive, source } => {
-                let regex = regex::RegexBuilder::new(&source)
-                    .case_insensitive(insensitive)
-                    .dot_matches_new_line(true)
-                    .build()
-                    .map_err(|_| Error::InvalidRegularExpression)?;
-                if cache.get().is_none() {
-                    cache.get_or_init(|| CachedPattern::Like(LikePattern {
-                        pattern: pattern.into(), escape: escape.into(), insensitive, regex: regex.clone(),
-                    }.into()));
+fn skip(mut input: &[u8], count: usize, single_byte: bool) -> Option<&[u8]> {
+    if single_byte { return input.get(count..); }
+    for _ in 0..count {
+        if input.is_empty() { return None; }
+        input = advance(input, false);
+    }
+    Some(input)
+}
+
+// Between two % signs the pattern has fixed character width. Decode its
+// literals once. A later literal missing from the remaining text rules out
+// every retry, even if the first literal has many overlapping occurrences.
+fn mixed_runs(mut input: &[u8], mut pattern: &[u8], binary: bool) -> bool {
+    let mut parts = Vec::new();
+    let mut single_byte = binary.then_some(true);
+    while !input.is_empty() {
+        match pattern.first() {
+            None => return false,
+            Some(b'_') => {
+                input = advance(input, binary);
+                pattern = &pattern[1..];
+            }
+            Some(b'%') => {
+                while let Some(&c @ (b'%' | b'_')) = pattern.first() {
+                    if c == b'_' {
+                        if input.is_empty() { return false; }
+                        input = advance(input, binary);
+                    }
+                    pattern = &pattern[1..];
                 }
-                Ok(Cow::Owned(regex))
+                if pattern.is_empty() { return true; }
+                let (first, mut tail) = literal(pattern);
+                parts.clear();
+                while tail.starts_with(b"_") {
+                    let n = tail.iter().take_while(|&&b| b == b'_').count();
+                    let (text, next) = literal(&tail[n..]);
+                    parts.push((n, text));
+                    tail = next;
+                }
+                let bytes = !parts.is_empty() && *single_byte.get_or_insert_with(|| input.is_ascii());
+                if tail.is_empty() {
+                    // The final group is anchored at the end of the input.
+                    for (n, text) in parts.iter().rev() {
+                        let Some(left) = input.strip_suffix(text.as_ref()) else { return false };
+                        let Some(end) = (if bytes {
+                            left.len().checked_sub(*n)
+                        } else {
+                            left.iter().enumerate().rev().filter(|(_, b)| **b & 0xc0 != 0x80)
+                                .nth(n - 1).map(|(i, _)| i)
+                        }) else { return false };
+                        input = &left[..end];
+                    }
+                    return input.ends_with(&first);
+                }
+                let finder = memchr::memmem::Finder::new(&first);
+                'search: loop {
+                    let Some(at) = finder.find(input) else { return false };
+                    let candidate = &input[at..];
+                    let mut rest = &candidate[first.len()..];
+                    let mut wildcards = 0;
+                    for (n, text) in &parts {
+                        wildcards += n;
+                        let Some(next) = skip(rest, *n, bytes) else { return false };
+                        if let Some(after) = next.strip_prefix(text.as_ref()) {
+                            rest = after;
+                        } else {
+                            let Some(shift) = memchr::memmem::find(next, text) else { return false };
+                            // Each _ can consume at most three extra bytes in
+                            // UTF-8. Skip only starts that cannot reach the next
+                            // literal, then round up to a character boundary.
+                            let slack = if bytes { 0 } else { 3 * wildcards };
+                            let step = shift.saturating_sub(slack).max(1);
+                            input = advance(&candidate[step - 1..], bytes);
+                            continue 'search;
+                        }
+                    }
+                    input = rest;
+                    pattern = tail;
+                    break;
+                }
+            }
+            Some(_) => {
+                let (text, tail) = literal(pattern);
+                let Some(rest) = input.strip_prefix(text.as_ref()) else { return false };
+                input = rest;
+                pattern = tail;
             }
         }
     }
+    pattern.iter().all(|&c| c == b'%')
 }
 
-fn translate(pattern: &[u8], escape: &[u8]) -> Result<String, Error> {
-    let mut escape = charset::decode_utf8(escape)
-        .map_err(|_| Error::InvalidText)?
-        .chars();
-    let marker = escape.next();
-    let invalid = || {
-        Error::Function(Box::new(sql_error::Diagnostic::error(
-            sql_error::SqlState::INVALID_ESCAPE_SEQUENCE,
-            "invalid escape sequence",
-        )))
+// With only '%' wildcards, each literal must occur after the previous
+// one, and the two end pieces are anchored. UTF-8 literal byte matches
+// cannot start inside a character. The same search works for bytea.
+fn literal_runs(mut input: &[u8], pattern: &[u8]) -> bool {
+    let mut pieces = pattern.split(|&b| b == b'%');
+    let prefix = pieces.next().unwrap_or_default();
+    let Some(suffix) = pieces.next_back() else { return input == prefix };
+    let Some(middle) = input.strip_prefix(prefix).and_then(|s| s.strip_suffix(suffix)) else {
+        return false;
     };
-    if escape.next().is_some() {
-        return Err(invalid());
+    input = middle;
+    for literal in pieces.filter(|part| !part.is_empty()) {
+        let Some(at) = memchr::memmem::find(input, literal) else { return false };
+        input = &input[at + literal.len()..];
     }
-    let pattern = charset::decode_utf8(pattern).map_err(|_| Error::InvalidText)?;
-    let mut chars = pattern.char_indices();
-    let mut out = String::with_capacity(pattern.len() + 4);
-    out.push_str(r"\A");
-    // Escape a whole literal span at once. An escaped character starts
-    // the next span and must not be interpreted as a wildcard.
-    let mut start = 0;
-    while let Some((offset, c)) = chars.next() {
-        if Some(c) != marker && !matches!(c, '%' | '_') {
-            continue;
-        }
-        if start < offset {
-            out.push_str(&regex::escape(&pattern[start..offset]));
-        }
-        start = offset + c.len_utf8();
-        if Some(c) == marker {
-            chars.next().ok_or_else(invalid)?;
-        } else if c == '%' {
-            out.push_str(".*");
+    true
+}
+
+pub fn match_like(
+    input: &ScalarValue,
+    pattern: &ScalarValue,
+    escape: &ScalarValue,
+    binary: bool,
+    insensitive: bool,
+    collation: Option<Oid>,
+) -> Result<ScalarValue, Error> {
+    let (Some(pattern), Some(escape)) = (pattern.as_bytes()?, escape.as_bytes()?) else {
+        return Ok(ScalarValue::NULL);
+    };
+    let pattern = normalize(pattern, escape, binary)?;
+    let Some(input) = input.as_bytes()? else { return Ok(ScalarValue::NULL) };
+    // Normalization doubles literal backslashes. Only an odd trailing run
+    // leaves an escape without a character, independent of the input text.
+    if pattern.iter().rev().take_while(|&&c| c == b'\\').count() % 2 != 0 {
+        return Err(dangling_escape());
+    }
+    let mut input = Cow::Borrowed(input);
+    let mut pattern = pattern;
+    let unicode = collation == Some(Oid::UNICODE_FAST_COLLATION);
+    if insensitive && !binary {
+        if unicode {
+            input = Cow::Owned(utf8(&input)?.to_lowercase().into_bytes());
+            pattern = Cow::Owned(utf8(&pattern)?.to_lowercase().into_bytes());
         } else {
-            out.push('.');
+            if input.iter().any(u8::is_ascii_uppercase) { input.to_mut().make_ascii_lowercase(); }
+            if pattern.iter().any(u8::is_ascii_uppercase) { pattern.to_mut().make_ascii_lowercase(); }
         }
     }
-    if start < pattern.len() {
-        out.push_str(&regex::escape(&pattern[start..]));
-    }
-    out.push_str(r"\z");
-    Ok(out)
+    let matched = if memchr::memchr2(b'_', b'\\', &pattern).is_none() {
+        literal_runs(&input, &pattern)
+    } else {
+        mixed_runs(&input, &pattern, binary)
+    };
+    Ok(ScalarValue::boolean(matched))
 }
 
 pub(crate) fn text_like(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    use sql_types::postgres::builtins::procedure::*;
     let op = call.info.description.function_oid;
-    let insensitive = matches!(op, TEXTICLIKE | TEXTICNLIKE);
-    let negate = matches!(op, TEXTNLIKE | TEXTICNLIKE);
-    let pattern = call.value(1)?.as_bytes()?.ok_or(Error::TypeMismatch)?;
-    let matcher = prepare(&call.info.pattern, pattern, b"\\", insensitive)?.compile()?;
-    Ok(ScalarValue::boolean(matcher.is_match(&call.text(0)?) != negate))
+    let insensitive = matches!(op, TEXTICLIKE | TEXTICNLIKE | NAMEICLIKE | NAMEICNLIKE | BPCHARICLIKE | BPCHARICNLIKE);
+    let negate = matches!(op, TEXTNLIKE | TEXTICNLIKE | NAMENLIKE | NAMEICNLIKE | BPCHARNLIKE | BPCHARICNLIKE | BYTEANLIKE);
+    let binary = matches!(op, BYTEALIKE | BYTEANLIKE);
+    let escape = ScalarValue::binary(b"\\"[..].into());
+    let result = match_like(call.value(0)?, call.value(1)?, &escape, binary, insensitive, call.input_collation())?;
+    Ok(ScalarValue::boolean((result == ScalarValue::boolean(true)) != negate))
 }

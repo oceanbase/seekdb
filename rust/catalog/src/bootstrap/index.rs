@@ -48,6 +48,16 @@ const MEMBERS: &[([Oid; 2], [u32; 5])] = &[
     ([Oid::INT4, Oid::INT2], [10020, 10021, 10022, 10023, 10024]),
 ];
 
+/// pg_operator.dat in PostgreSQL 19. Hash-join eligibility is declared
+/// independently from B-tree membership and the MERGES flag.
+pub(super) fn hash_joinable(operator: Oid) -> bool {
+    matches!(operator.0,
+        15 | 91 | 92 | 93 | 94 | 96 | 98 | 254 | 260 | 352 | 385 | 387 | 410 |
+        416 | 532 | 533 | 607 | 620 | 649 | 670 | 974 | 1054 | 1070 | 1093 | 1108 |
+        1120 | 1130 | 1201 | 1220 | 1320 | 1330 | 1550 | 1752 | 1862 | 1868 | 1955 |
+        2060 | 2860 | 2972 | 2988 | 3222 | 3240 | 3362 | 3516 | 3882 | 5068 | 6443)
+}
+
 pub(super) fn comparison_links(name: OperatorName, left: Oid, right: Oid) -> (Oid, Oid, i64) {
     use Comparison::*;
     let OperatorName::Comparison(op) = name else { return (Oid::INVALID, Oid::INVALID, 0) };

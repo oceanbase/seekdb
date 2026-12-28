@@ -1,0 +1,52 @@
+lid	rid	and_v	or_v
+1	1	t	t
+1	2	f	t
+1	3	NULL	t
+2	1	f	t
+2	2	f	f
+2	3	f	NULL
+3	1	NULL	t
+3	2	f	NULL
+3	3	NULL	NULL
+id	b	not_v	is_t	not_t	is_f	not_f	is_u	not_u	is_n	not_n
+1	t	f	t	f	f	t	f	t	f	t
+2	f	t	f	t	t	f	f	t	f	t
+3	NULL	NULL	f	t	f	t	t	f	t	f
+b1	b2	b3	b4	b5
+t	f	t	f	t
+sym_n1	sym_n2	sym_n3	nsym_n3	sym_53bit
+NULL	NULL	NULL	NULL	t
+s0
+init
+searched_lazy
+100
+coal_lazy
+hit
+and_lazy	or_lazy
+f	t
+untouched_setting
+init
+simple_null_case	case_53bit
+null_never_eq_null	float_collision
+nif_eq	nif_ne	nif_null_lhs	nif_null_rhs	nif_lhs_type	coal_val	coal_ty
+NULL	5	NULL	5	smallint	1	bigint
+id	score	grade
+1	95	A
+2	75	B
+4	NULL	NA
+id	score	grade
+1	95	A
+2	75	B
+3	50	C
+4	NULL	NA
+id	mid_band	clean_grade
+1	f	A
+2	t	B
+3	f	C
+4	NULL	missing
+plus_one	as_num	pos	trimmed	liked	sym	gated
+6	5	3	Tom	t	t	Thomas
+plus_one	as_num	pos	trimmed	liked	sym	gated
+NULL	NULL	NULL		t	NULL	off
+plus_one	as_num	pos	trimmed	liked	sym	gated
+16	15	4	homas	t	f	Thomas

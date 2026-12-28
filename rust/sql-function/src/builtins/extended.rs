@@ -424,10 +424,14 @@ pub(crate) fn md5(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     )))
 }
 
-pub(crate) fn hash_int4(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+pub(crate) fn hash_integer(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let value = call.value(0)?.as_i64()?.ok_or(Error::TypeMismatch)?;
-    let word = i32::try_from(value).map_err(|_| Error::TypeMismatch)?;
-    Ok(ScalarValue::integer(sql_types::postgres::hash_int4(word)))
+    if call.arguments().len() == 2 {
+        let seed = call.value(1)?.as_i64()?.ok_or(Error::TypeMismatch)?;
+        Ok(ScalarValue::bigint(sql_types::postgres::hash_integer_extended(value, seed as u64) as i64))
+    } else {
+        Ok(ScalarValue::integer(sql_types::postgres::hash_integer_extended(value, 0) as i32))
+    }
 }
 
 pub(crate) fn hash_text(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
@@ -696,11 +700,11 @@ pub(crate) fn epoch_timestamp(call: &FunctionCall<'_>) -> Result<ScalarValue, Er
 }
 
 pub(crate) fn timezone_local(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    time_zone::convert(&call.text(0)?, call.value(1)?, true)
+    time_zone::convert(&call.text(0)?, call.value(1)?, true, call.context().services.time_zone())
 }
 
 pub(crate) fn timezone_utc(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    time_zone::convert(&call.text(0)?, call.value(1)?, false)
+    time_zone::convert(&call.text(0)?, call.value(1)?, false, call.context().services.time_zone())
 }
 
 pub(crate) fn array_append(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {

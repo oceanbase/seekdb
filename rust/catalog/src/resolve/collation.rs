@@ -45,7 +45,7 @@ impl Collation {
     pub(super) fn validate(&self) -> Result<()> {
         // No fallback for a changed provider, encoding or determinism flag.
         if self.collnamespace != PG_CATALOG
-            || self.collencoding != -1
+            || self.collencoding != if self.collprovider == "b" { 6 } else { -1 }
             || self.collisdeterministic != 1
             || !sql_types::postgres::COLLATIONS.iter().any(|&(oid, name, provider)| {
                 self.oid == oid && self.collname == name && self.collprovider == provider

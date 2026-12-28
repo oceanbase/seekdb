@@ -628,7 +628,7 @@ def run_catalog(binary, work):
     log = work / "catalog.log"
     lookup = "SELECT oid, relnamespace, relkind FROM pg_class WHERE relname = %s"
     query = "SELECT payload FROM public.renamed_events WHERE id = %s"
-    update = "UPDATE public.renamed_events SET payload = 'updated' WHERE id = %s"
+    update = b"UPDATE public.renamed_events SET payload = 'updated' WHERE id = $1"
     with server(binary, directory, None, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, "")) as client:
             check_type_metadata(client)
@@ -662,14 +662,22 @@ def run_catalog(binary, work):
         with closing(connect(port, "")) as client, closing(connect(port, "")) as ddl:
             client.prepare_threshold = 5
             assert client.execute(query, (1,), prepare=True).fetchone() == ("kept",)
-            client.execute(update, (99,), prepare=True)
+            pg = client.pgconn
+            assert pg.prepare(b"old_update", update).status == ExecStatus.COMMAND_OK
+            assert pg.exec_prepared(b"old_update", [b"99"]).command_tuples == 0
             ddl.execute("DROP TABLE public.renamed_events")
             ddl.execute(
                 "CREATE TABLE public.renamed_events (id BIGINT PRIMARY KEY, payload VARCHAR(30))"
             )
             ddl.execute("INSERT INTO public.renamed_events VALUES (1, 'replacement')")
             assert client.execute(query, (1,), prepare=True).fetchone() == ("replacement",)
-            assert client.execute(update, (1,), prepare=True).rowcount == 1
+            # Reads may rebind, but a stale write must not reach a replacement table.
+            for _ in range(2):
+                result = pg.exec_prepared(b"old_update", [b"1"])
+                assert result.error_field(DiagnosticField.SQLSTATE) == b"0A000", result.error_message
+                assert ddl.execute(query, (1,)).fetchone() == ("replacement",)
+            assert pg.prepare(b"new_update", update).status == ExecStatus.COMMAND_OK
+            assert pg.exec_prepared(b"new_update", [b"1"]).command_tuples == 1
             assert ddl.execute(query, (1,)).fetchone() == ("updated",)
             ddl.execute("ALTER TABLE renamed_events RENAME TO archived")
             ddl.execute("CREATE TABLE renamed_events (id BIGINT PRIMARY KEY, payload INT)")
@@ -688,8 +696,8 @@ def run_catalog_format(binary, work):
             client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY)")
     marker = directory / "store" / "2" / "catalog.format"
     version = marker.read_bytes()
-    assert version == b"pg-catalog-v32", version
-    for old_version in (b"pg-catalog-v31", b"pg-catalog-v30", b"pg-catalog-v29", b"pg-catalog-v28"):
+    assert version == b"pg-catalog-v34", version
+    for old_version in (b"pg-catalog-v33", b"pg-catalog-v32", b"pg-catalog-v31", b"pg-catalog-v30", b"pg-catalog-v29", b"pg-catalog-v28"):
         marker.write_bytes(old_version)
         result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
         assert result.returncode != 0 and "incompatible catalog format" in result.stderr, result
@@ -772,12 +780,12 @@ def run_prepared_path(binary, work):
         db.execute("SET application_name='second'")
         assert db.execute(setting, ("application_name",), prepare=True).fetchone() == ("second",)
 
-        # A path can change without SET. Rebind reads and writes after DDL
-        # from a different session, keeping the prepared result contract.
+        # Another session can shadow a prepared target without a SET in this session.
         db.execute("SET search_path TO shadow, public")
+        insert = b"INSERT INTO items VALUES ($1)"
         for name, source in [
             (b"where_am_i", b"SELECT current_schema"),
-            (b"add_item", b"INSERT INTO items VALUES ($1)"),
+            (b"add_item", insert),
         ]:
             result = pg.prepare(name, source)
             assert result.status == psycopg.pq.ExecStatus.COMMAND_OK, result.error_message
@@ -786,7 +794,12 @@ def run_prepared_path(binary, work):
             writer.execute("CREATE SCHEMA shadow")
             assert pg.exec_prepared(b"where_am_i", []).get_value(0, 0) == b"shadow"
             writer.execute("CREATE TABLE shadow.items(k INT)")
-            result = pg.exec_prepared(b"add_item", [b"3"])
+            stale = pg.exec_prepared(b"add_item", [b"3"])
+            assert stale.error_field(DiagnosticField.SQLSTATE) == b"0A000", stale.error_message
+            assert writer.execute("SELECT k FROM public.items").fetchall() == [(1,)]
+            assert writer.execute("SELECT k FROM shadow.items").fetchall() == []
+            assert pg.prepare(b"add_shadow", insert).status == ExecStatus.COMMAND_OK
+            result = pg.exec_prepared(b"add_shadow", [b"3"])
             assert result.status == psycopg.pq.ExecStatus.COMMAND_OK, result.error_message
             assert pg.exec_prepared(b"local", []).get_value(0, 0) == b"3"
             assert pg.exec_prepared(b"fixed", []).get_value(0, 0) == b"1"
@@ -821,6 +834,16 @@ def check_predicate_analysis(pg):
         assert result.error_field(DiagnosticField.MESSAGE_PRIMARY) == message.encode(), result.error_message
         position = str(sql.rindex(operand) + 1).encode()
         assert result.error_field(DiagnosticField.STATEMENT_POSITION) == position, (sql, result.error_message)
+
+    # The comparison determines $1 before its use in the result arm.
+    result = pg.prepare(b"choose", b"SELECT CASE 1 WHEN $1 THEN $1::text ELSE 'other' END")
+    assert result.status == ExecStatus.COMMAND_OK, result.error_message
+    desc = pg.describe_prepared(b"choose")
+    assert desc.nparams == 1 and desc.param_type(0) == 23, desc.error_message
+    for sql in (b"SELECT CASE 1 WHEN 'bad' THEN 0 WHEN false THEN 1 END",
+                b"SELECT NULLIF('invalid', 1)", b"SELECT NULLIF(true, '3')"):
+        result = pg.prepare(b"", sql)
+        assert result.error_field(DiagnosticField.SQLSTATE) == b"22P02", (sql, result.error_message)
 
     result = pg.prepare(b"flag", b"select 1 where $1")
     assert result.status == ExecStatus.COMMAND_OK, result.error_message
@@ -1044,10 +1067,55 @@ def check_array_parameters(client):
         assert result.ftype(0) == 2211 and result.get_value(0, 0) == data
 
 
+def check_temporal_arrays(client):
+    client.execute("SET TIME ZONE 'Asia/Shanghai'")
+    for oid, element, local_time, offset in (
+        (1115, 1114, b"00:00:00", b""),
+        (1185, 1184, b"08:00:00", b"+08"),
+    ):
+        # PostgreSQL epoch followed by NULL, with the array starting at zero.
+        binary = struct.pack("!6iqi", 1, 1, element, 2, 0, 8, 0, -1)
+        prefix = b'[0:1]={"2000-01-01 ' + local_time
+        for fmt, value in enumerate((prefix + b'",NULL}', binary)):
+            for output, expected in enumerate((prefix + offset + b'",NULL}', binary)):
+                result = client.pgconn.exec_params(b"SELECT $1", [value], param_types=[oid],
+                                                   param_formats=[fmt], result_format=output)
+                assert result.status == ExecStatus.TUPLES_OK, result.error_message
+                assert result.ftype(0) == oid and result.get_value(0, 0) == expected
+        # Valid wire length and array header, but outside the finite timestamp range.
+        for micros in (-(2**63) + 1, 2**63 - 2):
+            scalar = struct.pack("!q", micros)
+            array = struct.pack("!6i", 1, 0, element, 1, -3, 8) + scalar
+            for type_id, data in ((element, scalar), (oid, array)):
+                result = client.pgconn.exec_params(b"SELECT $1", [data], param_types=[type_id],
+                                                   param_formats=[1], result_format=1)
+                assert result.status == ExecStatus.FATAL_ERROR, result.error_message
+                assert result.error_field(DiagnosticField.SQLSTATE) == b"22008", result.error_message
+    client.execute("SET TIME ZONE 'UTC'")
+
+
+def check_temporal_portal(sock, reader):
+    # Typed input is decoded at Bind. The cast from text runs at Execute.
+    sync = frame(b"S")
+    exchange(sock, reader, frame(b"Q", b"BEGIN\0"))
+    exchange(sock, reader, frame(b"Q", b"SET TIME ZONE 'Asia/Shanghai'\0"))
+    sql = b"SELECT $1::timestamptz[], $2::text::timestamptz[]"
+    args = [b"{2024-02-01}", b"{2024-02-01}"]
+    bound = exchange(sock, reader, parse_frame(b"dates", sql),
+                     bind_frame(b"dates", b"held", args), sync)
+    assert bound == [(b"1", b""), (b"2", b""), (b"Z", b"T")], bound
+    exchange(sock, reader, frame(b"Q", b"SET TIME ZONE 'UTC'\0"))
+    got = exchange(sock, reader, execute_frame(b"held"), sync)
+    row = wire_values([b'{"2024-01-31 16:00:00+00"}', b'{"2024-02-01 00:00:00+00"}'])
+    assert got == [(b"D", row), (b"C", b"SELECT 1\0"), (b"Z", b"T")], got
+    exchange(sock, reader, frame(b"Q", b"ROLLBACK\0"))
+
+
 def check_extended_protocol(client):
     check_named_time_zones(client)
     check_clock_parameters(client.pgconn)
     check_array_parameters(client)
+    check_temporal_arrays(client)
     check_predicate_analysis(client.pgconn)
     check_issue_metadata(client.pgconn)
     with socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:
@@ -1055,6 +1123,7 @@ def check_extended_protocol(client):
         with sock.makefile("rb") as reader:
             check_portal_lifetime(sock, reader)
             check_mixed_formats(sock, reader)
+            check_temporal_portal(sock, reader)
 
 
 def run_extended_protocol(binary, work):
@@ -1064,10 +1133,38 @@ def run_extended_protocol(binary, work):
             check_extended_protocol(client)
 
 
+def check_prepared_cte_targets(client):
+    # A sequence detects work performed before checking the last write target,
+    # even when the statement itself rolls back.
+    client.execute("CREATE SEQUENCE attempts")
+    client.execute("CREATE TABLE src(i int)")
+    client.execute("CREATE TABLE dst(i int)")
+    client.execute("""
+        PREPARE copy_rows(int) AS WITH RECURSIVE
+            r(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM r WHERE i<$1),
+            w AS (INSERT INTO src SELECT nextval('attempts') FROM r RETURNING i),
+            d AS (INSERT INTO dst(i) SELECT i FROM w RETURNING i)
+        SELECT * FROM d
+    """)
+    execute = "EXECUTE copy_rows(2)"
+    analyze = "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF) " + execute
+    client.execute("EXPLAIN " + execute)
+    assert client.execute("SELECT i FROM src").fetchall() == []
+    client.execute(analyze)
+    client.execute("ALTER TABLE dst ADD COLUMN extra int")
+    with client.cursor() as cursor:
+        for statement in (analyze, execute):
+            expect_error(cursor, statement, "0A000")
+    assert client.execute("SELECT i FROM src ORDER BY i").fetchall() == [(1,), (2,)]
+    assert client.execute("SELECT i FROM dst ORDER BY i").fetchall() == [(1,), (2,)]
+    assert client.execute("SELECT nextval('attempts')").fetchone() == (3,)
+
+
 def run_prepared_statements(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "prepared", password, work / "prepared.log", stop=signal.SIGTERM) as port:
         with closing(connect(port, password)) as connection, closing(connect(port, password)) as observer:
+            check_prepared_cte_targets(connection)
             # Quoted semicolons stay in the first result. The second statement
             # joins the two UTF-8 octets before decoding the string.
             batch = connection.execute(

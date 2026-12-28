@@ -1,0 +1,1025 @@
+Three lines to one
+first line - next line - third line
+data
+data
+dat\+000061
+dat\+000061
+a\b
+a\b
+tricky
+ \
+\
+tricky
+data
+data
+a\b
+a\b
+bytea
+\xdeadbeef
+bytea
+\xdeadbeef
+bytea
+\xde00beef
+bytea
+\x4465416442654566
+bytea
+\x4465006442654566
+bytea
+\x4465536442654566
+bytea
+\x4465536442654566
+bytea
+\x446541645c42654566
+reverse
+\x
+reverse
+\xaa
+reverse
+\xcdab
+bytea
+\x
+bytea
+\x0000000000000000000000000000000000
+bytea
+\x99999999999999999999999999999999
+bytea
+\xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+bytea
+\xffffffffffffffffffffffffffffffff
+bytea
+\xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+bytea
+\xffffffffffffffffffffffffffffffff
+bytea
+\336\255\276\357
+bytea
+\336\255\276\357
+bytea
+\336\000\276\357
+bytea
+DeAdBeEf
+bytea
+De\000dBeEf
+bytea
+DeSdBeEf
+bytea
+DeAd\\BeEf
+pg_input_is_valid
+f
+message	detail	hint	sql_error_code
+invalid hexadecimal data: odd number of digits	NULL	NULL	22023
+message	detail	hint	sql_error_code
+invalid hexadecimal digit: "x"	NULL	NULL	22023
+message	detail	hint	sql_error_code
+invalid input syntax for type bytea	NULL	NULL	22P02
+text(char)
+a
+ab
+abcd
+abcd
+text(varchar)
+a
+ab
+abcd
+abcd
+text(name)
+namefield
+char(text)
+doh!      
+hi de ho n
+char(text)
+doh!                
+hi de ho neighbor   
+char(varchar)
+a         
+ab        
+abcd      
+abcd      
+char(name)
+namefield 
+varchar(text)
+doh!
+hi de ho neighbor
+varchar(char)
+a
+ab
+abcd
+abcd
+varchar(name)
+namefield
+bunch o blanks
+t
+bunch o blanks  
+t
+  bunch o blanks
+t
+some Xs
+t
+34567890
+t
+456
+t
+tring
+tring
+string
+string
+bcd
+bcd
+bcd
+bcd
+True
+t
+True
+t
+True
+t
+True
+t
+bcdef
+bcdef
+abcdefg
+abcdefg
+bcdef
+bcdef
+bcdef
+bcdef
+bcdef
+bcdef
+bcdefg
+bcdefg
+abcdefg
+abcdefg
+cde
+cde
+cde
+cde
+t
+t
+true
+t
+false
+f
+false
+f
+true
+t
+false
+f
+true
+t
+null
+NULL
+QUERY PLAN
+Seq Scan on text_tbl
+  Filter: (f1 ~ '^(?:.[_[:alpha:]_].)$'::text)
+QUERY PLAN
+Seq Scan on text_tbl
+  Filter: (f1 ~ '^(?:.*[%[:alnum:]%].*)$'::text)
+QUERY PLAN
+Seq Scan on text_tbl
+  Filter: (f1 ~ '^(?:\.[.[:alnum:].]\.)$'::text)
+QUERY PLAN
+Seq Scan on text_tbl
+  Filter: (f1 ~ '^(?:\$[$[:alnum:]$]\$)$'::text)
+QUERY PLAN
+Seq Scan on text_tbl
+  Filter: (f1 ~ '^(?:(?:)[([:alnum:](](?:))$'::text)
+QUERY PLAN
+Seq Scan on text_tbl
+  Filter: (f1 ~ '^(?:\^[^[:alnum:]^[^^][[^^]][\^][[\^]]\^]\^)$'::text)
+QUERY PLAN
+Seq Scan on text_tbl
+  Filter: (f1 ~ '^(?:[]%][^]%][^%].*)$'::text)
+QUERY PLAN
+Seq Scan on text_tbl
+  Filter: (f1 ~ '^(?:[^^]\^)$'::text)
+QUERY PLAN
+Seq Scan on text_tbl
+  Filter: (f1 ~ '^(?:[\a].*)$'::text)
+regexp_replace
+(111) 222-3333
+regexp_replace
+fXooYbaXrrYbaXzzY
+regexp_replace
+fX\YbaX\YbaX\Y
+regexp_replace
+fX\YoZ\barrbazz
+regexp_replace
+AAA BBB CCC 
+regexp_replace
+ZAAAZ
+regexp_replace
+Z Z
+regexp_replace
+X PostgreSQL function
+regexp_replace
+A PXstgreSQL function
+regexp_replace
+X PXstgrXSQL fXnctXXn
+regexp_replace
+X PostgreSQL function
+regexp_replace
+A PXstgreSQL function
+regexp_replace
+A PostgrXSQL function
+regexp_replace
+A PostgreSQL function
+regexp_replace
+A PostgrXSQL fXnctXXn
+regexp_replace
+A PXstgreSQL function
+regexp_count
+5
+regexp_count
+4
+regexp_count
+3
+regexp_count
+0
+regexp_count
+0
+regexp_count
+4
+regexp_like
+t
+regexp_like
+f
+regexp_like
+t
+regexp_like
+t
+regexp_instr
+4
+regexp_instr
+0
+regexp_instr
+1
+regexp_instr
+4
+regexp_instr
+7
+regexp_instr
+0
+regexp_instr
+4
+regexp_instr
+1
+regexp_instr
+1
+regexp_instr
+4
+regexp_instr
+5
+regexp_instr
+7
+regexp_instr
+0
+regexp_instr
+9
+regexp_instr
+4
+regexp_instr
+9
+regexp_instr
+7
+regexp_instr
+9
+regexp_instr
+0
+regexp_instr
+0
+regexp_substr
+def
+t
+t
+regexp_substr
+abc
+regexp_substr
+abc
+regexp_substr
+abc
+t
+t
+regexp_substr
+abc
+regexp_substr
+12345678
+regexp_substr
+123
+regexp_substr
+45678
+regexp_substr
+56
+regexp_substr
+78
+t
+t
+t
+t
+regexp_matches
+{bar,beque}
+regexp_matches
+{bAR,bEqUE}
+regexp_matches
+{bar,beque}
+{bazil,barf}
+regexp_matches
+{bar,"",beque}
+regexp_matches
+regexp_matches
+{bar,NULL,beque}
+regexp_matches
+{barbeque}
+regexp_matches
+{""}
+{""}
+{""}
+{""}
+regexp_matches
+{""}
+{""}
+{""}
+{""}
+regexp_matches
+{1}
+{2}
+{3}
+{4}
+{""}
+regexp_matches
+{""}
+{1}
+{""}
+{2}
+{""}
+{3}
+{""}
+{4}
+{""}
+{""}
+regexp_matches
+{""}
+{1}
+{""}
+{2}
+{""}
+{3}
+{""}
+{4}
+{""}
+foo	length
+the	3
+quick	5
+brown	5
+fox	3
+jumps	5
+over	4
+the	3
+lazy	4
+dog	3
+regexp_split_to_array
+{the,quick,brown,fox,jumps,over,the,lazy,dog}
+foo	length
+t	1
+h	1
+e	1
+q	1
+u	1
+i	1
+c	1
+k	1
+b	1
+r	1
+o	1
+w	1
+n	1
+f	1
+o	1
+x	1
+j	1
+u	1
+m	1
+p	1
+s	1
+o	1
+v	1
+e	1
+r	1
+t	1
+h	1
+e	1
+l	1
+a	1
+z	1
+y	1
+d	1
+o	1
+g	1
+regexp_split_to_array
+{t,h,e,q,u,i,c,k,b,r,o,w,n,f,o,x,j,u,m,p,s,o,v,e,r,t,h,e,l,a,z,y,d,o,g}
+foo	length
+t	1
+h	1
+e	1
+ 	1
+q	1
+u	1
+i	1
+c	1
+k	1
+ 	1
+b	1
+r	1
+o	1
+w	1
+n	1
+ 	1
+f	1
+o	1
+x	1
+ 	1
+j	1
+u	1
+m	1
+p	1
+s	1
+ 	1
+o	1
+v	1
+e	1
+r	1
+ 	1
+t	1
+h	1
+e	1
+ 	1
+l	1
+a	1
+z	1
+y	1
+ 	1
+d	1
+o	1
+g	1
+regexp_split_to_array
+{t,h,e," ",q,u,i,c,k," ",b,r,o,w,n," ",f,o,x," ",j,u,m,p,s," ",o,v,e,r," ",t,h,e," ",l,a,z,y," ",d,o,g}
+foo	length
+th	2
+ QUick bROWn FOx jUMPs ov	25
+r Th	4
+ lazy dOG	9
+regexp_split_to_array
+{th," QUick bROWn FOx jUMPs ov","r Th"," lazy dOG"}
+foo	length
+the quick brown fox jumps over the lazy dog	43
+regexp_split_to_array
+{"the quick brown fox jumps over the lazy dog"}
+regexp_split_to_array
+{"",23456}
+regexp_split_to_array
+{12345,""}
+regexp_split_to_array
+{"","","","","","",""}
+regexp_split_to_array
+{1,2,3,4,5,6}
+regexp_split_to_array
+{1,2,3,4,5,6}
+regexp_split_to_array
+{1}
+4
+t
+5
+t
+0
+t
+0
+t
+1
+t
+2
+t
+3
+t
+abc45f
+abc45f
+yabadaba
+yabadaba
+yabadabadoo
+yabadabadoo
+bubba
+bubba
+true
+t
+false
+f
+false
+f
+true
+t
+false
+f
+true
+t
+true
+t
+false
+f
+true
+t
+false
+f
+true
+t
+false
+f
+false
+f
+true
+t
+true
+t
+false
+f
+true
+t
+false
+f
+true
+t
+false
+f
+true
+t
+false
+f
+true
+t
+false
+f
+false
+f
+true
+t
+true
+t
+false
+f
+true
+t
+false
+f
+true
+t
+false
+f
+true
+t
+false
+f
+false
+f
+true
+t
+true
+t
+false
+f
+true
+t
+false
+f
+true
+t
+false
+f
+true
+t
+false
+f
+true
+t
+false
+f
+true
+t
+false
+f
+false
+f
+true
+t
+true
+t
+false
+f
+true
+t
+false
+f
+true
+t
+false
+f
+true
+t
+false
+f
+true
+t
+false
+f
+t	t	f
+t	t	f
+t	t	f
+t	t	f
+t	t	f
+t	t	f
+t	t	f
+t	t	f
+t
+t
+a	b
+a	b
+Concat unknown types
+unknown and unknown
+Concat text to unknown type
+text and unknown
+Concat char to unknown type
+characters and text
+Concat text to char
+text and characters
+Concat text to varchar
+text and varchar
+substr
+123
+123
+123
+123
+substr
+567890
+567890
+567890
+567890
+substr
+567890
+567890
+567890
+567890
+is_valid
+t
+is_valid
+t
+substr
+123
+123
+123
+123
+substr
+567890
+567890
+567890
+567890
+substr
+567890
+567890
+567890
+567890
+length	c
+1	x
+c
+x                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               
+count
+1
+f1_data	f2_data
+1234123412	5678567856
+f1_comp	f2_comp
+NULL	NULL
+f1_data	f2_data
+1234123412	5678567856
+f1_comp	f2_comp
+pglz	pglz
+count
+1
+f1_data	f2_data
+1234123412	NULL
+f1_comp	f2_comp
+pglz	NULL
+count
+1
+length_6
+6
+pos_3
+3
+pos_0
+0
+pos_1
+1
+pos_0
+0
+pos_1
+1
+abc45f
+abc45f
+ya123da123doo
+ya123da123doo
+yaoo
+yaoo
+empty string
+
+empty string
+
+joeuser@mydatabase
+joeuser@mydatabase
+empty string
+
+joeuser@mydatabase
+joeuser@mydatabase
+empty string
+
+joeuser@mydatabase
+joeuser@mydatabase
+empty string
+
+joeuser
+joeuser
+mydatabase
+mydatabase
+empty string
+
+joeuser
+joeuser
+mydatabase
+mydatabase
+joeuser
+joeuser
+empty string
+
+mydatabase
+mydatabase
+11111111111111111111101100101110
+11111111111111111111101100101110
+to_bin
+1111111111111111111111111111111111111111111111111111101100101110
+111111111111111111111111
+111111111111111111111111
+11111111111111111111111111111111
+11111111111111111111111111111111
+37777775456
+37777775456
+1777777777777777775456
+1777777777777777775456
+77777777
+77777777
+37777777777
+37777777777
+fffffb2e
+fffffb2e
+fffffffffffffb2e
+fffffffffffffb2e
+ffffff
+ffffff
+ffffffff
+ffffffff
+sha224
+\xd14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f
+sha224
+\x619cba8e8e05826e9b8c519c0a5c68f4fb653e8a3d8aa04bb2c8cd4c
+sha256
+\xe3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+sha256
+\xef537f25c895bfa782526529a9b63d97aa631564d5d789c2b765448c8635fb6c
+sha384
+\x38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b
+sha384
+\xed892481d8272ca6df370bf706e4d7bc1b5739fa2177aae6c50e946678718fc67a7af2819a021c2fc34e91bdb63409d7
+sha512
+\xcf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e
+sha512
+\x91ea1245f20d46ae9a037a989f54f1f790f0a47607eeb8a14d12890cea77a1bbc6c7ed9cf205e67b7f2b8fd4c7dfd3a7a8617e45f3c463d481c7e586c39ac1ed
+crc32
+0
+crc32
+1368401385
+crc32c
+0
+crc32c
+419469235
+crc32c
+291820082
+crc32c
+816091258
+crc32c
+4213642571
+crc32c
+3134039419
+encode
+1234567890abcdef00
+decode
+\x1234567890abcdef00
+encode
+EjRWeJCrze8AARI0VniQq83vAAESNFZ4kKvN7wABEjRWeJCrze8AARI0VniQq83vAAESNFZ4kKvN
+7wABEjRWeJCrze8AAQ==
+decode
+\x1234567890abcdef00011234567890abcdef00011234567890abcdef00011234567890abcdef00011234567890abcdef00011234567890abcdef00011234567890abcdef0001
+encode
+4Vx\220\253\315\357\000
+decode
+\x1234567890abcdef00
+encode
+
+encode
+24======
+encode
+24H0====
+encode
+24H36===
+encode
+24H36H0=
+encode
+24H36H2L
+encode
+24H36H2LCO======
+decode
+\x
+decode
+\x11
+decode
+\x1122
+decode
+\x112233
+decode
+\x11223344
+decode
+\x1122334455
+decode
+\x112233445566
+decode
+\x112233445566
+decode
+\x11
+decode
+\x11
+decode
+\x112233
+decode
+\x11223344
+decode
+\x
+decode
+\x08
+Warnings:
+NOTICE	00000	OK
+encode
+abc-_w
+decode
+\x69b73eff
+decode
+\x1234567890abcdef00
+encode
+
+decode
+\x
+encode
+AQ
+decode
+\x01
+encode
+AQI
+decode
+\x0102
+encode
+AQID
+decode
+\x010203
+encode
+3q2-7w
+decode
+\xdeadbeef
+encode
+
+encode
+AA
+encode
+AAE
+encode
+AAEC
+encode
+AAECAw
+decode
+\x41
+decode
+\x4102
+decode
+\x69b73eff
+get_bit
+1
+set_bit
+\x1234567890a3cdef00
+get_byte
+120
+set_byte
+\x1234567890abcd0b00
+\x1234	\xedcc
+\x1234	\xedcc
+\x12345678	\xedcba988
+\x12345678	\xedcba988
+\x1122334455667788	\xeeddccbbaa998878
+\x1122334455667788	\xeeddccbbaa998878
+0
+0
+18
+18
+4460
+4660
+0
+0
+18
+18
+305419896
+305419896
+0
+0
+18
+18
+1234605616436508552
+1234605616436508552
+-32768	32767
+-32768	32767
+-2147483648	2147483647
+-2147483648	2147483647
+-9223372036854775808	9223372036854775807
+-9223372036854775808	9223372036854775807
+initcap
+Hi Thomas
+lpad
+xyxhi
+lpad
+   hi
+lpad
+
+lpad
+he
+lpad
+hi
+rpad
+hixyx
+rpad
+hi   
+rpad
+
+rpad
+he
+rpad
+hi
+ltrim
+trim
+translate
+
+translate
+a23x5
+translate
+a25
+ascii
+120
+ascii
+0
+chr
+A
+repeat
+PgPgPgPg
+repeat
+
+34567890
+34567890
+456
+456
+tring
+tring
+string
+string
+btrim
+Tom
+ltrim
+Tom\000
+rtrim
+\000Tom
+btrim
+trim
+btrim
+
+btrim
+\000trim\000
+encode
+TThomas
+encode
+Th\000omas
+encode
+Th\000o
+bit_count
+15
+unistr
+data0
+unistr
+data0
+unistr
+a\b

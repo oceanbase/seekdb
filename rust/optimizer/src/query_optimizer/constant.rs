@@ -36,29 +36,3 @@ fn evaluate_constant(expr: &query::Expr) -> Option<Result<ScalarValue, physical_
 pub fn constant_value(expr: &query::Expr) -> Option<ScalarValue> {
     evaluate_constant(expr)?.ok()
 }
-
-// A nonconstant test cannot prove a result arm dead. Plan its immutable
-// result even if no input row will select it. Stop at a known true test.
-pub(super) fn plan_case_constants(expr: &query::Expr) -> Result<(), physical_expr::Error> {
-    let query::Expr::Case(case) = expr else {
-        return Ok(());
-    };
-    if case.operand.is_some() {
-        return Ok(());
-    }
-    let check = |value: &query::Expr| -> Result<(), physical_expr::Error> {
-        match evaluate_constant(value) {
-            Some(Err(physical_expr::Error::MissingInput)) | Some(Ok(_)) => Ok(()),
-            Some(Err(error)) => Err(error),
-            None => plan_case_constants(value),
-        }
-    };
-    for [condition, result] in &case.arms {
-        match constant_value(condition).and_then(|v| v.truth().ok()) {
-            Some(values::Truth::True) => return check(result),
-            Some(_) => continue,
-            None => check(result)?,
-        }
-    }
-    check(&case.otherwise)
-}

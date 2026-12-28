@@ -241,7 +241,12 @@ macro_rules! builtin_procedures {
             // Catalog, sequence, and session routines
             MD5_TEXT = 2311: md5(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(md5);
             MD5_BYTEA = 2321: md5(BYTEA) -> TEXT, null Strict, Immutable, Propagate, scalar(md5);
-            HASHINT4 = 450: hashint4(INT4) -> INT4, null Strict, Immutable, Propagate, scalar(hash_int4);
+            HASHINT2 = 449: hashint2(INT2) -> INT4, null Strict, Immutable, Propagate, scalar(hash_integer);
+            HASHINT2EXTENDED = 441: hashint2extended(INT2, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(hash_integer);
+            HASHINT4 = 450: hashint4(INT4) -> INT4, null Strict, Immutable, Propagate, scalar(hash_integer);
+            HASHINT4EXTENDED = 425: hashint4extended(INT4, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(hash_integer);
+            HASHINT8 = 949: hashint8(INT8) -> INT4, null Strict, Immutable, Propagate, scalar(hash_integer);
+            HASHINT8EXTENDED = 442: hashint8extended(INT8, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(hash_integer);
             HASHTEXT = 400: hashtext(TEXT) -> INT4, null Strict, Immutable, Propagate, scalar(hash_text);
             HASHTEXTEXTENDED = 448: hashtextextended(TEXT, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(hash_text_extended);
             PG_SLEEP = 2626: pg_sleep(FLOAT8) -> VOID, null Strict, Volatile, Propagate, scalar(sleep);
@@ -465,6 +470,8 @@ macro_rules! builtin_procedures {
             TIME_TIMESTAMPTZ = 2019: time(TIMESTAMPTZ) -> TIME, null Strict, Stable, Always, scalar(convert);
             TIMETZ_TIMESTAMPTZ = 1388: timetz(TIMESTAMPTZ) -> TIME_WITH_TIME_ZONE, null Strict, Stable, Always, scalar(convert);
             TIME_TIMETZ = 2046: time(TIME_WITH_TIME_ZONE) -> TIME, null Strict, Immutable, Propagate, scalar(convert);
+            TIMESTAMP_SCALE = 1961: timestamp(TIMESTAMP, INT4) -> TIMESTAMP, null Strict, Immutable, Propagate, scalar(convert);
+            TIMESTAMPTZ_SCALE = 1967: timestamptz(TIMESTAMPTZ, INT4) -> TIMESTAMPTZ, null Strict, Immutable, Propagate, scalar(convert);
             TIME_SCALE = 1968: time(TIME, INT4) -> TIME, null Strict, Immutable, Propagate, scalar(convert);
             TIMETZ_SCALE = 1969: timetz(TIME_WITH_TIME_ZONE, INT4) -> TIME_WITH_TIME_ZONE, null Strict, Immutable, Propagate, scalar(convert);
             DATE_TRUNC_ZONE = 1284: date_trunc(TEXT, TIMESTAMPTZ, TEXT) -> TIMESTAMPTZ, null Strict, Immutable, Propagate, scalar(date_trunc_zoned);
@@ -1149,6 +1156,18 @@ macro_rules! builtin_procedures {
             // Operators on arrays, bit strings, and regular expressions
             NAMEREGEXEQ = 79: nameregexeq(NAME, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: false, negate: false }, operator 639 "~";
             NAMEREGEXNE = 1252: nameregexne(NAME, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: false, negate: true }, operator 640 "!~";
+            NAMELIKE = 858: namelike(NAME, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(text_like), operator 1207 "~~";
+            NAMENLIKE = 859: namenlike(NAME, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(text_like), operator 1208 "!~~";
+            NAMEICLIKE = 1635: nameiclike(NAME, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(text_like), operator 1625 "~~*";
+            NAMEICNLIKE = 1636: nameicnlike(NAME, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(text_like), operator 1626 "!~~*";
+            BPCHARLIKE = 1631: bpcharlike(BPCHAR, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(text_like), operator 1211 "~~";
+            BPCHARNLIKE = 1632: bpcharnlike(BPCHAR, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(text_like), operator 1212 "!~~";
+            BPCHARICLIKE = 1660: bpchariclike(BPCHAR, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(text_like), operator 1629 "~~*";
+            BPCHARICNLIKE = 1661: bpcharicnlike(BPCHAR, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(text_like), operator 1630 "!~~*";
+            BYTEALIKE = 2005: bytealike(BYTEA, BYTEA) -> BOOL, null Strict, Immutable, Propagate, scalar(text_like), operator 2016 "~~";
+            BYTEANLIKE = 2006: byteanlike(BYTEA, BYTEA) -> BOOL, null Strict, Immutable, Propagate, scalar(text_like), operator 2017 "!~~";
+            LIKE_ESCAPE_TEXT = 1637: like_escape(TEXT, TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(like_escape);
+            LIKE_ESCAPE_BYTEA = 2009: like_escape(BYTEA, BYTEA) -> BYTEA, null Strict, Immutable, Propagate, scalar(like_escape);
             TEXTLIKE = 850: textlike(TEXT, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(text_like), operator 1209 "~~";
             TEXTNLIKE = 851: textnlike(TEXT, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(text_like), operator 1210 "!~~";
             TEXTICLIKE = 1633: texticlike(TEXT, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(text_like), operator 1627 "~~*";
@@ -1352,6 +1371,8 @@ macro_rules! builtin_procedures {
             REVERSE_BYTEA = 6382: reverse(BYTEA) -> BYTEA, null Strict, Immutable, Propagate, scalar(reverse_bytes);
             LENGTH_TEXT = 1317: length(TEXT) -> INT4, null Strict, Immutable, Propagate, scalar(length);
             LENGTH_BPCHAR = 1318: length(BPCHAR) -> INT4, null Strict, Immutable, Propagate, scalar(length);
+            CHARACTER_LENGTH_BPCHAR = 1367: character_length(BPCHAR) -> INT4, null Strict, Immutable, Propagate, scalar(length);
+            CHARACTER_LENGTH_TEXT = 1369: character_length(TEXT) -> INT4, null Strict, Immutable, Propagate, scalar(length);
             CHAR_LENGTH_BPCHAR = 1372: char_length(BPCHAR) -> INT4, null Strict, Immutable, Propagate, scalar(length);
             OCTET_LENGTH_TEXT = 1374: octet_length(TEXT) -> INT4, null Strict, Immutable, Propagate, scalar(octets);
             OCTET_LENGTH_BPCHAR = 1375: octet_length(BPCHAR) -> INT4, null Strict, Immutable, Propagate, scalar(octets);

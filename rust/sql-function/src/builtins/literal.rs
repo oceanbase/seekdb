@@ -31,6 +31,8 @@ pub fn validate_literal(
     match target {
         // Elements may need a domain check or a session at execution time.
         array if array.is_true_array() => validate_array_syntax(text()?, array),
+        // Resolve relative times against the transaction clock at execution.
+        Oid::TIME | Oid::TIME_WITH_TIME_ZONE if super::clock::is_now(text()?.trim()) => Ok(()),
         Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ => {
             let value = text()?;
             let Some((order, has_zone_history)) = temporal() else {

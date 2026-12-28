@@ -106,6 +106,9 @@ pub(crate) fn decode(
             "invalid Unicode surrogate pair",
         ));
     }
+    if quote == "\"" && text.is_empty() {
+        return Err((Span { start, end }, "zero-length delimited identifier at or near \"\"\"\""));
+    }
     Ok(Name {
         text,
         quoted: true,

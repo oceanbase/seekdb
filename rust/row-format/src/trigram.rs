@@ -17,9 +17,17 @@
 
 use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
 
-// The executor uses the regex engine's Unicode simple case folding. Use
-// the first character in that equivalence class even for case-sensitive
-// probes. Extra matches (including hash collisions) are safe after recheck.
+use sql_types::Oid;
+
+// LIKE keys are lossy. Expand full Unicode lowercase mappings before
+// forming character windows. Simple folding also joins contextual variants
+// (such as medial and final sigma). Recheck every candidate on the row.
+fn folded(c: char, collation: Oid) -> impl Iterator<Item = char> {
+    let unicode = collation == Oid::UNICODE_FAST_COLLATION && !c.is_ascii();
+    (!unicode).then_some(c).into_iter()
+        .chain(unicode.then(|| c.to_lowercase()).into_iter().flatten())
+}
+
 fn fold(c: char) -> char {
     if c.is_ascii() {
         return c.to_ascii_uppercase();
@@ -53,10 +61,11 @@ impl Window {
     }
 }
 
-pub(super) fn keys(text: &str) -> Vec<i32> {
+pub(super) fn keys(text: &str, collation: Oid) -> Vec<i32> {
     let mut window = Window::default();
     let mut keys = text
         .chars()
+        .flat_map(|c| folded(c, collation))
         .filter_map(|c| window.push(c))
         .collect::<Vec<_>>();
     keys.sort_unstable();
@@ -66,7 +75,7 @@ pub(super) fn keys(text: &str) -> Vec<i32> {
 
 /// Pick one mandatory trigram. Inspect the entire pattern so malformed
 /// escapes still reach the executor even when no candidate would match.
-pub fn like_trigram(pattern: &str, escape: &str) -> Option<i32> {
+pub fn like_trigram(pattern: &str, escape: &str, collation: Oid) -> Option<i32> {
     let mut markers = escape.chars();
     let marker = markers.next();
     if markers.next().is_some() {
@@ -84,7 +93,7 @@ pub fn like_trigram(pattern: &str, escape: &str) -> Option<i32> {
         } else {
             c
         };
-        key = key.or_else(|| window.push(literal));
+        key = key.or_else(|| folded(literal, collation).find_map(|c| window.push(c)));
     }
     key
 }

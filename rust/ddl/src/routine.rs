@@ -167,7 +167,7 @@ pub(crate) fn execute(
                             let kind = if incoming { "return" } else { "argument" };
                             let mut notice = sql_error::Notice::new(
                                 "NOTICE",
-                                SqlState::SUCCESSFUL_COMPLETION,
+                                SqlState::WRONG_OBJECT_TYPE,
                                 format!("{kind} type {label} is only a shell"),
                             );
                             if !incoming {
@@ -228,7 +228,7 @@ pub(crate) fn execute(
             if let Some(row) = resolver.type_definition(id)?.filter(|row| row.typisdefined == 0) {
                 let mut notice = sql_error::Notice::new(
                     "NOTICE",
-                    SqlState::SUCCESSFUL_COMPLETION,
+                    SqlState::WRONG_OBJECT_TYPE,
                     format!("{kind} type {} is only a shell", row.typname),
                 );
                 notice.position = position;

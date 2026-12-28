@@ -10,6 +10,8 @@ strict_call	pieces	strict_operator
 t	ab	t
 nested	suffix	addition	direct
 bcd	BC	2	2
+default_lower	default_upper
+É中	é
 folded	joined	pieces	chars	octets
 é中	É中	é中	2	5
 null_type	text_type	promoted

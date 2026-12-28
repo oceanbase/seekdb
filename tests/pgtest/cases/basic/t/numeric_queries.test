@@ -1,0 +1,17 @@
+# Numeric return scales, shared CTE evaluation and correlated VALUES.
+--disable_query_log
+select 2::numeric ^ 0.5::numeric as root, factorial(21) as fact;
+select x
+  from generate_series(1.0,1.6,0.25) as g(x);
+select sum(x) as s, avg(x) as a, variance(x) as v, stddev_pop(x) as p
+  from (values (1.2::numeric),(2.30),(4),(NULL)) as t(x);
+with v(k, x) as (values (1, 1.5::numeric),(2,2.5),(3,3.5))
+select a.k as i, b.k as j, a.x - b.x as d
+  from v a,v b where b.k >= 2
+ order by a.k, b.k;
+select a.k as i, b.x as j
+  from (values (2),(4)) a(k), lateral (values (a.k),(a.k + 1)) b(x)
+ order by a.k, b.x;
+with v(x) as (select random())
+select a.x=b.x as same_value
+  from v a,v b;
