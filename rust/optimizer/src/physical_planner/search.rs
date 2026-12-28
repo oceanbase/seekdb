@@ -177,6 +177,13 @@ impl<C: Statistics> Search<'_, C> {
         if let Some(probe)=&mut candidate{
             probe.probe.unmatched=join::preserve::unmatched(self.catalog,node,demand,*probe)?;
         }
+        if matches!(node,Join{kind:query::JoinKind::Right,..}) && selected.is_none()
+            && !demand.prefix && !demand.correlated && demand.filters.is_empty()
+            && self.catalog.join_methods().nested_loop {
+            if let Some(plan)=join::singleton::select(node,self.catalog)? {
+                selected=Some(Alternatives::rule(Step::join(JoinStrategy::Singleton(Box::new(plan)))));
+            }
+        }
         if !demand.prefix && !demand.correlated && self.catalog.join_methods().hash
             && join::restriction::unused_extension(node,demand.filters) {
             selected=Some(Alternatives::rule(Step::join(JoinStrategy::AntiExtension)));
@@ -235,10 +242,23 @@ impl<C: Statistics> Search<'_, C> {
             } else {Vec::new()};
             let nullable=demand.nullable || matches!(kind,query::JoinKind::Full|query::JoinKind::Right);
             let prefix=matches!(left.as_ref(),Join{..});
+            let singleton = match &selected {
+                Some(Alternatives::One((Step::Join(JoinStrategy::Singleton(plan), _), _))) => {
+                    Some(std::slice::from_ref(&plan.restriction))
+                }
+                _ => None,
+            };
             let mut ordinal=0;
             node.visit_scoped_inputs(&mut |input,depth|{
                 let next = if ordinal == 0 && prefix {
-                    Demand { prefix: true, nullable, chain: &chain[..chain.len()-1], ..demand }
+                    // This input is an independent child of the preserved row.
+                    // Estimate it with the substituted restriction and without
+                    // the parent RIGHT JOIN's null extension.
+                    if let Some(filters) = singleton {
+                        Demand { filters, ..Default::default() }
+                    } else {
+                        Demand { prefix: true, nullable, chain: &chain[..chain.len()-1], ..demand }
+                    }
                 } else {
                     Demand {
                         correlated: demand.correlated || depth > 0,

@@ -2811,8 +2811,6 @@ fn build_source<'sql, C: PlanCatalog>(
             let disjunction = if target.is_none() && parents.is_empty() && direct.is_none() {
                 or_join::Path::choose(catalog, &node, &spec)?
             } else { None };
-            let preserved = if target.is_none() && parents.is_empty() && direct.is_none() && spec.filter.is_empty()
-                && catalog.join_methods().nested_loop { dimensions::preserved::request(&node) } else { None };
             let pulled = if target.is_none() && parents.is_empty() && catalog.join_methods().hash
                 && catalog.join_methods().nested_loop && !first_row {
                 dimensions::projected::Path::choose(&node,&spec.filter)
@@ -2838,8 +2836,8 @@ fn build_source<'sql, C: PlanCatalog>(
             } else if let Some(path)=pulled {
                 spec.filter.clear();
                 path.build(node,catalog,&mut parameters)?
-            } else if let Some(test) = preserved {
-                dimensions::preserved::build(node, test, catalog, &mut parameters)?
+            } else if matches!(&node, LogicalOperator::Join{strategy:Some(JoinPlan{method:JoinStrategy::Singleton(_),..}),..}) {
+                dimensions::preserved::build(node, catalog, &mut parameters)?
             } else if let Some(chain) = chain {
                 chain.build(node, &mut spec, catalog, &mut parameters)?
             } else if let Some(path) = propagated {

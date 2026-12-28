@@ -20,6 +20,8 @@ pub mod window;
 pub(crate) mod preserve;
 pub use preserve::{MergeKeys,Field};
 pub(crate) mod nested;
+pub(crate) mod singleton;
+pub use singleton::Singleton;
 pub(crate) mod restriction;
 pub use restriction::reads_prefix;
 pub use nested::{JoinPlan, Probe, smaller_left};
