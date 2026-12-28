@@ -54,6 +54,9 @@ pub trait Statistics: super::scan::AccessCatalog<AccessError=Self::Error> {
     fn hash_aggregation_enabled(&self) -> bool {
         true
     }
+    fn memoize_enabled(&self) -> bool {
+        true
+    }
     fn sort_enabled(&self) -> bool {
         true
     }

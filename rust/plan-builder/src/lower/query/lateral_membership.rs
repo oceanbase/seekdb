@@ -247,7 +247,7 @@ pub(super) fn right_keys<C: super::PlanCatalog>(
         inner,
         predicates,
         test,
-        negated: false,
+        negated: false, ..
     } = plan
     else {
         return None;

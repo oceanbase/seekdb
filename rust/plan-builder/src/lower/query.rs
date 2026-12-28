@@ -2594,7 +2594,7 @@ fn build_source<'sql, C: PlanCatalog>(
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
-        LogicalOperator::SubqueryFilter { outer, inner, predicates, test, negated } => {
+        LogicalOperator::SubqueryFilter { outer, inner, predicates, test, negated, pairs:chosen_pairs } => {
             if !negated && !first_row && parents.is_empty() && catalog.join_methods().hash {
                 if let Some(required)=nullable_any::request(&outer,&inner,&predicates,&test,&spec) {
                     return required.build(*outer,*inner,&predicates,&test,spec,limit,catalog);
@@ -2617,8 +2617,7 @@ fn build_source<'sql, C: PlanCatalog>(
             let values = if !negated && predicates.is_empty() {
                 values_join::estimate(catalog, &outer, &inner, &test)?
             } else { None };
-            let pairs = !negated && predicates.is_empty()
-                && unique_pairs::candidate(catalog, &outer, &inner, &test, &spec)?;
+            let pairs=chosen_pairs.is_some();
             let mut pair_columns = Vec::new();
             let methods = catalog.join_methods();
             let mut partition_member = if !pairs && !negated && !first_row && methods.partitionwise
@@ -2830,13 +2829,12 @@ fn build_source<'sql, C: PlanCatalog>(
                     return Ok((plan,ColumnOrigins::Relations(origins)));
                 }
             }
-            if pairs {
-                if let Some(path) = unique_pairs::choose(catalog, &outer, &slots, &inner, &physical, &spec)? {
-                    let root = path.apply(outer, inner.source, &slots, pair_columns, &mut spec, &test)?;
-                    let mut plan = builder::project_query(spec, bindings, root, limit)?;
-                    plan.parameter_types.extend(parameters);
-                    return Ok((plan, ColumnOrigins::Relations(origins)));
-                }
+            if let Some(chosen)=chosen_pairs {
+                let bound=unique_pairs::bind(catalog,*chosen,&outer,&slots,&inner,&physical)?;
+                let root=bound.apply(outer,inner.source,&slots,pair_columns,&mut spec)?;
+                let mut plan=builder::project_query(spec,bindings,root,limit)?;
+                plan.parameter_types.extend(parameters);
+                return Ok((plan,ColumnOrigins::Relations(origins)));
             }
             if let Some(estimate) = values {
                 if let Some(path) = estimate.choose(catalog, &outer, &inner, &physical, slots[0].len())? {

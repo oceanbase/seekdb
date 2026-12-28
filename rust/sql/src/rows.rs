@@ -1157,8 +1157,8 @@ impl ReadCatalog for &Access<'_> {
         })
     }
 
-    fn join_partitions(&self, tables: [&BindingId; 3], columns: [u64; 3], separate: bool)
-        -> error::Result<Vec<plan_builder::JoinPartition<BindingId, Oid>>> {
+    fn pair_indexes(&self, tables: [&BindingId; 3], columns: [u64; 3])
+        -> error::Result<Vec<optimizer::physical_planner::membership::PartitionIndex>> {
         use variables::Key;
         let table = tables[0];
         if !self.settings.is_some_and(|(_, s)| s.boolean(Key::EnablePartitionwiseJoin)
@@ -1196,19 +1196,10 @@ impl ReadCatalog for &Access<'_> {
             let Some(index) = selected else { return Ok(Vec::new()) };
             indexes.push(index);
         }
-        // All three instances read the same snapshot. Only a plan observer
-        // needs distinct handles for their aliases and column provenance.
-        let instance = |leaf: BindingId| -> error::Result<BindingId> {
-            if !separate { return Ok(leaf); }
-            let selected = self.binding(&leaf)?.selected.clone();
-            let mut bindings = self.bindings.borrow_mut();
-            let source = ScanSource::Stored(bindings.len());
-            bindings.push(Binding { table: relation.clone(), selected, partition_locks: None });
-            Ok(BindingId { source, ..leaf })
-        };
-        self.leaf_scans(table)?.into_iter().zip(indexes).map(|((leaf, rows), index)| {
-            Ok(plan_builder::JoinPartition { keys: leaf, left: instance(leaf)?, right: instance(leaf)?,
-                key_index: index, left_index: index, right_index: index, rows })
+        let resolver=self.resolver()?;
+        leaves.iter().zip(indexes).enumerate().map(|(position,(leaf,index))|{
+            let rows=resolver.estimated_rows(leaf.oid())?.unwrap_or(1000.0).max(1.0);
+            Ok(optimizer::physical_planner::membership::PartitionIndex{position,index,rows})
         }).collect()
     }
 

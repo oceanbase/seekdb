@@ -52,6 +52,16 @@ pub trait AccessCatalog {
         index: bool,
         first: bool,
     ) -> Result<Option<super::ParallelScan>, Self::AccessError>;
+    fn pair_indexes(
+        &self,
+        sources: [&ScanBinding<'_>; 3],
+        columns: [u64; 3],
+    ) -> Result<Vec<crate::physical_planner::membership::PartitionIndex>, Self::AccessError>;
+    fn bitmap_access(
+        &self,
+        source: &ScanBinding<'_>,
+        column: u64,
+    ) -> Result<bool, Self::AccessError>;
     fn endpoint_indexes(
         &self,
         source: &ScanBinding<'_>,

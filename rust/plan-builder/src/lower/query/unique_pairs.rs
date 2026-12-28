@@ -14,117 +14,21 @@
 
 //! Drive a product membership test from distinct pairs. Only the lookup
 //! side loses duplicates. Both product inputs must retain every match.
-use super::{access, Input, LogicalOperator, ParallelScan, PlanCatalog, ProjectionSpec, Unsupported};
+use super::{
+    Input, LogicalOperator, ParallelScan, PlanCatalog, ProjectionSpec, Unsupported, access,
+};
+use physical_expr::InputSlot;
 use physical_plan::{
     AggregateExpr, IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput,
-    Operator as Node, PhysicalPlan, Projection, ProjectionItem, ScanAccess, SortKey,
-    SubqueryTest, TupleSearch,
+    Operator as Node, PhysicalPlan, Projection, ProjectionItem, ScanAccess, SortKey, SubqueryTest,
+    TupleSearch,
 };
 use query::{ColumnRef, Expr};
-use physical_expr::InputSlot;
 use sql_types::{ColumnDesc, RowLayout};
 use std::sync::Arc;
 
 pub(super) mod existence;
 pub(super) mod paired;
-
-pub(super) fn candidate<C: PlanCatalog>(
-    catalog: &C,
-    outer: &LogicalOperator<'_>,
-    inner: &LogicalOperator<'_>,
-    test: &optimizer::SubqueryTest,
-    spec: &ProjectionSpec<'_>,
-) -> Result<bool, C::Error> {
-    let LogicalOperator::Join {
-        left,
-        right,
-        kind: query::JoinKind::Inner,
-        conditions,
-        on_probes,
-        lock: None, ..
-    } = outer
-    else {
-        return Ok(false);
-    };
-    let (
-        LogicalOperator::Scan {
-            table: l,
-            lock: None,
-            ..
-        },
-        LogicalOperator::Scan {
-            table: r,
-            lock: None,
-            ..
-        },
-    ) = (&**left, &**right)
-    else {
-        return Ok(false);
-    };
-    let optimizer::SubqueryTest::Quantified {
-        any: true,
-        left: Expr::Row(fields),
-        operator,
-        ..
-    } = test
-    else {
-        return Ok(false);
-    };
-    if !catalog.join_methods().merge || !spec.filter.is_empty() || spec.distinct || !spec.group_keys.is_empty() ||
-       !conditions.is_empty() || !on_probes.is_empty() || fields.len()!=2 ||
-       access::key_comparison(*operator)!=Some(query::Comparison::Eq) ||
-       !fields.iter().enumerate().all(|(i,e)|matches!(e,Expr::Column(ColumnRef::Column(v)) if v.relation.0==i && v.column_type.sql_type.is_signed_integer())) ||
-       !spec.projection.iter().all(|item|matches!(item.expression,Expr::Column(ColumnRef::Column(_)))){return Ok(false)}
-    let source = match inner {
-        LogicalOperator::Scan {
-            table, lock: None, ..
-        } if catalog.join_methods().nested_loop => table,
-        LogicalOperator::Inline {
-            input,
-            lateral: false,
-            ..
-        } if catalog.join_methods().hash
-            && catalog.hash_aggregation_enabled()
-            && catalog.index_scans_enabled() =>
-        {
-            let LogicalOperator::Project { input, columns, .. } = &**input else {
-                return Ok(false);
-            };
-            let LogicalOperator::Scan {
-                table, lock: None, ..
-            } = &**input
-            else {
-                return Ok(false);
-            };
-            if columns.len() != 2
-                || columns.iter().any(|c| {
-                    !c.expression.is_immutable() || c.expression.contains_set_returning_call()
-                })
-            {
-                return Ok(false);
-            }
-            table
-        }
-        _ => return Ok(false),
-    };
-    if matches!(test,optimizer::SubqueryTest::Quantified{right:Expr::Row(fields),..}
-        if matches!(fields.as_slice(),[a,b] if a==b && matches!(a,Expr::Column(_))))
-    {
-        // A repeated inner key may have disjoint per-leaf statistics
-        // even when no parent row count has been collected.
-        return Ok(true);
-    }
-    let (Some(a), Some(b), Some(pairs)) = (
-        catalog.estimated_rows(l)?,
-        catalog.estimated_rows(r)?,
-        catalog.estimated_rows(source)?,
-    ) else {
-        return Ok(false);
-    };
-    // Even with no duplicate pairs, building the key relation and
-    // reading both sides should cost less than enumerating the product.
-    Ok(a + b + pairs < a * b)
-}
 
 enum Strategy<T, I> {
     Partitioned(Vec<super::JoinPartition<T, I>>),
@@ -144,7 +48,8 @@ enum Strategy<T, I> {
     },
 }
 
-pub(super) struct Path<T, I> {
+pub(super) struct BoundPairs<T, I> {
+    ordered: usize,
     strategy: Strategy<T, I>,
     keys: [InputSlot; 4],
     memoize: bool,
@@ -152,171 +57,146 @@ pub(super) struct Path<T, I> {
     cache_column: u64,
 }
 
-pub(super) fn choose<C: PlanCatalog>(
+pub(super) fn bind<C: PlanCatalog>(
     catalog: &C,
+    chosen: optimizer::physical_planner::membership::UniquePairs,
     outer: &Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
     inner: &Input<C::Table, C::Index>,
     test: &SubqueryTest,
-    spec: &ProjectionSpec<'_>,
-) -> Result<Option<Path<C::Table, C::Index>>, C::Error> {
+) -> Result<BoundPairs<C::Table, C::Index>, C::Error> {
+    use optimizer::physical_planner::membership::PairMethod;
     let Node::Join {
         outer,
-        inner: Inner::Table(r),
-        condition,
+        inner: Inner::Table(right),
         ..
     } = outer
     else {
-        return Ok(None);
+        return Err(Unsupported.into());
     };
-    let Node::Scan {
-        table: l,
-        access: ScanAccess::Table(_),
-    } = &**outer
-    else {
-        return Ok(None);
+    let Node::Scan { table: left, .. } = outer.as_ref() else {
+        return Err(Unsupported.into());
     };
     let SubqueryTest::Quantified {
-        any: true,
         pair: Some([(x, a), (y, b)]),
         ..
     } = test
     else {
-        return Ok(None);
+        return Err(Unsupported.into());
     };
-    let [ls, rs] = slots else { return Ok(None) };
-    if !condition.predicates.is_empty()
-        || condition.output != JoinOutput::Matches
-        || condition.lateral
-        || x.0 >= ls.len()
-        || y.0 < ls.len()
-    {
-        return Ok(None);
+    let [left_ids, right_ids] = slots else {
+        return Err(Unsupported.into());
+    };
+    let y = InputSlot(y.0.checked_sub(left_ids.len()).ok_or(Unsupported)?);
+    if left_ids.get(x.0) != Some(&chosen.keys[0]) || right_ids.get(y.0) != Some(&chosen.keys[1]) {
+        return Err(super::super::InvalidPlan::UnboundColumn.into());
     }
-    let y = InputSlot(y.0 - ls.len());
-    if a == b {
-        let Inner::Table(source) = &inner.source else {
-            return Ok(None);
+    for (identity, slot) in chosen.inner.into_iter().zip([a, b]) {
+        let valid = match identity {
+            query::ColumnIdentity::Catalog(id) => inner.slots.get(slot.0) == Some(&id.0),
+            query::ColumnIdentity::Output(index) => slot.0 == index.0,
+            _ => false,
         };
-        let leaves =
-            catalog.join_partitions([source, l, r], [inner.slots[a.0], ls[x.0], rs[y.0]])?;
-        if leaves.len() < 2 {
-            return Ok(None);
-        }
-        let mut columns = Vec::new();
-        inner.append_columns(&mut columns)?;
-        return Ok(Some(Path {
-            strategy: Strategy::Partitioned(leaves),
-            keys: [*x, y, *a, *b],
-            memoize: false,
-            pair_columns: [columns[a.0].clone(), columns[b.0].clone()],
-            cache_column: inner.slots[b.0],
-        }));
-    }
-    let mut required = [vec![ls[x.0]], vec![rs[y.0]]];
-    for target in &spec.projection {
-        let Expr::Column(ColumnRef::Column(v)) = &target.expression else {
-            return Ok(None);
-        };
-        let Some(id) = v.catalog_id() else {
-            return Ok(None);
-        };
-        let ids = &mut required[v.relation.0];
-        if !ids.contains(&id.0) {
-            ids.push(id.0)
+        if !valid {
+            return Err(super::super::InvalidPlan::UnboundColumn.into());
         }
     }
-    let Some(left) = catalog
-        .distinct_index(l, &[ls[x.0]], &required[0])?
-        .filter(|i| !i.fetch_heap && i.positions == [0])
-    else {
-        return Ok(None);
-    };
-    let strategy = match &inner.source {
-        Inner::Table(t) => {
-            let keys = [inner.slots[a.0], inner.slots[b.0]];
-            let Some(right) = catalog
-                .distinct_index(r, &[rs[y.0]], &required[1])?
-                .filter(|i| !i.fetch_heap && i.positions == [0])
-            else {
-                return Ok(None);
+    let strategy = match chosen.method {
+        PairMethod::Partitioned(groups) => {
+            let Inner::Table(source) = &inner.source else {
+                return Err(Unsupported.into());
             };
-            if catalog.index_scans_enabled() {
-                let Some(pairs) = catalog
-                    .distinct_index(t, &keys, &keys)?
-                    .filter(|i| !i.fetch_heap && i.positions == [0, 1])
-                else {
-                    return Ok(None);
+            let mut partitions = Vec::with_capacity(groups.len());
+            for group in groups {
+                let bind = |parent| -> Result<_, C::Error> {
+                    let leaf = catalog.bind_leaf(parent, group.position)?;
+                    let index = catalog.bind_index(&leaf, group.index)?;
+                    Ok((leaf, index))
                 };
-                Strategy::Ordered {
-                    pairs: pairs.storage,
-                    left: left.storage,
-                    right: right.storage,
-                }
-            } else {
-                if !catalog.hash_aggregation_enabled() || catalog.bitmap_key(r, rs[y.0], false)?.is_none()
-                {
-                    return Ok(None);
-                }
-                let (Some(pairs), Some(left)) = (
-                    catalog.parallel_scan(t, false, false, 1)?,
-                    catalog.parallel_scan(l, false, false, 1)?,
-                ) else {
-                    return Ok(None);
-                };
-                Strategy::Parallel {
-                    pairs,
+                let (keys, key_index) = bind(source)?;
+                let (left, left_index) = bind(left)?;
+                let (right, right_index) = bind(right)?;
+                partitions.push(super::JoinPartition {
+                    keys,
                     left,
-                    right: right.storage,
-                }
+                    right,
+                    key_index,
+                    left_index,
+                    right_index,
+                    rows: group.rows,
+                });
+            }
+            Strategy::Partitioned(partitions)
+        }
+        PairMethod::Ordered {
+            pairs,
+            left: x,
+            right: y,
+        } => {
+            let Inner::Table(source) = &inner.source else {
+                return Err(Unsupported.into());
+            };
+            Strategy::Ordered {
+                pairs: catalog.bind_index(source, pairs)?,
+                left: catalog.bind_index(left, x)?,
+                right: catalog.bind_index(right, y)?,
             }
         }
-        Inner::Query(p) if p.output.len() == 2 && matches!(&p.root, Node::Projection { .. }) => {
+        PairMethod::Parallel {
+            pairs,
+            left,
+            right: index,
+        } => Strategy::Parallel {
+            pairs,
+            left,
+            right: catalog.bind_index(right, index)?,
+        },
+        PairMethod::Computed {
+            left: index,
+            inputs,
+        } => {
+            let Inner::Query(plan) = &inner.source else {
+                return Err(Unsupported.into());
+            };
             let Node::Projection {
                 expressions: Projection::Expressions { items, .. },
                 ..
-            } = &p.root
+            } = &plan.root
             else {
-                return Ok(None);
+                return Err(Unsupported.into());
             };
-            // Carry one representative input for each scalar key. The
-            // expressions, not these representatives, define uniqueness.
-            let source = |slot: InputSlot| {
+            let field = |slot: InputSlot, argument: usize| {
                 let ProjectionItem::Compute { expr, .. } = items.get(slot.0)? else {
                     return None;
                 };
                 let physical_expr::PhysicalExprKind::Call { arguments, .. } = expr.kind() else {
                     return None;
                 };
-                let mut fields = arguments.iter().filter(|expr| expr.input_slot().is_some());
-                let field = fields.next()?;
-                if fields.next().is_some() {
-                    return None;
-                }
+                let field = arguments.get(argument)?;
                 Some((
                     field.input_slot()?,
                     ColumnDesc::new(field.result_type().clone(), true),
                 ))
             };
-            let (Some(first), Some(second)) = (source(*a), source(*b)) else {
-                return Ok(None);
-            };
             Strategy::Computed {
-                left: left.storage,
-                inputs: [first, second],
+                left: catalog.bind_index(left, index)?,
+                inputs: [
+                    field(*a, inputs[0]).ok_or(super::super::InvalidPlan::UnboundColumn)?,
+                    field(*b, inputs[1]).ok_or(super::super::InvalidPlan::UnboundColumn)?,
+                ],
             }
         }
-        _ => return Ok(None),
     };
-    let mut source_columns = Vec::new();
-    inner.append_columns(&mut source_columns)?;
-    Ok(Some(Path {
-        pair_columns: [source_columns[a.0].clone(), source_columns[b.0].clone()],
-        cache_column: inner.slots[b.0],
+    let mut columns = Vec::new();
+    inner.append_columns(&mut columns)?;
+    Ok(BoundPairs {
         strategy,
+        ordered: chosen.ordered,
+        memoize: chosen.memoize,
         keys: [*x, y, *a, *b],
-        memoize: catalog.memoize_enabled(),
-    }))
+        pair_columns: [columns[a.0].clone(), columns[b.0].clone()],
+        cache_column: inner.slots[b.0],
+    })
 }
 
 fn key(slot: InputSlot) -> SortKey {
@@ -409,7 +289,7 @@ fn parallel<T, I>(
     }
 }
 
-impl<T, I> Path<T, I> {
+impl<T, I> BoundPairs<T, I> {
     pub(super) fn apply(
         self,
         outer: Node<T, I>,
@@ -417,7 +297,6 @@ impl<T, I> Path<T, I> {
         slots: &[Vec<u64>],
         mut columns: Vec<ColumnDesc>,
         spec: &mut ProjectionSpec<'_>,
-        test: &optimizer::SubqueryTest,
     ) -> Result<Node<T, I>, Unsupported> {
         let Node::Join {
             outer,
@@ -436,30 +315,7 @@ impl<T, I> Path<T, I> {
         let nr = right_columns.len();
         let pair_columns = self.pair_columns;
         let keys = vec![key(InputSlot(0)), key(InputSlot(1))];
-        let prefix = if matches!(self.strategy, Strategy::Computed { .. }) {
-            1
-        } else {
-            2
-        };
-        let optimizer::SubqueryTest::Quantified {
-            left: Expr::Row(fields),
-            ..
-        } = test
-        else {
-            return Err(Unsupported);
-        };
-        for (i, (order, field)) in spec.order.iter().zip(fields).take(prefix).enumerate() {
-            let expr = match &order.expression {
-                Expr::OutputRef { index, .. } => {
-                    &spec.projection.get(index.0).ok_or(Unsupported)?.expression
-                }
-                expr => expr,
-            };
-            if expr != field || order.descending || order.nulls_first {
-                break;
-            }
-            spec.input_order.push(i);
-        }
+        spec.input_order.extend(0..self.ordered);
         let (pairs, left, right, bitmap) = match self.strategy {
             Strategy::Partitioned(leaves) => {
                 return partitioned(
@@ -468,7 +324,7 @@ impl<T, I> Path<T, I> {
                     columns,
                     right_columns,
                     pair_columns[0].clone(),
-                )
+                );
             }
             Strategy::Ordered { pairs, left, right } => {
                 let Inner::Table(table) = inner else {

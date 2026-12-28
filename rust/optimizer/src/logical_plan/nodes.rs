@@ -168,6 +168,7 @@ pub enum LogicalOperator<'sql> {
         probes: Vec<(usize, ScalarProbe<'sql>)>,
     },
     SubqueryFilter {
+        pairs:Option<Box<crate::physical_planner::membership::UniquePairs>>,
         negated: bool,
         outer: Box<Self>,
         inner: Box<Self>,

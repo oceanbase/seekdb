@@ -16,6 +16,7 @@
 
 mod properties;
 pub mod probe;
+pub mod membership;
 
 #[derive(Clone,Copy,PartialEq,Eq)]
 pub enum OrderStrategy {

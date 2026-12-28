@@ -28,6 +28,7 @@ pub(crate) enum Step {
     #[default]
     Operator,
     Materialize,
+    Pairs(Box<super::membership::UniquePairs>),
     Order(super::OrderStrategy),
     Scan(Box<ScanStrategy>),
     Distinct(super::distinct::DistinctStrategy),
@@ -52,7 +53,7 @@ impl Alternatives {
 }
 
 struct Search<'a, C> {
-    catalog: &'a C,
+    catalog: &'a mut C,
     paths: Paths<Step>,
     results: usize,
     sample: Option<f64>,
@@ -114,6 +115,11 @@ impl<C: Statistics> Search<'_, C> {
             child = selected.take();
         }
 
+        if let Some(pairs) =
+            super::membership::select(self.catalog, node, order, demand.distinct.is_some())?
+        {
+            child = Some(Alternatives::rule(Step::Pairs(Box::new(pairs))));
+        }
         if let Project { input, columns, .. } = node {
             if let Some(set) =
                 super::set::strategy(self.catalog, input, columns, !order.is_empty(), goal)?
@@ -341,6 +347,9 @@ impl<C: Statistics> Search<'_, C> {
                     }
                 }
             }
+            (LogicalOperator::SubqueryFilter { pairs, .. }, Step::Pairs(choice)) => {
+                *pairs = Some(choice)
+            }
             (_, Step::Operator) => {}
             _ => return Err(Unsupported),
         }
@@ -361,6 +370,7 @@ pub(crate) fn select<C: Statistics>(
     }
     let access = scan::select(catalog, root, sample)?;
     scan::choose::prepare(catalog, root)?;
+    let parallel = catalog.forced_parallel();
     let mut search = Search {
         catalog,
         paths: Paths::new(4),
@@ -371,7 +381,7 @@ pub(crate) fn select<C: Statistics>(
         root,
         access,
         scan::choose::Demand {
-            parallel: catalog.forced_parallel(),
+            parallel,
             ..Default::default()
         },
     )?;

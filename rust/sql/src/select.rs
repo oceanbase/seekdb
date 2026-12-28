@@ -175,8 +175,8 @@ pub(crate) trait ReadCatalog {
     fn aligned_partitions(&self, _tables: [&Self::Table; 2], _columns: [u64; 2],
         _keys: std::ops::RangeInclusive<i64>)
         -> error::Result<Vec<[(Self::Table, f32); 2]>> { Ok(Vec::new()) }
-    fn join_partitions(&self, _tables: [&Self::Table; 3], _columns: [u64; 3], _separate: bool)
-        -> error::Result<Vec<plan_builder::JoinPartition<Self::Table, Self::Index>>> { Ok(Vec::new()) }
+    fn pair_indexes(&self,_tables:[&Self::Table;3],_columns:[u64;3])
+        ->error::Result<Vec<optimizer::physical_planner::membership::PartitionIndex>>{Ok(Vec::new())}
     fn partition_aggregation_enabled(&self) -> bool { false }
     fn partition_parallelism(&self, _: &Self::Table, _: &[Vec<(Self::Table,f32)>])
         -> error::Result<Option<plan_builder::PartitionParallelism>> { Ok(None) }
@@ -1075,6 +1075,14 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
     fn parallel_access(&self, source:&optimizer::ScanBinding<'_>, index:bool, first:bool) -> error::Result<Option<plan_builder::ParallelScan>> {
         self.catalog.parallel_scan(self.ready(source)?, index, first, 1)
     }
+    fn pair_indexes(&self,sources:[&optimizer::ScanBinding<'_>;3],columns:[u64;3])
+        ->error::Result<Vec<optimizer::physical_planner::membership::PartitionIndex>>{
+        let [keys,left,right]=sources;
+        self.catalog.pair_indexes([self.ready(keys)?,self.ready(left)?,self.ready(right)?],columns)
+    }
+    fn bitmap_access(&self,source:&optimizer::ScanBinding<'_>,column:u64)->error::Result<bool>{
+        Ok(self.catalog.bitmap_key(self.ready(source)?,column,false)?.is_some())
+    }
     fn endpoint_indexes(&self,source:&optimizer::ScanBinding<'_>,column:u64)->error::Result<Vec<optimizer::physical_planner::scan::LeafIndex>>{
         self.catalog.extremum_leaves(self.ready(source)?,column)
     }
@@ -1128,6 +1136,7 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
         }
         Ok(self.resolver.aggregate(function.oid)?)
     }
+    fn memoize_enabled(&self) -> bool { self.catalog.memoize_enabled() }
     fn scope_catalog(&self) -> Self::ScopeCatalog { QueryCatalog(self.resolver) }
     fn collapse_limits(&self) -> (usize, usize) { (self.collapse.from, self.collapse.join) }
 
@@ -1545,18 +1554,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         }
         Ok(pairs)
     }
-    fn join_partitions(&self, tables: [&Self::Table; 3], columns: [u64; 3])
-        -> error::Result<Vec<plan_builder::JoinPartition<Self::Table, Self::Index>>> {
-        let groups = self.catalog.join_partitions(tables, columns, self.origins_observer.is_some())?;
-        if let Some(observer) = &self.origins_observer {
-            for group in &groups {
-                for (parent, leaf) in tables.into_iter().zip([&group.keys, &group.left, &group.right]) {
-                    observer.partition(parent, leaf);
-                }
-            }
-        }
-        Ok(groups)
-    }
     fn partition_aggregation_enabled(&self) -> bool { self.catalog.partition_aggregation_enabled() }
     fn partition_parallelism(&self, table: &Self::Table, groups: &[Vec<(Self::Table,f32)>])
         -> error::Result<Option<plan_builder::PartitionParallelism>> {
@@ -1627,7 +1624,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
 
 
 
-    fn memoize_enabled(&self) -> bool { self.catalog.memoize_enabled() }
     fn presorted_aggregate_enabled(&self) -> bool {
         self.catalog.presorted_aggregate_enabled()
     }

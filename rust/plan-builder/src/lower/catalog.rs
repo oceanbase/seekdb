@@ -344,13 +344,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     ) -> Result<Vec<[(Self::Table, f32); 2]>, Self::Error> {
         Ok(Vec::new())
     }
-    fn join_partitions(
-        &self,
-        _tables: [&Self::Table; 3],
-        _columns: [u64; 3],
-    ) -> Result<Vec<JoinPartition<Self::Table, Self::Index>>, Self::Error> {
-        Ok(Vec::new())
-    }
     fn partition_aggregation_enabled(&self) -> bool {
         false
     }
@@ -398,9 +391,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
         _required: &[u64],
     ) -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
         Ok(None)
-    }
-    fn memoize_enabled(&self) -> bool {
-        true
     }
     fn presorted_aggregate_enabled(&self) -> bool {
         true
