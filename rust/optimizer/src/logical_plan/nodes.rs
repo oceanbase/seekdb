@@ -156,7 +156,8 @@ pub enum LogicalPlan<'sql> {
     },
     SubqueryFilter {
         negated: bool,
-        /// The decorrelated, independent key query can be safely reopened.
+        /// Both levels of the decorrelated membership chain can reopen
+        /// their input and must avoid fully buffering the build rows.
         stream_keys: bool,
         outer: Box<Self>,
         inner: Box<Self>,

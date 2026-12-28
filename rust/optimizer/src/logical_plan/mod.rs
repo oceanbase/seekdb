@@ -1167,7 +1167,7 @@ fn subquery_filter<'sql>(
             column_aliases: Vec::new(),
             row_presence: false,
             lateral: false,
-            input: Box::new(optimize_block(child, false)?),
+            input: Box::new(build_block(child, false, stream_keys)?),
             schema: Vec::new(),
             name: Vec::new(),
             alias: Vec::new(),

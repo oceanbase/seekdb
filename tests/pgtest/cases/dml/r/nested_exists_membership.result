@@ -65,7 +65,7 @@ Result (actual rows=2.00 loops=1)
                 ->  Seq Scan on lookup c (actual rows=4096.00 loops=1)
                 SubPlan any_1
                   ->  Hash (actual rows=1.00 loops=1)
-                        ->  Seq Scan on rhs b (actual rows=1.00 loops=1)
+                        ->  Seq Scan on rhs b (actual rows=3.00 loops=1)
 k	v
 1	1
 1	2
@@ -83,4 +83,4 @@ Result (actual rows=0.00 loops=1)
                 ->  Seq Scan on lookup c (actual rows=8191.00 loops=2)
                 SubPlan any_1
                   ->  Hash (actual rows=1.00 loops=2)
-                        ->  Seq Scan on rhs b (actual rows=1.00 loops=2)
+                        ->  Seq Scan on rhs b (actual rows=3.00 loops=2)

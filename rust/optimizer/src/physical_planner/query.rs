@@ -2976,7 +2976,7 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
                 join_inputs(outer, &[], &mut spec.filter, catalog, &mut parameters)?
             };
             let unlocked = target.is_none();
-            let allow_semi = !negated && target.is_none() && slots.len() == 1 && methods.hash;
+            let allow_semi = !stream_keys && !negated && target.is_none() && slots.len() == 1 && methods.hash;
             bind_lock(&mut spec, target, &origins, &slots)?;
             let mut outer = outer;
             let branch=if allow_semi && predicates.is_empty() && spec.filter.is_empty() && !first_row
@@ -3246,7 +3246,10 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
                     if negated { *pair = None; }
                 }
             }
-            if unlocked && slots.len() == 1 && spec.filter.is_empty() && !first_row
+            // A covering index changes a table probe into an Inner::Query
+            // that the hash join drains in full before testing the first key.
+            // Retain the reopenable table probe for the inner membership too.
+            if !stream_keys && unlocked && slots.len() == 1 && spec.filter.is_empty() && !first_row
                 && catalog.join_methods().hash && matches!(outer, Operator::Scan { .. })
             {
                 use physical_plan::{SubqueryTest, JoinCondition, JoinOutput, JoinMethod, InnerReuse};
@@ -3326,7 +3329,7 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
                         .map(|p| bindings.predicate(&p)).collect::<Result<_, _>>()?;
                     outer = Operator::Filter { input: Box::new(outer), predicates: physical_expr::ExpressionGroup::predicates(local)};
                 }
-                let filter = if stream_keys {
+                let filter = if stream_keys && matches!(inner.source, Inner::Query(_)) {
                     // Only the proven independent positive membership can discard a partial
                     // build and reopen its input without repeating observable expressions.
                     if !matches!(&inner.source, Inner::Query(plan) if plan.output.len() == 1)

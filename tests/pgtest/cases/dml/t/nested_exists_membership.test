@@ -30,8 +30,11 @@ explain (costs off) select * from lhs a where exists (select 1 from rhs b where 
 -- Leave small estimates in place as the independent key input grows.
 delete from lhs;
 insert into lookup values(1,1);
+create index rhs_v_idx on rhs(v);
 analyze rhs;
 analyze lookup;
+-- A covering index must not turn the inner key set into a buffered join.
+insert into rhs values(7,1),(8,1);
 insert into lookup select 1,1 from generate_series(2,4096);
 explain (analyze,costs off,buffers off,timing off,summary off)
 select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v));
