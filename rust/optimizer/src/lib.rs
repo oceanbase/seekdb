@@ -35,6 +35,7 @@ pub fn optimize<'sql, C: Statistics>(
 ) -> Result<LogicalPlan<'sql>, C::Error> {
     optimizer.rewrite(&mut plan, catalog)?;
     plan.root.walk(logical_optimizer::Traversal::BottomUp, &mut |node| {
+        physical_planner::set::select(catalog, node)?;
         physical_planner::join::reorder(catalog, node)?;
         physical_planner::join::select(catalog, node)
     })?;

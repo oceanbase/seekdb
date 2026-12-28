@@ -50,7 +50,6 @@ pub trait Catalog: Copy {
     ) -> Result<bool, Self::Error>;
     fn required_attributes(self, table: Oid) -> Result<Vec<u64>, Self::Error>;
     fn estimated_rows(self, table: Oid) -> Result<Option<f32>, Self::Error>;
-    fn estimated_groups(self, table: Oid, column: u64) -> Result<Option<f32>, Self::Error>;
 }
 
 /// Fold only for execution and EXPLAIN. Stored definitions keep their sources.
@@ -78,7 +77,7 @@ pub fn prepare_scopes<'sql, C: Catalog>(
     crate::logical_plan::visit_scoped_expressions(query, 0, |expr, _| fields::project(expr));
     pull_up::rewrite(query);
     debug_assert!(query.has_valid_conditions());
-    set_inputs::plan(catalog, query)?;
+    set_inputs::plan(query);
     let mut discarded = Vec::new();
     let retained = crate::prune_scalar_outputs(query, &mut discarded);
     crate::logical_plan::collapse_from(query, from_limit);

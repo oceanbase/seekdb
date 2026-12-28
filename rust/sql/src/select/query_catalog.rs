@@ -42,7 +42,4 @@ impl optimizer::logical_optimizer::blocks::Catalog for QueryCatalog<'_, '_> {
     fn estimated_rows(self, table: Oid) -> error::Result<Option<f32>> {
         Ok(self.0.estimated_rows(table)?)
     }
-    fn estimated_groups(self, table: Oid, column: u64) -> error::Result<Option<f32>> {
-        Ok(self.0.estimated_groups(table, column)?)
-    }
 }
