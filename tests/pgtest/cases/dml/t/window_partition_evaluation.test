@@ -1,0 +1,13 @@
+--disable_query_log
+CREATE TEMP TABLE x(id int, k int);
+INSERT INTO x VALUES (1,1),(2,NULL);
+-- Partition pruning must not hide failures in sorting, aggregation or projection.
+--error 22012
+SELECT k,rn FROM (SELECT k,row_number() OVER (PARTITION BY k ORDER BY 1/(id-1)) rn FROM x) d WHERE k IS NULL;
+--error 22012
+SELECT k,w FROM (SELECT k,sum(1/(id-2)) OVER (PARTITION BY k) w FROM x) d WHERE k IS NOT NULL;
+--error 22012
+SELECT k,rn,v FROM (SELECT k,row_number() OVER (PARTITION BY k ORDER BY id) rn,1/(id-1) v FROM x) d WHERE k IS NULL;
+-- A direct column order still permits a whole partition to move.
+EXPLAIN (COSTS OFF) SELECT k,rn FROM (SELECT k,row_number() OVER (PARTITION BY k ORDER BY id) rn FROM x) d WHERE k IS NULL;
+SELECT k,rn FROM (SELECT k,row_number() OVER (PARTITION BY k ORDER BY id) rn FROM x) d WHERE k IS NULL;

@@ -1,0 +1,46 @@
+QUERY PLAN
+WindowAgg
+  Window: w1 AS (PARTITION BY v ORDER BY id ROWS UNBOUNDED PRECEDING)
+  ->  Sort
+        Sort Key: v, id
+        ->  Seq Scan on a
+              Filter: (k = 1)
+k	row_number
+1	1
+1	1
+QUERY PLAN
+WindowAgg
+  Window: w1 AS (ORDER BY id ROWS UNBOUNDED PRECEDING)
+  ->  Sort
+        Sort Key: id
+        ->  Seq Scan on a
+              Filter: (k = 1)
+k	row_number
+1	1
+1	2
+QUERY PLAN
+HashSetOp Except All
+  ->  Append
+        ->  Seq Scan on b
+              Filter: (k = 1)
+        ->  Seq Scan on a
+              Filter: (k = 1)
+k
+QUERY PLAN
+HashSetOp Intersect
+  ->  Append
+        ->  Seq Scan on a
+              Filter: (k > 1)
+        ->  Seq Scan on b
+              Filter: (k > 1)
+k
+3
+k
+1
+1
+NULL
+k
+NULL
+k
+7
+k

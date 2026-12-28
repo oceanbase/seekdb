@@ -1,0 +1,18 @@
+--disable_query_log
+BEGIN;
+create temp table a(id int primary key,k int,v int);
+create temp table b(id int primary key,k int,v int);
+insert into a values (1,1,10),(2,1,20),(3,3,30),(4,null,40),(5,7,50);
+insert into b values (1,1,11),(2,1,22),(3,3,33),(6,null,66);
+analyze a;
+analyze b;
+explain(costs off) select distinct k from (select k from a group by k) d;
+select distinct k from (select k from a group by k) d order by k;
+explain(costs off) select k,min(v) from (select distinct k,v from a) d group by k;
+select k,min(v) from (select distinct k,v from a) d group by k order by k;
+explain(costs off) select k from a group by k union select k from b group by k;
+select k from a group by k union select k from b group by k order by k;
+select count(*) from (select k from a group by k) d;
+select k from a group by k union all select k from b group by k order by k;
+select distinct k from (select k from a group by k order by k limit 2) d order by k;
+ROLLBACK;

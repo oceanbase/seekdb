@@ -34,6 +34,9 @@ fn changes_type(expr: &Expr) -> bool {
 fn substitute(child: &Query<'_>, filter: &Predicate) -> Option<Predicate> {
     match filter {
         Predicate::Truth(e) if safe(e) => {}
+        Predicate::NullTest { operand, row_width: None, .. }
+            if super::super::simple::integer(operand) && child.projection.iter()
+                .any(|t| matches!(t.expression, Expr::Window(_))) => {}
         Predicate::Compare {
             left,
             right,
@@ -97,6 +100,21 @@ fn substitute(child: &Query<'_>, filter: &Predicate) -> Option<Predicate> {
     (valid && replaced).then_some(value)
 }
 
+// Skipping a whole partition also skips window arguments, sort keys
+// and sibling targets. An immutable expression can still raise an error.
+fn safe_window_target(expr: &Expr) -> bool {
+    use sql_types::postgres::builtins::procedure::*;
+    let direct = |e: &Expr| matches!(e, Expr::Column(_) | Expr::SignedInteger { .. }
+        | Expr::Literal(_) | Expr::Boolean(_) | Expr::Null);
+    let Expr::Window(w) = expr else { return direct(expr) };
+    w.alias.is_none() && w.filter.is_none() && w.frame_offsets.iter().all(Option::is_none)
+        && matches!(w.function.oid, ROW_NUMBER | RANK | DENSE_RANK | COUNT_STAR | COUNT_ANY
+            | MIN_INT2 | MIN_INT4 | MIN_INT8 | MAX_INT2 | MAX_INT4 | MAX_INT8
+            | SUM_INT2 | SUM_INT4 | SUM_INT8)
+        && w.specification.order.iter().all(|k| k.comparison == sql_types::query::SortComparison::Default)
+        && !expr.any_child(|e| !direct(e))
+}
+
 pub(super) fn push_filters(q: &mut Query<'_>) {
     if q.filter.is_empty() || !q.subqueries.is_empty() || q.lock.is_some() {
         return;
@@ -117,16 +135,8 @@ pub(super) fn push_filters(q: &mut Query<'_>) {
         .any(|t| t.expression.contains_window());
     if windowed
         && (child.grouping.is_some()
-            || child
-                .order
-                .iter()
-                .any(|key| key.expression.contains_window())
-            || child.projection.iter().any(|t| {
-                let e = &t.expression;
-                e.is_volatile()
-                    || e.contains_set_returning_call()
-                    || (e.contains_window() && !matches!(e, Expr::Window(_)))
-            }))
+            || child.order.iter().any(|k| !matches!(k.expression, Expr::Column(_) | Expr::OutputRef { .. }))
+            || !child.projection.iter().all(|t| safe_window_target(&t.expression)))
     {
         return;
     }
@@ -174,10 +184,18 @@ pub(super) fn push_filters(q: &mut Query<'_>) {
         }
     });
     if windowed {
+        prune_partitions(child);
+    }
+}
+
+// A fixed partition column cannot separate rows. ORDER BY also defines
+// frame endpoints, so leave even constant order expressions unchanged.
+pub(super) fn prune_partitions(child: &mut Query<'_>) {
+    if !child.filter.is_empty() && child.grouping.is_none() && child.set.is_none()
+        && child.named_window_columns.is_empty() && child.having.is_empty()
+    {
         for item in &mut child.projection {
             if let Expr::Window(window) = &mut item.expression {
-                // Preserve ORDER BY even for a fixed key. RANGE offsets
-                // use its value when computing the frame endpoints.
                 window
                     .specification
                     .partition
