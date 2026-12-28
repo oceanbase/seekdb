@@ -17,7 +17,7 @@
 use super::shape;
 mod product;
 mod dimensions;
-use dimensions::LoopQuals;
+use optimizer::physical_planner::join::point::LoopQuals;
 mod point_join;
 mod probe_chain;
 mod single_row;
@@ -657,7 +657,7 @@ fn join_tree<C: PlanCatalog>(
         let group_fields = retained_group::direct_columns(&right);
         let rescan=policy.rescan && !full_keys::singleton(&root);
         let single_pass_product = preserve_left && !first_row && !lateral && rescan
-            && product::single_pass(&right, catalog)?;
+            && policy.single_pass_product;
         let small=policy.small;
         let empty=matches!(strategy,Some(JoinStrategy::Loop{inner:Rescan::Empty,..}));
         let order_column = sorted_inputs::order_column(&right);
@@ -2214,7 +2214,7 @@ fn build_source<'sql, C: PlanCatalog>(
                 join_tree(outer, &[], &mut spec.filter, catalog, &mut parameters,
                     JoinRequest { output_columns: Some(&mut pair_columns), ..Default::default() })?
             } else if target.is_none() && spec.filter.is_empty()
-                && product::prefer_left_buffer(&outer, &spec.filter, catalog)? {
+                && matches!(&outer,LogicalOperator::Join{strategy:Some(plan),..} if plan.probe.buffer_left) {
                 product::build_reversed(outer, &mut spec, catalog, &mut parameters, None)?
             } else {
                 join_inputs(outer, &[], &mut spec.filter, catalog, &mut parameters)?
@@ -2599,13 +2599,6 @@ fn build_source<'sql, C: PlanCatalog>(
                 }
                 _ => (None,None),
             };
-            let propagated = if target.is_none() && parents.is_empty() && direct.is_none()
-                && methods.hash && methods.nested_loop && catalog.index_scans_enabled() {
-                dimensions::propagate::Path::choose(&node, &spec, catalog)
-            } else { None };
-            let dimensions = if target.is_none() && direct.is_none() && chain.is_none() {
-                dimensions::Path::choose(catalog, &node, &spec)?
-            } else { None };
             let repeated=target.is_none() && spec.filter.is_empty() && lateral_join::repeated(&node,catalog)?;
             let independent = if target.is_none() && parents.is_empty() && methods.nested_loop && spec.filter.len()==1 {
                 lateral_join::restrict::request(&node, catalog)?
@@ -2632,48 +2625,40 @@ fn build_source<'sql, C: PlanCatalog>(
             let disjunction = if target.is_none() && parents.is_empty() && direct.is_none() {
                 or_join::Path::choose(catalog, &node, &spec)?
             } else { None };
-            let pulled = if target.is_none() && parents.is_empty() && catalog.join_methods().hash
-                && catalog.join_methods().nested_loop && !first_row {
-                dimensions::projected::Path::choose(&node,&spec.filter)
-            } else {None};
             let lookup = if target.is_none() && parents.is_empty() && spec.filter.is_empty()
                 && catalog.index_scans_enabled() && catalog.join_methods().nested_loop && !first_row {
                 lateral_join::seek::request(&node)
             } else {None};
-            let loops = if target.is_none() && parents.is_empty() && direct.is_none() && !first_row {
-                dimensions::small_loops(&node, &spec, catalog)?
-            } else { None };
-            let (root, slots, origins) = if let Some(mut quals) = loops {
+            let (root, slots, origins) = if let Some(Reorder::SmallLoops(mut quals)) = reorder {
                 spec.filter = std::mem::take(&mut quals.joins);
                 if quals.reverse {
                     product::build_reversed(node, &mut spec, catalog, &mut parameters, Some(&quals))?
                 } else {
-                    dimensions::build_fixed(node, &mut spec, catalog, &mut parameters, Some(quals))?
+                    dimensions::build_fixed(node, &mut spec, catalog, &mut parameters, Some(quals),None)?
                 }
             } else if let Some(path) = lookup {
                 path.build(node,catalog,&mut parameters)?
             } else if let Some(path) = disjunction {
                 path.build(node, &mut spec, catalog, &mut parameters)?
-            } else if let Some(path)=pulled {
+            } else if let Some(Reorder::Pulled(path))=reorder {
                 spec.filter.clear();
-                path.build(node,catalog,&mut parameters)?
+                dimensions::projected::build(*path,node,catalog,&mut parameters)?
             } else if matches!(&node, LogicalOperator::Join{strategy:Some(JoinPlan{method:JoinStrategy::Singleton(_),..}),..}) {
                 dimensions::preserved::build(node, catalog, &mut parameters)?
             } else if let Some(chain) = chain {
                 point_join::build(chain, node, &mut spec, catalog, &mut parameters)?
-            } else if let Some(path) = propagated {
-                path.build(node, &mut spec, catalog, &mut parameters)?
-            } else if let Some(path) = dimensions {
-                path.build(node, &mut spec, catalog, &mut parameters)?
-            } else if target.is_none() && parents.is_empty() && direct.is_none() && spec.filter.is_empty()
-                && catalog.join_methods().nested_loop && dimensions::optional::eligible(&node) {
+            } else if let Some(Reorder::Propagated(path)) = reorder {
+                dimensions::propagate::build(path,node, &mut spec, catalog, &mut parameters)?
+            } else if let Some(Reorder::Dimensions(path)) = reorder {
+                dimensions::build(*path,node, &mut spec, catalog, &mut parameters)?
+            } else if let Some(Reorder::Optional)=reorder {
                 dimensions::optional::build(node, catalog, &mut parameters)?
-            } else if target.is_none() && catalog.join_methods().nested_loop && dimensions::fixed(&node, &spec.filter) {
-                dimensions::build_fixed(node, &mut spec, catalog, &mut parameters, None)?
-            } else if target.is_none() && product::prefer_left_buffer(&node, &spec.filter, catalog)? {
+            } else if let Some(Reorder::Fixed(fixed))=reorder {
+                dimensions::build_fixed(node, &mut spec, catalog, &mut parameters, None,Some(fixed))?
+            } else if target.is_none() && matches!(&node,LogicalOperator::Join{strategy:Some(plan),..} if plan.probe.buffer_left) {
                 product::build_reversed(node, &mut spec, catalog, &mut parameters, None)?
-            } else if target.is_none() && product::eligible(&node, &spec) {
-                let (root, width) = product::build(node, &mut spec, catalog, &mut parameters)?;
+            } else if let Some(Reorder::Product(path)) = reorder {
+                let (root, width) = product::build(path,node, &mut spec, catalog, &mut parameters)?;
                 spec.filter.clear();
                 (root, vec![vec![0]; width], vec![ColumnOrigin::default(); width])
             } else {

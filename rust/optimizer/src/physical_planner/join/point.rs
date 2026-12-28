@@ -20,6 +20,16 @@ use query::{
     RelationIndex,
 };
 use sql_types::Oid;
+pub(super) mod product;
+pub use product::Product;
+mod dimensions;
+mod indexed;
+pub use indexed::Lookup as DimensionLookup;
+mod projected;
+mod propagate;
+pub use dimensions::{Dimensions, Fixed, LoopQuals, join_key};
+pub use projected::Pulled;
+pub use propagate::Propagated;
 mod foreign;
 mod lookup;
 pub use foreign::ForeignJoin;
@@ -34,6 +44,13 @@ pub struct Projected {
 }
 #[derive(Clone)]
 pub enum Reorder {
+    Product(Product),
+    SmallLoops(LoopQuals),
+    Pulled(Box<Pulled>),
+    Propagated(Propagated),
+    Dimensions(Box<Dimensions>),
+    Optional,
+    Fixed(Fixed),
     Lookup(Box<LookupOrder>),
     Foreign(ForeignJoin),
 }
@@ -101,8 +118,52 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
         && !spec.distinct
         && spec.group_keys.is_empty()
         && filter.is_empty();
-    let reorder = if startup || matches!(point, Some(Access::Chain(_))) {
+    let methods = catalog.join_methods();
+    let independent = !demand.correlated;
+    let loops = if independent && !demand.startup {
+        dimensions::small_loops(join, &spec, catalog)?
+    } else {
         None
+    };
+    let reorder = if let Some(plan) = loops {
+        Some(Reorder::SmallLoops(plan))
+    } else if let Some(path) =
+        (independent && methods.hash && methods.nested_loop && !demand.startup)
+            .then(|| Pulled::choose(join, spec.filter))
+            .flatten()
+    {
+        Some(Reorder::Pulled(Box::new(path)))
+    } else if matches!(point, Some(Access::Chain(_))) {
+        None
+    } else if let Some(path) =
+        if independent && methods.hash && methods.nested_loop && catalog.index_scans_enabled() {
+            Propagated::choose(join, &spec, catalog)?
+        } else {
+            None
+        }
+    {
+        Some(Reorder::Propagated(path))
+    } else if let Some(path) = Dimensions::choose(catalog, join, &spec)? {
+        Some(Reorder::Dimensions(Box::new(path)))
+    } else if independent
+        && spec.filter.is_empty()
+        && methods.nested_loop
+        && dimensions::optional(join)
+    {
+        Some(Reorder::Optional)
+    } else if methods.nested_loop && dimensions::fixed(join, spec.filter) {
+        Some(Reorder::Fixed(dimensions::fixed_access(
+            join,
+            spec.filter,
+            catalog,
+        )?))
+    } else if startup {
+        None
+    } else if let Some(path) = (demand.distinct == Some(0))
+        .then(|| product::select(join, &spec, catalog))
+        .flatten()
+    {
+        Some(Reorder::Product(path))
     } else if let Some(path) = lookup::request(catalog, join, &spec)? {
         Some(Reorder::Lookup(Box::new(path)))
     } else if !demand.correlated && catalog.join_methods().hash {

@@ -26,31 +26,6 @@ pub(super) struct Lookup<I> {
     order: Vec<usize>,
 }
 
-fn equality(p: &Predicate) -> Option<(&Expr, &Expr)> {
-    let Predicate::Compare {
-        operator,
-        left,
-        right,
-        ..
-    } = p
-    else {
-        return None;
-    };
-    if access::key_comparison(*operator) != Some(Comparison::Eq)
-        || ![left, right]
-            .iter()
-            .all(|e| e.sql_type().is_some_and(|t| t.is_signed_integer()))
-    {
-        return None;
-    }
-    let fact = |e: &Expr| matches!(e,Expr::Column(ColumnRef::Column(v)) if v.relation.0==0);
-    match (fact(left), fact(right)) {
-        (true, false) => Some((left, right)),
-        (false, true) => Some((right, left)),
-        _ => None,
-    }
-}
-
 fn bind(e: &Expr, slots: &[Vec<u64>], order: [usize; 2]) -> Option<Arc<PhysicalExpr>> {
     if e.uses_parameter() || e.references_outer() || e.contains_set_returning_call() {
         return None;
@@ -73,92 +48,55 @@ fn bind(e: &Expr, slots: &[Vec<u64>], order: [usize; 2]) -> Option<Arc<PhysicalE
         .ok()
 }
 
-fn bitmap<'a>(
-    p: &'a Predicate,
-    slots: &[Vec<u64>],
-) -> Option<(&'a Expr, IndexSearch, Option<Arc<PhysicalExpr>>)> {
-    if let Predicate::Logical {
-        operator: query::LogicalOperator::Or,
-        operands,
-    } = p
-    {
-        let mut key = None;
-        let mut parameters = Vec::new();
-        for term in operands.iter() {
-            let Expr::Predicate(p) = term else {
-                return None;
-            };
-            let (column, expr) = equality(p)?;
-            if key.replace(column).is_some_and(|k| k != column) {
-                return None;
-            }
-            parameters.push(bind(expr, slots, [2, 3])?.input_slot()?);
-        }
-        Some((key?, IndexSearch::OuterBitmapKeys(parameters), None))
-    } else {
-        let (column, expr) = equality(p)?;
-        let value = bind(expr, slots, [2, 3])?;
-        Some((
-            column,
-            IndexSearch::OuterBitmap(InputSlot(slots[2].len() + slots[3].len())),
-            Some(value),
-        ))
-    }
-}
-
 pub(super) fn lookup<C: PlanCatalog>(
     catalog: &C,
     table: &C::Table,
-    first: &Predicate,
-    second: &Predicate,
+    path: optimizer::physical_planner::join::point::DimensionLookup,
     build: usize,
     slots: &[Vec<u64>],
-) -> Result<Option<Lookup<C::Index>>, C::Error> {
-    if slots.len() == 4 {
-        let Some((fact, key, expression)) = bitmap(second, slots) else {
-            return Ok(None);
-        };
-        return Ok(catalog
-            .parameter_index(table, fact)?
-            .and_then(|(index, pos)| {
-                (pos == 0).then_some(Lookup {
-                    index,
-                    key,
-                    expression,
-                    order: vec![2, 3, 0, 1],
-                })
-            }));
-    }
-    let (Some((a, _)), Some((b, _))) = (join_key(first, build), join_key(second, 3 - build)) else {
-        return Ok(None);
+) -> Result<Lookup<C::Index>, C::Error> {
+    use optimizer::physical_planner::join::point::DimensionLookup;
+    let direct = |keys: Vec<Expr>, order| {
+        keys.iter()
+            .map(|expr| {
+                bind(expr, slots, order)
+                    .and_then(|e| e.input_slot())
+                    .ok_or(Unsupported)
+            })
+            .collect::<Result<Vec<_>, _>>()
     };
-    let ids = [a, b];
-    let Some(path) = catalog.distinct_index(table, &ids, &ids)? else {
-        return Ok(None);
+    let (index, key, expression, order) = match path {
+        DimensionLookup::Bitmap(index, keys) => (
+            index,
+            IndexSearch::OuterBitmapKeys(direct(keys, [2, 3])?),
+            None,
+            vec![2, 3, 0, 1],
+        ),
+        DimensionLookup::Computed(index, key) => (
+            index,
+            IndexSearch::OuterBitmap(InputSlot(slots[2].len() + slots[3].len())),
+            Some(bind(&key, slots, [2, 3]).ok_or(Unsupported)?),
+            vec![2, 3, 0, 1],
+        ),
+        DimensionLookup::Tuple(index, keys) => {
+            let other = 3 - build;
+            (
+                index,
+                IndexSearch::OuterTuple {
+                    slots: direct(keys, [build, other])?,
+                    covered: false,
+                },
+                None,
+                vec![build, other, 0],
+            )
+        }
     };
-    if path.fetch_heap || path.positions.len() != 2 || a == b {
-        return Ok(None);
-    }
-    let order = [build, 3 - build];
-    let mut keys = Vec::new();
-    for p in [first, second] {
-        let Some((_, expr)) = equality(p) else {
-            return Ok(None);
-        };
-        let Some(slot) = bind(expr, slots, order).and_then(|e| e.input_slot()) else {
-            return Ok(None);
-        };
-        keys.push(slot);
-    }
-    Ok(Some(Lookup {
-        index: path.storage,
-        key: IndexSearch::OuterTuple {
-            slots: path.positions.iter().map(|&i| keys[i]).collect(),
-            covered: false,
-        },
-        expression: None,
-        order: vec![build, 3 - build, 0],
-    }))
+    Ok(Lookup {
+        index: catalog.bind_index(table, index)?,
+        key,
+        expression,
+        order,
+    })
 }
 
 impl<I> Lookup<I> {

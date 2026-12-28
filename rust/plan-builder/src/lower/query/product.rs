@@ -12,84 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Cost independent, bounded integer series under ordered DISTINCT. Local
-//! filters run at their own scans and the smaller product can be reused.
 use super::{input, LogicalOperator, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator, PhysicalPlan,
     Projection, ProjectionItem,
 };
-use query::{ColumnRef, Expr, JoinKind, Predicate};
-use optimizer::physical_planner::subquery::series_size;
+use query::Predicate;
+use optimizer::physical_planner::join::point::Product;
 use sql_types::{RowLayout, SqlType};
 use std::collections::BTreeMap;
 
-fn cardinality(node: &LogicalOperator<'_>) -> Option<u64> {
-    let LogicalOperator::FunctionScan {
-        argument,
-        ordinality: false,
-        probes,
-        ..
-    } = node
-    else {
-        return None;
-    };
-    if !probes.is_empty() {
-        return None;
-    }
-    series_size(argument)
-}
-
 pub(super) use optimizer::physical_planner::join::hash::local_filter;
 
-pub(super) fn eligible(mut node: &LogicalOperator<'_>, spec: &ProjectionSpec<'_>) -> bool {
-    if !spec.distinct
-        || spec.distinct_on != 0
-        || spec.order.is_empty()
-        || !spec.group_keys.is_empty()
-        || !spec.group_sets.is_empty()
-        || !spec.having.is_empty()
-        || spec.projection.iter().any(|t| {
-            t.expression
-                .exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
-                || t.expression.contains_aggregate()
-                || t.expression.contains_window()
-        })
-    {
-        return false;
-    }
-    let mut size = 1u64;
-    let mut width = 1;
-    while let LogicalOperator::Join {
-        left,
-        right,
-        kind: JoinKind::Inner,
-        conditions,
-        on_probes,
-        lock: None, ..
-    } = node
-    {
-        if !conditions.is_empty() || !on_probes.is_empty() {
-            return false;
-        }
-        let Some(rows) = cardinality(right) else {
-            return false;
-        };
-        size = size.saturating_mul(rows.max(1));
-        width += 1;
-        node = left;
-    }
-    // Inner query plans are buffered. Bound their worst case independently
-    // of predicate estimates, which are used only to pick the join order.
-    width > 1
-        && cardinality(node).is_some_and(|rows| size.saturating_mul(rows.max(1)) <= 4096)
-        && spec
-            .filter
-            .iter()
-            .all(|p| local_filter(p).is_some_and(|pos| pos < width))
-}
-
 pub(super) fn build<C: PlanCatalog>(
+    path: Product,
     mut node: LogicalOperator<'_>,
     spec: &mut ProjectionSpec<'_>,
     catalog: &mut C,
@@ -104,14 +40,12 @@ pub(super) fn build<C: PlanCatalog>(
     let width = scans.len();
     let mut inputs = Vec::with_capacity(width);
     for (pos, scan) in scans.into_iter().rev().enumerate() {
-        let mut rows = cardinality(&scan).ok_or(Unsupported)? as f64;
         let mut slots = vec![&[][..]; width];
         slots[pos] = &[0];
         let mut bindings = PhysicalExprBuilder::join(slots);
         let mut predicates = Vec::new();
         for p in spec.filter.iter().filter(|p| local_filter(p) == Some(pos)) {
             predicates.push(bindings.predicate(p)?);
-            rows = (rows / 3.0).max(1.0);
         }
         let Inner::Query(plan) = input(scan, &[], &[], &[], catalog, parameters)?.source else {
             return Err(Unsupported.into());
@@ -126,26 +60,16 @@ pub(super) fn build<C: PlanCatalog>(
                 predicates: physical_expr::ExpressionGroup::predicates(predicates),
             };
         }
-        inputs.push((rows, pos, PhysicalPlan { root, output }));
+        inputs.push(Some(PhysicalPlan { root,output }));
     }
-    // A factor absent from the key only repeats existing values. Without
-    // estimated fan-out, one sort followed by Unique is cheaper.
-    fn uses(expr: &Expr, pos: usize) -> bool {
-        matches!(expr, Expr::Column(ColumnRef::Column(v)) if v.relation.0 == pos)
-            || expr.any_child(|child| uses(child, pos))
-    }
-    spec.hash_distinct = catalog.hash_aggregation_enabled() && inputs.iter().any(|(rows, pos, _)| {
-        *rows > 1.0 && !spec.projection.iter().any(|t| uses(&t.expression, *pos))
-    });
-    inputs.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut iter = inputs.into_iter();
-    let (mut estimate, first, mut plan) = iter.next().ok_or(Unsupported)?;
-    let mut order = vec![first];
-    for (rows, next, other) in iter {
-        // Replaying a compound inner avoids reopening the join for every
-        // match. A singleton prefix can just drive the next function.
-        let materialize = order.len() > 1 && estimate > 1.0;
-        estimate *= rows;
+    spec.hash_distinct=path.hash_distinct;
+    let mut take=|relation:usize|inputs.get_mut(relation).and_then(Option::take).ok_or(Unsupported);
+    let mut plan=take(path.first)?;
+    let mut order=vec![path.first];
+    for step in path.steps{
+        let next=step.relation;
+        let other=take(next)?;
+        let materialize=step.replay_prefix;
         let (outer, inner) = if materialize {
             order.insert(0, next);
             (other, plan)
@@ -197,9 +121,6 @@ pub(super) fn build<C: PlanCatalog>(
     ))
 }
 
-// For an uncorrelated Cartesian join, cache the smaller relation. With
-use optimizer::physical_planner::join::smaller_left;
-
 /// Buffer the smaller scan for an unparameterized product, including
 /// the first pair of a longer join. Restore SQL slots before testing ON.
 pub(super) fn buffer_left<T,I>(root:Operator<T,I>, lhs:usize, rhs:usize) -> Operator<T,I> {
@@ -219,74 +140,6 @@ pub(super) fn buffer_left<T,I>(root:Operator<T,I>, lhs:usize, rhs:usize) -> Oper
         .map(|slot| ProjectionItem::Forward(physical_expr::InputSlot(slot))).collect();
     let projection=Node::Projection{input:Box::new(join),expressions:Projection::from_items(items, 0)};
     if predicates.is_empty() {projection} else {Node::Filter{input:Box::new(projection), predicates}}
-}
-
-pub(super) fn prefer_left_buffer<C: PlanCatalog>(
-    node: &LogicalOperator<'_>, filters: &[Predicate], catalog: &C,
-) -> Result<bool, C::Error> {
-    let LogicalOperator::Join {
-        left,
-        right,
-        kind: JoinKind::Inner,
-        conditions,
-        on_probes,
-        lock: None, ..
-    } = node
-    else {
-        return Ok(false);
-    };
-    let (
-        LogicalOperator::Scan {
-            table: a,
-            lock: None,
-            ..
-        },
-        LogicalOperator::Scan {
-            table: b,
-            lock: None,
-            ..
-        },
-    ) = (&**left, &**right)
-    else {
-        return Ok(false);
-    };
-    if a.only != b.only
-        || !conditions.is_empty()
-        || !on_probes.is_empty()
-        || [a, b].iter().any(|t| {
-            t.sampling.is_some()
-                || t.snapshot.is_some()
-                || t.partitions.is_some()
-                || t.index_hints.is_some()
-        })
-    {
-        return Ok(false);
-    }
-    if filters.is_empty() {
-        return smaller_left(a,b,catalog);
-    }
-    if a.id != b.id || a.version != b.version {
-        return Ok(false);
-    }
-    // Two scans of the same materialized row set already share its storage.
-    // Put its restricted scan on the outside to minimize inner rescans.
-    // For heap scans, buffering the restricted side saves materialization.
-    let side = usize::from(a.id == catalog_types::Oid::INVALID);
-    fn local(expr: &Expr, side: usize, found: &mut bool) -> bool {
-        match expr {
-            Expr::Column(ColumnRef::Column(v)) => {
-                *found = true;
-                v.relation.0 == side
-            }
-            Expr::Column(_) | Expr::Subquery { .. } | Expr::OutputRef { .. } => false,
-            _ => !expr.any_child(|child| !local(child, side, found)),
-        }
-    }
-    let mut found = false;
-    Ok(filters
-        .iter()
-        .all(|p| p.is_immutable() && !p.any_child(|expr| !local(expr, side, &mut found)))
-        && found)
 }
 
 pub(super) fn build_reversed<C: PlanCatalog>(
@@ -378,21 +231,6 @@ pub(super) fn build_reversed<C: PlanCatalog>(
         local.into_iter().chain(prefix).collect(),
         vec![left.origin, right.origin],
     ))
-}
-
-/// Reusing an entire derived result does not imply its own inner scan
-/// repeats. A singleton first input drives one pass over its partner.
-pub(super) fn single_pass<C: PlanCatalog>(
-    node: &LogicalOperator<'_>,
-    catalog: &C,
-) -> Result<bool, C::Error> {
-    let LogicalOperator::Inline { input, lateral: false, .. } = node else { return Ok(false) };
-    let LogicalOperator::Project { input, .. } = &**input else { return Ok(false) };
-    let LogicalOperator::Join { left, kind: JoinKind::Inner, conditions, .. } = &**input else {
-        return Ok(false);
-    };
-    let LogicalOperator::Scan { table, .. } = &**left else { return Ok(false) };
-    Ok(conditions.is_empty() && catalog.estimated_rows(table)?.is_some_and(|n| n <= 1.))
 }
 
 /// Buffer a repeatedly scanned, independent side of a Cartesian product.

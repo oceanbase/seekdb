@@ -20,61 +20,6 @@
 //!   => C LEFT ((filter(B) LEFT D) CROSS filter(A)) ON true
 use super::*;
 
-fn restriction(p: &Predicate, range: usize) -> bool {
-    let Predicate::Compare {
-        left,
-        right,
-        operator,
-        ..
-    } = p
-    else {
-        return false;
-    };
-    let local = |e: &Expr| matches!(e,Expr::Column(ColumnRef::Column(v)) if v.relation.0==range);
-    let constant = |e: &Expr| !e.depends_on_row() && !e.references_outer() && !e.uses_parameter();
-    p.is_immutable()
-        && access::key_comparison(*operator) == Some(Comparison::Eq)
-        && ((local(left) && constant(right)) || (local(right) && constant(left)))
-}
-
-pub(in super::super) fn eligible(mut node: &LogicalOperator<'_>) -> bool {
-    for (index, expected) in [
-        (3, JoinKind::Left),
-        (2, JoinKind::Right),
-        (1, JoinKind::Inner),
-    ] {
-        let LogicalOperator::Join {
-            left,
-            right,
-            kind,
-            on_probes,
-            conditions,
-            lock: None, ..
-        } = node
-        else {
-            return false;
-        };
-        let [test] = conditions.as_slice() else {
-            return false;
-        };
-        if !on_probes.is_empty() || *kind != expected || !shape::scan_at(right, index) {
-            return false;
-        }
-        let safe = match expected {
-            JoinKind::Left => access::hash_equality(test, RelationIndex(index))
-                .is_some_and(|(v, _)| v.relation.0 == 1),
-            JoinKind::Right => restriction(test, 0),
-            JoinKind::Inner => restriction(test, 1),
-            _ => false,
-        };
-        if !safe {
-            return false;
-        }
-        node = left;
-    }
-    shape::scan_at(node, 0)
-}
-
 pub(in super::super) fn build<C: PlanCatalog>(
     mut node: LogicalOperator<'_>,
     catalog: &mut C,

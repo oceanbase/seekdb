@@ -327,7 +327,7 @@ pub fn index_search_key(
     Some(IndexKey::SignedRange { lower, upper })
 }
 
-fn equality_key(filter: &[SearchKey<'_>], column_id: u64) -> Option<ScalarValue> {
+pub(crate) fn equality_key(filter: &[SearchKey<'_>], column_id: u64) -> Option<ScalarValue> {
     matching_keys(filter, column_id, Comparison::Eq).find_map(|(column, expression)| match expression {
         Expr::SignedInteger { value, .. }
             if column.column_type.sql_type.is_signed_integer() => {

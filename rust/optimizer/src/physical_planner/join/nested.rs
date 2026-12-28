@@ -22,6 +22,8 @@ use query::{Expr, JoinKind, Predicate};
 #[derive(Clone, Copy, Default)]
 pub struct Probe {
     pub cache: super::Cache,
+    pub buffer_left: bool,
+    pub single_pass_product: bool,
     pub single_group_driver: bool,
     pub split: Option<super::super::subquery::semi::Split>,
     pub unmatched: Option<super::preserve::Unmatched>,
@@ -91,6 +93,7 @@ pub(crate) fn chain<C: Statistics>(
         }
     };
     let binary = base == 0 && operands.len() == 1;
+    let buffer_left = binary && super::point::product::prefer_left_buffer(node,demand.filters,catalog)?;
     let first_row = demand.startup;
     let methods = catalog.join_methods();
     let independent = !demand.correlated;
@@ -354,6 +357,9 @@ pub(crate) fn chain<C: Statistics>(
             split: width,
             probe: Probe {
                 cache,
+                buffer_left,
+                single_pass_product: kind == JoinKind::Left && !first_row && rescan
+                    && super::point::product::single_pass(right,catalog)?,
                 single_group_driver,
                 split,
                 unmatched: None,
