@@ -1,0 +1,18 @@
+rust/optimizer/src/logical_plan/mod.rs
+  h_d52e93c5978515 770-776
+tests/pgtest/cases/dml/r/json_derived_arrays.result
+  h_d52e93c5978515 6-9
+tests/pgtest/cases/dml/t/json_derived_arrays.test
+  h_d52e93c5978515 7-9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "2dbae3a50577a55d20b16d372c13ed01b2398234",
+  "prompts": {},
+  "humans": {
+    "h_d52e93c5978515": {
+      "author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  }
+}
