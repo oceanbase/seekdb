@@ -43,3 +43,10 @@ pub struct LogicalPlan<'sql> {
     pub root: LogicalOperator<'sql>,
     pub(crate) discarded: Vec<query::RelationRef<'sql>>,
 }
+
+impl<'sql> LogicalPlan<'sql> {
+    /// Consume the plan once, accounting for references removed during planning.
+    pub fn into_parts(self) -> (LogicalOperator<'sql>, Vec<query::RelationRef<'sql>>) {
+        (self.root, self.discarded)
+    }
+}

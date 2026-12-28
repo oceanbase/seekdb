@@ -15,7 +15,8 @@
 //! Bind the output of the selected tree. No catalog access or path search.
 
 use crate::PlanBuildError;
-use optimizer::{physical_planner::ColumnOrigins, OptimizedPlan};
+use crate::{lower, ColumnOrigins, PlanCatalog};
+use optimizer::LogicalPlan;
 use physical_plan::PhysicalPlan;
 use query::{CatalogColumnId, ColumnRef, Expr, RelationIndex};
 use sql_types::{ColumnDesc, SqlType};
@@ -38,24 +39,23 @@ pub struct BuiltQuery<T, I> {
     pub origins: ColumnOrigins,
 }
 
-pub fn build_init<T, I>(plan: OptimizedPlan<'_, T, I>) -> PhysicalPlan<T, I> {
-    PhysicalPlan {
-        root: plan.root,
-        output: plan.output,
-    }
+pub fn build_init<C: PlanCatalog>(
+    plan: LogicalPlan<'_>,
+    catalog: &mut C,
+    parallel: bool,
+) -> Result<PhysicalPlan<C::Table, C::Index>, C::Error> {
+    let (built, _) = lower::build(plan, catalog, parallel)?;
+    Ok(built.plan)
 }
 
-pub fn build_query<T, I>(
-    plan: OptimizedPlan<'_, T, I>,
-) -> Result<BuiltQuery<T, I>, PlanBuildError> {
-    let OptimizedPlan {
-        root,
-        output,
-        parameters,
-        targets,
-        origins,
-    } = plan;
-    let columns = targets
+pub fn build_query<C: PlanCatalog>(
+    plan: LogicalPlan<'_>,
+    catalog: &mut C,
+    parallel: bool,
+) -> Result<BuiltQuery<C::Table, C::Index>, C::Error> {
+    let (built, origins) = lower::build(plan, catalog, parallel)?;
+    let output = &built.plan.output;
+    let columns = built.output_columns
         .into_iter()
         .enumerate()
         .map(|(slot, item)| {
@@ -85,8 +85,8 @@ pub fn build_query<T, I>(
         })
         .collect::<Result<_, PlanBuildError>>()?;
     Ok(BuiltQuery {
-        plan: PhysicalPlan { root, output },
-        parameter_types: parameters,
+        plan: built.plan,
+        parameter_types: built.parameter_types,
         columns,
         origins,
     })

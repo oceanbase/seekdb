@@ -97,28 +97,6 @@ pub fn prepare<'sql, C: Catalog>(
     })
 }
 
-/// Stable predicates independent of the joined write row guard the whole
-/// source. Leave unsupported expressions in the normal filter.
-pub fn write_startup(query: &mut Query<'_>) -> Vec<std::sync::Arc<physical_expr::PhysicalExpr>> {
-    let mut startup = Vec::new();
-    query.filter.retain(|predicate| {
-        let expr = Expr::Predicate(Box::new(predicate.clone()));
-        if expr.depends_on_row()
-            || expr.references_outer()
-            || expr.uses_parameter()
-            || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable)
-        {
-            return true;
-        }
-        let Ok(test) = crate::physical_planner::build_row_expression(&expr, &[]) else {
-            return true;
-        };
-        startup.push(test);
-        false
-    });
-    startup
-}
-
-pub fn constant_gate(query: &Query<'_>) -> Option<physical_expr::ExpressionGroup> {
-    prune::empty_filter(query).then(crate::physical_planner::false_gate)
+pub fn rejects_all(query: &Query<'_>) -> bool {
+    prune::empty_filter(query)
 }

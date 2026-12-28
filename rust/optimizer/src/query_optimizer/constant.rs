@@ -27,7 +27,7 @@ fn evaluate_constant(expr: &query::Expr) -> Option<Result<ScalarValue, physical_
         return None;
     }
     Some(
-        crate::physical_planner::build_row_expression(expr, &[])
+        expression_builder::build_row_expression(expr, &[])
             .ok()?
             .evaluate(&[]),
     )

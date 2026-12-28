@@ -107,7 +107,7 @@ impl PlanRule for PruneRanges {
 }
 
 impl PruneRanges {
-    pub(crate) fn apply(predicates: &mut Vec<Predicate>) -> Result<(), crate::Unsupported> {
+    pub fn apply(predicates: &mut Vec<Predicate>) -> Result<(), crate::Unsupported> {
         use query::{ColumnRef, ComparisonType};
         if predicates.len() < 2 {
             return Ok(());

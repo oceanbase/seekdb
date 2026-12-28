@@ -15,7 +15,7 @@
 //! Associate a physical transition with its bound routine and output slot.
 //! The same inputs describe calls in a group and in a window frame.
 use super::{expressions, sort_key, Access, AggregateExpr, Label, Slots};
-use optimizer::physical_planner::TargetOrigin;
+use plan_builder::TargetOrigin;
 use physical_expr::InputSlot;
 use sql_types::RowLayout;
 use std::{
@@ -80,7 +80,7 @@ struct Target {
 pub(super) struct Origins(Rc<RefCell<Vec<Target>>>);
 
 impl Origins {
-    pub fn observer(&self) -> optimizer::physical_planner::TargetObserver {
+    pub fn observer(&self) -> plan_builder::TargetObserver {
         let targets = self.0.clone();
         Rc::new(move |layout, slot, procedure, origin| {
             targets.borrow_mut().push(Target {

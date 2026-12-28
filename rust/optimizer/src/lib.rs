@@ -12,13 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Query normalization, logical rules and physical planning for bound SQL.
+//! Construct, rewrite and cost logical plans over bound SQL expressions.
 
 pub mod logical_optimizer;
 pub mod logical_plan;
 mod path;
 pub mod physical_planner;
-pub mod plan;
 pub mod query_optimizer;
 
 pub use logical_optimizer::Optimizer;
@@ -27,8 +26,7 @@ pub use logical_plan::{
     LogicalPlan, prune_scalar_outputs, witness, JoinScope, LogicalOperator, RecursiveAnchor, RowLimit,
     RowProbe, ScalarProbe, SubqueryTest, Unsupported, WorkTable,
 };
-pub use physical_planner::{scan::access, PlanCatalog, Statistics};
-pub use plan::OptimizedPlan;
+pub use physical_planner::{scan::access, Statistics};
 
 /// Apply logical rules without binding physical input slots.
 pub fn optimize<'sql, C: Statistics>(

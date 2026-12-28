@@ -469,7 +469,7 @@ pub(crate) fn empty_filter(q: &Query<'_>) -> bool {
             return false;
         };
         match kind {
-            JoinKind::Inner => crate::physical_planner::contradiction(conditions) || rejects(q, *left) || rejects(q, *right),
+            JoinKind::Inner => crate::logical_optimizer::contradiction(conditions) || rejects(q, *left) || rejects(q, *right),
             JoinKind::Left => rejects(q, *left),
             JoinKind::Right => rejects(q, *right),
             JoinKind::Full => rejects(q, *left) && rejects(q, *right),
@@ -479,7 +479,7 @@ pub(crate) fn empty_filter(q: &Query<'_>) -> bool {
     let join = q.relations.len() >= 2;
     let filter = bounded || join && q.filter.iter().any(|p| matches!(p, Predicate::Truth(_)))
         || q.filter.len() >= 2 && !q.relations.is_empty() && q.relations.iter().all(plain_table);
-    (filter && crate::physical_planner::contradiction(&q.filter)
+    (filter && crate::logical_optimizer::contradiction(&q.filter)
         || join && q.sources.roots.iter().any(|id| rejects(q, *id)))
         && q.grouping.is_none()
         && q.having.is_empty()

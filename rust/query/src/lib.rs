@@ -198,6 +198,8 @@ impl CoalescedColumn {
     }
 }
 
+mod key;
+pub use key::{key_comparison, signed_key_pair};
 pub mod codec;
 pub mod permutation;
 mod access;

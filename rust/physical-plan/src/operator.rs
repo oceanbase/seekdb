@@ -18,21 +18,9 @@
 use physical_expr::{ExpressionGroup, InputSlot, PhysicalExpr, PhysicalExprKind, WorkspaceLayout};
 use sql_types::{ColumnDesc, RowLayout, SqlType};
 use values::ScalarValue;
-use std::ops::{Bound, RangeInclusive};
+use std::ops::RangeInclusive;
+pub use values::{KeyArgument, PrimaryKeyOperand, PrimaryKeySelection};
 use std::sync::Arc;
-
-#[derive(Clone, Copy)]
-pub enum PrimaryKeyOperand {
-    Signed(i64),
-    Parameter(usize),
-}
-
-#[derive(Clone, Copy)]
-pub enum PrimaryKeySelection {
-    Full,
-    Point(PrimaryKeyOperand),
-    Range { lower: Bound<PrimaryKeyOperand>, upper: Bound<PrimaryKeyOperand> },
-}
 
 /// Search a ready HNSW L2 index on the statement snapshot.
 pub struct AnnSearch {
@@ -154,12 +142,6 @@ pub enum ScanAccess<I> {
     Secondary { index: I, key: IndexSearch },
     Ann(AnnSearch),
     Fulltext(FulltextSearch),
-}
-
-/// A component of a typed equality probe, in declared key order.
-pub enum KeyArgument {
-    Value(values::ScalarValue),
-    Parameter(usize),
 }
 
 pub enum PrimaryScan {

@@ -8,6 +8,7 @@ members = [
     "rust/sql-types",
     "rust/charset",
     "rust/checksum",
+    "rust/expression-builder",
     "rust/plan-builder",
     "rust/compression",
     "rust/engine",
@@ -104,6 +105,7 @@ optimizer = { path = "rust/optimizer" }
 parser = { path = "rust/parser" }
 physical-expr = { path = "rust/physical-expr" }
 physical-plan = { path = "rust/physical-plan" }
+expression-builder = { path = "rust/expression-builder" }
 plan-builder = { path = "rust/plan-builder" }
 plpgsql = { path = "rust/plpgsql" }
 query = { path = "rust/query" }

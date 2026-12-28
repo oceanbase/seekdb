@@ -344,7 +344,7 @@ fn residuals(required: &[u64], tests: Vec<Predicate>) -> Vec<Predicate> {
             keep.push(p);
         }
     }
-    crate::physical_planner::order_scan_filters(&mut keep);
+    crate::logical_optimizer::order_scan_filters(&mut keep);
     keep
 }
 

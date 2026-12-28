@@ -18,7 +18,7 @@
 use super::PreparedMetadata;
 use crate::session::explain::Origins;
 use crate::{rows::Access, select, session::ReadPlan, QuerySource};
-use optimizer::physical_planner::scan::prepared::{
+use plan_builder::prepared::{
     sequential_cost, Equality, Estimate, PROBE_LIMIT,
 };
 use std::sync::atomic::Ordering;
@@ -79,7 +79,7 @@ pub(in crate::session) fn plan(
     }
     let mut origins = explain.then(|| Box::new(Origins::new(&analyzed.query)));
     let mut equality = None;
-    let mut planned = select::optimize_with_origins(
+    let mut planned = select::plan_with_origins(
         resolver,
         analyzed,
         select::ScanParameters::Execute(values),
@@ -93,7 +93,7 @@ pub(in crate::session) fn plan(
     )?;
     if let Some(predicate) = equality {
         let estimate = predicate.choose(
-            &mut planned.optimized,
+            planned.root_mut(),
             |table, column, parameter, slots| -> error::Result<_> {
                 if table.is_virtual() {
                     return Ok(None);
@@ -130,7 +130,7 @@ pub(in crate::session) fn plan(
         )?;
         sample = estimate.or(sample);
     }
-    let plan = planned.generate()?;
+    let plan = planned;
     metadata.validate_result(plan.columns())?;
     Ok((
         plan,

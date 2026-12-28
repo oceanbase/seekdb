@@ -17,7 +17,7 @@
 use super::*;
 use crate::rows::BindingId;
 use crate::select::ReadCatalog;
-use optimizer::physical_planner::join::membership::{self, Methods, Path, Producer};
+use plan_builder::membership::{self, Methods, Path, Producer};
 use physical_expr::InputSlot;
 use sql_types::{Oid, RowLayout};
 
@@ -110,7 +110,7 @@ fn build(
     query: QuerySource<'_>,
     common: &CommonRows,
     producer: &mut Operation,
-    main: &mut optimizer::OptimizedPlan<'_, BindingId, Oid>,
+    main: &mut physical_plan::Operator<BindingId, Oid>,
 ) -> Option<()> {
     let def = query.node.with_clause().definitions().next()?;
     std::str::from_utf8(&common.name).ok()?;
@@ -149,7 +149,7 @@ pub(super) fn optimize(
     scope: &Access<'_>,
     query: QuerySource<'_>,
     commands: &mut [Command],
-    main: &mut optimizer::OptimizedPlan<'_, BindingId, Oid>,
+    main: &mut physical_plan::Operator<BindingId, Oid>,
 ) -> Option<()> {
     let [first] = commands else { return None };
     let [cte] = scope.common else { return None };

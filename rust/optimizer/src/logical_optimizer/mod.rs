@@ -16,6 +16,8 @@
 
 mod aggregate;
 mod scalar_projection;
+mod conditions;
+pub use conditions::{contradiction, order_scan_filters};
 mod predicate;
 mod push_down;
 mod rules;

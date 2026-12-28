@@ -137,12 +137,12 @@ impl Command {
             let bound = crate::select::analyze_select(resolver, b"", part, crate::select::SelectPurpose::Execute(types), || Ok(scope))?;
             let (mut planned, origins) = crate::session::explain::Origins::optimize_nested(resolver, bound, observation.is_some())?;
             if let Some((query, definitions)) = membership {
-                membership::optimize(scope, query, definitions, &mut planned.optimized);
+                membership::optimize(scope, query, definitions, planned.root_mut());
             }
             if let Some(observer) = observation {
                 observer.read(origins.ok_or_else(sql_error::invalid_row)?);
             }
-            Operation::Read(Box::new(planned.generate()?))
+            Operation::Read(Box::new(planned))
         } else if let Some(node) = part.node.merge_read() {
             let query = QuerySource { node, ..part };
             Operation::MergeRead(Box::new(match observation {

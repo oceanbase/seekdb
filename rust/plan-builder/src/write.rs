@@ -17,13 +17,13 @@ use physical_plan::{
     write::{Assignment, WriteOperation, WriteRows, WriteValue},
     KeyArgument, PrimaryKeySelection,
 };
-use query::{AssignmentValue, BoundWrite};
+use query::{AssignmentValue, BoundWrite, Expr};
 use sql_types::SqlType;
 use std::sync::Arc;
 use values::ScalarValue;
 
 use super::PlanBuildError;
-use optimizer::physical_planner::PhysicalExprBuilder;
+use expression_builder::PhysicalExprBuilder;
 
 pub struct WriteColumn {
     pub key_position: Option<usize>,
@@ -255,4 +255,26 @@ fn build_default(
     builder
         .constant_assignment(value, column.sql_type.clone())
         .map(WriteValue::Expression)
+}
+
+/// Stable predicates independent of the joined write row guard the whole
+/// source. Leave unsupported expressions in the normal filter.
+pub fn write_startup(query: &mut query::Query<'_>) -> Vec<std::sync::Arc<physical_expr::PhysicalExpr>> {
+    let mut startup = Vec::new();
+    query.filter.retain(|predicate| {
+        let expr = Expr::Predicate(Box::new(predicate.clone()));
+        if expr.depends_on_row()
+            || expr.references_outer()
+            || expr.uses_parameter()
+            || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable)
+        {
+            return true;
+        }
+        let Ok(test) = expression_builder::build_row_expression(&expr, &[]) else {
+            return true;
+        };
+        startup.push(test);
+        false
+    });
+    startup
 }

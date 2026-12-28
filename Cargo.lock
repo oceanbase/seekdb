@@ -725,6 +725,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "expression-builder"
+version = "0.1.0"
+dependencies = [
+ "charset",
+ "error",
+ "physical-expr",
+ "query",
+ "sql-error",
+ "sql-function",
+ "sql-types",
+ "values",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1345,14 +1359,11 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 name = "optimizer"
 version = "0.1.0"
 dependencies = [
- "catalog-types",
- "charset",
  "error",
+ "expression-builder",
  "physical-expr",
- "physical-plan",
  "query",
  "sql-error",
- "sql-function",
  "sql-types",
  "values",
 ]
@@ -1495,10 +1506,16 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 name = "plan-builder"
 version = "0.1.0"
 dependencies = [
+ "catalog-types",
+ "charset",
+ "error",
+ "expression-builder",
  "optimizer",
  "physical-expr",
  "physical-plan",
  "query",
+ "sql-error",
+ "sql-function",
  "sql-types",
  "values",
 ]

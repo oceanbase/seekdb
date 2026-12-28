@@ -22,7 +22,7 @@ use executor::{ExecContext, StatementReader};
 pub use executor::QueryBatches;
 use query::{Expr, RelationRef, CatalogColumnId};
 use catalog_types::FulltextIndex;
-use optimizer::physical_planner::{ColumnOrigin, PlanCatalog, ScanTable};
+use plan_builder::{ColumnOrigin, PlanCatalog, ScanTable};
 use physical_plan::{PrimaryKeySelection, Operator, PhysicalPlan, PrimaryScan, ScanAccess};
 use sql_types::{ColumnDesc, SqlType};
 use values::ScalarValue;
@@ -134,11 +134,11 @@ pub(crate) trait ReadCatalog {
     fn full_bitmap_index(&self, _: &Self::Table) -> error::Result<Option<Self::Index>> { Ok(None) }
     fn bitmap_key(&self, _: &Self::Table, _: u64, _range: bool) -> error::Result<Option<Self::Index>> { Ok(None) }
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
-        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> {
+        -> error::Result<Option<plan_builder::OrderedIndex<Self::Index>>> {
         self.distinct_index(table, keys, required)
     }
     fn strict_point_index(&self, table: &Self::Table, key: u64)
-        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> {
+        -> error::Result<Option<plan_builder::OrderedIndex<Self::Index>>> {
         self.covering_index(table, &[key], &[key])
     }
     fn required_input(&self, _table: &Self::Table, _slot: usize) -> error::Result<bool> {
@@ -157,7 +157,7 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Option<u64>> { Ok(None) }
     fn complete_parent(&self, _leaves: &[&Self::Table]) -> error::Result<Option<Self::Table>> { Ok(None) }
     fn leaf_covering_index(&self, _table: &Self::Table, _keys: &[u64])
-        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> { Ok(None) }
+        -> error::Result<Option<plan_builder::OrderedIndex<Self::Index>>> { Ok(None) }
     fn leaf_key(&self, _table: &Self::Table, _column: u64)
         -> error::Result<(Option<f32>, Option<Self::Index>)> { Ok((None, None)) }
     fn expression_partitions(&self, _tables: [&Self::Table; 2], _expressions: &[[&query::Expr; 2]])
@@ -173,26 +173,26 @@ pub(crate) trait ReadCatalog {
         _keys: std::ops::RangeInclusive<i64>)
         -> error::Result<Vec<[(Self::Table, f32); 2]>> { Ok(Vec::new()) }
     fn join_partitions(&self, _tables: [&Self::Table; 3], _columns: [u64; 3], _separate: bool)
-        -> error::Result<Vec<optimizer::physical_planner::JoinPartition<Self::Table, Self::Index>>> { Ok(Vec::new()) }
+        -> error::Result<Vec<plan_builder::JoinPartition<Self::Table, Self::Index>>> { Ok(Vec::new()) }
     fn partition_aggregation_enabled(&self) -> bool { false }
     fn partition_parallelism(&self, _: &Self::Table, _: &[Vec<(Self::Table,f32)>])
-        -> error::Result<Option<optimizer::physical_planner::PartitionParallelism>> { Ok(None) }
+        -> error::Result<Option<plan_builder::PartitionParallelism>> { Ok(None) }
     fn grouping_partitions(&self, _: &Self::Table, _: &[query::Expr])
         -> error::Result<Option<Vec<Vec<(Self::Table, f32)>>>> { Ok(None) }
     fn aggregation_partitions(&self, _table: &Self::Table)
         -> error::Result<Vec<(Self::Table, f32)>> { Ok(Vec::new()) }
     fn extremum_leaves(&self, _table: &Self::Table, _column: u64)
-        -> error::Result<Vec<optimizer::physical_planner::ExtremumPath<Self::Table, Self::Index>>> { Ok(Vec::new()) }
+        -> error::Result<Vec<plan_builder::ExtremumPath<Self::Table, Self::Index>>> { Ok(Vec::new()) }
     fn ordered_leaves(&self, _table: &Self::Table, _key: &query::Expr)
         -> error::Result<Vec<(Self::Table, Option<Self::Index>)>> { Ok(Vec::new()) }
     fn parameter_index(&self, _table: &Self::Table, _key: &query::Expr)
         -> error::Result<Option<(Self::Index, usize)>> { Ok(None) }
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
-        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> { Ok(None) }
-    fn parallel_aggregate_index(&self, _table: &Self::Table, _slot: usize, _scan: &mut optimizer::physical_planner::ParallelScan)
+        -> error::Result<Option<plan_builder::OrderedIndex<Self::Index>>> { Ok(None) }
+    fn parallel_aggregate_index(&self, _table: &Self::Table, _slot: usize, _scan: &mut plan_builder::ParallelScan)
         -> error::Result<Option<Self::Index>> { Ok(None) }
     fn parallel_scan(&self, _table: &Self::Table, _index: bool, _first: bool, _branches: usize)
-        -> error::Result<Option<optimizer::physical_planner::ParallelScan>> { Ok(None) }
+        -> error::Result<Option<plan_builder::ParallelScan>> { Ok(None) }
     fn sort_enabled(&self) -> bool { true }
     fn seqscan_enabled(&self) -> bool { true }
     fn memoize_enabled(&self) -> bool { true }
@@ -451,7 +451,7 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     tables: Vec<ReadTable<C::Metadata>>,
     parallel: bool,
     index_scan: bool,
-    joins: optimizer::physical_planner::JoinMethods,
+    joins: plan_builder::JoinMethods,
     collapse: crate::settings::CollapseLimits,
     timeout_hint_us: Option<u64>,
 }
@@ -720,7 +720,7 @@ fn plan_definition<'q, C: ReadCatalog>(
     }
     Ok(AnalyzedSelect {
         query, catalog, write_input: None, stored_access: Some(access), views: Default::default(), tables: Vec::new(),
-        parallel: false, index_scan: true, joins: optimizer::physical_planner::JoinMethods::default(), collapse: Default::default(), timeout_hint_us: None,
+        parallel: false, index_scan: true, joins: plan_builder::JoinMethods::default(), collapse: Default::default(), timeout_hint_us: None,
     })
 }
 
@@ -781,7 +781,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
 
 /// Only EXPLAIN observes the input boundaries erased by lowering.
 pub(crate) trait PlanOrigins<T, I> {
-    fn target_observer(&self) -> optimizer::physical_planner::TargetObserver;
+    fn target_observer(&self) -> plan_builder::TargetObserver;
     fn retained_definitions(&mut self, owner: &query::Query<'_>);
     fn partition(&self, parent: &T, leaf: &T);
     fn complete_parent(&self, leaves: &[&T], parent: &T);
@@ -809,51 +809,14 @@ pub(crate) trait PlanOrigins<T, I> {
         columns: &[query::TargetEntry<'_>], aliases: &[std::borrow::Cow<'_, [u8]>]);
 }
 
-pub(crate) fn plan_with_origins<C: ReadCatalog>(
-    resolver: ::catalog::Resolver<'_, '_>,
-    analyzed: AnalyzedSelect<'_, C>,
-    scans: ScanParameters<'_>,
-    origins_observer: Option<&mut dyn PlanOrigins<C::Table, C::Index>>,
-    observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
-) -> error::Result<CompiledQuery<C::Table, C::Index>> {
-    optimize_with_origins(resolver, analyzed, scans, origins_observer, observe)?.generate()
-}
 
-/// Still owns the optimizer tree. Statement-specific paths must be
-/// selected before consuming this value to bind the result columns.
-pub(crate) struct PlannedRead<'sql, T, I> {
-    pub(crate) optimized: optimizer::OptimizedPlan<'sql, T, I>,
-    init_plans: Option<Vec<(usize, optimizer::OptimizedPlan<'sql, T, I>)>>,
-    records: Vec<RecordReference>,
-    scalar_safety: Option<query::ParallelSafety>,
-    requires_transaction: bool,
-    locks_rows: bool,
-    expanded: bool,
-    timeout_hint_us: Option<u64>,
-}
-
-impl<T, I> PlannedRead<'_, T, I> {
-    pub(crate) fn generate(self) -> error::Result<CompiledQuery<T, I>> {
-        let mut plan = make_plan(plan_builder::build_query(self.optimized)?);
-        plan.retained_ctes = self.init_plans.map(|plans| plans.into_iter()
-            .map(|(slot, init)| (slot, plan_builder::build_init(init))).collect());
-        plan.scalar_safety = self.scalar_safety;
-        plan.records = self.records;
-        plan.requires_transaction = self.requires_transaction;
-        plan.locks_rows = self.locks_rows;
-        plan.expanded = self.expanded;
-        plan.timeout_hint_us = self.timeout_hint_us;
-        Ok(plan)
-    }
-}
-
-pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
+pub(crate) fn plan_with_origins<'sql, C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
     analyzed: AnalyzedSelect<'sql, C>,
     scans: ScanParameters<'_>,
     mut origins_observer: Option<&mut dyn PlanOrigins<C::Table, C::Index>>,
     observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
-) -> error::Result<PlannedRead<'sql, C::Table, C::Index>> {
+) -> error::Result<CompiledQuery<C::Table, C::Index>> {
     let AnalyzedSelect {
         query: mut bound,
         write_input,
@@ -925,7 +888,7 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
     )?;
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
-    let reject = query_optimizer::constant_gate(&bound);
+    let reject = query_optimizer::rejects_all(&bound).then(plan_builder::false_gate);
     if let Some(gate) = reject.as_ref().and_then(|predicates| predicates.first()) {
         if let Some(observer) = &mut origins_observer {
             observer.rejected(gate, &bound, resolver);
@@ -953,8 +916,8 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
             let definition = query.common_tables.remove(i);
             let plan = optimizer::logical_plan::build(definition.query)?;
             let plan = optimizer::optimize(plan, &storage, &OPTIMIZER)?;
-            let optimized = optimizer::physical_planner::plan(plan, &mut storage, parallel)?;
-            plans.push((i, optimized));
+            let init = plan_builder::build_init(plan, &mut storage, parallel)?;
+            plans.push((i, init));
         }
         plans.reverse();
         init_plans = Some(plans);
@@ -965,15 +928,21 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
     let rules = if has_write_target { &WRITE_OPTIMIZER } else { &OPTIMIZER };
     let plan = optimizer::logical_plan::build(bound)?;
     let plan = optimizer::optimize(plan, &storage, rules)?;
-    let mut optimized = optimizer::physical_planner::plan(plan, &mut storage, parallel)?;
+    let mut built = plan_builder::build_query(plan, &mut storage, parallel)?;
     if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
-    optimizer::physical_planner::finish_statement(
-        &mut optimized, &mut storage, reject,
+    plan_builder::finish_statement(
+        &mut built.plan, &mut storage, reject,
         !locks_rows && !requires_transaction && init_plans.is_none(),
     )?;
-    Ok(PlannedRead {
-        optimized, init_plans, records, scalar_safety, requires_transaction, locks_rows, expanded, timeout_hint_us,
-    })
+    let mut plan = make_plan(built);
+    plan.retained_ctes = init_plans;
+    plan.scalar_safety = scalar_safety;
+    plan.records = records;
+    plan.requires_transaction = requires_transaction;
+    plan.locks_rows = locks_rows;
+    plan.expanded = expanded;
+    plan.timeout_hint_us = timeout_hint_us;
+    Ok(plan)
 }
 
 struct StorageCatalog<'a, 'b, C: ReadCatalog> {
@@ -983,7 +952,7 @@ struct StorageCatalog<'a, 'b, C: ReadCatalog> {
     scans: ScanParameters<'a>,
     resolver: ::catalog::Resolver<'a, 'a>,
     index_scan: bool,
-    joins: optimizer::physical_planner::JoinMethods,
+    joins: plan_builder::JoinMethods,
     catalog: &'a mut C,
     tables: Vec<ReadTable<C::Metadata>>,
 }
@@ -1072,7 +1041,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         self.origins_observer.is_some()
     }
 
-    fn target_observer(&self) -> Option<optimizer::physical_planner::TargetObserver> {
+    fn target_observer(&self) -> Option<plan_builder::TargetObserver> {
         self.origins_observer.as_ref().map(|observer| observer.target_observer())
     }
 
@@ -1271,11 +1240,11 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     }
 
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
-        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> {
+        -> error::Result<Option<plan_builder::OrderedIndex<Self::Index>>> {
         self.catalog.covering_index(table, keys, required)
     }
     fn strict_point_index(&self, table: &Self::Table, key: u64)
-        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> {
+        -> error::Result<Option<plan_builder::OrderedIndex<Self::Index>>> {
         self.catalog.strict_point_index(table, key)
     }
     fn required_input(&self, table: &Self::Table, slot: usize) -> error::Result<bool> {
@@ -1317,7 +1286,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(table)
     }
     fn leaf_covering_index(&self, table: &Self::Table, keys: &[u64])
-        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> {
+        -> error::Result<Option<plan_builder::OrderedIndex<Self::Index>>> {
         self.catalog.leaf_covering_index(table, keys)
     }
     fn leaf_key(&self, table: &Self::Table, column: u64)
@@ -1366,7 +1335,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(pairs)
     }
     fn join_partitions(&self, tables: [&Self::Table; 3], columns: [u64; 3])
-        -> error::Result<Vec<optimizer::physical_planner::JoinPartition<Self::Table, Self::Index>>> {
+        -> error::Result<Vec<plan_builder::JoinPartition<Self::Table, Self::Index>>> {
         let groups = self.catalog.join_partitions(tables, columns, self.origins_observer.is_some())?;
         if let Some(observer) = &self.origins_observer {
             for group in &groups {
@@ -1379,7 +1348,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     }
     fn partition_aggregation_enabled(&self) -> bool { self.catalog.partition_aggregation_enabled() }
     fn partition_parallelism(&self, table: &Self::Table, groups: &[Vec<(Self::Table,f32)>])
-        -> error::Result<Option<optimizer::physical_planner::PartitionParallelism>> {
+        -> error::Result<Option<plan_builder::PartitionParallelism>> {
         self.catalog.partition_parallelism(table, groups)
     }
     fn grouping_partitions(&self, table: &Self::Table, keys: &[query::Expr])
@@ -1404,7 +1373,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     }
 
     fn extremum_leaves(&self, table: &Self::Table, column: u64)
-        -> error::Result<Vec<optimizer::physical_planner::ExtremumPath<Self::Table, Self::Index>>> {
+        -> error::Result<Vec<plan_builder::ExtremumPath<Self::Table, Self::Index>>> {
         let leaves = self.catalog.extremum_leaves(table, column)?;
         if let Some(observer) = &self.origins_observer {
             for leaf in &leaves {
@@ -1431,17 +1400,17 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     }
 
     fn distinct_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
-        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> {
+        -> error::Result<Option<plan_builder::OrderedIndex<Self::Index>>> {
         self.catalog.distinct_index(table, keys, required)
     }
 
-    fn parallel_aggregate_index(&self, table: &Self::Table, slot: usize, scan: &mut optimizer::physical_planner::ParallelScan)
+    fn parallel_aggregate_index(&self, table: &Self::Table, slot: usize, scan: &mut plan_builder::ParallelScan)
         -> error::Result<Option<Self::Index>> {
         self.catalog.parallel_aggregate_index(table, slot, scan)
     }
 
     fn parallel_scan(&self, table: &Self::Table, index: bool, first: bool, branches: usize)
-        -> error::Result<Option<optimizer::physical_planner::ParallelScan>> {
+        -> error::Result<Option<plan_builder::ParallelScan>> {
         self.catalog.parallel_scan(table, index, first, branches)
     }
 
@@ -1479,9 +1448,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(())
     }
 
-    fn catalog_index(&self, table: &Self::Table, key: optimizer::physical_planner::CatalogKey, slots: &[usize])
+    fn catalog_index(&self, table: &Self::Table, key: plan_builder::CatalogKey, slots: &[usize])
         -> error::Result<Option<Self::Index>> {
-        use optimizer::physical_planner::CatalogKey;
+        use plan_builder::CatalogKey;
         let encoding = match key {
             CatalogKey::NamePrefix => row_store::IndexEncoding::NamePrefix,
             CatalogKey::PackedColumn => row_store::IndexEncoding::PackedColumn,
@@ -1501,7 +1470,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         self.catalog.is_working_table(table)
     }
 
-    fn join_methods(&self) -> optimizer::physical_planner::JoinMethods {
+    fn join_methods(&self) -> plan_builder::JoinMethods {
         self.joins
     }
 

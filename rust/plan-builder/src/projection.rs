@@ -15,7 +15,7 @@
 //! Bind a target list to a single physical row.
 
 use crate::{PlanBuildError, WriteColumn};
-use optimizer::physical_planner::{target_column, PhysicalExprBuilder};
+use expression_builder::{target_column, PhysicalExprBuilder};
 use physical_expr::PhysicalExpr;
 use query::TargetEntry;
 use sql_types::{ColumnDesc, SqlType};

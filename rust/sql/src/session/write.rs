@@ -31,7 +31,7 @@ mod view;
 pub(super) use view::ViewRows;
 pub(crate) use view::JoinMetrics as ViewJoinMetrics;
 mod conflict;
-use optimizer::physical_planner::join::partition_exists;
+use plan_builder::partition_exists;
 pub(super) mod exists;
 pub(super) mod cte;
 pub(super) mod commands;
@@ -1050,7 +1050,7 @@ impl WritePlan {
         let action_filter = matches!(target.kind, crate::WriteKind::Insert)
             && target.views.is_empty() && merge::inline_values(&mut analyzed.query).is_some();
         let startup = if key_width > 0 {
-            optimizer::query_optimizer::write_startup(&mut analyzed.query)
+            plan_builder::write_startup(&mut analyzed.query)
         } else { Vec::new() };
         let partition_probe = if key_width > 0 && matches!(target.kind, crate::WriteKind::Delete)
             && target.views.is_empty() && input.settings.joins.nested_loop {
@@ -1059,7 +1059,7 @@ impl WritePlan {
         let describe = input.settings.explain_write;
         let (mut planned, mut origins) = super::explain::Origins::optimize_nested(resolver, analyzed, describe.is_some())?;
         if let Some(probe) = partition_probe {
-            probe.apply(&mut planned.optimized, |table| !table.is_virtual(), |target, column| -> error::Result<_> {
+            probe.apply(planned.root_mut(), |table| !table.is_virtual(), |target, column| -> error::Result<_> {
                 let scans = access.null_scans(&target, column)?;
                 if !scans.is_empty() {
                     if let Some(observer) = origins.as_deref_mut() {
@@ -1069,7 +1069,7 @@ impl WritePlan {
                 Ok(scans)
             })?;
         }
-        let source = planned.generate()?;
+        let source = planned;
         if let (Some(options), Some(origins)) = (describe, origins) {
             let terms = target.terms.as_mut().ok_or_else(sql_error::invalid_row)?;
             terms.source = Some(Box::new(super::WriteSourcePlan::new(origins, options, access, &startup, action_filter)?));

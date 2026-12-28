@@ -15,7 +15,7 @@
 //! Bind standalone expressions for SQL and table rewrites.
 
 use crate::PlanBuildError;
-use optimizer::physical_planner::PhysicalExprBuilder;
+use expression_builder::PhysicalExprBuilder;
 use physical_expr::PhysicalExpr;
 use query::Expr;
 use sql_types::SqlType;

@@ -15,57 +15,16 @@
 //! Derive storage bounds without discarding residual filters.
 
 use query::{
-    BoundParameter, BoundWrite, ColumnRef, Comparison, ComparisonOperator, Expr, Predicate, Var,
+    BoundParameter, BoundWrite, ColumnRef, Comparison, Expr, Predicate, Var,
 };
 
-pub use physical_plan::{PrimaryKeyOperand, PrimaryKeySelection};
+pub use query::{key_comparison, signed_key_pair};
+pub use values::{PrimaryKeyOperand, PrimaryKeySelection};
 
 pub struct SearchKey<'a> {
     column: &'a Var,
     strategy: Comparison,
     value: &'a Expr,
-}
-
-// Dates count days, timestamps count microseconds and crossing the time
-// zone boundary requires the session zone. A residual SQL comparison
-// cannot recover a matching pair discarded by a raw hash or range probe.
-fn needs_calendar_conversion(a: sql_types::Oid, b: sql_types::Oid) -> bool {
-    use sql_types::Oid;
-    let calendar = |ty| matches!(ty, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ);
-    a != b && (calendar(a) || calendar(b))
-}
-
-pub fn signed_key_pair(a: &sql_types::SqlType, b: &sql_types::SqlType) -> bool {
-    a.is_signed_integer() && b.is_signed_integer() && !needs_calendar_conversion(a.oid(), b.oid())
-}
-
-/// Native key probes rely on the comparison's original ordering. A remapped
-/// operator must still execute as a filter, even if its SQL spelling is unchanged.
-pub fn key_comparison(operator: ComparisonOperator) -> Option<Comparison> {
-    match operator {
-        ComparisonOperator::UserComparison(_)
-        | ComparisonOperator::NamedComparison { .. }
-        | ComparisonOperator::HashedMembership { .. } => None,
-        ComparisonOperator::Native(_) | ComparisonOperator::BooleanTest => operator.operation(),
-        ComparisonOperator::Catalog(procedure) => {
-            use sql_types::postgres::builtins::{operator, OperatorName};
-            let original = operator(procedure.operator?)?;
-            let OperatorName::Comparison(operation) = original.name else {
-                return None;
-            };
-            if matches!(original.procedure.args(), [a, b] if needs_calendar_conversion(*a, *b)) {
-                return None;
-            }
-            // Enum equality keys use stable member identities, which need
-            // not follow the declared order after ALTER TYPE ADD VALUE.
-            if original.procedure.args().contains(&sql_types::Oid::ANYENUM)
-                && operation != Comparison::Eq
-            {
-                return None;
-            }
-            (original.procedure.oid == procedure.oid).then_some(operation)
-        }
-    }
 }
 
 /// Keep the original predicates on the plan for rechecking.
@@ -179,12 +138,37 @@ fn primary_access(keys: &[SearchKey<'_>], key_id: Option<u64>) -> PrimaryKeySele
     }
 }
 
+/// Bind a complete equality key once per execution. The original clauses
+/// still run against the fetched row. Never evaluate volatile or row-dependent
+/// expressions while planning, even for missing keys.
+pub fn point_arguments<'a>(
+    filter: &[Predicate], columns: impl IntoIterator<Item = (u64, &'a sql_types::SqlType)>,
+) -> Option<Vec<values::KeyArgument>> {
+    use values::KeyArgument;
+    let keys = search_keys(filter);
+    let args = columns.into_iter().map(|(id, ty)| {
+        matching_keys(&keys, id, Comparison::Eq).find_map(|(_, value)| {
+            let other = value.sql_type()?;
+            if other.oid() != ty.oid() && !signed_key_pair(ty, &other) { return None; }
+            match value {
+                Expr::Parameter(BoundParameter::Prepare { index, .. } | BoundParameter::Value { index, .. }) =>
+                    Some(KeyArgument::Parameter(*index)),
+                _ if !value.depends_on_row() && !value.uses_parameter()
+                    && !value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) =>
+                    crate::query_optimizer::constant_value(value).map(KeyArgument::Value),
+                _ => None,
+            }
+        })
+    }).collect::<Option<Vec<_>>>()?;
+    (!args.is_empty()).then_some(args)
+}
+
 /// Writes retain their parameterized bounds. Read-only range tightening
 /// must not change which rows a mutating statement will visit.
 pub struct OptimizedWrite {
     pub statement: BoundWrite,
     pub selection: PrimaryKeySelection,
-    pub point: Option<Vec<physical_plan::KeyArgument>>,
+    pub point: Option<Vec<values::KeyArgument>>,
 }
 
 pub fn optimize_write<'a>(
@@ -203,7 +187,7 @@ pub fn optimize_write<'a>(
             selection = primary_access(&search_keys(filter), primary);
             if matches!(selection, PrimaryKeySelection::Full) {
                 parts.sort_unstable_by_key(|part| part.0);
-                point = crate::physical_planner::access::point_arguments(
+                point = point_arguments(
                     filter,
                     parts.into_iter().map(|(_, id, ty)| (id, ty)),
                 );

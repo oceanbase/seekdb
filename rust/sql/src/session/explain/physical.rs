@@ -557,7 +557,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
         );
     }
 
-    fn target_observer(&self) -> optimizer::physical_planner::TargetObserver {
+    fn target_observer(&self) -> plan_builder::TargetObserver {
         self.targets.observer()
     }
 
@@ -648,7 +648,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
 
     fn scan(
         &mut self,
-        scan: &optimizer::physical_planner::ScanTable<BindingId>,
+        scan: &plan_builder::ScanTable<BindingId>,
         labels: Option<&query::ColumnLabels<'_>>,
     ) {
         if self.relation(&scan.handle).is_none() {
@@ -665,7 +665,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
 
     fn inline(
         &mut self,
-        origin: &optimizer::physical_planner::ColumnOrigin,
+        origin: &plan_builder::ColumnOrigin,
         input: &Inner<BindingId, catalog::Oid>,
         columns: &[query::TargetEntry<'_>],
         aliases: &[std::borrow::Cow<'_, [u8]>],
