@@ -638,7 +638,24 @@ fn instantiate_node<R: StatementReader>(
                 }
                 // Preparing a subquery normally executes it. A proven-empty
                 // inner needs its row layout only, even for volatile projections.
+                let build;
                 let storage = match (inner, condition.reuse) {
+                    (Inner::Query(plan), InnerReuse::EagerAggregate) => {
+                        let JoinMethod::Hash { outer, .. } = method else { return Err(Error::InvalidProgram.into()) };
+                        let [key] = outer.as_slice() else { return Err(Error::InvalidProgram.into()) };
+                        let exhausted;
+                        (build, exhausted) = memory.for_inner_build();
+                        match inner::materialize(plan, inputs, reader, control, eval, &build) {
+                            Ok(rows) => rows,
+                            // No probe has been consumed and the partial build
+                            // was discarded. Retry only its own budget failure.
+                            Err(_) if exhausted.load(Ordering::Relaxed) => {
+                                control.check()?;
+                                return eager::rescan(plan, *key, child, reader, control, memory, run);
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
                     (physical_plan::Inner::Query(plan), InnerReuse::Empty) => inner::Prepared::Rows {
                         layout: &plan.output, values: Vec::new(), _memory: memory.reserve(),
                     },
@@ -1320,7 +1337,7 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::operator::MemoryLimit>>(
             open(&mut |child| {
                 let layout = crate::operator::groups::comparison_layout(input_layout, keys, eval)?;
                 if *hashed {
-                    crate::operator::groups::hash_aggregate(child, !sets.is_empty(), keys, &layout, expressions, params, eval, &check, memory, run)
+                    crate::operator::groups::hash_aggregate(child, sets, keys, &layout, expressions, params, eval, &check, memory, run)
                 } else if sets.is_empty() {
                     crate::operator::groups::aggregate(child, keys, &layout, expressions, params, eval, &check, memory, run)
                 } else {
@@ -1870,6 +1887,7 @@ impl Drop for StopWorkers<'_> {
 }
 
 mod inner;
+mod eager;
 mod partition_workers;
 mod single_copy;
 mod pair_keys;

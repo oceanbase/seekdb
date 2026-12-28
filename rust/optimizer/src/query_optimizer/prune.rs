@@ -453,6 +453,30 @@ fn forward_alias<'s, C: Catalog>(
     Ok(())
 }
 
+// Without grouping keys or aggregate inputs, HAVING tests one candidate
+// even on empty input. Only reject that row at the statement root. Keep
+// computed grouping inputs and any other predicates on their normal path.
+pub(super) fn empty_having(q: &Query<'_>) -> bool {
+    matches!(q.having.as_slice(), [Predicate::Truth(Expr::Boolean(false))])
+        && q.grouping.is_none()
+        && q.filter.is_empty()
+        && q.relations.len() <= 1
+        && q.relations.iter().all(plain_table)
+        && q.set.is_none()
+        && q.limit.is_none()
+        && q.order.is_empty()
+        && !q.options.distinct
+        && !q.options.row_presence
+        && !q.locks_rows()
+        && q.named_window_columns.is_empty()
+        && q.subqueries.is_empty()
+        && q.common_tables.is_empty()
+        && q.projection.iter().all(|target| {
+            let expr = &target.expression;
+            independent(expr, 0) && expr.is_immutable() && !expr.contains_set_returning_call()
+        })
+}
+
 pub(crate) fn empty_filter(q: &Query<'_>) -> bool {
     let bounded = matches!(q.relations.as_slice(),[RangeTableEntry::Derived {
         query:child, lateral:false, snapshot:None, hybrid_search:false, ..

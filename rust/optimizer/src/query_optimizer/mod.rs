@@ -126,7 +126,7 @@ pub fn write_startup(query: &mut Query<'_>) -> Vec<std::sync::Arc<physical_expr:
 }
 
 pub fn constant_gate(query: &Query<'_>) -> Option<physical_expr::ExpressionGroup> {
-    prune::empty_filter(query).then(crate::physical_planner::false_gate)
+    (prune::empty_filter(query) || prune::empty_having(query)).then(crate::physical_planner::false_gate)
 }
 
 /// A non-null constant or a local NOT NULL column contributes exactly

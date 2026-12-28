@@ -343,6 +343,9 @@ pub enum JoinOutput {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InnerReuse {
     Scan,
+    /// A partial aggregate on one integer equality. A failed in-memory
+    /// build may rescan the base table and emit one state per matching row.
+    EagerAggregate,
     /// Reopen an independent query per outer row, without binding that row
     /// as a parameter or retaining results between probes.
     Rescan,

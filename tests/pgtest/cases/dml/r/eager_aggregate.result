@@ -1,0 +1,236 @@
+QUERY PLAN
+Sort (actual rows=9.00 loops=1)
+  Output: p.a, avg(f.c)
+  Sort Key: p.a
+  Sort Method: heapsort  Memory: 2kB
+  ->  Finalize HashAggregate (actual rows=9.00 loops=1)
+        Output: p.a, avg(f.c)
+        Group Key: p.a
+        ->  Hash Join (actual rows=9.00 loops=1)
+              Output: p.a, PARTIAL avg(f.c)
+              Inner Unique: true
+              Hash Cond: (p.b = f.b)
+              ->  Seq Scan on public.probes p (actual rows=1000.00 loops=1)
+                    Output: p.a, p.b
+              ->  Hash (actual rows=10.00 loops=1)
+                    Output: f.b, PARTIAL avg(f.c)
+                    ->  Partial HashAggregate (actual rows=10.00 loops=1)
+                          Output: f.b, PARTIAL avg(f.c)
+                          Group Key: f.b
+                          ->  Seq Scan on public.facts f (actual rows=1000.00 loops=1)
+                                Output: f.b, f.c
+a	avg
+1	496
+2	497
+3	498
+4	499
+5	500
+6	501
+7	502
+8	503
+9	504
+QUERY PLAN
+Finalize GroupAggregate
+  Group Key: p.a
+  ->  Sort
+        Sort Key: p.a
+        ->  Hash Join
+              Hash Cond: (p.b = f.b)
+              ->  Seq Scan on probes p
+              ->  Hash
+                    ->  Partial GroupAggregate
+                          Group Key: f.b
+                          ->  Sort
+                                Sort Key: f.b
+                                ->  Seq Scan on facts f
+a	avg
+1	496
+2	497
+3	498
+4	499
+5	500
+6	501
+7	502
+8	503
+9	504
+QUERY PLAN
+Sort
+  Sort Key: p.a
+  ->  HashAggregate
+        Group Key: p.a
+        ->  Hash Join
+              Hash Cond: (p.b = f.b)
+              ->  Seq Scan on probes p
+              ->  Hash
+                    ->  Seq Scan on facts f
+QUERY PLAN
+Sort
+  Sort Key: p.a
+  ->  HashAggregate
+        Group Key: p.a
+        ->  Result
+              ->  Hash Join
+                    Hash Cond: (p.b = f.b)
+                    ->  Seq Scan on probes p
+                    ->  Hash
+                          ->  Seq Scan on facts f
+QUERY PLAN
+Sort
+  Sort Key: p.a
+  ->  HashAggregate
+        Group Key: p.a
+        ->  Result
+              ->  Hash Join
+                    Hash Cond: (p.b = f.b)
+                    ->  Seq Scan on probes p
+                    ->  Hash
+                          ->  Seq Scan on facts f
+QUERY PLAN
+Sort
+  Sort Key: p.a
+  ->  HashAggregate
+        Group Key: p.a
+        ->  Hash Join
+              Hash Cond: (p.b = f.b)
+              Join Filter: (random() > float8('0.5'::numeric))
+              ->  Seq Scan on probes p
+              ->  Hash
+                    ->  Seq Scan on facts f
+QUERY PLAN
+Sort
+  Sort Key: p.a
+  ->  HashAggregate
+        Group Key: p.a
+        ->  Hash Join
+              Hash Cond: (p.b = f.b)
+              ->  Seq Scan on probes p
+              ->  Hash
+                    ->  Seq Scan on facts f
+QUERY PLAN
+Sort
+  Sort Key: p.a
+  ->  HashAggregate
+        Group Key: p.a
+        ->  Hash Right Join
+              Hash Cond: (f.b = p.b)
+              ->  Seq Scan on facts f
+              ->  Hash
+                    ->  Seq Scan on probes p
+QUERY PLAN
+Sort
+  Sort Key: f.b
+  ->  HashAggregate
+        Group Key: f.b
+        ->  Hash Join
+              Hash Cond: (f.b = p.b)
+              ->  Seq Scan on facts f
+              ->  Hash
+                    ->  Seq Scan on probes p
+QUERY PLAN
+Sort
+  Sort Key: p.a
+  ->  HashAggregate
+        Group Key: p.a
+        ->  Hash Join
+              Hash Cond: (p.b = f.b)
+              ->  Seq Scan on probes p
+              ->  Hash
+                    ->  Seq Scan on facts f
+a	sum	count
+1	49600	100
+2	49700	100
+3	49800	100
+4	49900	100
+5	50000	100
+6	50100	100
+7	50200	100
+8	50300	100
+9	50400	100
+QUERY PLAN
+Sort
+  Output: p.a, avg(f.c), avg(f.n), sum(f.n), count(f.n), count(*)
+  Sort Key: p.a
+  ->  Finalize HashAggregate
+        Output: p.a, avg(f.c), avg(f.n), sum(f.n), count(f.n), count(*)
+        Group Key: p.a
+        ->  Hash Join
+              Output: p.a, PARTIAL avg(f.c), PARTIAL avg(f.n), PARTIAL sum(f.n), PARTIAL count(f.n), PARTIAL count(*)
+              Inner Unique: true
+              Hash Cond: (p.b = f.b)
+              ->  Seq Scan on public.probes p
+                    Output: p.a, p.b
+              ->  Hash
+                    Output: f.b, PARTIAL avg(f.c), PARTIAL avg(f.n), PARTIAL sum(f.n), PARTIAL count(f.n), PARTIAL count(*)
+                    ->  Partial HashAggregate
+                          Output: f.b, PARTIAL avg(f.c), PARTIAL avg(f.n), PARTIAL sum(f.n), PARTIAL count(f.n), PARTIAL count(*)
+                          Group Key: f.b
+                          ->  Seq Scan on public.facts f
+                                Output: f.b, f.c, f.n, f.n, f.n
+a	avg	avg	sum	count	count
+1	498.0066445182724	498.0066445182724252	149900	301	302
+2	501.980198019802	501.9801980198019802	50700	101	102
+3	498	498.0000000000000000	49800	100	100
+4	499	499.0000000000000000	49900	100	100
+5	500	500.0000000000000000	50000	100	100
+6	501	501.0000000000000000	50100	100	100
+7	502	502.0000000000000000	50200	100	100
+8	503	503.0000000000000000	50300	100	100
+9	504	504.0000000000000000	50400	100	100
+10	NULL	NULL	NULL	0	2
+NULL	501.980198019802	501.9801980198019802	50700	101	102
+a	avg	avg	sum	count	count
+1	498.0066445182724	498.0066445182724252	149900	301	302
+2	501.980198019802	501.9801980198019802	50700	101	102
+3	498	498.0000000000000000	49800	100	100
+4	499	499.0000000000000000	49900	100	100
+5	500	500.0000000000000000	50000	100	100
+6	501	501.0000000000000000	50100	100	100
+7	502	502.0000000000000000	50200	100	100
+8	503	503.0000000000000000	50300	100	100
+9	504	504.0000000000000000	50400	100	100
+10	NULL	NULL	NULL	0	2
+NULL	501.980198019802	501.9801980198019802	50700	101	102
+a	avg
+1	498.0066445182724
+2	501.980198019802
+3	498
+4	499
+5	500
+6	501
+7	502
+8	503
+9	504
+10	NULL
+NULL	501.980198019802
+QUERY PLAN
+Sort
+  Sort Key: p.a
+  ->  Finalize HashAggregate
+        Group Key: p.a
+        ->  Hash Join
+              Hash Cond: (p.b = f.b)
+              ->  Seq Scan on probes p
+              ->  Hash
+                    ->  Partial HashAggregate
+                          Group Key: f.b
+                          ->  Seq Scan on facts f
+a	avg
+1	7.333333333333334e+153
+2	1.1e+154
+3	NULL
+4	NULL
+5	NULL
+6	NULL
+7	NULL
+8	NULL
+9	NULL
+a	avg
+1	7.333333333333334e+153
+2	1.1e+154
+3	NULL
+4	NULL
+5	NULL
+6	NULL
+7	NULL
+8	NULL
+9	NULL

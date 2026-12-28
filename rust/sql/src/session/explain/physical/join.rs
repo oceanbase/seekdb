@@ -604,7 +604,8 @@ impl<'a> Description<'a> {
                     }
                     (keys, "binary")
                 }
-                InnerReuse::Rescan | InnerReuse::CheckNonEmpty | InnerReuse::Materialize | InnerReuse::Filtered { .. } | InnerReuse::Empty => {
+                InnerReuse::Rescan | InnerReuse::CheckNonEmpty | InnerReuse::EagerAggregate
+                | InnerReuse::Materialize | InnerReuse::Filtered { .. } | InnerReuse::Empty => {
                     return None
                 }
             };

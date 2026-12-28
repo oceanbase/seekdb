@@ -38,6 +38,7 @@ impl Step {
             | Operator::Membership { .. }
             | Operator::ReplacedAggregate(_)
             | Operator::Gate(_)
+            | Operator::EmptyAggregate
             | Operator::EmptyScan(_)
             | Operator::EmptyJoin(_) => "Result",
             Operator::Window { .. } => "WindowAgg",
@@ -639,6 +640,7 @@ impl Plan {
                 | Operator::Window { .. }
                 | Operator::ReplacedAggregate(_)
                 | Operator::Gate(_)
+                | Operator::EmptyAggregate
                 | Operator::EmptyJoin(_)
                 | Operator::EmptyScan(_)
                 | Operator::Gather { .. }

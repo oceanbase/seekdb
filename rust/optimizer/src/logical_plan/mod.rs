@@ -283,6 +283,9 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         distinct = false;
     }
     order_derived_union(&mut query, &mut root);
+    if matches!(root, LogicalPlan::Scan { .. }) {
+        grouping::push_common_keys(&mut query);
+    }
     if !query.filter.is_empty() {
         // An unordered DISTINCT in a derived table need not preserve
         // input order for the outer restriction.

@@ -1149,7 +1149,7 @@ pub(super) fn grouping_sets<E: From<Error> + From<MemoryLimit>>(
 /// Input order within each bucket is unchanged.
 pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
-    include_total: bool,
+    sets: &[physical_plan::GroupingSet],
     keys: &[SortKey],
     layout: &RowLayout,
     exprs: &[AggregateExpr],
@@ -1161,42 +1161,50 @@ pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
 ) -> Result<(), E> {
     let mut pending = None;
     let mut payload = budget.reserve();
-    // A rollup with one nonempty set advances its grand total in the
-    // same pass, even when the input is empty or a group key is NULL.
-    let mut total = include_total.then(|| Group::new(&[], &[], exprs)).transpose()?;
-    if let Some(group) = &total { payload.grow(group.bytes())?; }
     run(&mut |max| {
         if pending.is_none() {
-            let mut groups = tuple_hash::Table::new(budget);
+            // Every occurrence owns its states, even for duplicate grouping
+            // sets. Empty sets need a total before the first input row.
+            let mut tables = Vec::new();
+            let mut totals = Vec::new();
+            if sets.is_empty() {
+                tables.push((keys, tuple_hash::Table::new(budget)));
+            }
+            for set in sets {
+                if set.key_count == 0 {
+                    let group = Group::new(&[], &[], exprs)?;
+                    payload.grow(group.bytes())?;
+                    totals.push(group);
+                } else {
+                    tables.push((&set.order[..set.key_count], tuple_hash::Table::new(budget)));
+                }
+            }
+            payload.grow(size_of_val(tables.as_slice()) + size_of_val(totals.as_slice()))?;
             while let Some(batch) = child(max)? {
                 for row in batch {
                     check()?;
-                    let group = groups.get_or_insert::<E>(&row, layout, keys, || {
-                        let group = Group::new(&row, keys, exprs)?;
-                        let bytes = group.bytes();
-                        Ok((group, bytes))
-                    })?;
-                    group.accumulate::<E>(&row, exprs, layout, eval, &mut payload)?;
-                    if let Some(group) = &mut total {
+                    for (keys, groups) in &mut tables {
+                        let group = groups.get_or_insert::<E>(&row, layout, keys, || {
+                            let group = Group::new(&row, keys, exprs)?;
+                            let bytes = group.bytes();
+                            Ok((group, bytes))
+                        })?;
+                        group.accumulate::<E>(&row, exprs, layout, eval, &mut payload)?;
+                    }
+                    for group in &mut totals {
                         group.accumulate::<E>(&row, exprs, layout, eval, &mut payload)?;
                     }
                 }
             }
-            pending = Some(groups.into_groups());
+            let keyed = tables.into_iter().flat_map(|(keys, groups)| {
+                groups.into_groups().map(move |group| (keys, group))
+            });
+            pending = Some(totals.into_iter().map(|group| (&[][..], group)).chain(keyed));
         }
         let mut out = Vec::new();
-        for group in pending
-            .as_mut()
-            .ok_or(Error::InvalidProgram)?
-            .take(max.get())
-        {
+        for (keys, group) in pending.as_mut().ok_or(Error::InvalidProgram)?.take(max.get()) {
             check()?;
             out.push(group.finish(&mut payload, params, eval, keys, exprs, layout, check)?);
-        }
-        if out.len() < max.get() {
-            if let Some(group) = total.take() {
-                out.push(group.finish(&mut payload, params, eval, &[], exprs, layout, check)?);
-            }
         }
         Ok((!out.is_empty()).then_some(out))
     })

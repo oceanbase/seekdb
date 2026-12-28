@@ -179,6 +179,10 @@ impl Step {
             }
             Operator::ReplacedAggregate(name) => emit(Text("Replaces", name)),
             Operator::Gate(test) => emit(Text("One-Time Filter", test)),
+            Operator::EmptyAggregate => {
+                emit(Text("Replaces", "Aggregate"));
+                emit(Text("One-Time Filter", "false"));
+            }
             Operator::EmptyJoin(names) => {
                 emit(Text("Replaces", &format!("Join on {names}")));
                 emit(Text("One-Time Filter", "false"));

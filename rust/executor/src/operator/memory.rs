@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::mem::size_of;
-use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
 
 use values::ScalarValue;
 
@@ -34,12 +34,13 @@ pub struct MemoryBudget {
     pub(super) sort_target: Option<usize>,
     pub(super) hash_target: Option<usize>,
     used: Arc<AtomicUsize>,
+    exhausted: Option<Arc<AtomicBool>>,
     pub(super) spill: Option<super::spill::SpillBudget>,
 }
 
 impl MemoryBudget {
     pub fn new(limit: usize, spill: Option<u64>) -> Self {
-        Self { limit, sort_target: None, hash_target: None, used: Arc::default(), spill: spill.map(super::spill::SpillBudget::new) }
+        Self { limit, sort_target: None, hash_target: None, used: Arc::default(), exhausted: None, spill: spill.map(super::spill::SpillBudget::new) }
     }
 
     pub(super) fn from_context(control: crate::operator::ExecContext<'_>) -> Self {
@@ -64,6 +65,18 @@ impl MemoryBudget {
             });
         }
         budget
+    }
+
+    /// Keep the statement counter shared, but detect only reservation
+    /// failures in this speculative build and leave space for its consumer.
+    pub(super) fn for_inner_build(&self) -> (Self, Arc<AtomicBool>) {
+        let mut build = self.clone();
+        let allowance = physical_plan::InnerReuse::buffer_limit(self.limit);
+        let used = self.used.load(Ordering::Relaxed);
+        build.limit = self.limit.min(used.saturating_add(allowance));
+        let exhausted = Arc::new(AtomicBool::new(false));
+        build.exhausted = Some(exhausted.clone());
+        (build, exhausted)
     }
 
     pub fn reserve(&self) -> Reservation {
@@ -115,7 +128,12 @@ impl Reservation {
             let extra = bytes - self.bytes;
             self.budget.used.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
                 used.checked_add(extra).filter(|n| *n <= self.budget.limit)
-            }).map_err(|_| MemoryLimit)?;
+            }).map_err(|_| {
+                if let Some(exhausted) = &self.budget.exhausted {
+                    exhausted.store(true, Ordering::Relaxed);
+                }
+                MemoryLimit
+            })?;
         } else {
             self.release(self.bytes - bytes);
         }

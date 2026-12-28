@@ -189,3 +189,62 @@ pub(super) fn add_dependent_keys(query: &mut Query<'_>) {
         });
     }
 }
+
+/// HAVING sees a synthetic NULL for a column omitted by a grouping set.
+/// Move a conjunct before aggregation only when all sets include its key.
+/// Check the whole block while hidden ORDER BY aggregates are still visible.
+pub(super) fn push_common_keys(query: &mut Query<'_>) {
+    use query::Predicate;
+    use sql_types::postgres::builtins::procedure;
+    let Some(group) = &query.grouping else { return };
+    if query.having.is_empty() || !query.filter.is_empty()
+        || group.sets.is_empty() || group.sets.iter().any(Vec::is_empty)
+    {
+        return;
+    }
+    let column = |expr: &Expr| matches!(expr, Expr::Column(ColumnRef::Column(var))
+        if var.column_type.sql_type.is_signed_integer() && var.catalog_id().is_some());
+    // A discarded group must not suppress evaluation of a volatile or
+    // throwing aggregate argument, transition or residual predicate.
+    let safe = |expr: &Expr| match expr {
+        Expr::SignedInteger { .. } => true,
+        Expr::Aggregate(call) => call.filter.is_none() && call.order.is_empty()
+            && !call.distinct && call.arguments.iter().all(column)
+            && call.function.is_none_or(|f| matches!(f.oid, procedure::COUNT_STAR | procedure::COUNT_ANY)),
+        _ => column(expr),
+    };
+    if !query.projection.iter().all(|target| safe(&target.expression))
+        || !query.order.iter().all(|key| matches!(key.expression, Expr::OutputRef { .. }) || safe(&key.expression))
+        || !query.having.iter().all(|test| test.is_immutable() && !test.any_child(|arg| !safe(arg))
+            && match test {
+                Predicate::Compare { operator, .. } => crate::access::key_comparison(*operator).is_some(),
+                Predicate::NullTest { row_width: None, .. } => true,
+                _ => false,
+            })
+    {
+        return;
+    }
+    let mut keys = Vec::with_capacity(group.keys.len());
+    for key in &group.keys {
+        let expression = match &key.expression {
+            Expr::OutputRef { index, .. } => &query.projection[index.0].expression,
+            e => e,
+        };
+        if !column(expression) { return; }
+        keys.push(expression);
+    }
+    query.filter.extend(query.having.extract_if(.., |test| {
+        let key = match &*test {
+            Predicate::Compare { left, right: Expr::SignedInteger { .. }, .. } => left,
+            Predicate::Compare { left: Expr::SignedInteger { .. }, right, .. } => right,
+            Predicate::NullTest { operand, .. } => operand,
+            _ => return false,
+        };
+        // Equal expressions at distinct ordinals can be omitted separately.
+        // Only move a test if every occurrence is present in every set.
+        let mut matches = keys.iter().enumerate().filter(|(_, expr)| **expr == key).peekable();
+        matches.peek().is_some() && matches.all(|(index, _)| {
+            group.sets.iter().all(|set| set.contains(&index))
+        })
+    }));
+}

@@ -72,6 +72,7 @@ pub(super) struct ProjectionSpec<'sql> {
     /// A projected equality constrained to a single value by the input.
     pub fixed_distinct: Option<usize>,
     pub hash_group: bool,
+    pub(super) grouping_set_work_mem: Option<usize>,
     pub set_member: bool,
     pub distinct_on: usize,
     pub requested_order: usize,
@@ -88,6 +89,9 @@ impl<'sql> ProjectionSpec<'sql> {
     // grouping keys. Those probes must still see each individual input row.
     pub(super) fn resolve_aggregates<C: super::PlanCatalog>(&mut self, catalog: &C) -> Result<(), C::Error> {
         self.presort_aggregates = catalog.presorted_aggregate_enabled();
+        if self.group_sets.len() > 1 && catalog.hash_aggregation_enabled() && self.can_hash_group_inputs() {
+            self.grouping_set_work_mem = catalog.work_mem_bytes();
+        }
         self.target_observer = catalog.target_observer();
         let targets = self.group_parameters.iter().chain(self.projection.iter().map(|t| &t.expression))
             .chain(self.order.iter().map(|key| &key.expression));
@@ -254,6 +258,56 @@ fn apply_limit<T, I>(node: Operator<T, I>, limit: crate::RowLimit) -> Operator<T
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AggregateFunction {
     Grouping, Count, Sum, Average, Statistic, ScalarTransition, Min, Max, BoolAnd, BoolOr, Every, ArrayAgg, JsonAgg, StringAgg, JsonObjectAgg,
+}
+
+// Grouping-set hash tables cannot spill. Only choose them for a bounded
+// input, charging one group per row and set before assuming any duplicates.
+fn hash_grouping_sets<T, I>(
+    mut input: &Operator<T, I>,
+    layout: &RowLayout,
+    sets: &[physical_plan::GroupingSet],
+    expressions: &[AggregateExpr],
+    work_mem: usize,
+) -> bool {
+    while let Operator::Projection { input: child, .. } | Operator::Filter { input: child, .. } = input {
+        input = child;
+    }
+    let rows = match input {
+        Operator::Values { rows } => rows.len(),
+        Operator::ValueRows { children } => children.len(),
+        Operator::OneRow => 1,
+        _ => return false,
+    };
+    if !expressions.iter().any(|e| matches!(e, AggregateExpr::Call(_) | AggregateExpr::Extremum { .. }
+        | AggregateExpr::CountAll | AggregateExpr::Count(_) | AggregateExpr::Sum { .. }))
+        || !expressions.iter().all(|e| match e {
+            AggregateExpr::GroupKey(_) | AggregateExpr::Grouping(_) | AggregateExpr::Call(_)
+            | AggregateExpr::CountAll | AggregateExpr::Count(_) | AggregateExpr::Sum { .. } => true,
+            // Each set retains its own winning value and charges its payload.
+            AggregateExpr::Extremum { slot, .. } => layout.column(slot.0)
+                .is_some_and(|column| column.sql_type.is_signed_integer()),
+            _ => false,
+        })
+        || !sets.iter().any(|set| set.key_count > 0)
+        || !sets.iter().all(|set| set.key_count == set.order.len() && set.order.iter().all(|key|
+            key.comparison == Default::default() && layout.column(key.slot.0)
+                .is_some_and(|c| c.sql_type.is_signed_integer())))
+    {
+        return false;
+    }
+    let groups = sets.iter().fold(0usize, |count, set| {
+        count.saturating_add(if set.key_count == 0 { 1 } else { rows })
+    });
+    // Allow for the executor state wrapper and for both the typed key and
+    // its equality encoding. During a resize the old and new slot arrays
+    // coexist. Each slot holds a hash, an encoded key and two group vectors.
+    let state = size_of::<sql_function::AggregateState>() + 2 * size_of::<values::ScalarValue>();
+    let states = expressions.len().saturating_mul(state);
+    let keys = layout.len().saturating_mul(2 * size_of::<values::ScalarValue>());
+    let slots = 4 * (size_of::<usize>() + 3 * size_of::<Vec<u8>>());
+    let tables = sets.len().saturating_mul(6 * size_of::<Vec<u8>>());
+    groups.saturating_mul(states.saturating_add(keys).saturating_add(slots))
+        .saturating_add(tables) <= work_mem
 }
 
 fn moving_window(window:&query::Window) -> bool {
@@ -504,6 +558,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
     let mut output = Vec::with_capacity(query.projection.len());
     let mut ordering = None;
     let mut aggregates = Vec::new();
+    let mut hash_set_budget = query.grouping_set_work_mem;
     let mut sources = query.target_observer.as_ref().map(|_| Vec::new());
     let mut windows = Vec::<WindowGroup>::new();
     let mut group_keys = Vec::new();
@@ -910,6 +965,11 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     let def = query.definitions.get(&proc.oid).ok_or(PlanBuildError::Unsupported)?;
                     if let Some(call) = physical_plan::AggregateCall::with_arguments(def.clone(), slot, aggregate.arguments.len())
                         .filter(|_| def.result_type == descriptor.sql_type.oid() || def.result_type == Oid::ANYELEMENT) {
+                        // The hash grouping-set estimate covers inline transitions only.
+                        use sql_types::postgres::builtins::procedure::{COUNT_STAR, COUNT_ANY, SUM_INT2, SUM_INT4};
+                        if !matches!(proc.oid, COUNT_STAR | COUNT_ANY | SUM_INT2 | SUM_INT4) {
+                            hash_set_budget = None;
+                        }
                         aggregates.push(AggregateExpr::Call(call));
                         for input in &aggregate.arguments {
                             let value = bindings.expression(input)?;
@@ -1489,6 +1549,15 @@ pub(super) fn project_with_probes<'sql, T, I>(
             let ordered_groups = !group_keys.is_empty() && (
                 group_presorted == group_order.len() || ((query.fixed_group || query.input_order.len() == group_keys.len())
                     && group_order.len() == group_keys.len()));
+            let hash_sets = hash_set_budget.is_some_and(|work_mem| {
+                hash_grouping_sets(&root, &input_layout, &sets, &aggregates, work_mem)
+            });
+            if hash_sets {
+                // Drain the most detailed groups first, then their prefixes
+                // in the original grouping-column order.
+                sets.sort_by(|a, b| b.key_count.cmp(&a.key_count).then_with(||
+                    a.order.iter().map(|k| k.slot.0).cmp(b.order.iter().map(|k| k.slot.0))));
+            }
             let hashed = query.hash_group && !ordered_groups && sets.is_empty()
                 && !group_keys.is_empty() && group_order.len() == group_keys.len()
                 && group_keys.iter().all(|k| input_layout.column(k.slot.0)
@@ -1529,7 +1598,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 };
             }
             root = Operator::Aggregate {
-                hashed,
+                hashed: hashed || hash_sets,
                 input: Box::new(root),
                 input_layout: input_layout.clone(),
                 keys: group_keys,

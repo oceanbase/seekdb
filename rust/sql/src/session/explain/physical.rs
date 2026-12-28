@@ -151,6 +151,7 @@ impl Operator {
 // the exact gate so nested empty inputs cannot inherit the root's targets.
 struct Rejected {
     gate: std::sync::Weak<physical_expr::PhysicalExpr>,
+    aggregate: bool,
     ranges: Vec<String>,
     slots: Slots,
 }
@@ -525,6 +526,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
             .collect();
         self.rejected = Some(Rejected {
             gate: std::sync::Arc::downgrade(gate),
+            aggregate: !query.having.is_empty(),
             ranges,
             slots,
         });
@@ -917,6 +919,7 @@ enum Operator {
     ReplacedAggregate(&'static str),
     Gate(String),
     Unique,
+    EmptyAggregate,
     EmptyScan(String),
     EmptyJoin(String),
     Subquery(String),
@@ -3161,9 +3164,13 @@ impl<'a> Description<'a> {
                             if verbose {
                                 step.output = expressions::output(&input.slots)?;
                             }
-                            step.op = Operator::replacement(
-                                replaced.map_or(&root.ranges, |origin| &origin.names),
-                            );
+                            step.op = if root.aggregate {
+                                Operator::EmptyAggregate
+                            } else {
+                                Operator::replacement(
+                                    replaced.map_or(&root.ranges, |origin| &origin.names),
+                                )
+                            };
                             return Some(input);
                         }
                         if let Some(origin) = replaced {
@@ -3464,7 +3471,8 @@ impl<'a> Description<'a> {
                 } else {
                     labels(keys)?
                 };
-                let hash_sets = physical_plan::hash_group_keys(sets, input_layout, expressions);
+                let hash_sets = (*hashed && !sets.is_empty())
+                    || physical_plan::hash_group_keys(sets, input_layout, expressions);
                 let mut grouping = Vec::new();
                 if sets.len() > 1 || (!sets.is_empty() && !hash_sets) {
                     for set in sets {

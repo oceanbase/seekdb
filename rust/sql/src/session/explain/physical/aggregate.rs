@@ -241,6 +241,8 @@ impl Origins {
                         output: format!("PARTIAL {call}"),
                         call,
                     }
+                } else if matches!(expr, Grouping(_)) {
+                    Label::Call(call)
                 } else {
                     Label::Plain(call)
                 }))
