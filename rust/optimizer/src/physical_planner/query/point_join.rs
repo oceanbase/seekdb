@@ -35,15 +35,7 @@ pub(super) struct Chain {
     value: i64,
 }
 
-fn key(expr: &Expr) -> Option<(usize, u64)> {
-    let Expr::Column(ColumnRef::Column(v)) = expr else {
-        return None;
-    };
-    if v.column_type.sql_type.builtin() != Some(Oid::INT4) {
-        return None;
-    }
-    Some((v.relation.0, v.catalog_id()?.0))
-}
+use super::shape::int4_key as key;
 
 #[derive(Default)]
 struct Proof<'a, 'sql> {

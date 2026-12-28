@@ -19,6 +19,7 @@ mod product;
 mod dimensions;
 pub use dimensions::order_scan_filters;
 use dimensions::LoopQuals;
+mod join_limit;
 mod point_join;
 mod probe_chain;
 mod single_row;
@@ -3164,6 +3165,9 @@ fn build_source<'sql, C: PlanCatalog>(
                 && target.is_none() && parents.is_empty() && !spec.group_keys.is_empty()
                 && spec.filter.iter().all(query::Predicate::is_immutable)
                 && catalog.partition_aggregation_enabled();
+            let prefix = if target.is_none() && parents.is_empty() && direct.is_none() && !parallel {
+                join_limit::Prefix::choose(catalog, &node, &spec, limit)?
+            } else { None };
             let disjunction = if target.is_none() && parents.is_empty() && direct.is_none() {
                 or_join::Path::choose(catalog, &node, &spec)?
             } else { None };
@@ -3409,6 +3413,9 @@ fn build_source<'sql, C: PlanCatalog>(
             }
             if target.is_none() && catalog.join_methods().merge && catalog.sort_enabled() {
                 merge_group::ordered_sets(&mut root, &slots, &mut spec);
+            }
+            if let Some(prefix) = prefix {
+                prefix.apply(catalog, &mut root)?;
             }
             let unlocked = target.is_none();
             bind_lock(&mut spec, target, &origins, &slots)?;

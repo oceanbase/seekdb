@@ -20,7 +20,18 @@ use physical_plan::{
     Operator as Node, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem as Item,
     ScanAccess,
 };
-use query::{RelationIndex, RelationRef};
+use query::{ColumnRef, Expr, RelationIndex, RelationRef};
+use sql_types::Oid;
+
+pub(super) fn int4_key(expr: &Expr) -> Option<(usize, u64)> {
+    let Expr::Column(ColumnRef::Column(v)) = expr else {
+        return None;
+    };
+    if v.column_type.sql_type.builtin() != Some(Oid::INT4) {
+        return None;
+    }
+    Some((v.relation.0, v.catalog_id()?.0))
+}
 
 /// An unlocked logical scan without TABLESAMPLE or index hints.
 /// Rules requiring a particular snapshot, partition set or ONLY check those separately.
