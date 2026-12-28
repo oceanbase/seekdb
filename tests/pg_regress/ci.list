@@ -31,3 +31,5 @@ xid
 mvcc
 database
 euc_kr
+roleattributes
+privileges
