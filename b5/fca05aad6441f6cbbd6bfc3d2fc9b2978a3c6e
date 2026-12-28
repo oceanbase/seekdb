@@ -1,0 +1,19 @@
+tests/recovery/native_server.py
+  s_6e573b2ada4587::t_ddb7c6463c607a 364-367,381-395,483-486,631,665-667,674-680,783,785,788,797-802,838-847,1136-1162,1167-1187,1350-1351,1366-1368,1372,1385-1387,1423-1424,1588-1590
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "b5fca05aad6441f6cbbd6bfc3d2fc9b2978a3c6e",
+  "prompts": {},
+  "sessions": {
+    "s_6e573b2ada4587": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "dc01c18d-bfb4-4a34-adf5-f47be0b65237",
+        "model": "gemini-4-carbon-medium"
+      },
+      "human_author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  }
+}
