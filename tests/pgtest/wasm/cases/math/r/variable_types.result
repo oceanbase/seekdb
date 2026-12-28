@@ -5,5 +5,9 @@ id	chars	bytes	len
 4	cba	\x00020001	4
 reversed
 tsuR
+large_len
+1048576
+large_reversed
+t
 same_text	same_bytes
 t	t

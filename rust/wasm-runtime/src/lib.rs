@@ -20,7 +20,7 @@ use std::{
     collections::VecDeque,
     sync::{Mutex, OnceLock},
 };
-use wasmtime::component::{Component, Func, Linker, Type, Val};
+use wasmtime::component::{Component, Func, Linker, Type, TypedFunc, Val};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 
 // Dynamic list<u8> uses one Val per byte on the host. Bound that expansion
@@ -74,9 +74,21 @@ pub enum Scalar<S = String, B = Vec<u8>> {
 
 pub struct Execution {
     store: Store<StoreLimits>,
-    function: Func,
-    params: Box<[ScalarType]>,
-    inputs: Vec<Val>,
+    function: BoundFunction,
+}
+
+// TypedFunc copies the slice into guest memory during call, so each invocation
+// can borrow its own row even though the cached signature uses 'static.
+type ByteFunction<R> = TypedFunc<(&'static [u8],), (R,)>;
+
+enum BoundFunction {
+    BytesToBytes(ByteFunction<Vec<u8>>),
+    BytesToS64(ByteFunction<i64>),
+    Dynamic {
+        function: Func,
+        params: Box<[ScalarType]>,
+        inputs: Vec<Val>,
+    },
 }
 
 impl Runtime {
@@ -152,12 +164,20 @@ impl Runtime {
                     .eq([Some(result)]),
             "component signature mismatch for {export}"
         );
-        Ok(Execution {
-            store,
-            function,
-            inputs: vec![Val::Bool(false); params.len()],
-            params,
-        })
+        let function = match (params.as_ref(), result) {
+            ([ScalarType::Bytes], ScalarType::Bytes) => {
+                BoundFunction::BytesToBytes(function.typed(&store)?)
+            }
+            ([ScalarType::Bytes], ScalarType::S64) => {
+                BoundFunction::BytesToS64(function.typed(&store)?)
+            }
+            _ => BoundFunction::Dynamic {
+                function,
+                inputs: vec![Val::Bool(false); params.len()],
+                params,
+            },
+        };
+        Ok(Execution { store, function })
     }
 }
 
@@ -167,9 +187,36 @@ impl Execution {
         args: &'a [T],
         convert: impl Fn(ScalarType, &'a T) -> Option<Scalar<&'a str, &'a [u8]>>,
     ) -> Result<Scalar> {
-        ensure!(args.len() == self.inputs.len(), "incorrect argument count");
+        self.store.set_fuel(1_000_000)?;
+        let bytes = || -> Result<&[u8]> {
+            let [arg] = args else {
+                anyhow::bail!("incorrect argument count");
+            };
+            let Some(Scalar::Bytes(data)) = convert(ScalarType::Bytes, arg) else {
+                anyhow::bail!("invalid component argument");
+            };
+            ensure!(
+                data.len() <= TRANSFER_BUDGET,
+                "component input exceeds transfer budget"
+            );
+            Ok(data)
+        };
+        let (function, params, inputs) = match &mut self.function {
+            BoundFunction::BytesToBytes(f) => {
+                return Ok(Scalar::Bytes(f.call(&mut self.store, (bytes()?,))?.0));
+            }
+            BoundFunction::BytesToS64(f) => {
+                return Ok(Scalar::S64(f.call(&mut self.store, (bytes()?,))?.0));
+            }
+            BoundFunction::Dynamic {
+                function,
+                params,
+                inputs,
+            } => (function, params, inputs),
+        };
+        ensure!(args.len() == inputs.len(), "incorrect argument count");
         let mut remaining = TRANSFER_BUDGET;
-        for ((slot, &ty), arg) in self.inputs.iter_mut().zip(&self.params).zip(args) {
+        for ((slot, &ty), arg) in inputs.iter_mut().zip(params.iter()).zip(args) {
             *slot = match convert(ty, arg).context("invalid component argument")? {
                 Scalar::Bool(v) => Val::Bool(v),
                 Scalar::S32(v) => Val::S32(v),
@@ -191,10 +238,8 @@ impl Execution {
                 }
             };
         }
-        self.store.set_fuel(1_000_000)?;
         let mut result = [Val::Bool(false)];
-        self.function
-            .call(&mut self.store, &self.inputs, &mut result)?;
+        function.call(&mut self.store, inputs, &mut result)?;
         let [value] = result;
         match value {
             Val::Bool(v) => Ok(Scalar::Bool(v)),
