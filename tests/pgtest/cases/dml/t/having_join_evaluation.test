@@ -15,3 +15,8 @@ JOIN y z ON z.id=x.id GROUP BY x.id HAVING x.id=2;
 --error 22012
 SELECT x.id,count(*) FROM x LEFT JOIN y ON x.id=y.id AND 1/(x.id-1)>0
 GROUP BY x.id HAVING x.id=2;
+-- A unique right key does not make other ON terms safe to discard.
+CREATE TEMP TABLE r(id int PRIMARY KEY);
+INSERT INTO r VALUES (1);
+--error 22012
+SELECT x.id FROM x LEFT JOIN r ON x.id=r.id AND 1/(r.id-1)>0 GROUP BY x.id;

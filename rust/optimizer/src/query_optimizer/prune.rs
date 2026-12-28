@@ -162,8 +162,20 @@ fn projected_key<C: Catalog>(
     Ok(!ids.is_empty() && resolver.strict_join_key(t.id, t.only, &ids)?)
 }
 
-// A complete unique key must be bound by earlier relations. Additional
-// immutable conditions can suppress a match but cannot add another one.
+// Uniqueness bounds the match count, but every discarded condition
+// must also be safe to skip. Immutable calls can still throw.
+fn safe_join_term(p: &Predicate) -> bool {
+    let direct = |e: &Expr| matches!(e, Expr::Column(ColumnRef::Column(_))
+        | Expr::SignedInteger { .. } | Expr::Literal(_) | Expr::Boolean(_) | Expr::Null);
+    match p {
+        Predicate::Compare { left, right, operator, .. } => direct(left) && direct(right)
+            && crate::access::key_comparison(*operator).is_some() && p.is_immutable(),
+        Predicate::NullTest { operand, row_width: None, .. } => direct(operand),
+        _ => false,
+    }
+}
+
+// A complete unique key must be bound by earlier relations.
 fn unique<C: Catalog>(
     resolver: C,
     q: &Query<'_>,
@@ -172,7 +184,7 @@ fn unique<C: Catalog>(
     removed: &mut Vec<SourceId>,
     end: &mut usize,
 ) -> Result<bool, C::Error> {
-    if !on.iter().all(Predicate::is_immutable) {
+    if !on.iter().all(safe_join_term) {
         return Ok(false);
     }
     removed.push(id);
