@@ -18,7 +18,7 @@ use compression::{zlib, zstd};
 pub use crate::sstable::micro_block::RowStoreType;
 use crate::sstable::micro_block::{
     Block, BlockWriter, BorrowedDatum, Cell, ColumnSpec, Error, ExpandedSource, FlatBlock, FlatRow,
-    Projection, Result, RowRef, WriterConfig,
+    Projection, Result, RowRange, RowRef, WriterConfig,
 };
 use std::{borrow::Cow, ops::Bound};
 use storage_row::{Layout, StorageType};
@@ -331,21 +331,28 @@ impl<'a> Reader<'a> {
             return Ok(0..self.row_count());
         };
         let count = block.row_count();
+        // Native SSTables store the full physical key in one binary column.
+        let bound = |key: &[u8], lower, start| {
+            let range = RowRange::new(start, count)?;
+            block.find_rowkey_bound_by::<Error>(1, lower, range, |row| {
+                Ok(key.cmp(row.get(0)?.bytes()?))
+            }).map(|bound| bound.row)
+        };
         let (lo, hi) = match selection {
             Selection::First(key) => {
-                let row = block.binary_key_bound(key, true, 0)?;
+                let row = bound(key, true, 0)?;
                 return Ok(row..(row + 1).min(count));
             }
             Selection::Range(bounds) => bounds,
         };
         let first = match lo {
-            Bound::Included(key) => block.binary_key_bound(key, true, 0)?,
-            Bound::Excluded(key) => block.binary_key_bound(key, false, 0)?,
+            Bound::Included(key) => bound(key, true, 0)?,
+            Bound::Excluded(key) => bound(key, false, 0)?,
             Bound::Unbounded => 0,
         };
         let end = match hi {
-            Bound::Included(key) => block.binary_key_bound(key, false, first)?,
-            Bound::Excluded(key) => block.binary_key_bound(key, true, first)?,
+            Bound::Included(key) => bound(key, false, first)?,
+            Bound::Excluded(key) => bound(key, true, first)?,
             Bound::Unbounded => count,
         };
         Ok(first..end)

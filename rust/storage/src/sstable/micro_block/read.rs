@@ -1697,21 +1697,6 @@ impl<'a> Block<'a> {
         Ok(())
     }
 
-    /// Native SSTables order the full physical key as one binary column.
-    pub(crate) fn binary_key_bound(&self, key: &[u8], lower: bool, start: usize) -> Result<usize> {
-        if self.rowkey_column_count() == 0 {
-            return Err(Error::InvalidArgument);
-        }
-        let range = RowRange::new(start, self.row_count())?;
-        let mut decoded = Vec::new();
-        super::rowkey::search_bound::<Error>(lower, range, |row| {
-            decoded.clear();
-            let cell = self.project_cell(row, 0, &mut decoded)?.resolve(&decoded)?;
-            Ok(key.cmp(cell.bytes()?))
-        })
-        .map(|bound| bound.row)
-    }
-
     pub fn find_rowkey_bound_by<E: From<Error>>(
         &self,
         column_count: usize,

@@ -78,8 +78,6 @@ struct Child {
 struct Entries {
     keys: Vec<u8>,
     children: Vec<Child>,
-    shared_len: usize,
-    heads: Vec<u64>,
 }
 
 pub(super) struct Directory {
@@ -88,54 +86,13 @@ pub(super) struct Directory {
     _charge: IndexCharge,
 }
 
-fn head(bytes: &[u8]) -> u64 {
-    let mut prefix = [0; 8];
-    let n = bytes.len().min(prefix.len());
-    prefix[..n].copy_from_slice(&bytes[..n]);
-    u64::from_be_bytes(prefix)
-}
-
 impl Entries {
-    // The decoder rejects empty or unsorted directories, so every key
-    // shares the common prefix of the first and last keys.
-    fn new(keys: Vec<u8>, children: Vec<Child>) -> Self {
-        let key = |child: &Child| &keys[child.key.start as usize..child.key.end as usize];
-        let first = key(&children[0]);
-        let last = key(children.last().unwrap());
-        let shared_len = first.iter().zip(last).take_while(|(a, b)| a == b).count();
-        let heads = children
-            .iter()
-            .map(|child| head(&key(child)[shared_len..]))
-            .collect();
-        Self {
-            keys,
-            children,
-            shared_len,
-            heads,
-        }
-    }
-
-    fn lower_bound(&self, key: &[u8]) -> usize {
-        let shared = &self.key(&self.children[0])[..self.shared_len];
-        let Some(rest) = key.strip_prefix(shared) else {
-            return if key < shared { 0 } else { self.children.len() };
-        };
-        // Big-endian heads preserve order, but truncation and zero padding
-        // can both produce ties. Only full keys can resolve these.
-        let target = head(rest);
-        let start = self.heads.partition_point(|&h| h < target);
-        if self.heads.get(start) != Some(&target) {
-            return start;
-        }
-        start + self.children[start..].partition_point(|child| self.key(child) < key)
-    }
-
     fn key(&self, child: &Child) -> &[u8] {
         &self.keys[child.key.start as usize..child.key.end as usize]
     }
 
     fn read(&self, reader: &SpanReader, lo: &[u8], probe: Probe<'_>) -> Result<Read> {
-        let first = self.lower_bound(lo);
+        let first = self.children.partition_point(|child| self.key(child) < lo);
         if first == self.children.len() {
             return Ok(Read::Done);
         }
@@ -239,9 +196,8 @@ pub(super) fn read(item: &Entry<'_>, lo: &[u8], probe: Probe<'_>) -> Result<Read
     )?;
     children.shrink_to_fit();
     keys.shrink_to_fit();
-    let entries = Entries::new(keys, children);
+    let entries = Entries { keys, children };
     let bytes = size_of::<Directory>()
-        + entries.heads.capacity() * size_of::<u64>()
         + entries.keys.capacity()
         + entries.children.capacity() * size_of::<Child>();
     // A failed reservation cannot make subsequent probes read the whole macroblock.
