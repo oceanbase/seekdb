@@ -107,6 +107,10 @@ pub trait Statistics: super::scan::AccessCatalog<AccessError=Self::Error> {
     fn estimated_groups(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> {
         Ok(None)
     }
+    fn routine_support(&self, _oid: sql_types::Oid) -> Result<sql_types::Oid, Self::Error> {
+        Ok(sql_types::Oid::INVALID)
+    }
+
     fn join_methods(&self) -> JoinMethods {
         JoinMethods::default()
     }

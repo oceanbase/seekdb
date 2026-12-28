@@ -403,9 +403,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     fn finish_bindings(&self)->Result<(),Self::Error>;
 
     fn function_type(&self, oid: sql_types::Oid) -> Result<sql_types::SqlType, Self::Error>;
-    fn routine_support(&self, _oid: sql_types::Oid) -> Result<sql_types::Oid, Self::Error> {
-        Ok(sql_types::Oid::INVALID)
-    }
     fn user_aggregate(
         &self,
         _oid: sql_types::Oid,

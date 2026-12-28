@@ -1372,6 +1372,10 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
                 && input.final_function == star.final_function,
         )
     }
+    fn routine_support(&self, oid: sql_types::Oid) -> error::Result<sql_types::Oid> {
+        Ok(self.resolver.routine_support(oid)?)
+    }
+
     fn join_methods(&self) -> plan_builder::JoinMethods {
         self.joins
     }
@@ -1479,9 +1483,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         if let Some(observer) = &mut self.origins_observer { observer.inline(origin, input, columns, aliases); }
     }
 
-    fn routine_support(&self, oid: sql_types::Oid) -> error::Result<sql_types::Oid> {
-        Ok(self.resolver.routine_support(oid)?)
-    }
 
     fn user_aggregate(
         &self, oid: sql_types::Oid, inputs: &[sql_types::SqlType], moving: bool,

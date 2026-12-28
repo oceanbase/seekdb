@@ -312,6 +312,7 @@ fn sum_expression(
 
 /// Calls with matching partition and order keys can share a sorted stream.
 struct WindowGroup<'a> {
+    conditions: physical_plan::WindowConditions,
     redundant:usize,
     frame: Option<&'a query::Window>,
     partition: &'a [Expr],
@@ -955,7 +956,16 @@ pub(super) fn project_with_probes<'sql, T, I>(
     }
     let mut windows=Vec::with_capacity(query.windows.groups.len());
     let mut consumed=0;
-    for group in &query.windows.groups {
+    let bind_bound = |condition: &optimizer::physical_planner::window::Bound| {
+        let (slot, _) = calls.get(condition.call).ok_or(PlanBuildError::Unsupported)?;
+        Ok::<_, PlanBuildError>(physical_plan::WindowCondition {
+            slot: *slot,
+            operator: condition.operator,
+            bound: condition.bound,
+            bound_first: condition.bound_first,
+        })
+    };
+    for (index, group) in query.windows.groups.iter().enumerate() {
         let bind=|indices:&[usize]|indices.iter().map(|&ordinal|calls.get(ordinal).copied().ok_or(PlanBuildError::Unsupported))
             .collect::<Result<Vec<_>,_>>();
         let rows=bind(&group.rows)?;
@@ -963,6 +973,11 @@ pub(super) fn project_with_probes<'sql, T, I>(
         let (_,first)=rows.first().or(aggregates.first()).copied().ok_or(PlanBuildError::Unsupported)?;
         consumed+=rows.len()+aggregates.len();
         windows.push(WindowGroup{
+            conditions: physical_plan::WindowConditions {
+                stop: group.stop.iter().map(bind_bound).collect::<Result<_,_>>()?,
+                recheck: group.recheck.iter().map(bind_bound).collect::<Result<_,_>>()?,
+                pass_through: !group.stop.is_empty() && index + 1 < query.windows.groups.len(),
+            },
             rows,aggregates,redundant:group.redundant,
             frame:group.framed.then_some(first),
             partition:&first.specification.partition,order:&first.specification.order,
@@ -1193,7 +1208,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             frame.expressions = std::mem::take(&mut expressions);
             frame.outputs = std::mem::take(&mut outputs);
         }
-        window_plans.push((rows, expressions, outputs, partition, peers, keys, frame));
+        window_plans.push((rows, expressions, outputs, partition, peers, keys, frame, group.conditions));
     }
     // Reorder comparisons only. Aggregate arguments and output references
     // still address the original projection slots.
@@ -1395,7 +1410,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
         // Keep all of them until an actual sort replaces the ordering.
         let mut sorted_by = Vec::<PhysicalSortKey>::new();
         if query.window_presorted {
-            if let Some((_, _, _, _, _, keys, _)) = window_plans.first() {
+            if let Some((_, _, _, _, _, keys, _, _)) = window_plans.first() {
                 sorted_by.clone_from(keys);
             }
         } else if window_order && !project_windows {
@@ -1405,7 +1420,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 }
             }
         }
-        for (rows, expressions, outputs, partition, peers, keys, frame) in window_plans {
+        for (rows, expressions, outputs, partition, peers, keys, frame, mut conditions) in window_plans {
             // Each window preserves its input ordering. A later clause
             // needing just a prefix can reuse it, even with a different frame.
             let presorted = matching_order(&sorted_by, &keys);
@@ -1415,7 +1430,9 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
             if !expressions.is_empty() {
                 root = Operator::WindowAggregates {
-                    conditions: Default::default(),
+                    conditions: if rows.is_empty() && frame.is_none() {
+                        std::mem::take(&mut conditions)
+                    } else { Default::default() },
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
                     partition: partition.clone(), peers: peers.clone(),
@@ -1424,7 +1441,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
             if !rows.is_empty() || frame.is_some() {
                 root = Operator::WindowRows {
-                    conditions: Default::default(),
+                    conditions,
                     frame,
                     input: Box::new(root),
                     input_layout: input_layout.clone(),

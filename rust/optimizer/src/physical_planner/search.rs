@@ -155,7 +155,9 @@ impl<C: Statistics> Search<'_, C> {
             selected = Some(Alternatives::rule(Step::Aggregate(strategy)));
         }
         if matches!(node,Window{..}) {
-            selected=Some(Alternatives::rule(Step::Window(super::window::select(node,order))));
+            let mut plan = super::window::select(node,order);
+            super::window::condition::select(self.catalog, node, demand.window_filters, &mut plan)?;
+            selected=Some(Alternatives::rule(Step::Window(plan)));
         }
         if child.is_none() {
             let group = match &selected {
@@ -271,7 +273,15 @@ impl<C: Statistics> Search<'_, C> {
             request.order = Some(id);
         } else {
             let next = match node {
-                Inline {lateral,..} => Demand{correlated:demand.correlated||*lateral,..Default::default()},
+                Inline { input, lateral, .. } => Demand {
+                    correlated: demand.correlated || *lateral,
+                    // A limit, set, distinct or grouping between the windows
+                    // and their consumer changes which rows may be discarded.
+                    window_filters: if !*lateral && matches!(input.as_ref(), Window{..}) {
+                        demand.filters
+                    } else { &[] },
+                    ..Default::default()
+                },
                 Limit { limit, .. } => Demand {
                     limit: *limit,
                     ..demand
@@ -425,6 +435,7 @@ impl<C: Statistics> Search<'_, C> {
                 *strategy = Some(method)
             }
             (LogicalOperator::Filter { input, predicates }, Step::Operator) => {
+                super::window::condition::residual(input, predicates);
                 // An index recheck references positions in the original predicate list.
                 // Only base scans may discard redundant comparison bounds.
                 use scan::AccessMethod;

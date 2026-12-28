@@ -14,13 +14,16 @@
 
 //! Schedule identical window specifications together before their output
 //! slots exist. Ordinals here count window calls in projection order.
+pub(crate) mod condition;
 use crate::LogicalOperator;
+pub use condition::Bound;
 use query::{Expr, Predicate, SortKey, Window};
 use sql_types::postgres::builtins::procedure as proc;
 
 #[derive(Default)]
 pub struct WindowStrategy {
     pub groups: Vec<Group>,
+    consumed: Vec<usize>,
 }
 
 pub struct Group {
@@ -28,6 +31,8 @@ pub struct Group {
     pub aggregates: Vec<usize>,
     pub framed: bool,
     pub redundant: usize,
+    pub stop: Vec<Bound>,
+    pub recheck: Vec<Bound>,
 }
 
 fn positional(expression: &Window) -> bool {
@@ -122,6 +127,8 @@ pub(super) fn select(node: &LogicalOperator<'_>, order: &[SortKey]) -> WindowStr
                         rows: Vec::new(),
                         aggregates: Vec::new(),
                         redundant,
+                        stop: Vec::new(),
+                        recheck: Vec::new(),
                     },
                 ));
                 groups.len() - 1
@@ -190,6 +197,7 @@ pub(super) fn select(node: &LogicalOperator<'_>, order: &[SortKey]) -> WindowStr
     }
     WindowStrategy {
         groups: groups.into_iter().map(|(_, group)| group).collect(),
+        consumed: Vec::new(),
     }
 }
 

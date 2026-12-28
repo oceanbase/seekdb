@@ -36,7 +36,6 @@ mod merge_prefix;
 mod scan_cost;
 use optimizer::physical_planner::scan::choose::covering;
 mod ordered_union;
-mod window;
 mod record_join;
 mod coalesced;
 mod full_keys;
@@ -3210,14 +3209,12 @@ fn build_source<'sql, C: PlanCatalog>(
         )),
         LogicalOperator::Inline { .. } => {
             grouping::derived_path(&node, &mut spec);
-            let monotone = window::monotonicity(&node, catalog)?;
             let order = ordered_union::request(&spec, &node);
             let mut parameters = Default::default();
             let mut child = input(node, &[], &[], &[], catalog, &mut parameters)?;
             if let Some(order) = order {
                 ordered_union::apply(&mut spec, &mut child, order, catalog)?;
             }
-            window::push_conditions(&mut spec, &mut child, &monotone);
             merge_prefix::merge_ordered_prefix(&mut spec, &mut child);
             catalog.observe_inline(&child.origin, &child.source, &[], &[]);
             let mut plan = builder::project_query(spec, PhysicalExprBuilder::new(&child.slots), outer_node(child.source), limit)?;
