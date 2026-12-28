@@ -35,8 +35,6 @@ pub mod traversal;
 mod workspace;
 
 pub use assignment::{AssignmentDiagnostic, AssignmentIssue, AssignmentMode, AssignmentSite};
-#[cfg(any(test, feature = "test-support"))]
-pub use context::with_test_context;
 pub use context::{with_standalone_context, EvalContext, Warning};
 pub use control::ExecControl;
 pub use diagnostic::interruption_diagnostic;
@@ -84,32 +82,3 @@ pub fn compare_for_ordering(
     }
     Ok(left.compare_for_ordering(right, nulls)?)
 }
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn test_call<T, const N: usize>(oid: sql_types::Oid, arguments: [T; N]) -> PhysicalExprKind<T> {
-    use sql_function::{CallDescription, FunctionManager};
-    let signature = sql_types::postgres::routines::routine(oid).unwrap();
-    let function = FunctionManager::prepare(CallDescription {
-        function_oid: oid,
-        operator_oid: None,
-        variadic_array: false,
-        argument_types: signature
-            .args
-            .iter()
-            .map(|argument| argument.sql_type())
-            .collect(),
-        return_type: signature.result.sql_type(),
-        input_collation: None,
-        null_behavior: signature.null_behavior,
-    })
-    .unwrap();
-    PhysicalExprKind::Call {
-        function: std::sync::Arc::new(function),
-        arguments: Box::new(arguments),
-        site: 0,
-        volatility: signature.volatility,
-    }
-}
-
-#[cfg(test)]
-mod tests;

@@ -144,9 +144,8 @@ impl<'sql> Command<'sql> {
         Ok(())
     }
 
-    /// CTAS can consume trigger rows. Materialized views use the same query
-    /// path and must reject references to them. Ordinary view definitions
-    /// resolve only catalog relations, even when a transition table shadows one.
+    /// CTAS can consume trigger rows. Ordinary view definitions resolve only
+    /// catalog relations, even when a transition table shadows one.
     pub fn uses_transition_tables(&self) -> bool {
         self.creation().is_some()
     }
@@ -188,16 +187,9 @@ impl<'sql> Command<'sql> {
         let target = match &self.0 {
             CreateTable(table) => Some(table.target),
             Type(command) => command.creation_target(),
-            CreateTyped(target, _) => Some(*target),
-            Function(functions, _) => functions.first().filter(|f| f.body.is_some()).map(|f| TableReference {
-                schema: f.name.schema.map(parser::Node::as_text),
-                name: f.name.table.as_text(),
-            }),
+            Function(functions, _) => functions.first().filter(|f| f.body.is_some()).map(|f| TableReference::from(&f.name)),
             BinaryOperator(op, _) if matches!(op.action, parser::OperatorAction::Create { .. }) => {
-                Some(TableReference {
-                    schema: op.name.schema.map(parser::Node::as_text),
-                    name: op.name.table.as_text(),
-                })
+                Some(TableReference::from(&op.name))
             }
             CreatePartition(partition) => Some(partition.target),
             CreateView { target, .. } => Some(*target),

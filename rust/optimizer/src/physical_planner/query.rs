@@ -14,6 +14,7 @@
 
 //! Build a physical tree with the statement's authorized storage handles.
 
+use super::shape;
 mod product;
 mod dimensions;
 pub use dimensions::order_scan_filters;
@@ -712,9 +713,8 @@ fn join_tree<C: PlanCatalog>(
         && catalog.join_methods().hash && catalog.seqscan_enabled()
         && inputs.iter().all(|(_, kind, _, probes)| *kind == query::JoinKind::Left && probes.is_empty())
     {
-        match &node {
-            LogicalPlan::Scan { table, lock: None, .. } if table.sampling.is_none()
-                && table.index_hints.is_none() => {
+        match shape::logical_scan(&node) {
+            Some((_, table)) => {
                 if base == 0 { first_rows } else { catalog.estimated_rows(table)? }
             }
             _ => None,
@@ -2387,8 +2387,7 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
             // The child receives the completed FROM prefix, just like a scalar
             // subquery. Bind it before evaluating local filters and aggregates.
             let mut parameters = Default::default();
-            let count_only = matches!(&node, LogicalPlan::Scan { table, lock: None, .. }
-                if table.sampling.is_none() && table.index_hints.is_none())
+            let count_only = shape::logical_scan(&node).is_some()
                 && catalog.index_scans_enabled() && spec.order.is_empty() && spec.filter.is_empty()
                 && spec.group_keys.is_empty() && spec.group_sets.is_empty() && spec.having.is_empty()
                 && spec.projection.iter().all(|t| matches!(t.expression, query::Expr::OuterColumn { .. }));

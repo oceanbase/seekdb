@@ -165,12 +165,6 @@ impl CatalogEdit<'_> {
         })
     }
 
-    pub(super) fn lock_maintained_table(&self, name: TableName<'_>) -> Result<Class, Error> {
-        self.lock_with_privilege(
-            name, &["r"], ObjectLockMode::AccessExclusive, sql_types::postgres::acl::Privileges::MAINTAIN,
-        )
-    }
-
     pub fn lock_reindex_table(&self, name: TableName<'_>, concurrently: bool) -> Result<Vec<TableEdit>, Error> {
         // A whole-table rebuild can replace the heap itself, which does not
         // participate in the secondary index change tracker.
@@ -180,7 +174,7 @@ impl CatalogEdit<'_> {
 
     fn lock_reindex_targets(&self, name: TableName<'_>, mode: ObjectLockMode) -> Result<Vec<TableEdit>, Error> {
         let root = self.lock_with_privilege(
-            name, &["r", "p", "m"], mode, sql_types::postgres::acl::Privileges::MAINTAIN,
+            name, &["r", "p"], mode, sql_types::postgres::acl::Privileges::MAINTAIN,
         )?;
         if root.relkind != "p" {
             return Ok(vec![self.open_locked(root, name.schema)?]);

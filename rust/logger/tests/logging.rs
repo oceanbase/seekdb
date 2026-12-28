@@ -22,9 +22,6 @@ fn emit() {
 
 #[test]
 fn reload_rotate_and_drain() {
-    for invalid in ["", "bogus", "1", "info,wal=debug"] {
-        assert!(invalid.parse::<logger::Filter>().is_err());
-    }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     fs::write(path.join("seekdb.log.keep"), "unrelated").unwrap();

@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{input, sql_call, variadic_tail, Signature};
+use super::{sql_call, variadic_tail, Signature};
+use crate::operand::input;
 use crate::state::{Binder, Parameters};
 use query::{Candidate, Expr, SqlFunction};
 use sql_error::{Diagnostic, SqlState};

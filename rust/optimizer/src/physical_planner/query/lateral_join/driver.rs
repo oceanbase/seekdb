@@ -119,13 +119,6 @@ fn forward(i: usize) -> Item {
     Item::Forward(InputSlot(i))
 }
 
-fn project<T, I>(node: Node<T, I>, items: Vec<Item>) -> Node<T, I> {
-    Node::Projection {
-        input: Box::new(node),
-        expressions: Projection::from_items(items, 0),
-    }
-}
-
 impl Request {
     pub(in super::super) fn apply<T, I>(self, root: &mut Node<T, I>) -> Option<()> {
         let count = self.values.len();
@@ -142,19 +135,8 @@ impl Request {
         if !cross(condition, 0) || !matches!(**outer, Node::Values { .. }) {
             return None;
         }
-        let Node::Projection {
-            input,
-            expressions:
-                Projection::Expressions {
-                    items,
-                    memo_slots: 0,
-                    ..
-                },
-        } = &sub.root
-        else {
-            return None;
-        };
-        let Node::Filter { input, predicates } = input.as_ref() else {
+        let (input, items) = shape::projection(&sub.root)?;
+        let Node::Filter { input, predicates } = input else {
             return None;
         };
         if predicates.is_empty() || !predicates.iter().all(|p| product::operands(p).is_some()) {
@@ -181,38 +163,17 @@ impl Request {
         }
         // Move the qualification to the forwarding subquery boundary.
         // Leave the paginated membership input intact below this point.
-        let Node::Projection {
-            input,
-            expressions:
-                Projection::Expressions {
-                    items: fields,
-                    memo_slots: 0,
-                    ..
-                },
-        } = &probe.root
-        else {
-            return None;
-        };
-        if !matches!(**input, Node::BindOuter { .. })
+        let (input, fields) = shape::projection(&probe.root)?;
+        if !matches!(input, Node::BindOuter { .. })
             || !fields.iter().all(|i| matches!(i, Item::Forward(_)))
         {
             return None;
         }
-        let base = count + width;
-        let checks = predicates
-            .iter()
-            .map(|p| {
-                remap(p, &|i| {
-                    if i < base {
-                        return Some(i);
-                    }
-                    match fields.get(i - base)? {
-                        Item::Forward(s) => Some(s.0),
-                        _ => None,
-                    }
-                })
-            })
-            .collect::<Option<Vec<_>>>()?;
+        let checks = ProjectionSlots {
+            width: count + width,
+            items: fields,
+        }
+        .on_predicates(predicates)?;
         // Only forward the dependent columns from the second loop. Read
         // driver fields directly from the new outer scan.
         let mut columns = self.values;

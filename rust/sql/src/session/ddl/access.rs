@@ -101,10 +101,4 @@ impl ddl::host::Maintenance for Restricted<'_> {
         let value = calls.evaluate(|eval| Ok(program.evaluate_with_context(&[], eval)?))?;
         Ok(value.as_i64().map_err(physical_expr::Error::from)? == Some(1))
     }
-
-    fn populate(&self, target: catalog::Table, query: query::Query<'static>) -> error::Result<()> {
-        let plan = crate::select::plan_stored(self.access.resolver()?, &self.access, target.oid, query)?;
-        self.session.populate_heap(&target.into_descriptor()?, &plan, &self.access, &[], true, None)?;
-        Ok(())
-    }
 }

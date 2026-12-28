@@ -22,7 +22,7 @@ use std::thread;
 use cargo_metadata::{
     CargoOpt, DependencyKind, Metadata, MetadataCommand, Node, Package, Resolve, Target,
 };
-use refpact::{any_of, rule, ItemKind, Kind, Visibility, Workspace};
+use refpact::{all, any_of, rule, Detail, ItemKind, Kind, Scope, Visibility, Workspace, TAG_TEST};
 
 const NIGHTLY: &str = "nightly-2026-03-20";
 const MAX_API_WORKERS: usize = 8;
@@ -247,6 +247,17 @@ fn run() -> Result<(), Box<dyn Error>> {
     let workspace = Workspace::options(&metadata.workspace_root)
         .reading_dependencies()
         .load()?;
+    // RefPact reads library and binary targets, excluding Cargo integration tests.
+    rule("exercise production code through integration tests")
+        .modules(all())
+        .must_satisfy(|scope: &Scope<'_>| {
+            scope
+                .declarations()
+                .filter(|item| item.tags.iter().any(|tag| tag == TAG_TEST))
+                .map(|item| scope.violation_of_item(item, Detail::custom("test-only item")))
+                .collect()
+        })
+        .verify(&workspace)?;
     check_dependencies(&workspace)?;
     let libraries: Vec<_> = metadata
         .workspace_packages()

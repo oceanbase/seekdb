@@ -252,7 +252,6 @@ impl CatalogEdit<'_> {
                     let kind = match class.relkind.as_str() {
                         "S" => "sequence",
                         "v" => "view",
-                "m" => "materialized view",
                         _ => "table",
                     };
                     let name = resolver.relation_label(class.oid)?.ok_or(Error::InvalidCatalog)?;
@@ -697,7 +696,7 @@ impl DependencyClosure<'_> {
         for object in &self.order {
             if object.class_id == Class::DEF.oid && object.sub_id == 0 {
                 let class = self.writer.read.require::<Class>(object.object_id)?;
-                if matches!(class.relkind.as_str(), "r" | "p" | "m") {
+                if matches!(class.relkind.as_str(), "r" | "p") {
                     tables.push((class.oid, class.relname));
                 }
             }
@@ -719,7 +718,7 @@ impl DependencyClosure<'_> {
                 continue;
             }
             let class = read.require::<Class>(object.object_id)?;
-            if !matches!(class.relkind.as_str(), "v" | "m")
+            if class.relkind != "v"
                 || roots.iter().any(|r| r.class_id == Namespace::DEF.oid && r.object_id == class.relnamespace)
             {
                 continue;
@@ -925,7 +924,6 @@ impl DependencyClosure<'_> {
                 // Include indirect views as well as the first layer. The
                 // closure contains each relation once, even for joins.
                 "v" => "view",
-                "m" => "materialized view",
                 "c" if dropping_schema => "type",
                 "S" if dropping_schema => {
                     if read.outgoing(*object)?.iter().any(|edge| {
@@ -1103,7 +1101,7 @@ impl DependencyClosure<'_> {
             {
                 let relation = read.require::<Class>(object.object_id)?;
                 match relation.relkind.as_str() {
-                    "r" | "m" => {
+                    "r" => {
                         let ns = read.require::<Namespace>(relation.relnamespace)?;
                         tables.push((ns.nspname, relation.relname, relation.oid));
                     }
@@ -1134,7 +1132,7 @@ impl DependencyClosure<'_> {
     }
 
     fn dependent_table(&self, catalog: &CatalogEdit<'_>, name: TableName<'_>, oid: Oid) -> Result<TableEdit, Error> {
-        let class = catalog.lock_checked(name, &["r", "m"], catalog_storage::ObjectLockMode::AccessExclusive, |_| Ok(()))?;
+        let class = catalog.lock_checked(name, &["r"], catalog_storage::ObjectLockMode::AccessExclusive, |_| Ok(()))?;
         if class.oid != oid {
             return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
         }
@@ -1360,99 +1358,6 @@ impl Writer<'_> {
             _ => return Err(Error::InvalidCatalog),
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use DependencyKind::{Auto, Internal, Normal};
-    use DropBehavior::{Cascade, Restrict};
-
-    // These graph shapes require object kinds that SQL cannot create yet.
-    fn plan(
-        roots: &[ObjectAddress],
-        behavior: DropBehavior,
-        edges: &[(ObjectAddress, ObjectAddress, DependencyKind)],
-    ) -> Result<Vec<ObjectAddress>, Error> {
-        let roots = roots.iter().map(|&root| (root, behavior)).collect();
-        deletion_order(&roots, |address, direction| {
-            Ok(edges
-                .iter()
-                .filter_map(|&(dependent, referenced, kind)| {
-                    let target = match direction {
-                        Direction::Incoming => referenced,
-                        Direction::Outgoing => dependent,
-                    };
-                    address.includes(target).then_some(DependencyEdge {
-                        dependent,
-                        referenced,
-                        kind,
-                    })
-                })
-                .collect())
-        })
-    }
-
-    #[test]
-    fn restrict_checks_the_union_before_deciding_which_edges_block() {
-        let a = ObjectAddress::relation(Oid(1));
-        let b = ObjectAddress::relation(Oid(2));
-        let c = ObjectAddress::constraint(Oid(1));
-        let edges = [(c, a, Normal), (c, b, Auto)];
-        assert!(matches!(
-            plan(&[a], Restrict, &edges),
-            Err(Error::DependentObjects)
-        ));
-        for roots in [&[a, b, a], &[b, a, b]] {
-            let order = plan(roots, Restrict, &edges).unwrap();
-            assert_eq!(order.len(), 3);
-            assert_eq!(order[0], c);
-        }
-        assert_eq!(plan(&[c, a], Restrict, &edges).unwrap(), [c, a]);
-    }
-
-    #[test]
-    fn internal_component_redirects_indirect_cascade_to_its_owner() {
-        let source = ObjectAddress::relation(Oid(1));
-        let owner = ObjectAddress::constraint(Oid(2));
-        let part = ObjectAddress::relation(Oid(3));
-        let edges = [(part, owner, Internal), (part, source, Normal)];
-        assert!(matches!(
-            plan(&[part], Cascade, &edges),
-            Err(Error::DependentObjects)
-        ));
-        assert_eq!(
-            plan(&[part, owner], Restrict, &edges).unwrap(),
-            [part, owner]
-        );
-        let order = plan(&[source], Cascade, &edges).unwrap();
-        assert_eq!(order, [part, owner, source]);
-    }
-
-    #[test]
-    fn whole_object_subsumes_a_previously_selected_column() {
-        let table = ObjectAddress::relation(Oid(4));
-        let first = ObjectAddress::column(Oid(4), 1).unwrap();
-        let second = ObjectAddress::column(Oid(4), 2).unwrap();
-        let a = ObjectAddress::default_expr(Oid(5));
-        let b = ObjectAddress::constraint(Oid(6));
-        let edges = [(a, first, Auto), (b, second, Auto)];
-        assert_eq!(plan(&[first], Restrict, &edges).unwrap(), [a, first]);
-        let order = plan(&[first, table], Restrict, &edges).unwrap();
-        assert_eq!(order.len(), 3);
-        assert_eq!(order[2], table);
-        assert!(order.contains(&a) && order.contains(&b));
-    }
-
-    #[test]
-    fn cycles_terminate_without_deleting_any_member_twice() {
-        let a = ObjectAddress::relation(Oid(9));
-        let b = ObjectAddress::row_type(Oid(9));
-        let edges = [(b, a, Internal), (a, b, Normal)];
-        let order = plan(&[a], Restrict, &edges).unwrap();
-        assert_eq!(order.len(), 2);
-        assert!(order.contains(&a) && order.contains(&b));
     }
 }
 

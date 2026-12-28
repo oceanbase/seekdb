@@ -804,33 +804,24 @@ impl<'sql> OperandInput<'sql> {
             }
             Self::NamedCast(value, schema, name, modifiers, offset, cast_offset, type_offset) => {
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
-                // An explicit target supplies the element type before unknown
-                // literals and parameters default to text, even for ARRAY[].
-                if matches!(&**value, Self::Array(query::Function::ArrayConstructor, _, _)) {
-                    let oid = crate::overload::cast_type_oid(catalog, *schema, name)?;
-                    // Vector casts also supply an element type. The constructor
-                    // validates their stricter length and null constraints.
-                    let target = if oid.array_element().is_some() {
-                        let sizes = modifiers.iter().map(|m| {
-                            std::str::from_utf8(m.as_text()).ok().and_then(|s| s.parse::<i32>().ok())
-                                .ok_or_else(|| sql_error::Diagnostic::error(
-                                    sql_error::SqlState::INVALID_PARAMETER_VALUE, "invalid type modifier",
-                                ))
-                        }).collect::<Result<Vec<_>, _>>()?;
-                        Some(crate::overload::builtin_declaration(oid, name, &sizes)?)
-                    } else if !oid.is_builtin() && modifiers.is_empty() {
-                        catalog.named_array_type(oid)?
-                    } else {
-                        None
-                    };
-                    if let Some(target) = target {
-                        return value.bind_array_input(scope, context, location, parameters, &target)
-                            .map_err(|err| crate::diagnostic::locate(err, *cast_offset));
+                let resolve = || crate::declaration::input::CastTarget::resolve(catalog, *schema, name, modifiers);
+                let at_cast = |err| crate::diagnostic::locate(err, *cast_offset);
+                // ARRAY[] needs an element type before binding. For other
+                // operands, report binding errors before looking up the type.
+                let early_target = if matches!(&**value, Self::Array(query::Function::ArrayConstructor, _, _)) {
+                    let target = resolve()?;
+                    if let Some(array) = target.array_input(catalog)? {
+                        return value.bind_array_input(scope, context, location, parameters, &array)
+                            .map_err(at_cast);
                     }
-                }
+                    Some(target)
+                } else {
+                    None
+                };
                 let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
-                return crate::overload::explicit(catalog, value, *schema, name, modifiers, *offset, *type_offset, context.temporal_converter)
-                    .map_err(|err| crate::diagnostic::locate(err, *cast_offset)).map(Some);
+                let target = early_target.map_or_else(resolve, Ok).map_err(at_cast)?;
+                return crate::overload::explicit(catalog, value, target, *offset, *type_offset, context.temporal_converter)
+                    .map_err(at_cast).map(Some);
             }
             Self::BinaryOperator { schema, symbol, offset, positions, operands } => {
                 let [left, right] = &**operands;

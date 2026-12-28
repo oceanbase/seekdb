@@ -30,9 +30,6 @@ pub use physical_planner::{scan::access, PlanCatalog};
 pub use plan::OptimizedPlan;
 use query::Query;
 
-#[cfg(test)]
-mod tests;
-
 /// Build an executable operator tree using the authorized catalog bindings.
 pub fn optimize<'sql, C: PlanCatalog>(
     mut query: Query<'sql>,

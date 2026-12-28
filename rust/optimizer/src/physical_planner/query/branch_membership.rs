@@ -51,14 +51,7 @@ fn remember(fields: &mut [Vec<u64>], (i, key): (usize, u64)) -> Option<()> {
 // proves a local comparison for every branch when omitting outer slots.
 fn inspect(node: &LogicalPlan<'_>, fields: &mut Vec<Vec<u64>>) -> Option<()> {
     match node {
-        LogicalPlan::Scan {
-            table,
-            relation,
-            lock: None,
-        } if table.index_hints.is_none()
-            && table.sampling.is_none()
-            && relation.0 == fields.len() =>
-        {
+        scan if super::shape::scan_at(scan, fields.len()) => {
             fields.push(vec![]);
         }
         LogicalPlan::Join {

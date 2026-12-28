@@ -43,19 +43,14 @@ pub use error::{ExecutionInterruption, FunctionError};
 pub use info::{CallDescription, FunctionInfo};
 pub use manager::{FunctionManager, PrepareError};
 
-/// Value conversions shared with the scalar evaluator.
+/// Value conversions shared with the binder and scalar evaluator.
 pub mod conversion {
+    pub use crate::builtins::literal::validate_literal;
     pub use crate::builtins::timestamp_input::{timestamp_constant, timestamp_literal, validate_timestamp};
     pub use crate::builtins::encoding::{decode_bytes, encode_text};
     pub use crate::builtins::bits::check_bit_length;
     pub use crate::builtins::cast::{cast_integer, convert_value, input_value, postgres_input, postgres_text, validate_array_syntax, validate_date};
 }
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;
-
-#[cfg(test)]
-mod tests;
 
 pub type SetRows = Box<dyn Iterator<Item = Result<Vec<values::ScalarValue>, FunctionError>> + Send>;
 pub use builtins::jsonpath::{jsonb_path_rows, json_table_items, path_is_mutable, sql_path_item};

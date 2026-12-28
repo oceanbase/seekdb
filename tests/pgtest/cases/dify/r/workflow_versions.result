@@ -1,0 +1,29 @@
+has_draft
+f
+version	node_title
+version	node_title
+draft	Result
+last_version_number
+1
+name	workflow_id
+Library search	NULL
+name	marked_name	version_number
+Library search	Release 1	1
+version	node_title
+draft	Result
+version_number	marked_name	node_title
+1	Release 1	Result
+version	node_title
+draft	Answer
+last_version_number
+2
+name	workflow_id
+Library search	00000000-0000-4000-8000-000000000008
+name	marked_name	version_number
+Library search	Release 2	2
+version_number	marked_name	node_title
+2	Release 2	Answer
+version_number	marked_name	node_title
+1	Release 1	Result
+2	Release 2	Answer
+NULL		Answer

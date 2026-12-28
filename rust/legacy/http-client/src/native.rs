@@ -118,8 +118,6 @@ impl Client {
             check_easy(easy.pin_mut().add_header(header))?;
         }
         check_easy(easy.pin_mut().set_body(body))?;
-        #[cfg(test)]
-        crate::tests::configure_trust(easy.pin_mut())?;
         Ok(easy)
     }
 }

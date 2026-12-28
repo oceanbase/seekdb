@@ -3,13 +3,17 @@ CREATE ROLE limited;
 CREATE TABLE items(gone int,a int,b int);
 ALTER TABLE items DROP COLUMN gone;
 INSERT INTO items VALUES(7,8);
+CREATE INDEX items_a ON items(a);
 GRANT SELECT(a),INSERT(b) ON items TO limited;
+CREATE INDEX items_b ON items(b);
 CREATE VIEW prices AS SELECT b FROM items;
 GRANT SELECT(b) ON prices TO limited;
 BEGIN;
 REVOKE SELECT(a) ON items FROM limited;
 --kill
 --start
+SELECT attname, attacl IS NULL AS no_acl FROM pg_attribute
+WHERE attrelid IN ('items_a'::regclass,'items_b'::regclass) AND attnum=1 ORDER BY attname;
 SET ROLE limited;
 SELECT a FROM items;
 SELECT b FROM prices;
@@ -18,6 +22,7 @@ SELECT b FROM items;
 INSERT INTO items(b) VALUES(9);
 RESET ROLE;
 DROP VIEW prices;
+DROP INDEX items_a,items_b;
 ALTER TABLE items DROP COLUMN b;
 ALTER TABLE items ADD COLUMN b int;
 ALTER TABLE items RENAME COLUMN a TO visible;

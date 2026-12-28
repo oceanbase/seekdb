@@ -317,7 +317,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
         let mut targets = Vec::new();
         for class in self.reader.all::<Class>()? {
             if let Some(&schema) = selected.get(&class.relnamespace) {
-                if if sequences { class.relkind == "S" } else { matches!(class.relkind.as_str(), "r" | "p" | "v" | "m" | "f") } {
+                if if sequences { class.relkind == "S" } else { matches!(class.relkind.as_str(), "r" | "p" | "v" | "f") } {
                     targets.push((schema.into(), class.relname));
                 }
             }
@@ -417,7 +417,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
         let Some(class) = self.reader.all::<OperatorClass>()?.into_iter().find(|c|
             c.opcintype == ty && c.opcmethod == crate::opclass::HASH && c.opcdefault != 0
         ) else { return Ok(None) };
-        let Some(member) = class.hash_member(self.reader)? else { return Ok(None) };
+        let Some(member) = class.support_member(self.reader)? else { return Ok(None) };
         let eq = self.reader.require::<Operator>(class.operator(self.reader, 1)?.amopopr)?;
         let selected = if negated {
             if eq.oprnegate == Oid::INVALID { return Ok(None); }
@@ -894,7 +894,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
     pub(super) fn effective_actor(&self, actor: Oid, via: Option<Oid>) -> Result<Oid> {
         let role = if let Some(id) = via {
             let view = self.reader.require::<Class>(id)?;
-            if !matches!(view.relkind.as_str(), "v" | "m") {
+            if view.relkind != "v" {
                 return Err(Error::InvalidCatalog);
             }
             let invoker = view.enabled_option("security_invoker");
@@ -911,10 +911,6 @@ impl<'n> ResolvedRelation<'_, 'n> {
 
     pub fn is_composite(&self) -> bool {
         self.class.relkind == "c"
-    }
-
-    pub fn of_type(&self) -> Option<Oid> {
-        (self.class.reloftype != Oid::INVALID).then_some(self.class.reloftype)
     }
 
     pub fn is_partitioned_table(&self) -> bool {
@@ -939,14 +935,6 @@ impl<'n> ResolvedRelation<'_, 'n> {
 
     pub fn is_sequence(&self) -> bool {
         self.class.relkind == "S"
-    }
-
-    pub fn is_materialized_view(&self) -> bool {
-        self.class.relkind == "m"
-    }
-
-    pub fn is_populated(&self) -> bool {
-        self.class.relispopulated != 0
     }
 
     pub fn is_foreign_table(&self) -> bool {
@@ -988,7 +976,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
 
     /// Read the stored rule with the same snapshot and cache as pg_class.
     pub fn view_query(&self) -> Result<query::Query<'static>> {
-        if (!self.is_view() && self.class.relkind != "m") || SystemView::from_oid(self.oid()).is_some() {
+        if !self.is_view() || SystemView::from_oid(self.oid()).is_some() {
             return Err(Error::WrongObjectType);
         }
         self.reader
@@ -1000,7 +988,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
         if self.class.relkind == "f" {
             return Err(self.reader.missing_foreign_handler(self.class.oid)?);
         }
-        if self.class.relkind != "r" && !self.is_materialized_view() {
+        if self.class.relkind != "r" {
             return Err(Error::WrongObjectType);
         }
         if !self.is_system() {
@@ -1085,7 +1073,6 @@ impl<'n> ResolvedRelation<'_, 'n> {
     /// committed while this writer waited, both triggers and procedure
     /// definitions must come from the updated snapshot.
     pub fn open_for_write(&self, path: SearchPath<'_>) -> Result<Relation> {
-        if self.class.relkind == "m" { return Err(Error::WrongObjectType); }
         let mut table = self.open_with(Some(path))?;
         if self.class.relhastriggers != 0 {
             table.triggers = Some(self.trigger_descriptors(path, table.codec().columns())?.into());
@@ -1161,9 +1148,6 @@ impl<'n> ResolvedRelation<'_, 'n> {
     }
 
     pub fn open_for_scan(&self) -> Result<Relation> {
-        if self.class.relispopulated == 0 {
-            return Err(Error::UnpopulatedView(self.class.relname.clone()));
-        }
         let root = self.open()?;
         if !self.has_ordinary_children()? {
             return Ok(root);

@@ -15,6 +15,3 @@ charset = { workspace = true }
 catalog-types = { workspace = true }
 values = { workspace = true }
 sql-function = { workspace = true }
-
-[dev-dependencies]
-physical-expr = { workspace = true, features = ["test-support"] }

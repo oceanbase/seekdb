@@ -458,6 +458,3 @@ pub fn compress<C: WriteBuf + ?Sized>(input: &[u8], output: &mut C) -> Result<us
 pub fn decompress<C: WriteBuf + ?Sized>(input: &[u8], output: &mut C) -> Result<usize, Error> {
     Decoder::default().decode_frame(input, output)
 }
-
-#[cfg(test)]
-mod tests;

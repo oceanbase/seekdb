@@ -364,8 +364,11 @@ impl Decimal {
         if !self.is_finite() || !rhs.is_finite() {
             return self.class.cmp(&rhs.class);
         }
-        let scale = self.scale.max(rhs.scale);
-        self.coefficient_at(scale).cmp(&rhs.coefficient_at(scale))
+        match self.scale.cmp(&rhs.scale) {
+            Ordering::Equal => self.coefficient.cmp(&rhs.coefficient),
+            Ordering::Less => self.coefficient_at(rhs.scale).cmp(&rhs.coefficient),
+            Ordering::Greater => self.coefficient.cmp(&rhs.coefficient_at(self.scale)),
+        }
     }
 
     pub fn absolute(&self, result_type: &SqlType) -> Result<Self, DecimalError> {
@@ -695,9 +698,6 @@ fn apply_assignment_mode(
         result => result,
     }
 }
-
-#[cfg(test)]
-mod tests;
 
 fn power(scale: u16) -> BigInt {
     BigInt::from(10).pow(scale.into())

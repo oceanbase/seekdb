@@ -24,12 +24,11 @@ pub(super) fn choose(
     inner: &LogicalPlan<'_>,
     predicates: &[Predicate],
 ) -> Option<Restrictions> {
-    let scan = |n: &LogicalPlan<'_>, pos: usize| matches!(n,LogicalPlan::Scan{table,lock:None,relation} if relation.0==pos && table.sampling.is_none() && table.index_hints.is_none());
-    if !scan(inner, 0) {
+    if !shape::scan_at(inner, 0) {
         return None;
     }
     let width = match outer {
-        n if scan(n, 0) => 1,
+        n if shape::scan_at(n, 0) => 1,
         LogicalPlan::Join {
             left,
             right,
@@ -37,7 +36,10 @@ pub(super) fn choose(
             conditions,
             on_probes,
             lock: None,
-        } if scan(left, 0) && scan(right, 1) && conditions.is_empty() && on_probes.is_empty() => 2,
+        } if shape::scan_at(left, 0)
+            && shape::scan_at(right, 1)
+            && conditions.is_empty()
+            && on_probes.is_empty() => 2,
         _ => return None,
     };
     crate::fixed_exists::restrictions(predicates, width)

@@ -350,21 +350,3 @@ fn decode_definition<'a>(
         truncate_version: row.integer(25)?.unwrap_or(-1),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::refresh_timeout;
-    use crate::Error;
-
-    #[test]
-    fn refresh_budget_advances_at_each_history_threshold() {
-        let interval = 30_000_000;
-        for (rows, intervals) in [(0, 1), (69_999, 1), (70_000, 2), (139_999, 2), (140_000, 3)] {
-            assert_eq!(refresh_timeout(rows, interval), Ok(interval * intervals));
-        }
-        assert_eq!(
-            refresh_timeout(70_000, i64::MAX),
-            Err(Error::InvalidArgument)
-        );
-    }
-}

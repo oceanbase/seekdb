@@ -15,7 +15,7 @@
 //! Boolean coercion is part of analysis, before constant folding or qual splitting.
 //! Consumers such as CHECK and WHERE decide separately how to treat UNKNOWN.
 use crate::{catalog::Builtins, overload};
-use crate::overload::InputType;
+use crate::operand::InputType;
 use query::Expr;
 use sql_error::{Diagnostic, SqlState};
 use sql_types::{

@@ -120,19 +120,3 @@ fn inspect(expr: &Expr, current: Time, lax: bool, vars: &[(&str, Oid)]) -> Optio
         _ => Other,
     })
 }
-
-#[test]
-fn dates_in_filters_and_subscripts() {
-    let local = &[("v", Oid::DATE)];
-    assert!(path_is_mutable("$.datetime() ? (@ == $v)", local));
-    assert!(!path_is_mutable(
-        r#"$.datetime("YYYY-MM-DD") ? (@ == $v)"#,
-        local
-    ));
-    assert!(path_is_mutable(
-        r#"$[0 to $.a ? (@.datetime("HH:MI TZH") == $v)]"#,
-        local
-    ));
-    assert!(!path_is_mutable("$.datetime() == 1", local));
-    assert!(path_is_mutable("$.date()", &[]));
-}

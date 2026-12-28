@@ -121,14 +121,14 @@ impl Class {
     /// physical user column nor an entry in the relation's row type.
     pub(crate) fn system_attributes(&self) -> impl Iterator<Item = Attribute> {
         let rel = self.oid;
-        let table = matches!(self.relkind.as_str(), "r" | "m" | "p" | "f" | "S" | "t");
+        let table = matches!(self.relkind.as_str(), "r" | "p" | "f" | "S" | "t");
         SYSTEM_ATTRIBUTES.iter().filter(move |_| table).map(move |&(num, name, ty)| {
             Attribute::catalog_column(rel, num, name, ty)
         })
     }
 
     pub(crate) fn stores_rowid(&self, schema: &VersionedColumns) -> bool {
-        self.oid >= Oid(FIRST) && matches!(self.relkind.as_str(), "r" | "m")
+        self.oid >= Oid(FIRST) && self.relkind == "r"
             && schema.columns.first().is_some_and(|c| !c.definition.visible
                 && c.definition.storage.id == ROWID_COLUMN && c.definition.key_position == 1)
     }
@@ -443,7 +443,7 @@ impl Reader<'_> {
     pub(crate) fn column_schema(self, c: &Class) -> Result<VersionedColumns> {
         let attrs = self.attributes(c.oid)?;
         if attrs.len() != usize::try_from(c.relnatts)?
-            || !matches!(c.relkind.as_str(), "r" | "m" | "p" | "f" | "c")
+            || !matches!(c.relkind.as_str(), "r" | "p" | "f" | "c")
             || c.oid < Oid(FIRST)
         {
             return Err(Error::InvalidCatalog);
@@ -483,7 +483,7 @@ impl Reader<'_> {
     }
 
     pub fn open(self, c: &Class) -> Result<Table> {
-        if !matches!(c.relkind.as_str(), "r" | "m") {
+        if c.relkind != "r" {
             return Err(Error::WrongObjectType);
         }
         self.open_with_columns(c, self.column_schema(c)?)

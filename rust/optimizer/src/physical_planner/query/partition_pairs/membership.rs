@@ -16,7 +16,7 @@
 //! EXISTS may invert that test: NOT IN must retain its NULL handling.
 use super::super::Input;
 use super::*;
-use physical_plan::{PrimaryKeySelection, PrimaryScan, ScanAccess, SubqueryTest};
+use physical_plan::{ScanAccess, SubqueryTest};
 use physical_expr::PhysicalExpr;
 use std::sync::Arc;
 
@@ -46,11 +46,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
     test: &crate::SubqueryTest,
     filters: &[Predicate],
 ) -> Result<Option<Node<C::Table, C::Index>>, C::Error> {
-    let Node::Scan {
-        table: left,
-        access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    } = outer
-    else {
+    let Some(left) = shape::full_scan(outer) else {
         return Ok(None);
     };
     let Inner::Table(right) = &inner.source else {
@@ -252,7 +248,7 @@ pub(in super::super) fn extend<C: PlanCatalog>(
         if *widths != (left.len(), right.len()) || condition.output != JoinOutput::Matches {
             return Ok(false);
         }
-        let Some(table) = super::probe::scan(if first { outer.as_ref() } else { &input.root })
+        let Some(table) = shape::full_scan(if first { outer.as_ref() } else { &input.root })
         else {
             return Ok(false);
         };

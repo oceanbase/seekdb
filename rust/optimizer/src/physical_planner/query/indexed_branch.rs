@@ -17,7 +17,7 @@
 use super::{access, LogicalPlan, PlanCatalog, ProjectionSpec};
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, InnerReuse, JoinMethod, Operator as Node, PhysicalPlan,
-    PrimaryKeySelection, PrimaryScan, ScanAccess, TupleSearch,
+    ScanAccess, TupleSearch,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
 use sql_types::{ColumnDesc, RowLayout};
@@ -25,10 +25,6 @@ use sql_types::{ColumnDesc, RowLayout};
 pub(super) struct Path {
     keys: [u64; 3],
     pub(super) columns: Vec<ColumnDesc>,
-}
-
-fn scan(n: &LogicalPlan<'_>) -> bool {
-    matches!(n,LogicalPlan::Scan{table,lock:None,..} if table.sampling.is_none() && table.index_hints.is_none())
 }
 
 pub(super) fn request(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> Option<Path> {
@@ -63,7 +59,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> Opti
     let [test] = conditions.as_slice() else {
         return None;
     };
-    if !scan(right)
+    if super::shape::logical_scan(right).is_none()
         || !on_probes.is_empty()
         || access::join_equality(test, RelationIndex(2))?.0.relation.0 != 0
     {
@@ -84,8 +80,8 @@ pub(super) fn request(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> Opti
         return None;
     };
     let (a, b) = access::join_equality(test, RelationIndex(1))?;
-    if !scan(left)
-        || !scan(right)
+    if super::shape::logical_scan(left).is_none()
+        || super::shape::logical_scan(right).is_none()
         || !on_probes.is_empty()
         || !a.column_type.sql_type.is_signed_integer()
     {
@@ -135,11 +131,7 @@ impl Path {
         let Node::IndexNestedLoopJoin(pair) = &mut **outer else {
             return Ok(());
         };
-        let Node::Scan {
-            table,
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        } = &*pair.outer
-        else {
+        let Some(table) = super::shape::full_scan(&*pair.outer) else {
             return Ok(());
         };
         let [x, y, z] = self.keys;

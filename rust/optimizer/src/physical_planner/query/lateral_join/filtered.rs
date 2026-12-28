@@ -14,7 +14,7 @@
 
 //! Plan repeated reads of a derived scan with a constant restriction.
 //! Keep the restriction at the scan even if its projected input vanished.
-use super::super::{retained_group::full_scan, LogicalPlan, PlanCatalog};
+use super::super::{LogicalPlan, PlanCatalog};
 use super::*;
 use physical_plan::{IndexSearch, ScanAccess};
 use query::{ColumnRef, Expr};
@@ -88,7 +88,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         || c.output != JoinOutput::Matches
         || c.left_nulls.is_some()
         || !c.on_probes.is_empty()
-        || !full_scan(outer)
+        || shape::full_scan(outer).is_none()
         || keys.len() != right.len()
     {
         return Ok(());
@@ -107,7 +107,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     else {
         return Ok(());
     };
-    if !full_scan(scan)
+    if shape::full_scan(scan).is_none()
         || !fields
             .iter()
             .all(|f| matches!(f, Item::Constant(_) | Item::Forward(_)))
@@ -243,7 +243,14 @@ pub(in super::super) fn buffer_key<T, I>(
     else {
         return None;
     };
-    if !full_scan(scan) || predicates.is_empty() || !predicates.iter().all(|p|matches!(p.kind(),Kind::IsNotNull(v) if v.input_slot().is_some_and(|i|i.0<left.len()))) {return None}
+    shape::full_scan(scan)?;
+    if predicates.is_empty()
+        || !predicates.iter().all(|p| {
+            matches!(p.kind(), Kind::IsNotNull(v) if v.input_slot().is_some_and(|i| i.0 < left.len()))
+        })
+    {
+        return None;
+    }
     let [test] = c.predicates.as_slice() else {
         return None;
     };

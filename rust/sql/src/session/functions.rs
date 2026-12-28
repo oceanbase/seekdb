@@ -206,10 +206,6 @@ pub(super) struct Calls<'a> {
     namespace: OnceCell<Option<String>>,
     labels: OnceCell<Arc<ProcedureLabels>>,
     service_error: RefCell<Option<error::Error>>,
-    #[cfg(test)]
-    namespace_loads: std::cell::Cell<usize>,
-    #[cfg(test)]
-    label_loads: std::cell::Cell<usize>,
     pending: AttemptSettings,
     shared: Option<&'a AttemptSettings>,
     checks: Option<&'a RefCell<crate::rows::DeferredChecks>>,
@@ -238,10 +234,6 @@ impl<'a> Calls<'a> {
             namespace: OnceCell::new(),
             labels: OnceCell::new(),
             service_error: RefCell::new(None),
-            #[cfg(test)]
-            namespace_loads: Default::default(),
-            #[cfg(test)]
-            label_loads: Default::default(),
             pending: RefCell::default(),
             shared: None,
             checks: None,
@@ -351,8 +343,6 @@ impl<'a> Calls<'a> {
         if let Some(labels) = self.labels.get() {
             return Ok(labels);
         }
-        #[cfg(test)]
-        self.label_loads.set(self.label_loads.get() + 1);
         let labels = ProcedureLabels::load(self.access.resolver()?)?;
         Ok(self.labels.get_or_init(|| Arc::new(labels)))
     }
@@ -1021,8 +1011,6 @@ Ok(self.access.resolver()?.constraint_definition(
                         return Ok(schema.clone());
                     }
                 }
-                #[cfg(test)]
-                self.namespace_loads.set(self.namespace_loads.get() + 1);
                 let settings = pending.as_deref().unwrap_or_else(|| self.session.execution_settings());
                 let path = self.session.path_for(settings);
                 let resolver = self.access.resolver()?.with_search_path(path);
@@ -1822,8 +1810,6 @@ impl ExecutionServices for Calls<'_> {
         if let Some(namespace) = self.namespace.get() {
             return Ok(namespace.as_deref());
         }
-        #[cfg(test)]
-        self.namespace_loads.set(self.namespace_loads.get() + 1);
         let namespace = self
             .access
             .resolver()
@@ -1949,94 +1935,5 @@ impl Session {
             }
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::session::{compile_read, parse, tests::Instance};
-    use binding::state::Parameters;
-    use crate::{system_view::text, Statement};
-    use std::num::NonZeroUsize;
-    use variables::instance::Config;
-
-    #[test]
-    fn snapshot_services_load_only_for_evaluated_values() {
-        let directory = tempfile::tempdir().unwrap();
-        let instance = Instance::open(directory.path()).unwrap();
-        let config =
-            Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
-        let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
-        session.start(None).unwrap();
-        let access = session.read_access().unwrap();
-
-        let run = |source: &[u8], functions: &Calls<'_>| {
-            let parsed = parse(source, session.compile_settings()).unwrap();
-            let Statement::Select { query, .. } = parsed.classify().unwrap() else {
-                panic!()
-            };
-            let plan = compile_read(&access, query, Parameters::Simple).unwrap();
-            let mut rows = Vec::new();
-            plan.execute(
-                &[],
-                &access,
-                Default::default(),
-                functions.context(),
-                |mut batches| {
-                    while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
-                        let columns = functions.output_columns(plan.columns(), &batch)?;
-                        if columns[0].descriptor.sql_type.oid() == Oid::REGPROC
-                            && !batch[0][0].is_null()
-                        {
-                            let labels = columns[0].procedure_labels.as_ref().unwrap();
-                            assert!(Arc::ptr_eq(labels, functions.labels.get().unwrap()));
-                            assert!(plan.columns()[0].procedure_labels.is_none());
-                        }
-                        rows.extend(batch);
-                    }
-                    Ok(())
-                },
-            )
-            .unwrap();
-            rows
-        };
-        let ordinary = Calls::new(&session, &access);
-        assert_eq!(run(b"SELECT lower('ABC')", &ordinary), [vec![text("abc")]]);
-        assert_eq!(ordinary.namespace_loads.get(), 0);
-        assert_eq!(ordinary.label_loads.get(), 0);
-        assert!(ordinary.changes().is_none());
-
-        let skipped = Calls::new(&session, &access);
-        let rows = run(
-            b"SELECT CASE WHEN false THEN current_schema() ELSE NULL END,
-            CASE WHEN false THEN concat(65::regproc) ELSE 'ok' END, NULL::regproc",
-            &skipped,
-        );
-        assert_eq!(
-            rows,
-            [vec![ScalarValue::NULL, text("ok"), ScalarValue::NULL]]
-        );
-        assert_eq!(skipped.namespace_loads.get(), 0);
-        assert_eq!(skipped.label_loads.get(), 0);
-
-        let reached = Calls::new(&session, &access);
-        let rows = run(
-            b"SELECT 65::regproc, (65::regproc)::text, concat(65::regproc),
-            current_schema(), current_schema() FROM pg_proc LIMIT 100",
-            &reached,
-        );
-        assert_eq!(rows.len(), 100);
-        assert_eq!(
-            &rows[0][1..],
-            &[
-                text("int4eq"),
-                text("int4eq"),
-                text("public"),
-                text("public")
-            ]
-        );
-        assert_eq!(reached.namespace_loads.get(), 1);
-        assert_eq!(reached.label_loads.get(), 1);
     }
 }

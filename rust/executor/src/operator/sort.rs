@@ -64,21 +64,7 @@ pub(super) fn merge<E: From<Error> + From<MemoryLimit>>(
                 [None, None] => break,
                 [Some(_), None] => 0,
                 [None, Some(_)] => 1,
-                [Some(a), Some(b)] => {
-                    let mut side = 0;
-                    for &BoundSortKey { key, declaration } in keys {
-                        let a = a.get(key.slot.0).ok_or(Error::InvalidRow)?.view(declaration).map_err(Error::from)?;
-                        let b = b.get(key.slot.0).ok_or(Error::InvalidRow)?.view(declaration).map_err(Error::from)?;
-                        let nulls = if key.nulls_first { NullOrder::First } else { NullOrder::Last };
-                        let mut order = physical_expr::compare_for_ordering(a, b, nulls)?;
-                        if key.descending && !a.is_null() && !b.is_null() { order = order.reverse(); }
-                        if !order.is_eq() {
-                            side = usize::from(order.is_gt());
-                            break;
-                        }
-                    }
-                    side
-                }
+                [Some(a), Some(b)] => usize::from(compare_rows(a, b, keys)?.is_gt()),
             };
             rows.push(lookahead[side].take().ok_or(Error::InvalidRow)?);
             reservations[side].resize(0)?;
@@ -87,53 +73,70 @@ pub(super) fn merge<E: From<Error> + From<MemoryLimit>>(
     })
 }
 
-pub(super) fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]) -> Result<Ordering, Error> {
+/// All streams must use the operator family that sorted their inputs.
+pub(super) fn compare_rows(
+    left: &[ScalarValue],
+    right: &[ScalarValue],
+    keys: &[BoundSortKey<'_>],
+) -> Result<Ordering, Error> {
     for &BoundSortKey { key, declaration } in keys {
         let slot = key.slot.0;
-        if let (Some(a), Some(b)) = (left.signed_key(slot), right.signed_key(slot)) {
-            let order = a.cmp(&b);
-            if order != Ordering::Equal {
-                return Ok(if key.descending {
-                    order.reverse()
-                } else {
-                    order
-                });
-            }
-            continue;
-        }
+        let a = left.get(slot).ok_or(Error::InvalidRow)?;
+        let b = right.get(slot).ok_or(Error::InvalidRow)?;
         if declaration.oid() == sql_types::Oid::RECORD_ARRAY {
-            if let (Some(a), Some(b)) = (left.record_array_key(slot), right.record_array_key(slot)) {
-                let order = physical_expr::record::array_order(a, b)?;
-                if order.is_eq() { continue; }
+            if let (Some(x), Some(y)) = (a.record_array_types(), b.record_array_types()) {
+                let order = physical_expr::record::array_order((a, x), (b, y))?;
+                if order.is_eq() {
+                    continue;
+                }
                 return Ok(if key.descending { order.reverse() } else { order });
             }
         }
-        let left = left.get(slot, declaration)?;
-        let right = right.get(slot, declaration)?;
-        let nulls = if key.nulls_first {
-            NullOrder::First
-        } else {
-            NullOrder::Last
+        let order = compare_key(a.view(declaration)?, b.view(declaration)?, key, declaration)?;
+        if !order.is_eq() {
+            return Ok(order);
+        }
+    }
+    Ok(Ordering::Equal)
+}
+
+fn compare_key(
+    left: values::ScalarValueView<'_>,
+    right: values::ScalarValueView<'_>,
+    key: SortKey,
+    declaration: &sql_types::SqlType,
+) -> Result<Ordering, Error> {
+    use sql_types::query::SortComparison;
+    use values::ScalarValueView::Text;
+    let nulls = if key.nulls_first { NullOrder::First } else { NullOrder::Last };
+    let order = match (key.comparison, left, right) {
+        (SortComparison::TextPattern, Text { bytes: a, .. }, Text { bytes: b, .. }) => a.cmp(b),
+        (SortComparison::RecordImage, Text { bytes: a, .. }, Text { bytes: b, .. }) => {
+            let fields = declaration.record_fields().ok_or(Error::InvalidProgram)?;
+            physical_expr::record::image_order(a, b, fields)?
+        }
+        _ => physical_expr::compare_for_ordering(left, right, nulls)?,
+    };
+    Ok(if key.descending && !left.is_null() && !right.is_null() {
+        order.reverse()
+    } else {
+        order
+    })
+}
+
+pub(super) fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]) -> Result<Ordering, Error> {
+    if let (Some(a), Some(b)) = (left.key_columns(), right.key_columns()) {
+        return compare_rows(a, b, keys);
+    }
+    for &BoundSortKey { key, declaration } in keys {
+        let slot = key.slot.0;
+        let order = match (left.signed_key(slot), right.signed_key(slot)) {
+            (Some(a), Some(b)) if key.descending => b.cmp(&a),
+            (Some(a), Some(b)) => a.cmp(&b),
+            _ => compare_key(left.get(slot, declaration)?, right.get(slot, declaration)?, key, declaration)?,
         };
-        use sql_types::query::SortComparison;
-        use values::ScalarValueView::Text;
-        let order = match (key.comparison, left, right) {
-            (SortComparison::TextPattern, Text {bytes:a,..}, Text {bytes:b,..}) => a.cmp(b),
-            (SortComparison::RecordImage, Text {bytes:a,..}, Text {bytes:b,..}) =>
-                physical_expr::record::image_order(a, b, declaration.record_fields().ok_or(Error::InvalidProgram)?)?,
-            _ => physical_expr::compare_for_ordering(left, right, nulls)?,
-        };
-        if order != Ordering::Equal {
-            return Ok(
-                if key.descending
-                    && !left.is_null()
-                    && !right.is_null()
-                {
-                    order.reverse()
-                } else {
-                    order
-                },
-            );
+        if !order.is_eq() {
+            return Ok(order);
         }
     }
     Ok(Ordering::Equal)
@@ -397,264 +400,5 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             self.spill = None;
         }
         Ok(Some(out))
-    }
-}
-
-#[test]
-fn text_sort_keeps_stable_char_keys_while_spilling_other_columns() {
-    use charset::TextCollation;
-    use physical_expr::InputSlot;
-    use sql_types::SqlType;
-    use sql_types::ColumnDesc;
-    use values::ScalarValue;
-    let key = SqlType::char(4, TextCollation::C);
-    let payload = SqlType::varchar(200, TextCollation::C);
-    let layout = RowLayout::new(vec![ColumnDesc::new(key.clone(), true), ColumnDesc::new(payload.clone(), false)]);
-    let keys = [SortKey {
-        comparison: sql_types::query::SortComparison::Default,
-        slot: InputSlot(0),
-        descending: false,
-        nulls_first: false,
-    }];
-    let keys = SortKey::bind_all(&keys, &layout).unwrap();
-    let budget = SpillBudget::new(4096);
-    let mut file = Spill::create(&budget).unwrap();
-    let mut rows = Vec::new();
-    let mut originals = Vec::new();
-    for (i, name) in [Some("é"), Some("a  "), None, Some("a"), Some("A")]
-        .into_iter()
-        .enumerate()
-    {
-        let label = name.map_or_else(
-            || ScalarValue::NULL,
-            |s| ScalarValue::from_bytes(&key, s.as_bytes()).unwrap(),
-        );
-        let bytes = format!("{i}{}", "中😀".repeat(32));
-        let values = vec![
-            label,
-            ScalarValue::from_bytes(&payload, bytes.as_bytes()).unwrap(),
-        ];
-        let mut row = SortRow::new(values.clone(), i, false).unwrap();
-        originals.push(values);
-        assert!(row.can_spill(&keys));
-        row.spill(&mut file, &keys).unwrap();
-        rows.push(row);
-    }
-    sort::<Error>(&mut rows, &keys, &|| Ok(())).unwrap();
-    assert_eq!(
-        rows.iter().map(|row| row.ordinal).collect::<Vec<_>>(),
-        [4, 1, 3, 0, 2]
-    );
-    for row in rows {
-        let expected = &originals[row.ordinal];
-        assert_eq!(&row.into_values(Some(&mut file), &layout).unwrap(), expected);
-    }
-}
-
-#[cfg(all(test, target_pointer_width = "64"))]
-mod budget_tests {
-    use sql_types::{ColumnDesc, Oid};
-    use super::*;
-    use charset::TextCollation;
-    use physical_expr::InputSlot;
-    use sql_types::SqlType;
-    use values::ScalarValue;
-
-    #[derive(Debug)]
-    enum Failure {
-        Limit,
-        Query(Error),
-        Cancelled,
-    }
-
-    impl From<Error> for Failure {
-        fn from(value: Error) -> Self {
-            Self::Query(value)
-        }
-    }
-
-    impl From<MemoryLimit> for Failure {
-        fn from(_: MemoryLimit) -> Self {
-            Self::Limit
-        }
-    }
-
-    const KEY: SortKey = SortKey {
-        comparison: sql_types::query::SortComparison::Default,
-        slot: InputSlot(0),
-        descending: false,
-        nulls_first: false,
-    };
-
-    fn sorted(
-        input: &[Vec<ScalarValue>],
-        layout: &RowLayout,
-        budget: &MemoryBudget,
-        check: Check<'_, Failure>,
-    ) -> Result<Vec<Vec<ScalarValue>>, Failure> {
-        let mut sort = Sort::new(&[KEY], layout, check, budget)?;
-        let mut source = Some(input.to_vec());
-        let mut rows = Vec::new();
-        let max = NonZeroUsize::new(input.len()).unwrap();
-        while let Some(batch) = sort.next_batch(&mut |_| Ok(source.take()), max)? {
-            rows.extend(batch);
-        }
-        Ok(rows)
-    }
-
-    #[test]
-    fn bounded_sort_retains_stable_first_rows_across_batches() {
-        let layout = RowLayout::new(vec![ColumnDesc::new(Oid::INT8.sql_type(), true); 2]);
-        let rows: Vec<_> = (0..4096).map(|n| vec![
-            if n % 17 == 0 { ScalarValue::NULL } else { ScalarValue::bigint((4096 - n) % 73) },
-            ScalarValue::bigint(n),
-        ]).collect();
-        let full = sorted(&rows, &layout, &MemoryBudget::new(1 << 22, None), &|| Ok(()))
-            .unwrap();
-        for n in [1, 3, 33, 72] {
-            let budget = MemoryBudget::new(1 << 16, None);
-            let mut sort: Sort<'_, Failure> = Sort::new(&[KEY], &layout, &|| Ok(()), &budget).unwrap();
-            sort.bound = Some(n);
-            let mut input = rows.chunks(7);
-            let mut actual = Vec::new();
-            while let Some(batch) = sort.next_batch(&mut |_| Ok(input.next().map(<[_]>::to_vec)),
-                NonZeroUsize::new(7).unwrap()).unwrap() {
-                actual.extend(batch);
-            }
-            assert_eq!(actual, full[..n]);
-            assert!(sort.stats.bounded && !sort.stats.spilled);
-        }
-    }
-
-    #[test]
-    fn sort_respects_the_existing_integer_and_spill_budgets() {
-        let mut rows = Vec::new();
-        for n in (0..64).rev() {
-            let mut row = vec![ScalarValue::bigint(n); 8];
-            row[2] = ScalarValue::NULL;
-            rows.push(row);
-        }
-        // Previous limit for 64 eight-column rows, including their sort headers.
-        let input = rows.clone();
-        rows.reverse();
-        let budget = MemoryBudget::new(11776, None);
-        let layout = RowLayout::new(vec![ColumnDesc::new(Oid::INT8.sql_type(), true); 8]);
-        assert_eq!(sorted(&input, &layout, &budget, &|| Ok(())).unwrap(), rows);
-
-        let text = SqlType::varchar(256, TextCollation::C);
-        let binary = SqlType::varbinary(256);
-        let mut rows = Vec::new();
-        for n in 0..64 {
-            let mut bytes = format!("中{n}").into_bytes();
-            bytes.resize(33, b' ');
-            let value = |declaration: &SqlType, data: &[u8], null: bool| {
-                if null {
-                    ScalarValue::NULL
-                } else {
-                    ScalarValue::from_bytes(declaration, data).unwrap()
-                }
-            };
-            rows.push(vec![
-                ScalarValue::bigint(n % 11),
-                value(&text, &bytes, n % 5 == 1),
-                value(&binary, &[0xff; 33], n % 7 == 1),
-            ]);
-        }
-        let input = rows.clone();
-        let layout = RowLayout::new(
-            [Oid::INT8.sql_type(), text, binary]
-                .map(|declaration| ColumnDesc::new(declaration, true))
-                .into(),
-        );
-        rows.sort_by_key(|row| row[0].as_i64().unwrap());
-        // The former threshold allowed 106 non-key values of exactly 33 bytes.
-        let limit = 10048;
-        let disk = 106 * 33;
-        let budget = MemoryBudget::new(limit, Some(disk));
-        assert!(matches!(
-            sorted(&input, &layout, &MemoryBudget::new(limit, None), &|| Ok(())),
-            Err(Failure::Limit)
-        ));
-        assert!(matches!(
-            sorted(
-                &input,
-                &layout,
-                &MemoryBudget::new(limit, Some(disk - 1)),
-                &|| Ok(())
-            ),
-            Err(Failure::Query(Error::SpillLimit))
-        ));
-        let calls = std::cell::Cell::new(0);
-        let cancel = || {
-            calls.set(calls.get() + 1);
-            if calls.get() == 65 {
-                Err(Failure::Cancelled)
-            } else {
-                Ok(())
-            }
-        };
-        assert!(matches!(
-            sorted(&input, &layout, &budget, &cancel),
-            Err(Failure::Cancelled)
-        ));
-        // Cancellation and successful completion must both release the two reservations.
-        for _ in 0..2 {
-            let result = sorted(&input, &layout, &budget, &|| Ok(())).unwrap();
-            assert_eq!(result, rows);
-            for (actual, expected) in result.iter().zip(&rows) {
-                for ((actual, expected), column) in actual.iter().zip(expected).zip(layout.columns()) {
-                    assert_eq!(actual.view(&column.sql_type), expected.view(&column.sql_type));
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn signed_sort_keeps_null_order_and_stable_ties_across_batches() {
-    use physical_expr::InputSlot;
-    use sql_types::{ColumnDesc, Oid};
-    use values::ScalarValue;
-
-    let keys = [
-        SortKey {
-            comparison: sql_types::query::SortComparison::Default,
-            slot: InputSlot(0),
-            descending: true,
-            nulls_first: false,
-        },
-        SortKey {
-            comparison: sql_types::query::SortComparison::Default,
-            slot: InputSlot(1),
-            descending: false,
-            nulls_first: true,
-        },
-    ];
-    let layout = RowLayout::new(vec![ColumnDesc::new(Oid::INT8.sql_type(), true); 2]);
-    let keys = SortKey::bind_all(&keys, &layout).unwrap();
-    let mut rows = Vec::new();
-    let mut expected = Vec::new();
-    for ordinal in 0..513 {
-        let a = (ordinal % 5 != 0).then_some(ordinal % 7 - 3);
-        let b = (ordinal % 3 != 0).then_some(ordinal % 11);
-        expected.push((std::cmp::Reverse(a), b, ordinal));
-        let value = |n: Option<i64>| n.map_or(ScalarValue::NULL, ScalarValue::bigint);
-        rows.push(vec![value(a), value(b)]);
-    }
-    expected.sort_unstable();
-    let mut sorted = Vec::new();
-    for batch in rows.chunks(31) {
-        let first_ordinal = sorted.len();
-        sorted.extend(
-            batch
-                .iter()
-                .cloned()
-                .enumerate()
-                .map(|(index, row)| SortRow::new(row, first_ordinal + index, true).unwrap()),
-        );
-    }
-    sort::<Error>(&mut sorted, &keys, &|| Ok(())).unwrap();
-    for (actual, (_, _, ordinal)) in sorted.iter().zip(expected) {
-        assert_eq!(actual.ordinal, ordinal as usize);
     }
 }

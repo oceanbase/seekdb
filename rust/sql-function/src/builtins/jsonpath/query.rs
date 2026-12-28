@@ -38,7 +38,7 @@ impl Variables<'_> {
                     id: OBJECT_ID_STRIDE,
                 };
                 return item
-                    .children(true)?
+                    .members(true)?
                     .into_iter()
                     .find(|(k, _)| k.as_deref() == Some(name))
                     .map(|(_, value)| value)

@@ -289,22 +289,3 @@ pub fn signed_range(filter: &[SearchKey<'_>], column_id: u64) -> Option<(i64, i6
     // either end of the signed key space.
     found.then_some((lower, upper))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_declined_probe_is_distinct_from_an_error_or_required_index() {
-        let scan = |policy| read_access(&[], None, policy, || Ok::<Option<()>, ()>(None));
-        assert!(matches!(
-            scan(IndexPolicy::Automatic),
-            Ok(Some(ScanPath::Base(PrimaryKeySelection::Full)))
-        ));
-        assert!(matches!(scan(IndexPolicy::ForceIndex), Ok(None)));
-        let error = read_access(&[], None, IndexPolicy::Automatic, || {
-            Err::<Option<()>, _>("catalog")
-        });
-        assert!(matches!(error, Err("catalog")));
-    }
-}

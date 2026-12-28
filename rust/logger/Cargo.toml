@@ -11,4 +11,4 @@ tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["chrono", "fmt"] }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }

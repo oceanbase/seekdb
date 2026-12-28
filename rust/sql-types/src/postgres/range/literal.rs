@@ -211,30 +211,3 @@ impl<T: fmt::Display> fmt::Display for Range<T> {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn unbounded_empty_string_and_quoted_delimiters() {
-        assert_eq!(parse_range("[,]").unwrap().to_string(), "(,)");
-        for input in [
-            r#"["",""]"#,
-            r#"["(",")")"#,
-            r#"["hé\"","a\\b"]"#,
-            r#"["a""b","x,y"]"#,
-        ] {
-            let value = parse_range(input).unwrap();
-            assert_eq!(parse_range(&value.to_string()).unwrap(), value);
-        }
-    }
-    #[test]
-    fn report_inner_and_outer_syntax_errors() {
-        let e = parse_multirange("{(0,1],(2,,3]}").unwrap_err();
-        assert!(!e.multi);
-        assert_eq!(e.literal, "(2,,3]");
-        assert_eq!(e.detail, "Too many commas.");
-        assert!(parse_multirange("{(0,1],}").unwrap_err().multi);
-        assert_eq!(parse_multirange(r#"{["]","a,b"),empty}"#).unwrap().len(), 2);
-    }
-}

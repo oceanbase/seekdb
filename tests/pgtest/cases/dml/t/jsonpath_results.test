@@ -43,3 +43,9 @@ UPDATE json_input SET t = repeat('b',12000);
 SELECT length(JSON_VALUE(jsonb 'null', '$v' PASSING t AS v)) AS new_length,
        JSON_VALUE(jsonb 'null', '$v' PASSING t AS v) = t AS exact_text FROM json_input;
 DROP TABLE json_input;
+SELECT jsonb_path_query_array('[1,2.00,3]', '$[last,0,0,1]') AS ordered_items,
+       jsonb_path_query_array('[[1,2],[],[3]]', '$[*][*]') AS flattened;
+SELECT jsonb_path_query_array('[{"a":"x,y]"},{"a":"中文"}]', '$[*].a') AS strings,
+       jsonb_path_query_array('[1,2,3]', '$[1 to 9,0]') AS clipped;
+--error 22033
+SELECT jsonb_path_query_array('[1,2]', 'strict $[0 to 2]');

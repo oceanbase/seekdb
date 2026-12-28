@@ -90,7 +90,6 @@ impl Class {
         }
         let kind = match self.relkind.as_str() {
             "v" => "view",
-            "m" => "materialized view",
             _ => "table",
         };
         Error::RelationPermission(kind, self.relname.clone())
@@ -425,7 +424,7 @@ impl CatalogEdit<'_> {
         if explicit && class.relkind != "S" {
             return Err(Error::NotSequence(class.relname));
         }
-        if !matches!(class.relkind.as_str(), "r" | "m" | "p" | "v" | "S") {
+        if !matches!(class.relkind.as_str(), "r" | "p" | "v" | "S") {
             return Err(Error::WrongObjectType);
         }
         let scope = if requested.is_none() { GrantScope::All } else { GrantScope::Listed };

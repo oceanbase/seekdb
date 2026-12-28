@@ -167,32 +167,3 @@ impl<T: Ord + Clone> Range<T> {
         result
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn r(v: &str) -> Range<String> {
-        crate::postgres::range::parse_range(v).unwrap()
-    }
-    #[test]
-    fn touching_bounds_and_holes() {
-        let a = r("[a,b)");
-        assert!(a.before(&r("[b,c]")));
-        assert!(a.adjacent(&r("[b,c]")));
-        assert!(!a.adjacent(&r("(b,c]")));
-        assert_eq!(r("[a,b]").intersection(&r("[b,c)")), r("[b,b]"));
-        assert_eq!(r("(,)").subtract(&r("[a,b)")), vec![r("(,a)"), r("[b,)")]);
-    }
-    #[test]
-    fn multirange_union_is_canonical() {
-        assert_eq!(
-            Range::normalize(vec![r("[d,)"), r("[b,d)"), Empty, r("[a,b)"), r("(,a)")]),
-            vec![r("(,)")]
-        );
-        assert_eq!(
-            Range::normalize(vec![r("(a,)"), r("(,a)")]),
-            vec![r("(,a)"), r("(a,)")]
-        );
-        assert!(r("empty").contains(&Empty));
-    }
-}

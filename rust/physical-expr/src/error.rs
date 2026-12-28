@@ -72,17 +72,7 @@ pub enum Error {
 
 impl From<values::Error> for Error {
     fn from(error: values::Error) -> Self {
-        match error {
-            values::Error::MissingStatementTimestamp => Self::MissingInput,
-            values::Error::InvalidTemporal | values::Error::UnexpectedTimeZoneTransition => {
-                Self::InvalidTemporal
-            }
-            values::Error::DatumVersionMismatch => Self::Function(Box::new(sql_error::datum_version_report())),
-            values::Error::InvalidRow => Self::InvalidRow,
-            values::Error::MissingInput => Self::MissingInput,
-            values::Error::TypeMismatch => Self::TypeMismatch,
-            values::Error::FloatOutOfRange => Self::FloatOutOfRange,
-        }
+        FunctionError::from(error).into()
     }
 }
 

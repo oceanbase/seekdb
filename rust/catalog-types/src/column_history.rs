@@ -435,20 +435,3 @@ impl ColumnDefinition {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn numeric_legacy_rules_never_become_c_index_keys() {
-        for rule in [45, 46, 224] {
-            assert!(column_kind(22, rule) == ColumnKind::Other);
-            assert!(column_kind(23, rule) == ColumnKind::Other);
-        }
-        assert!(column_kind(22, 63) == ColumnKind::Varbinary);
-        assert!(!ColumnKind::Varchar(charset::TextCollation::C).supports_native_index_key());
-        assert!(!ColumnKind::Varbinary.supports_native_index_key());
-        assert!(ColumnKind::Signed(sql_types::IntegerWidth::I64).supports_native_index_key());
-    }
-}

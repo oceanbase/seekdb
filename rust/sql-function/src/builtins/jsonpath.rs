@@ -25,6 +25,7 @@ use sql_types::{postgres::builtins::procedure::*, Oid};
 use std::cell::Cell;
 use values::{Decimal, ScalarValue};
 
+mod array;
 mod datetime;
 mod query;
 pub use query::sql_path_item;
@@ -88,7 +89,7 @@ impl std::ops::Deref for Items {
 }
 
 impl Item {
-    fn children(&self, with_ids: bool) -> Result<Vec<(Option<String>, Item)>> {
+    fn members(&self, with_ids: bool) -> Result<Vec<(Option<String>, Item)>> {
         if with_ids {
             return Ok(pg::binary_children(self, self.id)
                 .map_err(|_| Error::InvalidText)?
@@ -105,19 +106,11 @@ impl Item {
                 })
                 .collect());
         }
-        if self.starts_with('[') {
-            Ok(pg::array_elements(self)
-                .map_err(|_| Error::InvalidText)?
-                .into_iter()
-                .map(|raw| (None, Item::from(raw.to_owned())))
-                .collect())
-        } else {
-            pg::object_entries(self, pg::ObjectOutput::Jsonb)
-                .map_err(|_| Error::InvalidText)?
-                .into_iter()
-                .map(|(key, raw)| Ok((Some(key), raw.ok_or(Error::InvalidText)?.into())))
-                .collect()
-        }
+        pg::object_entries(self, pg::ObjectOutput::Jsonb)
+            .map_err(|_| Error::InvalidText)?
+            .into_iter()
+            .map(|(key, raw)| Ok((Some(key), raw.ok_or(Error::InvalidText)?.into())))
+            .collect()
     }
 }
 
@@ -224,6 +217,13 @@ impl Context<'_> {
         Ok(())
     }
 
+    fn check_budget(&self, bytes: usize) -> Result<()> {
+        if bytes > self.control.memory_budget_bytes() {
+            return Err(report(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
+        }
+        Ok(())
+    }
+
     fn push(&self, dest: &mut Items, item: impl Into<Item>) -> Result<()> {
         self.poll()?;
         if dest.full() {
@@ -234,12 +234,7 @@ impl Context<'_> {
             .bytes
             .saturating_add(std::mem::size_of::<Item>())
             .saturating_add(item.raw.capacity());
-        if dest.bytes > self.control.memory_budget_bytes() {
-            return Err(report(
-                SqlState::OUT_OF_MEMORY,
-                "query memory limit exceeded",
-            ));
-        }
+        self.check_budget(dest.bytes)?;
         dest.values.push(item);
         Ok(())
     }
@@ -257,7 +252,10 @@ impl Context<'_> {
     ) -> Result<Items> {
         self.poll()?;
         let result: Item = match expr {
-            Expr::Root => self.root.to_owned().into(),
+            Expr::Root => {
+                self.check_budget(self.root.len().saturating_add(std::mem::size_of::<Item>()))?;
+                self.root.to_owned().into()
+            }
             Expr::Variable(name) => self.vars.lookup(name, self.with_ids)?,
             Expr::Current => scope.current.ok_or(Error::InvalidProgram)?.to_owned(),
             Expr::Last => scope.last.ok_or(Error::InvalidProgram)?.to_string().into(),
@@ -335,10 +333,7 @@ impl Context<'_> {
 
     fn expand(&self, value: Item, items: &mut Items) -> Result<()> {
         if value.starts_with('[') {
-            for (_, v) in value.children(self.with_ids)? {
-                self.push(items, v)?;
-            }
-            Ok(())
+            self.elements(&value, items)
         } else {
             self.push(items, value)
         }

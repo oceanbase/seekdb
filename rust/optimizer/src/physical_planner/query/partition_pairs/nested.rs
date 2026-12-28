@@ -167,7 +167,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Some((key, projected)) = equality(condition, w) else {
         return Ok(());
     };
-    let Some(target) = probe::scan(outer) else {
+    let Some(target) = shape::full_scan(outer) else {
         return Ok(());
     };
     let [eq, check] = post.as_slice() else {
@@ -196,12 +196,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     else {
         return Ok(());
     };
-    let Projection::Expressions {
-        items,
-        memo_slots: 0,
-        ..
-    } = expressions
-    else {
+    let Some(items) = shape::unmemoized_items(expressions) else {
         return Ok(());
     };
     if let Node::Append { children } = local.as_ref() {
@@ -251,7 +246,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     if link.lateral || link.output != JoinOutput::Matches {
         return Ok(());
     }
-    let Some(base) = probe::scan(outer) else {
+    let Some(base) = shape::full_scan(outer) else {
         return Ok(());
     };
     let Some((a, b)) = equality(link, x) else {

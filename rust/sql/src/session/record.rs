@@ -148,8 +148,9 @@ type Entries = Arc<VecDeque<(Oid, Vec<u8>, RecordCasts)>>;
 pub(super) struct RoutineRecords {
     entries: Entries,
     committed: Entries,
-    savepoints: Vec<(Vec<u8>, Entries)>,
 }
+
+pub(super) struct Checkpoint(Entries);
 
 impl RoutineRecords {
     pub(super) fn finish(&mut self, committed: bool) {
@@ -158,20 +159,14 @@ impl RoutineRecords {
         } else {
             self.entries = self.committed.clone();
         }
-        self.savepoints.clear();
     }
 
-    pub(super) fn savepoint(&mut self, name: &[u8]) {
-        self.savepoints.push((name.to_vec(), self.entries.clone()));
+    pub(super) fn checkpoint(&self) -> Checkpoint {
+        Checkpoint(Arc::clone(&self.entries))
     }
 
-    pub(super) fn restore(&mut self, name: &[u8], rollback: bool) {
-        if let Some(i) = self.savepoints.iter().rposition(|(n, _)| n == name) {
-            if rollback {
-                self.entries = self.savepoints[i].1.clone();
-            }
-            self.savepoints.truncate(i + usize::from(rollback));
-        }
+    pub(super) fn restore(&mut self, checkpoint: &Checkpoint) {
+        self.entries.clone_from(&checkpoint.0);
     }
 
     pub(super) fn invalidate(&mut self, oid: Oid) {

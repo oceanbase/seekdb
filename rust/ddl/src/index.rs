@@ -23,7 +23,7 @@ use crate::Ddl;
 use crate::notices::Notices;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum IndexKind {
+pub(crate) enum IndexKind {
     Ordinary,
     Unique,
     UniqueNullsNotDistinct,

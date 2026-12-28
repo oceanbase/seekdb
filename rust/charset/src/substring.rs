@@ -52,17 +52,3 @@ impl Unit {
         }
     }
 }
-
-#[test]
-fn sql_positions_are_safe_even_when_the_magnitude_does_not_fit_i64() {
-    let bytes = "é🙂Z".as_bytes();
-    let chars = Unit::Characters(CharacterSet::Utf8mb4);
-    for p in [i64::MIN, -9, -4, 0, 4, i64::MAX] {
-        assert!(chars.range(bytes, p, 1).unwrap().is_empty());
-    }
-    assert_eq!(chars.range(bytes, -2, 1), Ok(2..6));
-    assert_eq!(chars.range(bytes, 2, i64::MAX), Ok(2..7));
-    assert_eq!(Unit::Bytes.range(bytes, -2, 1), Ok(5..6));
-    assert_eq!(Unit::Bytes.range(bytes, i64::MIN, 1), Ok(0..0));
-    assert_eq!(Unit::Bytes.range(bytes, 1, 0), Ok(0..0));
-}

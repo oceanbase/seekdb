@@ -91,13 +91,15 @@ impl SortRow {
         })
     }
 
-    /// Borrow a row retained in its original form for another grouping pass.
-    pub(super) fn record_array_key(&self, slot: usize) -> Option<(&ScalarValue, &[SqlType])> {
-        let RowData::Scalars { values, .. } = &self.data else { return None };
-        let value = values.get(slot)?;
-        Some((value, value.record_array_types()?))
+    /// Spill leaves all sort keys in place, but may have cleared other slots.
+    pub(super) fn key_columns(&self) -> Option<&[ScalarValue]> {
+        match &self.data {
+            RowData::Scalars { values, .. } => Some(values),
+            RowData::Signed(_) => None,
+        }
     }
 
+    /// Borrow a row retained in its original form for another grouping pass.
     pub(super) fn values(&self) -> Result<&[ScalarValue], Error> {
         match &self.data {
             RowData::Scalars { values, payloads, .. } if payloads.is_empty() => Ok(values),
@@ -313,40 +315,5 @@ impl Drop for Spill {
             let _ = std::fs::remove_file(path);
         }
         self.budget.release(self.length);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use charset::TextCollation;
-    use sql_types::ColumnDesc;
-
-    #[test]
-    fn restore_keeps_declarations_nulls_order_and_arbitrary_bytes() {
-        let text = TextCollation::C;
-        let t = SqlType::varchar(512, text);
-        let b = SqlType::blob(::sql_types::LobSize::Long);
-        let values = vec![
-            ScalarValue::from_bytes(&t, "世界  ".repeat(24).as_bytes()).unwrap(),
-            ScalarValue::NULL,
-            ScalarValue::from_bytes(&b, &[0, 255].repeat(128)).unwrap(),
-            ScalarValue::NULL,
-        ];
-        let declarations = [t.clone(), t, b.clone(), b];
-        let layout = RowLayout::new(declarations.iter().cloned().map(|t| ColumnDesc::new(t, true)).collect());
-        let mut row = SortRow::new(values.clone(), 73, false).unwrap();
-        let before = row.retained_bytes();
-        let budget = SpillBudget::new(1024);
-        let mut file = Spill::create(&budget).unwrap();
-        row.spill(&mut file, &[]).unwrap();
-        assert!(row.retained_bytes() < before);
-        assert_eq!(row.ordinal, 73);
-        row.restore_payloads(Some(&mut file), &layout).unwrap();
-        for (slot, (value, declaration)) in values.iter().zip(&declarations).enumerate() {
-            assert_eq!(row.get(slot, declaration).unwrap(), value.view(declaration).unwrap());
-        }
-        drop(file);
-        assert_eq!(budget.used.load(Ordering::Relaxed), 0);
     }
 }

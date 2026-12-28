@@ -60,53 +60,72 @@ default-members = ["rust/server"]
 exclude = ["rust/legacy"]
 
 [workspace.dependencies]
+base64 = "0.22.1"
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
-serde = { version = "=1.0.229", features = ["derive"] }
+libc = "=0.2.189"
+libm = { version = "=0.2.16", default-features = false }
+num-bigint = "0.4"
+peg = "=0.8.6"
+pg_interval = { version = "0.6", default-features = false }
+rustix = { version = "1", features = ["fs"] }
+serde = "=1.0.229"
 serde_json = "=1.0.157"
+sha2 = "0.11.3"
+smallvec = "1.16.2"
+stacker = "=0.1.25"
+tempfile = "3"
 thiserror = "2"
+tokio = { version = "=1.52.3", default-features = false }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+uuid = "1.29"
+windows-sys = "0.61"
+
 binding = { path = "rust/binding" }
+catalog = { path = "rust/catalog" }
+catalog-storage = { path = "rust/catalog-storage" }
 catalog-types = { path = "rust/catalog-types" }
-values = { path = "rust/values" }
-sql-types = { path = "rust/sql-types" }
 charset = { path = "rust/charset" }
 checksum = { path = "rust/checksum" }
-plan-builder = { path = "rust/plan-builder" }
 compression = { path = "rust/compression" }
+ddl = { path = "rust/ddl" }
 engine = { path = "rust/engine" }
 error = { path = "rust/error" }
 executor = { path = "rust/executor" }
 file-io = { path = "rust/file-io" }
-io-types = { path = "rust/io-types" }
 fulltext = { path = "rust/fulltext" }
+io-types = { path = "rust/io-types" }
 json = { path = "rust/json" }
 kv = { path = "rust/kv" }
 kv-api = { path = "rust/kv-api" }
 logger = { path = "rust/logger" }
+math = { path = "rust/math" }
+memtable = { path = "rust/memtable" }
 optimizer = { path = "rust/optimizer" }
+parser = { path = "rust/parser" }
 physical-expr = { path = "rust/physical-expr" }
 physical-plan = { path = "rust/physical-plan" }
-catalog = { path = "rust/catalog" }
-ddl = { path = "rust/ddl" }
-row-format = { path = "rust/row-format" }
-row-store = { path = "rust/row-store" }
-parser = { path = "rust/parser" }
+plan-builder = { path = "rust/plan-builder" }
+plpgsql = { path = "rust/plpgsql" }
 query = { path = "rust/query" }
 rewrite = { path = "rust/rewrite" }
+row-format = { path = "rust/row-format" }
+row-store = { path = "rust/row-store" }
 sql = { path = "rust/sql" }
 sql-error = { path = "rust/sql-error" }
-sql-spi = { path = "rust/sql-spi" }
-plpgsql = { path = "rust/plpgsql" }
 sql-function = { path = "rust/sql-function" }
 sql-session = { path = "rust/sql-session" }
+sql-spi = { path = "rust/sql-spi" }
+sql-types = { path = "rust/sql-types" }
 storage = { path = "rust/storage" }
 storage-row = { path = "rust/storage-row" }
-catalog-storage = { path = "rust/catalog-storage" }
-memtable = { path = "rust/memtable" }
 transaction = { path = "rust/transaction" }
-variables = { path = "rust/variables" }
+uuid-generator = { path = "rust/uuid-generator" }
+values = { path = "rust/values" }
 variable-types = { path = "rust/variable-types" }
+variables = { path = "rust/variables" }
 wal = { path = "rust/wal" }
+wasm-runtime = { path = "rust/wasm-runtime" }
+xml-parser = { path = "rust/xml-parser" }
 
 [profile.release]
 opt-level = 3

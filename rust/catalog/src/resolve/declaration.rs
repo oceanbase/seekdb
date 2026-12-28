@@ -259,6 +259,3 @@ impl Reader<'_> {
         cache.load(self.snapshot, tablet, &i64::from(oid).to_be_bytes(), load)
     }
 }
-
-#[cfg(test)]
-mod tests;

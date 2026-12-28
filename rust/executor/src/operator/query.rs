@@ -1677,6 +1677,28 @@ fn join_rows<'a, R: StatementReader>(
     })?;
     Ok(state)
 }
+/// Each worker owns its reader, evaluation state and per-participant budget.
+/// The caller decides how demand arrives and how to publish each batch.
+fn run_worker<R: StatementReader>(
+    input: &Operator<R::Table, R::Index>,
+    parameters: &[ScalarValue],
+    worker: Option<(usize, &[Option<usize>])>,
+    reader: R,
+    control: ExecContext<'_>,
+    run: &mut Run<'_, R::Error>,
+) -> Result<(), R::Error> {
+    let slots = crate::operator::projection::scan_slots(input);
+    let inputs = Inputs {
+        parameters,
+        worker,
+        scan_slots: slots.as_deref(),
+        constants: &apply::Constants::default(),
+    };
+    super::streams::with_context(control, |eval, memory| {
+        instantiate(input, inputs, &reader, control, eval, memory, run)
+    })
+}
+
 // Dropping a receiver wakes a blocked sender, but a worker can still
 // be evaluating a blocking operator before producing its first batch.
 // Signal it before thread::scope waits, including on partial startup.

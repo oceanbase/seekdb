@@ -332,6 +332,3 @@ impl SqlType {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

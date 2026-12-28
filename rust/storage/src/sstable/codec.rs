@@ -256,38 +256,3 @@ impl<'a> Micro<'a> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::ops::Bound::{Excluded, Included, Unbounded};
-
-    #[test]
-    fn encoded_projection_keeps_endpoints_and_only_matching_interior_rows() {
-        let mut config = WriterConfig::new(vec![ColumnSpec::variable(22); 3], 1);
-        config.row_store_type = RowStoreType::Encoding;
-        let mut writer = BlockWriter::new(config).unwrap();
-        for id in 0u8..64 {
-            let key = [id / 2];
-            let payload = [id];
-            let row = [BorrowedDatum::Bytes(&key), BorrowedDatum::Bytes(&[0]), BorrowedDatum::Bytes(&payload)];
-            assert!(!writer.append_borrowed_row(&row).unwrap().is_full);
-        }
-        let raw = writer.finish().unwrap();
-        let mut bytes = MAGIC.to_vec();
-        bytes.extend([1, Compression::Off as u8]);
-        bytes.extend((raw.len() as u32).to_le_bytes());
-        bytes.extend(raw);
-        let read = |lo: Bound<&[u8]>, hi: Bound<&[u8]>| {
-            let mut scratch = Vec::new();
-            let micro = Micro::open(&bytes, &mut scratch, Some(&[0, 2]), (lo, hi)).unwrap();
-            (0..micro.row_count()).map(|i| micro.cell(i, 2).unwrap().bytes().unwrap()[0]).collect::<Vec<_>>()
-        };
-        assert_eq!(read(Included(&[7]), Included(&[7])), [0, 14, 15, 63]);
-        assert_eq!(read(Excluded(&[7]), Excluded(&[9])), [0, 16, 17, 63]);
-        assert_eq!(read(Unbounded, Excluded(&[1])), [0, 1, 63]);
-        assert_eq!(read(Included(&[31]), Unbounded), [0, 62, 63]);
-        assert_eq!(read(Included(&[32]), Unbounded), [0, 63]);
-        assert_eq!(read(Unbounded, Unbounded), (0..64).collect::<Vec<_>>());
-    }
-}

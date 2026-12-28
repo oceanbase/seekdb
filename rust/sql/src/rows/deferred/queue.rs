@@ -139,7 +139,7 @@ impl ConstraintEvents {
     }
 
     /// Called only between top-level commands, outside any savepoint.
-    pub(super) fn discard_done(&self) {
+    pub(crate) fn discard_done(&self) {
         let mut state = self.0.borrow_mut();
         if !state.fired.is_empty() {
             state.events.retain(|(status, _)| *status != Status::Done);

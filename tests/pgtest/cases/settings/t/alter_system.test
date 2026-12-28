@@ -19,6 +19,10 @@ SELECT setting FROM pg_file_settings WHERE name='port';
 ALTER SYSTEM SET syslog_level='DEBUG', port=70000;
 --error 22023
 ALTER SYSTEM SET syslog_level='bogus';
+--error 22023
+ALTER SYSTEM SET syslog_level='';
+--error 22023
+ALTER SYSTEM SET syslog_level='1';
 --error 42704
 ALTER SYSTEM SET missing_parameter=1;
 --error 22023

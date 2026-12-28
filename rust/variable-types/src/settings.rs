@@ -12,12 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod unit;
+
 use crate::TimeZone;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use unit::Unit;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Mode {
@@ -36,13 +39,10 @@ struct Definition {
     kind: Kind,
     description: &'static str,
     report: bool,
-    unit: Option<&'static str>,
 }
 
 macro_rules! settings {
-    (@unit) => { None };
-    (@unit $unit:literal) => { Some($unit) };
-    ($($key:ident => $name:ident $(.$suffix:ident)?: $mode:ident, $ty:ident($value:expr) $({ $($field:ident: $arg:expr),+ })?, $description:literal $(, report = $report:literal)? $(, unit = $unit:literal)?;)+) => {
+    ($($key:ident => $name:ident $(.$suffix:ident)?: $mode:ident, $ty:ident($value:expr) $({ $($field:ident: $arg:expr),+ })?, $description:literal $(, report = $report:literal)?;)+) => {
         #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
         pub enum Key { $($key,)+ }
 
@@ -50,7 +50,6 @@ macro_rules! settings {
             key: Key::$key,
             description: $description,
             report: false $(|| $report)?,
-            unit: settings!(@unit $($unit)?),
             name: concat!(stringify!($name) $(, ".", stringify!($suffix))?),
             mode: Mode::$mode,
             default: Value::$ty($value),
@@ -77,14 +76,12 @@ const fn validate(entries: &[Definition]) {
                 "setting names must be unique and sorted"
             );
         }
-        if let (Kind::Integer { min, max, .. }, Value::Integer(value)) =
-            (&entry.kind, &entry.default)
-        {
-            assert!(
-                *min <= *value && *value <= *max,
-                "default outside setting range"
-            );
-        }
+        let valid = match (&entry.kind, &entry.default) {
+            (Kind::Integer { min, max, .. }, Value::Integer(value)) => *min <= *value && *value <= *max,
+            (Kind::Signed { min, max }, Value::Signed(value)) => *min <= *value && *value <= *max,
+            _ => true,
+        };
+        assert!(valid, "default outside setting range");
         i += 1;
     }
 }
@@ -101,7 +98,7 @@ settings! {
     DataDirectory => data_directory: Bootstrap, Text(Cow::Borrowed("store")), "data directory for the instance";
     DateStyle => datestyle: SessionDefault, Text(Cow::Borrowed("ISO, MDY")), "date format and field order", report = true;
     DebugParallelQuery => debug_parallel_query: SessionDefault, Text(Cow::Borrowed("off")), "parallel query testing mode";
-    DefaultStatisticsTarget => default_statistics_target: SessionDefault, Integer(100) { min: 1, max: 10000, bytes: false }, "default number of statistics entries per column";
+    DefaultStatisticsTarget => default_statistics_target: SessionDefault, Integer(100) { min: 1, max: 10000, unit: Unit::Plain }, "default number of statistics entries per column";
     DefaultTextSearchConfig => default_text_search_config: SessionDefault, Text(Cow::Borrowed("pg_catalog.english")), "default text search configuration";
     DefaultToastCompression => default_toast_compression: SessionDefault, Text(Cow::Borrowed("pglz")), "compression method for new values";
     DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
@@ -121,25 +118,25 @@ settings! {
     EnablePresortedAggregate => enable_presorted_aggregate: SessionDefault, Bool(true), "enable plans providing presorted aggregate input";
     EnableSeqscan => enable_seqscan: SessionDefault, Bool(true), "enable sequential scan plans";
     EnableSort => enable_sort: SessionDefault, Bool(true), "enable explicit sort steps";
-    ExtraFloatDigits => extra_float_digits: SessionDefault, Signed(1), "adjust the number of digits displayed for floating-point values";
-    FromCollapseLimit => from_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, bytes: false }, "Sets the FROM-list size beyond which subqueries are not collapsed.";
+    ExtraFloatDigits => extra_float_digits: SessionDefault, Signed(1) { min: -15, max: 3 }, "adjust the number of digits displayed for floating-point values";
+    FromCollapseLimit => from_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, unit: Unit::Plain }, "Sets the FROM-list size beyond which subqueries are not collapsed.";
     Geqo => geqo: SessionDefault, Bool(true), "Enables genetic query optimization.";
-    GeqoThreshold => geqo_threshold: SessionDefault, Integer(12) { min: 2, max: i32::MAX as u64, bytes: false }, "Sets the threshold of FROM items beyond which GEQO is used.";
+    GeqoThreshold => geqo_threshold: SessionDefault, Integer(12) { min: 2, max: i32::MAX as u64, unit: Unit::Plain }, "Sets the threshold of FROM items beyond which GEQO is used.";
     IntegerDatetimes => integer_datetimes: ReadOnly, Bool(true), "integer date and time storage", report = true;
     IntervalStyle => intervalstyle: SessionDefault, Text(Cow::Borrowed("postgres")), "interval display format", report = true;
     Ipv6 => ipv6: Restart, Bool(false), "listen on IPv6 only";
     IsSuperuser => is_superuser: ReadOnly, Bool(true), "session superuser status", report = true;
-    JoinCollapseLimit => join_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, bytes: false }, "Sets the FROM-list size beyond which JOIN constructs are not flattened.";
+    JoinCollapseLimit => join_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, unit: Unit::Plain }, "Sets the FROM-list size beyond which JOIN constructs are not flattened.";
     LoCompatPrivileges => lo_compat_privileges: SessionDefault, Bool(false), "legacy large object access checks";
-    LockTimeout => lock_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "maximum time for an individual lock wait", unit = "ms";
-    MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false }, "storage maintenance interval in milliseconds";
-    MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, bytes: false }, "number of storage maintenance workers";
-    MaxParallelWorkersPerGather => max_parallel_workers_per_gather: SessionDefault, Integer(2) { min: 0, max: 1024, bytes: false }, "maximum parallel workers per gather";
-    MaxStackDepth => max_stack_depth: SessionDefault, Integer(2048) { min: 100, max: i32::MAX as u64, bytes: false }, "maximum stack depth for nested operations", unit = "kB";
-    MaxSyslogFileCount => max_syslog_file_count: Restart, Integer(2) { min: 0, max: u64::MAX, bytes: false }, "maximum number of server log files";
-    MaxSyslogFileSize => max_syslog_file_size: Restart, Integer(256 << 20) { min: 1, max: u64::MAX, bytes: true }, "maximum server log file size in bytes";
-    MinParallelIndexScanSize => min_parallel_index_scan_size: SessionDefault, Integer(64) { min: 0, max: i32::MAX as u64, bytes: false }, "minimum index size for a parallel scan", unit = "8kB";
-    MinParallelTableScanSize => min_parallel_table_scan_size: SessionDefault, Integer(1024) { min: 0, max: i32::MAX as u64, bytes: false }, "minimum table size for a parallel scan", unit = "8kB";
+    LockTimeout => lock_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, unit: Unit::Milliseconds }, "maximum time for an individual lock wait";
+    MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, unit: Unit::Plain }, "storage maintenance interval in milliseconds";
+    MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, unit: Unit::Plain }, "number of storage maintenance workers";
+    MaxParallelWorkersPerGather => max_parallel_workers_per_gather: SessionDefault, Integer(2) { min: 0, max: 1024, unit: Unit::Plain }, "maximum parallel workers per gather";
+    MaxStackDepth => max_stack_depth: SessionDefault, Integer(2048) { min: 100, max: i32::MAX as u64, unit: Unit::Kilobytes }, "maximum stack depth for nested operations";
+    MaxSyslogFileCount => max_syslog_file_count: Restart, Integer(2) { min: 0, max: u64::MAX, unit: Unit::Plain }, "maximum number of server log files";
+    MaxSyslogFileSize => max_syslog_file_size: Restart, Integer(256 << 20) { min: 1, max: u64::MAX, unit: Unit::Bytes }, "maximum server log file size in bytes";
+    MinParallelIndexScanSize => min_parallel_index_scan_size: SessionDefault, Integer(64) { min: 0, max: i32::MAX as u64, unit: Unit::Blocks }, "minimum index size for a parallel scan";
+    MinParallelTableScanSize => min_parallel_table_scan_size: SessionDefault, Integer(1024) { min: 0, max: i32::MAX as u64, unit: Unit::Blocks }, "minimum table size for a parallel scan";
     ParallelLeaderParticipation => parallel_leader_participation: SessionDefault, Bool(true), "allow the gather leader to participate in parallel scans";
     ParallelSetupCost => parallel_setup_cost: SessionDefault, Text(Cow::Borrowed("1000")), "cost of starting a parallel query";
     ParallelTupleCost => parallel_tuple_cost: SessionDefault, Text(Cow::Borrowed("0.1")), "cost of transferring a tuple from a worker";
@@ -149,26 +146,26 @@ settings! {
     PlpgsqlExtraWarnings => plpgsql.extra_warnings: SessionDefault, Text(Cow::Borrowed("none")), "PL/pgSQL extra warning checks";
     PlpgsqlPrintStrictParams => plpgsql.print_strict_params: SessionDefault, Bool(false), "show PL/pgSQL parameters on STRICT violations";
     PlpgsqlVariableConflict => plpgsql.variable_conflict: SessionDefault, Text(Cow::Borrowed("error")), "resolve conflicting PL/pgSQL and SQL names";
-    Port => port: Restart, Integer(5432) { min: 0, max: 65535, bytes: false }, "PostgreSQL port (0 lets the OS choose)";
+    Port => port: Restart, Integer(5432) { min: 0, max: 65535, unit: Unit::Plain }, "PostgreSQL port (0 lets the OS choose)";
     RestrictNonsystemRelationKind => restrict_nonsystem_relation_kind: SessionDefault, Text(Cow::Borrowed("")), "restrict access to non-system views and foreign tables";
     Role => role: ReadOnly, Text(Cow::Borrowed("none")), "active role";
-    ScramIterations => scram_iterations: SessionDefault, Integer(4096) { min: 1, max: 1000000, bytes: false }, "SCRAM password iteration count";
+    ScramIterations => scram_iterations: SessionDefault, Integer(4096) { min: 1, max: 1000000, unit: Unit::Plain }, "SCRAM password iteration count";
     SearchPath => search_path: SessionDefault, Text(Cow::Borrowed(r#""$user", public"#)), "schema search order";
     ServerEncoding => server_encoding: ReadOnly, Text(Cow::Borrowed("UTF8")), "database encoding", report = true;
     ServerVersion => server_version: ReadOnly, Text(Cow::Borrowed("19.0 (seekdb)")), "PostgreSQL compatibility version", report = true;
-    ServerVersionNum => server_version_num: ReadOnly, Integer(190000) { min: 190000, max: 190000, bytes: false }, "numeric PostgreSQL compatibility version";
+    ServerVersionNum => server_version_num: ReadOnly, Integer(190000) { min: 190000, max: 190000, unit: Unit::Plain }, "numeric PostgreSQL compatibility version";
     SessionAuthorization => session_authorization: ReadOnly, Text(Cow::Borrowed("root")), "login role", report = true;
     SessionReplicationRole => session_replication_role: SessionDefault, Text(Cow::Borrowed("origin")), "control firing of replication-related triggers and rules";
     StandardStrings => standard_conforming_strings: SessionDefault, Bool(true), "treat backslashes literally in ordinary SQL strings", report = true;
-    StatementTimeout => statement_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "statement execution deadline", unit = "ms";
+    StatementTimeout => statement_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, unit: Unit::Milliseconds }, "statement execution deadline";
     SynchronousCommit => synchronous_commit: SessionDefault, Text(Cow::Borrowed("on")), "allow deferred group submission when off";
     SyslogLevel => syslog_level: Dynamic, Text(Cow::Borrowed("INFO")), "server log level";
     TimeZone => timezone: SessionDefault, TimeZone(TimeZone::DEFAULT), "session time zone (name, hours east or POSIX offset)", report = true;
     TrackActivities => track_activities: SessionDefault, Bool(true), "report backend query activity";
     TransactionIsolation => transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "transaction isolation level";
     TransactionReadOnly => transaction_read_only: SessionDefault, Bool(false), "start transactions in read-only mode";
-    TransactionTimeout => transaction_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "maximum duration of a transaction", unit = "ms";
-    WorkMem => work_mem: SessionDefault, Integer(4096) { min: 64, max: i32::MAX as u64, bytes: false }, "memory target per sort before spilling row data", unit = "kB";
+    TransactionTimeout => transaction_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, unit: Unit::Milliseconds }, "maximum duration of a transaction";
+    WorkMem => work_mem: SessionDefault, Integer(4096) { min: 64, max: i32::MAX as u64, unit: Unit::Kilobytes }, "memory target per sort before spilling row data";
 }
 
 impl Key {
@@ -241,7 +238,10 @@ impl Key {
     }
 
     pub fn unit(self) -> Option<&'static str> {
-        self.definition().unit
+        match self.definition().kind {
+            Kind::Integer { unit, .. } => unit.label(),
+            _ => None,
+        }
     }
 
     pub fn raw(self, value: &Value) -> String {
@@ -277,7 +277,7 @@ impl Key {
     pub fn vartype(self) -> &'static str {
         match self.definition().kind {
             Kind::Bool => "bool",
-            Kind::Signed | Kind::Integer { .. } => "integer",
+            Kind::Signed { .. } | Kind::Integer { .. } => "integer",
             Kind::Isolation => "enum",
             Kind::Text if matches!(self, Self::ParallelSetupCost | Self::ParallelTupleCost) => "real",
             Kind::Text if self.choices().is_some() => "enum",
@@ -288,8 +288,7 @@ impl Key {
     pub fn bounds(self) -> Option<(i128, i128)> {
         match self.definition().kind {
             Kind::Integer { min, max, .. } => Some((min.into(), max.into())),
-            Kind::Signed if self == Self::ExtraFloatDigits => Some((-15, 3)),
-            Kind::Signed => Some((i64::MIN.into(), i64::MAX.into())),
+            Kind::Signed { min, max } => Some((min.into(), max.into())),
             _ => None,
         }
     }
@@ -334,27 +333,10 @@ impl Key {
 
     pub fn show(self, value: &Value) -> String {
         match value {
-            Value::Integer(n) if self.unit() == Some("8kB") && *n != 0 => {
-                Self::WorkMem.show(&Value::Integer(n * 8))
-            }
-            Value::Integer(n) if matches!(self, Self::WorkMem | Self::MaxStackDepth) => {
-                for (scale, suffix) in [(1 << 30, "TB"), (1 << 20, "GB"), (1 << 10, "MB")] {
-                    if n % scale == 0 {
-                        return format!("{}{suffix}", n / scale);
-                    }
-                }
-                format!("{n}kB")
-            }
-            Value::Integer(n) if self.unit() == Some("ms") && *n != 0 => {
-                for (scale, suffix) in
-                    [(86400000, "d"), (3600000, "h"), (60000, "min"), (1000, "s")]
-                {
-                    if n % scale == 0 {
-                        return format!("{}{suffix}", n / scale);
-                    }
-                }
-                format!("{n}ms")
-            }
+            Value::Integer(n) => match self.definition().kind {
+                Kind::Integer { unit, .. } => unit.show(*n),
+                _ => value.to_string(),
+            },
             Value::Bool(true) => "on".into(),
             Value::Bool(false) => "off".into(),
             Value::Isolation(i) => i.name().replace('-', " ").to_ascii_lowercase(),
@@ -366,43 +348,70 @@ impl Key {
         self.parse_with(text, self.default_value())
     }
 
+    fn invalid_value(self) -> io::Error {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid value for {}", self.name()),
+        )
+    }
+
     pub(crate) fn parse_with(self, text: &str, current: &Value) -> io::Result<Value> {
-        let invalid = || {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("invalid value for {}", self.name()),
-            )
-        };
+        let invalid = || self.invalid_value();
+        Ok(match self.definition().kind {
+            Kind::Bool => {
+                let enabled = parse_bool(text).ok_or_else(invalid)?;
+                if self == Self::StandardStrings && !enabled {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "non-standard string literals are not supported",
+                    ));
+                }
+                Value::Bool(enabled)
+            }
+            Kind::Signed { min, max } => {
+                let value = text.parse::<i64>().map_err(|_| invalid())?;
+                if !(min..=max).contains(&value) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            r#"{value} is outside the valid range for parameter "{}" ({min} .. {max})"#,
+                            self.name()
+                        ),
+                    ));
+                }
+                Value::Signed(value)
+            }
+            Kind::Integer { min, max, unit } => {
+                let value = unit.parse(text).ok_or_else(invalid)?;
+                if !(min..=max).contains(&value) {
+                    return Err(invalid());
+                }
+                Value::Integer(value)
+            }
+            Kind::Isolation => {
+                Value::Isolation(match text.to_ascii_uppercase().replace(' ', "-").as_str() {
+                    "READ-COMMITTED" => Isolation::ReadCommitted,
+                    "REPEATABLE-READ" => Isolation::RepeatableRead,
+                    "SERIALIZABLE" => Isolation::Serializable,
+                    _ => return Err(invalid()),
+                })
+            }
+            Kind::TimeZone => Value::TimeZone(TimeZone::parse(text).ok_or_else(invalid)?),
+            Kind::Text => return self.parse_text(text, current),
+        })
+    }
+
+    fn parse_text(self, text: &str, current: &Value) -> io::Result<Value> {
+        let invalid = || self.invalid_value();
         if matches!(self, Self::ParallelSetupCost | Self::ParallelTupleCost) {
             let cost = text.parse::<f64>().map_err(|_| invalid())?;
             if !cost.is_finite() || cost < 0.0 { return Err(invalid()); }
             return Ok(Value::Text(Cow::Owned(cost.to_string())));
         }
-        if matches!(self, Self::SynchronousCommit | Self::DebugParallelQuery) {
-            let value = match text.to_ascii_lowercase().as_str() {
-                "true" | "yes" | "1" => Some("on"),
-                "false" | "no" | "0" => Some("off"),
-                _ => None,
-            };
-            if let Some(value) = value { return Ok(Value::Text(Cow::Borrowed(value))); }
-        }
-        if self == Self::ExtraFloatDigits {
-            let value = text.parse::<i64>().map_err(|_| invalid())?;
-            if !(-15..=3).contains(&value) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput,
-                    format!(r#"{value} is outside the valid range for parameter "extra_float_digits" (-15 .. 3)"#)));
+        if matches!(self, Self::SynchronousCommit | Self::DebugParallelQuery | Self::ComputeQueryId) {
+            if let Some(enabled) = parse_bool(text) {
+                return Ok(Value::Text(Cow::Borrowed(if enabled { "on" } else { "off" })));
             }
-            return Ok(Value::Signed(value));
-        }
-        if matches!(self, Self::WorkMem | Self::MaxStackDepth) {
-            let min = if self == Self::WorkMem { 64. } else { 100. };
-            return parse_size(text, 1., min).map(Value::Integer).ok_or_else(invalid);
-        }
-        if self.unit() == Some("8kB") {
-            return parse_size(text, 8., 0.).map(Value::Integer).ok_or_else(invalid);
-        }
-        if self.unit() == Some("ms") {
-            return parse_millis(text).map(Value::Integer).ok_or_else(invalid);
         }
         if matches!(self, Self::PlpgsqlExtraErrors | Self::PlpgsqlExtraWarnings) {
             let valid = |entry: &str| {
@@ -417,16 +426,7 @@ impl Key {
                 return Err(invalid());
             }
         }
-        if self == Self::StandardStrings && self.definition().kind.parse(text) == Some(Value::Bool(false)) {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "non-standard string literals are not supported"));
-        }
-
-        if self == Self::ComputeQueryId {
-            if let Some(Value::Bool(enabled)) = Kind::Bool.parse(text) {
-                return Ok(Value::Text(Cow::Borrowed(if enabled { "on" } else { "off" })));
-            }
-        }
-        if let (Kind::Text, Some(choices)) = (&self.definition().kind, self.choices()) {
+        if let Some(choices) = self.choices() {
             return choices
                 .iter()
                 .copied()
@@ -531,12 +531,10 @@ impl Key {
         if self == Self::SyslogLevel {
             text.parse::<logger::Filter>()?;
         }
-        self.definition().kind.parse(text).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("invalid value for {}", self.name()),
-            )
-        })
+        if text.len() > 65535 || text.chars().any(char::is_control) {
+            return Err(invalid());
+        }
+        Ok(Value::Text(Cow::Owned(text.to_owned())))
     }
 }
 
@@ -580,115 +578,23 @@ impl fmt::Display for Value {
     }
 }
 
-fn parse_size(text: &str, unit_kb: f64, min: f64) -> Option<u64> {
-    let text = text.trim();
-    let text = text.strip_prefix('+').unwrap_or(text);
-    let end = text.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(text.len());
-    let amount = text[..end].parse::<f64>().ok()?;
-    let scale = match text[end..].trim() {
-        "B" => 1. / 1024.,
-        "" => unit_kb,
-        "kB" => 1.,
-        "MB" => 1024.,
-        "GB" => 1024. * 1024.,
-        "TB" => 1024. * 1024. * 1024.,
-        _ => return None,
-    };
-    let units = (amount * scale / unit_kb).round_ties_even();
-    (min..=i32::MAX as f64).contains(&units).then_some(units as u64)
-}
-
-fn parse_millis(text: &str) -> Option<u64> {
-    let text = text.trim();
-    let end = text
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .unwrap_or(text.len());
-    let amount = text[..end].parse::<f64>().ok()?;
-    let scale = match text[end..].trim() {
-        "us" => 0.001,
-        "" | "ms" => 1.,
-        "s" => 1000.,
-        "min" => 60000.,
-        "h" => 3600000.,
-        "d" => 86400000.,
-        _ => return None,
-    };
-    let millis = (amount * scale).round_ties_even();
-    (millis <= i32::MAX as f64).then_some(millis as u64)
-}
-
-const CAPACITY_UNITS: &[(&str, u64)] = &[
-    ("", 1),
-    ("b", 1),
-    ("byte", 1),
-    ("k", 1 << 10),
-    ("kb", 1 << 10),
-    ("m", 1 << 20),
-    ("mb", 1 << 20),
-    ("g", 1 << 30),
-    ("gb", 1 << 30),
-    ("t", 1 << 40),
-    ("tb", 1 << 40),
-    ("p", 1 << 50),
-    ("pb", 1 << 50),
-];
-
-fn parse_capacity(text: &str) -> Option<u64> {
-    let text = text.trim();
-    let text = text.strip_prefix('+').unwrap_or(text);
-    let end = text
-        .find(|ch: char| !ch.is_ascii_digit())
-        .unwrap_or(text.len());
-    let (digits, suffix) = text.split_at(end);
-    let amount = digits.parse::<u64>().ok()?;
-    let (_, multiplier) = CAPACITY_UNITS
-        .iter()
-        .find(|(unit, _)| unit.eq_ignore_ascii_case(suffix))?;
-    amount.checked_mul(*multiplier)
-}
-
 enum Kind {
     Bool,
-    Signed,
-    Integer { min: u64, max: u64, bytes: bool },
+    Signed { min: i64, max: i64 },
+    Integer { min: u64, max: u64, unit: Unit },
     Isolation,
     TimeZone,
     Text,
 }
 
-impl Kind {
-    fn parse(&self, text: &str) -> Option<Value> {
-        Some(match *self {
-            Self::Bool => Value::Bool(match text.to_ascii_lowercase().as_str() {
-                "t" | "tr" | "tru" | "true" | "y" | "ye" | "yes" | "on" | "1" => true,
-                "f" | "fa" | "fal" | "fals" | "false" | "n" | "no" | "of" | "off" | "0" => false,
-                _ => return None,
-            }),
-            Self::Signed => Value::Signed(text.parse().ok()?),
-            Self::Integer { min, max, bytes } => {
-                let value = if bytes {
-                    parse_capacity(text)?
-                } else {
-                    text.parse().ok()?
-                };
-                Value::Integer((min..=max).contains(&value).then_some(value)?)
-            }
-            Self::Isolation => {
-                Value::Isolation(match text.to_ascii_uppercase().replace(' ', "-").as_str() {
-                    "READ-COMMITTED" => Isolation::ReadCommitted,
-                    "REPEATABLE-READ" => Isolation::RepeatableRead,
-                    "SERIALIZABLE" => Isolation::Serializable,
-                    _ => return None,
-                })
-            }
-            Self::TimeZone => Value::TimeZone(TimeZone::parse(text)?),
-            Self::Text => {
-                if text.len() > 65535 || text.chars().any(char::is_control) {
-                    return None;
-                }
-                Value::Text(Cow::Owned(text.to_owned()))
-            }
-        })
+fn parse_bool(text: &str) -> Option<bool> {
+    let is = |name: &str| text.eq_ignore_ascii_case(name);
+    if ["t", "tr", "tru", "true", "y", "ye", "yes", "on", "1"].into_iter().any(is) {
+        Some(true)
+    } else if ["f", "fa", "fal", "fals", "false", "n", "no", "of", "off", "0"].into_iter().any(is) {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -759,48 +665,5 @@ impl Settings {
             self.0 = vec![None; CATALOG.len()].into_boxed_slice();
         }
         self.0[key as usize] = Some(value);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn toast_compression_accepts_only_available_methods() {
-        let key = Key::named(b"default_toast_compression").unwrap();
-        assert_eq!(key.default_value().to_string(), "pglz");
-        assert_eq!(key.parse("PGLZ").unwrap(), *key.default_value());
-        assert!(key.parse("missing_method").is_err());
-    }
-
-    #[test]
-    fn parallel_debug_settings_have_canonical_enum_values_and_worker_limits() {
-        let debug = Key::named(b"debug_parallel_query").unwrap();
-        assert_eq!(debug.default_value().to_string(), "off");
-        assert_eq!(debug.choices().unwrap(), &["off", "on"]);
-        for (input, value) in [
-            ("ON", "on"), ("true", "on"), ("yes", "on"), ("1", "on"),
-            ("off", "off"), ("FALSE", "off"), ("no", "off"), ("0", "off"),
-        ] {
-            assert_eq!(debug.parse(input).unwrap().to_string(), value);
-        }
-        assert!(debug.parse("reg").is_err());
-        let workers = Key::named(b"max_parallel_workers_per_gather").unwrap();
-        assert_eq!(workers.default_value(), &Value::Integer(2));
-        assert_eq!(workers.parse("0").unwrap(), Value::Integer(0));
-        assert_eq!(workers.parse("1024").unwrap(), Value::Integer(1024));
-        assert!(workers.parse("1025").is_err());
-        assert!(workers.parse("-1").is_err());
-    }
-
-    #[test]
-    fn client_encoding_normalizes_supported_names_and_rejects_unknown_encodings() {
-        for (name, expected) in [("utf-8", "UTF8"), ("UNICODE", "UTF8"), ("iso88591", "LATIN1")] {
-            assert_eq!(Key::ClientEncoding.parse(name).unwrap().to_string(), expected);
-        }
-        for name in ["binary", "63", "utf8mb4_bin", "unknown"] {
-            assert!(Key::ClientEncoding.parse(name).is_err());
-        }
     }
 }

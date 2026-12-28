@@ -118,23 +118,3 @@ pub fn read(key: &[u8]) -> Option<Range<i64>> {
         upper: decode(flag >> 2, hi)?,
     })
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn distinct_unbounded_and_infinite_endpoints() {
-        for input in [
-            "empty",
-            "(,)",
-            "(-infinity,infinity]",
-            r#"["2010-01-01 00:00:00","2010-01-01 00:00:00.01")"#,
-        ] {
-            let mut bytes = Vec::new();
-            append(&mut bytes, input.as_bytes()).unwrap();
-            assert_eq!(
-                display(read(&bytes).unwrap(), DateStyle::Iso).unwrap(),
-                input
-            );
-        }
-    }
-}

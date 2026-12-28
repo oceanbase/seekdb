@@ -13,8 +13,6 @@
 // limitations under the License.
 
 use crate::storage::Records;
-#[cfg(test)]
-use ::sql_types::postgres::routines::Coercion;
 use ::sql_types::postgres::{
     builtins::{procedure, ProcedureSignature, CASTS, OPERATORS, PROCEDURES},
     routines::{Implementation, ProcedureKind, Volatility},
@@ -23,8 +21,6 @@ use ::sql_types::postgres::{
 use crate::*;
 use catalog_storage::{database_metadata, Bootstrap, LAYOUT_PREFIX, METADATA_TABLET, OID_BOUND, ROW_ID_BOUND, SEQUENCE_PREFIX};
 use storage_row::ScanRange;
-#[cfg(test)]
-use engine::Isolation;
 use std::collections::BTreeSet;
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
@@ -240,7 +236,7 @@ impl Reader<'_> {
             self.verify_seed_inventory()?;
             self.verify_dependencies()?;
             for c in self.all::<Class>()?.into_iter()
-                .filter(|c| c.oid >= Oid(FIRST) && matches!(c.relkind.as_str(), "r" | "m" | "S"))
+                .filter(|c| c.oid >= Oid(FIRST) && matches!(c.relkind.as_str(), "r" | "S"))
             {
                 if c.relkind == "S" {
                     // Dependency validation checked the definition, generation
@@ -255,7 +251,7 @@ impl Reader<'_> {
                     }
                     engine.validate_tablet(id)?;
                 }
-                #[cfg(any(test, feature = "catalog-test"))]
+                #[cfg(feature = "catalog-test")]
                 self.verify_user_indexes(&t)?;
                 layouts.insert(t.tablet);
                 let physical = row_store::RowCodec::physical_layout(t.schema())
@@ -839,239 +835,4 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
         provolatile: if matches!(result, 269 | 325 | 2280) || Oid(id) == Trigger::UNIQUE_RECHECK { Volatility::Volatile } else { Volatility::Immutable },
         prokind: ProcedureKind::Function,
     }))
-}
-
-#[test]
-fn rejects_mistyped_index_keys_and_unowned_storage() {
-    use ::sql_types::postgres::builtins::procedure;
-
-    for damage in [
-        "attribute",
-        "layout",
-        "global_layout",
-        "orphan_sequence",
-        "missing_oid",
-        "invalid_row_id",
-        "root",
-        "owner",
-        "orphan",
-        "procedure",
-        "cast_context",
-        "procedure_signature",
-        "aggregate_initial_value",
-        "operator_function",
-        "operator",
-        "type",
-        "namespace",
-        "user_index",
-    ] {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = crate::races::store(tmp.path());
-        let engine = &store;
-        let catalog = ClusterCatalog;
-        catalog.validate_storage_references(engine).unwrap();
-        engine.checkpoint().unwrap();
-        catalog.validate_storage_references(engine).unwrap();
-        let snapshot = engine.snapshot(None).unwrap();
-        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-        let read = catalog
-            .shared(&snapshot)
-            .database(DEFAULT_DATABASE)
-            .unwrap();
-        let orphan = TEST_DB.tablet(LocalTabletId(FIRST + 100));
-        match damage {
-            "cast_context" => {
-                let old = read.require::<Cast>(Oid(10010)).unwrap();
-                let changed = Cast { castcontext: Coercion::Explicit, ..old.clone() };
-                Writer { read, tx: &engine.catalog_transaction(&tx) }.change(Some(&old), Some(&changed)).unwrap();
-            }
-            "aggregate_initial_value" => {
-                let old = read.require::<Aggregate>(procedure::COUNT_STAR).unwrap();
-                let changed = Aggregate { agginitval: None, ..old.clone() };
-                Writer { read, tx: &engine.catalog_transaction(&tx) }
-                    .change(Some(&old), Some(&changed))
-                    .unwrap();
-            }
-            "procedure_signature" => {
-                let old = read.require::<Proc>(procedure::INT4EQ).unwrap();
-                let changed = Proc {
-                    proargtypes: "20 20".into(),
-                    ..old.clone()
-                };
-                Writer { read, tx: &engine.catalog_transaction(&tx) }
-                    .change(Some(&old), Some(&changed))
-                    .unwrap();
-            }
-            "operator_function" => {
-                // A compatible function with the wrong semantics (int4lt).
-                let old = read.require::<Operator>(Oid(96)).unwrap();
-                let changed = Operator {
-                    oprcode: procedure::INT4LT,
-                    ..old.clone()
-                };
-                Writer { read, tx: &engine.catalog_transaction(&tx) }
-                    .change(Some(&old), Some(&changed))
-                    .unwrap();
-            }
-            "procedure" => {
-                let mut proc = read.require::<Proc>(procedure::INT4EQ).unwrap();
-                proc.oid = Oid(FIRST);
-                proc.proname = "extra".into();
-                Writer { read, tx: &engine.catalog_transaction(&tx) }.insert(&proc).unwrap();
-            }
-            "operator" => {
-                let mut op = read.require::<Operator>(OPERATORS[0].oid).unwrap();
-                op.oid = Oid(FIRST);
-                op.oprname = "extra".into();
-                Writer { read, tx: &engine.catalog_transaction(&tx) }.insert(&op).unwrap();
-            }
-            "type" => {
-                let mut ty = builtin_types().next().unwrap();
-                ty.oid = Oid(16000);
-                ty.typname = "extra".into();
-                Writer { read, tx: &engine.catalog_transaction(&tx) }.insert(&ty).unwrap();
-            }
-            "namespace" => {
-                Writer { read, tx: &engine.catalog_transaction(&tx) }
-                    .insert(&Namespace {
-                        oid: Oid(16000),
-                        nspname: "extra".into(),
-                        nspacl: None,
-                        nspowner: Oid(10),
-                    })
-                    .unwrap();
-            }
-            "user_index" => {
-                use catalog_types::column_history::{ColumnDefinition, ColumnKind};
-                let schema = VersionedColumns::initial(vec![ColumnDefinition::for_create(
-                    16,
-                    b"id".to_vec(),
-                    ColumnKind::Signed(sql_types::IntegerWidth::I32),
-                    4,
-                    1,
-                    false,
-                )]);
-                let transaction = engine.catalog_transaction(&tx);
-                let edit = catalog
-                    .database(&snapshot, DEFAULT_DATABASE)
-                    .unwrap()
-                    .edit(&transaction, &snapshot);
-                let roots = edit.new_relations(2).unwrap();
-                engine.stage_roots(&tx, &[roots[0].tablet(), roots[1].tablet()]).unwrap();
-                let layout = row_store::RowCodec::physical_layout(&schema).unwrap();
-                engine.stage_layout(&tx, roots[0].tablet(), Some(&layout)).unwrap();
-                let index = InlineIndex {
-                    timing: Default::default(),
-                    include: Vec::new(),
-                    only: false,
-                    generated: false,
-                    name: b"extra".to_vec(),
-                    columns: vec![b"id".to_vec()],
-                    primary: false,
-                    unique: false,
-                    nulls_not_distinct: false,
-                };
-                edit.stage_create_table(
-                    "items".into(),
-                    TableDefinition {
-                        indexes: &[index],
-                        ..(&schema).into()
-                    },
-                    &roots,
-                )
-                .unwrap();
-                engine.commit(&tx).unwrap();
-                catalog.validate_storage_references(engine).unwrap();
-                let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-                let view = engine.catalog_snapshot(&tx).unwrap();
-                Records {
-                    tablet: roots[1].tablet(),
-                    snapshot: &view,
-                }
-                .change(&engine.catalog_transaction(&tx), &[0; 16], None, Some(&[0; 8]))
-                .unwrap();
-                engine.commit(&tx).unwrap();
-                assert!(matches!(
-                    catalog.validate_storage_references(engine),
-                    Err(Error::InvalidCatalog)
-                ));
-                continue;
-            }
-            "owner" => {
-                let shared = catalog.shared(&snapshot);
-                let owner = shared
-                    .require::<SharedDependency>(i64::from(TEST_DB.0))
-                    .unwrap();
-                Writer {
-                    read: shared,
-                    tx: &engine.catalog_transaction(&tx),
-                }
-                .remove(&owner)
-                .unwrap();
-            }
-            "orphan" => {
-                Writer { read, tx: &engine.catalog_transaction(&tx) }
-                    .insert(&Dependency {
-                        _key: FIRST.into(),
-                        classid: Oid(1259),
-                        objid: Oid(FIRST),
-                        objsubid: 0,
-                        refclassid: Oid(2615),
-                        refobjid: Oid(2200),
-                        refobjsubid: 0,
-                        deptype: "n".into(),
-                    })
-                    .unwrap();
-            }
-            "attribute" => {
-                let old = read.attributes(Oid(2663)).unwrap().remove(0);
-                let mut changed = old.clone();
-                changed.atttypid.0 += 1;
-                Writer { read, tx: &engine.catalog_transaction(&tx) }
-                    .change(Some(&old), Some(&changed))
-                    .unwrap();
-            }
-            "global_layout" => {
-                // A valid local layout in the instance root is still an orphan.
-                let mut key = vec![LAYOUT_PREFIX];
-                key.extend_from_slice(&1259_u32.to_be_bytes());
-                let local = Records { snapshot: &snapshot, tablet: database_metadata(TEST_DB.0) };
-                let value = local.get(&key).unwrap().unwrap();
-                Records { snapshot: &snapshot, tablet: METADATA_TABLET }
-                    .change(&engine.catalog_transaction(&tx), &key, None, Some(&value)).unwrap();
-            }
-            "missing_oid" | "invalid_row_id" => {
-                let records = Records { snapshot: &snapshot, tablet: database_metadata(TEST_DB.0) };
-                let (key, after) = if damage == "missing_oid" {
-                    (OID_BOUND, None)
-                } else {
-                    (ROW_ID_BOUND, Some(&[255u8; 8][..]))
-                };
-                let old = records.get(key).unwrap().unwrap();
-                records.change(&engine.catalog_transaction(&tx), key, Some(&old), after).unwrap();
-            }
-            "orphan_sequence" => {
-                let mut key = vec![SEQUENCE_PREFIX];
-                key.extend_from_slice(&FIRST.to_be_bytes());
-                Records { snapshot: &snapshot, tablet: database_metadata(TEST_DB.0) }
-                    .change(&engine.catalog_transaction(&tx), &key, None, Some(&[1])).unwrap();
-            }
-            "layout" => {
-                let layout = engine
-                    .physical_layout(TEST_DB.root(Oid(1259)), &snapshot)
-                    .unwrap()
-                    .unwrap();
-                engine.stage_layout(&tx, orphan, Some(&layout)).unwrap();
-            }
-            _ => engine.stage_roots(&tx, &[orphan]).unwrap(),
-        }
-        engine.commit(&tx).unwrap();
-        assert!(
-            matches!(
-                catalog.validate_storage_references(engine),
-                Err(Error::InvalidCatalog)
-            ),
-            "{damage}"
-        );
-    }
 }

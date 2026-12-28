@@ -348,10 +348,7 @@ impl Session {
         }
         let options = Options::parse(self, syntax.options, input)?;
         let access = self.read_access()?;
-        let source = crate::TableReference {
-            name: syntax.table.table.as_text(),
-            schema: syntax.table.schema.map(parser::Node::as_text),
-        };
+        let source = crate::TableReference::from(syntax.table);
         if options.freeze { access.check_copy_freeze(source)?; }
         let (table, mut fields, columns, rights, details) = match syntax.direction {
             CopyDirection::ToStdout | CopyDirection::ToFile(_) => {

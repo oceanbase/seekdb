@@ -660,10 +660,7 @@ impl Statements for Invocation<'_, '_> {
                 let target = binding::write_target(mutation)
                     .ok_or_else(sql_error::unsupported)?
                     .source;
-                let table = access.table(crate::TableReference {
-                    name: target.name.as_text(),
-                    schema: target.schema.map(parser::Node::as_text),
-                })?;
+                let table = access.table((&target).into())?;
                 let value = self.session.portals.positioned_row(&name, &table)?;
                 let key = &table.codec().columns()[table.codec().primary_slot()];
                 positioned = write

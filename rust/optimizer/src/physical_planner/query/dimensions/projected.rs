@@ -44,10 +44,6 @@ pub(super) fn split<'a, 's>(
     (*kind == expected && on_probes.is_empty()).then_some((left, right, conditions))
 }
 
-pub(super) fn scan(node: &LogicalPlan<'_>, i: usize) -> bool {
-    matches!(node,LogicalPlan::Scan{relation,table,lock:None} if relation.0==i && table.sampling.is_none() && table.index_hints.is_none())
-}
-
 fn key(p: &Predicate, base: usize) -> Option<(u64, usize)> {
     let Predicate::Compare {
         operator,
@@ -130,10 +126,10 @@ impl Path {
         let (c, d, []) = split(input, JoinKind::Inner)? else {
             return None;
         };
-        if !scan(a, 0)
-            || !scan(b, 1)
-            || !scan(c, 0)
-            || !scan(d, 1)
+        if !shape::scan_at(a, 0)
+            || !shape::scan_at(b, 1)
+            || !shape::scan_at(c, 0)
+            || !shape::scan_at(d, 1)
             || !final_outputs.is_empty()
             || !columns.iter().all(|t| {
                 matches!(

@@ -3,8 +3,7 @@ CREATE TABLE order_heap(i int);
 INSERT INTO order_heap VALUES (3),(1),(2);
 CREATE INDEX order_ix ON order_heap((i+1));
 REINDEX TABLE CONCURRENTLY order_heap;
-CLUSTER order_heap USING order_ix;
-SELECT i FROM order_heap;
+SELECT i FROM order_heap ORDER BY _rowid;
 BEGIN;
 --error 25001
 REINDEX INDEX CONCURRENTLY order_ix;

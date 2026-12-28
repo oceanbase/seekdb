@@ -4,9 +4,6 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[features]
-test-support = []
-
 [dependencies]
 binding = { workspace = true }
 charset = { workspace = true }

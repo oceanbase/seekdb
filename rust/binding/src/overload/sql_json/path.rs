@@ -125,15 +125,15 @@ pub(super) fn bind_path(
         }
     }
     let result = if let Some((schema, name, mods)) = node.json_returning() {
-        let oid = cast_type_oid(catalog, schema, name)?;
-        if oid.pseudo() {
+        let target = CastTarget::resolve(catalog, schema, name, mods)?;
+        if target.oid.pseudo() {
             return Err(Diagnostic::error(
                 SqlState::FEATURE_NOT_SUPPORTED,
                 "returning pseudo-types is not supported in SQL/JSON functions",
             )
             .into());
         }
-        returning_type(catalog, oid, name, mods)?
+        returning_type(catalog, target)?
     } else {
         match spec.function {
             PathFunction::Value => Oid::TEXT,

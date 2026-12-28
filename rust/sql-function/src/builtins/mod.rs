@@ -19,6 +19,7 @@ mod moments;
 pub use moments::Moments;
 pub(crate) use moments::statistics;
 pub(crate) mod cast;
+pub(crate) mod literal;
 mod interval_input;
 pub(crate) mod timestamp_ops;
 pub(crate) use timestamp_ops::{age, date_bin, isfinite_timestamp, timestamp_difference};

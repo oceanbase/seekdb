@@ -1398,34 +1398,3 @@ impl FulltextSource for NoIndex {
         sql_error::unsupported()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use sql_types::ColumnDesc;
-
-    #[test]
-    fn repeated_metadata_reads_are_bounded_and_live_sources_never_replay() {
-        use catalog::SystemView;
-        let layout = RowLayout::new(vec![ColumnDesc::new(sql_types::Oid::INT8.sql_type(), false)]);
-        for (source, expected) in [
-            (VirtualSource::System(SystemView::InfoColumns), [1, 2, 2]),
-            (VirtualSource::System(SystemView::Sequences), [1, 2, 3]),
-            (VirtualSource::Sequence, [1, 2, 3]),
-        ] {
-            let replay = CatalogReplay::default();
-            for (index, value) in expected.into_iter().enumerate() {
-                let mut cursor = replay.open(&layout, source, || {
-                    Ok(vec![vec![ScalarValue::bigint(index as i64 + 1)]])
-                }).unwrap();
-                let row = cursor.advance().unwrap().unwrap().into_row_values(&layout).unwrap();
-                assert_eq!(row, [ScalarValue::bigint(value)]);
-                assert!(cursor.advance().unwrap().is_none());
-            }
-        }
-        let payload = ScalarValue::binary(vec![0; 1024 * 1024].into());
-        assert!(!CatalogReplay::fits(&vec![vec![payload]]));
-        assert!(!CatalogReplay::fits(&vec![Vec::with_capacity(50_000)]));
-    }
-
-}

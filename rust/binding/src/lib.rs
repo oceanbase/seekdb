@@ -14,20 +14,20 @@
 
 mod diagnostic;
 pub use diagnostic::suggest_column;
+mod operand;
 mod overload;
 pub use overload::{aggregate_callback, aggregate_seed, bind_procedure};
 mod function;
-pub use overload::{can_assign, column_type, input_type, registered_object, procedure_input, procedure_name_input, regtype_input, type_input};
+pub use overload::{can_assign, column_type, registered_object, procedure_input, procedure_name_input, regtype_input, type_input};
 mod case;
 pub mod catalog;
 pub mod state;
 mod boolean;
 mod comparison;
-mod constraint;
 mod cte;
 pub use expressions::serial_default;
-mod defaults;
 pub mod declaration;
+pub use declaration::input::input_type;
 mod expressions;
 pub use expressions::{bind_column_default, bind_trigger_condition, bind_row_expression, bind_scalar_expression, bind_table_expression, ScalarUse};
 mod delete;
@@ -44,7 +44,6 @@ pub mod partition_expression;
 mod predicate;
 mod projection;
 mod scalar;
-mod schema_expression;
 mod set;
 mod sources;
 pub mod srf;
@@ -60,9 +59,6 @@ mod update;
 mod view;
 mod window;
 mod window_frame;
-
-#[cfg(test)]
-mod tests;
 
 use crate::namespace::LookupError;
 use std::{

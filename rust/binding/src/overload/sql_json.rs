@@ -15,9 +15,10 @@
 //! Resolve SQL/JSON inputs before choosing an output type. JSON constructors
 //! must preserve untyped keys and the distinction between SQL and JSON null.
 use super::{
-    bind_json_rows, builtin_declaration, cast_type_oid, coerce, Builtins, Coercion, Diagnostic,
+    bind_json_rows, coerce, Builtins, Coercion, Diagnostic,
     Expr, Function, InputType, Oid, SqlState,
 };
+use crate::declaration::input::CastTarget;
 use parser::Node;
 use sql_types::postgres::sql_json::SqlJson;
 
@@ -53,25 +54,13 @@ fn encoding(node: &Node, target: Oid, input: bool) -> error::Result<()> {
 
 fn returning_type(
     catalog: &dyn Builtins,
-    oid: Oid,
-    name: &str,
-    modifiers: &[Node],
+    target: CastTarget<'_>,
 ) -> error::Result<sql_types::SqlType> {
-    let result = if oid.is_builtin() {
-        let sizes = modifiers
-            .iter()
-            .map(|m| {
-                std::str::from_utf8(m.as_text())
-                    .ok()
-                    .and_then(|s| s.parse::<i32>().ok())
-                    .ok_or_else(sql_error::invalid_row)
-            })
-            .collect::<error::Result<Vec<_>>>()?;
-        builtin_declaration(oid, name, &sizes)?
+    if target.oid.is_builtin() {
+        target.builtin(None)
     } else {
-        catalog.declaration(oid)?
-    };
-    Ok(result)
+        catalog.declaration(target.oid)
+    }
 }
 
 mod path;
@@ -233,8 +222,8 @@ pub(crate) fn bind(
     }
     .sql_type();
     if let Some((schema, name, modifiers)) = node.json_returning() {
-        let oid = cast_type_oid(catalog, schema, name)?;
-        result = returning_type(catalog, oid, name, modifiers)?;
+        let target = CastTarget::resolve(catalog, schema, name, modifiers)?;
+        result = returning_type(catalog, target)?;
         encoding(node, result.base_type().oid(), false)?;
         if op == SqlJson::Serialize
             && !matches!(
@@ -246,7 +235,7 @@ pub(crate) fn bind(
                 SqlState::DATATYPE_MISMATCH,
                 format!(
                     "cannot use type {} in RETURNING clause of JSON_SERIALIZE()",
-                    catalog.type_label(oid)?
+                    catalog.type_label(result.oid())?
                 ),
             );
             d.hint = Some("Try returning a string type or bytea.".into());

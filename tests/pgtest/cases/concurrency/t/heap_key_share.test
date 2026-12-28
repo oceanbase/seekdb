@@ -8,6 +8,9 @@ SET lock_timeout = '400ms';
 --switch default
 BEGIN;
 SELECT i FROM heap_versions FOR KEY SHARE;
+--connect reader2
+BEGIN;
+SELECT i FROM heap_versions FOR KEY SHARE NOWAIT;
 --switch writer
 BEGIN;
 UPDATE heap_versions SET v=1 WHERE i=1;
@@ -26,6 +29,11 @@ SELECT i FROM heap_versions FOR UPDATE NOWAIT;
 DELETE FROM heap_versions;
 --switch default
 COMMIT;
+--switch observer
+--error 55P03
+SELECT i FROM heap_versions FOR UPDATE NOWAIT;
+--switch reader2
+ROLLBACK;
 --switch writer
 BEGIN;
 UPDATE heap_versions SET a[1]=400;
@@ -46,6 +54,7 @@ ROLLBACK;
 --switch observer
 DELETE FROM heap_versions RETURNING i,a,j,v;
 --switch default
+--disconnect reader2
 --disconnect writer
 --disconnect observer
 DROP TABLE heap_versions;

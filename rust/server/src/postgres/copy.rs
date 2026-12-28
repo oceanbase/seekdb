@@ -205,7 +205,7 @@ impl QueryHandler {
     pub(super) fn complete_input(&self) -> PgWireResult<Tag> {
         let rows = self.finish_input();
         let mut output = output::Rows::new(&self.output, &Format::UnifiedText, None);
-        for notice in self.session.lock().unwrap().drain_notices() {
+        for notice in self.session.lock().drain_notices() {
             output.notice(notice).map_err(errors::query_error)?;
         }
         Ok(Tag::new("COPY").with_rows(rows? as usize))
@@ -217,7 +217,7 @@ impl QueryHandler {
             spool,
             failure, ..
         } = self.input.lock().unwrap().take().ok_or_else(unexpected)?;
-        let mut session = self.session.lock().unwrap();
+        let mut session = self.session.lock();
         let file = match failure.map_or_else(|| spool.into_inner().map_err(|e| e.into_error()), Err)
         {
             Ok(file) => file,
@@ -273,7 +273,7 @@ impl CopyHandler for QueryHandler {
         PgWireError: From<C::Error>,
     {
         if let Some(input) = self.input.lock().unwrap().take() {
-            let mut session = self.session.lock().unwrap();
+            let mut session = self.session.lock();
             let cancel = if input.remainder.is_some() && client.transaction_status() == TransactionStatus::Idle {
                 session.finish_simple_block(false)
             } else {

@@ -76,12 +76,8 @@ impl<'sql> Command<'sql> {
                 as_query::view(&runtime.access()?, ddl, target, columns, query, replace, &options, notices)?;
                 "CREATE VIEW"
             }
-            RefreshMaterializedView(target, data, concurrently) => {
-                ddl.refresh_materialized_view(runtime, ddl.lookup_name(target)?, data, concurrently)?;
-                "REFRESH MATERIALIZED VIEW"
-            }
             CreateAs(command) => {
-                let action = command.on_commit();
+                let action = command.on_commit;
                 let (outcome, created) = command.execute(&runtime.access()?, ddl, notices)?;
                 OnCommit::register(runtime, created, action);
                 return Ok(outcome);
@@ -139,22 +135,11 @@ impl<'sql> Command<'sql> {
             DropType { targets, behavior, if_exists, domain } => {
                 type_drop::execute(ddl, targets, behavior, domain, if_exists, notices)?
             }
-            CreateTyped(target, ty) => {
-                ddl.resolve(|resolver| {
-                    let name = resolver.creation_target(table_name(target)?)?;
-                    ddl.create_typed_table(name, crate::types::type_source(resolver, ty)?)
-                })?;
-                "CREATE TABLE"
-            }
             CreateTable(table) => {
                 let action = table.on_commit;
                 let created = table::create_table(runtime, ddl, table, notices, None)?;
                 OnCommit::register(runtime, created, action);
                 "CREATE TABLE"
-            }
-            ClusterTable(table, index) => {
-                ddl.cluster_table(ddl.lookup_name(table)?, index)?;
-                "CLUSTER"
             }
             AttachIndex { parent, child, if_exists } => {
                 index::attach(ddl, parent, child, if_exists, notices)?;

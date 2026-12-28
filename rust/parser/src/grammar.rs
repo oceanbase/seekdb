@@ -2506,9 +2506,8 @@ peg::parser! {
                 Node::new(Kind::AlterPersistence, vec![]).value(unlogged.into())
             }
             / kw("set") kw("schema") dest:ident() { Node::new(Kind::SetSchema, vec![]).text(dest.text) }
-            / kw("not") kw("of") { Node::new(Kind::TableOf, vec![]) }
-            / kw("of") ty:relation_name() {?
-                Ok(Node::new(Kind::TableOf, vec![Node::relation(ty)?]))
+            / (kw("not") kw("of") / kw("of") relation_name()) {
+                Node::new(Kind::UnsupportedTypedTable, vec![])
             }
             / pg_alter_options()
             / add_check()
@@ -2526,11 +2525,8 @@ peg::parser! {
                 / kw("using") kw("index") idx:ident() {
                     Node::new(Kind::PgReplicaIdentity, vec![Node::name(idx)]).text("i".into())
                 }) { action }
-            / kw("cluster") kw("on") index:ident() {
-                Node::name(index).with_kind(Kind::PgCluster)
-            }
-            / kw("set") kw("without") kw("cluster") {
-                Node::new(Kind::PgCluster, vec![])
+            / (kw("cluster") kw("on") ident() / kw("set") kw("without") kw("cluster")) {
+                Node::new(Kind::UnsupportedCluster, vec![])
             }
             / kw("alter") kw("column")? name:ident() kw("set") storage:pg_storage() {
                 Node::new(storage.kind(),vec![storage]).text(name.text)
@@ -3143,16 +3139,12 @@ peg::parser! {
                 strategy:(kw("strategy") value:(kw("fail") { 0 } / kw("theirs") { 1 } / kw("ours") { 2 }) { value })? {?
                 Ok(Node::new(Kind::MergeTable,vec![Node::relation(incoming)?,Node::relation(current)?]).value(strategy.unwrap_or(0)))
             }
-            / kw("refresh") kw("materialized") kw("view") concurrent:kw("concurrently")? name:relation_name()
-              data:(kw("with") no:kw("no")? kw("data") { no.is_none() })? {?
-                Ok(Node::new(Kind::RefreshMaterializedView, vec![Node::relation(name)?])
-                    .value(u64::from(data.unwrap_or(true)) | (u64::from(concurrent.is_some()) << 1)))
+            / kw("refresh") kw("materialized") kw("view") kw("concurrently")? relation_name()
+              (kw("with") kw("no")? kw("data"))? {
+                Node::new(Kind::UnsupportedMaterializedView, vec![])
             }
-            / kw("cluster") name:relation_name()
-              index:(kw("using") idx:ident() { Node::name(idx) })? {?
-                let mut children = vec![Node::relation(name)?];
-                children.extend(index);
-                Ok(Node::new(Kind::ClusterTable, children))
+            / kw("cluster") (relation_name() (kw("using") ident())?)? {
+                Node::new(Kind::UnsupportedCluster, vec![])
             }
             / kw("reindex") reindex:(
                 kind:(kw("index") { Kind::ReindexIndex } / kw("table") { Kind::ReindexTable })
@@ -3263,11 +3255,9 @@ peg::parser! {
                 if replace.is_some() { kind |= crate::ddl::TRIGGER_REPLACE; }
                 Ok(Node::new(Kind::CreateStatementTrigger, children).value(kind))
             }
-            / kw("table") table:relation_name() kw("of") ty:relation_name()
-                options:("(" _ elements:(pg_partition_element() ** ("," _)) ")" _ { elements })? {?
-                let mut nodes = vec![Node::relation(table)?, Node::relation(ty)?];
-                nodes.extend(options.unwrap_or_default());
-                Ok(Node::new(Kind::CreateTypedTable, nodes))
+            / kw("table") relation_name() kw("of") relation_name()
+                ("(" _ (pg_partition_element() ** ("," _)) ")" _)? {
+                Node::new(Kind::UnsupportedTypedTable, vec![])
             }
             / temporary:temporary()? unlogged:kw("unlogged")? kw("table") child:relation_name() kw("partition") kw("of")
                 parent:relation_name() options:("(" _ elements:(pg_partition_element() ** ("," _)) ")" _ {elements})?
@@ -3455,15 +3445,10 @@ peg::parser! {
                 args.extend(options.unwrap_or_default());
                 Ok(Node::new(Kind::CreateBaseType, args))
             }
-            / kw("materialized") kw("view")
-              absent:if_not_exists()? name:relation_name()
-              columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })?
-              kw("as") start:position!() query:select(0) end:position!()
-              data:(kw("with") no:kw("no")? kw("data") { no.is_none() })? {?
-                let mut children = vec![Node::relation(name)?, query.at(start,end)];
-                children.extend(columns.unwrap_or_default().into_iter().map(Node::name));
-                Ok(Node::new(Kind::CreateMaterializedView, children)
-                    .value(u64::from(data.unwrap_or(true)) | (u64::from(absent.is_some()) << 1)))
+            / kw("materialized") kw("view") if_not_exists()? relation_name()
+              ("(" _ (ident() ++ ("," _)) ")" _)? kw("as") select(0)
+              (kw("with") kw("no")? kw("data"))? {
+                Node::new(Kind::UnsupportedMaterializedView, vec![])
             }
             / persistence:(kw("unlogged") { 2 } / temporary() { 4 })? kw("sequence")
                 absent:if_not_exists()? name:relation_name() options:(sequence_type() / sequence_owner() / sequence_option())* {?
@@ -3781,9 +3766,12 @@ peg::parser! {
                 let targets = names.into_iter().map(Node::relation).collect::<Result<Vec<_>, _>>()?;
                 Ok(Node::new(kind, targets).value(behavior | u64::from(exists.is_some())))
             }
-            / materialized:(kw("materialized"))? kw("view") exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
+            / kw("materialized") kw("view") if_exists()? (relation_name() ++ ("," _)) drop_behavior() {
+                Node::new(Kind::UnsupportedMaterializedView, vec![])
+            }
+            / kw("view") exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
                 let views=names.into_iter().map(Node::relation).collect::<Result<Vec<_>,_>>()?;
-                Ok(Node::new(if materialized.is_some() { Kind::DropMaterializedView } else { Kind::DropView },vec![Node::missing(),Node::optional(exists),Node::new(Kind::ViewList,views)]).value(behavior))
+                Ok(Node::new(Kind::DropView,vec![Node::missing(),Node::optional(exists),Node::new(Kind::ViewList,views)]).value(behavior))
             }
             / kind:(kw("foreign") kw("data") kw("wrapper") { Kind::DropForeignDataWrapper }
                 / kw("server") { Kind::DropServer }) present:if_exists()? name:ident() behavior:drop_behavior() {

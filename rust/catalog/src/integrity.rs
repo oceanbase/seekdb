@@ -389,7 +389,7 @@ impl Reader<'_> {
             if owner.oid < first {
                 ensure(edit::toast::Toast::shared_oids(owner.oid).is_some_and(|(oid, _)| oid == owner.reltoastrelid))?;
             } else {
-                ensure(matches!(owner.relkind.as_str(), "r" | "m") && toast.insert(owner.reltoastrelid, owner).is_none())?;
+                ensure(owner.relkind == "r" && toast.insert(owner.reltoastrelid, owner).is_none())?;
             }
         }
         for c in &classes {
@@ -403,9 +403,9 @@ impl Reader<'_> {
                     self.verify_column_grants(c, &stored)?;
                 }
             }
-            let has_rules = matches!(c.relkind.as_str(), "v" | "m");
+            let has_rules = c.relkind == "v";
             ensure(c.relhasrules == i64::from(has_rules))?;
-            ensure(c.relispopulated == 1 || (c.relkind == "m" && c.relispopulated == 0))?;
+            ensure(c.relispopulated == 1)?;
             if c.oid < first {
                 ensure(TABLES.iter().any(|d| d.includes(c.oid)) || SystemView::from_oid(c.oid).is_some()
                     || shared_toast.iter().any(|&(table, index)| c.oid == table || c.oid == index))?;
@@ -482,7 +482,7 @@ impl Reader<'_> {
                     && c.reltype == Oid::INVALID && c.relnatts == 3 && self.attributes(c.oid)? == sequence.attributes()?)?;
                 continue;
             }
-            ensure(matches!(c.relkind.as_str(), "r" | "m" | "p" | "f" | "v" | "c") && c.reltype >= first)?;
+            ensure(matches!(c.relkind.as_str(), "r" | "p" | "f" | "v" | "c") && c.reltype >= first)?;
             let row = self.require::<TypeDefinition>(c.reltype)?;
             let mut expected = c.row_type();
             expected.typarray = row.typarray;
@@ -490,13 +490,7 @@ impl Reader<'_> {
             expected.typacl.clone_from(&row.typacl);
             ensure(row == expected && row.typarray >= first)?;
             ensure(edges.remove(&c.row_type_dependency()))?;
-            if c.reloftype != Oid::INVALID {
-                let ty = self.require::<TypeDefinition>(c.reloftype)?;
-                let owner = self.require::<Class>(ty.typrelid)?;
-                ensure(owner.reltype == ty.oid && self.inheritance_links(c.oid)?.is_empty())?;
-                self.validate_table_type(c, &owner)?;
-                ensure(edges.remove(&edge(relation, Address::row_type(ty.oid), Normal)))?;
-            }
+            ensure(c.reloftype == Oid::INVALID)?;
             if c.relkind == "c" {
                 ensure(c.relfilenode.0 == 0 && c.relhasindex == 0)?;
                 let attrs = self.attributes(c.oid)?;
@@ -519,7 +513,7 @@ impl Reader<'_> {
                 }
                 continue;
             }
-            if matches!(c.relkind.as_str(), "v" | "m") {
+            if c.relkind == "v" {
                 views += 1;
                 let (query, dependencies) = self.view_definition(c)?;
                 for dependency in dependencies {
@@ -1197,7 +1191,12 @@ impl Reader<'_> {
                 // Checked as a pair against the owning relation above.
                 continue;
             }
-            let attributes = self.attributes(id)?;
+            let mut attributes = self.attributes(id)?;
+            // Older indexes copied grants at creation. Ignore that stale copy
+            // when comparing the index layout, without changing table privileges.
+            for attribute in &mut attributes {
+                attribute.attacl = None;
+            }
             let keys = attributes.get(..usize::try_from(entry.indnkeyatts)?).ok_or(Error::InvalidCatalog)?;
             let access = self.index_access(idx.relam, &entry)?;
             let crate::index_keys::StoredKeys { parts, refs, .. } = self.index_parts(&entry)?;
@@ -1264,7 +1263,7 @@ impl Reader<'_> {
                 .parse::<i64>()
                 .map_err(|_| Error::InvalidCatalog)?;
             ensure(
-                matches!(base.relkind.as_str(), "r" | "m")
+                base.relkind == "r"
                     && base.oid >= first
                     && num > 0
                     && num <= base.relnatts
@@ -1310,7 +1309,7 @@ impl Reader<'_> {
 
 // Fault-injection builds check both directions of every user index after
 // recovery. A production restart must not materialize all user keys.
-#[cfg(any(test, feature = "catalog-test"))]
+#[cfg(feature = "catalog-test")]
 impl Reader<'_> {
     pub(super) fn verify_user_indexes(self, table: &Table) -> Result<()> {
         use crate::storage::Records;

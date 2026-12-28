@@ -16,9 +16,6 @@
 
 use crate::{Fields, Selection};
 
-#[cfg(test)]
-mod tests;
-
 /// Payload encoding shared by table rows and storage blocks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StorageType {

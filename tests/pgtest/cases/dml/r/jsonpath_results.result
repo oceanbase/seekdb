@@ -21,3 +21,7 @@ exact_text
 t
 new_length	exact_text
 12000	t
+ordered_items	flattened
+[3, 1, 1, 2.00]	[1, 2, 3]
+strings	clipped
+["x,y]", "中文"]	[2, 3, 1]

@@ -134,8 +134,8 @@ pub(super) fn bind(
         TableOp::Ordinality => Oid::INT4.sql_type(),
         TableOp::Column(mut spec) => {
             let (schema, ty, mods) = node.json_returning().ok_or_else(sql_error::invalid_row)?;
-            let oid = cast_type_oid(catalog, schema, ty)?;
-            let result = returning_type(catalog, oid, ty, mods)?;
+            let target = CastTarget::resolve(catalog, schema, ty, mods)?;
+            let result = returning_type(catalog, target)?;
             let base = result.base_type();
             if spec.function == PathFunction::Value
                 && (base.is_composite()

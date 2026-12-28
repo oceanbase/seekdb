@@ -18,8 +18,27 @@ use super::*;
 
 struct Branch {
     step: usize,
-    items: std::vec::IntoIter<Item>,
+    items: Pending,
     error: Option<Error>,
+}
+
+enum Pending {
+    Values(std::vec::IntoIter<Item>),
+    Array(pg::ArrayCursor<String>),
+}
+
+impl Pending {
+    fn next(&mut self, cx: &Context<'_>) -> Result<Option<Item>> {
+        match self {
+            Self::Values(values) => Ok(values.next()),
+            Self::Array(cursor) => {
+                cx.poll()?;
+                array::read(cursor)?
+                    .map(|(raw, id)| cx.array_item(raw, id, 0))
+                    .transpose()
+            }
+        }
+    }
 }
 
 impl Context<'_> {
@@ -29,7 +48,7 @@ impl Context<'_> {
 
     // Only terminal lists have a limit. Strict EXISTS must visit the rest
     // of the sequence to detect errors even when it has a match.
-    fn complete(&self, out: &Items) -> bool {
+    pub(super) fn complete(&self, out: &Items) -> bool {
         out.full()
             && match self.mode {
                 Mode::Exists => self.lax,
@@ -64,11 +83,11 @@ impl Context<'_> {
     fn visit(&self, roots: Items, steps: &[Step], scope: Scope<'_>, out: &mut Items) -> Result<()> {
         let mut branches = vec![Branch {
             step: 0,
-            items: roots.values.into_iter(),
+            items: Pending::Values(roots.values.into_iter()),
             error: None,
         }];
         while let Some(branch) = branches.last_mut() {
-            let Some(mut item) = branch.items.next() else {
+            let Some(mut item) = branch.items.next(self)? else {
                 if let Some(error) = branch.error.take() {
                     return Err(error);
                 }
@@ -87,6 +106,12 @@ impl Context<'_> {
                 if self.complete(out) {
                     break;
                 }
+            } else if matches!(steps[pos], Step::Elements) && item.starts_with('[') {
+                branches.push(Branch {
+                    step: pos + 1,
+                    items: Pending::Array(self.cursor(item.raw, item.id)?),
+                    error: None,
+                });
             } else {
                 let mut next = Items::default();
                 // A step can yield several items before failing. Complete
@@ -98,7 +123,7 @@ impl Context<'_> {
                 };
                 branches.push(Branch {
                     step: pos + 1,
-                    items: next.values.into_iter(),
+                    items: Pending::Values(next.values.into_iter()),
                     error,
                 });
             }
@@ -114,7 +139,10 @@ impl Context<'_> {
             _ => false,
         };
         if self.lax && unwrap && value.starts_with('[') {
-            for (_, v) in value.children(self.with_ids)? {
+            let mut cursor = self.cursor(value.raw.as_str(), value.id)?;
+            while let Some((raw, id)) = array::read(&mut cursor)? {
+                self.poll()?;
+                let v = self.array_item(raw, id, 0)?;
                 self.one(step, &v, scope, dest)?;
                 if self.complete(dest) {
                     break;
@@ -146,7 +174,7 @@ impl Context<'_> {
             Step::Key(key) => {
                 let field = if self.with_ids {
                     value
-                        .children(true)?
+                        .members(true)?
                         .into_iter()
                         .find(|(k, _)| k.as_ref() == Some(key))
                         .map(|(_, v)| v)
@@ -163,7 +191,7 @@ impl Context<'_> {
                 }
             }
             Step::Members => {
-                for (_, v) in value.children(self.with_ids)? {
+                for (_, v) in value.members(self.with_ids)? {
                     self.push(dest, v)?;
                 }
             }
@@ -180,15 +208,8 @@ impl Context<'_> {
                 }
             }
             Step::Elements | Step::Index(_) => {
-                let array = if value.starts_with('[') {
-                    value
-                        .children(self.with_ids)?
-                        .into_iter()
-                        .map(|(_, v)| v)
-                        .collect::<Vec<_>>()
-                } else if self.lax {
-                    vec![value.clone()]
-                } else {
+                let scalar = !value.starts_with('[');
+                if scalar && !self.lax {
                     let prefix = if matches!(step, Step::Elements) {
                         "wildcard "
                     } else {
@@ -198,52 +219,43 @@ impl Context<'_> {
                         SqlState::SQL_JSON_ARRAY_NOT_FOUND,
                         format!("jsonpath {prefix}array accessor can only be applied to an array"),
                     ));
-                };
+                }
                 if let Step::Index(ranges) = step {
-                    let last = array.len() as i64 - 1;
-                    let scope = Scope {
-                        last: Some(last),
-                        ..scope
-                    };
-                    for (a, b) in ranges {
-                        if self.complete(dest) {
-                            break;
-                        }
-                        let lo = self.index(a, scope)?;
-                        let hi = if let Some(b) = b {
-                            self.index(b, scope)?
-                        } else {
-                            lo
-                        };
-                        if !self.lax && (lo < 0 || hi > last || lo > hi) {
-                            return Err(report(
-                                SqlState::INVALID_SQL_JSON_SUBSCRIPT,
-                                "jsonpath array subscript is out of bounds",
-                            ));
-                        }
-                        for i in lo.max(0)..=hi.min(last) {
-                            self.push(dest, array[i as usize].to_owned())?;
-                        }
-                    }
+                    self.subscripts(value, ranges, scope, dest)?;
+                } else if scalar {
+                    self.push(dest, value.clone())?;
                 } else {
-                    for v in array {
-                        self.push(dest, v)?;
-                    }
+                    self.elements(value, dest)?;
                 }
             }
             Step::Descend(bounds) => {
                 let (lo, hi) = bounds.unwrap_or((0, u32::MAX));
-                let mut stack = vec![(value.to_owned(), 0u32)];
-                while let Some((item, depth)) = stack.pop() {
+                let mut stack = vec![Pending::Values(vec![value.clone()].into_iter())];
+                while !stack.is_empty() && !self.complete(dest) {
                     self.poll()?;
+                    let depth = (stack.len() - 1) as u32;
+                    let Some(item) = stack.last_mut().ok_or(Error::InvalidProgram)?.next(self)?
+                    else {
+                        stack.pop();
+                        continue;
+                    };
                     let scalar = !item.starts_with(['{', '[']);
-                    if depth < hi && !scalar {
-                        for (_, child) in item.children(self.with_ids)?.into_iter().rev() {
-                            stack.push((child, depth + 1));
-                        }
-                    }
                     if depth >= lo || (lo == u32::MAX && scalar) {
-                        self.push(dest, item)?;
+                        self.push(dest, item.clone())?;
+                    }
+                    if depth < hi && !scalar && !self.complete(dest) {
+                        stack.push(if item.starts_with('[') {
+                            Pending::Array(self.cursor(item.raw, item.id)?)
+                        } else {
+                            let fields = item.members(self.with_ids)?;
+                            Pending::Values(
+                                fields
+                                    .into_iter()
+                                    .map(|(_, v)| v)
+                                    .collect::<Vec<_>>()
+                                    .into_iter(),
+                            )
+                        });
                     }
                 }
             }

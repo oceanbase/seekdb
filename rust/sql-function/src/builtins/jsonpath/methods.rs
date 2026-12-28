@@ -136,8 +136,7 @@ impl Context<'_> {
         let ty = kind(value);
         let v = match name {
             "type" => quote(value.datetime.map_or(ty, |dt| dt.name())),
-            "size" if ty == "array" => pg::array_length(value)
-                .map_err(|_| Error::InvalidText)?
+            "size" if ty == "array" => self.array_len(value)?
                 .to_string(),
             "size" if self.lax => "1".into(),
             "size" => return Err(invalid("an array")),

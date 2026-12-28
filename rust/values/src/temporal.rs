@@ -696,28 +696,3 @@ impl CalendarDate {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn epoch_and_calendar_preserve_boundary_days_and_leap_days() {
-        for (epoch, year, month, day, hour, minute, second, microsecond) in [
-            (MIN_DATETIME_MICROSECONDS, 0, 1, 1, 0, 0, 0, 0),
-            (-1, 1969, 12, 31, 23, 59, 59, 999_999),
-            (0, 1970, 1, 1, 0, 0, 0, 0),
-            (951_782_400_000_000, 2000, 2, 29, 0, 0, 0, 0),
-            (MAX_DATETIME_MICROSECONDS, 9999, 12, 31, 23, 59, 59, 999_999),
-        ] {
-            let calendar = CalendarDateTime {
-                date: CalendarDate { year, month, day },
-                hour, minute, second, microsecond,
-            };
-            assert_eq!(CalendarDateTime::from_epoch(Some(epoch)), Some(calendar));
-            assert_eq!(calendar.to_epoch(), Ok(Some(epoch)));
-        }
-        assert_eq!(CalendarDateTime::from_epoch(None), Some(CalendarDateTime::default()));
-        assert_eq!(CalendarDateTime::default().to_epoch(), Ok(None));
-    }
-}

@@ -161,7 +161,7 @@ impl Request {
         while let Node::Filter { input, .. } = scan {
             scan = input
         }
-        let Some(left) = probe::scan(scan) else {
+        let Some(left) = shape::full_scan(scan) else {
             return Ok(());
         };
         let [a, b] = &self.keys;

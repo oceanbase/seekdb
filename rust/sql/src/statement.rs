@@ -12,15 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, UnaryOperand};
+use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, StackBounds, UnaryOperand};
 
 use crate::{CompileSettings, DdlStatement};
 pub(crate) use parser::TableReference;
-
-pub(crate) struct StackBounds {
-    pub low: usize,
-    pub high: usize,
-}
 
 pub(crate) struct SyntaxError {
     pub description: String,
@@ -83,14 +78,6 @@ pub(crate) enum Statement<'sql> {
     Write(WriteSource<'sql>),
 }
 
-pub fn parse_statement(sql: &[u8], bounds: StackBounds, settings: CompileSettings) -> Result<ParsedStatement<'_>, SyntaxError> {
-    parse_postgres(sql, bounds, settings)
-}
-
-pub(crate) fn parse_postgres(sql: &[u8], bounds: StackBounds, settings: CompileSettings) -> Result<ParsedStatement<'_>, SyntaxError> {
-    parse_with_mode(sql, bounds, settings, postgres_mode(settings))
-}
-
 pub(crate) fn postgres_mode(settings: CompileSettings) -> parser::SqlMode {
     parser::SqlMode { plpgsql: false, no_backslash_escapes: settings.standard_conforming_strings }
 }
@@ -102,7 +89,7 @@ fn character_position(source: &[u8], leading: usize, offset: usize) -> Option<us
     Some(leading + prefix.chars().count() + 1)
 }
 
-fn parse_with_mode(sql: &[u8], bounds: StackBounds, settings: CompileSettings, mode: parser::SqlMode) -> Result<ParsedStatement<'_>, SyntaxError> {
+pub(crate) fn parse_postgres(sql: &[u8], bounds: StackBounds, settings: CompileSettings) -> Result<ParsedStatement<'_>, SyntaxError> {
     let leading = sql.len() - sql.trim_ascii_start().len();
     let source = sql[..parser::normalized_sql_length(sql)].trim_ascii();
     let syntax = match transaction_command(source) {
@@ -110,9 +97,9 @@ fn parse_with_mode(sql: &[u8], bounds: StackBounds, settings: CompileSettings, m
         None => {
             let parsed = parser::parse(
                 source,
-                mode,
+                postgres_mode(settings),
                 ParseMode::Sql,
-                parser::StackBounds { low: bounds.low, high: bounds.high },
+                bounds,
             ).map_err(|failure| {
                 let position = {
                     let offset = failure.diagnostic.span.start;

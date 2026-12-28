@@ -63,24 +63,23 @@ pub(crate) fn has_write_sources(query: &Query<'_>, mode: WriteTargetMode) -> boo
         })
 }
 
-/// Keeps parsed stored and generated definitions alive for one binding request.
+/// Keeps parsed view definitions alive for one binding request.
 pub struct ViewDefinitions {
     mode: SqlMode,
     bounds: StackBounds,
     entries: RefCell<DefinitionCache>,
-    generated: RefCell<Vec<Box<StoredDefinition>>>,
 }
 
-type DefinitionCache = Option<HashMap<(catalog_types::Oid, std::num::NonZeroU64), Rc<StoredDefinition>>>;
+type DefinitionCache = HashMap<(catalog_types::Oid, std::num::NonZeroU64), Rc<StoredDefinition>>;
 
 impl ViewDefinitions {
     pub fn new(mode: SqlMode, bounds: StackBounds) -> Self {
-        Self { mode, bounds, entries: RefCell::new(None), generated: RefCell::new(Vec::new()) }
+        Self { mode, bounds, entries: RefCell::default() }
     }
 
     fn read(&self, view: View) -> Option<&StoredDefinition> {
         let mut entries = self.entries.borrow_mut();
-        let definition = match entries.get_or_insert_with(HashMap::new).entry((view.id, view.version)) {
+        let definition = match entries.entry((view.id, view.version)) {
             Entry::Occupied(entry) => {
                 let cached = entry.get();
                 if cached.sql != view.definition {

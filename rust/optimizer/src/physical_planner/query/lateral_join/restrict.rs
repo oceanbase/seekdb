@@ -127,15 +127,6 @@ fn plain<T, I>(c: &JoinCondition<T, I>) -> bool {
         && matches!(c.reuse, InnerReuse::Scan | InnerReuse::Materialize)
         && qualify::unconditional(c)
 }
-pub(super) fn full_scan<T, I>(n: &Node<T, I>) -> bool {
-    matches!(
-        n,
-        Node::Scan {
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-            ..
-        }
-    )
-}
 fn parts<T, I>(n: &Node<T, I>) -> Option<(&Node<T, I>, &PhysicalPlan<T, I>, &JoinCondition<T, I>)> {
     let Node::Join {
         outer,
@@ -148,22 +139,6 @@ fn parts<T, I>(n: &Node<T, I>) -> Option<(&Node<T, I>, &PhysicalPlan<T, I>, &Joi
     };
     plain(condition).then_some((outer, plan, condition))
 }
-pub(super) fn projection<T, I>(n: &Node<T, I>) -> Option<(&Node<T, I>, &[Item])> {
-    let Node::Projection {
-        input,
-        expressions:
-            Projection::Expressions {
-                items,
-                memo_slots: 0,
-                ..
-            },
-    } = n
-    else {
-        return None;
-    };
-    Some((input, items))
-}
-
 fn restriction<T, I>(node: &Node<T, I>, width: usize) -> Option<Arc<PhysicalExpr>> {
     let Node::Filter { input, predicates } = node else {
         return None;
@@ -181,9 +156,9 @@ fn restriction<T, I>(node: &Node<T, I>, width: usize) -> Option<Arc<PhysicalExpr
     if c.lateral || !unit::constant(unit) {
         return None;
     }
-    let (_, driver) = projection(unit)?;
+    let (_, driver) = shape::projection(unit)?;
     let offset = driver.len();
-    let (scan, items) = projection(&product.root)?;
+    let (scan, items) = shape::projection(&product.root)?;
     if !items.iter().all(|item| match item {
         Item::Constant(_) => true,
         Item::Forward(slot) => slot.0 < width,
@@ -215,18 +190,18 @@ fn restriction<T, I>(node: &Node<T, I>, width: usize) -> Option<Arc<PhysicalExpr
     if condition.lateral
         || !plain(condition)
         || condition.output != JoinOutput::Matches
-        || !full_scan(outer)
+        || shape::full_scan(outer).is_none()
     {
         return None;
     }
-    let (bound, [Item::Forward(parameter)]) = projection(&lateral.root)? else {
+    let (bound, [Item::Forward(parameter)]) = shape::projection(&lateral.root)? else {
         return None;
     };
     let Node::BindOuter { input } = bound else {
         return None;
     };
     let end = offset + items.len();
-    if !full_scan(input) || !(offset..end).contains(&parameter.0) {
+    if shape::full_scan(input).is_none() || !(offset..end).contains(&parameter.0) {
         return None;
     }
     // At least one comparison operand must reject each null-extended row.

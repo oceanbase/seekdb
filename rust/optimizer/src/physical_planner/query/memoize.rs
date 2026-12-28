@@ -175,8 +175,7 @@ pub(super) fn forwarded<T, I>(
     previous: &[u64],
 ) -> Option<physical_plan::InnerReuse> {
     use physical_plan::{
-        Inner, InnerReuse, Operator as Node, PrimaryKeySelection, PrimaryScan, Projection,
-        ProjectionItem, ScanAccess,
+        Inner, InnerReuse, Operator as Node, Projection, ProjectionItem,
     };
     let Node::Join {
         inner: source,
@@ -226,15 +225,7 @@ pub(super) fn forwarded<T, I>(
     let Node::BindOuter { input } = input.as_ref() else {
         return None;
     };
-    if !matches!(
-        &**input,
-        Node::Scan {
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-            ..
-        }
-    ) {
-        return None;
-    }
+    super::shape::full_scan(input)?;
     let column = *previous.get(slot.0.checked_sub(width.checked_sub(previous.len())?)?)?;
     Some(InnerReuse::Memoize { slot, column })
 }
@@ -283,8 +274,7 @@ fn scan_key<T, I>(
     width: usize,
 ) -> Option<physical_plan::InnerReuse> {
     use physical_plan::{
-        InnerReuse, Operator as Node, PrimaryKeySelection, PrimaryScan, Projection,
-        ProjectionItem, ScanAccess,
+        InnerReuse, Operator as Node, Projection, ProjectionItem,
     };
     let Node::Projection {
         input,
@@ -296,13 +286,7 @@ fn scan_key<T, I>(
     let Node::BindOuter { input } = input.as_ref() else {
         return None;
     };
-    if !matches!(
-        &**input,
-        Node::Scan {
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-            ..
-        }
-    ) || items.len() != columns.len()
+    if super::shape::full_scan(input).is_none() || items.len() != columns.len()
     {
         return None;
     }
@@ -567,7 +551,7 @@ pub(super) fn scalar_field<T, I>(node: &Operator<T, I>) -> Option<InputSlot> {
     let Node::ScalarApply { outer, probes } = &**input else {
         return None;
     };
-    if !super::retained_group::full_scan(outer)
+    if super::shape::full_scan(outer).is_none()
         && !matches!(&**outer,Node::BindOuter{input} if matches!(**input,Node::OneRow))
     {
         return None;
@@ -662,11 +646,11 @@ pub(super) fn forwarded_group<T, I>(
         let Node::BindOuter { input } = &**input else {
             return false;
         };
-        if super::retained_group::full_scan(input) {
+        if super::shape::full_scan(input).is_some() {
             return true;
         }
         matches!(&**input,Node::Join{outer,inner:Inner::Table(_),condition:c,method:JoinMethod::NestedLoop{probe:None}}
-        if super::retained_group::full_scan(outer) && !c.lateral && c.on_probes.is_empty()
+        if super::shape::full_scan(outer).is_some() && !c.lateral && c.on_probes.is_empty()
         && c.output == JoinOutput::Matches && c.left_nulls.is_none()
         && c.predicates.iter().all(|p| {
             use physical_expr::PhysicalExprKind as Kind;

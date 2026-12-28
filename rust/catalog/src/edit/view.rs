@@ -165,40 +165,6 @@ impl CatalogEdit<'_> {
         Ok((bytes, references))
     }
 
-    // CTAS has established the storage and column layout in this transaction.
-    // Attach the same OID-bound SELECT rule as an ordinary view before publication.
-    pub fn materialize_view(&self, name: TableName<'_>, query: Query<'_>, populated: bool) -> Result<(), Error> {
-        let class = self.lock_class(name, "r", catalog_storage::ObjectLockMode::AccessExclusive)?;
-        let w = self.writer();
-        let (bytes, refs) = self.encode_view(query)?;
-        let rule = Rewrite::select(w.oid()?, class.oid,
-            String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?);
-        let mut next = class.clone();
-        next.relkind = "m".into();
-        next.relhasrules = 1;
-        next.relispopulated = populated.into();
-        next.relreplident = "n".into();
-        w.change(Some(&class), Some(&next))?;
-        w.insert(&rule)?;
-        for edge in rule.dependencies(&refs)? {
-            w.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
-        }
-        w.invalidate_relation(class.oid)
-    }
-
-    pub fn refresh_target(&self, name: TableName<'_>, concurrently: bool)
-        -> Result<(TableEdit, Oid, Query<'static>, bool), Error>
-    {
-        use catalog_storage::ObjectLockMode;
-        let mode = if concurrently { ObjectLockMode::Exclusive } else { ObjectLockMode::AccessExclusive };
-        let class = self.lock_with_privilege(name, &["m"], mode,
-            sql_types::postgres::acl::Privileges::MAINTAIN)?;
-        let owner = class.relowner;
-        let (definition, _) = self.writer().read.view_definition(&class)?;
-        let populated = class.relispopulated != 0;
-        Ok((self.open_locked(class, name.schema)?, owner, definition, populated))
-    }
-
     pub fn stage_alter_view(
         &self,
         name: TableName<'_>,
@@ -271,11 +237,6 @@ impl CatalogEdit<'_> {
             w.rename_row_type(&new)?;
         }
         w.change(Some(&old), Some(&new))
-    }
-
-    pub fn lock_materialized_view_for_drop(&self, name: TableName<'_>) -> Result<ObjectAddress, Error> {
-        let class = self.lock_class(name, "m", catalog_storage::ObjectLockMode::AccessExclusive)?;
-        Ok(ObjectAddress::relation(class.oid))
     }
 
     pub fn lock_view_for_drop(&self, name: TableName<'_>) -> Result<ObjectAddress, Error> {

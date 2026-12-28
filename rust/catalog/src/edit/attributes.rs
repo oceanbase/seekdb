@@ -264,7 +264,7 @@ impl CatalogEdit<'_> {
     ) -> Result<(), Error> {
         let writer = self.writer();
         let resolver = self.catalog.resolver(self.snapshot);
-        if matches!(class.relkind.as_str(), "r" | "p" | "m" | "f") {
+        if matches!(class.relkind.as_str(), "r" | "p" | "f") {
             if schema.columns.iter().any(|c| c.definition.visible
                 && c.lifetime.contains(schema.generation)
                 && c.definition.name == crate::ROWID_NAME.as_bytes())

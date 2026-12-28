@@ -13,33 +13,18 @@
 // limitations under the License.
 
 use super::format::{
-    integer_store_size, is_signed_store_type, record_header_size, prepare_record_header, PendingRecord, write_u16,
-    write_u32, ColumnHeader, Header, ALL_LOB_IN_ROW, COLUMN_BIT_PACKING, COLUMN_FIX_LENGTH,
-    COLUMN_HAS_EXTEND_VALUE, COLUMN_HEADER_SIZE, COLUMN_LAST_VAR_FIELD, ENCODING_ROW_STORE,
-    HAS_COLUMN_CHECKSUM, SELECTIVE_ENCODING_ROW_STORE,
+    byte_width, is_string_type, normalize_integer, string_diff_width, FixedColumn, EXTEND_NOP, EXTEND_NULL,
+    integer_store_size, is_signed_store_type, prepare_record_header, record_header_size, write_u16,
+    write_u32, ColumnHeader, Header, PendingRecord, ALL_LOB_IN_ROW, COLUMN_BIT_PACKING,
+    COLUMN_EQUAL, COLUMN_EQUAL_META_HEADER_SIZE, COLUMN_FIX_LENGTH, COLUMN_HAS_EXTEND_VALUE,
+    COLUMN_HEADER_SIZE, COLUMN_LAST_VAR_FIELD, COLUMN_SUBSTR, COLUMN_SUBSTR_META_HEADER_SIZE,
+    CONST, DICT, DICT_FIX_LENGTH, DICT_META_HEADER_SIZE, ENCODING_ROW_STORE,
+    EXCEPTION_META_HEADER_SIZE, HAS_COLUMN_CHECKSUM, HEX_META_HEADER_SIZE, HEX_PACKING,
+    INTEGER_BASE_DIFF, RAW, RLE, RLE_META_HEADER_SIZE, SELECTIVE_ENCODING_ROW_STORE, STRING_DIFF,
+    STRING_DIFF_META_HEADER_SIZE, STRING_PREFIX, STRING_PREFIX_META_HEADER_SIZE,
 };
 use super::{Error, Result};
 use checksum::crc32c;
-
-const RAW: u8 = 0;
-const DICT: u8 = 1;
-const RLE: u8 = 2;
-const CONST: u8 = 3;
-const INTEGER_BASE_DIFF: u8 = 4;
-const STRING_DIFF: u8 = 5;
-const HEX_PACKING: u8 = 6;
-const STRING_PREFIX: u8 = 7;
-const COLUMN_EQUAL: u8 = 8;
-const COLUMN_SUBSTR: u8 = 9;
-const DICT_META_HEADER_SIZE: usize = 9;
-const RLE_META_HEADER_SIZE: usize = 10;
-const DICT_FIX_LENGTH: u8 = 1;
-const HEX_META_HEADER_SIZE: usize = 13;
-const STRING_DIFF_META_HEADER_SIZE: usize = 13;
-const STRING_PREFIX_META_HEADER_SIZE: usize = 15;
-const COLUMN_EQUAL_META_HEADER_SIZE: usize = 3;
-const COLUMN_SUBSTR_META_HEADER_SIZE: usize = 8;
-const EXCEPTION_META_HEADER_SIZE: usize = 4;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OwnedDatum {
@@ -219,16 +204,12 @@ impl StringPrefixPlan {
     }
 
     fn encoded_size(&self, row_count: usize, extend_width: usize) -> Result<usize> {
-        let extend_size = if self.has_extend {
-            (row_count * extend_width).div_ceil(8)
-        } else {
-            0
-        };
+        let layout = FixedColumn::new(row_count, extend_width, self.has_extend)?;
         self.meta_size()
             .checked_add(self.value_count * 3)
             .and_then(|size| size.checked_add(self.packed_size))
             .and_then(|size| size.checked_add(row_count * 2))
-            .and_then(|size| size.checked_add(extend_size))
+            .and_then(|size| size.checked_add(layout.extend_bytes()))
             .ok_or(Error::SizeOverflow)
     }
 }
@@ -309,22 +290,16 @@ impl HexPlan {
     }
 
     fn encoded_size(&self, row_count: usize, extend_width: usize) -> Result<usize> {
-        let extend_size = if self.has_extend {
-            (row_count * extend_width).div_ceil(8)
-        } else {
-            0
-        };
+        let layout = FixedColumn::new(row_count, extend_width, self.has_extend)?;
         let data_size = match self.fixed_width {
-            Some(width) => row_count
-                .checked_mul(width)
-                .and_then(|size| size.checked_add(extend_size)),
+            Some(width) => layout.data_size(width, false)?,
             None => self
                 .packed_size
                 .checked_add(self.value_count)
                 .and_then(|size| size.checked_add(row_count * 2))
-                .and_then(|size| size.checked_add(extend_size)),
-        }
-        .ok_or(Error::SizeOverflow)?;
+                .and_then(|size| size.checked_add(layout.extend_bytes()))
+                .ok_or(Error::SizeOverflow)?,
+        };
         self.meta_size()
             .checked_add(data_size)
             .ok_or(Error::SizeOverflow)
@@ -348,11 +323,7 @@ struct StringDiffPlan {
 
 impl StringDiffPlan {
     fn packed_width(&self) -> usize {
-        if self.alphabet.is_empty() {
-            self.diff_size
-        } else {
-            self.diff_size.div_ceil(2)
-        }
+        string_diff_width(self.diff_size, &self.alphabet)
     }
 
     fn meta_size(&self) -> Result<usize> {
@@ -364,22 +335,18 @@ impl StringDiffPlan {
     }
 
     fn encoded_size(&self, row_count: usize, extend_width: usize) -> Result<usize> {
-        let extend_size = if self.has_extend {
-            (row_count * extend_width).div_ceil(8)
-        } else {
-            0
-        };
+        let layout = FixedColumn::new(row_count, extend_width, self.has_extend)?;
         let data_size = if self.variable {
             row_count.checked_mul(2).and_then(|size| {
                 self.value_count
                     .checked_mul(self.packed_width())
                     .and_then(|values| size.checked_add(values))
             })
+            .and_then(|size| size.checked_add(layout.extend_bytes()))
+            .ok_or(Error::SizeOverflow)?
         } else {
-            row_count.checked_mul(self.packed_width())
-        }
-        .and_then(|size| size.checked_add(extend_size))
-        .ok_or(Error::SizeOverflow)?;
+            layout.data_size(self.packed_width(), false)?
+        };
         self.meta_size()?
             .checked_add(data_size)
             .ok_or(Error::SizeOverflow)
@@ -429,19 +396,7 @@ impl DictPlan {
     }
 
     fn data_size(&self) -> Result<usize> {
-        if self.bit_packed {
-            self.refs
-                .len()
-                .checked_mul(self.ref_width)
-                .and_then(|bits| bits.checked_add(7))
-                .map(|bits| bits / 8)
-                .ok_or(Error::SizeOverflow)
-        } else {
-            self.refs
-                .len()
-                .checked_mul(self.ref_width)
-                .ok_or(Error::SizeOverflow)
-        }
+        FixedColumn::new(self.refs.len(), 0, false)?.data_size(self.ref_width, self.bit_packed)
     }
 
     fn encoded_size(&self) -> Result<usize> {
@@ -510,34 +465,6 @@ impl BlockWriter {
     pub fn set_finish_options(&mut self, all_lob_in_row: bool, max_merged_trans_version: i64) {
         self.config.all_lob_in_row = all_lob_in_row;
         self.config.max_merged_trans_version = max_merged_trans_version;
-    }
-
-    pub(crate) fn configure_storage_limit(
-        &mut self,
-        micro_block_size: usize,
-        macro_block_size: usize,
-        minimum_data_limit: usize,
-        expand_percent: usize,
-        encoding_granularity: u64,
-    ) -> Result<()> {
-        let header_size = self.total_header_size()?;
-        let double_micro_size = micro_block_size.checked_mul(2).ok_or(Error::SizeOverflow)?;
-        let data_limit = match double_micro_size.checked_sub(header_size) {
-            Some(size) if size > 0 => size,
-            _ => double_micro_size,
-        };
-        let estimated_limit = data_limit
-            .max(minimum_data_limit)
-            .checked_mul(expand_percent)
-            .ok_or(Error::SizeOverflow)?
-            / 100;
-        self.config.block_size_limit = header_size
-            .checked_add(estimated_limit.min(macro_block_size))
-            .ok_or(Error::SizeOverflow)?;
-        // Storage permits one row beyond the configured granularity, up to the
-        // encoded micro-block writer's historical maximum.
-        self.config.encoding_granularity = encoding_granularity.min(u64::from(u16::MAX) - 1);
-        Ok(())
     }
 
     pub fn append_row(&mut self, row: &[OwnedDatum]) -> Result<AppendOutcome> {
@@ -709,13 +636,8 @@ impl BlockWriter {
                     has_extend,
                     bit_width,
                 };
-                let mut best_size = fixed_data_size(
-                    self.rows.len(),
-                    extend_width,
-                    has_extend,
-                    bit_width.unwrap_or(fixed_length),
-                    bit_width.is_some(),
-                )?;
+                let mut best_size = FixedColumn::new(self.rows.len(), extend_width, has_extend)?
+                    .data_size(bit_width.unwrap_or(fixed_length), bit_width.is_some())?;
                 let mut best = raw;
                 if let Some(diff) = self.integer_diff_plan(column_id, spec, extend_width)? {
                     let (width, bit_packed) = match &diff {
@@ -1058,7 +980,7 @@ impl BlockWriter {
     fn hex_plan(&self, column_id: usize, spec: &ColumnSpec) -> Result<Option<HexPlan>> {
         if self.config.row_store_type != RowStoreType::Encoding
             || spec.fixed_length.is_some()
-            || !is_hex_string_type(spec.obj_type)
+            || !is_string_type(spec.obj_type)
         {
             return Ok(None);
         }
@@ -1129,7 +1051,7 @@ impl BlockWriter {
         spec: &ColumnSpec,
     ) -> Result<Option<StringDiffPlan>> {
         if self.config.row_store_type != RowStoreType::Encoding
-            || !is_hex_string_type(spec.obj_type)
+            || !is_string_type(spec.obj_type)
         {
             return Ok(None);
         }
@@ -1231,11 +1153,7 @@ impl BlockWriter {
             alphabet.clear();
             indexes = [0; 256];
         }
-        let packed_width = if alphabet.is_empty() {
-            diff_size
-        } else {
-            diff_size.div_ceil(2)
-        };
+        let packed_width = string_diff_width(diff_size, &alphabet);
         let variable = packed_width
             .checked_mul(special_count)
             .ok_or(Error::SizeOverflow)?
@@ -1261,7 +1179,7 @@ impl BlockWriter {
         spec: &ColumnSpec,
     ) -> Result<Option<StringPrefixPlan>> {
         if self.config.row_store_type != RowStoreType::Encoding
-            || !is_hex_string_type(spec.obj_type)
+            || !is_string_type(spec.obj_type)
         {
             return Ok(None);
         }
@@ -1498,7 +1416,7 @@ impl BlockWriter {
     ) -> Result<Option<ColumnSubstrPlan>> {
         let spec = self.config.columns[column_id];
         if self.config.row_store_type != RowStoreType::Encoding
-            || !is_hex_string_type(spec.obj_type)
+            || !is_string_type(spec.obj_type)
             || self.config.columns[ref_col_idx].obj_type != spec.obj_type
         {
             return Ok(None);
@@ -1675,46 +1593,27 @@ impl BlockWriter {
                         header.attr |= COLUMN_HAS_EXTEND_VALUE;
                     }
                     header.offset = meta.len();
-                    let extend_bits = if *has_extend {
-                        self.rows.len() * extend_width
-                    } else {
-                        0
-                    };
+                    let layout = FixedColumn::new(self.rows.len(), extend_width, *has_extend)?;
                     if let Some(width) = bit_width {
                         header.attr |= COLUMN_BIT_PACKING;
                         header.length = *width;
-                        let bit_len = extend_bits + self.rows.len() * *width;
-                        meta.resize(meta.len() + bit_len.div_ceil(8), 0);
+                        meta.resize(meta.len() + layout.data_size(*width, true)?, 0);
                         let data = &mut meta[header.offset..];
                         for (row_id, row) in self.rows.iter().enumerate() {
-                            if *has_extend {
-                                write_bits(
-                                    data,
-                                    row_id * extend_width,
-                                    extend_width,
-                                    extend_value(&row[column_id]),
-                                )?;
-                            }
+                            layout.write_marker(data, row_id, &row[column_id])?;
                             if let Some(value) = integer_value(&row[column_id], &spec)? {
-                                write_bits(data, extend_bits + row_id * *width, *width, value)?;
+                                write_bits(data, layout.extend_bits + row_id * *width, *width, value)?;
                             }
                         }
                     } else {
                         let fixed_length = spec.fixed_length.ok_or(Error::InvalidData)?;
                         header.length = fixed_length;
-                        let extend_bytes = extend_bits.div_ceil(8);
-                        let data_len = extend_bytes + self.rows.len() * fixed_length;
+                        let extend_bytes = layout.extend_bytes();
+                        let data_len = layout.data_size(fixed_length, false)?;
                         meta.resize(meta.len() + data_len, 0);
                         let data = &mut meta[header.offset..];
                         for (row_id, row) in self.rows.iter().enumerate() {
-                            if *has_extend {
-                                write_bits(
-                                    data,
-                                    row_id * extend_width,
-                                    extend_width,
-                                    extend_value(&row[column_id]),
-                                )?;
-                            }
+                            layout.write_marker(data, row_id, &row[column_id])?;
                             if !matches!(row[column_id], OwnedDatum::Null | OwnedDatum::Nop) {
                                 let start = extend_bytes + row_id * fixed_length;
                                 let mut target = Vec::new();
@@ -1743,30 +1642,13 @@ impl BlockWriter {
                     header.length = 2 + store_size;
                     meta.extend_from_slice(&[0, *width as u8]);
                     meta.extend_from_slice(&base.to_le_bytes()[..store_size]);
-                    let extend_bits = if *has_extend {
-                        self.rows.len() * extend_width
-                    } else {
-                        0
-                    };
-                    let data_size = fixed_data_size(
-                        self.rows.len(),
-                        extend_width,
-                        *has_extend,
-                        *width,
-                        *bit_packed,
-                    )?;
+                    let layout = FixedColumn::new(self.rows.len(), extend_width, *has_extend)?;
+                    let data_size = layout.data_size(*width, *bit_packed)?;
                     let data_offset = meta.len();
                     meta.resize(data_offset + data_size, 0);
                     let data = &mut meta[data_offset..];
                     for (row_id, row) in self.rows.iter().enumerate() {
-                        if *has_extend {
-                            write_bits(
-                                data,
-                                row_id * extend_width,
-                                extend_width,
-                                extend_value(&row[column_id]),
-                            )?;
-                        }
+                        layout.write_marker(data, row_id, &row[column_id])?;
                         if let Some(value) = integer_value(&row[column_id], &spec)? {
                             let value = normalize_integer(
                                 value,
@@ -1775,9 +1657,9 @@ impl BlockWriter {
                             );
                             let delta = value.wrapping_sub(*base);
                             if *bit_packed {
-                                write_bits(data, extend_bits + row_id * *width, *width, delta)?;
+                                write_bits(data, layout.extend_bits + row_id * *width, *width, delta)?;
                             } else {
-                                let start = extend_bits.div_ceil(8) + row_id * *width;
+                                let start = layout.extend_bytes() + row_id * *width;
                                 write_uint64(data, start, *width, delta)?;
                             }
                         }
@@ -1866,27 +1748,16 @@ impl BlockWriter {
                         Some(width) => {
                             header.attr |= COLUMN_FIX_LENGTH;
                             let data_start = meta.len();
-                            let extend_bits = if hex.has_extend {
-                                self.rows.len() * extend_width
-                            } else {
-                                0
-                            };
-                            let data_size = extend_bits.div_ceil(8) + self.rows.len() * width;
+                            let layout = FixedColumn::new(self.rows.len(), extend_width, hex.has_extend)?;
+                            let data_size = layout.data_size(width, false)?;
                             meta.resize(data_start + data_size, 0);
                             for (row_id, row) in self.rows.iter().enumerate() {
-                                if hex.has_extend {
-                                    write_bits(
-                                        &mut meta[data_start..],
-                                        row_id * extend_width,
-                                        extend_width,
-                                        extend_value(&row[column_id]),
-                                    )?;
-                                }
+                                layout.write_marker(&mut meta[data_start..], row_id, &row[column_id])?;
                                 pack_hex_datum(
                                     &row[column_id],
                                     hex,
                                     &mut meta,
-                                    data_start + extend_bits.div_ceil(8) + row_id * width,
+                                    data_start + layout.extend_bytes() + row_id * width,
                                     false,
                                 )?;
                             }
@@ -1951,29 +1822,17 @@ impl BlockWriter {
                         }
                     } else {
                         let data_start = meta.len();
-                        let extend_bits = if diff.has_extend {
-                            self.rows.len() * extend_width
-                        } else {
-                            0
-                        };
-                        let data_size =
-                            extend_bits.div_ceil(8) + self.rows.len() * diff.packed_width();
+                        let layout = FixedColumn::new(self.rows.len(), extend_width, diff.has_extend)?;
+                        let data_size = layout.data_size(diff.packed_width(), false)?;
                         meta.resize(data_start + data_size, 0);
                         for (row_id, row) in self.rows.iter().enumerate() {
-                            if diff.has_extend {
-                                write_bits(
-                                    &mut meta[data_start..],
-                                    row_id * extend_width,
-                                    extend_width,
-                                    extend_value(&row[column_id]),
-                                )?;
-                            }
+                            layout.write_marker(&mut meta[data_start..], row_id, &row[column_id])?;
                             pack_string_diff_datum(
                                 &row[column_id],
                                 &spec,
                                 diff,
                                 &mut meta,
-                                data_start + extend_bits.div_ceil(8) + row_id * diff.packed_width(),
+                                data_start + layout.extend_bytes() + row_id * diff.packed_width(),
                             )?;
                         }
                     }
@@ -2323,35 +2182,6 @@ impl BlockWriter {
     }
 }
 
-fn fixed_data_size(
-    row_count: usize,
-    extend_width: usize,
-    has_extend: bool,
-    width: usize,
-    bit_packed: bool,
-) -> Result<usize> {
-    let extend_bits = if has_extend {
-        row_count
-            .checked_mul(extend_width)
-            .ok_or(Error::SizeOverflow)?
-    } else {
-        0
-    };
-    let value_size = row_count.checked_mul(width).ok_or(Error::SizeOverflow)?;
-    if bit_packed {
-        extend_bits
-            .checked_add(value_size)
-            .and_then(|bits| bits.checked_add(7))
-            .map(|bits| bits / 8)
-            .ok_or(Error::SizeOverflow)
-    } else {
-        extend_bits
-            .div_ceil(8)
-            .checked_add(value_size)
-            .ok_or(Error::SizeOverflow)
-    }
-}
-
 fn integer_diff_size(
     row_count: usize,
     store_size: usize,
@@ -2360,37 +2190,11 @@ fn integer_diff_size(
     width: usize,
     bit_packed: bool,
 ) -> Result<usize> {
-    let data_size = fixed_data_size(row_count, extend_width, has_extend, width, bit_packed)?;
+    let data_size = FixedColumn::new(row_count, extend_width, has_extend)?.data_size(width, bit_packed)?;
     2usize
         .checked_add(store_size)
         .and_then(|size| size.checked_add(data_size))
         .ok_or(Error::SizeOverflow)
-}
-
-fn byte_width(value: u64) -> usize {
-    if value <= u8::MAX as u64 {
-        1
-    } else if value <= u16::MAX as u64 {
-        2
-    } else if value <= u32::MAX as u64 {
-        4
-    } else {
-        8
-    }
-}
-
-fn normalize_integer(value: u64, store_size: usize, signed: bool) -> u64 {
-    if store_size == 8 {
-        return value;
-    }
-    let bits = store_size * 8;
-    let mask = (1u64 << bits) - 1;
-    let value = value & mask;
-    if signed && value & (1u64 << (bits - 1)) != 0 {
-        value | !mask
-    } else {
-        value
-    }
 }
 
 fn common_prefix_length(left: &[u8], right: &[u8]) -> usize {
@@ -2444,10 +2248,19 @@ fn canonical_datum_bytes(datum: &OwnedDatum, spec: &ColumnSpec) -> Result<Vec<u8
     Ok(bytes)
 }
 
+impl FixedColumn {
+    fn write_marker(self, data: &mut [u8], row: usize, datum: &OwnedDatum) -> Result<()> {
+        if self.extend_width == 0 {
+            return Ok(());
+        }
+        write_bits(data, row * self.extend_width, self.extend_width, extend_value(datum))
+    }
+}
+
 fn extend_value(datum: &OwnedDatum) -> u64 {
     match datum {
-        OwnedDatum::Null => 1,
-        OwnedDatum::Nop => 2,
+        OwnedDatum::Null => EXTEND_NULL,
+        OwnedDatum::Nop => EXTEND_NOP,
         _ => 0,
     }
 }
@@ -2643,10 +2456,6 @@ fn pack_string_diff_datum(
         string_position += count;
     }
     Ok(())
-}
-
-fn is_hex_string_type(obj_type: u8) -> bool {
-    matches!(obj_type, 22..=24 | 27..=30 | 36..=38 | 40)
 }
 
 fn append_datum_bytes(datum: &OwnedDatum, spec: &ColumnSpec, output: &mut Vec<u8>) -> Result<()> {
