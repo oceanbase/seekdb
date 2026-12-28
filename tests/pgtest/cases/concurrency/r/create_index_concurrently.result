@@ -27,7 +27,7 @@ id	k
 2	21
 id	k
 1	13
-3	13
+3	30
 4	40
 QUERY PLAN
 Sort
@@ -35,6 +35,7 @@ Sort
   ->  Index Scan using crossing_late on crossing
         Index Cond: (k >= 30)
 id	k
+3	30
 4	40
 id	k
 3	31

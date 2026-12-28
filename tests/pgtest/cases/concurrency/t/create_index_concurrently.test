@@ -50,8 +50,9 @@ ROLLBACK;
 --switch default
 SELECT id FROM posting WHERE v='Alpha updated';
 SELECT id FROM posting WHERE v='Alpha';
--- A writer starting after the first wait remains open past the scan.
--- The second wait lets us commit a duplicate after the initial snapshot.
+-- The observer claims a historical key before the baseline is loaded.
+-- Its later commit invalidates the build. Meanwhile a different key
+-- already in the baseline is enforced even though this DDL will fail.
 BEGIN;
 UPDATE posting SET v='Alpha' WHERE id=1;
 --switch waiter
@@ -60,12 +61,13 @@ CREATE UNIQUE INDEX CONCURRENTLY posting_unique ON posting(v);
 --source include/wait_for_ddl_lock.inc
 --switch observer
 BEGIN;
-INSERT INTO posting VALUES (4,'temporary');
+INSERT INTO posting VALUES (4,'Alpha');
 --switch default
 COMMIT;
 --source include/wait_for_index_writer.inc
+--error 23505
+INSERT INTO posting VALUES (5,'Alpha updated') ON CONFLICT (id) DO NOTHING;
 --switch observer
-UPDATE posting SET v='Alpha' WHERE id=4;
 COMMIT;
 --switch waiter
 --error 23505
@@ -97,8 +99,9 @@ CREATE INDEX CONCURRENTLY crossing_both ON crossing(k,id);
 UPDATE crossing SET k=12 WHERE id=1;
 COMMIT;
 SELECT id,k FROM crossing WHERE k BETWEEN 10 AND 21 ORDER BY k;
--- During the unique validation wait, a third writer must remain free
--- to commit an unrelated row. The duplicate must fail only the DDL.
+-- The observer saw an incomplete index. A later writer sees all keys,
+-- including the observer's committed result after the wait. Publication
+-- must finish while that later writer still holds its table lock.
 BEGIN;
 UPDATE crossing SET k=13 WHERE id=1;
 --switch waiter
@@ -112,15 +115,26 @@ INSERT INTO crossing VALUES (3,30);
 COMMIT;
 --source include/wait_for_index_writer.inc
 SET lock_timeout='1500ms';
+BEGIN;
 INSERT INTO crossing VALUES (4,40);
+SAVEPOINT check_key;
+--error 23505
+INSERT INTO crossing VALUES (6,21);
+ROLLBACK TO check_key;
 --switch observer
+SAVEPOINT check_key;
+--error 23505
 UPDATE crossing SET k=13 WHERE id=3;
+ROLLBACK TO check_key;
 COMMIT;
 --switch waiter
---error 23505
 --reap
 --switch default
-SELECT id,k FROM crossing WHERE k IN (13,40) ORDER BY id;
+COMMIT;
+--error 23505
+INSERT INTO crossing VALUES (6,40);
+SELECT id,k FROM crossing WHERE k IN (13,30,40) ORDER BY id;
+DROP INDEX crossing_unique;
 -- A writer admitted after registration can commit after a non-unique
 -- index becomes visible. Its private entries must follow the base row.
 DROP INDEX crossing_k, crossing_both;
@@ -158,8 +172,8 @@ UPDATE crossing SET k=51 WHERE id=5;
 --error 40001
 UPDATE crossing SET k=52 WHERE id=5;
 ROLLBACK;
--- Both keys can change hands. A discarded conflicting candidate must
--- have no effect on either the index contents or the DDL result.
+-- A transaction exchanging two historical keys must retain both new
+-- owners. The transaction also sees its own uncommitted unique keys.
 BEGIN;
 UPDATE crossing SET k=15 WHERE id=1;
 --switch waiter
@@ -172,6 +186,7 @@ BEGIN;
 UPDATE crossing SET k=40 WHERE id=3;
 UPDATE crossing SET k=31 WHERE id=4;
 SAVEPOINT undo;
+--error 23505
 INSERT INTO crossing VALUES (6,31);
 ROLLBACK TO undo;
 --switch default
