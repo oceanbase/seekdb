@@ -79,29 +79,14 @@ pub(super) fn compare_rows(
     right: &[ScalarValue],
     keys: &[BoundSortKey<'_>],
 ) -> Result<Ordering, Error> {
-    for &BoundSortKey { key, declaration } in keys {
+    for bound in keys {
+        let BoundSortKey { key, declaration, .. } = *bound;
         let slot = key.slot.0;
         let a = left.get(slot).ok_or(Error::InvalidRow)?;
         let b = right.get(slot).ok_or(Error::InvalidRow)?;
-        // The bound layout gives both slots the same type. During heap and
-        // merge comparisons, avoid rebuilding two views for each simple key.
-        // Keep NULL placement and specialized operator families below.
-        if key.comparison == sql_types::query::SortComparison::Default && !a.is_null() && !b.is_null() {
-            let order = match declaration.builtin() {
-                Some(Oid::INT2 | Oid::INT4 | Oid::INT8) => Some(a.as_i64()?.cmp(&b.as_i64()?)),
-                Some(Oid::TEXT | Oid::VARCHAR) => {
-                    let rule = declaration.text_collation().ok_or(Error::InvalidProgram)?;
-                    Some(rule.compare(
-                        a.as_bytes()?.ok_or(Error::InvalidRow)?,
-                        b.as_bytes()?.ok_or(Error::InvalidRow)?,
-                    ))
-                }
-                _ => None,
-            };
-            if let Some(order) = order {
-                if order.is_eq() { continue; }
-                return Ok(if key.descending { order.reverse() } else { order });
-            }
+        if let Some(order) = bound.simple_order(a, b)? {
+            if order.is_eq() { continue; }
+            return Ok(if key.descending { order.reverse() } else { order });
         }
         if declaration.oid() == Oid::RECORD_ARRAY {
             if let (Some(x), Some(y)) = (a.record_array_types(), b.record_array_types()) {
@@ -148,7 +133,7 @@ pub(super) fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]
     if let (Some(a), Some(b)) = (left.key_columns(), right.key_columns()) {
         return compare_rows(a, b, keys);
     }
-    for &BoundSortKey { key, declaration } in keys {
+    for &BoundSortKey { key, declaration, .. } in keys {
         let slot = key.slot.0;
         let order = match (left.signed_key(slot), right.signed_key(slot)) {
             (Some(a), Some(b)) if key.descending => b.cmp(&a),

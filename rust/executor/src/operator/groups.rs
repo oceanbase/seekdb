@@ -57,9 +57,14 @@ pub(super) fn same_group(
     row: &[ScalarValue],
     keys: &[BoundSortKey<'_>],
 ) -> Result<bool, Error> {
-    for (value, &BoundSortKey { key, declaration }) in previous.iter().zip(keys) {
-        let slot = key.slot.0;
-        let next = row.get(slot).ok_or(Error::MissingInput)?.view(declaration)?;
+    for (value, bound) in previous.iter().zip(keys) {
+        let next = row.get(bound.key.slot.0).ok_or(Error::MissingInput)?;
+        if let Some(order) = bound.simple_order(value, next)? {
+            if !order.is_eq() { return Ok(false); }
+            continue;
+        }
+        let declaration = bound.declaration;
+        let next = next.view(declaration)?;
         if physical_expr::compare_for_ordering(value.view(declaration)?, next, NullOrder::First)? != Ordering::Equal {
             return Ok(false);
         }

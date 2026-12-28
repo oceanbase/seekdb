@@ -192,6 +192,31 @@ pub struct SortKey {
 pub struct BoundSortKey<'a> {
     pub key: SortKey,
     pub declaration: &'a SqlType,
+    comparison: BoundComparison,
+}
+
+enum BoundComparison {
+    Signed,
+    Text(charset::TextCollation),
+    General,
+}
+
+impl BoundSortKey<'_> {
+    /// Resolve simple comparisons once per key. NULL placement, direction
+    /// and specialized operator families remain with the caller.
+    #[inline]
+    pub fn simple_order(
+        &self,
+        left: &ScalarValue,
+        right: &ScalarValue,
+    ) -> Result<Option<std::cmp::Ordering>, values::Error> {
+        Ok(match self.comparison {
+            BoundComparison::Signed => left.as_i64()?.zip(right.as_i64()?).map(|(a, b)| a.cmp(&b)),
+            BoundComparison::Text(rule) => left.as_bytes()?.zip(right.as_bytes()?)
+                .map(|(a, b)| rule.compare(a, b)),
+            BoundComparison::General => None,
+        })
+    }
 }
 
 impl SortKey {
@@ -202,7 +227,15 @@ impl SortKey {
         keys.iter()
             .map(|&key| {
                 let column = layout.column(key.slot.0).ok_or(physical_expr::Error::MissingInput)?;
-                Ok(BoundSortKey { key, declaration: &column.sql_type })
+                use sql_types::{query::SortComparison, Oid};
+                let declaration = &column.sql_type;
+                let comparison = match (key.comparison, declaration.builtin()) {
+                    (SortComparison::Default, Some(Oid::INT2 | Oid::INT4 | Oid::INT8)) => BoundComparison::Signed,
+                    (SortComparison::Default, Some(Oid::TEXT | Oid::VARCHAR)) => declaration.text_collation()
+                        .map_or(BoundComparison::General, BoundComparison::Text),
+                    _ => BoundComparison::General,
+                };
+                Ok(BoundSortKey { key, declaration, comparison })
             })
             .collect()
     }
