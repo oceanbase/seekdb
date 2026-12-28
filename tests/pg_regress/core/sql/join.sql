@@ -408,10 +408,13 @@ select aa, bb, unique1, unique1
 --
 -- regression test: check handling of empty-FROM subquery underneath outer join
 --
+select plan like '%Sort Key: i1.q1, i1.q2%Left Join%i1.q2 = i2.q2%int8_tbl i2%q1 = 123%' as left_join_keys
+from (select core_plan($plan$
 explain (costs off)
 select * from int8_tbl i1 left join (int8_tbl i2 join
   (select 123 as x) ss on i2.q1 = x) on i1.q2 = i2.q2
-order by 1, 2;
+order by 1, 2
+$plan$) as plan) p;
 
 select * from int8_tbl i1 left join (int8_tbl i2 join
   (select 123 as x) ss on i2.q1 = x) on i1.q2 = i2.q2
@@ -435,12 +438,16 @@ where t4.thousand = t5.unique1 and ss.x1 = t4.tenthous and ss.x2 = t5.stringu1;
 -- regression test: check a case where we formerly missed including an EC
 -- enforcement clause because it was expected to be handled at scan level
 --
+select plan ~ 'Join Filter: [^\n]*sum\(i4[ab]\.f1\)[^\n]* = [^\n]*sum\(i4[ab]\.f1\)'
+   and plan like '%Index Cond: ((thousand = %sum(i4b.f1)%AND (tenthous = %sum(i4a.f1) + 1%sum(i4b.f1)% + 999%' as sum_constraints
+from (select core_plan($plan$
 explain (costs off)
 select a.f1, b.f1, t.thousand, t.tenthous from
   tenk1 t,
   (select sum(f1)+1 as f1 from int4_tbl i4a) a,
   (select sum(f1) as f1 from int4_tbl i4b) b
-where b.f1 = t.thousand and a.f1 = b.f1 and (a.f1+b.f1+999) = t.tenthous;
+where b.f1 = t.thousand and a.f1 = b.f1 and (a.f1+b.f1+999) = t.tenthous
+$plan$) as plan) p;
 
 select a.f1, b.f1, t.thousand, t.tenthous from
   tenk1 t,
@@ -453,13 +460,17 @@ where b.f1 = t.thousand and a.f1 = b.f1 and (a.f1+b.f1+999) = t.tenthous;
 --
 
 -- First ensure we get a hash join with multiple hash keys.
+select plan like '%Hash Cond: ((t1.two = t2.two) AND (t1.unique1 = (SubPlan%'
+   and plan like '%MinMaxAggregate%Index Cond: %unique1 = t2.unique1%' as two_hash_keys
+from (select core_plan($plan$
 explain (costs off)
 select t1.unique1,t2.unique1 from tenk1 t1
 inner join tenk1 t2 on t1.two = t2.two
   and t1.unique1 = (select min(unique1) from tenk1
                     where t2.unique1=unique1)
 where t1.unique1 < 10 and t2.unique1 < 10
-order by t1.unique1;
+order by t1.unique1
+$plan$) as plan) p;
 
 -- Ensure we get the expected result
 select t1.unique1,t2.unique1 from tenk1 t1
@@ -497,11 +508,26 @@ select * from onek t1
   left join onek t3 on t2.unique1 != t3.unique1
   left join onek t4 on t3.unique1 = t4.unique1;
 
+select plan like '%Nested Loop%Left Join%int4_tbl t1%Left Join%t3.f1 = t4.f1%Left Join%t2.f1 = t3.f1%int4_tbl t5%' as branch_order
+from (select core_plan($plan$
 explain (costs off)
 select * from int4_tbl t1
   left join (select now() from int4_tbl t2
              left join int4_tbl t3 on t2.f1 = t3.f1
              left join int4_tbl t4 on t3.f1 = t4.f1) s on true
+  inner join int4_tbl t5 on true
+$plan$) as plan) p;
+select count(*), count(s.now), bool_and(s.now = now()) as same_time
+from int4_tbl t1
+  left join (select now() from int4_tbl t2
+             left join int4_tbl t3 on t2.f1 = t3.f1
+             left join int4_tbl t4 on t3.f1 = t4.f1) s on true
+  inner join int4_tbl t5 on true;
+select count(s.now) as no_match
+from int4_tbl t1
+  left join (select now() from int4_tbl t2
+             left join int4_tbl t3 on t2.f1 = t3.f1
+             left join int4_tbl t4 on t3.f1 = t4.f1) s on false
   inner join int4_tbl t5 on true;
 
 explain (costs off)
@@ -516,11 +542,20 @@ select * from int4_tbl t1
   left join int4_tbl t3 on t2.f1 = t3.f1
   left join int4_tbl t4 on t3.f1 != t4.f1;
 
+select plan like '%Join Filter: ((t2.f1 > 2) AND (t3.f1 > 3))%Join Filter: (t2.f1 > 0)%'
+   and plan like '%Filter: (t1.f1 = COALESCE(t2.f1, 1))%'
+   and plan like '%int4_tbl t2%f1 > 1%' as join_scopes
+from (select core_plan($plan$
 explain (costs off)
 select * from int4_tbl t1
   left join (int4_tbl t2 left join int4_tbl t3 on t2.f1 > 0) on t2.f1 > 1
   left join int4_tbl t4 on t2.f1 > 2 and t3.f1 > 3
-where t1.f1 = coalesce(t2.f1, 1);
+where t1.f1 = coalesce(t2.f1, 1)
+$plan$) as plan) p;
+select * from int4_tbl t1
+  left join (int4_tbl t2 left join int4_tbl t3 on t2.f1 > 0) on t2.f1 > 1
+  left join int4_tbl t4 on t2.f1 > 2 and t3.f1 > 3
+where t1.f1 = coalesce(t2.f1, 1) order by 1,2,3,4;
 
 explain (costs off)
 select * from int4_tbl t1
@@ -550,8 +585,16 @@ select * from int8_tbl t1 left join
     left join int8_tbl t5 on t2.q1 = t5.q1
 on t2.q2 = 123;
 
+select plan like '%Left Join%Join Filter: (t2.q1 = 1)%int8_tbl t3%q1 = t2.q1%' as lateral_scope
+from (select core_plan($plan$
 explain (costs off)
 select * from int8_tbl t1
+    left join int8_tbl t2 on true
+    left join lateral
+      (select * from int8_tbl t3 where t3.q1 = t2.q1 offset 0) s
+      on t2.q1 = 1
+$plan$) as plan) p;
+select count(*), count(s.q1) from int8_tbl t1
     left join int8_tbl t2 on true
     left join lateral
       (select * from int8_tbl t3 where t3.q1 = t2.q1 offset 0) s
@@ -571,12 +614,15 @@ select * from int8_tbl t1
       (select t2.q1 from int8_tbl t3) s
       on t2.q1 = 1;
 
+select plan like '%Left Join%Join Filter: (t2.unique1 = 1)%Memoize%Cache Key: t2.two%onek t3%two = t2.two%' as lateral_cache
+from (select core_plan($plan$
 explain (costs off)
 select * from onek t1
     left join onek t2 on true
     left join lateral
       (select * from onek t3 where t3.two = t2.two offset 0) s
-      on t2.unique1 = 1;
+      on t2.unique1 = 1
+$plan$) as plan) p;
 
 --
 -- check a case where we formerly got confused by conflicting sort orders
@@ -596,12 +642,16 @@ select * from
 --
 -- a different check for handling of redundant sort keys in merge joins
 --
+select plan like '%Merge Left Join%Merge Cond: (x.thousand = y.unique2)%'
+   and plan like '%Join Filter: ((x.twothousand = y.hundred) AND (x.fivethous = y.unique2))%' as merge_and_recheck
+from (select core_plan($plan$
 explain (costs off)
 select count(*) from
   (select * from tenk1 x order by x.thousand, x.twothousand, x.fivethous) x
   left join
   (select * from tenk1 y order by y.unique2) y
-  on x.thousand = y.unique2 and x.twothousand = y.hundred and x.fivethous = y.unique2;
+  on x.thousand = y.unique2 and x.twothousand = y.hundred and x.fivethous = y.unique2
+$plan$) as plan) p;
 
 select count(*) from
   (select * from tenk1 x order by x.thousand, x.twothousand, x.fivethous) x
@@ -618,11 +668,22 @@ set enable_hashagg = 0;
 -- clause for the join pathkeys when that prefix covers all join quals.  We
 -- expect this to lead to an incremental sort for the group by / order by.
 --
+select plan like '%Incremental Sort%Sort Key: x.thousand DESC, x.twothousand%Presorted Key: x.thousand%'
+   and plan like '%Merge Cond: (y.thousand = x.thousand)%'
+   and regexp_count(plan, 'Sort Key: x.thousand DESC, x.twothousand') = 1 as descending_prefix
+from (select core_plan($plan$
 explain (costs off)
 select x.thousand, x.twothousand, count(*)
 from tenk1 x inner join tenk1 y on x.thousand = y.thousand
 group by x.thousand, x.twothousand
-order by x.thousand desc, x.twothousand;
+order by x.thousand desc, x.twothousand
+$plan$) as plan) p;
+select count(*), sum(n), min(n), max(n) from (
+  select x.thousand, x.twothousand, count(*) as n
+  from tenk1 x inner join tenk1 y on x.thousand = y.thousand
+  group by x.thousand, x.twothousand
+  order by x.thousand desc, x.twothousand
+) grouped;
 
 reset enable_hashagg;
 reset enable_nestloop;
@@ -754,11 +815,14 @@ insert into tbl_rs select i, i from generate_series(1,10)i;
 analyze tbl_rs;
 
 -- ensure we get a hash right semi join
+select plan like '%Right Semi Join%Hash Cond: ((t1.a + t3.a) = t2.a)%a < 5%' as right_semi
+from (select core_plan($plan$
 explain (costs off)
 select * from tbl_rs t1 join
   lateral (select * from tbl_rs t2 where t2.a in
             (select t1.a+t3.a from tbl_rs t3) and t2.a < 5)
-  on true;
+  on true
+$plan$) as plan) p;
 
 -- and check we get the expected results
 select * from tbl_rs t1 join
@@ -869,17 +933,46 @@ select a.* from tenk1 a
 where unique1 in (select unique2 from tenk1 b);
 
 -- sadly, this is not an antijoin
+select plan not like '%Anti Join%'
+   and plan ~ 'NOT \(ANY|ALL \('
+   and plan like '%unique1%tenk1_unique2 on tenk1 b%' as nullable_membership
+from (select core_plan($plan$
 explain (costs off)
 select a.* from tenk1 a
-where unique1 not in (select unique2 from tenk1 b);
+where unique1 not in (select unique2 from tenk1 b)
+$plan$) as plan) p;
+select k, k not in (select x from (values (1), (null)) r(x)) as with_null,
+       k not in (select x from (values (1)) r(x) where false) as empty_set
+from (values (1),(2),(null)) l(k) order by k;
 
+select plan ~ 'Semi Join|Filter: EXISTS'
+   and plan like '%a.unique1 = b.unique2%'
+   and plan like '%Hash%tenk1_unique2 on tenk1 b%' as semi_probe
+from (select core_plan($plan$
 explain (costs off)
 select a.* from tenk1 a
+where exists (select 1 from tenk1 b where a.unique1 = b.unique2)
+$plan$) as plan) p;
+select count(*) from tenk1 a
 where exists (select 1 from tenk1 b where a.unique1 = b.unique2);
 
+select plan ~ 'Anti Join|NOT EXISTS'
+   and plan like '%a.unique1 = b.unique2%'
+   and plan like '%Hash%tenk1_unique2 on tenk1 b%' as anti_probe
+from (select core_plan($plan$
 explain (costs off)
 select a.* from tenk1 a
+where not exists (select 1 from tenk1 b where a.unique1 = b.unique2)
+$plan$) as plan) p;
+select count(*) from tenk1 a
 where not exists (select 1 from tenk1 b where a.unique1 = b.unique2);
+-- Duplicates on the right never multiply the outer rows.
+with l(id,k) as (values (1,1), (2,1), (3,2), (4,null)),
+     r(k) as (values (1), (1), (null))
+select id, true as matched from l where exists (select 1 from r where l.k = r.k)
+union all
+select id, false from l where not exists (select 1 from r where l.k = r.k)
+order by 1;
 
 explain (costs off)
 select a.* from tenk1 a left join tenk1 b on a.unique1 = b.unique2
@@ -906,16 +999,30 @@ select * from tenk1 t1 left join tbl_anti t2 on t1.unique1 = t2.b
 where t2.a is null;
 
 -- this is an antijoin, as t2.a is non-null for any matching row
+select plan like '%Anti Join%t2.b = t1.unique1%Left Join%t2.c = t3.c%' as anti_key
+from (select core_plan($plan$
 explain (costs off)
 select * from tenk1 t1 left join
   (tbl_anti t2 left join tbl_anti t3 on t2.c = t3.c) on t1.unique1 = t2.b
-where t2.a is null;
+where t2.a is null
+$plan$) as plan) p;
 
 -- this is not an antijoin, as t3.a can be nulled by t2/t3 join
+select plan not like '%Anti Join%'
+   and plan like '%Right Join%t2.b = t1.unique1%Filter: (t3.a IS NULL)%Left Join%t2.c = t3.c%' as nullable_join_key
+from (select core_plan($plan$
 explain (costs off)
 select * from tenk1 t1 left join
   (tbl_anti t2 left join tbl_anti t3 on t2.c = t3.c) on t1.unique1 = t2.b
-where t3.a is null;
+where t3.a is null
+$plan$) as plan) p;
+insert into tbl_anti values (1,1,1), (2,2,null);
+select t1.unique1, t2.a, t3.a from tenk1 t1 left join
+  (tbl_anti t2 left join tbl_anti t3 on t2.c = t3.c) on t1.unique1 = t2.b
+where t2.a is null and t1.unique1 between 1 and 3 order by 1;
+select t1.unique1, t2.a, t3.a from tenk1 t1 left join
+  (tbl_anti t2 left join tbl_anti t3 on t2.c = t3.c) on t1.unique1 = t2.b
+where t3.a is null and t1.unique1 between 1 and 3 order by 1;
 
 -- Test that quals made redundant by reducing an outer join to an antijoin are
 -- removed from the jointree
@@ -941,9 +1048,18 @@ rollback;
 -- regression test for bogus RTE_GROUP entries
 --
 
+select plan not like '%Group%'
+   and plan not like '%Aggregate%'
+   and plan like '%a.unique1 = b.unique2%'
+   and plan ~ 'Semi Join|Filter: EXISTS' as remove_grouping
+from (select core_plan($plan$
 explain (costs off)
 select a.* from tenk1 a
-where exists (select 1 from tenk1 b where a.unique1 = b.unique2 group by b.unique1);
+where exists (select 1 from tenk1 b where a.unique1 = b.unique2 group by b.unique1)
+$plan$) as plan) p;
+select a.k from (values (1), (2)) a(k) where exists
+  (select 1 from (values (1,1), (1,2), (1,2)) b(k,g)
+   where a.k = b.k group by b.g);
 
 --
 -- regression test for proper handling of outer joins within antijoins
@@ -951,6 +1067,8 @@ where exists (select 1 from tenk1 b where a.unique1 = b.unique2 group by b.uniqu
 
 create temp table tt4x(c1 int, c2 int, c3 int);
 
+select plan like '%Anti Join%t1.c1 = t2.c2%Left Join%t2.c3 = t3.c1%' as outer_under_anti
+from (select core_plan($plan$
 explain (costs off)
 select * from tt4x t1
 where not exists (
@@ -960,7 +1078,18 @@ where not exists (
                 from tt4x t4 left join tt4x t5 on t4.c2 = t5.c1
               ) a1 on t3.c2 = a1.c1
   where t1.c1 = t2.c2
-);
+)
+$plan$) as plan) p;
+insert into tt4x values (1,2,9), (2,9,9), (3,null,null);
+select * from tt4x t1
+where not exists (
+  select 1 from tt4x t2
+    left join tt4x t3 on t2.c3 = t3.c1
+    left join ( select t5.c1 as c1
+                from tt4x t4 left join tt4x t5 on t4.c2 = t5.c1
+              ) a1 on t3.c2 = a1.c1
+  where t1.c1 = t2.c2
+) order by 1;
 
 --
 -- regression test for problems of the sort depicted in bug #3494
@@ -1024,12 +1153,15 @@ select * from
 where f2 = 53;
 
 -- the zt3/zt1b join clause must be kept when zt2/zt3 is commuted into zt1/zt2
+select plan like '%Left Join%zt3.f3 = zt1b.f1%Left Join%zt2.f2 = zt3.f3%Left Join%f1 = 53%' as nullable_chain
+from (select core_plan($plan$
 explain (costs off)
 select * from
   zt1 left join zt2 on (zt1.f1 = f2)
       left join zt3 on (f2 = f3)
       left join zt1 zt1b on (f3 = zt1b.f1)
-where zt1.f1 = 53;
+where zt1.f1 = 53
+$plan$) as plan) p;
 
 select * from
   zt1 left join zt2 on (zt1.f1 = f2)
@@ -1038,10 +1170,13 @@ select * from
 where zt1.f1 = 53;
 
 -- likewise for the zt3/zt2 join clause when zt1b/zt3 is commuted into zt1/zt1b
+select plan like '%Left Join%zt1.f1 = zt1b.f1%Left Join%zt3.f3 = zt2.f2%Left Join%zt1b.f1 = zt3.f3%' as preserved_key
+from (select core_plan($plan$
 explain (costs off)
 select * from
   zt1 left join zt1 zt1b on (zt1.f1 = zt1b.f1 and zt1b.f1 = 53)
-      left join (zt3 left join zt2 on (f3 = f2)) on (zt1b.f1 = f3);
+      left join (zt3 left join zt2 on (f3 = f2)) on (zt1b.f1 = f3)
+$plan$) as plan) p;
 
 select * from
   zt1 left join zt1 zt1b on (zt1.f1 = zt1b.f1 and zt1b.f1 = 53)
@@ -1094,14 +1229,23 @@ create type mycomptype as (id int, v bigint);
 create temp table tidv (idv mycomptype);
 create index on tidv (idv);
 
+select plan like '%Merge Cond: (a.idv = b.idv)%tidv_idv_idx on tidv a%tidv_idv_idx on tidv b%' as record_merge
+from (select core_plan($plan$
 explain (costs off)
-select a.idv, b.idv from tidv a, tidv b where a.idv = b.idv;
+select a.idv, b.idv from tidv a, tidv b where a.idv = b.idv
+$plan$) as plan) p;
+insert into tidv values (row(1,2)), (row(1,3)), (row(1,null)), (row(1,null)), (null);
+select a.idv, b.idv from tidv a, tidv b where a.idv = b.idv order by 1,2;
 
 set enable_mergejoin = 0;
 set enable_hashjoin = 0;
 
+select plan like '%Nested Loop%tidv_idv_idx on tidv b%Index Cond: (idv = a.idv)%' as record_probe
+from (select core_plan($plan$
 explain (costs off)
-select a.idv, b.idv from tidv a, tidv b where a.idv = b.idv;
+select a.idv, b.idv from tidv a, tidv b where a.idv = b.idv
+$plan$) as plan) p;
+select a.idv, b.idv from tidv a, tidv b where a.idv = b.idv order by 1,2;
 
 rollback;
 
@@ -1140,13 +1284,16 @@ from int8_tbl t1 left join
 group by t23 order by 1;
 
 -- nulled whole-row Var of a zero-column join, referenced from a subquery
+select plan like '%Left Join%Join Filter: (t1.q1 = 123)%int4_tbl.f1 = 0%int4_tbl_1.f1 = 0%SubPlan%' as empty_record
+from (select core_plan($plan$
 explain (verbose, costs off)
 select t1.q1, t1.q2, (select t23::text)
 from int8_tbl t1 left join
   ((select from int4_tbl where f1 = 0) t2
    cross join (select from int4_tbl where f1 = 0) t3) t23
   on (t1.q1 = 123)
-order by 1, 2;
+order by 1, 2
+$plan$) as plan) p;
 select t1.q1, t1.q2, (select t23::text)
 from int8_tbl t1 left join
   ((select from int4_tbl where f1 = 0) t2
@@ -1155,6 +1302,8 @@ from int8_tbl t1 left join
 order by 1, 2;
 
 -- nulled whole-row Var of a zero-column outer join
+select plan like '%Left Join%t1.q1 = 123%Left Join%Function Call: length(%''()''::record%::text%' as empty_record_length
+from (select core_plan($plan$
 explain (verbose, costs off)
 select t1.q1, t1.q2, f
 from int8_tbl t1 left join
@@ -1162,7 +1311,8 @@ from int8_tbl t1 left join
    left join (select from int4_tbl where f1 = 0) t3 on true) t23
   on (t1.q1 = 123),
   length(t23::text) f
-order by 1, 2;
+order by 1, 2
+$plan$) as plan) p;
 select t1.q1, t1.q2, f
 from int8_tbl t1 left join
   ((select from int4_tbl where f1 = 0) t2
@@ -1172,33 +1322,42 @@ from int8_tbl t1 left join
 order by 1, 2;
 
 -- nulled whole-row Var of a join with a variable-free merged column
+select plan like '%Full Join%u.b = 1%Function Call: length((ROW(%bigint%, i8.q1, i8.q2))::text)%' as joined_record
+from (select core_plan($plan$
 explain (verbose, costs off)
 select 1 from (unnest(array[1, (select sum(f1) from int4_tbl)]) as u(b)
                right join (values (1)) as v(b) using (b)
                full join int8_tbl i8 on true) as j,
-  length(j::text) f;
+  length(j::text) f
+$plan$) as plan) p;
 select 1 from (unnest(array[1, (select sum(f1) from int4_tbl)]) as u(b)
                right join (values (1)) as v(b) using (b)
                full join int8_tbl i8 on true) as j,
   length(j::text) f;
 
 -- nulled whole-row Var of a join containing a lateral reference
+select plan like '%Left Join%Join Filter: false%One-Time Filter: false%' as disabled_join
+from (select core_plan($plan$
 explain (verbose, costs off)
 select (j is null) from int4_tbl i4
   left join (int8_tbl i8 join lateral (select i4.f1 from (values (3)) v) ss(x) on true) as j
-  on false;
+  on false
+$plan$) as plan) p;
 select (j is null) from int4_tbl i4
   left join (int8_tbl i8 join lateral (select i4.f1 from (values (3)) v) ss(x) on true) as j
   on false;
 
 -- same, but the PHV must be passed up through another join
+select plan like '%Sort Key: %ROW(%i4.f1%, i8.q1, i8.q2)%Left Join%i4.f1 = 0%i8.q1 = 123%i8.q2 = 456%' as ordered_record
+from (select core_plan($plan$
 explain (verbose, costs off)
 select j from int4_tbl i4
   left join (lateral (values (i4.f1)) as v(a) cross join int8_tbl i8) as j
   on (j.q1 = 123 and j.q2 = 456),
   int4_tbl i4b
 where i4.f1 = 0
-order by 1;
+order by 1
+$plan$) as plan) p;
 select j from int4_tbl i4
   left join (lateral (values (i4.f1)) as v(a) cross join int8_tbl i8) as j
   on (j.q1 = 123 and j.q2 = 456),
@@ -1207,12 +1366,15 @@ where i4.f1 = 0
 order by 1;
 
 -- same, referenced from a subquery, with only lateral references and constants
+select plan like '%Sort Key: i4.f1%Left Join%Join Filter: (i4.f1 = 0)%SubPlan%' as nullable_record
+from (select core_plan($plan$
 explain (verbose, costs off)
 select i4.f1, (select j::text)
 from int4_tbl i4
   left join (lateral (select i4.f1) ss(x) cross join (select 1) s2(y)) j
   on (i4.f1 = 0)
-order by 1;
+order by 1
+$plan$) as plan) p;
 select i4.f1, (select j::text)
 from int4_tbl i4
   left join (lateral (select i4.f1) ss(x) cross join (select 1) s2(y)) j
@@ -1300,6 +1462,9 @@ ON sub1.key1 = sub2.key3;
 -- test case where a PlaceHolderVar is used as a nestloop parameter
 --
 
+select plan like '%Full Join%'
+   and plan like '%Index Cond: (unique2 = COALESCE((COALESCE(a.q1, ''0''::bigint)), (COALESCE(b.q2, ''-1''::bigint))))%' as merged_lookup
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT qq, unique1
   FROM
@@ -1307,7 +1472,8 @@ SELECT qq, unique1
   FULL OUTER JOIN
   ( SELECT COALESCE(q2, -1) AS qq FROM int8_tbl b ) AS ss2
   USING (qq)
-  INNER JOIN tenk1 c ON qq = unique2;
+  INNER JOIN tenk1 c ON qq = unique2
+$plan$) as plan) p;
 
 SELECT qq, unique1
   FROM
@@ -1350,6 +1516,9 @@ insert into nt3 values (1,1,true);
 insert into nt3 values (2,2,false);
 insert into nt3 values (3,3,true);
 
+select plan like '%nt3_pkey%id = 1%nt2_pkey%id = nt3.nt2_id%nt1_pkey%id = nt2.nt1_id%'
+   and plan like '%nt2.b1%' as dependent_lookups
+from (select core_plan($plan$
 explain (costs off)
 select nt3.id
 from nt3 as nt3
@@ -1361,7 +1530,8 @@ from nt3 as nt3
          on ss1.id = nt2.nt1_id
     ) as ss2
     on ss2.id = nt3.nt2_id
-where nt3.id = 1 and ss2.b3;
+where nt3.id = 1 and ss2.b3
+$plan$) as plan) p;
 
 select nt3.id
 from nt3 as nt3
@@ -1379,6 +1549,8 @@ where nt3.id = 1 and ss2.b3;
 -- test case where a PlaceHolderVar is propagated into a subquery
 --
 
+select plan like '%Left Join%t1.q2 = t2.q1%SubPlan%Limit%One-Time Filter: ((42) IS NOT NULL)%' as lateral_limit
+from (select core_plan($plan$
 explain (costs off)
 select * from
   int8_tbl t1 left join
@@ -1386,7 +1558,8 @@ select * from
   on t1.q2 = ss.x
 where
   1 = (select 1 from int8_tbl t3 where ss.y is not null limit 1)
-order by 1,2;
+order by 1,2
+$plan$) as plan) p;
 
 select * from
   int8_tbl t1 left join
@@ -1400,6 +1573,8 @@ order by 1,2;
 -- variant where a PlaceHolderVar is needed at a join, but not above the join
 --
 
+select plan like '%int4_tbl i41%Join Filter: (i42.f1 = i41.f1)%int4_tbl i42%int4_tbl i43%f1 > 1%' as lateral_equality
+from (select core_plan($plan$
 explain (costs off)
 select * from
   int4_tbl as i41,
@@ -1410,7 +1585,8 @@ select * from
          int8_tbl as i81, int4_tbl as i42) as ss1
       right join int4_tbl as i43 on (i43.f1 > 1)
       where ss1.loc = ss1.lat) as ss2
-where i41.f1 > 0;
+where i41.f1 > 0
+$plan$) as plan) p;
 
 select * from
   int4_tbl as i41,
@@ -1438,17 +1614,37 @@ create temp table q2 as select 0 as q2;
 analyze q1;
 analyze q2;
 
+select plan like '%tenk1.twothousand = int4_tbl.f1%Scan on q1%Scan on q2%'
+   and plan like '%Recheck Cond: %q1.q1%q2.q2%'
+   and plan like '%Index Cond: (thousand = ANY (ARRAY[q1.q1, q2.q2]))%' as bitmap_or
+from (select core_plan($plan$
 explain (costs off)
 select * from
   tenk1 join int4_tbl on f1 = twothousand,
   q1, q2
-where q1 = thousand or q2 = thousand;
+where q1 = thousand or q2 = thousand
+$plan$) as plan) p;
+insert into q1 values (0);
+select q1, q2, count(*) from
+  tenk1 join int4_tbl on f1 = twothousand,
+  q1, q2
+where q1 = thousand or q2 = thousand group by q1, q2 order by 1, 2;
 
+select plan like '%tenk1.twothousand = int4_tbl.f1%Scan on q1%Scan on q2%'
+   and plan like '%Recheck Cond: (thousand = (q1.q1 + q2.q2))%'
+   and plan like '%Index Cond: (thousand = (q1.q1 + q2.q2))%' as bitmap_sum
+from (select core_plan($plan$
 explain (costs off)
 select * from
   tenk1 join int4_tbl on f1 = twothousand,
   q1, q2
-where thousand = (q1 + q2);
+where thousand = (q1 + q2)
+$plan$) as plan) p;
+select q1, q2, count(*) from
+  tenk1 join int4_tbl on f1 = twothousand,
+  q1, q2
+where thousand = (q1 + q2) group by q1, q2 order by 1, 2;
+delete from q1 where q1 = 0;
 
 --
 -- test ability to generate a suitable plan for a star-schema query
@@ -1463,6 +1659,10 @@ where thousand = a.q1 and tenthous = b.q1 and a.q2 = 1 and b.q2 = 2;
 -- test a corner case in which we shouldn't apply the star-schema optimization
 --
 
+select plan ~ 'Index Cond: \(+unique2 = \(?11'
+   and plan ~ 'Index Cond: \(+unique1 = \(?3'
+   and plan like '%t1.stringu1 > t2.stringu2%' as two_lookups
+from (select core_plan($plan$
 explain (costs off)
 select t1.unique2, t1.stringu1, t2.unique1, t2.stringu2 from
   tenk1 t1
@@ -1475,7 +1675,8 @@ select t1.unique2, t1.stringu1, t2.unique1, t2.stringu2 from
   on (t1.unique2 = subq1.d1)
   left join tenk1 t2
   on (subq1.y1 = t2.unique1)
-where t1.unique2 < 42 and t1.stringu1 > t2.stringu2;
+where t1.unique2 < 42 and t1.stringu1 > t2.stringu2
+$plan$) as plan) p;
 
 select t1.unique2, t1.stringu1, t2.unique1, t2.stringu2 from
   tenk1 t1
@@ -1492,6 +1693,9 @@ where t1.unique2 < 42 and t1.stringu1 > t2.stringu2;
 
 -- variant that isn't quite a star-schema case
 
+select plan like '%(64)::information_schema.cardinal_number%Filter: (t3.fivethous < 0)%'
+   and plan like '%t1.unique1 < i4.f1%abs(t3.unique1)%random()%' as volatile_projection
+from (select core_plan($plan$
 explain (verbose, costs off)
 select ss1.d1 from
   tenk1 as t1
@@ -1507,7 +1711,8 @@ select ss1.d1 from
       on i4.f1 = ss1.d1
     on i8.q1 = i4.f1
   on t1.tenthous = ss1.d1
-where t1.unique1 < i4.f1;
+where t1.unique1 < i4.f1
+$plan$) as plan) p;
 
 select ss1.d1 from
   tenk1 as t1
@@ -1527,6 +1732,10 @@ where t1.unique1 < i4.f1;
 
 -- this variant is foldable by the remove-useless-RESULT-RTEs code
 
+select plan ~ 'Index Cond: \(+unique2 = \(?11'
+   and plan ~ 'Index Cond: \(+unique1 = \(?3'
+   and plan like '%t1.stringu1 > t2.stringu2%' as two_lookups
+from (select core_plan($plan$
 explain (costs off)
 select t1.unique2, t1.stringu1, t2.unique1, t2.stringu2 from
   tenk1 t1
@@ -1539,7 +1748,8 @@ select t1.unique2, t1.stringu1, t2.unique1, t2.stringu2 from
   on (t1.unique2 = subq1.d1)
   left join tenk1 t2
   on (subq1.y1 = t2.unique1)
-where t1.unique2 < 42 and t1.stringu1 > t2.stringu2;
+where t1.unique2 < 42 and t1.stringu1 > t2.stringu2
+$plan$) as plan) p;
 
 select t1.unique2, t1.stringu1, t2.unique1, t2.stringu2 from
   tenk1 t1
@@ -1556,33 +1766,43 @@ where t1.unique2 < 42 and t1.stringu1 > t2.stringu2;
 
 -- Here's a variant that we can't fold too aggressively, though,
 -- or we end up with noplace to evaluate the lateral PHV
+select plan like '%Output: 1, %2%, %2%Limit%' as lateral_value
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from
   (select 1 as x) ss1 left join (select 2 as y) ss2 on (true),
-  lateral (select ss2.y as z limit 1) ss3;
+  lateral (select ss2.y as z limit 1) ss3
+$plan$) as plan) p;
 select * from
   (select 1 as x) ss1 left join (select 2 as y) ss2 on (true),
   lateral (select ss2.y as z limit 1) ss3;
 
 -- Also, we mustn't remove an RTE_RESULT that is the only baserel where a PHV
 -- can be evaluated, even when the PHV's phrels also mention an outer join.
+select plan like '%Left Join%Values Scan%One-Time Filter: false%' as empty_right
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from (values (1),(2)) v(x)
   left join (select q from (select 7 as q from (select where false) ss1) ss2
-             left join (select 8 as z) ss3 on true) ss4 on true;
+             left join (select 8 as z) ss3 on true) ss4 on true
+$plan$) as plan) p;
 select * from (values (1),(2)) v(x)
   left join (select q from (select 7 as q from (select where false) ss1) ss2
              left join (select 8 as z) ss3 on true) ss4 on true;
 
 -- Nor an RTE_RESULT whose PHV is nested in a PHV evaluated at some but not
 -- all of the sibling rels
+select plan ~ 'COALESCE\(\(?1\)?, 0\)'
+   and plan like '%Left Join%int4_tbl.f1%Scan on public.int4_tbl%' as sibling_projection
+from (select core_plan($plan$
 explain (verbose, costs off)
 select ss.z
 from (select 1) s1 left join
   ((select 1) s2 left join (select 1 as x) v on true
    cross join (lateral (select coalesce(v.x, 0) as z, f1 from int4_tbl) ss
                cross join lateral (select ss.f1 offset 0) g))
-  on true;
+  on true
+$plan$) as plan) p;
 select ss.z
 from (select 1) s1 left join
   ((select 1) s2 left join (select 1 as x) v on true
@@ -1591,12 +1811,16 @@ from (select 1) s1 left join
   on true;
 
 -- Same, with the PHVs coming from grouping sets
+select regexp_count(plan, 'Hash Key: \(+1\)? \+ 1') = 2
+   and plan like '%Function Scan on generate_series%' as two_grouping_sets
+from (select core_plan($plan$
 explain (costs off)
 select s1.x
 from (values (1)) as v(x),
      lateral (select v.x + 1, 2) as s1(x, y)
      cross join generate_series(s1.y, s1.y) as g
-group by grouping sets (1, 1);
+group by grouping sets (1, 1)
+$plan$) as plan) p;
 select s1.x
 from (values (1)) as v(x),
      lateral (select v.x + 1, 2) as s1(x, y)
@@ -1604,33 +1828,79 @@ from (values (1)) as v(x),
 group by grouping sets (1, 1);
 
 -- But we can remove it if the outer PHV covers all of the sibling rels
+select plan like '%Hash Key: (1 + int4_tbl.f1)%Group Key: ()%Scan on int4_tbl%' as empty_group
+from (select core_plan($plan$
 explain (costs off)
 select s.y from (values (1)) v(x), lateral (select v.x + f1 as y from int4_tbl) s
-group by grouping sets (1, ());
+group by grouping sets (1, ())
+$plan$) as plan) p;
+select s.y from (values (1)) v(x), lateral (select v.x::bigint + f1 as y from int4_tbl) s
+group by grouping sets (1, ()) order by 1;
 
 -- This example demonstrates the folly of our old "have_dangerous_phv" logic
 begin;
 set local from_collapse_limit to 2;
+select plan like '%Left Join%COALESCE((t2.q1 + t3.q1), ''0''::bigint)%int8_tbl t2%int8_tbl t3%' as two_inputs
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from int8_tbl t1
   left join
     (select coalesce(t2.q1 + x, 0) from int8_tbl t2,
        lateral (select t3.q1 as x from int8_tbl t3,
                   lateral (select t2.q1, t3.q1 offset 0) s))
-  on true;
+  on true
+$plan$) as plan) p;
+select * from int8_tbl t1
+  left join
+    (select coalesce(t2.q1 + x, 0) from int8_tbl t2,
+       lateral (select t3.q1 as x from int8_tbl t3,
+                  lateral (select t2.q1, t3.q1 offset 0) s))
+  on true order by 1,2,3;
 rollback;
 
 -- ... not that the initial replacement didn't have some bugs too
 begin;
 create temp table t(i int primary key);
 
+select plan like '%Join Filter: false%t1.i = t2.i2%Replaces: Scan on t3%One-Time Filter: false%'
+   and plan like '%Index Cond: (t4.i4 > (1))%' as gated_join
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from t t1
     left join (select 1 as x, * from t t2(i2)) t2ss on t1.i = t2ss.i2
     left join t t3(i3) on false
-    left join t t4(i4) on t4.i4 > t2ss.x;
+    left join t t4(i4) on t4.i4 > t2ss.x
+$plan$) as plan) p;
+insert into t values (1),(2),(3);
+select * from t t1
+    left join (select 1 as x, * from t t2(i2)) t2ss on t1.i = t2ss.i2 and t1.i <> 2
+    left join t t3(i3) on false
+    left join t t4(i4) on t4.i4 > t2ss.x order by 1,5;
 
+select plan like '%COALESCE(t.i,%Append%Index Cond: (t.i = %1%'
+   and plan ~ 'Filter: \(\(1\) = 0\)|Filter: \(0 = 1\)' as append_filters
+from (select core_plan($plan$
 explain (verbose, costs off)
+select * from
+     (select k from
+         (select i, coalesce(i, j) as k from
+             (select i from t union all select 0)
+             join (select 1 as j limit 1) on i = j)
+         right join (select 2 as x) on true
+         join (select 3 as y) on i is not null
+     ),
+     lateral (select k as kl limit 1)
+$plan$) as plan) p;
+select * from
+     (select k from
+         (select i, coalesce(i, j) as k from
+             (select i from t union all select 0)
+             join (select 1 as j limit 1) on i = j)
+         right join (select 2 as x) on true
+         join (select 3 as y) on i is not null
+     ),
+     lateral (select k as kl limit 1);
+delete from t where i = 1;
 select * from
      (select k from
          (select i, coalesce(i, j) as k from
@@ -1645,7 +1915,15 @@ rollback;
 
 -- nestloop parameter PHV whose ph_eval_at mentions an outer join that is
 -- computed in the rels supplying the parameters
+select plan like '%int4_tbl t1%onerow t4%1% > t1.f1%' as sibling_filter
+from (select core_plan($plan$
 explain (verbose, costs off)
+select v.k from (select 1) d
+  left join (select t1.f1, 1 from int4_tbl t1, onerow t2
+               left join onerow t3 on true) s(x, y) on true
+  left join lateral (select s.y from onerow t4) v(k) on true
+where v.k > s.x
+$plan$) as plan) p;
 select v.k from (select 1) d
   left join (select t1.f1, 1 from int4_tbl t1, onerow t2
                left join onerow t3 on true) s(x, y) on true
@@ -1653,7 +1931,16 @@ select v.k from (select 1) d
 where v.k > s.x;
 
 -- likewise, where an upper nestloop could wrongly claim the parameter
+select plan like '%int4_tbl t1%onerow t4%1% > t1.f1%Function Call: generate_series(%1%, 1)%' as series_start
+from (select core_plan($plan$
 explain (verbose, costs off)
+select v.k, g from (select 1) d
+  left join (select t1.f1, 1 from int4_tbl t1, onerow t2
+               left join onerow t3 on true) s(x, y) on true
+  left join lateral (select s.y from onerow t4) v(k) on true,
+  lateral generate_series(v.k, 1) g
+where v.k > s.x
+$plan$) as plan) p;
 select v.k, g from (select 1) d
   left join (select t1.f1, 1 from int4_tbl t1, onerow t2
                left join onerow t3 on true) s(x, y) on true
@@ -1662,7 +1949,19 @@ select v.k, g from (select 1) d
 where v.k > s.x;
 
 -- PHVs containing SubLinks are quite tricky to get right
+select plan like '%Filter: (i4.f1 = 0)%Limit%Filter: (i8.q2 = 123)%Limit%Filter: %InitPlan expr%' as correlated_limit
+from (select core_plan($plan$
 explain (verbose, costs off)
+select *
+from int8_tbl i8
+  inner join
+    (select (select true) as x
+       from int4_tbl i4, lateral (select i4.f1 as y limit 1) ss1
+       where i4.f1 = 0) ss2 on true
+  right join (select false as z) ss3 on true,
+  lateral (select i8.q2 as q2l where x limit 1) ss4
+where i8.q2 = 123
+$plan$) as plan) p;
 select *
 from int8_tbl i8
   inner join
@@ -1673,7 +1972,19 @@ from int8_tbl i8
   lateral (select i8.q2 as q2l where x limit 1) ss4
 where i8.q2 = 123;
 
+select plan like '%Limit%Filter: (i4.f1 = 0)%Filter: (i8.q2 = 123)%Limit%Filter: %InitPlan expr%' as constant_limit
+from (select core_plan($plan$
 explain (verbose, costs off)
+select *
+from int8_tbl i8
+  inner join
+    (select (select true) as x
+       from int4_tbl i4, lateral (select 1 as y limit 1) ss1
+       where i4.f1 = 0) ss2 on true
+  right join (select false as z) ss3 on true,
+  lateral (select i8.q2 as q2l where x limit 1) ss4
+where i8.q2 = 123
+$plan$) as plan) p;
 select *
 from int8_tbl i8
   inner join
@@ -1685,6 +1996,8 @@ from int8_tbl i8
 where i8.q2 = 123;
 
 -- Test proper handling of appendrel PHVs during useless-RTE removal
+select plan like '%Append%Result%Result%Filter: %true%' as lateral_append
+from (select core_plan($plan$
 explain (costs off)
 select * from
   (select 0 as z) as t1
@@ -1694,7 +2007,8 @@ select * from
   lateral (select true as b
            union all
            select a as b) as t3
-where b;
+where b
+$plan$) as plan) p;
 
 select * from
   (select 0 as z) as t1
@@ -1707,10 +2021,13 @@ select * from
 where b;
 
 -- Test PHV in a semijoin qual, which confused useless-RTE removal (bug #17700)
+select plan ~ 'Filter: \(1 = 1\)|Filter: \(ANY \(c1\.f1 = c3\.f1\)' as membership
+from (select core_plan($plan$
 explain (verbose, costs off)
 with ctetable as not materialized ( select 1 as f1 )
 select * from ctetable c1
-where f1 in ( select c3.f1 from ctetable c2 full join ctetable c3 on true );
+where f1 in ( select c3.f1 from ctetable c2 full join ctetable c3 on true )
+$plan$) as plan) p;
 
 with ctetable as not materialized ( select 1 as f1 )
 select * from ctetable c1
@@ -1725,25 +2042,47 @@ from int4_tbl t1
   on null;
 
 -- Test handling of qual pushdown to appendrel members with non-Var outputs
+select plan like '%Left Join%Filter: %IS NULL%Append%Output: ''foo''::text%Output: ''bar''::text%' as null_test_after_append
+from (select core_plan($plan$
 explain (verbose, costs off)
+select * from int4_tbl left join (
+  select text 'foo' union all select text 'bar'
+) ss(x) on true
+where ss.x is null
+$plan$) as plan) p;
 select * from int4_tbl left join (
   select text 'foo' union all select text 'bar'
 ) ss(x) on true
 where ss.x is null;
 
 -- Test a join qual referencing a nulled appendrel output only within a PHV
+select plan like '%Left Join%Join Filter: %IS NULL%Append%Memoize%Cache Key: (1)%int4_tbl t2%int4_tbl t3%' as append_cache
+from (select core_plan($plan$
 explain (verbose, costs off)
 select 1 from int4_tbl t1
   left join (select 1 as x union all select 2) s on true
   left join lateral (select s.x as y from int4_tbl t2) ss on true
-  left join int4_tbl t3 on ss.y is null;
+  left join int4_tbl t3 on ss.y is null
+$plan$) as plan) p;
+select s.x, ss.y, count(*) from int4_tbl t1
+  left join (select 1 as x union all select 2) s on true
+  left join lateral (select s.x as y from int4_tbl t2) ss on true
+  left join int4_tbl t3 on ss.y is null group by s.x, ss.y order by 1,2;
 
 -- Same, but the join qual's required_relids don't include the nulling OJ
+select plan like '%t3.f1 = t4.f1%COALESCE((1), t2.f1)% = t3.f1%'
+   and plan like '%Join Filter: (t1.f1 <%Append%Memoize%Cache Key: (1)%' as nullable_cache_key
+from (select core_plan($plan$
 explain (verbose, costs off)
 select 1 from ((int4_tbl t1 left join (select 1 as x union all select 2) s on t1.f1 < s.x)
    join lateral (select coalesce(s.x, t2.f1) as y from int4_tbl t2) ss on true)
   full join int4_tbl t3 on t3.f1 = t1.f1 and ss.y = t3.f1
-  right join int4_tbl t4 on t3.f1 = t4.f1;
+  right join int4_tbl t4 on t3.f1 = t4.f1
+$plan$) as plan) p;
+select s.x, ss.y, t4.f1, count(*) from ((int4_tbl t1 left join (select 1 as x union all select 2) s on t1.f1 < s.x)
+   join lateral (select coalesce(s.x, t2.f1) as y from int4_tbl t2) ss on true)
+  full join int4_tbl t3 on t3.f1 = t1.f1 and ss.y = t3.f1
+  right join int4_tbl t4 on t3.f1 = t4.f1 group by s.x, ss.y, t4.f1 order by 1,2,3;
 
 -- Test computation of varnullingrels when translating appendrel Var
 begin;
@@ -1752,13 +2091,16 @@ create temp table t_append (a int not null, b int);
 insert into t_append values (1, 1);
 insert into t_append values (2, 3);
 
+select plan like '%Left Join%t1.a = t2.b%Append%Output: t1.a%Output: t2.a%Filter: (t2.a IS NOT NULL)%' as nullable_branch
+from (select core_plan($plan$
 explain (verbose, costs off)
 select t1.a, s.a from t_append t1
   left join t_append t2 on t1.a = t2.b
   join lateral (
     select t1.a as a union all select t2.a as a
   ) s on true
-where s.a is not null;
+where s.a is not null
+$plan$) as plan) p;
 
 select t1.a, s.a from t_append t1
   left join t_append t2 on t1.a = t2.b
@@ -1780,8 +2122,14 @@ explain (costs off)
 select unique1 from tenk1, (select * from f_immutable_int4(1) x) x
 where x = unique1;
 
+select plan like '%Output: tenk1.unique1, %random()%Index Cond: (tenk1.unique1 = %1)%' as volatile_result
+from (select core_plan($plan$
 explain (verbose, costs off)
 select unique1, x.*
+from tenk1, (select *, random() from f_immutable_int4(1) x) x
+where x = unique1
+$plan$) as plan) p;
+select unique1, pg_typeof(x.random), x.random >= 0 and x.random < 1 as in_range
 from tenk1, (select *, random() from f_immutable_int4(1) x) x
 where x = unique1;
 
@@ -1800,18 +2148,43 @@ select unique1, x from tenk1 join f_immutable_int4(1) x on unique1 = x;
 explain (costs off)
 select unique1, x from tenk1 left join f_immutable_int4(1) x on unique1 = x;
 
+select plan not like '%Function Scan%'
+   and plan like '%Left Join%Index Cond: (unique1 = 1)%' as folded_constant
+from (select core_plan($plan$
 explain (costs off)
+select unique1, x from tenk1 right join f_immutable_int4(1) x on unique1 = x
+$plan$) as plan) p;
 select unique1, x from tenk1 right join f_immutable_int4(1) x on unique1 = x;
+select unique1, x from tenk1 right join f_immutable_int4(-1) x on unique1 = x;
 
+select plan not like '%Function Scan%'
+   and plan like '%Merge Full Join%Merge Cond: (tenk1.unique1 = %1)%' as folded_full_join
+from (select core_plan($plan$
 explain (costs off)
-select unique1, x from tenk1 full join f_immutable_int4(1) x on unique1 = x;
+select unique1, x from tenk1 full join f_immutable_int4(1) x on unique1 = x
+$plan$) as plan) p;
+select unique1, x from (select unique1 from tenk1 where unique1 < 2) t full join f_immutable_int4(-1) x on unique1 = x order by 1;
 
 -- check that pullup of a const function allows further const-folding
 explain (costs off)
 select unique1 from tenk1, f_immutable_int4(1) x where x = 42;
 
 -- test inlining of immutable functions with PlaceHolderVars
+select plan like '%Filter: %nt2.b1 OR ((0) = 42)%Left Join%Join Filter: (0 = nt2.nt1_id)%' as nullable_constant
+from (select core_plan($plan$
 explain (costs off)
+select nt3.id
+from nt3 as nt3
+  left join
+    (select nt2.*, (nt2.b1 or i4 = 42) AS b3
+     from nt2 as nt2
+       left join
+         f_immutable_int4(0) i4
+         on i4 = nt2.nt1_id
+    ) as ss2
+    on ss2.id = nt3.nt2_id
+where nt3.id = 1 and ss2.b3
+$plan$) as plan) p;
 select nt3.id
 from nt3 as nt3
   left join
@@ -1834,12 +2207,18 @@ $$select row($1,$2)::int8_tbl$$ language sql;
 create function mki4(int) returns int4_tbl as
 $$select row($1)::int4_tbl$$ language sql;
 
+select plan like '%Output: %q1, %q2%Function Call: ''(1,2)''::int8_tbl%' as record_type
+from (select core_plan($plan$
 explain (verbose, costs off)
-select * from mki8(1,2);
+select * from mki8(1,2)
+$plan$) as plan) p;
 select * from mki8(1,2);
 
+select plan like '%Output: %f1%Function Call: ''(42)''::int4_tbl%' as record_type
+from (select core_plan($plan$
 explain (verbose, costs off)
-select * from mki4(42);
+select * from mki4(42)
+$plan$) as plan) p;
 select * from mki4(42);
 
 drop function mki8(bigint, bigint);
@@ -1850,10 +2229,16 @@ drop function mki4(int);
 create function f_field_select(t onek) returns int4 as
 $$ select t.unique2; $$ language sql immutable;
 
+select plan like '%Left Join%Output: t2.unique1, t2.unique2%Left Join%t1.unique1 = t2.unique1%int8_tbl t3%' as field_projection
+from (select core_plan($plan$
 explain (verbose, costs off)
 select (t2.*).unique1, f_field_select(t2) from tenk1 t1
     left join onek t2 on t1.unique1 = t2.unique1
-    left join int8_tbl t3 on true;
+    left join int8_tbl t3 on true
+$plan$) as plan) p;
+select (t2.*).unique1, f_field_select(t2) from tenk1 t1
+    left join onek t2 on t1.unique1 = t2.unique1
+    left join int8_tbl t3 on true where t1.unique1 in (1,1000) order by 1,2;
 
 drop function f_field_select(t onek);
 
@@ -1862,41 +2247,80 @@ drop function f_field_select(t onek);
 -- (we used to only do this for indexable clauses)
 --
 
+select plan like '%Join Filter: (((a.unique1 = 1) AND (b.unique1 = 2)) OR ((a.unique2 = 3) AND (b.hundred = 4)))%'
+   and plan like '%unique1 = 2) OR (hundred = 4%'
+   and plan like '%unique1 = 1) OR (unique2 = 3%' as paired_alternatives
+from (select core_plan($plan$
 explain (costs off)
 select * from tenk1 a join tenk1 b on
-  (a.unique1 = 1 and b.unique1 = 2) or (a.unique2 = 3 and b.hundred = 4);
+  (a.unique1 = 1 and b.unique1 = 2) or (a.unique2 = 3 and b.hundred = 4)
+$plan$) as plan) p;
+select plan like '%Join Filter: (((a.unique1 = 1) AND (b.unique1 = 2)) OR ((a.unique2 = 3) AND (b.ten = 4)))%'
+   and plan like '%unique1 = 2) OR (ten = 4%'
+   and plan like '%unique1 = 1) OR (unique2 = 3%' as paired_alternatives
+from (select core_plan($plan$
 explain (costs off)
 select * from tenk1 a join tenk1 b on
-  (a.unique1 = 1 and b.unique1 = 2) or (a.unique2 = 3 and b.ten = 4);
+  (a.unique1 = 1 and b.unique1 = 2) or (a.unique2 = 3 and b.ten = 4)
+$plan$) as plan) p;
+select plan like '%Join Filter: (((a.unique1 = 1) AND (b.unique1 = 2)) OR (((a.unique2 = 3) OR (a.unique2 = 7)) AND (b.hundred = 4)))%'
+   and plan like '%unique1 = 2) OR (hundred = 4%'
+   and plan like '%unique1 = 1) OR (unique2 = 3) OR (unique2 = 7%' as paired_alternatives
+from (select core_plan($plan$
 explain (costs off)
 select * from tenk1 a join tenk1 b on
   (a.unique1 = 1 and b.unique1 = 2) or
-  ((a.unique2 = 3 or a.unique2 = 7) and b.hundred = 4);
+  ((a.unique2 = 3 or a.unique2 = 7) and b.hundred = 4)
+$plan$) as plan) p;
 
+select plan like '%Join Filter: (((a.unique1 = 1) AND (b.unique1 = 2)) OR (((a.unique2 = 3) OR (a.unique2 = 7)) AND (b.hundred = 4)))%'
+   and plan like '%unique1 = 2) OR (hundred = 4%'
+   and plan like '%unique1 = 1) OR (unique2 = 3) OR (unique2 = 7%' as paired_alternatives
+from (select core_plan($plan$
 explain (costs off)
 select * from tenk1 a join tenk1 b on
   (a.unique1 = 1 and b.unique1 = 2) or
-  ((a.unique2 = 3 or a.unique2 = 7) and b.hundred = 4);
+  ((a.unique2 = 3 or a.unique2 = 7) and b.hundred = 4)
+$plan$) as plan) p;
+select plan like '%Join Filter: ((a.unique1 < 20) OR (a.unique1 = 3) OR ((a.unique1 = 1) AND (b.unique1 = 2)) OR (((a.unique2 = 3) OR (a.unique2 = 7)) AND (b.hundred = 4)))%' as paired_alternatives
+from (select core_plan($plan$
 explain (costs off)
 select * from tenk1 a join tenk1 b on
   (a.unique1 < 20 or a.unique1 = 3 or a.unique1 = 1 and b.unique1 = 2) or
-  ((a.unique2 = 3 or a.unique2 = 7) and b.hundred = 4);
+  ((a.unique2 = 3 or a.unique2 = 7) and b.hundred = 4)
+$plan$) as plan) p;
 
 --
 -- test placement of movable quals in a parameterized join tree
 --
 
+select plan like '%Left Join%Index Cond: (unique1 = 1)%Nested Loop%Join Filter: %t1.ten = t3.ten%'
+   and plan like '%Index Cond: (hundred = t1.hundred)%Index Cond: (unique2 = t2.thousand)%' as inner_ten
+from (select core_plan($plan$
 explain (costs off)
 select * from tenk1 t1 left join
   (tenk1 t2 join tenk1 t3 on t2.thousand = t3.unique2)
   on t1.hundred = t2.hundred and t1.ten = t3.ten
-where t1.unique1 = 1;
+where t1.unique1 = 1
+$plan$) as plan) p;
+select t1.unique1, count(*), count(t3.unique2) from tenk1 t1 left join
+  (tenk1 t2 join tenk1 t3 on t2.thousand = t3.unique2)
+  on t1.hundred = t2.hundred and t1.ten = t3.ten
+where t1.unique1 = 1 group by t1.unique1;
 
+select plan like '%Left Join%Index Cond: (unique1 = 1)%Nested Loop%Join Filter: %(t1.ten + t2.ten) = t3.ten%'
+   and plan like '%Index Cond: (hundred = t1.hundred)%Index Cond: (unique2 = t2.thousand)%' as inner_ten_sum
+from (select core_plan($plan$
 explain (costs off)
 select * from tenk1 t1 left join
   (tenk1 t2 join tenk1 t3 on t2.thousand = t3.unique2)
   on t1.hundred = t2.hundred and t1.ten + t2.ten = t3.ten
-where t1.unique1 = 1;
+where t1.unique1 = 1
+$plan$) as plan) p;
+select t1.unique1, count(*), count(t3.unique2) from tenk1 t1 left join
+  (tenk1 t2 join tenk1 t3 on t2.thousand = t3.unique2)
+  on t1.hundred = t2.hundred and t1.ten + t2.ten = t3.ten
+where t1.unique1 = 1 group by t1.unique1;
 
 explain (costs off)
 select count(*) from
@@ -1924,6 +2348,9 @@ select b.unique1 from
   right join int4_tbl i2 on i2.f1 = b.tenthous
   order by 1;
 
+select plan like '%Left Join%'
+   and plan like '%Filter: ((COALESCE(tenk1.unique1, ''-1''::integer) + int8_tbl.q1) = 122)%' as fallback_before_sum
+from (select core_plan($plan$
 explain (costs off)
 select * from
 (
@@ -1931,7 +2358,8 @@ select * from
   from int8_tbl left join tenk1 on (q2 = unique2)
 ) ss
 where fault = 122
-order by fault;
+order by fault
+$plan$) as plan) p;
 
 select * from
 (
@@ -1965,10 +2393,13 @@ select q1, unique2, thousand, hundred
   from int8_tbl a left join tenk1 b on q1 = unique2
   where coalesce(thousand,123) = q1 and q1 = coalesce(hundred,123);
 
+select plan like '%Left Join%Filter: (CASE WHEN (b.unique2 IS NULL) THEN a.f1 ELSE 0 END = 0)%' as nullable_case
+from (select core_plan($plan$
 explain (costs off)
 select f1, unique2, case when unique2 is null then f1 else 0 end
   from int4_tbl a left join tenk1 b on f1 = unique2
-  where (case when unique2 is null then f1 else 0 end) = 0;
+  where (case when unique2 is null then f1 else 0 end) = 0
+$plan$) as plan) p;
 
 select f1, unique2, case when unique2 is null then f1 else 0 end
   from int4_tbl a left join tenk1 b on f1 = unique2
@@ -1978,10 +2409,14 @@ select f1, unique2, case when unique2 is null then f1 else 0 end
 -- another case with equivalence clauses above outer joins (bug #8591)
 --
 
+select plan like '%Left Join%Left Join%Filter: (COALESCE(b.twothousand, a.twothousand) = 44)%'
+   and plan like '%tenk1 c%Index Cond: (unique2 = 44)%' as fallback_lookup
+from (select core_plan($plan$
 explain (costs off)
 select a.unique1, b.unique1, c.unique1, coalesce(b.twothousand, a.twothousand)
   from tenk1 a left join tenk1 b on b.thousand = a.unique1                        left join tenk1 c on c.unique2 = coalesce(b.twothousand, a.twothousand)
-  where a.unique2 < 10 and coalesce(b.twothousand, a.twothousand) = 44;
+  where a.unique2 < 10 and coalesce(b.twothousand, a.twothousand) = 44
+$plan$) as plan) p;
 
 select a.unique1, b.unique1, c.unique1, coalesce(b.twothousand, a.twothousand)
   from tenk1 a left join tenk1 b on b.thousand = a.unique1                        left join tenk1 c on c.unique2 = coalesce(b.twothousand, a.twothousand)
@@ -1997,23 +2432,29 @@ select * from int8_tbl t1 left join int8_tbl t2 on t1.q2 = t2.q1,
   lateral (select * from int8_tbl t3 where t2.q1 = t2.q2) ss;
 
 -- non-strict operands must not cause unmatched rows to be filtered out
+select plan like '%Full Join%column1 = COALESCE(%Filter: (COALESCE(%column1, COALESCE(%column1, 0)) = 0)%' as full_coalesce
+from (select core_plan($plan$
 explain (costs off)
 select * from (values (null::int), (1)) a(x)
   full join (values (0), (1)) b(x) on a.x = coalesce(b.x, 0)
   where coalesce(a.x, coalesce(b.x, 0)) = 0
-  order by a.x, b.x;
+  order by a.x, b.x
+$plan$) as plan) p;
 
 select * from (values (null::int), (1)) a(x)
   full join (values (0), (1)) b(x) on a.x = coalesce(b.x, 0)
   where coalesce(a.x, coalesce(b.x, 0)) = 0
   order by a.x, b.x;
 
+select plan like '%Full Join%Filter: (COALESCE(CASE WHEN (%column1 IS NULL) THEN 0 ELSE %column1 END, %column1) = 0)%' as full_case
+from (select core_plan($plan$
 explain (costs off)
 select * from (values (0), (1)) a(x)
   full join (values (null::int), (1)) b(x)
     on (case when a.x is null then 0 else a.x end) = b.x
   where coalesce(case when a.x is null then 0 else a.x end, b.x) = 0
-  order by a.x, b.x;
+  order by a.x, b.x
+$plan$) as plan) p;
 
 select * from (values (0), (1)) a(x)
   full join (values (null::int), (1)) b(x)
@@ -2022,11 +2463,14 @@ select * from (values (0), (1)) a(x)
   order by a.x, b.x;
 
 -- nested merged columns and precomputed expressions remain null-preserving
+select plan like '%Full Join%Full Join%COALESCE(%f1, 0) = 0%int4_tbl b%f1 = 0%int4_tbl c%f1 = 0%' as merged_keys
+from (select core_plan($plan$
 explain (costs off)
 select * from (select coalesce(f1, 0) as f1 from int4_tbl) a
   full join int4_tbl b using (f1)
   full join int4_tbl c using (f1)
-  where f1 = 0;
+  where f1 = 0
+$plan$) as plan) p;
 
 select * from (select coalesce(f1, 0) as f1 from int4_tbl) a
   full join int4_tbl b using (f1)
@@ -2034,21 +2478,27 @@ select * from (select coalesce(f1, 0) as f1 from int4_tbl) a
   where f1 = 0;
 
 -- strict expressions of precomputed values remain null-preserving
+select plan like '%Full Join%COALESCE(%column1, 0) + 0) = 0)%column1 = 0)%' as addition_filter
+from (select core_plan($plan$
 explain (costs off)
 select * from (select coalesce(x, 0) as x from (values (null::int), (1)) v(x)) a
   full join (values (1), (2)) b(x) on a.x + 0 = b.x
   where coalesce(a.x + 0, b.x) = 0
-  order by a.x, b.x;
+  order by a.x, b.x
+$plan$) as plan) p;
 
 select * from (select coalesce(x, 0) as x from (values (null::int), (1)) v(x)) a
   full join (values (1), (2)) b(x) on a.x + 0 = b.x
   where coalesce(a.x + 0, b.x) = 0
   order by a.x, b.x;
 
+select plan like '%Full Join%COALESCE(%column1, ''{0}''::integer[]))[1] = 0)%column1 = 0)%' as array_filter
+from (select core_plan($plan$
 explain (costs off)
 select * from (select coalesce(x, '{0}') as x from (values (null::int[]), ('{1}')) v(x)) a
   full join (values (1), (2)) b(x) on a.x[1] = b.x
-  where coalesce(a.x[1], b.x) = 0;
+  where coalesce(a.x[1], b.x) = 0
+$plan$) as plan) p;
 
 select * from (select coalesce(x, '{0}') as x from (values (null::int[]), ('{1}')) v(x)) a
   full join (values (1), (2)) b(x) on a.x[1] = b.x
@@ -2069,18 +2519,27 @@ select * from int4_tbl a full join int4_tbl c on c.f1 = a.f1
   where coalesce(c.f1, a.f1) = 0;
 
 -- ... also when the left input is a join
+select plan like '%Full Join%int4_tbl a%f1 = 0%int4_tbl b%f1 = 0%int4_tbl c%f1 = 0%' as three_equal_keys
+from (select core_plan($plan$
 explain (costs off)
 select * from (int4_tbl a join int4_tbl b on a.f1 = b.f1)
   full join int4_tbl c on c.f1 = a.f1
-  where coalesce(c.f1, a.f1) = 0;
+  where coalesce(c.f1, a.f1) = 0
+$plan$) as plan) p;
 
 select * from (int4_tbl a join int4_tbl b on a.f1 = b.f1)
   full join int4_tbl c on c.f1 = a.f1
   where coalesce(c.f1, a.f1) = 0;
 
 -- the gating qual must be applied to the join's left input
+select plan like '%Full Join%Filter: ((InitPlan expr% = 0)%Nested Loop%int4_tbl a%int4_tbl b%int4_tbl c%' as gate_left_input
+from (select core_plan($plan$
 explain (costs off)
 select * from (int4_tbl a join int4_tbl b on a.f1 = b.f1 and a.f1 = (select 1))
+  full join int4_tbl c on c.f1 = a.f1
+  where coalesce(c.f1, a.f1) = 0
+$plan$) as plan) p;
+select * from (int4_tbl a join int4_tbl b on a.f1 = b.f1 and a.f1 = (select 0))
   full join int4_tbl c on c.f1 = a.f1
   where coalesce(c.f1, a.f1) = 0;
 
@@ -2141,6 +2600,8 @@ select * from (int4_tbl a cross join int4_tbl b)
 -- check handling of join aliases when flattening multiple levels of subquery
 --
 
+select plan like '%Left Join%column1, i1.f1, (666)%column1 = i1.f1%Left Join%i2.unique2 = i1.f1%' as nullable_field
+from (select core_plan($plan$
 explain (verbose, costs off)
 select foo1.join_key as foo1_id, foo3.join_key AS foo3_id, bug_field from
   (values (0),(1)) foo1(join_key)
@@ -2153,7 +2614,8 @@ left join
     (select unique2 as join_key from tenk1 i2) ss2
    using (join_key)
   ) foo3
-using (join_key);
+using (join_key)
+$plan$) as plan) p;
 
 select foo1.join_key as foo1_id, foo3.join_key AS foo3_id, bug_field from
   (values (0),(1)) foo1(join_key)
@@ -2171,6 +2633,8 @@ using (join_key);
 --
 -- check handling of a variable-free join alias
 --
+select plan like '%Sort Key: i0.f1, %123%bigint%Right Join%i1.f1 = i0.f1%Left Join%123 = i2.q2%' as typed_sort
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from
 int4_tbl i0 left join
@@ -2180,7 +2644,8 @@ int4_tbl i0 left join
   using (x)
 ) ss0
 on (i0.f1 = ss0.f1)
-order by i0.f1, x;
+order by i0.f1, x
+$plan$) as plan) p;
 
 select * from
 int4_tbl i0 left join
@@ -2196,7 +2661,21 @@ order by i0.f1, x;
 -- test successful handling of nested outer joins with degenerate join quals
 --
 
+select plan like '%Left Join%Join Filter: (t1.f1 = %''***''::text%(NULL::integer) = i8b1.q2%i8.q1 = i8b2.q1%' as null_join_key
+from (select core_plan($plan$
 explain (verbose, costs off)
+select t1.* from
+  text_tbl t1
+  left join (select *, '***'::text as d1 from int8_tbl i8b1) b1
+    left join int8_tbl i8
+      left join (select *, null::int as d2 from int8_tbl i8b2) b2
+      on (i8.q1 = b2.q1)
+    on (b2.d2 = b1.q2)
+  on (t1.f1 = b1.d1)
+  left join int4_tbl i4
+  on (i8.q2 = i4.f1)
+$plan$) as plan) p;
+
 select t1.* from
   text_tbl t1
   left join (select *, '***'::text as d1 from int8_tbl i8b1) b1
@@ -2208,18 +2687,22 @@ select t1.* from
   left join int4_tbl i4
   on (i8.q2 = i4.f1);
 
+select plan like '%Left Join%Join Filter: (t1.f1 = %''***''::text%'
+   and plan like '%(NULL::integer) = i8b1.q2%i8b2.q1 = i8.q1%Nested Loop%int4_tbl i4b2%' as null_join_key
+from (select core_plan($plan$
+explain (verbose, costs off)
 select t1.* from
   text_tbl t1
   left join (select *, '***'::text as d1 from int8_tbl i8b1) b1
     left join int8_tbl i8
-      left join (select *, null::int as d2 from int8_tbl i8b2) b2
+      left join (select *, null::int as d2 from int8_tbl i8b2, int4_tbl i4b2) b2
       on (i8.q1 = b2.q1)
     on (b2.d2 = b1.q2)
   on (t1.f1 = b1.d1)
   left join int4_tbl i4
-  on (i8.q2 = i4.f1);
+  on (i8.q2 = i4.f1)
+$plan$) as plan) p;
 
-explain (verbose, costs off)
 select t1.* from
   text_tbl t1
   left join (select *, '***'::text as d1 from int8_tbl i8b1) b1
@@ -2231,18 +2714,23 @@ select t1.* from
   left join int4_tbl i4
   on (i8.q2 = i4.f1);
 
+select plan like '%Left Join%Join Filter: (t1.f1 = %''***''::text%'
+   and plan like '%(NULL::integer) = i8b1.q2%i8b2.q1 = i8.q1%i8b2.q1 = i4b2.f1%' as null_join_key
+from (select core_plan($plan$
+explain (verbose, costs off)
 select t1.* from
   text_tbl t1
   left join (select *, '***'::text as d1 from int8_tbl i8b1) b1
     left join int8_tbl i8
-      left join (select *, null::int as d2 from int8_tbl i8b2, int4_tbl i4b2) b2
+      left join (select *, null::int as d2 from int8_tbl i8b2, int4_tbl i4b2
+                 where q1 = f1) b2
       on (i8.q1 = b2.q1)
     on (b2.d2 = b1.q2)
   on (t1.f1 = b1.d1)
   left join int4_tbl i4
-  on (i8.q2 = i4.f1);
+  on (i8.q2 = i4.f1)
+$plan$) as plan) p;
 
-explain (verbose, costs off)
 select t1.* from
   text_tbl t1
   left join (select *, '***'::text as d1 from int8_tbl i8b1) b1
@@ -2255,18 +2743,8 @@ select t1.* from
   left join int4_tbl i4
   on (i8.q2 = i4.f1);
 
-select t1.* from
-  text_tbl t1
-  left join (select *, '***'::text as d1 from int8_tbl i8b1) b1
-    left join int8_tbl i8
-      left join (select *, null::int as d2 from int8_tbl i8b2, int4_tbl i4b2
-                 where q1 = f1) b2
-      on (i8.q1 = b2.q1)
-    on (b2.d2 = b1.q2)
-  on (t1.f1 = b1.d1)
-  left join int4_tbl i4
-  on (i8.q2 = i4.f1);
-
+select plan like '%Left Join%text_tbl t2%Left Join%i8.q1 = i4.f1%i8.q2 = 456%t1.f1 = ''doh!''%' as preserve_outer_text
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from
   text_tbl t1
@@ -2275,7 +2753,8 @@ select * from
   right join text_tbl t2
   on t1.f1 = 'doh!'
   left join int4_tbl i4
-  on i8.q1 = i4.f1;
+  on i8.q1 = i4.f1
+$plan$) as plan) p;
 
 select * from
   text_tbl t1
@@ -2287,7 +2766,17 @@ select * from
   on i8.q1 = i4.f1;
 
 -- check handling of a variable-free qual for a non-commutable outer join
+select plan like '%Left Join%Join Filter: false%One-Time Filter: false%' as disabled_catalog
+from (select core_plan($plan$
 explain (costs off)
+select nspname
+from (select 1 as x) ss1
+left join
+( select n.nspname, c.relname
+  from pg_class c left join pg_namespace n on n.oid = c.relnamespace
+  where c.relkind = 'r'
+) ss2 on false
+$plan$) as plan) p;
 select nspname
 from (select 1 as x) ss1
 left join
@@ -2298,8 +2787,18 @@ left join
 
 -- check handling of apparently-commutable outer joins with non-commutable
 -- joins between them
+select plan like '%Left Join%Join Filter: NULL::boolean%Filter: (((1) IS NULL) OR (i8.q1 <> i8.q2))%2 < f1%' as null_condition
+from (select core_plan($plan$
 explain (costs off)
 select 1 from
+  int4_tbl i4
+  left join int8_tbl i8 on i4.f1 is not null
+  left join (select 1 as a) ss1 on null
+  join int4_tbl i42 on ss1.a is null or i8.q1 <> i8.q2
+  right join (select 2 as b) ss2
+  on ss2.b < i4.f1
+$plan$) as plan) p;
+select count(*) from
   int4_tbl i4
   left join int8_tbl i8 on i4.f1 is not null
   left join (select 1 as a) ss1 on null
@@ -2311,13 +2810,17 @@ select 1 from
 -- test for appropriate join order in the presence of lateral references
 --
 
+select plan like '%Left Join%i8.q2 = 123%Cache Key: i8.q1%Limit%text_tbl t2%'
+   and plan like '%Filter: (t1.f1 = t2.f1)%' as limit_after_join
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from
   text_tbl t1
   left join int8_tbl i8
   on i8.q2 = 123,
   lateral (select i8.q1, t2.f1 from text_tbl t2 limit 1) as ss
-where t1.f1 = ss.f1;
+where t1.f1 = ss.f1
+$plan$) as plan) p;
 
 select * from
   text_tbl t1
@@ -2326,7 +2829,19 @@ select * from
   lateral (select i8.q1, t2.f1 from text_tbl t2 limit 1) as ss
 where t1.f1 = ss.f1;
 
+select plan like '%Left Join%i8.q2 = 123%Cache Key: i8.q1%Limit%Cache Key: (i8.q1), t2.f1%Limit%'
+   and plan like '%Filter: (t1.f1 = (t2.f1))%' as chained_limits
+from (select core_plan($plan$
 explain (verbose, costs off)
+select * from
+  text_tbl t1
+  left join int8_tbl i8
+  on i8.q2 = 123,
+  lateral (select i8.q1, t2.f1 from text_tbl t2 limit 1) as ss1,
+  lateral (select ss1.* from text_tbl t3 limit 1) as ss2
+where t1.f1 = ss2.f1
+$plan$) as plan) p;
+
 select * from
   text_tbl t1
   left join int8_tbl i8
@@ -2335,14 +2850,8 @@ select * from
   lateral (select ss1.* from text_tbl t3 limit 1) as ss2
 where t1.f1 = ss2.f1;
 
-select * from
-  text_tbl t1
-  left join int8_tbl i8
-  on i8.q2 = 123,
-  lateral (select i8.q1, t2.f1 from text_tbl t2 limit 1) as ss1,
-  lateral (select ss1.* from text_tbl t3 limit 1) as ss2
-where t1.f1 = ss2.f1;
-
+select plan like '%tt3.f1 = tt4.f1%Cache Key: tt4.f1%Filter: (ss1.c0 = ''foo''::text)%Limit%' as correlated_limit
+from (select core_plan($plan$
 explain (verbose, costs off)
 select 1 from
   text_tbl as tt1
@@ -2350,7 +2859,8 @@ select 1 from
   left join text_tbl as tt3 on (tt3.f1 = 'foo')
   left join text_tbl as tt4 on (tt3.f1 = tt4.f1),
   lateral (select tt4.f1 as c0 from text_tbl as tt5 limit 1) as ss1
-where tt1.f1 = ss1.c0;
+where tt1.f1 = ss1.c0
+$plan$) as plan) p;
 
 select 1 from
   text_tbl as tt1
@@ -2360,6 +2870,9 @@ select 1 from
   lateral (select tt4.f1 as c0 from text_tbl as tt5 limit 1) as ss1
 where tt1.f1 = ss1.c0;
 
+select plan like '%Replaces: Join%One-Time Filter: false%'
+   and plan not like '%Scan on%' as constant_false
+from (select core_plan($plan$
 explain (verbose, costs off)
 select 1 from
   int4_tbl as i4
@@ -2367,7 +2880,8 @@ select 1 from
     ((select 42 as n from int4_tbl x1 left join int8_tbl x2 on f1 = q1) as ss1
      right join (select 1 as z) as ss2 on true)
   on false,
-  lateral (select i4.f1, ss1.n from int8_tbl as i8 limit 1) as ss3;
+  lateral (select i4.f1, ss1.n from int8_tbl as i8 limit 1) as ss3
+$plan$) as plan) p;
 
 select 1 from
   int4_tbl as i4
@@ -2385,7 +2899,21 @@ begin;
 
 create temp table t (a int unique);
 
+select plan like '%Replaces: Join%One-Time Filter: false%'
+   and plan not like '%Scan on%' as constant_false
+from (select core_plan($plan$
 explain (costs off)
+select 1 from t t1
+  join lateral (select t1.a from (select 1) foo offset 0) as s1 on true
+  join
+    (select 1 from t t2
+       inner join (t t3
+                   left join (t t4 left join t t5 on t4.a = 1)
+                   on t3.a = t4.a)
+       on false
+     where t3.a = coalesce(t5.a,1)) as s2
+  on true
+$plan$) as plan) p;
 select 1 from t t1
   join lateral (select t1.a from (select 1) foo offset 0) as s1 on true
   join
@@ -2404,6 +2932,10 @@ rollback;
 -- that was pushed down per outer-join identity 3
 --
 
+select plan like '%Semi Join%t2.thousand = t1.thousand%Left Join%t3.thousand = t4.thousand%'
+   and plan like '%COALESCE(t5.tenthous, 0) = t2.tenthous%'
+   and plan like '%Left Join%t2.thousand = t3.thousand%Left Join%t4.thousand = t5.thousand%' as nullable_thousand
+from (select core_plan($plan$
 explain (costs off)
 select 1 from tenk1 t1
 where t1.thousand in
@@ -2412,12 +2944,15 @@ where t1.thousand in
      left join tenk1 t3 on t2.thousand = t3.thousand
      left join (tenk1 t4 left join tenk1 t5 on t4.thousand = t5.thousand)
        on t3.thousand = t4.thousand
-   where coalesce(t5.tenthous, 0) = t2.tenthous);
+   where coalesce(t5.tenthous, 0) = t2.tenthous)
+$plan$) as plan) p;
 
 --
 -- check a case in which a PlaceHolderVar forces join order
 --
 
+select plan like '%Output: (i41.f1), (i8.q1), (i8.q2), (i42.f1), (i43.f1), %42%Limit%' as lateral_order
+from (select core_plan($plan$
 explain (verbose, costs off)
 select ss2.* from
   int4_tbl i41
@@ -2427,7 +2962,8 @@ select ss2.* from
     on i8.q1 = ss1.c2
   on i41.f1 = ss1.c1,
   lateral (select i41.*, i8.*, ss1.* from text_tbl limit 1) ss2
-where ss1.c2 = 0;
+where ss1.c2 = 0
+$plan$) as plan) p;
 
 select ss2.* from
   int4_tbl i41
@@ -2444,13 +2980,16 @@ where ss1.c2 = 0;
 -- output would have to be passed down into that outer join's own input
 --
 
+select plan like '%Left Join%a.f1 = b.q2%Filter: (b.q1 = t3.cnt)%int4_tbl c%f1 = %1)%' as subquery_dependency
+from (select core_plan($plan$
 explain (costs off)
 select count(*) from int4_tbl t1 left join
   (select b.q1 as bx, 1 as one from int4_tbl a left join int8_tbl b on a.f1 = b.q2) t2
     on true
   left join lateral
     (select c.f1 as cnt from int4_tbl c where c.f1 = t2.one offset 0) t3
-    on t2.bx = t3.cnt;
+    on t2.bx = t3.cnt
+$plan$) as plan) p;
 
 select count(*) from int4_tbl t1 left join
   (select b.q1 as bx, 1 as one from int4_tbl a left join int8_tbl b on a.f1 = b.q2) t2
@@ -2464,11 +3003,16 @@ select count(*) from int4_tbl t1 left join
 -- satisfied by way of a rel that laterally references the join itself
 --
 
+select plan like '%Left Join%'
+   and plan like '%(t2.f1) = t3.q1%'
+   and plan like '%Filter: ((t3.q2) > t1.f1)%' as lateral_left
+from (select core_plan($plan$
 explain (costs off)
 select 1 from int4_tbl t1 left join int4_tbl t2 on true,
   lateral (select t2.f1 offset 0) s1 left join int8_tbl t3 on s1.f1 = t3.q1,
   lateral (select t3.q2 offset 0) s2
-where s2.q2 > t1.f1;
+where s2.q2 > t1.f1
+$plan$) as plan) p;
 
 select 1 from int4_tbl t1 left join int4_tbl t2 on true,
   lateral (select t2.f1 offset 0) s1 left join int8_tbl t3 on s1.f1 = t3.q1,
@@ -2476,11 +3020,15 @@ select 1 from int4_tbl t1 left join int4_tbl t2 on true,
 where s2.q2 > t1.f1;
 
 -- likewise when the outer join above the lateral referencer is a full join
+select plan like '%Full Join%t3.q1 = (t2.f1)%'
+   and plan like '%Filter: ((t3.q2) > t1.f1)%' as lateral_full
+from (select core_plan($plan$
 explain (costs off)
 select count(*) from int4_tbl t1 left join int4_tbl t2 on true,
   lateral (select t2.f1 offset 0) s1 full join int8_tbl t3 on s1.f1 = t3.q1,
   lateral (select t3.q2 offset 0) s2
-where s2.q2 > t1.f1;
+where s2.q2 > t1.f1
+$plan$) as plan) p;
 
 select count(*) from int4_tbl t1 left join int4_tbl t2 on true,
   lateral (select t2.f1 offset 0) s1 full join int8_tbl t3 on s1.f1 = t3.q1,
@@ -2490,11 +3038,15 @@ where s2.q2 > t1.f1;
 -- likewise when the lateral referencer is part of a sub-joinlist
 set from_collapse_limit to 4;
 
+select plan like '%Hash Join%t3.q1 = (t2.f1)%'
+   and plan like '%Filter: ((t3.q2) > t1.f1)%' as lateral_inner
+from (select core_plan($plan$
 explain (costs off)
 select count(*) from int4_tbl t1 left join int4_tbl t2 on true,
   lateral (select t2.f1 offset 0) s1 join int8_tbl t3 on s1.f1 = t3.q1,
   lateral (select t3.q2 offset 0) s2
-where s2.q2 > t1.f1;
+where s2.q2 > t1.f1
+$plan$) as plan) p;
 
 select count(*) from int4_tbl t1 left join int4_tbl t2 on true,
   lateral (select t2.f1 offset 0) s1 join int8_tbl t3 on s1.f1 = t3.q1,
@@ -2522,6 +3074,9 @@ where s.y is not null;
 -- it is moved into a parameterized join
 --
 
+select regexp_count(plan, 'b\.q1 = \(c\.f1 \+ t4\.f1\)') = 1
+   and plan like '%Left Join%a.f1 = b.q2%t4.f1 = c.f1%' as single_condition
+from (select core_plan($plan$
 explain (costs off)
 select count(*) from int4_tbl t1 left join
   (select b.q1 as bx, 1 as one from int4_tbl a left join int8_tbl b on a.f1 = b.q2) t2
@@ -2529,7 +3084,8 @@ select count(*) from int4_tbl t1 left join
   left join
     (lateral (select c.f1 as cnt from int4_tbl c where c.f1 = t2.one offset 0) t3
      join int4_tbl t4 on t3.cnt = t4.f1)
-    on t2.bx = t3.cnt + t4.f1;
+    on t2.bx = t3.cnt + t4.f1
+$plan$) as plan) p;
 
 select count(*) from int4_tbl t1 left join
   (select b.q1 as bx, 1 as one from int4_tbl a left join int8_tbl b on a.f1 = b.q2) t2
@@ -2544,7 +3100,18 @@ select count(*) from int4_tbl t1 left join
 -- enforced multiple times in a parameterized path
 --
 
+select regexp_count(plan, 't2\.unique2 = \(t4\.unique2 \+ 0\)') = 1
+   and regexp_count(plan, 't3\.ten = \((t4\.)?ten \+ 0\)') = 1
+   and plan like '%onek t4%Index Cond: (unique1 = t3.unique1)%' as no_cloned_quals
+from (select core_plan($plan$
 explain (costs off)
+select * from onek t1
+    left join onek t2 on t1.unique1 = t2.unique1
+    left join onek t3 on t2.unique1 = t3.unique1
+    left join onek t4 on t3.unique1 = t4.unique1 and t3.ten = t4.ten + 0
+                     and t2.unique2 = t4.unique2 + 0
+where t1.unique1 < 1
+$plan$) as plan) p;
 select * from onek t1
     left join onek t2 on t1.unique1 = t2.unique1
     left join onek t3 on t2.unique1 = t3.unique1
@@ -2552,7 +3119,19 @@ select * from onek t1
                      and t2.unique2 = t4.unique2 + 0
 where t1.unique1 < 1;
 
+select regexp_count(plan, 't4\.ten = t5\.ten') = 1
+   and regexp_count(plan, 't3\.hundred\)? = \(t4\.unique1 \+ t5\.two\)') = 1
+   and plan like '%onek t4%unique2 = t2.unique2%onek t5%unique1 = t3.unique1%' as no_cloned_quals
+from (select core_plan($plan$
 explain (costs off)
+select * from onek t1
+    left join onek t2 on t1.unique1 = t2.unique1
+    left join onek t3 on t2.unique1 = t3.unique1
+    left join (onek t4 join onek t5 on t4.ten = t5.ten)
+      on t3.unique1 = t5.unique1 and t3.hundred = t4.unique1 + t5.two
+         and t2.unique2 = t4.unique2
+where t1.unique1 < 1
+$plan$) as plan) p;
 select * from onek t1
     left join onek t2 on t1.unique1 = t2.unique1
     left join onek t3 on t2.unique1 = t3.unique1
@@ -2570,12 +3149,16 @@ begin;
 
 set local from_collapse_limit to 1;
 
+select plan like '%Join Filter: (t3.unique2 = t1.f1)%Index Cond: (unique1 = (t2.hundred + %t2.ten%'
+   and regexp_count(plan, 'unique1 =') = 1 as single_recheck
+from (select core_plan($plan$
 explain (costs off)
 select count(*) from int4_tbl t1,
   lateral (select * from tenk1 t2,
            lateral (select t2.ten as x offset 0) s0
            join tenk1 t3 on t3.unique2 = t1.f1
-           where t3.unique1 = t2.hundred + s0.x) ss1;
+           where t3.unique1 = t2.hundred + s0.x) ss1
+$plan$) as plan) p;
 
 select count(*) from int4_tbl t1,
   lateral (select * from tenk1 t2,
@@ -2589,12 +3172,15 @@ rollback;
 -- test successful handling of full join underneath left join (bug #14105)
 --
 
+select plan like '%Full Join%a1.unique1 = %1)%Filter: (1 = COALESCE((1), (1)))%' as full_merge_key
+from (select core_plan($plan$
 explain (costs off)
 select * from
   (select 1 as id) as xx
   left join
     (tenk1 as a1 full join (select 1 as id) as yy on (a1.unique1 = yy.id))
-  on (xx.id = coalesce(yy.id, yy.id));
+  on (xx.id = coalesce(yy.id, yy.id))
+$plan$) as plan) p;
 
 select * from
   (select 1 as id) as xx
@@ -2606,11 +3192,19 @@ select * from
 -- test ability to push constants through outer join clauses
 --
 
+select plan like '%Left Join%int4_tbl a%f1 = 0%tenk1 b%Index Cond: (unique2 = 0)%' as constant_left
+from (select core_plan($plan$
 explain (costs off)
-  select * from int4_tbl a left join tenk1 b on f1 = unique2 where f1 = 0;
+  select * from int4_tbl a left join tenk1 b on f1 = unique2 where f1 = 0
+$plan$) as plan) p;
+select * from int4_tbl a left join tenk1 b on f1 = unique2 where f1 = 0;
 
+select plan like '%Full Join%tenk1 a%unique2 = 42%tenk1 b%unique2 = 42%' as constant_full
+from (select core_plan($plan$
 explain (costs off)
-  select * from tenk1 a full join tenk1 b using(unique2) where unique2 = 42;
+  select * from tenk1 a full join tenk1 b using(unique2) where unique2 = 42
+$plan$) as plan) p;
+select * from tenk1 a full join tenk1 b using(unique2) where unique2 = 42;
 
 --
 -- test that quals attached to an outer join have correct semantics,
@@ -2621,10 +3215,15 @@ explain (costs off)
 set enable_hashjoin to off;
 set enable_nestloop to off;
 
+select plan like '%Merge Left Join%Merge Cond: (a.q2 = %COALESCE(b.q1, ''1''::bigint)%'
+   and plan like '%Filter: (COALESCE(b.q1, ''1''::bigint) > 0)%'
+   and plan like '%Sort Key: %COALESCE(b.q1, ''1''::bigint)%' as fallback_merge
+from (select core_plan($plan$
 explain (verbose, costs off)
   select a.q2, b.q1
     from int8_tbl a left join int8_tbl b on a.q2 = coalesce(b.q1, 1)
-    where coalesce(b.q1, 1) > 0;
+    where coalesce(b.q1, 1) > 0
+$plan$) as plan) p;
 select a.q2, b.q1
   from int8_tbl a left join int8_tbl b on a.q2 = coalesce(b.q1, 1)
   where coalesce(b.q1, 1) > 0;
@@ -2636,41 +3235,65 @@ reset enable_nestloop;
 -- test join strength reduction with a SubPlan providing the proof
 --
 
+select plan like '%Hash Join%b.unique2 = a.unique1%Filter: (ANY%unique2 = %random() > ''0''%int8_tbl c%'
+   and plan like '%q1 < b.unique1%'
+   and plan not like '%Left Join%' as reduced_join
+from (select core_plan($plan$
 explain (costs off)
 select a.unique1, b.unique2
   from onek a left join onek b on a.unique1 = b.unique2
-  where (b.unique2, random() > 0) = any (select q1, random() > 0 from int8_tbl c where c.q1 < b.unique1);
+  where (b.unique2, random() > 0) = any (select q1, random() > 0 from int8_tbl c where c.q1 < b.unique1)
+$plan$) as plan) p;
 
+select count(*) <= 1 and count(*) filter (where unique1 = 123 and unique2 = 123) = count(*) as legal_match
+from (
 select a.unique1, b.unique2
   from onek a left join onek b on a.unique1 = b.unique2
-  where (b.unique2, random() > 0) = any (select q1, random() > 0 from int8_tbl c where c.q1 < b.unique1);
+  where (b.unique2, random() > 0) = any (select q1, random() > 0 from int8_tbl c where c.q1 < b.unique1)
+) matches;
+
+-- Keep both volatile calls but include zero, so this match cannot disappear.
+select a.unique1, b.unique2
+  from onek a left join onek b on a.unique1 = b.unique2
+  where (b.unique2, random() >= 0) = any (select q1, random() >= 0 from int8_tbl c where c.q1 < b.unique1);
 
 --
 -- test full-join strength reduction
 --
 
+select plan like '%Left Join%onek a%unique1 = 42%onek b%unique2 = 42%' as preserve_a
+from (select core_plan($plan$
 explain (costs off)
+select a.unique1, b.unique2
+  from onek a full join onek b on a.unique1 = b.unique2
+  where a.unique1 = 42
+$plan$) as plan) p;
+
 select a.unique1, b.unique2
   from onek a full join onek b on a.unique1 = b.unique2
   where a.unique1 = 42;
 
+select plan like '%Left Join%onek b%unique2 = 43%onek a%unique1 = 43%' as preserve_b
+from (select core_plan($plan$
+explain (costs off)
 select a.unique1, b.unique2
   from onek a full join onek b on a.unique1 = b.unique2
-  where a.unique1 = 42;
+  where b.unique2 = 43
+$plan$) as plan) p;
 
-explain (costs off)
 select a.unique1, b.unique2
   from onek a full join onek b on a.unique1 = b.unique2
   where b.unique2 = 43;
 
-select a.unique1, b.unique2
-  from onek a full join onek b on a.unique1 = b.unique2
-  where b.unique2 = 43;
-
+select plan not like '%Left Join%'
+   and plan not like '%Full Join%'
+   and plan like '%Nested Loop%onek a%unique1 = 42%onek b%unique2 = 42%' as inner_join
+from (select core_plan($plan$
 explain (costs off)
 select a.unique1, b.unique2
   from onek a full join onek b on a.unique1 = b.unique2
-  where a.unique1 = 42 and b.unique2 = 42;
+  where a.unique1 = 42 and b.unique2 = 42
+$plan$) as plan) p;
 
 select a.unique1, b.unique2
   from onek a full join onek b on a.unique1 = b.unique2
@@ -2680,12 +3303,15 @@ select a.unique1, b.unique2
 -- test result-RTE removal underneath a full join
 --
 
+select plan like '%Full Join%int8_tbl i81%q2 = 123%int8_tbl i82%q2 = 456%' as full_join_filters
+from (select core_plan($plan$
 explain (costs off)
 select * from
   (select * from int8_tbl i81 join (values(123,2)) v(v1,v2) on q2=v1) ss1
 full join
   (select * from (values(456,2)) w(v1,v2) join int8_tbl i82 on q2=v1) ss2
-on true;
+on true
+$plan$) as plan) p;
 
 select * from
   (select * from int8_tbl i81 join (values(123,2)) v(v1,v2) on q2=v1) ss1
@@ -2748,7 +3374,22 @@ select 1 from a t1
     left join a t4 on t2.id = t4.id and t2.id = t3.id;
 
 -- another example (bug #17781)
+select plan like '%Left Join%Join Filter: false%int4_tbl t1%One-Time Filter: false%'
+   and plan not like '%Scan on int4_tbl t6%' as dead_branch
+from (select core_plan($plan$
 explain (costs off)
+select ss1.f1
+from int4_tbl as t1
+  left join (int4_tbl as t2
+             right join int4_tbl as t3 on null
+             left join (int4_tbl as t4
+                        right join int8_tbl as t5 on null)
+               on t2.f1 = t4.f1
+             left join ((select null as f1 from int4_tbl as t6) as ss1
+                        inner join int8_tbl as t7 on null)
+               on t5.q1 = t7.q2)
+    on false
+$plan$) as plan) p;
 select ss1.f1
 from int4_tbl as t1
   left join (int4_tbl as t2
@@ -2762,7 +3403,22 @@ from int4_tbl as t1
     on false;
 
 -- variant with Var rather than PHV coming from t6
+select plan like '%Left Join%Join Filter: false%int4_tbl t1%One-Time Filter: false%'
+   and plan not like '%Scan on int4_tbl t6%' as dead_branch
+from (select core_plan($plan$
 explain (costs off)
+select ss1.f1
+from int4_tbl as t1
+  left join (int4_tbl as t2
+             right join int4_tbl as t3 on null
+             left join (int4_tbl as t4
+                        right join int8_tbl as t5 on null)
+               on t2.f1 = t4.f1
+             left join ((select f1 from int4_tbl as t6) as ss1
+                        inner join int8_tbl as t7 on null)
+               on t5.q1 = t7.q2)
+    on false
+$plan$) as plan) p;
 select ss1.f1
 from int4_tbl as t1
   left join (int4_tbl as t2
@@ -2776,11 +3432,19 @@ from int4_tbl as t1
     on false;
 
 -- per further discussion of bug #17781
+select plan like '%One-Time Filter: (CURRENT_USER IS NOT NULL)%Left Join%int8_tbl i8%int4_tbl i4%'
+   and plan not like '%Scan on a%' as preserve_i8
+from (select core_plan($plan$
 explain (costs off)
 select ss1.x
 from (select f1/2 as x from int4_tbl i4 left join a on a.id = i4.f1) ss1
      right join int8_tbl i8 on true
-where current_user is not null;  -- this is to add a Result node
+where current_user is not null
+$plan$) as plan) p;
+select ss1.x
+from (select f1/2 as x from int4_tbl i4 left join a on a.id = i4.f1) ss1
+     right join int8_tbl i8 on true
+where current_user is not null order by 1;
 
 -- and further discussion of bug #17781
 explain (costs off)
@@ -2792,6 +3456,9 @@ from int8_tbl t1
     on t2.q2 < t3.unique2;
 
 -- bug #19460: we need to clean up RestrictInfos more than we had been doing
+select plan like '%Full Join%Hash Cond: %1% = %NULL::integer%'
+   and plan not like '%Scan on a%' as dead_reference
+from (select core_plan($plan$
 explain (costs off)
 select * from
   (select 1::int as id) as lhs
@@ -2801,8 +3468,21 @@ full join
    left join (select a.id from a where a.id = 42) as sub
    on sub.id = dummy_source.id
   ) as rhs
-on lhs.id = rhs.id;
+on lhs.id = rhs.id
+$plan$) as plan) p;
+select * from
+  (select 1::int as id) as lhs
+full join
+  (select dummy_source.id
+   from (select null::int as id) as dummy_source
+   left join (select a.id from a where a.id = 42) as sub
+   on sub.id = dummy_source.id
+  ) as rhs
+on lhs.id = rhs.id order by 1,2;
 
+select plan like '%Full Join%Hash Cond: %1% = %2)%'
+   and plan not like '%Scan on a%' as dead_reference
+from (select core_plan($plan$
 explain (costs off)
 select * from
   (select 1::int as id) as lhs
@@ -2812,19 +3492,41 @@ full join
    left join (select a.id from a) as sub
    on sub.id = dummy_source.id
   ) as rhs
-on lhs.id = rhs.id;
+on lhs.id = rhs.id
+$plan$) as plan) p;
+select * from
+  (select 1::int as id) as lhs
+full join
+  (select dummy_source.id
+   from (select 2::int as id) as dummy_source
+   left join (select a.id from a) as sub
+   on sub.id = dummy_source.id
+  ) as rhs
+on lhs.id = rhs.id order by 1,2;
 
 -- check handling of a removed Var that's pushed down into a subquery
 -- (fallout from the fix for bug #19560)
+select plan like '%Left Join%Join Filter: false%Cache Key: (NULL::integer)%int4_tbl i43%' as nullable_cache
+from (select core_plan($plan$
 explain (verbose, costs off)
 select c1, c2
 from (select case when false then remov.id end as c1
       from int4_tbl i41 left join a remov on i41.f1 = remov.id) ss1
      right join int4_tbl i42 on false,
-     lateral (select ss1.c1 as c2 from int4_tbl i43 offset 0) ss2;
+     lateral (select ss1.c1 as c2 from int4_tbl i43 offset 0) ss2
+$plan$) as plan) p;
+select count(*) as rows, count(c1) as outer_nonnull, count(c2) as lateral_nonnull from (
+  select c1, c2
+from (select case when false then remov.id end as c1
+      from int4_tbl i41 left join a remov on i41.f1 = remov.id) ss1
+     right join int4_tbl i42 on false,
+     lateral (select ss1.c1 as c2 from int4_tbl i43 offset 0) ss2
+) matches;
 
 -- likewise, where the subquery is a UNION ALL whose arms are appendrel
 -- children that are not simple enough to be pulled up
+select plan like '%Left Join%Join Filter: false%Cache Key: (NULL::integer)%Append%int4_tbl i43%int4_tbl i44%' as nullable_append
+from (select core_plan($plan$
 explain (verbose, costs off)
 select c1, c2
 from (select case when false then remov.id end as c1
@@ -2832,43 +3534,107 @@ from (select case when false then remov.id end as c1
      right join int4_tbl i42 on false,
      lateral ((select ss1.c1 as c2 from int4_tbl i43 offset 0)
               union all
-              (select ss1.c1 from int4_tbl i44 offset 0)) ss2;
+              (select ss1.c1 from int4_tbl i44 offset 0)) ss2
+$plan$) as plan) p;
+select count(*) as rows, count(c1) as outer_nonnull, count(c2) as lateral_nonnull from (
+  select c1, c2
+from (select case when false then remov.id end as c1
+      from int4_tbl i41 left join a remov on i41.f1 = remov.id) ss1
+     right join int4_tbl i42 on false,
+     lateral ((select ss1.c1 as c2 from int4_tbl i43 offset 0)
+              union all
+              (select ss1.c1 from int4_tbl i44 offset 0)) ss2
+) matches;
 
 -- likewise, where the PHV contains a SubPlan and the subquery has a join, so
 -- that its planner runs flatten_join_alias_vars over the outer-level PHV
+select plan like '%Left Join%Join Filter: false%Cache Key: %SubPlan expr%int4_tbl i43%int4_tbl i44%' as nullable_subplan
+from (select core_plan($plan$
 explain (verbose, costs off)
 select c1, c2
 from (select case when false then remov.id else (select i41.f1) end as c1
       from int4_tbl i41 left join a remov on i41.f1 = remov.id) ss1
      right join int4_tbl i42 on false,
      lateral (select ss1.c1 as c2 from int4_tbl i43 join int4_tbl i44 on true
-              offset 0) ss2;
+              offset 0) ss2
+$plan$) as plan) p;
+select count(*) as rows, count(c1) as outer_nonnull, count(c2) as lateral_nonnull from (
+  select c1, c2
+from (select case when false then remov.id else (select i41.f1) end as c1
+      from int4_tbl i41 left join a remov on i41.f1 = remov.id) ss1
+     right join int4_tbl i42 on false,
+     lateral (select ss1.c1 as c2 from int4_tbl i43 join int4_tbl i44 on true
+              offset 0) ss2
+) matches;
 
 -- likewise, where the PHV copy is pushed into a SubLink's subselect rather
 -- than a LATERAL subquery
+select plan like '%Left Join%int4_tbl i42%int4_tbl i41%SubPlan expr%int4_tbl i43%'
+   and plan not like '%Scan on pg_temp.a%' as scalar_reference
+from (select core_plan($plan$
 explain (verbose, costs off)
 select (select ss1.c1 from int4_tbl i43 offset 0) as c2
 from (select case when false then remov.id end as c1
       from int4_tbl i41 left join a remov on i41.f1 = remov.id) ss1
+     right join int4_tbl i42 on true
+$plan$) as plan) p;
+savepoint scalar_input;
+select (select ss1.c1 from int4_tbl i43 offset 0) as c2
+from (select case when false then remov.id end as c1
+      from int4_tbl i41 left join a remov on i41.f1 = remov.id) ss1
      right join int4_tbl i42 on true;
+rollback to scalar_input;
+release savepoint scalar_input;
+select (select ss1.c1 from int4_tbl i43 where i43.f1 = 0 offset 0) as c2
+from (select case when false then remov.id end as c1
+      from int4_tbl i41 left join a remov on i41.f1 = remov.id) ss1
+     right join int4_tbl i42 on true order by 1;
 
 -- likewise, where the pushed-down PHV's expression itself contains a SubLink,
 -- so it must be preprocessed once at the outer level rather than again while
 -- building the SubPlan that references it
+select plan like '%Left Join%int4_tbl i42%int4_tbl i41%SubPlan expr%SubPlan expr%int4_tbl i43%' as scalar_reference
+from (select core_plan($plan$
 explain (verbose, costs off)
 select (select ss1.c1 from int4_tbl i43 offset 0) as c2
 from (select case when false then remov.id else (select i41.f1) end as c1
       from int4_tbl i41 left join a remov on i41.f1 = remov.id) ss1
+     right join int4_tbl i42 on true
+$plan$) as plan) p;
+savepoint scalar_input;
+select (select ss1.c1 from int4_tbl i43 offset 0) as c2
+from (select case when false then remov.id else (select i41.f1) end as c1
+      from int4_tbl i41 left join a remov on i41.f1 = remov.id) ss1
      right join int4_tbl i42 on true;
+rollback to scalar_input;
+release savepoint scalar_input;
+select (select ss1.c1 from int4_tbl i43 where i43.f1 = 0 offset 0) as c2
+from (select case when false then remov.id else (select i41.f1) end as c1
+      from int4_tbl i41 left join a remov on i41.f1 = remov.id) ss1
+     right join int4_tbl i42 on true order by 1;
 
 -- likewise, where the pushed-down PHV sits within an outer-level aggregate
+select plan like '%Aggregate%Left Join%int4_tbl i42%int4_tbl i41%SubPlan expr%int4_tbl i43%Output: sum(%' as outer_sum
+from (select core_plan($plan$
 explain (verbose, costs off)
 select (select sum(ss1.c1) from int4_tbl i43) as c2
+from (select (select i41.f1) as c1 from int4_tbl i41) ss1
+     right join int4_tbl i42 on true
+$plan$) as plan) p;
+savepoint scalar_input;
+select (select sum(ss1.c1) from int4_tbl i43) as c2
+from (select (select i41.f1) as c1 from int4_tbl i41) ss1
+     right join int4_tbl i42 on true;
+rollback to scalar_input;
+release savepoint scalar_input;
+select (select sum(ss1.c1) from (values(1)) i43) as c2
 from (select (select i41.f1) as c1 from int4_tbl i41) ss1
      right join int4_tbl i42 on true;
 
 -- likewise, where the pushed-down PHV's expression contains another PHV of
 -- the same level, which must not be preprocessed separately from its parent
+select plan like '%Left Join%int4_tbl i43%Cache Key: (COALESCE(%SubPlan expr%, 0))%int4_tbl i44%' as fallback_cache
+from (select core_plan($plan$
 explain (verbose, costs off)
 select ss3.c2
 from int4_tbl i41
@@ -2877,30 +3643,72 @@ from int4_tbl i41
                      left join (select (select i43.f1) as c1
                                 from int4_tbl i43) ss1 on true) ss2
        on true,
-     lateral (select ss2.c1 as c2 from int4_tbl i44 offset 0) ss3;
+     lateral (select ss2.c1 as c2 from int4_tbl i44 offset 0) ss3
+$plan$) as plan) p;
+select c2, count(*) from (
+  select ss3.c2
+from int4_tbl i41
+     left join (select coalesce(ss1.c1, 0) as c1
+                from int4_tbl i42
+                     left join (select (select i43.f1) as c1
+                                from int4_tbl i43) ss1 on true) ss2
+       on true,
+     lateral (select ss2.c1 as c2 from int4_tbl i44 offset 0) ss3
+) matches group by c2 order by c2;
 
 -- likewise, where the PHV copy is only inserted into the LATERAL subquery by
 -- expanding a join alias Var of the outer level
+select plan like '%Full Join%SubPlan expr% = i42.c1%int4_tbl i43%' as merged_reference
+from (select core_plan($plan$
 explain (verbose, costs off)
 select ss2.c2
 from ((select (select i41.f1) as c1 from int4_tbl i41) ss1
       full join int4_tbl i42(c1) using (c1)) j,
-     lateral (select j.c1 as c2 from int4_tbl i43 offset 0) ss2;
+     lateral (select j.c1 as c2 from int4_tbl i43 offset 0) ss2
+$plan$) as plan) p;
+select c2, count(*) from (
+  select ss2.c2
+from ((select (select i41.f1) as c1 from int4_tbl i41) ss1
+      full join int4_tbl i42(c1) using (c1)) j,
+     lateral (select j.c1 as c2 from int4_tbl i43 offset 0) ss2
+) matches group by c2 order by c2;
 
 -- likewise, where the join alias is expanded within a SubLink's subselect
+select plan like '%Full Join%SubPlan expr% = i42.c1%int4_tbl i43%' as scalar_merged_reference
+from (select core_plan($plan$
 explain (verbose, costs off)
 select (select j.c1 from int4_tbl i43 offset 0) as c2
 from ((select (select i41.f1) as c1 from int4_tbl i41) ss1
+      full join int4_tbl i42(c1) using (c1)) j
+$plan$) as plan) p;
+savepoint scalar_input;
+select (select j.c1 from int4_tbl i43 offset 0) as c2
+from ((select (select i41.f1) as c1 from int4_tbl i41) ss1
       full join int4_tbl i42(c1) using (c1)) j;
+rollback to scalar_input;
+release savepoint scalar_input;
+select (select j.c1 from int4_tbl i43 where i43.f1 = 0 offset 0) as c2
+from ((select (select i41.f1) as c1 from int4_tbl i41) ss1
+      full join int4_tbl i42(c1) using (c1)) j order by 1;
 
 -- likewise, where the SubLink holding the copy ends up in the translated
 -- Vars of an appendrel child pulled up from a LATERAL UNION ALL subquery
+select plan like '%Left Join%Cache Key: (NULL::integer)%Append%Plan expr%Plan expr%' as null_branches
+from (select core_plan($plan$
 explain (verbose, costs off)
 select ss2.c2
 from (select case when false then remov.id end as c1
       from int4_tbl i41 left join a remov on i41.f1 = remov.id) ss1
      right join int4_tbl i42 on true,
-     lateral ((select (select ss1.c1) as c2) union all (select (select ss1.c1))) ss2;
+     lateral ((select (select ss1.c1) as c2) union all (select (select ss1.c1))) ss2
+$plan$) as plan) p;
+select count(*) as rows, count(c2) as lateral_nonnull from (
+  select ss2.c2
+from (select case when false then remov.id end as c1
+      from int4_tbl i41 left join a remov on i41.f1 = remov.id) ss1
+     right join int4_tbl i42 on true,
+     lateral ((select (select ss1.c1) as c2) union all (select (select ss1.c1))) ss2
+) matches;
 
 -- More tests of correct placement of pseudoconstant quals
 
@@ -2919,7 +3727,17 @@ select * from int8_tbl t1 left join
 on t1.q1 = t2.q1;
 
 -- pseudoconstant based on an outer-level Param
+select plan like '%int4_tbl x0%SubPlan exists%Left Join%t2.q2 = t4.q2%Left Join%'
+   and plan like '%One-Time Filter: (x0.f1 = 1)%int8_tbl t2%int8_tbl t3%' as conditional_exists
+from (select core_plan($plan$
 explain (costs off)
+select exists(
+  select * from int8_tbl t1 left join
+    (int8_tbl t2 inner join int8_tbl t3 on x0.f1 = 1
+     left join int8_tbl t4 on t2.q2 = t4.q2)
+  on t1.q1 = t2.q1
+) from int4_tbl x0
+$plan$) as plan) p;
 select exists(
   select * from int8_tbl t1 left join
     (int8_tbl t2 inner join int8_tbl t3 on x0.f1 = 1
@@ -2960,45 +3778,80 @@ select d.* from d left join (select distinct * from b) s
 -- not in the join condition.  (Note: as of 9.6, we notice that b.id is a
 -- primary key and so drop b.c_id from the GROUP BY of the resulting plan;
 -- but this happens too late for join removal in the outer plan level.)
+select plan like '%Right Join%b.id = d.a%Group Key: b.id%Scan on d%' as keep_grouped_join
+from (select core_plan($plan$
 explain (costs off)
 select d.* from d left join (select * from b group by b.id, b.c_id) s
-  on d.a = s.id;
+  on d.a = s.id
+$plan$) as plan) p;
+select d.* from d left join (select * from b group by b.id, b.c_id) s
+  on d.a = s.id order by 1,2;
 
 -- join removal is not possible when the GROUP BY contains non-empty grouping
 -- sets or multiple empty grouping sets
+select plan like '%Left Join%d.a = %1)%MixedAggregate%Group Key: ()%' as keep_rollup
+from (select core_plan($plan$
 explain (costs off)
 select d.* from d left join (select 1 as x from b group by rollup(x)) s
-  on d.a = s.x;
+  on d.a = s.x
+$plan$) as plan) p;
+select d.* from d left join (select 1 as x from b group by rollup(x)) s
+  on d.a = s.x order by 1,2;
 
+select plan like '%Left Join%d.a = %1)%Append%Result%Result%' as duplicate_groups
+from (select core_plan($plan$
 explain (costs off)
 select d.* from d left join (select 1 as x from b group by grouping sets((), ())) s
-  on d.a = s.x;
+  on d.a = s.x
+$plan$) as plan) p;
+select d.* from d left join (select 1 as x from b group by grouping sets((), ())) s
+  on d.a = s.x order by 1,2;
 
+select plan like '%Left Join%d.a = %1)%Append%Result%Result%' as duplicate_groups
+from (select core_plan($plan$
 explain (costs off)
 select d.* from d left join (select 1 as x from b group by grouping sets((), grouping sets(()))) s
-  on d.a = s.x;
+  on d.a = s.x
+$plan$) as plan) p;
+select d.* from d left join (select 1 as x from b group by grouping sets((), grouping sets(()))) s
+  on d.a = s.x order by 1,2;
 
 -- similarly, but keying off a DISTINCT clause
+select plan like '%Right Join%b.id = d.a%Unique%Sort Key: b.id, b.c_id%Scan on d%' as keep_distinct_join
+from (select core_plan($plan$
 explain (costs off)
 select d.* from d left join (select distinct * from b) s
-  on d.a = s.id;
+  on d.a = s.id
+$plan$) as plan) p;
+select d.* from d left join (select distinct * from b) s
+  on d.a = s.id order by 1,2;
 
 -- join removal is not possible when the subquery has DISTINCT ON and a
 -- set-returning function that is not a DISTINCT ON column
+select plan like '%Left Join%d.a = %id%ProjectSet%Unique%' as project_after_unique
+from (select core_plan($plan$
 explain (costs off)
 select d.* from d left join
   (select distinct on (id) id, generate_series(1, 2) as g from b order by id) s
   on d.a = s.id
-  order by 1, 2;
+  order by 1, 2
+$plan$) as plan) p;
 select d.* from d left join
   (select distinct on (id) id, generate_series(1, 2) as g from b order by id) s
   on d.a = s.id
   order by 1, 2;
 
 -- join removal is not possible here
+select plan like '%Left Join%a t1%Left Join%Join Filter: (t2.id = 1)%Index Cond: (id = 1)%Scan on a t3%' as preserve_fanout
+from (select core_plan($plan$
 explain (costs off)
 select 1 from a t1
+  left join (a t2 left join a t3 on t2.id = 1) on t2.id = 1
+$plan$) as plan) p;
+select 1 from a t1
   left join (a t2 left join a t3 on t2.id = 1) on t2.id = 1;
+select 1 from a t1
+  left join (a t2 left join a t3 on t2.id = 42) on t2.id = 42;
 
 -- check join removal works when uniqueness of the join condition is enforced
 -- by a UNION
@@ -3023,11 +3876,19 @@ select c.id, ss.a from c
   on c.id = ss.a;
 
 -- check join removal when Vars reference the removed join via its alias
+select plan like '%Output: a.b_id, (SubPlan expr%Output: a.b_id%'
+   and plan not like '%Scan on pg_temp.b%' as surviving_reference
+from (select core_plan($plan$
 explain (verbose, costs off)
-select j.b_id, (select j.b_id) from (a left join b on a.b_id = b.id) j;
+select j.b_id, (select j.b_id) from (a left join b on a.b_id = b.id) j
+$plan$) as plan) p;
+select j.b_id, (select j.b_id) from (a left join b on a.b_id = b.id) j order by 1;
 
 -- check the case when the placeholder relates to an outer join and its
 -- inner in the press field but actually uses only the outer side of the join
+select plan like '%Left Join%Scan on b%Left Join%Scan on b b_1%Scan on a t1%'
+   and plan not like '%Scan on a t2%' as null_after_join
+from (select core_plan($plan$
 explain (costs off)
 SELECT q.val FROM b LEFT JOIN (
   SELECT (q1.z IS NOT NULL) AS val
@@ -3035,7 +3896,15 @@ SELECT q.val FROM b LEFT JOIN (
     SELECT (t1.b_id IS NOT NULL) AS z FROM a t1 LEFT JOIN a t2 USING (id)
     ) AS q1
   ON true
-) AS q ON true;
+) AS q ON true
+$plan$) as plan) p;
+SELECT q.val FROM b LEFT JOIN (
+  SELECT (q1.z IS NOT NULL) AS val
+  FROM b LEFT JOIN (
+    SELECT (t1.b_id IS NOT NULL) AS z FROM a t1 LEFT JOIN a t2 USING (id)
+    ) AS q1
+  ON true
+) AS q ON true order by 1;
 
 CREATE TEMP TABLE parted_b (id int PRIMARY KEY) partition by range(id);
 CREATE TEMP TABLE parted_b1 partition of parted_b for values from (0) to (10);
@@ -3143,7 +4012,17 @@ SELECT q2 FROM
  WHERE COALESCE(dat1, 0) = q1;
 
 -- join removal bug #17773: otherwise-removable PHV appears in a qual condition
+select plan like '%Left Join%Join Filter: NULL::boolean%Filter: ((''constant''::text) >= (''constant''::text))%'
+   and plan like '%One-Time Filter: false%'
+   and plan not like '%innertab%' as nullable_comparison
+from (select core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
+SELECT q2 FROM
+  (SELECT q2, 'constant'::text AS x
+   FROM int8_tbl LEFT JOIN innertab ON q2 = id) ss
+  RIGHT JOIN int4_tbl ON NULL
+ WHERE x >= x
+$plan$) as plan) p;
 SELECT q2 FROM
   (SELECT q2, 'constant'::text AS x
    FROM int8_tbl LEFT JOIN innertab ON q2 = id) ss
@@ -3151,7 +4030,17 @@ SELECT q2 FROM
  WHERE x >= x;
 
 -- join removal bug #17786: check that OR conditions are cleaned up
+select plan like '%Left Join%Join Filter: NULL::boolean%tenk1.unique1 = (42)) OR (tenk1.unique2 = (42)%'
+   and plan like '%One-Time Filter: false%'
+   and plan not like '%innertab%' as nullable_disjunction
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
+SELECT f1, x
+FROM int4_tbl
+     JOIN ((SELECT 42 AS x FROM int8_tbl LEFT JOIN innertab ON q1 = id) AS ss1
+           RIGHT JOIN tenk1 ON NULL)
+        ON tenk1.unique1 = ss1.x OR tenk1.unique2 = ss1.x
+$plan$) as plan) p;
 SELECT f1, x
 FROM int4_tbl
      JOIN ((SELECT 42 AS x FROM int8_tbl LEFT JOIN innertab ON q1 = id) AS ss1
@@ -3173,6 +4062,9 @@ select t1.* from
   left join uniquetbl t3
   on t2.d1 = t3.f1;
 
+select plan like '%t0.f1 = CASE t1.ten%unique2 = i4.f1%'
+   and plan like '%stringu2 !~* CASE %ten WHEN 0 THEN ''doh!''::text ELSE NULL::text END%' as parameter_regex
+from (select core_plan($plan$
 explain (costs off)
 select t0.*
 from
@@ -3184,7 +4076,8 @@ from
      join int4_tbl i4 ON i4.f1 = t1.unique2
      left join uniquetbl u1 ON u1.f1 = t1.string4) ss
   on t0.f1 = ss.case1
-where ss.stringu2 !~* ss.case1;
+where ss.stringu2 !~* ss.case1
+$plan$) as plan) p;
 
 select t0.*
 from
@@ -3255,6 +4148,9 @@ begin;
 create temp table t (a int unique, b int);
 insert into t values (1, 2);
 
+select plan like '%Group Key: t5.a%t4.a = 1%t3.a = t5.a%'
+   and plan not like '%Group Key: t4.a%' as unique_inner
+from (select core_plan($plan$
 explain (verbose, costs off)
 select t1.a from t t1
   left join t t2 on t1.a = t2.a
@@ -3262,7 +4158,8 @@ select t1.a from t t1
 where exists (select 1 from t t4
                 join t t5 on t4.b = t5.b
                 join t t6 on t5.b = t6.b
-              where t1.a = t4.a and t3.a = t5.a and t4.a = 1);
+              where t1.a = t4.a and t3.a = t5.a and t4.a = 1)
+$plan$) as plan) p;
 
 select t1.a from t t1
   left join t t2 on t1.a = t2.a
@@ -3326,6 +4223,8 @@ from t t1
   left join t t4 on true
 where s.a < s.c;
 
+select plan like '%Left Join%a < COALESCE(t1.a, 1)%Scan on t t4%' as fallback_filter
+from (select core_plan($plan$
 explain (costs off)
 select t1.a, s.*
 from t t1
@@ -3333,7 +4232,8 @@ from t t1
                      from t t2 left join t t3 on t2.a = t3.a) s
   on true
   left join t t4 on true
-where s.a < s.c;
+where s.a < s.c
+$plan$) as plan) p;
 
 select t1.a, s.*
 from t t1
@@ -3346,13 +4246,16 @@ where s.a < s.c;
 rollback;
 
 -- test case to expose miscomputation of required relid set for a PHV
+select plan like '%Left Join%Left Join%i8.q2 = 456%i4.f1 = 1%Index Cond: (t.unique2 = %i4.f1 + 1%' as nullable_lookup
+from (select core_plan($plan$
 explain (verbose, costs off)
 select i8.*, ss.v, t.unique2
   from int8_tbl i8
     left join int4_tbl i4 on i4.f1 = 1
     left join lateral (select i4.f1 + 1 as v) as ss on true
     left join tenk1 t on t.unique2 = ss.v
-where q2 = 456;
+where q2 = 456
+$plan$) as plan) p;
 
 select i8.*, ss.v, t.unique2
   from int8_tbl i8
@@ -3366,11 +4269,14 @@ where q2 = 456;
 create temp table parttbl (a integer primary key) partition by range (a);
 create temp table parttbl1 partition of parttbl for values from (1) to (100);
 insert into parttbl values (11), (12);
+select plan like '%parttbl1 parttbl%a = 12%Scan on int4_tbl%f1 = 0%' as child_constants
+from (select core_plan($plan$
 explain (costs off)
 select * from
   (select *, 12 as phv from parttbl) as ss
   right join int4_tbl on true
-where ss.a = ss.phv and f1 = 0;
+where ss.a = ss.phv and f1 = 0
+$plan$) as plan) p;
 
 select * from
   (select *, 12 as phv from parttbl) as ss
@@ -3434,9 +4340,19 @@ where q1.x = q2.y;
 
 -- We can't use a cross-EC generated self join qual because of current logic of
 -- the generate_join_implied_equalities routine.
+select plan like '%t1.a = t2.b%sj t1%Filter: (a = b)%sj t2%Filter: (b = a)%' as equivalent_keys
+from (select core_plan($plan$
 explain (costs off)
+select * from sj t1, sj t2 where t1.a = t1.b and t1.b = t2.b and t2.b = t2.a
+$plan$) as plan) p;
 select * from sj t1, sj t2 where t1.a = t1.b and t1.b = t2.b and t2.b = t2.a;
+select plan like '%t1.a = t3.b%t1.a = t2.b%sj t1%Filter: (a = b)%sj t2%Filter: (b = a)%sj t3%Filter: (b = a)%' as equivalent_keys
+from (select core_plan($plan$
 explain (costs off)
+select * from sj t1, sj t2, sj t3
+where t1.a = t1.b and t1.b = t2.b and t2.b = t2.a and
+      t1.b = t3.b and t3.b = t3.a
+$plan$) as plan) p;
 select * from sj t1, sj t2, sj t3
 where t1.a = t1.b and t1.b = t2.b and t2.b = t2.a and
       t1.b = t3.b and t3.b = t3.a;
@@ -3452,10 +4368,17 @@ from  sj t1
 	  join sj t3 on t2.a = t3.a and t2.b + 1 = t3.b + 1;
 
 -- subselect that references the removed relation
+select plan like '%sj t2%a IS NOT NULL%SubPlan expr%Scan on sj%a = t2.a%'
+   and plan not like '%t1.a%' as surviving_alias
+from (select core_plan($plan$
 explain (costs off)
 select t1.a, (select a from sj where a = t2.a and a = t1.a)
 from sj t1, sj t2
-where t1.a = t2.a;
+where t1.a = t2.a
+$plan$) as plan) p;
+select t1.a, (select a from sj where a = t2.a and a = t1.a)
+from sj t1, sj t2
+where t1.a = t2.a order by 1;
 
 -- self-join under outer join
 explain (costs off)
@@ -3466,7 +4389,17 @@ explain (costs off)
 select * from sj x join sj y on x.a = y.a
 left join int8_tbl z on y.a = z.q1;
 
+select plan like '%Left Join%t2.a = t4.a%b IS NULL%((c * c) = (c + 2))%c IS NOT NULL%' as surviving_keys
+from (select core_plan($plan$
 explain (costs off)
+select * from (
+  select t1.*, t2.a as ax from sj t1 join sj t2
+  on (t1.a = t2.a and t1.c * t1.c = t2.c + 2 and t2.b is null)
+) as q1
+left join
+  (select t3.* from sj t3, sj t4 where t3.c = t4.c) as q2
+on q1.ax = q2.a
+$plan$) as plan) p;
 select * from (
   select t1.*, t2.a as ax from sj t1 join sj t2
   on (t1.a = t2.a and t1.c * t1.c = t2.c + 2 and t2.b is null)
@@ -3476,12 +4409,20 @@ left join
 on q1.ax = q2.a;
 
 -- Test that placeholders are updated correctly after join removal
+select plan like '%Left Join%Result%Left Join%sj j2%a IS NOT NULL%int8_tbl y%' as preserved_self_join
+from (select core_plan($plan$
 explain (costs off)
 select * from (values (1)) x
 left join (select coalesce(y.q1, 1) from int8_tbl y
 	right join sj j1 inner join sj j2 on j1.a = j2.a
 	on true) z
-on true;
+on true
+$plan$) as plan) p;
+select * from (values (1)) x
+left join (select coalesce(y.q1, 1) from int8_tbl y
+	right join sj j1 inner join sj j2 on j1.a = j2.a
+	on true) z
+on true order by 1,2;
 
 -- Test that references to the removed rel in lateral subqueries are replaced
 -- correctly after join removal
@@ -3519,7 +4460,13 @@ select a1.a from sj b1 join sj a1 on a1.a = b1.b
   where exists (select 1 from sj s where s.a = a1.a);
 
 -- A different case, where modified qual is on a lower join level
+select plan like '%c1.b = a2.a%a2.a IS NOT NULL%a2.b IS NOT NULL%Scan on public.sj b1%' as retained_cross_product
+from (select core_plan($plan$
 explain (verbose, costs off)
+select a2.a
+from ((sj b1 join sj a1 on true) join sj c1 on c1.b = a1.a)
+  join sj a2 on a2.a = a1.a and a2.b = a1.b
+$plan$) as plan) p;
 select a2.a
 from ((sj b1 join sj a1 on true) join sj c1 on c1.b = a1.a)
   join sj a2 on a2.a = a1.a and a2.b = a1.b;
@@ -3533,8 +4480,11 @@ from ((sj b1 join sj a1 on true) join sj c1 on c1.b = a1.a)
 INSERT INTO sj VALUES (3, 1, 3);
 
 -- Don't remove SJ
+select plan like '%j1.b = j2.b%sj j1%a = 2%sj j2%a = 3%' as independent_keys
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
-SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND j1.a = 2 AND j2.a = 3;
+SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND j1.a = 2 AND j2.a = 3
+$plan$) as plan) p;
 -- Return one row
 SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND j1.a = 2 AND j2.a = 3;
 
@@ -3545,11 +4495,16 @@ SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND j1.a = 2 AND j2.a = 2;
 SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND j1.a = 2 AND j2.a = 2;
 
 -- Remove SJ, define uniqueness by a constant expression
+select plan like '%b IS NOT NULL%a = %dow%CURRENT_TIMESTAMP(0)%15%3%'
+   and plan ~ 'int4\(|::integer'
+   and plan not like '%sj j1%' as stable_key
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM sj j1, sj j2
 WHERE j1.b = j2.b
   AND j1.a = (EXTRACT(DOW FROM current_timestamp(0))/15 + 3)::int
-  AND (EXTRACT(DOW FROM current_timestamp(0))/15 + 3)::int = j2.a;
+  AND (EXTRACT(DOW FROM current_timestamp(0))/15 + 3)::int = j2.a
+$plan$) as plan) p;
 -- Return one row
 SELECT * FROM sj j1, sj j2
 WHERE j1.b = j2.b
@@ -3570,10 +4525,14 @@ SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND 1 = j1.a AND j2.a = 1;
 
 -- SJE Corner case: a 'a.x=a.x' clause, have replaced with 'a.x IS NOT NULL'
 -- after SJ elimination it shouldn't be a mergejoinable clause.
+select plan like '%Join Filter: (t1.b = t2.b)%sj t2%a = 42%sj t1%a IS NOT NULL%'
+   and plan not like '%Merge Join%' as non_mergeable_filter
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT t4.*
 FROM (SELECT t1.*, t2.a AS a1 FROM sj t1, sj t2 WHERE t1.b = t2.b) AS t3
-JOIN sj t4 ON (t4.a = t3.a) WHERE t3.a1 = 42;
+JOIN sj t4 ON (t4.a = t3.a) WHERE t3.a1 = 42
+$plan$) as plan) p;
 SELECT t4.*
 FROM (SELECT t1.*, t2.a AS a1 FROM sj t1, sj t2 WHERE t1.b = t2.b) AS t3
 JOIN sj t4 ON (t4.a = t3.a) WHERE t3.a1 = 42;
@@ -3586,16 +4545,26 @@ EXPLAIN (COSTS OFF)
 SELECT * FROM sj j1, sj j2
 	WHERE j1.b = j2.b AND j1.a*j1.a = 1 AND j2.a*j2.a = 1;
 -- Don't remove SJ
+select plan like '%j1.b = j2.b%sj j1%(a * a) = 1%sj j2%(a * a) = 2%' as independent_squares
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
+SELECT * FROM sj j1, sj j2
+	WHERE j1.b = j2.b AND j1.a*j1.a = 1 AND j2.a*j2.a = 2
+$plan$) as plan) p;
 SELECT * FROM sj j1, sj j2
 	WHERE j1.b = j2.b AND j1.a*j1.a = 1 AND j2.a*j2.a = 2;
 
 -- Restriction contains expressions in both sides, Remove SJ.
+select plan like '%b IS NOT NULL%(a * a) = %dow%CURRENT_TIMESTAMP(0)%15%3%'
+   and plan ~ 'int4\(|::integer'
+   and plan not like '%sj j1%' as stable_square_key
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM sj j1, sj j2
 WHERE j1.b = j2.b
   AND (j1.a*j1.a) = (EXTRACT(DOW FROM current_timestamp(0))/15 + 3)::int
-  AND (EXTRACT(DOW FROM current_timestamp(0))/15 + 3)::int = (j2.a*j2.a);
+  AND (EXTRACT(DOW FROM current_timestamp(0))/15 + 3)::int = (j2.a*j2.a)
+$plan$) as plan) p;
 -- Empty set of rows should be returned
 SELECT * FROM sj j1, sj j2
 WHERE j1.b = j2.b
@@ -3603,11 +4572,15 @@ WHERE j1.b = j2.b
   AND (EXTRACT(DOW FROM current_timestamp(0))/15 + 3)::int = (j2.a*j2.a);
 
 -- Restriction contains volatile function - disable SJE feature.
+select plan like '%j1.b = j2.b%sj j1%(a * c) / 3%random()%sj j2%random()%(a * c) / 3%'
+   and regexp_count(plan, 'random\(\)') = 2 as volatile_keys
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM sj j1, sj j2
 WHERE j1.b = j2.b
   AND (j1.a*j1.c/3) = (random()/3 + 3)::int
-  AND (random()/3 + 3)::int = (j2.a*j2.c/3);
+  AND (random()/3 + 3)::int = (j2.a*j2.c/3)
+$plan$) as plan) p;
 -- Return one row
 SELECT * FROM sj j1, sj j2
 WHERE j1.b = j2.b
@@ -3623,8 +4596,13 @@ SELECT * FROM sj j1, sj j2
 	WHERE j1.b = j2.b AND j1.a = 2 AND j1.c = 3 AND j2.a = 2 AND 3 = j2.c;
 
 -- Don't remove SJ
+select plan like '%j1.b = j2.b%sj j1%2 = a%c = 3%sj j2%c = 3%a = 1%' as independent_filters
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
 	SELECT * FROM sj j1, sj j2
+	WHERE j1.b = j2.b AND 2 = j1.a AND j1.c = 3 AND j2.a = 1 AND 3 = j2.c
+$plan$) as plan) p;
+SELECT * FROM sj j1, sj j2
 	WHERE j1.b = j2.b AND 2 = j1.a AND j1.c = 3 AND j2.a = 1 AND 3 = j2.c;
 
 CREATE UNIQUE INDEX sj_temp_idx ON sj(a,b);
@@ -3686,12 +4664,27 @@ create table sk (a int, b int);
 create index on sk(a);
 set join_collapse_limit to 1;
 set enable_seqscan to off;
+select plan like '%using sk_a_idx on sk k1%sk_a_idx on sk k2%a = k1.a%using sj_a_key on sj j2%'
+   and plan ~ 'j2\.b = k1\.b|k1\.b = j2\.b' as retained_index_column
+from (select core_plan($plan$
 explain (costs off) select 1 from
 	(sk k1 join sk k2 on k1.a = k2.a)
-	join (sj j1 join sj j2 on j1.a = j2.a) on j1.b = k1.b;
+	join (sj j1 join sj j2 on j1.a = j2.a) on j1.b = k1.b
+$plan$) as plan) p;
+select plan like '%using sk_a_idx on sk k1%sk_a_idx on sk k2%a = k1.a%using sj_a_key on sj j2%'
+   and plan ~ 'j2\.b = k1\.b|k1\.b = j2\.b' as retained_index_column
+from (select core_plan($plan$
 explain (costs off) select 1 from
 	(sk k1 join sk k2 on k1.a = k2.a)
-	join (sj j1 join sj j2 on j1.a = j2.a) on j2.b = k1.b;
+	join (sj j1 join sj j2 on j1.a = j2.a) on j2.b = k1.b
+$plan$) as plan) p;
+insert into sk values (7,2), (8,1);
+select k1.a, k1.b, j2.a from
+  (sk k1 join sk k2 on k1.a = k2.a)
+  join (sj j1 join sj j2 on j1.a = j2.a) on j1.b = k1.b order by 1,3;
+select k1.a, k1.b, j2.a from
+  (sk k1 join sk k2 on k1.a = k2.a)
+  join (sj j1 join sj j2 on j1.a = j2.a) on j2.b = k1.b order by 1,3;
 reset join_collapse_limit;
 reset enable_seqscan;
 
@@ -3717,23 +4710,51 @@ SELECT count(*) FROM emp1 c1, emp1 c2, emp1 c3
 WHERE c3.id=c2.id AND c3.id*c2.id=c1.id*c1.id;
 
 -- Check the usage of a parse tree by the set operations (bug #18170)
+select plan like '%SetOp Except All%'
+   and plan like '%Scan on emp1 c2%'
+   and plan like '%Scan on emp1 c3%' as except_all_inputs
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT c1.code FROM emp1 c1 LEFT JOIN emp1 c2 ON c1.id = c2.id
 WHERE c2.id IS NOT NULL
 EXCEPT ALL
-SELECT c3.code FROM emp1 c3;
+SELECT c3.code FROM emp1 c3
+$plan$) as plan) p;
+insert into emp1 values (1,7),(2,7),(3,7),(4,8);
+select c1.code from emp1 c1 left join emp1 c2 on c1.id = c2.id
+where c2.id is not null and c1.id < 4
+except all
+select c3.code from emp1 c3 where c3.id in (1,4);
 
 -- Check that SJE removes references from PHVs correctly
+select plan like '%Left Join%emp1 t1%Left Join%emp1 t2%emp1 t4%'
+   and plan not like '%emp1 t3%' as nullable_self_join
+from (select core_plan($plan$
 explain (costs off)
 select * from emp1 t1 left join
     (select coalesce(t3.code, 1) from emp1 t2
         left join (emp1 t3 join emp1 t4 on t3.id = t4.id)
         on true)
-on true;
+on true
+$plan$) as plan) p;
+select * from emp1 t1 left join
+    (select coalesce(t3.code, 1) from emp1 t2
+        left join (emp1 t3 join emp1 t4 on t3.id = t4.id)
+        on true)
+on true order by 1,2,3;
 
 -- Try PHV, which could potentially be removed completely by SJE, but that's
 -- not implemented yet.
+select plan like '%emp1 t1%emp1 t3%Filter: (1 = 1)%'
+   and plan not like '%emp1 t2%' as constant_filter
+from (select core_plan($plan$
 explain (verbose, costs off)
+select 1 from emp1 t1 left join
+    ((select 1 as x, * from emp1 t2) s1 inner join
+        (select * from emp1 t3) s2 on s1.id = s2.id)
+    on true
+where s1.x = 1
+$plan$) as plan) p;
 select 1 from emp1 t1 left join
     ((select 1 as x, * from emp1 t2) s1 inner join
         (select * from emp1 t3) s2 on s1.id = s2.id)
@@ -3741,14 +4762,31 @@ select 1 from emp1 t1 left join
 where s1.x = 1;
 
 -- Check that PHVs do not impose any constraints on removing self joins
+select plan like '%Left Join%emp1 t2%Function Call: generate_series(1, 1)%'
+   and plan not like '%emp1 t1%' as lateral_self_join
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from emp1 t1 join emp1 t2 on t1.id = t2.id left join
-    lateral (select t1.id as t1id, * from generate_series(1,1) t3) s on true;
+    lateral (select t1.id as t1id, * from generate_series(1,1) t3) s on true
+$plan$) as plan) p;
+select * from emp1 t1 join emp1 t2 on t1.id = t2.id left join
+    lateral (select t1.id as t1id, * from generate_series(1,1) t3) s on true order by 1;
 
+select plan like '%Left Join%Function Call: generate_series(1, 10)%emp1 t3%'
+   and plan not like '%emp1 t2%' as lateral_self_join
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from generate_series(1,10) t1(id) left join
     lateral (select t1.id as t1id, t2.id from emp1 t2 join emp1 t3 on t2.id = t3.id)
-on true;
+on true
+$plan$) as plan) p;
+select * from generate_series(1,10) t1(id) left join
+    lateral (select t1.id as t1id, t2.id from emp1 t2 join emp1 t3 on t2.id = t3.id)
+on true order by 1,3;
+delete from emp1;
+select * from generate_series(1,10) t1(id) left join
+    lateral (select t1.id as t1id, t2.id from emp1 t2 join emp1 t3 on t2.id = t3.id)
+on true order by 1,3;
 
 -- This is a degenerate case of PHV usage: it is evaluated and needed inside
 -- a baserel scan operation that the SJE removes.  The PHV in this test should
@@ -3762,8 +4800,17 @@ CREATE INDEX tbl_phv_idx ON tbl_phv(x);
 INSERT INTO tbl_phv (x, y)
   SELECT gs, gs FROM generate_series(1,100) AS gs;
 VACUUM ANALYZE tbl_phv;
+select plan like '%Index Cond: (tr.x = (t1.x % 2))%Filter: (1 IS NOT NULL)%'
+   and plan not like '%tbl_phv tl%' as parameterized_index
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF, VERBOSE)
 SELECT 1 FROM tbl_phv t1 LEFT JOIN
+  (SELECT 1 extra, x, y FROM tbl_phv tl) t3 JOIN
+    (SELECT y FROM tbl_phv tr) t4
+  ON t4.y = t3.y
+ON true WHERE t3.extra IS NOT NULL AND t3.x = t1.x % 2
+$plan$) as plan) p;
+SELECT count(*) FROM tbl_phv t1 LEFT JOIN
   (SELECT 1 extra, x, y FROM tbl_phv tl) t3 JOIN
     (SELECT y FROM tbl_phv tr) t4
   ON t4.y = t3.y
@@ -3777,10 +4824,13 @@ select * from emp1 t1
     left join emp1 t3 on t1.id > 1 and t1.id < 2;
 
 -- Check that SJE doesn't replace the target relation
+select plan like '%Update on emp1%Scan on emp1%using emp1_pkey on emp1 emp1_1%Index Cond: (id = emp1.id)%' as update_identity
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
 WITH t1 AS (SELECT * FROM emp1)
 UPDATE emp1 SET code = t1.code + 1 FROM t1
-WHERE t1.id = emp1.id RETURNING emp1.id, emp1.code, t1.code;
+WHERE t1.id = emp1.id RETURNING emp1.id, emp1.code, t1.code
+$plan$) as plan) p;
 
 -- Check that SJE correctly replaces relations in OR-clauses
 EXPLAIN (COSTS OFF)
@@ -3796,8 +4846,17 @@ WHERE t1.id = emp1.id RETURNING emp1.id, emp1.code, t1.code;
 
 TRUNCATE emp1;
 
+select plan like '%Update on sj sq%sj sq%sj sz%'
+   and plan like '%Filter: (sq.a = sz.a)%' as update_identity
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
+UPDATE sj sq SET b = 1 FROM sj as sz WHERE sq.a = sz.a
+$plan$) as plan) p;
+begin;
+update sj set b = 8 where a is null;
 UPDATE sj sq SET b = 1 FROM sj as sz WHERE sq.a = sz.a;
+select a,b,c from sj order by a;
+rollback;
 
 -- Check that SJE does not mistakenly omit qual clauses (bug #18187)
 insert into emp1 values (1, 1);
@@ -3818,9 +4877,13 @@ where false;
 -- Check that SJE does not mistakenly re-use knowledge of relation uniqueness
 -- made with different set of quals
 insert into emp1 values (2, 1);
+select plan like '%Index Cond: (id = t1.code)%'
+   and plan like '%Filter: %code > 0)%' as positive_match
+from (select core_plan($plan$
 explain (costs off)
 select * from emp1 t1 where exists (select * from emp1 t2
-                                    where t2.id = t1.code and t2.code > 0);
+                                    where t2.id = t1.code and t2.code > 0)
+$plan$) as plan) p;
 select * from emp1 t1 where exists (select * from emp1 t2
                                     where t2.id = t1.code and t2.code > 0);
 
@@ -3832,16 +4895,23 @@ create unique index on sl(a, b);
 vacuum analyze sl;
 
 -- Both sides are unique, but base quals are different
+select plan like '%t1.a = t2.a%sl t1%b = 1%sl t2%b = 2%' as two_restrictions
+from (select core_plan($plan$
 explain (costs off)
-select * from sl t1, sl t2 where t1.a = t2.a and t1.b = 1 and t2.b = 2;
+select * from sl t1, sl t2 where t1.a = t2.a and t1.b = 1 and t2.b = 2
+$plan$) as plan) p;
 
 -- Check NullTest in baserestrictinfo list
+select plan like '%t1.a = t2.a%sl t1%c IS NOT NULL%b IS NOT NULL%a IS NOT NULL%b = 1%'
+   and plan like '%sl t2%c IS NOT NULL%b IS NOT NULL%a IS NOT NULL%b = 2%' as null_restrictions
+from (select core_plan($plan$
 explain (costs off)
 select * from sl t1, sl t2
 where t1.a = t2.a and t1.b = 1 and t2.b = 2
   and t1.c IS NOT NULL and t2.c IS NOT NULL
   and t2.b IS NOT NULL and t1.b IS NOT NULL
-  and t1.a IS NOT NULL and t2.a IS NOT NULL;
+  and t1.a IS NOT NULL and t2.a IS NOT NULL
+$plan$) as plan) p;
 explain (verbose, costs off)
 select * from sl t1, sl t2
 where t1.b = t2.b and t2.a = 3 and t1.a = 3
@@ -3853,16 +4923,22 @@ where t1.b = t2.b and t2.a = 3 and t1.a = 3
 EXPLAIN (COSTS OFF)
 SELECT n2.a FROM sj n1, sj n2 WHERE n1.a <> n2.a AND n2.a = 1;
 
+select plan like '%n1.a <> n2.a%sj n2%a = 1%sj n1%' as unequal_keys
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
 (SELECT n2.a FROM sj n1, sj n2 WHERE n1.a <> n2.a) q0, sl
-WHERE q0.a = 1;
+WHERE q0.a = 1
+$plan$) as plan) p;
 
 -- Do not forget to replace relid in bare Var join clause (bug #19435)
 ALTER TABLE sl ADD COLUMN bool_col boolean;
+select plan like '%Left Join%Left Join%Join Filter: sl3.bool_col%bool_col IS NOT NULL%AND bool_col)%sl sl4%' as nullable_boolean
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT 1 AS c1 FROM sl sl1 LEFT JOIN (sl AS sl2 NATURAL JOIN sl AS sl3)
-  ON sl2.bool_col LEFT JOIN sl AS sl4 ON sl2.bool_col;
+  ON sl2.bool_col LEFT JOIN sl AS sl4 ON sl2.bool_col
+$plan$) as plan) p;
 
 -- Check that quals of a jointree node that becomes empty when the self-join
 -- is removed are not lost, and that they don't migrate above an outer join
@@ -3870,11 +4946,30 @@ EXPLAIN (COSTS OFF)
 SELECT s.a FROM (SELECT * FROM sl WHERE c IS NOT NULL) s, sl t
 WHERE t.a = s.a AND t.b = s.b;
 
+select plan like '%Left Join%sl.a = t1.a%sl t1%Scan on sl%Filter: ((c IS NOT NULL)%' as preserve_left_rows
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT t1.a, ss.a FROM sl t1
   LEFT JOIN (SELECT s.a FROM (SELECT * FROM sl WHERE c IS NOT NULL) s
                              JOIN sl t ON t.a = s.a AND t.b = s.b) ss
-    ON ss.a = t1.a;
+    ON ss.a = t1.a
+$plan$) as plan) p;
+insert into sl values (1,1,10,true), (1,2,11,false), (2,1,null,true), (2,2,null,null);
+select * from sl t1, sl t2 where t1.a = t2.a and t1.b = 1 and t2.b = 2 order by 1,2,3;
+select * from sl t1, sl t2
+where t1.a = t2.a and t1.b = 1 and t2.b = 2
+  and t1.c IS NOT NULL and t2.c IS NOT NULL
+  and t2.b IS NOT NULL and t1.b IS NOT NULL
+  and t1.a IS NOT NULL and t2.a IS NOT NULL order by 1,2,3;
+SELECT * FROM
+(SELECT n2.a FROM sj n1, sj n2 WHERE n1.a <> n2.a) q0, sl
+WHERE q0.a = 1 order by 1,2,3;
+SELECT count(*) FROM sl sl1 LEFT JOIN (sl AS sl2 NATURAL JOIN sl AS sl3)
+  ON sl2.bool_col LEFT JOIN sl AS sl4 ON sl2.bool_col;
+SELECT t1.a, ss.a FROM sl t1
+  LEFT JOIN (SELECT s.a FROM (SELECT * FROM sl WHERE c IS NOT NULL) s
+                             JOIN sl t ON t.a = s.a AND t.b = s.b) ss
+    ON ss.a = t1.a order by 1,2;
 
 -- Check optimization disabling if it will violate special join conditions.
 -- Two identical joined relations satisfies self join removal conditions but
@@ -3887,7 +4982,51 @@ CREATE TABLE sj_t4 (id serial, a int);
 CREATE UNIQUE INDEX ON sj_t3 USING btree (a,id);
 CREATE UNIQUE INDEX ON sj_t2 USING btree (id);
 
+select regexp_count(plan, 'using sj_t2_id_idx') = 2
+   and regexp_count(plan, 'Scan on sj_t4') = 2
+   and regexp_count(plan, 'Index Cond: \(+a = 1') = 2
+   and plan like '%Group Key: sj_t3.id%' as both_exists
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
+SELECT * FROM sj_t1
+JOIN (
+	SELECT sj_t2.id AS id FROM sj_t2
+	WHERE EXISTS
+		(
+		SELECT TRUE FROM sj_t3,sj_t4 WHERE sj_t3.a = 1 AND sj_t3.id = sj_t2.id
+		)
+	) t2t3t4
+ON sj_t1.id = t2t3t4.id
+JOIN (
+	SELECT sj_t2.id AS id FROM sj_t2
+	WHERE EXISTS
+		(
+		SELECT TRUE FROM sj_t3,sj_t4 WHERE sj_t3.a = 1 AND sj_t3.id = sj_t2.id
+		)
+	) _t2t3t4
+ON sj_t1.id = _t2t3t4.id
+$plan$) as plan) p;
+insert into sj_t1 values (1,1), (2,1);
+insert into sj_t2 values (1,1), (2,1);
+insert into sj_t3 values (1,1), (2,0);
+SELECT * FROM sj_t1
+JOIN (
+	SELECT sj_t2.id AS id FROM sj_t2
+	WHERE EXISTS
+		(
+		SELECT TRUE FROM sj_t3,sj_t4 WHERE sj_t3.a = 1 AND sj_t3.id = sj_t2.id
+		)
+	) t2t3t4
+ON sj_t1.id = t2t3t4.id
+JOIN (
+	SELECT sj_t2.id AS id FROM sj_t2
+	WHERE EXISTS
+		(
+		SELECT TRUE FROM sj_t3,sj_t4 WHERE sj_t3.a = 1 AND sj_t3.id = sj_t2.id
+		)
+	) _t2t3t4
+ON sj_t1.id = _t2t3t4.id;
+insert into sj_t4 values (1,1), (2,1);
 SELECT * FROM sj_t1
 JOIN (
 	SELECT sj_t2.id AS id FROM sj_t2
@@ -3925,7 +5064,12 @@ FROM sje_agg a JOIN sje_agg a2 ON a.id = a2.id;
 --
 
 -- Both sides have explicit LockRows marks
+select plan like '%LockRows%Scan on sj a2%a IS NOT NULL%'
+   and plan not like '%Scan on sj a1%' as lock_survivor
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
+SELECT a1.a FROM sj a1,sj a2 WHERE (a1.a=a2.a) FOR UPDATE
+$plan$) as plan) p;
 SELECT a1.a FROM sj a1,sj a2 WHERE (a1.a=a2.a) FOR UPDATE;
 
 reset enable_hashjoin;
@@ -4000,73 +5144,160 @@ explain (costs off)
   select count(*) from tenk1 a, generate_series(1,two) g;
 
 -- lateral with UNION ALL subselect
+select plan like '%Append%int8_tbl a%g.g = %q1)%int8_tbl b%g.g = %q2)%' as parameterized_union
+from (select core_plan($plan$
 explain (costs off)
   select * from generate_series(100,200) g,
     lateral (select * from int8_tbl a where g = q1 union all
-             select * from int8_tbl b where g = q2) ss;
+             select * from int8_tbl b where g = q2) ss
+$plan$) as plan) p;
 select * from generate_series(100,200) g,
   lateral (select * from int8_tbl a where g = q1 union all
            select * from int8_tbl b where g = q2) ss;
 
 -- lateral with UNION ALL subselect, where a member is a subquery whose
 -- output contains a lateral reference
+select plan like '%int8_tbl x%Append%HashAggregate%Group Key: int8_tbl%q2%Scan on int8_tbl%Scan on int8_tbl%' as union_after_distinct
+from (select core_plan($plan$
 explain (costs off)
   select ss.v from int8_tbl x,
     lateral (select x.q1 from (select distinct q2 from int8_tbl) s union all
-             select q2 from int8_tbl) ss(v);
+             select q2 from int8_tbl) ss(v)
+$plan$) as plan) p;
+select v, count(*) from (
+  select ss.v from int8_tbl x,
+    lateral (select x.q1 from (select distinct q2 from int8_tbl) s union all
+             select q2 from int8_tbl) ss(v)
+) u group by v order by v;
 
 -- lateral UNION ALL referencing a join alias Var that needs a PHV; the
 -- appendrel parent and children must share the PHV
 -- Here the Var is a whole-row reference to a nullable join.
+select plan like '%Left Join%Append%ROW(b.f1, c.f1)%Output: NULL::record%' as record_and_null
+from (select core_plan($plan$
 explain (verbose, costs off)
 select ss.j from
   int4_tbl a left join (int4_tbl b cross join int4_tbl c) j on true,
-  lateral ((select j offset 0) union all select null) ss;
+  lateral ((select j offset 0) union all select null) ss
+$plan$) as plan) p;
+select count(*), count(j::text), count(distinct j::text) from (
+  select ss.j from
+  int4_tbl a left join (int4_tbl b cross join int4_tbl c) j on true,
+  lateral ((select j offset 0) union all select null) ss
+) u;
+select plan like '%Left Join%Append%ROW(b.f1, c.f1)%Output: NULL::record%' as record_and_null
+from (select core_plan($plan$
 explain (verbose, costs off)
 select ss.j from
   int4_tbl a left join (int4_tbl b cross join int4_tbl c) j on true,
-  lateral (select j union all select null) ss;
+  lateral (select j union all select null) ss
+$plan$) as plan) p;
+select count(*), count(j::text), count(distinct j::text) from (
+  select ss.j from
+  int4_tbl a left join (int4_tbl b cross join int4_tbl c) j on true,
+  lateral (select j union all select null) ss
+) u;
 -- Here the Var is a merged column of a full join with a non-Var input
+select plan like '%Full Join%(int4_tbl.f1 + 0) = b.c%Append%COALESCE((int4_tbl.f1 + 0), b.c)%Output: 1%' as merged_and_constant
+from (select core_plan($plan$
 explain (verbose, costs off)
 select ss.c from
   int4_tbl a left join
   ((select f1 + 0 as c from int4_tbl) s full join int4_tbl b(c) using (c)) j
   on true,
-  lateral ((select j.c offset 0) union all select 1) ss;
+  lateral ((select j.c offset 0) union all select 1) ss
+$plan$) as plan) p;
+select c, count(*) from (
+  select ss.c from
+  int4_tbl a left join
+  ((select f1 + 0 as c from int4_tbl) s full join int4_tbl b(c) using (c)) j
+  on true,
+  lateral ((select j.c offset 0) union all select 1) ss
+) u group by c order by c;
+select plan like '%Full Join%(int4_tbl.f1 + 0) = b.c%Append%COALESCE((int4_tbl.f1 + 0), b.c)%Output: 1%' as merged_and_constant
+from (select core_plan($plan$
 explain (verbose, costs off)
 select ss.c from
   int4_tbl a left join
   ((select f1 + 0 as c from int4_tbl) s full join int4_tbl b(c) using (c)) j
   on true,
-  lateral (select j.c union all select 1) ss;
+  lateral (select j.c union all select 1) ss
+$plan$) as plan) p;
+select c, count(*) from (
+  select ss.c from
+  int4_tbl a left join
+  ((select f1 + 0 as c from int4_tbl) s full join int4_tbl b(c) using (c)) j
+  on true,
+  lateral (select j.c union all select 1) ss
+) u group by c order by c;
 -- Here the UNION ALL is nested in a pulled-up lateral subquery
+select plan like '%Left Join%Append%ROW(b.f1, c.f1)%Output: NULL::record%' as record_and_null
+from (select core_plan($plan$
 explain (verbose, costs off)
 select ss.j from
   int4_tbl a left join (int4_tbl b cross join int4_tbl c) j on true,
-  lateral (select * from ((select j offset 0) union all select null) s) ss;
+  lateral (select * from ((select j offset 0) union all select null) s) ss
+$plan$) as plan) p;
+select count(*), count(j::text), count(distinct j::text) from (
+  select ss.j from
+  int4_tbl a left join (int4_tbl b cross join int4_tbl c) j on true,
+  lateral (select * from ((select j offset 0) union all select null) s) ss
+) u;
+select plan like '%Left Join%Append%ROW(b.f1, c.f1)%Output: NULL::record%' as record_and_null
+from (select core_plan($plan$
 explain (verbose, costs off)
 select ss.j from
   int4_tbl a left join (int4_tbl b cross join int4_tbl c) j on true,
-  lateral (select * from (select j union all select null) s) ss;
+  lateral (select * from (select j union all select null) s) ss
+$plan$) as plan) p;
+select count(*), count(j::text), count(distinct j::text) from (
+  select ss.j from
+  int4_tbl a left join (int4_tbl b cross join int4_tbl c) j on true,
+  lateral (select * from (select j union all select null) s) ss
+) u;
 
 -- join alias Var needing a PHV, referenced in both the tlist and the quals of
 -- a pulled-up subquery; both references must share the PHV
+select plan like '%Left Join%'
+   and plan like '%Filter: %ROW(b.f1, c.f1)%::text IS NOT NULL%' as nullable_record
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from
   (select v.k from int4_tbl a
      left join (int4_tbl b cross join int4_tbl c) j on true
      left join lateral (select j as k from int4_tbl d) v on true
-   where v.k::text is not null) ss;
+   where v.k::text is not null) ss
+$plan$) as plan) p;
+select count(*), count(distinct k::text) from (
+  select * from
+  (select v.k from int4_tbl a
+     left join (int4_tbl b cross join int4_tbl c) j on true
+     left join lateral (select j as k from int4_tbl d) v on true
+   where v.k::text is not null) ss
+) u;
+select count(*) as null_extended from (
+  select * from
+  (select v.k from int4_tbl a
+     left join (int4_tbl b cross join int4_tbl c) j on false
+     left join lateral (select j as k from int4_tbl d) v on true
+   where v.k::text is not null) ss
+) u;
 
 -- join alias Var needing a PHV, inside the PHV that grouping sets put around
 -- a pulled-up subquery's output; the qual must not compute ROW(NULL, 1)
+select plan like '%Group Key: %ROW(b.f1, 1)%'
+   and plan like '%Group Key: ()%'
+   and plan like '%Filter: %ROW(b.f1, 1)%::text IS NOT NULL%'
+   and plan like '%a.q1 = b.f1%' as nullable_group_key
+from (select core_plan($plan$
 explain (verbose, costs off)
 select ss.x, count(*) from
   int8_tbl a left join (int4_tbl b cross join (select 1 as c) s) j
   on a.q1 = j.f1
   cross join lateral (select j as x) ss
 where ss.x::text is not null
-group by rollup (ss.x);
+group by rollup (ss.x)
+$plan$) as plan) p;
 select ss.x, count(*) from
   int8_tbl a left join (int4_tbl b cross join (select 1 as c) s) j
   on a.q1 = j.f1
@@ -4075,16 +5306,22 @@ where ss.x::text is not null
 group by rollup (ss.x);
 
 -- lateral with VALUES
+select plan like '%Merge Cond: (a.unique1 = b.unique2)%tenk1_unique1 on tenk1 a%tenk1_unique2 on tenk1 b%' as direct_merge
+from (select core_plan($plan$
 explain (costs off)
   select count(*) from tenk1 a,
-    tenk1 b join lateral (values(a.unique1)) ss(x) on b.unique2 = ss.x;
+    tenk1 b join lateral (values(a.unique1)) ss(x) on b.unique2 = ss.x
+$plan$) as plan) p;
 select count(*) from tenk1 a,
   tenk1 b join lateral (values(a.unique1)) ss(x) on b.unique2 = ss.x;
 
 -- lateral with VALUES, no flattening possible
+select plan like '%Values Scan%Memoize%tenk1_unique2 on tenk1 b%Index Cond: (unique2 = "*VALUES*".column1)%' as lateral_values
+from (select core_plan($plan$
 explain (costs off)
   select count(*) from tenk1 a,
-    tenk1 b join lateral (values(a.unique1),(-1)) ss(x) on b.unique2 = ss.x;
+    tenk1 b join lateral (values(a.unique1),(-1)) ss(x) on b.unique2 = ss.x
+$plan$) as plan) p;
 select count(*) from tenk1 a,
   tenk1 b join lateral (values(a.unique1),(-1)) ss(x) on b.unique2 = ss.x;
 
@@ -4145,33 +5382,43 @@ select * from
 select * from
   int8_tbl a left join
   lateral (select *, a.q2 as x from int8_tbl b) ss on a.q2 = ss.q1;
+select plan like '%Left Join%COALESCE(%a.q2%42%'
+   and plan like '%Filter: (a.q2 = b.q1)%' as nullable_outer_value
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from
   int8_tbl a left join
-  lateral (select *, coalesce(a.q2, 42) as x from int8_tbl b) ss on a.q2 = ss.q1;
+  lateral (select *, coalesce(a.q2, 42) as x from int8_tbl b) ss on a.q2 = ss.q1
+$plan$) as plan) p;
 select * from
   int8_tbl a left join
   lateral (select *, coalesce(a.q2, 42) as x from int8_tbl b) ss on a.q2 = ss.q1;
 
 -- check EC-derived clauses for a UNION ALL member with nullable lateral refs
+select plan like '%Left Join%x.q2 = y.q1%Append%x.q2 = x.q1%x.q2 = (x.q1 + y.q2)%' as union_filters
+from (select core_plan($plan$
 explain (costs off)
 select * from
   int8_tbl x left join int8_tbl y on x.q2 = y.q1,
   lateral (select x.q1 as v union all select x.q1 + y.q2) ss
-where x.q2 = ss.v;
+where x.q2 = ss.v
+$plan$) as plan) p;
 select * from
   int8_tbl x left join int8_tbl y on x.q2 = y.q1,
   lateral (select x.q1 as v union all select x.q1 + y.q2) ss
 where x.q2 = ss.v;
 
 -- likewise when the member is scanned below the outer join nulling those refs
+select plan like '%Left Join%Left Join%Join Filter: (y.q1 = 1)%Append%z.q2 = z.q1%z.q2 = (y.q1 + z.q1)%' as union_filters
+from (select core_plan($plan$
 explain (costs off)
 select * from
   int8_tbl x left join int8_tbl y on true
   left join (int8_tbl z join
              lateral (select z.q1 as v union all select y.q1 + z.q1) ss
              on z.q2 = ss.v)
-    on y.q1 = 1;
+    on y.q1 = 1
+$plan$) as plan) p;
 select * from
   int8_tbl x left join int8_tbl y on true
   left join (int8_tbl z join
@@ -4185,13 +5432,17 @@ begin;
 
 set local join_collapse_limit to 1;
 
+select plan like '%Join Filter: (t1.f1 = (%q1 + t1.f1))%Materialize%Append%'
+   and regexp_count(plan, 'q2 < t1\.f1') = 2 as filter_over_append
+from (select core_plan($plan$
 explain (costs off)
 select * from int4_tbl t1 join
   (int4_tbl t2 cross join lateral
      (select q1 from int8_tbl where q2 < t1.f1
       union all
       select q1 from int8_tbl where q2 < t1.f1) s)
-  on t1.f1 = s.q1 + t1.f1;
+  on t1.f1 = s.q1 + t1.f1
+$plan$) as plan) p;
 
 select * from int4_tbl t1 join
   (int4_tbl t2 cross join lateral
@@ -4209,9 +5460,12 @@ select * from int4_tbl i left join
   lateral (select * from int2_tbl j where i.f1 = j.f1) k on true;
 select * from int4_tbl i left join
   lateral (select * from int2_tbl j where i.f1 = j.f1) k on true;
+select plan like '%Left Join%Output: i.f1, (COALESCE(%i.%Filter: (i.f1 = j.f1)%' as nullable_whole_row
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from int4_tbl i left join
-  lateral (select coalesce(i, i) from int2_tbl j where i.f1 = j.f1) k on true;
+  lateral (select coalesce(i, i) from int2_tbl j where i.f1 = j.f1) k on true
+$plan$) as plan) p;
 select * from int4_tbl i left join
   lateral (select coalesce(i, i) from int2_tbl j where i.f1 = j.f1) k on true;
 explain (verbose, costs off)
@@ -4225,12 +5479,15 @@ select * from int4_tbl a,
   ) ss;
 
 -- lateral reference in a PlaceHolderVar evaluated at join level
+select plan like '%Left Join%LEAST(%a.q1%, b.q1, c.q1)%Filter: (a.q2 = b.q1)%int8_tbl c%' as three_inputs
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from
   int8_tbl a left join lateral
   (select b.q1 as bq1, c.q1 as cq1, least(a.q1,b.q1,c.q1) from
    int8_tbl b cross join int8_tbl c) ss
-  on a.q2 = ss.bq1;
+  on a.q2 = ss.bq1
+$plan$) as plan) p;
 select * from
   int8_tbl a left join lateral
   (select b.q1 as bq1, c.q1 as cq1, least(a.q1,b.q1,c.q1) from
@@ -4238,6 +5495,9 @@ select * from
   on a.q2 = ss.bq1;
 
 -- case requiring nested PlaceHolderVars
+select plan like '%Output: %COALESCE((COALESCE(b.q2, ''42''::bigint)), d.q2)%'
+   and plan like '%Right Join%d.q1 = c.q2%Left Join%a.q2 = b.q1%' as nested_fallback
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from
   int8_tbl c left join (
@@ -4246,14 +5506,26 @@ select * from
     cross join
     lateral (select q1, coalesce(ss1.x,q2) as y from int8_tbl d) ss2
   ) on c.q2 = ss2.q1,
-  lateral (select ss2.y offset 0) ss3;
+  lateral (select ss2.y offset 0) ss3
+$plan$) as plan) p;
+select * from
+  int8_tbl c left join (
+    int8_tbl a left join (select q1, coalesce(q2,42) as x from int8_tbl b) ss1
+      on a.q2 = ss1.q1
+    cross join
+    lateral (select q1, coalesce(ss1.x,q2) as y from int8_tbl d) ss2
+  ) on c.q2 = ss2.q1,
+  lateral (select ss2.y offset 0) ss3 order by 1,2,3,4,5,6,7,8,9;
 
 -- another case requiring nested PlaceHolderVars
+select plan like '%Left Join%Join Filter: false%One-Time Filter: false%' as null_projection
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from
   (select 0 as val0) as ss0
   left join (select 1 as val) as ss1 on true
-  left join lateral (select ss1.val as val_filtered where false) as ss2 on true;
+  left join lateral (select ss1.val as val_filtered where false) as ss2 on true
+$plan$) as plan) p;
 
 select * from
   (select 0 as val0) as ss0
@@ -4261,6 +5533,9 @@ select * from
   left join lateral (select ss1.val as val_filtered where false) as ss2 on true;
 
 -- case that breaks the old ph_may_need optimization
+select plan like '%Join Filter: ((COALESCE((COALESCE(b.q2, (b2.f1)::bigint)), d.q2)) > i.f1)%'
+   and plan like '%d.q1 = c.q2%b.q1 = a.q2%b.q1 < b2.f1%' as nested_fallback
+from (select core_plan($plan$
 explain (verbose, costs off)
 select c.*,a.*,ss1.q1,ss2.q1,ss3.* from
   int8_tbl c left join (
@@ -4271,10 +5546,29 @@ select c.*,a.*,ss1.q1,ss2.q1,ss3.* from
     cross join
     lateral (select q1, coalesce(ss1.x,q2) as y from int8_tbl d) ss2
   ) on c.q2 = ss2.q1,
-  lateral (select * from int4_tbl i where ss2.y > f1) ss3;
+  lateral (select * from int4_tbl i where ss2.y > f1) ss3
+$plan$) as plan) p;
+select c.*,a.*,ss1.q1,ss2.q1,ss3.* from
+  int8_tbl c left join (
+    int8_tbl a left join
+      (select q1, coalesce(q2,f1) as x from int8_tbl b, int4_tbl b2
+       where q1 < f1) ss1
+      on a.q2 = ss1.q1
+    cross join
+    lateral (select q1, coalesce(ss1.x,q2) as y from int8_tbl d) ss2
+  ) on c.q2 = ss2.q1,
+  lateral (select * from int4_tbl i where ss2.y > f1) ss3 order by 1,2,3,4,5,6,7;
 
 -- check processing of postponed quals (bug #9041)
+select plan like '%Left Join%Join Filter: %3% = %1%AND%3% = %2)%' as two_dependencies
+from (select core_plan($plan$
 explain (verbose, costs off)
+select * from
+  (select 1 as x offset 0) x cross join (select 2 as y offset 0) y
+  left join lateral (
+    select * from (select 3 as z offset 0) z where z.z = x.x
+  ) zz on zz.z = y.y
+$plan$) as plan) p;
 select * from
   (select 1 as x offset 0) x cross join (select 2 as y offset 0) y
   left join lateral (
@@ -4288,12 +5582,22 @@ select * from int4_tbl t1,
            inner join (int4_tbl t4 left join int4_tbl t5 on true) on true) ss;
 
 -- check dummy rels with lateral references (bug #15694)
+select plan like '%Left Join%int8_tbl i8%Replaces: Scan on int4_tbl%One-Time Filter: false%' as dead_lateral
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from int8_tbl i8 left join lateral
-  (select *, i8.q2 from int4_tbl where false) ss on true;
+  (select *, i8.q2 from int4_tbl where false) ss on true
+$plan$) as plan) p;
+select * from int8_tbl i8 left join lateral
+  (select *, i8.q2 from int4_tbl where false) ss on true order by 1,2;
+select plan like '%Left Join%int8_tbl i8%Replaces: Join on i1, i2%One-Time Filter: false%' as dead_lateral
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from int8_tbl i8 left join lateral
-  (select *, i8.q2 from int4_tbl i1, int4_tbl i2 where false) ss on true;
+  (select *, i8.q2 from int4_tbl i1, int4_tbl i2 where false) ss on true
+$plan$) as plan) p;
+select * from int8_tbl i8 left join lateral
+  (select *, i8.q2 from int4_tbl i1, int4_tbl i2 where false) ss on true order by 1,2;
 
 -- check handling of nested appendrels inside LATERAL
 select * from
@@ -4309,12 +5613,16 @@ select * from
 SELECT * FROM (int8_tbl i cross join int4_tbl j) ss(a,b,c,d);
 
 -- check we don't try to do a unique-ified semijoin with LATERAL
+select plan like '%Values Scan%Semi Join%int4_tbl.f1 = tenk1.unique1%'
+   and plan like '%Index Cond: (tenk1.unique2 = "*VALUES*".column2)%' as per_key_probe
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from
   (values (0,9998), (1,1000)) v(id,x),
   lateral (select f1 from int4_tbl
            where f1 = any (select unique1 from tenk1
-                           where unique2 = v.x offset 0)) ss;
+                           where unique2 = v.x offset 0)) ss
+$plan$) as plan) p;
 select * from
   (values (0,9998), (1,1000)) v(id,x),
   lateral (select f1 from int4_tbl
@@ -4323,6 +5631,11 @@ select * from
 
 -- check proper extParam/allParam handling (this isn't exactly a LATERAL issue,
 -- but we can make the test case much more compact with LATERAL)
+select plan like '%One-Time Filter: (InitPlan%'
+   and plan like '%Output: ("*VALUES*".column1 = 0)%'
+   and plan like '%GREATEST(t1.q1, t2.q2)%'
+   and plan like '%t3.q2 = (InitPlan%' as rebind_parameters
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from (values (0), (1)) v(id),
 lateral (select * from int8_tbl t1,
@@ -4331,7 +5644,8 @@ lateral (select * from int8_tbl t1,
                      where (q1, random() > 0) = any (select q2, random() > 0 from int8_tbl t3
                                      where q2 = (select greatest(t1.q1,t2.q2))
                                        and (select v.id=0)) offset 0) ss2) ss
-         where t1.q1 = ss.q2) ss0;
+         where t1.q1 = ss.q2) ss0
+$plan$) as plan) p;
 
 select * from (values (0), (1)) v(id),
 lateral (select * from int8_tbl t1,
@@ -4344,13 +5658,16 @@ lateral (select * from int8_tbl t1,
 
 -- check that lateral references hidden in a whole-row join alias Var
 -- prevent pullup of a LATERAL subquery
+select plan like '%Sort Key: i4.f1%Left Join%i4.f1% IS NULL) AND ((1) IS NULL)% = i8.q1%One-Time Filter: false%' as null_test
+from (select core_plan($plan$
 explain (verbose, costs off)
 select i4.f1, ss.x, i8.q1
 from int4_tbl i4,
   lateral (select (j is null)::int
            from ((select i4.f1) s left join (select 1) v on false) j) ss(x)
   left join int8_tbl i8 on ss.x = i8.q1
-order by 1;
+order by 1
+$plan$) as plan) p;
 select i4.f1, ss.x, i8.q1
 from int4_tbl i4,
   lateral (select (j is null)::int
@@ -4359,6 +5676,8 @@ from int4_tbl i4,
 order by 1;
 
 -- same, with the lateral reference hidden in the subquery's quals
+select plan like '%Sort Key: i8.q1%i4.f1 = 0%Left Join%length((ROW(%i4.f1%, (1)))::text) > 3%One-Time Filter: false%' as nullable_length
+from (select core_plan($plan$
 explain (verbose, costs off)
 select i4.f1, i8.q1, ss.y
 from int4_tbl i4,
@@ -4366,7 +5685,8 @@ from int4_tbl i4,
   lateral (select 1 from ((select i4.f1) s left join (select 1) v on false) j
            where length(j::text) > 3) ss(y) on true
 where i4.f1 = 0
-order by 1, 2;
+order by 1, 2
+$plan$) as plan) p;
 select i4.f1, i8.q1, ss.y
 from int4_tbl i4,
   int8_tbl i8 left join
@@ -4380,12 +5700,16 @@ order by 1, 2;
 set enable_hashjoin to off;
 set enable_nestloop to off;
 
+select plan like '%t1.f1 = 123456%Merge Cond: %- t1.f1% = t2.f1%'
+   and plan like '%Sort Key: %- t1.f1%t3.f1 = 0%Sort Key: t2.f1%' as negative_sort_key
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from int4_tbl t1
   left join lateral
     (select t1.f1 from int4_tbl t3 where t3.f1 = 0) s(x) on true
   join int4_tbl t2 on -s.x = t2.f1
-where t1.f1 = 123456;
+where t1.f1 = 123456
+$plan$) as plan) p;
 select * from int4_tbl t1
   left join lateral
     (select t1.f1 from int4_tbl t3 where t3.f1 = 0) s(x) on true
@@ -4395,12 +5719,16 @@ where t1.f1 = 123456;
 reset enable_nestloop;
 
 -- same, with the sort key computed atop a join
+select plan like '%t1.f1 = 0%Merge Cond: %t1.f1 + t3.g% = t2.unique1%'
+   and plan like '%Sort Key: %t1.f1 + t3.g%generate_series(1, 1000)%' as lateral_merge
+from (select core_plan($plan$
 explain (verbose, costs off)
 select count(*) from int4_tbl t1
   left join lateral
     (select t1.f1, t3.g from generate_series(1, 1000) t3(g), int4_tbl t4) s(x, y) on true
   join tenk1 t2 on s.x + s.y = t2.unique1
-where t1.f1 = 0;
+where t1.f1 = 0
+$plan$) as plan) p;
 select count(*) from int4_tbl t1
   left join lateral
     (select t1.f1, t3.g from generate_series(1, 1000) t3(g), int4_tbl t4) s(x, y) on true
@@ -4451,11 +5779,16 @@ create table join_pt1p1p1 partition of join_pt1p1 for values from (0) to (100);
 insert into join_pt1 values (1, 1, 'x'), (101, 101, 'y');
 create table join_ut1 (a int, b int, c varchar);
 insert into join_ut1 values (101, 101, 'y'), (2, 2, 'z');
+select plan like '%Sort Key: t1.a%Left Join%t3.b = t2.a%Append%'
+   and plan like '%join_pt1p1p1%Filter: (t1.a = t2%.a)%'
+   and plan like '%join_pt1p2%Filter: (t1.a = t2%.a)%' as both_leaves
+from (select core_plan($plan$
 explain (verbose, costs off)
 select t1.b, ss.phv from join_ut1 t1 left join lateral
               (select t2.a as t2a, t3.a t3a, least(t1.a, t2.a, t3.a) phv
 					  from join_pt1 t2 join join_ut1 t3 on t2.a = t3.b) ss
-              on t1.a = ss.t2a order by t1.a;
+              on t1.a = ss.t2a order by t1.a
+$plan$) as plan) p;
 select t1.b, ss.phv from join_ut1 t1 left join lateral
               (select t2.a as t2a, t3.a t3a, least(t1.a, t2.a, t3.a) phv
 					  from join_pt1 t2 join join_ut1 t3 on t2.a = t3.b) ss
@@ -4510,7 +5843,19 @@ alter table fkest1
 analyze fkest;
 analyze fkest1;
 
-explain (costs off)
+-- Each lookup returns one row. Check the estimate too when the join reports it.
+select regexp_count(plan, 'Left Join +(\(cost=[^)]* rows=1 width=[0-9]+\) )?\(actual rows=1\.00 loops=1\)') = 3
+   and plan like '%Index Cond: (c = 1)%'
+   and regexp_count(plan, 'Index Cond: \(\(a = f\.a\) AND \(b = f\.b\)\)') = 3 as one_per_lookup
+from (select core_plan($plan$
+explain (costs on, analyze, timing off, summary off, buffers off)
+select *
+from fkest f
+  left join fkest1 f1 on f.a = f1.a and f.b = f1.b
+  left join fkest1 f2 on f.a = f2.a and f.b = f2.b
+  left join fkest1 f3 on f.a = f3.a and f.b = f3.b
+where f.c = 1
+$plan$) as plan) p;
 select *
 from fkest f
   left join fkest1 f1 on f.a = f1.a and f.b = f1.b
@@ -4621,9 +5966,20 @@ left join j2 on j1.id1 = j2.id1 where j1.id2 = 1;
 create unique index j1_id2_idx on j1(id2) where id2 > 0;
 
 -- ensure we don't use a partial unique index as unique proofs
+select plan ~ 'j1\.id2 = j2\.id2|j2\.id2 = j1\.id2'
+   and plan not like '%Inner Unique: true%' as partial_unique
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from j1
-inner join j2 on j1.id2 = j2.id2;
+inner join j2 on j1.id2 = j2.id2
+$plan$) as plan) p;
+-- Two equal values outside the partial index must produce two matches.
+insert into j1 values (3,0), (4,0);
+insert into j2 values (3,0);
+select * from j1
+inner join j2 on j1.id2 = j2.id2 order by 1,2,3,4;
+delete from j1 where id2 = 0;
+delete from j2 where id2 = 0;
 
 drop index j1_id2_idx;
 
@@ -4644,27 +6000,54 @@ analyze j2;
 create index j1_id1_idx on j1 (id1) where id1 % 1000 = 1;
 create index j2_id1_idx on j2 (id1) where id1 % 1000 = 1;
 
+select plan like '%Merge Cond: (j1.id1 = j2.id1)%Join Filter: %id2%using j1_id1_idx%using j2_id1_idx%'
+   and plan ~ 'j1\.id2 = j2\.id2|j2\.id2 = j1\.id2' as merge_recheck
+from (select core_plan($plan$
 explain (costs off) select * from j1
 inner join j2 on j1.id1 = j2.id1 and j1.id2 = j2.id2
-where j1.id1 % 1000 = 1 and j2.id1 % 1000 = 1;
+where j1.id1 % 1000 = 1 and j2.id1 % 1000 = 1
+$plan$) as plan) p;
 
 select * from j1
 inner join j2 on j1.id1 = j2.id1 and j1.id2 = j2.id2
 where j1.id1 % 1000 = 1 and j2.id1 % 1000 = 1;
 
 -- Exercise array keys mark/restore B-Tree code
+select plan like '%Merge Cond: (j1.id1 = j2.id1)%Join Filter: %id2%using j1_id1_idx%using j2_id1_idx%'
+   and plan ~ 'j1\.id2 = j2\.id2|j2\.id2 = j1\.id2'
+   and plan ~ 'Index Cond: \(id1 = (ANY .*\{1\}|1\))' as array_recheck
+from (select core_plan($plan$
 explain (costs off) select * from j1
 inner join j2 on j1.id1 = j2.id1 and j1.id2 = j2.id2
-where j1.id1 % 1000 = 1 and j2.id1 % 1000 = 1 and j2.id1 = any (array[1]);
+where j1.id1 % 1000 = 1 and j2.id1 % 1000 = 1 and j2.id1 = any (array[1])
+$plan$) as plan) p;
 
 select * from j1
 inner join j2 on j1.id1 = j2.id1 and j1.id2 = j2.id2
 where j1.id1 % 1000 = 1 and j2.id1 % 1000 = 1 and j2.id1 = any (array[1]);
 
 -- Exercise array keys "find extreme element" B-Tree code
+select plan like '%Merge Cond: (j1.id1 = j2.id1)%Join Filter: %id2%using j1_id1_idx%using j2_id1_idx%'
+   and plan ~ 'j1\.id2 = j2\.id2|j2\.id2 = j1\.id2'
+   and plan ~ 'Index Cond: \(id1 >= (ANY .*\{1,5\}|1\))' as array_lower_bound
+from (select core_plan($plan$
 explain (costs off) select * from j1
 inner join j2 on j1.id1 = j2.id1 and j1.id2 = j2.id2
-where j1.id1 % 1000 = 1 and j2.id1 % 1000 = 1 and j2.id1 >= any (array[1,5]);
+where j1.id1 % 1000 = 1 and j2.id1 % 1000 = 1 and j2.id1 >= any (array[1,5])
+$plan$) as plan) p;
+-- Alternate bounds while the merge must revisit equal id1 groups.
+insert into j1 values (1001,1),(1001,2),(1001,3);
+insert into j2 values (1001,1),(1001,3),(1001,4);
+select v.n, j1.id1, j1.id2
+from (values (1,array[1001,1,1001]), (2,array[1001,null]), (3,array[]::int[])) v(n,keys)
+cross join j1 join j2 on j1.id1 = j2.id1 and j1.id2 = j2.id2
+where j1.id1 % 1000 = 1 and j2.id1 % 1000 = 1 and j2.id1 = any(v.keys)
+order by 1,2,3;
+select v.n, j1.id1, j1.id2
+from (values (1,array[1001,null,1]), (2,array[1001,null]), (3,array[]::int[])) v(n,keys)
+cross join j1 join j2 on j1.id1 = j2.id1 and j1.id2 = j2.id2
+where j1.id1 % 1000 = 1 and j2.id1 % 1000 = 1 and j2.id1 >= any(v.keys)
+order by 1,2,3;
 
 select * from j1
 inner join j2 on j1.id1 = j2.id1 and j1.id2 = j2.id2
@@ -4679,12 +6062,17 @@ drop table j2;
 drop table j3;
 
 -- check that semijoin inner is not seen as unique for a portion of the outerrel
+select plan like '%Merge Cond: (t3.thousand = t1.unique1)%Unique%Output: t3.thousand, t3.tenthous%'
+   and plan like '%Index Cond: (t2.hundred = t3.tenthous)%'
+   and plan not like '%Inner Unique: true%' as two_key_unique
+from (select core_plan($plan$
 explain (verbose, costs off)
 select t1.unique1, t2.hundred
 from onek t1, tenk1 t2
 where exists (select 1 from tenk1 t3
               where t3.thousand = t1.unique1 and t3.tenthous = t2.hundred)
-      and t1.unique1 < 1;
+      and t1.unique1 < 1
+$plan$) as plan) p;
 
 -- ... unless it actually is unique
 create table j3 as select unique1, tenthous from onek;
@@ -4718,8 +6106,19 @@ VACUUM (ANALYZE) skip_fetch;
 SET enable_indexonlyscan = off;
 SET enable_indexscan = off;
 SET enable_seqscan = off;
+select plan like '%Anti Join%Bitmap Heap Scan on skip_fetch t2%Recheck Cond: (a = 1)%'
+   and plan like '%Bitmap Index Scan on skip_fetch_a_idx%Index Cond: (a = 1)%' as bitmap_anti
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
-SELECT t1.a FROM skip_fetch t1 LEFT JOIN skip_fetch t2 ON t2.a = 1 WHERE t2.a IS NULL;
+SELECT t1.a FROM skip_fetch t1 LEFT JOIN skip_fetch t2 ON t2.a = 1 WHERE t2.a IS NULL
+$plan$) as plan) p;
+-- The ten bitmap candidates include early and late matches for the payload.
+select count(*), min(b), max(b) from skip_fetch where a = 1;
+select v.limit_b, count(*) as unmatched
+from (values (0), (28), (31)) v(limit_b)
+cross join skip_fetch t1 left join skip_fetch t2
+  on t2.a = 1 and t2.b >= v.limit_b
+where t2.a is null group by v.limit_b order by 1;
 SELECT t1.a FROM skip_fetch t1 LEFT JOIN skip_fetch t2 ON t2.a = 1 WHERE t2.a IS NULL;
 
 RESET enable_indexonlyscan;
@@ -4733,9 +6132,20 @@ CREATE TEMP TABLE rescan_bhs (a INT);
 INSERT INTO rescan_bhs VALUES (1), (2);
 CREATE INDEX ON rescan_bhs (a);
 
+select plan like '%Left Join%Bitmap Heap Scan on rescan_bhs t1%Bitmap Heap Scan on rescan_bhs t2%'
+   and plan like '%One-Time Filter: (t2.a > 1)%Bitmap Heap Scan on rescan_bhs t3%' as bitmap_rescan
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM rescan_bhs t1 LEFT JOIN rescan_bhs t2 ON t1.a IN
-  (SELECT a FROM rescan_bhs t3 WHERE t2.a > 1);
+  (SELECT a FROM rescan_bhs t3 WHERE t2.a > 1)
+$plan$) as plan) p;
+-- Stop the first scan as soon as it finds a tuple, then change the key.
+insert into rescan_bhs values (5),(5),(5);
+select v.n, s.a from (values (1,5), (2,2), (3,3), (4,5)) v(n,k)
+left join lateral (
+  select a from rescan_bhs where a = v.k limit 1
+) s on true order by 1;
+delete from rescan_bhs where a = 5;
 SELECT * FROM rescan_bhs t1 LEFT JOIN rescan_bhs t2 ON t1.a IN
   (SELECT a FROM rescan_bhs t3 WHERE t2.a > 1);
 
@@ -4748,18 +6158,59 @@ INSERT INTO group_tbl SELECT 1, 1;
 CREATE STATISTICS group_tbl_stat (ndistinct) ON a, b FROM group_tbl;
 ANALYZE group_tbl;
 
+select plan like '%Group Key: t2.a, (COALESCE(t2.a, t2.a))%Left Join%group_tbl t1%group_tbl t2%' as group_keys
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT 1 FROM group_tbl t1
     LEFT JOIN (SELECT a c1, COALESCE(a, a) c2 FROM group_tbl t2) s ON TRUE
-GROUP BY s.c1, s.c2;
+GROUP BY s.c1, s.c2
+$plan$) as plan) p;
+insert into group_tbl values (1,2), (2,1), (2,1), (null,2);
+analyze group_tbl;
+select s.c1, s.c2, count(*) from group_tbl t1
+left join (select a c1, coalesce(a, a) c2 from group_tbl t2) s on true
+group by s.c1, s.c2 order by 1,2;
+select s.c1, s.c2, count(*) from group_tbl t1
+join (select a c1, coalesce(a, a) c2 from group_tbl t2) s on true
+group by s.c1, s.c2 order by 1,2;
+-- Compare the group estimates under the same statistics.
+select substring(core_plan($plan$
+  explain select 1 from group_tbl t1
+  left join (select a c1, coalesce(a, a) c2 from group_tbl t2) s on true
+  group by s.c1, s.c2
+$plan$) from 'rows=([0-9]+)') =
+       substring(core_plan($plan$
+  explain select 1 from group_tbl t1
+  join (select a c1, coalesce(a, a) c2 from group_tbl t2) s on true
+  group by s.c1, s.c2
+$plan$) from 'rows=([0-9]+)') as same_groups;
 
 DROP TABLE group_tbl;
 
 -- Test that we ignore PlaceHolderVars when looking up statistics
+select plan like '%tenk1 t2%unique1 = 42%tenk1 t1%unique2 = t2.unique2%unique1 < 100%' as constant_restriction
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT t1.unique1 FROM tenk1 t1 LEFT JOIN
   (SELECT *, 42 AS phv FROM tenk1 t2) ss ON t1.unique2 = ss.unique2
-WHERE ss.unique1 = ss.phv AND t1.unique1 < 100;
+WHERE ss.unique1 = ss.phv AND t1.unique1 < 100
+$plan$) as plan) p;
+-- Both forms return one row. Reject any displayed root estimate other than one.
+select split_part(plan, E'\n', 1) ~
+       '^[^(]+(\(cost=[^)]* rows=1 width=[0-9]+\) )?\(actual rows=1\.00 loops=1\)' as one_row
+from (values
+  (core_plan($plan$
+    explain (costs on, analyze, timing off, summary off, buffers off)
+    select t1.unique1 from tenk1 t1 left join
+      (select *, 42 as phv from tenk1 t2) ss on t1.unique2 = ss.unique2
+    where ss.unique1 = ss.phv and t1.unique1 < 100
+  $plan$)),
+  (core_plan($plan$
+    explain (costs on, analyze, timing off, summary off, buffers off)
+    select t1.unique1 from tenk1 t1 left join tenk1 t2 on t1.unique2 = t2.unique2
+    where t2.unique1 = 42 and t1.unique1 < 100
+  $plan$))
+) forms(plan);
 
 SELECT t1.unique1 FROM tenk1 t1 LEFT JOIN
   (SELECT *, 42 AS phv FROM tenk1 t2) ss ON t1.unique2 = ss.unique2
@@ -4787,12 +6238,16 @@ SELECT COUNT(*) FROM onek t1 LEFT JOIN tenk1 t2
 -- down into the antijoin's RHS.
 --
 
+select plan like '%Anti Join%Filter: (t1.f1 = 123456)%int4_tbl t1%tenk1 t2%Index Cond: (unique1 = t1.f1)%'
+   and plan not like '%unique1 = 123456%' as preserve_outer_filter
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT s.*
 FROM (VALUES (1)) AS v(z) LEFT JOIN
   (SELECT 123456 AS c, t1.f1 AS x FROM int4_tbl t1
    WHERE NOT EXISTS (SELECT 1 FROM tenk1 t2 WHERE t2.unique1 = t1.f1)) s ON true
-WHERE s.x = s.c;
+WHERE s.x = s.c
+$plan$) as plan) p;
 
 SELECT s.*
 FROM (VALUES (1)) AS v(z) LEFT JOIN
@@ -4808,13 +6263,18 @@ CREATE TEMP TABLE not_null_tab (f1 int4 NOT NULL);
 INSERT INTO not_null_tab VALUES (0), (123456), (-123456);
 ANALYZE not_null_tab;
 
+select plan like '%Anti Join%Filter: (t1.f1 = 123456)%not_null_tab t1%tenk1 t2%Index Cond: %unique1 = t1.f1%'
+   and plan like '%unique1 IS NOT NULL%'
+   and plan not like '%unique1 = 123456%' as nonnull_anti
+from (select core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT s.*
 FROM (VALUES (1)) AS v(z) LEFT JOIN
   (SELECT 123456 AS c, t1.f1 AS x FROM not_null_tab t1
    WHERE t1.f1 NOT IN (SELECT t2.unique1 FROM tenk1 t2
                        WHERE t2.unique1 IS NOT NULL)) s ON true
-WHERE s.x = s.c;
+WHERE s.x = s.c
+$plan$) as plan) p;
 
 SELECT s.*
 FROM (VALUES (1)) AS v(z) LEFT JOIN
