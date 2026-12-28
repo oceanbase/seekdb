@@ -1523,18 +1523,24 @@ impl Rows {
         let Some(table) = self.tablets.get(&tablet) else {
             return Ok(empty());
         };
-        let rows = match keys {
-            [key] => table.read_key(key),
-            _ => table.read(),
-        };
-        if keys.len() >= 8 && keys.is_sorted() {
-            let mut indexes = rows.ordered_lookups(keys[0]);
-            return keys.iter().map(|key| {
-                let chains = indexes.iter_mut().filter_map(|index| index.probe(key));
-                Self::project_history(chains, view, coverage, &project)
-            }).collect();
+        let mut results = Vec::with_capacity(keys.len());
+        let mut remaining = keys;
+        while let Some((rows, count)) = table.read_key_prefix(remaining) {
+            let (run, rest) = remaining.split_at(count);
+            if run.len() >= 8 && run.is_sorted() {
+                let mut indexes = rows.ordered_lookups(run[0]);
+                for key in run {
+                    let chains = indexes.iter_mut().filter_map(|index| index.probe(key));
+                    results.push(Self::project_history(chains, view, coverage, &project)?);
+                }
+            } else {
+                for key in run {
+                    results.push(Self::project_history(rows.lookup(key), view, coverage, &project)?);
+                }
+            }
+            remaining = rest;
         }
-        keys.iter().map(|key| Self::project_history(rows.lookup(key), view, coverage, &project)).collect()
+        Ok(results)
     }
 
     pub(crate) fn get_many(
