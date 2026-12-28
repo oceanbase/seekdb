@@ -18,7 +18,7 @@ use crate::{LogicalOperator, physical_planner::scan::choose::Demand};
 use query::Predicate;
 
 pub(super) mod product;
-pub use product::Product;
+pub use product::{Factor, Product};
 pub mod branches;
 mod dimensions;
 pub mod driver;
@@ -30,7 +30,7 @@ pub use lateral::{Append, Lateral, Restriction, append_source};
 mod seek;
 pub use seek::{Method as SeekMethod, Seek};
 mod disjunction;
-pub use disjunction::Disjunction;
+pub use disjunction::{BitmapKey, Disjunction};
 mod indexed;
 pub use indexed::Lookup as DimensionLookup;
 mod projected;
@@ -41,7 +41,7 @@ pub use propagate::Propagated;
 mod foreign;
 mod lookup;
 pub use foreign::ForeignJoin;
-pub use lookup::LookupOrder;
+pub use lookup::{Keys as LookupKeys, LookupOrder};
 
 /// Decisions that depend on the consumer of the complete join, rather
 /// than a single binary join in the left-deep input.

@@ -23,57 +23,61 @@ For the earlier layout, see the [SQL pipeline history](rust-sql-pipeline.md).
    and expands stored definitions and virtual columns.
    [rewrite::normalize](../../../rust/rewrite/src/normalize.rs) canonicalizes
    expressions and conditions recursively, preserving the relation graph.
-3. [logical_plan::build](../../../rust/optimizer/src/logical_plan/builder.rs)
-   constructs the [LogicalPlan](../../../rust/optimizer/src/logical_plan/mod.rs).
-   Its root is a [LogicalOperator](../../../rust/optimizer/src/logical_plan/nodes.rs).
-   The plan also tracks authorized tables removed during planning. Each
-   binding must be consumed once, even when no scan survives.
-4. [optimizer::optimize](../../../rust/optimizer/src/lib.rs) takes ownership
-   of this plan and returns the same type. [Logical rules](../../../rust/optimizer/src/logical_optimizer/mod.rs)
-   can push a restriction into a derived table before testing whether it
-   fixes a DISTINCT key. Removing a join can establish a non-null input for
-   COUNT. The planner then reads [statistics](../../../rust/optimizer/src/physical_planner/statistics.rs)
-   and compares [paths](../../../rust/optimizer/src/path.rs). For example,
-   each candidate join order points to the exact prefix used to cost it.
-   The selected order and strategies survive on the tree. Path IDs expire
-   when the search finishes.
+3. [logical_plan::build](../../../rust/optimizer/src/logical_plan/mod.rs)
+   consumes the bound query and constructs a `LogicalPlan`. Its initial
+   [Scope](../../../rust/optimizer/src/logical_plan/scope.rs) operator owns
+   the joins, projections, subqueries and CTE definitions of a query block.
+   Each occurrence of a table has its own scan identity, even in a self join.
+4. [optimizer::optimize](../../../rust/optimizer/src/lib.rs) rewrites the
+   logical plan, selects implementations and attaches the authorized bindings.
+   It returns a `LogicalPlan`. Both ordinary reads and retained CTE definitions
+   use the same [logical operators](../../../rust/optimizer/src/logical_plan/nodes.rs).
 5. [plan-builder](../../../rust/plan-builder/src/query.rs) consumes the plan.
-   [PhysicalPlanBuilder](../../../rust/plan-builder/src/lower/query.rs)
-   binds the authorized scans and creates executable operators.
-   [PhysicalExprBuilder](../../../rust/plan-builder/src/lower/builder/expression.rs)
-   maps columns to slots in the input layout. Both the optimizer and plan
-   builder use [expression-builder](../../../rust/expression-builder/src/lib.rs)
-   to compile scalar expressions. The optimizer discards temporary programs
-   after evaluation. The executable plan keeps the programs used at runtime.
-   `build_query` returns a `BuiltQuery` with SQL result metadata. `build_init`
-   returns a `PhysicalPlan` without the main statement's rejection gate or
-   debug worker. Both calls can fail during binding.
+   [PhysicalPlanBuilder](../../../rust/plan-builder/src/lower/query.rs) binds
+   the chosen scans, maps columns to input slots and constructs executable
+   operators. The builder and optimizer share
+   [PhysicalExprBuilder](../../../rust/expression-builder/src/lib.rs).
+   The optimizer discards temporary evaluation programs after use. The
+   executable plan keeps the programs used at runtime.
 
-### Scope of the migration
+### Where to add rules and implementation choices
 
-Single-table reads with no nested scopes can proceed directly from
-normalization to tree construction. [Block preparation](../../../rust/optimizer/src/logical_optimizer/blocks/mod.rs)
-still operates on bound queries when transformations depend on range tables,
-outer references, view expansion or CTE definitions. Construction still
-includes selected subquery pull-ups. Preserve those scope identities when
-moving each remaining transformation onto the tree.
+[Scope rules](../../../rust/optimizer/src/logical_optimizer/scopes/mod.rs)
+can use outer references, range identities and CTE ownership to prove a
+transformation safe. Expansion makes the joins, filters, projections and
+subqueries explicit. [Tree rules](../../../rust/optimizer/src/logical_optimizer/mod.rs)
+then operate on those nodes. Keep relation removal, predicate movement and
+constant evaluation here so that normalization preserves the input graph.
 
-The optimizer chooses join order, bounded join methods, simple base scans,
-sampled prepared equality probes and the build side of INTERSECT.
-[Lowering](../../../rust/plan-builder/src/lower/mod.rs) still makes some
-choices that depend on physical layouts, including specialized scans,
-joins and aggregation. [Partitioned writes](../../../rust/sql/src/session/write.rs)
-and [CTE membership](../../../rust/sql/src/session/write/commands/membership.rs)
-can still adjust a built tree. Keep new cost comparisons in the optimizer
-and pass the resulting strategy to the builder.
+[Path search](../../../rust/optimizer/src/physical_planner/search.rs) reads
+[statistics](../../../rust/optimizer/src/physical_planner/statistics.rs)
+and records alternatives in a temporary [path table](../../../rust/optimizer/src/path.rs).
+A path describes one way to produce a logical result. It records costs,
+properties and the specific child paths used to compute them. For example,
+an ordered index can satisfy a requested ordering, while another scan needs a
+sort. Extraction follows the chosen child IDs and writes the corresponding
+strategies to the logical tree. The path table and its IDs expire here.
 
-For writes, [sql/src/write.rs](../../../rust/sql/src/write.rs) passes the result
-of `optimize_write` to [build_write](../../../rust/plan-builder/src/write.rs).
-The resulting `BuiltWrite` contains parameter types and a write operation with
-bound assignments and selection criteria. The [plan-builder API](../../../rust/plan-builder/src/lib.rs)
-also provides `build_row_expression`, `build_row_assignment`,
-`build_session_expression` and `build_row_projection` for callers that supply
-their own input rows.
+The [binding catalog](../../../rust/plan-builder/src/lower/catalog.rs) supplies
+handles, layouts, function metadata and observers. The builder adapts
+projections and expression slots to the actual layout. Keep access choices,
+join ordering and method settings in the optimizer. Both `build_query` and
+`build_init` [validate](../../../rust/plan-builder/src/lower/validate.rs)
+required strategies and account for each scan binding once, including
+discarded scans. The first returns `BuiltQuery` with result metadata. The
+second builds a retained definition without the main statement's gate or
+debug worker.
+
+### Writes
+
+[SQL write preparation](../../../rust/sql/src/write.rs) normalizes a
+`BoundWrite` and calls `logical_plan::build_write`. A logical `Modify` node
+retains assignments and row predicates. The [write planner](../../../rust/optimizer/src/physical_planner/write.rs)
+chooses row access before [build_write](../../../rust/plan-builder/src/write.rs)
+binds expressions and returns a `BuiltWrite`. Reads feeding a write use
+`Purpose::WriteSource`. The optimizer can then extract startup predicates and
+plan a partitioned delete. For a materialized CTE and its membership test,
+`optimize_membership` plans both inputs before either executable tree is built.
 
 ## Plans and execution state
 
