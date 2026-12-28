@@ -12,9 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A filter on grouped or expanded output can move below the projection
-//! only when it depends on scalar grouping keys or ordinary scalar outputs.
-use query::{ColumnIdentity, Expr, Predicate, Query, RangeTableEntry};
+//! Move restrictions below derived projections when they preserve row semantics.
+use query::{ColumnIdentity, ColumnRef, Expr, Predicate, Query, RangeTableEntry, Source};
 
 fn safe(expr: &Expr) -> bool {
     !expr.is_volatile()
@@ -97,10 +96,97 @@ fn substitute(child: &Query<'_>, filter: &Predicate) -> Option<Predicate> {
     (valid && replaced).then_some(value)
 }
 
+// Each reference to an inlined CTE has its own range index. Filter its
+// input before evaluating computed fields, including ones that can fail
+// on rejected rows. Only forward a direct column, never duplicate a call.
+fn push_scalar_filters(q: &mut Query<'_>) {
+    if !q
+        .relations
+        .iter()
+        .any(|entry| matches!(entry, RangeTableEntry::Derived { .. }))
+        || q.sources.nodes.iter().any(|(_, source)| {
+            matches!(source,
+            Source::Join { kind, conditions, .. }
+                if *kind != query::JoinKind::Inner || !conditions.is_empty())
+        })
+        || !q.filter.iter().all(Predicate::is_immutable)
+        || q.locks_rows()
+        || q.contains_volatile_calls()
+    {
+        return;
+    }
+    q.filter.retain(|filter| {
+        let Predicate::Compare {
+            left,
+            right,
+            operator,
+            ..
+        } = filter
+        else {
+            return true;
+        };
+        let (column, value) = match (left, right) {
+            (Expr::Column(ColumnRef::Column(column)), value)
+            | (value, Expr::Column(ColumnRef::Column(column))) => (column, value),
+            _ => return true,
+        };
+        if !matches!(
+            value,
+            Expr::SignedInteger { .. }
+                | Expr::UnsignedInteger { .. }
+                | Expr::Boolean(_)
+                | Expr::Literal(_)
+                | Expr::Parameter(_)
+        ) || operator.operation().is_none()
+        {
+            return true;
+        }
+        let ColumnIdentity::Output(index) = column.identity else {
+            return true;
+        };
+        let Some(RangeTableEntry::Derived {
+            query: child,
+            lateral: false,
+            joined: false,
+            snapshot: None,
+            hybrid_search: false,
+            ..
+        }) = q.relations.get_mut(column.relation.0)
+        else {
+            return true;
+        };
+        if !super::product::plain(child)
+            || child.options.calc_found_rows
+            || child.relations.len() != 1
+            || child.projection.iter().any(|item| !safe(&item.expression))
+            // Forwarding columns and row-independent values need no
+            // protection against evaluating a discarded input row.
+            || !child.projection.iter().any(|item| {
+                item.source_relation().is_none() && item.expression.depends_on_row()
+            })
+        {
+            return true;
+        }
+        let Some(target) = child.projection.get(index.0) else {
+            return true;
+        };
+        if target.source_relation().is_none()
+            || target.expression.try_return_type() != Some(&column.column_type.sql_type)
+        {
+            return true;
+        }
+        let mut pushed = filter.clone();
+        pushed.substitute_columns(&mut |_, _| Some(target.expression.clone()));
+        child.filter.push(pushed);
+        false
+    });
+}
+
 pub(super) fn push_filters(q: &mut Query<'_>) {
     if q.filter.is_empty() || !q.subqueries.is_empty() || q.lock.is_some() {
         return;
     }
+    push_scalar_filters(q);
     let [RangeTableEntry::Derived {
         query: child,
         lateral: false,
