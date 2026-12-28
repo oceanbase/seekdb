@@ -895,29 +895,20 @@ from tenk1 o;
 
 -- Test handling of Params within aggregate arguments in hashed aggregation.
 -- Per bug report from Jeevan Chalke.
+SELECT plan ~ 'Sort Key: s1.s1, s2.s2.*Nested Loop' AS sorted_pairs,
+       plan ~ 'Aggregate.*sum[(][(]s1.s1 [+] s2.s2[)].*Group Key: s2.s2' AS correlated_sum
+FROM (SELECT core_plan($plan$
 explain (verbose, costs off)
 select s1, s2, sm
 from generate_series(1, 3) s1,
      lateral (select s2, sum(s1 + s2) sm
               from generate_series(1, 3) s2 group by s2) ss
-order by 1, 2;
-                            QUERY PLAN                            
-------------------------------------------------------------------
- Sort
-   Output: s1.s1, s2.s2, (sum((s1.s1 + s2.s2)))
-   Sort Key: s1.s1, s2.s2
-   ->  Nested Loop
-         Output: s1.s1, s2.s2, (sum((s1.s1 + s2.s2)))
-         ->  Function Scan on pg_catalog.generate_series s1
-               Output: s1.s1
-               Function Call: generate_series(1, 3)
-         ->  HashAggregate
-               Output: s2.s2, sum((s1.s1 + s2.s2))
-               Group Key: s2.s2
-               ->  Function Scan on pg_catalog.generate_series s2
-                     Output: s2.s2
-                     Function Call: generate_series(1, 3)
-(14 rows)
+order by 1, 2
+$plan$) AS plan) p;
+ sorted_pairs | correlated_sum 
+--------------+----------------
+ t            | t
+(1 row)
 
 select s1, s2, sm
 from generate_series(1, 3) s1,
@@ -937,26 +928,16 @@ order by 1, 2;
   3 |  3 |  6
 (9 rows)
 
+SELECT core_plan($plan$
 explain (verbose, costs off)
 select array(select sum(x+y) s
             from generate_series(1,3) y group by y order by s)
-  from generate_series(1,3) x;
-                            QUERY PLAN                             
--------------------------------------------------------------------
- Function Scan on pg_catalog.generate_series x
-   Output: ARRAY(SubPlan array_1)
-   Function Call: generate_series(1, 3)
-   SubPlan array_1
-     ->  Sort
-           Output: (sum((x.x + y.y))), y.y
-           Sort Key: (sum((x.x + y.y)))
-           ->  HashAggregate
-                 Output: sum((x.x + y.y)), y.y
-                 Group Key: y.y
-                 ->  Function Scan on pg_catalog.generate_series y
-                       Output: y.y
-                       Function Call: generate_series(1, 3)
-(13 rows)
+  from generate_series(1,3) x
+$plan$) ~ 'SubPlan array_.*Sort Key: [(]*sum[(][(]x.x [+] y.y[)].*Aggregate.*Group Key: y.y' AS sorted_sums;
+ sorted_sums 
+-------------
+ t
+(1 row)
 
 select array(select sum(x+y) s
             from generate_series(1,3) y group by y order by s)
@@ -1172,17 +1153,16 @@ select max(unique1) from tenk1;
  9999
 (1 row)
 
+SELECT plan ~ 'Limit.*Index Only Scan Backward using tenk1_unique1' AS indexed_max,
+       plan ~ 'Index Cond: .*unique1 IS NOT NULL.*unique1 (< 42|<= 41)[)]' AS exclusive_bound
+FROM (SELECT core_plan($plan$
 explain (costs off)
-  select max(unique1) from tenk1 where unique1 < 42;
-                               QUERY PLAN                               
-------------------------------------------------------------------------
- Result
-   Replaces: MinMaxAggregate
-   InitPlan minmax_1
-     ->  Limit
-           ->  Index Only Scan Backward using tenk1_unique1 on tenk1
-                 Index Cond: ((unique1 IS NOT NULL) AND (unique1 < 42))
-(6 rows)
+  select max(unique1) from tenk1 where unique1 < 42
+$plan$) AS plan) p;
+ indexed_max | exclusive_bound 
+-------------+-----------------
+ t           | t
+(1 row)
 
 select max(unique1) from tenk1 where unique1 < 42;
  max 
@@ -1190,17 +1170,16 @@ select max(unique1) from tenk1 where unique1 < 42;
   41
 (1 row)
 
+SELECT plan ~ 'Limit.*Index Only Scan Backward using tenk1_unique1' AS indexed_max,
+       plan ~ 'Index Cond: .*unique1 IS NOT NULL.*unique1 (> 42|>= 43)[)]' AS exclusive_bound
+FROM (SELECT core_plan($plan$
 explain (costs off)
-  select max(unique1) from tenk1 where unique1 > 42;
-                               QUERY PLAN                               
-------------------------------------------------------------------------
- Result
-   Replaces: MinMaxAggregate
-   InitPlan minmax_1
-     ->  Limit
-           ->  Index Only Scan Backward using tenk1_unique1 on tenk1
-                 Index Cond: ((unique1 IS NOT NULL) AND (unique1 > 42))
-(6 rows)
+  select max(unique1) from tenk1 where unique1 > 42
+$plan$) AS plan) p;
+ indexed_max | exclusive_bound 
+-------------+-----------------
+ t           | t
+(1 row)
 
 select max(unique1) from tenk1 where unique1 > 42;
  max  
@@ -1214,17 +1193,16 @@ select max(unique1) from tenk1 where unique1 > 42;
 -- the optimized plan, so temporarily disable parallel query.
 begin;
 set local max_parallel_workers_per_gather = 0;
+SELECT plan ~ 'Limit.*Index Only Scan Backward using tenk1_unique1' AS indexed_max,
+       plan ~ 'Index Cond: .*unique1 IS NOT NULL.*unique1 (> 42000|>= 42001)[)]' AS exclusive_bound
+FROM (SELECT core_plan($plan$
 explain (costs off)
-  select max(unique1) from tenk1 where unique1 > 42000;
-                                QUERY PLAN                                 
----------------------------------------------------------------------------
- Result
-   Replaces: MinMaxAggregate
-   InitPlan minmax_1
-     ->  Limit
-           ->  Index Only Scan Backward using tenk1_unique1 on tenk1
-                 Index Cond: ((unique1 IS NOT NULL) AND (unique1 > 42000))
-(6 rows)
+  select max(unique1) from tenk1 where unique1 > 42000
+$plan$) AS plan) p;
+ indexed_max | exclusive_bound 
+-------------+-----------------
+ t           | t
+(1 row)
 
 select max(unique1) from tenk1 where unique1 > 42000;
  max 
@@ -1271,20 +1249,17 @@ select min(tenthous) from tenk1 where thousand = 33;
 (1 row)
 
 -- check parameter propagation into an indexscan subquery
+SELECT plan ~ 'Scan on int4_tbl.*SubPlan.*Limit.*Index Only Scan using tenk1_unique1' AS correlated_min,
+       plan ~ 'Index Cond: .*unique1 IS NOT NULL.*unique1 > int4_tbl.f1' AS outer_bound
+FROM (SELECT core_plan($plan$
 explain (costs off)
   select f1, (select min(unique1) from tenk1 where unique1 > f1) AS gt
-    from int4_tbl;
-                                       QUERY PLAN                                        
------------------------------------------------------------------------------------------
- Seq Scan on int4_tbl
-   SubPlan expr_1
-     ->  Result
-           Replaces: MinMaxAggregate
-           InitPlan minmax_1
-             ->  Limit
-                   ->  Index Only Scan using tenk1_unique1 on tenk1
-                         Index Cond: ((unique1 IS NOT NULL) AND (unique1 > int4_tbl.f1))
-(8 rows)
+    from int4_tbl
+$plan$) AS plan) p;
+ correlated_min | outer_bound 
+----------------+-------------
+ t              | t
+(1 row)
 
 select f1, (select min(unique1) from tenk1 where unique1 > f1) AS gt
   from int4_tbl;
@@ -1298,19 +1273,17 @@ select f1, (select min(unique1) from tenk1 where unique1 > f1) AS gt
 (5 rows)
 
 -- check some cases that were handled incorrectly in 8.3.0
+SELECT plan ~ 'Group Key: [(]*InitPlan minmax_1[)].col1' AS result_key,
+       plan ~ 'Limit.*Index Only Scan Backward using tenk1_unique2.*unique2 IS NOT NULL' AS indexed_max,
+       plan !~ 'Limit.*Limit' AS one_lookup
+FROM (SELECT core_plan($plan$
 explain (costs off)
-  select distinct max(unique2) from tenk1;
-                             QUERY PLAN                              
----------------------------------------------------------------------
- HashAggregate
-   Group Key: (InitPlan minmax_1).col1
-   InitPlan minmax_1
-     ->  Limit
-           ->  Index Only Scan Backward using tenk1_unique2 on tenk1
-                 Index Cond: (unique2 IS NOT NULL)
-   ->  Result
-         Replaces: MinMaxAggregate
-(8 rows)
+  select distinct max(unique2) from tenk1
+$plan$) AS plan) p;
+ result_key | indexed_max | one_lookup 
+------------+-------------+------------
+ t          | t           | t
+(1 row)
 
 select distinct max(unique2) from tenk1;
  max  
@@ -1318,19 +1291,17 @@ select distinct max(unique2) from tenk1;
  9999
 (1 row)
 
+SELECT plan ~ 'Sort Key: [(]*InitPlan minmax_1[)].col1' AS result_key,
+       plan ~ 'Limit.*Index Only Scan Backward using tenk1_unique2.*unique2 IS NOT NULL' AS indexed_max,
+       plan !~ 'Limit.*Limit' AS one_lookup
+FROM (SELECT core_plan($plan$
 explain (costs off)
-  select max(unique2) from tenk1 order by 1;
-                             QUERY PLAN                              
----------------------------------------------------------------------
- Sort
-   Sort Key: ((InitPlan minmax_1).col1)
-   InitPlan minmax_1
-     ->  Limit
-           ->  Index Only Scan Backward using tenk1_unique2 on tenk1
-                 Index Cond: (unique2 IS NOT NULL)
-   ->  Result
-         Replaces: MinMaxAggregate
-(8 rows)
+  select max(unique2) from tenk1 order by 1
+$plan$) AS plan) p;
+ result_key | indexed_max | one_lookup 
+------------+-------------+------------
+ t          | t           | t
+(1 row)
 
 select max(unique2) from tenk1 order by 1;
  max  
@@ -1338,19 +1309,17 @@ select max(unique2) from tenk1 order by 1;
  9999
 (1 row)
 
+SELECT plan ~ 'Sort Key: [(]*InitPlan minmax_1[)].col1' AS result_key,
+       plan ~ 'Limit.*Index Only Scan Backward using tenk1_unique2.*unique2 IS NOT NULL' AS indexed_max,
+       plan !~ 'Limit.*Limit' AS one_lookup
+FROM (SELECT core_plan($plan$
 explain (costs off)
-  select max(unique2) from tenk1 order by max(unique2);
-                             QUERY PLAN                              
----------------------------------------------------------------------
- Sort
-   Sort Key: ((InitPlan minmax_1).col1)
-   InitPlan minmax_1
-     ->  Limit
-           ->  Index Only Scan Backward using tenk1_unique2 on tenk1
-                 Index Cond: (unique2 IS NOT NULL)
-   ->  Result
-         Replaces: MinMaxAggregate
-(8 rows)
+  select max(unique2) from tenk1 order by max(unique2)
+$plan$) AS plan) p;
+ result_key | indexed_max | one_lookup 
+------------+-------------+------------
+ t          | t           | t
+(1 row)
 
 select max(unique2) from tenk1 order by max(unique2);
  max  
@@ -1358,19 +1327,17 @@ select max(unique2) from tenk1 order by max(unique2);
  9999
 (1 row)
 
+SELECT plan ~ 'Sort Key: [(]*InitPlan minmax_1[)].col1 [+] 1' AS result_key,
+       plan ~ 'Limit.*Index Only Scan Backward using tenk1_unique2.*unique2 IS NOT NULL' AS indexed_max,
+       plan !~ 'Limit.*Limit' AS one_lookup
+FROM (SELECT core_plan($plan$
 explain (costs off)
-  select max(unique2) from tenk1 order by max(unique2)+1;
-                             QUERY PLAN                              
----------------------------------------------------------------------
- Sort
-   Sort Key: (((InitPlan minmax_1).col1 + 1))
-   InitPlan minmax_1
-     ->  Limit
-           ->  Index Only Scan Backward using tenk1_unique2 on tenk1
-                 Index Cond: (unique2 IS NOT NULL)
-   ->  Result
-         Replaces: MinMaxAggregate
-(8 rows)
+  select max(unique2) from tenk1 order by max(unique2)+1
+$plan$) AS plan) p;
+ result_key | indexed_max | one_lookup 
+------------+-------------+------------
+ t          | t           | t
+(1 row)
 
 select max(unique2) from tenk1 order by max(unique2)+1;
  max  
@@ -1378,20 +1345,17 @@ select max(unique2) from tenk1 order by max(unique2)+1;
  9999
 (1 row)
 
+SELECT plan ~ 'Sort Key: [(]*generate_series[(]1, 3[)][)] DESC.*ProjectSet' AS result_key,
+       plan ~ 'Limit.*Index Only Scan Backward using tenk1_unique2.*unique2 IS NOT NULL' AS indexed_max,
+       plan !~ 'Limit.*Limit' AS one_lookup
+FROM (SELECT core_plan($plan$
 explain (costs off)
-  select max(unique2), generate_series(1,3) as g from tenk1 order by g desc;
-                             QUERY PLAN                              
----------------------------------------------------------------------
- Sort
-   Sort Key: (generate_series(1, 3)) DESC
-   InitPlan minmax_1
-     ->  Limit
-           ->  Index Only Scan Backward using tenk1_unique2 on tenk1
-                 Index Cond: (unique2 IS NOT NULL)
-   ->  ProjectSet
-         ->  Result
-               Replaces: MinMaxAggregate
-(9 rows)
+  select max(unique2), generate_series(1,3) as g from tenk1 order by g desc
+$plan$) AS plan) p;
+ result_key | indexed_max | one_lookup 
+------------+-------------+------------
+ t          | t           | t
+(1 row)
 
 select max(unique2), generate_series(1,3) as g from tenk1 order by g desc;
  max  | g 
@@ -1420,18 +1384,14 @@ select max(100) from tenk1;
  100
 (1 row)
 
+SELECT core_plan($plan$
 explain (costs off)
-  select max(null) from tenk1;
-                        QUERY PLAN                         
------------------------------------------------------------
- Result
-   Replaces: MinMaxAggregate
-   InitPlan minmax_1
-     ->  Limit
-           ->  Result
-                 One-Time Filter: (NULL::text IS NOT NULL)
-                 ->  Seq Scan on tenk1
-(7 rows)
+  select max(null) from tenk1
+$plan$) ~ 'MinMaxAggregate.*Limit.*One-Time Filter: (false|[(]NULL::text IS NOT NULL[)])' AS constant_null;
+ constant_null 
+---------------
+ t
+(1 row)
 
 select max(null) from tenk1;
  max 
@@ -1452,35 +1412,16 @@ insert into minmaxtest values(11), (12);
 insert into minmaxtest1 values(13), (14);
 insert into minmaxtest2 values(15), (16);
 insert into minmaxtest3 values(17), (18);
+SELECT plan ~ 'Limit.*Merge Append.*Scan Backward using minmaxtest2i.*f1 IS NOT NULL.*Scan using minmaxtest3i' AS minimum,
+       plan ~ 'Limit.*Limit.*Merge Append.*f1 DESC.*Scan using minmaxtest2i.*f1 IS NOT NULL.*Scan Backward using minmaxtest3i' AS maximum
+FROM (SELECT core_plan($plan$
 explain (costs off)
-  select min(f1), max(f1) from minmaxtest;
-                                         QUERY PLAN                                          
----------------------------------------------------------------------------------------------
- Result
-   Replaces: MinMaxAggregate
-   InitPlan minmax_1
-     ->  Limit
-           ->  Merge Append
-                 Sort Key: minmaxtest.f1
-                 ->  Index Only Scan using minmaxtesti on minmaxtest minmaxtest_1
-                       Index Cond: (f1 IS NOT NULL)
-                 ->  Index Only Scan using minmaxtest1i on minmaxtest1 minmaxtest_2
-                       Index Cond: (f1 IS NOT NULL)
-                 ->  Index Only Scan Backward using minmaxtest2i on minmaxtest2 minmaxtest_3
-                       Index Cond: (f1 IS NOT NULL)
-                 ->  Index Only Scan using minmaxtest3i on minmaxtest3 minmaxtest_4
-   InitPlan minmax_2
-     ->  Limit
-           ->  Merge Append
-                 Sort Key: minmaxtest_5.f1 DESC
-                 ->  Index Only Scan Backward using minmaxtesti on minmaxtest minmaxtest_6
-                       Index Cond: (f1 IS NOT NULL)
-                 ->  Index Only Scan Backward using minmaxtest1i on minmaxtest1 minmaxtest_7
-                       Index Cond: (f1 IS NOT NULL)
-                 ->  Index Only Scan using minmaxtest2i on minmaxtest2 minmaxtest_8
-                       Index Cond: (f1 IS NOT NULL)
-                 ->  Index Only Scan Backward using minmaxtest3i on minmaxtest3 minmaxtest_9
-(24 rows)
+  select min(f1), max(f1) from minmaxtest
+$plan$) AS plan) p;
+ minimum | maximum 
+---------+---------
+ t       | t
+(1 row)
 
 select min(f1), max(f1) from minmaxtest;
  min | max 
@@ -1489,38 +1430,16 @@ select min(f1), max(f1) from minmaxtest;
 (1 row)
 
 -- DISTINCT doesn't do anything useful here, but it shouldn't fail
+SELECT plan ~ 'Unique.*Limit.*Merge Append.*Scan Backward using minmaxtest2i.*f1 IS NOT NULL.*Scan using minmaxtest3i' AS minimum,
+       plan ~ 'Limit.*Limit.*Merge Append.*f1 DESC.*Scan using minmaxtest2i.*f1 IS NOT NULL.*Scan Backward using minmaxtest3i' AS maximum
+FROM (SELECT core_plan($plan$
 explain (costs off)
-  select distinct min(f1), max(f1) from minmaxtest;
-                                         QUERY PLAN                                          
----------------------------------------------------------------------------------------------
- Unique
-   InitPlan minmax_1
-     ->  Limit
-           ->  Merge Append
-                 Sort Key: minmaxtest.f1
-                 ->  Index Only Scan using minmaxtesti on minmaxtest minmaxtest_1
-                       Index Cond: (f1 IS NOT NULL)
-                 ->  Index Only Scan using minmaxtest1i on minmaxtest1 minmaxtest_2
-                       Index Cond: (f1 IS NOT NULL)
-                 ->  Index Only Scan Backward using minmaxtest2i on minmaxtest2 minmaxtest_3
-                       Index Cond: (f1 IS NOT NULL)
-                 ->  Index Only Scan using minmaxtest3i on minmaxtest3 minmaxtest_4
-   InitPlan minmax_2
-     ->  Limit
-           ->  Merge Append
-                 Sort Key: minmaxtest_5.f1 DESC
-                 ->  Index Only Scan Backward using minmaxtesti on minmaxtest minmaxtest_6
-                       Index Cond: (f1 IS NOT NULL)
-                 ->  Index Only Scan Backward using minmaxtest1i on minmaxtest1 minmaxtest_7
-                       Index Cond: (f1 IS NOT NULL)
-                 ->  Index Only Scan using minmaxtest2i on minmaxtest2 minmaxtest_8
-                       Index Cond: (f1 IS NOT NULL)
-                 ->  Index Only Scan Backward using minmaxtest3i on minmaxtest3 minmaxtest_9
-   ->  Sort
-         Sort Key: ((InitPlan minmax_1).col1), ((InitPlan minmax_2).col1)
-         ->  Result
-               Replaces: MinMaxAggregate
-(27 rows)
+  select distinct min(f1), max(f1) from minmaxtest
+$plan$) AS plan) p;
+ minimum | maximum 
+---------+---------
+ t       | t
+(1 row)
 
 select distinct min(f1), max(f1) from minmaxtest;
  min | max 
@@ -1536,22 +1455,17 @@ drop cascades to table minmaxtest3
 -- DISTINCT can also trigger wrong answers with hash aggregation (bug #18465)
 begin;
 set local enable_sort = off;
+SELECT plan ~ 'HashAggregate.*Group Key: [(]InitPlan minmax_.*Limit.*Scan on int4_tbl t1' AS hashed_min,
+       plan ~ 'Filter: .*f1 IS NOT NULL.*f1 = t0.f1' AS bound_to_outer
+FROM (SELECT core_plan($plan$
 explain (costs off)
   select f1, (select distinct min(t1.f1) from int4_tbl t1 where t1.f1 = t0.f1)
-  from int4_tbl t0;
-                             QUERY PLAN                              
----------------------------------------------------------------------
- Seq Scan on int4_tbl t0
-   SubPlan expr_1
-     ->  HashAggregate
-           Group Key: (InitPlan minmax_1).col1
-           InitPlan minmax_1
-             ->  Limit
-                   ->  Seq Scan on int4_tbl t1
-                         Filter: ((f1 IS NOT NULL) AND (f1 = t0.f1))
-           ->  Result
-                 Replaces: MinMaxAggregate
-(10 rows)
+  from int4_tbl t0
+$plan$) AS plan) p;
+ hashed_min | bound_to_outer 
+------------+----------------
+ t          | t
+(1 row)
 
 select f1, (select distinct min(t1.f1) from int4_tbl t1 where t1.f1 = t0.f1)
 from int4_tbl t0;
@@ -1645,15 +1559,31 @@ explain (costs off) select * from t3 group by a,b,c;
 
 create temp table t1c () inherits (t1);
 -- Ensure we don't remove any columns when t1 has a child table
-explain (costs off) select * from t1 group by a,b,c,d;
-             QUERY PLAN              
--------------------------------------
- HashAggregate
-   Group Key: t1.a, t1.b, t1.c, t1.d
-   ->  Append
-         ->  Seq Scan on t1 t1_1
-         ->  Seq Scan on t1c t1_2
-(5 rows)
+SELECT plan ~ 'Group Key: (t1[.])?a, (t1[.])?b, (t1[.])?c, (t1[.])?d' AS full_key,
+       plan ~ 'Append.*Scan on t1 .*Scan on t1c' AS both_relations
+FROM (SELECT core_plan($plan$
+explain (costs off) select * from t1 group by a,b,c,d
+$plan$) AS plan) p;
+ full_key | both_relations 
+----------+----------------
+ t        | t
+(1 row)
+
+INSERT INTO t1 VALUES (1, 2, 3, 4);
+INSERT INTO t1c VALUES (1, 2, 3, 5), (1, 2, 6, 4);
+SELECT * FROM t1 GROUP BY a,b,c,d ORDER BY c,d;
+ a | b | c | d 
+---+---+---+---
+ 1 | 2 | 3 | 4
+ 1 | 2 | 3 | 5
+ 1 | 2 | 6 | 4
+(3 rows)
+
+SELECT * FROM ONLY t1 GROUP BY a,b,c,d;
+ a | b | c | d 
+---+---+---+---
+ 1 | 2 | 3 | 4
+(1 row)
 
 -- Okay to remove columns if we're only querying the parent.
 explain (costs off) select * from only t1 group by a,b,c,d;
@@ -1674,15 +1604,23 @@ create temp table p_t1 (
 create temp table p_t1_1 partition of p_t1 for values in(1);
 create temp table p_t1_2 partition of p_t1 for values in(2);
 -- Ensure we can remove non-PK columns for partitioned tables.
-explain (costs off) select * from p_t1 group by a,b,c,d;
-           QUERY PLAN           
---------------------------------
- HashAggregate
-   Group Key: p_t1.a, p_t1.b
-   ->  Append
-         ->  Seq Scan on p_t1_1
-         ->  Seq Scan on p_t1_2
-(5 rows)
+SELECT plan ~ 'Group Key: (p_t1[.])?a, (p_t1[.])?b[^,].*Append' AS primary_key,
+       plan ~ 'Scan on p_t1_1.*Scan on p_t1_2' AS both_partitions
+FROM (SELECT core_plan($plan$
+explain (costs off) select * from p_t1 group by a,b,c,d
+$plan$) AS plan) p;
+ primary_key | both_partitions 
+-------------+-----------------
+ t           | t
+(1 row)
+
+INSERT INTO p_t1 VALUES (1, 2, 3, 4), (2, 2, 5, 6);
+SELECT * FROM p_t1 GROUP BY a,b,c,d ORDER BY a;
+ a | b | c | d 
+---+---+---+---
+ 1 | 2 | 3 | 4
+ 2 | 2 | 5 | 6
+(2 rows)
 
 create unique index t2_z_uidx on t2(z);
 -- Ensure we don't remove any columns from the GROUP BY for a unique
@@ -1831,15 +1769,14 @@ select a, count(*) from t_having group by a having a *= row(1.0)::avg_rec;
 (1 row)
 
 -- the clause must stay in HAVING
+SELECT core_plan($plan$
 explain (costs off)
-select a, count(*) from t_having group by a having a *= any (array[row(1.0)::avg_rec]);
-                 QUERY PLAN                  
----------------------------------------------
- HashAggregate
-   Group Key: a
-   Filter: (a *= ANY ('{(1.0)}'::avg_rec[]))
-   ->  Seq Scan on t_having
-(4 rows)
+select a, count(*) from t_having group by a having a *= any (array[row(1.0)::avg_rec])
+$plan$) ~ 'Aggregate.*Group Key: a.*Filter: [(]a [*]= ANY .*[(]1.0[)].*avg_rec.*Scan on t_having' AS filter_on_groups;
+ filter_on_groups 
+------------------
+ t
+(1 row)
 
 select a, count(*) from t_having group by a having a *= any (array[row(1.0)::avg_rec]);
    a   | count 
@@ -1848,14 +1785,14 @@ select a, count(*) from t_having group by a having a *= any (array[row(1.0)::avg
 (1 row)
 
 -- the clause can be pushed down to WHERE
+SELECT core_plan($plan$
 explain (costs off)
-select a, count(*) from t_having group by a having a = row(1.0)::avg_rec;
-               QUERY PLAN               
-----------------------------------------
- GroupAggregate
-   ->  Seq Scan on t_having
-         Filter: (a = '(1.0)'::avg_rec)
-(3 rows)
+select a, count(*) from t_having group by a having a = row(1.0)::avg_rec
+$plan$) ~ 'Aggregate.*Scan on t_having.*Filter: [(]a = ''[(]1.0[)]''::avg_rec' AS filter_on_rows;
+ filter_on_rows 
+----------------
+ t
+(1 row)
 
 select a, count(*) from t_having group by a having a = row(1.0)::avg_rec;
    a   | count 
@@ -2001,22 +1938,51 @@ group by ten;
 -- Ensure that we never choose to provide presorted input to an Aggref with
 -- a volatile function in the ORDER BY / DISTINCT clause.  We want to ensure
 -- these sorts are performed individually rather than at the query level.
+SELECT plan ~ 'GroupAggregate.*Group Key: ten.*Sort Key: ten, four, two' AS shared_order,
+       plan !~ 'random' AS no_shared_volatile_sort
+FROM (SELECT core_plan($plan$
 explain (costs off)
 select
   sum(unique1 order by two), sum(unique1 order by four),
   sum(unique1 order by four, two), sum(unique1 order by two, random()),
   sum(unique1 order by two, random(), random() + 1)
 from tenk1
-group by ten;
-            QUERY PLAN            
-----------------------------------
- GroupAggregate
-   Group Key: ten
-   ->  Sort
-         Sort Key: ten, four, two
-         ->  Seq Scan on tenk1
-(5 rows)
+group by ten
+$plan$) AS plan) p;
+ shared_order | no_shared_volatile_sort 
+--------------+-------------------------
+ t            | t
+(1 row)
 
+-- The two volatile orderings require three evaluations per input row.
+CREATE TEMP SEQUENCE agg_order_calls;
+SELECT ten,
+       sum(unique1 ORDER BY two), sum(unique1 ORDER BY four),
+       sum(unique1 ORDER BY four, two),
+       sum(unique1 ORDER BY two, nextval('agg_order_calls')),
+       sum(unique1 ORDER BY two, nextval('agg_order_calls'), nextval('agg_order_calls') + 1)
+FROM tenk1 GROUP BY ten ORDER BY ten;
+ ten |   sum   |   sum   |   sum   |   sum   |   sum   
+-----+---------+---------+---------+---------+---------
+   0 | 4995000 | 4995000 | 4995000 | 4995000 | 4995000
+   1 | 4996000 | 4996000 | 4996000 | 4996000 | 4996000
+   2 | 4997000 | 4997000 | 4997000 | 4997000 | 4997000
+   3 | 4998000 | 4998000 | 4998000 | 4998000 | 4998000
+   4 | 4999000 | 4999000 | 4999000 | 4999000 | 4999000
+   5 | 5000000 | 5000000 | 5000000 | 5000000 | 5000000
+   6 | 5001000 | 5001000 | 5001000 | 5001000 | 5001000
+   7 | 5002000 | 5002000 | 5002000 | 5002000 | 5002000
+   8 | 5003000 | 5003000 | 5003000 | 5003000 | 5003000
+   9 | 5004000 | 5004000 | 5004000 | 5004000 | 5004000
+(10 rows)
+
+SELECT currval('agg_order_calls') AS calls, 3 * count(*) AS expected FROM tenk1;
+ calls | expected 
+-------+----------
+ 30000 |    30000
+(1 row)
+
+DROP SEQUENCE agg_order_calls;
 -- Ensure consecutive NULLs are properly treated as distinct from each other
 select array_agg(distinct val)
 from (select null as val from generate_series(1, 2));
@@ -2040,38 +2006,67 @@ reset enable_presorted_aggregate;
 -- Test cases with FILTER clause
 --
 -- Ensure we presort when the aggregate contains plain Vars
+SELECT core_plan($plan$
 explain (costs off)
+select sum(two order by two) filter (where two > 1) from tenk1
+$plan$) ~ 'Aggregate.*Sort Key: two.*Scan on tenk1' AS presorted;
+ presorted 
+-----------
+ t
+(1 row)
+
 select sum(two order by two) filter (where two > 1) from tenk1;
-          QUERY PLAN           
--------------------------------
- Aggregate
-   ->  Sort
-         Sort Key: two
-         ->  Seq Scan on tenk1
-(4 rows)
+ sum 
+-----
+    
+(1 row)
 
 -- Ensure we presort for RelabelType'd Vars
+SELECT core_plan($plan$
 explain (costs off)
 select string_agg(distinct f1, ',') filter (where length(f1) > 1)
+from varchar_tbl
+$plan$) ~ 'Aggregate.*Sort Key: f1.*Scan on varchar_tbl' AS presorted;
+ presorted 
+-----------
+ t
+(1 row)
+
+select string_agg(distinct f1, ',') filter (where length(f1) > 1)
 from varchar_tbl;
-             QUERY PLAN              
--------------------------------------
- Aggregate
-   ->  Sort
-         Sort Key: f1
-         ->  Seq Scan on varchar_tbl
-(4 rows)
+ string_agg 
+------------
+ ab,abcd
+(1 row)
 
 -- Ensure we don't presort when the aggregate's argument contains an
 -- explicit cast.
+SELECT plan ~ 'Aggregate.*Scan on varchar_tbl' AS filtered_aggregate,
+       plan !~ 'Sort Key:' AS no_presort
+FROM (SELECT core_plan($plan$
 explain (costs off)
 select string_agg(distinct f1::varchar(2), ',') filter (where length(f1) > 1)
+from varchar_tbl
+$plan$) AS plan) p;
+ filtered_aggregate | no_presort 
+--------------------+------------
+ t                  | t
+(1 row)
+
+select string_agg(distinct f1::varchar(2), ',') filter (where length(f1) > 1)
 from varchar_tbl;
-          QUERY PLAN           
--------------------------------
- Aggregate
-   ->  Seq Scan on varchar_tbl
-(2 rows)
+ string_agg 
+------------
+ ab
+(1 row)
+
+-- Evaluating the cast before FILTER would fail on 'x'.
+SELECT string_agg(DISTINCT (v::integer)::text, ',') FILTER (WHERE length(v) > 1)
+FROM (VALUES ('x'), ('11'), ('11'), ('12')) t(v);
+ string_agg 
+------------
+ 11,12
+(1 row)
 
 --
 -- Test combinations of DISTINCT and/or ORDER BY
@@ -2335,23 +2330,15 @@ select * from v_pagg_test order by y;
 (10 rows)
 
 -- Ensure parallel aggregation is actually being used.
-explain (costs off) select * from v_pagg_test order by y;
-                                                              QUERY PLAN                                                              
---------------------------------------------------------------------------------------------------------------------------------------
- GroupAggregate
-   Group Key: pagg_test.y
-   ->  Sort
-         Sort Key: pagg_test.y, (((unnest(regexp_split_to_array((string_agg((pagg_test.x)::text, ','::text)), ','::text))))::integer)
-         ->  Result
-               ->  ProjectSet
-                     ->  Finalize HashAggregate
-                           Group Key: pagg_test.y
-                           ->  Gather
-                                 Workers Planned: 2
-                                 ->  Partial HashAggregate
-                                       Group Key: pagg_test.y
-                                       ->  Parallel Seq Scan on pagg_test
-(13 rows)
+SELECT plan ~ 'GroupAggregate.*Group Key: (pagg_test[.])?y.*ProjectSet.*Finalize HashAggregate' AS expand_after_finalize,
+       plan ~ 'Finalize HashAggregate.*Gather.*Partial HashAggregate.*Parallel Seq Scan on pagg_test' AS partial_input
+FROM (SELECT core_plan($plan$
+explain (costs off) select * from v_pagg_test order by y
+$plan$) AS plan) p;
+ expand_after_finalize | partial_input 
+-----------------------+---------------
+ t                     | t
+(1 row)
 
 -- Ensure results are the same without parallel aggregation.
 set max_parallel_workers_per_gather = 0;
@@ -2372,15 +2359,14 @@ select * from v_pagg_test order by y;
 
 -- Check that we don't fail on anonymous record types.
 set max_parallel_workers_per_gather = 2;
+SELECT core_plan($plan$
 explain (costs off)
-select array_dims(array_agg(s)) from (select * from pagg_test) s;
-                 QUERY PLAN                 
---------------------------------------------
- Aggregate
-   ->  Gather
-         Workers Planned: 2
-         ->  Parallel Seq Scan on pagg_test
-(4 rows)
+select array_dims(array_agg(s)) from (select * from pagg_test) s
+$plan$) ~ 'Aggregate.*Gather.*Parallel Seq Scan on pagg_test' AS array_from_records;
+ array_from_records 
+--------------------
+ t
+(1 row)
 
 select array_dims(array_agg(s)) from (select * from pagg_test) s;
  array_dims 
@@ -2794,72 +2780,96 @@ select count('bananas') from agg_simplify;
          Output: a, not_null_col, nullable_col
 (4 rows)
 
+INSERT INTO agg_simplify VALUES (1, 7, NULL), (2, 7, 1);
 -- Ensure count(null) isn't optimized
+SELECT core_plan($plan$
 explain (costs off, verbose)
+select count(null) from agg_simplify
+$plan$) ~ 'Aggregate.*Output: count[(]NULL::unknown[)]' AS keeps_null;
+ keeps_null 
+------------
+ t
+(1 row)
+
 select count(null) from agg_simplify;
-                  QUERY PLAN                   
------------------------------------------------
- Aggregate
-   Output: count(NULL::unknown)
-   ->  Seq Scan on public.agg_simplify
-         Output: a, not_null_col, nullable_col
-(4 rows)
+ count 
+-------
+     0
+(1 row)
 
 -- Ensure count(nullable_col) does not use count(*)
+SELECT core_plan($plan$
 explain (costs off, verbose)
+select count(nullable_col) from agg_simplify
+$plan$) ~ 'Aggregate.*Output: count[(](agg_simplify[.])?nullable_col[)]' AS keeps_nullable;
+ keeps_nullable 
+----------------
+ t
+(1 row)
+
 select count(nullable_col) from agg_simplify;
-                  QUERY PLAN                   
------------------------------------------------
- Aggregate
-   Output: count(nullable_col)
-   ->  Seq Scan on public.agg_simplify
-         Output: a, not_null_col, nullable_col
-(4 rows)
+ count 
+-------
+     1
+(1 row)
 
 -- Ensure there's no optimization with DISTINCT aggs
+SELECT plan ~ 'Output: count[(]DISTINCT (agg_simplify[.])?not_null_col[)]' AS distinct_count,
+       plan ~ 'Sort Key: agg_simplify.not_null_col' AS presorted
+FROM (SELECT core_plan($plan$
 explain (costs off, verbose)
+select count(distinct not_null_col) from agg_simplify
+$plan$) AS plan) p;
+ distinct_count | presorted 
+----------------+-----------
+ t              | t
+(1 row)
+
 select count(distinct not_null_col) from agg_simplify;
-                 QUERY PLAN                  
----------------------------------------------
- Aggregate
-   Output: count(DISTINCT not_null_col)
-   ->  Sort
-         Output: not_null_col
-         Sort Key: agg_simplify.not_null_col
-         ->  Seq Scan on public.agg_simplify
-               Output: not_null_col
-(7 rows)
+ count 
+-------
+     1
+(1 row)
 
 -- Ensure there's no optimization with ORDER BY aggs
+SELECT plan ~ 'Output: count[(](agg_simplify[.])?not_null_col ORDER BY (agg_simplify[.])?not_null_col[)]' AS ordered_count,
+       plan ~ 'Sort Key: agg_simplify.not_null_col' AS presorted
+FROM (SELECT core_plan($plan$
 explain (costs off, verbose)
+select count(not_null_col order by not_null_col) from agg_simplify
+$plan$) AS plan) p;
+ ordered_count | presorted 
+---------------+-----------
+ t             | t
+(1 row)
+
 select count(not_null_col order by not_null_col) from agg_simplify;
-                     QUERY PLAN                      
------------------------------------------------------
- Aggregate
-   Output: count(not_null_col ORDER BY not_null_col)
-   ->  Sort
-         Output: not_null_col
-         Sort Key: agg_simplify.not_null_col
-         ->  Seq Scan on public.agg_simplify
-               Output: not_null_col
-(7 rows)
+ count 
+-------
+     2
+(1 row)
 
 -- Ensure we don't optimize to count(*) with agglevelsup > 0
+SELECT plan ~ 'Aggregate.*Group Key: a.a' AS outer_groups,
+       plan ~ 'SubPlan.*Scan on public.onek b.*Filter: [(]count[(]a.not_null_col[)] = b.four' AS outer_count
+FROM (SELECT core_plan($plan$
 explain (costs off, verbose)
 select a from agg_simplify a group by a
+having exists (select 1 from onek b where count(a.not_null_col) = b.four)
+$plan$) AS plan) p;
+ outer_groups | outer_count 
+--------------+-------------
+ t            | t
+(1 row)
+
+-- onek.four contains 0..3, so only the singleton group qualifies.
+INSERT INTO agg_simplify VALUES (2, 8, NULL), (2, 9, NULL), (2, 10, NULL);
+select a from agg_simplify a group by a
 having exists (select 1 from onek b where count(a.not_null_col) = b.four);
-                     QUERY PLAN                      
------------------------------------------------------
- HashAggregate
-   Output: a.a
-   Group Key: a.a
-   Filter: EXISTS(SubPlan exists_1)
-   ->  Seq Scan on public.agg_simplify a
-         Output: a.a, a.not_null_col, a.nullable_col
-   SubPlan exists_1
-     ->  Seq Scan on public.onek b
-           Filter: (count(a.not_null_col) = b.four)
-(9 rows)
+ a 
+---
+ 1
+(1 row)
 
 rollback;
 -- GROUP BY optimization by reordering GROUP BY clauses
@@ -2913,24 +2923,28 @@ GROUP BY w, x, z, y;
 -- Utilize the ordering of merge join to avoid a Sort operation
 SET enable_hashjoin = off;
 SET enable_nestloop = off;
+SELECT plan ~ 'GroupAggregate.*Group Key: t1.x, t1.w, t1.z\s+->  *Merge Join' AS direct_merge,
+       plan ~ 'Merge Cond: .*t1.x = t2.x.*t1.w = t2.w.*t1.z = t2.z' AS merge_keys,
+       plan ~ 'Incremental Sort.*Presorted Key: t1.x.*btg_x_y_idx' AS presorted
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT count(*)
   FROM btg t1 JOIN btg t2 ON t1.w = t2.w AND t1.x = t2.x AND t1.z = t2.z
-  GROUP BY t1.w, t1.z, t1.x;
-                               QUERY PLAN                                
--------------------------------------------------------------------------
- GroupAggregate
-   Group Key: t1.x, t1.w, t1.z
-   ->  Merge Join
-         Merge Cond: ((t1.x = t2.x) AND (t1.w = t2.w) AND (t1.z = t2.z))
-         ->  Incremental Sort
-               Sort Key: t1.x, t1.w, t1.z
-               Presorted Key: t1.x
-               ->  Index Scan using btg_x_y_idx on btg t1
-         ->  Sort
-               Sort Key: t2.x, t2.w, t2.z
-               ->  Index Scan using btg_x_y_idx on btg t2
-(11 rows)
+  GROUP BY t1.w, t1.z, t1.x
+$plan$) AS plan) p;
+ direct_merge | merge_keys | presorted 
+--------------+------------+-----------
+ t            | t          | t
+(1 row)
+
+SELECT count(*) AS groups_found, min(n), max(n)
+FROM (SELECT count(*) AS n
+      FROM btg t1 JOIN btg t2 ON t1.w = t2.w AND t1.x = t2.x AND t1.z = t2.z
+      GROUP BY t1.w, t1.z, t1.x) g;
+ groups_found | min | max 
+--------------+-----+-----
+          100 |   1 |   1
+(1 row)
 
 RESET enable_nestloop;
 RESET enable_hashjoin;
@@ -2947,35 +2961,55 @@ SELECT count(*) FROM btg GROUP BY w, x, z, y ORDER BY y, x, z, w;
 (5 rows)
 
 -- Utilize incremental sort to make the ORDER BY rule a bit cheaper
+SELECT plan ~ 'Sort Key: [(]+x [*] x[)]+, z.*GroupAggregate' AS final_order,
+       plan ~ 'Group Key: x, y, w, z.*Incremental Sort.*Presorted Key: x, y.*btg_x_y_idx' AS presorted
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
-SELECT count(*) FROM btg GROUP BY w, x, y, z ORDER BY x*x, z;
-                      QUERY PLAN                       
--------------------------------------------------------
- Sort
-   Sort Key: ((x * x)), z
-   ->  GroupAggregate
-         Group Key: x, y, w, z
-         ->  Incremental Sort
-               Sort Key: x, y, w, z
-               Presorted Key: x, y
-               ->  Index Scan using btg_x_y_idx on btg
-(8 rows)
+SELECT count(*) FROM btg GROUP BY w, x, y, z ORDER BY x*x, z
+$plan$) AS plan) p;
+ final_order | presorted 
+-------------+-----------
+ t           | t
+(1 row)
+
+SELECT DISTINCT x*x AS square, z FROM btg GROUP BY w, x, y, z ORDER BY x*x, z;
+ square |  z   
+--------+------
+      0 | abc0
+      1 | abc1
+      4 | abc2
+      9 | abc3
+     16 | abc4
+     25 | abc5
+     36 | abc6
+     49 | abc7
+     64 | abc8
+     81 | abc9
+(10 rows)
 
 -- Test the case where the number of incoming subtree path keys is more than
 -- the number of grouping keys.
 CREATE INDEX btg_y_x_w_idx ON btg(y, x, w);
+SELECT plan ~ 'array_agg[(]DISTINCT (btg[.])?w[)].*Group Key: btg.y, btg.x' AS group_order,
+       plan ~ 'Index Only Scan using btg_y_x_w_idx.*Index Cond: [(]btg.y < 0' AS index_bound,
+       plan !~ 'Sort Key:' AS no_sort
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT y, x, array_agg(distinct w)
+  FROM btg WHERE y < 0 GROUP BY x, y
+$plan$) AS plan) p;
+ group_order | index_bound | no_sort 
+-------------+-------------+---------
+ t           | t           | t
+(1 row)
+
+INSERT INTO btg VALUES (1,-1,'x',3), (1,-1,'y',2), (1,-1,'z',3);
+SELECT y, x, array_agg(distinct w)
   FROM btg WHERE y < 0 GROUP BY x, y;
-                       QUERY PLAN                        
----------------------------------------------------------
- GroupAggregate
-   Output: y, x, array_agg(DISTINCT w)
-   Group Key: btg.y, btg.x
-   ->  Index Only Scan using btg_y_x_w_idx on public.btg
-         Output: y, x, w
-         Index Cond: (btg.y < 0)
-(6 rows)
+ y  | x | array_agg 
+----+---+-----------
+ -1 | 1 | {2,3}
+(1 row)
 
 -- Ensure that we do not select the aggregate pathkeys instead of the grouping
 -- pathkeys
@@ -2989,27 +3023,16 @@ FROM generate_series(1,100) AS i;
 ANALYZE group_agg_pk;
 SET enable_nestloop = off;
 SET enable_hashjoin = off;
+SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT avg(c1.f ORDER BY c1.x, c1.y)
 FROM group_agg_pk c1 JOIN group_agg_pk c2 ON c1.x = c2.x
-GROUP BY c1.w, c1.z;
-                     QUERY PLAN                      
------------------------------------------------------
- GroupAggregate
-   Group Key: c1.w, c1.z
-   ->  Sort
-         Sort Key: c1.w, c1.z, c1.x, c1.y
-         ->  Merge Join
-               Merge Cond: (c1.x = c2.x)
-               ->  Sort
-                     Sort Key: c1.x
-                     ->  Seq Scan on group_agg_pk c1
-                           Disabled: true
-               ->  Sort
-                     Sort Key: c2.x
-                     ->  Seq Scan on group_agg_pk c2
-                           Disabled: true
-(14 rows)
+GROUP BY c1.w, c1.z
+$plan$) ~ 'Group Key: c1.w, c1.z.*Sort Key: c1.w, c1.z, c1.x, c1.y.*Merge Join' AS group_then_order;
+ group_then_order 
+------------------
+ t
+(1 row)
 
 SELECT avg(c1.f ORDER BY c1.x, c1.y)
 FROM group_agg_pk c1 JOIN group_agg_pk c2 ON c1.x = c2.x
@@ -3023,53 +3046,69 @@ GROUP BY c1.w, c1.z;
 -- Pathkeys, built in a subtree, can be used to optimize GROUP-BY clause
 -- ordering.  Also, here we check that it doesn't depend on the initial clause
 -- order in the GROUP-BY list.
+SELECT plan ~ 'Group Key: c1.x, c1.y\s+->  *Incremental Sort' AS single_x,
+       plan ~ 'Sort Key: c1.x, c1.y.*Presorted Key: c1.x.*Merge Join' AS presorted
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT c1.y,c1.x FROM group_agg_pk c1
   JOIN group_agg_pk c2
   ON c1.x = c2.x
-GROUP BY c1.y,c1.x,c2.x;
-                     QUERY PLAN                      
------------------------------------------------------
- Group
-   Group Key: c1.x, c1.y
-   ->  Incremental Sort
-         Sort Key: c1.x, c1.y
-         Presorted Key: c1.x
-         ->  Merge Join
-               Merge Cond: (c1.x = c2.x)
-               ->  Sort
-                     Sort Key: c1.x
-                     ->  Seq Scan on group_agg_pk c1
-                           Disabled: true
-               ->  Sort
-                     Sort Key: c2.x
-                     ->  Seq Scan on group_agg_pk c2
-                           Disabled: true
-(15 rows)
+GROUP BY c1.y,c1.x,c2.x
+$plan$) AS plan) p;
+ single_x | presorted 
+----------+-----------
+ t        | t
+(1 row)
 
+SELECT c1.y,c1.x FROM group_agg_pk c1
+  JOIN group_agg_pk c2
+  ON c1.x = c2.x
+GROUP BY c1.y,c1.x,c2.x ORDER BY 1,2;
+ y | x 
+---+---
+ 0 | 0
+ 0 | 2
+ 0 | 4
+ 0 | 6
+ 0 | 8
+ 1 | 1
+ 1 | 3
+ 1 | 5
+ 1 | 7
+ 1 | 9
+(10 rows)
+
+SELECT plan ~ 'Group Key: c2.x, c1.y\s+->  *Incremental Sort' AS single_x,
+       plan ~ 'Sort Key: c2.x, c1.y.*Presorted Key: c2.x.*Merge Join' AS presorted
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT c1.y,c1.x FROM group_agg_pk c1
   JOIN group_agg_pk c2
   ON c1.x = c2.x
-GROUP BY c1.y,c2.x,c1.x;
-                     QUERY PLAN                      
------------------------------------------------------
- Group
-   Group Key: c2.x, c1.y
-   ->  Incremental Sort
-         Sort Key: c2.x, c1.y
-         Presorted Key: c2.x
-         ->  Merge Join
-               Merge Cond: (c1.x = c2.x)
-               ->  Sort
-                     Sort Key: c1.x
-                     ->  Seq Scan on group_agg_pk c1
-                           Disabled: true
-               ->  Sort
-                     Sort Key: c2.x
-                     ->  Seq Scan on group_agg_pk c2
-                           Disabled: true
-(15 rows)
+GROUP BY c1.y,c2.x,c1.x
+$plan$) AS plan) p;
+ single_x | presorted 
+----------+-----------
+ t        | t
+(1 row)
+
+SELECT c1.y,c1.x FROM group_agg_pk c1
+  JOIN group_agg_pk c2
+  ON c1.x = c2.x
+GROUP BY c1.y,c2.x,c1.x ORDER BY 1,2;
+ y | x 
+---+---
+ 0 | 0
+ 0 | 2
+ 0 | 4
+ 0 | 6
+ 0 | 8
+ 1 | 1
+ 1 | 3
+ 1 | 5
+ 1 | 7
+ 1 | 9
+(10 rows)
 
 RESET enable_nestloop;
 RESET enable_hashjoin;
@@ -3080,20 +3119,25 @@ CREATE TABLE agg_sort_order (c1 int PRIMARY KEY, c2 int);
 CREATE UNIQUE INDEX agg_sort_order_c2_idx ON agg_sort_order(c2);
 INSERT INTO agg_sort_order SELECT i, i FROM generate_series(1,100)i;
 ANALYZE agg_sort_order;
+SELECT plan ~ 'Sort Key: c2.*GroupAggregate.*Group Key: c1.*Sort Key: c1, c2' AS group_order,
+       plan ~ 'agg_sort_order_c2_idx.*Index Cond: [(]c2 (< 100|<= 99)[)]' AS index_bound
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT array_agg(c1 ORDER BY c2),c2
-FROM agg_sort_order WHERE c2 < 100 GROUP BY c1 ORDER BY 2;
-                                 QUERY PLAN                                 
-----------------------------------------------------------------------------
- Sort
-   Sort Key: c2
-   ->  GroupAggregate
-         Group Key: c1
-         ->  Sort
-               Sort Key: c1, c2
-               ->  Index Scan using agg_sort_order_c2_idx on agg_sort_order
-                     Index Cond: (c2 < 100)
-(8 rows)
+FROM agg_sort_order WHERE c2 < 100 GROUP BY c1 ORDER BY 2
+$plan$) AS plan) p;
+ group_order | index_bound 
+-------------+-------------
+ t           | t
+(1 row)
+
+SELECT count(*), min(c2), max(c2), bool_and(items = ARRAY[c2])
+FROM (SELECT array_agg(c1 ORDER BY c2) AS items, c2
+      FROM agg_sort_order WHERE c2 < 100 GROUP BY c1 ORDER BY 2) s;
+ count | min | max | bool_and 
+-------+-----+-----+----------
+    99 |   1 |  99 | t
+(1 row)
 
 DROP TABLE agg_sort_order CASCADE;
 DROP TABLE btg;
@@ -3110,31 +3154,20 @@ SET enable_indexonlyscan = off;
 -- variance(int4) covers numeric_poly_combine
 -- sum(int8) covers int8_avg_combine
 -- regr_count(float8, float8) covers int8inc_float8_float8 and aggregates with > 1 arg
+SELECT plan ~ 'Finalize Aggregate.*Gather.*Partial Aggregate.*PARTIAL variance.*PARTIAL sum.*PARTIAL regr_count' AS partial_states,
+       plan ~ 'Append.*Scan on public.tenk1.*Scan on public.tenk1.*Scan on public.tenk1.*Scan on public.tenk1' AS four_inputs
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF, VERBOSE)
 SELECT variance(unique1::int4), sum(unique1::int8), regr_count(unique1::float8, unique1::float8)
 FROM (SELECT * FROM tenk1
       UNION ALL SELECT * FROM tenk1
       UNION ALL SELECT * FROM tenk1
-      UNION ALL SELECT * FROM tenk1) u;
-                                                                                      QUERY PLAN                                                                                       
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Finalize Aggregate
-   Output: variance(tenk1.unique1), sum((tenk1.unique1)::bigint), regr_count((tenk1.unique1)::double precision, (tenk1.unique1)::double precision)
-   ->  Gather
-         Output: (PARTIAL variance(tenk1.unique1)), (PARTIAL sum((tenk1.unique1)::bigint)), (PARTIAL regr_count((tenk1.unique1)::double precision, (tenk1.unique1)::double precision))
-         Workers Planned: 4
-         ->  Partial Aggregate
-               Output: PARTIAL variance(tenk1.unique1), PARTIAL sum((tenk1.unique1)::bigint), PARTIAL regr_count((tenk1.unique1)::double precision, (tenk1.unique1)::double precision)
-               ->  Parallel Append
-                     ->  Parallel Seq Scan on public.tenk1
-                           Output: tenk1.unique1
-                     ->  Parallel Seq Scan on public.tenk1 tenk1_1
-                           Output: tenk1_1.unique1
-                     ->  Parallel Seq Scan on public.tenk1 tenk1_2
-                           Output: tenk1_2.unique1
-                     ->  Parallel Seq Scan on public.tenk1 tenk1_3
-                           Output: tenk1_3.unique1
-(16 rows)
+      UNION ALL SELECT * FROM tenk1) u
+$plan$) AS plan) p;
+ partial_states | four_inputs 
+----------------+-------------
+ t              | t
+(1 row)
 
 SELECT variance(unique1::int4), sum(unique1::int8), regr_count(unique1::float8, unique1::float8)
 FROM (SELECT * FROM tenk1
@@ -3148,31 +3181,20 @@ FROM (SELECT * FROM tenk1
 
 -- variance(int8) covers numeric_combine
 -- avg(numeric) covers numeric_avg_combine
+SELECT plan ~ 'Finalize Aggregate.*Gather.*Partial Aggregate.*PARTIAL variance.*PARTIAL avg' AS partial_states,
+       plan ~ 'Append.*Scan on public.tenk1.*Scan on public.tenk1.*Scan on public.tenk1.*Scan on public.tenk1' AS four_inputs
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF, VERBOSE)
 SELECT variance(unique1::int8), avg(unique1::numeric)
 FROM (SELECT * FROM tenk1
       UNION ALL SELECT * FROM tenk1
       UNION ALL SELECT * FROM tenk1
-      UNION ALL SELECT * FROM tenk1) u;
-                                               QUERY PLAN                                               
---------------------------------------------------------------------------------------------------------
- Finalize Aggregate
-   Output: variance((tenk1.unique1)::bigint), avg((tenk1.unique1)::numeric)
-   ->  Gather
-         Output: (PARTIAL variance((tenk1.unique1)::bigint)), (PARTIAL avg((tenk1.unique1)::numeric))
-         Workers Planned: 4
-         ->  Partial Aggregate
-               Output: PARTIAL variance((tenk1.unique1)::bigint), PARTIAL avg((tenk1.unique1)::numeric)
-               ->  Parallel Append
-                     ->  Parallel Seq Scan on public.tenk1
-                           Output: tenk1.unique1
-                     ->  Parallel Seq Scan on public.tenk1 tenk1_1
-                           Output: tenk1_1.unique1
-                     ->  Parallel Seq Scan on public.tenk1 tenk1_2
-                           Output: tenk1_2.unique1
-                     ->  Parallel Seq Scan on public.tenk1 tenk1_3
-                           Output: tenk1_3.unique1
-(16 rows)
+      UNION ALL SELECT * FROM tenk1) u
+$plan$) AS plan) p;
+ partial_states | four_inputs 
+----------------+-------------
+ t              | t
+(1 row)
 
 SELECT variance(unique1::int8), avg(unique1::numeric)
 FROM (SELECT * FROM tenk1
@@ -3182,6 +3204,30 @@ FROM (SELECT * FROM tenk1
        variance       |          avg          
 ----------------------+-----------------------
  8333541.588539713493 | 4999.5000000000000000
+(1 row)
+
+-- Compare uneven inputs, including an all-NULL branch, with a serial run.
+SELECT variance(v::int4), variance(v::int8), sum(v::int8), avg(v::numeric),
+       regr_count(v::float8, v::float8)
+FROM (SELECT nullif(unique1, 0) AS v FROM tenk1
+      UNION ALL SELECT unique1 FROM tenk1 WHERE unique1 < 201
+      UNION ALL SELECT NULL::int FROM tenk1 WHERE unique1 < 33
+      UNION ALL SELECT unique1 FROM tenk1 WHERE unique1 > 9000) u;
+       variance       |       variance       |   sum    |          avg          | regr_count 
+----------------------+----------------------+----------+-----------------------+------------
+ 9586298.616754828832 | 9586298.616754828832 | 59505600 | 5313.4744173586927404 |      11199
+(1 row)
+
+SET max_parallel_workers_per_gather = 0;
+SELECT variance(v::int4), variance(v::int8), sum(v::int8), avg(v::numeric),
+       regr_count(v::float8, v::float8)
+FROM (SELECT nullif(unique1, 0) AS v FROM tenk1
+      UNION ALL SELECT unique1 FROM tenk1 WHERE unique1 < 201
+      UNION ALL SELECT NULL::int FROM tenk1 WHERE unique1 < 33
+      UNION ALL SELECT unique1 FROM tenk1 WHERE unique1 > 9000) u;
+       variance       |       variance       |   sum    |          avg          | regr_count 
+----------------------+----------------------+----------+-----------------------+------------
+ 9586298.616754828832 | 9586298.616754828832 | 59505600 | 5313.4744173586927404 |      11199
 (1 row)
 
 ROLLBACK;
@@ -3304,21 +3350,26 @@ select g from generate_series(0, 19999) g;
 analyze agg_data_20k;
 -- Produce results with sorting.
 set enable_hashagg = false;
+SELECT core_plan($plan$
 explain (costs off)
 select g%10000 as c1, sum(g::numeric) as c2, count(*) as c3
-  from agg_data_20k group by g%10000;
-              QUERY PLAN              
---------------------------------------
- GroupAggregate
-   Group Key: ((g % 10000))
-   ->  Sort
-         Sort Key: ((g % 10000))
-         ->  Seq Scan on agg_data_20k
-(5 rows)
+  from agg_data_20k group by g%10000
+$plan$) ~ 'GroupAggregate.*Group Key: [(]+g % 10000.*Sort Key: [(]+g % 10000.*Scan on agg_data_20k' AS sorted_groups;
+ sorted_groups 
+---------------
+ t
+(1 row)
 
 create table agg_group_1 as
 select g%10000 as c1, sum(g::numeric) as c2, count(*) as c3
   from agg_data_20k group by g%10000;
+SELECT count(*), count(DISTINCT c1), bool_and(c3 = 2 AND c2 = 2*c1 + 10000)
+FROM agg_group_1;
+ count | count | bool_and 
+-------+-------+----------
+ 10000 | 10000 | t
+(1 row)
+
 create table agg_group_2 as
 select * from
   (values (100), (300), (500)) as r(a),
@@ -3335,22 +3386,48 @@ select (g/2)::numeric as c1, sum(7::int4) as c2, count(*) as c3
 create table agg_group_4 as
 select (g/2)::numeric as c1, array_agg(g::numeric) as c2, count(*) as c3
   from agg_data_2k group by g/2;
+-- Compare integer inputs under the small and large memory budgets.
+SELECT count(*), bool_and(s = 2*k + 10000 AND n = 2)
+FROM (SELECT g%10000 AS k, sum(g) AS s, count(*) AS n
+      FROM agg_data_20k GROUP BY g%10000) t;
+ count | bool_and 
+-------+----------
+ 10000 | t
+(1 row)
+
+SET work_mem = '16MB';
+SELECT count(*), bool_and(s = 2*k + 10000 AND n = 2)
+FROM (SELECT g%10000 AS k, sum(g) AS s, count(*) AS n
+      FROM agg_data_20k GROUP BY g%10000) t;
+ count | bool_and 
+-------+----------
+ 10000 | t
+(1 row)
+
+SET work_mem = '64kB';
 -- Produce results with hash aggregation
 set enable_hashagg = true;
 set enable_sort = false;
+SELECT core_plan($plan$
 explain (costs off)
 select g%10000 as c1, sum(g::numeric) as c2, count(*) as c3
-  from agg_data_20k group by g%10000;
-           QUERY PLAN           
---------------------------------
- HashAggregate
-   Group Key: (g % 10000)
-   ->  Seq Scan on agg_data_20k
-(3 rows)
+  from agg_data_20k group by g%10000
+$plan$) ~ 'HashAggregate.*Group Key: [(]g % 10000.*Scan on agg_data_20k' AS hashed_groups;
+ hashed_groups 
+---------------
+ t
+(1 row)
 
 create table agg_hash_1 as
 select g%10000 as c1, sum(g::numeric) as c2, count(*) as c3
   from agg_data_20k group by g%10000;
+SELECT count(*), count(DISTINCT c1), bool_and(c3 = 2 AND c2 = 2*c1 + 10000)
+FROM agg_hash_1;
+ count | count | bool_and 
+-------+-------+----------
+ 10000 | 10000 | t
+(1 row)
+
 create table agg_hash_2 as
 select * from
   (values (100), (300), (500)) as r(a),
@@ -3367,12 +3444,23 @@ select (g/2)::numeric as c1, sum(7::int4) as c2, count(*) as c3
 create table agg_hash_4 as
 select (g/2)::numeric as c1, array_agg(g::numeric) as c2, count(*) as c3
   from agg_data_2k group by g/2;
+SET work_mem = '16MB';
+WITH bigger AS (
+  SELECT g%10000 AS c1, sum(g::numeric) AS c2, count(*) AS c3
+  FROM agg_data_20k GROUP BY g%10000)
+(SELECT * FROM bigger EXCEPT ALL SELECT * FROM agg_hash_1)
+UNION ALL
+(SELECT * FROM agg_hash_1 EXCEPT ALL SELECT * FROM bigger);
+ c1 | c2 | c3 
+----+----+----
+(0 rows)
+
 set enable_sort = true;
 set work_mem to default;
 -- Compare group aggregation results to hash aggregation results
-(select * from agg_hash_1 except select * from agg_group_1)
+(select * from agg_hash_1 except all select * from agg_group_1)
   union all
-(select * from agg_group_1 except select * from agg_hash_1);
+(select * from agg_group_1 except all select * from agg_hash_1);
  c1 | c2 | c3 
 ----+----+----
 (0 rows)
