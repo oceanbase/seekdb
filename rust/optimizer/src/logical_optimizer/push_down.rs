@@ -12,44 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Move simple single-relation WHERE terms to their base inputs. Keep the
+//! Move single-relation WHERE and inner JOIN terms to base inputs. Keep the
 //! column identities in the enclosing join scope until physical slot binding.
 
-use super::PlanRule;
+use super::predicate::{join_key, restriction};
+use super::{disjunction, PlanRule};
 use crate::{logical_plan::join::Spine, JoinScope, LogicalPlan, Unsupported};
-use query::{ColumnRef, Expr, Predicate};
 
 pub struct PredicatePushDown;
-
-fn column(expr: &Expr) -> Option<usize> {
-    let Expr::Column(ColumnRef::Column(v)) = expr else {
-        return None;
-    };
-    (v.column_type.sql_type.is_signed_integer() && v.catalog_id().is_some()).then_some(v.relation.0)
-}
-
-fn local(test: &Predicate) -> Option<usize> {
-    let Predicate::Compare {
-        left,
-        right: Expr::SignedInteger { .. },
-        operator,
-        ..
-    } = test
-    else {
-        return None;
-    };
-    crate::access::key_comparison(*operator)?;
-    if !test.is_immutable() {
-        return None;
-    }
-    column(left)
-}
-
-fn join_key(test: &Predicate) -> bool {
-    matches!(test, Predicate::Compare { left, right, operator, .. }
-        if column(left).zip(column(right)).is_some_and(|(a, b)| a != b)
-            && crate::access::key_comparison(*operator) == Some(query::Comparison::Eq) && test.is_immutable())
-}
 
 impl PlanRule for PredicatePushDown {
     fn rewrite(&self, node: &mut LogicalPlan<'_>) -> Result<(), Unsupported> {
@@ -65,20 +35,14 @@ impl PlanRule for PredicatePushDown {
             JoinScope::Fixed | JoinScope::Comma(2) => return Ok(()),
             JoinScope::Explicit(n) | JoinScope::Comma(n) => *n,
         };
-        let LogicalPlan::Filter {
-            input: tree,
-            predicates,
-        } = input.as_mut()
-        else {
-            return Ok(());
+        let mut empty = Vec::new();
+        let (tree, predicates, filtered) = match input.as_mut() {
+            LogicalPlan::Filter { input, predicates } => (input.as_mut(), predicates, true),
+            tree => (tree, &mut empty, false),
         };
         // Never move a predicate past a volatile or potentially throwing
         // condition. Validate the entire chain before moving the first term.
-        if !predicates.iter().any(|p| local(p).is_some())
-            || !predicates
-                .iter()
-                .all(|p| join_key(p) || local(p).is_some_and(|slot| slot < n))
-        {
+        if !predicates.iter().all(|p| disjunction::safe(p, n)) {
             return Ok(());
         }
         let Some(mut spine) = Spine::borrow(tree, n) else {
@@ -86,11 +50,25 @@ impl PlanRule for PredicatePushDown {
         };
         // Composite keys need joint estimates. Keep their fixed columns
         // visible to the foreign-key path instead of costing each key alone.
-        if !(predicates.iter().any(join_key) || spine.joins.iter().any(|on| !on.is_empty()))
-            || spine
-                .joins
-                .iter()
-                .any(|on| on.len() > 1 || !on.iter().all(join_key))
+        let mut keyed = predicates.iter().any(join_key);
+        for on in &spine.joins {
+            if on.is_empty() {
+                continue;
+            }
+            let mut keys = 0;
+            for term in on.iter() {
+                if join_key(term) {
+                    keys += 1;
+                } else if restriction(term).is_none_or(|i| i >= n) {
+                    return Ok(());
+                }
+            }
+            if keys != 1 {
+                return Ok(());
+            }
+            keyed = true;
+        }
+        if !keyed
             || spine
                 .tables
                 .iter()
@@ -98,11 +76,7 @@ impl PlanRule for PredicatePushDown {
         {
             return Ok(());
         }
-        for term in std::mem::take(predicates) {
-            let Some(slot) = local(&term) else {
-                predicates.push(term);
-                continue;
-            };
+        let mut push = |slot: usize, term| {
             let leaf = &mut *spine.tables[slot];
             if let LogicalPlan::Filter { predicates, .. } = leaf {
                 predicates.push(term);
@@ -112,9 +86,20 @@ impl PlanRule for PredicatePushDown {
                     predicates: vec![term],
                 };
             }
+        };
+        let local_on = spine
+            .joins
+            .into_iter()
+            .flat_map(|on| on.extract_if(.., |p| !join_key(p)));
+        for term in std::mem::take(predicates).into_iter().chain(local_on) {
+            if let Some(slot) = restriction(&term) {
+                push(slot, term);
+            } else if let Some(residual) = disjunction::push(term, &mut push) {
+                predicates.push(residual);
+            }
         }
-        if predicates.is_empty() {
-            **input = std::mem::replace(tree.as_mut(), LogicalPlan::OneRow);
+        if filtered && predicates.is_empty() {
+            **input = std::mem::replace(tree, LogicalPlan::OneRow);
         }
         Ok(())
     }

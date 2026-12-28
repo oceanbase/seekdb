@@ -462,7 +462,11 @@ fn join_tree<C: PlanCatalog>(
     }
     // Restore driver restrictions to the first prefix so its point and
     // covering paths see the same tests as the logical scan.
-    if let LogicalPlan::Filter { input, predicates } = node {
+    let mut driver_filters = Vec::new();
+    if let LogicalPlan::Filter { input, mut predicates } = node {
+        // ORs already placed on the driver are local by construction.
+        // Keep them separate from unplaced WHERE terms across the join.
+        driver_filters = predicates.extract_if(.., |p| matches!(p, query::Predicate::Logical { .. })).collect();
         filters.extend(predicates);
         node = *input;
     }
@@ -816,7 +820,8 @@ fn join_tree<C: PlanCatalog>(
         let trailing_product = kind == query::JoinKind::Inner && slots.len() > 1
             && conditions.is_empty() && on_probes.is_empty() && matches!(right, LogicalPlan::Scan { .. });
         let prefix = access::JoinPrefix { width: slots.len(), kind, nullable: nullable_prefix };
-        let early = prefix.take_filters(filters, trailing_product, restricted_driver);
+        let mut early = prefix.take_filters(filters, trailing_product, restricted_driver);
+        early.append(&mut driver_filters);
         if !early.is_empty() {
             estimates.filter(&early);
             if key_product && point_access && slots.len() == 1 {

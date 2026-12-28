@@ -1,0 +1,27 @@
+QUERY PLAN
+Seq Scan on facts
+  Filter: ((v = 7) AND (k > 1))
+k
+4
+QUERY PLAN
+Seq Scan on facts
+  Filter: (v > 5)
+count
+3
+count
+0
+count
+0
+count
+0
+count
+3
+QUERY PLAN
+Hash Join
+  Hash Cond: (a.k = b.k)
+  ->  Seq Scan on facts a
+  ->  Hash
+        ->  Seq Scan on labels b
+              Filter: (v = 2)
+k	v
+1	2
