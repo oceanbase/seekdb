@@ -2313,31 +2313,11 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
             group_width = spec.bind_group_parameters(probes)?;
         }
         spec.resolve_aggregates(catalog)?;
-        spec.hash_group = catalog.hash_aggregation_enabled()
-            && (matches!(node, LogicalOperator::Join { .. }) && (!spec.order.is_empty() || !catalog.sort_enabled())
-                || (matches!(node, LogicalOperator::Scan { .. }) && !catalog.sort_enabled()
-                    && spec.group_sets.is_empty() && !spec.group_keys.is_empty()
-                    && spec.can_hash_group_inputs())
-                || spec.groups_expanded_rows()
-                || (!spec.group_keys.is_empty() && spec.group_sets.is_empty() && spec.order.is_empty()
-                    && spec.can_hash_group_inputs()
-                    && spec.projection.iter().any(|t| t.expression.contains_set_returning_call()))
-                || (matches!(node, LogicalOperator::FunctionScan { .. })
-                    && !spec.group_keys.is_empty() && spec.can_hash_group_inputs()
-                    && spec.order.first().is_none_or(|key| !spec.group_keys.iter().any(|group| group.expression == key.expression)))
-                || (group_width.is_some() && spec.order.is_empty() && spec.can_hash_group_inputs())
-                // A whole-input window cannot exploit an ordering of the
-                // grouping keys. Avoid sorting just to produce the groups.
-                || (!spec.group_keys.is_empty() && spec.order.is_empty()
-                    && spec.projection.iter().any(|t| matches!(&t.expression, query::Expr::Window(w)
-                        if w.specification.partition.is_empty() && w.specification.order.is_empty()))));
-        if catalog.hash_aggregation_enabled() && spec.group_keys.len() > 1
-            && spec.group_sets.is_empty() && spec.order.is_empty() && spec.can_hash_group_inputs()
-            && spec.group_parameters.is_empty() && spec.projection.iter().all(|t| matches!(
-                t.expression, query::Expr::Column(_) | query::Expr::Aggregate(_)))
-        {
-            grouping::reduce(&node, catalog, &mut spec)?;
-        }
+        use optimizer::physical_planner::aggregate::AggregateMethod;
+        spec.hash_group = block.aggregate.method == AggregateMethod::Hash;
+        spec.dependent_keys = block.aggregate.dependent_keys;
+        spec.hash_record = block.aggregate.hash_record;
+        spec.fixed_group = block.aggregate.fixed_group;
         if spec.distinct && spec.distinct_on == 0 && spec.order.is_empty() && catalog.hash_aggregation_enabled() {
             spec.hash_distinct |= !catalog.sort_enabled();
             if spec.hash_distinct {
@@ -2353,20 +2333,8 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
             spec.fixed_distinct = point_join::fixed_output(&spec, &node);
             spec.hash_distinct |= spec.fixed_distinct.is_some();
         }
-        if !catalog.hash_aggregation_enabled() && matches!(node, LogicalOperator::Scan { .. })
-            && spec.group_keys.len() > 1 && spec.group_sets.is_empty() && !spec.order.is_empty()
-            && spec.group_parameters.is_empty() && spec.projection.iter().all(|t| matches!(
-                t.expression, query::Expr::Column(_) | query::Expr::Aggregate(_)))
-        {
-            grouping::reduce(&node, catalog, &mut spec)?;
-        }
-        if matches!(node, LogicalOperator::Scan { .. }) && !spec.having.is_empty() {
-            grouping::restrict(catalog, &mut spec)?;
-            // The scan restriction is visible only after peeling Filter.
-            // Without a required order, group filtered input without sorting.
-            spec.hash_group |= catalog.hash_aggregation_enabled() && spec.order.is_empty()
-                && !spec.group_keys.is_empty() && spec.group_sets.is_empty()
-                && !spec.filter.is_empty() && spec.can_hash_group_inputs();
+        if spec.fixed_group {
+            spec.filter.append(&mut spec.having);
         }
         // A literal VALUES relation can sit inside a correlated probe.
         // Only its enclosing predicate consumes the parent row.

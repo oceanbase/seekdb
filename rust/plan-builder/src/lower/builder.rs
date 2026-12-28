@@ -128,13 +128,6 @@ impl<'sql> ProjectionSpec<'sql> {
         result
     }
 
-    pub(super) fn groups_expanded_rows(&self) -> bool {
-        self.group_keys.iter().any(|key| {
-            self.group_target(&key.expression).ok().flatten()
-                .map_or(&key.expression, |item| &item.expression).contains_set_returning_call()
-        })
-    }
-
     fn group_target(&self, key: &Expr) -> Result<Option<&TargetEntry<'sql>>, PlanBuildError> {
         match key {
             Expr::OutputRef { index, .. } =>

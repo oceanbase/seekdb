@@ -211,9 +211,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError>> {
     fn is_working_table(&self, _: &Self::Table) -> bool {
         false
     }
-    fn hashable_record(&self, _: sql_types::Oid) -> Result<bool, Self::Error> {
-        Ok(false)
-    }
     fn foreign_join(
         &self,
         _: &RelationRef<'_>,
@@ -422,9 +419,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError>> {
     ) -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
         Ok(None)
     }
-    fn sort_enabled(&self) -> bool {
-        true
-    }
     fn seqscan_enabled(&self) -> bool {
         true
     }
@@ -438,9 +432,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError>> {
         true
     }
     fn eager_aggregate_enabled(&self) -> bool {
-        true
-    }
-    fn hash_aggregation_enabled(&self) -> bool {
         true
     }
     fn full_bitmap_index(&self, _: &Self::Table) -> Result<Option<Self::Index>, Self::Error> {

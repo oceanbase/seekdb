@@ -12,155 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Prove which grouping columns are determined by retained keys.
+//! Bind aggregate inputs to the order provided by their source.
 use super::{LogicalOperator, PlanCatalog, ProjectionSpec};
-use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, Var};
+use query::{ColumnRef, Comparison, Expr, Predicate, Var};
 
 fn column(e: &Expr) -> Option<&Var> {
     match e {
         Expr::Column(ColumnRef::Column(var)) => Some(var),
         _ => None,
     }
-}
-
-pub(super) fn reduce<C: PlanCatalog>(
-    node: &LogicalOperator<'_>,
-    catalog: &C,
-    spec: &mut ProjectionSpec<'_>,
-) -> Result<(), C::Error> {
-    let vars = spec
-        .group_keys
-        .iter()
-        .map(|k| match &k.expression {
-            Expr::OutputRef { index, .. } => column(&spec.projection.get(index.0)?.expression),
-            e => column(e),
-        })
-        .collect::<Option<Vec<_>>>();
-    let Some(vars) = vars else { return Ok(()) };
-    let mut drop = Vec::new();
-    let mut visit = |scan: &LogicalOperator<'_>| -> Result<(), C::Error> {
-        let LogicalOperator::Scan {
-            relation, table, ..
-        } = scan
-        else {
-            return Ok(());
-        };
-        let fields = vars
-            .iter()
-            .enumerate()
-            .filter_map(|(pos, var)| {
-                if var.relation != *relation {
-                    return None;
-                }
-                Some((pos, var.catalog_id()?.0))
-            })
-            .collect::<Vec<_>>();
-        if fields.len() > 1 {
-            let ids = fields.iter().map(|(_, id)| *id).collect::<Vec<_>>();
-            if let Some(key) = catalog.grouping_key(table, &ids)? {
-                drop.extend(
-                    fields
-                        .iter()
-                        .filter(|(_, id)| !key.contains(id))
-                        .map(|(pos, _)| *pos),
-                );
-            }
-        }
-        Ok(())
-    };
-    match node {
-        LogicalOperator::Scan { .. } => visit(node)?,
-        LogicalOperator::Join {
-            left,
-            right,
-            kind,
-            conditions,
-            ..
-        } => {
-            // A NULL-extended row need not have a matching base row.
-            if !matches!(kind, JoinKind::Right | JoinKind::Full) {
-                visit(left)?;
-            }
-            if !matches!(kind, JoinKind::Left | JoinKind::Full) {
-                visit(right)?;
-            }
-            if matches!(kind, JoinKind::Inner | JoinKind::Straight) {
-                for cond in conditions {
-                    let Predicate::Compare {
-                        operator,
-                        left,
-                        right,
-                        ..
-                    } = cond
-                    else {
-                        continue;
-                    };
-                    if super::access::key_comparison(*operator) != Some(Comparison::Eq) {
-                        continue;
-                    }
-                    let (Some(a), Some(b)) = (column(left), column(right)) else {
-                        continue;
-                    };
-                    if a.column_type.sql_type != b.column_type.sql_type {
-                        continue;
-                    }
-                    let (Some(i), Some(j)) = (
-                        vars.iter().position(|v| *v == a),
-                        vars.iter().position(|v| *v == b),
-                    ) else {
-                        continue;
-                    };
-                    if i != j && !drop.contains(&i) && !drop.contains(&j) {
-                        drop.push(i.max(j));
-                    }
-                }
-            }
-        }
-        _ => return Ok(()),
-    }
-    if drop.len() < vars.len() {
-        spec.hash_group = catalog.hash_aggregation_enabled();
-        spec.dependent_keys = drop;
-    }
-    Ok(())
-}
-
-/// A record image operator can distinguish two representations of the
-/// same logical group. Only logical equality to a constant fixes its key.
-pub(super) fn restrict<C: PlanCatalog>(
-    catalog: &C,
-    spec: &mut ProjectionSpec<'_>,
-) -> Result<(), C::Error> {
-    let [key] = spec.group_keys.as_slice() else {
-        return Ok(());
-    };
-    if !spec.group_sets.is_empty() || !spec.group_parameters.is_empty() || !spec.order.is_empty() {
-        return Ok(());
-    }
-    let expr = match &key.expression {
-        Expr::OutputRef { index, .. } => &spec.projection[index.0].expression,
-        e => e,
-    };
-    let Some(var) = column(expr) else {
-        return Ok(());
-    };
-    let ty = &var.column_type.sql_type;
-    if !ty.is_composite() {
-        return Ok(());
-    }
-    if matches!(spec.having.as_slice(), [filter] if filter.fixes_record_key(expr)) {
-        spec.filter.append(&mut spec.having);
-        spec.fixed_group = true;
-        return Ok(());
-    }
-    if catalog.hash_aggregation_enabled()
-        && spec.can_hash_group_inputs()
-        && catalog.hashable_record(ty.oid())?
-    {
-        spec.hash_group = true;
-        spec.hash_record = true;
-    }
-    Ok(())
 }
 
 /// Return simple keys for which a change of comparison order preserves

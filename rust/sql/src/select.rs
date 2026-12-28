@@ -1024,6 +1024,15 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
     fn scope_catalog(&self) -> Self::ScopeCatalog { QueryCatalog(self.resolver) }
     fn collapse_limits(&self) -> (usize, usize) { (self.collapse.from, self.collapse.join) }
 
+    fn hashable_record(&self, oid: sql_types::Oid) -> error::Result<bool> {
+        Ok(self.resolver.composite_fields(oid)?.iter().all(|(_, ty)|
+            physical_plan::hashable_group_column(ty) && ty.oid().array_element().is_none()))
+    }
+    fn hash_aggregation_enabled(&self) -> bool {
+        self.catalog.hash_aggregation_enabled()
+    }
+    fn sort_enabled(&self) -> bool { self.catalog.sort_enabled() }
+
     fn function_source(&self, function: &query::SqlFunction)
         -> Option<optimizer::logical_optimizer::FunctionSource>
     {
@@ -1298,10 +1307,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(self.resolver.aggregate(function.oid)?)
     }
 
-    fn hashable_record(&self, oid: sql_types::Oid) -> error::Result<bool> {
-        Ok(self.resolver.composite_fields(oid)?.iter().all(|(_, ty)|
-            physical_plan::hashable_group_column(ty) && ty.oid().array_element().is_none()))
-    }
 
     fn foreign_join(&self, child: &RelationRef<'_>, parent: &RelationRef<'_>, pairs: &[(u64,u64)])
         -> error::Result<bool> {
@@ -1525,7 +1530,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(self.resolver.routine_parallel_safe(oid)?)
     }
 
-    fn sort_enabled(&self) -> bool { self.catalog.sort_enabled() }
     fn seqscan_enabled(&self) -> bool { self.catalog.seqscan_enabled() }
 
     fn memoize_enabled(&self) -> bool { self.catalog.memoize_enabled() }
@@ -1534,9 +1538,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     }
     fn incremental_sort_enabled(&self) -> bool { self.catalog.incremental_sort_enabled() }
     fn eager_aggregate_enabled(&self) -> bool { self.catalog.eager_aggregate_enabled() }
-    fn hash_aggregation_enabled(&self) -> bool {
-        self.catalog.hash_aggregation_enabled()
-    }
 
     fn full_bitmap_index(&self, table: &Self::Table) -> error::Result<Option<Self::Index>> {
         self.catalog.full_bitmap_index(table)

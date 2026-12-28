@@ -269,6 +269,7 @@ pub(super) fn build_block(mut query: Scope<'_>, lateral: bool) -> Result<Logical
             .any(|c| c.expression.contains_aggregate())
     {
         LogicalOperator::Aggregate {
+            strategy: None,
             implicit_group: query.group.is_none(),
             order_uses_input: query.order.iter().any(|key| needs_row(&key.expression)),
             input,

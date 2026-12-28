@@ -23,6 +23,7 @@ pub(super) struct Block<'sql> {
     pub input: LogicalOperator<'sql>,
     pub projection: Vec<TargetEntry<'sql>>,
     pub final_outputs: Vec<usize>,
+    pub aggregate: optimizer::physical_planner::aggregate::AggregateStrategy,
     pub group_sets: Vec<Vec<usize>>,
     pub group_keys: Vec<SortKey>,
     pub having: Vec<Predicate>,
@@ -66,15 +67,20 @@ impl<'sql> Block<'sql> {
             hash_distinct = unordered_consumer && hash_enabled;
             node = *input;
         }
+        let mut aggregate = Default::default();
         let (input, projection, final_outputs, group_keys, group_sets, having) = match node {
             LogicalOperator::Aggregate {
+                strategy,
                 input,
                 having,
                 keys,
                 sets,
                 columns,
                 ..
-            } => (input, columns, Vec::new(), keys, sets, having),
+            } => {
+                aggregate = strategy.ok_or(Unsupported)?;
+                (input, columns, Vec::new(), keys, sets, having)
+            }
             LogicalOperator::Project {
                 input,
                 columns,
@@ -98,6 +104,7 @@ impl<'sql> Block<'sql> {
         let mut block = Self {
             input: *input,
             projection,
+            aggregate,
             final_outputs,
             group_keys,
             group_sets,

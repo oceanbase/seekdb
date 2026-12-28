@@ -29,6 +29,7 @@ pub(crate) enum Step {
     Operator,
     Scan(ScanStrategy),
     Join(JoinStrategy),
+    Aggregate(super::aggregate::AggregateStrategy),
 }
 
 pub(crate) enum Alternatives {
@@ -59,6 +60,7 @@ impl<C: Statistics> Search<'_, C> {
         node: &mut LogicalOperator<'_>,
         parent: Option<Alternatives>,
         goal: Option<u64>,
+        order: &[query::SortKey],
     ) -> Result<PathId, C::Error> {
         use LogicalOperator::*;
         let result = ResultId(self.results);
@@ -76,16 +78,29 @@ impl<C: Statistics> Search<'_, C> {
             child = selected.take();
         }
 
+        if matches!(node, Aggregate { .. }) {
+            let strategy = super::aggregate::select(self.catalog, node, order)?;
+            selected = Some(Alternatives::rule(Step::Aggregate(strategy)));
+        }
         let child_goal = match node {
             Limit { limit, .. } => limit.count.map(|count| count.saturating_add(limit.offset)),
             Project { .. } | Filter { .. } => goal,
             _ => None,
         };
         let mut inputs = Inputs::None;
-        node.visit_inputs(&mut |input| {
-            inputs.push(self.enumerate(input, child.take(), child_goal)?);
-            Ok::<_, C::Error>(())
-        })?;
+        if let Order { input, keys } = node {
+            inputs.push(self.enumerate(input, child, child_goal, keys)?);
+        } else {
+            let child_order = if matches!(node, Distinct { .. }) {
+                order
+            } else {
+                &[]
+            };
+            node.visit_inputs(&mut |input| {
+                inputs.push(self.enumerate(input, child.take(), child_goal, child_order)?);
+                Ok::<_, C::Error>(())
+            })?;
+        }
 
         let mut path = |strategy, cost, inputs| {
             self.paths.add(Path {
@@ -134,6 +149,9 @@ impl<C: Statistics> Search<'_, C> {
             (LogicalOperator::Join { strategy, .. }, Step::Join(method)) => {
                 *strategy = Some(method)
             }
+            (LogicalOperator::Aggregate { strategy, .. }, Step::Aggregate(method)) => {
+                *strategy = Some(method)
+            }
             (_, Step::Operator) => {}
             _ => return Err(Unsupported),
         }
@@ -153,7 +171,7 @@ pub(crate) fn select<C: Statistics>(
         results: 0,
         sample: None,
     };
-    let winner = search.enumerate(root, access, None)?;
+    let winner = search.enumerate(root, access, None, &[])?;
     search.extract(root, winner)?;
     Ok(search.sample)
 }

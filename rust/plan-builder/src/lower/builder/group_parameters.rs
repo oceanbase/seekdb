@@ -72,21 +72,6 @@ fn rebind(expr: &mut Expr, keys: &[Expr], params: &mut Vec<Expr>) -> Result<(), 
 }
 
 impl ProjectionSpec<'_> {
-    pub(crate) fn can_hash_group_inputs(&self) -> bool {
-        fn needs_order(e: &Expr) -> bool {
-            match e {
-                Expr::Aggregate(a) => a.distinct || !a.order.is_empty(),
-                _ => e.any_child(needs_order),
-            }
-        }
-        !self.group_parameters.iter().any(needs_order)
-            && !self
-                .projection
-                .iter()
-                .any(|item| needs_order(&item.expression))
-            && !self.having.iter().any(|p| p.any_child(needs_order))
-    }
-
     pub(crate) fn bind_group_parameters(
         &mut self,
         probes: &mut [(usize, ScalarProbe<'_>)],

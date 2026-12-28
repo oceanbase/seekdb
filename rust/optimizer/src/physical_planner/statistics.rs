@@ -43,6 +43,16 @@ pub trait Statistics {
     fn scope_catalog(&self) -> Self::ScopeCatalog;
     fn collapse_limits(&self) -> (usize, usize);
 
+    fn hashable_record(&self, _: sql_types::Oid) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+    fn hash_aggregation_enabled(&self) -> bool {
+        true
+    }
+    fn sort_enabled(&self) -> bool {
+        true
+    }
+
     fn function_source(&self, _: &query::SqlFunction) -> Option<crate::logical_optimizer::FunctionSource> {
         None
     }
