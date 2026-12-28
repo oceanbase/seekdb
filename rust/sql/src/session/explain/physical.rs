@@ -1743,7 +1743,8 @@ impl<'a> Description<'a> {
                                     filtered.then(|| h.build_rows - h.stored_rows),
                                 )
                             }
-                            None if matches!(evidence.source, Source::FilteredBuild(_))
+                            None if (matches!(evidence.source, Source::FilteredBuild(_))
+                                || matches!(owner, Node::Join { method: JoinMethod::ParameterizedHash { .. }, .. }))
                                 && s.probes.is_some_and(|p| p.loops == 0) =>
                             {
                                 Runtime::NeverExecuted
@@ -2276,7 +2277,7 @@ impl<'a> Description<'a> {
                                 Source::Probes(node)
                             }
                             (JoinMethod::Hash { .. }, InnerReuse::EagerAggregate) => Source::InnerBuild(node),
-                            (JoinMethod::Hash { .. } | JoinMethod::RecordHash { .. }, InnerReuse::Scan) => Source::InnerBuild(node),
+                            (JoinMethod::Hash { .. } | JoinMethod::ParameterizedHash { .. } | JoinMethod::RecordHash { .. }, InnerReuse::Scan) => Source::InnerBuild(node),
                             (JoinMethod::CountedHash { .. }, InnerReuse::Scan)
                                 if matches!(inner, Inner::Query(_)) => Source::InnerBuild(node),
                             (

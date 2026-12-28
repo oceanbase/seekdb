@@ -385,7 +385,9 @@ impl<
             | N::Join {
                 outer,
                 method:
-                    physical_plan::JoinMethod::NestedLoop { .. } | physical_plan::JoinMethod::Hash { .. },
+                    physical_plan::JoinMethod::NestedLoop { .. }
+                    | physical_plan::JoinMethod::Hash { .. }
+                    | physical_plan::JoinMethod::ParameterizedHash { .. },
                 inner: physical_plan::Inner::Table(_),
                 condition:
                     physical_plan::JoinCondition {
@@ -739,8 +741,11 @@ impl<
                 let (probe, slots) = match method {
                     JoinMethod::NestedLoop { probe } => (*probe, &[][..]),
                     JoinMethod::Hash { outer, .. } => (None, outer.as_slice()),
+                    JoinMethod::ParameterizedHash { outer, .. } => (None, std::slice::from_ref(outer)),
                     _ => return Err(R::invalid_row()),
                 };
+                let next_outer = pull!(child, outer);
+                let mut first = None;
                 if state.inner.is_none() {
                     use inner::{Prepared, Suspended};
                     state.inner = Some(
@@ -754,11 +759,26 @@ impl<
                             Suspended::Rescan
                         } else {
                             let base = Prepared::Table(reader.prepare(table)?, None);
+                            // A binding with no probe rows needs no lookup. Replay the
+                            // first row through the normal join state after the build.
+                            if matches!(method, JoinMethod::ParameterizedHash { .. }) {
+                                first = next_outer(NonZeroUsize::MIN)?;
+                                if first.is_none() {
+                                    if let Some(metrics) = control.metrics {
+                                        metrics.record_probes(node, crate::operator::ProbeStats::default());
+                                    }
+                                    return Ok(None);
+                                }
+                            }
                             let storage =
                                 base.reuse(reader, condition.reuse, control, memory, |_| Ok(true))?;
                             let storage = match method {
-                                JoinMethod::Hash { outer, inner } => storage
-                                    .with_lookup(reader, outer, *inner, control, memory, node)?,
+                                JoinMethod::Hash { inner, .. } => storage.with_lookup(
+                                    reader, slots, inner::LookupKey::Column(*inner), control, memory, node,
+                                )?,
+                                JoinMethod::ParameterizedHash { inner, .. } => storage.with_lookup(
+                                    reader, slots, inner::LookupKey::Expression(inner, eval), control, memory, node,
+                                )?,
                                 _ => storage,
                             };
                             match storage {
@@ -800,7 +820,10 @@ impl<
                     .filter(|_| matches!(method, JoinMethod::NestedLoop { .. }))
                     .map(|_| crate::operator::ProbeStats::default());
                 let result = state.active.pull_with(
-                    pull!(child, outer),
+                    &mut |limit| match first.take() {
+                        Some(batch) => Ok(Some(batch)),
+                        None => next_outer(limit),
+                    },
                     probe,
                     probes.as_mut(),
                     |left, key| {

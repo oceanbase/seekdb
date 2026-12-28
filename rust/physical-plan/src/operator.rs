@@ -394,6 +394,9 @@ pub struct RecordKey {
 pub enum JoinMethod {
     NestedLoop { probe: Option<InputSlot> },
     Hash { outer: Vec<InputSlot>, inner: InputSlot },
+    /// Evaluate the build expression against the inner row and the current
+    /// enclosing tuple. Its lookup belongs to one lateral invocation.
+    ParameterizedHash { outer: InputSlot, inner: Arc<PhysicalExpr> },
     RecordHash { outer: RecordKey, inner: RecordKey },
     HashPairs { keys: Vec<(InputSlot, InputSlot)>, build_left: bool, widths: (usize, usize) },
     Merge { keys: Vec<(InputSlot, InputSlot)> },

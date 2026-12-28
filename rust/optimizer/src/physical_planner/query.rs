@@ -1785,6 +1785,12 @@ fn join_tree<C: PlanCatalog>(
             parent_width: parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum::<usize>()
                 + if external { preceding.iter().map(Vec::len).sum() } else {0},
         };
+        if binary && methods.hash && !first_row && !parents.is_empty()
+            && method.is_none() && probe.is_none() && index_probe.is_none()
+            && matches!(inner.source, Inner::Table(_))
+        {
+            method = lateral_join::qualify::parameterized_hash(&condition, width);
+        }
         root = match (inner.source, index_probe) {
             (Inner::Table(table), Some((index, outer_slot))) =>
                 Operator::IndexNestedLoopJoin(IndexNestedLoopJoin {

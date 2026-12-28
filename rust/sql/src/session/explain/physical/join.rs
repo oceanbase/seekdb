@@ -114,6 +114,7 @@ pub(super) fn is_merge(method: &JoinMethod) -> bool {
         | ConstantFull { .. } => true,
         NestedLoop { .. }
         | Hash { .. }
+        | ParameterizedHash { .. }
         | RecordHash { .. }
         | HashPairs { .. }
         | HashRightSemi { .. }
@@ -370,7 +371,7 @@ impl<'a> Description<'a> {
                     }
                 }
                 let (pairs, build_left) = match method {
-                    JoinMethod::NestedLoop { probe: None } | JoinMethod::RecordHash { .. } => (Vec::new(), false),
+                    JoinMethod::NestedLoop { probe: None } | JoinMethod::ParameterizedHash { .. } | JoinMethod::RecordHash { .. } => (Vec::new(), false),
                     JoinMethod::Merge { keys } | JoinMethod::MergeDescending { keys } => {
                         (keys.clone(), false)
                     }
@@ -584,7 +585,7 @@ impl<'a> Description<'a> {
                 self.merge_inputs(node, method, &mut left, &mut right, &pairs, &mut keys)?;
                 Algorithm::Merge(keys)
             }
-            PhysicalOperator::Join { method: JoinMethod::RecordHash { .. }, .. } => Algorithm::Hash(Vec::new()),
+            PhysicalOperator::Join { method: JoinMethod::ParameterizedHash { .. } | JoinMethod::RecordHash { .. }, .. } => Algorithm::Hash(Vec::new()),
             _ if parallel && !keys.is_empty() => Algorithm::ParallelHash(keys),
             _ if !keys.is_empty() => Algorithm::Hash(keys),
             _ => return None,
@@ -644,9 +645,9 @@ impl<'a> Description<'a> {
         };
         let mut prefilter = None;
         let residual = match node {
-            PhysicalOperator::Join { method: JoinMethod::RecordHash { .. }, .. } => {
-                // record_keys selects the first ON expression, including the
-                // field access on each side. Other predicates remain filters.
+            PhysicalOperator::Join { method: JoinMethod::ParameterizedHash { .. } | JoinMethod::RecordHash { .. }, .. } => {
+                // Expression keys use the first ON term in its original scope.
+                // Other predicates remain filters.
                 let (key, rest) = condition.predicates.split_first()?;
                 let Algorithm::Hash(keys) = &mut algorithm else { return None };
                 keys.push(expressions::term(access, key, slots, outer, 0)?);

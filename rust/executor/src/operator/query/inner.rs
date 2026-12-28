@@ -25,6 +25,11 @@ fn record_key(value: &ScalarValue, key: RecordKey) -> Result<Option<i64>, physic
     physical_expr::record::field(value.clone(), key.field, key.ty.sql_type())?.as_i64().map_err(Into::into)
 }
 
+pub(super) enum LookupKey<'a> {
+    Column(physical_expr::InputSlot),
+    Expression(&'a physical_expr::PhysicalExpr, EvalContext<'a>),
+}
+
 type Entry = (i64, usize, Vec<ScalarValue>);
 type Buckets = std::collections::HashMap<i64, std::ops::Range<usize>>;
 
@@ -558,7 +563,7 @@ impl<'m, S> Prepared<'m, S> {
         self,
         reader: &R,
         outer: &'m [physical_expr::InputSlot],
-        inner: physical_expr::InputSlot,
+        inner: LookupKey<'_>,
         control: ExecContext<'_>,
         memory: &'m MemoryBudget,
         owner: &Operator<R::Table, R::Index>,
@@ -582,10 +587,22 @@ impl<'m, S> Prepared<'m, S> {
         while let Some(row) = rows.advance()? {
             control.check()?;
             if control.metrics.is_some() { scanned += 1; }
-            let key = match row.value(inner.0,&sql_types::Oid::INT8.sql_type()).and_then(|v|v.as_i64()).map_err(physical_expr::Error::from)? {
-                Some(n) => n,
-                None => continue,
+            let key = match inner {
+                LookupKey::Column(slot) => row.value(slot.0, &sql_types::Oid::INT8.sql_type())
+                    .and_then(|value| value.as_i64()).map_err(physical_expr::Error::from)?,
+                LookupKey::Expression(expression, eval) => {
+                    // A checked arithmetic error may never be reached (empty
+                    // probe or early stop). Replay the original ON predicate
+                    // in scan order so only a demanded pair raises the error.
+                    let Ok(value) = expression.evaluate_row_with_parameters(&row, &[], eval) else {
+                        control.check()?;
+                        complete = false;
+                        break;
+                    };
+                    value.as_i64().map_err(physical_expr::Error::from)?
+                }
             };
+            let Some(key) = key else { continue };
             let columns = layout.get_or_insert_with(|| self.layout::<R>().clone());
             let values=row.into_row_values(columns).map_err(physical_expr::Error::from)?;
             retained = retained.saturating_add(row_bytes(&values));

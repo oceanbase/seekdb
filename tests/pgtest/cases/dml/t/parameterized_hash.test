@@ -1,0 +1,56 @@
+--disable_query_log
+create temp table driver (id int, delta bigint);
+create temp table probe (k int);
+create temp table build (v int);
+insert into driver values (1,1),(2,2),(3,null),(4,1),(5,10);
+insert into probe values (1),(1),(2),(3),(null);
+insert into build values (0),(0),(1),(null);
+-- A new build for each driver row, including a NULL and a repeated parameter.
+explain (analyze, costs off, timing off, buffers off, summary off)
+select d.id, s.* from driver d,
+lateral (select p.k, b.v from probe p join build b
+         on p.k = b.v + d.delta order by 1,2) s;
+select d.id, s.* from driver d,
+lateral (select p.k, b.v from probe p join build b
+         on p.k = b.v + d.delta order by 1,2) s order by 1,2,3;
+-- Reversed equality and a nested expression.
+select d.id, s.* from driver d,
+lateral (select p.k, b.v from probe p join build b
+         on d.delta + b.v * 2 = p.k order by 1,2) s order by 1,2,3;
+-- A mixed-side expression cannot be evaluated on a build row.
+explain (costs off)
+select d.id, s.* from driver d,
+lateral (select p.k, b.v from probe p join build b
+         on p.k = p.k + b.v + d.delta order by 1,2) s;
+set enable_hashjoin = off;
+explain (costs off)
+select d.id, s.* from driver d,
+lateral (select p.k, b.v from probe p join build b
+         on p.k = b.v + d.delta order by 1,2) s;
+reset enable_hashjoin;
+-- An unused build key cannot raise an arithmetic error on an empty probe.
+create temp table empty_probe (k int);
+create temp table big_build (v bigint);
+insert into big_build values (0),(9223372036854775807);
+explain (analyze, costs off, timing off, buffers off, summary off)
+select d.id, s.* from driver d,
+lateral (select p.k, b.v from empty_probe p join big_build b
+         on p.k = b.v + d.delta order by 1,2) s;
+select d.id, s.* from driver d,
+lateral (select p.k, b.v from empty_probe p join big_build b
+         on p.k = b.v + d.delta order by 1,2) s;
+insert into empty_probe values (1);
+--error 22003
+select d.id, s.* from driver d,
+lateral (select p.k, b.v from empty_probe p join big_build b
+         on p.k = b.v + d.delta order by 1,2) s;
+-- The streaming path has the same bindings without an inner sort.
+select d.id, s.* from driver d,
+lateral (select p.k, b.v from probe p join build b
+         on p.k = b.v + d.delta offset 0) s order by 1,2,3;
+-- A volatile key must still execute once per comparison.
+create temp sequence observed;
+select count(*) from driver d,
+lateral (select p.k, b.v from probe p join build b
+         on p.k = b.v + d.delta + nextval('observed') * 0 order by 1,2) s;
+select currval('observed');

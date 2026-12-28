@@ -746,11 +746,12 @@ fn instantiate_node<R: StatementReader>(
                     }
                     _ => inner::prepare(inner, inputs, reader, control, eval, memory, node)?,
                 };
-                // Only build a filtered product once a driver row survives.
-                // Replay that row on the first pull from the nested loop.
+                // Delay filtered products and parameterized hash builds until
+                // a probe survives. The nested loop replays this first row.
                 let mut first = None;
-                if matches!(condition.reuse, InnerReuse::Filtered { .. })
-                    && matches!(method, JoinMethod::NestedLoop { probe: None })
+                let filtered = matches!(condition.reuse, InnerReuse::Filtered { .. })
+                    && matches!(method, JoinMethod::NestedLoop { probe: None });
+                if (filtered || matches!(method, JoinMethod::ParameterizedHash { .. }))
                     && condition.output == JoinOutput::Matches && condition.left_nulls.is_none()
                 {
                     first = child(NonZeroUsize::MIN)?;
@@ -788,9 +789,13 @@ fn instantiate_node<R: StatementReader>(
                     && matches!(storage, inner::Prepared::Buffered { .. });
                 let (storage, probe) = match method {
                     JoinMethod::NestedLoop { probe } => (storage, *probe),
-                    JoinMethod::Hash { .. } if !reusable => (storage, None),
+                    JoinMethod::Hash { .. } | JoinMethod::ParameterizedHash { .. } if !reusable => (storage, None),
                     JoinMethod::Hash { outer, inner } =>
-                        (storage.with_lookup(reader, outer, *inner, control, memory, node)?, None),
+                        (storage.with_lookup(reader, outer, inner::LookupKey::Column(*inner), control, memory, node)?, None),
+                    JoinMethod::ParameterizedHash { outer, inner } => {
+                        let key = inner::LookupKey::Expression(inner, eval);
+                        (storage.with_lookup(reader, std::slice::from_ref(outer), key, control, memory, node)?, None)
+                    }
                     JoinMethod::HashPairs { keys, widths, .. } | JoinMethod::HashRightSemi { keys, widths } => {
                         let build_left = matches!(method,JoinMethod::HashPairs{build_left:true,..});
                         // A semi join emits the hashed candidate row only on its first match.

@@ -1,0 +1,86 @@
+QUERY PLAN
+Nested Loop (actual rows=13.00 loops=1)
+  ->  Seq Scan on driver d (actual rows=5.00 loops=1)
+  ->  Sort (actual rows=2.60 loops=5)
+        Sort Key: p.k, b.v
+        Sort Method: heapsort  Memory: 1kB
+        ->  Hash Join (actual rows=2.60 loops=5)
+              Hash Cond: (p.k = (b.v + d.delta))
+              ->  Seq Scan on probe p (actual rows=5.00 loops=5)
+              ->  Hash (actual rows=2.40 loops=5)
+                    ->  Seq Scan on build b (actual rows=4.00 loops=5)
+id	k	v
+1	1	0
+1	1	0
+1	1	0
+1	1	0
+1	2	1
+2	2	0
+2	2	0
+2	3	1
+4	1	0
+4	1	0
+4	1	0
+4	1	0
+4	2	1
+id	k	v
+1	1	0
+1	1	0
+1	1	0
+1	1	0
+1	3	1
+2	2	0
+2	2	0
+4	1	0
+4	1	0
+4	1	0
+4	1	0
+4	3	1
+QUERY PLAN
+Nested Loop
+  ->  Seq Scan on driver d
+  ->  Sort
+        Sort Key: p.k, b.v
+        ->  Nested Loop
+              Join Filter: (p.k = ((p.k + b.v) + d.delta))
+              ->  Seq Scan on probe p
+              ->  Seq Scan on build b
+QUERY PLAN
+Nested Loop
+  ->  Seq Scan on driver d
+  ->  Sort
+        Sort Key: p.k, b.v
+        ->  Nested Loop
+              Join Filter: (p.k = (b.v + d.delta))
+              ->  Seq Scan on probe p
+              ->  Seq Scan on build b
+QUERY PLAN
+Nested Loop (actual rows=0.00 loops=1)
+  ->  Seq Scan on driver d (actual rows=5.00 loops=1)
+  ->  Sort (actual rows=0.00 loops=5)
+        Sort Key: p.k, b.v
+        Sort Method: heapsort  Memory: 0kB
+        ->  Hash Join (actual rows=0.00 loops=5)
+              Hash Cond: (p.k = (b.v + d.delta))
+              ->  Seq Scan on empty_probe p (actual rows=0.00 loops=5)
+              ->  Hash (never executed)
+                    ->  Seq Scan on big_build b (never executed)
+id	k	v
+id	k	v
+1	1	0
+1	1	0
+1	1	0
+1	1	0
+1	2	1
+2	2	0
+2	2	0
+2	3	1
+4	1	0
+4	1	0
+4	1	0
+4	1	0
+4	2	1
+count
+13
+currval
+100
