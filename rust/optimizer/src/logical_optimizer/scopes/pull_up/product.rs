@@ -15,21 +15,19 @@
 //! Pull row-independent comparisons above a Cartesian product. Only
 //! transparent projections can lose their range boundary. Keep a narrow
 //! projection on the buffered side so it does not retain unused columns.
-use query::{
-    ColumnIdentity, ColumnRef, Expr, OutputOrdinal, Predicate, Query, RangeTableEntry as Entry,
-    Source, TargetEntry,
-};
+use crate::logical_plan::scope::{Operand as Entry, Scope};
+use query::{ColumnIdentity, ColumnRef, Expr, OutputOrdinal, Predicate, Source, TargetEntry};
 
-fn plain(q: &Query<'_>) -> bool {
-    q.set.is_none()
-        && q.lock.is_none()
+fn plain(q: &Scope<'_>) -> bool {
+    q.input.set.is_none()
+        && q.input.lock.is_none()
         && q.limit.is_none()
-        && q.grouping.is_none()
-        && q.subqueries.is_empty()
-        && q.common_tables.is_empty()
+        && q.group.is_none()
+        && q.apply.is_empty()
+        && q.definitions.is_empty()
         && q.having.is_empty()
         && q.order.is_empty()
-        && !q.options.distinct
+        && !q.output.distinct
 }
 
 fn direct(expr: &Expr) -> Option<(usize, usize)> {
@@ -53,17 +51,17 @@ fn transparent(entry: &Entry<'_>) -> Option<Vec<Expr>> {
     else {
         return None;
     };
-    if !plain(q) || !q.filter.is_empty() {
+    if !plain(q) || !q.predicates.is_empty() {
         return None;
     }
-    let [input] = q.relations.as_slice() else {
+    let [input] = q.input.operands.as_slice() else {
         return None;
     };
     let child = match input {
-        Entry::Table(t) if t.sampling.is_none() && t.snapshot.is_none() => None,
+        Entry::Scan(t) if t.sampling.is_none() && t.snapshot.is_none() => None,
         _ => Some(transparent(input)?),
     };
-    q.projection
+    q.output.columns
         .iter()
         .map(|target| {
             let e = &target.expression;
@@ -87,26 +85,26 @@ fn transparent(entry: &Entry<'_>) -> Option<Vec<Expr>> {
 
 fn take_leaf<'s>(mut entry: Entry<'s>) -> Entry<'s> {
     while let Entry::Derived { mut query, .. } = entry {
-        entry = query.relations.pop().expect("validated single input");
+        entry = query.input.operands.pop().expect("validated single input");
     }
     entry
 }
 
-pub(super) fn lift(block: &mut Query<'_>) -> Option<()> {
-    if !plain(block) || block.filter.len() != 1 {
+pub(super) fn lift(block: &mut Scope<'_>) -> Option<()> {
+    if !plain(block) || block.predicates.len() != 1 {
         return None;
     }
-    let [left, right] = block.relations.as_slice() else {
+    let [left, right] = block.input.operands.as_slice() else {
         return None;
     };
-    if block.sources.nodes.iter().any(|(_, s)| {
+    if block.input.joins.nodes.iter().any(|(_, s)| {
         matches!(s, Source::Join{kind,conditions,..}
         if *kind!=query::JoinKind::Inner||!conditions.is_empty())
     }) {
         return None;
     }
     let fields = [transparent(left)?, transparent(right)?];
-    let mut condition = block.filter[0].clone();
+    let mut condition = block.predicates[0].clone();
     let Predicate::Compare {
         left: a,
         right: b,
@@ -135,14 +133,14 @@ pub(super) fn lift(block: &mut Query<'_>) -> Option<()> {
     let mut retained: Vec<TargetEntry<'_>> = Vec::new();
     let mut ordinals = Vec::new();
     let mut targets = Vec::new();
-    for t in &block.projection {
+    for t in &block.output.columns {
         let (side, i) = direct(&t.expression)?;
         let mut value = resolve(&t.expression)?;
         if side == 1 && value.depends_on_row() {
             let new = if let Some(k) = ordinals.iter().position(|x| *x == i) {
                 k
             } else {
-                let mut target = right.projection.get(i)?.clone();
+                let mut target = right.output.columns.get(i)?.clone();
                 target.expression = value;
                 retained.push(target);
                 ordinals.push(i);
@@ -163,27 +161,28 @@ pub(super) fn lift(block: &mut Query<'_>) -> Option<()> {
         query: right,
         column_aliases,
         ..
-    }] = &mut block.relations[..]
+    }] = &mut block.input.operands[..]
     else {
         return None;
     };
     let Entry::Derived { query: outer, .. } = left else {
         return None;
     };
-    *left = take_leaf(outer.relations.pop().expect("validated outer input"));
-    let mut inner = take_leaf(right.relations.pop().expect("validated inner input"));
-    if left.visible_name() == inner.visible_name() {
-        let mut alias = inner.visible_name().to_vec();
-        alias.extend_from_slice(b"_1");
-        if let Entry::Table(t) = &mut inner {
-            t.alias = Some(alias.into());
+    *left = take_leaf(outer.input.operands.pop().expect("validated outer input"));
+    let mut inner = take_leaf(right.input.operands.pop().expect("validated inner input"));
+    if let (Entry::Scan(left), Entry::Scan(right)) = (left, &mut inner) {
+        let name = right.alias.as_deref().unwrap_or(&right.name);
+        if left.alias.as_deref().unwrap_or(&left.name) == name {
+            let mut alias = name.to_vec();
+            alias.extend_from_slice(b"_1");
+            right.alias = Some(alias.into());
         }
     }
-    right.relations.push(inner);
-    right.projection = retained;
+    right.input.operands.push(inner);
+    right.output.columns = retained;
     column_aliases.clear();
-    block.filter[0] = condition;
-    for (target, value) in block.projection.iter_mut().zip(targets) {
+    block.predicates[0] = condition;
+    for (target, value) in block.output.columns.iter_mut().zip(targets) {
         target.expression = value;
     }
     Some(())

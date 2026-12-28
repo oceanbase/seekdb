@@ -15,10 +15,8 @@
 //! Split an EXISTS over a product when one correlation is fixed.
 //! Project and deduplicate just the remaining key from the joined input.
 //! A strict equality then preserves exactly the multiplicity of the product.
-use query::{
-    ColumnIdentity, ColumnRef, Comparison, Expr, JoinKind, Predicate, Query, RangeTableEntry,
-    RelationIndex, Source, SourceId, Var,
-};
+use crate::logical_plan::scope::{Operand, Scope};
+use query::{ColumnIdentity, ColumnRef, Comparison, Expr, JoinKind, Predicate, RelationIndex, Source, SourceId, Var};
 
 struct Proof {
     anchor: Predicate,
@@ -45,14 +43,14 @@ fn equality(p: &Predicate) -> Option<(&Expr, &Expr)> {
     .then_some((left, right))
 }
 
-fn prove(q: &Query<'_>) -> Option<Proof> {
-    let [child] = q.subqueries.as_slice() else {
+fn prove(q: &Scope<'_>) -> Option<Proof> {
+    let [child] = q.apply.as_slice() else {
         return None;
     };
     let [Predicate::Exists {
         query: Expr::Subquery { index: 0, .. },
         negated: false,
-    }] = q.filter.as_slice()
+    }] = q.predicates.as_slice()
     else {
         return None;
     };
@@ -61,20 +59,20 @@ fn prove(q: &Query<'_>) -> Option<Proof> {
         conditions,
         keys,
         ..
-    } = q.sources.single_root()?
+    } = q.input.joins.single_root()?
     else {
         return None;
     };
-    if q.relations.len()!=2 || !keys.is_empty() || !matches!(conditions.as_slice(),[]|[Predicate::Truth(Expr::Boolean(true))])
-        || (q.limit.is_some() || q.grouping.is_some() || !q.order.is_empty() || !q.having.is_empty() || q.set.is_some())
-        || q.locks_rows() || !q.common_tables.is_empty() || q.options.distinct || !q.named_window_columns.is_empty()
-        || !q.projection.iter().all(|t|matches!(&t.expression,Expr::Column(ColumnRef::Column(v)) if v.relation.0==0))
-        || !super::simple_subquery(child) || child.relations.len()<2 || !child.common_tables.is_empty()
-        || child.options.distinct || child.filter.len()!=3 || !child.named_window_columns.is_empty()
-        || !matches!(child.projection.as_slice(),[t] if matches!(t.expression,Expr::SignedInteger{..}))
-        || !q.relations.iter().chain(&child.relations).all(|t|matches!(t,RangeTableEntry::Table(t) if t.sampling.is_none()&&t.index_hints.is_none() && t.snapshot.is_none()))
+    if q.input.operands.len()!=2 || !keys.is_empty() || !matches!(conditions.as_slice(),[]|[Predicate::Truth(Expr::Boolean(true))])
+        || (q.limit.is_some() || q.group.is_some() || !q.order.is_empty() || !q.having.is_empty() || q.input.set.is_some())
+        || q.locks_rows() || !q.definitions.is_empty() || q.output.distinct || !q.output.window_columns.is_empty()
+        || !q.output.columns.iter().all(|t|matches!(&t.expression,Expr::Column(ColumnRef::Column(v)) if v.relation.0==0))
+        || !super::simple_subquery(child) || child.input.operands.len()<2 || !child.definitions.is_empty()
+        || child.output.distinct || child.predicates.len()!=3 || !child.output.window_columns.is_empty()
+        || !matches!(child.output.columns.as_slice(),[t] if matches!(t.expression,Expr::SignedInteger{..}))
+        || !q.input.operands.iter().chain(&child.input.operands).all(|t|matches!(t,Operand::Scan(t) if t.sampling.is_none()&&t.index_hints.is_none() && t.snapshot.is_none()))
     {return None;}
-    for (_, n) in &child.sources.nodes {
+    for (_, n) in &child.input.joins.nodes {
         if let Source::Join {
             kind,
             conditions,
@@ -100,7 +98,7 @@ fn prove(q: &Query<'_>) -> Option<Proof> {
     }
     let mut links = [None, None];
     let mut fixed = None;
-    for p in &child.filter {
+    for p in &child.predicates {
         let (x, y) = equality(p)?;
         match (x, y) {
             (Expr::Column(ColumnRef::Column(a)), Expr::SignedInteger { .. }) => {
@@ -156,39 +154,38 @@ fn prove(q: &Query<'_>) -> Option<Proof> {
     })
 }
 
-pub(super) fn pull_up(q: &mut Query<'_>) {
+pub(super) fn pull_up(q: &mut Scope<'_>) {
     let Some(path) = prove(q) else {
         return;
     };
-    let Some(mut sub) = q.subqueries.pop() else {
+    let Some(mut sub) = q.apply.pop() else {
         return;
     };
     let Predicate::Compare { ref left, .. } = path.anchor else {
         unreachable!()
     };
-    let mut fixed = sub.projection[0].clone();
+    let mut fixed = sub.output.columns[0].clone();
     fixed.sql_type = left.sql_type();
     fixed.expression = left.clone();
-    sub.filter = vec![path.anchor];
+    sub.predicates = vec![path.anchor];
     align_keys(&mut sub);
-    sub.projection[0].sql_type = Some(path.key.column_type.sql_type.clone());
-    sub.projection[0].expression = Expr::Column(ColumnRef::Column(path.key));
-    sub.projection.insert(0, fixed);
-    sub.options.distinct = true;
-    q.relations.insert(
+    sub.output.columns[0].sql_type = Some(path.key.column_type.sql_type.clone());
+    sub.output.columns[0].expression = Expr::Column(ColumnRef::Column(path.key));
+    sub.output.columns.insert(0, fixed);
+    sub.output.distinct = true;
+    q.input.operands.insert(
         1,
-        RangeTableEntry::Derived {
+        Operand::Derived {
             joined: false,
             query: Box::new(sub),
             alias: std::borrow::Cow::Borrowed(b""),
-            anonymous_id: None,
             column_aliases: vec![],
             snapshot: None,
             hybrid_search: false,
             lateral: false,
         },
     );
-    q.filter = vec![path.restriction];
+    q.predicates = vec![path.restriction];
     let join = |left, right, conditions| Source::Join {
         kind: JoinKind::Inner,
         left: SourceId(left),
@@ -197,21 +194,21 @@ pub(super) fn pull_up(q: &mut Query<'_>) {
         keys: vec![],
         using_alias: None,
     };
-    q.sources.nodes = vec![
+    q.input.joins.nodes = vec![
         (SourceId(0), Source::Table(RelationIndex(0))),
         (SourceId(1), Source::Table(RelationIndex(1))),
         (SourceId(2), join(0, 1, vec![])),
         (SourceId(3), Source::Table(RelationIndex(2))),
         (SourceId(4), join(2, 3, vec![path.test])),
     ];
-    q.sources.roots = vec![SourceId(4)];
+    q.input.joins.roots = vec![SourceId(4)];
 }
 
 // On a left-deep tree of strict integer equalities, keep using the
 // earliest representative of each key. A previous match proves the
 // equality and non-nullness for every row reaching the next join.
-fn align_keys(q: &mut Query<'_>) {
-    let mut cursor = q.sources.root_id();
+fn align_keys(q: &mut Scope<'_>) {
+    let mut cursor = q.input.joins.root_id();
     let mut joins = Vec::new();
     while let Some(id) = cursor {
         let Some(Source::Join {
@@ -219,11 +216,11 @@ fn align_keys(q: &mut Query<'_>) {
             right,
             conditions,
             ..
-        }) = q.sources.get(id)
+        }) = q.input.joins.get(id)
         else {
             break;
         };
-        let Some(Source::Table(r)) = q.sources.get(*right) else {
+        let Some(Source::Table(r)) = q.input.joins.get(*right) else {
             return;
         };
         if conditions.len() != 1 {
@@ -235,7 +232,7 @@ fn align_keys(q: &mut Query<'_>) {
     let mut equivalent = Vec::<(Var, Var)>::new();
     for (id, relation) in joins.into_iter().rev() {
         let Some((_, Source::Join { conditions, .. })) =
-            q.sources.nodes.iter_mut().find(|(i, _)| *i == id)
+            q.input.joins.nodes.iter_mut().find(|(i, _)| *i == id)
         else {
             return;
         };

@@ -40,10 +40,10 @@ fn operands(p: &Predicate) -> Option<(&Expr, &Expr)> {
 
 pub(super) fn reduce<'s, C: Catalog>(
     r: C,
-    q: &mut Query<'s>,
+    q: &mut Scope<'s>,
     discarded: &mut Vec<RelationRef<'s>>,
 ) -> Result<(), C::Error> {
-    let ([a, b], [child]) = (q.relations.as_slice(), q.subqueries.as_slice()) else {
+    let ([a, b], [child]) = (q.input.operands.as_slice(), q.apply.as_slice()) else {
         return Ok(());
     };
     let (Some(a), Some(b)) = (base(a), base(b)) else {
@@ -54,31 +54,31 @@ pub(super) fn reduce<'s, C: Catalog>(
         || !simple_shape(q)
         || q.limit.is_some()
         || !q.having.is_empty()
-        || q.grouping.is_some()
-        || !q.projection.iter().all(|t| {
+        || q.group.is_some()
+        || !q.output.columns.iter().all(|t| {
             field(&t.expression).is_some()
                 || matches!(t.expression, Expr::Subquery { index: 0, .. })
         })
         || !q
-            .projection
+            .output.columns
             .iter()
             .any(|t| matches!(t.expression, Expr::Subquery { index: 0, .. }))
         || !simple(child)
         || child.locks_rows()
-        || child.grouping.is_some()
+        || child.group.is_some()
         || !child.having.is_empty()
-        || !child.subqueries.is_empty()
-        || child.relations.len() != 1
-        || base(&child.relations[0]).is_none()
+        || !child.apply.is_empty()
+        || child.input.operands.len() != 1
+        || base(&child.input.operands[0]).is_none()
         || !child
-            .projection
+            .output.columns
             .iter()
             .all(|t| field(&t.expression).is_some())
     {
         return Ok(());
     }
-    let mut tests = q.filter.clone();
-    for (_, s) in &q.sources.nodes {
+    let mut tests = q.predicates.clone();
+    for (_, s) in &q.input.joins.nodes {
         if let Source::Join {
             kind,
             keys,
@@ -103,7 +103,7 @@ pub(super) fn reduce<'s, C: Catalog>(
     if keys.is_empty() || !r.self_join_key(a.id, a.only, &keys, &[])? {
         return Ok(());
     }
-    let [p, h] = child.filter.as_slice() else {
+    let [p, h] = child.predicates.as_slice() else {
         return Ok(());
     };
     let (Some((x, u)), Some((y, v))) = (operands(p), operands(h)) else {
@@ -132,16 +132,16 @@ pub(super) fn reduce<'s, C: Catalog>(
         });
     }
     let filters = residuals(&r.required_attributes(a.id)?, tests);
-    q.subqueries[0].filter = conditions;
-    for t in &mut q.projection {
+    q.apply[0].predicates = conditions;
+    for t in &mut q.output.columns {
         collapse(&mut t.expression)
     }
-    let RangeTableEntry::Table(t) = q.relations.remove(0) else {
+    let Operand::Scan(t) = q.input.operands.remove(0) else {
         unreachable!()
     };
     discarded.push(t);
-    q.sources.nodes = vec![(SourceId(0), Source::Table(RelationIndex(0)))];
-    q.sources.roots = vec![SourceId(0)];
-    q.filter = filters;
+    q.input.joins.nodes = vec![(SourceId(0), Source::Table(RelationIndex(0)))];
+    q.input.joins.roots = vec![SourceId(0)];
+    q.predicates = filters;
     Ok(())
 }

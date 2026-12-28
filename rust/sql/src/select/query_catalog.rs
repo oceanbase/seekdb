@@ -19,7 +19,7 @@ use catalog::Oid;
 #[derive(Clone, Copy)]
 pub(super) struct QueryCatalog<'a, 'b>(pub(super) catalog::Resolver<'a, 'b>);
 
-impl optimizer::logical_optimizer::blocks::Catalog for QueryCatalog<'_, '_> {
+impl optimizer::logical_optimizer::scopes::Catalog for QueryCatalog<'_, '_> {
     type Error = error::Error;
     fn strict_join_key(self, table: Oid, only: bool, columns: &[u64]) -> error::Result<bool> {
         Ok(self.0.strict_join_key(table, only, columns)?)

@@ -19,10 +19,10 @@ pub mod logical_plan;
 mod path;
 pub mod physical_planner;
 
-pub use logical_optimizer::Optimizer;
+pub use logical_optimizer::{Optimizer, scopes::fixed_exists};
 pub use logical_plan::{
-    fixed_exists, key_output,
-    LogicalPlan, prune_scalar_outputs, JoinScope, LogicalOperator, RecursiveAnchor, RowLimit,
+    key_output,
+    LogicalPlan, JoinScope, LogicalOperator, RecursiveAnchor, RowLimit,
     RowProbe, ScalarProbe, SetBranchExecution, SubqueryTest, Unsupported, WorkTable,
 };
 pub use physical_planner::{scan::access, Statistics};

@@ -13,11 +13,12 @@
 // limitations under the License.
 
 //! Resolve single-use common tables before query blocks are planned separately.
+use crate::logical_plan::scope::{Definition, Operand, Scope, SetInput};
 use crate::Unsupported;
-use query::{CommonTableExpr, Query, RangeTableEntry, RelationRef, SetInput};
+use query::{RelationRef};
 
 pub(crate) fn localize<'sql>(
-    block: &mut Query<'sql>,
+    block: &mut Scope<'sql>,
 ) -> Result<Vec<RelationRef<'sql>>, Unsupported> {
     let mut unused = Vec::new();
     localize_ctes(block, &mut Vec::new(), 0, &mut unused)?;
@@ -28,54 +29,54 @@ pub(crate) fn localize<'sql>(
 /// before planning separates subqueries from their lexical parents. The
 /// binder counts nonempty WITH scopes, not SELECT nesting levels.
 fn localize_ctes<'sql>(
-    block: &mut Query<'sql>,
-    scopes: &mut Vec<(usize, Vec<Option<CommonTableExpr<'sql>>>)>,
+    block: &mut Scope<'sql>,
+    scopes: &mut Vec<(usize, Vec<Option<Definition<'sql>>>)>,
     depth: usize,
     unused: &mut Vec<RelationRef<'sql>>,
 ) -> Result<(), Unsupported> {
-    let definitions = std::mem::take(&mut block.common_tables);
+    let definitions = std::mem::take(&mut block.definitions);
     let count = definitions.len();
     for (index, mut definition) in definitions.into_iter().enumerate() {
         // A nonrecursive definition only sees its earlier siblings. The
         // first one sees exactly the parent scope, including shadowed names.
-        localize_ctes(&mut definition.query, scopes, depth, unused)?;
+        localize_ctes(&mut definition.plan, scopes, depth, unused)?;
         if index == 0 {
             scopes.push((depth, Vec::with_capacity(count)));
         }
         scopes.last_mut().unwrap().1.push(Some(definition));
     }
-    for relation in &mut block.relations {
+    for relation in &mut block.input.operands {
         match relation {
-            RangeTableEntry::CommonTable { reference, .. } => {
+            Operand::CommonTable { reference, .. } => {
                 // Never duplicate a definition: repeated evaluation can
                 // change the result of a volatile query.
                 let (origin, entries) = scopes.iter_mut().rev().nth(reference.levels).ok_or(Unsupported)?;
                 let mut table = entries.get_mut(reference.index).and_then(Option::take).ok_or(Unsupported)?;
                 if depth > *origin {
-                    rebase(&mut table.query, depth - *origin);
+                    rebase(&mut table.plan, depth - *origin);
                 }
                 reference.levels = 0;
-                reference.index = block.common_tables.len();
-                block.common_tables.push(table);
+                reference.index = block.definitions.len();
+                block.definitions.push(table);
             }
-            RangeTableEntry::Derived { query, lateral, .. } => localize_ctes(query, scopes, depth + usize::from(*lateral), unused)?,
-            RangeTableEntry::View { query, .. } => localize_ctes(query, &mut Vec::new(), 0, unused)?,
+            Operand::Derived { query, lateral, .. } => localize_ctes(query, scopes, depth + usize::from(*lateral), unused)?,
+            Operand::View { query, .. } => localize_ctes(query, &mut Vec::new(), 0, unused)?,
             _ => {}
         }
     }
-    for child in &mut block.subqueries {
+    for child in &mut block.apply {
         localize_ctes(child, scopes, depth + 1, unused)?;
     }
-    if let Some(set) = &mut block.set {
+    if let Some(set) = &mut block.input.set {
         if let SetInput::Compound(branches) = &mut set.input {
             for branch in branches {
-                localize_ctes(&mut branch.query, scopes, depth, unused)?;
+                localize_ctes(branch, scopes, depth, unused)?;
             }
         }
     }
     if count != 0 {
         for table in scopes.pop().unwrap().1.into_iter().flatten() {
-            collect_unused(table.query, unused);
+            collect_unused(table.plan, unused);
         }
     }
     Ok(())
@@ -83,26 +84,26 @@ fn localize_ctes<'sql>(
 
 // Unreferenced definitions are still bound and authorized. Account for
 // exactly their base table handles without executing or planning them.
-fn collect_unused<'sql>(block: Query<'sql>, unused: &mut Vec<RelationRef<'sql>>) {
-    for relation in block.relations {
+fn collect_unused<'sql>(block: Scope<'sql>, unused: &mut Vec<RelationRef<'sql>>) {
+    for relation in block.input.operands {
         match relation {
-            RangeTableEntry::Table(table) => unused.push(table),
-            RangeTableEntry::Derived { query, .. } | RangeTableEntry::View { query, .. } => {
+            Operand::Scan(table) => unused.push(table),
+            Operand::Derived { query, .. } | Operand::View { query, .. } => {
                 collect_unused(*query, unused)
             }
             _ => {}
         }
     }
-    for table in block.common_tables {
-        collect_unused(table.query, unused);
+    for table in block.definitions {
+        collect_unused(table.plan, unused);
     }
-    for child in block.subqueries {
+    for child in block.apply {
         collect_unused(child, unused);
     }
-    if let Some(set) = block.set {
+    if let Some(set) = block.input.set {
         if let SetInput::Compound(branches) = set.input {
             for branch in branches {
-                collect_unused(branch.query, unused);
+                collect_unused(branch, unused);
             }
         }
     }
@@ -113,31 +114,31 @@ fn collect_unused<'sql>(block: Query<'sql>, unused: &mut Vec<RelationRef<'sql>>)
 /// original bindings for authorization and the plans of materialized WITH
 /// definitions that had consumers before projection pruning.
 pub fn prune_scalar_outputs<'sql>(
-    outer: &mut Query<'sql>,
+    outer: &mut Scope<'sql>,
     unused: &mut Vec<RelationRef<'sql>>,
 ) -> Option<Vec<usize>> {
     use query::{ColumnIdentity, ColumnRef, Expr, Function, SubqueryKind};
-    let [RangeTableEntry::Derived { query, .. }] = outer.relations.as_mut_slice() else { return None };
-    if query.subqueries.is_empty() || outer.set.is_some() || !outer.filter.is_empty()
-        || outer.grouping.is_some() || !outer.order.is_empty() || !outer.having.is_empty()
-        || !outer.subqueries.is_empty() || query.options.distinct || query.set.is_some()
-        || query.grouping.is_some() || !query.order.is_empty() || !query.having.is_empty()
-        || !query.filter.is_empty() || query.locks_rows()
-        || !query.relations.iter().all(|r| matches!(r, RangeTableEntry::Table(_)))
+    let [Operand::Derived { query, .. }] = outer.input.operands.as_mut_slice() else { return None };
+    if query.apply.is_empty() || outer.input.set.is_some() || !outer.predicates.is_empty()
+        || outer.group.is_some() || !outer.order.is_empty() || !outer.having.is_empty()
+        || !outer.apply.is_empty() || query.output.distinct || query.input.set.is_some()
+        || query.group.is_some() || !query.order.is_empty() || !query.having.is_empty()
+        || !query.predicates.is_empty() || query.locks_rows()
+        || !query.input.operands.iter().all(|r| matches!(r, Operand::Scan(_)))
     {
         return None;
     }
-    let mut needed = vec![false; query.projection.len()];
-    for item in &outer.projection {
+    let mut needed = vec![false; query.output.columns.len()];
+    for item in &outer.output.columns {
         let Expr::Column(ColumnRef::Column(var)) = &item.expression else { return None };
         let ColumnIdentity::Output(index) = var.identity else { return None };
         *needed.get_mut(index.0)? = true;
     }
     // Only discard the subquery array as a whole. A surviving scalar
     // reference would require translating all its sibling probe indexes.
-    let mut removed = vec![false; query.subqueries.len()];
+    let mut removed = vec![false; query.apply.len()];
     let mut slots = Vec::new();
-    for (slot, target) in query.projection.iter().enumerate() {
+    for (slot, target) in query.output.columns.iter().enumerate() {
         let Expr::Subquery { index, kind: SubqueryKind::Scalar, width: 1, .. } = &target.expression else {
             if !matches!(target.expression, Expr::Column(_) | Expr::Literal(_) | Expr::Null) { return None; }
             continue;
@@ -148,37 +149,37 @@ pub fn prune_scalar_outputs<'sql>(
     }
     if removed.contains(&false) { return None; }
     let mut keep = std::collections::BTreeSet::new();
-    for sub in &query.subqueries {
-        if !sub.common_tables.is_empty() || !sub.subqueries.is_empty() || sub.set.is_some() { return None; }
-        for source in &sub.relations {
+    for sub in &query.apply {
+        if !sub.definitions.is_empty() || !sub.apply.is_empty() || sub.input.set.is_some() { return None; }
+        for source in &sub.input.operands {
             match source {
-                RangeTableEntry::CommonTable { reference, .. } if reference.levels == 0 => {
-                    let def = query.common_tables.get(reference.index)?;
+                Operand::CommonTable { reference, .. } if reference.levels == 0 => {
+                    let def = query.definitions.get(reference.index)?;
                     if def.materialized {
-                        if !def.query.relations.iter().all(|r| matches!(r, RangeTableEntry::Table(_)))
-                            || !def.query.subqueries.is_empty() || def.query.set.is_some() { return None; }
+                        if !def.plan.input.operands.iter().all(|r| matches!(r, Operand::Scan(_)))
+                            || !def.plan.apply.is_empty() || def.plan.input.set.is_some() { return None; }
                         keep.insert(reference.index);
                     }
                 }
-                RangeTableEntry::Table(_) => {}
+                Operand::Scan(_) => {}
                 _ => return None,
             }
         }
     }
     for (i, ty) in slots {
-        query.projection[i].expression = Expr::Call {
+        query.output.columns[i].expression = Expr::Call {
             function: Function::Cast, sql: None, operands: Box::new([Expr::Null]),
             return_type: ty, nullable: true,
         };
     }
-    for sub in std::mem::take(&mut query.subqueries) { collect_unused(sub, unused); }
+    for sub in std::mem::take(&mut query.apply) { collect_unused(sub, unused); }
     Some(keep.into_iter().collect())
 }
 
 /// CTE definitions inherit the defining SELECT's parents. Moving a
 /// definition into a nested reader inserts additional parameter frames.
 /// References bound wholly inside the definition retain their depth.
-fn rebase(q: &mut Query<'_>, added: usize) {
+fn rebase(q: &mut Scope<'_>, added: usize) {
     use query::Expr;
     fn lift(expr: &mut Expr, local: usize, added: usize) {
         match expr {

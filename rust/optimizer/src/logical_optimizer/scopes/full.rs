@@ -13,9 +13,8 @@
 // limitations under the License.
 
 //! Check FULL JOIN keys while the two range-table subtrees are still available.
-use query::{
-    ColumnRef, Comparison, Expr, Function, JoinKind, Predicate, Query, Source, SourceId, Sources,
-};
+use crate::logical_plan::scope::Scope;
+use query::{ColumnRef, Comparison, Expr, Function, JoinKind, Predicate, Source, SourceId, Sources};
 
 struct Input {
     tables: Vec<query::RelationIndex>,
@@ -101,13 +100,13 @@ impl Input {
 
 // A strict restriction above the join discards a null-extended side, so
 // the executor can use an ordinary outer join even without an equality.
-fn reducible(q: &Query<'_>, mut id: SourceId, a: &Input, b: &Input) -> bool {
+fn reducible(q: &Scope<'_>, mut id: SourceId, a: &Input, b: &Input) -> bool {
     let rejects = |p: &Predicate| a.rejected_by(p) || b.rejected_by(p);
-    if q.filter.iter().any(rejects) {
+    if q.predicates.iter().any(rejects) {
         return true;
     }
     while let Some((parent, kind, left, conditions)) =
-        q.sources.nodes.iter().find_map(|(i, s)| match s {
+        q.input.joins.nodes.iter().find_map(|(i, s)| match s {
             Source::Join {
                 kind,
                 left,
@@ -130,8 +129,8 @@ fn reducible(q: &Query<'_>, mut id: SourceId, a: &Input, b: &Input) -> bool {
     false
 }
 
-pub(super) fn rejects_nulls(q: &Query<'_>, id: SourceId, filter: &Predicate) -> bool {
-    Input::collect(&q.sources, id).rejected_by(filter)
+pub(super) fn rejects_nulls(q: &Scope<'_>, id: SourceId, filter: &Predicate) -> bool {
+    Input::collect(&q.input.joins, id).rejected_by(filter)
 }
 
 // SQL joinability does not require byte-compatible physical keys. A
@@ -162,8 +161,8 @@ impl From<UnsupportedFullJoin> for error::Error {
     }
 }
 
-pub(super) fn validate(q: &Query<'_>) -> Result<(), UnsupportedFullJoin> {
-    for (id, source) in &q.sources.nodes {
+pub(super) fn validate(q: &Scope<'_>) -> Result<(), UnsupportedFullJoin> {
+    for (id, source) in &q.input.joins.nodes {
         let Source::Join {
             kind: JoinKind::Full,
             left,
@@ -182,8 +181,8 @@ pub(super) fn validate(q: &Query<'_>) -> Result<(), UnsupportedFullJoin> {
         {
             continue;
         }
-        let a = Input::collect(&q.sources, *left);
-        let b = Input::collect(&q.sources, *right);
+        let a = Input::collect(&q.input.joins, *left);
+        let b = Input::collect(&q.input.joins, *right);
         let key = conditions.iter().any(|p| {
             let Predicate::Compare {
                 operator,

@@ -15,18 +15,19 @@
 //! An EXISTS conjunct that does not reference the immediately enclosing
 //! scan is constant for the duration of that scan. Move it to the parent
 //! of a positive EXISTS so both lookups can reuse their own key sets.
-use query::{ColumnRef, Expr, Predicate, Query, RangeTableEntry};
+use crate::logical_plan::scope::{Operand, Scope};
+use query::{ColumnRef, Expr, Predicate};
 
-fn plain_scan(q: &Query<'_>) -> bool {
-    matches!(q.relations.as_slice(),[RangeTableEntry::Table(r)] if r.sampling.is_none() && r.snapshot.is_none())
-        && q.grouping.is_none()
+fn plain_scan(q: &Scope<'_>) -> bool {
+    matches!(q.input.operands.as_slice(),[Operand::Scan(r)] if r.sampling.is_none() && r.snapshot.is_none())
+        && q.group.is_none()
         && q.having.is_empty()
-        && q.set.is_none()
+        && q.input.set.is_none()
         && q.order.is_empty()
         && q.limit.is_none()
-        && q.lock.is_none()
-        && q.common_tables.is_empty()
-        && q.projection.iter().all(|c| {
+        && q.input.lock.is_none()
+        && q.definitions.is_empty()
+        && q.output.columns.iter().all(|c| {
             matches!(
                 c.expression,
                 Expr::Column(_) | Expr::SignedInteger { .. } | Expr::Null
@@ -59,9 +60,9 @@ fn local_test(p: &Predicate) -> bool {
         })
 }
 
-pub(super) fn lift(q: &mut Query<'_>) {
+pub(super) fn lift(q: &mut Scope<'_>) {
     let mut lifted = Vec::new();
-    for p in &q.filter {
+    for p in &q.predicates {
         let Predicate::Exists {
             query: Expr::Subquery { index, .. },
             negated: false,
@@ -69,31 +70,31 @@ pub(super) fn lift(q: &mut Query<'_>) {
         else {
             continue;
         };
-        let Some(scan) = q.subqueries.get_mut(*index) else {
+        let Some(scan) = q.apply.get_mut(*index) else {
             continue;
         };
         if !plain_scan(scan) {
             continue;
         }
-        let [probe] = scan.subqueries.as_slice() else {
+        let [probe] = scan.apply.as_slice() else {
             continue;
         };
         if !plain_scan(probe)
-            || !probe.subqueries.is_empty()
-            || !probe.filter.iter().all(local_test)
+            || !probe.apply.is_empty()
+            || !probe.predicates.iter().all(local_test)
         {
             continue;
         }
         // A reference to the skipped level cannot be rebound. Projections
         // and other expressions allowed above contain no outer references.
         if probe
-            .filter
+            .predicates
             .iter()
             .any(|p| p.any_child(|e| matches!(e, Expr::OuterColumn { levels: 1, .. })))
         {
             continue;
         }
-        let Some(i) = scan.filter.iter().position(|p| {
+        let Some(i) = scan.predicates.iter().position(|p| {
             matches!(
                 p,
                 Predicate::Exists {
@@ -105,15 +106,15 @@ pub(super) fn lift(q: &mut Query<'_>) {
             continue;
         };
         if scan
-            .filter
+            .predicates
             .iter()
             .enumerate()
             .any(|(j, p)| i != j && !local_test(p))
         {
             continue;
         }
-        let mut probe = scan.subqueries.remove(0);
-        for predicate in &mut probe.filter {
+        let mut probe = scan.apply.remove(0);
+        for predicate in &mut probe.predicates {
             predicate.substitute_columns(&mut |var, level| {
                 (level > 1).then(|| Expr::OuterColumn {
                     value: ColumnRef::Column(var),
@@ -121,7 +122,7 @@ pub(super) fn lift(q: &mut Query<'_>) {
                 })
             });
         }
-        let predicate = scan.filter.remove(i);
+        let predicate = scan.predicates.remove(i);
         lifted.push((predicate, probe));
     }
     for (mut predicate, probe) in lifted {
@@ -130,9 +131,9 @@ pub(super) fn lift(q: &mut Query<'_>) {
             ..
         } = &mut predicate
         {
-            *index = q.subqueries.len();
-            q.subqueries.push(probe);
-            q.filter.push(predicate);
+            *index = q.apply.len();
+            q.apply.push(probe);
+            q.predicates.push(predicate);
         }
     }
 }

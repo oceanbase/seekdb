@@ -16,19 +16,19 @@
 //! Retain the product itself, including any duplicates it generates.
 use super::*;
 
-fn plain(q: &Query<'_>) -> bool {
+fn plain(q: &Scope<'_>) -> bool {
     simple(q)
         && !q.locks_rows()
-        && q.grouping.is_none()
+        && q.group.is_none()
         && q.having.is_empty()
-        && q.subqueries.is_empty()
-        && q.filter
+        && q.apply.is_empty()
+        && q.predicates
             .iter()
             .all(|p| p.is_immutable() && !p.any_child(|e| !safe(e)))
-        && q.projection.iter().all(|t| field(&t.expression).is_some())
+        && q.output.columns.iter().all(|t| field(&t.expression).is_some())
 }
 
-fn pair<'a>(q: &'a Query<'_>) -> Option<(&'a Var, &'a Var)> {
+fn pair<'a>(q: &'a Scope<'_>) -> Option<(&'a Var, &'a Var)> {
     let Source::Join {
         kind: JoinKind::Inner,
         left,
@@ -36,13 +36,13 @@ fn pair<'a>(q: &'a Query<'_>) -> Option<(&'a Var, &'a Var)> {
         conditions,
         keys,
         using_alias: None,
-    } = q.sources.single_root()?
+    } = q.input.joins.single_root()?
     else {
         return None;
     };
     if !keys.is_empty()
-        || !matches!(q.sources.get(*left), Some(Source::Table(RelationIndex(0))))
-        || !matches!(q.sources.get(*right), Some(Source::Table(RelationIndex(1))))
+        || !matches!(q.input.joins.get(*left), Some(Source::Table(RelationIndex(0))))
+        || !matches!(q.input.joins.get(*right), Some(Source::Table(RelationIndex(1))))
     {
         return None;
     }
@@ -60,29 +60,28 @@ fn pair<'a>(q: &'a Query<'_>) -> Option<(&'a Var, &'a Var)> {
 
 pub(super) fn reduce<'s, C: Catalog>(
     r: C,
-    q: &mut Query<'s>,
+    q: &mut Scope<'s>,
     discarded: &mut Vec<RelationRef<'s>>,
 ) -> Result<(), C::Error> {
-    let [RangeTableEntry::Derived {
+    let [Operand::Derived {
         query: child,
         lateral: false,
         joined: false,
         snapshot: None,
         hybrid_search: false,
         ..
-    }, table] = q.relations.as_slice()
+    }, table] = q.input.operands.as_slice()
     else {
         return Ok(());
     };
     if !plain(q)
         || !plain(child)
-        || child.relations.len() < 2
-        || q.hints
-            .from_collapse_limit
-            .is_some_and(|n| child.relations.len() >= n)
-        || child.relations.iter().any(|t| base(t).is_none())
+        || child.input.operands.len() < 2
+        || q.input.collapse_limit
+            .is_some_and(|n| child.input.operands.len() >= n)
+        || child.input.operands.iter().any(|t| base(t).is_none())
         || child
-            .sources
+            .input.joins
             .nodes
             .iter()
             .any(|(_, s)| !matches!(s, Source::Table(_)))
@@ -95,12 +94,12 @@ pub(super) fn reduce<'s, C: Catalog>(
     let query::ColumnIdentity::Output(i) = output.identity else {
         return Ok(());
     };
-    let Some(key) = child.projection.get(i.0).and_then(|t| field(&t.expression)) else {
+    let Some(key) = child.output.columns.get(i.0).and_then(|t| field(&t.expression)) else {
         return Ok(());
     };
     let (Some(id), Some(origin)) = (
         key.catalog_id(),
-        child.relations.get(key.relation.0).and_then(base),
+        child.input.operands.get(key.relation.0).and_then(base),
     ) else {
         return Ok(());
     };
@@ -115,7 +114,7 @@ pub(super) fn reduce<'s, C: Catalog>(
         if level == 0 {
             match (v.relation.0, v.identity) {
                 (0, query::ColumnIdentity::Output(i)) => {
-                    if let Some(t) = child.projection.get(i.0) {
+                    if let Some(t) = child.output.columns.get(i.0) {
                         return Some(t.expression.clone());
                     }
                 }
@@ -129,11 +128,11 @@ pub(super) fn reduce<'s, C: Catalog>(
         valid = false;
         None
     };
-    let mut projection = q.projection.clone();
+    let mut projection = q.output.columns.clone();
     for t in &mut projection {
         t.expression.substitute_columns(&mut expand)
     }
-    let mut filters = q.filter.clone();
+    let mut filters = q.predicates.clone();
     for p in &mut filters {
         p.substitute_columns(&mut expand)
     }
@@ -142,21 +141,21 @@ pub(super) fn reduce<'s, C: Catalog>(
     }
     if !r.required_attributes(table.id)?.contains(&id.0) {
         filters.push(Predicate::NullTest { row_width: None,
-            operand: child.projection[i.0].expression.clone(),
+            operand: child.output.columns[i.0].expression.clone(),
             negated: true,
         });
     }
-    let Some(RangeTableEntry::Table(t)) = q.relations.pop() else {
+    let Some(Operand::Scan(t)) = q.input.operands.pop() else {
         unreachable!()
     };
-    let Some(RangeTableEntry::Derived { query: mut sub, .. }) = q.relations.pop() else {
+    let Some(Operand::Derived { query: mut sub, .. }) = q.input.operands.pop() else {
         unreachable!()
     };
     discarded.push(t);
-    sub.filter.extend(filters);
-    q.filter = sub.filter;
-    q.projection = projection;
-    q.relations = sub.relations;
-    q.sources = sub.sources;
+    sub.predicates.extend(filters);
+    q.predicates = sub.predicates;
+    q.output.columns = projection;
+    q.input.operands = sub.input.operands;
+    q.input.joins = sub.input.joins;
     Ok(())
 }

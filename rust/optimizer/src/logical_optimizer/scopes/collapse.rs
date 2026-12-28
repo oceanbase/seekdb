@@ -14,18 +14,16 @@
 
 //! Pull a forwarding FROM subquery into its parent product without
 //! changing the evaluation boundary of a dependent OFFSET or LIMIT.
+use crate::logical_plan::scope::{Operand as Entry, Scope};
 use super::singleton::{plain, prune_forwarded_tail};
-use query::{
-    ColumnIdentity, ColumnRef, Expr, Query, RangeTableEntry as Entry, RelationIndex, Source,
-    SourceId,
-};
+use query::{ColumnIdentity, ColumnRef, Expr, RelationIndex, Source, SourceId};
 
-pub fn collapse_from(q: &mut Query<'_>, limit: usize) {
-    q.hints.from_collapse_limit = Some(limit);
+pub fn collapse_from(q: &mut Scope<'_>, limit: usize) {
+    q.input.collapse_limit = Some(limit);
     if limit < 3 {
         return;
     }
-    for entry in &mut q.relations {
+    for entry in &mut q.input.operands {
         if let Entry::Derived { query, .. } = entry {
             collapse_from(query, limit);
         }
@@ -37,24 +35,24 @@ pub fn collapse_from(q: &mut Query<'_>, limit: usize) {
 
 // Keep leaf order. With the derived input last, only references to its
 // projected fields change, and no sibling can depend on its output slots.
-fn product(q: &Query<'_>) -> bool {
+fn product(q: &Scope<'_>) -> bool {
     plain(q)
-        && q.relations.len() == q.sources.roots.len()
-        && q.sources
+        && q.input.operands.len() == q.input.joins.roots.len()
+        && q.input.joins
             .roots
             .iter()
             .enumerate()
-            .all(|(i, id)| matches!(q.sources.get(*id), Some(Source::Table(r)) if r.0 == i))
+            .all(|(i, id)| matches!(q.input.joins.get(*id), Some(Source::Table(r)) if r.0 == i))
 }
 
-fn pull_tail(q: &mut Query<'_>, limit: usize) -> Option<()> {
-    let n = q.relations.len();
+fn pull_tail(q: &mut Scope<'_>, limit: usize) -> Option<()> {
+    let n = q.input.operands.len();
     if n < 2
         || n >= limit
         || !product(q)
-        || !q.relations[..n - 1]
+        || !q.input.operands[..n - 1]
             .iter()
-            .all(|r| matches!(r, Entry::Table(_)))
+            .all(|r| matches!(r, Entry::Scan(_)))
     {
         return None;
     }
@@ -64,13 +62,13 @@ fn pull_tail(q: &mut Query<'_>, limit: usize) -> Option<()> {
         hybrid_search: false,
         lateral: true,
         ..
-    } = q.relations.last_mut()?
+    } = q.input.operands.last_mut()?
     else {
         return None;
     };
     if !product(query)
-        || query.relations.len() != 2
-        || !matches!(query.relations[0], Entry::Table(ref t) if t.sampling.is_none())
+        || query.input.operands.len() != 2
+        || !matches!(query.input.operands[0], Entry::Scan(ref t) if t.sampling.is_none())
     {
         return None;
     }
@@ -83,25 +81,25 @@ fn pull_tail(q: &mut Query<'_>, limit: usize) -> Option<()> {
         hybrid_search: false,
         lateral: true,
         ..
-    } = &query.relations[1]
+    } = &query.input.operands[1]
     else {
         return None;
     };
-    if !tail.relations.is_empty()
-        || !tail.filter.is_empty()
+    if !tail.input.operands.is_empty()
+        || !tail.predicates.is_empty()
         || !tail.having.is_empty()
-        || tail.set.is_some()
-        || !tail.common_tables.is_empty()
-        || !tail.subqueries.is_empty()
-        || tail.grouping.is_some()
+        || tail.input.set.is_some()
+        || !tail.definitions.is_empty()
+        || !tail.apply.is_empty()
+        || tail.group.is_some()
         || !tail.order.is_empty()
-        || tail.lock.is_some()
+        || tail.input.lock.is_some()
         || tail
             .limit
             .iter()
             .flat_map(|l| l.count.iter().chain(&l.offset))
             .any(|v| !matches!(v.expression, Expr::SignedInteger { .. } | Expr::Literal(_)))
-        || !tail.projection.iter().all(|p| {
+        || !tail.output.columns.iter().all(|p| {
             matches!(&p.expression, Expr::Call {
             function: query::Function::Cast, operands, ..
         } if matches!(operands.as_ref(), [Expr::Null]))
@@ -109,33 +107,33 @@ fn pull_tail(q: &mut Query<'_>, limit: usize) -> Option<()> {
     {
         return None;
     }
-    let targets = forwarded(query, &q.projection, n)?;
+    let targets = forwarded(query, &q.output.columns, n)?;
     let id = SourceId(
-        q.sources
+        q.input.joins
             .nodes
             .iter()
             .map(|(id, _)| id.0)
             .max()?
             .checked_add(1)?,
     );
-    let entries = std::mem::take(&mut query.relations);
-    q.relations.pop();
-    q.relations.extend(entries);
-    q.sources.nodes.push((id, Source::Table(RelationIndex(n))));
-    q.sources.roots.push(id);
-    for (p, e) in q.projection.iter_mut().zip(targets) {
+    let entries = std::mem::take(&mut query.input.operands);
+    q.input.operands.pop();
+    q.input.operands.extend(entries);
+    q.input.joins.nodes.push((id, Source::Table(RelationIndex(n))));
+    q.input.joins.roots.push(id);
+    for (p, e) in q.output.columns.iter_mut().zip(targets) {
         p.expression = e;
     }
     Some(())
 }
 
 fn forwarded(
-    query: &Query<'_>,
+    query: &Scope<'_>,
     projection: &[query::TargetEntry<'_>],
     n: usize,
 ) -> Option<Vec<Expr>> {
     let fields = query
-        .projection
+        .output.columns
         .iter()
         .map(|p| {
             let Expr::Column(ColumnRef::Column(v)) = &p.expression else {
@@ -162,26 +160,26 @@ fn forwarded(
 // A LATERAL scan guarded solely by a comparison of two outer columns
 // can run as an ordinary product. Place its restriction on the completed
 // prefix, so an unmatched row from the LEFT JOIN still carries its NULLs.
-fn pull_guard(q: &mut Query<'_>, limit: usize) -> Option<()> {
-    let n = q.relations.len();
+fn pull_guard(q: &mut Scope<'_>, limit: usize) -> Option<()> {
+    let n = q.input.operands.len();
     if !plain(q)
         || !(3..=limit).contains(&n)
-        || !q.relations[..n - 1]
+        || !q.input.operands[..n - 1]
             .iter()
-            .all(|e| matches!(e, Entry::Table(_)))
+            .all(|e| matches!(e, Entry::Scan(_)))
     {
         return None;
     }
-    let [left, right] = *q.sources.roots.as_slice() else {
+    let [left, right] = *q.input.joins.roots.as_slice() else {
         return None;
     };
     if !matches!(
-        q.sources.get(left),
+        q.input.joins.get(left),
         Some(Source::Join {
             kind: query::JoinKind::Left,
             ..
         })
-    ) || !matches!(q.sources.get(right),Some(Source::Table(i)) if i.0==n-1)
+    ) || !matches!(q.input.joins.get(right),Some(Source::Table(i)) if i.0==n-1)
     {
         return None;
     }
@@ -191,21 +189,21 @@ fn pull_guard(q: &mut Query<'_>, limit: usize) -> Option<()> {
         snapshot: None,
         hybrid_search: false,
         ..
-    } = q.relations.last_mut()?
+    } = q.input.operands.last_mut()?
     else {
         return None;
     };
     if !super::simple_subquery(query)
-        || query.options.distinct
-        || !query.common_tables.is_empty()
-        || !matches!(query.relations.as_slice(), [Entry::Table(t)] if t.sampling.is_none())
-        || !matches!(query.sources.single_root(), Some(Source::Table(_)))
+        || query.output.distinct
+        || !query.definitions.is_empty()
+        || !matches!(query.input.operands.as_slice(), [Entry::Scan(t)] if t.sampling.is_none())
+        || !matches!(query.input.joins.single_root(), Some(Source::Table(_)))
     {
         return None;
     }
     let [guard @ query::Predicate::Compare {
         left: a, right: b, ..
-    }] = query.filter.as_slice()
+    }] = query.predicates.as_slice()
     else {
         return None;
     };
@@ -216,22 +214,22 @@ fn pull_guard(q: &mut Query<'_>, limit: usize) -> Option<()> {
             *e = Expr::Column(value.clone())
         }
     });
-    let targets = forwarded(query, &q.projection, n)?;
+    let targets = forwarded(query, &q.output.columns, n)?;
     let id = SourceId(
-        q.sources
+        q.input.joins
             .nodes
             .iter()
             .map(|(id, _)| id.0)
             .max()?
             .checked_add(1)?,
     );
-    let table = query.relations.pop()?;
-    *q.relations.last_mut()? = table;
-    for (p, e) in q.projection.iter_mut().zip(targets) {
+    let table = query.input.operands.pop()?;
+    *q.input.operands.last_mut()? = table;
+    for (p, e) in q.output.columns.iter_mut().zip(targets) {
         p.expression = e;
     }
-    q.filter.push(test);
-    q.sources.nodes.push((
+    q.predicates.push(test);
+    q.input.joins.nodes.push((
         id,
         Source::Join {
             left,
@@ -242,7 +240,7 @@ fn pull_guard(q: &mut Query<'_>, limit: usize) -> Option<()> {
             using_alias: None,
         },
     ));
-    q.sources.roots = vec![id];
+    q.input.joins.roots = vec![id];
     Some(())
 }
 
@@ -278,21 +276,21 @@ fn remap(e: &mut Expr, last: usize, fields: &[query::Var]) -> Option<()> {
 // Move an independent product input ahead of a derived pair and apply
 // the parent's point restriction before testing the pair's inequality.
 // Keep projection order independent of the new physical range order.
-fn pull_restricted_pair(q: &mut Query<'_>) -> Option<()> {
+fn pull_restricted_pair(q: &mut Scope<'_>) -> Option<()> {
     use query::{Comparison, Predicate};
-    fn pair(q: &Query<'_>) -> bool {
+    fn pair(q: &Scope<'_>) -> bool {
         super::simple_subquery(q)
-            && q.relations.len() == 2
-            && q.sources.roots.len() == 2
-            && q.sources
+            && q.input.operands.len() == 2
+            && q.input.joins.roots.len() == 2
+            && q.input.joins
                 .nodes
                 .iter()
                 .all(|(_, s)| matches!(s, Source::Table(_)))
-            && !q.options.distinct
-            && !q.options.straight_join
-            && q.named_window_columns.is_empty()
-            && q.common_tables.is_empty()
-            && q.projection
+            && !q.output.distinct
+            && !q.input.straight
+            && q.output.window_columns.is_empty()
+            && q.definitions.is_empty()
+            && q.output.columns
                 .iter()
                 .all(|t| matches!(t.expression, Expr::Column(ColumnRef::Column(_))))
     }
@@ -303,7 +301,7 @@ fn pull_restricted_pair(q: &mut Query<'_>) -> Option<()> {
         snapshot: None,
         hybrid_search: false,
         ..
-    }, Entry::Table(driver)] = q.relations.as_slice()
+    }, Entry::Scan(driver)] = q.input.operands.as_slice()
     else {
         return None;
     };
@@ -311,9 +309,9 @@ fn pull_restricted_pair(q: &mut Query<'_>) -> Option<()> {
         || !pair(child)
         || driver.sampling.is_some()
         || !child
-            .relations
+            .input.operands
             .iter()
-            .all(|e| matches!(e,Entry::Table(t) if t.sampling.is_none()))
+            .all(|e| matches!(e,Entry::Scan(t) if t.sampling.is_none()))
     {
         return None;
     }
@@ -322,7 +320,7 @@ fn pull_restricted_pair(q: &mut Query<'_>) -> Option<()> {
         right: Expr::Column(ColumnRef::Column(b)),
         operator,
         ..
-    }] = child.filter.as_slice()
+    }] = child.predicates.as_slice()
     else {
         return None;
     };
@@ -344,7 +342,7 @@ fn pull_restricted_pair(q: &mut Query<'_>) -> Option<()> {
         right: Expr::SignedInteger { .. },
         operator,
         ..
-    }] = q.filter.as_slice()
+    }] = q.predicates.as_slice()
     else {
         return None;
     };
@@ -354,7 +352,7 @@ fn pull_restricted_pair(q: &mut Query<'_>) -> Option<()> {
     let ColumnIdentity::Output(pos) = v.identity else {
         return None;
     };
-    let Expr::Column(ColumnRef::Column(key)) = &child.projection.get(pos.0)?.expression else {
+    let Expr::Column(ColumnRef::Column(key)) = &child.output.columns.get(pos.0)?.expression else {
         return None;
     };
     let at = key.relation.0;
@@ -364,7 +362,7 @@ fn pull_restricted_pair(q: &mut Query<'_>) -> Option<()> {
     };
     let expand = |mut v: query::Var| match (v.relation.0, v.identity) {
         (0, ColumnIdentity::Output(i)) => {
-            let Expr::Column(ColumnRef::Column(x)) = &child.projection.get(i.0)?.expression else {
+            let Expr::Column(ColumnRef::Column(x)) = &child.output.columns.get(i.0)?.expression else {
                 return None;
             };
             Some(shift(x.clone()))
@@ -376,7 +374,7 @@ fn pull_restricted_pair(q: &mut Query<'_>) -> Option<()> {
         _ => None,
     };
     let targets = q
-        .projection
+        .output.columns
         .iter()
         .map(|t| match &t.expression {
             Expr::Column(ColumnRef::Column(v)) => expand(v.clone()),
@@ -389,19 +387,19 @@ fn pull_restricted_pair(q: &mut Query<'_>) -> Option<()> {
     point.substitute_columns(&mut |v, _| expand(v));
     let Entry::Derived {
         query: mut child, ..
-    } = q.relations.remove(0)
+    } = q.input.operands.remove(0)
     else {
         unreachable!()
     };
-    child.relations.swap(0, at);
-    q.relations.extend(child.relations);
-    q.filter = vec![point, edge];
-    for (t, e) in q.projection.iter_mut().zip(targets) {
+    child.input.operands.swap(0, at);
+    q.input.operands.extend(child.input.operands);
+    q.predicates = vec![point, edge];
+    for (t, e) in q.output.columns.iter_mut().zip(targets) {
         t.expression = e
     }
-    q.sources.nodes = (0..3)
+    q.input.joins.nodes = (0..3)
         .map(|i| (SourceId(i), Source::Table(RelationIndex(i))))
         .collect();
-    q.sources.roots = (0..3).map(SourceId).collect();
+    q.input.joins.roots = (0..3).map(SourceId).collect();
     Some(())
 }

@@ -14,7 +14,8 @@
 
 //! Factor a correlated EXISTS when every equality is anchored by an
 //! integer literal. Both sides then have independent scan restrictions.
-use query::{ColumnRef, Comparison, Expr, Predicate, Query, RangeTableEntry, Var};
+use crate::logical_plan::scope::{Operand, Scope};
+use query::{ColumnRef, Comparison, Expr, Predicate, Var};
 
 pub struct Restrictions {
     pub outer: Vec<Vec<Predicate>>,
@@ -96,17 +97,17 @@ pub fn restrictions(tests: &[Predicate], width: usize) -> Option<Restrictions> {
     Some(Restrictions { outer, inner })
 }
 
-pub fn prove(q: &Query<'_>) -> Option<Restrictions> {
-    let [child] = q.subqueries.as_slice() else {
+pub fn prove(q: &Scope<'_>) -> Option<Restrictions> {
+    let [child] = q.apply.as_slice() else {
         return None;
     };
-    let plain = |r: &RangeTableEntry<'_>| matches!(r,RangeTableEntry::Table(t) if t.sampling.is_none() && t.index_hints.is_none());
-    if !matches!(q.filter.as_slice(),[Predicate::Exists{query:Expr::Subquery{index:0,..},negated:false}])
-        || !q.relations.iter().all(plain) || q.locks_rows() || q.grouping.is_some()
-        || q.sources.nodes.iter().any(|(_,n)|matches!(n,query::Source::Join{kind,conditions,keys,..} if *kind!=query::JoinKind::Inner || !conditions.is_empty() || !keys.is_empty()))
+    let plain = |r: &Operand<'_>| matches!(r,Operand::Scan(t) if t.sampling.is_none() && t.index_hints.is_none());
+    if !matches!(q.predicates.as_slice(),[Predicate::Exists{query:Expr::Subquery{index:0,..},negated:false}])
+        || !q.input.operands.iter().all(plain) || q.locks_rows() || q.group.is_some()
+        || q.input.joins.nodes.iter().any(|(_,n)|matches!(n,query::Source::Join{kind,conditions,keys,..} if *kind!=query::JoinKind::Inner || !conditions.is_empty() || !keys.is_empty()))
         || !super::simple_subquery(child) || !super::simple_exists_projection(child)
-        || child.relations.len()!=1 || !plain(&child.relations[0]) || !child.common_tables.is_empty()
-        || q.projection.iter().any(|t|!matches!(t.expression,Expr::Column(ColumnRef::Column(_))))
+        || child.input.operands.len()!=1 || !plain(&child.input.operands[0]) || !child.definitions.is_empty()
+        || q.output.columns.iter().any(|t|!matches!(t.expression,Expr::Column(ColumnRef::Column(_))))
     {return None;}
-    restrictions(&child.filter, q.relations.len())
+    restrictions(&child.predicates, q.input.operands.len())
 }

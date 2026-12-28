@@ -19,90 +19,92 @@ use super::*;
 use crate::{Comparison, ComparisonOperator, ComparisonType, Function, LogicalOperator, SubqueryKind};
 use ::sql_types::{SqlType, postgres::routines::Volatility};
 
+/// Read-only inputs for proving scalar expressions. The same expression
+/// semantics apply to stored projections and logical Apply operands.
+pub trait ScalarSource: Sized {
+    fn targets(&self) -> &[TargetEntry<'_>];
+    fn predicates(&self) -> &[Predicate];
+    fn children(&self) -> &[Self];
+    fn singleton_source(&self) -> bool;
+    fn ungrouped(&self) -> bool;
+    fn rows(&self) -> Option<ScalarRows<'_, Self>>;
+}
+
+pub enum ScalarRows<'a, S> {
+    Values(&'a [Expr]),
+    Union(Vec<&'a S>),
+    Other,
+}
+
+impl ScalarSource for Query<'_> {
+    fn targets(&self) -> &[TargetEntry<'_>] { &self.projection }
+    fn predicates(&self) -> &[Predicate] { &self.filter }
+    fn children(&self) -> &[Self] { &self.subqueries }
+    fn singleton_source(&self) -> bool { self.singleton_source() }
+    fn ungrouped(&self) -> bool {
+        self.common_tables.is_empty() && self.having.is_empty() && self.order.is_empty()
+            && self.grouping.is_none() && self.limit.is_none() && self.lock.is_none()
+    }
+    fn rows(&self) -> Option<ScalarRows<'_, Self>> {
+        let set = self.set.as_ref()?;
+        Some(match (&set.input, set.operator) {
+            (SetInput::Values { rows, .. }, SetOperator::UnionAll | SetOperator::Union) => ScalarRows::Values(rows),
+            (SetInput::Compound(arms), SetOperator::UnionAll | SetOperator::Union) =>
+                ScalarRows::Union(arms.iter().map(|arm| &arm.query).collect()),
+            _ => ScalarRows::Other,
+        })
+    }
+}
+
 impl Query<'_> {
     pub fn scalar_projection(&self, position: usize) -> Option<Expr> {
-        let mut expr = self.projection.get(position)?.expression.clone();
+        ScalarProjection::project_scalar(self, position)
+    }
+}
+
+impl<T: ScalarSource> ScalarProjection for T {}
+
+pub trait ScalarProjection: ScalarSource {
+    fn project_scalar(&self, position: usize) -> Option<Expr> {
+        let mut expr = self.targets().get(position)?.expression.clone();
         self.inline(&mut expr)?;
         Some(expr)
     }
 
-    /// A correlated scalar SELECT without a FROM or a row filter can
-    /// be evaluated directly against each candidate row in the frame.
-    /// Uncorrelated SELECTs must retain their once-per-query evaluation.
-    pub fn inline_window_subqueries(&mut self) {
-        if self.subqueries.is_empty() { return; }
-        let mut replaced = Vec::new();
-        for (index, target) in self.projection.iter_mut().enumerate() {
-            let Expr::Window(window) = &mut target.expression else { continue };
-            for (position, arg) in window.arguments.iter_mut().enumerate() {
-                let Expr::Subquery { index: child, kind: SubqueryKind::Scalar, width: 1, .. } = arg
-                    else { continue };
-                let Some(query) = self.subqueries.get(*child) else { continue };
-                if !query.projection.first().is_some_and(|p| p.expression.references_outer()) {
-                    continue;
-                }
-                if let Some(value) = query.single_row(1).and_then(|mut values| values.pop()) {
-                    replaced.push((index, position, std::mem::replace(arg, value)));
-                }
-            }
-        }
-        if replaced.is_empty() { return; }
-        // Probe numbers are local to the block. Avoid renumbering probes
-        // belonging to other expressions when only part can be inlined.
-        fn has_probe(expr: &Expr) -> bool {
-            matches!(expr, Expr::Subquery { .. }) || expr.any_child(has_probe)
-        }
-        if self.any_local(&mut has_probe) {
-            for (index, position, original) in replaced {
-                if let Expr::Window(window) = &mut self.projection[index].expression {
-                    window.arguments[position] = original;
-                }
-            }
-        } else {
-            self.subqueries.clear();
-        }
-    }
-
     fn simple_input(&self) -> bool {
-        self.singleton_source() && self.common_tables.is_empty() && self.having.is_empty()
-            && self.order.is_empty() && self.grouping.is_none() && self.limit.is_none()
-            && self.lock.is_none() && self.set.is_none()
+        self.singleton_source() && self.ungrouped() && self.rows().is_none()
     }
 
     fn single_row(&self, width: usize) -> Option<Vec<Expr>> {
-        if !self.simple_input() || !self.filter.is_empty() || self.projection.len() != width {
+        if !self.simple_input() || !self.predicates().is_empty() || self.targets().len() != width {
             return None;
         }
-        (0..width).map(|i| rebase(self.scalar_projection(i)?)).collect()
+        (0..width).map(|i| rebase(self.project_scalar(i)?)).collect()
     }
 
     fn inline(&self, expr: &mut Expr) -> Option<()> {
         match expr {
             Expr::Subquery { index, kind: SubqueryKind::Scalar, width: 1, .. } => {
-                *expr = self.subqueries.get(*index)?.single_row(1)?.pop()?;
+                *expr = self.children().get(*index)?.single_row(1)?.pop()?;
             }
             Expr::Subquery { .. } | Expr::Quantified { .. } => return None,
             Expr::Predicate(p) => match p.as_mut() {
                 Predicate::Compare { left, operator, comparison_type, right: Expr::Quantified { query, any } } => {
                     self.inline(left)?;
                     let Expr::Subquery { index, width, kind: SubqueryKind::Set, .. } = query.as_ref() else { return None };
-                    let child = self.subqueries.get(*index)?;
+                    let child = self.children().get(*index)?;
                     let subject = std::mem::replace(left, Expr::Null);
-                    if let Some(set) = child.set.as_deref() {
-                        if !matches!(set.operator, SetOperator::UnionAll | SetOperator::Union)
-                            || *width != 1 || child.limit.is_some() || !child.order.is_empty()
-                            || !child.common_tables.is_empty() || !child.filter.is_empty()
-                            || child.grouping.is_some() || !child.having.is_empty() || child.lock.is_some()
-                        {
+                    if let Some(rows) = child.rows() {
+                        if *width != 1 || !child.ungrouped() || !child.predicates().is_empty() {
                             return None;
                         }
                         // Membership evaluates the subject once. Preserve the comparison
                         // selected by the binder, including inequality for ALL.
-                        let values = match &set.input {
-                            SetInput::Values { rows, .. } if child.subqueries.is_empty() =>
+                        let values = match rows {
+                            ScalarRows::Values(rows) if child.children().is_empty() =>
                                 rows.iter().cloned().map(rebase).collect::<Option<Vec<_>>>()?,
-                            SetInput::Compound(branches) => branches.iter().map(|branch|
-                                branch.query.single_row(1)?.pop()).collect::<Option<Vec<_>>>()?,
+                            ScalarRows::Union(branches) => branches.iter().map(|branch|
+                                branch.single_row(1)?.pop()).collect::<Option<Vec<_>>>()?,
                             _ => return None,
                         };
                         if values.is_empty() || values.iter().any(|value| value.sql_type() != query.sql_type()
@@ -124,12 +126,12 @@ impl Query<'_> {
                     }
                 }
                 Predicate::Exists { query: Expr::Subquery { index, .. }, negated } => {
-                    let child = self.subqueries.get(*index)?;
-                    if !child.simple_input() || child.projection.iter().any(|item| {
+                    let child = self.children().get(*index)?;
+                    if !child.simple_input() || child.targets().iter().any(|item| {
                         let e = &item.expression;
                         e.contains_set_returning_call() || e.contains_aggregate() || e.contains_window()
                     }) { return None; }
-                    let operands = child.filter.iter().map(|test| {
+                    let operands = child.predicates().iter().map(|test| {
                         let mut e = Expr::Predicate(Box::new(test.clone()));
                         child.inline(&mut e)?;
                         rebase(e)

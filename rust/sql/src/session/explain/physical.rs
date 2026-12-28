@@ -559,16 +559,8 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
         }
     }
 
-    fn retained_definitions(&mut self, owner: &query::Query<'_>) {
-        // The optimizer removes definitions by ordinal. Keep their bound
-        // names before removal, without retaining any query expressions.
-        self.retained = Some(
-            owner
-                .common_tables
-                .iter()
-                .map(|def| String::from_utf8_lossy(&def.name).into_owned())
-                .collect(),
-        );
+    fn retained_definitions(&mut self, names: Vec<String>) {
+        self.retained = Some(names);
     }
 
     fn target_observer(&self) -> plan_builder::TargetObserver {

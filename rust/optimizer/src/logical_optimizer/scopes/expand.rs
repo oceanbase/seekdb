@@ -12,37 +12,30 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Translate a normalized query to relational operators in its own scope.
+//! Expand scoped Apply, grouping and FROM graphs to ordinary logical operators.
+use crate::logical_plan::scope::{Operand, Scope, SetInput};
 use super::*;
-use query::{Expr, Predicate, SubqueryKind, Query, RangeTableEntry, RelationIndex, SetInput, Source};
+use query::{Expr, Predicate, SubqueryKind, RelationIndex, Source};
 use sql_types::query::SetOperator;
 
-/// No nested scope, relation graph or CTE references need resolving.
-pub fn single_scope(query: &Query<'_>) -> bool {
-    query.set.is_none()
-        && query.common_tables.is_empty()
-        && query.subqueries.is_empty()
-        && matches!(query.relations.as_slice(), [] | [RangeTableEntry::Table(_)])
+pub(crate) fn simple(query: &Scope<'_>) -> bool {
+    query.definitions.is_empty() && query.input.set.is_none()
+        && query.apply.is_empty()
+        && matches!(query.input.operands.as_slice(), [] | [Operand::Scan(_)])
 }
 
-pub fn build(mut query: query::BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
-    let discarded = if single_scope(&query) { Vec::new() } else { cte::localize(&mut query)? };
-    let root = build_block(query, false)?;
-    Ok(LogicalPlan { root, discarded, scan_cost: None, startup: Vec::new(), empty: false })
-}
-
-pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalOperator<'_>, Unsupported> {
-    if query.options.calc_found_rows
-        || query.options.straight_join
+pub(super) fn build_block(mut query: Scope<'_>, lateral: bool) -> Result<LogicalOperator<'_>, Unsupported> {
+    if query.output.calc_found_rows
+        || query.input.straight
         || query
-            .grouping
+            .group
             .as_ref()
             .is_some_and(|group| group.rollup)
     {
         return Err(Unsupported);
     }
-    let join_scope = JoinScope::from_query(&query);
-    if !single_scope(&query) {
+    let join_scope = JoinScope::from_scope(&query);
+    if !simple(&query) {
         query.inline_window_subqueries();
         singleton::pull_up(&mut query);
         witness::pull_up(&mut query);
@@ -50,14 +43,14 @@ pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<Logical
         constant_join::pull_up(&mut query);
     }
     grouping::add_dependent_keys(&mut query);
-    let mut distinct = query.options.distinct;
+    let mut distinct = query.output.distinct;
     // The semi-join path has a single, flat inner scan. Nested and
     // sibling subqueries need independent probes on the current row.
-    let probes = query.subqueries.len() > 1
-        || query.subqueries.iter().any(|child| !child.subqueries.is_empty())
+    let probes = query.apply.len() > 1
+        || query.apply.iter().any(|child| !child.apply.is_empty())
             && (lateral || !independent_membership_chain(&query));
-    for predicate in &mut query.filter {
-        let cast = project_membership_cast(predicate, &mut query.subqueries);
+    for predicate in &mut query.predicates {
+        let cast = project_membership_cast(predicate, &mut query.apply);
         nested_membership(predicate, probes || cast);
     }
     for predicate in &mut query.having {
@@ -71,23 +64,23 @@ pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<Logical
         }
         expr.for_each_child_mut(projected_membership);
     }
-    if !query.subqueries.is_empty() {
-        for item in &mut query.projection {
+    if !query.apply.is_empty() {
+        for item in &mut query.output.columns {
             projected_membership(&mut item.expression);
         }
     }
-    let mut row_tests = RowTests::new(query.subqueries.len());
-    if !query.subqueries.is_empty() {
-        for item in &mut query.projection {
+    let mut row_tests = RowTests::new(query.apply.len());
+    if !query.apply.is_empty() {
+        for item in &mut query.output.columns {
             projected_row_test(&mut item.expression, &mut row_tests);
         }
-        for predicate in &mut query.filter {
+        for predicate in &mut query.predicates {
             // A correlated aggregate or VALUES branch must be evaluated
             // with the current parent row, including nested subqueries.
             if let Predicate::Compare { left, operator, right: Expr::Quantified { query: sub, any }, .. } = predicate {
                 if let Expr::Subquery { index, .. } = **sub {
-                    let child = query.subqueries.get(index).ok_or(Unsupported)?;
-                    let grouped = child.grouping.is_some() || !child.having.is_empty()
+                    let child = query.apply.get(index).ok_or(Unsupported)?;
+                    let grouped = child.group.is_some() || !child.having.is_empty()
                         || child.has_aggregates();
                     // An ordinary derived table nested inside LATERAL can
                     // still inherit ancestors beyond its immediate parent.
@@ -95,18 +88,18 @@ pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<Logical
                     // ancestor can be computed once per probe row. The
                     // immediate parent need not be part of the binding.
                     let hashable = lateral && !grouped && simple_subquery(child)
-                        && child.filter.is_empty() && !child.options.distinct
-                        && matches!(child.relations.as_slice(), [query::RangeTableEntry::Table(_)])
+                        && child.predicates.is_empty() && !child.output.distinct
+                        && matches!(child.input.operands.as_slice(), [Operand::Scan(_)])
                         && matches!(left, Expr::Column(query::ColumnRef::Column(v))
                             if v.column_type.sql_type.is_signed_integer())
                         && *any && operator.operation() == Some(query::Comparison::Eq)
-                        && matches!(child.projection.as_slice(), [p] if ancestor_key(&p.expression));
-                    let correlated_function = child.relations.iter().any(|relation| {
-                        matches!(relation, RangeTableEntry::Generator { argument, .. } if argument.references_outer())
+                        && matches!(child.output.columns.as_slice(), [p] if ancestor_key(&p.expression));
+                    let correlated_function = child.input.operands.iter().any(|relation| {
+                        matches!(relation, Operand::Function { argument, .. } if argument.references_outer())
                     });
                     let parameterized = !hashable
                         && (lateral || correlated_function || !independent_probe(child, 1));
-                    if (parameterized || child.options.values_list || grouped && matches!(left, Expr::Row(_)))
+                    if (parameterized || child.output.values_list || grouped && matches!(left, Expr::Row(_)))
                         && !independent_probe(child, 0)
                     {
                         // Keep the complete child plan under the parent bindings.
@@ -125,7 +118,7 @@ pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<Logical
         }
     }
     let targets = probe_kinds(&mut query);
-    let mut root = if let Some(set) = query.set.take() {
+    let mut root = if let Some(set) = query.input.set.take() {
         distinct = match set.operator {
             SetOperator::Union => true,
             SetOperator::None => return Err(Unsupported),
@@ -134,61 +127,61 @@ pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<Logical
         match set.input {
             SetInput::Values { rows, .. } => LogicalOperator::Values { cells: rows },
             SetInput::Compound(branches) => LogicalOperator::Set {
-                values: query.options.values_list,
+                values: query.output.values_list,
                 operator: set.operator,
-                branches: branches.into_iter().map(|b| build_block(b.query, lateral).map(|p| (p, SetBranchExecution::Read))).collect::<Result<_, _>>()?,
+                branches: branches.into_iter().map(|b| build_block(b, lateral).map(|p| (p, SetBranchExecution::Read))).collect::<Result<_, _>>()?,
             },
             SetInput::Recursive(terms, traversal) => {
                 let [anchor, mut step] = *terms;
                 // Keep the work-table scan lazy. If there is an additional
                 // table, scan it once for each queued row and retain the
                 // original range order when binding the step.
-                let joined = match step.relations.as_slice() {
-                    [RangeTableEntry::WorkingTable { .. }] => None,
-                    [RangeTableEntry::Table(_), RangeTableEntry::WorkingTable { .. }]
-                    | [RangeTableEntry::WorkingTable { .. }, RangeTableEntry::Table(_)] => {
-                        if let Some(Source::Join { kind: query::JoinKind::Inner, keys, conditions, .. }) = step.sources.single_root() {
+                let joined = match step.input.operands.as_slice() {
+                    [Operand::WorkingTable { .. }] => None,
+                    [Operand::Scan(_), Operand::WorkingTable { .. }]
+                    | [Operand::WorkingTable { .. }, Operand::Scan(_)] => {
+                        if let Some(Source::Join { kind: query::JoinKind::Inner, keys, conditions, .. }) = step.input.joins.single_root() {
                             if !keys.is_empty() { return Err(Unsupported); }
-                            step.filter.extend(conditions.iter().cloned());
-                        } else if step.sources.roots.len() != 2 { return Err(Unsupported); }
-                        let position = usize::from(matches!(step.relations[0], RangeTableEntry::WorkingTable { .. }));
-                        let RangeTableEntry::Table(table) = step.relations.remove(position) else { return Err(Unsupported) };
+                            step.predicates.extend(conditions.iter().cloned());
+                        } else if step.input.joins.roots.len() != 2 { return Err(Unsupported); }
+                        let position = usize::from(matches!(step.input.operands[0], Operand::WorkingTable { .. }));
+                        let Operand::Scan(table) = step.input.operands.remove(position) else { return Err(Unsupported) };
                         if table.index_hints.is_some() || table.snapshot.is_some() || table.sampling.is_some()
-                            || table.partitions.is_some() || step.lock.is_some() { return Err(Unsupported); }
+                            || table.partitions.is_some() || step.input.lock.is_some() { return Err(Unsupported); }
                         Some((position, table))
                     }
                     _ => return Err(Unsupported),
                 };
-                if !step.subqueries.is_empty() || !step.common_tables.is_empty()
+                if !step.apply.is_empty() || !step.definitions.is_empty()
                     || !query.order.is_empty() || query.limit.is_some()
-                    || step.projection.iter().zip(&anchor.projection).any(|(a,b)| a.sql_type != b.sql_type)
+                    || step.output.columns.iter().zip(&anchor.output.columns).any(|(a,b)| a.sql_type != b.sql_type)
                 {
                     return Err(Unsupported);
                 }
-                let Some(RangeTableEntry::WorkingTable { name, alias, .. }) = step.relations.pop() else {
+                let Some(Operand::WorkingTable { name, alias, .. }) = step.input.operands.pop() else {
                     return Err(Unsupported);
                 };
                 return Ok(LogicalOperator::Recursive {
-                    traversal: traversal.map(|spec| (spec, query.projection)),
+                    traversal: traversal.map(|spec| (spec, query.output.columns)),
                     anchor: Box::new(RecursiveAnchor {
                         input: build_block(anchor, lateral)?,
                         work: WorkTable { name, alias, columns: Vec::new() },
                     }),
                     joined, distinct,
-                    filter: step.filter,
-                    projection: step.projection,
+                    filter: step.predicates,
+                    projection: step.output.columns,
                 });
             }
         }
-    } else if !query.subqueries.is_empty() && (lateral || !query.sources.roots.is_empty() || !query.filter.is_empty()
-        || query.subqueries.iter().any(|child| child.projection.len() > 1)
+    } else if !query.apply.is_empty() && (lateral || !query.input.joins.roots.is_empty() || !query.predicates.is_empty()
+        || query.apply.iter().any(|child| child.output.columns.len() > 1)
         || !row_tests.is_empty() || targets.len() > 1 || targets.contains(&Some(SubqueryKind::Set))
         || targets.contains(&Some(SubqueryKind::Array))
         // ScalarSubquery pulls its input eagerly. Only a direct target
         // unconditionally needs that value. Nested uses need a lazy slot
         // even when the outer row has no FROM and just one subplan.
         || (targets == [Some(SubqueryKind::Scalar)]
-            && !query.projection.iter().any(|item| matches!(item.expression, Expr::Subquery { .. })))) {
+            && !query.output.columns.iter().any(|item| matches!(item.expression, Expr::Subquery { .. })))) {
         // A projection without FROM evaluates its probes against a single
         // empty row. A LATERAL block still needs that row to carry its
         // parent bindings, even for a single scalar subquery.
@@ -196,19 +189,19 @@ pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<Logical
         // over a join needs its complete inner plan before testing a row.
         // The two-input semi-join has no slot for a lateral parent.
         if let ([Predicate::Exists { .. }], [child]) =
-            (query.filter.as_slice(), query.subqueries.as_mut_slice())
+            (query.predicates.as_slice(), query.apply.as_mut_slice())
         {
             if simple_exists_projection(child) && plain_exists(child) && redundant_exists_limit(child) {
-                child.grouping = None;
+                child.group = None;
                 child.limit = None;
             }
         }
-        let simple_exists = !lateral && query.relations.len() == 1
-            && query.subqueries.len() == 1 && query.subqueries[0].relations.len() == 1
-            && simple_subquery(&query.subqueries[0])
-            && simple_exists_projection(&query.subqueries[0])
-            && !matches!(&query.subqueries[0].relations[0], RangeTableEntry::Table(t) if t.sampling.is_some())
-            && query.filter.iter().any(|p| matches!(p, Predicate::Exists { .. }));
+        let simple_exists = !lateral && query.input.operands.len() == 1
+            && query.apply.len() == 1 && query.apply[0].input.operands.len() == 1
+            && simple_subquery(&query.apply[0])
+            && simple_exists_projection(&query.apply[0])
+            && !matches!(&query.apply[0].input.operands[0], Operand::Scan(t) if t.sampling.is_some())
+            && query.predicates.iter().any(|p| matches!(p, Predicate::Exists { .. }));
         let correlation = if lateral { None } else { existence::pull_up(&mut query) };
         let fixed = !lateral && fixed_exists::prove(&query).is_some();
         if targets.iter().all(Option::is_some) && !simple_exists && !fixed && correlation.is_none() {
@@ -218,26 +211,26 @@ pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<Logical
             if probes.is_empty() {
                 outer
             } else {
-                if !query.filter.is_empty() {
-                    outer = LogicalOperator::Filter { input: Box::new(outer), predicates: std::mem::take(&mut query.filter) };
+                if !query.predicates.is_empty() {
+                    outer = LogicalOperator::Filter { input: Box::new(outer), predicates: std::mem::take(&mut query.predicates) };
                 }
                 LogicalOperator::ScalarApply { outer: Box::new(outer), probes }
             }
         } else {
             subquery_filter(&mut query, correlation)?
         }
-    } else if query.subqueries.is_empty() {
+    } else if query.apply.is_empty() {
         source(&mut query)?
-    } else if let Some(child) = query.subqueries.pop() {
-        if targets.as_slice() != [Some(SubqueryKind::Scalar)] || !query.filter.is_empty()
-            || !query.order.is_empty() || query.grouping.is_some() || distinct {
+    } else if let Some(child) = query.apply.pop() {
+        if targets.as_slice() != [Some(SubqueryKind::Scalar)] || !query.predicates.is_empty()
+            || !query.order.is_empty() || query.group.is_some() || distinct {
             return Err(Unsupported);
         }
         LogicalOperator::ScalarSubquery { input: Box::new(build_block(child, false)?) }
     } else {
         return Err(Unsupported);
     };
-    if let Some(policy) = query.lock.take() {
+    if let Some(policy) = query.input.lock.take() {
         let scan = match &mut root {
             LogicalOperator::SubqueryFilter { outer, .. } => outer.as_mut(),
             LogicalOperator::ScalarApply { outer, .. } => match outer.as_mut() {
@@ -246,42 +239,42 @@ pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<Logical
             },
             other => other,
         };
-        if distinct || !query.having.is_empty() || query.grouping.is_some() || query.projection.iter().any(|col|
+        if distinct || !query.having.is_empty() || query.group.is_some() || query.output.columns.iter().any(|col|
             col.expression.contains_aggregate() || matches!(col.expression, Expr::Window(_))) {
             return Err(Unsupported);
         }
         match scan {
             LogicalOperator::Scan { lock, .. } => *lock = Some(policy),
-            LogicalOperator::Join { lock, .. } if !query.lock_targets.is_empty() => {
-                *lock = Some((std::mem::take(&mut query.lock_targets), policy));
+            LogicalOperator::Join { lock, .. } if !query.input.lock_targets.is_empty() => {
+                *lock = Some((std::mem::take(&mut query.input.lock_targets), policy));
             }
             _ => return Err(Unsupported),
         }
     }
-    if !query.common_tables.is_empty() && !matches!(root, LogicalOperator::Inline { .. }) {
+    if !query.definitions.is_empty() && !matches!(root, LogicalOperator::Inline { .. }) {
         return Err(Unsupported);
     }
     order_derived_union(&mut query, &mut root);
-    if !query.filter.is_empty() {
+    if !query.predicates.is_empty() {
         root = LogicalOperator::Filter {
             input: Box::new(root),
-            predicates: query.filter,
+            predicates: query.predicates,
         };
     }
     let input = Box::new(root);
-    let columns = query.projection;
-    let mut root = if query.grouping.is_some() || !query.having.is_empty()
+    let columns = query.output.columns;
+    let mut root = if query.group.is_some() || !query.having.is_empty()
         || columns
             .iter()
             .any(|c| c.expression.contains_aggregate())
     {
         LogicalOperator::Aggregate {
-            implicit_group: query.grouping.is_none(),
-            order_uses_input: query.order.iter().any(|key| grouping::needs_row(&key.expression)),
+            implicit_group: query.group.is_none(),
+            order_uses_input: query.order.iter().any(|key| needs_row(&key.expression)),
             input,
             having: query.having,
-            sets: query.grouping.as_mut().map(|g| std::mem::take(&mut g.sets)).unwrap_or_default(),
-            keys: query.grouping.map(|g| g.keys).unwrap_or_default(),
+            sets: query.group.as_mut().map(|g| std::mem::take(&mut g.sets)).unwrap_or_default(),
+            keys: query.group.map(|g| g.keys).unwrap_or_default(),
             columns,
         }
     } else if columns
@@ -294,8 +287,8 @@ pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<Logical
         // ON compares an ordering prefix, so non-key sets can expand
         // after choosing the first ordered tuple of each group.
         let after_selection = distinct
-            && query.options.distinct_on > 0
-            && query.options.requested_order > 0
+            && query.output.distinct_on > 0
+            && query.output.requested_order > 0
             && columns
                 .iter()
                 .any(|p| p.expression.contains_set_returning_call());
@@ -305,8 +298,8 @@ pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<Logical
     if distinct {
         root = LogicalOperator::Distinct {
             input: Box::new(root),
-            prefix: query.options.distinct_on,
-            requested_order: query.options.requested_order,
+            prefix: query.output.distinct_on,
+            requested_order: query.output.requested_order,
             unordered_consumer: false,
         };
     }
@@ -328,9 +321,9 @@ pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<Logical
 
 // An identity projection can request sorted UNION output directly. This
 // also retains the sorted representative when equal keys differ in image.
-fn order_derived_union(query: &mut Query<'_>, root: &mut LogicalOperator<'_>) {
-    if query.order.is_empty() || query.options.distinct || query.grouping.is_some()
-        || query.limit.is_some() || !query.filter.is_empty() || !query.having.is_empty()
+fn order_derived_union(query: &mut Scope<'_>, root: &mut LogicalOperator<'_>) {
+    if query.order.is_empty() || query.output.distinct || query.group.is_some()
+        || query.limit.is_some() || !query.predicates.is_empty() || !query.having.is_empty()
         || query.order.iter().any(|key| key.comparison != sql_types::query::SortComparison::Default) {
         return;
     }
@@ -338,8 +331,8 @@ fn order_derived_union(query: &mut Query<'_>, root: &mut LogicalOperator<'_>) {
     let LogicalOperator::Distinct { input: distinct, prefix: 0, .. } = &**input else { return };
     let LogicalOperator::Project { columns, input: source, .. } = &**distinct else { return };
     if !matches!(&**source, LogicalOperator::Set { operator: SetOperator::Union, .. })
-        || query.projection.len() != columns.len()
-        || !query.projection.iter().enumerate().all(|(i, item)| matches!(&item.expression,
+        || query.output.columns.len() != columns.len()
+        || !query.output.columns.iter().enumerate().all(|(i, item)| matches!(&item.expression,
             Expr::Column(query::ColumnRef::Column(v)) if v.relation.0 == 0
                 && v.identity == query::ColumnIdentity::Output(query::OutputOrdinal(i)))) {
         return;
@@ -347,7 +340,7 @@ fn order_derived_union(query: &mut Query<'_>, root: &mut LogicalOperator<'_>) {
     // A derived UNION owns its duplicate-elimination key order. The
     // parent can reuse that order only for a leading sequence of keys.
     let Some(keys) = query.order.iter().enumerate().map(|(position, key)| {
-        let index = key_output(&query.projection, &key.expression)?;
+        let index = key_output(&query.output.columns, &key.expression)?;
         if index != position { return None; }
         let mut key = key.clone();
         key.expression = columns.get(index)?.reference(query::OutputOrdinal(index));
@@ -358,75 +351,11 @@ fn order_derived_union(query: &mut Query<'_>, root: &mut LogicalOperator<'_>) {
     query.order.clear();
 }
 
-/// An alias or ordinal names a specific output, even for a volatile call.
-/// Independently written expressions must not share session reads or writes.
-pub fn key_output(columns: &[query::TargetEntry<'_>], expression: &Expr) -> Option<usize> {
-    match expression {
-        Expr::OutputRef { index, .. } => (index.0 < columns.len()).then_some(index.0),
-        _ if expression.is_immutable() => columns.iter().position(|column| column.expression == *expression),
-        _ => None,
-    }
-}
-
-/// Mark whole expression trees for the final projection. Unordered LIMIT is
-/// already demand driven. Group and DISTINCT inputs stay before their consumer.
-pub(crate) fn final_outputs(columns: &[query::TargetEntry<'_>], order: &[query::SortKey], distinct: bool) -> Vec<usize> {
-    if distinct {
-        return Vec::new();
-    }
-    let mut required = vec![false; columns.len()];
-    let mut blocking = !order.is_empty();
-    let mut require = |key: &Expr| {
-        if let Some(index) = key_output(columns, key) {
-            required[index] = true;
-        }
-    };
-    for key in order {
-        require(&key.expression);
-    }
-    for column in columns {
-        if let Expr::Window(window) = &column.expression {
-            blocking = true;
-            for key in &window.specification.partition {
-                require(key);
-            }
-            for key in &window.specification.order {
-                require(&key.expression);
-            }
-        }
-    }
-    if !blocking {
-        return Vec::new();
-    }
-    // A scalar probe belongs to this input row. Materializing it in a
-    // sort key slot bypasses the short circuit in CASE and COALESCE.
-    fn contains_probe(value: &Expr) -> bool {
-        matches!(value, Expr::Subquery { .. }) || value.any_child(contains_probe)
-    }
-    columns.iter().enumerate().filter_map(|(index, column)| {
-        (!required[index] && !matches!(column.expression, Expr::Window(_) | Expr::Column(_))
-            && !contains_probe(&column.expression))
-            .then_some(index)
-    }).collect()
-}
-
-pub(crate) fn row_limit(limit: &query::Limit) -> Result<RowLimit, Unsupported> {
-    let integer = |value: &query::LimitValue| match value.expression {
-        Expr::SignedInteger { value, .. } => u64::try_from(value).map_err(|_| Unsupported),
-        Expr::UnsignedInteger { value, .. } => Ok(value),
-        _ => Err(Unsupported),
-    };
-    Ok(RowLimit {
-        count: limit.count.as_ref().map(integer).transpose()?,
-        offset: limit.offset.as_ref().map(integer).transpose()?.unwrap_or_default(),
-    })
-}
-
 // A standalone positive IN can consume a projected semi-join as a set.
 // Keep probes for correlated, negated and three-valued contexts.
-fn independent_membership_chain(q: &Query<'_>) -> bool {
-    let [middle] = q.subqueries.as_slice() else { return false };
-    let [inner] = middle.subqueries.as_slice() else { return false };
+fn independent_membership_chain(q: &Scope<'_>) -> bool {
+    let [middle] = q.apply.as_slice() else { return false };
+    let [inner] = middle.apply.as_slice() else { return false };
     let key = |p: &Predicate| match p {
         Predicate::Compare { left: Expr::Column(query::ColumnRef::Column(v)), operator,
             right: Expr::Quantified { query, any: true }, .. } =>
@@ -435,24 +364,24 @@ fn independent_membership_chain(q: &Query<'_>) -> bool {
                 && operator.operation() == Some(query::Comparison::Eq),
         _ => false,
     };
-    q.filter.iter().any(key)
-        && matches!(middle.filter.as_slice(), [p] if key(p))
-        && matches!(middle.projection.as_slice(), [t] if matches!(t.expression, Expr::Column(_)))
-        && matches!(middle.relations.as_slice(), [RangeTableEntry::Table(_)])
-        && middle.grouping.is_none() && middle.having.is_empty() && middle.set.is_none()
-        && middle.limit.is_none() && middle.lock.is_none() && middle.order.is_empty()
-        && !middle.options.distinct && simple_subquery(inner)
-        && matches!(inner.relations.as_slice(), [RangeTableEntry::Table(_)])
-        && matches!(inner.projection.as_slice(), [t] if t.expression.is_immutable()
+    q.predicates.iter().any(key)
+        && matches!(middle.predicates.as_slice(), [p] if key(p))
+        && matches!(middle.output.columns.as_slice(), [t] if matches!(t.expression, Expr::Column(_)))
+        && matches!(middle.input.operands.as_slice(), [Operand::Scan(_)])
+        && middle.group.is_none() && middle.having.is_empty() && middle.input.set.is_none()
+        && middle.limit.is_none() && middle.input.lock.is_none() && middle.order.is_empty()
+        && !middle.output.distinct && simple_subquery(inner)
+        && matches!(inner.input.operands.as_slice(), [Operand::Scan(_)])
+        && matches!(inner.output.columns.as_slice(), [t] if t.expression.is_immutable()
             && t.expression.sql_type().is_some_and(|ty| ty.is_signed_integer()))
-        && inner.filter.iter().all(Predicate::is_immutable)
+        && inner.predicates.iter().all(Predicate::is_immutable)
         && independent_probe(inner, 0) && independent_probe(middle, 0)
 }
 
 // A strict cast is still allowed to return NULL on a non-NULL input.
 // Feed the converted values, including NULL, to the membership probe.
 // The source column's NOT NULL property cannot justify an anti join.
-fn project_membership_cast(predicate: &mut Predicate, children: &mut [Query<'_>]) -> bool {
+fn project_membership_cast(predicate: &mut Predicate, children: &mut [Scope<'_>]) -> bool {
     use sql_types::Oid;
     let Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. } = predicate
         else { return false };
@@ -468,10 +397,10 @@ fn project_membership_cast(predicate: &mut Predicate, children: &mut [Query<'_>]
     }
     let [Expr::Subquery { index, width: 1, .. }] = operands.as_ref() else { return false };
     let Some(child) = children.get_mut(*index) else { return false };
-    if !simple_subquery(child) || child.options.distinct || !independent_probe(child, 0) {
+    if !simple_subquery(child) || child.output.distinct || !independent_probe(child, 0) {
         return false;
     }
-    let [target] = child.projection.as_mut_slice() else { return false };
+    let [target] = child.output.columns.as_mut_slice() else { return false };
     if !matches!(target.expression, Expr::Column(_)) { return false; }
     std::mem::swap(&mut operands[0], &mut target.expression);
     if let Expr::Subquery { return_type: ty, nullable, .. } = &mut target.expression {
@@ -601,10 +530,10 @@ fn attach_source_probes<'sql>(
 
 // Only quantified comparisons require the separate set-filter path.
 // Scalar, ARRAY and EXISTS results are lazy slots in the current row.
-fn probe_kinds(query: &mut Query<'_>) -> Vec<Option<SubqueryKind>> {
-    let mut kinds = vec![None; query.subqueries.len()];
+fn probe_kinds(query: &mut Scope<'_>) -> Vec<Option<SubqueryKind>> {
+    let mut kinds = vec![None; query.apply.len()];
     if kinds.is_empty() { return kinds; }
-    for (_, source) in &mut query.sources.nodes {
+    for (_, source) in &mut query.input.joins.nodes {
         if let Source::Join { conditions, .. } = source {
             for predicate in conditions {
                 nested_membership(predicate, true);
@@ -612,18 +541,18 @@ fn probe_kinds(query: &mut Query<'_>) -> Vec<Option<SubqueryKind>> {
             }
         }
     }
-    for relation in &query.relations {
-        if let RangeTableEntry::Generator { argument, .. } = relation {
+    for relation in &query.input.operands {
+        if let Operand::Function { argument, .. } = relation {
             collect_expr(argument, &mut kinds);
         }
     }
-    for target in &query.projection {
+    for target in &query.output.columns {
         collect_expr(&target.expression, &mut kinds);
     }
     for key in &query.order {
         collect_expr(&key.expression, &mut kinds);
     }
-    for predicate in query.filter.iter().chain(&query.having) {
+    for predicate in query.predicates.iter().chain(&query.having) {
         collect_predicate(predicate, &mut kinds);
     }
     kinds
@@ -656,41 +585,41 @@ fn collect_expr(expr: &Expr, kinds: &mut [Option<SubqueryKind>]) {
     }
 }
 
-fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
+fn independent_probe(query: &Scope<'_>, depth: usize) -> bool {
     let outside = |expr: &Expr| expr.references_beyond(depth);
-    query.set.as_ref().is_none_or(|set| match &set.input {
-        SetInput::Compound(branches) => branches.iter().all(|b| independent_probe(&b.query, depth)),
+    query.input.set.as_ref().is_none_or(|set| match &set.input {
+        SetInput::Compound(branches) => branches.iter().all(|b| independent_probe(&b, depth)),
         SetInput::Values { rows, .. } => !rows.iter().any(outside),
         SetInput::Recursive(..) => false,
-    }) && !query.projection.iter().any(|item| outside(&item.expression))
+    }) && !query.output.columns.iter().any(|item| outside(&item.expression))
         && !query.order.iter().any(|key| outside(&key.expression))
         && query.limit.as_ref().is_none_or(|limit| {
             !limit.count.iter().chain(&limit.offset).any(|bound| outside(&bound.expression))
         })
-        && !query.filter.iter().chain(&query.having).any(|p| p.any_child(outside))
-        && query.grouping.as_ref().is_none_or(|group| {
+        && !query.predicates.iter().chain(&query.having).any(|p| p.any_child(outside))
+        && query.group.as_ref().is_none_or(|group| {
             !group.keys.iter().any(|key| outside(&key.expression))
         })
-        && query.sources.nodes.iter().all(|(_, source)| match source {
+        && query.input.joins.nodes.iter().all(|(_, source)| match source {
             Source::Table(_) => true,
             Source::Join { conditions, .. } => !conditions.iter().any(|p| p.any_child(outside)),
         })
-        && query.relations.iter().all(|relation| match relation {
-            RangeTableEntry::Table(t) => match &t.sampling {
+        && query.input.operands.iter().all(|relation| match relation {
+            Operand::Scan(t) => match &t.sampling {
                 Some(query::SampleClause::Table { percent, seed, .. }) => !outside(percent)
                     && seed.as_deref().is_none_or(|expr| !outside(expr)),
                 _ => true,
             },
-            RangeTableEntry::CommonTable { reference, .. } => query.common_tables.get(reference.index)
-                .is_some_and(|table| independent_probe(&table.query, depth)),
-            RangeTableEntry::Generator { argument, .. } => !outside(argument),
-            RangeTableEntry::Derived { query, lateral: false, snapshot: None, .. }
-                if query.options.values_list => independent_probe(query, depth),
+            Operand::CommonTable { reference, .. } => query.definitions.get(reference.index)
+                .is_some_and(|table| independent_probe(&table.plan, depth)),
+            Operand::Function { argument, .. } => !outside(argument),
+            Operand::Derived { query, lateral: false, snapshot: None, .. }
+                if query.output.values_list => independent_probe(query, depth),
             // Inlining a constant WITH input introduces a derived relation
             // even when a filter or an outer join prevents singleton folding.
             other => singleton::literal_source(other),
         })
-        && query.subqueries.iter().all(|child| independent_probe(child, depth + 1))
+        && query.apply.iter().all(|child| independent_probe(child, depth + 1))
 }
 
 // Use the same dense numbering as probe_kinds. Allocate the slots only
@@ -776,16 +705,16 @@ fn take_row_test(
 }
 
 fn plan_probes<'sql>(
-    query: &mut Query<'sql>,
+    query: &mut Scope<'sql>,
     kinds: Vec<Option<SubqueryKind>>,
     row_tests: RowTests,
 ) -> Result<Vec<ScalarProbe<'sql>>, Unsupported> {
     let mut tests = row_tests.slots.into_iter();
-    std::mem::take(&mut query.subqueries).into_iter().zip(kinds).map(|(mut child, kind)| {
+    std::mem::take(&mut query.apply).into_iter().zip(kinds).map(|(mut child, kind)| {
         let kind = kind.ok_or(Unsupported)?;
         if let Some(test) = tests.next().flatten() {
             let RowTest { left, operator, any } = *test;
-            let fields=child.projection.iter().enumerate().map(|(i,c)| {
+            let fields=child.output.columns.iter().enumerate().map(|(i,c)| {
                 let ty=c.sql_type.clone().or_else(||c.expression.sql_type()).ok_or(Unsupported)?;
                 Ok(Expr::Column(query::ColumnRef::Column(query::Var {
                     relation:RelationIndex(0), identity:query::ColumnIdentity::Output(query::OutputOrdinal(i)),
@@ -805,15 +734,15 @@ fn plan_probes<'sql>(
         if kind == SubqueryKind::Set {
             if plain_exists(&child) {
                 if redundant_exists_limit(&child) {
-                    child.grouping = None;
+                    child.group = None;
                     child.limit = None;
                     child.order.clear();
-                } else if child.grouping.is_none() && child.order.is_empty() && !child.options.distinct
-                    && child.subqueries.is_empty() && child.limit.as_ref().is_some_and(|l| row_limit(l).is_err())
+                } else if child.group.is_none() && child.order.is_empty() && !child.output.distinct
+                    && child.apply.is_empty() && child.limit.as_ref().is_some_and(|l| row_limit(l).is_err())
                 {
                     // Runtime paging must still read the bound, but EXISTS
                     // consumes only the presence of a row, never its values.
-                    child.projection.clear();
+                    child.output.columns.clear();
                 }
             } else if child.order.iter().any(|key| key.expression.contains_aggregate() || key.expression.contains_window())
             {
@@ -823,7 +752,7 @@ fn plan_probes<'sql>(
                 // EXISTS cannot observe the sort order, but its input must
                 // still compute the hidden aggregate and window targets (PG resjunk).
                 for key in child.order.drain(..).filter(|key| key.expression.contains_aggregate() || key.expression.contains_window()) {
-                    child.projection.push(query::TargetEntry {
+                    child.output.columns.push(query::TargetEntry {
                         sql_type: key.expression.sql_type(), expression: key.expression,
                         source_name: Default::default(), original_name: None, display_name: Default::default(),
                         from_star: false, explicit_alias: false, parameter_template: None,
@@ -837,19 +766,19 @@ fn plan_probes<'sql>(
         // rows, so keep its complete input just as for runtime paging.
         // Grouping and HAVING must see the complete child row stream
         // before the enclosing probe consumes its result.
-        if child.set.is_some() || child.grouping.is_some() || !child.having.is_empty()
+        if child.input.set.is_some() || child.group.is_some() || !child.having.is_empty()
             // The SELECT list normally makes no difference to EXISTS.
             // Aggregates and SRFs change cardinality, and an OFFSET can
             // observe duplicate elimination before testing row presence.
-            || kind == SubqueryKind::Set && (child.projection.iter().any(|p|
+            || kind == SubqueryKind::Set && (child.output.columns.iter().any(|p|
                 p.expression.contains_aggregate() || p.expression.contains_window() || p.expression.contains_set_returning_call())
-                || child.options.distinct && child.limit.as_ref().is_some_and(|l| l.offset.is_some()))
-            || limit.is_err() || child.projection.is_empty()
-            || kind == SubqueryKind::Scalar && child.projection.len() > 1
+                || child.output.distinct && child.limit.as_ref().is_some_and(|l| l.offset.is_some()))
+            || limit.is_err() || child.output.columns.is_empty()
+            || kind == SubqueryKind::Scalar && child.output.columns.len() > 1
             || child.limit.as_ref().is_some_and(|limit| limit.with_ties)
         {
-            if kind == SubqueryKind::Array && child.projection.len() != 1
-                || kind == SubqueryKind::Scalar && child.projection.is_empty()
+            if kind == SubqueryKind::Array && child.output.columns.len() != 1
+                || kind == SubqueryKind::Scalar && child.output.columns.is_empty()
             {
                 return Err(Unsupported);
             }
@@ -857,19 +786,19 @@ fn plan_probes<'sql>(
             let input = build_block(child, !independent)?;
             return Ok(ScalarProbe::Query { kind, input: Box::new(input), independent });
         }
-        for predicate in &mut child.filter {
+        for predicate in &mut child.predicates {
             nested_membership(predicate, true);
         }
-        let policy = child.lock.take();
-        if policy.is_some() && (kind == SubqueryKind::Set || child.projection.iter().any(|col|
+        let policy = child.input.lock.take();
+        if policy.is_some() && (kind == SubqueryKind::Set || child.output.columns.iter().any(|col|
             col.expression.contains_aggregate() || matches!(col.expression, Expr::Window(_)))) {
             return Err(Unsupported);
         }
         // An uncorrelated array of independent scalar results can be
         // materialized once, just like one without nested probes.
         let cache_array = kind == SubqueryKind::Array
-            && child.subqueries.iter().all(|q| independent_probe(q, 0));
-        let independent = (child.subqueries.is_empty() || policy.is_some() || cache_array)
+            && child.apply.iter().all(|q| independent_probe(q, 0));
+        let independent = (child.apply.is_empty() || policy.is_some() || cache_array)
             && independent_probe(&child, 0);
         let nested = probe_kinds(&mut child);
         // The source expands merged USING keys in all consumers. Keep
@@ -880,17 +809,17 @@ fn plan_probes<'sql>(
         let order = std::mem::take(&mut child.order);
         child.limit = None;
         let limit = limit?.unwrap_or_default();
-        if !simple_subquery(&child) || child.options.distinct_on != 0
-            || (kind != SubqueryKind::Set && child.projection.len() != 1) {
+        if !simple_subquery(&child) || child.output.distinct_on != 0
+            || (kind != SubqueryKind::Set && child.output.columns.len() != 1) {
             return Err(Unsupported);
         }
         // EXISTS discards the projection. Scalar and array subqueries need
         // duplicate elimination before applying LIMIT or checking cardinality.
-        let distinct = child.options.distinct && kind != SubqueryKind::Set;
-        let mut target = child.projection.pop().ok_or(Unsupported)?;
+        let distinct = child.output.distinct && kind != SubqueryKind::Set;
+        let mut target = child.output.columns.pop().ok_or(Unsupported)?;
         if kind == SubqueryKind::Set {
             // EXISTS tests row presence, so never evaluate its SELECT list.
-            if std::iter::once(&target).chain(&child.projection).any(|col|
+            if std::iter::once(&target).chain(&child.output.columns).any(|col|
                 col.expression.contains_aggregate() || matches!(col.expression, Expr::Window(_))) {
                 return Err(Unsupported);
             }
@@ -903,23 +832,23 @@ fn plan_probes<'sql>(
             *lock = policy;
         }
         Ok(ScalarProbe::Rows(Box::new(RowProbe {
-            kind, distinct, children, order, limit, independent, input, predicates: child.filter, target,
+            kind, distinct, children, order, limit, independent, input, predicates: child.predicates, target,
         })))
     }).collect()
 }
 
 // Grouping sets, aggregates, windows and set-returning targets can affect
 // which rows reach the probe. Keep their input intact.
-fn plain_exists(q: &Query<'_>) -> bool {
-    q.set.is_none() && q.having.is_empty() && q.lock.is_none() && !q.has_aggregates()
-        && q.grouping.as_ref().is_none_or(|g| !g.rollup && g.sets.is_empty() && !g.keys.is_empty())
-        && q.projection.iter().map(|p| &p.expression).chain(q.order.iter().map(|k| &k.expression))
+fn plain_exists(q: &Scope<'_>) -> bool {
+    q.input.set.is_none() && q.having.is_empty() && q.input.lock.is_none() && !q.has_aggregates()
+        && q.group.as_ref().is_none_or(|g| !g.rollup && g.sets.is_empty() && !g.keys.is_empty())
+        && q.output.columns.iter().map(|p| &p.expression).chain(q.order.iter().map(|k| &k.expression))
             .all(|e| !e.contains_window() && !e.contains_set_returning_call())
 }
 
 // Positive and NULL limits preserve emptiness. Leave parameters and errors
 // for execution, including when the same plan is reused with another bound.
-fn redundant_exists_limit(q: &Query<'_>) -> bool {
+fn redundant_exists_limit(q: &Scope<'_>) -> bool {
     let Some(limit) = &q.limit else { return true };
     if limit.offset.is_some() { return false; }
     let Some(count) = &limit.count else { return true };
@@ -927,8 +856,8 @@ fn redundant_exists_limit(q: &Query<'_>) -> bool {
         .is_some_and(|v| v.is_null() || matches!(v.as_i64(), Ok(Some(1..))))
 }
 
-pub(super) fn simple_exists_projection(child: &Query<'_>) -> bool {
-    child.projection.iter().all(|c| matches!(c.expression,
+pub(super) fn simple_exists_projection(child: &Scope<'_>) -> bool {
+    child.output.columns.iter().all(|c| matches!(c.expression,
         Expr::Column(_) | Expr::OuterColumn { .. } | Expr::Null
         | Expr::Boolean(_) | Expr::SignedInteger { .. }
         | Expr::UnsignedInteger { .. } | Expr::Literal(_)))
@@ -948,38 +877,38 @@ fn ancestor_key(e: &Expr) -> bool {
     !local
 }
 
-pub(super) fn simple_subquery(child: &Query<'_>) -> bool {
-    child.limit.is_none() && child.grouping.is_none() && child.having.is_empty()
-        && child.lock.is_none() && child.set.is_none()
-        && child.order.is_empty() && child.subqueries.is_empty()
-        && !child.options.calc_found_rows
+pub(super) fn simple_subquery(child: &Scope<'_>) -> bool {
+    child.limit.is_none() && child.group.is_none() && child.having.is_empty()
+        && child.input.lock.is_none() && child.input.set.is_none()
+        && child.order.is_empty() && child.apply.is_empty()
+        && !child.output.calc_found_rows
 }
 
 // A set predicate in WHERE only needs to know whether the outer row
 // survives. Keep both blocks' column identities intact until slot assignment.
-fn subquery_filter<'sql>(query: &mut Query<'sql>, correlation: Option<Predicate>) -> Result<LogicalOperator<'sql>, Unsupported> {
+fn subquery_filter<'sql>(query: &mut Scope<'sql>, correlation: Option<Predicate>) -> Result<LogicalOperator<'sql>, Unsupported> {
     use query::Predicate;
-    let [mut child] = std::mem::take(&mut query.subqueries).try_into().map_err(|_| Unsupported)?;
+    let [mut child] = std::mem::take(&mut query.apply).try_into().map_err(|_| Unsupported)?;
     // A flat scan can apply correlated predicates to each outer row. A
     // standalone join or ordered batch must instead produce its own rows
     // once, with locking and limits applied before the comparison.
     // Compute an independent expression once per inner row so a quantified
     // comparison can use its projected result as a membership key.
-    let computed_key = child.filter.is_empty()
-        && matches!(query.filter.as_slice(), [Predicate::Compare { right: Expr::Quantified { .. }, .. }])
-        && child.projection.first().is_some_and(|t| !matches!(t.expression, Expr::Column(_))
+    let computed_key = child.predicates.is_empty()
+        && matches!(query.predicates.as_slice(), [Predicate::Compare { right: Expr::Quantified { .. }, .. }])
+        && child.output.columns.first().is_some_and(|t| !matches!(t.expression, Expr::Column(_))
             && !t.expression.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable))
         && independent_probe(&child, 0);
     // Keep set operations attached through the independence check. Their
     // ORDER BY and LIMIT apply to the set before probing its output slots.
-    let projected = computed_key || child.relations.len() > 1 || !simple_subquery(&child);
+    let projected = computed_key || child.input.operands.len() > 1 || !simple_subquery(&child);
     if projected && correlation.is_none() && !independent_probe(&child, 0) {
         return Err(Unsupported);
     }
     let mut test = None;
     let mut negated = false;
     let mut remaining = Vec::new();
-    for predicate in std::mem::take(&mut query.filter) {
+    for predicate in std::mem::take(&mut query.predicates) {
         let predicate = match predicate {
             Predicate::Not(Expr::Predicate(p)) if matches!(&*p, Predicate::Compare {
                 left: Expr::Row(_), right: Expr::Quantified { .. }, ..
@@ -1010,11 +939,11 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>, correlation: Option<Predicate>
                     input => input,
                 };
                 let Expr::Subquery { index: 0, width, .. } = input else { return Err(Unsupported) };
-                if *width != child.projection.len() || *width != left.value_width() {
+                if *width != child.output.columns.len() || *width != left.value_width() {
                     return Err(Unsupported);
                 }
                 let mut fields = Vec::with_capacity(*width);
-                for (i, column) in child.projection.iter().enumerate() {
+                for (i, column) in child.output.columns.iter().enumerate() {
                     fields.push(if projected {
                         let ty = column.sql_type.clone().or_else(|| column.expression.sql_type()).ok_or(Unsupported)?;
                         Expr::Column(query::ColumnRef::Column(query::Var {
@@ -1039,8 +968,8 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>, correlation: Option<Predicate>
         };
         if test.replace(check).is_some() { return Err(Unsupported); }
     }
-    query.filter = remaining;
-    let predicates = if projected { correlation.into_iter().collect() } else { std::mem::take(&mut child.filter) };
+    query.predicates = remaining;
+    let predicates = if projected { correlation.into_iter().collect() } else { std::mem::take(&mut child.predicates) };
     let inner = if projected {
         LogicalOperator::Inline {
             common_table: false,

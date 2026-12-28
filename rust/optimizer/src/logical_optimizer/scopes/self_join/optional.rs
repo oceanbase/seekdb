@@ -17,9 +17,9 @@
 use super::*;
 
 fn projected<'a, 's>(
-    entry: &'a RangeTableEntry<'s>,
-) -> Option<(&'a Query<'s>, &'a RelationRef<'s>)> {
-    let RangeTableEntry::Derived {
+    entry: &'a Operand<'s>,
+) -> Option<(&'a Scope<'s>, &'a RelationRef<'s>)> {
+    let Operand::Derived {
         query: q,
         lateral: false,
         joined: false,
@@ -30,16 +30,16 @@ fn projected<'a, 's>(
     else {
         return None;
     };
-    let [e] = q.relations.as_slice() else {
+    let [e] = q.input.operands.as_slice() else {
         return None;
     };
     if !simple(q)
-        || q.grouping.is_some()
+        || q.group.is_some()
         || q.locks_rows()
-        || !q.filter.is_empty()
-        || !q.subqueries.is_empty()
+        || !q.predicates.is_empty()
+        || !q.apply.is_empty()
         || !q.having.is_empty()
-        || !q.projection.iter().all(|p| {
+        || !q.output.columns.iter().all(|p| {
             matches!(
                 p.expression,
                 Expr::Column(ColumnRef::Column(_)) | Expr::SignedInteger { .. }
@@ -51,30 +51,30 @@ fn projected<'a, 's>(
     Some((q, base(e)?))
 }
 
-fn item<'a>(expr: &Expr, pos: usize, q: &'a Query<'_>) -> Option<&'a Expr> {
+fn item<'a>(expr: &Expr, pos: usize, q: &'a Scope<'_>) -> Option<&'a Expr> {
     let v = field(expr)?;
     let query::ColumnIdentity::Output(i) = v.identity else {
         return None;
     };
     (v.relation.0 == pos).then_some(())?;
-    Some(&q.projection.get(i.0)?.expression)
+    Some(&q.output.columns.get(i.0)?.expression)
 }
 
 pub(super) fn reduce<'s, C: Catalog>(
     r: C,
-    q: &mut Query<'s>,
+    q: &mut Scope<'s>,
     discarded: &mut Vec<RelationRef<'s>>,
 ) -> Result<(), C::Error> {
-    let [driver, first, second] = q.relations.as_slice() else {
+    let [driver, first, second] = q.input.operands.as_slice() else {
         return Ok(());
     };
     if base(driver).is_none()
         || !simple(q)
         || q.locks_rows()
-        || q.grouping.is_some()
+        || q.group.is_some()
         || !q.having.is_empty()
-        || !q.subqueries.is_empty()
-        || !q.projection.iter().all(|p| {
+        || !q.apply.is_empty()
+        || !q.output.columns.iter().all(|p| {
             matches!(p.expression, Expr::SignedInteger { .. })
                 || field(&p.expression).is_some_and(|v| v.relation.0 == 0)
         })
@@ -94,12 +94,12 @@ pub(super) fn reduce<'s, C: Catalog>(
         conditions,
         keys,
         using_alias: None,
-    }) = q.sources.single_root()
+    }) = q.input.joins.single_root()
     else {
         return Ok(());
     };
     if !keys.is_empty()
-        || !matches!(q.sources.get(*left), Some(Source::Table(RelationIndex(0))))
+        || !matches!(q.input.joins.get(*left), Some(Source::Table(RelationIndex(0))))
         || !matches!(
             conditions.as_slice(),
             [Predicate::Truth(Expr::Boolean(true))]
@@ -114,7 +114,7 @@ pub(super) fn reduce<'s, C: Catalog>(
         conditions,
         keys,
         using_alias: None,
-    }) = q.sources.get(*right)
+    }) = q.input.joins.get(*right)
     else {
         return Ok(());
     };
@@ -122,8 +122,8 @@ pub(super) fn reduce<'s, C: Catalog>(
         return Ok(());
     };
     if !keys.is_empty()
-        || !matches!(q.sources.get(*i), Some(Source::Table(RelationIndex(1))))
-        || !matches!(q.sources.get(*j), Some(Source::Table(RelationIndex(2))))
+        || !matches!(q.input.joins.get(*i), Some(Source::Table(RelationIndex(1))))
+        || !matches!(q.input.joins.get(*j), Some(Source::Table(RelationIndex(2))))
     {
         return Ok(());
     }
@@ -151,7 +151,7 @@ pub(super) fn reduce<'s, C: Catalog>(
 
     let mut local = vec![];
     let mut on = vec![];
-    for p in &q.filter {
+    for p in &q.predicates {
         if !p.is_immutable() || p.any_child(|e| !safe(e)) {
             return Ok(());
         }
@@ -193,9 +193,9 @@ pub(super) fn reduce<'s, C: Catalog>(
         return Ok(());
     }
     let (i, j, branch) = (*i, *j, *right);
-    let root = q.sources.root_id().unwrap();
-    q.sources.nodes.retain(|(id, _)| *id != i && *id != j);
-    for (id, source) in &mut q.sources.nodes {
+    let root = q.input.joins.root_id().unwrap();
+    q.input.joins.nodes.retain(|(id, _)| *id != i && *id != j);
+    for (id, source) in &mut q.input.joins.nodes {
         if *id == branch {
             *source = Source::Table(RelationIndex(1));
         }
@@ -210,21 +210,21 @@ pub(super) fn reduce<'s, C: Catalog>(
             *conditions = std::mem::take(&mut on);
         }
     }
-    let RangeTableEntry::Derived {
+    let Operand::Derived {
         query: mut other, ..
-    } = q.relations.remove(2)
+    } = q.input.operands.remove(2)
     else {
         unreachable!()
     };
-    let RangeTableEntry::Derived { query: child, .. } = &mut q.relations[1] else {
+    let Operand::Derived { query: child, .. } = &mut q.input.operands[1] else {
         unreachable!()
     };
-    std::mem::swap(&mut child.relations, &mut other.relations);
-    let RangeTableEntry::Table(removed) = other.relations.remove(0) else {
+    std::mem::swap(&mut child.input.operands, &mut other.input.operands);
+    let Operand::Scan(removed) = other.input.operands.remove(0) else {
         unreachable!()
     };
     discarded.push(removed);
-    child.filter = local;
-    q.filter.clear();
+    child.predicates = local;
+    q.predicates.clear();
     Ok(())
 }

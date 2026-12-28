@@ -51,7 +51,7 @@ impl<'sql> LogicalOperator<'sql> {
             visit(self)?;
         }
         match self {
-            Scan { .. } | OneRow | Sample { .. } | Values { .. } => {}
+            Scope(_) | Scan { .. } | OneRow | Sample { .. } | Values { .. } => {}
             Recursive { anchor, .. } => anchor.input.walk(order, visit)?,
             FunctionScan { probes, .. } => walk_probes(probes, order, visit)?,
             Page { input, .. }

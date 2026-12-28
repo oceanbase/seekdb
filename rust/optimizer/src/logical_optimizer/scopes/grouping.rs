@@ -14,13 +14,14 @@
 
 //! Grouping transformations on already checked queries.
 
-use query::{ColumnRef, Expr, Query, SortKey};
+use crate::logical_plan::scope::Scope;
+use query::{ColumnRef, Expr, SortKey};
 
 // A dependent value is constant within a group. Carry it through the
 // existing group-key slots after binding and view dependency collection,
 // without changing the original key numbers used by GROUPING().
-pub(super) fn add_dependent_keys(query: &mut Query<'_>) {
-    let Some(group) = &mut query.grouping else {
+pub(super) fn add_dependent_keys(query: &mut Scope<'_>) {
+    let Some(group) = &mut query.group else {
         return;
     };
     if group.dependencies.is_empty() {
@@ -30,7 +31,7 @@ pub(super) fn add_dependent_keys(query: &mut Query<'_>) {
         .keys
         .iter()
         .map(|key| match &key.expression {
-            Expr::OutputRef { index, .. } => &query.projection[index.0].expression,
+            Expr::OutputRef { index, .. } => &query.output.columns[index.0].expression,
             key => key,
         })
         .collect::<Vec<_>>();
@@ -46,7 +47,7 @@ pub(super) fn add_dependent_keys(query: &mut Query<'_>) {
             Ok::<_, std::convert::Infallible>(())
         });
     };
-    for item in &query.projection {
+    for item in &query.output.columns {
         collect(&item.expression);
     }
     for key in &query.order {
@@ -66,11 +67,4 @@ pub(super) fn add_dependent_keys(query: &mut Query<'_>) {
             nulls_first: false,
         });
     }
-}
-
-pub(crate) fn needs_row(expr: &Expr) -> bool {
-    matches!(
-        expr,
-        Expr::Column(_) | Expr::Aggregate(_) | Expr::Window(_) | Expr::Subquery { .. }
-    ) || expr.any_child(needs_row)
 }

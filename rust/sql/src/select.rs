@@ -35,7 +35,7 @@ use std::collections::BTreeSet;
 use crate::{QuerySource, TableReference};
 
 pub(crate) use optimizer::logical_optimizer::constant_value;
-use optimizer::logical_optimizer::{blocks, constant_integer};
+use optimizer::logical_optimizer::{scopes, constant_integer};
 
 static OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> = std::sync::LazyLock::new(|| {
     optimizer::Optimizer::new(&optimizer::logical_optimizer::FoldIntegerKeys(constant_integer))
@@ -783,7 +783,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
 /// Only EXPLAIN observes the input boundaries erased by lowering.
 pub(crate) trait PlanOrigins<T, I> {
     fn target_observer(&self) -> plan_builder::TargetObserver;
-    fn retained_definitions(&mut self, owner: &query::Query<'_>);
+    fn retained_definitions(&mut self, names: Vec<String>);
     fn partition(&self, parent: &T, leaf: &T);
     fn complete_parent(&self, leaves: &[&T], parent: &T);
     fn partition_pairs(&self, parents: [&T; 2], pairs: &[[(T, f32); 2]]) {
@@ -907,13 +907,6 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     }));
     let records = record_references(&bound);
     rewrite::normalize(&mut bound);
-    let blocks::Prepared { retained, discarded } = if optimizer::logical_plan::single_scope(&bound) {
-        blocks::Prepared::default()
-    } else {
-        blocks::prepare_scopes(
-            QueryCatalog(resolver), &mut bound, collapse.from, collapse.join, has_write_target,
-        )?
-    };
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
     // Resolve names while EXPLAIN can still see the original scope. The
@@ -930,29 +923,23 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
         collapse_limit: collapse.join, geqo_threshold: collapse.geqo_threshold,
     });
     let mut storage = StorageCatalog { function_settings, sampler: None, parallel, search, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
+    let mut plan = optimizer::logical_plan::build(bound)?;
+    let retained = scopes::rewrite_scopes(
+        QueryCatalog(resolver), &mut plan, collapse.from, collapse.join, has_write_target,
+    )?;
     let mut init_plans = None;
-    if let Some(indices) = retained {
-        let [query::RangeTableEntry::Derived { query, .. }] = bound.relations.as_mut_slice() else {
-            return Err(sql_error::invalid_row());
-        };
+    if let Some(retained) = retained {
         if let Some(observer) = &mut storage.origins_observer {
-            observer.retained_definitions(query);
+            observer.retained_definitions(retained.names);
         }
         let mut plans = Vec::new();
-        // Pull-based definitions have no remaining readers. Compile them
-        // normally for EXPLAIN, without opening a scan at execution.
-        for &i in indices.iter().rev() {
-            let definition = query.common_tables.remove(i);
-            let plan = optimizer::logical_plan::build(definition.query)?;
+        for (i, plan) in retained.definitions {
             let plan = optimizer::optimize(plan, &storage, &OPTIMIZER, optimizer::Purpose::Init)?;
             let init = plan_builder::build_init(plan, &mut storage, parallel)?;
             plans.push((i, init));
         }
         plans.reverse();
         init_plans = Some(plans);
-    }
-    for source in discarded {
-        storage.take_handle(&source)?;
     }
     let (rules, purpose) = if has_write_target {
         (&*WRITE_OPTIMIZER, optimizer::Purpose::WriteSource { guard: guard_write })
@@ -963,7 +950,6 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     };
     // A retained definition must never consume a main-query sample.
     storage.sampler = prepared.map(|request| request.equality);
-    let plan = optimizer::logical_plan::build(bound)?;
     let plan = optimizer::optimize(plan, &storage, rules, purpose)?;
     let scan_cost = plan.scan_cost();
     let options = plan_builder::QueryOptions {

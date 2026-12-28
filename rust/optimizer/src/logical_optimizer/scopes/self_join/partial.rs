@@ -17,7 +17,7 @@
 use super::*;
 
 pub(super) fn finish<'s>(
-    q: &mut Query<'s>,
+    q: &mut Scope<'s>,
     discarded: &mut Vec<RelationRef<'s>>,
     pair: (usize, usize),
     required: &[u64],
@@ -26,13 +26,13 @@ pub(super) fn finish<'s>(
     let (removed, driver) = pair;
     // A surviving, independent EXISTS input must never be converted to
     // a product. It must itself be the alias proved identical to a parent.
-    let witness = matches!(q.subqueries.as_slice(), [_]) && driver == q.relations.len();
+    let witness = matches!(q.apply.as_slice(), [_]) && driver == q.input.operands.len();
     if q.locks_rows()
-        || q.grouping.is_some()
+        || q.group.is_some()
         || !q.having.is_empty()
-        || !witness && (!q.subqueries.is_empty() || !q.filter.is_empty())
-        || !q.relations.iter().all(|r| base(r).is_some())
-        || !q.projection.iter().all(|p| field(&p.expression).is_some())
+        || !witness && (!q.apply.is_empty() || !q.predicates.is_empty())
+        || !q.input.operands.iter().all(|r| base(r).is_some())
+        || !q.output.columns.iter().all(|p| field(&p.expression).is_some())
     {
         return;
     }
@@ -75,17 +75,17 @@ pub(super) fn finish<'s>(
         return;
     }
     if witness {
-        let mut child = q.subqueries.pop().unwrap();
-        q.relations.append(&mut child.relations);
+        let mut child = q.apply.pop().unwrap();
+        q.input.operands.append(&mut child.input.operands);
     }
     let mut order = vec![driver];
     order.extend(connected);
-    for i in 0..q.relations.len() {
+    for i in 0..q.input.operands.len() {
         if i != removed && !order.contains(&i) {
             order.push(i)
         }
     }
-    let mut map = vec![0; q.relations.len()];
+    let mut map = vec![0; q.input.operands.len()];
     for (i, &old) in order.iter().enumerate() {
         map[old] = i;
     }
@@ -99,7 +99,7 @@ pub(super) fn finish<'s>(
             Some(Expr::Column(ColumnRef::Column(v)))
         })
     };
-    for t in &mut q.projection {
+    for t in &mut q.output.columns {
         rebind(&mut t.expression)
     }
     let mut nodes = vec![(SourceId(0), Source::Table(RelationIndex(0)))];
@@ -125,16 +125,16 @@ pub(super) fn finish<'s>(
         root = SourceId(nodes.len());
         nodes.push((root, join));
     }
-    let mut entries: Vec<_> = q.relations.drain(..).map(Some).collect();
-    q.relations = order
+    let mut entries: Vec<_> = q.input.operands.drain(..).map(Some).collect();
+    q.input.operands = order
         .into_iter()
         .map(|i| entries[i].take().unwrap())
         .collect();
-    let Some(RangeTableEntry::Table(t)) = entries[removed].take() else {
+    let Some(Operand::Scan(t)) = entries[removed].take() else {
         unreachable!()
     };
     discarded.push(t);
-    q.filter = filters;
-    q.sources.nodes = nodes;
-    q.sources.roots = vec![root];
+    q.predicates = filters;
+    q.input.joins.nodes = nodes;
+    q.input.joins.roots = vec![root];
 }

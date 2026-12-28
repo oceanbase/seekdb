@@ -15,10 +15,8 @@
 //! Pull a simple lateral projection into its parent. A LEFT join may
 //! null-extend the projected tuple, so evaluating the expression after
 //! the join is valid only if a missing right row forces a null result.
-use query::{
-    ColumnIdentity, ColumnRef, Expr, Function, JoinKind, Query, RangeTableEntry, RelationIndex,
-    Source,
-};
+use crate::logical_plan::scope::{Operand, Scope};
+use query::{ColumnIdentity, ColumnRef, Expr, Function, JoinKind, RelationIndex, Source};
 
 fn null_on_missing(expr: &Expr) -> bool {
     match expr {
@@ -32,20 +30,20 @@ fn null_on_missing(expr: &Expr) -> bool {
     }
 }
 
-pub(super) fn pull_up(q: &mut Query<'_>) {
-    let [RangeTableEntry::Table(_), RangeTableEntry::Derived {
+pub(super) fn pull_up(q: &mut Scope<'_>) {
+    let [Operand::Scan(_), Operand::Derived {
         query: child,
         lateral: true,
         snapshot: None,
         hybrid_search: false,
         ..
-    }] = q.relations.as_slice()
+    }] = q.input.operands.as_slice()
     else {
         return;
     };
     // A direct equality between two base columns can move to ON.
     // In particular it must stay below null extension on a left join.
-    let link = match child.filter.as_slice() {
+    let link = match child.predicates.as_slice() {
         [] => None,
         [p @ query::Predicate::Compare {
             left,
@@ -88,7 +86,7 @@ pub(super) fn pull_up(q: &mut Query<'_>) {
         }
         _ => return,
     };
-    match q.sources.single_root() {
+    match q.input.joins.single_root() {
         Some(Source::Join {
             kind: JoinKind::Left | JoinKind::Inner,
             keys,
@@ -100,31 +98,31 @@ pub(super) fn pull_up(q: &mut Query<'_>) {
                     conditions.as_slice(),
                     [] | [query::Predicate::Truth(Expr::Boolean(true))]
                 )) => {}
-        None if link.is_some() && q.sources.roots.len() == 2 => {}
+        None if link.is_some() && q.input.joins.roots.len() == 2 => {}
         _ => return,
     }
-    if !q.named_window_columns.is_empty()
-        || q.lock.is_some()
-        || !q.subqueries.is_empty()
-        || !q.common_tables.is_empty()
+    if !q.output.window_columns.is_empty()
+        || q.input.lock.is_some()
+        || !q.apply.is_empty()
+        || !q.definitions.is_empty()
         // The sampling expressions bind against the preceding row. An
         // ordinary range scan has no such outer input after pull-up.
-        || !matches!(child.relations.as_slice(), [RangeTableEntry::Table(t)] if t.sampling.is_none())
-        || child.options.distinct
-        || !child.named_window_columns.is_empty()
-        || child.lock.is_some()
+        || !matches!(child.input.operands.as_slice(), [Operand::Scan(t)] if t.sampling.is_none())
+        || child.output.distinct
+        || !child.output.window_columns.is_empty()
+        || child.input.lock.is_some()
         || child.limit.is_some()
-        || child.set.is_some()
-        || child.grouping.is_some()
+        || child.input.set.is_some()
+        || child.group.is_some()
         || !child.order.is_empty()
         || !child.having.is_empty()
-        || !child.subqueries.is_empty()
-        || !child.common_tables.is_empty()
+        || !child.apply.is_empty()
+        || !child.definitions.is_empty()
     {
         return;
     }
     let mut fields = Vec::new();
-    for item in &child.projection {
+    for item in &child.output.columns {
         let mut expr = item.expression.clone();
         if !expr.is_immutable()
             || !null_on_missing(&expr)
@@ -160,13 +158,13 @@ pub(super) fn pull_up(q: &mut Query<'_>) {
             valid = false;
             None
         };
-        for item in &mut q.projection {
+        for item in &mut q.output.columns {
             item.expression.substitute_columns(&mut replace);
         }
-        for predicate in q.filter.iter_mut().chain(&mut q.having) {
+        for predicate in q.predicates.iter_mut().chain(&mut q.having) {
             predicate.substitute_columns(&mut replace);
         }
-        for (_, node) in &mut q.sources.nodes {
+        for (_, node) in &mut q.input.joins.nodes {
             if let Source::Join { conditions, .. } = node {
                 for predicate in conditions {
                     predicate.substitute_columns(&mut replace);
@@ -176,7 +174,7 @@ pub(super) fn pull_up(q: &mut Query<'_>) {
         for key in q
             .order
             .iter_mut()
-            .chain(q.grouping.iter_mut().flat_map(|group| &mut group.keys))
+            .chain(q.group.iter_mut().flat_map(|group| &mut group.keys))
         {
             key.expression.substitute_columns(&mut replace);
         }
@@ -184,13 +182,13 @@ pub(super) fn pull_up(q: &mut Query<'_>) {
             return;
         }
     }
-    let RangeTableEntry::Derived { query: child, .. } = &mut q.relations[1] else {
+    let Operand::Derived { query: child, .. } = &mut q.input.operands[1] else {
         return;
     };
-    q.relations[1] = child.relations.remove(0);
+    q.input.operands[1] = child.input.operands.remove(0);
     if let Some(predicate) = link {
-        if let Some(root) = q.sources.root_id() {
-            for (id, node) in &mut q.sources.nodes {
+        if let Some(root) = q.input.joins.root_id() {
+            for (id, node) in &mut q.input.joins.nodes {
                 if *id == root {
                     if let Source::Join { conditions, .. } = node {
                         *conditions = vec![predicate];
@@ -200,7 +198,7 @@ pub(super) fn pull_up(q: &mut Query<'_>) {
             }
         } else {
             let id = query::SourceId(
-                q.sources
+                q.input.joins
                     .nodes
                     .iter()
                     .map(|(id, _)| id.0)
@@ -208,18 +206,18 @@ pub(super) fn pull_up(q: &mut Query<'_>) {
                     .unwrap_or(0)
                     + 1,
             );
-            q.sources.nodes.push((
+            q.input.joins.nodes.push((
                 id,
                 Source::Join {
                     kind: JoinKind::Inner,
-                    left: q.sources.roots[0],
-                    right: q.sources.roots[1],
+                    left: q.input.joins.roots[0],
+                    right: q.input.joins.roots[1],
                     conditions: vec![predicate],
                     keys: Vec::new(),
                     using_alias: None,
                 },
             ));
-            q.sources.roots = vec![id];
+            q.input.joins.roots = vec![id];
         }
     }
 }

@@ -14,31 +14,22 @@
 
 //! Build the relational tree and preserve range identities across query scopes.
 
+pub(crate) mod scope;
+pub use scope::Scope;
 mod nodes;
-mod source;
-use source::source;
-pub(crate) use source::visit_scoped_expressions;
+mod output;
+pub use output::key_output;
+pub(crate) use output::{final_outputs, row_limit, needs_row};
 pub(crate) mod join;
 pub use nodes::{JoinScope, LogicalOperator, RecursiveAnchor, RowLimit, RowProbe, ScalarProbe, SetBranchExecution,
     SubqueryTest, Unsupported, WorkTable};
-pub(crate) mod cte;
-pub use cte::prune_scalar_outputs;
-mod grouping;
-pub(crate) use grouping::needs_row;
-mod existence;
-pub mod fixed_exists;
-mod joined_exists;
-mod witness;
-mod constant_join;
-mod collapse;
-pub(crate) use collapse::collapse_from;
-mod singleton;
 
-mod builder;
-pub use builder::{build, key_output, single_scope};
-pub(crate) use builder::{final_outputs, row_limit};
-use builder::{build_block, simple_exists_projection, simple_subquery};
-
+/// The initial scope owns all bindings. No lookup, elimination, folding or
+/// subquery planning is performed while importing the operator graph.
+pub fn build(query: query::BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
+    debug_assert!(query.has_valid_conditions());
+    Ok(LogicalPlan::scoped(Scope::build(query)))
+}
 /// Own the relational tree and the authorized inputs that became unused
 /// during CTE localization. The latter must still be accounted for once.
 pub struct LogicalPlan<'sql> {
@@ -50,6 +41,13 @@ pub struct LogicalPlan<'sql> {
 }
 
 impl<'sql> LogicalPlan<'sql> {
+    pub(crate) fn scoped(scope: Scope<'sql>) -> Self {
+        Self {
+            root: LogicalOperator::Scope(Box::new(scope)),
+            discarded: Vec::new(), scan_cost: None, startup: Vec::new(), empty: false,
+        }
+    }
+
     pub fn root(&self) -> &LogicalOperator<'sql> {
         &self.root
     }

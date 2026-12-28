@@ -412,3 +412,4 @@ impl Query<'_> {
 }
 
 mod singleton;
+pub use singleton::{ScalarProjection, ScalarRows, ScalarSource};

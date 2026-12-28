@@ -14,9 +14,8 @@
 
 //! Relational operations over bound expressions and logical column identities.
 
-use query::{
-    Expr, SortKey, Predicate, RelationRef, TargetEntry, RelationIndex,
-};
+use crate::logical_plan::scope::Scope;
+use query::{Expr, SortKey, Predicate, RelationRef, TargetEntry, RelationIndex};
 
 pub enum SubqueryTest {
     Exists { negated: bool },
@@ -75,22 +74,22 @@ pub enum JoinScope {
 }
 
 impl JoinScope {
-    pub(crate) fn from_query(q: &query::Query<'_>) -> Self {
-        if q.relations.len() < 2 || q.lock.is_some() || !q.subqueries.is_empty()
-            || !q.common_tables.is_empty() || !q.hints.items.is_empty()
-            || !q.named_window_columns.is_empty() || q.limit.is_some()
-            || !q.order.is_empty() || q.options.distinct || q.set.is_some()
+    pub(crate) fn from_scope(q: &Scope<'_>) -> Self {
+        if q.input.operands.len() < 2 || q.input.lock.is_some() || !q.apply.is_empty()
+            || !q.definitions.is_empty() || q.input.hinted
+            || !q.output.window_columns.is_empty() || q.limit.is_some()
+            || !q.order.is_empty() || q.output.distinct || q.input.set.is_some()
         {
             return Self::Fixed;
         }
-        if q.sources.roots.len() == q.relations.len() {
-            return Self::Comma(q.relations.len());
+        if q.input.joins.roots.len() == q.input.operands.len() {
+            return Self::Comma(q.input.operands.len());
         }
-        if q.sources.roots.len() == 1 && q.sources.nodes.iter().all(|(_, source)| match source {
+        if q.input.joins.roots.len() == 1 && q.input.joins.nodes.iter().all(|(_, source)| match source {
             query::Source::Table(_) => true,
             query::Source::Join { keys, using_alias, .. } => keys.is_empty() && using_alias.is_none(),
         }) {
-            return Self::Explicit(q.relations.len());
+            return Self::Explicit(q.input.operands.len());
         }
         Self::Fixed
     }
@@ -107,6 +106,9 @@ pub enum SetBranchExecution {
 }
 
 pub enum LogicalOperator<'sql> {
+    /// A projection over a graph of lexical bindings, before lowering
+    /// scoped references into explicit joins and scalar probes.
+    Scope(Box<Scope<'sql>>),
     OneRow,
     Recursive {
         traversal: Option<(Box<query::TraversalSpec>, Vec<TargetEntry<'sql>>)>,

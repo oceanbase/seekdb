@@ -15,7 +15,7 @@
 //! Structural and predicate rewrites over bound plans.
 
 mod aggregate;
-pub mod blocks;
+pub mod scopes;
 mod constant;
 mod derived;
 mod distinct;
@@ -77,6 +77,7 @@ impl Optimizer {
         catalog: &C,
         purpose: crate::Purpose<'_>,
     ) -> Result<(), C::Error> {
+        plan.expand()?;
         if matches!(purpose, crate::Purpose::Read { .. }) {
             inline::expand(&mut plan.root, catalog);
         }
