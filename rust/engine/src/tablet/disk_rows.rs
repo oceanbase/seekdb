@@ -355,24 +355,17 @@ impl super::TabletStore {
     }
 }
 
-pub(crate) struct RangeEstimate {
-    pub(crate) bytes: u64,
-    pub(crate) split_keys: Vec<Vec<u8>>,
-}
-
 impl TabletView {
-    pub(crate) fn native_estimate(
+    pub(super) fn sample_block_starts(
         &self,
         range: &crate::kv::Range,
         keep: impl Fn(&[u8]) -> bool,
-    ) -> Result<RangeEstimate, Error> {
-        let mut bytes: u64 = 0;
+    ) -> Result<Vec<Vec<u8>>, Error> {
         let mut split_keys = Vec::new();
+        let mut scratch = Vec::new();
         for table in &self.tables {
-            table.visit_blocks(&range.start, &range.end, |block, len| {
-                bytes = bytes.saturating_add(len);
+            table.visit_blocks(&range.start, &range.end, |block, _| {
                 for position in 0..block.microblock_count() {
-                    let mut scratch = Vec::new();
                     let child = block.projected(position, &mut scratch, Some(&[0]))?;
                     let key = child.cell(0, 0)?.bytes()?;
                     if keep(key) {
@@ -384,27 +377,6 @@ impl TabletView {
         }
         split_keys.sort_unstable();
         split_keys.dedup();
-        Ok(RangeEstimate { bytes, split_keys })
-    }
-
-    pub(crate) fn estimate_disk(
-        &self,
-        range: &crate::kv::Range,
-        parts: usize,
-    ) -> Result<RangeEstimate, Error> {
-        let mut estimate = self.native_estimate(range, |_| true)?;
-        let count = estimate.split_keys.len();
-        if parts <= 1 {
-            estimate.split_keys.clear();
-        } else if count > parts {
-            let step = count.div_ceil(parts);
-            estimate.split_keys = estimate
-                .split_keys
-                .into_iter()
-                .skip(step)
-                .step_by(step)
-                .collect();
-        }
-        Ok(estimate)
+        Ok(split_keys)
     }
 }

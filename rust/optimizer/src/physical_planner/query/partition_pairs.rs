@@ -13,7 +13,9 @@
 // limitations under the License.
 
 //! Use a separate join for each aligned pair of range partitions.
-use super::{access, outer_node, product, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec};
+use super::{
+    access, outer_node, product, shape, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec,
+};
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
 };

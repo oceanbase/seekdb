@@ -17,7 +17,7 @@ use super::flat::{
     VAL_NORMAL, VAL_NULL, VAL_OUTROW,
 };
 use super::format::{
-    record_header_size, prepare_record_header, PendingRecord, Header, ALL_LOB_IN_ROW, CONTAINS_HASH_INDEX,
+    byte_width, record_header_size, prepare_record_header, PendingRecord, Header, ALL_LOB_IN_ROW, CONTAINS_HASH_INDEX,
     CONTAIN_UNCOMMITTED_ROWS, FIXED_HEADER_SIZE, FLAT_ROW_STORE, HASH_INDEX_OFFSET_SHIFT, HAS_COLUMN_CHECKSUM,
     HAS_MIN_MERGED_TRANS_VERSION, HAS_STRING_OUT_ROW, IS_LAST_ROW_LAST_FLAG, SINGLE_VERSION_ROWS,
 };
@@ -135,11 +135,6 @@ impl FlatWriter {
         // The last accepted row offset remains available after ownership of the
         // completed block has moved to the caller.
         *self.row_offsets.last().unwrap() as usize
-    }
-
-    pub(crate) fn empty_block_size(column_count: usize, need_column_checksums: bool) -> Result<usize> {
-        let header_size = record_header_size(column_count, need_column_checksums)?;
-        block_size(header_size, 0, 0, 0)
     }
 
     pub fn original_size(&self) -> Result<usize> {
@@ -543,7 +538,7 @@ fn encode_cluster(
 fn append_cell(row: &mut Vec<u8>, bytes: &[u8], special: &mut u8) {
     if bytes.len() == 8 {
         let value = u64::from_le_bytes(bytes.try_into().unwrap());
-        let width = integer_bytes(value);
+        let width = byte_width(value);
         append_uint(row, value, width);
         if width < 8 {
             *special = VAL_ENCODING_NORMAL;
@@ -553,20 +548,8 @@ fn append_cell(row: &mut Vec<u8>, bytes: &[u8], special: &mut u8) {
     }
 }
 
-fn integer_bytes(value: u64) -> usize {
-    if value <= u8::MAX as u64 {
-        1
-    } else if value <= u16::MAX as u64 {
-        2
-    } else if value <= u32::MAX as u64 {
-        4
-    } else {
-        8
-    }
-}
-
 fn integer_width(value: usize) -> (u8, usize) {
-    match integer_bytes(value as u64) {
+    match byte_width(value as u64) {
         1 => (1, 1),
         2 => (2, 2),
         4 => (3, 4),

@@ -373,6 +373,3 @@ impl Default for StreamDecoder {
         Self::new()
     }
 }
-
-#[cfg(test)]
-mod tests;

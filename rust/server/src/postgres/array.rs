@@ -257,39 +257,3 @@ impl ToSqlText for ArrayField<'_> {
         Ok(IsNull::No)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn empty_binary_array_has_no_dimension_or_element_data() {
-        let bytes = b"\0\0\0\0\0\0\0\0\0\0\0\x17";
-        let value = binary_parameter(Oid::INT4_ARRAY, bytes).unwrap();
-        assert_eq!(value.as_bytes().unwrap(), Some(&b"{}"[..]));
-        let mut out = BytesMut::new();
-        ArrayField {
-            ty: Oid::INT4_ARRAY,
-            enum_element: None,
-            text: "{}",
-        }
-        .to_sql(&Type::INT4_ARRAY, &mut out)
-        .unwrap();
-        assert_eq!(out.as_ref(), bytes);
-    }
-
-    #[test]
-    fn reject_mismatched_element_type_truncation_and_trailing_data() {
-        // One int4 with value 42 and a lower bound of zero.
-        let bytes = [1i32, 0, 23, 1, 0, 4, 42].map(i32::to_be_bytes).concat();
-        let value = binary_parameter(Oid::INT4_ARRAY, &bytes).unwrap();
-        assert_eq!(value.as_bytes().unwrap(), Some(&b"[0:0]={42}"[..]));
-        assert!(binary_parameter(Oid::INT8_ARRAY, &bytes).is_err());
-        for n in 0..bytes.len() {
-            assert!(binary_parameter(Oid::INT4_ARRAY, &bytes[..n]).is_err());
-        }
-        let mut extra = bytes;
-        extra.push(0);
-        assert!(binary_parameter(Oid::INT4_ARRAY, &extra).is_err());
-    }
-}

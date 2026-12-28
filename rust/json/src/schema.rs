@@ -16,8 +16,6 @@
 //! A schema owns compiled patterns; each validation has independent answer and report state.
 
 mod compiler;
-#[cfg(test)]
-mod tests;
 mod validator;
 
 use crate::{

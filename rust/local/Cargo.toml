@@ -9,3 +9,4 @@ kv-api = { workspace = true }
 
 [dev-dependencies]
 kv = { workspace = true }
+tempfile = { workspace = true }

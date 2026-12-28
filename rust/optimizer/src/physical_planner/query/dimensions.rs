@@ -16,7 +16,7 @@
 //! or join a fact table to its most selective dimension first. Preserve
 //! logical column order with a final permutation, including hidden slots.
 use super::{
-    access, input, outer_node, product, ColumnOrigin, LogicalPlan, PhysicalExprBuilder, PlanCatalog,
+    access, input, outer_node, product, shape, ColumnOrigin, LogicalPlan, PhysicalExprBuilder, PlanCatalog,
     ProjectionSpec, Unsupported,
 };
 use physical_plan::{

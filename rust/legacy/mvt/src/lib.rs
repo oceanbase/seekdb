@@ -442,7 +442,7 @@ impl LayerBuilder {
     }
 }
 
-#[cfg(any(feature = "cxx-bridge", test))]
+#[cfg(feature = "cxx-bridge")]
 fn new_builder() -> Box<LayerBuilder> {
     Box::new(LayerBuilder {
         legacy_strings: true,

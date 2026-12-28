@@ -14,15 +14,9 @@
 
 use crate::Ddl;
 use crate::notices::Notices;
-use catalog::{Oid, Resolver, SupportKind, TableName};
-use parser::{SupportCommand, SupportSyntax, TableNameSyntax};
-
-fn object(name: TableNameSyntax<'_>) -> error::Result<TableName<'_>> {
-    binding::declaration::table_name(parser::TableReference {
-        schema: name.schema.map(parser::Node::as_text),
-        name: name.table.as_text(),
-    })
-}
+use binding::declaration::object_name;
+use catalog::{Resolver, SupportKind};
+use parser::{SupportCommand, SupportSyntax};
 
 mod aggregate;
 
@@ -33,7 +27,7 @@ pub fn execute(
     syntax: SupportSyntax<'_>,
     notices: &mut Notices,
 ) -> error::Result<&'static str> {
-    let name = object(syntax.name)?;
+    let name = object_name(&syntax.name)?;
     if let SupportCommand::RenameAggregate(options, _) | SupportCommand::CommentAggregate(options, _) = &syntax.command {
         use catalog::FunctionChange;
         let types = aggregate::signature(resolver, options)?.inputs.into_iter()

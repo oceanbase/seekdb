@@ -23,6 +23,8 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - 'rust/**'
+      - 'tests/recovery/native_server.py'
+      - 'tests/recovery/requirements.txt'
       - 'tools/arch/**'
       - 'package/ios/**'
       - 'deps/external/**'
@@ -70,8 +72,16 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace
 
-      - name: Rust workspace tests
-        run: cargo test --locked --workspace
+      - name: Run Rust integration suites
+        run: cargo test --locked --workspace --test '*'
+
+      - name: Exercise PostgreSQL clients and restart recovery
+        run: |
+          python -m pip install -r tests/recovery/requirements.txt
+          python tests/recovery/native_server.py target/release/seekdb
+
+      - name: Check public API examples
+        run: cargo test --locked --workspace --doc
 
       # Compile Windows code on Linux; this does not run Windows tests.
       - name: check windows target

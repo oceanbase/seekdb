@@ -33,7 +33,7 @@ fn table<T, I>(mut node: &Node<T, I>) -> Option<&T> {
     while let Node::Filter { input, .. } = node {
         node = input
     }
-    probe::scan(node)
+    shape::full_scan(node)
 }
 
 pub(in super::super) fn split<T, I>(mut node: &Node<T, I>) -> Option<(&Node<T, I>, &T)> {

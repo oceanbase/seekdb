@@ -11,4 +11,4 @@ checksum = { workspace = true }
 file-io = { workspace = true }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }

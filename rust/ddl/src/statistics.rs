@@ -15,15 +15,11 @@
 mod storage;
 
 use crate::host::Execution;
-use binding::declaration::table_name;
+use binding::declaration::object_name;
 use crate::Ddl;
 use crate::notices::Notices;
 use parser::{StatisticsCommand, TableNameSyntax};
 use sql_error::SqlState;
-
-fn reference(name: TableNameSyntax<'_>) -> parser::TableReference<'_> {
-    parser::TableReference { schema: name.schema.map(parser::Node::as_text), name: name.table.as_text() }
-}
 
 fn string(bytes: &[u8]) -> error::Result<&str> {
     std::str::from_utf8(bytes).map_err(|_| sql_error::syntax())
@@ -37,17 +33,17 @@ pub(crate) fn execute(
     notices: &mut Notices,
 ) -> error::Result<&'static str> {
     let resolve = |syntax: TableNameSyntax<'_>| -> error::Result<catalog::Oid> {
-        let name = table_name(reference(syntax))?;
+        let name = object_name(&syntax)?;
         Ok(resolver
             .statistics_oid(name)?
             .ok_or_else(|| catalog::Error::MissingMember("statistics object", name.table.into()))?)
     };
     match cmd {
         StatisticsCommand::Create { table, name, kinds, items, if_absent } => {
-            let table = runtime.table(reference(table))?;
+            let table = runtime.table(table.into())?;
             let target = catalog::TableName { schema: &table.schema_name, table: &table.name };
             let name = match name {
-                Some(n) => Some(resolver.creation_target(table_name(reference(n))?)?),
+                Some(n) => Some(resolver.creation_target(object_name(&n)?)?),
                 None => None,
             };
             let kinds = kinds.iter().map(|k| string(k.as_text())).collect::<error::Result<Vec<_>>>()?;
@@ -77,7 +73,7 @@ pub(crate) fn execute(
         StatisticsCommand::Drop { names, if_exists, cascade } => {
             let mut ids = Vec::new();
             for node in names {
-                let name = table_name(reference(TableNameSyntax::from_relation(node)))?;
+                let name = object_name(&TableNameSyntax::from_relation(node))?;
                 match resolver.statistics_oid(name)? {
                     Some(id) => ids.push(id),
                     None if if_exists => notices.push((

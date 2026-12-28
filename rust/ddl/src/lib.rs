@@ -26,8 +26,6 @@ pub mod notices;
 mod partition;
 pub mod routine;
 mod types;
-#[cfg(feature = "test-support")]
-pub mod test_support;
 
 mod database;
 mod deletion;

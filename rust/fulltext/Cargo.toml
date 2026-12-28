@@ -6,5 +6,5 @@ publish = false
 
 [dependencies]
 # Match the portable math used by the SQL runtime.
-libm = { version = "=0.2.16", default-features = false }
-peg = "=0.8.6"
+libm = { workspace = true }
+peg = { workspace = true }

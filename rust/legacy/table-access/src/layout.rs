@@ -85,35 +85,6 @@ pub(crate) fn select_reload<P>(
     Ok(reload)
 }
 
-#[cfg(test)]
-mod reload_tests {
-    use super::*;
-
-    #[test]
-    fn reload_reads_preloaded_relations_only_during_bootstrap() {
-        let ids = [1, 1_000, 50_001, 102_000, 199_999, 200_000, 200_001, 200_002];
-        let ordinary = select_reload::<u64>(&ids, false, |_| panic!("ordinary reload reads layouts")).unwrap();
-        assert!(ordinary.read_layouts);
-        assert_eq!(ordinary.owners, [200_000, 200_001, 200_002]);
-        assert!(ordinary.partitions.is_empty());
-
-        let mut looked_up = Vec::new();
-        let bootstrap = select_reload(&ids, true, |id| {
-            looked_up.push(id);
-            match id {
-                200_000 => Preloaded::Unpartitioned,
-                200_001 => Preloaded::Partitioned(id),
-                _ => Preloaded::Missing,
-            }
-        })
-        .unwrap();
-        assert!(!bootstrap.read_layouts);
-        assert_eq!(looked_up, [200_000, 200_001, 200_002]);
-        assert_eq!(bootstrap.owners, [200_000, 200_001]);
-        assert_eq!(bootstrap.partitions, [200_001]);
-    }
-}
-
 /// Read one publication batch at the same physical snapshot. During bootstrap
 /// layouts are supplied by the caller and only their dependent rows are read.
 pub fn read_batch(

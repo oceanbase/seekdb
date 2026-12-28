@@ -13,34 +13,19 @@
 // limitations under the License.
 
 use super::format::{
-    checked_slice, integer_store_size, is_signed_store_type, parse_column_header, read_record_header,
-    read_uint, u16_at, u32_at, validate_pax_header, ColumnHeader, ExpandedSource, Header,
-    COLUMN_HEADER_SIZE,
+    is_string_type, normalize_integer, string_diff_width, FixedColumn, EXTEND_NOP, EXTEND_NULL,
+    checked_slice, integer_store_size, is_signed_store_type, parse_column_header,
+    read_record_header, read_uint, u16_at, u32_at, validate_pax_header, ColumnHeader, ExpandedSource, Header,
+    COLUMN_EQUAL, COLUMN_EQUAL_META_HEADER_SIZE, COLUMN_HEADER_SIZE, COLUMN_SUBSTR,
+    COLUMN_SUBSTR_META_HEADER_SIZE, CONST, DICT, DICT_FIX_LENGTH, DICT_META_HEADER_SIZE,
+    EXCEPTION_META_HEADER_SIZE, HEX_META_HEADER_SIZE, HEX_PACKING, INTEGER_BASE_DIFF, RAW, RLE,
+    RLE_META_HEADER_SIZE, STRING_DIFF, STRING_DIFF_META_HEADER_SIZE, STRING_PREFIX,
+    STRING_PREFIX_META_HEADER_SIZE,
 };
 use super::{Error, Result};
-use std::borrow::Cow;
 
-const RAW: u8 = 0;
-const DICT: u8 = 1;
-const RLE: u8 = 2;
-const CONST: u8 = 3;
-const INTEGER_BASE_DIFF: u8 = 4;
-const STRING_DIFF: u8 = 5;
-const HEX_PACKING: u8 = 6;
-const STRING_PREFIX: u8 = 7;
-const COLUMN_EQUAL: u8 = 8;
-const COLUMN_SUBSTR: u8 = 9;
 const CONST_META_HEADER_SIZE: usize = 6;
-const DICT_META_HEADER_SIZE: usize = 9;
-const RLE_META_HEADER_SIZE: usize = 10;
-const STRING_DIFF_META_HEADER_SIZE: usize = 13;
-const DICT_FIX_LENGTH: u8 = 1;
 const DICT_SORTED: u8 = 2;
-const HEX_META_HEADER_SIZE: usize = 13;
-const STRING_PREFIX_META_HEADER_SIZE: usize = 15;
-const COLUMN_EQUAL_META_HEADER_SIZE: usize = 3;
-const COLUMN_SUBSTR_META_HEADER_SIZE: usize = 8;
-const EXCEPTION_META_HEADER_SIZE: usize = 4;
 
 /// A decoded cell. Integer bit-packing is represented as an immediate value;
 /// every other value borrows the pinned input block without copying it.
@@ -163,10 +148,6 @@ impl<'a> Projection<'a> {
             .ok_or(Error::InvalidData)?
             .resolve(&self.decoded)
     }
-
-    pub(crate) fn into_parts(self) -> (Vec<ProjectionCell<'a>>, Vec<u8>) {
-        (self.cells, self.decoded)
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -177,100 +158,12 @@ pub(crate) struct RowRef<'a> {
 
 /// A validated, uncompressed PAX micro-block borrowing its input storage.
 pub struct Block<'a> {
-    key_meta: Option<KeyMeta<'a>>,
     decode_limit: usize,
-    bytes: &'a [u8],
-    pub(crate) header: Header,
-    columns: Cow<'a, [ColumnHeader]>,
+    header: Header,
+    columns: Vec<ColumnHeader>,
     meta: &'a [u8],
     row_data: &'a [u8],
-    pub(super) row_content_len: usize,
     row_index_offset: usize,
-}
-
-pub(crate) struct PaxLayout {
-    address: usize,
-    size: usize,
-    pub(super) header: Header,
-    columns: Vec<ColumnHeader>,
-    meta_offset: usize,
-    row_content_len: usize,
-    row_index_offset: usize,
-}
-
-impl PaxLayout {
-    pub(crate) fn new(bytes: &[u8]) -> Result<Self> {
-        let block = Block::new(bytes)?;
-        Ok(Self {
-            address: bytes.as_ptr() as usize,
-            size: bytes.len(),
-            header: block.header,
-            columns: block.columns.into_owned(),
-            meta_offset: block.header.row_data_offset - block.meta.len(),
-            row_content_len: block.row_content_len,
-            row_index_offset: block.row_index_offset,
-        })
-    }
-
-    pub(crate) fn from_admitted(
-        bytes: &[u8],
-        header: Header,
-        row_content_len: usize,
-        mut columns: Vec<ColumnHeader>,
-    ) -> Result<Self> {
-        let columns_size = header.column_count.checked_mul(COLUMN_HEADER_SIZE)
-            .ok_or(Error::SizeOverflow)?;
-        let meta_offset = header.header_size.checked_add(columns_size)
-            .ok_or(Error::SizeOverflow)?;
-        if meta_offset > header.row_data_offset
-            || header.row_data_offset.checked_add(row_content_len).is_none_or(|end| end > bytes.len()) {
-            return Err(Error::InvalidArgument);
-        }
-        let (encoded, _) = checked_slice(bytes, header.header_size, columns_size)?
-            .as_chunks::<COLUMN_HEADER_SIZE>();
-        columns.clear();
-        columns.try_reserve_exact(encoded.len()).map_err(|_| Error::SizeOverflow)?;
-        columns.extend(encoded.iter().map(super::format::decode_column_header));
-        Ok(Self {
-            address: bytes.as_ptr() as usize,
-            size: bytes.len(),
-            header,
-            columns,
-            meta_offset,
-            row_content_len,
-            row_index_offset: row_content_len,
-        })
-    }
-
-    pub(crate) fn into_columns(self) -> Vec<ColumnHeader> {
-        self.columns
-    }
-
-    pub(crate) fn view<'a>(&'a self, bytes: &'a [u8]) -> Result<Block<'a>> {
-        if bytes.as_ptr() as usize != self.address || bytes.len() != self.size {
-            return Err(Error::InvalidArgument);
-        }
-        let (prefix, row_data) = bytes.split_at(self.header.row_data_offset);
-        Ok(Block {
-            key_meta: None,
-            decode_limit: usize::MAX,
-            bytes,
-            header: self.header,
-            columns: Cow::Borrowed(&self.columns),
-            meta: &prefix[self.meta_offset..],
-            row_data,
-            row_content_len: self.row_content_len,
-            row_index_offset: self.row_index_offset,
-        })
-    }
-}
-
-// The leading key is decoded on each comparison and again on projection.
-// Keep its validated descriptors for this borrowed block only.
-#[derive(Clone, Copy)]
-enum KeyMeta<'a> {
-    Diff(StringDiffMeta<'a>),
-    Prefix(StringPrefixMeta<'a>),
 }
 
 #[derive(Clone, Copy)]
@@ -319,11 +212,7 @@ struct ExceptionMeta<'a> {
 
 impl<'a> StringDiffMeta<'a> {
     fn packed_width(self) -> usize {
-        if self.alphabet.is_empty() {
-            self.diff_size
-        } else {
-            self.diff_size.div_ceil(2)
-        }
+        string_diff_width(self.diff_size, self.alphabet)
     }
 }
 
@@ -343,13 +232,8 @@ impl<'a> Block<'a> {
         bytes: &'a [u8],
         source: ExpandedSource<'_>,
     ) -> Result<Self> {
-        let header = read_record_header(bytes)?;
-        let header = validate_pax_header(bytes, header)?;
+        let header = validate_pax_header(bytes, read_record_header(bytes)?)?;
         source.check_integrity(bytes, header)?;
-        Self::from_layout(bytes, header)
-    }
-
-    pub(crate) fn from_layout(bytes: &'a [u8], header: Header) -> Result<Self> {
         let column_headers_len = header
             .column_count
             .checked_mul(COLUMN_HEADER_SIZE)
@@ -379,11 +263,11 @@ impl<'a> Block<'a> {
             bytes.len() - header.row_data_offset,
         )?;
         let index_width = header.row_index_byte();
-        let (row_content_len, row_index_offset) = if index_width == 0 {
+        let row_index_offset = if index_width == 0 {
             if header.var_column_count != 0 || row_data.len() % header.row_count != 0 {
                 return Err(Error::InvalidData);
             }
-            (row_data.len(), row_data.len())
+            row_data.len()
         } else {
             if !matches!(index_width, 1 | 2 | 4) || header.var_column_count == 0 {
                 return Err(Error::InvalidData);
@@ -408,20 +292,17 @@ impl<'a> Block<'a> {
             if previous != index_offset {
                 return Err(Error::InvalidData);
             }
-            (index_offset, index_offset)
+            index_offset
         };
-        let mut block = Self {
-            key_meta: None,
+        let block = Self {
             decode_limit: usize::MAX,
-            bytes,
             header,
-            columns: Cow::Owned(columns),
+            columns,
             meta,
             row_data,
-            row_content_len,
             row_index_offset,
         };
-        block.key_meta = block.validate_columns()?;
+        block.validate_columns()?;
         Ok(block)
     }
 
@@ -437,24 +318,15 @@ impl<'a> Block<'a> {
         self.header.rowkey_column_count
     }
 
-    pub(crate) fn column_obj_type(&self, column: usize) -> Result<u8> {
-        self.columns
-            .get(column)
-            .map(|header| header.obj_type)
-            .ok_or(Error::InvalidArgument)
-    }
-
     pub fn copied_input_bytes(&self) -> usize {
-        let _ = self.bytes;
         0
     }
 
-    fn validate_columns(&self) -> Result<Option<KeyMeta<'a>>> {
+    fn validate_columns(&self) -> Result<()> {
         if self.header.var_column_count > self.header.column_count {
             return Err(Error::InvalidData);
         }
-        let mut key_meta = None;
-        for (index, column) in self.columns.iter().enumerate() {
+        for column in self.columns.iter() {
             match column.kind {
                 RAW => self.validate_raw_column(column)?,
                 DICT => self.validate_dict_column(column)?,
@@ -501,26 +373,16 @@ impl<'a> Block<'a> {
                     }
                 }
                 INTEGER_BASE_DIFF => self.validate_integer_diff_column(column)?,
-                STRING_DIFF => {
-                    let meta = self.validate_string_diff_column(column)?;
-                    if index == 0 {
-                        key_meta = Some(KeyMeta::Diff(meta));
-                    }
-                }
+                STRING_DIFF => self.validate_string_diff_column(column)?,
                 HEX_PACKING => self.validate_hex_column(column)?,
-                STRING_PREFIX => {
-                    let meta = self.validate_string_prefix_column(column)?;
-                    if index == 0 {
-                        key_meta = Some(KeyMeta::Prefix(meta));
-                    }
-                }
+                STRING_PREFIX => self.validate_string_prefix_column(column)?,
                 COLUMN_EQUAL => self.validate_column_equal_column(column)?,
                 COLUMN_SUBSTR => self.validate_column_substr_column(column)?,
                 _ => return Err(Error::Unsupported),
             }
         }
         self.validate_column_references()?;
-        Ok(key_meta)
+        Ok(())
     }
 
     fn string_prefix_meta(&self, column: &ColumnHeader) -> Result<StringPrefixMeta<'a>> {
@@ -580,7 +442,7 @@ impl<'a> Block<'a> {
         })
     }
 
-    fn validate_string_prefix_column(&self, column: &ColumnHeader) -> Result<StringPrefixMeta<'a>> {
+    fn validate_string_prefix_column(&self, column: &ColumnHeader) -> Result<()> {
         if column.is_fixed() || column.is_bit_packed() {
             return Err(Error::InvalidData);
         }
@@ -600,7 +462,7 @@ impl<'a> Block<'a> {
         if column.has_extend_value() && !matches!(self.header.extend_value_bit(), 1 | 2) {
             return Err(Error::InvalidData);
         }
-        Ok(meta)
+        Ok(())
     }
 
     fn column_substr_meta(&self, column: &ColumnHeader) -> Result<ColumnSubstrMeta<'a>> {
@@ -760,7 +622,15 @@ impl<'a> Block<'a> {
         })
     }
 
-    fn validate_string_diff_column(&self, column: &ColumnHeader) -> Result<StringDiffMeta<'a>> {
+    fn fixed_layout(&self, column: &ColumnHeader) -> Result<FixedColumn> {
+        FixedColumn::new(
+            self.header.row_count,
+            self.header.extend_value_bit(),
+            column.has_extend_value(),
+        )
+    }
+
+    fn validate_string_diff_column(&self, column: &ColumnHeader) -> Result<()> {
         if column.is_bit_packed() {
             return Err(Error::InvalidData);
         }
@@ -773,18 +643,12 @@ impl<'a> Block<'a> {
             if meta.data_length != packed_width {
                 return Err(Error::InvalidData);
             }
-            let data_size = fixed_column_data_size(
-                self.header.row_count,
-                self.header.extend_value_bit(),
-                column.has_extend_value(),
-                packed_width,
-                false,
-            )?;
+            let data_size = self.fixed_layout(column)?.data_size(packed_width, false)?;
             checked_slice(self.meta, column.offset + column.length, data_size)?;
         } else if meta.data_length >= self.header.var_column_count {
             return Err(Error::InvalidData);
         }
-        Ok(meta)
+        Ok(())
     }
 
     fn validate_integer_diff_column(&self, column: &ColumnHeader) -> Result<()> {
@@ -799,13 +663,7 @@ impl<'a> Block<'a> {
         if column.has_extend_value() && !matches!(self.header.extend_value_bit(), 1 | 2) {
             return Err(Error::InvalidData);
         }
-        let data_size = fixed_column_data_size(
-            self.header.row_count,
-            self.header.extend_value_bit(),
-            column.has_extend_value(),
-            meta[1] as usize,
-            column.is_bit_packed(),
-        )?;
+        let data_size = self.fixed_layout(column)?.data_size(meta[1] as usize, column.is_bit_packed())?;
         checked_slice(self.meta, column.offset + column.length, data_size)?;
         Ok(())
     }
@@ -816,13 +674,7 @@ impl<'a> Block<'a> {
         }
         let meta = self.column_meta(column)?;
         validate_dict_meta(meta, column.is_bit_packed(), false)?;
-        let refs_size = fixed_column_data_size(
-            self.header.row_count,
-            0,
-            false,
-            meta[1] as usize,
-            column.is_bit_packed(),
-        )?;
+        let refs_size = self.fixed_layout(column)?.data_size(meta[1] as usize, column.is_bit_packed())?;
         checked_slice(self.meta, column.offset + column.length, refs_size)?;
         Ok(())
     }
@@ -901,13 +753,7 @@ impl<'a> Block<'a> {
             if width != max_string_size.div_ceil(2) {
                 return Err(Error::InvalidData);
             }
-            let data_size = fixed_column_data_size(
-                self.header.row_count,
-                self.header.extend_value_bit(),
-                column.has_extend_value(),
-                width,
-                false,
-            )?;
+            let data_size = self.fixed_layout(column)?.data_size(width, false)?;
             checked_slice(self.meta, column.offset + column.length, data_size)?;
         } else {
             let raw = ColumnHeader {
@@ -931,36 +777,7 @@ impl<'a> Block<'a> {
             if column.is_bit_packed() && !(1..=64).contains(&column.length) {
                 return Err(Error::InvalidData);
             }
-            let extend_bits = if column.has_extend_value() {
-                self.header
-                    .row_count
-                    .checked_mul(self.header.extend_value_bit())
-                    .ok_or(Error::SizeOverflow)?
-            } else {
-                0
-            };
-            let byte_len = if column.is_bit_packed() {
-                let value_bits = self
-                    .header
-                    .row_count
-                    .checked_mul(column.length)
-                    .ok_or(Error::SizeOverflow)?;
-                let data_bits = extend_bits
-                    .checked_add(value_bits)
-                    .ok_or(Error::SizeOverflow)?;
-                data_bits.checked_add(7).ok_or(Error::SizeOverflow)? / 8
-            } else {
-                let value_bytes = self
-                    .header
-                    .row_count
-                    .checked_mul(column.length)
-                    .ok_or(Error::SizeOverflow)?;
-                extend_bits
-                    .checked_add(7)
-                    .map(|bits| bits / 8)
-                    .and_then(|bytes| bytes.checked_add(value_bytes))
-                    .ok_or(Error::SizeOverflow)?
-            };
+            let byte_len = self.fixed_layout(column)?.data_size(column.length, column.is_bit_packed())?;
             checked_slice(self.meta, column.offset, byte_len)?;
         } else {
             if column.length >= self.header.var_column_count
@@ -982,7 +799,7 @@ impl<'a> Block<'a> {
         }
         let width = self.header.row_index_byte();
         if width == 0 {
-            let row_size = self.row_content_len / self.header.row_count;
+            let row_size = self.row_data.len() / self.header.row_count;
             let start = row_id.checked_mul(row_size).ok_or(Error::SizeOverflow)?;
             return Ok(RowRef {
                 id: row_id,
@@ -1009,11 +826,11 @@ impl<'a> Block<'a> {
     fn cell_in_row(&self, row: RowRef<'a>, column: ColumnHeader) -> Result<Cell<'a>> {
         let row_id = row.id;
         match column.kind {
-            RAW => self.decode_raw(row_id, row, column),
+            RAW => self.decode_raw(row, column),
             DICT => self.decode_dict(row_id, column),
             RLE => self.decode_rle(row_id, column),
             CONST => self.decode_const(row_id, column),
-            INTEGER_BASE_DIFF => self.decode_integer_diff(row_id, column),
+            INTEGER_BASE_DIFF => self.decode_integer_diff(row, column),
             COLUMN_EQUAL => self.decode_column_equal_cell(row_id, column),
             COLUMN_SUBSTR => self.decode_column_substr_cell(row_id, column),
             STRING_DIFF => Err(Error::Unsupported),
@@ -1083,50 +900,30 @@ impl<'a> Block<'a> {
         }
     }
 
-    fn decode_integer_diff(&self, row_id: usize, column: ColumnHeader) -> Result<Cell<'a>> {
+    fn decode_integer_diff(&self, row: RowRef<'a>, column: ColumnHeader) -> Result<Cell<'a>> {
         let meta = self.column_meta(&column)?;
         let store_size = integer_store_size(column.obj_type).ok_or(Error::Unsupported)?;
-        let mut base = read_uint(meta, 2, store_size)? as u64;
-        if store_size < 8
-            && is_signed_store_type(column.obj_type)
-            && base & (1u64 << (store_size * 8 - 1)) != 0
-        {
-            base |= u64::MAX << (store_size * 8);
-        }
-        let data_offset = column
-            .offset
-            .checked_add(column.length)
-            .ok_or(Error::SizeOverflow)?;
-        let extend_width = self.header.extend_value_bit();
-        if column.has_extend_value() {
-            let extend = read_bits(
-                self.meta,
-                data_offset * 8 + row_id * extend_width,
-                extend_width,
-            )?;
-            match extend {
-                0 => {}
-                1 => return Ok(Cell::Null),
-                2 => return Ok(Cell::Nop),
-                _ => return Err(Error::InvalidData),
-            }
+        let base = normalize_integer(
+            read_uint(meta, 2, store_size)? as u64,
+            store_size,
+            is_signed_store_type(column.obj_type),
+        );
+        let data_offset = column.offset.checked_add(column.length).ok_or(Error::SizeOverflow)?;
+        if let Some(special) = self.extended_cell(row, column)? {
+            return Ok(special);
         }
         let width = meta[1] as usize;
-        let extend_bits = if column.has_extend_value() {
-            self.header.row_count * extend_width
-        } else {
-            0
-        };
+        let layout = self.fixed_layout(&column)?;
         let delta = if column.is_bit_packed() {
             read_bits(
                 self.meta,
-                data_offset * 8 + extend_bits + row_id * width,
+                data_offset * 8 + layout.extend_bits + row.id * width,
                 width,
             )?
         } else {
             read_uint(
                 self.meta,
-                data_offset + extend_bits.div_ceil(8) + row_id * width,
+                data_offset + layout.extend_bytes() + row.id * width,
                 width,
             )? as u64
         };
@@ -1277,50 +1074,52 @@ impl<'a> Block<'a> {
         )
     }
 
-    fn decode_raw(&self, row_id: usize, row: RowRef<'a>, column: ColumnHeader) -> Result<Cell<'a>> {
-        let extend_width = self.header.extend_value_bit();
-        if column.has_extend_value() {
-            let extend = if column.is_fixed() || column.is_bit_packed() {
-                read_bits(
-                    self.meta,
-                    row_id * extend_width + column.offset * 8,
-                    extend_width,
-                )?
+    /// Fixed columns put the markers before their payload. Variable columns
+    /// share the row-local marker area, independent of their value codec.
+    fn extended_cell(&self, row: RowRef<'a>, column: ColumnHeader) -> Result<Option<Cell<'a>>> {
+        if !column.has_extend_value() {
+            return Ok(None);
+        }
+        let width = self.header.extend_value_bit();
+        let marker = if column.is_fixed() || column.is_bit_packed() {
+            let start = if column.kind == RAW {
+                column.offset
             } else {
-                read_bits(row.bytes, column.extend_value_offset, extend_width)?
+                column.offset.checked_add(column.length).ok_or(Error::SizeOverflow)?
             };
-            match extend {
-                0 => {}
-                1 => return Ok(Cell::Null),
-                2 => return Ok(Cell::Nop),
-                _ => return Err(Error::InvalidData),
-            }
+            read_bits(self.meta, start * 8 + row.id * width, width)?
+        } else {
+            read_bits(row.bytes, column.extend_value_offset, width)?
+        };
+        match marker {
+            0 => Ok(None),
+            EXTEND_NULL => Ok(Some(Cell::Null)),
+            EXTEND_NOP => Ok(Some(Cell::Nop)),
+            _ => Err(Error::InvalidData),
+        }
+    }
+
+    fn decode_raw(&self, row: RowRef<'a>, column: ColumnHeader) -> Result<Cell<'a>> {
+        if let Some(special) = self.extended_cell(row, column)? {
+            return Ok(special);
         }
         if column.is_bit_packed() {
-            let extend_bits = if column.has_extend_value() {
-                self.header.row_count * extend_width
-            } else {
-                0
-            };
+            let extend_bits = self.fixed_layout(&column)?.extend_bits;
             let bit_offset = column
                 .offset
                 .checked_mul(8)
                 .and_then(|offset| offset.checked_add(extend_bits))
-                .and_then(|offset| offset.checked_add(row_id * column.length))
+                .and_then(|offset| offset.checked_add(row.id * column.length))
                 .ok_or(Error::SizeOverflow)?;
             let value = read_bits(self.meta, bit_offset, column.length)?;
             return Ok(Cell::UInt(value));
         }
         if column.is_fixed() {
-            let extend_bytes = if column.has_extend_value() {
-                (self.header.row_count * extend_width).div_ceil(8)
-            } else {
-                0
-            };
+            let extend_bytes = self.fixed_layout(&column)?.extend_bytes();
             let start = column
                 .offset
                 .checked_add(extend_bytes)
-                .and_then(|offset| offset.checked_add(row_id * column.length))
+                .and_then(|offset| offset.checked_add(row.id * column.length))
                 .ok_or(Error::SizeOverflow)?;
             return Ok(Cell::Bytes(checked_slice(self.meta, start, column.length)?));
         }
@@ -1375,39 +1174,19 @@ impl<'a> Block<'a> {
 
     fn decode_hex(
         &self,
-        row_id: usize,
         row: RowRef<'a>,
         column: ColumnHeader,
         decoded: &mut Vec<u8>,
     ) -> Result<ProjectionCell<'a>> {
         let meta = self.column_meta(&column)?;
-        let extend_width = self.header.extend_value_bit();
-        if column.has_extend_value() {
-            let extend = if column.is_fixed() {
-                read_bits(
-                    self.meta,
-                    (column.offset + column.length) * 8 + row_id * extend_width,
-                    extend_width,
-                )?
-            } else {
-                read_bits(row.bytes, column.extend_value_offset, extend_width)?
-            };
-            match extend {
-                0 => {}
-                1 => return Ok(ProjectionCell::Borrowed(Cell::Null)),
-                2 => return Ok(ProjectionCell::Borrowed(Cell::Nop)),
-                _ => return Err(Error::InvalidData),
-            }
+        if let Some(special) = self.extended_cell(row, column)? {
+            return Ok(ProjectionCell::Borrowed(special));
         }
         let max_string_size = u32_at(meta, 9)? as usize;
         let (packed, odd) = if column.is_fixed() {
-            let extend_bytes = if column.has_extend_value() {
-                (self.header.row_count * extend_width).div_ceil(8)
-            } else {
-                0
-            };
+            let extend_bytes = self.fixed_layout(&column)?.extend_bytes();
             let width = u32_at(meta, 5)? as usize;
-            let start = column.offset + column.length + extend_bytes + row_id * width;
+            let start = column.offset + column.length + extend_bytes + row.id * width;
             (checked_slice(self.meta, start, width)?, 0usize)
         } else {
             let raw = ColumnHeader {
@@ -1470,40 +1249,17 @@ impl<'a> Block<'a> {
 
     fn decode_string_diff(
         &self,
-        column_id: usize,
         row: RowRef<'a>,
         column: ColumnHeader,
         decoded: &mut Vec<u8>,
     ) -> Result<ProjectionCell<'a>> {
-        let meta = match self.key_meta {
-            Some(KeyMeta::Diff(meta)) if column_id == 0 => meta,
-            _ => self.string_diff_meta(&column)?,
-        };
-        let extend_width = self.header.extend_value_bit();
-        if column.has_extend_value() {
-            let extend = if column.is_fixed() {
-                read_bits(
-                    self.meta,
-                    (column.offset + column.length) * 8 + row.id * extend_width,
-                    extend_width,
-                )?
-            } else {
-                read_bits(row.bytes, column.extend_value_offset, extend_width)?
-            };
-            match extend {
-                0 => {}
-                1 => return Ok(ProjectionCell::Borrowed(Cell::Null)),
-                2 => return Ok(ProjectionCell::Borrowed(Cell::Nop)),
-                _ => return Err(Error::InvalidData),
-            }
+        let meta = self.string_diff_meta(&column)?;
+        if let Some(special) = self.extended_cell(row, column)? {
+            return Ok(ProjectionCell::Borrowed(special));
         }
         let packed_width = meta.packed_width();
         let packed = if column.is_fixed() {
-            let extend_bytes = if column.has_extend_value() {
-                (self.header.row_count * extend_width).div_ceil(8)
-            } else {
-                0
-            };
+            let extend_bytes = self.fixed_layout(&column)?.extend_bytes();
             let start = column.offset + column.length + extend_bytes + row.id * packed_width;
             checked_slice(self.meta, start, packed_width)?
         } else {
@@ -1575,27 +1331,13 @@ impl<'a> Block<'a> {
 
     fn decode_string_prefix(
         &self,
-        column_id: usize,
         row: RowRef<'a>,
         column: ColumnHeader,
         decoded: &mut Vec<u8>,
     ) -> Result<ProjectionCell<'a>> {
-        let meta = match self.key_meta {
-            Some(KeyMeta::Prefix(meta)) if column_id == 0 => meta,
-            _ => self.string_prefix_meta(&column)?,
-        };
-        if column.has_extend_value() {
-            let extend = read_bits(
-                row.bytes,
-                column.extend_value_offset,
-                self.header.extend_value_bit(),
-            )?;
-            match extend {
-                0 => {}
-                1 => return Ok(ProjectionCell::Borrowed(Cell::Null)),
-                2 => return Ok(ProjectionCell::Borrowed(Cell::Nop)),
-                _ => return Err(Error::InvalidData),
-            }
+        let meta = self.string_prefix_meta(&column)?;
+        if let Some(special) = self.extended_cell(row, column)? {
+            return Ok(ProjectionCell::Borrowed(special));
         }
         let raw = ColumnHeader {
             kind: RAW,
@@ -1755,7 +1497,6 @@ impl<'a> Block<'a> {
         self.project_cell_with_scratch(self.row(row_id)?, column_id, decoded, &mut Vec::new())
     }
 
-    #[inline]
     pub(crate) fn project_cell_with_scratch(
         &self,
         row: RowRef<'a>,
@@ -1800,9 +1541,9 @@ impl<'a> Block<'a> {
         root_column_id: usize,
     ) -> Result<ProjectionCell<'a>> {
         match column.kind {
-            HEX_PACKING => self.decode_hex(row.id, row, column, decoded),
-            STRING_DIFF => self.decode_string_diff(column_id, row, column, decoded),
-            STRING_PREFIX => self.decode_string_prefix(column_id, row, column, decoded),
+            HEX_PACKING => self.decode_hex(row, column, decoded),
+            STRING_DIFF => self.decode_string_diff(row, column, decoded),
+            STRING_PREFIX => self.decode_string_prefix(row, column, decoded),
             COLUMN_EQUAL => {
                 self.decode_column_equal_projection(row, column, decoded, visiting, column_id)
             }
@@ -1827,18 +1568,9 @@ impl<'a> Block<'a> {
             .try_reserve_exact(cell_count)
             .map_err(|_| Error::SizeOverflow)?;
         let mut decoded = Vec::new();
-        let mut visiting = Vec::new();
-        if !columns.is_empty() {
-            for &row in rows {
-                let source = self.row(row as usize)?;
-                for &column in columns {
-                    cells.push(self.project_cell_with_scratch(
-                        source,
-                        column as usize,
-                        &mut decoded,
-                        &mut visiting,
-                    )?);
-                }
+        for &row in rows {
+            for &column in columns {
+                cells.push(self.project_cell(row as usize, column as usize, &mut decoded)?);
             }
         }
         Ok(Projection {
@@ -2020,7 +1752,13 @@ impl<'a> Block<'a> {
                     HEX_PACKING | STRING_DIFF | STRING_PREFIX | COLUMN_EQUAL | COLUMN_SUBSTR
                 ) {
                     decoded.clear();
-                    self.project_cell(row, column, &mut decoded)?.resolve(&decoded)?
+                    let decoded_cell = self.project_cell(row, column, &mut decoded)?;
+                    match decoded_cell {
+                        ProjectionCell::Borrowed(cell) => cell,
+                        ProjectionCell::Decoded { offset, length } => {
+                            Cell::Bytes(checked_slice(&decoded, offset, length)?)
+                        }
+                    }
                 } else {
                     self.cell(row, column)?
                 };
@@ -2250,10 +1988,6 @@ fn validate_reference_graph(edges: &[(usize, usize)], column_count: usize) -> Re
     Ok(())
 }
 
-fn is_string_type(obj_type: u8) -> bool {
-    matches!(obj_type, 22..=24 | 27..=30 | 36..=38 | 40)
-}
-
 fn validate_dict_meta(meta: &[u8], bit_packed: bool, embedded_in_rle: bool) -> Result<()> {
     if meta.len() < DICT_META_HEADER_SIZE
         || meta[0] != 0
@@ -2312,35 +2046,6 @@ fn valid_integer_width(width: usize, bit_packed: bool) -> bool {
         (1..=64).contains(&width)
     } else {
         matches!(width, 1 | 2 | 4 | 8)
-    }
-}
-
-fn fixed_column_data_size(
-    row_count: usize,
-    extend_width: usize,
-    has_extend: bool,
-    width: usize,
-    bit_packed: bool,
-) -> Result<usize> {
-    let extend_bits = if has_extend {
-        row_count
-            .checked_mul(extend_width)
-            .ok_or(Error::SizeOverflow)?
-    } else {
-        0
-    };
-    let value_size = row_count.checked_mul(width).ok_or(Error::SizeOverflow)?;
-    if bit_packed {
-        extend_bits
-            .checked_add(value_size)
-            .and_then(|bits| bits.checked_add(7))
-            .map(|bits| bits / 8)
-            .ok_or(Error::SizeOverflow)
-    } else {
-        extend_bits
-            .div_ceil(8)
-            .checked_add(value_size)
-            .ok_or(Error::SizeOverflow)
     }
 }
 

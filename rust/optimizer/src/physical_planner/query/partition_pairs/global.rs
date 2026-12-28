@@ -183,7 +183,7 @@ impl Request {
                 let Some((input, middle))=computed::chain::split(prefix) else {return Ok(())};
                 let mut scan=input;
                 while let Node::Filter{input,..}=scan {scan=input}
-                let Some(left)=probe::scan(scan) else {return Ok(())};
+                let Some(left) = shape::full_scan(scan) else { return Ok(()) };
                 if let Some(plan)=path.build(catalog,[left,middle,right],slots,spec)? {
                     *root=plan;
                 }
@@ -193,7 +193,7 @@ impl Request {
                 op,
                 inner,
             } => {
-                let (Some(left), Some(slot)) = (probe::scan(prefix), slot(0, a)) else {
+                let (Some(left), Some(slot)) = (shape::full_scan(prefix), slot(0, a)) else {
                     return Ok(());
                 };
                 let Some((outer, _)) = append(catalog, left, right)? else {
@@ -329,21 +329,18 @@ fn sources<T, I>(mut node: &Node<T, I>, x: usize, y: usize) -> Option<(&T, &T)> 
     while let Node::Filter { input, .. } = node {
         node = input
     }
-    let (node, swap) = match node {
-        Node::Projection {
-            input,
-            expressions: Projection::Expressions { items, memo_slots: 0, .. },
-        } if items.len() == x + y
+    let (node, swap) = match shape::projection(node) {
+        Some((input, items)) if items.len() == x + y
             && items
                 .iter()
                 .zip((y..y + x).chain(0..y))
                 .all(|(v, i)| matches!(v,ProjectionItem::Forward(s) if s.0==i)) =>
         {
-            (input.as_ref(), true)
+            (input, true)
         }
-        n => (n, false),
+        _ => (node, false),
     };
     let (l, r) = computed::chain::split(node)?;
-    let l = probe::scan(l)?;
+    let l = shape::full_scan(l)?;
     Some(if swap { (r, l) } else { (l, r) })
 }

@@ -155,34 +155,27 @@ impl Host for Invocation<'_, '_> {
         let tx = env.transaction();
         let saved = self.run.settings.borrow().clone();
         let mark = self.session.portals.mark();
-        if let Some(checks) = self.pending.borrow_mut().as_deref_mut() {
-            checks.savepoint(b"", &self.session.activity.constraints);
-        }
-        // Never hold a checks borrow across re-entry into the language.
+        // Drop all RefCell borrows before entering the language recursively.
+        let constraints = &self.session.activity.constraints;
+        let deferred = self.pending.borrow().as_deref()
+            .map(|checks| checks.checkpoint(constraints));
         let session_records = &self.session.routine_records;
-        let local = (!std::ptr::eq(self.records, session_records)).then_some(self.records);
-        for records in local.into_iter().chain([session_records]) {
-            records.borrow_mut().savepoint(b"");
-        }
+        let records = session_records.borrow().checkpoint();
+        let local = (!std::ptr::eq(self.records, session_records))
+            .then(|| self.records.borrow().checkpoint());
         let prior = self.transactions.map(|state| state.atomic.replace(true));
         let result = engine.with_savepoint(tx, body);
-        for records in local.into_iter().chain([session_records]) {
-            let mut records = records.borrow_mut();
-            if result.is_err() {
-                records.restore(b"", true);
-            }
-            records.restore(b"", false);
-        }
         if let (Some(state), Some(prior)) = (self.transactions, prior) {
             state.atomic.set(prior);
         }
-        if let Some(checks) = self.pending.borrow_mut().as_deref_mut() {
-            if result.is_err() {
-                checks.rollback_to(b"", &self.session.activity.constraints);
-            }
-            checks.release(b"", &self.session.activity.constraints);
-        }
         if result.is_err() {
+            if let Some(local) = local {
+                self.records.borrow_mut().restore(&local);
+            }
+            session_records.borrow_mut().restore(&records);
+            if let (Some(point), Some(checks)) = (deferred, self.pending.borrow_mut().as_deref_mut()) {
+                checks.rollback_to(&point, constraints);
+            }
             self.session.portals.rollback(mark);
             self.run.settings.replace(saved);
         }

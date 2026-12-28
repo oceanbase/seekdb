@@ -1,0 +1,17 @@
+--disable_query_log
+create table scope_parent(id int primary key);
+create table scope_child(pid int references scope_parent(id) deferrable initially deferred);
+begin;
+insert into scope_child values (42);
+savepoint before_parent;
+insert into scope_parent values (42);
+set constraints all immediate;
+--delimiter //
+do $$ begin begin null; exception when others then null; end; end $$//
+--delimiter ;
+rollback to before_parent;
+--error 23503
+commit;
+select count(*) as children from scope_child;
+drop table scope_child;
+drop table scope_parent;

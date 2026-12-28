@@ -216,18 +216,14 @@ dependencies = [
  "catalog-storage",
  "catalog-types",
  "charset",
- "engine",
  "error",
  "file-io",
- "kv",
- "kv-api",
  "query",
  "row-store",
  "serde",
  "serde_json",
  "sql-types",
  "storage-row",
- "tempfile",
  "thiserror",
  "values",
 ]
@@ -718,7 +714,6 @@ dependencies = [
 name = "executor"
 version = "0.1.0"
 dependencies = [
- "catalog-types",
  "charset",
  "error",
  "fulltext",
@@ -1206,6 +1201,7 @@ version = "0.1.0"
 dependencies = [
  "kv",
  "kv-api",
+ "tempfile",
 ]
 
 [[package]]
@@ -1437,7 +1433,6 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "bytes",
- "chrono",
  "derive-new",
  "futures",
  "hex",
@@ -1576,7 +1571,6 @@ checksum = "3902ad2ac8331c9df9985aeeb2f8b194fbbdae9d9ad5f00c33e9cf6aa1536a08"
 dependencies = [
  "array-init",
  "bytes",
- "chrono",
  "fallible-iterator",
  "postgres-protocol",
 ]
@@ -1948,7 +1942,6 @@ dependencies = [
  "async-trait",
  "bytes",
  "charset",
- "chrono",
  "error",
  "fallible-iterator",
  "file-io",
@@ -2101,7 +2094,6 @@ dependencies = [
  "executor",
  "fulltext",
  "json",
- "kv",
  "kv-api",
  "optimizer",
  "parser",
@@ -2109,7 +2101,6 @@ dependencies = [
  "physical-expr",
  "physical-plan",
  "plan-builder",
- "plpgsql",
  "query",
  "rewrite",
  "ring",
@@ -2124,11 +2115,9 @@ dependencies = [
  "stacker",
  "storage-row",
  "stringprep",
- "tempfile",
  "thiserror",
  "values",
  "variables",
- "wal",
  "wasm-runtime",
  "windows-sys 0.61.2",
 ]
@@ -2222,6 +2211,7 @@ dependencies = [
  "file-io",
  "smallvec",
  "storage-row",
+ "tempfile",
  "thiserror",
  "tokio",
 ]
@@ -2575,7 +2565,6 @@ dependencies = [
 name = "variable-types"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "jiff",
  "logger",
 ]

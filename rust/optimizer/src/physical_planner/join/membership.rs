@@ -14,6 +14,7 @@
 
 //! Positive membership against a single materialized key. Plan both sides
 //! before opening either scan. Only a declared order survives the CTE fence.
+use super::super::shape;
 use physical_plan::{
     AggregateExpr, IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput,
     Operator, PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem,
@@ -45,16 +46,6 @@ pub struct Methods {
     pub hash: bool,
     pub merge: bool,
     pub probe: bool,
-}
-
-fn scan_table<T>(node: &Node<T>) -> Option<&T> {
-    match node {
-        Node::Scan {
-            table,
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        } => Some(table),
-        _ => None,
-    }
 }
 
 impl Path {
@@ -143,12 +134,12 @@ pub fn plan<T: Copy>(
     if !predicates.is_empty() || right.0 != 0 || !catalog.common(table) {
         return None;
     }
-    let base = scan_table(outer)?;
+    let base = shape::full_scan(outer)?;
     let path = catalog.covering(false, base, *left)?;
     let strategy = match producer {
         Producer::Read(root) => {
             let (scan, slot, ordered) = projection(root)?;
-            let input = catalog.covering(true, scan_table(scan)?, slot)?;
+            let input = catalog.covering(true, shape::full_scan(scan)?, slot)?;
             // Compare a traversal per materialized key to scanning
             // the preserved side. Duplicates can only reduce probes.
             let probes = input.rows.max(1.0) * (path.rows.max(2.0).log2() + 1.0);

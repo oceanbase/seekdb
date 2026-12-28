@@ -280,7 +280,7 @@ impl Request {
             while let Node::Filter { input, .. } = outer {
                 outer = input;
             }
-            let Some(left) = probe::scan(outer) else {
+            let Some(left) = shape::full_scan(outer) else {
                 return Ok(false);
             };
             if layout.len() != x + y {

@@ -165,7 +165,7 @@ impl ViewMapping {
             return Ok(false);
         }
         Ok(source.id >= Oid(crate::FIRST) && matches!(
-            reader.require::<Class>(source.id)?.relkind.as_str(), "r" | "p" | "m"))
+            reader.require::<Class>(source.id)?.relkind.as_str(), "r" | "p"))
     }
 
     pub(crate) fn validate_check(reader: Reader<'_>, query: &Query<'_>) -> Result<()> {

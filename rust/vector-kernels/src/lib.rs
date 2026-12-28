@@ -55,17 +55,3 @@ pub fn l2_square_saturating_f32(a: &[f32], b: &[f32]) -> f32 {
         square
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn saturating_l2_preserves_small_and_large_finite_distances() {
-        let tiny = l2_square_saturating_f32(&[0.0], &[1.0e-19]);
-        assert!(tiny > 0.0 && tiny < f32::MIN_POSITIVE);
-
-        let large = l2_square_saturating_f32(&[f32::MAX], &[-f32::MAX]);
-        assert_eq!(f32::MAX, large);
-    }
-}

@@ -231,6 +231,3 @@ pub async fn with_timeout<T>(
         .await
         .unwrap_or_else(|_| Err(tonic::Status::deadline_exceeded("RPC deadline elapsed")))
 }
-
-#[cfg(test)]
-mod tests;

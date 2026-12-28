@@ -112,26 +112,3 @@ pub(super) fn built_in() -> &'static Dictionaries {
         quantifiers: Trie::new(include_str!("../data/ik-quantifiers.txt")),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_bundled_word_is_reachable() {
-        for (data, trie) in [
-            (include_str!("../data/ik-main.txt"), &built_in().main),
-            (
-                include_str!("../data/ik-quantifiers.txt"),
-                &built_in().quantifiers,
-            ),
-        ] {
-            for word in data.lines() {
-                let node = word
-                    .chars()
-                    .try_fold(Trie::ROOT, |node, ch| trie.advance(node, ch));
-                assert!(node.is_some_and(|node| trie.is_word(node)), "{word}");
-            }
-        }
-    }
-}

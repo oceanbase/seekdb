@@ -182,6 +182,12 @@ impl<'sql> TableReference<'sql> {
 
 impl<'sql> From<crate::TableNameSyntax<'sql>> for TableReference<'sql> {
     fn from(table: crate::TableNameSyntax<'sql>) -> Self {
+        Self::from(&table)
+    }
+}
+
+impl<'sql> From<&crate::TableNameSyntax<'sql>> for TableReference<'sql> {
+    fn from(table: &crate::TableNameSyntax<'sql>) -> Self {
         Self { schema: table.schema.map(Node::as_text), name: table.table.as_text() }
     }
 }

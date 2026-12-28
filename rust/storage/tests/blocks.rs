@@ -1,0 +1,112 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use storage::io::{
+    BlockBatch, BlockConfig, BlockError, BlockFile, BlockKind, BlockObjectWriter, FileSize,
+    GrowthPolicy, SpaceBudget, UnmarkedBlockFile,
+};
+
+fn create_blocks(path: &std::path::Path) -> Result<BlockFile, BlockError> {
+    UnmarkedBlockFile::open(
+        path,
+        BlockConfig {
+            block_size: 16384,
+            initial_size: FileSize::Bytes(32768),
+            direct_io: false,
+            punch_holes: false,
+        },
+        SpaceBudget::default(),
+        file_io::DirectoryDurability::Required,
+        &mut Default::default(),
+    )?
+    .finish_marking()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn concurrent_region_reads_follow_the_locked_inode_after_rename() -> Result<(), BlockError> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("blocks");
+    let moved = dir.path().join("renamed");
+    let file = create_blocks(&path)?;
+    let (id, hold) = file.allocate_owned(
+        GrowthPolicy {
+            max_bytes: 32768,
+            next_bytes: 0,
+        },
+        SpaceBudget::default(),
+    )?;
+    let region = file.region(id, 0..4096)?;
+    std::fs::rename(&path, &moved)?;
+    std::fs::write(&path, [0; 32768])?;
+    for byte in [17, 42] {
+        let write = region.write_at(&[byte; 4096], 0);
+        write.result?;
+        assert_eq!(write.bytes, 4096);
+        std::thread::scope(|scope| {
+            for offset in 0..16 {
+                let region = &region;
+                scope.spawn(move || {
+                    let mut buf = [0; 128];
+                    let read = region.read_at(&mut buf, offset * 128);
+                    read.result.unwrap();
+                    assert_eq!(read.bytes, buf.len());
+                    assert_eq!(buf, [byte; 128]);
+                });
+            }
+        });
+    }
+    drop((file, hold));
+    let other = std::fs::File::open(&moved)?;
+    assert!(matches!(
+        other.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(region);
+    other.try_lock().unwrap();
+    Ok(())
+}
+
+#[test]
+fn batch_pin_keeps_unaligned_reads_valid_after_releasing_the_writer() -> Result<(), BlockError> {
+    let dir = tempfile::tempdir()?;
+    let file = create_blocks(&dir.path().join("blocks"))?;
+    let mut writer = BlockObjectWriter::new(
+        &file,
+        GrowthPolicy {
+            max_bytes: 32768,
+            next_bytes: 0,
+        },
+        SpaceBudget::default(),
+        BlockKind::Data,
+    )?;
+    let data: Vec<_> = (0..12000).map(|i| (i % 251) as u8).collect();
+    writer.append(&data)?;
+    let object = writer.finish_with_suffix(5000)?;
+    let batch = BlockBatch::pin(std::iter::once(&object))?;
+    let mut reader = batch.objects();
+    let location = reader.take(object.reference())?;
+    reader.finish()?;
+    drop((object, batch, file));
+
+    let view = location.open()?;
+    drop(location);
+    for range in [4039..4097, 4097..6999, 7000..12000] {
+        let mut buf = vec![0; range.len()];
+        view.read_at(range.start as u64, &mut buf)?;
+        assert_eq!(buf, data[range]);
+    }
+    assert!(view.read_at(11999, &mut [0; 2]).is_err());
+    Ok(())
+}

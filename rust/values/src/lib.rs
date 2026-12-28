@@ -16,7 +16,6 @@
 
 pub mod array;
 pub mod decimal;
-pub mod order_key;
 pub mod text_output;
 pub mod record;
 mod temporal;

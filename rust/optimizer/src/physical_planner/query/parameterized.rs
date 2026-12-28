@@ -41,13 +41,8 @@ pub(super) fn request(node: &LogicalPlan<'_>, first_row: bool, reverse: bool) ->
     else {
         return None;
     };
-    let LogicalPlan::Scan {
-        table, lock: None, ..
-    } = &**right
-    else {
-        return None;
-    };
-    if !on_probes.is_empty() || table.sampling.is_some() || table.index_hints.is_some() {
+    super::shape::logical_scan(right)?;
+    if !on_probes.is_empty() {
         return None;
     }
     let (filters, joins): (Vec<_>, Vec<_>) = conditions.iter().cloned().partition(|p| {
@@ -122,18 +117,8 @@ pub(super) fn request(node: &LogicalPlan<'_>, first_row: bool, reverse: bool) ->
         let LogicalPlan::Project { input, columns, .. } = branch else {
             return None;
         };
-        let LogicalPlan::Scan {
-            table, lock: None, ..
-        } = &**input
-        else {
-            return None;
-        };
-        if table.sampling.is_some()
-            || table.index_hints.is_some()
-            || columns
-                .iter()
-                .any(|c| !matches!(c.expression, Expr::Column(_)))
-        {
+        super::shape::logical_scan(input)?;
+        if columns.iter().any(|c| !matches!(c.expression, Expr::Column(_))) {
             return None;
         }
         let mut valid = true;

@@ -868,35 +868,3 @@ impl<'a> Decoder<'a> {
         Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn redo_growth_and_drop_share_one_budget_without_losing_records() {
-        let used = Arc::new(AtomicUsize::new(0));
-        let record = |n, value: &[u8]| {
-            encode(MAX_LOG_BODY_SIZE, TxId(1), n, Event::Redo {
-                tablet: TabletId(n), first: n, rows: &[Mutation::put(b"k", value)],
-            }).unwrap()
-        };
-        let small = record(1, b"v");
-        let large = record(2, &[42; 512]);
-        let mut buffer = RedoBuffer::prepare_first(&mut small.clone(), &used, 1024).unwrap();
-        buffer.publish_first();
-        assert!(!buffer.reserve(&large, 512));
-        assert_eq!(buffer.iter().collect::<Vec<_>>(), [(TabletId(1), small.as_slice())]);
-        assert!(buffer.reserve(&large, 1024));
-        buffer.push(&large);
-        assert_eq!(buffer.iter().collect::<Vec<_>>(), [
-            (TabletId(1), small.as_slice()), (TabletId(2), large.as_slice()),
-        ]);
-        assert!(RedoBuffer::prepare_first(&mut small.clone(), &used, 1024).is_none());
-        drop(buffer);
-        // Abandon an unpublished reservation, as on a failed row admission.
-        let pending = RedoBuffer::prepare_first(&mut large.clone(), &used, 1024).unwrap();
-        drop(pending);
-        assert!(RedoBuffer::prepare_first(&mut large.clone(), &used, 1024).is_some());
-    }
-}

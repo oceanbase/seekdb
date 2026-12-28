@@ -97,6 +97,9 @@ impl CatalogEdit<'_> {
         let mut inputs = None::<Vec<u64>>;
         let referenced = keys.iter().map(|key| key.class).filter(|oid| *oid >= Oid(crate::FIRST))
             .collect::<std::collections::BTreeSet<_>>();
+        if strategy == Strategy::Hash && !referenced.is_empty() {
+            return Err(Error::UnsupportedConstraint);
+        }
         for class in referenced {
             self.lock_operator_class(class, catalog_storage::ObjectLockMode::AccessShare)?;
             w.record_dependency(ObjectAddress::relation(table.id), ObjectAddress::opclass(class), DependencyKind::Normal)?;
@@ -388,9 +391,6 @@ impl CatalogEdit<'_> {
                 return Err(Error::PartitionMembership(format!(
                     r#""{}" is already a partition"#, before.relname,
                 )));
-            }
-            if before.reloftype != Oid::INVALID {
-                return Err(Error::PartitionMembership("cannot attach a typed table as partition".into()));
             }
             if !w.read.inheritance_links(id)?.is_empty() {
                 return Err(Error::PartitionMembership("cannot attach inheritance child as partition".into()));

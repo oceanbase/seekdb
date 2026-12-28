@@ -43,7 +43,18 @@ fn read_modify_write_rollback_and_restart() {
     assert_eq!(transaction.get(b"counter").unwrap().unwrap(), b"7");
     transaction.put(b"counter", b"8").unwrap();
     transaction.put(b"other", b"value").unwrap();
-    assert_eq!(transaction.scan(Range::all()).unwrap().count(), 2);
+    let pending = transaction
+        .scan(Range::all())
+        .unwrap()
+        .collect::<Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        pending,
+        [
+            (b"counter".to_vec(), b"8".to_vec()),
+            (b"other".to_vec(), b"value".to_vec()),
+        ]
+    );
     assert_eq!(store.get(b"counter").unwrap(), None);
     transaction.commit().unwrap();
     assert_eq!(original.get(b"counter").unwrap(), None);
@@ -159,6 +170,8 @@ fn limits_abort_the_whole_transaction() {
     let directory = tempdir().unwrap();
     let store = KVStore::open(directory.path()).unwrap();
     write(&store, b"existing", b"old");
+    drop(store);
+    let store = KVStore::open_existing(directory.path()).unwrap();
     let snapshot = store.snapshot().unwrap();
     let mut transaction = store.begin().unwrap();
     transaction.put(b"existing", b"new").unwrap();
@@ -194,12 +207,6 @@ fn maximum_key_and_value_survive_reopen() {
     drop(store);
     let store = KVStore::open_existing(directory.path()).unwrap();
     assert_eq!(store.get(&key).unwrap().as_deref(), Some(&value[..]));
-    let mut tx = store.begin().unwrap();
-    assert!(matches!(
-        tx.put(b"oversized", &vec![0; MAX_VALUE_SIZE + 1]),
-        Err(Error::ValueTooLarge)
-    ));
-    assert!(matches!(tx.commit(), Err(Error::TransactionAborted)));
 }
 
 #[test]

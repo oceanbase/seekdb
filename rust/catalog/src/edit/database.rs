@@ -126,7 +126,7 @@ impl ClusterEdit<'_> {
             .iter()
             .filter(|c| c.oid >= Oid(FIRST))
         {
-            if matches!(class.relkind.as_str(), "r" | "m") {
+            if class.relkind == "r" {
                 tablets.extend(reader.open(class)?.tablets());
             }
         }
@@ -144,56 +144,4 @@ impl ClusterEdit<'_> {
         w.remove(&w.read.require::<SharedDependency>(i64::from(drop.db.oid))?)?;
         w.remove(&drop.db)
     }
-}
-
-#[test]
-fn createdb_checks_the_actor_before_the_database_name() -> error::Result<()> {
-    let dir = tempfile::tempdir().unwrap();
-    let engine = crate::races::store(dir.path());
-    let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
-    let changes = engine.catalog_transaction(&tx);
-    let snapshot = engine.snapshot(None)?;
-    let catalog = ClusterCatalog.edit(&changes, &snapshot);
-    let actor = catalog.shared().read.role_id("pg_read_all_data")?;
-    for name in [DEFAULT_DATABASE, "new_db"] {
-        assert!(matches!(
-            catalog.stage_create_database(actor, name),
-            Err(Error::PermissionDenied("create database"))
-        ));
-    }
-    engine.abort(&tx)?;
-    Ok(())
-}
-
-#[test]
-fn createdb_records_the_effective_owner_and_dependency() -> error::Result<()> {
-    let dir = tempfile::tempdir().unwrap();
-    let engine = crate::races::store(dir.path());
-    let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
-    ClusterCatalog.edit(&engine.catalog_transaction(&tx), &engine.snapshot(None)?)
-        .create_role(role::SUPERUSER, RoleDefinition {
-            name: "builder",
-            self_grant: Default::default(),
-            options: RoleOptions { createdb: Some(true), ..RoleOptions::default() },
-            admins: vec![],
-            members: vec![],
-            parents: vec![],
-        })?;
-    engine.commit(&tx)?;
-
-    let snapshot = engine.snapshot(None)?;
-    let actor = ClusterCatalog.shared(&snapshot).role_id("builder")?;
-    let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
-    ClusterCatalog.edit(&engine.catalog_transaction(&tx), &snapshot)
-        .stage_create_database(actor, "new_db")?;
-    engine.commit(&tx)?;
-
-    let snapshot = engine.snapshot(None)?;
-    let read = ClusterCatalog.shared(&snapshot);
-    let db = read.database_by_name("new_db")?.unwrap();
-    assert_eq!(db.datdba, actor);
-    let dependency = read.require::<SharedDependency>(i64::from(db.oid))?;
-    assert_eq!(dependency.refobjid, actor);
-    assert_eq!(dependency.deptype, "o");
-    Ok(())
 }

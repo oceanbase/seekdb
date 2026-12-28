@@ -64,23 +64,11 @@ impl Default for CompileSettings {
 }
 
 impl CompileSettings {
-    pub fn same_plan_inputs(self, previous: Self) -> bool {
-        self.index_scan == previous.index_scan && self.index_only_scan == previous.index_only_scan
-            && self.bitmap_scan == previous.bitmap_scan && self.sequential_scan == previous.sequential_scan
-            && self.parallel_scan == previous.parallel_scan
-            && self.joins == previous.joins && self.collapse == previous.collapse
-            && self.has_zone_history == previous.has_zone_history
-            && self.date_order == previous.date_order && self.connection_collation == previous.connection_collation
-            && self.standard_conforming_strings == previous.standard_conforming_strings
-    }
-
     pub(crate) fn binding(self, schema: &[u8], parallel: bool) -> BindingContext<'_> {
         let mut context = BindingContext::for_session(schema, parallel);
         context.no_backslash_escapes = self.standard_conforming_strings;
         context.connection_collation = self.connection_collation;
         context.cast_default_collation = context.connection_collation;
-
-
         context.temporal_converter = Some(crate::temporal::converter(self.date_order, self.has_zone_history));
         context
     }

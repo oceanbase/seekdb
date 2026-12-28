@@ -1,0 +1,31 @@
+has_draft
+f
+version	node_title
+version	node_title
+draft	Result
+last_version_number
+1
+name	workflow_id
+Library search	NULL
+name	marked_name	version_number
+Library search	Release 1	1
+Warnings:
+NOTICE	00000	index "workflow_run_task_id_idx" does not exist, skipping
+run_status
+marked_name	status	assigned	topic
+Release 1	running	t	Coral reefs
+run_status
+running
+node_id	node_status
+start	running
+run_status
+running
+node_id	node_status
+end	running
+index	node_type	status	outputs	finished
+1	start	succeeded	{"topic": "Coral reefs"}	t
+2	end	succeeded	{"answer": "Coral reefs"}	t
+run_status
+running
+status	outputs	total_steps	error	finished
+succeeded	{"answer": "Coral reefs"}	2	NULL	t

@@ -127,19 +127,10 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let [order] = keys.as_slice() else {
         return Ok(());
     };
-    let Node::Projection {
-        input,
-        expressions:
-            Projection::Expressions {
-                items,
-                memo_slots: 0,
-                ..
-            },
-    } = input.as_ref()
-    else {
+    let Some((input, items)) = shape::projection(input) else {
         return Ok(());
     };
-    let Node::Filter { input, predicates } = input.as_ref() else {
+    let Node::Filter { input, predicates } = input else {
         return Ok(());
     };
     let Node::Join {
@@ -169,7 +160,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Some(left) = probe::scan(outer) else {
+    let Some(left) = shape::full_scan(outer) else {
         return Ok(());
     };
     let mut values = None;

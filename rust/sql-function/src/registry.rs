@@ -72,23 +72,11 @@ macro_rules! emit_registry {
 
 sql_types::builtin_procedures!(emit_registry);
 
-fn lookup(oid: Oid) -> Option<usize> {
-    #[cfg(any(test, feature = "test-support"))]
-    crate::test_support::record(|counts| counts.lookup += 1);
-    procedure::index(oid)
-}
-
 pub(crate) struct FunctionRegistry;
 
 impl FunctionRegistry {
     pub(crate) fn scalar(oid: Oid) -> Result<ScalarEntry, PrepareError> {
-        let Some(i) = lookup(oid) else {
-            #[cfg(any(test, feature = "test-support"))]
-            if let Some(entry) = crate::test_support::fixture(oid) {
-                return Ok(entry);
-            }
-            return Err(PrepareError::NoScalarEntry(oid));
-        };
+        let i = procedure::index(oid).ok_or(PrepareError::NoScalarEntry(oid))?;
         // The two arrays share declaration order. Build the bound descriptor
         // once per call site, keeping only the typed handler in the table.
         let function: ScalarFunction = match ENTRIES[i] {
@@ -103,21 +91,21 @@ impl FunctionRegistry {
     }
 
     pub(crate) fn transition(oid: Oid) -> Option<Transition> {
-        match ENTRIES[lookup(oid)?] {
+        match ENTRIES[procedure::index(oid)?] {
             Some(Entry::Transition(entry) | Entry::IntegerTransition(entry)) => Some(entry),
             _ => None,
         }
     }
 
     pub(crate) fn final_function(oid: Oid) -> Option<Finalize> {
-        match ENTRIES[lookup(oid)?] {
+        match ENTRIES[procedure::index(oid)?] {
             Some(Entry::Finalize(entry)) => Some(entry),
             _ => None,
         }
     }
 
     pub(crate) fn window(oid: Oid) -> Option<Window> {
-        match ENTRIES[lookup(oid)?] {
+        match ENTRIES[procedure::index(oid)?] {
             Some(Entry::Window(entry)) => Some(entry),
             _ => None,
         }

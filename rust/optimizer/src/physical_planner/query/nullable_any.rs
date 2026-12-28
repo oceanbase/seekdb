@@ -26,10 +26,6 @@ pub(super) struct Required {
     covered: bool,
 }
 
-fn scan(n: &LogicalPlan<'_>, side: usize) -> bool {
-    matches!(n,LogicalPlan::Scan{lock:None,table,relation} if relation.0==side && table.index_hints.is_none() && table.sampling.is_none())
-}
-
 fn local(e: &Expr, child: bool) -> bool {
     match e {
         Expr::Column(ColumnRef::Column(v)) => v.relation.0 == if child { 0 } else { 1 },
@@ -64,9 +60,9 @@ pub(super) fn request(
         return None;
     };
     if !on_probes.is_empty()
-        || !scan(left, 0)
-        || !scan(right, 1)
-        || !scan(inner, 0)
+        || !shape::scan_at(left, 0)
+        || !shape::scan_at(right, 1)
+        || !shape::scan_at(inner, 0)
         || !spec.filter.is_empty()
         || !spec.group_keys.is_empty()
         || !spec.group_sets.is_empty()

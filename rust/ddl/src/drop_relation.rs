@@ -23,12 +23,11 @@ use sql_error::{Diagnostic, SqlState};
 enum Kind {
     Table,
     View,
-    MaterializedView,
     Sequence,
     Index { concurrently: bool },
 }
 
-pub struct DropRelations<'sql> {
+pub(crate) struct DropRelations<'sql> {
     kind: Kind,
     targets: &'sql [Node],
     if_exists: bool,
@@ -36,7 +35,7 @@ pub struct DropRelations<'sql> {
 }
 
 impl<'sql> DropRelations<'sql> {
-    pub fn parse(node: &'sql Node) -> error::Result<Option<Self>> {
+    pub(crate) fn parse(node: &'sql Node) -> error::Result<Option<Self>> {
         let (kind, targets, if_exists) = match node.kind() {
             NodeKind::DropNamedIndex | NodeKind::DropSequence => {
                 let (targets, optional) = node.drop_targets().ok_or_else(sql_error::unsupported)?;
@@ -47,13 +46,11 @@ impl<'sql> DropRelations<'sql> {
                 };
                 (kind, targets, optional)
             }
-            NodeKind::DropTable | NodeKind::DropView | NodeKind::DropMaterializedView => {
+            NodeKind::DropTable | NodeKind::DropView => {
                 let Some(TableMutationSyntax::Drop { relations, view, if_exists }) = node.table_mutation() else {
                     return Err(sql_error::unsupported());
                 };
-                let kind = if node.kind() == NodeKind::DropMaterializedView {
-                    Kind::MaterializedView
-                } else if view {
+                let kind = if view {
                     Kind::View
                 } else if node.drop_foreign_table() {
                     return Err(sql_error::unsupported());
@@ -68,11 +65,10 @@ impl<'sql> DropRelations<'sql> {
         Ok(Some(Self { kind, targets, if_exists, behavior }))
     }
 
-    pub fn tag(&self) -> &'static str {
+    pub(crate) fn tag(&self) -> &'static str {
         match self.kind {
             Kind::Table => "DROP TABLE",
             Kind::View => "DROP VIEW",
-            Kind::MaterializedView => "DROP MATERIALIZED VIEW",
             Kind::Sequence => "DROP SEQUENCE",
             Kind::Index { .. } => "DROP INDEX",
         }
@@ -90,7 +86,7 @@ impl<'sql> DropRelations<'sql> {
         Ok(())
     }
 
-    pub fn execute<S: SchemaChange>(
+    pub(crate) fn execute<S: SchemaChange>(
         &self, ddl: &Ddl<'_, S>, mut notice: impl FnMut(String),
     ) -> error::Result<Vec<String>> {
         if let Kind::Index { concurrently: true } = self.kind {
@@ -124,7 +120,6 @@ impl<'sql> DropRelations<'sql> {
                     match self.kind {
                         Kind::Table => ("table", name.table, SqlState::UNDEFINED_TABLE),
                         Kind::View => ("view", name.table, SqlState::UNDEFINED_TABLE),
-                        Kind::MaterializedView => ("materialized view", name.table, SqlState::UNDEFINED_TABLE),
                         Kind::Sequence => ("sequence", name.table, SqlState::UNDEFINED_TABLE),
                         Kind::Index { .. } => ("index", name.table, SqlState::UNDEFINED_OBJECT),
                     }
@@ -184,7 +179,6 @@ impl<S: SchemaChange> Ddl<'_, S> {
             }
             Kind::Sequence => names.into_iter().map(|n| catalog.lock_sequence_for_drop(n)).collect::<Result<_, _>>()?,
             Kind::View => names.into_iter().map(|n| catalog.lock_view_for_drop(n)).collect::<Result<_, _>>()?,
-            Kind::MaterializedView => names.into_iter().map(|n| catalog.lock_materialized_view_for_drop(n)).collect::<Result<_, _>>()?,
         };
         self.delete_with_notices(catalog, &roots, behavior, &mut locked, self.path)
     }

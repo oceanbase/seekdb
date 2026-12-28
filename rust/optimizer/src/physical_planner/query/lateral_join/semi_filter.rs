@@ -153,9 +153,7 @@ pub(in super::super) fn apply<T, I>(
     let Node::BindOuter { input: scan } = bind.as_mut() else {
         return None;
     };
-    if !restrict::full_scan(scan) {
-        return None;
-    }
+    shape::full_scan(scan)?;
     let (probe_key, hash_key) = key(predicates, width)?;
     let Node::Join {
         outer: first,

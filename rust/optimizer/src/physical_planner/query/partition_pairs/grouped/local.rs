@@ -43,8 +43,8 @@ fn disjoint<T, I>(node: &Node<T, I>, slot: InputSlot) -> Option<bool> {
     let [(x, y)] = keys.as_slice() else {
         return None;
     };
-    scan(outer)?;
-    scan(&inner.root)?;
+    shape::full_scan(outer)?;
+    shape::full_scan(&inner.root)?;
     Some(
         (slot == *x && condition.left_nulls.is_none())
             || (slot.0 == widths.0 + y.0 && condition.output == JoinOutput::Matches),
@@ -138,14 +138,7 @@ fn distribute<T, I>(node: &mut Node<T, I>, hash: bool) -> Option<SortKey> {
     else {
         return None;
     };
-    let Projection::Expressions {
-        items,
-        memo_slots: 0,
-        ..
-    } = projection
-    else {
-        return None;
-    };
+    let items = shape::unmemoized_items(projection)?;
     let ProjectionItem::Forward(slot) = items.get(key.slot.0)? else {
         return None;
     };

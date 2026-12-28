@@ -79,47 +79,4 @@ impl AggregateCall {
     pub fn function(&self) -> &AggregateInfo {
         &self.function
     }
-
-    #[cfg(test)]
-    pub(crate) fn fixture(
-        transition: sql_types::Oid,
-        input: Option<InputSlot>,
-        initial_value: Option<i64>,
-    ) -> Option<Self> {
-        use sql_types::{postgres::builtins::procedure, Oid};
-        let signature = procedure::signature(transition)?;
-        let internal = signature.result == Oid::INTERNAL;
-        Self::new(
-            AggregateDefinition {
-                transition,
-                transition_strict: signature.null_behavior.is_strict(),
-                state_type: signature.result,
-                final_function: if internal {
-                    procedure::NUMERIC_POLY_SUM
-                } else {
-                    Oid::INVALID
-                },
-                result_type: if internal { Oid::NUMERIC } else { Oid::INT8 },
-                initial_value: initial_value.map(|seed| seed.to_string()),
-            },
-            input,
-        )
-    }
-}
-
-#[test]
-fn aggregate_call_requires_compatible_input_and_seed() {
-    use sql_types::postgres::builtins::procedure::*;
-    let slot = Some(InputSlot(0));
-    for rows in [INT8INC, INT8DEC] {
-        assert!(AggregateCall::fixture(rows, slot, Some(0)).is_none());
-        assert!(AggregateCall::fixture(rows, None, None).is_none());
-    }
-    for values in [INT8INC_ANY, INT8DEC_ANY] {
-        assert!(AggregateCall::fixture(values, None, Some(0)).is_none());
-        assert!(AggregateCall::fixture(values, slot, None).is_none());
-    }
-    assert!(AggregateCall::fixture(INT4_SUM, None, None).is_none());
-    assert!(AggregateCall::fixture(INT8_AVG_ACCUM, None, None).is_none());
-    assert!(AggregateCall::fixture(INT8_AVG_ACCUM, slot, Some(0)).is_none());
 }

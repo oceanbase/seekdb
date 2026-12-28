@@ -23,35 +23,20 @@ const REVISION: &str = match option_env!("BUILD_REVISION") {
 const COPYRIGHT: &str = "Copyright (c) 2011-present OceanBase Inc.";
 
 // Register startup options explicitly so adding a SQL variable does not expose a flag.
-const STARTUP_SETTINGS: &[(Key, &str)] = &[
-    (Key::DataDirectory, "data directory for the instance"),
-    (Key::Ipv6, "listen on IPv6 only (default IPv4)"),
-    (
-        Key::MaintenanceIntervalMs,
-        "storage maintenance interval in milliseconds",
-    ),
-    (
-        Key::MaintenanceWorkers,
-        "number of storage maintenance workers",
-    ),
-    (
-        Key::MaxSyslogFileCount,
-        "maximum number of server log files",
-    ),
-    (
-        Key::MaxSyslogFileSize,
-        "maximum server log file size in bytes",
-    ),
-    (Key::StatementTimeout, "statement timeout in milliseconds"),
-    (Key::LockTimeout, "lock timeout in milliseconds"),
-    (Key::TransactionTimeout, "transaction timeout in milliseconds"),
-    (Key::Port, "PostgreSQL port"),
-    (Key::SyslogLevel, "server log level"),
-    (Key::TransactionIsolation, "transaction isolation level"),
-    (
-        Key::TransactionReadOnly,
-        "start transactions in read-only mode",
-    ),
+const STARTUP_SETTINGS: &[Key] = &[
+    Key::DataDirectory,
+    Key::Ipv6,
+    Key::MaintenanceIntervalMs,
+    Key::MaintenanceWorkers,
+    Key::MaxSyslogFileCount,
+    Key::MaxSyslogFileSize,
+    Key::StatementTimeout,
+    Key::LockTimeout,
+    Key::TransactionTimeout,
+    Key::Port,
+    Key::SyslogLevel,
+    Key::TransactionIsolation,
+    Key::TransactionReadOnly,
 ];
 
 pub(crate) struct StartupOptions {
@@ -98,7 +83,7 @@ pub(crate) fn startup_options() -> io::Result<Option<StartupOptions>> {
                     continue;
                 }
                 let key = Key::named(name.replace('-', "_").as_bytes())
-                    .filter(|key| STARTUP_SETTINGS.iter().any(|(option, _)| option == key))
+                    .filter(|key| STARTUP_SETTINGS.contains(key))
                     .ok_or_else(usage)?;
                 if values.insert(key, value).is_some() {
                     return Err(io::Error::other(format!("duplicate option --{name}")));

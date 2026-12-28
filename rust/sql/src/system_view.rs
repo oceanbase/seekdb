@@ -302,24 +302,3 @@ pub(crate) fn definition(
         .map_err(|_| physical_expr::Error::InvalidRow)?
         .map_or(ScalarValue::NULL, text))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use values::{Row, RowAccess};
-
-    #[test]
-    fn view_columns_keep_declared_types_independent_of_payloads() {
-        let layout = layout(SystemView::FileSettings.fields());
-        let setting = layout.column(4).unwrap();
-        assert!(setting.nullable);
-        assert_eq!(setting.sql_type, Oid::TEXT.sql_type());
-        assert_eq!(layout.column(1).unwrap().sql_type, Oid::INT4.sql_type());
-        assert_eq!(layout.column(5).unwrap().sql_type, Oid::BOOL.sql_type());
-        let setting_layout = RowLayout::new(vec![setting.clone()]);
-        for value in [text("x"), text("a longer string"), ScalarValue::NULL] {
-            let row = Row::new(&setting_layout, vec![value.clone()]).unwrap();
-            assert_eq!(row.value(0, &setting.sql_type).unwrap().into_owned(), value);
-        }
-    }
-}

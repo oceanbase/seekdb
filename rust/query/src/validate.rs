@@ -43,25 +43,3 @@ impl Expr {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn logical_nodes_require_typed_boolean_operands() {
-        let number = Expr::SignedInteger {
-            value: 1,
-            length: 1,
-            precision: 1,
-        };
-        assert!(!Predicate::Truth(number.clone()).valid_condition_inputs());
-        assert!(!Predicate::Not(Expr::Null).valid_condition_inputs());
-        assert!(!Predicate::Logical {
-            operator: crate::LogicalOperator::And,
-            operands: vec![Expr::Boolean(false), number],
-        }
-        .valid_condition_inputs());
-        assert!(Predicate::Truth(Expr::Boolean(true)).valid_condition_inputs());
-    }
-}

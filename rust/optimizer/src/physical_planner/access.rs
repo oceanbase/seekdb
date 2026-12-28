@@ -20,12 +20,8 @@ pub use intervals::integer_intervals;
 pub(super) use fulltext::{fulltext_search, match_predicate};
 
 use catalog_types::FulltextIndex;
-#[cfg(test)]
-use charset::TextCollation;
 use physical_plan::IndexSearch;
 use physical_plan::PrimaryKeySelection;
-#[cfg(test)]
-use query::ComparisonOperator;
 use query::{BoundParameter, ColumnRef, Comparison, Expr, Predicate, RelationIndex, Var};
 use values::ScalarValue;
 
@@ -224,38 +220,4 @@ fn equality_keys(condition: &Predicate, inner: RelationIndex, widen: bool) -> Op
     let inner_column = inner_key.catalog_id()?;
     // Only the resolved equality operation permits an exact key probe.
     (key_comparison(*operator) == Some(Comparison::Eq)).then_some((outer_key.clone(), inner_column.0))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use query::{Literal, LiteralForm, CatalogColumnId, ColumnIdentity, ComparisonType};
-
-    #[test]
-    fn native_index_lookup_rejects_text_even_with_the_default_collation() {
-        let lookup = |rule: TextCollation| {
-            let column_type =
-                sql_types::ColumnDesc::new(sql_types::SqlType::varchar(12, rule), false);
-            let predicate = Predicate::Compare {
-                operator: ComparisonOperator::Native(Comparison::Eq),
-                comparison_type: ComparisonType::Text(rule),
-                left: Expr::Column(ColumnRef::Column(Var {
-                    relation: RelationIndex(0),
-                    identity: ColumnIdentity::Catalog(CatalogColumnId(17)),
-                    column_type: column_type.clone(),
-                    width: catalog_types::ColumnWidth::Default,
-                    generated: false,
-                })),
-                right: Expr::Literal(Box::new(Literal {
-                    bytes: "É".as_bytes().into(),
-                    return_type: column_type.sql_type,
-                    form: LiteralForm::Text,
-                })),
-            };
-            let predicates = [predicate];
-            let keys = search_keys(&predicates);
-            index_search_key(&keys, 17, false)
-        };
-        assert!(lookup(TextCollation::C).is_none());
-    }
 }

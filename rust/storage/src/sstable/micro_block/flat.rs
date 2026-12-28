@@ -13,10 +13,9 @@
 // limitations under the License.
 
 use super::format::{
-    checked_slice, flat_hash_trailer, read_record_header, u16_at, u32_at, u64_at,
-    validate_flat_hash_trailer, validate_flat_header, ExpandedSource, Header,
+    checked_slice, read_record_header, ExpandedSource, u16_at, u32_at, u64_at, validate_flat_header,
 };
-use super::hash_index::{Bucket, Buckets};
+use super::hash_index;
 use super::read::ProjectionCell;
 use super::{Cell, Error, Projection, Result, RowRange, RowkeyBound, RowkeyCells};
 
@@ -50,36 +49,20 @@ impl FlatRowInfo {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct FlatLayout {
-    pub(super) header_size: usize,
-    pub(super) row_data_offset: usize,
-    pub(super) row_count: usize,
-    pub(super) column_count: usize,
-    pub(super) rowkey_column_count: usize,
-    pub(super) hash_index_size: u16,
-}
-
-impl FlatLayout {
-    pub(super) fn from_header(header: Header) -> Self {
-        Self {
-            header_size: header.header_size,
-            row_data_offset: header.row_data_offset,
-            row_count: header.row_count,
-            column_count: header.column_count,
-            rowkey_column_count: header.rowkey_column_count,
-            hash_index_size: header.hash_index_size(),
-        }
-    }
-}
-
 /// A validated, uncompressed Flat micro-block borrowing its input storage.
 pub struct FlatBlock<'a> {
-    bytes: &'a [u8],
     row_data: &'a [u8],
     row_offsets: &'a [[u8; 4]],
     layout: FlatLayout,
-    layout_validated: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::sstable) struct FlatLayout {
+    header_size: usize,
+    row_data_offset: usize,
+    hash_index_size: usize,
+    column_count: usize,
+    rowkey_column_count: usize,
 }
 
 pub(in crate::sstable) struct FlatRow<'a> {
@@ -123,24 +106,14 @@ impl<'a> FlatBlock<'a> {
         self.layout
     }
 
-    fn from_layout(bytes: &'a [u8], layout: FlatLayout) -> Self {
-        // The header parser checked that both sections fit in this block.
-        let offsets_end = bytes.len() - usize::from(layout.hash_index_size);
+    // Only reuse the layout with the immutable bytes from which it was validated.
+    pub(in crate::sstable) fn from_pinned_layout(bytes: &'a [u8], layout: FlatLayout) -> Self {
+        let end = bytes.len() - layout.hash_index_size;
         Self {
-            bytes,
             row_data: &bytes[layout.header_size..layout.row_data_offset],
-            row_offsets: bytes[layout.row_data_offset..offsets_end].as_chunks::<4>().0,
+            row_offsets: bytes[layout.row_data_offset..end].as_chunks::<4>().0,
             layout,
-            layout_validated: false,
         }
-    }
-
-    // The caller has checked the identity and length of the immutable
-    // bytes from which the verified layout was obtained.
-    pub(crate) fn from_pinned_layout(bytes: &'a [u8], layout: FlatLayout) -> Self {
-        let mut block = Self::from_layout(bytes, layout);
-        block.layout_validated = true;
-        block
     }
 
     pub fn new(bytes: &'a [u8]) -> Result<Self> {
@@ -151,21 +124,21 @@ impl<'a> FlatBlock<'a> {
         bytes: &'a [u8],
         source: ExpandedSource<'_>,
     ) -> Result<Self> {
-        let header = read_record_header(bytes)?;
-        // The exact uncompressed bytes have already had their Flat envelope
-        // and buckets checked before cache admission.
-        let checked_flat = matches!(source, ExpandedSource::Cached)
-            && header.data_length == header.data_zlength;
-        if !checked_flat {
-            validate_flat_header(bytes, header)?;
-        }
+        let header = validate_flat_header(bytes, read_record_header(bytes)?)?;
         source.check_integrity(bytes, header)?;
-        if !checked_flat {
-            validate_flat_hash_trailer(bytes, header.hash_index_size(), header.row_count)?;
+        let layout = FlatLayout {
+            header_size: header.header_size,
+            row_data_offset: header.row_data_offset,
+            hash_index_size: usize::from(header.hash_index_size()),
+            column_count: header.column_count,
+            rowkey_column_count: header.rowkey_column_count,
+        };
+        let trailer = &bytes[bytes.len() - layout.hash_index_size..];
+        if !trailer.is_empty() {
+            hash_index::validate(trailer, header.row_count)?;
         }
-        let mut block = Self::from_layout(bytes, FlatLayout::from_header(header));
+        let block = Self::from_pinned_layout(bytes, layout);
         block.validate_rows()?;
-        block.layout_validated = true;
         Ok(block)
     }
 
@@ -182,7 +155,7 @@ impl<'a> FlatBlock<'a> {
     }
 
     pub fn row_count(&self) -> usize {
-        self.layout.row_count
+        self.row_offsets.len() - 1
     }
 
     pub fn column_count(&self) -> usize {
@@ -190,16 +163,7 @@ impl<'a> FlatBlock<'a> {
     }
 
     pub fn copied_input_bytes(&self) -> usize {
-        let _ = self.bytes;
         0
-    }
-
-    pub(crate) fn hash_bucket(&self, hash: u64) -> Result<Bucket> {
-        Buckets::parse(self.hash_trailer()?)?.lookup(hash, self.row_count())
-    }
-
-    fn hash_trailer(&self) -> Result<&'a [u8]> {
-        flat_hash_trailer(self.bytes, self.layout.hash_index_size)
     }
 
     fn row_offset(&self, row: usize) -> Result<usize> {
@@ -231,13 +195,7 @@ impl<'a> FlatBlock<'a> {
     }
 
     pub(in crate::sstable) fn row(&self, row: usize) -> Result<FlatRow<'a>> {
-        if self.layout_validated {
-            self.open_row::<false>(row)
-        } else {
-            let row = self.open_row::<true>(row)?;
-            row.validate_cells()?;
-            Ok(row)
-        }
+        self.open_row::<false>(row)
     }
 
     // A fixed-width projection opens each row and column cluster only once.
@@ -249,18 +207,14 @@ impl<'a> FlatBlock<'a> {
     }
 
     pub fn row_info(&self, row: usize) -> Result<FlatRowInfo> {
-        if self.layout_validated {
-            let header = self.row_bytes::<false>(row)?
-                .first_chunk::<ROW_HEADER_SIZE>()
-                .ok_or(Error::InvalidData)?;
-            FlatRowInfo::from_header(header)
-        } else {
-            Ok(self.row(row)?.info)
-        }
+        let header = self.row_bytes::<false>(row)?
+            .first_chunk::<ROW_HEADER_SIZE>()
+            .ok_or(Error::InvalidData)?;
+        FlatRowInfo::from_header(header)
     }
 
     pub fn cell(&self, row: usize, column: usize) -> Result<Cell<'a>> {
-        let parsed = self.row(row)?;
+        let parsed = self.open_row::<false>(row)?;
         if column >= self.column_count() {
             return Ok(Cell::Nop);
         }
@@ -285,11 +239,7 @@ impl<'a> FlatBlock<'a> {
         column_count: usize,
         push: impl FnMut(Cell<'a>),
     ) -> Result<()> {
-        let parsed = if self.layout_validated {
-            self.open_row::<false>(row)?
-        } else {
-            self.open_row::<true>(row)?
-        };
+        let parsed = self.open_row::<false>(row)?;
         if column_count == 0 || column_count > parsed.info.rowkey_column_count {
             return Err(Error::InvalidArgument);
         }
@@ -415,7 +365,7 @@ impl<'a> FlatBlock<'a> {
         column_index: impl Fn(&T) -> usize,
         mut push: impl FnMut(Cell<'a>),
     ) -> Result<FlatRowInfo> {
-        let parsed = self.row(row)?;
+        let parsed = self.open_row::<false>(row)?;
         if let [column] = columns {
             push(parsed.cell(column_index(column))?);
         } else {

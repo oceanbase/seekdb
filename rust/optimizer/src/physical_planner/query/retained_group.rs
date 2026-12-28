@@ -16,8 +16,7 @@
 //! derived GROUP BY or DISTINCT key. Each distinct tuple must survive.
 use super::{merge_group, LogicalPlan, PlanCatalog};
 use physical_plan::{
-    AggregateExpr, Inner, JoinMethod, Operator as Node, PhysicalPlan, PrimaryKeySelection,
-    PrimaryScan, Projection, ProjectionItem, ScanAccess,
+    AggregateExpr, Inner, JoinMethod, Operator as Node, PhysicalPlan, Projection, ProjectionItem,
 };
 use query::{ColumnRef, Expr};
 use physical_expr::InputSlot;
@@ -46,16 +45,6 @@ pub(super) fn direct_columns(right: &LogicalPlan<'_>) -> Option<Vec<u64>> {
             Some(v.catalog_id()?.0)
         })
         .collect()
-}
-
-pub(super) fn full_scan<T, I>(node: &Node<T, I>) -> bool {
-    matches!(
-        node,
-        Node::Scan {
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-            ..
-        }
-    )
 }
 
 // A constant projection over independent empty grouping sets emits one
@@ -201,7 +190,7 @@ pub(super) fn choose<C: PlanCatalog>(
             let Node::Projection { input, .. } = &mut **input else {
                 return Ok(None);
             };
-            if !full_scan(input) {
+            if super::shape::full_scan(input).is_none() {
                 return Ok(None);
             }
             let Node::Scan { table, access } = &mut **input else {

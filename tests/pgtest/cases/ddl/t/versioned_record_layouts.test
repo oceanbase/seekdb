@@ -305,7 +305,12 @@ SELECT vr_cached() AS cached_v1, current_schema() AS caller_schema;
 ALTER TYPE vr_sc.pair ALTER ATTRIBUTE b TYPE int;
 --error 22P07
 SELECT vr_cached();
+BEGIN;
+SAVEPOINT discard_sp;
 DISCARD PLANS;
+ROLLBACK TO discard_sp;
+ROLLBACK TO discard_sp;
+COMMIT;
 SELECT vr_cached() AS after_discard_plans;
 CREATE FUNCTION vr_poly_ddl(x anyelement) RETURNS text LANGUAGE sql SET plan_cache_mode = force_generic_plan AS
 'ALTER TYPE vr_sc.pair ALTER ATTRIBUTE b TYPE text; SELECT x::text';

@@ -42,37 +42,33 @@ enum KeyOrder {
     Int4Range,
     Record(RecordOrder),
     Sql(std::sync::Arc<row_store::RowExpression>),
-    Hash(std::sync::Arc<row_store::RowExpression>),
 }
 
 impl KeyOrder {
     fn load(reader: Reader<'_>, class: &OperatorClass, input: Oid) -> Result<Self> {
-        if class.opcintype == Oid::ANY_RANGE && input == Oid::INT4_RANGE {
-            return Ok(Self::Int4Range);
-        }
-        if class.opcintype == Oid::ANYARRAY {
-            return Ok(Self::Array(input));
-        }
         if class.oid >= Oid(crate::FIRST) {
-            let method = IndexMethod::from_oid(class.opcmethod)?;
+            if IndexMethod::from_oid(class.opcmethod)? != IndexMethod::Btree {
+                return Err(Error::UnsupportedConstraint);
+            }
             let support = class.support(reader)?;
-            if method == IndexMethod::Btree && IndexMethod::native_integer_order(support.amproc) {
+            if IndexMethod::native_integer_order(support.amproc) {
                 return Ok(Self::Native);
             }
-            let (_, arguments, result) = method.partition_support(input);
             let def = reader.resolver().load_function(reader.require::<Proc>(support.amproc)?)?;
-            if def.args.iter().map(|t| t.builtin()).ne(arguments.iter().copied().map(Some)) || def.result.oid() != result || def.returns_set {
+            if def.args.iter().map(|t| t.builtin()).ne([Some(input); 2]) || def.result.oid() != Oid::INT4 || def.returns_set {
                 return Err(Error::InvalidCatalog);
             }
             let query::FunctionBody::Expression(expr) = &def.body else {
                 return Err(Error::UnsupportedConstraint);
             };
             let code = reader.compiler.ok_or(Error::UnsupportedConstraint)?(expr, &[1, 2])?;
-            let code = std::sync::Arc::new(code);
-            return Ok(match method {
-                IndexMethod::Btree => Self::Sql(code),
-                IndexMethod::Hash => Self::Hash(code),
-            });
+            return Ok(Self::Sql(std::sync::Arc::new(code)));
+        }
+        if class.opcintype == Oid::ANY_RANGE && input == Oid::INT4_RANGE {
+            return Ok(Self::Int4Range);
+        }
+        if class.opcintype == Oid::ANYARRAY {
+            return Ok(Self::Array(input));
         }
         if input == Oid::BPCHAR {
             return Ok(Self::BlankPadded);
@@ -90,15 +86,8 @@ impl KeyOrder {
                 let parse = |v: &[u8]| sql_types::postgres::Int4Range::from_bytes(v).ok_or(Error::InvalidCatalog);
                 parse(a)?.cmp(&parse(b)?)
             }
-            (Self::Array(Oid::NUMERIC_ARRAY), Datum::Text(a), Datum::Text(b)) => {
-                let order = values::order_key::ArrayOrder::new(Oid::NUMERIC_ARRAY).ok_or(Error::InvalidCatalog)?;
-                order.compare(a, b).map_err(|_| Error::InvalidCatalog)?
-            }
             (Self::Array(ty), Datum::Text(a), Datum::Text(b)) => {
-                let parse = |bytes: &[u8]| std::str::from_utf8(bytes).ok()
-                    .and_then(|s| sql_types::postgres::Array::parse(s, *ty))
-                    .ok_or(Error::InvalidCatalog);
-                parse(a)?.compare(&parse(b)?, *ty).ok_or(Error::InvalidCatalog)?
+                values::array::compare(&ty.sql_type(), a, b).ok_or(Error::InvalidCatalog)?
             }
             (Self::Sql(program), Datum::Number(a), Datum::Number(b)) => {
                 let value = program.evaluate(&[ScalarValue::bigint(*a), ScalarValue::bigint(*b)])
@@ -257,10 +246,13 @@ impl Bound {
                 !key.contains(&Datum::Null)
                     && !map.compare(a, key)?.is_gt() && map.compare(key, b)?.is_lt()
             }
-            Self::Hash { modulus, remainder } => {
-                hash_key(key, &map.orders)? % u64::from(*modulus) == u64::from(*remainder)
-            }
+            Self::Hash { .. } => self.contains_hash(hash_key(key, &map.orders)?),
         })
+    }
+
+    fn contains_hash(&self, hash: u64) -> bool {
+        matches!(self, Self::Hash { modulus, remainder }
+            if hash % u64::from(*modulus) == u64::from(*remainder))
     }
 }
 
@@ -281,19 +273,6 @@ fn hash_key(values: &[Datum], orders: &[KeyOrder]) -> Result<u64> {
     for (value, order) in values.iter().zip(orders) {
         let part = match (order, value) {
             (_, Datum::Null | Datum::Min | Datum::Max) => continue,
-            (KeyOrder::Hash(program), _) => {
-                let input = match value {
-                    Datum::Number(n) => ScalarValue::bigint(*n),
-                    Datum::Text(bytes) => {
-                        ScalarValue::binary(bytes.as_slice().into())
-                    }
-                    _ => return Err(Error::InvalidPartition),
-                };
-                let value = program.evaluate(&[input, ScalarValue::bigint(HASH_PARTITION_SEED as i64)])
-                    .map_err(Error::PartitionComparison)?;
-                let Ok(Some(n)) = value.as_i64() else { return Err(Error::InvalidPartition) };
-                n as u64
-            }
             (_, Datum::Numeric(_) | Datum::Float(_)) => return Err(Error::InvalidPartition),
             (_, Datum::Number(n)) => {
                 let high = (n >> 32) as u32;
@@ -302,8 +281,7 @@ fn hash_key(values: &[Datum], orders: &[KeyOrder]) -> Result<u64> {
             }
             (KeyOrder::BlankPadded, Datum::Text(value)) => hash_bytes(unpad(value)),
             (KeyOrder::Array(ty @ (Oid::NUMERIC_ARRAY | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY)), Datum::Text(value)) => {
-                let order = values::order_key::ArrayOrder::new(*ty).ok_or(Error::InvalidCatalog)?;
-                array_hash::hash(order, value)?
+                array_hash::hash(*ty, value)?
             }
             (_, Datum::Text(value)) => hash_bytes(value),
         };
@@ -469,6 +447,11 @@ impl PartitionMap {
     }
 
     fn matching_index(&self, key: &[Datum]) -> Result<Option<usize>> {
+        if self.strategy == Strategy::Hash && !self.items.is_empty() {
+            // Every child uses the same hash even when the moduli differ.
+            let hash = hash_key(key, &self.orders)?;
+            return Ok(self.items.iter().position(|(_, bound)| bound.contains_hash(hash)));
+        }
         for (index, (_, bound)) in self.items.iter().enumerate() {
             if bound.contains(self, key)? { return Ok(Some(index)); }
         }

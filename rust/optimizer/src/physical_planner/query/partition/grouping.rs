@@ -226,11 +226,7 @@ impl Request {
             Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
             n => (n, &[][..]),
         };
-        let Node::Scan {
-            table,
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        } = scan
-        else {
+        let Some(table) = super::super::shape::full_scan(scan) else {
             return Ok(());
         };
         let Some(groups) = catalog.grouping_partitions(table, &self.keys)? else {

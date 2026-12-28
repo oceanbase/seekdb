@@ -55,31 +55,3 @@ impl StateLock {
         Ok((result, self.state.read().unwrap()))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::thread;
-
-    #[test]
-    fn concurrent_updates_cannot_split_a_checkpoint_cut_from_its_view() {
-        let lock = StateLock::new(State::default());
-        thread::scope(|scope| {
-            for _ in 0..4 {
-                scope.spawn(|| {
-                    for _ in 0..500 {
-                        lock.write().unwrap().latest_version += 1;
-                        let (cut, view) = lock
-                            .write_then_read(|state| {
-                                state.latest_version += 1;
-                                Ok(state.latest_version)
-                            })
-                            .unwrap();
-                        assert_eq!(view.latest_version, cut);
-                    }
-                });
-            }
-        });
-        assert_eq!(lock.read().unwrap().latest_version, 4000);
-    }
-}

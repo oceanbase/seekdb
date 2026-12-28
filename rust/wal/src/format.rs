@@ -262,7 +262,7 @@ pub fn decode_entry_header(bytes: &[u8]) -> Result<EntryHeader> {
     })
 }
 
-pub fn group_entries(bytes: &[u8], group_lsn: u64) -> Result<Vec<EntryMeta>> {
+fn group_entries(bytes: &[u8], group_lsn: u64) -> Result<Vec<EntryMeta>> {
     let mut entries = Vec::new();
     let mut offset = 0;
     while offset < bytes.len() {
@@ -423,18 +423,26 @@ pub fn decode_group_header(bytes: &[u8]) -> Result<GroupHeader> {
 
 pub fn validate_group(size: SegmentSize, bytes: &[u8], group_lsn: u64) -> Result<GroupHeader> {
     let header = decode_group_header(bytes)?;
-    let expected_len = GROUP_HEADER_SIZE
-        .checked_add(header.data_len as usize)
-        .ok_or(Error::Corrupt)?;
-    if expected_len != bytes.len() || expected_len as u64 > size.remaining(group_lsn) {
+    if bytes.len() as u64 > size.remaining(group_lsn) {
         return Err(Error::Corrupt);
     }
-    let entries = group_entries(&bytes[GROUP_HEADER_SIZE..], group_lsn)?;
-    validate_entries(&entries, header.max_scn, header.padding)?;
-    if fold_entry_checksums(&entries) != header.data_checksum {
-        return Err(Error::Corrupt);
-    }
+    header.validate_body(&bytes[GROUP_HEADER_SIZE..], group_lsn)?;
     Ok(header)
+}
+
+impl GroupHeader {
+    /// Validate the complete body before returning even the first entry.
+    pub(crate) fn validate_body(&self, bytes: &[u8], group_lsn: u64) -> Result<Vec<EntryMeta>> {
+        if bytes.len() != self.data_len as usize {
+            return Err(Error::Corrupt);
+        }
+        let entries = group_entries(bytes, group_lsn)?;
+        validate_entries(&entries, self.max_scn, self.padding)?;
+        if fold_entry_checksums(&entries) != self.data_checksum {
+            return Err(Error::Corrupt);
+        }
+        Ok(entries)
+    }
 }
 
 pub fn encode_segment_header(id: u64, header: &SegmentHeader) -> Result<Vec<u8>> {

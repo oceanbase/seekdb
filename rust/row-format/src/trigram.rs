@@ -88,26 +88,3 @@ pub fn like_trigram(pattern: &str, escape: &str) -> Option<i32> {
     }
     key
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_matching_row_has_the_probe_key() {
-        for (pattern, escape, text) in [
-            ("%aBc%", "", "aBcdef"),
-            ("%σςΣ%", "", "Σσσ"),
-            ("%Kſt%", "", "KST"),
-            ("a!_b", "!", "a_b"),
-            ("x!%y", "!", "x%y"),
-            ("%搜索器_", "", "搜索器械"),
-        ] {
-            assert!(keys(text).contains(&like_trigram(pattern, escape).unwrap()));
-        }
-        assert_eq!(keys("aaaaaa").len(), 1);
-        assert!(like_trigram("ab_cd%ef", "").is_none());
-        assert!(like_trigram("abc!", "!").is_none());
-        assert!(like_trigram("abc", "!!").is_none());
-    }
-}

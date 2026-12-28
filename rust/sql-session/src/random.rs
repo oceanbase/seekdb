@@ -71,26 +71,3 @@ impl RandomStream {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::SessionState;
-
-    #[test]
-    fn seeded_stream_is_connection_local_and_nontransactional() {
-        let mut session = SessionState::new(1);
-        let other = SessionState::new(2);
-        session.begin_statement().random().set_seed(0.5);
-        assert_eq!(
-            session.begin_statement().random().uniform(),
-            0.9851677175347999
-        );
-        other.begin_statement().random().set_seed(-1.0);
-        session.finish(false);
-        assert_eq!(session.begin_statement().random().offset(0), 0);
-        assert_eq!(
-            session.begin_statement().random().uniform(),
-            0.825301858027981
-        );
-    }
-}

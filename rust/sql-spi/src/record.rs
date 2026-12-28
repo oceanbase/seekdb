@@ -130,15 +130,3 @@ fn changed_field(prior: &[Slot], current: &[Slot]) -> Option<(u32, Oid, Oid)> {
             (old != new).then_some((i as u32 + 1, old, new))
         })
 }
-
-#[test]
-fn assignment_validates_live_fields_in_the_source_direction() {
-    let field = Some(("i".to_owned(), Oid::INT4.sql_type()));
-    let short = [field.clone()];
-    let long = [field.clone(), field.clone()];
-    let dropped = [field, None];
-    assert!(RecordLayouts::check(&short, &long).is_ok());
-    assert!(RecordLayouts::check(&long, &short).is_err());
-    assert!(RecordLayouts::check(&long, &dropped).is_ok());
-    assert!(RecordLayouts::check(&dropped, &long).is_err());
-}

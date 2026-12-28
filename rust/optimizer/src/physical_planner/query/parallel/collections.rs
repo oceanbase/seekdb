@@ -14,8 +14,8 @@
 
 //! Split unordered collection aggregates at a heap scan. Keep SQL evaluation
 //! that needs a session, including anonymous row construction, on the leader.
-use super::{AggregateExpr as Agg, Node, PlanCatalog, PrimaryKeySelection};
-use physical_plan::{PrimaryScan, Projection, ProjectionItem, ScanAccess};
+use super::{AggregateExpr as Agg, Node, PlanCatalog};
+use physical_plan::{Projection, ProjectionItem, ScanAccess};
 use physical_expr::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
 use sql_types::{ColumnDesc, Oid, RowLayout};
 
@@ -52,13 +52,7 @@ fn simple<T, I>(node: &Node<T, I>) -> Option<&T> {
     else {
         return None;
     };
-    let Node::Scan {
-        table,
-        access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    } = &**input
-    else {
-        return None;
-    };
+    let table = super::super::shape::full_scan(input)?;
     items
         .iter()
         .all(|i| match i {

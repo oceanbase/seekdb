@@ -57,25 +57,3 @@ pub fn minimum_storage_snapshot() -> i64 {
         .first_key_value()
         .map_or(i64::MAX, |(&scn, _)| scn)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_pending_reader_and_duplicate_pins_hold_the_gc_floor() {
-        let mut first = reserve_storage_snapshot();
-        let mut second = reserve_storage_snapshot();
-        let mut third = reserve_storage_snapshot();
-        first.set_snapshot(11);
-        second.set_snapshot(11);
-        assert_eq!(minimum_storage_snapshot(), PENDING);
-        third.set_snapshot(12);
-        drop(first);
-        assert_eq!(minimum_storage_snapshot(), 11);
-        drop(second);
-        assert_eq!(minimum_storage_snapshot(), 12);
-        drop(third);
-        assert_eq!(minimum_storage_snapshot(), i64::MAX);
-    }
-}

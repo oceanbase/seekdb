@@ -28,12 +28,10 @@ use std::{
     time::{Duration, Instant},
 };
 use engine::{
-    DirectoryDurability, SegmentSize, StorageDirectory, DatabaseStore, StorageOptions,
-    METADATA_TABLET,
+    test_support, DatabaseStore, Isolation, Mutation, ScanRange, Snapshot, StorageDirectory, TabletId,
+    Transaction, METADATA_TABLET,
 };
-use engine::TableLayout;
 use tempfile::tempdir;
-use engine::{test_support, Isolation, Mutation, ScanRange, Snapshot, TabletId, Transaction};
 
 fn open(root: &Path, create: bool) -> DatabaseStore {
     try_open(root, create).unwrap()
@@ -47,24 +45,7 @@ fn try_open(root: &Path, create: bool) -> Result<DatabaseStore, engine::Error> {
         KVStore::open_existing(root.join("kv"))
     }
     .map_err(kv_api::Error::from)?;
-    open_with_metadata(dir, kv_api::Store::new(metadata))
-}
-
-fn open_with_metadata(
-    dir: StorageDirectory,
-    metadata: kv_api::Store,
-) -> Result<DatabaseStore, engine::Error> {
-    let options = StorageOptions {
-        wal_segment_size: SegmentSize::Standard,
-        table_layout: TableLayout::default().with_root(METADATA_TABLET, None),
-        directory_durability: DirectoryDurability::Required,
-    };
-    DatabaseStore::open_directory(
-        dir,
-        options,
-        metadata,
-        &mut Default::default(),
-    )
+    DatabaseStore::open_rows(dir, kv_api::Store::new(metadata))
 }
 
 fn begin(db: &DatabaseStore) -> Transaction {
@@ -79,8 +60,17 @@ fn create(db: &DatabaseStore) -> TabletId {
     id
 }
 
-fn write(db: &DatabaseStore, tx: &Transaction, id: TabletId, rows: &[Mutation<'_>]) {
-    test_support::write_batch(db, tx, id.into(), rows);
+fn write_rows<'a>(
+    db: &DatabaseStore,
+    tx: &Transaction,
+    id: TabletId,
+    rows: impl IntoIterator<Item = Mutation<'a>>,
+) {
+    let statement = db.begin_statement(tx).unwrap();
+    for row in rows {
+        db.write_in_statement(tx, &statement, id.into(), row).unwrap();
+    }
+    db.end_statement(tx, &statement, false).unwrap();
 }
 
 fn put(db: &DatabaseStore, id: TabletId, value: &[u8]) -> u64 {
@@ -140,7 +130,7 @@ fn a_logical_snapshot_can_use_published_history_after_resident_eviction() {
     flush(&db, id);
     assert_eq!(test_support::resident_bytes(&db), initial);
     let tx = begin(&db);
-    write(&db, &tx, id, &[Mutation::delete_row(b"k", Some(b"k"), b"new")]);
+    write_rows(&db, &tx, id, [Mutation::delete_row(b"k", Some(b"k"), b"new")]);
     db.commit(&tx).unwrap();
     flush(&db, id);
     test_support::advance_history_floor(&db, db.snapshot(None).unwrap().version());
@@ -212,7 +202,7 @@ fn write_admission_reclaims_published_history_only_after_reader_release() {
     assert_eq!(test_support::resident_bytes(&db), retained);
     let writer = begin(&db);
     assert_eq!(test_support::resident_bytes(&db), initial);
-    write(&db, &writer, id, &[Mutation::put(b"k", b"new")]);
+    write_rows(&db, &writer, id, [Mutation::put(b"k", b"new")]);
     db.commit(&writer).unwrap();
     assert_eq!(read(&db, id, &old).unwrap(), b"old");
     assert_eq!(latest(&db, id).unwrap(), b"new");
@@ -570,7 +560,7 @@ fn background_merge_reclaims_dense_history_but_leaves_sparse_updates_alone() {
             let data = &values[batch * keys.len()..];
             let mut changes: Vec<_> = keys[..rows].iter().zip(data).map(|(k, v)| Mutation::put(k, v)).collect();
             changes.push(Mutation::put(b"k", &data[0]));
-            write(&db, &tx, id, &changes);
+            write_rows(&db, &tx, id, changes);
             db.commit(&tx).unwrap();
         };
         update(keys.len(), 0);
@@ -613,7 +603,7 @@ fn sparse_merge_skips_untouched_blocks_and_preserves_versions_after_reopen() {
     let values = random_values(keys.len());
     let tx = begin(&db);
     let rows: Vec<_> = keys.iter().zip(&values).map(|(k, v)| Mutation::put(k, v)).collect();
-    write(&db, &tx, id, &rows);
+    write_rows(&db, &tx, id, rows);
     db.commit(&tx).unwrap();
     drop(tx);
     flush(&db, id);
@@ -629,7 +619,7 @@ fn sparse_merge_skips_untouched_blocks_and_preserves_versions_after_reopen() {
         ],
     ] {
         let tx = begin(&db);
-        write(&db, &tx, id, &changes);
+        write_rows(&db, &tx, id, changes);
         db.commit(&tx).unwrap();
         flush(&db, id);
     }
@@ -687,7 +677,7 @@ fn bounded_reads_preserve_snapshot_versions_and_range_edges_after_reopen() {
     let keys: Vec<_> = (0u32..1024).map(u32::to_be_bytes).collect();
     let tx = begin(&db);
     let batch: Vec<_> = keys.iter().zip(&values).map(|(k, v)| Mutation::put(k, v)).collect();
-    write(&db, &tx, id, &batch);
+    write_rows(&db, &tx, id, batch);
     db.commit(&tx).unwrap();
     drop(tx);
     let tag = NonZeroU64::new(77).unwrap();
@@ -1037,12 +1027,9 @@ fn a_late_merge_preserves_newer_writes_deletions_and_old_readers() {
         let key = format!("item-{n:04}").into_bytes();
         original.insert(key.clone(), key.repeat(32));
     }
-    let batch: Vec<_> = original
-        .iter()
-        .map(|(key, value)| Mutation::put(key, value))
-        .collect();
+    let batch = original.iter().map(|(key, value)| Mutation::put(key, value));
     let tx = begin(&db);
-    write(&db, &tx, id, &batch);
+    write_rows(&db, &tx, id, batch);
     db.commit(&tx).unwrap();
     db.checkpoint().unwrap();
     let old = db.snapshot(None).unwrap();
@@ -1050,11 +1037,11 @@ fn a_late_merge_preserves_newer_writes_deletions_and_old_readers() {
     flush(&db, id);
     let merge = test_support::plan_merge(&db, id, true).unwrap();
     let tx = begin(&db);
-    write(
+    write_rows(
         &db,
         &tx,
         id,
-        &[
+        [
             Mutation::delete_row(b"a", Some(b"a"), b"remove"),
             Mutation::put(b"k", b"later"),
         ],
@@ -1123,12 +1110,7 @@ fn partial_column_updates_keep_absent_null_and_empty_values_distinct() {
     db.checkpoint().unwrap();
     let old = db.snapshot(None).unwrap();
     let tx = begin(&db);
-    write(
-        &db,
-        &tx,
-        id,
-        &[Mutation::patch_columns(b"k", &delta, &initial)],
-    );
+    db.write(&tx, id, Mutation::patch_columns(b"k", &delta, &initial)).unwrap();
     db.commit(&tx).unwrap();
     let verify = |db: &DatabaseStore| {
         assert_eq!(latest(db, id).unwrap(), expected);
@@ -1174,11 +1156,11 @@ fn unflushed_column_delta_uses_resolved_predecessor_at_the_same_commit() {
     let delta = encode(&[(2, b"last")]);
     let expected = encode(&[(1, b"keep"), (2, b"last")]);
     let tx = begin(&db);
-    write(&db, &tx, id, &[Mutation::put(b"k", &first)]);
+    db.write(&tx, id, Mutation::put(b"k", &first)).unwrap();
     flush(&db, id);
     db.checkpoint().unwrap();
     let prior = test_support::flush_coverage(&db, id);
-    write(&db, &tx, id, &[Mutation::patch_columns(b"k", &delta, &first)]);
+    db.write(&tx, id, Mutation::patch_columns(b"k", &delta, &first)).unwrap();
     db.commit(&tx).unwrap();
     test_support::plan_merge(&db, id, false).unwrap()();
     assert_eq!(test_support::flush_coverage(&db, id), prior);
@@ -1200,8 +1182,8 @@ fn merge_plan_keeps_later_decisions_pending_across_reopen() {
         test_support::set_memory_budget(&db, 0);
         let early = begin(&db);
         let late = begin(&db);
-        write(&db, &early, id, &[Mutation::put(b"a", b"early")]);
-        write(&db, &late, id, &[Mutation::put(b"k", b"late")]);
+        db.write(&early, id, Mutation::put(b"a", b"early")).unwrap();
+        db.write(&late, id, Mutation::put(b"k", b"late")).unwrap();
         flush(&db, id);
         db.checkpoint().unwrap();
         let through = test_support::flush_coverage(&db, id);
@@ -1266,7 +1248,7 @@ fn a_failed_manifest_publication_keeps_the_original_pending_run() {
     let id = create(&db);
     test_support::set_memory_budget(&db, 0);
     let tx = begin(&db);
-    write(&db, &tx, id, &[Mutation::put(b"k", &[42; 96 * 1024])]);
+    db.write(&tx, id, Mutation::put(b"k", &[42; 96 * 1024])).unwrap();
     flush(&db, id);
     db.checkpoint().unwrap();
     db.commit(&tx).unwrap();
@@ -1287,23 +1269,28 @@ fn a_failed_manifest_publication_keeps_the_original_pending_run() {
 fn history_resolves_across_runs_without_flushing_new_writes() {
     for sweep in [false, true] {
         let dir = tempdir().unwrap();
-        let db = open(dir.path(), true);
+        let mut db = open(dir.path(), true);
         let id = create(&db);
         test_support::set_memory_budget(&db, 0);
         let old = db.snapshot(None).unwrap();
         let tx = begin(&db);
         for value in [b"first".as_slice(), b"winner"] {
-            write(&db, &tx, id, &[Mutation::put(b"k", value)]);
+            db.write(&tx, id, Mutation::put(b"k", value)).unwrap();
             flush(&db, id);
         }
         db.checkpoint().unwrap();
         let through = test_support::flush_coverage(&db, id).unwrap();
         let commit = db.commit(&tx).unwrap();
         assert!(commit > through);
-        let committed = db.snapshot(None).unwrap();
+        // Retain both views in the WAL so recovery can reopen them after each rewrite.
+        let before = NonZeroU64::MIN;
+        let after = NonZeroU64::new(2).unwrap();
         let later = begin(&db);
-        write(&db, &later, id, &[Mutation::put(b"z", b"resident")]);
+        test_support::hold_snapshot(&db, &later, before, old.version());
+        test_support::hold_snapshot(&db, &later, after, commit);
+        db.write(&later, id, Mutation::put(b"z", b"resident")).unwrap();
         db.commit(&later).unwrap();
+        drop(old);
 
         let check = |db: &DatabaseStore, snapshot: &Snapshot, has_later: bool| {
             assert_eq!(read(db, id, snapshot).unwrap(), b"winner");
@@ -1323,21 +1310,27 @@ fn history_resolves_across_runs_without_flushing_new_writes() {
                 assert!(rows.next().is_none());
             }
         };
+        let check_views = |db: &DatabaseStore| {
+            let old = test_support::held_snapshot(db, before).unwrap();
+            let committed = test_support::held_snapshot(db, after).unwrap();
+            assert_eq!(test_support::flush_coverage(db, id), Some(through));
+            assert_eq!(read(db, id, &old), None);
+            check(db, &committed, false);
+            check(db, &db.snapshot(None).unwrap(), true);
+        };
         // Two individual rewrites exercise mixed Pending/Resolved reads.
         for _ in 0..if sweep { 1 } else { 2 } {
             test_support::plan_merge(&db, id, sweep).expect("unfinished decision")();
-            assert_eq!(test_support::flush_coverage(&db, id), Some(through));
-            assert_eq!(read(&db, id, &old), None);
-            check(&db, &committed, false);
-            let copy = tempdir().unwrap();
-            let metadata = kv_api::Store::new(KVStore::open(copy.path().join("kv")).unwrap());
-            let image = test_support::image_read(&db, id, copy.path(), metadata, &committed);
-            let values = image.get_many(&[b"k"]).unwrap();
-            assert_eq!(values[0].as_ref().unwrap().value.as_ref(), b"winner");
-            check(&db, &db.snapshot(None).unwrap(), true);
+            check_views(&db);
+            drop(db);
+            db = open(dir.path(), false);
+            check_views(&db);
         }
         assert!(test_support::plan_merge(&db, id, false).is_none());
-        drop((old, committed));
+        let release = begin(&db);
+        test_support::release_snapshot(&db, &release, before);
+        test_support::release_snapshot(&db, &release, after);
+        db.commit(&release).unwrap();
         test_support::compact_history(&db, id);
         drop(db);
         let db = open(dir.path(), false);
@@ -1360,17 +1353,17 @@ fn savepoint_and_final_decision_survive_independent_flushes_and_merges() {
         db.checkpoint().unwrap();
         let old = db.snapshot(None).unwrap();
         let tx = begin(&db);
-        write(&db, &tx, id, &[Mutation::put(b"k", b"first")]);
+        db.write(&tx, id, Mutation::put(b"k", b"first")).unwrap();
         flush(&db, id);
         db.savepoint_named(&tx, b"before_discard").unwrap();
-        write(&db, &tx, id, &[Mutation::put(b"k", b"discard")]);
+        db.write(&tx, id, Mutation::put(b"k", b"discard")).unwrap();
         flush(&db, id);
         db.rollback_to_named(&tx, b"before_discard").unwrap();
-        write(&db, &tx, id, &[Mutation::put(b"k", b"winner")]);
+        db.write(&tx, id, Mutation::put(b"k", b"winner")).unwrap();
         flush(&db, id);
         // The highest sequence is undone. It must never win a partial rewrite.
         db.savepoint_named(&tx, b"keep_winner").unwrap();
-        write(&db, &tx, id, &[Mutation::put(b"k", b"discard_last")]);
+        db.write(&tx, id, Mutation::put(b"k", b"discard_last")).unwrap();
         flush(&db, id);
         db.rollback_to_named(&tx, b"keep_winner").unwrap();
         db.checkpoint().unwrap();
@@ -1463,7 +1456,7 @@ fn cross_tablet_commit_is_atomic_across_crashes_and_repeated_recovery() {
         test_support::set_memory_budget(&db, 0);
         let tx = begin(&db);
         for id in [left, right] {
-            write(&db, &tx, id, &[Mutation::put(b"k", &[42; 4096])]);
+            db.write(&tx, id, Mutation::put(b"k", &[42; 4096])).unwrap();
         }
         flush(&db, left);
         let phase = std::env::var(PHASE).unwrap();
@@ -1808,20 +1801,21 @@ fn published_pending_versions_keep_conflicts_and_savepoints_without_frozen_index
     let id = create(&db);
     test_support::set_memory_budget(&db, 0);
     let owner = begin(&db);
-    write(&db, &owner, id, &[Mutation::put(b"k", b"keep")]);
+    db.write(&owner, id, Mutation::put(b"k", b"keep")).unwrap();
     flush(&db, id);
     db.savepoint_named(&owner, b"keep").unwrap();
     for n in 1..=5 {
-        write(&db, &owner, id, &[Mutation::put(b"k", &[n; 4096])]);
+        db.write(&owner, id, Mutation::put(b"k", &[n; 4096])).unwrap();
         flush(&db, id);
         assert_eq!(test_support::frozen_count(&db, id), 0);
         assert_eq!(latest(&db, id), None);
     }
     let rival = begin(&db);
     let statement = db.begin_statement(&rival).unwrap();
-    let failure = test_support::write_statement_batch(&db, &rival, &statement, id.into(),
-        &[Mutation::put(b"k", b"conflict")]).unwrap_err();
-    assert!(matches!(failure, engine::TransactionError::Outcome(TxFailure::Conflict)));
+    assert!(matches!(
+        db.write_in_statement(&rival, &statement, id.into(), Mutation::put(b"k", b"conflict")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::Conflict)))
+    ));
     db.end_statement(&rival, &statement, true).unwrap();
     db.abort(&rival).unwrap();
     db.rollback_to_named(&owner, b"keep").unwrap();
@@ -1839,15 +1833,15 @@ fn buffered_writer_spans_physical_cuts_without_advancing_redo_coverage() {
     let db = open(dir.path(), true);
     let id = create(&db);
     let tx = begin(&db);
-    write(&db, &tx, id, &[Mutation::put(b"k", b"buffered")]);
+    db.write(&tx, id, Mutation::put(b"k", b"buffered")).unwrap();
     let other = begin(&db);
-    write(&db, &other, id, &[Mutation::put(b"other", b"durable")]);
+    db.write(&other, id, Mutation::put(b"other", b"durable")).unwrap();
     db.commit(&other).unwrap();
     flush(&db, id);
     assert_eq!(latest(&db, id), None);
     assert_eq!(read(&db, id, &db.snapshot(Some(&tx)).unwrap()).unwrap(), b"buffered");
     db.checkpoint().unwrap();
-    write(&db, &tx, id, &[Mutation::put(b"tail", b"end")]);
+    db.write(&tx, id, Mutation::put(b"tail", b"end")).unwrap();
     db.commit(&tx).unwrap();
     drop(db);
     let db = open(dir.path(), false);
@@ -1893,7 +1887,7 @@ fn a_decision_without_more_tablet_redo_releases_published_identities() {
     test_support::set_memory_budget(&db, 0);
     let baseline = test_support::resident_bytes(&db);
     let tx = begin(&db);
-    write(&db, &tx, id, &[Mutation::put(b"k", b"pending")]);
+    db.write(&tx, id, Mutation::put(b"k", b"pending")).unwrap();
     db.checkpoint().unwrap();
     let covered = test_support::flush_coverage(&db, id).unwrap();
     let old = db.snapshot(None).unwrap();
@@ -2081,9 +2075,9 @@ fn retiring_a_large_tablet_releases_all_resident_versions_after_the_last_reader(
     flush(&db, METADATA_TABLET);
     let before = test_support::resident_bytes(&db);
     let keys: Vec<_> = (0u64..8192).map(u64::to_be_bytes).collect();
-    let rows: Vec<_> = keys.iter().map(|key| Mutation::put(key, b"data")).collect();
+    let rows = keys.iter().map(|key| Mutation::put(key, b"data"));
     let tx = begin(&db);
-    write(&db, &tx, id, &rows);
+    write_rows(&db, &tx, id, rows);
     db.commit(&tx).unwrap();
     let snapshot = db.snapshot(None).unwrap();
     let tx = begin(&db);
@@ -2158,10 +2152,26 @@ fn idle_retirement_batches_share_a_completion_checkpoint() {
     assert!(db.live_tablets().unwrap().is_empty());
 }
 
+#[derive(Default)]
+struct MetadataCalls {
+    begins: AtomicUsize,
+    snapshots: AtomicUsize,
+}
+
 struct CountingMetadata {
-    begins: Arc<AtomicUsize>,
     store: kv_api::Store,
-    snapshots: Arc<AtomicUsize>,
+    calls: Arc<MetadataCalls>,
+}
+
+fn open_counted(root: &Path) -> (DatabaseStore, Arc<MetadataCalls>) {
+    let directory = StorageDirectory::open(root, true).unwrap();
+    let calls = Arc::new(MetadataCalls::default());
+    let metadata = CountingMetadata {
+        store: kv_api::Store::new(KVStore::open(root.join("kv")).unwrap()),
+        calls: calls.clone(),
+    };
+    let db = DatabaseStore::open_rows(directory, kv_api::Store::new(metadata)).unwrap();
+    (db, calls)
 }
 
 impl kv_api::Backend for CountingMetadata {
@@ -2170,12 +2180,12 @@ impl kv_api::Backend for CountingMetadata {
     }
 
     fn snapshot(&self) -> kv_api::Result<kv_api::Snapshot> {
-        self.snapshots.fetch_add(1, Ordering::Relaxed);
+        self.calls.snapshots.fetch_add(1, Ordering::Relaxed);
         self.store.snapshot()
     }
 
     fn begin(&self) -> kv_api::Result<kv_api::Transaction<'_>> {
-        self.begins.fetch_add(1, Ordering::Relaxed);
+        self.calls.begins.fetch_add(1, Ordering::Relaxed);
         self.store.begin()
     }
 }
@@ -2183,20 +2193,10 @@ impl kv_api::Backend for CountingMetadata {
 #[test]
 fn private_tablet_reads_and_inserts_do_not_reopen_metadata() {
     let dir = tempdir().unwrap();
-    let snapshots = Arc::new(AtomicUsize::new(0));
-    let begins = Arc::new(AtomicUsize::new(0));
-    let metadata = CountingMetadata {
-        begins: begins.clone(),
-        store: kv_api::Store::new(KVStore::open(dir.path().join("kv")).unwrap()),
-        snapshots: snapshots.clone(),
-    };
-    let db = open_with_metadata(
-        StorageDirectory::open(dir.path(), true).unwrap(),
-        kv_api::Store::new(metadata),
-    ).unwrap();
+    let (db, calls) = open_counted(dir.path());
     let tx = begin(&db);
     let id = db.stage_create_tablet(&tx).unwrap().id();
-    let before = snapshots.load(Ordering::Relaxed);
+    let before = calls.snapshots.load(Ordering::Relaxed);
     db.write(&tx, id, Mutation::insert(b"k", b"private")).unwrap();
     for i in 0u64..32 {
         db.write(&tx, id, Mutation::insert(&i.to_be_bytes(), b"data")).unwrap();
@@ -2208,28 +2208,28 @@ fn private_tablet_reads_and_inserts_do_not_reopen_metadata() {
             TxFailure::DuplicateKey { .. }
         )))
     ));
-    assert_eq!(snapshots.load(Ordering::Relaxed) - before, 0);
+    assert_eq!(calls.snapshots.load(Ordering::Relaxed), before);
     assert!(matches!(
         db.read(id, &db.snapshot(None).unwrap(), None),
         Err(engine::TabletError::UnregisteredTablet(_))
     ));
-    let kv_before = begins.load(Ordering::Relaxed);
+    let kv_before = calls.begins.load(Ordering::Relaxed);
     db.commit(&tx).unwrap();
-    assert_eq!(begins.load(Ordering::Relaxed), kv_before);
+    assert_eq!(calls.begins.load(Ordering::Relaxed), kv_before);
     let reservation = begin(&db);
     let ids = db.reserve_row_ids(&reservation, id, NonZeroU64::MIN, None).unwrap();
     assert_eq!(ids, 1..2);
-    assert_eq!(begins.load(Ordering::Relaxed), kv_before);
+    assert_eq!(calls.begins.load(Ordering::Relaxed), kv_before);
     db.abort(&reservation).unwrap();
     assert_eq!(latest(&db, id).unwrap(), b"private");
 
     // A warmed, published tablet also reuses its view across ordinary inserts.
     let tx = begin(&db);
-    let before = snapshots.load(Ordering::Relaxed);
+    let before = calls.snapshots.load(Ordering::Relaxed);
     for i in 32u64..64 {
         db.write(&tx, id, Mutation::insert(&i.to_be_bytes(), b"data")).unwrap();
     }
-    assert_eq!(snapshots.load(Ordering::Relaxed) - before, 0);
+    assert_eq!(calls.snapshots.load(Ordering::Relaxed), before);
     db.commit(&tx).unwrap();
 }
 
@@ -2299,9 +2299,9 @@ fn concurrent_inserts_survive_rotation_and_a_late_decision_without_new_redo() {
     let id = create(&db);
     test_support::set_memory_budget(&db, 0);
     let tx = begin(&db);
-    write(&db, &tx, id, &[Mutation::put(b"k", b"winner")]);
+    db.write(&tx, id, Mutation::put(b"k", b"winner")).unwrap();
     db.savepoint_named(&tx, b"keep").unwrap();
-    write(&db, &tx, id, &[Mutation::put(b"k", b"discard")]);
+    db.write(&tx, id, Mutation::put(b"k", b"discard")).unwrap();
     flush(&db, id);
     let initial = test_support::flush_coverage(&db, id).unwrap();
     let old = db.snapshot(None).unwrap();
@@ -2315,7 +2315,7 @@ fn concurrent_inserts_survive_rotation_and_a_late_decision_without_new_redo() {
             scope.spawn(move || {
                 for key in chunk {
                     let writer = begin(db);
-                    write(db, &writer, id, &[Mutation::put(key, key)]);
+                    db.write(&writer, id, Mutation::put(key, key)).unwrap();
                     db.commit(&writer).unwrap();
                 }
             });
@@ -2369,7 +2369,7 @@ fn publication_behind_a_visible_commit_preserves_the_row_across_recovery() {
         let old = db.snapshot(None).unwrap();
         put(&db, other, b"independent");
         let tx = begin(&db);
-        write(&db, &tx, id, &[Mutation::put(b"k", b"winner")]);
+        db.write(&tx, id, Mutation::put(b"k", b"winner")).unwrap();
 
         let resume = test_support::delay_wal_application(&db);
         let cut = test_support::wal_position(&db).0;
@@ -2504,6 +2504,15 @@ fn losing_a_published_root_must_not_turn_a_tablet_into_an_empty_one() {
     assert!(try_open(dir.path(), false).is_err());
 }
 
+// Both instances bootstrap locally. Transfer the complete WAL before
+// recycling without copying the source KV or its SSTables.
+fn recover_from_wal_only(source: &Path, dest: &Path) -> DatabaseStore {
+    drop(open(dest, true));
+    fs::rename(dest.join("wal"), dest.join("pristine")).unwrap();
+    fs::rename(source.join("wal"), dest.join("wal")).unwrap();
+    open(dest, false)
+}
+
 #[test]
 fn row_wal_from_origin_recovers_metadata_with_an_independent_local_store() {
     let source = tempdir().unwrap();
@@ -2522,12 +2531,7 @@ fn row_wal_from_origin_recovers_metadata_with_an_independent_local_store() {
     let live = db.live_tablets().unwrap();
     drop(db);
 
-    // Both stores bootstrap locally. Transfer only the complete Row WAL,
-    // before recycling. Neither the source KV nor its SSTables move.
-    drop(open(dest.path(), true));
-    fs::rename(dest.path().join("wal"), dest.path().join("pristine")).unwrap();
-    fs::rename(source.path().join("wal"), dest.path().join("wal")).unwrap();
-    let db = open(dest.path(), false);
+    let db = recover_from_wal_only(source.path(), dest.path());
     assert_eq!(db.live_tablets().unwrap(), live);
     assert_eq!(latest(&db, id).unwrap(), b"replicated");
     assert!(test_support::flush_coverage(&db, id).is_none());
@@ -2599,10 +2603,7 @@ fn hidden_row_lease_replays_to_an_independent_store_before_promotion() {
     db.end_statement(&tx, &stmt, false).unwrap();
     db.abort(&tx).unwrap();
     drop(db);
-    drop(open(dest.path(), true));
-    fs::rename(dest.path().join("wal"), dest.path().join("pristine")).unwrap();
-    fs::rename(source.path().join("wal"), dest.path().join("wal")).unwrap();
-    let db = open(dest.path(), false);
+    let db = recover_from_wal_only(source.path(), dest.path());
     let tx = begin(&db);
     let stmt = db.begin_statement(&tx).unwrap();
     let first = db.statement_writes(&tx, &stmt).reserve_row_id(METADATA_TABLET).unwrap();
@@ -2644,53 +2645,6 @@ fn imported_row_ids_fence_cached_ranges_and_recover_to_the_signed_limit() {
     assert!(writer.reserve_row_id(METADATA_TABLET).is_err());
     db.end_statement(&tx, &stmt, false).unwrap();
     db.abort(&tx).unwrap();
-}
-
-/// Run with cargo test --release -p engine --test lifecycle benchmark_hidden_ids -- --ignored --nocapture.
-#[test]
-#[ignore = "microbenchmark including synchronous WAL on a local filesystem"]
-fn benchmark_hidden_ids() {
-    use std::hint::black_box;
-    use storage_row::StatementWrite;
-    const CALLS: u64 = 512;
-    for width in [1, 256] {
-        let count = NonZeroU64::new(width).unwrap();
-        let mut baseline = None;
-        for exact in [true, false] {
-            let dir = tempdir().unwrap();
-            let db = open(dir.path(), true);
-            let id = create(&db);
-            let tx = begin(&db);
-            let stmt = db.begin_statement(&tx).unwrap();
-            let writer = db.statement_writes(&tx, &stmt);
-            let start = db.current_wal_lsn().unwrap();
-            let now = Instant::now();
-            let mut consumed = 0;
-            for _ in 0..CALLS {
-                let batch = if exact {
-                    db.reserve_row_ids(&tx, id, count, None).unwrap()
-                } else {
-                    writer.reserve_row_ids(METADATA_TABLET, count).unwrap()
-                };
-                let batch = black_box(batch);
-                consumed += batch.end - batch.start;
-            }
-            let elapsed = now.elapsed();
-            let wal = db.current_wal_lsn().unwrap() - start;
-            assert_eq!(consumed, CALLS * width);
-            let mode = if exact { "tablet" } else { "leased" };
-            eprintln!("{mode} {CALLS}x{width} {:.1} ns/call {:.1} ns/id {wal} WAL bytes",
-                elapsed.as_nanos() as f64 / CALLS as f64,
-                elapsed.as_nanos() as f64 / consumed as f64);
-            if exact {
-                baseline = Some(wal);
-            } else {
-                assert!(wal > 0 && wal < baseline.unwrap());
-            }
-            db.end_statement(&tx, &stmt, false).unwrap();
-            db.abort(&tx).unwrap();
-        }
-    }
 }
 
 #[test]
@@ -2774,22 +2728,16 @@ fn hidden_leases_survive_process_exit_with_an_open_statement() {
 fn cached_hidden_ids_need_no_kv_reads_or_writes_even_across_block_boundaries() {
     use storage_row::StatementWrite;
     let dir = tempdir().unwrap();
-    let snapshots = Arc::new(AtomicUsize::new(0));
-    let begins = Arc::new(AtomicUsize::new(0));
-    let metadata = CountingMetadata {
-        begins: begins.clone(),
-        store: kv_api::Store::new(KVStore::open(dir.path().join("kv")).unwrap()),
-        snapshots: snapshots.clone(),
-    };
-    let db = open_with_metadata(
-        StorageDirectory::open(dir.path(), true).unwrap(),
-        kv_api::Store::new(metadata),
-    ).unwrap();
+    let (db, calls) = open_counted(dir.path());
     let tx = begin(&db);
     let stmt = db.begin_statement(&tx).unwrap();
     let writer = db.statement_writes(&tx, &stmt);
     let first = writer.reserve_row_id(METADATA_TABLET).unwrap();
-    let io = || (db.current_wal_lsn().unwrap(), begins.load(Ordering::Relaxed), snapshots.load(Ordering::Relaxed));
+    let io = || (
+        db.current_wal_lsn().unwrap(),
+        calls.begins.load(Ordering::Relaxed),
+        calls.snapshots.load(Ordering::Relaxed),
+    );
     let after_lease = io();
     for offset in 1..4096 {
         assert_eq!(writer.reserve_row_id(METADATA_TABLET).unwrap(), first + offset);
@@ -2860,17 +2808,7 @@ fn database_counters_are_isolated_and_cached_reservations_are_memory_only() {
     use storage_row::StatementWrite;
     let root = tempdir().unwrap();
     let other = tempdir().unwrap();
-    let snapshots = Arc::new(AtomicUsize::new(0));
-    let begins = Arc::new(AtomicUsize::new(0));
-    let metadata = CountingMetadata {
-        begins: begins.clone(),
-        store: kv_api::Store::new(KVStore::open(root.path().join("kv")).unwrap()),
-        snapshots: snapshots.clone(),
-    };
-    let main = open_with_metadata(
-        StorageDirectory::open(root.path(), true).unwrap(),
-        kv_api::Store::new(metadata),
-    ).unwrap();
+    let (main, calls) = open_counted(root.path());
     let independent = open(other.path(), true);
     let key = SequenceKey { database: 5, oid: 16385, generation: 16385 };
     for engine in [&main, &independent] {
@@ -2904,8 +2842,8 @@ fn database_counters_are_isolated_and_cached_reservations_are_memory_only() {
     let io = || (
         db.snapshot(None).unwrap().version(),
         db.current_wal_lsn().unwrap(),
-        begins.load(Ordering::Relaxed),
-        snapshots.load(Ordering::Relaxed),
+        calls.begins.load(Ordering::Relaxed),
+        calls.snapshots.load(Ordering::Relaxed),
     );
     let before = io();
     assert!(before.0 > initial);
@@ -2988,7 +2926,7 @@ fn point_lookups_skip_absent_binary_keys_after_recovery() {
     let keys: Vec<_> = (0u32..16_384).map(|i| (i * 2).to_be_bytes()).collect();
     let tx = begin(&db);
     let batch: Vec<_> = keys.iter().zip(&values).map(|(k, v)| Mutation::put(k, v)).collect();
-    write(&db, &tx, id, &batch);
+    write_rows(&db, &tx, id, batch);
     db.commit(&tx).unwrap();
     drop(tx);
     flush(&db, id);
@@ -3072,7 +3010,7 @@ fn concurrent_points_find_wide_keys_after_recovery() {
     let keys: Vec<_> = (1..=128u8).map(|i| vec![i; 4096]).collect();
     let batch: Vec<_> = keys.iter().map(|key| Mutation::put(key, &key[..1])).collect();
     let tx = begin(&db);
-    write(&db, &tx, id, &batch);
+    write_rows(&db, &tx, id, batch);
     db.commit(&tx).unwrap();
     drop(tx);
     flush(&db, id);
@@ -3237,32 +3175,31 @@ fn owner_changes_follow_flush_and_savepoint_rollback() {
 }
 
 #[test]
-fn overwrite_batches_preserve_conflicts_and_release_reservations() {
+fn overwrite_statements_preserve_conflicts_and_release_reservations() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
     let id = create(&db);
     let initial = test_support::resident_bytes(&db);
     let seed = begin(&db);
-    write(&db, &seed, id, &[Mutation::put(b"a", b"old"), Mutation::put(b"k", b"base")]);
+    write_rows(&db, &seed, id, [Mutation::put(b"a", b"old"), Mutation::put(b"k", b"base")]);
     db.commit(&seed).unwrap();
 
     let owner = begin(&db);
-    write(&db, &owner, id, &[Mutation::put(b"k", b"mine"), Mutation::put(b"a", b"first")]);
+    write_rows(&db, &owner, id, [Mutation::put(b"k", b"mine"), Mutation::put(b"a", b"first")]);
     let rival = begin(&db);
     let statement = db.begin_statement(&rival).unwrap();
     let before = test_support::resident_bytes(&db);
-    let err = test_support::write_statement_batch(
-        &db, &rival, &statement, id.into(),
-        &[Mutation::put(b"a", b"conflict"), Mutation::put(b"k", b"other")],
-    ).unwrap_err();
-    assert!(matches!(err, engine::TransactionError::Outcome(TxFailure::Conflict)));
+    assert!(matches!(
+        db.write_in_statement(&rival, &statement, id.into(), Mutation::put(b"a", b"conflict")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::Conflict)))
+    ));
     db.end_statement(&rival, &statement, true).unwrap();
     db.abort(&rival).unwrap();
     assert_eq!(test_support::resident_bytes(&db), before);
     assert_eq!(latest(&db, id).unwrap(), b"base");
 
     // A partial hit must reserve the missing key and charge each version once.
-    write(&db, &owner, id, &[Mutation::put(b"a", b"last"), Mutation::put(b"b", b"new")]);
+    write_rows(&db, &owner, id, [Mutation::put(b"a", b"last"), Mutation::put(b"b", b"new")]);
     db.commit(&owner).unwrap();
     flush(&db, id);
     assert_eq!(test_support::resident_bytes(&db), initial);
@@ -3274,14 +3211,14 @@ fn overwrite_batches_preserve_conflicts_and_release_reservations() {
 }
 
 #[test]
-fn mixed_batch_repeated_keys_publish_in_input_order_and_release_all_versions() {
+fn mixed_statement_repeated_keys_publish_in_input_order_and_release_all_versions() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
     let id = create(&db);
     let initial = test_support::resident_bytes(&db);
     let tx = begin(&db);
-    write(&db, &tx, id, &[Mutation::put(b"b", b"seed")]);
-    write(&db, &tx, id, &[
+    write_rows(&db, &tx, id, [Mutation::put(b"b", b"seed")]);
+    write_rows(&db, &tx, id, [
         Mutation::put(b"c", b"first"),
         Mutation::put(b"b", b"middle"),
         Mutation::put(b"a", b"new"),
@@ -3300,4 +3237,44 @@ fn mixed_batch_repeated_keys_publish_in_input_order_and_release_all_versions() {
         let values: Vec<_> = rows.iter().map(|row| row.as_ref().unwrap().value.as_ref()).collect();
         assert_eq!(values, [b"new".as_slice(), b"final", b"last"]);
     }
+}
+
+#[test]
+fn block_sample_ranges_cover_a_flushed_interval_once_in_key_order() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let keys: Vec<_> = (0u32..256).map(u32::to_be_bytes).collect();
+    let value = [42; 256];
+    let rows = keys.iter().map(|key| Mutation::put(key, &value));
+    let tx = begin(&db);
+    write_rows(&db, &tx, id, rows);
+    db.commit(&tx).unwrap();
+    flush(&db, id);
+
+    let read = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    let ranges = read
+        .block_sample_ranges(
+            Bound::Included(&keys[16]),
+            Bound::Excluded(&keys[240]),
+            100.0,
+            42,
+        )
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(ranges.len() > 1);
+    let mut next = keys[16].as_slice();
+    for range in &ranges {
+        assert_eq!(
+            range.lower.as_ref().map(Vec::as_slice),
+            Bound::Included(next)
+        );
+        let Bound::Excluded(end) = &range.upper else {
+            panic!("each range must have an exclusive upper bound");
+        };
+        assert!(next < end.as_slice());
+        next = end;
+    }
+    assert_eq!(next, keys[240]);
 }
