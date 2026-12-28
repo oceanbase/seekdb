@@ -649,8 +649,6 @@ bool DeltaCheckpoint::restore(ObPluginVectorIndexAdaptor &adapter,
   int64_t before = INT64_MAX;
   for (int attempt = 0; attempt < 2 && !restored; ++attempt) {
     ObArenaAllocator arena("VecCkptLoad");
-    ObVectorQueryAdaptorResultContext merged_view(0, &arena, &arena);
-    auto &view = query != nullptr ? *query : merged_view;
     ObString blob;
     int64_t generation = 0;
     int64_t nodes = 0;
@@ -670,6 +668,14 @@ bool DeltaCheckpoint::restore(ObPluginVectorIndexAdaptor &adapter,
     } else if (OB_FAIL(candidate.set_index_identity(metadata.get_index_identity()))) {
     } else if (OB_FAIL(candidate.init_mem_data(VIRT_INC))) {
     } else if (OB_FAIL(decode_graph(*candidate.incr_data_, key, read_scn, blob, nodes))) {
+    }
+    // Both VSAG and the membership bitmap now own their decoded data.
+    // Release the checkpoint LOB before fetching any missing vectors.
+    blob.reset();
+    arena.reset();
+    ObVectorQueryAdaptorResultContext merged_view(0, &arena, &arena);
+    auto &view = query != nullptr ? *query : merged_view;
+    if (OB_FAIL(ret)) {
     } else if (query == nullptr && OB_FAIL(scan_checkpoint_view(candidate, read_scn, view))) {
     } else if (OB_FAIL(fill_missing_vectors(candidate, read_scn, *view.get_bitmaps(), missing_count))) {
     } else if (OB_FAIL(candidate.get_inc_index_row_cnt(final_nodes))) {
