@@ -168,8 +168,8 @@ pub(super) fn null_extend(left: usize, right: usize) -> physical_plan::Projectio
 }
 
 pub(super) fn outer<C: PlanCatalog>(
-    node: &mut LogicalOperator<'_>,
-    filters: &mut Vec<Predicate>,
+    node: &LogicalOperator<'_>,
+    filters: &[Predicate],
     catalog: &C,
     first_row: bool,
 ) -> Result<bool, C::Error> {
@@ -188,7 +188,7 @@ pub(super) fn outer<C: PlanCatalog>(
         && on_probes.is_empty() && matches!(kind, JoinKind::Inner | JoinKind::Left) {
         if let (LogicalOperator::Scan { table:l, relation:li, .. },
                 LogicalOperator::Scan { table:r, relation:ri, .. }) = (&**left, &**right) {
-            let predicate = match (conditions.as_slice(), filters.as_slice()) {
+            let predicate = match (conditions.as_slice(), filters) {
                 ([on], []) => Some(on),
                 ([], [filter]) if *kind == JoinKind::Inner => Some(filter),
                 _ => None,
@@ -200,48 +200,7 @@ pub(super) fn outer<C: PlanCatalog>(
             }
         }
     }
-    if *kind != JoinKind::Left
-        || !on_probes.is_empty()
-        || !matches!(
-            conditions.as_slice(),
-            [] | [Predicate::Truth(Expr::Boolean(true))]
-        )
-    {
-        return Ok(false);
-    }
-    let (
-        LogicalOperator::Scan {
-            table: l,
-            relation: RelationIndex(0),
-            ..
-        },
-        LogicalOperator::Scan {
-            table: r,
-            relation: RelationIndex(1),
-            ..
-        },
-    ) = (&**left, &**right)
-    else {
-        return Ok(false);
-    };
-    let [predicate] = filters.as_slice() else {
-        return Ok(false);
-    };
-    let Some((outer, inner)) = access::join_equality(predicate, RelationIndex(1)) else {
-        return Ok(false);
-    };
-    let Some(key) = outer.catalog_id() else {
-        return Ok(false);
-    };
-    if !outer.column_type.sql_type.is_signed_integer() {
-        return Ok(false);
-    }
-    *kind = JoinKind::Inner;
-    *conditions = std::mem::take(filters);
-    if first_row || !catalog.join_methods().merge || !catalog.sort_enabled() {
-        return Ok(false);
-    }
-    prefer_merge(catalog, l, key.0, r, inner)
+    Ok(false)
 }
 
 pub(super) fn prefer_merge<C: PlanCatalog>(
@@ -798,61 +757,6 @@ pub(super) fn prepend_constants<T,I>(
         .chain((0..width).map(|i| Item::Forward(physical_expr::InputSlot(i))))
         .collect();
     Some(Projection::from_items(items, 0))
-}
-
-/// In (A FULL B) RIGHT C on B.k = C.k an unmatched A has no B.k,
-/// so it cannot reach the output. Restrict the proof to a strict built-in
-/// comparison between the two base relations, with no residual terms.
-pub(super) fn discard_unmatched_prefix(node: &mut LogicalOperator<'_>) {
-    let LogicalOperator::Join {
-        kind: JoinKind::Right,
-        left,
-        right,
-        conditions,
-        on_probes,
-        lock: None, ..
-    } = node
-    else {
-        return;
-    };
-    if !on_probes.is_empty() {
-        return;
-    }
-    let [Predicate::Compare {
-        left: a,
-        right: b,
-        operator,
-        ..
-    }] = conditions.as_slice()
-    else {
-        return;
-    };
-    if access::key_comparison(*operator) != Some(query::Comparison::Eq) {
-        return;
-    }
-    let (Expr::Column(query::ColumnRef::Column(a)), Expr::Column(query::ColumnRef::Column(b))) =
-        (a, b)
-    else {
-        return;
-    };
-    let LogicalOperator::Scan { relation: c, .. } = right.as_ref() else {
-        return;
-    };
-    let LogicalOperator::Join { right, kind, .. } = left.as_mut() else {
-        return;
-    };
-    let LogicalOperator::Scan {
-        relation: middle, ..
-    } = right.as_ref()
-    else {
-        return;
-    };
-    if *kind == JoinKind::Full
-        && ((a.relation == *middle && b.relation == *c)
-            || (b.relation == *middle && a.relation == *c))
-    {
-        *kind = JoinKind::Right;
-    }
 }
 
 /// Hash all keys when a joined prefix probes an unordered preserved

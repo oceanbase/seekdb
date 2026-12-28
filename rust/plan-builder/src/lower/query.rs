@@ -430,9 +430,8 @@ fn join_tree<C: PlanCatalog>(
         filters.clear();
         return Ok((root, slots, vec![left.origin, build.origin, unused.origin]));
     }
-    reduce::discard_unmatched_prefix(&mut node);
     let prefer_merge = parents.is_empty() && (base == 0 || filters.is_empty())
-        && reduce::outer(&mut node, filters, catalog, first_row)?;
+        && reduce::outer(&node, filters, catalog, first_row)?;
     let request = match &mut node {
         LogicalOperator::Join { strategy, .. } if matches!(strategy, Some(JoinStrategy::Parameterized(_))) =>
             match strategy.take() { Some(JoinStrategy::Parameterized(request)) => Some(request), _ => unreachable!() },

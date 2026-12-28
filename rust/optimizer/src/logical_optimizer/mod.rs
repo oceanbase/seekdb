@@ -25,6 +25,7 @@ mod fields;
 mod inline;
 pub use inline::FunctionSource;
 mod scalar_projection;
+mod outer_join;
 mod scalar_source;
 mod set_inputs;
 mod startup;
@@ -98,6 +99,7 @@ impl Optimizer {
             plan.empty = empty::proven(&plan.root);
         }
         plan.root.walk(Traversal::TopDown, &mut |node| {
+            outer_join::reduce(node);
             scalar_source::fold(node);
             values_array::simplify(node);
             fields::project_inputs(node);
