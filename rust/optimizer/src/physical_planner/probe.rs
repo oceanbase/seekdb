@@ -23,6 +23,7 @@ pub struct ProbeStrategy {
     pub method: ProbeMethod,
     pub fixed_for_scan: bool,
     pub first_match: bool,
+    pub anti: Option<super::subquery::anti::AntiJoin>,
 }
 
 pub enum ProbeMethod {
@@ -61,7 +62,23 @@ pub(super) fn select<C: Statistics>(
     use LogicalOperator::*;
     match node {
         ScalarApply { probes, .. } => choose(catalog, probes, true),
-        Join { on_probes, .. } => choose(catalog, on_probes, false),
+        Join {
+            on_probes,
+            conditions,
+            right,
+            kind,
+            ..
+        } => {
+            choose(catalog, on_probes, false)?;
+            if *kind == query::JoinKind::Left {
+                if let [(id, ScalarProbe::Rows(row))] = on_probes.as_mut_slice() {
+                    let anti =
+                        super::subquery::anti::restriction(catalog, right, conditions, *id, row)?;
+                    row.strategy.as_mut().ok_or(crate::Unsupported)?.anti = anti;
+                }
+            }
+            Ok(())
+        }
         FunctionScan { probes, .. } => choose(catalog, probes, false),
         _ => Ok(()),
     }
@@ -78,6 +95,7 @@ fn choose<C: Statistics>(
         };
         choose(catalog, &mut row.children, true)?;
         let strategy = ProbeStrategy {
+            anti: None,
             method: method(catalog, row, cache)?,
             fixed_for_scan: cache && fixed_for_scan(row),
             first_match: row.kind == SubqueryKind::Set

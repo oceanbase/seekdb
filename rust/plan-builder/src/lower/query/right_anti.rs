@@ -14,15 +14,15 @@
 
 //! Plan a merge right anti join for a filtered set of candidates against
 //! an indexed integer equality. The exclusion side needs only its key.
-use super::{access, Input, PhysicalExprBuilder, PlanCatalog};
+use super::{Input, PhysicalExprBuilder, PlanCatalog};
+use physical_expr::InputSlot;
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput,
     Operator as Node, PhysicalPlan, ScanAccess, SortKey, TupleSearch,
 };
-use query::{ColumnRef, Comparison, Expr, Predicate};
-use physical_expr::InputSlot;
-use values::ScalarValue;
+use query::{Comparison, Predicate};
 use sql_types::RowLayout;
+use values::ScalarValue;
 
 pub(super) struct Path<I> {
     bitmap: I,
@@ -33,113 +33,31 @@ pub(super) struct Path<I> {
     value: i64,
 }
 
-pub(super) fn choose<C: PlanCatalog>(
+pub(super) fn bind<C: PlanCatalog>(
     catalog: &C,
+    plan: optimizer::physical_planner::subquery::anti::RightAnti,
     outer: &Node<C::Table, C::Index>,
     inner: &Input<C::Table, C::Index>,
     slots: &[u64],
-    predicates: &[Predicate],
-    filters: &[Predicate],
-) -> Result<Option<Path<C::Index>>, C::Error> {
-    let methods = catalog.join_methods();
-    if !methods.merge
-        || methods.hash
-        || methods.nested_loop
-        || !catalog.index_scans_enabled()
-        || !catalog.sort_enabled()
-    {
-        return Ok(None);
-    }
+) -> Result<Path<C::Index>, C::Error> {
     let (Node::Scan { table, .. }, Inner::Table(excluded)) = (outer, &inner.source) else {
-        return Ok(None);
+        return Err(optimizer::Unsupported.into());
     };
-    let [Predicate::Compare {
-        left,
-        right,
-        operator,
-        ..
-    }] = predicates
-    else {
-        return Ok(None);
+    let slot = |layout: &[u64], column: u64| {
+        layout
+            .iter()
+            .position(|id| *id == column)
+            .map(InputSlot)
+            .ok_or(crate::lower::InvalidPlan::UnboundColumn)
     };
-    if access::key_comparison(*operator) != Some(Comparison::Eq) {
-        return Ok(None);
-    }
-    let (a, b) = match (left, right) {
-        (
-            Expr::OuterColumn {
-                levels: 1,
-                value: ColumnRef::Column(a),
-            },
-            Expr::Column(ColumnRef::Column(b)),
-        )
-        | (
-            Expr::Column(ColumnRef::Column(b)),
-            Expr::OuterColumn {
-                levels: 1,
-                value: ColumnRef::Column(a),
-            },
-        ) => (a, b),
-        _ => return Ok(None),
-    };
-    let [Predicate::Compare {
-        left: Expr::Column(ColumnRef::Column(v)),
-        operator,
-        right: Expr::SignedInteger { value, .. },
-        ..
-    }] = filters
-    else {
-        return Ok(None);
-    };
-    if [a, b, v]
-        .iter()
-        .any(|var| var.relation.0 != 0 || !var.column_type.sql_type.is_signed_integer())
-    {
-        return Ok(None);
-    }
-    let Some(
-        comparison @ (Comparison::Lt
-        | Comparison::Le
-        | Comparison::Gt
-        | Comparison::Ge
-        | Comparison::Eq),
-    ) = access::key_comparison(*operator)
-    else {
-        return Ok(None);
-    };
-    let (Some(a), Some(b), Some(v)) = (a.catalog_id(), b.catalog_id(), v.catalog_id()) else {
-        return Ok(None);
-    };
-    let (Some(x), Some(y)) = (
-        slots.iter().position(|id| *id == a.0),
-        inner.slots.iter().position(|id| *id == b.0),
-    ) else {
-        return Ok(None);
-    };
-    if catalog.bitmap_key(table, v.0, false)?.is_none() {
-        return Ok(None);
-    }
-    let signed = |path: &super::OrderedIndex<C::Index>| !path.fetch_heap && path.positions == [0];
-    let Some(index) = catalog
-        .covering_index(excluded, &[b.0], &[b.0])?
-        .filter(signed)
-    else {
-        return Ok(None);
-    };
-    let Some(bitmap) = catalog
-        .covering_index(table, &[v.0], &[v.0])?
-        .filter(signed)
-    else {
-        return Ok(None);
-    };
-    Ok(Some(Path {
-        bitmap: bitmap.storage,
-        index: index.storage,
-        exclusion: InputSlot(y),
-        candidate: InputSlot(x),
-        comparison,
-        value: *value,
-    }))
+    Ok(Path {
+        bitmap: catalog.bind_index(table, plan.bitmap)?,
+        index: catalog.bind_index(excluded, plan.index)?,
+        exclusion: slot(&inner.slots, plan.exclusion)?,
+        candidate: slot(slots, plan.candidate)?,
+        comparison: plan.comparison,
+        value: plan.value,
+    })
 }
 
 impl<I> Path<I> {
@@ -181,10 +99,12 @@ impl<I> Path<I> {
         };
         let input = Node::Filter {
             input: Box::new(candidates),
-            predicates: physical_expr::ExpressionGroup::predicates(filters
-                .drain(..)
-                .map(|p| bindings.predicate(&p))
-                .collect::<Result<_, _>>()?),
+            predicates: physical_expr::ExpressionGroup::predicates(
+                filters
+                    .drain(..)
+                    .map(|p| bindings.predicate(&p))
+                    .collect::<Result<_, _>>()?,
+            ),
         };
         let root = Node::Sort {
             input: Box::new(input),

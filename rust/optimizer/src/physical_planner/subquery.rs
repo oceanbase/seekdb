@@ -14,6 +14,7 @@
 
 //! Decide membership semantics while the original child scopes and
 //! comparison expressions are available. A child can use one strategy.
+pub mod anti;
 mod branch;
 mod parallel;
 pub use branch::BranchPlan;
@@ -43,7 +44,10 @@ pub struct Probe {
     pub hash_expansion: bool,
     pub merge_inner: bool,
     pub merge_outer: bool,
-    pub point_anti: bool,
+    pub anti: Option<anti::AntiJoin>,
+    pub right_anti: Option<anti::RightAnti>,
+    pub point_anti: Option<anti::PointAnti>,
+    pub merge_anti: bool,
     pub unique_member: bool,
 }
 
@@ -149,6 +153,25 @@ pub(crate) fn select<C: Statistics>(
     } else {
         None
     };
+    let anti = anti::select(catalog, outer, inner, predicates, test, *negated)?;
+    let point_anti = if independent && prefer_points(catalog, outer, inner, test)? {
+        anti::point(catalog, inner, test, predicates, anti.as_ref())?
+    } else {
+        None
+    };
+    let right_anti = if positive && matches!(test.as_ref(), SubqueryTest::Exists { negated: true })
+    {
+        anti::right(catalog, outer, inner, predicates, filters)?
+    } else {
+        None
+    };
+    let merge_anti = positive
+        && !demand.startup
+        && methods.merge
+        && catalog.sort_enabled()
+        && matches!(outer.as_ref(), Scan { lock: None, .. })
+        && matches!(inner.as_ref(), Inline { .. })
+        && matches!(test.as_ref(), SubqueryTest::Exists { negated: true });
     let filtered = if independent
         && !demand.startup
         && methods.nested_loop
@@ -170,7 +193,10 @@ pub(crate) fn select<C: Statistics>(
         parallel,
         hash_expansion: simple && hash_expansion(catalog, outer, inner)?,
         merge_inner: prefer_merge(catalog, inner)?,
-        point_anti: independent && prefer_points(catalog, outer, inner, test)?,
+        anti,
+        point_anti,
+        right_anti,
+        merge_anti,
         merge_outer: simple
             && matches!(test.as_ref(), SubqueryTest::Quantified { any: false, .. })
             && prefer_merge(catalog, outer)?,

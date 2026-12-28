@@ -15,18 +15,13 @@
 //! NOT IN is a two-valued anti join only if every component is known
 //! non-null. Use validated read metadata, not the write-side restriction
 //! (NOT VALID permits pre-existing nulls).
-use super::{access, Input, InputSlot, JoinMethods};
+use super::{Input, InputSlot, access};
 use catalog_types::Column;
-use physical_plan::{Inner, JoinMethod};
 use optimizer::SubqueryTest;
+use physical_plan::{Inner, JoinMethod};
 use query::{ColumnRef, Comparison, ComparisonOperator, Expr, Predicate};
 
-fn fields(expr: &Expr) -> &[Expr] {
-    match expr {
-        Expr::Row(items) => items,
-        other => std::slice::from_ref(other),
-    }
-}
+use optimizer::physical_planner::subquery::anti::{AntiJoin, PointAnti};
 
 fn key(
     expr: &Expr,
@@ -34,85 +29,43 @@ fn key(
     slots: &[u64],
     predicates: &[Predicate],
 ) -> Option<InputSlot> {
-    let Expr::Column(ColumnRef::Column(v)) = expr else {
-        return None;
-    };
-    let id = v.catalog_id()?.0;
-    let column = columns.iter().find(|c| c.id == id)?;
-    if v.relation.0 != 0 || !column.column_type.sql_type.is_signed_integer() {
-        return None;
-    }
-    if !column.not_null_for_read
-        && !predicates
-            .iter()
-            .any(|p| matches!(p,Predicate::NullTest{ row_width: None,operand,negated:true} if operand==expr))
-    {
-        return None;
-    }
+    let id = optimizer::physical_planner::subquery::anti::key(expr, columns, predicates)?;
     slots.iter().position(|n| *n == id).map(InputSlot)
 }
 
-pub(super) fn method<T, I>(
-    enabled: JoinMethods,
-    columns: &[Column],
-    slots: &[Vec<u64>],
-    inner: &Input<T, I>,
-    predicates: &[Predicate],
+pub(super) fn bind(
+    path: AntiJoin,
+    outer: &[u64],
+    inner: &[u64],
     test: &mut SubqueryTest,
-    negated: bool,
-) -> Option<JoinMethod> {
-    let SubqueryTest::Quantified {
-        left,
-        right,
-        operator,
-        any,
-    } = test
-    else {
-        return None;
+) -> Result<JoinMethod, crate::lower::InvalidPlan> {
+    use crate::lower::InvalidPlan;
+    let slot = |columns: &[u64], column: u64| {
+        columns
+            .iter()
+            .position(|v| *v == column)
+            .map(InputSlot)
+            .ok_or(InvalidPlan::UnboundColumn)
     };
-    let [layout] = slots else {
-        return None;
+    let method = match path {
+        AntiJoin::NestedLoop => return Ok(JoinMethod::NestedLoop { probe: None }),
+        AntiJoin::Hash { outer: a, inner: b } => JoinMethod::Hash {
+            outer: vec![slot(outer, a)?],
+            inner: slot(inner, b)?,
+        },
+        AntiJoin::Merge { keys } => JoinMethod::Merge {
+            keys: keys
+                .into_iter()
+                .map(|(a, b)| Ok((slot(outer, a)?, slot(inner, b)?)))
+                .collect::<Result<_, InvalidPlan>>()?,
+        },
     };
-    let op = access::key_comparison(*operator)?;
-    let ordered = negated
-        && *any
-        && matches!(
-            op,
-            Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge
-        );
-    if !(ordered || (!negated && !*any && op == Comparison::Ne))
-        || !matches!(inner.source,Inner::Table(_)) || fields(left).len()!=fields(right).len()
-        || predicates.iter().any(|p| !matches!(p,Predicate::NullTest{ row_width: None,operand,negated:true} if fields(right).contains(operand)))
-    {return None;}
-    let keys = fields(left)
-        .iter()
-        .zip(fields(right))
-        .map(|(l, r)| {
-            Some((
-                key(l, columns, layout, &[])?,
-                key(r, &inner.columns, &inner.slots, predicates)?,
-            ))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    if ordered {
-        return Some(JoinMethod::NestedLoop { probe: None });
+    // Recheck the entire tuple even when only one field is hashed.
+    if let SubqueryTest::Quantified { operator, any, .. } = test {
+        *operator = ComparisonOperator::Native(Comparison::Eq);
+        *any = true;
     }
-    let &(outer, inner) = keys.first()?;
-    let method = if enabled.merge && (keys.len() > 1 || !enabled.hash) {
-        JoinMethod::Merge { keys }
-    } else if enabled.hash {
-        JoinMethod::Hash {
-            outer: vec![outer],
-            inner,
-        }
-    } else {
-        return None;
-    };
-    // Recheck equality on the complete tuple, including secondary keys
-    // when only a single integer is used as the hash probe.
-    *operator = ComparisonOperator::Native(Comparison::Eq);
-    *any = true;
-    Some(method)
+    Ok(method)
 }
 
 /// A right-only ON predicate can be applied before materializing the
@@ -126,20 +79,22 @@ pub(super) fn restrict_right<C: super::PlanCatalog>(
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
 ) -> Result<(Input<C::Table, C::Index>, bool), C::Error> {
-    use physical_plan::{
-        InnerReuse, JoinCondition, JoinOutput, Operator as Node, PhysicalPlan,
-    };
     use optimizer::{LogicalOperator, ScalarProbe, Unsupported};
-    let [Predicate::Not(Expr::Call {
-        function: query::Function::ArrayMember,
-        operands,
-        ..
-    })] = conditions.as_slice()
+    use physical_plan::{InnerReuse, JoinCondition, JoinOutput, Operator as Node, PhysicalPlan};
+    let [
+        Predicate::Not(Expr::Call {
+            function: query::Function::ArrayMember,
+            operands,
+            ..
+        }),
+    ] = conditions.as_slice()
     else {
         return Ok((input, false));
     };
-    let [Expr::Subquery { index, .. }, Expr::Column(ColumnRef::Column(subject))] =
-        operands.as_ref()
+    let [
+        Expr::Subquery { index, .. },
+        Expr::Column(ColumnRef::Column(subject)),
+    ] = operands.as_ref()
     else {
         return Ok((input, false));
     };
@@ -175,15 +130,12 @@ pub(super) fn restrict_right<C: super::PlanCatalog>(
         right: probe.target.expression,
         any: false,
     };
-    let anti = method(
-        catalog.join_methods(),
-        &input.columns,
-        std::slice::from_ref(&input.slots),
-        &rhs,
-        &[],
-        &mut test,
-        false,
-    );
+    let anti = probe
+        .strategy
+        .ok_or(Unsupported)?
+        .anti
+        .map(|path| bind(path, &input.slots, &rhs.slots, &mut test))
+        .transpose()?;
     let mut bindings = super::PhysicalExprBuilder::join(vec![&input.slots]);
     let (_, test) = crate::lower::builder::subquery(&mut bindings, &rhs.slots, &[], &test)?;
     parameters.extend(bindings.parameter_types());
@@ -308,8 +260,8 @@ pub(super) fn projected<C: super::PlanCatalog>(
     bindings: &mut super::PhysicalExprBuilder<'_>,
     merge: bool,
 ) -> Result<Option<(JoinMethod, std::sync::Arc<physical_expr::PhysicalExpr>)>, C::Error> {
-    use physical_plan::{Operator as Node, Projection, ProjectionItem};
     use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
+    use physical_plan::{Operator as Node, Projection, ProjectionItem};
     let SubqueryTest::Quantified {
         left,
         operator,
@@ -344,7 +296,8 @@ pub(super) fn projected<C: super::PlanCatalog>(
         Inner::Query(plan) if plan.output.len() == 1 => {
             let required = match &mut plan.root {
                 Node::Projection {
-                    expressions: Projection::Expressions { items, .. }, input,
+                    expressions: Projection::Expressions { items, .. },
+                    input,
                 } => match items.as_slice() {
                     [ProjectionItem::Compute { expr, .. }] => coalesced(expr),
                     [ProjectionItem::Forward(slot)] if merge => {
@@ -401,15 +354,21 @@ pub(super) fn projected<C: super::PlanCatalog>(
     .map_err(|_| optimizer::Unsupported)?;
     Ok(Some((
         if ordered {
-            JoinMethod::Merge { keys: vec![(lhs, rhs)] }
+            JoinMethod::Merge {
+                keys: vec![(lhs, rhs)],
+            }
         } else {
-            JoinMethod::Hash { outer: vec![lhs], inner: rhs }
+            JoinMethod::Hash {
+                outer: vec![lhs],
+                inner: rhs,
+            }
         },
         comparison,
     )))
 }
 
 pub(super) fn point<C: super::PlanCatalog>(
+    point: PointAnti,
     catalog: &C,
     source: &mut Inner<C::Table, C::Index>,
     slots: &[u64],
@@ -444,23 +403,15 @@ pub(super) fn point<C: super::PlanCatalog>(
         ) if outer.len() == 1 => (outer[0], *inner),
         _ => return Ok(false),
     };
-    let Some(&key) = slots.get(field.0) else {
-        return Ok(false);
-    };
-    let Some(path) = catalog
-        .strict_point_index(table, key)?
-        .filter(|p| !p.fetch_heap && p.positions == [0])
-    else {
-        return Ok(false);
-    };
+    if slots.get(field.0) != Some(&point.column) {
+        return Err(crate::lower::InvalidPlan::UnboundColumn.into());
+    }
+    let index = catalog.bind_index(table, point.index)?;
     let key = IndexSearch::Outer {
         slot,
         position: 0,
         covered: true,
     };
-    let access = physical_plan::ScanAccess::Secondary {
-        index: path.storage,
-        key,
-    };
+    let access = physical_plan::ScanAccess::Secondary { index, key };
     super::reduce::install_scan::<C>(source, slots, columns, access)
 }

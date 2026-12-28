@@ -2243,7 +2243,7 @@ fn build_source<'sql, C: PlanCatalog>(
         LogicalOperator::SubqueryFilter { outer,inner,predicates,test,negated,strategy } => {
             use optimizer::physical_planner::subquery::{Probe,SubqueryStrategy};
             let Probe {pairs:chosen_pairs,parallel,hash_expansion,merge_inner:merge,
-                       point_anti,merge_outer,unique_member,values,branch,unique_probe,filtered} = match *strategy.ok_or(super::InvalidPlan::MissingStrategy("subquery filter"))? {
+                       anti,right_anti,point_anti,merge_anti,merge_outer,unique_member,values,branch,unique_probe,filtered} = match *strategy.ok_or(super::InvalidPlan::MissingStrategy("subquery filter"))? {
                 SubqueryStrategy::Common(choice) => {
                     let mut parameters=Default::default();
                     let left=input(*outer,&[],&[],&[],catalog,&mut parameters)?;
@@ -2391,15 +2391,14 @@ fn build_source<'sql, C: PlanCatalog>(
                     return Ok((plan, ColumnOrigins::Relations(origins)));
                 }
             }
-            if unlocked && !negated && slots.len()==1 && matches!(test, optimizer::SubqueryTest::Exists { negated:true }) {
-                if let Some(path) = right_anti::choose(catalog,&outer,&inner,&slots[0],&predicates,&spec.filter)? {
-                    let root=path.build(outer,inner.source,&columns,&slots[0],&mut bindings,&mut spec.filter)?;
-                    let mut plan=builder::project_query(spec,bindings,root,limit)?;
-                    plan.parameter_types.extend(parameters);
-                    return Ok((plan,ColumnOrigins::Relations(origins)));
-                }
+            if let Some(path) = right_anti {
+                let path = right_anti::bind(catalog, path, &outer, &inner, &slots[0])?;
+                let root=path.build(outer,inner.source,&columns,&slots[0],&mut bindings,&mut spec.filter)?;
+                let mut plan=builder::project_query(spec,bindings,root,limit)?;
+                plan.parameter_types.extend(parameters);
+                return Ok((plan,ColumnOrigins::Relations(origins)));
             }
-            let mut anti = anti::method(catalog.join_methods(), &columns, &slots, &inner, &predicates, &mut test, negated);
+            let mut anti = anti.map(|path| anti::bind(path, &slots[0], &inner.slots, &mut test)).transpose()?;
             let computed = if anti.is_none() && !negated && predicates.is_empty() {
                 anti::projected(catalog, &columns, &slots, &mut outer, &mut inner, &test, &mut bindings, merge)?
             } else { None };
@@ -2428,8 +2427,9 @@ fn build_source<'sql, C: PlanCatalog>(
                 plan.parameter_types.extend(parameters);
                 return Ok((plan, ColumnOrigins::Relations(origins)));
             }
-            if point_anti && anti::point(catalog, &mut inner.source, &inner.slots, &inner.columns,
-                &physical, anti.as_ref(), &test)? {
+            if let Some(point) = point_anti {
+                if !anti::point(point, catalog, &mut inner.source, &inner.slots, &inner.columns,
+                    &physical, anti.as_ref(), &test)? {return Err(Unsupported.into())}
                 use physical_plan::{InnerReuse, JoinCondition, JoinMethod, JoinOutput};
                 let root = Operator::Join {
                     outer: Box::new(outer), inner: inner.source,
@@ -2443,8 +2443,7 @@ fn build_source<'sql, C: PlanCatalog>(
                 plan.parameter_types.extend(parameters);
                 return Ok((plan, ColumnOrigins::Relations(origins)));
             }
-            if unlocked && !negated && slots.len()==1 && !first_row && catalog.join_methods().merge
-                && catalog.sort_enabled() && matches!(inner.source,Inner::Query(_)) {
+            if merge_anti {
                 if let physical_plan::SubqueryTest::Exists { negated:true, membership:Some(keys),.. } = &physical {
                     let root = Operator::Join {
                         outer:Box::new(outer),inner:inner.source,
