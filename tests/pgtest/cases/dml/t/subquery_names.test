@@ -4,4 +4,9 @@ INSERT INTO tagged VALUES(9);
 SELECT EXISTS(SELECT id FROM tagged), EXISTS(SELECT id FROM tagged WHERE id=1) AS found;
 SELECT (SELECT id FROM tagged), (SELECT id AS renamed FROM tagged), (SELECT count(*) FROM tagged);
 SELECT (SELECT id FROM tagged) AS outer_name, NOT EXISTS(SELECT 1 FROM tagged) AS missing;
+SELECT now(), CURRENT_TIMESTAMP, CURRENT_TIMESTAMP(1), LOCALTIMESTAMP, (now())::text, pg_catalog.now() LIMIT 0;
+SELECT s.now = s.current_timestamp AS same_instant FROM (SELECT now(), CURRENT_TIMESTAMP) AS s;
+WITH clocks AS (SELECT * FROM (SELECT id, now(), CURRENT_TIMESTAMP(1) FROM tagged) AS s)
+SELECT c.id, c.now IS NOT NULL AS has_now, c.current_timestamp IS NOT NULL AS has_timestamp FROM clocks AS c;
+SELECT s.started_at, s.recorded_at FROM (SELECT now() AS started_at, CURRENT_TIMESTAMP AS recorded_at) AS s LIMIT 0;
 DROP TABLE tagged;
