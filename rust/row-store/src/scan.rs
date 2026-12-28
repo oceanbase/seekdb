@@ -224,6 +224,11 @@ pub struct IndexCursor<I> {
 }
 
 impl<I: Iterator<Item = error::Result<storage_row::ScannedRow>>> IndexCursor<I> {
+    /// Follow heap locators from a tuple range without materializing its entries.
+    pub fn tuple(rows: I) -> Self {
+        Self { rows, encoding: IndexEncoding::Tuple }
+    }
+
     pub fn locators(mut self, codec: &RowCodec) -> impl Iterator<Item = Result<crate::RowKey, Error>> + use<'_, I> {
         std::iter::from_fn(move || self.next_locator(codec))
     }

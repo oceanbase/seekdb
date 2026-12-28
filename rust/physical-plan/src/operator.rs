@@ -56,6 +56,8 @@ pub struct FulltextSearch {
 #[derive(Clone, Copy)]
 pub enum HeapFetch {
     Condition(usize),
+    /// The two bounds are inclusive endpoints of the same signed tuple key.
+    BoundedRange,
     /// Each bound is an independent equality key. Union heap locators.
     BitmapPoints,
     /// The encoded bitmap key can lose information (e.g. a trigram).

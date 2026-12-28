@@ -436,6 +436,28 @@ fn clustered_range<T>(
     })
 }
 
+// The partial tuple path uses a single ascending signed key. An open
+// upper end would also visit NULLs, sorted after the largest integer.
+fn partial_tuple_rows<R: storage_row::RowRead>(
+    read: &R, target: &row_store::IndexTarget, key: &physical_plan::TupleSearch,
+) -> error::Result<R::Rows> {
+    use sql_types::postgres::Comparison;
+    if matches!(key.heap, Some(physical_plan::HeapFetch::BoundedRange)) {
+        let [lower, upper] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
+        return Ok(row_store::tuple_range(read, target,
+            Some(std::slice::from_ref(lower)), Some(std::slice::from_ref(upper)))?);
+    }
+    let bound = Some(key.bound.as_slice());
+    let maximum = [ScalarValue::bigint(i64::MAX)];
+    let (lower, upper) = match key.comparison {
+        Comparison::Eq => (bound, bound),
+        Comparison::Le => (None, bound),
+        Comparison::Ge => (bound, Some(maximum.as_slice())),
+        _ => return Err(sql_error::invalid_row()),
+    };
+    Ok(row_store::tuple_range(read, target, lower, upper)?)
+}
+
 fn locator_cursor<R: storage_row::RowRead>(
     read: &R, encoding: IndexEncoding, format: row_store::KeyFormat, key: &physical_plan::IndexSearch,
 ) -> error::Result<row_store::IndexCursor<R::Rows>> {
@@ -521,26 +543,33 @@ impl executor::ResumableReader for Access<'_> {
                 _ => return clustered_range(leaf.codec(), key, open).map(ScanRows::Visible),
             }
         }
-        if let IndexSearch::Tuple(bounds) = key {
-            if let (Probe::Secondary(read, IndexEncoding::Signed, id, format),
-                Some(HeapFetch::Member { position: 0, covered: true }), [value],
-                sql_types::postgres::Comparison::Eq, false) =
-                (probe, bounds.heap, bounds.bound.as_slice(), bounds.comparison, bounds.bitmap)
-            {
-                let read = Resumable::new(memory, self, read, leaf.index_target(*id)?.tablet);
-                let rows = covered_signed_point(&read, leaf, *id, format.clone(), value, extended.as_ref())?;
-                return Ok(ScanRows::Visible(Box::new(rows)));
-            }
-            let rows = self.tuple_rows(base, &[(probe, bounds)], None, None, None, check)?;
-            return memory.retain_scan(rows).map(ScanRows::Visible);
-        }
         // Append and suspended cursors may stop after a single match. Page
         // the index on the same snapshot and fetch heap rows only on demand.
         let heap = Resumable::new(memory, self, read, leaf.leaf()?.base.tablet);
-        let mut keys = match probe {
-            Probe::Clustered => return Err(sql_error::invalid_row()),
-            Probe::PackedCatalog(encoding) => locator_cursor(&heap, *encoding, Default::default(), key)?,
-            Probe::Secondary(read, encoding, id, format) => {
+        let mut keys = match (probe, key) {
+            (Probe::Secondary(read, IndexEncoding::Tuple, id, _), IndexSearch::Tuple(bounds))
+                if matches!(bounds.heap, Some(HeapFetch::Condition(_) | HeapFetch::BoundedRange)) && !bounds.bitmap
+                    && leaf.index_target(*id)?.predicate.is_some() => {
+                let target = leaf.index_target(*id)?;
+                let index = Resumable::new(memory, self, read, target.tablet);
+                row_store::IndexCursor::tuple(partial_tuple_rows(&index, target, bounds)?)
+            }
+            (_, IndexSearch::Tuple(bounds)) => {
+                if let (Probe::Secondary(read, IndexEncoding::Signed, id, format),
+                    Some(HeapFetch::Member { position: 0, covered: true }), [value],
+                    sql_types::postgres::Comparison::Eq, false) =
+                    (probe, bounds.heap, bounds.bound.as_slice(), bounds.comparison, bounds.bitmap)
+                {
+                    let read = Resumable::new(memory, self, read, leaf.index_target(*id)?.tablet);
+                    let rows = covered_signed_point(&read, leaf, *id, format.clone(), value, extended.as_ref())?;
+                    return Ok(ScanRows::Visible(Box::new(rows)));
+                }
+                let rows = self.tuple_rows(base, &[(probe, bounds)], None, None, None, check)?;
+                return memory.retain_scan(rows).map(ScanRows::Visible);
+            }
+            (Probe::Clustered, _) => return Err(sql_error::invalid_row()),
+            (Probe::PackedCatalog(encoding), _) => locator_cursor(&heap, *encoding, Default::default(), key)?,
+            (Probe::Secondary(read, encoding, id, format), _) => {
                 let index = Resumable::new(memory, self, read, leaf.index_target(*id)?.tablet);
                 locator_cursor(&index, *encoding, format.clone(), key)?
             }
@@ -1305,6 +1334,9 @@ impl<'tx> IndexReader for Access<'tx> {
             }
             IndexEncoding::Signed if key.bound.is_empty() =>
                 row_store::tuple_range(index, leaf.index_target(*id)?, None, None)?,
+            IndexEncoding::Tuple if matches!(key.heap, Some(physical_plan::HeapFetch::Condition(_) | physical_plan::HeapFetch::BoundedRange))
+                && !key.bitmap && leaf.index_target(*id)?.predicate.is_some() =>
+                partial_tuple_rows(index, leaf.index_target(*id)?, key)?,
             IndexEncoding::Tuple if key.comparison == Comparison::Lt && !key.bitmap =>
                 row_store::tuple_before(index, leaf.index_target(*id)?, &key.bound)?,
             IndexEncoding::Tuple | IndexEncoding::JsonbOps | IndexEncoding::JsonbPath | IndexEncoding::Trigram

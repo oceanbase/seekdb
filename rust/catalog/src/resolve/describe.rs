@@ -151,6 +151,12 @@ impl Resolver<'_, '_> {
             .find(|a| a._id as u64 == column && a.attisdropped == 0) else { return Ok(None) };
         let Some(stats) = self.reader.get::<Statistic>(attr._key)? else { return Ok(None) };
         if stats.stakind1 != 2 { return Ok(None); }
+        // Only use the average equality frequency for a histogram without
+        // a separate list of common values. A hot key can dominate that list.
+        if op == Comparison::Eq {
+            return Ok(self.estimated_join_keys(relation, column)?.map(|groups|
+                f64::from(1.0 - stats.stanullfrac.value()) / f64::from(groups.max(1.0))));
+        }
         let Some(raw) = stats.stavalues1 else { return Ok(None) };
         let Some(bins) = Array::parse(&raw, Oid::INT8_ARRAY).and_then(|a| {
             a.elements.iter().map(|v| v.as_ref()?.parse::<i64>().ok()).collect::<Option<Vec<_>>>()

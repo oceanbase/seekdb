@@ -234,6 +234,7 @@ impl Index {
                 Some(
                     HeapFetch::Ordered
                     | HeapFetch::Condition(_)
+                    | HeapFetch::BoundedRange
                     | HeapFetch::NamePrefix(_)
                     | HeapFetch::BitmapPoints,
                 ) => (false, false),
@@ -462,6 +463,13 @@ impl Index {
                 if *upper != i64::MAX {
                     add(0, Le, &values::ScalarValue::bigint(*upper))?;
                 }
+            }
+            IndexSearch::Tuple(t) if matches!(t.heap, Some(HeapFetch::BoundedRange)) => {
+                let [lower, upper] = t.bound.as_slice() else {
+                    return None;
+                };
+                add(0, Ge, lower)?;
+                add(0, Le, upper)?;
             }
             IndexSearch::Tuple(t) if matches!(t.heap, Some(HeapFetch::NamePrefix(_))) => {
                 let key = key_name(0)?;

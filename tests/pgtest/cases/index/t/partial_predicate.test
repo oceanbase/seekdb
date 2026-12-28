@@ -1,0 +1,146 @@
+--disable_query_log
+CREATE TABLE onek2(n int, k int);
+INSERT INTO onek2 VALUES (1,999),(2,20),(3,5),(4,NULL),(5,-1),(6,980),
+    (7,25),(8,19),(9,981),(10,-9),(11,10),(12,19);
+CREATE INDEX onek2_partial ON onek2 USING btree(k int4_ops) WHERE k < 20 OR k > 980;
+ANALYZE onek2;
+SET enable_seqscan TO off;
+SET enable_bitmapscan TO off;
+SET enable_sort TO off;
+EXPLAIN (COSTS OFF) SELECT * FROM onek2 WHERE k < 10;
+SELECT * FROM onek2 WHERE k < 10;
+EXPLAIN (COSTS OFF) SELECT k,n FROM onek2 WHERE k > 980;
+SELECT k,n FROM onek2 WHERE k > 980;
+EXPLAIN (COSTS OFF) SELECT n FROM onek2 WHERE k = 5;
+SELECT n FROM onek2 WHERE k = 5;
+EXPLAIN (COSTS OFF) SELECT k FROM onek2 WHERE k < -1;
+SELECT k FROM onek2 WHERE k < -1;
+-- Use the tightest bound even when the broader range appears first.
+EXPLAIN (COSTS OFF) SELECT k FROM onek2 WHERE k < 20 AND k = 5;
+EXPLAIN (COSTS OFF) SELECT k FROM onek2 WHERE k = 5 AND k < 20;
+EXPLAIN (COSTS OFF) SELECT k FROM onek2 WHERE k < 20 AND k < 10;
+-- Apply both sides before the heap lookup, in either conjunct order.
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+    SELECT n FROM onek2 WHERE k < 10 AND k > 0;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+    SELECT n FROM onek2 WHERE k > 0 AND k < 10;
+SELECT k FROM onek2 WHERE k < 10 AND k > 0;
+-- The complete index can also enforce a mixed-width BETWEEN on this key.
+CREATE INDEX onek2_full ON onek2(k);
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+    SELECT * FROM onek2 WHERE k > 980 AND k BETWEEN 999 AND 9999999999;
+DROP INDEX onek2_full;
+-- None of these ranges is covered by the index.
+EXPLAIN (COSTS OFF) SELECT k FROM onek2 WHERE k < 30;
+SELECT k FROM onek2 WHERE k < 30 ORDER BY k;
+EXPLAIN (COSTS OFF) SELECT k FROM onek2 WHERE k <= 20;
+SELECT k FROM onek2 WHERE k <= 20 ORDER BY k;
+EXPLAIN (COSTS OFF) SELECT k FROM onek2 WHERE k >= 980;
+SELECT k FROM onek2 WHERE k >= 980 ORDER BY k;
+EXPLAIN (COSTS OFF) SELECT n FROM onek2 WHERE k IS NULL;
+SELECT n FROM onek2 WHERE k IS NULL;
+EXPLAIN (COSTS OFF) SELECT n,k FROM onek2 WHERE n < 10 AND k < 30;
+SELECT n,k FROM onek2 WHERE n < 10 AND k < 30 ORDER BY k;
+RESET enable_sort;
+RESET enable_bitmapscan;
+RESET enable_seqscan;
+DROP TABLE onek2;
+
+-- Cost a selective range and an equality on a different predicate column.
+CREATE TABLE partial_cost(k int, tag name);
+INSERT INTO partial_cost SELECT i, CASE WHEN i % 4 = 0 THEN 'ATAAAA' ELSE 'BHAAAA' END
+    FROM generate_series(1,10000) g(i);
+CREATE INDEX partial_cost_tag ON partial_cost(k) WHERE tag < 'B';
+CREATE INDEX partial_cost_k ON partial_cost(k) WHERE k < 20 OR k > 9980;
+ANALYZE partial_cost;
+EXPLAIN (COSTS OFF) SELECT * FROM partial_cost WHERE k < 10;
+EXPLAIN (COSTS OFF) SELECT * FROM partial_cost WHERE k = 44 AND tag = 'ATAAAA';
+SELECT * FROM partial_cost WHERE k = 44 AND tag = 'ATAAAA';
+SELECT * FROM partial_cost WHERE k = 45 AND tag < 'C';
+SET enable_seqscan TO off;
+EXPLAIN (COSTS OFF) SELECT * FROM partial_cost WHERE k = 45 AND tag = 'BHAAAA';
+SELECT * FROM partial_cost WHERE k = 45 AND tag = 'BHAAAA';
+EXPLAIN (COSTS OFF) SELECT k FROM partial_cost WHERE 9998 < k;
+SELECT k FROM partial_cost WHERE 9998 < k ORDER BY k;
+SET enable_indexscan TO off;
+EXPLAIN (COSTS OFF) SELECT * FROM partial_cost WHERE k < 10;
+RESET enable_indexscan;
+-- A lower bound must stop before NULLs even when they meet the index predicate.
+DROP INDEX partial_cost_k;
+INSERT INTO partial_cost VALUES (NULL,'ATAAAA'),(NULL,'ATAAAA');
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+    SELECT * FROM partial_cost WHERE k >= 9992 AND tag = 'ATAAAA';
+DROP TABLE partial_cost;
+
+-- A partial range must not displace a lookup by primary key.
+CREATE TABLE partial_pk(id int PRIMARY KEY, u int UNIQUE, k int);
+INSERT INTO partial_pk SELECT i,i,CASE WHEN i<=5000 THEN 1 ELSE i END
+    FROM generate_series(1,10000) g(i);
+CREATE INDEX positive_k ON partial_pk(k) WHERE k > 0;
+EXPLAIN (COSTS OFF) SELECT * FROM partial_pk WHERE k > 0 AND id = 5;
+EXPLAIN (COSTS OFF) SELECT * FROM partial_pk WHERE k > 0 AND u = 42;
+SET plan_cache_mode TO force_generic_plan;
+PREPARE by_primary(int) AS SELECT * FROM partial_pk WHERE k > 0 AND id >= $1;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF) EXECUTE by_primary(10000);
+DEALLOCATE by_primary;
+RESET plan_cache_mode;
+RESET enable_seqscan;
+ANALYZE partial_pk;
+-- A common value must not be costed as though all keys were equally likely.
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+    SELECT * FROM partial_pk WHERE k = 1 AND u = 42;
+EXPLAIN (COSTS OFF) SELECT * FROM partial_pk WHERE k = 1;
+DROP TABLE partial_pk;
+SET enable_seqscan TO off;
+
+-- A common flag is not a point lookup. Keep the unique partial key.
+CREATE TABLE flagged(k int, flag int);
+INSERT INTO flagged SELECT i,1 FROM generate_series(1,128) g(i);
+CREATE UNIQUE INDEX flagged_active ON flagged(k) WHERE flag = 1;
+CREATE INDEX flagged_flag ON flagged(flag);
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+    SELECT * FROM flagged WHERE flag = 1 AND k = 42;
+CREATE UNIQUE INDEX flagged_full ON flagged(k);
+EXPLAIN (COSTS OFF) SELECT * FROM flagged WHERE flag = 1 AND k = 42;
+DROP INDEX flagged_full;
+DROP INDEX flagged_flag;
+CREATE UNIQUE INDEX flagged_pair ON flagged(flag,k);
+EXPLAIN (COSTS OFF) SELECT * FROM flagged WHERE flag = 1 AND k = 42;
+DROP INDEX flagged_pair;
+DROP INDEX flagged_active;
+-- An inferred equality on a common value must not shadow an existing probe.
+CREATE INDEX flagged_common ON flagged(flag) WHERE flag > 0;
+CREATE INDEX flagged_exact ON flagged(k) WHERE flag = 1;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+    SELECT * FROM flagged WHERE flag = 1 AND k = 42;
+DROP TABLE flagged;
+
+-- Preserve the existing narrow scan on a different column.
+CREATE TABLE competing(k int, v int);
+INSERT INTO competing SELECT i,i FROM generate_series(1,128) g(i);
+CREATE INDEX narrow_v ON competing(v);
+CREATE INDEX wide_k ON competing(k) WHERE k > 0;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+    SELECT * FROM competing WHERE k > 0 AND v > 127;
+DROP TABLE competing;
+
+-- Execute the scan as well as explaining it. Exclusion leaves no index to open.
+CREATE TABLE excluded(k int CHECK (k <= 0));
+INSERT INTO excluded VALUES (-1);
+CREATE INDEX excluded_pos ON excluded(k) WHERE k > 0;
+SET constraint_exclusion TO on;
+EXPLAIN (COSTS OFF) SELECT k FROM excluded WHERE k > 0;
+SELECT k FROM excluded WHERE k > 0;
+CREATE INDEX excluded_all ON excluded(k);
+SELECT k FROM excluded WHERE k > 0;
+RESET constraint_exclusion;
+SELECT k FROM excluded WHERE k > 0 AND 1 = 0;
+DROP TABLE excluded;
+
+-- Strict bounds must not overflow into a false proof of containment.
+CREATE TABLE partial_big(k bigint);
+INSERT INTO partial_big VALUES (-9223372036854775808),(9223372036854775807);
+CREATE INDEX partial_big_k ON partial_big(k) WHERE k > 9223372036854775807;
+SELECT k FROM partial_big WHERE k >= 9223372036854775807;
+RESET enable_seqscan;
+DROP TABLE partial_big;

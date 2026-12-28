@@ -16,7 +16,7 @@
 
 mod fulltext;
 mod intervals;
-pub use intervals::integer_intervals;
+pub use intervals::{implies_index_predicate, integer_bound, integer_intervals};
 pub(super) use fulltext::{fulltext_search, match_predicate};
 
 use catalog_types::FulltextIndex;
@@ -125,7 +125,7 @@ pub(super) fn index_search_key(
     Some(IndexSearch::SignedRange { lower, upper })
 }
 
-fn equality_key(filter: &[SearchKey<'_>], column_id: u64) -> Option<ScalarValue> {
+pub fn equality_key(filter: &[SearchKey<'_>], column_id: u64) -> Option<ScalarValue> {
     matching_keys(filter, column_id, Comparison::Eq).find_map(|(column, expression)| match expression {
         Expr::SignedInteger { value, .. }
             if column.column_type.sql_type.is_signed_integer() => {

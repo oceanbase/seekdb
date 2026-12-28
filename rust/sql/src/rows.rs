@@ -1504,7 +1504,7 @@ impl ReadCatalog for &Access<'_> {
         allowed: impl Fn(&[u8]) -> bool,
         mut match_column: impl FnMut(u64, bool) -> Option<V>,
     ) -> error::Result<Option<(Oid, V)>> {
-        if table.is_virtual() {
+        if table.is_virtual() || self.binding(table)?.selected.as_ref().is_some_and(Vec::is_empty) {
             return Ok(None);
         }
         let relation = self.resolve(table)?;

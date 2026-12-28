@@ -29,6 +29,7 @@ mod builder;
 mod query;
 mod shape;
 pub use access::{full_hash_clause, integer_intervals};
+pub use access::{equality_key, implies_index_predicate, integer_bound};
 pub use builder::{target_column, PhysicalExprBuilder, PlanBuildError};
 pub use query::{contradiction, order_scan_filters};
 pub use catalog::{
