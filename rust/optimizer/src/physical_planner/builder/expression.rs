@@ -229,7 +229,9 @@ impl<'a> PhysicalExprBuilder<'a> {
                     .filter(|slot| independent && slot.0 >= outer_width)
                     .map(|slot| physical_expr::InputSlot(slot.0 - outer_width));
                 let membership = left.input_slot().filter(|slot| slot.0 < outer_width).zip(inner_key);
-                let numeric_probe = if left.input_slot().is_none() && !lhs.references_outer() {
+                // A parameter-only filter (e.g. a view check on one OLD
+                // tuple) has no outer input over which to reuse the build.
+                let numeric_probe = if outer_width > 0 && left.input_slot().is_none() && !lhs.references_outer() {
                     inner_key.map(|slot| (left.clone(), slot))
                 } else {
                     None
