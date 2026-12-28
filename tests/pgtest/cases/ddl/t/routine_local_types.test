@@ -1,0 +1,32 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION local_precision(v numeric) RETURNS numeric LANGUAGE plpgsql AS $$
+DECLARE x numeric(4,2);
+BEGIN
+  x := v;
+  RETURN x;
+END $$//
+CREATE FUNCTION local_index(v int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE a int4[] := ARRAY[v, v + 1];
+BEGIN
+  a[1 + v % 2] := v * 3;
+  RETURN a[1] * 10 + a[2];
+END $$//
+CREATE FUNCTION local_bad_index(v int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE a int[];
+BEGIN
+  a[1 / v > 0] := v;
+  RETURN v;
+END $$//
+--delimiter ;
+SELECT i, coalesce(local_precision(nullif(i, 0) * 1.005), -1) AS rounded,
+       local_index(i + 2) AS item
+  FROM generate_series(-2, 2) AS g(i) ORDER BY i;
+-- A cached declaration still rounds before checking the precision.
+--error 22003
+SELECT sum(local_precision(i + 0.995)) FROM generate_series(97, 99) AS g(i);
+-- Reject the boolean subscript before evaluating the division.
+--error 42804
+SELECT local_bad_index(0);
+SELECT local_precision(1.499) AS recovered, local_index(0) AS fresh;
+DROP FUNCTION local_precision(numeric), local_index(int), local_bad_index(int);
