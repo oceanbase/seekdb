@@ -20,6 +20,7 @@ mod constant;
 mod full;
 mod inline;
 mod keys;
+mod merge;
 mod normalize;
 mod prune;
 mod scalar_source;
@@ -93,6 +94,7 @@ pub fn prepare<'sql, C: Catalog>(
     crate::collapse_from(query, from_limit);
     prune::suffix(catalog, query, &mut discarded, write_target)?;
     if !write_target {
+        merge::apply(catalog, query)?;
         keys::simplify(catalog, query)?;
         subquery::coalesce(catalog, query, &mut discarded)?;
         subquery::pull_up(catalog, query)?;
