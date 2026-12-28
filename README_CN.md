@@ -66,7 +66,7 @@ MySQL 兼容 · 嵌入式 / 服务器双模式 · 向量 + 全文混合搜索 ·
 
 ## 产品介绍视频
 
-https://github.com/user-attachments/assets/fe009c2f-9c9e-49cd-ad01-ae294c4a800f
+[观看 seekdb 产品介绍视频](https://obcommunityprod.oss-cn-shanghai.aliyuncs.com/prod/oblearning/2026-12/product-intro/Seekdb.mp4)
 
 ## ⚡ 性能一览
 
