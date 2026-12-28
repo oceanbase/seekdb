@@ -220,6 +220,7 @@ impl SqlType {
         Self(Repr::shared(info))
     }
 
+    #[inline]
     pub fn type_info(&self) -> Option<&TypeInfo> {
         self.0.definition()
     }
@@ -365,6 +366,7 @@ impl SqlType {
         matches!(self.type_info(), Some(TypeInfo::Domain { .. }))
     }
 
+    #[inline]
     pub fn base_type(&self) -> &Self {
         match self.type_info() {
             Some(TypeInfo::Domain { base, .. }) => base,

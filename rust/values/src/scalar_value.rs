@@ -365,6 +365,7 @@ impl ScalarValue {
         }
     }
 
+    #[inline]
     pub fn is_null(&self) -> bool {
         matches!(self.0, Repr::Null)
     }
@@ -380,6 +381,7 @@ impl ScalarValue {
         })
     }
 
+    #[inline]
     pub fn as_i64(&self) -> Result<Option<i64>, Error> {
         match self.0 {
             Repr::Null => Ok(None),
@@ -388,6 +390,7 @@ impl ScalarValue {
         }
     }
 
+    #[inline]
     pub fn as_bytes(&self) -> Result<Option<&[u8]>, Error> {
         match &self.0 {
             Repr::Null => Ok(None),

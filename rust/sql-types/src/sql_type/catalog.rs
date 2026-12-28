@@ -157,6 +157,7 @@ impl SqlType {
     }
 
     /// Only inline declarations have a built-in type OID.
+    #[inline]
     pub const fn builtin(&self) -> Option<Oid> {
         match self.0.inline_oid() {
             Some(Oid::INVALID) => None,
