@@ -159,6 +159,8 @@ pub trait Statistics: super::scan::AccessCatalog<AccessError=Self::Error> {
     fn estimated_payload(&self, _: &RelationRef<'_>) -> Result<i64, Self::Error> {
         Ok(0)
     }
+    /// A non-null marker for a real row, even if all user columns are NULL.
+    fn row_witness(&self,source:&crate::ScanBinding<'_>)->Result<Option<(u64,sql_types::SqlType)>,Self::Error>;
     fn scan_width(&self, _: &RelationRef<'_>) -> Option<usize> {
         None
     }

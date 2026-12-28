@@ -221,3 +221,50 @@ fn inline_values(q: &mut Scope<'_>) -> Option<()> {
     *conditions = terms;
     Some(())
 }
+
+/// A built-in comparison against a constant can also be evaluated on
+/// the driver of an inner-join view. Keep the UPDATE recheck unchanged.
+pub fn push_view_filter(
+    plan: &mut crate::LogicalPlan<'_>,
+    driver_column: impl FnOnce(u64) -> Option<u64>,
+) {
+    let crate::LogicalOperator::Modify { command, .. } = &mut plan.root else {
+        return;
+    };
+    let crate::logical_plan::Modification::Update {
+        rows,
+        driver_filter,
+    } = command.as_mut()
+    else {
+        return;
+    };
+    let [
+        test @ Predicate::Compare {
+            operator,
+            left: Expr::Column(ColumnRef::Column(column)),
+            right,
+            ..
+        },
+    ] = rows.filter.as_slice()
+    else {
+        return;
+    };
+    if column.relation.0 != 0
+        || crate::access::key_comparison(*operator).is_none()
+        || super::constant_value(right).is_none()
+    {
+        return;
+    }
+    let Some(id) = column.catalog_id().and_then(|id| driver_column(id.0)) else {
+        return;
+    };
+    let mut test = test.clone();
+    if let Predicate::Compare {
+        left: Expr::Column(ColumnRef::Column(column)),
+        ..
+    } = &mut test
+    {
+        column.identity = ColumnIdentity::Catalog(query::CatalogColumnId(id));
+    }
+    *driver_filter = Some(Box::new(test));
+}

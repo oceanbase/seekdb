@@ -147,6 +147,26 @@ impl<P> Sources<P> {
             .map(|(_, node)| node)
     }
 
+    /// Visit ranges on a null-extending side of an outer join. A range
+    /// can be visited more than once across nested joins.
+    pub fn visit_null_extended(&self, mut mark: impl FnMut(usize)) {
+        use JoinKind::{Full, Left, Right};
+        let mut pending = Vec::new();
+        for (_, source) in &self.nodes {
+            if let Source::Join { left, right, kind, .. } = source {
+                if matches!(kind, Right | Full) { pending.push(*left); }
+                if matches!(kind, Left | Full) { pending.push(*right); }
+            }
+        }
+        while let Some(id) = pending.pop() {
+            match self.get(id) {
+                Some(Source::Table(table)) => mark(table.0),
+                Some(Source::Join { left, right, .. }) => pending.extend([*left, *right]),
+                None => {}
+            }
+        }
+    }
+
     pub fn root_id(&self) -> Option<SourceId> {
         let [id] = self.roots.as_slice() else {
             return None;

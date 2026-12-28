@@ -15,8 +15,8 @@
 //! A matching row with all NULL fields is still a composite datum.
 //! Distinguish it from a missing outer-join input before constructing
 //! the record. Keep the marker out of the exposed record descriptor.
-use super::ReadTable;
-use query::{ColumnIdentity, ColumnRef, Expr, Function, Query, RangeTableEntry, Source, Var};
+use crate::logical_plan::scope::{Operand, Scope as Block, SetInput};
+use query::{ColumnIdentity, ColumnRef, Expr, Function, Source, Var};
 use sql_types::{ColumnDesc, Oid};
 
 struct Witness {
@@ -30,7 +30,11 @@ fn wrap(e: &mut Expr, scopes: &mut [Scope]) {
     // JsonRecord pairs a whole row with its bound field names. Null
     // extension guards the conversion itself, never its field list.
     let json_row = match &*e {
-        Expr::Call { function: Function::JsonRecord { .. }, operands, .. } => operands.first(),
+        Expr::Call {
+            function: Function::JsonRecord { .. },
+            operands,
+            ..
+        } => operands.first(),
         _ => None,
     };
     if let Expr::Call {
@@ -67,7 +71,11 @@ fn wrap(e: &mut Expr, scopes: &mut [Scope]) {
             *e = marker;
             return;
         }
-        let ty = if json_row.is_some() { Oid::JSON.sql_type() } else { return_type.clone() };
+        let ty = if json_row.is_some() {
+            Oid::JSON.sql_type()
+        } else {
+            return_type.clone()
+        };
         let row = std::mem::replace(e, Expr::Null);
         *e = Expr::Call {
             function: Function::NullExtend,
@@ -81,54 +89,45 @@ fn wrap(e: &mut Expr, scopes: &mut [Scope]) {
     }
 }
 
-fn block<T>(q: &mut Query<'_>, tables: &[ReadTable<T>], scopes: &mut Vec<Scope>) {
-    let nullable = rewrite::nullable_inputs(q);
+fn block<C: crate::Statistics>(
+    q: &mut Block<'_>,
+    catalog: &C,
+    scopes: &mut Vec<Scope>,
+) -> Result<(), C::Error> {
+    let mut nullable = Vec::new();
+    q.input.joins.visit_null_extended(|index| {
+        if nullable.is_empty() {
+            nullable.resize(q.input.operands.len(), false)
+        }
+        if let Some(slot) = nullable.get_mut(index) {
+            *slot = true
+        }
+    });
     let has_lateral = q
-        .relations
+        .input
+        .operands
         .iter()
-        .any(|r| matches!(r, RangeTableEntry::Derived { lateral: true, .. }));
-    let witnesses = q
-        .relations
-        .iter()
-        .enumerate()
-        .map(|(i, entry)| {
-            if !nullable(i) {
-                return None;
+        .any(|operand| matches!(operand, Operand::Derived { lateral: true, .. }));
+    let witnesses=q.input.operands.iter().enumerate().map(|(i,entry)|->Result<_,C::Error>{
+        if !nullable.get(i).copied().unwrap_or(false){return Ok(None)}
+        let (identity,ty)=match entry{
+            Operand::Scan(source) if !source.returning_image=>{
+                let Some((id,ty))=catalog.row_witness(source)?else{return Ok(None)};
+                (ColumnIdentity::Catalog(query::CatalogColumnId(id)),ty)
             }
-            let (identity, ty) = match entry {
-                RangeTableEntry::Table(r) if !r.returning_image => {
-                    let t = tables
-                        .iter()
-                        .find(|t| t.columns.id == r.id && t.columns.version == r.version)?;
-                    let c = t
-                        .columns
-                        .columns
-                        .iter()
-                        .find(|c| Some(c.id) == t.primary_key)
-                        .or_else(|| {
-                            t.columns
-                                .columns
-                                .iter()
-                                .find(|c| c.id == catalog::TABLE_OID_COLUMN)
-                        })?;
-                    (
-                        ColumnIdentity::Catalog(query::CatalogColumnId(c.id)),
-                        c.column_type.sql_type.clone(),
-                    )
-                }
                 // Views and derived tables both finalize their visible row
                 // before the join. The extra slot belongs only to that plan.
-                RangeTableEntry::Derived { query, .. } | RangeTableEntry::View { query, .. } => (
-                    ColumnIdentity::Output(query::OutputOrdinal(query.projection.len())),
+                Operand::Derived { query, .. } | Operand::View { query, .. } => (
+                    ColumnIdentity::Output(query::OutputOrdinal(query.output.columns.len())),
                     Oid::BOOL.sql_type(),
                 ),
-                _ => return None,
+                _ => return Ok(None),
             };
-            Some(Witness {
+            Ok(Some(Witness {
                 used: false,
-                project_row: has_lateral && matches!(entry, RangeTableEntry::Derived { joined:true, query, lateral:false, .. }
-                    if query.set.is_none() && !query.projection.is_empty()
-                    && query.projection.iter().all(|p|matches!(p.expression,Expr::Column(ColumnRef::Column(_))))),
+                project_row: has_lateral && matches!(entry, Operand::Derived { joined:true, query, lateral:false, .. }
+                    if query.input.set.is_none() && !query.output.columns.is_empty()
+                    && query.output.columns.iter().all(|p|matches!(p.expression,Expr::Column(ColumnRef::Column(_))))),
                 var: Var {
                     relation: query::RelationIndex(i),
                     identity,
@@ -136,101 +135,102 @@ fn block<T>(q: &mut Query<'_>, tables: &[ReadTable<T>], scopes: &mut Vec<Scope>)
                     generated: false,
                     width: catalog_types::ColumnWidth::Default,
                 },
-            })
+            }))
         })
-        .collect();
+        .collect::<Result<Scope,_>>()?;
     // Mirror the binder's parent chain. A non-lateral FROM item, CTE
     // or set operand inherits the parent without seeing this block's
     // own ranges. Only lateral children add the local FROM namespace.
-    for entry in &mut q.relations {
-        if let RangeTableEntry::Derived {
+    for entry in &mut q.input.operands {
+        if let Operand::Derived {
             query,
             lateral: false,
             ..
         }
-        | RangeTableEntry::View { query, .. } = entry
+        | Operand::View { query, .. } = entry
         {
-            block(query, tables, scopes);
+            block(query, catalog, scopes)?;
         }
     }
-    for cte in &mut q.common_tables {
-        block(&mut cte.query, tables, scopes);
+    for cte in &mut q.definitions {
+        block(&mut cte.plan, catalog, scopes)?;
     }
-    if let Some(set) = &mut q.set {
+    if let Some(set) = &mut q.input.set {
         match &mut set.input {
-            query::SetInput::Compound(branches) => {
+            SetInput::Compound(branches) => {
                 for branch in branches {
-                    block(&mut branch.query, tables, scopes);
+                    block(branch, catalog, scopes)?;
                 }
             }
-            query::SetInput::Recursive(branches, _) => {
+            SetInput::Recursive(branches, _) => {
                 for branch in branches.iter_mut() {
-                    block(branch, tables, scopes);
+                    block(branch, catalog, scopes)?;
                 }
             }
-            query::SetInput::Values { .. } => {}
+            SetInput::Values { .. } => {}
         }
     }
     scopes.push(witnesses);
-    for target in &mut q.projection {
+    for target in &mut q.output.columns {
         wrap(&mut target.expression, scopes);
     }
     for k in q
         .order
         .iter_mut()
-        .chain(q.grouping.iter_mut().flat_map(|g| &mut g.keys))
+        .chain(q.group.iter_mut().flat_map(|g| &mut g.keys))
     {
         wrap(&mut k.expression, scopes);
     }
-    for p in q.filter.iter_mut().chain(&mut q.having) {
+    for p in q.predicates.iter_mut().chain(&mut q.having) {
         p.for_each_child_mut(|e| wrap(e, scopes));
     }
-    for (_, s) in &mut q.sources.nodes {
+    for (_, s) in &mut q.input.joins.nodes {
         if let Source::Join { conditions, .. } = s {
             for p in conditions {
                 p.for_each_child_mut(|e| wrap(e, scopes));
             }
         }
     }
-    for entry in &mut q.relations {
+    for entry in &mut q.input.operands {
         match entry {
-            RangeTableEntry::Derived {
+            Operand::Derived {
                 query,
                 lateral: true,
                 ..
-            } => block(query, tables, scopes),
-            RangeTableEntry::Generator { argument, .. } => wrap(argument, scopes),
+            } => block(query, catalog, scopes)?,
+            Operand::Function { argument, .. } => wrap(argument, scopes),
             _ => (),
         }
     }
-    for sub in &mut q.subqueries {
-        block(sub, tables, scopes);
+    for sub in &mut q.apply {
+        block(sub, catalog, scopes)?;
     }
-    if let Some(query::SetInput::Values { rows, .. }) = q.set.as_mut().map(|set| &mut set.input) {
+    if let Some(SetInput::Values { rows, .. }) = q.input.set.as_mut().map(|set| &mut set.input) {
         for cell in rows {
             wrap(cell, scopes);
         }
     }
     let scope = scopes.pop().unwrap();
-    for (entry, witness) in q.relations.iter_mut().zip(scope) {
-        let (RangeTableEntry::Derived { query, .. } | RangeTableEntry::View { query, .. }) = entry else {
+    for (entry, witness) in q.input.operands.iter_mut().zip(scope) {
+        let (Operand::Derived { query, .. } | Operand::View { query, .. }) = entry else {
             continue;
         };
         let Some(witness) = witness.filter(|w| w.used) else {
-            query.options.row_presence = false;
+            query.output.row_presence = false;
             continue;
         };
         if !witness.project_row {
-            query.options.row_presence = true;
+            query.output.row_presence = true;
             continue;
         }
         let ty = witness.var.column_type.sql_type;
         let fields = query
-            .projection
+            .output
+            .columns
             .iter()
             .map(|p| p.expression.clone())
             .collect();
-        query.projection.push(query::TargetEntry {
+        query.output.columns.push(query::TargetEntry {
             sql_type: Some(ty.clone()),
             expression: Expr::Call {
                 function: Function::Record,
@@ -247,8 +247,15 @@ fn block<T>(q: &mut Query<'_>, tables: &[ReadTable<T>], scopes: &mut Vec<Scope>)
             parameter_template: None,
         });
     }
+    Ok(())
 }
 
-pub(super) fn guard<T>(q: &mut Query<'_>, tables: &[ReadTable<T>]) {
-    block(q, tables, &mut Vec::new());
+pub(super) fn guard<C: crate::Statistics>(
+    plan: &mut crate::LogicalPlan<'_>,
+    catalog: &C,
+) -> Result<(), C::Error> {
+    if let crate::LogicalOperator::Scope(scope) = &mut plan.root {
+        block(scope, catalog, &mut Vec::new())?;
+    }
+    Ok(())
 }

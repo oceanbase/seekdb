@@ -217,14 +217,31 @@ pub(crate) use optimizer::physical_planner::write::PrimaryKeyLookup;
 pub(crate) fn plan_write(
     mut write: query::BoundWrite,
     columns: &[WriteColumn],
+    joined: Option<&crate::rows::JoinedView>,
 ) -> Result<plan_builder::BuiltWrite, plan_builder::PlanBuildError> {
-    let keys = columns.iter().filter_map(|column| {
-        Some((column.key_position?, column.id, &column.sql_type))
-    });
+    let keys = columns
+        .iter()
+        .filter_map(|column| Some((column.key_position?, column.id, &column.sql_type)));
     rewrite::normalize_write(&mut write);
-    let plan=optimizer::logical_plan::build_write(write);
-    let plan=optimizer::physical_planner::write::select(plan,keys).map_err(|_|plan_builder::PlanBuildError::Unsupported)?;
-    plan_builder::build_write(plan, columns)
+    let mut plan = optimizer::logical_plan::build_write(write);
+    let driver_columns = if let Some(view) = joined {
+        let driver = view.left.codec().columns();
+        optimizer::logical_optimizer::push_view_filter(&mut plan, |id| {
+            let &(0, position) = view
+                .columns
+                .get(usize::try_from(id).ok()?.checked_sub(1)?)?
+            else {
+                return None;
+            };
+            driver.get(position).map(|c| c.id)
+        });
+        driver.iter().map(|c| c.id).collect::<Vec<_>>()
+    } else {
+        vec![]
+    };
+    let plan = optimizer::physical_planner::write::select(plan, keys)
+        .map_err(|_| plan_builder::PlanBuildError::Unsupported)?;
+    plan_builder::build_write(plan, columns, &driver_columns)
 }
 
 pub fn prepare_write<T>(
@@ -355,12 +372,21 @@ pub(crate) fn lower_action<T>(
             }
         }
     }
-    if let (ModifyTarget::View(view), query::BoundWrite::Update(query::UpdateRows { filter, .. })) = (&mut table.handle, &bound) {
-        if let Some(join) = std::sync::Arc::get_mut(view).and_then(|v| v.join.as_deref_mut()) {
-            join.push_filter(filter)?;
+    let joined = match &mut table.handle {
+        ModifyTarget::View(view) if matches!(bound, query::BoundWrite::Update(_)) => {
+            std::sync::Arc::get_mut(view).and_then(|view| view.join.as_deref_mut())
         }
+        _ => None,
+    };
+    let plan_builder::BuiltWrite {
+        operation,
+        parameter_types,
+        delete_key,
+        driver_filter,
+    } = plan_write(bound, &table.columns, joined.as_deref())?;
+    if let Some(view) = joined {
+        view.filter = driver_filter;
     }
-    let plan_builder::BuiltWrite { operation, parameter_types, delete_key } = plan_write(bound, &table.columns)?;
     check_default_privileges(resolver, &table.columns)?;
     Ok(CompiledWrite {
         terms,

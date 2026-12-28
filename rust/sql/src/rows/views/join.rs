@@ -27,26 +27,6 @@ pub(crate) struct JoinedView {
     pub filter: Option<std::sync::Arc<physical_expr::PhysicalExpr>>,
 }
 
-impl JoinedView {
-    // Only move a built-in comparison with a constant below the inner join.
-    // Keep the original qualification for the mutation's recheck.
-    pub fn push_filter(&mut self, predicates: &[Predicate]) -> Result<()> {
-        let [test @ Predicate::Compare { operator, left, right, .. }] = predicates else { return Ok(()) };
-        if optimizer::access::key_comparison(*operator).is_none() || crate::select::constant_value(right).is_none() {
-            return Ok(());
-        }
-        let Some((0, id)) = column(left) else { return Ok(()) };
-        let Some(&(0, slot)) = self.columns.get((id as usize).wrapping_sub(1)) else { return Ok(()) };
-        let ids = self.left.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
-        let mut test = test.clone();
-        if let Predicate::Compare { left: Expr::Column(ColumnRef::Column(var)), .. } = &mut test {
-            var.identity = query::ColumnIdentity::Catalog(query::CatalogColumnId(ids[slot]));
-            self.filter = Some(plan_builder::build_row_expression(&Expr::Predicate(Box::new(test)), &ids)?);
-        }
-        Ok(())
-    }
-}
-
 fn column(expr: &Expr) -> Option<(usize, u64)> {
     let Expr::Column(ColumnRef::Column(var)) = expr else { return None };
     Some((var.relation.0, var.catalog_id()?.0))

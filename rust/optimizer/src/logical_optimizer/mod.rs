@@ -27,6 +27,8 @@ pub use inline::FunctionSource;
 mod scalar_projection;
 mod outer_join;
 mod write_source;
+pub use write_source::push_view_filter;
+mod presence;
 mod scalar_source;
 mod set_inputs;
 mod startup;
@@ -79,6 +81,8 @@ impl Optimizer {
         catalog: &C,
         purpose: crate::Purpose<'_>,
     ) -> Result<(), C::Error> {
+        // The entire scope graph is covered before CTE extraction.
+        if !matches!(purpose,crate::Purpose::Init){presence::guard(plan,catalog)?;}
         if let (LogicalOperator::Scope(scope),Some(action))=(&mut plan.root,plan.action) {
             plan.action_filter=write_source::rewrite(scope,action);
         }

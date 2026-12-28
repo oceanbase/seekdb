@@ -16,7 +16,6 @@ mod query_catalog;
 use query_catalog::QueryCatalog;
 use optimizer::physical_planner::{join, scan::prepared};
 use optimizer::Statistics;
-mod presence;
 use catalog_types::Table;
 use executor::{ExecContext, StatementReader};
 pub use executor::QueryBatches;
@@ -950,7 +949,6 @@ fn prepare_read<'sql,'a,'b, C: ReadCatalog>(
     let records = record_references(&bound);
     rewrite::normalize(&mut bound);
     observe(&bound)?;
-    presence::guard(&mut bound, &tables);
     // Resolve names while EXPLAIN can still see the original scope. The
     // observer associates them with a gate only for a proven empty plan.
     if let Some(observer) = &mut origins_observer {
@@ -1494,6 +1492,18 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
     }
     fn estimated_payload(&self, source: &RelationRef<'_>) -> error::Result<i64> {
         Ok(self.resolver.estimated_payload(source.id)?)
+    }
+    fn row_witness(
+        &self,
+        source: &optimizer::ScanBinding<'_>,
+    ) -> error::Result<Option<(u64, sql_types::SqlType)>> {
+        let table = self.tables.get(source)?;
+        let columns = &table.columns.columns;
+        Ok(columns
+            .iter()
+            .find(|c| Some(c.id) == table.primary_key)
+            .or_else(|| columns.iter().find(|c| c.id == catalog::TABLE_OID_COLUMN))
+            .map(|c| (c.id, c.column_type.sql_type.clone())))
     }
     fn scan_width(&self, source: &RelationRef<'_>) -> Option<usize> {
         self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)

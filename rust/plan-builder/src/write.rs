@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use optimizer::logical_plan::Modification;
 use physical_expr::{ExpressionGroup, InputSlot, PhysicalExpr, WorkspaceLayout};
 use physical_plan::{
-    write::{Assignment, WriteOperation, WriteRows, WriteValue},
     KeyArgument, PrimaryKeySelection,
+    write::{Assignment, WriteOperation, WriteRows, WriteValue},
 };
 use query::AssignmentValue;
-use optimizer::logical_plan::Modification;
 use sql_types::SqlType;
 use std::sync::Arc;
 use values::ScalarValue;
@@ -47,6 +47,7 @@ pub enum ColumnDefault {
 }
 
 pub struct BuiltWrite {
+    pub driver_filter: Option<Arc<PhysicalExpr>>,
     pub delete_key: Option<optimizer::physical_planner::write::PrimaryKeyLookup>,
     pub parameter_types: std::collections::BTreeMap<usize, SqlType>,
     pub operation: WriteOperation,
@@ -55,72 +56,103 @@ pub struct BuiltWrite {
 pub fn build_write(
     plan: optimizer::LogicalPlan<'_>,
     columns: &[WriteColumn],
+    driver_columns: &[u64],
 ) -> Result<BuiltWrite, PlanBuildError> {
-    let (optimizer::LogicalOperator::Modify{command,strategy:Some(planned)},discarded,()) = plan.into_parts()
-        else { return Err(PlanBuildError::Unsupported) };
-    if !discarded.is_empty() {return Err(PlanBuildError::Unsupported);}
-    let write=*command;
+    let (
+        optimizer::LogicalOperator::Modify {
+            command,
+            strategy: Some(planned),
+        },
+        discarded,
+        (),
+    ) = plan.into_parts()
+    else {
+        return Err(PlanBuildError::Unsupported);
+    };
+    if !discarded.is_empty() {
+        return Err(PlanBuildError::Unsupported);
+    }
+    let write = *command;
     let selection = planned.selection;
     let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
     let mut builder = PhysicalExprBuilder::new(&ids);
-    let operation = match write {
-        Modification::Insert(query::InsertValues { rows, on_conflict_do_nothing }) => {
-            let mut compiled = Vec::with_capacity(rows.len());
-            let mut layout = WorkspaceLayout::default();
-            for row in rows {
-                let mut row = row
+    let mut driver_filter = None;
+    let operation =
+        match write {
+            Modification::Insert(query::InsertValues {
+                rows,
+                on_conflict_do_nothing,
+            }) => {
+                let mut compiled = Vec::with_capacity(rows.len());
+                let mut layout = WorkspaceLayout::default();
+                for row in rows {
+                    let mut row = row
+                        .into_iter()
+                        .map(|assignment| build_assignment(&mut builder, columns, assignment))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    for (slot, column) in columns.iter().enumerate() {
+                        if !matches!(column.default, ColumnDefault::Absent)
+                            && !row.iter().any(|assignment| assignment.slot.0 == slot)
+                        {
+                            row.push(Assignment {
+                                slot: InputSlot(slot),
+                                value: build_default(&mut builder, column)?,
+                            });
+                        }
+                    }
+                    // Rows run sequentially and share the same argument storage.
+                    let mut row_layout = WorkspaceLayout::default();
+                    for assignment in &mut row {
+                        assignment.bind(&mut row_layout);
+                    }
+                    layout.include(&row_layout);
+                    compiled.push(row);
+                }
+                WriteOperation::Insert {
+                    rows: compiled,
+                    on_conflict_do_nothing,
+                    layout,
+                }
+            }
+            Modification::Update {
+                rows:
+                    query::UpdateRows {
+                        filter,
+                        assignments,
+                    },
+                driver_filter: restriction,
+            } => {
+                driver_filter = restriction
+                    .map(|test| {
+                        expression_builder::build_row_expression(
+                            &query::Expr::Predicate(test),
+                            driver_columns,
+                        )
+                    })
+                    .transpose()?;
+
+                let rows = select_rows(&mut builder, &filter, selection, planned.point)?;
+                let mut updates = assignments
                     .into_iter()
                     .map(|assignment| build_assignment(&mut builder, columns, assignment))
                     .collect::<Result<Vec<_>, _>>()?;
-                for (slot, column) in columns.iter().enumerate() {
-                    if !matches!(column.default, ColumnDefault::Absent)
-                        && !row.iter().any(|assignment| assignment.slot.0 == slot)
-                    {
-                        row.push(Assignment {
-                            slot: InputSlot(slot),
-                            value: build_default(&mut builder, column)?,
-                        });
-                    }
+                let mut layout = WorkspaceLayout::default();
+                for assignment in &mut updates {
+                    assignment.bind(&mut layout);
                 }
-                // Rows run sequentially and share the same argument storage.
-                let mut row_layout = WorkspaceLayout::default();
-                for assignment in &mut row {
-                    assignment.bind(&mut row_layout);
+                WriteOperation::Update {
+                    rows,
+                    layout,
+                    assignments: updates,
                 }
-                layout.include(&row_layout);
-                compiled.push(row);
             }
-            WriteOperation::Insert {
-                rows: compiled,
-                on_conflict_do_nothing,
-                layout,
-            }
-        }
-        Modification::Update(query::UpdateRows { filter, assignments }) => {
-            let rows = select_rows(&mut builder, &filter, selection, planned.point)?;
-            let mut updates = assignments
-                .into_iter()
-                .map(|assignment| build_assignment(&mut builder, columns, assignment))
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut layout = WorkspaceLayout::default();
-            for assignment in &mut updates {
-                assignment.bind(&mut layout);
-            }
-            WriteOperation::Update {
-                rows,
-                layout,
-                assignments: updates,
-            }
-        }
-        Modification::Delete(query::DeleteRows { filter }) => WriteOperation::Delete(select_rows(
-            &mut builder,
-            &filter,
-            selection,
-            planned.point,
-        )?),
-    };
+            Modification::Delete(query::DeleteRows { filter }) => WriteOperation::Delete(
+                select_rows(&mut builder, &filter, selection, planned.point)?,
+            ),
+        };
     Ok(BuiltWrite {
-        delete_key:planned.delete_key,
+        driver_filter,
+        delete_key: planned.delete_key,
         parameter_types: builder.parameter_types(),
         operation,
     })

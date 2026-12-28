@@ -58,14 +58,21 @@ pub enum SourceAction { Insert, Update, Delete }
 /// in assignments and tests until the write builder knows their layout.
 pub enum Modification {
     Insert(query::InsertValues),
-    Update(query::UpdateRows),
+    Update {
+        rows: query::UpdateRows,
+        /// An additional restriction in the joined view driver's namespace.
+        driver_filter: Option<Box<query::Predicate>>,
+    },
     Delete(query::DeleteRows),
 }
 
 pub fn build_write(statement:query::BoundWrite)->LogicalPlan<'static>{
     let command=match statement{
         query::BoundWrite::Insert(insert)=>Modification::Insert(insert),
-        query::BoundWrite::Update(update)=>Modification::Update(update),
+        query::BoundWrite::Update(rows) => Modification::Update {
+            rows,
+            driver_filter: None,
+        },
         query::BoundWrite::Delete(delete)=>Modification::Delete(delete),
     };
     LogicalPlan::new(LogicalOperator::Modify{command:Box::new(command),strategy:None})

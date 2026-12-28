@@ -73,7 +73,7 @@ pub fn select<'a>(
     };
     let filter = match command.as_ref() {
         Modification::Insert(_) => None,
-        Modification::Update(update) => Some(update.filter.as_slice()),
+        Modification::Update{rows,..} => Some(rows.filter.as_slice()),
         Modification::Delete(delete) => Some(delete.filter.as_slice()),
     };
     let mut selection = PrimaryKeySelection::Full;
