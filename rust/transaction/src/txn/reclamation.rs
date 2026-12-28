@@ -455,9 +455,9 @@ impl Engine {
         {
             return Err(Error::InvalidVersion);
         }
-        let index;
+        let mut batch = memtable::ReclaimBatch::default();
         let retired;
-        let (mut result, more) = {
+        let (result, more) = {
             let mut state = self.reader.state.write().unwrap();
             state.running()?;
             if state.retired_tablets.contains_key(&installed.tablet) {
@@ -525,20 +525,7 @@ impl Engine {
                 ..
             } = &mut *state;
             retired = rows.detach_decided(installed, through);
-            index = if through > installed.from_exclusive {
-                rows.reclaim_index(installed)
-            } else {
-                None
-            };
-            let mut result = if let Some(index) = &index {
-                rows.reclaim_versions(index, installed, through, budget, transactions, false)
-            } else {
-                // The entire interval is still protected; leave the index untouched.
-                crate::mvcc::CommittedReclaim {
-                    protected_through: if rows.contains_tablet(installed.tablet) { target } else { 0 },
-                    ..Default::default()
-                }
-            };
+            let mut result = rows.reclaim_versions(&mut batch, installed, target, through, budget);
             if retired.is_some() {
                 result.discarded_through = through;
             }
@@ -565,14 +552,14 @@ impl Engine {
             }
             (result, more)
         };
-        // The tablet latch still excludes new reservations on these slots.
-        // The coverage and visibility changes above are already published.
-        let empty = result.batch.take().is_some_and(memtable::ReclaimBatch::finish);
-        if empty {
+        // Visibility is published. Release the index before reacquiring State.
+        let removed = result.removed_versions();
+        drop(result);
+        if batch.emptied() {
             self.reader.state.write().unwrap().rows.forget_empty_tablet(installed.tablet);
         }
         let detached = retired.map_or(0, crate::mvcc::RetiredTables::release);
-        Ok((detached + result.removed_versions(), more))
+        Ok((detached + removed, more))
     }
 
     fn validate_tablet_publication(

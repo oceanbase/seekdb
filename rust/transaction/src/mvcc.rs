@@ -589,15 +589,18 @@ impl TabletRowsExport {
 
 #[derive(Default)]
 pub(crate) struct CommittedReclaim<'a> {
-    pub(crate) batch: Option<memtable::ReclaimBatch<'a, VersionChain>>,
+    _guard: Option<memtable::ReclaimGuard<'a, VersionChain>>,
     pub images: Vec<ResidentImage>,
-    pub(crate) detached_versions: usize,
-    pub decisions: Vec<Box<crate::txn::TxEntry>>,
+    detached_versions: usize,
     pub discarded_through: u64,
     pub protected_through: u64,
 }
 
 impl CommittedReclaim<'_> {
+    fn protected(through: u64) -> Self {
+        Self { protected_through: through, ..Self::default() }
+    }
+
     pub(crate) fn removed_versions(&self) -> usize {
         self.images.len() + self.detached_versions
     }
@@ -1178,31 +1181,31 @@ impl Rows {
         Some(RetiredTables { tables: detached, bytes: self.retained_bytes.clone() })
     }
 
-    pub(crate) fn reclaim_index(&mut self, root: crate::TabletPublication) -> Option<Arc<TabletIndex>> {
-        let tablet = root.tablet;
-        if !self.has_pending_committed_reclaim(root) {
-            self.committed_reclaim_remaining.remove(&tablet);
-            let cursor = self.tablets.get(&tablet)?.reclaim_cursor()?;
-            self.committed_reclaim_remaining.insert(tablet, ReclaimCursor { root, cursor });
-        }
-        self.committed_reclaim_remaining[&tablet].cursor.current().cloned()
-    }
-
     pub(crate) fn forget_empty_tablet(&mut self, tablet: TabletId) {
         let tablets = &mut self.tablets;
         if tablets.get_mut(&tablet).is_some_and(Tablet::prune) { tablets.remove(&tablet); }
     }
 
     pub(crate) fn reclaim_versions<'a>(
-        &mut self, index: &'a Arc<TabletIndex>, installed: crate::TabletPublication, through: u64,
-        version_budget: NonZeroUsize, transactions: &mut TransactionDirectory, no_pending_sstables: bool,
+        &mut self, batch: &'a mut memtable::ReclaimBatch<VersionChain>, installed: crate::TabletPublication,
+        target: u64, through: u64, version_budget: NonZeroUsize,
     ) -> CommittedReclaim<'a> {
         let tablet = installed.tablet;
+        if through <= installed.from_exclusive {
+            // No visible part of this interval can be reclaimed yet.
+            return CommittedReclaim::protected(if self.contains_tablet(tablet) { target } else { 0 });
+        }
+        if !self.has_pending_committed_reclaim(installed) {
+            self.committed_reclaim_remaining.remove(&tablet);
+            let Some(table) = self.tablets.get(&tablet) else { return CommittedReclaim::default() };
+            let Some(cursor) = table.reclaim_cursor() else { return CommittedReclaim::protected(target) };
+            self.committed_reclaim_remaining.insert(tablet, ReclaimCursor { root: installed, cursor });
+        }
         let mut result = CommittedReclaim::default();
         let pass = self.committed_reclaim_remaining.get_mut(&tablet).unwrap();
         let mut released_bytes = 0;
-        result.batch = Some(pass.cursor.visit(index, version_budget, |key, chain| {
-            let CommittedReclaim { protected_through, discarded_through, decisions, images, .. } = &mut result;
+        result._guard = Some(pass.cursor.visit(batch, version_budget, |key, chain| {
+            let CommittedReclaim { protected_through, discarded_through, images, .. } = &mut result;
             let mut remove = |row: &Version| {
                 if let Some(version) =
                     committed_at(row).filter(|&version| installed.from_exclusive < version && version <= installed.through)
@@ -1212,10 +1215,7 @@ impl Rows {
                         return false;
                     }
                     *discarded_through = (*discarded_through).max(version);
-                    let last = row.visibility.resident_rows.fetch_sub(1, Ordering::Relaxed) == 1;
-                    if last && no_pending_sstables {
-                        decisions.extend(transactions.take_unreferenced_decision(row.visibility.id()));
-                    }
+                    row.visibility.resident_rows.fetch_sub(1, Ordering::Relaxed);
                     true
                 } else {
                     false
@@ -1242,7 +1242,7 @@ impl Rows {
             }
             (work, chain.is_empty())
         }));
-        if pass.cursor.current().is_none() {
+        if pass.cursor.is_done() {
             self.committed_reclaim_remaining.remove(&tablet);
         }
         released_bytes += result.images.iter().map(version_bytes).sum::<usize>();

@@ -821,8 +821,8 @@ pub struct ReclaimCursor<C> {
 }
 
 impl<C> ReclaimCursor<C> {
-    pub fn current(&self) -> Option<&Arc<MemTable<C>>> {
-        self.sources.last().map(|m| &m.0)
+    pub fn is_done(&self) -> bool {
+        self.sources.is_empty()
     }
 
     /// The visitor returns work charged and whether to detach the entry.
@@ -830,11 +830,12 @@ impl<C> ReclaimCursor<C> {
     /// or new appends. Neither belongs to the remaining prefix.
     pub fn visit<'a>(
         &mut self,
-        index: &'a Arc<MemTable<C>>,
+        batch: &'a mut ReclaimBatch<C>,
         budget: std::num::NonZeroUsize,
         mut visit: impl FnMut(&[u8], &mut C) -> (usize, bool),
-    ) -> ReclaimBatch<'a, C> {
-        assert!(self.current().is_some_and(|m| Arc::ptr_eq(m, index)));
+    ) -> ReclaimGuard<'a, C> {
+        let source = self.sources.last().expect("reclaim cursor exhausted");
+        let index = batch.source.insert(Arc::clone(&source.0));
         let mut rows = index.reclaim();
         let mut empty = Vec::new();
         let mut remaining = budget.get();
@@ -855,30 +856,47 @@ impl<C> ReclaimCursor<C> {
         } else {
             self.end = Some(end);
         }
-        ReclaimBatch { rows, empty }
+        batch.emptied = empty.len() == len;
+        ReclaimGuard {
+            rows,
+            empty,
+            detached: &mut batch.detached,
+        }
     }
 }
 
-/// Keep the same index locked until the owner has published visibility.
-#[must_use]
-pub struct ReclaimBatch<'a, C> {
-    rows: RwLockWriteGuard<'a, Rows<C>>,
-    empty: Vec<usize>,
+/// Keeps the index alive across publication. Removed entries are destroyed
+/// with the batch, outside both the owner's latch and the index latch.
+#[derive(Default)]
+pub struct ReclaimBatch<C> {
+    source: Option<Arc<MemTable<C>>>,
+    detached: Vec<Slot<C>>,
+    emptied: bool,
 }
 
-impl<C> ReclaimBatch<'_, C> {
-    /// Detach in descending order and release the latch before destructors run.
-    pub fn finish(self) -> bool {
-        let Self { mut rows, empty } = self;
-        let mut detached = Vec::with_capacity(empty.len());
-        for slot in empty {
-            let removed = rows.remove_slot(slot);
-            rows.by_key.remove(removed.0.as_ref());
-            detached.push(removed);
+impl<C> ReclaimBatch<C> {
+    pub fn emptied(&self) -> bool {
+        self.emptied
+    }
+}
+
+/// Hold through publication. Releasing the guard unlinks the selected slots
+/// before another writer can reserve them.
+#[must_use]
+pub struct ReclaimGuard<'a, C> {
+    rows: RwLockWriteGuard<'a, Rows<C>>,
+    empty: Vec<usize>,
+    detached: &'a mut Vec<Slot<C>>,
+}
+
+impl<C> Drop for ReclaimGuard<'_, C> {
+    fn drop(&mut self) {
+        self.detached.reserve(self.empty.len());
+        for &slot in &self.empty {
+            let removed = self.rows.remove_slot(slot);
+            self.rows.by_key.remove(removed.0.as_ref());
+            self.detached.push(removed);
         }
-        let empty = rows.slots.is_empty();
-        drop(rows);
-        empty
     }
 }
 

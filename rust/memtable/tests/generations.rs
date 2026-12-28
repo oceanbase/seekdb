@@ -469,13 +469,16 @@ fn suspended_reclamation_protects_the_layout_until_the_last_batch() {
     request(&mut tablet);
     assert!(index.wait_for_admission(2).is_none());
     let mut seen = vec![false; 4096];
-    while let Some(source) = cursor.current().cloned() {
-        let batch = cursor.visit(&source, 31.try_into().unwrap(), |key, value| {
+    while !cursor.is_done() {
+        let mut batch = memtable::ReclaimBatch::default();
+        let guard = cursor.visit(&mut batch, 31.try_into().unwrap(), |key, value| {
             assert_eq!(key, (*value as u16).to_be_bytes());
             assert!(!std::mem::replace(&mut seen[*value], true));
             (1, *value % 3 == 0)
         });
-        assert!(!batch.finish());
+        assert!(tablet.try_reserve_one(&[0, 0]).is_err());
+        drop(guard);
+        assert!(!batch.emptied());
     }
     assert!(seen.iter().all(|v| *v));
     let cancelled = tablet.reclaim_cursor().unwrap();
@@ -494,4 +497,34 @@ fn suspended_reclamation_protects_the_layout_until_the_last_batch() {
             (i % 3 != 0).then_some(i as usize)
         );
     }
+}
+
+#[test]
+fn reclaim_releases_the_index_before_destroying_removed_values() {
+    use std::sync::Arc;
+
+    let tablet = Tablet::<Arc<usize>>::default();
+    let value = Arc::new(7);
+    let weak = Arc::downgrade(&value);
+    tablet
+        .write_active()
+        .reserve_prepared(b"k".as_slice().into(), value);
+    let mut cursor = tablet.reclaim_cursor().unwrap();
+    let mut batch = memtable::ReclaimBatch::default();
+    {
+        let _guard = cursor.visit(&mut batch, 1.try_into().unwrap(), |key, _| {
+            assert_eq!(key, b"k");
+            (1, true)
+        });
+        assert!(tablet.try_reserve_one(b"k").is_err());
+    }
+    assert!(cursor.is_done());
+    assert!(batch.emptied());
+    assert_eq!(tablet.read().lookup(b"k").count(), 0);
+    assert!(weak.upgrade().is_some());
+    let (_, inserted, _pin) = tablet.try_reserve_one(b"k").ok().unwrap();
+    assert!(inserted);
+    drop(batch);
+    assert!(weak.upgrade().is_none());
+    assert_eq!(tablet.read().lookup(b"k").count(), 1);
 }
