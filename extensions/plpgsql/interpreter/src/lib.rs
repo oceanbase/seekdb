@@ -211,7 +211,7 @@ impl Language for Handler {
 
     fn call(&self, host: &dyn Host, input: Invocation<'_, '_>) -> error::Result<Returned> {
         match input {
-            Invocation::Function(call, set) => self.function(host, call, set).map(Returned::Value),
+            Invocation::Function(ref call, set) => self.function(host, call, set).map(Returned::Value),
             Invocation::Trigger(call) => trigger::invoke(host, call).map(Returned::Trigger),
         }
     }
@@ -247,28 +247,29 @@ impl Handler {
     fn function(
         &self,
         host: &dyn Host,
-        call: Call<'_>,
+        call: &Call<'_>,
         mut set: Option<Set<'_>>,
     ) -> error::Result<ScalarValue> {
-        let program = self.program(&call)?;
-        let def = call.definition;
+        let program = self.program(call)?;
+        let def = &call.definition;
         let resolver = call.types;
         let signature = call.signature;
         let outputs = def.outputs;
-        let mut frame = Frame::new(&program, resolver, def.args, call.arguments)?;
-        frame.routine_oid = call.oid;
-        if def.returns_set {
-            let context = set.as_mut().ok_or_else(sql_error::unsupported)?;
-            frame.set = Some(exec::SetResult::new(
-                context, resolver, def.result, outputs,
-            )?);
-        }
-        let result = Execution {
-            host,
-            frame,
-            signature,
-        }
-        .run();
+        let result = {
+            let mut exec = Execution {
+                host,
+                frame: Frame::new(&program, resolver, def.args, call.arguments)?,
+                signature,
+            };
+            exec.frame.routine_oid = call.oid;
+            if def.returns_set {
+                let context = set.as_mut().ok_or_else(sql_error::unsupported)?;
+                exec.frame.set = Some(exec::SetResult::new(
+                    context, resolver, def.result, outputs,
+                )?);
+            }
+            exec.run()
+        };
         match (result?, def.result.oid()) {
                 _ if def.returns_set => Ok(ScalarValue::NULL),
                 (_, Oid::VOID) => Ok(ScalarValue::binary(Default::default())),

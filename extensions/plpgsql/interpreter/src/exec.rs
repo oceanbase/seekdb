@@ -42,21 +42,15 @@ pub(super) struct Frame<'p> {
 }
 
 impl<'p> Frame<'p> {
+    // Keep construction small so the frame can be built in its final place.
+    #[inline]
     pub(super) fn new(
         program: &'p Program,
         resolver: Resolver<'p>,
         types: &[SqlType],
         args: &[ScalarValue],
     ) -> error::Result<Self> {
-        if types.len() != args.len() || types.len() != program.inputs {
-            return Err(sql_error::invalid_row());
-        }
-        let mut slots = Vec::with_capacity(program.namespace.types.len());
-        for (ty, value) in types.iter().zip(args) {
-            slots.push(Datum::read(resolver, ty.clone(), value.clone())?);
-        }
-        slots.resize_with(program.namespace.types.len(), || Datum::Null);
-        slots[program.found] = Datum::Scalar(Oid::BOOL, ScalarValue::bigint(0));
+        let slots = Self::initial_slots(program, resolver, types, args)?;
         Ok(Self {
             program,
             resolver,
@@ -70,6 +64,24 @@ impl<'p> Frame<'p> {
             routine_oid: Oid::INVALID,
             images: None,
         })
+    }
+
+    fn initial_slots(
+        program: &Program,
+        resolver: Resolver<'_>,
+        types: &[SqlType],
+        args: &[ScalarValue],
+    ) -> error::Result<Vec<Datum>> {
+        if types.len() != args.len() || types.len() != program.inputs {
+            return Err(sql_error::invalid_row());
+        }
+        let mut slots = Vec::with_capacity(program.namespace.types.len());
+        for (ty, value) in types.iter().zip(args) {
+            slots.push(Datum::read(resolver, ty.clone(), value.clone())?);
+        }
+        slots.resize_with(program.namespace.types.len(), || Datum::Null);
+        slots[program.found] = Datum::Scalar(Oid::BOOL, ScalarValue::bigint(0));
+        Ok(slots)
     }
 
     pub(super) fn scalar_at(&self, slot: usize) -> Option<&ScalarValue> {
@@ -319,7 +331,7 @@ fn unassigned_record(name: &str) -> error::Error {
 }
 
 impl Execution<'_> {
-    pub(super) fn run(mut self) -> error::Result<Option<Datum>> {
+    pub(super) fn run(&mut self) -> error::Result<Option<Datum>> {
         match self.block(&self.frame.program.root)? {
             Flow::Next | Flow::Return
                 if self.frame.set.is_none() && !self.frame.program.outputs.is_empty() =>
@@ -349,7 +361,7 @@ impl Execution<'_> {
                 Ok(Some(Datum::Row(Oid::RECORD, fields)))
             }
             Flow::Next => Ok(None),
-            Flow::Return => Ok(Some(self.frame.return_value)),
+            Flow::Return => Ok(Some(std::mem::replace(&mut self.frame.return_value, Datum::Null))),
             Flow::Jump(_) => Err(sql_error::invalid_row()),
         }
     }
