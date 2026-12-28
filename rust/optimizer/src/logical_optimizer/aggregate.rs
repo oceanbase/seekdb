@@ -72,7 +72,7 @@ pub(super) fn simplify_count<C: Statistics>(
 // outer bindings and locks in their own scope.
 pub(super) fn prune_source<'sql>(
     node: &mut LogicalOperator<'sql>,
-    unused: &mut Vec<query::RelationRef<'sql>>,
+    unused: &mut Vec<crate::ScanBinding<'sql>>,
 ) {
     use crate::logical_plan::needs_row;
     use LogicalOperator::*;
@@ -90,7 +90,7 @@ pub(super) fn prune_source<'sql>(
             _ => false,
         }
     }
-    fn discard<'sql>(node: LogicalOperator<'sql>, unused: &mut Vec<query::RelationRef<'sql>>) {
+    fn discard<'sql>(node: LogicalOperator<'sql>, unused: &mut Vec<crate::ScanBinding<'sql>>) {
         match node {
             Scan { table, .. } | Sample { table, .. } => unused.push(table),
             Filter { input, .. } => discard(*input, unused),

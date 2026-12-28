@@ -18,7 +18,7 @@
 use crate::logical_plan::scope::{Operand, Scope, SetInput};
 use super::Catalog;
 use crate::logical_optimizer::eliminate::{equality_keys, require};
-use query::{ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate, RelationRef, Source, SourceId};
+use query::{ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate, Source, SourceId};
 
 mod forward;
 
@@ -58,7 +58,7 @@ fn simple(q: &Scope<'_>) -> bool {
     }
 }
 
-fn discard<'s>(q: Scope<'s>, discarded: &mut Vec<RelationRef<'s>>) {
+fn discard<'s>(q: Scope<'s>, discarded: &mut Vec<crate::ScanBinding<'s>>) {
     for entry in q.input.operands {
         let Operand::Scan(t) = entry else {
             unreachable!()
@@ -172,7 +172,7 @@ fn unique<C: Catalog>(
 pub(super) fn suffix<'s, C: Catalog>(
     resolver: C,
     q: &mut Scope<'s>,
-    discarded: &mut Vec<RelationRef<'s>>,
+    discarded: &mut Vec<crate::ScanBinding<'s>>,
     has_write_target: bool,
     root: bool,
 ) -> Result<(), C::Error> {
@@ -279,7 +279,7 @@ pub(super) fn suffix<'s, C: Catalog>(
 fn forward_alias<'s, C: Catalog>(
     resolver: C,
     q: &mut Scope<'s>,
-    discarded: &mut Vec<RelationRef<'s>>,
+    discarded: &mut Vec<crate::ScanBinding<'s>>,
 ) -> Result<(), C::Error> {
     let [Operand::Derived {
         query,
@@ -461,7 +461,7 @@ fn tracked_exists(q: &Scope<'_>) -> bool {
 fn interior<'s, C: Catalog>(
     resolver: C,
     q: &mut Scope<'s>,
-    discarded: &mut Vec<RelationRef<'s>>,
+    discarded: &mut Vec<crate::ScanBinding<'s>>,
 ) -> Result<(), C::Error> {
     fn shift(e: &mut Expr, index: usize) {
         if let Expr::Column(ColumnRef::Column(v)) = e {

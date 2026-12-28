@@ -349,7 +349,7 @@ fn residuals(required: &[u64], tests: Vec<Predicate>) -> Vec<Predicate> {
 pub(super) fn merge<'s, C: Catalog>(
     r: C,
     q: &mut Scope<'s>,
-    discarded: &mut Vec<RelationRef<'s>>,
+    discarded: &mut Vec<crate::ScanBinding<'s>>,
 ) -> Result<(), C::Error> {
     if let Some(SetInput::Compound(branches)) =
         q.input.set.as_deref_mut().map(|set| &mut set.input)
@@ -631,7 +631,7 @@ fn inline_parameter(q: &mut Scope<'_>) {
 fn preserved<'s, C: Catalog>(
     r: C,
     q: &mut Scope<'s>,
-    discarded: &mut Vec<RelationRef<'s>>,
+    discarded: &mut Vec<crate::ScanBinding<'s>>,
 ) -> Result<(), C::Error> {
     if !q.predicates.is_empty()
         || !q.apply.is_empty()
@@ -867,7 +867,7 @@ fn branch_equality(p: &Predicate) -> Option<(&Expr, &Expr)> {
 fn reduce_inner_branch<'s, C: Catalog>(
     r: C,
     q: &mut Scope<'s>,
-    discarded: &mut Vec<RelationRef<'s>>,
+    discarded: &mut Vec<crate::ScanBinding<'s>>,
 ) -> Result<(), C::Error> {
     let Some(mut parent) = q.input.joins.root_id() else {
         return Ok(());
@@ -1021,7 +1021,7 @@ fn reduce_inner_branch<'s, C: Catalog>(
 fn membership<'s, C: Catalog>(
     r: C,
     q: &mut Scope<'s>,
-    discarded: &mut Vec<RelationRef<'s>>,
+    discarded: &mut Vec<crate::ScanBinding<'s>>,
 ) -> Result<(), C::Error> {
     let ([entry], [child]) = (q.input.operands.as_slice(), q.apply.as_slice()) else {
         return Ok(());

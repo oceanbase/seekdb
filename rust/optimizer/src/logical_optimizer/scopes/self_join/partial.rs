@@ -18,7 +18,7 @@ use super::*;
 
 pub(super) fn finish<'s>(
     q: &mut Scope<'s>,
-    discarded: &mut Vec<RelationRef<'s>>,
+    discarded: &mut Vec<crate::ScanBinding<'s>>,
     pair: (usize, usize),
     required: &[u64],
     proof: Vec<Predicate>,

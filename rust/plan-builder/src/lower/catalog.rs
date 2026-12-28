@@ -112,7 +112,7 @@ pub type TargetObserver = std::rc::Rc<
 /// Metadata lookups borrow the statement snapshot. Taking or discarding
 /// a table consumes its previously authorized binding exactly once.
 pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError>> {
-    fn discard(&mut self, source: &RelationRef<'_>) -> Result<(), Self::Error>;
+    fn discard(&mut self, source: &optimizer::ScanBinding<'_>) -> Result<(), Self::Error>;
     fn catalog_index(
         &self,
         table: &Self::Table,
@@ -478,7 +478,7 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError>> {
     ) -> Result<sql_types::postgres::routines::AggregateDefinition, Self::Error>;
     fn take_table(
         &mut self,
-        source: &RelationRef<'_>,
+        source: &optimizer::ScanBinding<'_>,
         filter: &[query::Predicate],
     ) -> Result<ScanTable<Self::Table>, Self::Error>;
     fn bind_index(&self, table: &Self::Table, oid: sql_types::Oid) -> Result<Self::Index, Self::Error>;

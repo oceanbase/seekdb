@@ -122,7 +122,7 @@ fn inputs<'a, 's>(node: &'a LogicalOperator<'s>, spec: &ProjectionSpec<'_>) -> O
     else {
         return None;
     };
-    let tables = [a, b, c];
+    let tables: [&RelationRef<'_>; 3] = [a, b, c];
     if tables
         .iter()
         .any(|t| t.index_hints.is_some() || t.sampling.is_some())

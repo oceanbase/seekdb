@@ -42,8 +42,9 @@ pub struct BaseScan {
 pub(crate) fn select<C: Statistics>(
     catalog: &C,
     root: &mut LogicalOperator<'_>,
+    sample: bool,
 ) -> Result<Option<f64>, C::Error> {
-    if catalog.sample_parameters() {
+    if sample && catalog.sample_parameters() {
         if let Some(cost) = prepared::select(catalog, root)? {
             return Ok(Some(cost));
         }

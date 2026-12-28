@@ -17,6 +17,7 @@
 //! Apply, WITH and set operands keep their own projection and namespace.
 //! Expanding a scope consumes the graph, including the original scan bindings.
 
+use super::{ScanBinding, SourceIdentity};
 use query::{
     ColumnRef, Expr, Grouping, Limit, Predicate, QueryLock, RelationIndex, RelationRef, SortKey,
     Sources, TargetEntry,
@@ -67,7 +68,7 @@ pub(crate) struct Definition<'sql> {
 }
 
 pub(crate) enum Operand<'sql> {
-    Scan(RelationRef<'sql>),
+    Scan(ScanBinding<'sql>),
     View {
         table: RelationRef<'sql>,
         query: Box<Scope<'sql>>,
@@ -119,7 +120,7 @@ pub(crate) enum SetInput<'sql> {
 }
 
 impl<'sql> Scope<'sql> {
-    pub(super) fn build(query: query::BoundQuery<'sql>) -> Self {
+    pub(super) fn build(query: query::BoundQuery<'sql>, sources: &mut Vec<SourceIdentity>) -> Self {
         // Bind view output references before consuming the input namespace.
         // Invalidated, unreferenced columns can be masked by a later rule.
         let mut selected = Vec::new();
@@ -141,14 +142,18 @@ impl<'sql> Scope<'sql> {
             .map(|entry| {
                 use query::RangeTableEntry as Entry;
                 match entry {
-                    Entry::Table(table) => Operand::Scan(table),
+                    Entry::Table(relation) => {
+                        let instance = sources.len();
+                        sources.push(SourceIdentity { table: relation.id, version: relation.version });
+                        Operand::Scan(ScanBinding { instance, relation })
+                    }
                     Entry::View { table, query } => Operand::View {
                         referenced: selected
                             .iter()
                             .filter_map(|&(oid, id)| (oid == table.id).then_some(id))
                             .collect(),
                         table,
-                        query: Box::new(Self::build(*query)),
+                        query: Box::new(Self::build(*query, sources)),
                     },
                     Entry::Derived {
                         query,
@@ -160,7 +165,7 @@ impl<'sql> Scope<'sql> {
                         lateral,
                         ..
                     } => Operand::Derived {
-                        query: Box::new(Self::build(*query)),
+                        query: Box::new(Self::build(*query, sources)),
                         joined,
                         alias,
                         column_aliases,
@@ -211,11 +216,11 @@ impl<'sql> Scope<'sql> {
                     query::SetInput::Compound(branches) => SetInput::Compound(
                         branches
                             .into_iter()
-                            .map(|arm| Self::build(arm.query))
+                            .map(|arm| Self::build(arm.query, sources))
                             .collect(),
                     ),
                     query::SetInput::Recursive(terms, traversal) => {
-                        SetInput::Recursive(Box::new(terms.map(Self::build)), traversal)
+                        SetInput::Recursive(Box::new(terms.map(|child| Self::build(child, sources))), traversal)
                     }
                 },
             })
@@ -247,7 +252,7 @@ impl<'sql> Scope<'sql> {
             },
             order: query.order,
             limit: query.limit,
-            apply: query.subqueries.into_iter().map(Self::build).collect(),
+            apply: query.subqueries.into_iter().map(|child| Self::build(child, sources)).collect(),
             definitions: query
                 .common_tables
                 .into_iter()
@@ -255,7 +260,7 @@ impl<'sql> Scope<'sql> {
                     materialized: definition.materialized,
                     name: definition.name,
                     column_aliases: definition.column_aliases,
-                    plan: Self::build(definition.query),
+                    plan: Self::build(definition.query, sources),
                 })
                 .collect(),
         }

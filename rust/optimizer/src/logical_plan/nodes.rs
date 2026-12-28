@@ -15,7 +15,7 @@
 //! Relational operations over bound expressions and logical column identities.
 
 use crate::logical_plan::scope::Scope;
-use query::{Expr, SortKey, Predicate, RelationRef, TargetEntry, RelationIndex};
+use query::{Expr, SortKey, Predicate, TargetEntry, RelationIndex};
 
 pub enum SubqueryTest {
     Exists { negated: bool },
@@ -116,7 +116,7 @@ pub enum LogicalOperator<'sql> {
         // not enlarge the enum for every plan in an ordinary query.
         anchor: Box<RecursiveAnchor<'sql>>,
         /// Optional inner-joined base relation and its original range index.
-        joined: Option<(usize, RelationRef<'sql>)>,
+        joined: Option<(usize, crate::ScanBinding<'sql>)>,
         distinct: bool,
         filter: Vec<Predicate>,
         projection: Vec<TargetEntry<'sql>>,
@@ -130,7 +130,7 @@ pub enum LogicalOperator<'sql> {
         probes: Vec<(usize, ScalarProbe<'sql>)>,
     },
     Sample {
-        table: RelationRef<'sql>,
+        table: crate::ScanBinding<'sql>,
         block: bool,
         percent: Expr,
         seed: Option<Expr>,
@@ -139,7 +139,7 @@ pub enum LogicalOperator<'sql> {
         strategy: Option<crate::physical_planner::scan::ScanStrategy>,
         lock: Option<query::QueryLock>,
         relation: RelationIndex,
-        table: RelationRef<'sql>,
+        table: crate::ScanBinding<'sql>,
     },
     Set { values: bool, branches: Vec<(Self, SetBranchExecution)>, operator: sql_types::query::SetOperator },
     Values {

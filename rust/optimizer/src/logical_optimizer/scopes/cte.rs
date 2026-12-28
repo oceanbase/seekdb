@@ -15,11 +15,10 @@
 //! Resolve single-use common tables before query blocks are planned separately.
 use crate::logical_plan::scope::{Definition, Operand, Scope, SetInput};
 use crate::Unsupported;
-use query::{RelationRef};
 
 pub(crate) fn localize<'sql>(
     block: &mut Scope<'sql>,
-) -> Result<Vec<RelationRef<'sql>>, Unsupported> {
+) -> Result<Vec<crate::ScanBinding<'sql>>, Unsupported> {
     let mut unused = Vec::new();
     localize_ctes(block, &mut Vec::new(), 0, &mut unused)?;
     Ok(unused)
@@ -32,7 +31,7 @@ fn localize_ctes<'sql>(
     block: &mut Scope<'sql>,
     scopes: &mut Vec<(usize, Vec<Option<Definition<'sql>>>)>,
     depth: usize,
-    unused: &mut Vec<RelationRef<'sql>>,
+    unused: &mut Vec<crate::ScanBinding<'sql>>,
 ) -> Result<(), Unsupported> {
     let definitions = std::mem::take(&mut block.definitions);
     let count = definitions.len();
@@ -84,7 +83,7 @@ fn localize_ctes<'sql>(
 
 // Unreferenced definitions are still bound and authorized. Account for
 // exactly their base table handles without executing or planning them.
-fn collect_unused<'sql>(block: Scope<'sql>, unused: &mut Vec<RelationRef<'sql>>) {
+fn collect_unused<'sql>(block: Scope<'sql>, unused: &mut Vec<crate::ScanBinding<'sql>>) {
     for relation in block.input.operands {
         match relation {
             Operand::Scan(table) => unused.push(table),
@@ -115,7 +114,7 @@ fn collect_unused<'sql>(block: Scope<'sql>, unused: &mut Vec<RelationRef<'sql>>)
 /// definitions that had consumers before projection pruning.
 pub fn prune_scalar_outputs<'sql>(
     outer: &mut Scope<'sql>,
-    unused: &mut Vec<RelationRef<'sql>>,
+    unused: &mut Vec<crate::ScanBinding<'sql>>,
 ) -> Option<Vec<usize>> {
     use query::{ColumnIdentity, ColumnRef, Expr, Function, SubqueryKind};
     let [Operand::Derived { query, .. }] = outer.input.operands.as_mut_slice() else { return None };

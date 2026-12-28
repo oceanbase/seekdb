@@ -24,28 +24,76 @@ pub(crate) mod join;
 pub use nodes::{JoinScope, LogicalOperator, RecursiveAnchor, RowLimit, RowProbe, ScalarProbe, SetBranchExecution,
     SubqueryTest, Unsupported, WorkTable};
 
+/// Statement-local occurrence, independent of join order and SQL aliases.
+/// A scope transformation must move or discard this value exactly once.
+pub struct ScanBinding<'sql> {
+    instance: usize,
+    relation: query::RelationRef<'sql>,
+}
+
+impl ScanBinding<'_> {
+    pub fn instance(&self) -> usize { self.instance }
+}
+
+impl<'sql> std::ops::Deref for ScanBinding<'sql> {
+    type Target = query::RelationRef<'sql>;
+    fn deref(&self) -> &Self::Target { &self.relation }
+}
+
+impl std::ops::DerefMut for ScanBinding<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.relation }
+}
+
+/// Metadata needed to associate one authorization record with one scan.
+/// The index in the root statement's list is stable across subplans.
+pub struct SourceIdentity {
+    pub table: sql_types::Oid,
+    pub version: std::num::NonZeroU64,
+}
+
 /// The initial scope owns all bindings. No lookup, elimination, folding or
 /// subquery planning is performed while importing the operator graph.
 pub fn build(query: query::BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
     debug_assert!(query.has_valid_conditions());
-    Ok(LogicalPlan::scoped(Scope::build(query)))
+    let mut sources = Vec::new();
+    let scope = Scope::build(query, &mut sources);
+    let mut plan = LogicalPlan::scoped(scope);
+    plan.sources = sources;
+    Ok(plan)
 }
+/// Pull-based definitions whose last live consumer was removed. Retain
+/// their original ordinals for EXPLAIN without opening their scans.
+pub struct Initializers<'sql> {
+    pub names: Vec<String>,
+    pub definitions: Vec<(usize, LogicalPlan<'sql>)>,
+}
+
 /// Own the relational tree and the authorized inputs that became unused
 /// during CTE localization. The latter must still be accounted for once.
 pub struct LogicalPlan<'sql> {
+    sources: Vec<SourceIdentity>,
+    pub(crate) retained: Option<Box<Initializers<'sql>>>,
     pub(crate) scan_cost: Option<f64>,
     pub(crate) startup: Vec<query::Expr>,
     pub(crate) empty: bool,
     pub(crate) root: LogicalOperator<'sql>,
-    pub(crate) discarded: Vec<query::RelationRef<'sql>>,
+    pub(crate) discarded: Vec<ScanBinding<'sql>>,
 }
 
 impl<'sql> LogicalPlan<'sql> {
     pub(crate) fn scoped(scope: Scope<'sql>) -> Self {
         Self {
             root: LogicalOperator::Scope(Box::new(scope)),
-            discarded: Vec::new(), scan_cost: None, startup: Vec::new(), empty: false,
+            sources: Vec::new(), retained: None, discarded: Vec::new(), scan_cost: None, startup: Vec::new(), empty: false,
         }
+    }
+
+    pub fn take_initializers(&mut self) -> Option<Initializers<'sql>> {
+        self.retained.take().map(|plans| *plans)
+    }
+
+    pub fn sources(&self) -> &[SourceIdentity] {
+        &self.sources
     }
 
     pub fn root(&self) -> &LogicalOperator<'sql> {
@@ -69,7 +117,7 @@ impl<'sql> LogicalPlan<'sql> {
     }
 
     /// Consume the plan once, accounting for references removed during planning.
-    pub fn into_parts(self) -> (LogicalOperator<'sql>, Vec<query::RelationRef<'sql>>) {
+    pub fn into_parts(self) -> (LogicalOperator<'sql>, Vec<ScanBinding<'sql>>) {
         (self.root, self.discarded)
     }
 }

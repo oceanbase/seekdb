@@ -63,7 +63,7 @@ fn item<'a>(expr: &Expr, pos: usize, q: &'a Scope<'_>) -> Option<&'a Expr> {
 pub(super) fn reduce<'s, C: Catalog>(
     r: C,
     q: &mut Scope<'s>,
-    discarded: &mut Vec<RelationRef<'s>>,
+    discarded: &mut Vec<crate::ScanBinding<'s>>,
 ) -> Result<(), C::Error> {
     let [driver, first, second] = q.input.operands.as_slice() else {
         return Ok(());

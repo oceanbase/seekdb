@@ -41,7 +41,7 @@ fn operands(p: &Predicate) -> Option<(&Expr, &Expr)> {
 pub(super) fn reduce<'s, C: Catalog>(
     r: C,
     q: &mut Scope<'s>,
-    discarded: &mut Vec<RelationRef<'s>>,
+    discarded: &mut Vec<crate::ScanBinding<'s>>,
 ) -> Result<(), C::Error> {
     let ([a, b], [child]) = (q.input.operands.as_slice(), q.apply.as_slice()) else {
         return Ok(());

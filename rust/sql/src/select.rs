@@ -35,7 +35,7 @@ use std::collections::BTreeSet;
 use crate::{QuerySource, TableReference};
 
 pub(crate) use optimizer::logical_optimizer::constant_value;
-use optimizer::logical_optimizer::{scopes, constant_integer};
+use optimizer::logical_optimizer::constant_integer;
 
 static OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> = std::sync::LazyLock::new(|| {
     optimizer::Optimizer::new(&optimizer::logical_optimizer::FoldIntegerKeys(constant_integer))
@@ -922,25 +922,6 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     let search = (!has_write_target).then_some(join::Search {
         collapse_limit: collapse.join, geqo_threshold: collapse.geqo_threshold,
     });
-    let mut storage = StorageCatalog { function_settings, sampler: None, parallel, search, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
-    let mut plan = optimizer::logical_plan::build(bound)?;
-    let retained = scopes::rewrite_scopes(
-        QueryCatalog(resolver), &mut plan, collapse.from, collapse.join, has_write_target,
-    )?;
-    let mut init_plans = None;
-    if let Some(retained) = retained {
-        if let Some(observer) = &mut storage.origins_observer {
-            observer.retained_definitions(retained.names);
-        }
-        let mut plans = Vec::new();
-        for (i, plan) in retained.definitions {
-            let plan = optimizer::optimize(plan, &storage, &OPTIMIZER, optimizer::Purpose::Init)?;
-            let init = plan_builder::build_init(plan, &mut storage, parallel)?;
-            plans.push((i, init));
-        }
-        plans.reverse();
-        init_plans = Some(plans);
-    }
     let (rules, purpose) = if has_write_target {
         (&*WRITE_OPTIMIZER, optimizer::Purpose::WriteSource { guard: guard_write })
     } else {
@@ -948,16 +929,30 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
             parameters: prepared.as_ref().map(|request| request.parameters),
         })
     };
-    // A retained definition must never consume a main-query sample.
-    storage.sampler = prepared.map(|request| request.equality);
-    let plan = optimizer::optimize(plan, &storage, rules, purpose)?;
+    let plan = optimizer::logical_plan::build(bound)?;
+    let tables = AuthorizedInputs::bind(tables, plan.sources())?;
+    let mut storage = StorageCatalog { function_settings, sampler: prepared.as_ref().map(|request| request.equality), parallel, search, collapse, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
+    let mut plan = optimizer::optimize(plan, &storage, rules, purpose)?;
+    let mut init_plans = None;
+    if let Some(retained) = plan.take_initializers() {
+        if let Some(observer) = &mut storage.origins_observer {
+            observer.retained_definitions(retained.names);
+        }
+        let mut plans = Vec::new();
+        for (i, plan) in retained.definitions {
+            let init = plan_builder::build_init(plan, &mut storage, parallel)?;
+            plans.push((i, init));
+        }
+        plans.reverse();
+        init_plans = Some(plans);
+    }
     let scan_cost = plan.scan_cost();
     let options = plan_builder::QueryOptions {
         parallel,
         worker_allowed: !locks_rows && !requires_transaction && init_plans.is_none(),
     };
     let built = plan_builder::build_query(plan, &mut storage, options)?;
-    if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
+    if storage.tables.remaining != 0 { return Err(sql_error::unsupported()); }
     let mut plan = make_plan(built);
     plan.retained_ctes = init_plans;
     plan.scalar_safety = scalar_safety;
@@ -969,11 +964,49 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     Ok((plan, scan_cost))
 }
 
+/// Match the snapshot's original handles before any join or CTE rewrite.
+/// The selected and discarded scans share this single-use registry.
+struct AuthorizedInputs<T> {
+    entries: Vec<Option<ReadTable<T>>>,
+    remaining: usize,
+}
+
+impl<T> AuthorizedInputs<T> {
+    fn bind(mut tables: Vec<ReadTable<T>>, sources: &[optimizer::SourceIdentity]) -> error::Result<Self> {
+        if tables.len() != sources.len() { return Err(sql_error::invalid_row()); }
+        for (slot, source) in sources.iter().enumerate() {
+            let index = tables[slot..].iter().position(|table| {
+                table.columns.id == source.table && table.columns.version == source.version
+            }).ok_or_else(sql_error::invalid_row)?;
+            tables[slot..=slot+index].rotate_right(1);
+        }
+        Ok(Self { remaining: tables.len(), entries: tables.into_iter().map(Some).collect() })
+    }
+
+    fn take(&mut self, source: &optimizer::ScanBinding<'_>) -> error::Result<ReadTable<T>> {
+        let entry = self.entries.get_mut(source.instance()).ok_or_else(sql_error::invalid_row)?;
+        if !entry.as_ref().is_some_and(|table| table.columns.id == source.id && table.columns.version == source.version) {
+            return Err(sql_error::invalid_row());
+        }
+        self.remaining -= 1;
+        entry.take().ok_or_else(sql_error::invalid_row)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &ReadTable<T>> {
+        self.entries.iter().flatten()
+    }
+
+    fn single(&self) -> Option<&ReadTable<T>> {
+        if self.remaining == 1 { self.iter().next() } else { None }
+    }
+}
+
 struct StorageCatalog<'a, 'b, C: ReadCatalog> {
     function_settings: Option<crate::CompileSettings>,
     sampler: Option<&'a ScanSampler<'a, C::Metadata>>,
     parallel: bool,
     search: Option<join::Search>,
+    collapse: crate::settings::CollapseLimits,
     locks_rows: bool,
     origins_observer: Option<&'b mut dyn PlanOrigins<C::Table, C::Index>>,
     scans: ScanParameters<'a>,
@@ -981,19 +1014,15 @@ struct StorageCatalog<'a, 'b, C: ReadCatalog> {
     index_scan: bool,
     joins: plan_builder::JoinMethods,
     catalog: &'a mut C,
-    tables: Vec<ReadTable<C::Metadata>>,
+    tables: AuthorizedInputs<C::Metadata>,
 }
 
-impl<C: ReadCatalog> StorageCatalog<'_, '_, C> {
-    fn take_handle(&mut self, source: &RelationRef<'_>) -> error::Result<ReadTable<C::Metadata>> {
-        let index = self.tables.iter().position(|t| t.columns.id == source.id && t.columns.version == source.version)
-            .ok_or_else(sql_error::unsupported)?;
-        Ok(self.tables.remove(index))
-    }
-}
-
-impl<C: ReadCatalog> Statistics for StorageCatalog<'_, '_, C> {
+impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
     type Error = error::Error;
+    type ScopeCatalog = QueryCatalog<'a, 'a>;
+
+    fn scope_catalog(&self) -> Self::ScopeCatalog { QueryCatalog(self.resolver) }
+    fn collapse_limits(&self) -> (usize, usize) { (self.collapse.from, self.collapse.join) }
 
     fn function_source(&self, function: &query::SqlFunction)
         -> Option<optimizer::logical_optimizer::FunctionSource>
@@ -1009,7 +1038,7 @@ impl<C: ReadCatalog> Statistics for StorageCatalog<'_, '_, C> {
         &self, source: &RelationRef<'_>, key: &prepared::Equality,
         columns: &std::collections::BTreeSet<u64>,
     ) -> error::Result<Option<prepared::Estimate>> {
-        let (Some(sample), [table]) = (self.sampler, self.tables.as_slice()) else { return Ok(None) };
+        let (Some(sample), Some(table)) = (self.sampler, self.tables.single()) else { return Ok(None) };
         if table.columns.id != source.id || table.columns.version != source.version
             || self.index_scan && table.row_key.contains(&key.column)
         {
@@ -1019,7 +1048,7 @@ impl<C: ReadCatalog> Statistics for StorageCatalog<'_, '_, C> {
     }
 
     fn base_scan(&self, source: &RelationRef<'_>) -> Option<optimizer::physical_planner::scan::BaseScan> {
-        let [input] = self.tables.as_slice() else { return None };
+        let input = self.tables.single()?;
         if self.parallel || self.locks_rows || !input.base_only
             || input.columns.id != source.id || input.columns.version != source.version
             || !input.ordinary_columns || input.primary_key.is_none() && !input.row_key.is_empty()
@@ -1516,8 +1545,8 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     fn bitmap_key(&self, table: &Self::Table, key: u64, range: bool) -> error::Result<Option<Self::Index>> {
         self.catalog.bitmap_key(table, key, range)
     }
-    fn discard(&mut self, source: &RelationRef<'_>) -> error::Result<()> {
-        self.take_handle(source)?;
+    fn discard(&mut self, source: &optimizer::ScanBinding<'_>) -> error::Result<()> {
+        self.tables.take(source)?;
         Ok(())
     }
 
@@ -1543,11 +1572,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         self.catalog.is_working_table(table)
     }
 
-    fn take_table(&mut self, source: &RelationRef<'_>, filters: &[query::Predicate]) -> error::Result<ScanTable<C::Table>> {
-        let table = self.take_handle(source)?;
-        // take_handle consumes one entry per range. The remaining count
-        // identifies this instance even for two references to the same CTE.
-        let handle = self.catalog.prepare_scan(table.handle, self.tables.len(), source.only, filters, table.virtuals, self.scans)?;
+    fn take_table(&mut self, source: &optimizer::ScanBinding<'_>, filters: &[query::Predicate]) -> error::Result<ScanTable<C::Table>> {
+        let table = self.tables.take(source)?;
+        let handle = self.catalog.prepare_scan(table.handle, source.instance(), source.only, filters, table.virtuals, self.scans)?;
         let partition_key = if self.locks_rows { self.catalog.partition_lock_columns(&handle)? } else { None };
         let row_key = partition_key.unwrap_or(table.row_key).into_iter().map(|id| {
             let column = table.columns.columns.iter().find(|c| c.id == id).ok_or_else(sql_error::invalid_row)?;

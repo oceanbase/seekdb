@@ -22,7 +22,7 @@ pub mod physical_planner;
 pub use logical_optimizer::{Optimizer, scopes::fixed_exists};
 pub use logical_plan::{
     key_output,
-    LogicalPlan, JoinScope, LogicalOperator, RecursiveAnchor, RowLimit,
+    LogicalPlan, ScanBinding, SourceIdentity, JoinScope, LogicalOperator, RecursiveAnchor, RowLimit,
     RowProbe, ScalarProbe, SetBranchExecution, SubqueryTest, Unsupported, WorkTable,
 };
 pub use physical_planner::{scan::access, Statistics};
@@ -44,11 +44,27 @@ pub fn optimize<'sql, C: Statistics>(
     purpose: Purpose<'_>,
 ) -> Result<LogicalPlan<'sql>, C::Error> {
     optimizer.rewrite(&mut plan, catalog, purpose)?;
+    if let Some(retained) = &mut plan.retained {
+        for (_, init) in &mut retained.definitions {
+            optimizer.rewrite(init, catalog, Purpose::Init)?;
+            select(init, catalog, Purpose::Init)?;
+        }
+    }
+    select(&mut plan, catalog, purpose)?;
+    Ok(plan)
+}
+
+fn select<C: Statistics>(
+    plan: &mut LogicalPlan<'_>,
+    catalog: &C,
+    purpose: Purpose<'_>,
+) -> Result<(), C::Error> {
     plan.root.walk(logical_optimizer::Traversal::BottomUp, &mut |node| {
         physical_planner::set::select(catalog, node)?;
         physical_planner::join::reorder(catalog, node)?;
         physical_planner::join::select(catalog, node)
     })?;
-    plan.scan_cost = physical_planner::scan::select(catalog, &mut plan.root)?.or(plan.scan_cost);
-    Ok(plan)
+    let sample = matches!(purpose, Purpose::Read { parameters: Some(_) });
+    plan.scan_cost = physical_planner::scan::select(catalog, &mut plan.root, sample)?.or(plan.scan_cost);
+    Ok(())
 }

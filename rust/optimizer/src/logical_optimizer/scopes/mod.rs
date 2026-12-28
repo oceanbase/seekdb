@@ -73,25 +73,18 @@ pub trait Catalog: Copy {
     fn estimated_rows(self, table: Oid) -> Result<Option<f32>, Self::Error>;
 }
 
-/// Pull-based definitions whose last live consumer was removed. Retain
-/// their original ordinals for EXPLAIN without opening their scans.
-pub struct Retained<'sql> {
-    pub names: Vec<String>,
-    pub definitions: Vec<(usize, LogicalPlan<'sql>)>,
-}
-
 pub fn has_unread_ctes(mut plan: LogicalPlan<'_>) -> bool {
     let LogicalOperator::Scope(scope) = &mut plan.root else { return false };
     cte::prune_scalar_outputs(scope, &mut plan.discarded).is_some()
 }
 
-pub fn rewrite_scopes<'sql, C: Catalog>(
+pub(super) fn rewrite_scopes<'sql, C: Catalog>(
     catalog: C,
     plan: &mut LogicalPlan<'sql>,
     from_limit: usize,
     join_limit: usize,
     write_target: bool,
-) -> Result<Option<Retained<'sql>>, C::Error> {
+) -> Result<Option<Box<crate::logical_plan::Initializers<'sql>>>, C::Error> {
     let LogicalOperator::Scope(scope) = &mut plan.root else { return Ok(None) };
     let query = scope.as_mut();
     if simple(query) { return Ok(None); }
@@ -119,5 +112,5 @@ pub fn rewrite_scopes<'sql, C: Catalog>(
         let definition = query.definitions.remove(i);
         (i, LogicalPlan::scoped(definition.plan))
     }).collect();
-    Ok(Some(Retained { names, definitions }))
+    Ok(Some(Box::new(crate::logical_plan::Initializers { names, definitions })))
 }

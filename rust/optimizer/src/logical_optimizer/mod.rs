@@ -77,6 +77,13 @@ impl Optimizer {
         catalog: &C,
         purpose: crate::Purpose<'_>,
     ) -> Result<(), C::Error> {
+        if !matches!(purpose, crate::Purpose::Init) {
+            let (from_limit, join_limit) = catalog.collapse_limits();
+            plan.retained = scopes::rewrite_scopes(
+                catalog.scope_catalog(), plan, from_limit, join_limit,
+                matches!(purpose, crate::Purpose::WriteSource { .. }),
+            )?;
+        }
         plan.expand()?;
         if matches!(purpose, crate::Purpose::Read { .. }) {
             inline::expand(&mut plan.root, catalog);

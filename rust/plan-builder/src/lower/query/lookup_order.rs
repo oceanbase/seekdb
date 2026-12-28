@@ -65,7 +65,7 @@ fn proof<'a, 's>(
         return None;
     }
     let mut joins = vec![];
-    let mut scans = vec![];
+    let mut scans: Vec<&query::RelationRef<'_>> = vec![];
     while let LogicalOperator::Join {
         left,
         right,

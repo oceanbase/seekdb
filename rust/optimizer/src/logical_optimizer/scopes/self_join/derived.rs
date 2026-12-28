@@ -61,7 +61,7 @@ fn pair<'a>(q: &'a Scope<'_>) -> Option<(&'a Var, &'a Var)> {
 pub(super) fn reduce<'s, C: Catalog>(
     r: C,
     q: &mut Scope<'s>,
-    discarded: &mut Vec<RelationRef<'s>>,
+    discarded: &mut Vec<crate::ScanBinding<'s>>,
 ) -> Result<(), C::Error> {
     let [Operand::Derived {
         query: child,

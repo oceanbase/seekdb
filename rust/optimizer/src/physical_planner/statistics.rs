@@ -37,7 +37,11 @@ impl Default for JoinMethods {
 }
 
 pub trait Statistics {
-    type Error: From<Unsupported>;
+    type Error: From<Unsupported> + From<crate::logical_optimizer::scopes::UnsupportedFullJoin>;
+    type ScopeCatalog: crate::logical_optimizer::scopes::Catalog<Error = Self::Error>;
+
+    fn scope_catalog(&self) -> Self::ScopeCatalog;
+    fn collapse_limits(&self) -> (usize, usize);
 
     fn function_source(&self, _: &query::SqlFunction) -> Option<crate::logical_optimizer::FunctionSource> {
         None
