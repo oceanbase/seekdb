@@ -1,0 +1,40 @@
+rust/json/src/postgres/container.rs
+  h_d52e93c5978515 20-21,24,58-59,65,77-81,84,88,110-113,151
+rust/json/src/postgres/container/text.rs
+  h_d52e93c5978515 1-110
+rust/physical-expr/tests/jsonpath.rs
+  h_d52e93c5978515 185-280
+rust/sql-function/src/builtins/jsonpath.rs
+  h_d52e93c5978515 29-30,248
+rust/sql-function/src/builtins/jsonpath/array.rs
+  h_d52e93c5978515 54,102
+rust/sql-function/src/builtins/jsonpath/children.rs
+  h_d52e93c5978515 1-166
+rust/sql-function/src/builtins/jsonpath/items.rs
+  h_d52e93c5978515 200-248
+rust/sql-function/src/builtins/jsonpath/methods.rs
+  h_d52e93c5978515 57-58,74,76,137-143,172-176,178,181,193,207-208,214,226-228
+rust/sql-function/src/builtins/jsonpath/predicate.rs
+  h_d52e93c5978515 48-61,63-67,79-83,91,95,102,149-154
+rust/sql-function/src/builtins/jsonpath/scalar.rs
+  h_d52e93c5978515 73-76,95-101,107-123,130-132,142-143,150-152,154,175-182,184,187-190,194-230
+rust/sql-function/src/builtins/jsonpath/walk.rs
+  h_d52e93c5978515 18,20,34-36,40,51-55,57-58,63-100,102-105,174,180,195-216,218,220-224,231-235,238-244,294-295
+rust/sql-function/src/builtins/string.rs
+  h_d52e93c5978515 323-329,333-334,336
+tests/pgtest/cases/dml/r/jsonpath_sequences.result
+  h_d52e93c5978515 27-34
+tests/pgtest/cases/dml/t/jsonpath_sequences.test
+  h_d52e93c5978515 64-74
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "0571fbf361187951040719afa798d9dc5a0ff37c",
+  "prompts": {},
+  "humans": {
+    "h_d52e93c5978515": {
+      "author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  }
+}
