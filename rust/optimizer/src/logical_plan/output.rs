@@ -103,3 +103,24 @@ pub(crate) fn needs_row(expr: &Expr) -> bool {
         Expr::Column(_) | Expr::Aggregate(_) | Expr::Window(_) | Expr::Subquery { .. }
     ) || expr.any_child(needs_row)
 }
+
+/// PREPARE describes the statement before dead branches are discarded.
+/// A removed parameter must keep its type even if no evaluator will read it.
+pub(super) fn parameters(
+    query: &query::BoundQuery<'_>,
+) -> std::collections::BTreeMap<usize, sql_types::SqlType> {
+    use std::collections::BTreeMap;
+    fn collect(expr: &Expr, types: &mut BTreeMap<usize, sql_types::SqlType>) {
+        if let Expr::Parameter(query::BoundParameter::Prepare {
+            index,
+            sql_type: Some(declaration),
+        }) = expr
+        {
+            types.entry(*index).or_insert_with(|| declaration.clone());
+        }
+        expr.for_each_child(|child| collect(child, types));
+    }
+    let mut types = BTreeMap::new();
+    query.visit_expressions(&mut |expr| collect(expr, &mut types));
+    types
+}

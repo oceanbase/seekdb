@@ -75,10 +75,12 @@ pub fn build_write(statement:query::BoundWrite)->LogicalPlan<'static>{
 /// subquery planning is performed while importing the operator graph.
 pub fn build(query: query::BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
     debug_assert!(query.has_valid_conditions());
+    let parameters=output::parameters(&query);
     let mut sources = Vec::new();
     let scope = Scope::build(query, &mut sources);
     let mut plan = LogicalPlan::scoped(scope);
     plan.sources = sources;
+    plan.parameters=parameters;
     Ok(plan)
 }
 /// Pull-based definitions whose last live consumer was removed. Retain
@@ -92,6 +94,7 @@ pub struct Initializers<'sql, Bindings=()> {
 /// during CTE localization. The latter must still be accounted for once.
 pub struct LogicalPlan<'sql, Bindings=()> {
     bindings:Bindings,
+    parameters:std::collections::BTreeMap<usize,sql_types::SqlType>,
     sources: Vec<SourceIdentity>,
     pub(crate) retained: Option<Box<Initializers<'sql,Bindings>>>,
     pub(crate) scan_cost: Option<f64>,
@@ -111,7 +114,7 @@ impl<'sql> LogicalPlan<'sql> {
 
     fn new(root:LogicalOperator<'sql>)->Self{
         Self {
-            root, bindings:(), action:None, action_filter:false,
+            root, bindings:(), parameters:Default::default(), action:None, action_filter:false,
             sources: Vec::new(), retained: None, discarded: Vec::new(), scan_cost: None, startup: Vec::new(), empty: false, statement: Default::default(),
         }
     }
@@ -143,7 +146,7 @@ impl<'sql> LogicalPlan<'sql> {
         }else{
             catalog.take_bindings(None)?
         };
-        Ok(LogicalPlan{root:self.root,sources:self.sources,retained,bindings,discarded:self.discarded,
+        Ok(LogicalPlan{root:self.root,sources:self.sources,retained,bindings,discarded:self.discarded,parameters:self.parameters,
             scan_cost:self.scan_cost,startup:self.startup,empty:self.empty,action:self.action,
             action_filter:self.action_filter,statement:self.statement})
     }
@@ -163,6 +166,25 @@ impl<'sql,Bindings> LogicalPlan<'sql,Bindings>{
 
     pub fn sources(&self) -> &[SourceIdentity] {
         &self.sources
+    }
+
+    /// The outer projection owns target names, source identities and ordinals.
+    /// Pass-through operators do not need a second copy of those expressions.
+    pub fn output(&self) -> Option<&[query::TargetEntry<'sql>]> {
+        use LogicalOperator::*;
+        let mut node=&self.root;
+        loop {
+            match node{
+                Scope(scope)=>return Some(&scope.output.columns),
+                Project{columns,..}|Aggregate{columns,..}|Window{columns,..}=>return Some(columns),
+                Filter{input,..}|Page{input,..}|Limit{input,..}|Order{input,..}|Distinct{input,..}=>node=input,
+                _=>return None,
+            }
+        }
+    }
+
+    pub fn take_parameters(&mut self)->std::collections::BTreeMap<usize,sql_types::SqlType>{
+        std::mem::take(&mut self.parameters)
     }
 
     pub fn root(&self) -> &LogicalOperator<'sql> {

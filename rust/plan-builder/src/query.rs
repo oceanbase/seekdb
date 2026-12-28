@@ -56,10 +56,11 @@ pub struct QueryOptions {
 }
 
 pub fn build_query<C: PlanCatalog>(
-    plan: LogicalPlan<'_,C::Bindings>,
+    mut plan: LogicalPlan<'_,C::Bindings>,
     catalog: &mut C,
     options: QueryOptions,
 ) -> Result<BuiltQuery<C::Table, C::Index>, C::Error> {
+    let mut parameter_types = plan.take_parameters();
     let statement = plan.statement();
     let startup = plan
         .startup()
@@ -67,6 +68,7 @@ pub fn build_query<C: PlanCatalog>(
         .map(|expression| expression_builder::build_row_expression(expression, &[]))
         .collect::<Result<Vec<_>, _>>()?;
     let (mut built, origins) = lower::build(plan, catalog, options.parallel)?;
+    parameter_types.extend(built.parameter_types);
     let output = &built.plan.output;
     let columns = built.output_columns
         .into_iter()
@@ -101,7 +103,7 @@ pub fn build_query<C: PlanCatalog>(
     Ok(BuiltQuery {
         plan: built.plan,
         startup,
-        parameter_types: built.parameter_types,
+        parameter_types,
         columns,
         origins,
     })

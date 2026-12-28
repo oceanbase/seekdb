@@ -44,6 +44,7 @@ pub(crate) fn build<'sql, C: PlanCatalog>(
     catalog: &mut C,
     parallel: bool,
 ) -> Result<LoweredBlock<'sql, C::Table, C::Index>, C::Error> {
+    let width=plan.output().map(<[_]>::len);
     let (mut root, discarded,bindings) = plan.into_parts();
     catalog.install_bindings(bindings)?;
     validate::check(&mut root,&discarded,catalog)?;
@@ -52,6 +53,10 @@ pub(crate) fn build<'sql, C: PlanCatalog>(
     }
     let built=query::PhysicalPlanBuilder::new(catalog, parallel).build_tree(root)?;
     catalog.finish_bindings()?;
+    if let Some(expected)=width {
+        let actual=built.0.output_columns.len();
+        if actual!=expected {return Err(InvalidPlan::OutputWidth{expected,actual}.into());}
+    }
     Ok(built)
 }
 

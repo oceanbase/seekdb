@@ -23,6 +23,7 @@ pub enum InvalidPlan {
     MissingStrategy(&'static str),
     MissingBinding(usize),
     DuplicateBinding(usize),
+    OutputWidth {expected:usize,actual:usize},
     UnexpandedScope,
     SetArity,
     UnboundColumn,
@@ -32,6 +33,7 @@ impl From<InvalidPlan> for error::Error {
     fn from(error: InvalidPlan) -> Self {
         use InvalidPlan::*;
         let detail = match error {
+            OutputWidth{expected,actual}=>format!("expected {expected} output columns, received {actual}"),
             MissingStrategy(operator) => format!("{operator} has no implementation strategy"),
             MissingBinding(index) => format!("scan {index} has no matching authorized binding"),
             DuplicateBinding(index) => format!("scan {index} consumes a binding more than once"),
