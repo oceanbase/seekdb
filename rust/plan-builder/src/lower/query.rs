@@ -368,7 +368,6 @@ struct JoinRequest<'a> {
     output_columns: Option<&'a mut Vec<sql_types::ColumnDesc>>,
     first_row: bool,
     grouped: bool,
-    access_path: Option<point_join::Access>,
 }
 
 // A subtree keeps the range table's absolute relation indices. Empty
@@ -383,9 +382,14 @@ fn join_tree<C: PlanCatalog>(
     request: JoinRequest<'_>,
 ) -> Result<(Operator<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
     let JoinRequest {
-        preceding, mut output_columns, first_row, grouped, access_path,
+        preceding, mut output_columns, first_row, grouped,
     } = request;
     let base = preceding.len();
+    let point = match &mut node {
+        LogicalOperator::Join { strategy: Some(plan), .. } => plan.point.take(),
+        _ => None,
+    };
+    let access_path = point.as_deref();
     let movable = (base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
         && catalog.index_scans_enabled()).then(|| movable::request(&node, filters)).flatten();
     if matches!(node, LogicalOperator::OneRow) {
@@ -437,7 +441,7 @@ fn join_tree<C: PlanCatalog>(
     let mut probes = Vec::new();
     let mut request=None;
     while let LogicalOperator::Join { left, right, kind, conditions, on_probes, lock, strategy: choice } = node {
-        let JoinPlan{method,probe}=choice.ok_or(super::InvalidPlan::MissingStrategy("join"))?;
+        let JoinPlan{method,probe,..}=choice.ok_or(super::InvalidPlan::MissingStrategy("join"))?;
         probes.push(probe);
         match method {
             JoinStrategy::Parameterized(path) if inputs.is_empty()=>{request=Some(path);strategies.push(None);}
@@ -493,38 +497,17 @@ fn join_tree<C: PlanCatalog>(
         _ => false,
     };
     let single_group_driver = policy.single_group_driver;
-    let composite = match (&node, access_path) {
-        (LogicalOperator::Scan { table, .. }, Some(point_join::Access::Composite(key)))
-            if base == 0 && parents.is_empty() && catalog.index_scans_enabled()
-                && catalog.join_methods().nested_loop => catalog.strict_join_key(table, key)?,
-        _ => false,
-    };
+    let composite = matches!(access_path, Some(point_join::Access::Composite(_)));
     let restricted_driver=policy.restricted_driver;
-    let first_rows=policy.first_rows;
     let mut slots = vec![Vec::new(); base];
     // A LATERAL first operand binds the preceding row supplied by the
     // caller. It is not a local input to the join, even on a FULL miss.
     let parameterized = base > 0 && matches!(node, LogicalOperator::Inline { lateral:true, .. });
     let single = match access_path {
-        Some(point_join::Access::Single(request)) if base == 0 && parents.is_empty() => Some(request),
-        _ => None,
-    };
-    let full_key = single.and_then(|request|
-        matches!(request.kind,query::JoinKind::Full|query::JoinKind::Left).then_some(request.key));
-    let single_estimate = match (&node, full_key) {
-        (LogicalOperator::Scan { table, .. }, Some(key)) if catalog.seqscan_enabled() =>
-            Some((key, catalog.analyzed_rows(table)?, catalog.estimated_payload(table)?)),
-        _ => None,
-    };
-    let cover_key = match (&node, access_path) {
-        (LogicalOperator::Scan { table, .. }, Some(point_join::Access::Driver(key)))
-            if repeated && base == 0 && catalog.index_scans_enabled() && catalog.join_methods().hash =>
-            Some((key, catalog.estimated_payload(table)?)),
+        Some(point_join::Access::Single(request)) => Some(*request),
         _ => None,
     };
     let outer = input(node, &[], if parameterized { preceding } else { &slots }, parents, catalog, parameters)?;
-    let single = single.filter(|_| single_estimate.is_none_or(|(key, rows, payload)|
-        rows.is_some_and(|n| scan_cost::prefer_covering(n, payload, &outer.columns, &[key]))));
     if let Some(columns) = output_columns.as_deref_mut() { outer.append_columns(columns)?; }
     let mut gated_columns = Vec::new();
     if fixed_keys.as_ref().is_some_and(|steps| steps.iter().flatten().any(|s| s.gate.is_some())) {
@@ -545,8 +528,7 @@ fn join_tree<C: PlanCatalog>(
         product::startup(filters)
     } else { None };
     let reverse = match access_path {
-        Some(point_join::Access::Reverse(path)) if base == 0 && parents.is_empty()
-            && catalog.join_methods().nested_loop && catalog.index_scans_enabled() => Some(path),
+        Some(point_join::Access::Reverse(path)) => Some(*path),
         _ => None,
     };
     if request.is_some() || merge_group || ordered_full || function_right || single.is_some()
@@ -562,16 +544,13 @@ fn join_tree<C: PlanCatalog>(
             _ => None,
         }
     } else { None };
-    let covering = cover_key.filter(|&(key, payload)| !catalog.seqscan_enabled()
-        || first_rows.is_some_and(|n| scan_cost::prefer_covering(n, payload, &outer.columns, &[key])));
     let mut root = outer_node(outer.source);
     slots.push(outer.slots);
     let mut origins = vec![outer.origin];
     let preserve_right = |kind| matches!(kind, query::JoinKind::Full | query::JoinKind::Right);
     let nullable_prefix = inputs.iter().any(|(_, kind, _, _)| preserve_right(*kind));
     let derived = match access_path {
-        Some(point_join::Access::Derived(req)) if base == 0 && parents.is_empty()
-            && catalog.index_scans_enabled() && catalog.join_methods().nested_loop => Some(req),
+        Some(point_join::Access::Derived(req)) => Some(*req),
         _ => None,
     };
     let projected_key = matches!(access_path, Some(point_join::Access::ProjectedKey));
@@ -579,9 +558,9 @@ fn join_tree<C: PlanCatalog>(
     let key_product = matches!(access_path, Some(point_join::Access::KeyProduct));
     let point_access = matches!(access_path, Some(point_join::Access::Lookup | point_join::Access::KeyProduct))
         && catalog.index_scans_enabled() && catalog.join_methods().nested_loop;
-    let covered_driver = match covering {
-        Some((key, _)) => point_join::cover_driver(catalog, &mut root, key)?,
-        None => false,
+    let covered_driver = match access_path {
+        Some(point_join::Access::Cover(index)) => point_join::cover_driver(catalog, &mut root, *index)?,
+        _ => false,
     };
     let inject = base==0 && parents.is_empty() && filters.is_empty() && !first_row && catalog.join_methods().hash
         && matches!(inputs.as_slice(),[(LogicalOperator::Inline{lateral:true,..},query::JoinKind::Left,..),
@@ -1402,7 +1381,7 @@ fn join_tree<C: PlanCatalog>(
         if let Some(point_join::Access::NestedKey { column, value }) =
             access_path.filter(|_| binary && parents.is_empty() && catalog.index_scans_enabled())
         {
-            point_join::restrict_nested(catalog, &mut root, column, value)?;
+            point_join::restrict_nested(catalog, &mut root, *column, *value)?;
         }
         if let Some(path) = reverse.filter(|_| binary && early.len() == 1) {
             derived_probe::apply_reverse(path,catalog, &mut root, &slots, std::mem::take(&mut projected), filters)?;
@@ -2699,10 +2678,6 @@ fn build_source<'sql, C: PlanCatalog>(
                 let ordered = matches!(&node, LogicalOperator::Join {
                     strategy: Some(JoinPlan { method: JoinStrategy::GroupMerge(_), .. }), ..
                 });
-                let access_path = match &node {
-                    LogicalOperator::Join { strategy: Some(plan), .. } if target.is_none() => plan.probe.point,
-                    _ => None,
-                };
                 let mut lookups = if target.is_none() && !startup && window.is_none() && !ordered {
                     lookup_order::request(catalog, &node, &spec)?
                 } else { None };
@@ -2785,7 +2760,6 @@ fn build_source<'sql, C: PlanCatalog>(
                     output_columns: columns,
                     first_row: startup,
                     grouped: !spec.group_keys.is_empty(),
-                    access_path,
                 };
                 let mut result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, request)?;
                 if let Some(range) = range {

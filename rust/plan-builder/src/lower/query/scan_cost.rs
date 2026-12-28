@@ -13,4 +13,4 @@
 // limitations under the License.
 
 //! Translate the executor's actual tuple layout into the planner's memory budget.
-pub(super) use optimizer::physical_planner::cost::{cheap_rescan, prefer_covering_columns as prefer_covering};
+pub(super) use optimizer::physical_planner::cost::cheap_rescan;

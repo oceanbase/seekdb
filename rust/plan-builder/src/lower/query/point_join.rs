@@ -540,17 +540,13 @@ pub(super) fn probe<C: PlanCatalog>(
 pub(super) fn cover_driver<C: PlanCatalog>(
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,
-    key: u64,
+    index: Oid,
 ) -> Result<bool, C::Error> {
     let Node::Scan { table, access } = root else {
         return Ok(false);
     };
-    let Some(index) = catalog
-        .covering_index(table, &[key], &[key])?
-        .filter(|p| !p.fetch_heap && p.positions == [0])
-    else {
-        return Ok(false);
-    };
+    let storage=catalog.bind_index(table,index)?;
+    let index=super::OrderedIndex{storage,positions:vec![0],fetch_heap:false};
     *access = super::merge_group::scan(index);
     Ok(true)
 }

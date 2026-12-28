@@ -62,6 +62,10 @@ pub trait AccessCatalog {
         &self,outer:&ScanBinding<'_>,inner:&ScanBinding<'_>
     )->Result<Vec<(usize,f32)>,Self::AccessError>;
     fn null_partitions(&self, source: &ScanBinding<'_>, column: &query::Expr) -> Result<Vec<usize>, Self::AccessError>;
+    fn record_access(&self,source:&ScanBinding<'_>,column:u64)
+        ->Result<Option<(Oid,Vec<sql_types::SqlType>)>,Self::AccessError>;
+    fn strict_lookup(&self,source:&ScanBinding<'_>,column:u64)
+        ->Result<Option<Oid>,Self::AccessError>;
     fn strict_point_access(&self,source:&ScanBinding<'_>,column:u64)
         -> Result<Option<Oid>,Self::AccessError>;
     fn positive_access(&self, source:&ScanBinding<'_>, column:u64)

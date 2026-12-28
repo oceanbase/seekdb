@@ -27,7 +27,6 @@ pub struct Probe {
     pub unmatched: Option<super::preserve::Unmatched>,
     pub repeated: bool,
     pub push_right: bool,
-    pub point:Option<super::point::Access>,
     pub restricted_driver: bool,
     pub first_rows: Option<f32>,
     pub driver_floor: Option<f32>,
@@ -39,6 +38,7 @@ pub struct Probe {
 }
 
 pub struct JoinPlan {
+    pub point:Option<Box<super::point::Access>>,
     pub method: JoinStrategy,
     pub probe: Probe,
 }
@@ -356,7 +356,6 @@ pub(crate) fn chain<C: Statistics>(
                 split,
                 unmatched: None,
                 push_right,
-                point: demand.point,
                 repeated,
                 restricted_driver,
                 first_rows,

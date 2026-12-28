@@ -34,7 +34,7 @@ fn full() -> IndexSearch {
 }
 
 pub(super) fn bind<C: PlanCatalog>(
-    choice: optimizer::physical_planner::join::point::Record,
+    choice: &optimizer::physical_planner::join::point::Record,
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,
     slots: &[u64],
@@ -53,24 +53,20 @@ pub(super) fn bind<C: PlanCatalog>(
     let left = InputSlot(
         slots
             .iter()
-            .position(|n| *n == choice.0[0])
+            .position(|n| *n == choice.keys[0])
             .ok_or(Unsupported)?,
     );
     let right = InputSlot(
         inner
             .slots
             .iter()
-            .position(|n| *n == choice.0[1])
+            .position(|n| *n == choice.keys[1])
             .ok_or(Unsupported)?,
     );
-    let Some((index, fields)) = catalog.record_equality_index(table, right.0)? else {
-        return Ok(None);
-    };
-    let methods = catalog.join_methods();
-    let (method, key, lateral) = if methods.merge {
-        let Some((lhs, _)) = catalog.record_equality_index(outer, left.0)? else {
-            return Ok(None);
-        };
+    let selected = choice.indexes.as_ref().ok_or(Unsupported)?;
+    let index = catalog.bind_index(table, selected.index)?;
+    let (method, key, lateral) = if let Some((left_index, fields)) = &selected.merge {
+        let lhs = catalog.bind_index(outer, *left_index)?;
         *access = ScanAccess::Secondary {
             index: lhs,
             key: full(),
@@ -79,12 +75,12 @@ pub(super) fn bind<C: PlanCatalog>(
             JoinMethod::RecordMerge {
                 left,
                 right,
-                fields,
+                fields: fields.clone(),
             },
             full(),
             false,
         )
-    } else if methods.nested_loop {
+    } else {
         (
             JoinMethod::NestedLoop { probe: None },
             IndexSearch::Outer {
@@ -94,8 +90,6 @@ pub(super) fn bind<C: PlanCatalog>(
             },
             true,
         )
-    } else {
-        return Ok(None);
     };
     let mut columns = vec![];
     inner.append_columns(&mut columns)?;

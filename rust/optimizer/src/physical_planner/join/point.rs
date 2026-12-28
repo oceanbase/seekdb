@@ -16,7 +16,8 @@
 use super::super::scan::choose::Demand;
 use crate::{LogicalOperator, access, logical_plan::logical_scan};
 use query::{
-    ColumnIdentity, ColumnRef, Comparison, Expr, JoinKind, LogicalOperator as Op, Predicate, RelationIndex,
+    ColumnIdentity, ColumnRef, Comparison, Expr, JoinKind, LogicalOperator as Op, Predicate,
+    RelationIndex,
 };
 use sql_types::Oid;
 
@@ -83,7 +84,7 @@ pub fn key(expr: &Expr) -> Option<(usize, u64)> {
 }
 
 /// Point access chosen for this query block.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Access {
     Record(Record),
     Single(Single),
@@ -97,6 +98,7 @@ pub enum Access {
     FixedGroup,
     ProjectedKey,
     Driver(u64),
+    Cover(Oid),
     NestedKey { column: u64, value: i64 },
 }
 
@@ -518,6 +520,7 @@ fn composite_driver(spec: &Requirements<'_>, mut node: &LogicalOperator<'_>) -> 
 
 #[derive(Clone, Copy)]
 pub struct Single {
+    pub index: Option<Oid>,
     pub key: u64,
     pub field: usize,
     pub kind: JoinKind,
@@ -592,14 +595,23 @@ fn single(spec: &Requirements<'_>, node: &LogicalOperator<'_>) -> Option<Single>
         return None;
     }
     Some(Single {
+        index: None,
         key,
         field: field.0,
         kind: *kind,
     })
 }
 
-#[derive(Clone, Copy)]
-pub struct Record(pub [u64; 2]);
+#[derive(Clone)]
+pub struct Record {
+    pub keys: [u64; 2],
+    pub indexes: Option<Box<RecordIndexes>>,
+}
+#[derive(Clone)]
+pub struct RecordIndexes {
+    pub index: Oid,
+    pub merge: Option<(Oid, Vec<sql_types::SqlType>)>,
+}
 
 fn record(spec: &Requirements<'_>) -> Option<Record> {
     let [
@@ -638,11 +650,15 @@ fn record(spec: &Requirements<'_>) -> Option<Record> {
             return None;
         }
     }
-    Some(Record(ids))
+    Some(Record {
+        keys: ids,
+        indexes: None,
+    })
 }
 
 #[derive(Clone, Copy)]
 pub struct Derived {
+    pub index: Option<Oid>,
     pub outer: u64,
     pub inner: u64,
 }
@@ -747,6 +763,7 @@ fn derived(spec: &Requirements<'_>, node: &LogicalOperator<'_>) -> Option<Derive
         return None;
     }
     Some(Derived {
+        index: None,
         outer: outer.catalog_id()?.0,
         inner: key.catalog_id()?.0,
     })
@@ -757,6 +774,7 @@ fn derived(spec: &Requirements<'_>, node: &LogicalOperator<'_>) -> Option<Derive
 /// loop, even though the original join preserved the other input.
 #[derive(Clone, Copy)]
 pub struct Reverse {
+    pub index: Option<Oid>,
     pub lookup: u64,
     pub probe: usize,
 }
@@ -855,6 +873,7 @@ impl Reverse {
                 )
         });
         selective.then_some(Self {
+            index: None,
             lookup: a.catalog_id()?.0,
             probe: probe.0,
         })
@@ -953,4 +972,167 @@ fn count_alternatives(spec: &Requirements<'_>, node: &LogicalOperator<'_>) -> bo
         && matches!(spec.projection,[item] if matches!(&item.expression,Expr::Aggregate(a)
             if a.function.as_ref().is_some_and(|p| p.oid == sql_types::postgres::builtins::procedure::COUNT_STAR)
             && a.filter.is_none() && a.order.is_empty() && a.arguments.is_empty() && a.ordered_alias.is_none()))
+}
+
+// Resolve a single candidate against authorized catalog entries before it
+// joins the search. No physical input slot appears in the selected keys.
+pub(in crate::physical_planner) fn resolve<C: crate::Statistics>(
+    catalog: &mut C,
+    node: &LogicalOperator<'_>,
+    demand: Demand<'_>,
+    candidate: super::nested::Candidate,
+) -> Result<Option<Access>, C::Error> {
+    use LogicalOperator::*;
+    let Some(mut request) = demand.point.cloned() else {
+        return Ok(None);
+    };
+    if demand.prefix {
+        return Ok(None);
+    }
+    let Join { right, .. } = node else {
+        return Ok(None);
+    };
+    let mut first = node;
+    while let Join { left, .. } = first {
+        first = left
+    }
+    if let Filter { input, .. } = first {
+        first = input
+    }
+    let methods = catalog.join_methods();
+    let indexed = methods.nested_loop && catalog.index_scans_enabled();
+    let independent = candidate.base == 0 && !demand.correlated;
+    match &mut request {
+        Access::Single(path) => {
+            let Scan { table, .. } = first else {
+                return Ok(None);
+            };
+            if !independent || !catalog.index_scans_enabled() {
+                return Ok(None);
+            }
+            if matches!(path.kind, JoinKind::Full | JoinKind::Left) {
+                if catalog.seqscan_enabled() {
+                    let rows = catalog.analyzed_rows(table)?;
+                    let payload = catalog.estimated_payload(table)?;
+                    let columns = catalog.scan_metadata(table)?.columns;
+                    if !rows.is_some_and(|rows| {
+                        super::super::cost::prefer_covering_columns(
+                            rows,
+                            payload,
+                            columns,
+                            &[path.key],
+                        )
+                    }) {
+                        return Ok(None);
+                    }
+                }
+            } else if !methods.nested_loop {
+                return Ok(None);
+            }
+            path.index = super::super::scan::choose::covering::key(catalog, first, path.key)?;
+            if path.index.is_none() {
+                return Ok(None);
+            }
+        }
+        Access::Record(record) => {
+            let (Scan { table: a, .. }, Scan { table: b, .. }) = (first, right.as_ref()) else {
+                return Ok(None);
+            };
+            if candidate.split != 1 || !independent {
+                return Ok(None);
+            }
+            let [x, y] = record.keys;
+            catalog.prepare_access(b, &[])?;
+            let Some((index, fields)) = catalog.record_access(b, y)? else {
+                return Ok(None);
+            };
+            let merge = if methods.merge {
+                catalog.prepare_access(a, &[])?;
+                let Some((left, _)) = catalog.record_access(a, x)? else {
+                    return Ok(None);
+                };
+                Some((left, fields))
+            } else if methods.nested_loop {
+                None
+            } else {
+                return Ok(None);
+            };
+            record.indexes = Some(Box::new(RecordIndexes { index, merge }));
+        }
+        Access::Derived(path) => {
+            if !independent || !indexed {
+                return Ok(None);
+            }
+            let Inline { input, .. } = right.as_ref() else {
+                return Ok(None);
+            };
+            let Project { input, .. } = input.as_ref() else {
+                return Ok(None);
+            };
+            let Join { left, .. } = input.as_ref() else {
+                return Ok(None);
+            };
+            let Scan { table, .. } = left.as_ref() else {
+                return Ok(None);
+            };
+            catalog.prepare_access(table, &[])?;
+            let Some(index) = catalog
+                .ordered_access(table, &[path.inner], &[path.inner], true)?
+                .filter(|i| i.positions == [0])
+            else {
+                return Ok(None);
+            };
+            path.index = Some(index.index);
+        }
+        Access::Reverse(path) => {
+            if !independent || !indexed {
+                return Ok(None);
+            }
+            let Scan { table, .. } = first else {
+                return Ok(None);
+            };
+            catalog.prepare_access(table, &[])?;
+            let Some(index) = catalog.strict_lookup(table, path.lookup)? else {
+                return Ok(None);
+            };
+            path.index = Some(index);
+        }
+        Access::Composite(key) => {
+            let Scan { table, .. } = first else {
+                return Ok(None);
+            };
+            if !independent || !indexed || !catalog.strict_join_key(table, *key)? {
+                return Ok(None);
+            }
+        }
+        Access::Driver(key) => {
+            let Scan { table, .. } = first else {
+                return Ok(None);
+            };
+            if !candidate.probe.repeated
+                || candidate.base != 0
+                || !catalog.index_scans_enabled()
+                || !methods.hash
+            {
+                return Ok(None);
+            }
+            if catalog.seqscan_enabled() {
+                let payload = catalog.estimated_payload(table)?;
+                let columns = catalog.scan_metadata(table)?.columns;
+                if !candidate.probe.first_rows.is_some_and(|rows| {
+                    super::super::cost::prefer_covering_columns(rows, payload, columns, &[*key])
+                }) {
+                    return Ok(None);
+                }
+            }
+            let Some(index) = super::super::scan::choose::covering::key(catalog, first, *key)?
+            else {
+                return Ok(None);
+            };
+            request = Access::Cover(index)
+        }
+        Access::Lookup if !indexed => return Ok(None),
+        _ => (),
+    }
+    Ok(Some(request))
 }

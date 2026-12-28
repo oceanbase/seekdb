@@ -40,11 +40,7 @@ pub(super) fn apply<C: PlanCatalog>(
     else {
         return Ok(());
     };
-    if !catalog.index_scans_enabled()
-        || condition.lateral
-        || !condition.on_probes.is_empty()
-        || condition.parent_width != 0
-    {
+    if condition.lateral || !condition.on_probes.is_empty() || condition.parent_width != 0 {
         return Ok(());
     }
     let Node::Scan {
@@ -70,11 +66,11 @@ pub(super) fn apply<C: PlanCatalog>(
     let Some(value) = v.as_i64().ok().flatten() else {
         return Ok(());
     };
-    let Some(index) = catalog
-        .covering_index(table, &[choice.key], &[choice.key])?
-        .filter(|p| !p.fetch_heap && p.positions == [0])
-    else {
-        return Ok(());
+    let storage = catalog.bind_index(table, choice.index.ok_or(optimizer::Unsupported)?)?;
+    let index = super::OrderedIndex {
+        storage,
+        positions: vec![0],
+        fetch_heap: false,
     };
     if matches!(choice.kind, JoinKind::Full | JoinKind::Left) {
         // The full-join merge consumes a single constant key. Do
@@ -90,9 +86,6 @@ pub(super) fn apply<C: PlanCatalog>(
             _ => return Ok(()),
         }
         *path = super::merge_group::scan(index);
-        return Ok(());
-    }
-    if !catalog.join_methods().nested_loop {
         return Ok(());
     }
     *path = ScanAccess::Secondary {

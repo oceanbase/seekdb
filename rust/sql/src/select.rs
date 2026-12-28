@@ -1174,6 +1174,17 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
     fn null_partitions(&self, source:&optimizer::ScanBinding<'_>, column:&Expr) -> error::Result<Vec<usize>> {
         self.catalog.null_partitions(self.ready(source)?,column)
     }
+    fn record_access(&self,source:&optimizer::ScanBinding<'_>,column:u64)
+        ->error::Result<Option<(sql_types::Oid,Vec<sql_types::SqlType>)>>{
+        let slot=self.tables.get(source)?.slots.iter().position(|id|*id==column).ok_or_else(sql_error::invalid_row)?;
+        Ok(self.catalog.record_equality_index(self.ready(source)?,slot)?
+            .map(|(index,fields)|(index.into(),fields)))
+    }
+    fn strict_lookup(&self,source:&optimizer::ScanBinding<'_>,column:u64)
+        ->error::Result<Option<sql_types::Oid>>{
+        Ok(self.catalog.strict_point_index(self.ready(source)?,column)?
+            .filter(|path|path.positions==[0]).map(|path|path.storage.into()))
+    }
     fn strict_point_access(&self,source:&optimizer::ScanBinding<'_>,column:u64)
         -> error::Result<Option<sql_types::Oid>> {
         Ok(self.catalog.strict_point_index(self.ready(source)?,column)?
@@ -1630,10 +1641,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     }
     fn required_input(&self, table: &Self::Table, slot: usize) -> error::Result<bool> {
         self.catalog.required_input(table, slot)
-    }
-    fn record_equality_index(&self, table: &Self::Table, slot: usize)
-        -> error::Result<Option<(Self::Index, Vec<sql_types::SqlType>)>> {
-        self.catalog.record_equality_index(table, slot)
     }
     fn partial_join_index(&self, table: &Self::Table, key: u64, filters: &[query::Predicate])
         -> error::Result<Option<(Self::Index, physical_plan::IndexSearch)>> {

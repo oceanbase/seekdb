@@ -198,15 +198,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     fn required_input(&self, _table: &Self::Table, _slot: usize) -> Result<bool, Self::Error> {
         Ok(false)
     }
-    fn record_equality_index(
-        &self,
-        _table: &Self::Table,
-        _slot: usize,
-    ) -> Result<Option<(Self::Index, Vec<sql_types::SqlType>)>, Self::Error> {
-        Ok(None)
-    }
-    /// Integer key scan for a positive test where an absent key and
-    /// UNKNOWN have identical effects. NULL entries need not be present.
     fn partial_join_index(
         &self,
         _table: &Self::Table,

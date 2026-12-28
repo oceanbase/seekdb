@@ -63,14 +63,9 @@ pub(super) fn apply<C: PlanCatalog>(
     let Some(slot) = slots.iter().position(|&id| id == choice.outer) else {
         return Ok(());
     };
-    let Some(index) = catalog
-        .covering_index(table, &[choice.inner], &[choice.inner])?
-        .filter(|i| i.positions == [0])
-    else {
-        return Ok(());
-    };
+    let index = catalog.bind_index(table, choice.index.ok_or(optimizer::Unsupported)?)?;
     *access = ScanAccess::Secondary {
-        index: index.storage,
+        index,
         key: IndexSearch::Outer {
             slot: InputSlot(slot),
             position: 0,
@@ -130,15 +125,10 @@ pub(super) fn apply_reverse<C: PlanCatalog>(
     if super::shape::full_scan(driver).is_none() {
         return Ok(());
     }
-    let Some(index) = catalog
-        .strict_point_index(table, choice.lookup)?
-        .filter(|p| p.positions == [0])
-    else {
-        return Ok(());
-    };
+    let index = catalog.bind_index(table, choice.index.ok_or(optimizer::Unsupported)?)?;
     let test = super::PhysicalExprBuilder::join(vec![&[], &slots[1]]).predicate(test)?;
     *access = ScanAccess::Secondary {
-        index: index.storage,
+        index,
         key: IndexSearch::Outer {
             slot: InputSlot(choice.probe),
             position: 0,
