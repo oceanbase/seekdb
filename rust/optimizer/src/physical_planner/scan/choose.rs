@@ -39,6 +39,9 @@ pub(crate) struct Demand<'a> {
     pub requested_order: usize,
     pub set_member: bool,
     pub startup: bool,
+    pub grouped: bool,
+    pub prefix: bool,
+    pub filters: &'a [Predicate],
     pub parallel: bool,
 }
 

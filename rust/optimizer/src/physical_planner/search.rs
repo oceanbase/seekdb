@@ -108,7 +108,7 @@ impl<C: Statistics> Search<'_, C> {
         request.row_goal = goal;
         let mut selected = parent;
         let mut child = match node {
-            Project { .. } | Aggregate { .. } | Window { .. } => join::select(self.catalog, node)?,
+            Project { .. } | Aggregate { .. } | Window { .. } if !matches!(node,Aggregate{keys,..} if !keys.is_empty()) => join::select(self.catalog, node)?,
             Filter { .. } | Order { .. } => selected.take(),
             Scope(_) | Modify { .. } => return Err(Unsupported.into()),
             _ => None,
@@ -152,6 +152,11 @@ impl<C: Statistics> Search<'_, C> {
                 child = Some(Alternatives::rule(Step::Scan(Box::new(strategy))));
             }
         }
+        if matches!(node, Join { .. }) && selected.is_none(){
+            if let Some(method)=join::hash::select(self.catalog,node,demand)?{
+                selected=Some(Alternatives::rule(Step::Join(method)));
+            }
+        }
         if matches!(node, Scan { .. }) && selected.is_none() {
             let access = ScanStrategy::primary(values::PrimaryKeySelection::Full);
             selected = Some(Alternatives::rule(Step::Scan(Box::new(access))));
@@ -183,6 +188,17 @@ impl<C: Statistics> Search<'_, C> {
                     },
                 )?);
             }
+        } else if let Filter{input,predicates}=node {
+            inputs.push(self.enumerate(input,child,Demand{filters:predicates,startup:false,..demand})?);
+        } else if let Join{left,..}=node {
+            let prefix=matches!(left.as_ref(),Join{..});
+            let mut ordinal=0;
+            node.visit_inputs(&mut |input|{
+                let next=if ordinal==0&&prefix{Demand{prefix:true,..demand}}else{Demand::default()};
+                ordinal+=1;
+                inputs.push(self.enumerate(input,None,next)?);
+                Ok::<_, C::Error>(())
+            })?;
         } else if let Order { input, keys, .. } = node {
             let id = OrderId(result);
             requested = Some((id, keys.len()));
@@ -233,11 +249,14 @@ impl<C: Statistics> Search<'_, C> {
                         ..demand
                     }
                 }
-                Filter { .. } => demand,
                 Project { input, .. } | Window { input, .. } | Aggregate { input, .. }
                     if matches!(input.as_ref(), Scan { .. } | Filter { .. } | Join { .. }) =>
                 {
                     Demand {
+                        grouped:matches!(node,Aggregate{keys,..} if !keys.is_empty()),
+                        startup:(demand.startup||demand.limit.count==Some(1)&&demand.limit.offset==0)
+                            && demand.order.is_empty()&&demand.distinct.is_none()
+                            && !matches!(node,Aggregate{keys,..} if !keys.is_empty()),
                         order: demand.order,
                         order_id: demand.order_id,
                         limit: demand.limit,

@@ -444,9 +444,9 @@ fn join_tree<C: PlanCatalog>(
     } else { None };
     if fixed_keys.is_some() { filters.clear(); }
     let mut inputs = Vec::new();
-    let mut strategy = None;
+    let mut strategies = Vec::new();
     while let LogicalOperator::Join { left, right, kind, conditions, on_probes, lock, strategy: choice } = node {
-        strategy = choice;
+        strategies.push(choice);
         // A lock must be lifted above the completed join before planning its inputs.
         if lock.is_some() { return Err(Unsupported.into()); }
         inputs.push((*right, kind, conditions, on_probes));
@@ -536,85 +536,11 @@ fn join_tree<C: PlanCatalog>(
          [(LogicalOperator::Scan { table: right, .. }, query::JoinKind::Inner, _, _)])
             if left.id == sql_types::Oid::INVALID && right.id == left.id && right.version == left.version);
 
-    // With statistics, hash the smaller side of a binary full join.
-    // The physical orientation never changes the SQL column layout.
-    // For grouped output, a narrow preserved side can be the hash build
-    // input too. Keep match bits and emit its unmatched rows on drain.
-    let filtered_build = match inputs.as_slice() {
-        [(right,kind,conditions,probes)] if base==0 && parents.is_empty() && !first_row && !grouped
-            && catalog.join_methods().hash && !conditions.is_empty() && probes.is_empty() =>
-            reduce::prefer_left_build(catalog,&node,right,*kind,filters,conditions)?,
-        _=>false,
-    };
-    let fanout_build = match (&node, inputs.last()) {
-        (LogicalOperator::Scan {table, lock: None, ..}, Some((right, query::JoinKind::Left, on, probes)))
-            if base == 0 && !first_row && !grouped && parents.is_empty() && filters.is_empty()
-            && on.len() == 1 && probes.is_empty() && catalog.join_methods().hash =>
-            reduce::filtered_fanout(catalog, right)?.zip(catalog.estimated_rows(table)?)
-                .is_some_and(|(inner, outer)| outer < inner),
-        _ => false,
-    };
-    let preserved_build = match inputs.as_slice() {
-        [(right, query::JoinKind::Left, conditions, probes)] if base == 0 && !first_row
-            && parents.is_empty() && probes.is_empty() && catalog.join_methods().hash
-            && matches!(filters.as_slice(), [query::Predicate::NullTest { negated: false, .. }]) =>
-            reduce::build_preserved(catalog, &node, right, conditions)?,
-        _ => false,
-    };
     let bounded = match inputs.as_slice() {
         [(_, _, _, probes)] if base == 0 && parents.is_empty() && !first_row
             && !grouped && probes.is_empty() && access_path.is_none() && merge_order.is_none()
             && window.is_none() && fixed_keys.is_none() =>
-            strategy,
-        _ => None,
-    };
-    let hash_build = match (&node, inputs.as_slice()) {
-        _ if bounded.is_some() => None,
-        (LogicalOperator::Scan { table: left, .. },
-         [(LogicalOperator::Scan { table: right, .. }, query::JoinKind::Inner, conditions, _)])
-            if grouped && base == 0 && catalog.join_methods().hash && conditions.len() > 1
-                && filters.is_empty() => {
-            match (catalog.estimated_rows(left)?, catalog.estimated_rows(right)?) {
-                (Some(l), Some(r)) if !scan_cost::cheap_rescan(l.min(r)) => Some(l < r),
-                _ => None,
-            }
-        }
-        (LogicalOperator::Scan { table: left, .. },
-         [(LogicalOperator::Scan { table: right, .. }, query::JoinKind::Left, _, _)])
-            if (grouped && base == 0 || base > 0 && !first_row && parents.is_empty())
-                && catalog.join_methods().hash => {
-            match (catalog.estimated_rows(left)?, catalog.estimated_rows(right)?) {
-                (Some(l), Some(r)) if base > 0 && l < r => Some(true),
-                (Some(l), Some(r)) if base == 0 && l <= r && !scan_cost::cheap_rescan(r) => Some(true),
-                _ => None,
-            }
-        }
-        (LogicalOperator::Inline { input, lateral: false, .. },
-         [(LogicalOperator::Scan { table: right, .. }, query::JoinKind::Full, _, probes)])
-            if base == 0 && parents.is_empty() && probes.is_empty() && !first_row && catalog.join_methods().hash => {
-            // Scalar probes add columns, not rows. An unfiltered projected
-            // scan retains its base estimate even when the key is computed.
-            if let LogicalOperator::Project { input, columns, .. } = &**input {
-                match &**input {
-                    LogicalOperator::ScalarApply { outer, .. } if columns.iter().all(|t|
-                        !t.expression.contains_set_returning_call()) => match &**outer {
-                        LogicalOperator::Scan { table: left, .. } =>
-                            catalog.estimated_rows(left)?.zip(catalog.estimated_rows(right)?)
-                                .map(|(a,b)| a < b),
-                        _ => None,
-                    },
-                    _ => None,
-                }
-            } else { None }
-        }
-        (LogicalOperator::Scan { table: left, .. },
-         [(LogicalOperator::Scan { table: right, .. }, query::JoinKind::Full, _, _)])
-            if base == 0 && catalog.join_methods().hash => {
-            match (catalog.estimated_rows(left)?, catalog.estimated_rows(right)?) {
-                (None, None) => None,
-                (a, b) => Some(a.unwrap_or(f32::MAX) < b.unwrap_or(f32::MAX)),
-            }
-        }
+            strategies[0].as_ref().filter(|plan|matches!(plan,JoinStrategy::Hash{..}|JoinStrategy::Loop{..})),
         _ => None,
     };
     let reverse_first = match (&node, inputs.last()) {
@@ -796,7 +722,7 @@ fn join_tree<C: PlanCatalog>(
         && lateral_join::unit::constant(&root);
     let mut middle_columns=Vec::new();
     let binary = base == 0 && inputs.len() == 1;
-    for (right, kind, mut conditions, mut on_probes) in inputs.into_iter().rev() {
+    for ((right, kind, mut conditions, mut on_probes),strategy) in inputs.into_iter().zip(strategies.iter()).rev() {
         let anti = kind == query::JoinKind::Anti;
         let preserve_left = matches!(kind, query::JoinKind::Left | query::JoinKind::Full);
         let left_nulls = preserve_right(kind).then(|| slots.iter().map(Vec::len).sum());
@@ -1135,34 +1061,6 @@ fn join_tree<C: PlanCatalog>(
             candidates.into_iter().find_map(|p| access::hash_equality(p, relation))
                 .map(|(outer, inner)| (vec![outer], inner))
         });
-        let hash_pairs = |build_left, names: bool| {
-            let keys = conditions.iter().filter_map(|condition| {
-                let (var, id) = access::join_equality(condition, relation)?;
-                let eligible = if names {
-                    matches!(condition, query::Predicate::Compare {
-                        operator: query::ComparisonOperator::Catalog(proc), ..
-                    } if proc.oid == sql_types::postgres::builtins::procedure::NAMEEQ)
-                } else {
-                    var.column_type.sql_type.builtin() == Some(sql_types::Oid::INT4)
-                };
-                if !eligible || var.relation.0 != base {
-                    return None;
-                }
-                let left = match var.identity {
-                    query::ColumnIdentity::Catalog(id) => slots[base].iter().position(|n| *n == id.0)?,
-                    query::ColumnIdentity::Output(i) if i.0 < slots[base].len() => i.0,
-                    _ => return None,
-                };
-                let right = inner.slots.iter().position(|n| *n == id)?;
-                Some((InputSlot(left), InputSlot(right)))
-            }).collect::<Vec<_>>();
-            if keys.is_empty() || (!names && !preserve_left && keys.len() < 2 && bounded.is_none()) {
-                return None;
-            }
-            Some(JoinMethod::HashPairs {
-                keys, build_left, widths: (slots[base].len(), inner.slots.len()),
-            })
-        };
         let mut method = if let Some(JoinStrategy::Hash {build,keys}) = &bounded {
             let bind=|ids:&[u64],id:u64|ids.iter().position(|&column|column==id)
                 .map(InputSlot).ok_or(super::InvalidPlan::UnboundColumn);
@@ -1173,12 +1071,28 @@ fn join_tree<C: PlanCatalog>(
                 keys:pairs,build_left:*build==Side::Left,widths:(slots[base].len(),inner.slots.len()),
             })
         } else {
-            ordered.or_else(|| hash_build.and_then(|left| hash_pairs(left, false)))
+            ordered
         };
-        if method.is_none() && methods.hash && binary && !lateral && !first_row && parents.is_empty()
-            && kind == query::JoinKind::Inner && on_probes.is_empty() && matches!(inner.source, Inner::Table(_))
-        {
-            method = hash_pairs(false, true);
+        if let Some(JoinStrategy::HashOn {build,keys})=strategy {
+            let mut inputs=slots.clone();
+            if let Some((child,_))=&subtree {inputs.extend_from_slice(child);}else{inputs.push(inner.slots.clone());}
+            let split=slots.len();
+            let slot=|var:&query::Var,start:usize,end:usize|->Result<InputSlot,super::InvalidPlan>{
+                let relation=var.relation.0;
+                if relation<start || relation>=end{return Err(super::InvalidPlan::UnboundColumn)}
+                let offset=inputs[start..relation].iter().map(Vec::len).sum::<usize>();
+                let fields=&inputs[relation];
+                let position=match var.identity {
+                    query::ColumnIdentity::Catalog(id)=>fields.iter().position(|&column|column==id.0),
+                    query::ColumnIdentity::Output(index) if index.0<fields.len()=>Some(index.0),
+                    _=>None,
+                }.ok_or(super::InvalidPlan::UnboundColumn)?;
+                Ok(InputSlot(offset+position))
+            };
+            let pairs=keys.iter().map(|(a,b)|Ok((slot(a,base,split)?,slot(b,split,inputs.len())?)))
+                .collect::<Result<Vec<_>,super::InvalidPlan>>()?;
+            method=Some(JoinMethod::HashPairs{keys:pairs,build_left:*build==Side::Left,
+                widths:(inputs[base..split].iter().map(Vec::len).sum(),inputs[split..].iter().map(Vec::len).sum())});
         }
         if method.is_none() && !lateral && left_nulls.is_none() && matches!(inner.source, Inner::Table(_))
             && !prefer_merge && !covered_driver
@@ -1189,37 +1103,12 @@ fn join_tree<C: PlanCatalog>(
             inputs.push(inner.slots.as_slice());
             method = reduce::hash_right_prefix(&conditions, widths, &mut PhysicalExprBuilder::join(inputs));
         }
-        let build_driver = preserved_build || fanout_build && slots.len() == 1;
-        if build_driver || unmatched_key.is_some() && subtree.is_some() {
+        if unmatched_key.is_some() && subtree.is_some() && method.is_none() {
             let mut inputs = slots.clone();
-            if let Some((child, _)) = &subtree {
-                inputs.extend_from_slice(child);
-            } else {
-                inputs.push(inner.slots.clone());
-            }
+            if let Some((child,_))=&subtree {inputs.extend_from_slice(child);}
             let mut bindings = PhysicalExprBuilder::correlated(parents, &inputs);
-            let width = slots[0].len();
-            if let Some((probe, key)) = reduce::subtree_key(&conditions, width, &mut bindings) {
-                method = Some(if build_driver {
-                    JoinMethod::HashPairs {
-                        keys: vec![(probe, key)], build_left: true,
-                        widths: (width, inputs[1..].iter().map(Vec::len).sum()),
-                    }
-                } else {
-                    JoinMethod::Hash { outer: vec![probe], inner: key }
-                });
-            }
-        }
-        if filtered_build && method.is_none() {
-            // Bind both base and projected keys in the final slot layout.
-            let mut inputs = slots.clone();
-            inputs.push(inner.slots.clone());
-            let mut bindings = PhysicalExprBuilder::correlated(parents, &inputs);
-            if let Some(pair) = reduce::subtree_key(&conditions, slots[0].len(), &mut bindings) {
-                method = Some(JoinMethod::HashPairs {
-                    keys: vec![pair], build_left: true,
-                    widths: (slots[0].len(), inner.slots.len()),
-                });
+            if let Some((probe,key))=reduce::subtree_key(&conditions,slots[0].len(),&mut bindings){
+                method=Some(JoinMethod::Hash{outer:vec![probe],inner:key});
             }
         }
         if let (Inner::Table(handle), Some((outer_keys, key))) = (&inner.source, keys.filter(|_| method.is_none() && bounded.is_none())) {

@@ -78,20 +78,7 @@ pub(super) fn series_size(argument: &Expr) -> Option<u64> {
     u64::try_from(size).ok()
 }
 
-pub(super) fn local_filter(p: &Predicate) -> Option<usize> {
-    let Predicate::Compare { left, right, .. } = p else {
-        return None;
-    };
-    match (left, right) {
-        (Expr::Column(ColumnRef::Column(v)), Expr::SignedInteger { .. })
-        | (Expr::SignedInteger { .. }, Expr::Column(ColumnRef::Column(v)))
-            if p.is_immutable() =>
-        {
-            Some(v.relation.0)
-        }
-        _ => None,
-    }
-}
+pub(super) use optimizer::physical_planner::join::hash::local_filter;
 
 pub(super) fn eligible(mut node: &LogicalOperator<'_>, spec: &ProjectionSpec<'_>) -> bool {
     if !spec.distinct

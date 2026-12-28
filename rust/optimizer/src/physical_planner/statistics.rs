@@ -120,6 +120,9 @@ pub trait Statistics: super::scan::AccessCatalog<AccessError=Self::Error> {
     fn scan_width(&self, _: &RelationRef<'_>) -> Option<usize> {
         None
     }
+    fn product_rows(&self, table: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> {
+        self.estimated_rows(table)
+    }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> {
         Ok(None)
     }

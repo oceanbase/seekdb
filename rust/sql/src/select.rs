@@ -1338,6 +1338,22 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
         Ok(self.resolver.estimated_groups(source.id, column)?)
     }
 
+    fn product_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
+        if let Some(rows) = self.estimated_rows(source)? { return Ok(Some(rows)); }
+        // A product needs a relative size even when a heap has variable
+        // length columns. Estimate 32 bytes per unmeasured varlena.
+        let Some(table) = self.tables.iter().find(|t| t.columns.id == source.id) else {
+            return Ok(None);
+        };
+        let mut bytes = 28;
+        for column in &table.columns.columns {
+            if column.visibility == catalog_types::ColumnVisibility::Hidden { continue; }
+            let width = column.column_type.sql_type.oid().len_bytes();
+            bytes += if width > 0 { i32::from(width) } else { 32 };
+        }
+        Ok(Some((10 * ((8192 - 24) / bytes).max(1)) as f32))
+    }
+
     fn analyzed_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
         Ok(self.resolver.estimated_rows(source.id)?)
     }
@@ -1558,22 +1574,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
 
     fn nonnull_fraction(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
         Ok(self.resolver.nonnull_fraction(source.id, column)?)
-    }
-
-    fn product_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
-        if let Some(rows) = self.estimated_rows(source)? { return Ok(Some(rows)); }
-        // A product needs a relative size even when a heap has variable
-        // length columns. Estimate 32 bytes per unmeasured varlena.
-        let Some(table) = self.tables.iter().find(|t| t.columns.id == source.id) else {
-            return Ok(None);
-        };
-        let mut bytes = 28;
-        for column in &table.columns.columns {
-            if column.visibility == catalog_types::ColumnVisibility::Hidden { continue; }
-            let width = column.column_type.sql_type.oid().len_bytes();
-            bytes += if width > 0 { i32::from(width) } else { 32 };
-        }
-        Ok(Some((10 * ((8192 - 24) / bytes).max(1)) as f32))
     }
 
     fn scan_layout(&self, source: &RelationRef<'_>) -> Option<Vec<sql_types::ColumnDesc>> {

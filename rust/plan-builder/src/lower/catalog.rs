@@ -210,9 +210,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     fn scan_layout(&self, _: &RelationRef<'_>) -> Option<Vec<sql_types::ColumnDesc>> {
         None
     }
-    fn product_rows(&self, table: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> {
-        self.estimated_rows(table)
-    }
     fn required_input(&self, _table: &Self::Table, _slot: usize) -> Result<bool, Self::Error> {
         Ok(false)
     }
