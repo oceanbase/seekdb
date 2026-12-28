@@ -345,7 +345,6 @@ pub(super) fn plan(q: &mut Query<'_>) {
             for branch in branches {
                 branch.execution = Pruned;
             }
-            return;
         }
         SetOperator::Except | SetOperator::ExceptAll => {
             if let [left, right] = branches.as_mut_slice() {

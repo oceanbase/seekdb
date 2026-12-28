@@ -35,12 +35,14 @@ pub use catalog::{
 pub mod membership;
 pub mod partition_exists;
 
+type LoweredBlock<'sql, T, I> = (builder::PlannedBlock<'sql, T, I>, ColumnOrigins);
+
 /// Use the same recursive builder for statements and retained CTE definitions.
 pub(crate) fn build<'sql, C: PlanCatalog>(
     plan: optimizer::LogicalPlan<'sql>,
     catalog: &mut C,
     parallel: bool,
-) -> Result<(builder::PlannedBlock<'sql, C::Table, C::Index>, ColumnOrigins), C::Error> {
+) -> Result<LoweredBlock<'sql, C::Table, C::Index>, C::Error> {
     let (root, discarded) = plan.into_parts();
     for source in discarded {
         catalog.discard(&source)?;
