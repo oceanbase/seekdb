@@ -182,3 +182,99 @@ fn jsonpath_nested_views_and_keyvalue_share_execution_control() {
         Ok(postgres_input("[36,12,36]".into(), Oid::JSONB, -1).unwrap())
     );
 }
+
+#[test]
+fn object_paths_stop_after_a_lax_hit_and_validate_strict_siblings() {
+    let exists = expression(procedure::JSONB_PATH_EXISTS);
+    let budget = ExecControl::default().with_memory_budget_bytes(16 * 1024);
+    let wide = format!(
+        "{{{}}}",
+        (0..1024)
+            .map(|i| format!(r#""k{i}":{i}"#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    for path in [
+        r#"$.keyvalue().key ? (@ == "k0")"#,
+        "$.* ? (@ == 0)",
+        "$.** ? (@ == 0)",
+    ] {
+        assert_eq!(
+            run(&exists, &wide, path, budget),
+            Ok(ScalarValue::boolean(true)),
+            "{path}"
+        );
+    }
+    let doc = format!(r#"{{"a":1,"b":"{}"}}"#, "x".repeat(32768));
+    assert_eq!(
+        run(&exists, &doc, r#"$.keyvalue().key ? (@ == "a")"#, budget),
+        Ok(ScalarValue::boolean(true))
+    );
+    assert!(
+        matches!(run(&exists,&doc,r#"strict $.keyvalue().key ? (@ == "a")"#,budget),
+        Err(Error::Function(d)) if d.state == sql_error::SqlState::OUT_OF_MEMORY)
+    );
+    assert_eq!(
+        run(&exists, r#"{"a":1,"b":"bad"}"#, "strict $.*.abs()", budget),
+        Ok(ScalarValue::NULL)
+    );
+    assert_eq!(
+        run(&exists, "{}", "$.keyvalue()", budget),
+        Ok(ScalarValue::boolean(false))
+    );
+}
+
+#[test]
+fn strings_and_object_offsets_respect_the_execution_control() {
+    let array = expression(procedure::JSONB_PATH_QUERY_ARRAY);
+    let exists = expression(procedure::JSONB_PATH_EXISTS);
+    let budget = ExecControl::default().with_memory_budget_bytes(16 * 1024);
+    let long = "A".repeat(65536);
+    let key = format!(r#"{{"{long}":1}}"#);
+    let text = format!(r#""{long}""#);
+    let doc = format!(r#"[{{"a":{text}}}]"#);
+    for path in ["$[*].a.lower()", "$[*].a.string()", "$[*].a.btrim()"] {
+        assert!(
+            matches!(run(&array,&doc,path,budget), Err(Error::Function(d)) if d.state==sql_error::SqlState::OUT_OF_MEMORY),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        run(&exists, &doc, r#"$[*].a ? (@ == "AA")"#, budget),
+        Ok(ScalarValue::boolean(false))
+    );
+    assert_eq!(
+        run(&exists, &key, "$.missing", budget),
+        Ok(ScalarValue::boolean(false))
+    );
+    let escaped = format!(r#"["{}",{{"a":1}}]"#, r"\n".repeat(65536));
+    for (doc, path) in [
+        (&key, "$.missing"),
+        (&key, "$.keyvalue().key"),
+        (&escaped, "$[1].keyvalue().id"),
+        (&text, "$.upper()"),
+    ] {
+        let checks = AtomicUsize::new(0);
+        let cancel = |_| checks.fetch_add(1, Ordering::Relaxed) >= 4;
+        let interrupt = ExecControl::default().with_cancellation_probe(&cancel);
+        assert_eq!(
+            run(&array, doc, path, interrupt),
+            Err(Error::Interrupted(ExecutionInterruption::Cancelled)),
+            "{path}"
+        );
+    }
+    // Header + two JEntries + decoded bytes of the first scalar.
+    assert_eq!(
+        run(&array, &escaped, "$[1].keyvalue().id", budget),
+        Ok(postgres_input("[65548]".into(), Oid::JSONB, -1).unwrap())
+    );
+    assert_eq!(
+        run(
+            &array,
+            r#"{"a\"b":"Hi\nb"}"#,
+            r#"$."a\"b".initcap()"#,
+            budget
+        ),
+        Ok(postgres_input(r#"["Hi\nB"]"#.into(), Oid::JSONB, -1).unwrap())
+    );
+}

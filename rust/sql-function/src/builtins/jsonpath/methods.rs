@@ -54,8 +54,8 @@ fn argument(name: &str, ty: &str, value: &str) -> Error {
 
 // PG19 jpiDouble checks the float8 range of both input kinds. Only strings
 // go through float8_numeric, which prints DBL_DIG significant digits.
-fn double(raw: &str) -> Result<String> {
-    let decoded = raw.starts_with('"').then(|| unquote(raw)).transpose()?;
+fn double(cx:&Context<'_>,raw: &str) -> Result<String> {
+    let decoded = raw.starts_with('"').then(|| cx.decode_text(raw)).transpose()?;
     let text = decoded.as_deref().unwrap_or(raw);
     let number = super::super::float::input(text, Oid::FLOAT8)
         .map_err(|_| argument("double", "double precision", text))?
@@ -71,9 +71,9 @@ fn double(raw: &str) -> Result<String> {
     Ok(rounded.trimmed().to_sql_text())
 }
 
-fn decimal(name: &str, raw: &str, args: &[Expr]) -> Result<String> {
+fn decimal(cx:&Context<'_>,name: &str, raw: &str, args: &[Expr]) -> Result<String> {
     let value = if raw.starts_with('"') {
-        unquote(raw)?
+        cx.decode_text(raw)?
     } else {
         raw.to_owned()
     };
@@ -134,6 +134,13 @@ impl<'d> Context<'d> {
             )
         };
         let ty = kind(value);
+        // Conversions retain decoded text while parsing and may also copy
+        // the argument into a diagnostic on failure.
+        let _temporary = if ty=="string" && matches!(name,
+            "integer"|"bigint"|"boolean"|"double"|"number"|"decimal"|
+            "date"|"datetime"|"time"|"time_tz"|"timestamp"|"timestamp_tz") {
+            Some(self.reserve(value.len().saturating_mul(2))?)
+        } else {None};
         let v = match name {
             "type" => quote(value.datetime.map_or(ty, |dt| dt.name())),
             "size" if ty == "array" => self.array_len(value)?
@@ -162,28 +169,16 @@ impl<'d> Context<'d> {
                     }
                 }
             }
-            "keyvalue" => {
-                if ty != "object" {
-                    return Err(invalid("an object"));
-                }
-                let mut cursor = pg::container::ContainerCursor::default();
-                while !self.complete(dest) {
-                    let Some(entry) = self.read(&mut cursor, value)? else { break };
-                    let key = quote(&entry.key.ok_or(Error::InvalidText)?);
-                    let v = &value[entry.value];
-                    let mut prefix = format!(r#"{{"id": {}, "key": {key}, "value": "#, value.id);
-                    self.check_budget(self.retained.get().saturating_add(prefix.len()+v.len()+1))?;
-                    prefix.reserve_exact(v.len()+1);
-                    prefix.push_str(v);
-                    prefix.push('}');
-                    self.push(dest,prefix)?;
-                }
-                return Ok(());
+            "keyvalue" => return Err(invalid("an object")),
+            "string" if ty == "string" => {
+                let mut result = value.clone();
+                result.datetime = None;
+                return self.push(dest, result);
             }
-            "string" if matches!(ty, "string" | "boolean" | "number") => self.scalar(value, step)?,
+            "string" if matches!(ty, "boolean" | "number") => self.scalar(value, step)?,
             "string" => return Err(invalid("a boolean, string, numeric, or datetime value")),
             "integer" | "bigint" if ty == "string" => {
-                let s = unquote(value)?;
+                let s = self.decode_text(value)?;
                 sql_types::postgres::integer::signed(&s)
                     .ok()
                     .and_then(|n| i64::try_from(n).ok())
@@ -195,7 +190,7 @@ impl<'d> Context<'d> {
             "boolean" => {
                 let truth = match ty {
                     "string" => {
-                        let s = unquote(value)?;
+                        let s = self.decode_text(value)?;
                         sql_types::postgres::parse_boolean(s.trim())
                             .ok_or_else(|| argument(name, name, &s))?
                     }
@@ -209,14 +204,14 @@ impl<'d> Context<'d> {
                 return Err(invalid("a string or numeric value"))
             }
             "integer" | "bigint" => self.scalar(value, step)?,
-            "double" => double(value)?,
-            "number" | "decimal" => decimal(name, value, args)?,
+            "double" => double(self,value)?,
+            "number" | "decimal" => decimal(self,name, value, args)?,
             _ if ty != "string" => return Err(invalid("a string")),
             "date" | "datetime" | "time" | "time_tz" | "timestamp" | "timestamp_tz" => {
                 let text = if matches!(args.first(), Some(Expr::String(_))) {
                     unquote(&self.scalar(value, step)?)?
                 } else {
-                    unquote(value)?
+                    self.decode_text(value)?
                 };
                 let dt = datetime::parse(&text, name, args, self)?;
                 return self.push(
@@ -228,9 +223,9 @@ impl<'d> Context<'d> {
                     },
                 );
             }
-            "lower" => quote(&unquote(value)?.to_ascii_lowercase()),
-            "upper" => quote(&unquote(value)?.to_ascii_uppercase()),
-            "initcap" => quote(&super::super::string::initcap_c(&unquote(value)?)),
+            "lower" | "upper" | "initcap" => {
+                return self.push(dest, self.map_case(value, name)?);
+            }
             "replace" | "split_part" | "btrim" | "ltrim" | "rtrim" => self.scalar(value, step)?,
             _ => return Err(Error::InvalidProgram),
         };

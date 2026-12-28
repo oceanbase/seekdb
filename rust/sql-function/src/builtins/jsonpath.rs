@@ -26,6 +26,8 @@ use std::cell::Cell;
 use values::{Decimal, ScalarValue};
 
 mod array;
+mod children;
+use children::Children;
 mod items;
 use items::{Charge, Item, Items, Text};
 mod datetime;
@@ -243,7 +245,7 @@ impl<'d> Context<'d> {
 
     fn expand(&self, value: Item<'d>, items: &mut Items<'d>) -> Result<()> {
         if value.starts_with('[') {
-            let mut children = array::Children::new(self,value)?;
+            let mut children = Children::new(self,value)?;
             while let Some((_, child)) = children.next(self)? {
                 self.push(items, child)?;
             }

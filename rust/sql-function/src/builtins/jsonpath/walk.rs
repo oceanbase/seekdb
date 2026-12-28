@@ -15,13 +15,13 @@
 //! Follow each result through the remaining path before asking for a
 //! sibling. Keep continuations off the Rust call stack for long paths.
 use super::*;
-use array::{Children, Selection};
+use array::Selection;
 use items::Stack;
+use pg::container::ContainerCursor;
 
 struct Branch<'s, 'd> {
     step: usize,
     items: Pending<'s, 'd>,
-    error: Option<Error>,
 }
 
 enum Pending<'s, 'd> {
@@ -31,41 +31,78 @@ enum Pending<'s, 'd> {
     },
     Array(Selection<'s, 'd>),
     Unwrap(Children<'d>),
+    Members(Children<'d>),
+    KeyValue(Item<'d>, ContainerCursor),
+    Descend(Descendants<'d>),
 }
 
 impl<'s, 'd> Branch<'s, 'd> {
-    fn values(step: usize, list: Items<'d>, error: Option<Error>) -> Self {
+    fn values(step: usize, list: Items<'d>) -> Self {
         Self {
             step,
             items: Pending::Values {
                 iter: list.values.into_iter(),
                 _charge: list.charge,
             },
-            error,
         }
     }
 
     fn next(&mut self, cx: &Context<'d>, scope: Scope<'_, 'd>) -> Result<Option<Item<'d>>> {
-        let item = match &mut self.items {
-            Pending::Values { iter: values, .. } => values.next(),
-            Pending::Array(items) => items.next(cx, scope)?,
-            Pending::Unwrap(items) => items.next(cx)?.map(|(_, item)| item),
-        };
-        if item.is_none() {
-            if let Some(error) = self.error.take() {
-                return Err(error);
+        match &mut self.items {
+            Pending::Values { iter, .. } => Ok(iter.next()),
+            Pending::Array(items) => items.next(cx, scope),
+            Pending::Unwrap(items) | Pending::Members(items) => {
+                Ok(items.next(cx)?.map(|(_, item)| item))
             }
+            Pending::KeyValue(value, cursor) => cx.key_value(value, cursor),
+            Pending::Descend(scan) => scan.next(cx),
         }
-        Ok(item)
     }
 
     fn done(&self) -> bool {
-        self.error.is_none()
-            && match &self.items {
-                Pending::Values { iter: values, .. } => values.len() == 0,
-                Pending::Array(items) => items.done(),
-                Pending::Unwrap(items) => items.done(),
+        match &self.items {
+            Pending::Values { iter, .. } => iter.len() == 0,
+            Pending::Array(items) => items.done(),
+            Pending::Unwrap(items) | Pending::Members(items) => items.done(),
+            Pending::KeyValue(value, cursor) => cursor.done(value),
+            Pending::Descend(_) => false,
+        }
+    }
+}
+
+// Resume depth-first descent only after the downstream path consumes
+// this match. The same cursor handles object and array descendants.
+struct Descendants<'d> {
+    root: Option<Item<'d>>,
+    levels: Stack<Children<'d>>,
+    bounds: (u32, u32),
+}
+
+impl<'d> Descendants<'d> {
+    fn next(&mut self, cx: &Context<'d>) -> Result<Option<Item<'d>>> {
+        let (lo, hi) = self.bounds;
+        loop {
+            cx.poll()?;
+            let item = if let Some(root) = self.root.take() {
+                root
+            } else if let Some(parent) = self.levels.values.last_mut() {
+                let Some((_, child)) = parent.next(cx)? else {
+                    self.levels.values.pop();
+                    continue;
+                };
+                child
+            } else {
+                return Ok(None);
+            };
+            let depth = self.levels.values.len() as u32;
+            let scalar = !item.starts_with(['{', '[']);
+            if depth < hi && !scalar {
+                self.levels.push(cx, Children::new(cx, item.clone())?)?;
             }
+            if depth >= lo || (lo == u32::MAX && scalar) {
+                return Ok(Some(item));
+            }
+        }
     }
 }
 
@@ -134,13 +171,13 @@ impl<'d> Context<'d> {
         out: &mut Items<'d>,
     ) -> Result<()> {
         let mut branches = Stack::default();
-        branches.push(self, Branch::values(0, roots, None))?;
+        branches.push(self, Branch::values(0, roots))?;
         while let Some(branch) = branches.values.last_mut() {
             if self.complete(out) {
                 break;
             }
             self.poll()?;
-            let Some(mut item) = branch.next(self, scope)? else {
+            let Some(item) = branch.next(self, scope)? else {
                 branches.values.pop();
                 continue;
             };
@@ -154,59 +191,59 @@ impl<'d> Context<'d> {
                 self.push(out, item)?;
                 continue;
             };
-            if !unwrapped
-                && pos > 0
-                && matches!(&steps[pos-1],Step::Method(name,_) if name=="keyvalue")
-            {
-                item.id = self.generated.get() * OBJECT_ID_STRIDE;
-                self.generated.set(self.generated.get() + 1);
-            }
             let next = match step {
-                Step::Elements | Step::Index(_) => {
-                    let ranges = match step {
-                        Step::Index(r) => Some(r.as_slice()),
-                        _ => None,
-                    };
-                    Branch {
-                        step: pos + 1,
-                        items: Pending::Array(Selection::new(self, item, ranges)?),
-                        error: None,
-                    }
+                _ if !unwrapped && self.lax && unwraps(step) && item.starts_with('[') => {
+                    branches.push(
+                        self,
+                        Branch {
+                            step: pos,
+                            items: Pending::Unwrap(Children::new(self, item)?),
+                        },
+                    )?;
+                    continue;
                 }
-                _ if !unwrapped && self.lax && unwraps(step) && item.starts_with('[') => Branch {
-                    step: pos,
-                    items: Pending::Unwrap(Children::new(self, item)?),
-                    error: None,
-                },
+                Step::Elements => Pending::Array(Selection::new(self, item, None)?),
+                Step::Index(indices) => Pending::Array(Selection::new(self, item, Some(indices))?),
+                Step::Members if item.starts_with('{') => {
+                    Pending::Members(Children::new(self, item)?)
+                }
+                Step::Method(name, _) if name == "keyvalue" && item.starts_with('{') => {
+                    // In lax EXISTS there is no result object to construct.
+                    if pos + 1 == steps.len() && out.limit == Some(1) && self.lax {
+                        if &*item != "{}" {
+                            self.push(out, item)?;
+                        }
+                        continue;
+                    }
+                    Pending::KeyValue(item, ContainerCursor::default())
+                }
+                Step::Descend(bounds) => Pending::Descend(Descendants {
+                    root: Some(item),
+                    levels: Stack::default(),
+                    bounds: bounds.unwrap_or((0, u32::MAX)),
+                }),
                 _ if pos + 1 == steps.len() => {
                     self.one(step, &item, scope, out)?;
                     continue;
                 }
                 _ => {
                     let mut values = Items::default();
-                    // Complete successful descendants before propagating a
-                    // structural error from a later sibling in silent mode.
-                    let error = match self.one(step, &item, scope, &mut values) {
-                        Ok(()) => None,
-                        Err(e) if soft(&e) => Some(e),
-                        Err(e) => return Err(e),
-                    };
-                    Branch::values(pos + 1, values, error)
+                    self.one(step, &item, scope, &mut values)?;
+                    if !values.is_empty() {
+                        branches.push(self, Branch::values(pos + 1, values))?;
+                    }
+                    continue;
                 }
             };
-            branches.push(self, next)?;
+            branches.push(
+                self,
+                Branch {
+                    step: pos + 1,
+                    items: next,
+                },
+            )?;
         }
         Ok(())
-    }
-
-    pub(super) fn field(&self, value: &Item<'d>, name: &str) -> Result<Option<Item<'d>>> {
-        let mut fields = Children::new(self, value.clone())?;
-        while let Some((key, item)) = fields.next(self)? {
-            if key.as_deref() == Some(name) {
-                return Ok(Some(item));
-            }
-        }
-        Ok(None)
     }
 
     fn one(
@@ -242,15 +279,6 @@ impl<'d> Context<'d> {
                     ));
                 }
             }
-            Step::Members => {
-                let mut fields = Children::new(self, value.clone())?;
-                while !self.complete(dest) {
-                    let Some((_, field)) = fields.next(self)? else {
-                        break;
-                    };
-                    self.push(dest, field)?;
-                }
-            }
             Step::Filter(expr) => {
                 if self.test(
                     expr,
@@ -263,35 +291,8 @@ impl<'d> Context<'d> {
                     self.push(dest, value.clone())?;
                 }
             }
-            Step::Elements | Step::Index(_) => return Err(Error::InvalidProgram),
-            Step::Descend(bounds) => {
-                let (lo, hi) = bounds.unwrap_or((0, u32::MAX));
-                let mut stack = Stack::<Children>::default();
-                let mut item = value.clone();
-                loop {
-                    self.poll()?;
-                    let depth = stack.values.len() as u32;
-                    let scalar = !item.starts_with(['{', '[']);
-                    if depth >= lo || (lo == u32::MAX && scalar) {
-                        self.push(dest, item.clone())?;
-                    }
-                    if self.complete(dest) {
-                        break;
-                    }
-                    if depth < hi && !scalar {
-                        stack.push(self, Children::new(self, item)?)?;
-                    }
-                    loop {
-                        let Some(parent) = stack.values.last_mut() else {
-                            return Ok(());
-                        };
-                        if let Some((_, child)) = parent.next(self)? {
-                            item = child;
-                            break;
-                        }
-                        stack.values.pop();
-                    }
-                }
+            Step::Members | Step::Elements | Step::Index(_) | Step::Descend(_) => {
+                return Err(Error::InvalidProgram)
             }
             Step::Method(..) => self.method(value, step, dest)?,
         }

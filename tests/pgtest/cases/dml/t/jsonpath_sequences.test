@@ -61,3 +61,14 @@ SELECT jsonb_path_query_array('"1e-401"', '$.double()');
 SELECT jsonb_path_query_array('"12:13:14+08:02:03"', '$.time_tz()');
 --error 22031
 SELECT jsonb_path_query_array('"24:00:00"', '$.time()');
+SELECT jsonb_path_exists('{"a":1,"b":"bad"}', '$.*.abs()') AS first_member,
+       jsonb_path_exists('{"a":1,"b":"bad"}', 'strict $.*.abs()', '{}', true) IS NULL AS strict_error,
+       jsonb_path_exists('{}', '$.keyvalue()') AS empty_object;
+SELECT jsonb_path_exists('{"a":1,"b":"bad"}', '$.keyvalue().value.abs()') AS first_pair,
+       jsonb_path_query_array('{"a":1,"b":"bad"}', '$.keyvalue().value.abs()', '{}', true) AS kept;
+--error 22036
+SELECT jsonb_path_exists('{"a":1,"b":"bad"}', 'strict $.keyvalue().value.abs()');
+SELECT jsonb_path_query_array('{"a\"b":"Hi\nb"}', '$."a\"b".initcap()') AS escaped_name,
+       jsonb_path_query_array('["a\nb",{"x":1}]', '$[1].keyvalue().id') AS aligned_id;
+SELECT jsonb_path_query_array('["A\tb","xyZ","中文"]', '$[*].lower()') AS folded,
+       jsonb_path_query_array('["a\nb","a\\nb"]', '$[*] ? (@ starts with "a\n")') AS compared;

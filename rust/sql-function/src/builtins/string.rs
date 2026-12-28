@@ -320,20 +320,21 @@ pub(crate) fn initcap(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionEr
     call.text_result(&initcap_c(&call.text(0)?))
 }
 
-pub(super) fn initcap_c(source: &str) -> String {
+fn initcap_c(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    out.extend(source.chars().map(initcap_mapper()));
+    out
+}
+
+pub(super) fn initcap_mapper() -> impl FnMut(char) -> char {
     // The default database uses C character classification. Non-ASCII
     // bytes do not start or continue a word in that locale.
     let mut inside = false;
-    let mut out = String::with_capacity(source.len());
-    for ch in source.chars() {
-        out.push(if inside {
-            ch.to_ascii_lowercase()
-        } else {
-            ch.to_ascii_uppercase()
-        });
+    move |ch: char| {
+        let mapped = if inside { ch.to_ascii_lowercase() } else { ch.to_ascii_uppercase() };
         inside = ch.is_ascii_alphanumeric();
+        mapped
     }
-    out
 }
 
 pub(crate) fn translate(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {

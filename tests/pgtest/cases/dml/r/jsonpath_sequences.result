@@ -24,3 +24,11 @@ time_prefix	invalid_offset
 ["12:13:14+00:00", "12:13:14+08:02"]	[]
 second_field	repeated_method
 ["b", "d"]	["c", "c", "cc"]
+first_member	strict_error	empty_object
+t	t	f
+first_pair	kept
+t	[1]
+escaped_name	aligned_id
+["Hi\nB"]	[16]
+folded	compared
+["a\tb", "xyz", "中文"]	["a\nb"]

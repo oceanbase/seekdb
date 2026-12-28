@@ -197,3 +197,52 @@ impl<'d> Context<'d> {
         Ok(())
     }
 }
+
+// Transfer a reservation to the finished value. No second, uncharged
+// concatenation buffer is needed for a generated object.
+impl Context<'_> {
+    pub(super) fn available(&self) -> usize {
+        self.control
+            .memory_budget_bytes()
+            .saturating_sub(self.retained.get())
+    }
+
+    pub(super) fn reserve(&self, bytes: usize) -> Result<Charge> {
+        let mut charge = Charge::default();
+        charge.add(self, bytes)?;
+        Ok(charge)
+    }
+
+    pub(super) fn buffer(
+        &self,
+        len: usize,
+        write: impl FnOnce(&mut String) -> Result<()>,
+    ) -> Result<Item<'static>> {
+        let charge = self.reserve(len)?;
+        let mut text = String::with_capacity(len);
+        write(&mut text)?;
+        let range = 0..text.len();
+        Ok(Item {
+            raw: Text::Computed(Rc::new((text, charge)), range),
+            datetime: None,
+            id: 0,
+        })
+    }
+
+    pub(super) fn join(&self, parts: &[&str]) -> Result<Item<'static>> {
+        let len = parts.iter().fold(0usize, |n, p| n.saturating_add(p.len()));
+        self.buffer(len, |text| {
+            for &part in parts {
+                let mut rest = part;
+                while rest.len() > 8192 {
+                    self.control.check()?;
+                    let (chunk, tail) = rest.split_at(rest.floor_char_boundary(8192));
+                    text.push_str(chunk);
+                    rest = tail;
+                }
+                text.push_str(rest);
+            }
+            Ok(())
+        })
+    }
+}

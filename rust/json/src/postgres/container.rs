@@ -17,9 +17,11 @@
 //! needed to compute the binary offsets exposed by keyvalue().
 use super::{numeric_size, Error};
 use std::ops::Range;
+mod text;
+pub use text::StringCursor;
 
 pub struct Entry {
-    pub key: Option<String>,
+    pub key: Option<Range<usize>>,
     pub value: Range<usize>,
 }
 
@@ -53,25 +55,14 @@ impl ContainerCursor {
         if lo + 1 >= input.len() {
             return Ok(None);
         }
-        let key = if input.starts_with('{') {
-            let mut keys = serde_json::Deserializer::from_str(&input[lo..]).into_iter::<String>();
-            let key = keys.next().ok_or(Error::Syntax)?.map_err(Error::from)?;
-            let colon = start(lo + keys.byte_offset());
-            if input.as_bytes().get(colon) != Some(&b':') {
-                return Err(Error::Syntax.into());
-            }
-            lo = start(colon + 1);
-            Some(key)
-        } else {
-            None
-        };
-
+        let mut key = None;
+        let base = lo;
         // Stop at a separator in the current container. Do not allocate or
         // recursively deserialize an entire subtree to skip a single value.
         let mut depth = 0usize;
         let mut quoted = false;
         let mut escape = false;
-        for (i, &byte) in input.as_bytes()[lo..].iter().enumerate() {
+        for (i, &byte) in input.as_bytes()[base..].iter().enumerate() {
             if i != 0 && i % 2048 == 0 {
                 check(2048)?;
             }
@@ -83,13 +74,18 @@ impl ContainerCursor {
                 b'\\' if quoted => escape = true,
                 b'"' => quoted = !quoted,
                 _ if quoted => (),
+                b':' if depth == 0 && input.starts_with('{') => {
+                    let quoted_key = input[lo..base + i].trim_end();
+                    key = Some(lo..lo + quoted_key.len());
+                    lo = start(base + i + 1);
+                }
                 b'[' | b'{' => depth += 1,
                 b',' | b']' | b'}' if depth == 0 => {
-                    let value = input[lo..lo + i].trim_end();
+                    let value = input[lo..base + i].trim_end();
                     if value.is_empty() {
                         return Err(Error::Syntax.into());
                     }
-                    self.pos = lo + i + usize::from(byte == b',');
+                    self.pos = base + i + usize::from(byte == b',');
                     return Ok(Some(Entry {
                         key,
                         value: lo..lo + value.len(),
@@ -111,7 +107,10 @@ pub fn container_header<E: From<Error>>(
     let mut cursor = ContainerCursor::default();
     let mut size = 4;
     while let Some(entry) = cursor.read(input, check)? {
-        size += entry.key.map_or(4, |k| 8 + k.len());
+        size += match entry.key {
+            Some(k) => 8 + text::decoded_len(&input[k], check)?,
+            None => 4,
+        };
     }
     Ok(size)
 }
@@ -149,16 +148,7 @@ pub fn end_offset<E: From<Error>>(
                 }
                 end
             }
-            b'"' => {
-                offset
-                    + if raw.as_bytes().contains(&b'\\') {
-                        serde_json::from_str::<String>(raw)
-                            .map_err(Error::from)?
-                            .len()
-                    } else {
-                        raw.len() - 2
-                    }
-            }
+            b'"' => offset + text::decoded_len(raw, check)?,
             b't' | b'f' | b'n' => offset,
             _ => offset.next_multiple_of(4) + numeric_size(raw),
         })

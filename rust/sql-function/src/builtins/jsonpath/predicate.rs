@@ -45,12 +45,26 @@ fn pair(cx: &Context<'_>, op: &str, a: &Item, b: &Item) -> Result<Option<bool>> 
     if kind(left) != kind(right) || matches!(kind(left), "object" | "array") {
         return Ok(None);
     }
-    if op == "starts with" {
-        return if left.starts_with('"') {
-            Ok(Some(unquote(left)?.starts_with(&unquote(right)?)))
-        } else {
-            Ok(None)
+    if left.starts_with('"')
+        && (op == "starts with" || (a.datetime.is_none() && b.datetime.is_none()))
+    {
+        let mut l = pg::container::StringCursor::new(left).map_err(|_| Error::InvalidText)?;
+        let mut r = pg::container::StringCursor::new(right).map_err(|_| Error::InvalidText)?;
+        let order = loop {
+            let right = cx.character(&mut r)?;
+            if op == "starts with" && right.is_none() {
+                return Ok(Some(true));
+            }
+            let left = cx.character(&mut l)?;
+            if left != right || left.is_none() {
+                break left.cmp(&right);
+            }
         };
+        return Ok(Some(if op == "starts with" {
+            false
+        } else {
+            matches_order(op, order)?
+        }));
     }
     let cmp = match (a.datetime, b.datetime) {
         (Some(l), Some(r)) => {
@@ -62,7 +76,11 @@ fn pair(cx: &Context<'_>, op: &str, a: &Item, b: &Item) -> Result<Option<bool>> 
         (None, None) => pg::compare(left, right).map_err(|_| Error::InvalidText)?,
         _ => return Ok(None),
     };
-    Ok(Some(match op {
+    Ok(Some(matches_order(op, cmp)?))
+}
+
+fn matches_order(op: &str, cmp: std::cmp::Ordering) -> Result<bool> {
+    Ok(match op {
         "==" => cmp.is_eq(),
         "!=" => !cmp.is_eq(),
         "<" => cmp.is_lt(),
@@ -70,18 +88,18 @@ fn pair(cx: &Context<'_>, op: &str, a: &Item, b: &Item) -> Result<Option<bool>> 
         ">" => cmp.is_gt(),
         ">=" => cmp.is_ge(),
         _ => return Err(Error::InvalidProgram),
-    }))
+    })
 }
 
 impl<'d> Context<'d> {
-    pub(super) fn test(&self, expr: &Expr, scope: Scope<'_,'d>) -> Result<Option<bool>> {
+    pub(super) fn test(&self, expr: &Expr, scope: Scope<'_, 'd>) -> Result<Option<bool>> {
         match self.predicate(expr, scope) {
             Err(e) if soft(&e) => Ok(None),
             v => v,
         }
     }
 
-    fn predicate(&self, expr: &Expr, scope: Scope<'_,'d>) -> Result<Option<bool>> {
+    fn predicate(&self, expr: &Expr, scope: Scope<'_, 'd>) -> Result<Option<bool>> {
         self.poll()?;
         match expr {
             Expr::Unary("exists", arg) => self.exists(arg, scope).map(Some),
@@ -128,10 +146,12 @@ impl<'d> Context<'d> {
                             return Ok(None);
                         }
                         found = None;
-                    } else if regex
-                        .is_match(&unquote(&v)?)
-                        .map_err(|d| Error::Function(Box::new(d)))?
-                    {
+                    } else if {
+                        let _temporary = self.reserve(v.len())?;
+                        regex
+                            .is_match(&self.decode_text(&v)?)
+                            .map_err(|d| Error::Function(Box::new(d)))?
+                    } {
                         if self.lax {
                             return Ok(Some(true));
                         }

@@ -70,7 +70,10 @@ impl MethodCache {
             compiled = JsonPath::new(&source).map_err(|e| method_error(name, e.to_string()))?;
             // Keep the cache optional under tight budgets. Account for the
             // method node, argument strings and hash table headroom.
-            let bytes = self.bytes.get().saturating_add(source.len() + 2 * std::mem::size_of::<JsonPath>());
+            let bytes = self
+                .bytes
+                .get()
+                .saturating_add(source.len() + 2 * std::mem::size_of::<JsonPath>());
             if bytes <= budget / 4 {
                 self.bytes.set(bytes);
                 paths.entry(key).or_insert(compiled)
@@ -89,22 +92,44 @@ fn needs_unicode_escape(s: &str) -> bool {
     s.bytes().any(|b| b < 32 && !matches!(b, 8..=10 | 12 | 13))
 }
 
-fn string_override(text: &str, name: &str, args: &[Expr], budget: usize) -> Result<Option<String>> {
+fn string_override(
+    cx: &Context<'_>,
+    scratch: &mut Charge,
+    text: &str,
+    name: &str,
+    args: &[Expr],
+) -> Result<Option<String>> {
     match (name, args) {
         ("replace", [Expr::String(from), Expr::String(to)]) => {
             if from.is_empty() {
                 return Ok(Some(quote(text)));
             }
-            let growth = to.len().saturating_sub(from.len());
-            if growth > 0 && text.matches(from).count() > budget.saturating_sub(text.len()) / growth {
-                return Err(report(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
+            // Account for both the expanded text and its JSON encoding.
+            // A control character may occupy six bytes when quoted.
+            let encoded = to.bytes().fold(0usize, |n, b| {
+                n.saturating_add(match b {
+                    b'"' | b'\\' | 8..=10 | 12 | 13 => 2,
+                    0..=7 | 11 | 14..=31 => 6,
+                    _ => 1,
+                })
+            });
+            let growth = encoded.saturating_sub(from.len());
+            if growth > 0 {
+                let mut count = 0usize;
+                for _ in text.matches(from) {
+                    cx.poll()?;
+                    count += 1;
+                }
+                scratch.add(cx, count.saturating_mul(growth).saturating_mul(3))?;
             }
             if needs_unicode_escape(from) || needs_unicode_escape(to) {
                 return Ok(Some(quote(&text.replace(from, to))));
             }
         }
         ("split_part", [Expr::String(delimiter), Expr::Number(field)]) => {
-            let n = field.parse::<i32>().map_err(|_| diagnostic(name, EvalError::SplitPartOutOfRange))?;
+            let n = field
+                .parse::<i32>()
+                .map_err(|_| diagnostic(name, EvalError::SplitPartOutOfRange))?;
             if n == 0 {
                 return Err(diagnostic(name, EvalError::SplitPartZero));
             }
@@ -114,15 +139,19 @@ fn string_override(text: &str, name: &str, args: &[Expr], budget: usize) -> Resu
             // The library collects every part. Stream instead under memory
             // pressure, matching overlapping delimiters from the left.
             let per_part = 2 * std::mem::size_of::<&str>();
-            if needs_unicode_escape(delimiter) || text.len().saturating_add(1) > budget / per_part {
+            let parts_bytes = text.len().saturating_add(1).saturating_mul(per_part);
+            if needs_unicode_escape(delimiter) || parts_bytes > cx.available() {
                 let mut parts = text.split(delimiter);
                 let index = if n < 0 {
                     parts.clone().count().checked_sub(n.unsigned_abs() as usize)
                 } else {
                     Some(n as usize - 1)
                 };
-                return Ok(Some(quote(index.and_then(|i| parts.nth(i)).unwrap_or_default())));
+                return Ok(Some(quote(
+                    index.and_then(|i| parts.nth(i)).unwrap_or_default(),
+                )));
             }
+            scratch.add(cx, parts_bytes)?;
         }
         ("ltrim" | "rtrim" | "btrim", [Expr::String(set)]) if needs_unicode_escape(set) => {
             let remove = |ch: char| set.contains(ch);
@@ -143,14 +172,60 @@ impl Context<'_> {
             return Err(Error::InvalidProgram);
         };
         self.control.check()?;
-        let doc: Value = serde_json::from_str(value).map_err(|_| Error::InvalidText)?;
-        let budget = self.control.memory_budget_bytes();
+        // 0.2.0 materializes its argument, method result and serialized
+        // output. Reserve space for all three before entering the library.
+        let mut scratch = self.reserve(value.len().saturating_mul(4))?;
+        let doc = if value.starts_with('"') {
+            Value::String(self.decode_text(value)?)
+        } else {
+            serde_json::from_str(value).map_err(|_| Error::InvalidText)?
+        };
         let result = match &doc {
-            Value::String(text) => string_override(text, name, args, budget)?,
+            Value::String(text) => string_override(self, &mut scratch, text, name, args)?,
             _ => None,
         };
-        let output = result.map_or_else(|| self.method_cache.query(step, name, &doc, budget), Ok);
+        let output = result.map_or_else(
+            || self.method_cache.query(step, name, &doc, self.available()),
+            Ok,
+        );
         self.control.check()?;
         output
+    }
+
+    // The caller reserves storage for the decoded argument.
+    pub(super) fn decode_text(&self, raw: &str) -> Result<String> {
+        let mut chars = pg::container::StringCursor::new(raw).map_err(|_| Error::InvalidText)?;
+        let mut text = String::with_capacity(chars.remaining_bytes());
+        while let Some(c) = self.character(&mut chars)? {
+            text.push(c);
+        }
+        Ok(text)
+    }
+
+    // C-locale case mapping preserves the encoded size. Keep escaped control
+    // characters exactly as encoded, including backslashes and quotes.
+    pub(super) fn map_case(&self, raw: &str, name: &str) -> Result<Item<'static>> {
+        let mut chars = pg::container::StringCursor::new(raw).map_err(|_| Error::InvalidText)?;
+        let mut initcap = super::super::string::initcap_mapper();
+        self.buffer(raw.len(), |out| {
+            out.push('"');
+            let mut start = 1;
+            while let Some(ch) = self.character(&mut chars)? {
+                let end = raw.len() - 1 - chars.remaining_bytes();
+                let mapped = match name {
+                    "lower" => ch.to_ascii_lowercase(),
+                    "upper" => ch.to_ascii_uppercase(),
+                    _ => initcap(ch),
+                };
+                if mapped == ch {
+                    out.push_str(&raw[start..end]);
+                } else {
+                    out.push(mapped);
+                }
+                start = end;
+            }
+            out.push('"');
+            Ok(())
+        })
     }
 }

@@ -15,91 +15,6 @@
 //! A subscript is evaluated only when its predecessor and all downstream
 //! steps have finished. This is PG's executeNextItem order, including LAST.
 use super::*;
-use pg::container::{self, ContainerCursor, Entry};
-
-struct ScanError(Error);
-
-impl From<pg::Error> for ScanError {
-    fn from(_: pg::Error) -> Self {
-        Self(Error::InvalidText)
-    }
-}
-
-impl Context<'_> {
-    fn tick(&self, work: usize) -> std::result::Result<(), ScanError> {
-        // Small values share the normal instruction counter. A long token
-        // must yield even if the container has only one element.
-        if work > 1 {
-            self.control.check()
-        } else {
-            self.poll()
-        }
-        .map_err(ScanError)
-    }
-
-    fn header(&self, raw: &str) -> Result<usize> {
-        container::container_header(raw, &mut |work| self.tick(work)).map_err(|e| e.0)
-    }
-
-    pub(super) fn array_len(&self, raw: &str) -> Result<usize> {
-        Ok((self.header(raw)? - 4) / 4)
-    }
-
-    pub(super) fn read(&self, cursor: &mut ContainerCursor, raw: &str) -> Result<Option<Entry>> {
-        cursor
-            .read(raw, &mut |work| self.tick(work))
-            .map_err(|e| e.0)
-    }
-}
-
-/// Binary offsets are needed only for keyvalue(). Rewinding the input
-/// resets the JEntry offset as well as the text position.
-pub(super) struct Children<'d> {
-    pub(super) parent: Item<'d>,
-    cursor: ContainerCursor,
-    header: usize,
-    offset: usize,
-}
-
-impl<'d> Children<'d> {
-    pub(super) fn new(cx: &Context<'_>, parent: Item<'d>) -> Result<Self> {
-        let header = if cx.with_ids && parent.starts_with(['[', '{']) {
-            cx.header(&parent)?
-        } else {
-            0
-        };
-        Ok(Self {
-            parent,
-            cursor: ContainerCursor::default(),
-            header,
-            offset: header,
-        })
-    }
-
-    pub(super) fn done(&self) -> bool {
-        self.cursor.done(&self.parent)
-    }
-
-    pub(super) fn next(&mut self, cx: &Context<'_>) -> Result<Option<(Option<String>, Item<'d>)>> {
-        let Some(entry) = cx.read(&mut self.cursor, &self.parent)? else {
-            return Ok(None);
-        };
-        let mut id = 0;
-        if self.header != 0 {
-            id = self.parent.id + self.offset.next_multiple_of(4) as u64;
-            if !self.done() {
-                self.offset = container::end_offset(
-                    &self.parent[entry.value.clone()],
-                    self.offset,
-                    &mut |work| cx.tick(work),
-                )
-                .map_err(|e| e.0)?;
-            }
-        }
-        Ok(Some((entry.key, self.parent.child(entry.value, id))))
-    }
-}
-
 type Subscript = (Expr, Option<Expr>);
 
 pub(super) struct Selection<'s, 'd> {
@@ -135,10 +50,8 @@ impl<'s, 'd> Selection<'s, 'd> {
         let source = Children::new(cx, value)?;
         let last = if scalar {
             Some(0)
-        } else if source.header != 0 {
-            Some(((source.header - 4) / 4) as i64 - 1)
         } else {
-            None
+            source.known_array_len().map(|len| len as i64 - 1)
         };
         // An unrestricted wildcard consumes the input directly.
         let hi = if indices.is_some() { -1 } else { i64::MAX };
@@ -186,8 +99,7 @@ impl<'s, 'd> Selection<'s, 'd> {
         self.hi = hi.min(self.last.unwrap_or(i64::MAX));
         if self.position > self.lo {
             self.position = 0;
-            self.source.cursor = ContainerCursor::default();
-            self.source.offset = self.source.header;
+            self.source.rewind();
         }
         Ok(())
     }
