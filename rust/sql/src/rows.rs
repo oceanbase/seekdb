@@ -1685,7 +1685,7 @@ pub(crate) fn partition_equalities<'a>(
         } = predicate else { continue; };
         if optimizer::access::key_comparison(*operator) != Some(sql_types::postgres::Comparison::Eq) { continue; }
         let (key, constant) = if left.depends_on_row() { (left, right) } else { (right, left) };
-        if let Some(datum) = partition::datum(key, constant, parameters, sql_types::postgres::Comparison::Eq) {
+        if let Some(datum) = partition::datum(key, constant, parameters) {
             let key = catalog::partition::RestrictionKey {
                 expression: key,
                 collation: query::input_collation([left, right]),

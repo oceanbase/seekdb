@@ -1,0 +1,39 @@
+QUERY PLAN
+Seq Scan on widths_max widths
+  Filter: (k = 32767)
+QUERY PLAN
+Seq Scan on widths_min widths
+  Filter: ('-32768'::integer = k)
+QUERY PLAN
+Result
+  Replaces: Scan on widths
+  One-Time Filter: false
+QUERY PLAN
+Result
+  Replaces: Scan on widths
+  One-Time Filter: false
+label
+min
+label
+max
+min
+zero
+QUERY PLAN
+Result
+  Filter: ((k)::numeric = '0'::numeric)
+  ->  Append
+        ->  Seq Scan on widths_min widths_1
+        ->  Seq Scan on widths_max widths_2
+        ->  Seq Scan on widths_rest widths_3
+QUERY PLAN
+Seq Scan on labels_a labels
+  Filter: ((k = 1) AND (label = 'a'::text))
+QUERY PLAN
+Result
+  Filter: ((k = 1) AND ((label)::character varying = 'a'::text COLLATE "POSIX"))
+  ->  Append
+        ->  Seq Scan on labels_a labels_1
+        ->  Seq Scan on labels_rest labels_2
+k	label
+0	a
+1	a

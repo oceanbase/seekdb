@@ -43,14 +43,27 @@ impl PartitionMap {
         }
         let mut selected = vec![Vec::new(); children.len()];
         for &branch in active {
-            // Keep existing full-key hash and multicolumn prefix routing.
+            let ordered = self
+                .orders
+                .iter()
+                .all(|order| matches!(order, KeyOrder::Native | KeyOrder::BlankPadded));
+            if self.strategy == Strategy::Range && ordered {
+                self.scan_ranges(codec, branch, &mut selected)?;
+                continue;
+            }
+            // Hash, list and special operator classes keep full-key routing.
             let range = self.scan_range(codec, &branch.equal)?;
-            let span = self.scan_span(codec, branch)?;
-            let mut cursor = span.as_ref().map(|span| span.start);
+            let list = self.strategy == Strategy::List && ordered;
+            let span = list.then(|| self.key_span(codec, branch, 0)).transpose()?;
             for index in range {
-                if let (Some(span), Some(cursor)) = (&span, &mut cursor) {
-                    if !span.intersects(&self.items[index].1, cursor)? {
-                        continue;
+                if let Some(span) = &span {
+                    if span.empty()? {
+                        break;
+                    }
+                    if let Bound::List(values) = &self.items[index].1 {
+                        if !span.intersects_list(values)? {
+                            continue;
+                        }
                     }
                 }
                 selected[index].push(branch);
@@ -66,44 +79,119 @@ impl PartitionMap {
         Ok(())
     }
 
-    fn scan_span<'a>(
+    fn key_span<'a>(
         &'a self,
         codec: &row_store::RowCodec,
         branch: &'a ScanBranch<'_>,
-    ) -> Result<Option<Span<'a>>> {
-        if self.strategy == Strategy::Hash
-            || !matches!(
-                self.orders.as_slice(),
-                [KeyOrder::Native | KeyOrder::BlankPadded]
-            )
-        {
-            return Ok(None);
-        }
+        index: usize,
+    ) -> Result<Span<'a>> {
         let mut span = Span {
-            order: &self.orders[0],
+            order: &self.orders[index],
             start: Edge::before(&Datum::Min),
             end: Edge::before(&Datum::Max),
+            nullable: !matches!(self.sources[index], keys::Source::Slot(i) if codec.columns()[i].not_null_for_read),
+            null_only: false,
         };
-        let mut constrained = false;
         for (key, bound) in &branch.bounds {
-            if !key.matches(self, 0, codec) {
+            if !key.matches(self, index, codec) {
                 continue;
             }
-            constrained = true;
+            span.nullable = false;
             if let ScanBound::Compare(comparison, value) = bound {
                 span.restrict(*comparison, value)?;
             }
         }
-        if !constrained {
-            return Ok(None);
-        }
         for (key, value) in &branch.equal {
-            if key.matches(self, 0, codec) {
+            if !key.matches(self, index, codec) {
+                continue;
+            }
+            if *value == Datum::Null {
+                span.null_only = true;
+            } else if !self.equality_in_domain(index, value) {
+                span.end = span.start;
+            } else {
+                span.nullable = false;
                 span.restrict(Comparison::Eq, value)?;
             }
         }
-        Ok(Some(span))
+        Ok(span)
     }
+
+    fn scan_ranges<'a>(
+        &self,
+        codec: &row_store::RowCodec,
+        branch: &'a ScanBranch<'a>,
+        selected: &mut [Vec<&'a ScanBranch<'a>>],
+    ) -> Result<()> {
+        let mut spans = Vec::with_capacity(self.orders.len());
+        for index in 0..self.orders.len() {
+            let span = self.key_span(codec, branch, index)?;
+            if span.empty()? {
+                return Ok(());
+            }
+            spans.push(span);
+        }
+        // A NULL in any key routes exclusively to DEFAULT. Otherwise take
+        // the lexicographic envelope of the per-column restrictions.
+        let null_only = spans.iter().any(|span| span.null_only);
+        let mut gap = spans.iter().any(|span| span.nullable);
+        let mut covered_to: Option<&[Datum]> = None;
+        for ((_, bound), slots) in self.items.iter().zip(selected) {
+            match bound {
+                Bound::Range(lower, upper) => {
+                    if null_only
+                        || !compare_endpoint(&spans, true, upper)?.is_lt()
+                        || !compare_endpoint(&spans, false, lower)?.is_gt()
+                    {
+                        continue;
+                    }
+                    // Sorted, disjoint ranges cover the envelope only when
+                    // the first starts early enough and every pair touches.
+                    if !gap {
+                        gap = match covered_to {
+                            Some(last) => self.compare(last, lower)?.is_lt(),
+                            None => compare_endpoint(&spans, true, lower)?.is_lt(),
+                        };
+                        covered_to = Some(upper);
+                    }
+                    slots.push(branch);
+                }
+                Bound::Default => {
+                    if gap
+                        || match covered_to {
+                            Some(last) => compare_endpoint(&spans, false, last)?.is_gt(),
+                            None => true,
+                        }
+                    {
+                        slots.push(branch);
+                    }
+                }
+                _ => return Err(Error::InvalidCatalog),
+            }
+        }
+        Ok(())
+    }
+}
+
+// At a strict non-final key, the suffix cannot tighten that endpoint.
+// (a > 1) starts at (1, MAXVALUE, ...), (a < 1) ends at (1, MINVALUE, ...).
+// Sentinels repeat to the end of a valid partition bound.
+fn compare_endpoint(spans: &[Span<'_>], start: bool, bound: &[Datum]) -> Result<Ordering> {
+    for (index, span) in spans.iter().enumerate() {
+        let edge = if start { span.start } else { span.end };
+        if index + 1 == spans.len() {
+            return edge.compare(Edge::before(&bound[index]), span.order);
+        }
+        let cmp = span.order.compare(edge.value, &bound[index])?;
+        if !cmp.is_eq() || matches!(edge.value, Datum::Min | Datum::Max) {
+            return Ok(cmp);
+        }
+        if edge.after == start {
+            let suffix = if start { &Datum::Max } else { &Datum::Min };
+            return spans[index + 1].order.compare(suffix, &bound[index + 1]);
+        }
+    }
+    Err(Error::InvalidCatalog)
 }
 
 // [start,end) with cuts immediately before or after a value. Integer cuts
@@ -137,6 +225,8 @@ struct Span<'a> {
     order: &'a KeyOrder,
     start: Edge<'a>,
     end: Edge<'a>,
+    nullable: bool,
+    null_only: bool,
 }
 
 impl<'a> Span<'a> {
@@ -168,40 +258,25 @@ impl<'a> Span<'a> {
         Ok(())
     }
 
-    fn intersects(&self, bound: &'a Bound, cursor: &mut Edge<'a>) -> Result<bool> {
-        if !self.start.compare(self.end, self.order)?.is_lt() {
-            return Ok(false);
-        }
-        match bound {
-            Bound::List(values) => {
-                for value in values {
-                    if *value == Datum::Null {
-                        continue;
-                    }
-                    let point = Edge::before(value);
-                    if !point.compare(self.start, self.order)?.is_lt()
-                        && point.compare(self.end, self.order)?.is_lt()
-                    {
-                        return Ok(true);
-                    }
+    fn empty(&self) -> Result<bool> {
+        Ok(self.null_only && !self.nullable || !self.start.compare(self.end, self.order)?.is_lt())
+    }
+
+    fn intersects_list(&self, values: &[Datum]) -> Result<bool> {
+        for value in values {
+            if *value == Datum::Null {
+                if self.nullable {
+                    return Ok(true);
                 }
-                Ok(false)
-            }
-            Bound::Range(lower, upper) => {
-                let lower = Edge::before(&lower[0]);
-                let upper = Edge::before(&upper[0]);
-                // RANGE children are sorted and disjoint. A gap before the end
-                // of the query span can only be served by DEFAULT.
-                if !lower.compare(*cursor, self.order)?.is_gt()
-                    && upper.compare(*cursor, self.order)?.is_gt()
+            } else if !self.null_only {
+                let point = Edge::before(value);
+                if !point.compare(self.start, self.order)?.is_lt()
+                    && point.compare(self.end, self.order)?.is_lt()
                 {
-                    *cursor = upper;
+                    return Ok(true);
                 }
-                Ok(lower.compare(self.end, self.order)?.is_lt()
-                    && upper.compare(self.start, self.order)?.is_gt())
             }
-            Bound::Default => Ok(cursor.compare(self.end, self.order)?.is_lt()),
-            Bound::Hash { .. } => unreachable!(),
         }
+        Ok(false)
     }
 }

@@ -45,7 +45,9 @@ impl RestrictionKey<'_> {
         }
         let mut expr = self.expression;
         let ty = map.key_type(i).oid();
-        if expr.sql_type().is_none_or(|input| input.oid() != ty) {
+        if expr.sql_type().is_none_or(|input| input.oid() != ty
+            && !(ty == Oid::VARCHAR && input.oid() == Oid::TEXT))
+        {
             return false;
         }
         // Only look through outer relabels after checking the comparison
@@ -53,9 +55,16 @@ impl RestrictionKey<'_> {
         while !map.sources[i].matches(expr, codec) {
             expr = match expr {
                 query::Expr::Collate { value, .. } => value,
-                query::Expr::Call { function: query::Function::Cast, operands, .. }
-                    if ty == Oid::TEXT && operands.len() == 1
-                        && operands[0].sql_type().is_some_and(|t| t.oid() == Oid::TEXT) => &operands[0],
+                // A common IN-list type can drop a length modifier. Never
+                // bypass a cast that could truncate or pad the input.
+                query::Expr::Call { function, operands, return_type, .. }
+                    if matches!(ty, Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR)
+                        && return_type.typmod() == -1 && operands.len() == 1
+                        && operands[0].sql_type().is_some_and(|t| t.oid() == ty)
+                        && (matches!(function, query::Function::Cast)
+                            || matches!(function, query::Function::CatalogCast { cast, .. }
+                                if cast.method == sql_types::postgres::routines::CastMethod::Binary))
+                        => &operands[0],
                 _ => return false,
             };
         }
@@ -64,6 +73,13 @@ impl RestrictionKey<'_> {
 }
 
 impl PartitionMap {
+    // An equality outside the key's SQL domain cannot match, even in
+    // DEFAULT or in a partition with an unbounded endpoint.
+    pub(super) fn equality_in_domain(&self, index: usize, value: &Datum) -> bool {
+        !matches!(self.types[index], Oid::INT2 | Oid::INT4)
+            || !matches!(value, Datum::Number(n) if !self.key_type(index).accepts_signed(*n))
+    }
+
     pub(super) fn scan_range(&self, codec: &row_store::RowCodec, equal: &[Equality<'_>])
         -> Result<std::ops::Range<usize>>
     {
@@ -74,6 +90,9 @@ impl PartitionMap {
             }
             let Some((_, value)) = equal.iter().find(|(test, _)| test.matches(self, i, codec))
                 else { return self.prefix_range(key) };
+            if !self.equality_in_domain(i, value) {
+                return Ok(0..0);
+            }
             key.push(value.clone());
         }
         Ok(self.route_index(&key)?.map_or(0..0, |i| i..i+1))
