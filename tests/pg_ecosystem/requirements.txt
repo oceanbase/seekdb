@@ -1,0 +1,4 @@
+# Python dependencies for tests/pg_ecosystem (isolated venv recommended).
+psycopg[binary]>=3.2
+SQLAlchemy>=2.0
+pytest>=8.0
