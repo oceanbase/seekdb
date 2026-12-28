@@ -26,6 +26,7 @@ mod scalar_source;
 mod self_join;
 mod set_inputs;
 mod simple;
+mod subquery;
 mod values_array;
 mod view;
 
@@ -93,6 +94,9 @@ pub fn prepare<'sql, C: Catalog>(
     prune::suffix(catalog, query, &mut discarded, write_target)?;
     if !write_target {
         keys::simplify(catalog, query)?;
+        subquery::coalesce(catalog, query, &mut discarded)?;
+        subquery::pull_up(catalog, query)?;
+        debug_assert!(query.has_valid_conditions());
     }
     if query.relations.len() <= join_limit {
         associate::left_inputs(query);

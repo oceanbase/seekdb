@@ -1,0 +1,18 @@
+--disable_query_log
+BEGIN;
+create temp table a(id int primary key,k int,v int);
+create temp table b(id int primary key,k int,v int);
+insert into a values (1,1,10),(2,1,20),(3,3,30),(4,null,40),(5,7,50);
+insert into b values (1,1,11),(2,1,22),(3,3,33),(6,null,66);
+analyze a;
+analyze b;
+
+-- Repeated pure probes share one inner scan.
+explain(costs off) select a.id from a where exists(select 1 from b where b.k=a.k) and exists(select 1 from b where b.k=a.k);
+select a.id from a where exists(select 1 from b where b.k=a.k) and exists(select 1 from b where b.k=a.k);
+-- Different restrictions and opposite polarities need independent results.
+SELECT a.id FROM a WHERE EXISTS(SELECT 1 FROM b WHERE b.k=a.k)
+  AND EXISTS(SELECT 1 FROM b WHERE b.k=a.k AND b.v>25) ORDER BY 1;
+SELECT a.id FROM a WHERE EXISTS(SELECT 1 FROM b WHERE b.k=a.k)
+  AND NOT EXISTS(SELECT 1 FROM b WHERE b.k=a.k);
+ROLLBACK;
