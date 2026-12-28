@@ -1,0 +1,593 @@
+.github/script/seekdb/postgres_tests.sh
+  s_6e573b2ada4587::t_da1ac54bc16dec 1-53
+.github/script/seekdb/setup_pg19_client.sh
+  s_6e573b2ada4587::t_cb83c5677e8338 1-83
+.github/workflows/seekdb.yml
+  s_6e573b2ada4587::t_6b0ada6e359929 222,227-228
+AGENTS.md
+  s_6e573b2ada4587::t_69004db753a28d 44-50
+Cargo.lock
+  s_6e573b2ada4587::t_548800d7a7295e 582,586,588,591,2169,2538-2543
+rust/binding/src/catalog.rs
+  s_6e573b2ada4587::t_5ec8823520e9ee 18,50-73,256-278
+rust/binding/src/declaration.rs
+  s_6e573b2ada4587::t_2f30eef2f29183 1-113
+rust/binding/src/declaration/datatype.rs
+  s_6e573b2ada4587::t_321dad1e1a794c 15-20,22-23,25-30,33-38,42-48,51-90,92-101,103,105-169,172-205,207-211,213-243,246-305,307-334,336-372,374-377,379,382-383,385-405,407-417,419-420,422-423,425-428,430-431,433-440,442-481,483,485-490,492,494-506
+rust/binding/src/declaration/routine.rs
+  s_6e573b2ada4587::t_6ce8e7da8dff72 1-110
+rust/binding/src/expressions.rs
+  s_6e573b2ada4587::t_ac44d69889f8b5 334-371,454-465
+rust/binding/src/lib.rs
+  s_6e573b2ada4587::t_2fbeb9a9a6b35e 28,30,32,95,248-250,252-259,299
+rust/binding/src/overload/polymorphic.rs
+  s_6e573b2ada4587::t_5340f15d3efc09 20
+rust/binding/src/overload/procedure.rs
+  s_6e573b2ada4587::t_48bce809e3ffcd 19
+rust/binding/src/overload/resolve.rs
+  s_6e573b2ada4587::t_f445baf96cd90e 18-21,23,31,46,86,92-93,95,99,112,135
+rust/binding/src/overload/resolve/coercion.rs
+  s_6e573b2ada4587::t_932e525e0a76b6 20,29,79,99
+rust/binding/src/overload/resolve/tests.rs
+  s_6e573b2ada4587::t_8b8d96e5b9e2b4 15-16,24-34
+rust/binding/src/state.rs
+  s_6e573b2ada4587::t_e0b4328d25330e 18
+rust/binding/src/statement.rs
+  s_6e573b2ada4587::t_c09c6458a48888 17,22-23,35-64
+rust/binding/src/tests.rs
+  s_6e573b2ada4587::t_c2cf6f4af99531 306,320,930,934,1035,1062,1269,1298-1299,1583,1588-1595,1600,1604-1612
+rust/binding/src/tests/postgres.rs
+  s_6e573b2ada4587::t_b88d77f8949cbb 16
+rust/binding/src/write.rs
+  s_6e573b2ada4587::t_10fb8b84df6626 120,127,146,148,159,162,164,168
+rust/catalog-storage/src/lib.rs
+  s_6e573b2ada4587::t_1d0dd1994ff85d 230-232
+rust/catalog/src/descriptor.rs
+  s_6e573b2ada4587::t_e0dadeca9e9011 258
+rust/catalog/src/edit.rs
+  s_6e573b2ada4587::t_0b6a1416a125cf 18,106,200-203
+rust/catalog/src/edit/alteration.rs
+  s_6e573b2ada4587::t_32fb4a0edeafb2 190-192,373-409
+rust/catalog/src/edit/dependencies.rs
+  s_6e573b2ada4587::t_9df808fdf37a71 123,176,297-300
+rust/catalog/src/edit/index_drop.rs
+  s_6e573b2ada4587::t_ab7e732bd8f2a9 1-93
+rust/catalog/src/edit/namespace.rs
+  s_6e573b2ada4587::t_e352f549bf5bfb 218,222,230,235,238,282,289
+rust/catalog/src/edit/ordinary.rs
+  s_6e573b2ada4587::t_b94aa8a287c748 28,38-47
+rust/catalog/src/edit/settings.rs
+  s_6e573b2ada4587::t_81d625d7d891fe 17-22,28,46-48,50,53
+rust/catalog/src/index_keys.rs
+  s_6e573b2ada4587::t_6fcd3058683630 186-188,190-193,196-256
+rust/catalog/src/integrity.rs
+  s_6e573b2ada4587::t_1e2523b12d5b1c 406,674
+rust/catalog/src/lib.rs
+  s_6e573b2ada4587::t_0eb48029c89390 59,70
+rust/catalog/src/races.rs
+  s_6e573b2ada4587::t_80b4d36b7d8e9b 523-575
+rust/catalog/src/relation.rs
+  s_6e573b2ada4587::t_c8bb5f80cce4da 296,301,305,335,793-825
+rust/catalog/src/resolve/deparse.rs
+  s_6e573b2ada4587::t_c250a583fc7280 62-63,2230
+rust/catalog/src/resolve/describe.rs
+  s_6e573b2ada4587::t_83c37579a125f9 1521
+rust/catalog/src/resolve/namespace.rs
+  s_6e573b2ada4587::t_0d2b7d08d35391 205-208
+rust/catalog/src/storage.rs
+  s_6e573b2ada4587::t_cf3c70ee721266 17,90,93-96,365-373
+rust/catalog/src/view.rs
+  s_6e573b2ada4587::t_43079f5d95c267 23-24,610-619
+rust/catalog/src/view/update.rs
+  s_6e573b2ada4587::t_cb42d8aa427dee 17
+rust/ddl/Cargo.toml
+  s_6e573b2ada4587::t_350f22219798c5 7-9,11-14
+rust/ddl/src/command.rs
+  s_6e573b2ada4587::t_2371150327fddf 15-21,23-31,33,41-46,49-51,53,57-58,63-64,75,80,91,95,97,120-121,149-153,155-156,159,162-167,171,175,178,180,182,186-189,191,194,197-198,201,205,209,212,214,218,228,231,240,245,248-256,259,261,263,284,288,297-299,306-307,312,317-318,321-322,340,345,350-352,354,360,364-365,367,370,372,375-376,381-383,387-388,400,404,407-408,414,421,424,426-427,440,446-447
+rust/ddl/src/command/execute.rs
+  s_6e573b2ada4587::t_8e45e8e1b962c1 1-202
+rust/ddl/src/command/requirements.rs
+  s_6e573b2ada4587::t_81afdd6a396d32 15-19,21,23-28,30-36,40-47,49-55,57-62,64-69,71-85,87-208
+rust/ddl/src/database.rs
+  s_6e573b2ada4587::t_569f745f858352 1-231
+rust/ddl/src/deletion.rs
+  s_6e573b2ada4587::t_7ec561824c6a0b 18
+rust/ddl/src/drop_relation.rs
+  s_6e573b2ada4587::t_356c2006580dd4 1-191
+rust/ddl/src/expressions.rs
+  s_6e573b2ada4587::t_90931b31638f1f 1-54
+rust/ddl/src/extension.rs
+  s_6e573b2ada4587::t_76da7b1f7233a1 15-21,23-27,29-65,67-68,70-106,108-112,114-119,121-130,132-147,149
+rust/ddl/src/host.rs
+  s_6e573b2ada4587::t_5305bba21bd1c3 1-174
+rust/ddl/src/index.rs
+  s_6e573b2ada4587::t_b446ac7e0286cd 15-17,19-23,33-44,46-65,67-77,79,81-88,90-106,108-118,120-122,124-139,141-161,163-183,185-187,189-192,194-198,200-204,206,208-209,211-215,217-221,223-224,227,229-239,241-250,252-260,262,264-276,278-292,294-296,298-305,307-315,317-359,361-379,382-384,386-423,425-459,461-469
+rust/ddl/src/index/backfill.rs
+  s_6e573b2ada4587::t_5abe432ea05c4c 16,18,26,28,48
+rust/ddl/src/index/storage.rs
+  s_6e573b2ada4587::t_dc3f1f80254a04 1-371
+rust/ddl/src/lib.rs
+  s_6e573b2ada4587::t_13856ce40265c5 23-32,34-36,38-39,41-45,48-56,74-86,94,129-139,149-162
+rust/ddl/src/notices.rs
+  s_6e573b2ada4587::t_cd61fca12d50b2 15-16,18-21,23-27,29-37,41-43,46-58,60,62-63,66-79,81-84,86-96,98,100-105,107,109-114,116-118,120-125,127-132,134-137,139-149,151-152
+rust/ddl/src/opclass.rs
+  s_6e573b2ada4587::t_f76f4a4716956e 15,17-24,26-41,43,45-56,58-59,61-62,64-83,85-188,190,192-435
+rust/ddl/src/opclass/storage.rs
+  s_6e573b2ada4587::t_2976802ba570a5 1-59
+rust/ddl/src/partition.rs
+  s_6e573b2ada4587::t_b186c79cf69a49 15-21,23-24,26-31,33-51,54-77,80-104,106-121,123-167,169-171,173-174,176-177,179-191,193-201,203,205-209,211,213-217,219,224-255,257,259-273,275-327
+rust/ddl/src/partition/bound.rs
+  s_6e573b2ada4587::t_09c13dd5f330cf 15-18,22,26-28,31-39,41-42,64,85-90,95,120,123
+rust/ddl/src/partition/diagnostic.rs
+  s_6e573b2ada4587::t_291051ea986cd7 16-18
+rust/ddl/src/partition/options.rs
+  s_6e573b2ada4587::t_7bd6cf201ff86d 17-20,24-76,79-90,92-94,96-103,105-138,141-151,153-154
+rust/ddl/src/partition/storage.rs
+  s_6e573b2ada4587::t_0e1dcd0b36be36 1-216
+rust/ddl/src/privileges.rs
+  s_6e573b2ada4587::t_ca0a7b6e57d70c 1-271
+rust/ddl/src/privileges/role.rs
+  s_6e573b2ada4587::t_8801462c9ac3da 15-20,23-39,42-54,56-60,63-64,66-67,69-76,78-82,84-85,88-101,105-108,110-112,114-135,137-178,180-204,207-239
+rust/ddl/src/privileges/storage.rs
+  s_6e573b2ada4587::t_b9661964dd50a7 15-17,20,24,28,33,40-47,49-51,53,68,78,88,97,105,111,117
+rust/ddl/src/rewrite.rs
+  s_6e573b2ada4587::t_e4b2454149aeb1 15,112,119,124
+rust/ddl/src/routine.rs
+  s_6e573b2ada4587::t_3a1b09b94aeff9 15-20,22-29,31-41,43-51,53-57,59,61-68,70-72,74-79,81-86,88-100,102-103,105-122,124-206,208-238,240-255,257-266
+rust/ddl/src/routine/change.rs
+  s_6e573b2ada4587::t_6be84269b08f4a 15,17-18,93,95-111,115-116,135-136,177,184
+rust/ddl/src/routine/definition.rs
+  s_6e573b2ada4587::t_eb4e88a0f55889 15-23,25-42,44-52,54-65,67,72-73,75-88,91-100,102,104,107-110,112-145,147-150,152-243
+rust/ddl/src/routine/signature.rs
+  s_6e573b2ada4587::t_6d62fa3c2bd0d9 28,122,127,142,147,151,392
+rust/ddl/src/routine/storage.rs
+  s_6e573b2ada4587::t_68673a38ee095f 1-84
+rust/ddl/src/routine/support.rs
+  s_6e573b2ada4587::t_1e78226400c809 15-16,21,29-30,32,41-43,60,65,82,128,134,136,138-142
+rust/ddl/src/routine/support/aggregate.rs
+  s_6e573b2ada4587::t_b7e3d0b5e600d7 170,173,203,232,287,311
+rust/ddl/src/routine/trigger.rs
+  s_6e573b2ada4587::t_aafe7f202ec39b 16-19,25,112-115,130,134,143,176,251-252,257,262,273
+rust/ddl/src/schema.rs
+  s_6e573b2ada4587::t_0fa02edf4541cf 1-172
+rust/ddl/src/sequence.rs
+  s_6e573b2ada4587::t_52652bb3f19b03 15-21,23-214,217,230,233,236-238,240,243-247,251
+rust/ddl/src/statistics.rs
+  s_6e573b2ada4587::t_35d78d4e6f15f2 15,17-22,24-26,28-30,32-113
+rust/ddl/src/statistics/storage.rs
+  s_6e573b2ada4587::t_d2571e1020d63d 1-48
+rust/ddl/src/table.rs
+  s_6e573b2ada4587::t_08e974b331b019 1-251
+rust/ddl/src/table/alter.rs
+  s_6e573b2ada4587::t_d46e92b1588a1d 15-17,39-42,50,64,71,111,114-115,126-136,158,191,229,259,295-296,304,311,314,362-363,366,373,410
+rust/ddl/src/table/alter_table.rs
+  s_6e573b2ada4587::t_9a8a52f2efe1ba 1-250
+rust/ddl/src/table/batch.rs
+  s_6e573b2ada4587::t_0e6e4ec8c0d9c0 1,15-22,24-78,80-93,95-138,140-172,174,176-194,196,198-212,216-217,219-220,222-224,226,228-249,251-252,254,256-262,265,267-279,281-287,289-303,307,309,311-363,365,368-371,376,383-384,387-388,391-392,394,398,417-419,425-426,456,459,473-478,480,482-483,485-487,494-495,501-505,509-510,512-515,527-529,539-541,547,556-561,570-571,575,590,615-621,631-632,634-635,637,646-647,649,666,671,675-676,678,682-684,691,696,702-703,705-709,716,718,722
+rust/ddl/src/table/checks.rs
+  s_6e573b2ada4587::t_9da2b5b8de28ea 1-117
+rust/ddl/src/table/columns.rs
+  s_6e573b2ada4587::t_9f0645313fefb6 15,22,27,29,42-43,47-48,54-55,64,77,94,112,120,127-134,138-141,424,433-435,439,520,628
+rust/ddl/src/table/constraint.rs
+  s_6e573b2ada4587::t_40965ea3406ad9 15,18,26,32,39,52,61,78,82,120,130,161
+rust/ddl/src/table/create.rs
+  s_6e573b2ada4587::t_594f6a30e99a2d 15-41,44-50,54,80-83,87,90-91,96
+rust/ddl/src/table/defaults.rs
+  s_6e573b2ada4587::t_84da8ba5bebef9 15-17,21,23,25,27,31-32,35-45,49-64,66,69-73,75-85,87,89,92-93,95,97-120,123-124,126-143,149-151,153,155,158-161
+rust/ddl/src/table/definition.rs
+  s_6e573b2ada4587::t_ad40d2c0f22f5e 63,70-71,75-77,84,87,95,99,127-129,136,181,225,321
+rust/ddl/src/table/foreign_key.rs
+  s_6e573b2ada4587::t_43a2f6d38d7fc8 15-16,23-24,28-29,31,37,39
+rust/ddl/src/table/inheritance.rs
+  s_6e573b2ada4587::t_0b82dbe0bf4d31 17-19,25-26,41,80,147-148,191-192,260-262,271-357
+rust/ddl/src/table/layout.rs
+  s_6e573b2ada4587::t_e771ed4828f9a2 17-18,20,27,34,46,63,75,433,451,558,593,616
+rust/ddl/src/table/layout/alter_table.rs
+  s_6e573b2ada4587::t_b30c87d3fad6a6 83,163,179,210,231-232,263,273-274,358,374,489-490,499,506,530,533-536,555-556,590
+rust/ddl/src/table/layout/changes.rs
+  s_6e573b2ada4587::t_bd89fe55e65234 22,137,244
+rust/ddl/src/table/layout/conversion.rs
+  s_6e573b2ada4587::t_dc793fc6cccecc 1-181
+rust/ddl/src/table/like.rs
+  s_6e573b2ada4587::t_9accb4e4a8b9e2 15,19,23,31,39,64
+rust/ddl/src/table/maintenance.rs
+  s_6e573b2ada4587::t_224ec86ce75f50 1-189
+rust/ddl/src/table/options.rs
+  s_6e573b2ada4587::t_4aa29816b488b0 77,86,94,114,171
+rust/ddl/src/table/references.rs
+  s_6e573b2ada4587::t_46800c51b3eba3 15,19,31,35
+rust/ddl/src/table/relation.rs
+  s_6e573b2ada4587::t_64919f594b3097 15-25,29,32-33,37,41,45,54,57,63,68,71,75,91,103-104,128,131,146,154,165,171,177,186,194,202,206
+rust/ddl/src/table/truncate.rs
+  s_6e573b2ada4587::t_1337a8f33d709b 1-107
+rust/ddl/src/temporary.rs
+  s_6e573b2ada4587::t_23b6c5bcc54eeb 15,17-18,20-42,44,46-67,69,71-83,86-87,90-140
+rust/ddl/src/test_support.rs
+  s_6e573b2ada4587::t_a02a4e6132ae0c 1-97
+rust/ddl/src/types.rs
+  s_6e573b2ada4587::t_b9d55b66e0b038 1-213
+rust/ddl/src/types/base.rs
+  s_6e573b2ada4587::t_462f4002bafc51 15-19,21-61,65-83,87-113,116-130,133-135,138-146,148-156
+rust/ddl/src/types/cast.rs
+  s_6e573b2ada4587::t_8a58d0acf51f1a 15-20,22,40,43-44,71,73-77
+rust/ddl/src/types/cast/storage.rs
+  s_6e573b2ada4587::t_080c6f2d9baf27 15,20,31
+rust/ddl/src/types/command.rs
+  s_6e573b2ada4587::t_ce7e2561be3515 1-295
+rust/ddl/src/types/composite.rs
+  s_6e573b2ada4587::t_829f5fe35ff024 17-25,28-42,44,47-83,85-99,101-110,112,114-116,118-154,161,163-164,171
+rust/ddl/src/types/composite/storage.rs
+  s_6e573b2ada4587::t_86125c80252159 15,22,28,36,48,57,106,140,146
+rust/ddl/src/types/domain.rs
+  s_6e573b2ada4587::t_afd8f8cc9ca4f7 1-286
+rust/ddl/src/types/domain/storage.rs
+  s_6e573b2ada4587::t_a16f81baf691ee 15,20,30,36,45,49,53,57,61
+rust/ddl/src/types/range.rs
+  s_6e573b2ada4587::t_7216b0eb0925ae 17,22,54,70
+rust/ddl/src/types/type_drop.rs
+  s_6e573b2ada4587::t_1af42da3301779 17-18,22,35,52,90,154-184
+rust/ddl/src/view.rs
+  s_6e573b2ada4587::t_46d106c84a9405 15-18,22,35,43,47,49-100
+rust/ddl/src/view/as_query.rs
+  s_6e573b2ada4587::t_d2982c7ba07022 15-52,54-75,78,81,83-120,123-132,135-137,140-144,146-156,159-170,173-174,177-178,181-183,185-188,192-203,205,207-209,211-246
+rust/engine/src/catalog.rs
+  s_6e573b2ada4587::t_04074e91dbda4c 334-337
+rust/optimizer/src/logical_plan/mod.rs
+  s_6e573b2ada4587::t_ef3df2dd7a4ce6 210,883-894,988-1006
+rust/optimizer/src/physical_planner/builder.rs
+  s_6e573b2ada4587::t_056e725663697b 20
+rust/optimizer/src/physical_planner/builder/expression.rs
+  s_6e573b2ada4587::t_32d4078f9e96ee 1072
+rust/optimizer/src/physical_planner/scan/access.rs
+  s_6e573b2ada4587::t_eb3ecf1935d7a1 196
+rust/optimizer/src/query_optimizer/prune.rs
+  s_6e573b2ada4587::t_cce74db135212b 890
+rust/parser/src/ast/node_kind.rs
+  s_6e573b2ada4587::t_cb0f00513ddd3d 301-302
+rust/parser/src/command.rs
+  s_6e573b2ada4587::t_cf174aa23ef13f 170-193
+rust/parser/src/lib.rs
+  s_6e573b2ada4587::t_ee5920f077d5e4 54-55
+rust/physical-expr/src/evaluate.rs
+  s_6e573b2ada4587::t_7d727a663fdff7 128
+rust/physical-expr/src/postgres.rs
+  s_6e573b2ada4587::t_1bc19e12df4005 46,53
+rust/physical-expr/src/tests.rs
+  s_6e573b2ada4587::t_f410d05e12a9cc 1209-1225
+rust/plan-builder/src/write.rs
+  s_6e573b2ada4587::t_e1346ee221ffd3 62,94,110
+rust/query/src/lib.rs
+  s_6e573b2ada4587::t_0f11d56cabae2d 206-207,239
+rust/query/src/select.rs
+  s_6e573b2ada4587::t_9ebc7458817b6c 24-26,28,407
+rust/query/src/statement.rs
+  s_6e573b2ada4587::t_5258b71a550d5b 1-84
+rust/query/src/write.rs
+  s_6e573b2ada4587::t_5c8d953b395916 18-43,82,89-148
+rust/rewrite/src/generated.rs
+  s_6e573b2ada4587::t_ac9e31a3de891e 18,152-153,159,162
+rust/rewrite/src/lib.rs
+  s_6e573b2ada4587::t_f1a5dbe1e76ccd 15,17-18,21-22,24-29,31-37,39-53,57-59,61-63,65,67,69-72,74,79-80
+rust/rewrite/src/write.rs
+  s_6e573b2ada4587::t_4733211af934fb 1-249
+rust/server/src/postgres/array.rs
+  s_6e573b2ada4587::t_fc32eefa074c16 80-82,90,274
+rust/server/src/postgres/catalog_value.rs
+  s_6e573b2ada4587::t_ab4d15b45e6a64 61
+rust/server/src/postgres/numeric.rs
+  s_6e573b2ada4587::t_ca6e72ca8103ff 52
+rust/server/src/postgres/types.rs
+  s_6e573b2ada4587::t_e94600e15955c8 386,667
+rust/sql-error/src/lib.rs
+  s_6e573b2ada4587::t_e1881df733146b 399-446
+rust/sql-function/Cargo.toml
+  s_6e573b2ada4587::t_f6bcd1c2dff576 25,27
+rust/sql-function/src/builtins/cast.rs
+  s_6e573b2ada4587::t_3fd95b08690240 21,24,315,336-339,381,384,404,416,420,661,1177
+rust/sql-function/src/builtins/clock.rs
+  s_6e573b2ada4587::t_cd0e06adf21df4 28,40-53
+rust/sql-function/src/builtins/postgres.rs
+  s_6e573b2ada4587::t_a2ba8c7eb52186 275
+rust/sql-function/src/builtins/string.rs
+  s_6e573b2ada4587::t_ef940d28b2820a 335,349
+rust/sql-function/src/lib.rs
+  s_6e573b2ada4587::t_b4dcd07ba54ab0 31
+rust/sql-types/src/postgres.rs
+  s_6e573b2ada4587::t_be791b2e131889 17-18,476-500
+rust/sql-types/src/postgres/array.rs
+  s_6e573b2ada4587::t_780cf8a99c2aa9 273
+rust/sql-types/src/postgres/bytea.rs
+  s_6e573b2ada4587::t_4ea80ac13afa46 1-36
+rust/sql-types/src/postgres/date_input.rs
+  s_6e573b2ada4587::t_3f0c4d7629a289 145-146,150-153
+rust/sql/Cargo.toml
+  s_6e573b2ada4587::t_0f1217ed6ebd95 54
+rust/sql/src/diagnostic.rs
+  s_6e573b2ada4587::t_0e9f0d3184a02c 76,86,355,376
+rust/sql/src/instance.rs
+  s_6e573b2ada4587::t_95f800c9f5f802 113,139
+rust/sql/src/lib.rs
+  s_6e573b2ada4587::t_aeefd77eb31543 138
+rust/sql/src/rows.rs
+  s_6e573b2ada4587::t_951eebfb2faa56 32,38,193,571,580,585,587,593,600,634,652,660,669,687,700,702-703,791,850
+rust/sql/src/rows/deferred.rs
+  s_6e573b2ada4587::t_008fb4f08415d9 30,105
+rust/sql/src/rows/views.rs
+  s_6e573b2ada4587::t_626b8d55af24e5 15,56-73,133,156
+rust/sql/src/rows/views/join.rs
+  s_6e573b2ada4587::t_2f77ec2c672e2b 15,17,33,56,76-77,79,89,93-94,103
+rust/sql/src/rows/write.rs
+  s_6e573b2ada4587::t_f1e0da19f67cee 360,377,381,402,591
+rust/sql/src/select.rs
+  s_6e573b2ada4587::t_122148b895eac8 1137-1140,1147-1160
+rust/sql/src/session.rs
+  s_6e573b2ada4587::t_27f7cbd4468c70 287,327,451,871,1228-1229,1297,1969-1984,1987,2123
+rust/sql/src/session/copy.rs
+  s_6e573b2ada4587::t_5c6824a5a53422 427-437,485,565
+rust/sql/src/session/copy/text.rs
+  s_6e573b2ada4587::t_9464b50f599a67 422,427
+rust/sql/src/session/ddl.rs
+  s_6e573b2ada4587::t_6d9ca725d06a0c 51,53-54,72-74,77-86,88-90,97-107,109-113,146,151,158-170,172-181,187-191,197-200,203-204,212-213,226,232,235,238,245,248,251-254,256-269,273-285,287-294
+rust/sql/src/session/ddl/access.rs
+  s_6e573b2ada4587::t_87c08b6ef227fd 1-110
+rust/sql/src/session/ddl/create_as.rs
+  s_6e573b2ada4587::t_1652795dd78cd9 15-19,21-23,26-59,61-62,66,68-84,87-121,123-129,131-132,134,136-151,161-169,177-179,182-186
+rust/sql/src/session/ddl/extension.rs
+  s_6e573b2ada4587::t_7410c1ec596441 15-16,20-28,45-49,53-56,58-59,62-66,68,70-71,77,97,100-113
+rust/sql/src/session/ddl/language.rs
+  s_6e573b2ada4587::t_cebfb0449dbfe0 23,43,128,180,187,192,201,211
+rust/sql/src/session/ddl/language/host.rs
+  s_6e573b2ada4587::t_a5664014e570f8 23
+rust/sql/src/session/ddl/language/statement.rs
+  s_6e573b2ada4587::t_2d1be3d730d7b6 374,731,735,750
+rust/sql/src/session/ddl/language/transaction.rs
+  s_6e573b2ada4587::t_9432ec127a97ec 23,42,56,119
+rust/sql/src/session/ddl/language/trigger.rs
+  s_6e573b2ada4587::t_71e6dc6b365ed2 70
+rust/sql/src/session/ddl/routine.rs
+  s_6e573b2ada4587::t_35f38f537058bf 17-19,21,23,310,312-367,370-371,373-391,394-401,403,421,433,441,455,463-464,468,472,475,502,505,512,514-515,521,562,572,619,625,645-646,653,657,670,677,696,703,708-709,711,772,811,823,837,854-855,861,867-868,870,878-880,893-895,915,928,953,1019,1030,1058,1080,1110-1114,1118-1127,1131-1143,1145-1155,1157-1163
+rust/sql/src/session/ddl/routine/atomic.rs
+  s_6e573b2ada4587::t_bee623011d8279 103,106,284,286
+rust/sql/src/session/ddl/runtime.rs
+  s_6e573b2ada4587::t_1789f502142717 1-158
+rust/sql/src/session/ddl/schema.rs
+  s_6e573b2ada4587::t_ae73e94dc8e125 15
+rust/sql/src/session/ddl/sql_body.rs
+  s_6e573b2ada4587::t_9a3b2ed723cc88 29,34,166-167,345-361,366-368
+rust/sql/src/session/ddl/sql_source.rs
+  s_6e573b2ada4587::t_66e200d926224b 95,117-119,129,301
+rust/sql/src/session/ddl/tests.rs
+  s_6e573b2ada4587::t_877ac95dd37e90 15-18,123,204,217-218,296,341,356-357,384,389,446,466-467,472-473,488-489,501,550,552,555,566,575,586,598,650,670,676,689,754,760,776,806,830,836,840,888,902-903,916-926,938,943,945-946,948,997,1023,1029-1030,1061,1064,1066,1080,1091,1101,1150,1154,1157,1159-1160,1233,1235,1239,1286,1293
+rust/sql/src/session/ddl/tests/column_changes.rs
+  s_6e573b2ada4587::t_26dc71e65f098c 1-229
+rust/sql/src/session/environment.rs
+  s_6e573b2ada4587::t_92f3d5ed1b9776 20,25,90,346-347,349-351,355
+rust/sql/src/session/explain/mutation.rs
+  s_6e573b2ada4587::t_7eca94949a1e85 15-16,19,23-24,143,216,219,225,231,252,254,256
+rust/sql/src/session/explain/mutation/modify.rs
+  s_6e573b2ada4587::t_6d62d90b55907c 19,305,455,558,581-582,587-588,704,795
+rust/sql/src/session/explain/mutation/view.rs
+  s_6e573b2ada4587::t_17f8dc5e412b9b 15,21,59,61,99-108,122,129,137,151-153,155-157
+rust/sql/src/session/explain/physical.rs
+  s_6e573b2ada4587::t_1f90fe07fefce3 3432-3451
+rust/sql/src/session/explain/physical/write.rs
+  s_6e573b2ada4587::t_e5bc5190d2987c 528
+rust/sql/src/session/nested.rs
+  s_6e573b2ada4587::t_1979e1cd2a992e 195,203,206
+rust/sql/src/session/point_reads.rs
+  s_6e573b2ada4587::t_b38eb1400950b4 337-338,341-344,399-400
+rust/sql/src/session/prepared.rs
+  s_6e573b2ada4587::t_979ec477365ed5 122,125
+rust/sql/src/session/prepared/scan.rs
+  s_6e573b2ada4587::t_03e4ea3c4240b5 69-70,74-75,85,94,109-116,147,150
+rust/sql/src/session/spi.rs
+  s_6e573b2ada4587::t_1e2f79ba7b1af6 148-149
+rust/sql/src/session/tests.rs
+  s_6e573b2ada4587::t_e08a738da46d1e 88,361-364,2567-2582
+rust/sql/src/session/tests/simple_case.rs
+  s_6e573b2ada4587::t_6fad26da9450ce 58-67,69,201,207-212,250-255,257-268,275-277
+rust/sql/src/session/write.rs
+  s_6e573b2ada4587::t_3cccf0c674c515 259-260,265,455-456,480,556-563,599,777,782,810,880,1077,1160,1168,1486,1548,1554,1556,1559,1572,1603,1623,1651,1653,1726,1733,1770-1771,1773,1778-1779,1814,2010,2155
+rust/sql/src/session/write/commands.rs
+  s_6e573b2ada4587::t_843c4d477d01be 160,162,189,251,281,293,690
+rust/sql/src/session/write/commands/membership.rs
+  s_6e573b2ada4587::t_23d25eee228e5a 126
+rust/sql/src/session/write/conflict.rs
+  s_6e573b2ada4587::t_76adf61e6dcd45 137,244,247,251-252,396
+rust/sql/src/session/write/cte.rs
+  s_6e573b2ada4587::t_fc4a7c652e53ea 49,191
+rust/sql/src/session/write/merge/matched.rs
+  s_6e573b2ada4587::t_d1d30c4567d767 51,75-77
+rust/sql/src/session/write/view.rs
+  s_6e573b2ada4587::t_66bd65a50174fc 18,139,142,230,238,240
+rust/sql/src/session/write/view/join.rs
+  s_6e573b2ada4587::t_0fa5dd12536cd6 15,25,34,83
+rust/sql/src/statement.rs
+  s_6e573b2ada4587::t_5a11c8689223e8 17-18,391,420,465,484
+rust/sql/src/tests.rs
+  s_6e573b2ada4587::t_38d9c7e78b15cd 661-667,671-673
+rust/sql/src/write.rs
+  s_6e573b2ada4587::t_e4816c2cd6e5f0 24,223,307-308,313,319,323,332-334,343,351-353,360,370,376,378,387,431,437,446,466,500-502,575
+rust/sql/src/write/view.rs
+  s_6e573b2ada4587::t_03f37acaf29ff1 19,33,114-117,133,145,154-159,166-172,178-181,191,194,199-216,225,228,233-235,237-245,248-250,283,288,293
+rust/transaction/src/mvcc.rs
+  s_6e573b2ada4587::t_cb66ecf25bca45 713-716,1042-1046,1066-1074,1076-1081,1088,1096
+rust/transaction/tests/transactions.rs
+  s_6e573b2ada4587::t_37366d26a07571 816-849
+rust/values/src/array.rs
+  s_6e573b2ada4587::t_dec7055e1725f7 105
+rust/values/src/lib.rs
+  s_6e573b2ada4587::t_4306e0d59d9ffa 20
+rust/values/src/record.rs
+  s_6e573b2ada4587::t_86c3655012c195 53,61-62
+rust/values/src/temporal.rs
+  s_6e573b2ada4587::t_47248fccc7c152 105-119,738-749
+rust/values/src/text_output.rs
+  s_6e573b2ada4587::t_bae4b53ce50cff 15,18,48,59-67,130-132,158
+tests/pg_regress/ci.list
+  s_6e573b2ada4587::t_65818bc15a35a2 1-33
+tests/pg_regress/run.py
+  s_6e573b2ada4587::t_a91f6e328a33be 26,28,200-201,207-220,224,348,365-406,503-504,521,524,597,599-609,615,628-629,634-636,656,688-689,748-755,779-781,803
+tests/pgtest/cases/basic/r/calendar_fields.result
+  s_6e573b2ada4587::t_ee85b20b7902d5 52-55
+tests/pgtest/cases/basic/r/conditional_planning.result
+  s_6e573b2ada4587::t_3b438950da2f06 1-15,22-32,51,54-55,58-61,64-65,78-80,98-99,114,116,134-139,157-161
+tests/pgtest/cases/basic/r/explain_scope.result
+  s_6e573b2ada4587::t_ef48a18668a856 20
+tests/pgtest/cases/basic/r/time_and_clocks.result
+  s_6e573b2ada4587::t_1709fa0295cd0f 214-217
+tests/pgtest/cases/basic/t/conditional_planning.test
+  s_6e573b2ada4587::t_7f95c4566e8536 4,7-9,15,17,22-27,55,80,132,141,147,159-160
+tests/pgtest/cases/basic/t/explain_scope.test
+  s_6e573b2ada4587::t_d4f3df053ea3a5 10-13
+tests/pgtest/cases/catalog/r/rewrite_nested_views.result
+  s_6e573b2ada4587::t_3c21ffec122de5 1-7
+tests/pgtest/cases/catalog/r/view_write_events.result
+  s_6e573b2ada4587::t_b9582d274d0260 14
+tests/pgtest/cases/catalog/r/view_write_projection.result
+  s_6e573b2ada4587::t_b11dad25237d99 1,3-7,9-10
+tests/pgtest/cases/catalog/t/rewrite_nested_views.test
+  s_6e573b2ada4587::t_c1b95a37da75c3 2-12
+tests/pgtest/cases/catalog/t/view_write_events.test
+  s_6e573b2ada4587::t_5876eec6a0d009 11
+tests/pgtest/cases/catalog/t/view_write_projection.test
+  s_6e573b2ada4587::t_84051ed9811d3a 2-21
+tests/pgtest/cases/concurrency/r/drop_index_authority.result
+  s_6e573b2ada4587::t_3cf50a607c7aa2 1-3,5-6
+tests/pgtest/cases/concurrency/r/drop_index_rename.result
+  s_6e573b2ada4587::t_35432ad99b0858 1-5
+tests/pgtest/cases/concurrency/t/drop_index_authority.test
+  s_6e573b2ada4587::t_bd6280c91410b8 2-42
+tests/pgtest/cases/concurrency/t/drop_index_rename.test
+  s_6e573b2ada4587::t_68c673afe21ec4 1-20
+tests/pgtest/cases/ddl/r/create_rule_unsupported.result
+  s_6e573b2ada4587::t_35716d28c8354f 1-8,11-14
+tests/pgtest/cases/ddl/r/ctas_skip.result
+  s_6e573b2ada4587::t_47226c9c6d0086 1-4,6,8-10
+tests/pgtest/cases/ddl/r/ddl_command_context.result
+  s_6e573b2ada4587::t_0aa01024e9681d 1-8
+tests/pgtest/cases/ddl/r/drop_index_owner.result
+  s_6e573b2ada4587::t_f6f2e199ded17c 1-4
+tests/pgtest/cases/ddl/r/drop_relation_batch.result
+  s_6e573b2ada4587::t_d8defd96c13305 1-5
+tests/pgtest/cases/ddl/r/missing_bool.result
+  s_6e573b2ada4587::t_cd6709221eaea5 1-5
+tests/pgtest/cases/ddl/r/on_commit_ctas.result
+  s_6e573b2ada4587::t_97777b60d743c5 1-11,15-16
+tests/pgtest/cases/ddl/r/routine_declaration.result
+  s_6e573b2ada4587::t_eb196ae8e60c1b 1-4
+tests/pgtest/cases/ddl/r/rule_trigger_view.result
+  s_6e573b2ada4587::t_147c4774d8f9e0 6-12
+tests/pgtest/cases/ddl/r/sequence_skip.result
+  s_6e573b2ada4587::t_b3785eadc7b447 1-7,9-10
+tests/pgtest/cases/ddl/r/setting_targets.result
+  s_6e573b2ada4587::t_770f28b22812a5 1-6,10,13-14
+tests/pgtest/cases/ddl/r/trigger_generated_images.result
+  s_6e573b2ada4587::t_f8748266946b15 2,8
+tests/pgtest/cases/ddl/r/trigger_row_suppression_order.result
+  s_6e573b2ada4587::t_a7e307c1de85c9 12-13,18-23
+tests/pgtest/cases/ddl/r/trigger_view_also.result
+  s_6e573b2ada4587::t_4848ca9f9cc7ec 12-13
+tests/pgtest/cases/ddl/r/unique_build_diagnostics.result
+  s_6e573b2ada4587::t_a20509625474e4 1-2
+tests/pgtest/cases/ddl/r/utility_binding.result
+  s_6e573b2ada4587::t_3c35daffa2fee6 1-5,7
+tests/pgtest/cases/ddl/r/utility_definer.result
+  s_6e573b2ada4587::t_718cdef965538c 1-3
+tests/pgtest/cases/ddl/r/utility_scope.result
+  s_6e573b2ada4587::t_98348a3324384a 1-5
+tests/pgtest/cases/ddl/r/utility_settings.result
+  s_6e573b2ada4587::t_2b699ff99bdc55 1-5
+tests/pgtest/cases/ddl/r/view_rule.result
+  s_6e573b2ada4587::t_3bd3a408005379 17
+tests/pgtest/cases/ddl/r/view_update_join_subquery.result
+  s_6e573b2ada4587::t_dab72d849a2f1a 2-4,8-11
+tests/pgtest/cases/ddl/r/view_update_rule.result
+  s_6e573b2ada4587::t_41c5980c269564 9-10,14-15
+tests/pgtest/cases/ddl/t/create_rule_unsupported.test
+  s_6e573b2ada4587::t_295299f69b53ed 2-6,8,10-11,13-14,16,18-23,26-53
+tests/pgtest/cases/ddl/t/ctas_skip.test
+  s_6e573b2ada4587::t_c8c2eebaf869e2 2-11
+tests/pgtest/cases/ddl/t/ddl_command_context.test
+  s_6e573b2ada4587::t_2a1374d0668144 2-8,10-13,15-23
+tests/pgtest/cases/ddl/t/drop_index_owner.test
+  s_6e573b2ada4587::t_38045c94bb4e38 2-48
+tests/pgtest/cases/ddl/t/drop_relation_batch.test
+  s_6e573b2ada4587::t_833a333e44fccb 2-4,6-8,10,12-27
+tests/pgtest/cases/ddl/t/missing_bool.test
+  s_6e573b2ada4587::t_a50fed8f4cd4ce 2-8
+tests/pgtest/cases/ddl/t/on_commit_ctas.test
+  s_6e573b2ada4587::t_c42555ea1d8c2c 2-17
+tests/pgtest/cases/ddl/t/routine_declaration.test
+  s_6e573b2ada4587::t_47c04c2b0ac213 2-17
+tests/pgtest/cases/ddl/t/rule_trigger_view.test
+  s_6e573b2ada4587::t_ff8838374549c3 24,26,28,35-36,38
+tests/pgtest/cases/ddl/t/sequence_skip.test
+  s_6e573b2ada4587::t_83d631be7c54f7 2-12
+tests/pgtest/cases/ddl/t/setting_targets.test
+  s_6e573b2ada4587::t_11fc2feffc063c 2-27
+tests/pgtest/cases/ddl/t/trigger_deferred_batch.test
+  s_6e573b2ada4587::t_55b848d1a58e83 26,29,34,39,42
+tests/pgtest/cases/ddl/t/trigger_generated_images.test
+  s_6e573b2ada4587::t_b28c7889fa0aff 3,14-19
+tests/pgtest/cases/ddl/t/trigger_view_also.test
+  s_6e573b2ada4587::t_68275637a7efeb 22
+tests/pgtest/cases/ddl/t/trigger_view_also_update.test
+  s_6e573b2ada4587::t_8bfa9f2d09cc20 23,29-32
+tests/pgtest/cases/ddl/t/unique_build_diagnostics.test
+  s_6e573b2ada4587::t_5fc06103009466 1-22
+tests/pgtest/cases/ddl/t/utility_binding.test
+  s_6e573b2ada4587::t_87652bb0950735 1-27
+tests/pgtest/cases/ddl/t/utility_definer.test
+  s_6e573b2ada4587::t_e530a0aa78e4ef 1-30
+tests/pgtest/cases/ddl/t/utility_scope.test
+  s_6e573b2ada4587::t_bc878d9d1d350a 1-27
+tests/pgtest/cases/ddl/t/utility_settings.test
+  s_6e573b2ada4587::t_248765a6f667a9 1-20
+tests/pgtest/cases/ddl/t/view_rule.test
+  s_6e573b2ada4587::t_360aa2c8e44a16 4
+tests/pgtest/cases/ddl/t/view_update_join_subquery.test
+  s_6e573b2ada4587::t_f6863a3ff461d3 10
+tests/pgtest/cases/ddl/t/view_update_rule.test
+  s_6e573b2ada4587::t_c40dfb57349954 7,16,26,30-32
+tests/pgtest/cases/dml/r/constant_and_product.result
+  s_6e573b2ada4587::t_accf2a0b84d699 2-4
+tests/pgtest/cases/dml/t/constant_and_product.test
+  s_6e573b2ada4587::t_f293dbbf33b01c 4,6-7
+tests/pgtest/cases/dml/t/joined_view_update.test
+  s_6e573b2ada4587::t_633aefe7e834d7 8-9
+tests/pgtest/cases/index/t/name_conflicts.test
+  s_6e573b2ada4587::t_6999c4982b6548 5-13
+tests/pgtest/cases/pg19/README.md
+  s_6e573b2ada4587::t_70d77b155a30ea 20-22
+tests/pgtest/cases/pg19/r/case.result
+  s_6e573b2ada4587::t_47b6a156d9ca4d 18-22
+tests/pgtest/cases/pg19/t/case.test
+  s_6e573b2ada4587::t_87f7a1697fd9d2 54-55,57-58
+tests/pgtest/cases/recovery/r/generated_rule.result
+  s_6e573b2ada4587::t_73d65949918142 3
+tests/pgtest/cases/recovery/t/generated_rule.test
+  s_6e573b2ada4587::t_e869130dbf45b1 4,6,17
+tests/pgtest/cases/transaction/t/simple_batch.test
+  s_6e573b2ada4587::t_45b34ee126e52e 10-30
+tests/pgtest/protocol_test.go
+  s_6e573b2ada4587::t_167877e9a4f0fb 1863,1879-1890,1898-1902,1906-1907
+tools/arch/check_arch.rs
+  s_6e573b2ada4587::t_f6550fe5cba119 40,45,52-55,80,91-92
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "0abeb5e9f5353fb2225abd31d45146bec9e68e3f",
+  "prompts": {},
+  "sessions": {
+    "s_6e573b2ada4587": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "dc01c18d-bfb4-4a34-adf5-f47be0b65237",
+        "model": "gemini-4-neon-high"
+      },
+      "human_author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  }
+}
