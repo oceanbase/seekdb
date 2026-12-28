@@ -37,6 +37,7 @@ pub struct MemTable<C> {
     changed: Condvar,
     wait: Mutex<()>,
     retries: [Mutex<()>; 4],
+    spinning_writers: AtomicUsize,
     split_requested: AtomicBool,
 }
 
@@ -121,8 +122,20 @@ impl<C> Drop for Drain<C> {
     }
 }
 
+// Bound both sides of a contested index edit. Neither a descheduled writer
+// nor a long-lived reader can keep another thread spinning indefinitely.
+const INDEX_SPINS: usize = 128;
+
 impl<C> MemTable<C> {
     pub fn read(&self) -> LockResult<RwLockReadGuard<'_, Rows<C>>> {
+        // try_write does not queue with the lock. Give current readers a
+        // chance to leave before new readers enter the same partition.
+        for _ in 0..INDEX_SPINS {
+            if self.spinning_writers.load(Ordering::Relaxed) == 0 {
+                break;
+            }
+            std::hint::spin_loop();
+        }
         self.rows.read()
     }
 
@@ -146,17 +159,23 @@ impl<C> MemTable<C> {
     fn try_write(&self) -> Option<RwLockWriteGuard<'_, Rows<C>>> {
         // Short index edits often finish before a writer could drop and
         // reacquire its transaction view. Never park under that view.
-        let mut retries = 64;
-        loop {
-            match self.rows.try_write() {
-                Ok(rows) => return Some(rows),
-                Err(TryLockError::WouldBlock) if retries > 0 => {
-                    retries -= 1;
-                    std::hint::spin_loop();
+        let mut result = self.rows.try_write();
+        if matches!(result, Err(TryLockError::WouldBlock)) {
+            // Only a hint for readers. The RwLock still protects all row data.
+            self.spinning_writers.fetch_add(1, Ordering::Relaxed);
+            for _ in 0..INDEX_SPINS {
+                std::hint::spin_loop();
+                result = self.rows.try_write();
+                if !matches!(result, Err(TryLockError::WouldBlock)) {
+                    break;
                 }
-                Err(TryLockError::WouldBlock) => return None,
-                Err(TryLockError::Poisoned(error)) => panic!("poisoned tablet index: {error}"),
             }
+            self.spinning_writers.fetch_sub(1, Ordering::Relaxed);
+        }
+        match result {
+            Ok(rows) => Some(rows),
+            Err(TryLockError::WouldBlock) => None,
+            Err(TryLockError::Poisoned(error)) => panic!("poisoned tablet index: {error}"),
         }
     }
 
