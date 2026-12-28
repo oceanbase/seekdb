@@ -1338,6 +1338,7 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
         Ok(self.resolver.composite_fields(oid)?.iter().all(|(_, ty)|
             physical_plan::hashable_group_column(ty) && ty.oid().array_element().is_none()))
     }
+    fn incremental_sort_enabled(&self) -> bool { self.catalog.incremental_sort_enabled() }
     fn partition_aggregation_enabled(&self)->bool {self.catalog.partition_aggregation_enabled()}
     fn aggregate_leaves(&self,source:&optimizer::ScanBinding<'_>)->error::Result<Vec<(usize,f32)>>{
         self.catalog.aggregate_leaves(self.ready(source)?)
@@ -1823,7 +1824,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         self.catalog.distinct_index(table, keys, required)
     }
 
-    fn incremental_sort_enabled(&self) -> bool { self.catalog.incremental_sort_enabled() }
     fn eager_aggregate_enabled(&self) -> bool { self.catalog.eager_aggregate_enabled() }
 
     fn full_bitmap_index(&self, table: &Self::Table) -> error::Result<Option<Self::Index>> {

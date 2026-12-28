@@ -96,7 +96,7 @@ pub fn columns(node: &LogicalOperator<'_>) -> Option<Input> {
     })
 }
 
-fn scan<'a, 's>(
+pub(super) fn scan<'a, 's>(
     mut node: &'a LogicalOperator<'s>,
 ) -> Result<&'a ScanBinding<'s>, crate::Unsupported> {
     while let LogicalOperator::Inline { input, .. }

@@ -294,9 +294,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     ) -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
         Ok(None)
     }
-    fn incremental_sort_enabled(&self) -> bool {
-        true
-    }
     fn eager_aggregate_enabled(&self) -> bool {
         true
     }

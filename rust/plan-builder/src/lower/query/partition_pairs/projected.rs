@@ -15,21 +15,20 @@
 //! Partition an outer join of projected scans. Reproduce each input
 //! projection below null extension, and the WHERE tests above it.
 use super::*;
-use physical_plan::{Projection, ProjectionItem};
 use physical_expr::PhysicalExpr;
+use physical_plan::{Projection, ProjectionItem};
 use std::sync::Arc;
 
 mod chain;
-pub(in super::super) mod pruned;
-pub(in super::super) mod levels;
 pub(in super::super) mod empty;
+pub(in super::super) mod levels;
 pub(in super::super) mod multi;
+pub(in super::super) mod pruned;
 
-use optimizer::physical_planner::partition::levels::{Input,columns};
-
-pub(in super::super) struct Request {
-    inputs: [Input; 2],
-    continuation: Option<chain::Continuation>,
+use optimizer::physical_planner::partition::projected::{Continuation, Pair};
+pub(in super::super) struct Request<'a> {
+    path: &'a Pair,
+    continuation: Option<&'a Continuation>,
     keys: (InputSlot, InputSlot),
 }
 
@@ -96,90 +95,26 @@ impl<'a, T> Scan<'a, T> {
     }
 }
 
-impl Request {
-    pub(in super::super) fn choose(
-        node: &LogicalOperator<'_>,
-        spec: &ProjectionSpec<'_>,
-    ) -> Option<Self> {
-        let LogicalOperator::Join {
-            left,
-            right,
-            kind: JoinKind::Full | JoinKind::Left,
-            conditions,
-            on_probes,
-            lock: None, ..
-        } = node
-        else {
-            return None;
-        };
-        if !on_probes.is_empty() || !spec.filter.iter().all(Predicate::is_immutable) {
-            return None;
+impl<'a> Request<'a> {
+    pub(in super::super) fn new(path: &'a Pair) -> Self {
+        Self {
+            path,
+            continuation: path.continuation.as_ref(),
+            keys: (InputSlot(path.keys.0), InputSlot(path.keys.1)),
         }
-        let [Predicate::Compare {
-            left: a,
-            right: b,
-            operator,
-            ..
-        }] = conditions.as_slice()
-        else {
-            return None;
-        };
-        if access::key_comparison(*operator) != Some(query::Comparison::Eq)
-            || !a.sql_type()?.is_signed_integer()
-            || a.sql_type() != b.sql_type()
-        {
-            return None;
-        }
-        if matches!(
-            left.as_ref(),
-            LogicalOperator::Join {
-                kind: JoinKind::Full,
-                ..
-            }
-        ) && matches!(
-            node,
-            LogicalOperator::Join {
-                kind: JoinKind::Full,
-                ..
-            }
-        ) {
-            let mut pair = Self::choose(left, spec)?;
-            if pair.continuation.is_some() {
-                return None;
-            }
-            pair.continuation = Some(chain::Continuation::choose(&pair, right, a, b)?);
-            return Some(pair);
-        }
-        let key = |e: &Expr, side: usize| {
-            let Expr::Column(ColumnRef::Column(v)) = e else {
-                return None;
-            };
-            let query::ColumnIdentity::Output(index) = v.identity else {
-                return None;
-            };
-            (v.relation.0 == side).then_some(InputSlot(index.0))
-        };
-        let keys = [(a, b), (b, a)]
-            .into_iter()
-            .find_map(|(l, r)| Some((key(l, 0)?, key(r, 1)?)))?;
-        Some(Self {
-            inputs: [columns(left)?, columns(right)?],
-            continuation: None,
-            keys,
-        })
     }
-
     pub(in super::super) fn apply<C: PlanCatalog>(
         self,
         catalog: &C,
         root: &mut Node<C::Table, C::Index>,
     ) -> Result<(), C::Error> {
-        if catalog.join_methods().hash {
+        if !self.path.merge {
             return self.rewrite_join(catalog, root);
         }
         if self.continuation.is_some() {
             return Ok(());
         }
+        let incremental = self.path.incremental;
         self.rewrite_join(catalog, root)?;
         // A merge left join preserves the order of its left input only.
         // Use that prefix when a subsequent sort includes nullable columns.
@@ -227,7 +162,7 @@ impl Request {
             if let ([(l, _)], Some(ProjectionItem::Forward(s))) =
                 (keys.as_slice(), items.get(first.slot.0))
             {
-                if l == s && catalog.incremental_sort_enabled() {
+                if l == s && incremental {
                     *presorted = 1
                 }
             }
@@ -244,7 +179,7 @@ impl Request {
             root = input;
         }
         if let Some(last) = self.continuation.take() {
-            return last.apply(self, catalog, root);
+            return chain::apply(last, self, catalog, root);
         }
         let (node, post) = match &*root {
             Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
@@ -266,10 +201,7 @@ impl Request {
             JoinMethod::NestedLoop { probe: None } if condition.predicates.len() == 1 => {}
             _ => return Ok(()),
         }
-        let [l, r] = &self.inputs;
-        let (Some(Some(x)), Some(Some(y))) = (l.fields.get(a.0), r.fields.get(b.0)) else {
-            return Ok(());
-        };
+        let [l, r] = &self.path.inputs;
         let (Some(left), Some(right)) = (Scan::read(outer, a.0), Scan::read(&inner.root, b.0))
         else {
             return Ok(());
@@ -281,20 +213,13 @@ impl Request {
         {
             return Ok(());
         }
-        let (lb, rb) = (l.bounds(*x), r.bounds(*y));
-        let merge = !catalog.join_methods().hash;
+        let merge = self.path.merge;
         if merge
-            && (lb == rb
+            && (self.path.separate.is_none()
                 || condition.left_nulls.is_some()
                 || !post.is_empty()
                 || condition.parent_width != 0)
         {
-            return Ok(());
-        }
-        let scans =
-            |bounds| catalog.aligned_partitions([left.table, right.table], [*x, *y], bounds);
-        let pairs = scans(lb.clone())?;
-        if pairs.is_empty() {
             return Ok(());
         }
         let hash = |outer, inner_node, build_left| {
@@ -330,26 +255,17 @@ impl Request {
         };
         // Different child selections cannot be zipped for an outer join.
         // Keep both independently pruned inputs, even their disjoint tails.
-        if lb != rb {
-            let other = scans(rb)?;
-            if other.is_empty() {
-                return Ok(());
-            }
-            let n = pairs.iter().map(|[(.., n), _]| *n).sum::<f32>();
-            let m = other.iter().map(|[_, (.., m)]| *m).sum::<f32>();
+        if let Some(separate) = &self.path.separate {
             let left_layout = &l.layout;
-            let l = Node::Append {
-                children: pairs
-                    .into_iter()
-                    .map(|[(t, _), _]| left.branch(t))
-                    .collect(),
+            let stream = |scan: &Scan<'_, C::Table>, positions: &[usize]| {
+                let children = positions
+                    .iter()
+                    .map(|&position| Ok(scan.branch(catalog.bind_leaf(scan.table, position)?)))
+                    .collect::<Result<Vec<_>, C::Error>>()?;
+                Ok::<_, C::Error>(Node::Append { children })
             };
-            let r = Node::Append {
-                children: other
-                    .into_iter()
-                    .map(|[_, (t, _)]| right.branch(t))
-                    .collect(),
-            };
+            let l = stream(&left, &separate.left)?;
+            let r = stream(&right, &separate.right)?;
             if merge {
                 let lhs = computed::merge::sort(l, left_layout, a);
                 let rhs = computed::merge::sort(r, inner.output.columns(), b);
@@ -362,16 +278,20 @@ impl Request {
                 );
                 return Ok(());
             }
-            let build_left = match left.above.len().cmp(&right.above.len()) {
-                std::cmp::Ordering::Equal => n < m,
-                ord => ord.is_gt(),
-            };
-            *root = hash(l, r, build_left);
-        } else {
-            let children = pairs
-                .into_iter()
-                .map(|[(lt, n), (rt, m)]| hash(left.branch(lt), right.branch(rt), n < m))
-                .collect();
+            *root = hash(l, r, separate.build_left);
+        } else if !self.path.leaves.is_empty() {
+            let children = self
+                .path
+                .leaves
+                .iter()
+                .map(|&(i, build_left)| {
+                    Ok(hash(
+                        left.branch(catalog.bind_leaf(left.table, i)?),
+                        right.branch(catalog.bind_leaf(right.table, i)?),
+                        build_left,
+                    ))
+                })
+                .collect::<Result<Vec<_>, C::Error>>()?;
             *root = Node::Append { children };
         }
         Ok(())

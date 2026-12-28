@@ -17,42 +17,6 @@
 use super::*;
 use physical_plan::{AggregateExpr as Agg, SortKey};
 
-pub(in super::super::super) fn empty_keys(node: &LogicalOperator<'_>) -> Option<Vec<usize>> {
-    let LogicalOperator::Join {
-        left,
-        right,
-        kind: JoinKind::Left,
-        lock: None,
-        on_probes,
-        ..
-    } = node
-    else {
-        return None;
-    };
-    if !on_probes.is_empty() || plain_scan(right)? != 1 {
-        return None;
-    }
-    let input = columns(left)?;
-    if !super::super::super::contradiction(&input.filters) {
-        return None;
-    }
-    let mut fixed = vec![];
-    for p in &input.filters {
-        if let Some((Expr::Column(ColumnRef::Column(v)), ranges)) = access::integer_intervals(p) {
-            if matches!(ranges.as_slice(),[(a,b)] if a==b) {
-                if let Some(i) = input
-                    .fields
-                    .iter()
-                    .position(|id| *id == v.catalog_id().map(|id| id.0))
-                {
-                    fixed.push(i)
-                }
-            }
-        }
-    }
-    Some(fixed)
-}
-
 pub(in super::super::super) fn empty<T, I>(root: &mut Node<T, I>, fixed: &[usize]) {
     let Node::Sort { input, .. } = root else {
         return;
@@ -110,13 +74,13 @@ pub(in super::super::super) fn empty<T, I>(root: &mut Node<T, I>, fixed: &[usize
     *root = std::mem::replace(input.as_mut(), Node::OneRow);
 }
 
-impl Request {
+impl Request<'_> {
     pub(in super::super::super) fn grouped<C: PlanCatalog>(
         &self,
         catalog: &C,
         plan: &mut PhysicalPlan<C::Table, C::Index>,
     ) -> Result<bool, C::Error> {
-        if self.continuation.is_some() || !catalog.hash_aggregation_enabled() {
+        if self.continuation.is_some() || !self.path.group {
             return Ok(false);
         }
         let Node::Aggregate {
@@ -192,11 +156,8 @@ impl Request {
         {
             return Ok(false);
         }
-        let [l, r] = &self.inputs;
+        let [l, r] = &self.path.inputs;
         let (x, y) = self.keys;
-        let (Some(Some(a)), Some(Some(b))) = (l.fields.get(x.0), r.fields.get(y.0)) else {
-            return Ok(false);
-        };
         let (Some(left), Some(right)) = (Scan::read(outer, x.0), Scan::read(&inner.root, y.0))
         else {
             return Ok(false);
@@ -204,17 +165,15 @@ impl Request {
         if !left.above.is_empty() || !right.above.is_empty() {
             return Ok(false);
         }
-        let pairs =
-            |interval| catalog.aligned_partitions([left.table, right.table], [*a, *b], interval);
-        let (lb, rb) = (l.bounds(*a), r.bounds(*b));
-        if lb == rb {
+        let Some(separate) = &self.path.separate else {
             return Ok(false);
-        }
-        let lhs = pairs(lb)?;
-        let rhs = pairs(rb)?;
-        if lhs.is_empty() || rhs.is_empty() {
-            return Ok(false);
-        }
+        };
+        let bind = |table, leaves: &[usize]| {
+            leaves
+                .iter()
+                .map(|&i| catalog.bind_leaf(table, i))
+                .collect::<Result<Vec<_>, C::Error>>()
+        };
         let stream = |scan: &Scan<'_, C::Table>, tables: Vec<C::Table>| {
             let children = tables
                 .into_iter()
@@ -231,8 +190,8 @@ impl Request {
             JoinKind::Left
         };
         **join = computed::chain::hash(
-            stream(&left, lhs.into_iter().map(|[(t, _), _]| t).collect()),
-            stream(&right, rhs.into_iter().map(|[_, (t, _)]| t).collect()),
+            stream(&left, bind(left.table, &separate.left)?),
+            stream(&right, bind(right.table, &separate.right)?),
             r.layout.clone(),
             l.fields.len(),
             self.keys,

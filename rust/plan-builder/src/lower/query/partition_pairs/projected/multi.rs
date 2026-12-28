@@ -19,11 +19,7 @@ use super::super::super::lateral_join::remap;
 use super::*;
 use physical_expr::PhysicalExprKind as Kind;
 
-pub(in super::super::super) struct Request {
-    inputs: [Input; 2],
-    keys: Vec<[Expr; 2]>,
-}
-
+use optimizer::physical_planner::partition::projected::Multi;
 type Test = Arc<PhysicalExpr>;
 fn pair(test: &PhysicalExpr, x: usize, y: usize) -> Option<[Test; 2]> {
     let Kind::Call {
@@ -65,148 +61,106 @@ fn keyed<T, I>(n: Node<T, I>, width: usize, tests: &[[Test; 2]], side: usize) ->
     }
 }
 
-impl Request {
-    pub(in super::super::super) fn choose(node: &LogicalOperator<'_>) -> Option<Self> {
-        let LogicalOperator::Join {
-            left,
-            right,
-            kind: JoinKind::Full,
-            conditions,
-            on_probes,
-            lock: None, ..
-        } = node
-        else {
-            return None;
-        };
-        if conditions.len() < 2 || !on_probes.is_empty() {
-            return None;
-        }
-        let inputs = [columns(left)?, columns(right)?];
-        let mut keys = Vec::new();
-        for p in conditions {
-            let Predicate::Compare {
-                left,
-                right,
-                operator,
-                ..
-            } = p
-            else {
-                return None;
-            };
-            if access::key_comparison(*operator) != Some(query::Comparison::Eq)
-                || !left.sql_type()?.is_signed_integer()
-                || left.sql_type() != right.sql_type()
-            {
-                return None;
-            }
-            keys.push(
-                [(left, right), (right, left)]
-                    .into_iter()
-                    .find_map(|(l, r)| {
-                        Some([
-                            chain::local(l, &inputs[0], 0)?.0,
-                            chain::local(r, &inputs[1], 1)?.0,
-                        ])
-                    })?,
-            );
-        }
-        Some(Self { inputs, keys })
+pub(in super::super::super) fn apply<C: PlanCatalog>(
+    path: &Multi,
+    catalog: &C,
+    mut root: &mut Node<C::Table, C::Index>,
+) -> Result<(), C::Error> {
+    while let Node::Projection { input, .. } | Node::Sort { input, .. } = root {
+        root = input
     }
-    pub(in super::super::super) fn apply<C: PlanCatalog>(
-        self,
-        catalog: &C,
-        mut root: &mut Node<C::Table, C::Index>,
-    ) -> Result<(), C::Error> {
-        while let Node::Projection { input, .. } | Node::Sort { input, .. } = root {
-            root = input
-        }
-        let Node::Join {
-            outer,
-            inner: Inner::Query(inner),
-            condition: c,
-            ..
-        } = &*root
-        else {
-            return Ok(());
-        };
-        let [l, r] = &self.inputs;
-        let (x, y) = (l.fields.len(), r.fields.len());
-        if c.left_nulls != Some(x)
-            || !matches!(c.output,JoinOutput::PreserveLeft{null_width} if null_width==y)
-            || c.lateral
-            || c.parent_width != 0
-            || !c.on_probes.is_empty()
-            || c.predicates.len() != self.keys.len()
-            || inner.output.columns().len() != y
-        {
-            return Ok(());
-        }
-        let (Some(a), Some(b)) = (
-            l.fields.iter().position(Option::is_some),
-            r.fields.iter().position(Option::is_some),
-        ) else {
-            return Ok(());
-        };
-        let (Some(left), Some(right)) = (Scan::read(outer, a), Scan::read(&inner.root, b)) else {
-            return Ok(());
-        };
-        let keys = self.keys.iter().map(|p| p.each_ref()).collect::<Vec<_>>();
-        let leaves = catalog.expression_partitions([left.table, right.table], &keys)?;
-        if leaves.is_empty() {
-            return Ok(());
-        }
-        let Some(tests) = c
-            .predicates
+    let Node::Join {
+        outer,
+        inner: Inner::Query(inner),
+        condition: c,
+        ..
+    } = &*root
+    else {
+        return Ok(());
+    };
+    let [l, r] = &path.inputs;
+    let (x, y) = (l.fields.len(), r.fields.len());
+    if c.left_nulls != Some(x)
+        || !matches!(c.output,JoinOutput::PreserveLeft{null_width} if null_width==y)
+        || c.lateral
+        || c.parent_width != 0
+        || !c.on_probes.is_empty()
+        || c.predicates.len() != path.key_count()
+        || inner.output.columns().len() != y
+    {
+        return Ok(());
+    }
+    let (Some(a), Some(b)) = (
+        l.fields.iter().position(Option::is_some),
+        r.fields.iter().position(Option::is_some),
+    ) else {
+        return Ok(());
+    };
+    let (Some(left), Some(right)) = (Scan::read(outer, a), Scan::read(&inner.root, b)) else {
+        return Ok(());
+    };
+    let leaves = path
+        .leaves
+        .iter()
+        .map(|&(i, build_left)| {
+            Ok((
+                catalog.bind_leaf(left.table, i)?,
+                catalog.bind_leaf(right.table, i)?,
+                build_left,
+            ))
+        })
+        .collect::<Result<Vec<_>, C::Error>>()?;
+    let Some(tests) = c
+        .predicates
+        .iter()
+        .map(|p| pair(p, x, y))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(());
+    };
+    let k = tests.len();
+    let mut fields = inner.output.columns().to_vec();
+    fields.extend(
+        tests
             .iter()
-            .map(|p| pair(p, x, y))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Ok(());
-        };
-        let k = tests.len();
-        let mut fields = inner.output.columns().to_vec();
-        fields.extend(
-            tests
-                .iter()
-                .map(|p| ColumnDesc::new(p[1].result_type().clone(), true)),
-        );
-        let items = (0..x)
-            .chain(x + k..x + k + y)
-            .map(|i| ProjectionItem::Forward(InputSlot(i)))
-            .collect::<Vec<_>>();
-        let children = leaves
-            .into_iter()
-            .map(|[(a, n), (b, m)]| {
-                let join = Node::Join {
-                    outer: Box::new(keyed(left.branch(a), x, &tests, 0)),
-                    inner: Inner::Query(Box::new(PhysicalPlan {
-                        root: keyed(right.branch(b), y, &tests, 1),
-                        output: RowLayout::new(fields.clone()),
-                    })),
-                    method: JoinMethod::HashPairs {
-                        keys: (0..k)
-                            .map(|i| (InputSlot(x + i), InputSlot(y + i)))
-                            .collect(),
-                        widths: (x + k, y + k),
-                        build_left: n < m,
-                    },
-                    condition: JoinCondition {
-                        output: JoinOutput::PreserveLeft { null_width: y + k },
-                        left_nulls: Some(x + k),
-                        reuse: InnerReuse::Scan,
-                        lateral: false,
-                        parent_width: 0,
-                        on_probes: vec![],
-                        predicates: Default::default(),
-                    },
-                };
-                Node::Projection {
-                    input: Box::new(join),
-                    expressions: Projection::from_items(items.clone(), 0),
-                }
-            })
-            .collect();
-        *root = Node::Append { children };
-        Ok(())
-    }
+            .map(|p| ColumnDesc::new(p[1].result_type().clone(), true)),
+    );
+    let items = (0..x)
+        .chain(x + k..x + k + y)
+        .map(|i| ProjectionItem::Forward(InputSlot(i)))
+        .collect::<Vec<_>>();
+    let children = leaves
+        .into_iter()
+        .map(|(a, b, build_left)| {
+            let join = Node::Join {
+                outer: Box::new(keyed(left.branch(a), x, &tests, 0)),
+                inner: Inner::Query(Box::new(PhysicalPlan {
+                    root: keyed(right.branch(b), y, &tests, 1),
+                    output: RowLayout::new(fields.clone()),
+                })),
+                method: JoinMethod::HashPairs {
+                    keys: (0..k)
+                        .map(|i| (InputSlot(x + i), InputSlot(y + i)))
+                        .collect(),
+                    widths: (x + k, y + k),
+                    build_left,
+                },
+                condition: JoinCondition {
+                    output: JoinOutput::PreserveLeft { null_width: y + k },
+                    left_nulls: Some(x + k),
+                    reuse: InnerReuse::Scan,
+                    lateral: false,
+                    parent_width: 0,
+                    on_probes: vec![],
+                    predicates: Default::default(),
+                },
+            };
+            Node::Projection {
+                input: Box::new(join),
+                expressions: Projection::from_items(items.clone(), 0),
+            }
+        })
+        .collect();
+    *root = Node::Append { children };
+    Ok(())
 }

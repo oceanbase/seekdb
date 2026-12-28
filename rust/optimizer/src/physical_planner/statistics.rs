@@ -56,6 +56,7 @@ pub trait Statistics: super::scan::AccessCatalog<AccessError=Self::Error> {
     fn hashable_record(&self, _: sql_types::Oid) -> Result<bool, Self::Error> {
         Ok(false)
     }
+    fn incremental_sort_enabled(&self)->bool{true}
     fn partition_aggregation_enabled(&self)->bool {false}
     fn aggregate_leaves(&self,_:&crate::ScanBinding<'_>)->Result<Vec<(usize,f32)>,Self::Error>{Ok(vec![])}
     fn partition_combine(&self,_:query::ProcedureRef,_:usize)->Result<bool,Self::Error>{Ok(false)}

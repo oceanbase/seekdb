@@ -42,6 +42,7 @@ pub use lookup::LookupOrder;
 /// than a single binary join in the left-deep input.
 #[derive(Clone)]
 pub struct Projected {
+    pub outer:Option<std::sync::Arc<crate::physical_planner::partition::projected::Projected>>,
     pub global:Option<std::sync::Arc<crate::physical_planner::partition::global::Global>>,
     pub levels:Option<std::sync::Arc<crate::physical_planner::partition::levels::Plan>>,
     pub computed:Option<std::sync::Arc<crate::physical_planner::partition::computed::Computed>>,
@@ -196,6 +197,9 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
     let partitions=if independent && methods.partitionwise && methods.hash && !startup {
         crate::physical_planner::partition::Aligned::select(catalog,join,filter,!spec.group_keys.is_empty(),columns)?
     }else{None};
+    let outer=if independent && methods.partitionwise{
+        crate::physical_planner::partition::projected::select(catalog,join,filter,!spec.group_keys.is_empty())?
+    }else{None};
     let global=if independent && methods.partitionwise && !startup{
         crate::physical_planner::partition::global::select(catalog,join,filter,columns)?
     }else{None};
@@ -206,8 +210,8 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
         crate::physical_planner::partition::computed::Computed::select(catalog,join,filter,!spec.group_keys.is_empty() && spec.group_sets.is_empty(),startup,partitions.is_some())?
     }else{None};
     Ok(
-        (point.is_some() || reorder.is_some() || lateral.is_some() || partitions.is_some() || computed.is_some() || levels.is_some() || global.is_some()).then_some(Projected {
-            global,levels,computed,partitions,
+        (point.is_some() || reorder.is_some() || lateral.is_some() || partitions.is_some() || computed.is_some() || levels.is_some() || global.is_some() || outer.is_some()).then_some(Projected {
+            outer,global,levels,computed,partitions,
             point,
             reorder,
             lateral,

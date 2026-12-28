@@ -30,7 +30,6 @@ mod partition_pairs;
 mod indexed_branch;
 mod multiplicity;
 mod reduce;
-pub use reduce::contradiction;
 mod retained_group;
 mod merge_prefix;
 mod ordered_union;
@@ -2553,28 +2552,16 @@ fn build_source<'sql, C: PlanCatalog>(
                 && spec.filter.iter().all(query::Predicate::is_immutable)
                 && spec.projection.iter().all(|t| t.expression.is_immutable())
                 && partition_pairs::ordered_key::candidate(&node);
-            let empty_groups = if methods.partitionwise && methods.hash && catalog.partition_aggregation_enabled()
-                && target.is_none() && parents.is_empty() && !spec.group_keys.is_empty() {
-                partition_pairs::projected::pruned::empty_keys(&node)
-            } else {None};
-            let partition_full = if methods.partitionwise && target.is_none() && parents.is_empty()
-                && (methods.hash || methods.merge && !methods.nested_loop && catalog.sort_enabled()) {
-                partition_pairs::projected::Request::choose(&node, &spec)
-            } else { None };
-            let composite_full = if methods.partitionwise && methods.hash && target.is_none()
-                && parents.is_empty() && partition_full.is_none() && spec.filter.is_empty() {
-                partition_pairs::projected::multi::Request::choose(&node)
-            } else { None };
             use optimizer::physical_planner::join::projection::Reorder;
-            let (chain,reorder,lateral,aligned,expressions,levels,global) = match &mut node {
+            let (chain,reorder,lateral,aligned,expressions,levels,global,outer_join) = match &mut node {
                 LogicalOperator::Join { strategy: Some(JoinPlan{projected:Some(projected),..}), .. } if target.is_none() => {
                     let chain = if matches!(projected.point,Some(point_join::Access::Chain(_))) {
                         let Some(point_join::Access::Chain(chain)) = projected.point.take() else {unreachable!()};
                         Some(chain)
                     } else {None};
-                    (chain,projected.reorder.take(),projected.lateral.take(),projected.partitions.take(),projected.computed.take(),projected.levels.take(),projected.global.take())
+                    (chain,projected.reorder.take(),projected.lateral.take(),projected.partitions.take(),projected.computed.take(),projected.levels.take(),projected.global.take(),projected.outer.take())
                 }
-                _ => (None,None,None,None,None,None,None),
+                _ => (None,None,None,None,None,None,None,None),
             };
             let repeated=lateral.as_ref().is_some_and(|plan|plan.repeated);
             let (independent,append_key)=if let Some(plan)=lateral{
@@ -2832,15 +2819,15 @@ fn build_source<'sql, C: PlanCatalog>(
             if let Some(widths) = local_widths {
                 lateral_join::independent::apply(catalog, &mut plan.plan.root, &slots, widths)?;
             }
-            if let Some(fixed) = empty_groups {
-                partition_pairs::projected::pruned::empty(&mut plan.plan.root, &fixed);
-            } else if let Some(request) = partition_full {
-                if !methods.hash || !catalog.partition_aggregation_enabled()
-                    || !request.grouped(catalog, &mut plan.plan)? {
-                    request.apply(catalog, &mut plan.plan.root)?;
+            use optimizer::physical_planner::partition::projected::Projected as OuterJoin;
+            match outer_join.as_deref(){
+                Some(OuterJoin::Empty(fixed))=>partition_pairs::projected::pruned::empty(&mut plan.plan.root,fixed),
+                Some(OuterJoin::Pair(path))=>{
+                    let request=partition_pairs::projected::Request::new(path);
+                    if !request.grouped(catalog,&mut plan.plan)?{request.apply(catalog,&mut plan.plan.root)?;}
                 }
-            } else if let Some(request) = composite_full {
-                request.apply(catalog, &mut plan.plan.root)?;
+                Some(OuterJoin::Multi(path))=>partition_pairs::projected::multi::apply(path,catalog,&mut plan.plan.root)?,
+                None=>{}
             }
             if unlocked && parents.is_empty() && methods.merge && !methods.nested_loop && !methods.hash {
                 if catalog.eager_aggregate_enabled() {
