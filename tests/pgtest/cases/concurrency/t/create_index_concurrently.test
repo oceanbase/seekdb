@@ -143,6 +143,67 @@ COMMIT;
 --reap
 --switch default
 SELECT id,k FROM crossing WHERE k IN (13,40) ORDER BY id;
+-- A writer admitted after registration can commit after a non-unique
+-- index becomes visible. Its private entries must follow the base row.
+BEGIN;
+UPDATE crossing SET k=14 WHERE id=1;
+--switch waiter
+SET lock_timeout='2500ms';
+--send
+CREATE INDEX CONCURRENTLY crossing_late ON crossing(id,k);
+--source include/wait_for_ddl_lock.inc
+--switch observer
+BEGIN;
+UPDATE crossing SET k=31 WHERE id=3;
+INSERT INTO crossing VALUES (5,50);
+SAVEPOINT undo;
+UPDATE crossing SET k=99 WHERE id=5;
+ROLLBACK TO undo;
+--switch default
+COMMIT;
+--switch waiter
+--reap
+--switch default
+SELECT id,k FROM crossing WHERE id>=3 ORDER BY id,k;
+--switch observer
+COMMIT;
+--switch default
+SELECT id,k FROM crossing WHERE id>=3 ORDER BY id,k;
+-- A real change to the same base row still invalidates a stale write.
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT k FROM crossing WHERE id=5;
+--switch observer
+UPDATE crossing SET k=51 WHERE id=5;
+--switch default
+--error 40001
+UPDATE crossing SET k=52 WHERE id=5;
+ROLLBACK;
+-- Both keys can change hands. A discarded conflicting candidate must
+-- have no effect on either the index contents or the DDL result.
+BEGIN;
+UPDATE crossing SET k=15 WHERE id=1;
+--switch waiter
+SET lock_timeout='8s';
+--send
+CREATE UNIQUE INDEX CONCURRENTLY crossing_swap ON crossing(k);
+--source include/wait_for_ddl_lock.inc
+--switch observer
+BEGIN;
+UPDATE crossing SET k=40 WHERE id=3;
+UPDATE crossing SET k=31 WHERE id=4;
+SAVEPOINT undo;
+INSERT INTO crossing VALUES (6,31);
+ROLLBACK TO undo;
+--switch default
+COMMIT;
+--switch observer
+COMMIT;
+--switch waiter
+--reap
+--switch default
+--error 23505
+INSERT INTO crossing VALUES (6,31);
+SELECT id,k FROM crossing WHERE k IN (31,40) ORDER BY k;
 DROP TABLE crossing;
 --disconnect observer
 --disconnect waiter
