@@ -848,6 +848,24 @@ fn instantiate_node<R: StatementReader>(
                 }
                 let measure = control.metrics.filter(|_| matches!(method, JoinMethod::NestedLoop { .. }));
                 let mut probes = measure.map(|_| crate::operator::ProbeStats::default());
+                if condition.reuse == InnerReuse::Materialize && !condition.lateral
+                    && condition.output == JoinOutput::Matches && condition.parent_width == 0
+                    && condition.on_probes.is_empty() && matches!(method, JoinMethod::NestedLoop { probe: None })
+                {
+                    if let (inner::Prepared::Buffered { values, .. }, [test]) = (&storage, condition.predicates.as_slice()) {
+                        if let Some(comparison) = physical_plan::integer_slot_comparison(test) {
+                            record_build(values.len());
+                            crate::operator::nested_loop::buffered_comparison(
+                                child, values, comparison, memory, run, || Ok(control.check()?),
+                                probes.as_mut(), state.rejected.as_mut(),
+                            )?;
+                            if let (Some(metrics), Some(probes)) = (measure, probes) {
+                                metrics.record_probes(node, probes);
+                            }
+                            return Ok(());
+                        }
+                    }
+                }
                 crate::operator::nested_loop::join_where(
                     &mut |max| match first.take() {
                         Some(batch) => Ok(Some(batch)),

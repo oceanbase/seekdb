@@ -343,6 +343,10 @@ fn input<C: PlanCatalog>(
                 // but still inherits the enclosing query's outer scopes.
                 PhysicalPlanBuilder::new(catalog, false).build_block(*input, parents)?.0
             };
+            if lateral {
+                let width = parents.iter().flat_map(|scope| scope.iter()).chain(previous).map(Vec::len).sum();
+                lateral_join::range::simplify_order(&mut child.plan.root, width);
+            }
             parameters.extend(child.parameter_types);
             if row_presence {
                 // Mark the final tuple after set operations, grouping and
@@ -2191,11 +2195,13 @@ fn hashable_records<C: PlanCatalog>(
 pub(super) struct PhysicalPlanBuilder<'a, C> {
     catalog: &'a mut C,
     parallel: bool,
+    // A runtime LIMIT is bound by Page outside this query block.
+    page_limited: bool,
 }
 
 impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
     pub(super) fn new(catalog: &'a mut C, parallel: bool) -> Self {
-        Self { catalog, parallel }
+        Self { catalog, parallel, page_limited: false }
     }
 
     /// Root-only rewrites run after the block and all correlated inputs are bound.
@@ -2326,7 +2332,9 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
                 LogicalPlan::Order { keys, .. } if limit.with_ties => Some(keys.clone()),
                 _ => None,
             };
-            let (mut plan, origins) = PhysicalPlanBuilder::new(catalog, parallel).build_block(*input, parents)?;
+            let mut child = PhysicalPlanBuilder::new(catalog, parallel);
+            child.page_limited = limit.count.is_some();
+            let (mut plan, origins) = child.build_block(*input, parents)?;
             let mut lower_bound = |value: query::LimitValue| -> Result<RowBound, C::Error> {
                 let (slot, ty) = match value.expression {
                     Expr::SignedInteger { value, .. } if value >= 0 =>
@@ -2628,7 +2636,7 @@ fn build_source<'sql, C: PlanCatalog>(
                 ColumnOrigins::Relations(vec![]),
             ))
         }
-        _ => build_join_or_set(node, catalog, parents, spec, limit, group_width, first_row),
+        _ => build_join_or_set(node, builder, parents, spec, limit, group_width, first_row),
     }
 }
 
@@ -2636,13 +2644,14 @@ fn build_source<'sql, C: PlanCatalog>(
 // through nested inline queries, especially in unoptimized builds.
 fn build_join_or_set<'sql, C: PlanCatalog>(
     mut node: LogicalPlan<'sql>,
-    catalog: &mut C,
+    builder: &mut PhysicalPlanBuilder<'_, C>,
     parents: &[&[Vec<u64>]],
     mut spec: ProjectionSpec<'sql>,
     limit: crate::RowLimit,
     group_width: Option<usize>,
     first_row: bool,
 ) -> Result<PlannedQuery<'sql, C::Table, C::Index>, C::Error> {
+    let catalog = &mut *builder.catalog;
     // A streaming parent can stop after the first match, including when
     // a parameterized LIMIT lives in another block. Only prebuild for
     // counts that consume the whole input. Keep short probes for a tiny
@@ -3270,6 +3279,11 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
             if access::match_predicate(&spec.filter).is_some() {return Err(Unsupported.into());}
             let mut parameters = Default::default();
             let methods = catalog.join_methods();
+            // A bounded consumer may stop before the first inner scan
+            // finishes. Do not replace its streaming path with an eager build.
+            let buffer_range = parents.is_empty() && methods.nested_loop && methods.materialize
+                && limit.count.is_none() && !builder.page_limited && !first_row && !catalog.locks_rows()
+                && lateral_join::range::fits(&node, &spec.filter, catalog)?;
             let filtered = if parents.is_empty() && methods.nested_loop && !methods.hash && !methods.merge {
                 lateral_join::filtered::columns(&node)
             } else { None };
@@ -3589,6 +3603,9 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
                 }
                 if catalog.memoize_enabled() && parents.is_empty() {
                     memoize::forwarded_group(&mut root, &slots);
+                }
+                if buffer_range && lateral_join::range::cacheable(&root, catalog)? {
+                    lateral_join::range::apply(&mut root, &slots, &mut spec.filter);
                 }
                 lateral_join::scan_equality(&mut root,&slots);
                 lateral_join::function_filter(&mut root, &slots, &mut spec.filter,

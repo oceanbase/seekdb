@@ -32,6 +32,7 @@ pub(super) mod probe_hash;
 pub(super) mod aggregate_lookup;
 pub(super) mod unit;
 pub(super) mod restrict;
+pub(super) mod range;
 pub(super) mod parameter_gate;
 pub(super) mod computed;
 pub(super) mod gates;
