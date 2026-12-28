@@ -42,6 +42,7 @@ pub use lookup::LookupOrder;
 /// than a single binary join in the left-deep input.
 #[derive(Clone)]
 pub struct Projected {
+    pub partitions:Option<std::sync::Arc<crate::physical_planner::partition::Aligned>>,
     pub lateral: Option<Lateral>,
     pub point: Option<Access>,
     pub reorder: Option<Reorder>,
@@ -189,8 +190,12 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
         None
     };
     let lateral = lateral::select(catalog, join, spec.filter.len(), independent)?;
+    let partitions=if independent && methods.partitionwise && methods.hash && !startup {
+        crate::physical_planner::partition::Aligned::select(catalog,join,filter,!spec.group_keys.is_empty(),columns)?
+    }else{None};
     Ok(
-        (point.is_some() || reorder.is_some() || lateral.is_some()).then_some(Projected {
+        (point.is_some() || reorder.is_some() || lateral.is_some() || partitions.is_some()).then_some(Projected {
+            partitions,
             point,
             reorder,
             lateral,

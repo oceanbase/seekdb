@@ -2154,7 +2154,7 @@ fn build_source<'sql, C: PlanCatalog>(
         }
         LogicalOperator::SubqueryFilter { outer,inner,predicates,test,negated,strategy } => {
             use optimizer::physical_planner::subquery::{Probe,SubqueryStrategy};
-            let Probe {pairs:chosen_pairs,semi,parallel,expansion,restrict_driver,merge_inner:merge,
+            let Probe {joined,pairs:chosen_pairs,semi,parallel,expansion,restrict_driver,merge_inner:merge,
                        anti,right_anti,point_anti,merge_anti,merge_outer,member,comparison,values,branch,unique_probe,filtered} = match *strategy.ok_or(super::InvalidPlan::MissingStrategy("subquery filter"))? {
                 SubqueryStrategy::Common(choice) => {
                     let mut parameters=Default::default();
@@ -2183,12 +2183,7 @@ fn build_source<'sql, C: PlanCatalog>(
             };
             let pairs=chosen_pairs.is_some();
             let mut pair_columns = Vec::new();
-            let methods = catalog.join_methods();
-            let mut partition_member = if !pairs && !negated && !first_row && methods.partitionwise
-                && methods.hash && parents.is_empty() && predicates.is_empty() && spec.filter.is_empty()
-                && matches!(test.as_ref(), optimizer::SubqueryTest::Quantified { any: true, .. }) {
-                partition_pairs::membership::joined(&outer, &inner, &spec)
-            } else { None };
+            let mut partition_member = joined.map(partition_pairs::Path::new);
             let mut parameters = Default::default();
             let mut outer = *outer;
             let target = take_lock(&mut outer);
@@ -2579,15 +2574,15 @@ fn build_source<'sql, C: PlanCatalog>(
                 partition_pairs::projected::multi::Request::choose(&node)
             } else { None };
             use optimizer::physical_planner::join::projection::Reorder;
-            let (chain,reorder,lateral) = match &mut node {
+            let (chain,reorder,lateral,aligned) = match &mut node {
                 LogicalOperator::Join { strategy: Some(JoinPlan{projected:Some(projected),..}), .. } if target.is_none() => {
                     let chain = if matches!(projected.point,Some(point_join::Access::Chain(_))) {
                         let Some(point_join::Access::Chain(chain)) = projected.point.take() else {unreachable!()};
                         Some(chain)
                     } else {None};
-                    (chain,projected.reorder.take(),projected.lateral.take())
+                    (chain,projected.reorder.take(),projected.lateral.take(),projected.partitions.take())
                 }
-                _ => (None,None,None),
+                _ => (None,None,None,None),
             };
             let repeated=lateral.as_ref().is_some_and(|plan|plan.repeated);
             let (independent,append_key)=if let Some(plan)=lateral{
@@ -2697,10 +2692,8 @@ fn build_source<'sql, C: PlanCatalog>(
                     && parents.is_empty() && !startup && window.is_none() && !ordered {
                     partition_pairs::projected::empty::Request::choose(&node, &spec)
                 } else { None };
-                let mut partitions = if methods.partitionwise && target.is_none() && parents.is_empty() && !startup
-                    && methods.hash && window.is_none() && !ordered && !aggregate_lookup && !regroup {
-                    partition_pairs::Path::request(&node, &spec)
-                } else { None };
+                let mut partitions = aligned.filter(|_|window.is_none()&&!ordered&&!aggregate_lookup&&!regroup)
+                    .map(partition_pairs::Path::new);
                 let mut levels = if methods.partitionwise && target.is_none() && parents.is_empty()
                     && !startup && methods.hash && window.is_none() && !ordered && !aggregate_lookup
                     && !regroup && empty_side.is_none() {

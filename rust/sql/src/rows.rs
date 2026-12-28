@@ -1121,14 +1121,6 @@ impl ReadCatalog for &Access<'_> {
         self.leaf_statistics(leaf, column)
     }
 
-    fn leaf_frequencies(&self, table: &BindingId, column: u64) -> error::Result<Vec<(i64, f32)>> {
-        let binding = self.binding(table)?;
-        let mut leaves = binding.leaves();
-        let Some((_, leaf)) = leaves.next() else { return Ok(vec![]) };
-        if leaves.next().is_some() {return Ok(vec![])}
-        Ok(self.resolver()?.integer_frequencies(leaf.oid(), leaf.leaf_ids(&[column])?[0])?)
-    }
-
     fn leaf_fraction(&self, table: &BindingId, column: u64, ranges: &[(i64,i64)])
         -> error::Result<Option<f32>> {
         use sql_types::postgres::Comparison;
@@ -1177,6 +1169,46 @@ impl ReadCatalog for &Access<'_> {
         let scans = [self.leaf_scans(tables[0])?,self.leaf_scans(tables[1])?];
         Ok(groups.into_iter().map(|pair| std::array::from_fn(|i|
             pair[i].iter().map(|&j| scans[i][j]).collect())).collect())
+    }
+
+    fn aligned_leaves(&self,tables:[&BindingId;2],keys:optimizer::physical_planner::partition::Keys<'_>,bounds:std::ops::RangeInclusive<i64>)
+        ->error::Result<Vec<optimizer::physical_planner::partition::Leaves>> {
+        use optimizer::physical_planner::partition::{Keys,Leaves};
+        use catalog::partition::PartitionJoinKey;
+        let positions=self.aligned_slots(tables,bounds,|side,relation| {
+            let column=|id|relation.codec().columns().iter().position(|c| c.id==id).map(PartitionJoinKey::Slot);
+            match keys {
+                Keys::Columns(ids)=>Some(vec![column(ids[side])?]),
+                Keys::Expressions(pairs)=>pairs.iter().map(|pair|match pair[side]{
+                    query::Expr::Column(query::ColumnRef::Column(var))=>column(var.catalog_id()?.0),
+                    expr=>Some(PartitionJoinKey::Expression(expr)),
+                }).collect(),
+            }
+        })?;
+        if positions.is_empty(){return Ok(vec![]);}
+        let left=self.resolve(tables[0])?;
+        let right=self.resolve(tables[1])?;
+        let resolver=self.resolver()?;
+        let estimate=|leaf:&Relation| -> error::Result<f32>{
+            Ok(resolver.estimated_rows(leaf.oid())?.unwrap_or(1000.).max(1.))
+        };
+        positions.into_iter().map(|position|Ok(Leaves{position,rows:[
+            estimate(&left.leaves()[position])?,estimate(&right.leaves()[position])?,
+        ]})).collect()
+    }
+
+    fn leaf_statistics_at(&self,table:&BindingId,position:usize,column:u64)
+        ->error::Result<(Option<f32>,Option<Oid>)>{
+        let parent=self.resolve(table)?;
+        let leaf=parent.leaves().get(position).ok_or_else(sql_error::invalid_row)?;
+        if !parent.codec().columns().iter().any(|c| c.id==column){return Ok((None,None));}
+        self.leaf_statistics(leaf,column)
+    }
+
+    fn leaf_frequencies(&self,table:&BindingId,position:usize,column:u64)->error::Result<Vec<(i64,f32)>>{
+        let parent=self.resolve(table)?;
+        let leaf=parent.leaves().get(position).ok_or_else(sql_error::invalid_row)?;
+        Ok(self.resolver()?.integer_frequencies(leaf.oid(),leaf.leaf_ids(&[column])?[0])?)
     }
 
     fn join_leaves(&self, tables:[&BindingId;2], keys:[u64;2], inner_key:&query::Expr, ordered:bool)

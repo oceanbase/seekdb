@@ -179,27 +179,6 @@ pub(in super::super) fn build<C: PlanCatalog>(
     Ok(Some(Node::Append { children }))
 }
 
-/// Partition a positive IN above a plain inner join. The member key
-/// can come from either input, with its offset in the joined row.
-pub(in super::super) fn joined(
-    outer: &LogicalOperator<'_>,
-    inner: &LogicalOperator<'_>,
-    spec: &ProjectionSpec<'_>,
-) -> Option<Path> {
-    let LogicalOperator::Join {
-        kind: JoinKind::Inner,
-        conditions,
-        ..
-    } = outer
-    else {
-        return None;
-    };
-    if conditions.len() != 1 || plain_scan(inner) != Some(0) {
-        return None;
-    }
-    Path::request(outer, spec)
-}
-
 pub(in super::super) fn extend<C: PlanCatalog>(
     catalog: &C,
     outer: &mut Node<C::Table, C::Index>,

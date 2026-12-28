@@ -205,8 +205,9 @@ impl<C: Statistics> Search<'_, C> {
                 let point=join::point::resolve(self.catalog,node,demand,info)?;
                 let reorder=plan.reorder.clone();
                 let lateral=plan.lateral.clone();
-                (point.is_some()||reorder.is_some()||lateral.is_some())
-                    .then(||Box::new(join::projection::Projected{point,reorder,lateral}))
+                let partitions=plan.partitions.clone();
+                (point.is_some()||reorder.is_some()||lateral.is_some()||partitions.is_some())
+                    .then(||Box::new(join::projection::Projected{point,reorder,lateral,partitions}))
             }
             _=>None
         };

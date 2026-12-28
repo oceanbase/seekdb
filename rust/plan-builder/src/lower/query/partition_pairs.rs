@@ -14,27 +14,28 @@
 
 //! Use a separate join for each aligned pair of range partitions.
 use super::{
-    access, outer_node, product, shape, LogicalOperator, PhysicalExprBuilder, PlanCatalog, ProjectionSpec,
+    LogicalOperator, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, access, outer_node, product,
+    shape,
 };
+use physical_expr::InputSlot;
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
-use physical_expr::InputSlot;
 use sql_types::{ColumnDesc, RowLayout};
 
-pub(super) mod projected;
+pub(super) mod computed;
+pub(super) mod external;
 pub(super) mod fractional;
-pub(super) mod global;
-pub(super) mod membership;
-pub(super) mod grouped;
 pub(super) mod full_chain;
-pub(super) mod record;
-pub(super) mod probe;
+pub(super) mod global;
+pub(super) mod grouped;
+pub(super) mod membership;
 pub(super) mod nested;
 pub(super) mod ordered_key;
-pub(super) mod external;
-pub(super) mod computed;
+pub(super) mod probe;
+pub(super) mod projected;
+pub(super) mod record;
 
 fn whole_row(e: &Expr) -> bool {
     matches!(
@@ -46,176 +47,18 @@ fn whole_row(e: &Expr) -> bool {
     ) || e.any_child(whole_row)
 }
 
-struct Link {
-    source: usize,
-    keys: [u64; 2],
-}
-
 use optimizer::physical_planner::join::fractional::plain_scan;
-
+use optimizer::physical_planner::partition::Aligned;
 pub(super) struct Path {
-    chain: Vec<Link>,
+    path: std::sync::Arc<Aligned>,
     pub(super) columns: Vec<ColumnDesc>,
-    equalities: Vec<[u64; 2]>,
-    local: [Vec<Predicate>; 2],
-    kind: JoinKind,
 }
-
 impl Path {
-    pub(super) fn request(node: &LogicalOperator<'_>, spec: &ProjectionSpec<'_>) -> Option<Self> {
-        let mut node = node;
-        let mut chain = Vec::new();
-        while let LogicalOperator::Join {
-            left,
-            right,
-            kind: JoinKind::Left,
-            conditions,
-            on_probes,
-            lock: None, ..
-        } = node
-        {
-            if !matches!(left.as_ref(), LogicalOperator::Join { .. }) {
-                break;
-            }
-            if !on_probes.is_empty() || !spec.filter.is_empty() {
-                return None;
-            }
-            let [p] = conditions.as_slice() else {
-                return None;
-            };
-            let i = plain_scan(right)?;
-            let (l, r) = access::join_equality(p, RelationIndex(i))?;
-            if !l.column_type.sql_type.is_signed_integer() {
-                return None;
-            }
-            chain.push((
-                i,
-                Link {
-                    source: l.relation.0,
-                    keys: [l.catalog_id()?.0, r],
-                },
-            ));
-            node = left;
-        }
-        chain.reverse();
-        if !chain
-            .iter()
-            .enumerate()
-            .all(|(i, (side, _))| *side == i + 2)
-        {
-            return None;
-        }
-        let LogicalOperator::Join {
-            left,
-            right,
-            kind,
-            conditions,
-            on_probes,
-            lock: None, ..
-        } = node
-        else {
-            return None;
-        };
-        if !on_probes.is_empty()
-            || !matches!(
-                kind,
-                JoinKind::Inner | JoinKind::Left | JoinKind::Right | JoinKind::Full
-            )
-        {
-            return None;
-        }
-        if plain_scan(left)? != 0 || plain_scan(right)? != 1 {
-            return None;
-        }
-        let mut local = [vec![], vec![]];
-        let mut equalities = Vec::new();
-        for (where_clause, list) in [(false, conditions), (true, &spec.filter)] {
-            for p in list {
-                if let Some(i) = product::local_filter(p) {
-                    if *kind != JoinKind::Inner
-                        && !matches!(
-                            (kind, i, where_clause),
-                            (JoinKind::Left, 0, true)
-                                | (JoinKind::Left, 1, false)
-                                | (JoinKind::Right, 1, true)
-                                | (JoinKind::Right, 0, false)
-                        )
-                    {
-                        return None;
-                    }
-                    local.get_mut(i)?.push(p.clone());
-                    continue;
-                }
-                if where_clause && *kind != JoinKind::Inner {
-                    return None;
-                }
-                let (l, r) = access::join_equality(p, RelationIndex(1))?;
-                if !l.column_type.sql_type.is_signed_integer() {
-                    return None;
-                }
-                equalities.push([l.catalog_id()?.0, r]);
-            }
-        }
-        let key = *equalities.first()?;
-        if !chain.is_empty() && (*kind != JoinKind::Left || !local.iter().all(Vec::is_empty)) {
-            return None;
-        }
-        // Equalities sharing a left key imply a local equality on the
-        // right. Only matched rows have this property for outer joins.
-        if equalities.len() > 1 {
-            if *kind != JoinKind::Inner || equalities.iter().any(|pair| pair[0] != key[0]) {
-                return None;
-            }
-            let mut tests = conditions
-                .iter()
-                .chain(&spec.filter)
-                .filter(|p| product::local_filter(p).is_none());
-            let Predicate::Compare {
-                left: Expr::Column(ColumnRef::Column(x)),
-                right: Expr::Column(ColumnRef::Column(y)),
-                ..
-            } = tests.next()?
-            else {
-                return None;
-            };
-            let rhs = if x.relation.0 == 1 { x } else { y };
-            for p in tests {
-                let mut test = p.clone();
-                test.substitute_columns(&mut |v, _| {
-                    (v.relation.0 == 0).then(|| Expr::Column(ColumnRef::Column(rhs.clone())))
-                });
-                local[1].push(test);
-            }
-        }
-        Some(Self {
+    pub(super) fn new(path: std::sync::Arc<Aligned>) -> Self {
+        Self {
+            path,
             columns: vec![],
-            chain: chain.into_iter().map(|(_, link)| link).collect(),
-            equalities,
-            local,
-            kind: *kind,
-        })
-    }
-
-    // Only the preserved side may eliminate a whole pair of partitions
-    // for an outer join. Conditions on the other side affect matches only.
-    fn interval(&self, columns: [u64; 2]) -> std::ops::RangeInclusive<i64> {
-        let (mut lo, mut hi) = (i64::MIN, i64::MAX);
-        for (side, id) in columns.into_iter().enumerate() {
-            if matches!(
-                (self.kind, side),
-                (JoinKind::Full, _) | (JoinKind::Left, 1) | (JoinKind::Right, 0)
-            ) {
-                continue;
-            }
-            let keys = access::search_keys(&self.local[side]);
-            if let Some(physical_plan::IndexSearch::SignedRange { lower, upper }) =
-                access::index_search_key(&keys, id, true)
-            {
-                lo = lo.max(lower);
-                hi = hi.min(upper);
-            }
         }
-        lo..=hi
     }
 
     fn filtered_rows<C: PlanCatalog>(
@@ -261,7 +104,7 @@ impl Path {
         let [l, r, tails @ ..] = slots else {
             return Ok(());
         };
-        if tails.len() != self.chain.len()
+        if tails.len() != self.path.chain.len()
             || self.columns.len() != slots.iter().map(Vec::len).sum::<usize>()
         {
             return Ok(());
@@ -270,7 +113,7 @@ impl Path {
         // cannot be paired, the original complete join remains executable.
         let mut prefix = &*root;
         let mut extensions = Vec::new();
-        for _ in &self.chain {
+        for _ in &self.path.chain {
             let Node::Join {
                 outer,
                 inner: Inner::Table(table),
@@ -312,17 +155,7 @@ impl Path {
         let Node::Scan { table: left, .. } = scan else {
             return Ok(());
         };
-        let mut leaves = Vec::new();
-        for pair in &self.equalities {
-            leaves = catalog.aligned_partitions([left, right], *pair, self.interval(*pair))?;
-            if !leaves.is_empty() {
-                break;
-            }
-        }
-        if leaves.is_empty() {
-            return Ok(());
-        }
-        let [a, b] = self.equalities[0];
+        let [a, b] = self.path.equalities[0];
         let (Some(x), Some(y)) = (
             l.iter().position(|id| *id == a),
             r.iter().position(|id| *id == b),
@@ -330,7 +163,7 @@ impl Path {
             return Ok(());
         };
         let mut predicates = [vec![], vec![]];
-        for (i, tests) in self.local.iter().enumerate() {
+        for (i, tests) in self.path.local.iter().enumerate() {
             let mut spaces = vec![&[][..]; 2];
             spaces[i] = &slots[i];
             let mut bindings = PhysicalExprBuilder::join(spaces);
@@ -370,69 +203,36 @@ impl Path {
                 left_nulls: condition.left_nulls,
             },
         };
-        // A whole-row reference must retain the parent's record layout
-        // and NULL extension. Join the two complete append inputs.
-        let parent_join = self.chain.is_empty()
-            && leaves.len() > 1
-            && spec.projection.iter().any(|t| whole_row(&t.expression));
         let mut left_children = Vec::new();
         let mut right_children = Vec::new();
-        let mut sizes = [0.; 2];
         let mut children = Vec::new();
-        for [(left, n), (right, m)] in leaves {
-            let n = Self::filtered_rows(catalog, &left, &self.local[0], n)?;
-            let m = Self::filtered_rows(catalog, &right, &self.local[1], m)?;
-            let build_left = if !parent_join && self.chain.is_empty() && !spec.group_keys.is_empty()
-                && self.local.iter().all(Vec::is_empty) && self.equalities.len()==1 {
-                grouped::local::build_left(catalog,[&left,&right],[a,b],[n,m])?
-            } else { n < m };
-            // A single expected preserved row can probe the other leaf
-            // without first reading and hashing it in full.
-            if !parent_join
-                && self.chain.is_empty()
-                && catalog.join_methods().nested_loop
-                && catalog.index_scans_enabled()
-            {
-                let reverse = self.kind == JoinKind::Right;
-                let driver = usize::from(reverse);
-                if matches!(self.kind, JoinKind::Left | JoinKind::Right)
-                    && [n, m][driver].round() == 1.
-                    && [n, m][1 - driver] > 1.
-                    && predicates[1 - driver].is_empty()
-                {
-                    let index = if reverse {
-                        catalog.leaf_key(&left, a)?.1
-                    } else {
-                        catalog.leaf_key(&right, b)?.1
-                    };
-                    if let Some(index) = index {
-                        let (outer, table, slot, width) = if reverse {
-                            (scan(1, right), left, y, l.len())
-                        } else {
-                            (scan(0, left), right, x, r.len())
-                        };
-                        children.push(probe(
-                            outer,
-                            table,
-                            index,
-                            slot,
-                            width,
-                            reverse.then_some(r.len()),
-                        ));
-                        continue;
-                    }
-                }
-            }
-            if parent_join {
+        for leaf in &self.path.leaves {
+            let left = catalog.bind_leaf(left, leaf.position)?;
+            let right = catalog.bind_leaf(right, leaf.position)?;
+            if let Some(index) = leaf.probe {
+                let reverse = self.path.kind == JoinKind::Right;
+                let (outer, table, slot, width) = if reverse {
+                    (scan(1, right), left, y, l.len())
+                } else {
+                    (scan(0, left), right, x, r.len())
+                };
+                let index = catalog.bind_index(&table, index)?;
+                children.push(probe(
+                    outer,
+                    table,
+                    index,
+                    slot,
+                    width,
+                    reverse.then_some(r.len()),
+                ));
+            } else if self.path.parent.is_some() {
                 left_children.push(scan(0, left));
                 right_children.push(scan(1, right));
-                sizes[0] += n;
-                sizes[1] += m;
             } else {
-                children.push(hash(scan(0, left), scan(1, right), build_left));
+                children.push(hash(scan(0, left), scan(1, right), leaf.build_left));
             }
         }
-        if parent_join {
+        if let Some(build_left) = self.path.parent {
             children.push(hash(
                 Node::Append {
                     children: left_children,
@@ -440,28 +240,25 @@ impl Path {
                 Node::Append {
                     children: right_children,
                 },
-                sizes[0] < sizes[1],
+                build_left,
             ));
         }
         // Each added relation must partition on the strict equality
         // with a previous input. Keep the actual source slot: replacing
         // a nullable key by an earlier preserved key would invent matches.
-        let mut tables = vec![left, right];
         let mut width = l.len() + r.len();
         for ((link, table), right_slots) in self
+            .path
             .chain
             .iter()
             .zip(extensions.into_iter().rev())
             .zip(tails)
         {
-            let pairs = catalog.aligned_partitions(
-                [tables[link.source], table],
-                link.keys,
-                i64::MIN..=i64::MAX,
-            )?;
-            if pairs.len() != children.len() {
-                return Ok(());
-            }
+            let pairs = link
+                .positions
+                .iter()
+                .map(|position| catalog.bind_leaf(table, *position))
+                .collect::<Result<Vec<_>, _>>()?;
             let (Some(a), Some(b)) = (
                 slots[link.source].iter().position(|k| *k == link.keys[0]),
                 right_slots.iter().position(|k| *k == link.keys[1]),
@@ -473,7 +270,7 @@ impl Path {
             children = children
                 .into_iter()
                 .zip(pairs)
-                .map(|(outer, [_, (inner, _)])| Node::Join {
+                .map(|(outer, inner)| Node::Join {
                     outer: Box::new(outer),
                     inner: Inner::Query(Box::new(PhysicalPlan {
                         root: outer_node(Inner::Table(inner)),
@@ -495,7 +292,6 @@ impl Path {
                     },
                 })
                 .collect();
-            tables.push(table);
             width += n;
         }
         *root = if children.len() == 1 {
@@ -504,8 +300,8 @@ impl Path {
             Node::Append { children }
         };
         spec.filter.clear();
-        if self.kind == JoinKind::Inner && !spec.distinct && spec.group_keys.is_empty() {
-            dedup_keys(spec, &self.equalities);
+        if self.path.kind == JoinKind::Inner && !spec.distinct && spec.group_keys.is_empty() {
+            dedup_keys(spec, &self.path.equalities);
         }
         Ok(())
     }
@@ -525,7 +321,9 @@ fn dedup_join_order(spec: &mut ProjectionSpec<'_>, equalities: &[[u64; 2]], righ
         let mut seen = false;
         spec.order.retain(|term| {
             let expr = match &term.expression {
-                Expr::OutputRef { index, .. } => spec.projection.get(index.0).map(|t| &t.expression),
+                Expr::OutputRef { index, .. } => {
+                    spec.projection.get(index.0).map(|t| &t.expression)
+                }
                 e => Some(e),
             };
             if let Some(Expr::Column(ColumnRef::Column(v))) = expr {
@@ -576,7 +374,11 @@ fn probe<T, I>(
 }
 
 /// Balance presorted partition streams so execution stack usage grows logarithmically.
-pub(super) fn merge<T, I>(mut children: Vec<Node<T, I>>, sort: physical_plan::SortKey, layout: &std::sync::Arc<RowLayout>) -> Node<T, I> {
+pub(super) fn merge<T, I>(
+    mut children: Vec<Node<T, I>>,
+    sort: physical_plan::SortKey,
+    layout: &std::sync::Arc<RowLayout>,
+) -> Node<T, I> {
     while children.len() > 1 {
         let mut iter = children.into_iter();
         children = vec![];

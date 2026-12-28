@@ -247,9 +247,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     ) -> Result<Vec<[(Self::Table, f32); 2]>, Self::Error> {
         Ok(Vec::new())
     }
-    fn leaf_frequencies(&self, _: &Self::Table, _: u64) -> Result<Vec<(i64, f32)>, Self::Error> {
-        Ok(vec![])
-    }
     fn leaf_fraction(
         &self,
         _: &Self::Table,

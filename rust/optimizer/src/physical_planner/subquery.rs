@@ -38,6 +38,7 @@ pub enum SubqueryStrategy {
 }
 
 pub struct Probe {
+    pub joined: Option<std::sync::Arc<super::partition::Aligned>>,
     pub branch: Option<BranchPlan>,
     pub unique_probe: Option<(u64, sql_types::Oid)>,
     pub filtered: Option<FilteredKey>,
@@ -246,7 +247,15 @@ pub(crate) fn select<C: Statistics>(
     } else {
         None
     };
+    let joined=if pairs.is_none() && independent && !demand.startup && methods.partitionwise && methods.hash
+        && predicates.is_empty() && matches!(test.as_ref(),SubqueryTest::Quantified{any:true,..})
+        && matches!(outer.as_ref(),Join{kind:query::JoinKind::Inner,conditions,..} if conditions.len()==1)
+        && super::join::fractional::plain_scan(inner)==Some(0) {
+        let targets=match node {Project{columns,..}|Window{columns,..}|Aggregate{columns,..}=>columns,_=>unreachable!()};
+        super::partition::Aligned::select(catalog,outer,filters,matches!(node,Aggregate{keys,..} if !keys.is_empty()),targets)?
+    }else{None};
     Ok(Some(SubqueryStrategy::Probe(Probe {
+        joined,
         branch,
         unique_probe,
         filtered,

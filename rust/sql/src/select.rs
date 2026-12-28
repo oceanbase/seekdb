@@ -170,13 +170,17 @@ pub(crate) trait ReadCatalog {
         -> error::Result<(Option<f32>, Option<Self::Index>)> { Ok((None, None)) }
     fn expression_partitions(&self, _tables: [&Self::Table; 2], _expressions: &[[&query::Expr; 2]])
         -> error::Result<Vec<[(Self::Table, f32); 2]>> { Ok(Vec::new()) }
-    fn leaf_frequencies(&self, _: &Self::Table, _: u64)
-        -> error::Result<Vec<(i64, f32)>> { Ok(vec![]) }
     fn leaf_fraction(&self, _: &Self::Table, _: u64, _: &[(i64,i64)])
         -> error::Result<Option<f32>> { Ok(None) }
     fn partition_slot(&self, _: &Self::Table) -> error::Result<Option<usize>> { Ok(None) }
     fn join_subtrees(&self, _tables: [&Self::Table; 2], _keys: &[[u64; 2]],
         _filters: [&[query::Predicate]; 2], _bounds: Option<query::PartitionJoinBounds>) -> error::Result<Vec<[Vec<(Self::Table, f32)>; 2]>> { Ok(Vec::new()) }
+    fn aligned_leaves(&self,_tables:[&Self::Table;2],_keys:optimizer::physical_planner::partition::Keys<'_>,_bounds:std::ops::RangeInclusive<i64>)
+        ->error::Result<Vec<optimizer::physical_planner::partition::Leaves>> {Ok(vec![])}
+    fn leaf_statistics_at(&self,_table:&Self::Table,_position:usize,_column:u64)
+        ->error::Result<(Option<f32>,Option<catalog::Oid>)>{Ok((None,None))}
+    fn leaf_frequencies(&self,_table:&Self::Table,_position:usize,_column:u64)
+        ->error::Result<Vec<(i64,f32)>>{Ok(vec![])}
     fn join_leaves(&self, _tables:[&Self::Table;2], _keys:[u64;2], _inner:&Expr, _ordered:bool)
         ->error::Result<Vec<optimizer::physical_planner::join::fractional::Leaf>>{Ok(Vec::new())}
     fn aligned_partitions(&self, _tables: [&Self::Table; 2], _columns: [u64; 2],
@@ -1173,6 +1177,16 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
         };
         Ok(self.catalog.catalog_index(self.ready(source)?,encoding,&slots)?.map(Into::into))
     }
+    fn aligned_leaves(&self,tables:[&optimizer::ScanBinding<'_>;2],keys:optimizer::physical_planner::partition::Keys<'_>,bounds:std::ops::RangeInclusive<i64>)
+        ->error::Result<Vec<optimizer::physical_planner::partition::Leaves>> {
+        self.catalog.aligned_leaves([self.ready(tables[0])?,self.ready(tables[1])?],keys,bounds)
+    }
+    fn leaf_statistics(&self,table:&optimizer::ScanBinding<'_>,position:usize,column:u64)->error::Result<(Option<f32>,Option<catalog::Oid>)>{
+        self.catalog.leaf_statistics_at(self.ready(table)?,position,column)
+    }
+    fn leaf_frequencies(&self,table:&optimizer::ScanBinding<'_>,position:usize,column:u64)->error::Result<Vec<(i64,f32)>>{
+        self.catalog.leaf_frequencies(self.ready(table)?,position,column)
+    }
     fn join_leaves(&self, tables:[&optimizer::ScanBinding<'_>;2], keys:[u64;2], inner:&Expr, ordered:bool)
         ->error::Result<Vec<optimizer::physical_planner::join::fractional::Leaf>>{
         self.catalog.join_leaves([self.ready(tables[0])?,self.ready(tables[1])?],keys,inner,ordered)
@@ -1716,9 +1730,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
             observer.partition_pairs(tables, &pairs);
         }
         Ok(pairs)
-    }
-    fn leaf_frequencies(&self, table: &Self::Table, column: u64) -> error::Result<Vec<(i64, f32)>> {
-        self.catalog.leaf_frequencies(table, column)
     }
     fn leaf_fraction(&self, table: &Self::Table, key: u64, ranges: &[(i64,i64)])
         -> error::Result<Option<f32>> {

@@ -20,6 +20,7 @@ pub mod apply;
 pub mod membership;
 pub mod subquery;
 pub mod cte;
+pub mod partition;
 pub mod partition_exists;
 pub mod write;
 

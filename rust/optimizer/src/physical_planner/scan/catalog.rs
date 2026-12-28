@@ -58,6 +58,12 @@ pub trait AccessCatalog {
     ) -> Result<Option<super::ParallelScan>, Self::AccessError>;
     fn catalog_access(&self, source:&ScanBinding<'_>, key:crate::physical_planner::join::catalog::CatalogKey, columns:&[u64])
         ->Result<Option<Oid>,Self::AccessError>;
+    fn aligned_leaves(&self,tables:[&ScanBinding<'_>;2],keys:crate::physical_planner::partition::Keys<'_>,bounds:std::ops::RangeInclusive<i64>)
+        ->Result<Vec<crate::physical_planner::partition::Leaves>,Self::AccessError>;
+    fn leaf_statistics(&self,table:&ScanBinding<'_>,position:usize,column:u64)
+        ->Result<(Option<f32>,Option<Oid>),Self::AccessError>;
+    fn leaf_frequencies(&self,table:&ScanBinding<'_>,position:usize,column:u64)
+        ->Result<Vec<(i64,f32)>,Self::AccessError>;
     fn join_leaves(&self, tables:[&ScanBinding<'_>;2], keys:[u64;2], inner:&query::Expr, ordered:bool)
         ->Result<Vec<crate::physical_planner::join::fractional::Leaf>,Self::AccessError>;
     fn probe_leaves(
