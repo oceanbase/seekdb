@@ -12,43 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Separate an outer-only NULL restriction from an EXISTS source.
-//! Only the surviving target leaves need row locators. An inner lateral
-//! reference is still local to the probe, not a dependency on the target.
+//! Bind the selected DELETE partition list in storage order. The
+//! semi join consumes only row presence, so the child needs no output.
+use super::{InvalidPlan, PlanCatalog};
+use expression_builder::PhysicalExprBuilder;
+use optimizer::{LogicalOperator, Unsupported, physical_planner::partition_exists::DeleteProbe};
 use physical_plan::{
-    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator, PhysicalPlan,
-    PrimaryKeySelection, PrimaryScan, ProbeKind, Projection, ProjectionItem, ScanAccess,
+    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
+    PrimaryKeySelection, PrimaryScan, Projection, ScanAccess,
 };
-use query::{ColumnRef, Expr, Predicate, Query, RangeTableEntry};
-use physical_expr::PhysicalExprKind as Kind;
 use sql_types::RowLayout;
 
-type Node<T> = Operator<T, sql_types::Oid>;
-
-pub struct Request {
-    width: usize,
-    slot: usize,
-    column: Expr,
-}
-
-fn scan<T: Copy>(node: &Node<T>, stored: fn(&T) -> bool) -> Option<T> {
-    match node {
-        Node::Scan {
-            table,
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        } if stored(table) => Some(*table),
-        _ => None,
-    }
-}
-
-fn read<T>(table: T) -> Node<T> {
+fn read<T, I>(table: T) -> Node<T, I> {
     Node::Scan {
         table,
         access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
     }
 }
-
-fn zero_columns<T>(input: Node<T>) -> PhysicalPlan<T, sql_types::Oid> {
+fn zero_columns<T, I>(input: Node<T, I>) -> PhysicalPlan<T, I> {
     PhysicalPlan {
         root: Node::Projection {
             input: Box::new(input),
@@ -57,8 +38,7 @@ fn zero_columns<T>(input: Node<T>) -> PhysicalPlan<T, sql_types::Oid> {
         output: RowLayout::new(vec![]),
     }
 }
-
-fn nested<T>(outer: Node<T>, inner: PhysicalPlan<T, sql_types::Oid>, lateral: bool) -> Node<T> {
+fn nested<T, I>(outer: Node<T, I>, inner: PhysicalPlan<T, I>, lateral: bool) -> Node<T, I> {
     Node::Join {
         outer: Box::new(outer),
         inner: Inner::Query(Box::new(inner)),
@@ -82,213 +62,72 @@ fn nested<T>(outer: Node<T>, inner: PhysicalPlan<T, sql_types::Oid>, lateral: bo
         },
     }
 }
-
-// EXISTS does not consume the child targets. Drop only simple forwards,
-// never effects, filters or an operator that can change cardinality.
-fn independent<T: Copy>(node: &Node<T>, stored: fn(&T) -> bool) -> Option<Node<T>> {
-    if let Some(table) = scan(node, stored) {
-        return Some(read(table));
-    }
-    let Node::Join {
-        outer,
-        inner: Inner::Query(inner),
-        method: JoinMethod::NestedLoop { probe: None },
-        condition: c,
-    } = node
-    else {
-        return None;
+fn scan<C: PlanCatalog>(
+    catalog: &mut C,
+    input: &LogicalOperator<'_>,
+) -> Result<Node<C::Table, C::Index>, C::Error> {
+    let LogicalOperator::Scan { table, .. } = input else {
+        return Err(Unsupported.into());
     };
-    if !c.lateral
-        || c.output != JoinOutput::Matches
-        || c.left_nulls.is_some()
-        || !c.predicates.is_empty()
-        || !c.on_probes.is_empty()
-    {
-        return None;
-    }
-    let (input, limit) = match &inner.root {
-        Node::Limit {
-            input,
-            count,
-            offset,
-        } => (input.as_ref(), Some((*count, *offset))),
-        n => (n, None),
+    Ok(read(catalog.take_table(table, &[])?.handle))
+}
+fn probe<C: PlanCatalog>(
+    catalog: &mut C,
+    source: &LogicalOperator<'_>,
+) -> Result<Node<C::Table, C::Index>, C::Error> {
+    use LogicalOperator::*;
+    let Join { left, right, .. } = source else {
+        return scan(catalog, source);
     };
-    let Node::Projection {
-        input,
-        expressions:
-            Projection::Expressions {
-                items,
-                memo_slots: 0,
-                ..
-            },
-    } = input
-    else {
-        return None;
+    let outer = scan(catalog, left)?;
+    let Inline { input, .. } = right.as_ref() else {
+        return Err(Unsupported.into());
     };
-    if items
-        .iter()
-        .any(|v| !matches!(v, ProjectionItem::Forward(_) | ProjectionItem::Constant(_)))
-    {
-        return None;
-    }
-    let Node::BindOuter { input } = input.as_ref() else {
-        return None;
+    let (projection, limit) = match input.as_ref() {
+        Limit { input, limit } => (input.as_ref(), Some(*limit)),
+        other => (other, None),
     };
-    let mut child = zero_columns(Node::BindOuter {
-        input: Box::new(read(scan(input, stored)?)),
-    });
-    if let Some((count, offset)) = limit {
+    let Project { input, .. } = projection else {
+        return Err(Unsupported.into());
+    };
+    let mut child = zero_columns(scan(catalog, input)?);
+    if let Some(limit) = limit {
         child.root = Node::Limit {
             input: Box::new(child.root),
-            count,
-            offset,
+            count: limit.count.unwrap_or(u64::MAX),
+            offset: limit.offset,
         };
     }
-    Some(nested(read(scan(outer, stored)?), child, true))
+    Ok(nested(outer, child, true))
 }
 
-impl Request {
-    pub fn choose(q: &Query<'_>, slots: Option<&[u64]>) -> Option<Self> {
-        let [RangeTableEntry::Table(_)] = q.relations.as_slice() else {
-            return None;
-        };
-        let [Predicate::Exists {
-            query: Expr::Subquery { index: 0, .. },
-            negated: false,
-        }] = q.filter.as_slice()
-        else {
-            return None;
-        };
-        let [probe] = q.subqueries.as_slice() else {
-            return None;
-        };
-        let [Predicate::NullTest {
-            row_width: None,
-            operand:
-                Expr::OuterColumn {
-                    levels: 1,
-                    value: ColumnRef::Column(v),
-                },
-            negated: false,
-        }] = probe.filter.as_slice()
-        else {
-            return None;
-        };
-        if v.relation.0 != 0 {
-            return None;
-        }
-        let slots = slots?;
-        let id = v.catalog_id()?.0;
-        for input in &probe.relations {
-            if let RangeTableEntry::Derived { query, .. } = input {
-                if query.relations.len() != 1 {
-                    return None;
-                }
-            }
-        }
-        Some(Self {
-            width: slots.len(),
-            slot: slots.iter().position(|i| *i == id)?,
-            column: Expr::Column(ColumnRef::Column(v.clone())),
+pub(super) fn bind<C: PlanCatalog>(
+    catalog: &mut C,
+    choice: &DeleteProbe,
+    target: &C::Table,
+    columns: &[u64],
+    source: &LogicalOperator<'_>,
+) -> Result<Node<C::Table, C::Index>, C::Error> {
+    if choice.leaves.is_empty() {
+        return Err(InvalidPlan::MissingStrategy("DELETE partitions").into());
+    }
+    let test = PhysicalExprBuilder::join(vec![columns]).predicate(&choice.predicate)?;
+    let leaves = choice
+        .leaves
+        .iter()
+        .map(|&position| catalog.bind_leaf(target, position))
+        .collect::<Result<Vec<_>, _>>()?;
+    catalog.observe_write_partitions(target, &leaves)?;
+    let children = leaves
+        .into_iter()
+        .map(|leaf| Node::Filter {
+            input: Box::new(read(leaf)),
+            predicates: physical_expr::ExpressionGroup::predicates(vec![test.clone()]),
         })
-    }
-
-    fn parts<T: Copy>(
-        &self,
-        node: &Node<T>,
-        stored: fn(&T) -> bool,
-    ) -> Option<(T, Node<T>, std::sync::Arc<physical_expr::PhysicalExpr>)> {
-        let Node::Filter { input, predicates } = node else {
-            return None;
-        };
-        let [flag] = predicates.as_slice() else {
-            return None;
-        };
-        if flag.input_slot()?.0 != self.width {
-            return None;
-        }
-        let Node::ScalarApply { outer, probes } = input.as_ref() else {
-            return None;
-        };
-        let [probe] = probes.as_slice() else {
-            return None;
-        };
-        if !matches!(probe.kind, ProbeKind::Exists(_)) {
-            return None;
-        }
-        let Node::Projection {
-            input,
-            expressions: Projection::Expressions { items, .. },
-        } = &probe.input
-        else {
-            return None;
-        };
-        if !items.iter().all(|item| {
-            matches!(
-                item,
-                ProjectionItem::Constant(_) | ProjectionItem::Forward(_)
-            )
-        }) {
-            return None;
-        }
-        let Node::Filter { input, predicates } = input.as_ref() else {
-            return None;
-        };
-        let [test] = predicates.as_slice() else {
-            return None;
-        };
-        let Kind::IsNull(arg) = test.kind() else {
-            return None;
-        };
-        if arg.input_slot()?.0 != self.slot {
-            return None;
-        }
-        let Node::BindOuter { input } = input.as_ref() else {
-            return None;
-        };
-        Some((
-            scan(outer, stored)?,
-            independent(input, stored)?,
-            test.clone(),
-        ))
-    }
-
-    pub fn apply<T: Copy, E>(
-        self,
-        plan: &mut physical_plan::Operator<T, sql_types::Oid>,
-        stored: fn(&T) -> bool,
-        null_scans: impl FnOnce(T, &Expr) -> Result<Vec<T>, E>,
-    ) -> Result<(), E> {
-        let node = plan;
-        let Node::Projection {
-            input,
-            expressions: Projection::Expressions { items, .. },
-        } = node
-        else {
-            return Ok(());
-        };
-        if !items
-            .iter()
-            .all(|item| matches!(item,ProjectionItem::Forward(i) if i.0<self.width))
-        {
-            return Ok(());
-        }
-        let Some((target, probe, test)) = self.parts(input, stored) else {
-            return Ok(());
-        };
-        let scans = null_scans(target, &self.column)?;
-        if scans.is_empty() {
-            return Ok(());
-        }
-        let children = scans
-            .into_iter()
-            .map(|t| Node::Filter {
-                input: Box::new(read(t)),
-                predicates: physical_expr::ExpressionGroup::predicates(vec![test.clone()]),
-            })
-            .collect();
-        **input = nested(Node::Append { children }, zero_columns(probe), false);
-        Ok(())
-    }
+        .collect();
+    Ok(nested(
+        Node::Append { children },
+        zero_columns(probe(catalog, source)?),
+        false,
+    ))
 }

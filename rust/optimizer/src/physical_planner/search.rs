@@ -28,6 +28,7 @@ pub(crate) enum Step {
     #[default]
     Operator,
     Materialize,
+    PartitionedDelete(Box<super::partition_exists::DeleteProbe>),
     Pairs(Box<super::membership::UniquePairs>),
     Order(super::OrderStrategy),
     Scan(Box<ScanStrategy>),
@@ -354,6 +355,10 @@ impl<C: Statistics> Search<'_, C> {
             (LogicalOperator::SubqueryFilter { pairs, .. }, Step::Pairs(choice)) => {
                 *pairs = Some(choice)
             }
+            (LogicalOperator::ScalarApply { probes, .. }, Step::PartitionedDelete(choice)) => {
+                let [(_,crate::ScalarProbe::Rows(probe))] = probes.as_mut_slice() else {return Err(Unsupported)};
+                probe.strategy.as_mut().ok_or(Unsupported)?.method = super::probe::ProbeMethod::PartitionedDelete(choice);
+            }
             (_, Step::Operator) => {}
             _ => return Err(Unsupported),
         }
@@ -365,6 +370,7 @@ pub(crate) fn select<C: Statistics>(
     catalog: &mut C,
     root: &mut LogicalOperator<'_>,
     sample: bool,
+    partition_delete: bool,
 ) -> Result<Option<f64>, C::Error> {
     if !catalog.hash_aggregation_enabled() {
         root.walk(crate::logical_optimizer::Traversal::TopDown, &mut |node| {
@@ -372,7 +378,12 @@ pub(crate) fn select<C: Statistics>(
             Ok::<_, C::Error>(())
         })?;
     }
-    let access = scan::select(catalog, root, sample)?;
+    let mut access = scan::select(catalog, root, sample)?;
+    if partition_delete {
+        if let Some(probe) = super::partition_exists::select(catalog,root)? {
+            access = Some(Alternatives::rule(Step::PartitionedDelete(Box::new(probe))));
+        }
+    }
     scan::choose::prepare(catalog, root)?;
     let parallel = catalog.forced_parallel();
     let mut search = Search {

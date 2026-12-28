@@ -52,6 +52,7 @@ pub trait AccessCatalog {
         index: bool,
         first: bool,
     ) -> Result<Option<super::ParallelScan>, Self::AccessError>;
+    fn null_partitions(&self, source: &ScanBinding<'_>, column: &query::Expr) -> Result<Vec<usize>, Self::AccessError>;
     fn parameter_access(&self, source: &ScanBinding<'_>, key: &query::Expr)
         -> Result<Option<(Oid, usize)>, Self::AccessError>;
     fn pair_indexes(

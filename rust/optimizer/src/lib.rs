@@ -32,7 +32,7 @@ pub use physical_planner::{scan::access, Statistics};
 #[derive(Clone, Copy)]
 pub enum Purpose<'a> {
     Read { parameters: Option<logical_optimizer::Parameters<'a>> },
-    WriteSource { guard: bool },
+    WriteSource { guard: bool, partition_delete: bool },
     Init,
 }
 
@@ -64,6 +64,7 @@ fn select<C: Statistics>(
         physical_planner::join::reorder(catalog, node)
     })?;
     let sample = matches!(purpose, Purpose::Read { parameters: Some(_) });
-    plan.scan_cost = physical_planner::search::select(catalog, &mut plan.root, sample)?.or(plan.scan_cost);
+    let partition_delete = matches!(purpose, Purpose::WriteSource { partition_delete: true, .. });
+    plan.scan_cost = physical_planner::search::select(catalog, &mut plan.root, sample, partition_delete)?.or(plan.scan_cost);
     Ok(())
 }

@@ -35,7 +35,7 @@ pub use catalog::{
 };
 
 pub mod membership;
-pub mod partition_exists;
+mod partition_exists;
 
 type LoweredBlock<'sql, T, I> = (builder::PlannedBlock<'sql, T, I>, ColumnOrigins);
 

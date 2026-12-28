@@ -673,7 +673,7 @@ pub(super) struct Images {
 }
 
 impl Origins {
-    // A write-side pruning step can split a scan after SELECT lowering.
+    // A partitioned write binds the chosen leaves in scan order.
     // Keep the resulting handles and names in physical input order.
     pub(in crate::session) fn write_partitions(
         &mut self,

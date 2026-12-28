@@ -437,6 +437,9 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
         }
     }
 
+    fn write_partitions(&mut self, parent: &BindingId, leaves: &[BindingId]) -> error::Result<()> {
+        Origins::write_partitions(self, *parent, leaves)
+    }
     fn partition(&self, parent: &BindingId, leaf: &BindingId) {
         self.partitions.borrow_mut().push((*leaf, *parent));
     }

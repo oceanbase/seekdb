@@ -2420,6 +2420,17 @@ fn build_source<'sql, C: PlanCatalog>(
                 LogicalOperator::Filter { input, predicates } => (*input, predicates),
                 node => (node, Vec::new()),
             };
+            if let [(.., optimizer::ScalarProbe::Rows(row))] = probes.as_slice() {
+                if let Some(optimizer::physical_planner::probe::ProbeMethod::PartitionedDelete(choice)) =
+                    row.strategy.as_ref().map(|strategy| &strategy.method) {
+                    let LogicalOperator::Scan {table,..} = outer else {return Err(Unsupported.into())};
+                    let target=catalog.take_table(&table,&[])?;
+                    let root=super::partition_exists::bind(catalog,choice,&target.handle,&target.slots,&row.input)?;
+                    let bindings=PhysicalExprBuilder::join(vec![&target.slots]);
+                    let plan=builder::project_query(spec,bindings,root,limit)?;
+                    return Ok((plan,ColumnOrigins::Relations(vec![target.origin])));
+                }
+            }
             let mut parameters = Default::default();
             let semi_build = if parents.is_empty() && !first_row && catalog.join_methods().hash
                 && probes.len() == 1 {

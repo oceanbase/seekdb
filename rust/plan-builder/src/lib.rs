@@ -24,7 +24,7 @@ pub use expression::{build_default_assignment, build_row_assignment, build_sessi
 pub use expression_builder::{build_row_expression, PlanBuildError};
 pub use lower::{
     full_hash_clause, integer_intervals, membership,
-    partition_exists, CatalogKey, ColumnOrigin, ColumnOrigins,
+    CatalogKey, ColumnOrigin, ColumnOrigins,
     InvalidPlan, JoinMethods, JoinPartition, OrderedIndex, ParallelScan, PartitionParallelism,
     PlanCatalog, ScanTable, TargetObserver, TargetOrigin,
 };

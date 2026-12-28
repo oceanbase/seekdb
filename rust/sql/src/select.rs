@@ -186,6 +186,7 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Vec<(Self::Table, f32)>> { Ok(Vec::new()) }
     fn extremum_leaves(&self, _table: &Self::Table, _column: u64)
         -> error::Result<Vec<optimizer::physical_planner::scan::LeafIndex>> { Ok(Vec::new()) }
+    fn null_partitions(&self,_table:&Self::Table, _column:&Expr) -> error::Result<Vec<usize>> {Ok(vec![])}
     fn bind_leaf(&self,_table:&Self::Table,_position:usize)->error::Result<Self::Table>{Err(sql_error::invalid_row())}
     fn ordered_leaves(&self, _table: &Self::Table, _key: &query::Expr)
         -> error::Result<Vec<(Self::Table, Option<Self::Index>)>> { Ok(Vec::new()) }
@@ -452,6 +453,7 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     pub(crate) query: query::Query<'sql>,
     pub(crate) write_input: Option<crate::write::WriteInput>,
     pub(crate) guard_write: bool,
+    pub(crate) partition_delete: bool,
     function_settings: Option<crate::CompileSettings>,
     stored_access: Option<StoredAccess>,
     views: std::collections::BTreeSet<catalog_types::Oid>,
@@ -661,7 +663,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         function_settings: matches!(purpose, SelectPurpose::Execute(_) | SelectPurpose::Explain(_))
             .then_some(settings),
         query: bound,
-        write_input: None, guard_write: false,
+        write_input: None, guard_write: false, partition_delete: false,
         stored_access: None,
         views,
         catalog,
@@ -721,7 +723,7 @@ fn plan_definition<'q, C: ReadCatalog>(
         resolver.require_execute(oid)?;
     }
     Ok(AnalyzedSelect {
-        query, catalog, write_input: None, guard_write: false, function_settings: None, stored_access: Some(access), views: Default::default(), tables: Vec::new(),
+        query, catalog, write_input: None, guard_write: false, partition_delete: false, function_settings: None, stored_access: Some(access), views: Default::default(), tables: Vec::new(),
         parallel: false, index_scan: true, joins: plan_builder::JoinMethods::default(), collapse: Default::default(), timeout_hint_us: None,
     })
 }
@@ -786,6 +788,7 @@ pub(crate) trait PlanOrigins<T, I> {
     fn target_observer(&self) -> plan_builder::TargetObserver;
     fn retained_definitions(&mut self, names: Vec<String>);
     fn partition(&self, parent: &T, leaf: &T);
+    fn write_partitions(&mut self, parent: &T, leaves: &[T]) -> error::Result<()>;
     fn complete_parent(&self, leaves: &[&T], parent: &T);
     fn partition_pairs(&self, parents: [&T; 2], pairs: &[[(T, f32); 2]]) {
         for pair in pairs {
@@ -844,7 +847,7 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     let AnalyzedSelect {
         query: mut bound,
         write_input,
-        guard_write,
+        guard_write, partition_delete,
         function_settings,
         stored_access,
         views,
@@ -924,7 +927,7 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
         collapse_limit: collapse.join, geqo_threshold: collapse.geqo_threshold,
     });
     let (rules, purpose) = if has_write_target {
-        (&*WRITE_OPTIMIZER, optimizer::Purpose::WriteSource { guard: guard_write })
+        (&*WRITE_OPTIMIZER, optimizer::Purpose::WriteSource { guard: guard_write, partition_delete })
     } else {
         (&*OPTIMIZER, optimizer::Purpose::Read {
             parameters: prepared.as_ref().map(|request| request.parameters),
@@ -1074,6 +1077,9 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
     }
     fn parallel_access(&self, source:&optimizer::ScanBinding<'_>, index:bool, first:bool) -> error::Result<Option<plan_builder::ParallelScan>> {
         self.catalog.parallel_scan(self.ready(source)?, index, first, 1)
+    }
+    fn null_partitions(&self, source:&optimizer::ScanBinding<'_>, column:&Expr) -> error::Result<Vec<usize>> {
+        self.catalog.null_partitions(self.ready(source)?,column)
     }
     fn parameter_access(&self, source: &optimizer::ScanBinding<'_>, key: &query::Expr)
         -> error::Result<Option<(sql_types::Oid, usize)>> {
@@ -1584,6 +1590,12 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(leaves)
     }
 
+    fn observe_write_partitions(&mut self, parent:&Self::Table, leaves:&[Self::Table]) -> error::Result<()> {
+        if let Some(observer)=self.origins_observer.as_deref_mut() {
+            observer.write_partitions(parent,leaves)?;
+        }
+        Ok(())
+    }
     fn bind_leaf(&self,table:&Self::Table,position:usize)->error::Result<Self::Table>{
         let leaf=self.catalog.bind_leaf(table,position)?;
         if let Some(observer)=&self.origins_observer {observer.partition(table,&leaf);}

@@ -26,6 +26,7 @@ pub struct ProbeStrategy {
 }
 
 pub enum ProbeMethod {
+    PartitionedDelete(Box<super::partition_exists::DeleteProbe>),
     Evaluate,
     Lookup {
         key: Box<Expr>,

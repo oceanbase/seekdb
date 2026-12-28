@@ -92,7 +92,7 @@ impl Optimizer {
         if let crate::Purpose::Read { parameters: Some(parameters) } = purpose {
             plan.scan_cost = values_array::specialize(&mut plan.root, catalog, parameters)?;
         }
-        if matches!(purpose, crate::Purpose::WriteSource { guard: true }) {
+        if matches!(purpose, crate::Purpose::WriteSource { guard: true, .. }) {
             startup::extract(plan);
         }
         if !matches!(purpose, crate::Purpose::Init) {
