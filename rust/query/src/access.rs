@@ -25,8 +25,8 @@ impl crate::Predicate {
         use crate::ComparisonOperator::*;
         let ids = match self {
             Self::Compare { operator, .. } | Self::Membership { operator, .. } => match *operator {
-                UserComparison(id) | NamedComparison { procedure: id, .. } => [id, Oid::INVALID, Oid::INVALID],
-                HashedMembership { comparison, equality, hash } => [comparison, equality, hash],
+                UserComparison(procedure) | NamedComparison { procedure, .. } => [procedure.oid, Oid::INVALID, Oid::INVALID],
+                HashedMembership { comparison, equality, hash } => [comparison.oid, equality, hash],
                 Catalog(_) | Native(_) | BooleanTest => [Oid::INVALID; 3],
             },
             _ => [Oid::INVALID; 3],
@@ -73,7 +73,7 @@ impl Expr {
             Function::Sql { oid, .. } => Some(oid),
             Function::CatalogCast { cast, .. } => (cast.function != Oid::INVALID).then_some(cast.function),
             Function::NullIf(crate::ComparisonOperator::Catalog(p)) => Some(p.oid),
-            Function::NullIf(crate::ComparisonOperator::UserComparison(oid)) => Some(oid),
+            Function::NullIf(crate::ComparisonOperator::UserComparison(procedure)) => Some(procedure.oid),
             Function::Cast | Function::AssignmentCast => {
                 let from = operands.first()?.try_return_type()?.base_type().builtin()?;
                 let to = return_type.base_type().builtin()?;
@@ -144,7 +144,7 @@ impl Expr {
             _ => &[],
         };
         comparisons.iter().filter_map(|c| match c.operator {
-            crate::ComparisonOperator::UserComparison(oid) => Some(oid),
+            crate::ComparisonOperator::UserComparison(procedure) => Some(procedure.oid),
             _ => None,
         })
     }

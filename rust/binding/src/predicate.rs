@@ -473,7 +473,7 @@ impl<'sql> PredicateInput<'sql> {
                             catalog.operator_function(*schema, symbol, a.oid(), b.oid())? else { return Ok(None) };
                         if def.returns_set || def.result.oid() != sql_types::Oid::BOOL { return Ok(None); }
                         catalog.require_execute(def.oid)?;
-                        query::ComparisonOperator::NamedComparison { operator, procedure: def.oid }
+                        query::ComparisonOperator::NamedComparison { operator, procedure: def.comparison_procedure() }
                     }
                     QuantifiedOperator::Comparison(op) | QuantifiedOperator::Membership(op) => match parameters.builtins() {
                         Some(catalog) if left.value_width() == 1 && *op != Comparison::NullSafeEq => {

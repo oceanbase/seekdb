@@ -628,14 +628,30 @@ impl TryFrom<(Oid, Option<Oid>, bool, bool)> for ProcedureRef {
     }
 }
 
+/// Only the procedure OID belongs in stored expressions. A fresh binding
+/// can also use the volatility declared in the current catalog snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct ComparisonProcedure {
+    pub oid: Oid,
+    #[serde(skip)]
+    volatility: Option<Volatility>,
+}
+
+impl SqlFunction {
+    pub fn comparison_procedure(&self) -> ComparisonProcedure {
+        ComparisonProcedure { oid: self.oid, volatility: Some(self.volatility) }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ComparisonOperator {
     /// Exact comparison for simple CASE, NULLIF and membership. Its semantics need
     /// not coincide with the base type's equality or index strategy.
-    UserComparison(Oid),
+    UserComparison(ComparisonProcedure),
     /// Preserve the exact operator as well as its executable function.
-    NamedComparison { operator: Oid, procedure: Oid },
-    HashedMembership { comparison: Oid, equality: Oid, hash: Oid },
+    NamedComparison { operator: Oid, procedure: ComparisonProcedure },
+    HashedMembership { comparison: ComparisonProcedure, equality: Oid, hash: Oid },
     Catalog(ProcedureRef),
     /// Row programs can contain null-safe tests and composite equality
     /// without a pg_operator entry. The codec restricts this representation.
@@ -668,7 +684,8 @@ impl SubjectComparison {
     }
 
     pub fn is_immutable(self) -> bool {
-        self.volatility() == Volatility::Immutable
+        self.operator.is_immutable()
+            && self.cast.is_none_or(|cast| Function::CatalogCast { cast, context: Coercion::Implicit }.is_immutable())
     }
 }
 
@@ -688,14 +705,21 @@ impl ComparisonOperator {
     pub(crate) fn volatility(self) -> Volatility {
         match self {
             Self::Catalog(function) => function.volatility,
-            // These comparisons retain procedure OIDs without the declaration.
-            // Do not duplicate their calls when a CTE has multiple readers.
-            Self::UserComparison(_) | Self::NamedComparison { .. } | Self::HashedMembership { .. } => Volatility::Volatile,
+            Self::UserComparison(procedure)
+            | Self::NamedComparison { procedure, .. }
+            | Self::HashedMembership { comparison: procedure, .. } => {
+                procedure.volatility.unwrap_or(Volatility::Volatile)
+            }
             Self::Native(_) | Self::BooleanTest => Volatility::Immutable,
         }
     }
 
     pub fn is_immutable(self) -> bool {
-        self.volatility() == Volatility::Immutable
+        // The stronger rewrite checks also require a known implementation.
+        match self {
+            Self::Catalog(function) => function.volatility == Volatility::Immutable,
+            Self::UserComparison(_) | Self::NamedComparison { .. } | Self::HashedMembership { .. } => false,
+            Self::Native(_) | Self::BooleanTest => true,
+        }
     }
 }

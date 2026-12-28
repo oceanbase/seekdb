@@ -188,7 +188,7 @@ pub(crate) fn null_if(catalog: &dyn Builtins, mut values: Vec<Expr>) -> error::R
         return Err(sql_error::unsupported());
     };
     let op = match exact_comparison(catalog, query::Comparison::Eq, left, right)? {
-        Some(def) => query::ComparisonOperator::UserComparison(def.oid),
+        Some(def) => query::ComparisonOperator::UserComparison(def.comparison_procedure()),
         None => bind_comparison(catalog, query::Comparison::Eq, left, right, false)?,
     };
     let result = left.sql_type().ok_or_else(sql_error::unsupported)?;
@@ -957,10 +957,10 @@ pub(crate) fn membership(
             if let Some((equality, hash)) = catalog.int4_membership(def.args[0].oid(), def.oid, negated)? {
                 catalog.require_execute(equality)?;
                 catalog.require_execute(hash)?;
-                return Ok(Some(query::ComparisonOperator::HashedMembership { comparison: def.oid, equality, hash }));
+                return Ok(Some(query::ComparisonOperator::HashedMembership { comparison: def.comparison_procedure(), equality, hash }));
             }
         }
-        return Ok(Some(query::ComparisonOperator::UserComparison(def.oid)));
+        return Ok(Some(query::ComparisonOperator::UserComparison(def.comparison_procedure())));
     }
     let source = Some(column.sql_type.base_type().oid());
     let selected = comparison_candidate(catalog, operator, [source; 2])?;
@@ -1092,7 +1092,7 @@ fn bind_comparison(
                 if let Some((_, Candidate::Sql(def))) = catalog.operator_function(None, operator.symbol(), a.oid(), b.oid())? {
                     if !def.returns_set && def.result.oid() == Oid::BOOL {
                         catalog.require_execute(def.oid)?;
-                        return Ok(query::ComparisonOperator::UserComparison(def.oid));
+                        return Ok(query::ComparisonOperator::UserComparison(def.comparison_procedure()));
                     }
                 }
             }
@@ -1117,7 +1117,7 @@ pub(super) fn subject_comparison(
     crate::type_rules::explicit_collation([subject, other])?;
     if operator == query::Comparison::Eq {
         if let Some(def) = exact_comparison(catalog, operator, subject, other)? {
-            return Ok(query::ComparisonOperator::UserComparison(def.oid).into());
+            return Ok(query::ComparisonOperator::UserComparison(def.comparison_procedure()).into());
         }
     }
     let selected = comparison_operands(catalog, operator, subject, other, true)?;

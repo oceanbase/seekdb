@@ -41,3 +41,5 @@ same_readers
 t
 currval
 2
+total	first_value	second_value
+10	t	t

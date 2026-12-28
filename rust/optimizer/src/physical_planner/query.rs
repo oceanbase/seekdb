@@ -3207,10 +3207,10 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
                 };
             }
             if let (crate::SubqueryTest::Quantified {
-                left, right, operator: query::ComparisonOperator::UserComparison(oid), any: true,
+                left, right, operator: query::ComparisonOperator::UserComparison(procedure), any: true,
             }, physical_plan::SubqueryTest::Quantified { text, .. }) = (&test, &mut physical) {
                 if predicates.is_empty() {
-                    if let Some(def) = catalog.comparison_function(*oid)? {
+                    if let Some(def) = catalog.comparison_function(procedure.oid)? {
                         if let (Some(keys), query::Expr::Column(query::ColumnRef::Column(var))) =
                             (def.text_probe_keys(left, right), right) {
                             if let Some(slot) = inner.slots.iter().position(|&id| Some(query::CatalogColumnId(id)) == var.catalog_id()) {

@@ -225,7 +225,11 @@ impl Predicate {
     }
 
     pub fn is_immutable(&self) -> bool {
-        self.comparison_volatility() == ::sql_types::postgres::routines::Volatility::Immutable
-            && !self.any_child(|child| !child.is_immutable())
+        let immutable = match self {
+            Self::Compare { operator, .. } | Self::Membership { operator, .. } => operator.is_immutable(),
+            Self::Between { operators, .. } => operators.iter().all(|operator| operator.is_immutable()),
+            _ => true,
+        };
+        immutable && !self.any_child(|child| !child.is_immutable())
     }
 }

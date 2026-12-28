@@ -1175,10 +1175,10 @@ fn prepare_comparison_types(
     operator: query::ComparisonOperator, comparison: ComparisonType, left: &SqlType, right: &SqlType,
 ) -> Result<PreparedComparison, PlanBuildError> {
     match operator {
-        query::ComparisonOperator::UserComparison(oid)
-        | query::ComparisonOperator::NamedComparison { procedure: oid, .. }
-        | query::ComparisonOperator::HashedMembership { comparison: oid, .. } =>
-            Ok(PreparedComparison::UserComparison(oid)),
+        query::ComparisonOperator::UserComparison(procedure)
+        | query::ComparisonOperator::NamedComparison { procedure, .. }
+        | query::ComparisonOperator::HashedMembership { comparison: procedure, .. } =>
+            Ok(PreparedComparison::UserComparison(procedure.oid)),
         query::ComparisonOperator::Catalog(procedure) => {
             let mut types = [left.clone(), right.clone()];
             for (index, argument) in types.iter_mut().enumerate() {

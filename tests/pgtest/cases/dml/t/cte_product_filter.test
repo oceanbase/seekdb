@@ -58,4 +58,16 @@ select currval('case_hits');
 select same_readers('with q as not materialized (select case 1::itemno when 2::itemno then true else false end v)
                      select a.v=b.v from q a,q b');
 select currval('case_hits');
+-- A new immutable declaration permits inlining. Materializing all rows
+-- would evaluate the quotient on the excluded zero key.
+--delimiter //
+create or replace function flip(itemno,itemno) returns bool language plpgsql immutable as $$
+begin return true; end
+$$//
+--delimiter ;
+with q as not materialized (
+  select k, 12/k as quotient, case 1::itemno when 2::itemno then true else false end v
+  from (values(0),(2),(3)) s(k))
+select a.quotient+b.quotient as total, a.v as first_value, b.v as second_value
+from q a,q b where a.k=2 and b.k=3;
 rollback;
