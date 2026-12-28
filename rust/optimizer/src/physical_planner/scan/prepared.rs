@@ -95,7 +95,13 @@ pub(crate) fn parameter_prefix<C: crate::physical_planner::PlanCatalog>(
         return Ok(None);
     }
     let rows = f64::from(catalog.estimated_rows(source)?.unwrap_or(1000.)).max(1.);
-    let distinct = f64::from(catalog.estimated_join_keys(source, column)?.unwrap_or(200.)).max(1.);
+    // With no table statistics a guessed fanout can make a bitmap look
+    // cheap even for a tiny heap. Retain the original path unless forced.
+    let groups = catalog.estimated_join_keys(source, column)?;
+    if groups.is_none() && catalog.seqscan_enabled() && catalog.analyzed_rows(source)?.is_none() {
+        return Ok(None);
+    }
+    let distinct = f64::from(groups.unwrap_or(200.)).max(1.);
     let nonnull = f64::from(catalog.nonnull_fraction(source, column)?.unwrap_or(1.));
     let hits = (rows * nonnull / distinct).max(1.);
     let pages = heap_pages(rows, catalog.estimated_payload(source)?);

@@ -367,17 +367,19 @@ impl<T, I> CompiledQuery<T, I> {
             .then_some(table)
     }
 
-    pub(crate) fn sequential_scan(&self) -> Option<&T> {
-        Self::plain_scan(&self.plan.root)
-    }
-
-    fn plain_scan(mut node: &Operator<T, I>) -> Option<&T> {
+    /// For a simple EXISTS the writer can avoid heap fetches entirely.
+    /// Keep the read plan intact if the first-hit path is ineligible.
+    pub(crate) fn existence_probe_table(&self) -> Option<&T> {
+        let mut node = &self.plan.root;
         while matches!(node, Operator::Projection { .. } | Operator::Filter { .. }) {
             node = node.unary_input()?;
         }
         match node {
             Operator::Scan { table, access: ScanAccess::Table(
                 PrimaryScan::Serial(PrimaryKeySelection::Full)) } => Some(table),
+            Operator::Scan { table, access: ScanAccess::Secondary {
+                key: physical_plan::IndexSearch::ParameterPrefix { .. }, ..
+            }} => Some(table),
             _ => None,
         }
     }

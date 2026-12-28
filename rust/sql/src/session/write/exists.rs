@@ -84,7 +84,7 @@ impl Exists {
             source.settings.explain_write.is_some(),
         )?;
         let table = plan
-            .sequential_scan()
+            .existence_probe_table()
             .copied()
             .filter(|id| !id.is_virtual());
         if let Some(id) = table.filter(|_| simple) {

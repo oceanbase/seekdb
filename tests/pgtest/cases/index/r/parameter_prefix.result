@@ -90,3 +90,8 @@ Index Only Scan using skew_a on skew_prefix
   Index Cond: (k = 9999)
 id
 9999
+QUERY PLAN
+Bitmap Heap Scan on prefix_stats
+  Recheck Cond: (k = $1)
+  ->  Bitmap Index Scan on prefix_s
+        Index Cond: (k = $1)
