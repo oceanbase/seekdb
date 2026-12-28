@@ -182,7 +182,7 @@ impl Access<'_> {
         })
     }
 
-    fn open_base(&self, version: &BindingId, slots: Option<&[usize]>) -> error::Result<BaseRead> {
+    fn open_base(&self, version: &BindingId, slots: Option<&[usize]>, bounds: ScanBounds) -> error::Result<BaseRead> {
         if let Some(slot) = version.common_slot() {
             let entry = self.common.iter().chain(self.transition_tables).nth(slot).ok_or_else(sql_error::invalid_row)?;
             return Ok(BaseRead::Transition {
@@ -216,8 +216,12 @@ impl Access<'_> {
         // Sorted system slots follow all stored columns. The physical key
         // travels separately even when no user values are selected.
         let slots = slots.filter(|_| !table.has_row_security()).map(|s| &s[..s.partition_point(|&i| i < layout.len())]);
+        let (start, count) = match bounds {
+            ScanBounds::Leaves { start, end } => (start, end - start),
+            _ => (0, usize::MAX),
+        };
         let reads = self.binding(version)?
-            .leaves()
+            .leaves().skip(start).take(count)
             .map(|(i, leaf)| {
                 let mut projection = match slots {
                     Some(slots) => leaf.codec().projection(&leaf.leaf_slots(slots)?)?,
@@ -644,7 +648,7 @@ impl executor::ResumableReader for Access<'_> {
         &self, memory: &executor::MemoryBudget, version: &BindingId,
         slots: Option<&[usize]>, bounds: ScanBounds<'_>, owner: Option<ScanOwner<'_>>,
     ) -> error::Result<executor::OwnedScan<error::Error>> {
-        let base = self.open_base(version, slots)?;
+        let base = self.open_base(version, slots, bounds)?;
         match base {
             BaseRead::Virtual { source, oid, .. } if matches!(bounds, ScanBounds::Full) =>
                 Ok(Box::new(self.virtual_rows(source, oid)?.into_iter().map(Ok))),
@@ -658,7 +662,7 @@ impl executor::ResumableReader for Access<'_> {
                     let leaf = &table.leaves()[index];
                     let read = Resumable::new(memory, self, &read, leaf.leaf()?.base.tablet);
                     let (first, last) = match bounds {
-                        ScanBounds::Full => (None, None),
+                        ScanBounds::Full | ScanBounds::Leaves { .. } => (None, None),
                         ScanBounds::PrimaryKey(key) => {
                             let key = row_store::key(key).to_vec();
                             (Some(key.clone()), Some(key))
@@ -678,6 +682,10 @@ impl executor::ResumableReader for Access<'_> {
                         limit: usize::MAX,
                     });
                     let Some(owner) = owner else { return open() };
+                    let ordinal = match bounds {
+                        ScanBounds::Leaves { start, .. } => start + ordinal,
+                        _ => ordinal,
+                    };
                     let mut cursor = CursorReads::new(owner, ordinal);
                     let mut before = thread_reads();
                     let rows = open()?;
@@ -697,7 +705,7 @@ pub(super) fn scan<'a>(
     selection: ScanBounds,
 ) -> error::Result<LeafCursor<'a>> {
     let (first, last) = match selection {
-        ScanBounds::Full => (None, None),
+        ScanBounds::Full | ScanBounds::Leaves { .. } => (None, None),
         ScanBounds::Point(values) => {
             let key = table.codec().encode_primary(values)?;
             return scan(parent, table, read, ScanBounds::Encoded(&key));
@@ -831,6 +839,7 @@ pub(crate) struct MeasuredCursor<'a> {
     cursor: StoredCursor<'a>,
     owner: ScanOwner<'a>,
     leaves: Vec<executor::ProbeStats>,
+    end: usize,
     reads: Option<Vec<CursorReads>>,
 }
 
@@ -850,14 +859,37 @@ pub(crate) enum QueryCursor<'a> {
 }
 
 impl<'a> QueryCursor<'a> {
-    fn stored(
-        inputs: impl ExactSizeIterator<Item = error::Result<LeafCursor<'a>>>,
+    fn base(
+        table: &'a Relation,
+        reads: &'a [(usize, TabletRead)],
+        selection: ScanBounds,
         extended: Option<&'a RowLayout>,
         owner: Option<ScanOwner<'a>>,
     ) -> error::Result<Self> {
-        let count = inputs.len();
+        // Slice before opening any cursor. Measurements retain the original
+        // ordinal of each leaf even when different probes skip a prefix.
+        let count = reads.len();
+        let (start, end) = match selection {
+            ScanBounds::Leaves { start, end } => (start, end),
+            _ => (0, count),
+        };
+        let inputs = reads.get(start..end).ok_or_else(sql_error::invalid_row)?;
+        Self::stored(
+            inputs.iter().map(|(i, read)| scan(table, &table.leaves()[*i], read, selection)),
+            start, count, extended, owner,
+        )
+    }
+
+    fn stored(
+        inputs: impl ExactSizeIterator<Item = error::Result<LeafCursor<'a>>>,
+        start: usize,
+        count: usize,
+        extended: Option<&'a RowLayout>,
+        owner: Option<ScanOwner<'a>>,
+    ) -> error::Result<Self> {
+        let end = start + inputs.len();
         let mut reads = owner.filter(|owner| owner.tracks_io()).map(|owner| {
-            (0..count).map(|ordinal| CursorReads::new(owner, ordinal)).collect::<Vec<_>>()
+            (start..end).map(|ordinal| CursorReads::new(owner, ordinal)).collect::<Vec<_>>()
         });
         let cursors = if let Some(samples) = &mut reads {
             let mut before = thread_reads();
@@ -871,7 +903,7 @@ impl<'a> QueryCursor<'a> {
         let cursor = StoredCursor { cursors: cursors.into_iter(), extended };
         if let Some(owner) = owner.filter(|_| count > 1 || reads.is_some()) {
             let leaves = vec![executor::ProbeStats::default(); count];
-            Ok(Self::Measured(Box::new(MeasuredCursor { cursor, owner, leaves, reads })))
+            Ok(Self::Measured(Box::new(MeasuredCursor { cursor, owner, leaves, end, reads })))
         } else {
             Ok(Self::Stored(cursor))
         }
@@ -959,11 +991,12 @@ impl Cursor for QueryCursor<'_> {
             Self::Measured(scan) => {
                 let mut before = scan.reads.as_ref().map(|_| thread_reads());
                 return scan.cursor.advance(|remaining, returned| {
-                    let i = scan.leaves.len() - remaining;
+                    let i = scan.end - remaining;
                     scan.leaves[i].loops = 1;
                     scan.leaves[i].rows += u64::from(returned);
                     if let (Some(reads), Some(before)) = (&mut scan.reads, &mut before) {
-                        reads[i].sample.advanced(before, returned);
+                        let index = reads.len() - remaining;
+                        reads[index].sample.advanced(before, returned);
                     }
                 });
             }
@@ -1039,7 +1072,7 @@ impl ScanReader for Access<'_> {
     }
 
     fn prepare(&self, table: &BindingId) -> error::Result<BaseRead> {
-        self.open_base(table, None)
+        self.open_base(table, None, ScanBounds::Full)
     }
 
     fn validate(&self, table: &BindingId) -> error::Result<()> {
@@ -1064,7 +1097,7 @@ impl ScanReader for Access<'_> {
         table: &BindingId,
         slots: &[usize],
     ) -> error::Result<BaseRead> {
-        self.open_base(table, Some(slots))
+        self.open_base(table, Some(slots), ScanBounds::Full)
     }
 
     fn scan<'a>(
@@ -1073,9 +1106,8 @@ impl ScanReader for Access<'_> {
         selection: ScanBounds,
     ) -> error::Result<QueryCursor<'a>> {
         match table {
-            BaseRead::Stored { table, reads, extended } => QueryCursor::stored(
-                reads.iter().map(|(i, read)| scan(table, &table.leaves()[*i], read, selection)),
-                extended.as_ref(), None,
+            BaseRead::Stored { table, reads, extended } => QueryCursor::base(
+                table, reads, selection, extended.as_ref(), None,
             ),
             BaseRead::Virtual { layout, source, oid, replay } if matches!(selection, ScanBounds::Full) =>
                 replay.open(layout, *source, || self.virtual_rows(*source, *oid)),
@@ -1089,9 +1121,8 @@ impl ScanReader for Access<'_> {
         &'a self, table: &'a BaseRead, selection: ScanBounds, owner: executor::ScanOwner<'a>,
     ) -> error::Result<QueryCursor<'a>> {
         match table {
-            BaseRead::Stored { table, reads, extended } => QueryCursor::stored(
-                reads.iter().map(|(i, read)| scan(table, &table.leaves()[*i], read, selection)),
-                extended.as_ref(), Some(owner),
+            BaseRead::Stored { table, reads, extended } => QueryCursor::base(
+                table, reads, selection, extended.as_ref(), Some(owner),
             ),
             _ => self.scan(table, selection),
         }
@@ -1626,14 +1657,14 @@ impl PartitionReader for WorkerRead<'_> {
         // is stale. Reserve MAX for the final range if a split saturates.
         let first = if first == i64::MIN { first } else { first.saturating_add(self.locator_offset) };
         let last = if last == i64::MAX { last } else { last.saturating_add(self.locator_offset).min(i64::MAX - 1) };
-        if first > last { return QueryCursor::stored(std::iter::empty(), self.extended, owner); }
+        if first > last { return QueryCursor::stored(std::iter::empty(), 0, 0, self.extended, owner); }
         let cursors = self.reads.iter()
             .map(|(i, read, columns)| {
                 let table = &self.table.leaves()[*i];
                 let rows = row_store::scan_projected(table.codec(), &read()?, *columns, Some(first), Some(last))?;
                 Ok(LeafCursor { parent: self.table, table, rows })
             });
-        QueryCursor::stored(cursors, self.extended, owner)
+        QueryCursor::stored(cursors, 0, self.reads.len(), self.extended, owner)
     }
 
     fn ordered(&self, range: RangeInclusive<i64>) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + '_>> {

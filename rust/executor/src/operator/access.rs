@@ -22,6 +22,8 @@ pub enum ScanBounds<'key> {
     Encoded(&'key [u8]),
     /// Complete primary key, in declaration order, before storage encoding.
     Point(&'key [values::ScalarValue]),
+    /// Half-open range in the original partition scan order.
+    Leaves { start: usize, end: usize },
     Full,
     PrimaryKey(i64),
     PrimaryRange { first: i64, last: i64 },

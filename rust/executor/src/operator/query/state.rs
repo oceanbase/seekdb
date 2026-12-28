@@ -386,6 +386,7 @@ impl<
                 outer,
                 method:
                     physical_plan::JoinMethod::NestedLoop { .. }
+                    | physical_plan::JoinMethod::PartitionLoop { .. }
                     | physical_plan::JoinMethod::Hash { .. }
                     | physical_plan::JoinMethod::ParameterizedHash { .. },
                 inner: physical_plan::Inner::Table(_),
@@ -740,6 +741,7 @@ impl<
                 use physical_plan::JoinMethod;
                 let (probe, slots) = match method {
                     JoinMethod::NestedLoop { probe } => (*probe, &[][..]),
+                    JoinMethod::PartitionLoop { .. } => (None, &[][..]),
                     JoinMethod::Hash { outer, .. } => (None, outer.as_slice()),
                     JoinMethod::ParameterizedHash { outer, .. } => (None, std::slice::from_ref(outer)),
                     _ => return Err(R::invalid_row()),
@@ -753,7 +755,7 @@ impl<
                             // An empty outer input never opens the first live probe.
                             reader.validate(table)?;
                             Suspended::Rescan
-                        } else if matches!(method, JoinMethod::NestedLoop { .. })
+                        } else if matches!(method, JoinMethod::NestedLoop { .. } | JoinMethod::PartitionLoop { .. })
                             && condition.reuse == physical_plan::InnerReuse::Scan
                         {
                             Suspended::Rescan
@@ -817,7 +819,7 @@ impl<
                     .get_or_insert_with(|| JoinState::new(condition, control));
                 let mut probes = control
                     .metrics
-                    .filter(|_| matches!(method, JoinMethod::NestedLoop { .. }))
+                    .filter(|_| matches!(method, JoinMethod::NestedLoop { .. } | JoinMethod::PartitionLoop { .. }))
                     .map(|_| crate::operator::ProbeStats::default());
                 let result = state.active.pull_with(
                     &mut |limit| match first.take() {
@@ -829,7 +831,7 @@ impl<
                     |left, key| {
                         check()?;
                         let bounds = match key {
-                            None => ScanBounds::Full,
+                            None => inner::partition_bounds(method, left)?,
                             Some(value) => ScanBounds::PrimaryKey(
                                 value.as_i64().ok().flatten().ok_or_else(R::invalid_row)?,
                             ),

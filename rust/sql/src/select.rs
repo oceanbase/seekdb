@@ -169,6 +169,9 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Vec<(i64, f32)>> { Ok(vec![]) }
     fn leaf_fraction(&self, _: &Self::Table, _: u64, _: &[(i64,i64)])
         -> error::Result<Option<f32>> { Ok(None) }
+    fn integer_leaf_ranges(&self, _: &Self::Table, _: u64) -> error::Result<Vec<(i64, i64)>> {
+        Ok(Vec::new())
+    }
     fn partition_slot(&self, _: &Self::Table) -> error::Result<Option<usize>> { Ok(None) }
     fn join_subtrees(&self, _tables: [&Self::Table; 2], _keys: &[[u64; 2]],
         _filters: [&[query::Predicate]; 2], _bounds: Option<query::PartitionJoinBounds>) -> error::Result<Vec<[Vec<(Self::Table, f32)>; 2]>> { Ok(Vec::new()) }
@@ -1351,6 +1354,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     fn leaf_fraction(&self, table: &Self::Table, key: u64, ranges: &[(i64,i64)])
         -> error::Result<Option<f32>> {
         self.catalog.leaf_fraction(table, key, ranges)
+    }
+    fn integer_leaf_ranges(&self, table: &Self::Table, column: u64) -> error::Result<Vec<(i64, i64)>> {
+        self.catalog.integer_leaf_ranges(table, column)
     }
     fn partition_slot(&self, table: &Self::Table) -> error::Result<Option<usize>> {
         self.catalog.partition_slot(table)

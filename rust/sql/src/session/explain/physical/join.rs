@@ -113,6 +113,7 @@ pub(super) fn is_merge(method: &JoinMethod) -> bool {
         | MergeRightAnti { .. }
         | ConstantFull { .. } => true,
         NestedLoop { .. }
+        | PartitionLoop { .. }
         | Hash { .. }
         | ParameterizedHash { .. }
         | RecordHash { .. }
@@ -371,7 +372,8 @@ impl<'a> Description<'a> {
                     }
                 }
                 let (pairs, build_left) = match method {
-                    JoinMethod::NestedLoop { probe: None } | JoinMethod::ParameterizedHash { .. } | JoinMethod::RecordHash { .. } => (Vec::new(), false),
+                    JoinMethod::NestedLoop { probe: None } | JoinMethod::PartitionLoop { .. }
+                    | JoinMethod::ParameterizedHash { .. } | JoinMethod::RecordHash { .. } => (Vec::new(), false),
                     JoinMethod::Merge { keys } | JoinMethod::MergeDescending { keys } => {
                         (keys.clone(), false)
                     }
@@ -576,7 +578,7 @@ impl<'a> Description<'a> {
         let mut algorithm = match node {
             PhysicalOperator::IndexNestedLoopJoin(_)
             | PhysicalOperator::Join {
-                method: JoinMethod::NestedLoop { .. },
+                method: JoinMethod::NestedLoop { .. } | JoinMethod::PartitionLoop { .. },
                 ..
             } => Algorithm::NestedLoop {
                 ordered_lookup: None,

@@ -1107,6 +1107,21 @@ impl ReadCatalog for &Access<'_> {
         }
         Ok(Some(fraction.min(1.) as f32))
     }
+    fn integer_leaf_ranges(&self, table: &BindingId, column: u64) -> error::Result<Vec<(i64, i64)>> {
+        if !self.partition_pruning_enabled() || table.is_virtual() {
+            return Ok(Vec::new());
+        }
+        let binding = self.binding(table)?;
+        let relation = &binding.table;
+        if binding.selected.is_some() || !relation.is_partitioned() || relation.leaves().len() < 2
+            || relation.has_row_security() || relation.codec().has_virtual_columns() {
+            return Ok(Vec::new());
+        }
+        let Some(slot) = relation.codec().columns().iter().position(|c| c.id == column)
+            else { return Ok(Vec::new()) };
+        Ok(self.resolver()?.integer_leaf_ranges(relation, slot)?)
+    }
+
     fn partition_slot(&self, table: &BindingId) -> error::Result<Option<usize>> {
         Ok(match self.binding(table)?.selected.as_deref() {
             Some([slot]) => Some(*slot),

@@ -433,6 +433,10 @@ pub trait PlanCatalog {
     ) -> Result<Option<f32>, Self::Error> {
         Ok(None)
     }
+    /// Ordered, inclusive intervals for a native integer partition key.
+    fn integer_leaf_ranges(&self, _: &Self::Table, _: u64) -> Result<Vec<(i64, i64)>, Self::Error> {
+        Ok(Vec::new())
+    }
     /// Position of a single selected leaf in its parent's partition map.
     fn partition_slot(&self, _: &Self::Table) -> Result<Option<usize>, Self::Error> {
         Ok(None)

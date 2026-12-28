@@ -392,6 +392,13 @@ pub struct RecordKey {
 }
 
 pub enum JoinMethod {
+    /// Recompute the inner leaf interval for each outer row. The join
+    /// predicate still checks every candidate, including boundary leaves.
+    PartitionLoop {
+        outer: InputSlot,
+        comparison: sql_types::postgres::Comparison,
+        ranges: Vec<(i64, i64)>,
+    },
     NestedLoop { probe: Option<InputSlot> },
     Hash { outer: Vec<InputSlot>, inner: InputSlot },
     /// Evaluate the build expression against the inner row and the current

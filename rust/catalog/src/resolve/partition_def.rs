@@ -158,6 +158,41 @@ impl Resolver<'_, '_> {
         Ok(map.ordered_slot() == Some(slot) && map.items.iter().map(|(id, _)| id).eq(leaves))
     }
 
+    /// Inclusive integer intervals in the order used by this scan. An
+    /// unbounded endpoint stops at the domain limit of the partition key.
+    pub fn integer_leaf_ranges(self, table: &Relation, slot: usize) -> Result<Vec<(i64, i64)>> {
+        let class = self.reader.require::<Class>(table.oid())?;
+        let schema = self.reader.column_schema(&class)?;
+        let map = self.reader.partition_map(&class, &schema)?;
+        if map.ordered_slot() != Some(slot)
+            || !map.items.iter().map(|(id, _)| *id).eq(table.leaves().iter().map(|leaf| leaf.oid()))
+        {
+            return Ok(Vec::new());
+        }
+        let (min, max) = match map.types[0] {
+            Oid::INT2 => (i64::from(i16::MIN), i64::from(i16::MAX)),
+            Oid::INT4 => (i64::from(i32::MIN), i64::from(i32::MAX)),
+            Oid::INT8 => (i64::MIN, i64::MAX),
+            _ => return Ok(Vec::new()),
+        };
+        let mut ranges = Vec::with_capacity(map.items.len());
+        for (_, bound) in &map.items {
+            let Bound::Range(lower, upper) = bound else { return Ok(Vec::new()) };
+            let first = match lower.as_slice() {
+                [Datum::Min] => min,
+                [Datum::Number(n)] => *n,
+                _ => return Ok(Vec::new()),
+            };
+            let last = match upper.as_slice() {
+                [Datum::Max] => max,
+                [Datum::Number(n)] if *n > first => *n - 1,
+                _ => return Ok(Vec::new()),
+            };
+            ranges.push((first, last));
+        }
+        Ok(ranges)
+    }
+
     /// Pair scans only if every key is routed to the same position on
     /// both sides. Matching leaf counts or creation order is insufficient.
     pub fn aligned_leaf_slots(

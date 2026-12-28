@@ -789,6 +789,7 @@ fn instantiate_node<R: StatementReader>(
                     && matches!(storage, inner::Prepared::Buffered { .. });
                 let (storage, probe) = match method {
                     JoinMethod::NestedLoop { probe } => (storage, *probe),
+                    JoinMethod::PartitionLoop { .. } => (storage, None),
                     JoinMethod::Hash { .. } | JoinMethod::ParameterizedHash { .. } if !reusable => (storage, None),
                     JoinMethod::Hash { outer, inner } =>
                         (storage.with_lookup(reader, outer, inner::LookupKey::Column(*inner), control, memory, node)?, None),
@@ -885,7 +886,8 @@ fn instantiate_node<R: StatementReader>(
                     }
                     return Ok(());
                 }
-                let measure = control.metrics.filter(|_| matches!(method, JoinMethod::NestedLoop { .. }));
+                let measure = control.metrics.filter(|_| matches!(method,
+                    JoinMethod::NestedLoop { .. } | JoinMethod::PartitionLoop { .. }));
                 let mut probes = measure.map(|_| crate::operator::ProbeStats::default());
                 if condition.reuse == InnerReuse::Materialize && !condition.lateral
                     && condition.output == JoinOutput::Matches && condition.parent_width == 0
@@ -914,7 +916,7 @@ fn instantiate_node<R: StatementReader>(
                     probes.as_mut(),
                     |left, key| {
                         let bounds = match key {
-                            None => ScanBounds::Full,
+                            None => inner::partition_bounds(method, left)?,
                             Some(key) => ScanBounds::PrimaryKey(
                                 key.as_i64().ok().flatten().ok_or_else(R::invalid_row)?,
                             ),

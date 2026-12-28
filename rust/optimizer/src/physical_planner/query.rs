@@ -1785,6 +1785,14 @@ fn join_tree<C: PlanCatalog>(
                 };
             }
         }
+        if binary && parents.is_empty() && !lateral && left_nulls.is_none() && on_probes.is_empty()
+            && reuse == physical_plan::InnerReuse::Scan && index_probe.is_none() && probe.is_none()
+            && matches!(method, None | Some(JoinMethod::NestedLoop { probe: None }))
+        {
+            if let Inner::Table(table) = &inner.source {
+                method = reduce::partition_loop(catalog, table, &conditions, &slots[0])?;
+            }
+        }
         let condition = physical_plan::JoinCondition {
             reuse,
             on_probes, predicates: physical_expr::ExpressionGroup::predicates(predicates), output, left_nulls, lateral,

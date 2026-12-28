@@ -21,6 +21,31 @@ use crate::operator::memory::Reservation;
 use std::collections::HashSet;
 use physical_plan::{Inner, RecordKey};
 
+/// Locate the disjoint inner ranges that can contain a match. A NULL
+/// outer value cannot satisfy these strict comparisons, even in a left join.
+pub(super) fn partition_bounds(
+    method: &physical_plan::JoinMethod, row: &[ScalarValue],
+) -> Result<ScanBounds<'static>, Error> {
+    use sql_types::postgres::Comparison::*;
+    let physical_plan::JoinMethod::PartitionLoop { outer, comparison, ranges } = method
+        else { return Ok(ScanBounds::Full) };
+    let Some(value) = row.get(outer.0).ok_or(Error::MissingInput)?.as_i64()? else {
+        return Ok(ScanBounds::Leaves { start: 0, end: 0 });
+    };
+    let start = match comparison {
+        Eq | Ge => ranges.partition_point(|&(_, last)| last < value),
+        Gt => ranges.partition_point(|&(_, last)| last <= value),
+        Lt | Le => 0,
+        _ => return Err(Error::InvalidProgram),
+    };
+    let end = match comparison {
+        Eq | Le => ranges.partition_point(|&(first, _)| first <= value),
+        Lt => ranges.partition_point(|&(first, _)| first < value),
+        _ => ranges.len(),
+    };
+    Ok(ScanBounds::Leaves { start, end })
+}
+
 fn record_key(value: &ScalarValue, key: RecordKey) -> Result<Option<i64>, physical_expr::Error> {
     physical_expr::record::field(value.clone(), key.field, key.ty.sql_type())?.as_i64().map_err(Into::into)
 }

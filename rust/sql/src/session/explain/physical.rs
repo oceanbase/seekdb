@@ -2305,7 +2305,7 @@ impl<'a> Description<'a> {
                             {
                                 Source::InnerBuild(node)
                             }
-                            (JoinMethod::NestedLoop { probe: None }, reuse)
+                            (JoinMethod::NestedLoop { probe: None } | JoinMethod::PartitionLoop { .. }, reuse)
                                 if condition.left_nulls.is_none() =>
                             {
                                 match reuse {
