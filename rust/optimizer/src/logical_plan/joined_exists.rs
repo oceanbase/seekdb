@@ -20,11 +20,10 @@ use query::{
     RelationIndex, Source, SourceId, Var,
 };
 
-pub struct Path {
-    pub anchor: Predicate,
-    pub restriction: Predicate,
-    pub key: Var,
-    pub probe: Var,
+struct Proof {
+    anchor: Predicate,
+    restriction: Predicate,
+    key: Var,
     test: Predicate,
 }
 
@@ -46,7 +45,7 @@ fn equality(p: &Predicate) -> Option<(&Expr, &Expr)> {
     .then_some((left, right))
 }
 
-pub fn prove(q: &Query<'_>) -> Option<Path> {
+fn prove(q: &Query<'_>) -> Option<Proof> {
     let [child] = q.subqueries.as_slice() else {
         return None;
     };
@@ -149,11 +148,10 @@ pub fn prove(q: &Query<'_>) -> Option<Path> {
     tail.relation = RelationIndex(2);
     *left = Expr::Column(ColumnRef::Column(projected));
     *right = Expr::Column(ColumnRef::Column(tail));
-    Some(Path {
+    Some(Proof {
         anchor: anchor.clone(),
         restriction,
         key: variable.clone(),
-        probe: probe.clone(),
         test,
     })
 }

@@ -15,6 +15,7 @@
 //! Estimate a parameterized equality scan on the authorized statement
 //! snapshot. Compare the bounded probe with a full scan before binding.
 use super::ScanStrategy;
+use crate::path::{self, Path};
 use crate::{LogicalOperator, Statistics};
 use query::{BoundParameter, ColumnRef, Comparison, Expr, Predicate};
 use std::collections::BTreeSet;
@@ -72,18 +73,34 @@ pub struct Estimate {
 }
 
 impl Estimate {
-    fn choose(self) -> (ScanStrategy, f64) {
-        let sequential = sequential_cost(self.rows);
-        if let Some((index, hits, value)) = self.probe {
-            let cost = 4.0 + hits as f64 * 0.025;
-            if hits < PROBE_LIMIT && cost < sequential {
-                return (ScanStrategy::Index { index, value }, cost);
-            }
+    fn choose(self) -> Path<ScanStrategy> {
+        // Once the bounded sample stops early, the true selectivity is
+        // unknown. In that case we keep the full scan as the only path.
+        let rows = self
+            .probe
+            .as_ref()
+            .filter(|(_, hits, _)| *hits < PROBE_LIMIT)
+            .map_or(self.rows, |(_, hits, _)| *hits as f64);
+        let sequential = Path {
+            strategy: ScanStrategy::Primary(values::PrimaryKeySelection::Full),
+            estimate: path::Estimate {
+                rows,
+                cost: sequential_cost(self.rows),
+            },
+        };
+        let Some((index, hits, value)) = self.probe else {
+            return sequential;
+        };
+        if hits >= PROBE_LIMIT {
+            return sequential;
         }
-        (
-            ScanStrategy::Primary(values::PrimaryKeySelection::Full),
-            sequential,
-        )
+        sequential.cheaper(Path {
+            strategy: ScanStrategy::IndexOnly { index, value },
+            estimate: path::Estimate {
+                rows,
+                cost: 4.0 + rows * 0.025,
+            },
+        })
     }
 }
 
@@ -136,7 +153,7 @@ pub(super) fn select<C: Statistics>(
     let Some(estimate) = catalog.equality_sample(table, &key, &columns_read)? else {
         return Ok(None);
     };
-    let (path, cost) = estimate.choose();
-    *strategy = Some(path);
-    Ok(Some(cost))
+    let best = estimate.choose();
+    *strategy = Some(best.strategy);
+    Ok(Some(best.estimate.cost))
 }

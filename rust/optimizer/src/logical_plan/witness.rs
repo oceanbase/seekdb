@@ -21,10 +21,10 @@ use query::{
     RangeTableEntry as Entry, RelationIndex, Source, SourceId, Var,
 };
 
-pub struct Path {
-    pub seed: usize,
-    pub edges: Vec<Predicate>,
-    pub gates: Vec<Var>,
+struct Proof {
+    seed: usize,
+    edges: Vec<Predicate>,
+    gates: Vec<Var>,
 }
 
 fn var(e: &Expr) -> Option<&Var> {
@@ -117,7 +117,7 @@ fn equality(q: &Query<'_>, child: &Query<'_>, i: usize) -> Option<(Predicate, Va
     Some((
         Predicate::Compare {
             operator: *operator,
-            comparison_type: comparison_type.clone(),
+            comparison_type: *comparison_type,
             left: Expr::Column(ColumnRef::Column(from)),
             right: Expr::Column(ColumnRef::Column(key.clone())),
         },
@@ -125,7 +125,7 @@ fn equality(q: &Query<'_>, child: &Query<'_>, i: usize) -> Option<(Predicate, Va
     ))
 }
 
-pub fn prove(mut q: &Query<'_>) -> Option<Path> {
+fn prove(mut q: &Query<'_>) -> Option<Proof> {
     if q.filter.len() != 2
         || !plain(q)
         || !q
@@ -140,7 +140,7 @@ pub fn prove(mut q: &Query<'_>) -> Option<Path> {
         return None;
     };
     let mut flag = projected(var(test)?)?;
-    let mut path = Path {
+    let mut path = Proof {
         seed,
         edges: vec![],
         gates: vec![],

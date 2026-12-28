@@ -81,7 +81,7 @@ pub fn prepare_scopes<'sql, C: Catalog>(
     set_inputs::plan(catalog, query)?;
     let mut discarded = Vec::new();
     let retained = crate::prune_scalar_outputs(query, &mut discarded);
-    crate::collapse_from(query, from_limit);
+    crate::logical_plan::collapse_from(query, from_limit);
     prune::suffix(catalog, query, &mut discarded, write_target, true)?;
     if query.relations.len() <= join_limit {
         associate::left_inputs(query);

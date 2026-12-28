@@ -25,7 +25,7 @@ use values::PrimaryKeySelection;
 /// Store only a catalog identity and typed key, never an open index handle.
 pub enum ScanStrategy {
     Primary(PrimaryKeySelection),
-    Index {
+    IndexOnly {
         index: sql_types::Oid,
         value: values::ScalarValue,
     },

@@ -27,13 +27,12 @@ mod grouping;
 pub(crate) use grouping::needs_row;
 mod existence;
 pub mod fixed_exists;
-pub mod joined_exists;
-pub mod witness;
-pub mod constant_join;
+mod joined_exists;
+mod witness;
+mod constant_join;
 mod collapse;
-pub use collapse::collapse_from;
+pub(crate) use collapse::collapse_from;
 mod singleton;
-pub use singleton::grouped_scan;
 
 mod builder;
 pub use builder::{build, key_output, single_scope};

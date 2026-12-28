@@ -21,8 +21,8 @@ pub mod physical_planner;
 
 pub use logical_optimizer::Optimizer;
 pub use logical_plan::{
-    collapse_from, constant_join, fixed_exists, grouped_scan, joined_exists, key_output,
-    LogicalPlan, prune_scalar_outputs, witness, JoinScope, LogicalOperator, RecursiveAnchor, RowLimit,
+    fixed_exists, key_output,
+    LogicalPlan, prune_scalar_outputs, JoinScope, LogicalOperator, RecursiveAnchor, RowLimit,
     RowProbe, ScalarProbe, SubqueryTest, Unsupported, WorkTable,
 };
 pub use physical_planner::{scan::access, Statistics};

@@ -2438,7 +2438,7 @@ fn build_source<'sql, C: PlanCatalog>(
                 if parallel || !input.ordinary { return Err(Unsupported.into()); }
                 spec.lock = Some(scan_lock(policy, &input.origin, &input.slots, 0)?);
             }
-            if !parallel && table.index_hints.is_none() && table.sampling.is_none()
+            if strategy.is_none() && !parallel && table.index_hints.is_none() && table.sampling.is_none()
                 && table.snapshot.is_none() && limit.count.is_none() && limit.offset == 0 {
                 if input.ordinary {
                     if let Some(value) = extrema::constant(&spec) {
@@ -2460,7 +2460,7 @@ fn build_source<'sql, C: PlanCatalog>(
                     catalog.require_base(&input.handle)?;
                     AccessStrategy::Base(primary)
                 }
-                Some(ScanStrategy::Index { index, value }) => AccessStrategy::Index {
+                Some(ScanStrategy::IndexOnly { index, value }) => AccessStrategy::Index {
                     storage: catalog.bind_index(&input.handle, index)?,
                     value: physical_plan::IndexSearch::Tuple(physical_plan::TupleSearch {
                         heap: None, comparison: query::Comparison::Eq, bound: vec![value], bitmap: false,

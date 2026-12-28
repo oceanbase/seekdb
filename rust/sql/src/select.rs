@@ -827,6 +827,7 @@ pub(crate) fn plan_with_origins<'sql, C: ReadCatalog>(
         .map(|(plan, _)| plan)
 }
 
+type SampledQuery<T, I> = (CompiledQuery<T, I>, Option<f64>);
 type ScanSampler<'a, M> = dyn Fn(
     &M, &prepared::Equality, &std::collections::BTreeSet<u64>,
 ) -> error::Result<Option<prepared::Estimate>> + 'a;
@@ -838,7 +839,7 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     mut origins_observer: Option<&mut dyn PlanOrigins<C::Table, C::Index>>,
     observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
     sampler: Option<&ScanSampler<'_, C::Metadata>>,
-) -> error::Result<(CompiledQuery<C::Table, C::Index>, Option<f64>)> {
+) -> error::Result<SampledQuery<C::Table, C::Index>> {
     let AnalyzedSelect {
         query: mut bound,
         write_input,

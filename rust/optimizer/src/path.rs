@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Alternatives for the left-deep join search. Paths are local to one
-//! search. Extraction consumes the arena and returns only relation identities.
+//! Candidates are local to one search. A leaf or a pair with fixed inputs
+//! compares paths directly. Left-deep join search also stores the exact
+//! prefix of each candidate in an arena until extraction.
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Estimate {
@@ -24,14 +25,35 @@ pub(crate) struct Estimate {
 #[derive(Clone, Copy)]
 struct PathId(usize);
 
-struct Path {
+pub(crate) struct Path<S> {
+    pub strategy: S,
+    pub estimate: Estimate,
+}
+
+impl<S> Path<S> {
+    /// A tie retains the existing alternative and hence the written order.
+    pub fn cheaper(self, candidate: Self) -> Self {
+        if candidate.estimate.improves(self.estimate.cost) {
+            candidate
+        } else {
+            self
+        }
+    }
+}
+
+impl Estimate {
+    fn improves(&self, cost: f64) -> bool {
+        self.cost.is_finite() && self.cost < cost
+    }
+}
+
+struct JoinStep {
     prefix: Option<PathId>,
     relation: usize,
-    estimate: Estimate,
 }
 
 pub(crate) struct Paths {
-    entries: Vec<Path>,
+    entries: Vec<Path<JoinStep>>,
     best: Vec<Option<PathId>>,
 }
 
@@ -55,25 +77,27 @@ impl Paths {
     /// later acquires a cheaper alternative.
     pub fn consider(&mut self, subset: usize, relation: usize, estimate: Estimate) {
         let next = subset | (1 << relation);
-        if !estimate.cost.is_finite()
-            || self.best(next).is_some_and(|old| old.cost <= estimate.cost)
-        {
+        let current = self.best(next).map_or(f64::INFINITY, |old| old.cost);
+        if !estimate.improves(current) {
             return;
         }
         let prefix = self.best[subset];
         debug_assert!(subset == 0 || prefix.is_some());
         self.best[next] = Some(PathId(self.entries.len()));
-        self.entries.push(Path { prefix, relation, estimate });
+        self.entries.push(Path {
+            strategy: JoinStep { prefix, relation },
+            estimate,
+        });
     }
 
     pub fn extract_if_cheaper(self, full: usize, original: f64) -> Option<Vec<usize>> {
         let mut current = self.best[full]?;
-        if self.entries[current.0].estimate.cost >= original {
+        if !self.entries[current.0].estimate.improves(original) {
             return None;
         }
         let mut order = Vec::with_capacity(full.count_ones() as usize);
         loop {
-            let path = &self.entries[current.0];
+            let path = &self.entries[current.0].strategy;
             order.push(path.relation);
             let Some(prefix) = path.prefix else { break };
             current = prefix;

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Choose a hash build or a single-pass or buffered loop on a small pair.
+use crate::path::{Estimate, Path};
 use crate::physical_planner::cost;
 use crate::{access, LogicalOperator, Statistics};
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
@@ -212,13 +213,42 @@ fn choose<C: Statistics>(
     {
         if let (Some(slots), Some(limit)) = (catalog.scan_width(b), catalog.work_mem_bytes()) {
             let payload = catalog.estimated_payload(b)?;
-            if cost::fits_buffer(r, payload, slots, limit, catalog.join_buffer_bytes())
-                && cost::prefer_unique_loop(l, r, catalog.estimated_payload(a)?, payload, rhs.len())
-            {
-                return Ok(Some(JoinStrategy::Loop {
-                    reverse: false,
-                    buffer: true,
-                }));
+            if cost::fits_buffer(r, payload, slots, limit, catalog.join_buffer_bytes()) {
+                let (nested_cost, hash_cost) = cost::unique_join_costs(
+                    l,
+                    r,
+                    catalog.estimated_payload(a)?,
+                    payload,
+                    rhs.len(),
+                );
+                let rows = f64::from(l);
+                let nested = Path {
+                    strategy: JoinStrategy::Loop {
+                        reverse: false,
+                        buffer: true,
+                    },
+                    estimate: Estimate {
+                        rows,
+                        cost: nested_cost,
+                    },
+                };
+                let hash = Path {
+                    strategy: JoinStrategy::Hash { build_left },
+                    estimate: Estimate {
+                        rows,
+                        cost: hash_cost,
+                    },
+                };
+                // Within the standard 1% cost tolerance, prefer the lower
+                // startup cost of a loop without a hash build.
+                const STD_FUZZ_FACTOR: f64 = 1.01;
+                return Ok(Some(
+                    if nested.estimate.cost <= hash.estimate.cost * STD_FUZZ_FACTOR {
+                        nested.strategy
+                    } else {
+                        hash.strategy
+                    },
+                ));
             }
         }
     }

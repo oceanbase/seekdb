@@ -120,14 +120,14 @@ fn terms(q: &Query<'_>) -> Option<Vec<Predicate>> {
 }
 
 #[derive(Clone, Copy)]
-pub enum Input {
+enum Input {
     Table(usize),
     Driver(usize),
 }
-pub struct Path {
-    pub hub: usize,
-    pub order: Vec<Input>,
-    pub tests: Vec<Predicate>,
+struct Proof {
+    hub: usize,
+    order: Vec<Input>,
+    tests: Vec<Predicate>,
 }
 
 fn literal(e: &Expr) -> Option<i64> {
@@ -148,7 +148,7 @@ fn constant<'a>(pair: &'a Query<'_>, e: &'a Expr) -> Option<&'a Expr> {
     Some(value)
 }
 
-pub fn prove(q: &Query<'_>) -> Option<Path> {
+fn prove(q: &Query<'_>) -> Option<Proof> {
     if !plain(q) || q.relations.len() < 3 {
         return None;
     }
@@ -288,7 +288,7 @@ pub fn prove(q: &Query<'_>) -> Option<Path> {
         order.extend(linked.into_iter().map(Input::Table));
         order.extend(others);
     }
-    Some(Path { hub, order, tests })
+    Some(Proof { hub, order, tests })
 }
 
 pub(super) fn pull_up(q: &mut Query<'_>) {

@@ -51,13 +51,13 @@ pub fn cheap_rescan(rows: f32) -> bool {
 // estimates. Both plans read both inputs once. A buffered loop visits all
 // pairs. Hashing checks at most one matching unique entry per probe, with
 // the standard half-bucket allowance for equality comparisons.
-pub fn prefer_unique_loop(
+pub(super) fn unique_join_costs(
     outer: f32,
     inner: f32,
     outer_width: i64,
     inner_width: i64,
     keys: usize,
-) -> bool {
+) -> (f64, f64) {
     let (outer, inner) = (f64::from(outer), f64::from(inner));
     let comparisons = keys as f64 * CPU_OPERATOR_COST;
     let scans = heap_pages(outer, outer_width)
@@ -69,10 +69,7 @@ pub fn prefer_unique_loop(
         + inner * (CPU_TUPLE_COST + comparisons)
         + outer * comparisons
         + outer * (CPU_TUPLE_COST + 0.5 * comparisons);
-    // pathnode.c compares the full costs within STD_FUZZ_FACTOR before
-    // preferring the lower startup cost of a loop without a hash build.
-    const STD_FUZZ_FACTOR: f64 = 1.01;
-    nested <= hash * STD_FUZZ_FACTOR
+    (nested, hash)
 }
 
 // Keep the planner's work_mem estimate in tuple bytes, as for
