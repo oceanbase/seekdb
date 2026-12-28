@@ -901,12 +901,20 @@ impl<'sql> OperandInput<'sql> {
                         return crate::subscript::read(catalog, base, axes, values).map(Some);
                     }
                     Self::Array(function, _, _) => {
-                        if let Some(element) = values[0].sql_type().and_then(|ty| ty.enum_element().cloned()) {
+                        if let Some(array) = values[0].sql_type() {
                             if matches!(function, query::Function::ArrayMember) {
-                                values.swap(0, 1);
-                                return crate::overload::array_comparison(catalog, "=", false, values).map(Some);
+                                // Mixed calendar types need the scalar operator to compare days
+                                // with timestamps and apply the session time zone at execution.
+                                let mixed_calendar = array.oid().is_calendar_array()
+                                    && crate::operand::input(&values[1]).is_some_and(|member|
+                                        Some(member) != array.oid().array_element());
+                                if array.enum_element().is_some() || mixed_calendar {
+                                    values.swap(0, 1);
+                                    return crate::overload::array_comparison(catalog, "=", false, values).map(Some);
+                                }
+                            } else if let Some(element) = array.enum_element() {
+                                return crate::overload::call(*function, values, element.clone()).map(Some);
                             }
-                            return crate::overload::call(*function, values, element).map(Some);
                         }
                         if matches!(function, query::Function::ArrayMember) {
                             let (array, left) = values.split_at_mut(1);

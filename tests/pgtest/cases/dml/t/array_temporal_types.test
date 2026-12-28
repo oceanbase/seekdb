@@ -6,6 +6,21 @@ select width_bucket(now(),array['yesterday','today','tomorrow']::timestamptz[]);
 select '{0 second  ,0 second}'::interval[], array['1 hour','2 seconds']::interval[];
 set intervalstyle='postgres_verbose';
 select '{0 second  ,0 second}'::interval[], array['1 hour','2 seconds']::interval[];
+create temp table calendar_probe (stamp timestamp);
+insert into calendar_probe values ('2000-02-01');
+prepare calendar_match as
+select stamp = any(array['2000-02-01 00:00:00+00', '2010-01-01 00:00:00+00']::timestamptz[]) as instant_match,
+       timestamptz '2000-02-01 00:00:00+00' = some(array[stamp]) as local_match,
+       stamp::date = any(array['2000-02-01 00:00:00+00', null]::timestamptz[]) as date_match
+from calendar_probe;
+execute calendar_match;
 set timezone='Asia/Shanghai';
+execute calendar_match;
+deallocate calendar_match;
+select stamp = any(array['2000-02-01', '2010-01-01']::timestamptz[]) as local_midnight,
+       stamp = any(array[date '2000-02-01']) as same_day,
+       stamp = any('{}'::timestamptz[]) as empty_array
+from calendar_probe;
+drop table calendar_probe;
 select array['2024-03-05 02:00:00+02','2000-01-01 01:01:01+00']::timestamptz[];
 select '@ 1 hour @ 42 minutes @ 20 seconds'::interval;
