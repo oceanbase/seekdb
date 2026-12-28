@@ -1167,6 +1167,12 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
     fn null_partitions(&self, source:&optimizer::ScanBinding<'_>, column:&Expr) -> error::Result<Vec<usize>> {
         self.catalog.null_partitions(self.ready(source)?,column)
     }
+    fn strict_point_access(&self,source:&optimizer::ScanBinding<'_>,column:u64)
+        -> error::Result<Option<sql_types::Oid>> {
+        Ok(self.catalog.strict_point_index(self.ready(source)?,column)?
+            .filter(|path| !path.fetch_heap && path.positions == [0])
+            .map(|path|path.storage.into()))
+    }
     fn positive_access(&self, source:&optimizer::ScanBinding<'_>, column:u64)
         -> error::Result<Option<sql_types::Oid>> {
         let slots = &self.tables.get(source)?.slots;

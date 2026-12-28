@@ -2259,7 +2259,7 @@ fn build_source<'sql, C: PlanCatalog>(
         LogicalOperator::SubqueryFilter { outer,inner,predicates,test,negated,strategy } => {
             use optimizer::physical_planner::subquery::{Probe,SubqueryStrategy};
             let Probe {pairs:chosen_pairs,semi_rows,hash_expansion,merge_inner:merge,
-                       point_anti,merge_outer,unique_member,values} = match *strategy.ok_or(super::InvalidPlan::MissingStrategy("subquery filter"))? {
+                       point_anti,merge_outer,unique_member,values,branch,unique_probe,filtered} = match *strategy.ok_or(super::InvalidPlan::MissingStrategy("subquery filter"))? {
                 SubqueryStrategy::Common(choice) => {
                     let mut parameters=Default::default();
                     let left=input(*outer,&[],&[],&[],catalog,&mut parameters)?;
@@ -2317,21 +2317,9 @@ fn build_source<'sql, C: PlanCatalog>(
             let allow_semi = !negated && target.is_none() && slots.len() == 1 && catalog.join_methods().hash;
             bind_lock(&mut spec, target, &origins, &slots)?;
             let mut outer = outer;
-            let branch=if allow_semi && predicates.is_empty() && spec.filter.is_empty() && !first_row
-                && catalog.index_scans_enabled() && matches!(outer,Operator::Scan{..}) {
-                branch_membership::choose(&inner,&test)
-            } else {None};
-            let unique_probe = if unlocked && !negated && !first_row && parents.is_empty()
-                && spec.filter.is_empty() && slots.len() == 1 && matches!(outer, Operator::Scan { .. })
-                && matches!(test.as_ref(), optimizer::SubqueryTest::Exists { negated: false })
-            {
-                exists::unique_probe(catalog, &inner, &slots[0], &predicates)?
-            } else { None };
             let methods = catalog.join_methods();
-            let filter_inner = unlocked && !negated && !first_row && parents.is_empty()
-                && slots.len() == 1 && spec.filter.is_empty() && methods.nested_loop
-                && !methods.hash && !methods.merge && !predicates.is_empty();
-            let group_inner = filter_inner && correlated_semi::FilteredKey::prefer_groups(catalog, &inner, &test)?;
+            let filter_inner=filtered.is_some();
+            let group_inner=filtered.unwrap_or(false);
             let streaming=branch.is_some();
             let mut inner = if let Some(path)=branch {
                 branch_membership::build(path,*inner,catalog,&mut parameters)?
@@ -2433,27 +2421,25 @@ fn build_source<'sql, C: PlanCatalog>(
                 && matches!(inner.source, Inner::Table(_))
                 && quantified_driver_filter(&test, &predicates, &spec.filter);
             let (mut predicates, mut physical) = crate::lower::builder::subquery(&mut bindings, &inner.slots, &predicates, &test)?;
-            if let (Some((outer_slot, key)), Inner::Table(table)) = (unique_probe, &inner.source) {
+            if let Some((driver, index)) = unique_probe {
                 use physical_plan::{InnerReuse, JoinCondition, JoinOutput, Projection};
-                if let Some(path) = catalog.strict_point_index(table, key)?
-                    .filter(|p| !p.fetch_heap && p.positions == [0])
-                {
-                    let Inner::Table(table) = inner.source else { unreachable!() };
-                    let probe = Operator::IndexNestedLoopJoin(IndexNestedLoopJoin {
-                        outer: Box::new(outer), inner: IndexProbe { table, index: path.storage },
-                        outer_slot, suffix: None,
-                        condition: JoinCondition {
-                            reuse: InnerReuse::Scan, on_probes: Vec::new(), lateral: false,
-                            parent_width: 0, predicates: physical_expr::ExpressionGroup::predicates(predicates), output: JoinOutput::Matches, left_nulls: None,
-                        },
-                    });
-                    let root = Operator::Projection {
-                        input: Box::new(probe), expressions: Projection::Prefix(slots[0].len()),
-                    };
-                    let mut plan = builder::project_query(spec, bindings, root, limit)?;
-                    plan.parameter_types.extend(parameters);
-                    return Ok((plan, ColumnOrigins::Relations(origins)));
-                }
+                let outer_slot = InputSlot(slots[0].iter().position(|id| *id == driver).ok_or(Unsupported)?);
+                let Inner::Table(table) = inner.source else { return Err(Unsupported.into()) };
+                let index = catalog.bind_index(&table, index)?;
+                let probe = Operator::IndexNestedLoopJoin(IndexNestedLoopJoin {
+                    outer: Box::new(outer), inner: IndexProbe { table, index },
+                    outer_slot, suffix: None,
+                    condition: JoinCondition {
+                        reuse: InnerReuse::Scan, on_probes: Vec::new(), lateral: false,
+                        parent_width: 0, predicates: physical_expr::ExpressionGroup::predicates(predicates), output: JoinOutput::Matches, left_nulls: None,
+                    },
+                });
+                let root = Operator::Projection {
+                    input: Box::new(probe), expressions: Projection::Prefix(slots[0].len()),
+                };
+                let mut plan = builder::project_query(spec, bindings, root, limit)?;
+                plan.parameter_types.extend(parameters);
+                return Ok((plan, ColumnOrigins::Relations(origins)));
             }
             if point_anti && anti::point(catalog, &mut inner.source, &inner.slots, &inner.columns,
                 &physical, anti.as_ref(), &test)? {

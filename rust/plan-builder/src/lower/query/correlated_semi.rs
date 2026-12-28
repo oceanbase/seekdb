@@ -690,36 +690,6 @@ pub(super) struct FilteredKey {
 }
 
 impl FilteredKey {
-    // If grouping removes enough repeated candidates, pay the one-time
-    // hash build instead of repeatedly comparing the same inner keys.
-    pub(super) fn prefer_groups<C: PlanCatalog>(
-        catalog: &C,
-        inner: &LogicalOperator<'_>,
-        test: &SubqueryTest,
-    ) -> Result<bool, C::Error> {
-        let (
-            LogicalOperator::Scan { table, .. },
-            SubqueryTest::Quantified {
-                right: Expr::Column(ColumnRef::Column(key)),
-                any: true,
-                ..
-            },
-        ) = (inner, test)
-        else {
-            return Ok(false);
-        };
-        let Some(id) = key.catalog_id() else {
-            return Ok(false);
-        };
-        if !catalog.hash_aggregation_enabled() {
-            return Ok(false);
-        }
-        Ok(
-            matches!((catalog.estimated_groups(table,id.0)?,catalog.estimated_rows(table)?),
-            (Some(groups),Some(rows)) if groups*2.0<=rows),
-        )
-    }
-
     pub(super) fn choose(
         width: usize,
         test: &SubqueryTest,

@@ -20,139 +20,13 @@ use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
     Projection, ProjectionItem,
 };
-use query::{ColumnRef, Expr, JoinKind, Predicate};
 use sql_types::{ColumnDesc, RowLayout, SqlType};
 use std::collections::BTreeMap;
 
-pub(super) struct Request {
-    fields: Vec<Vec<u64>>,
-    result: (usize, u64),
-}
-
-fn column(e: &Expr) -> Option<(usize, u64)> {
-    let Expr::Column(ColumnRef::Column(v)) = e else {
-        return None;
-    };
-    v.column_type
-        .sql_type
-        .is_signed_integer()
-        .then_some((v.relation.0, v.catalog_id()?.0))
-}
-
-fn remember(fields: &mut [Vec<u64>], (i, key): (usize, u64)) -> Option<()> {
-    let columns = fields.get_mut(i)?;
-    if !columns.contains(&key) {
-        columns.push(key)
-    }
-    Some(())
-}
-
-// Verify both keys belong to the two immediate join operands. This also
-// proves a local comparison for every branch when omitting outer slots.
-fn inspect(node: &LogicalOperator<'_>, fields: &mut Vec<Vec<u64>>) -> Option<()> {
-    match node {
-        scan if super::shape::scan_at(scan, fields.len()) => {
-            fields.push(vec![]);
-        }
-        LogicalOperator::Join {
-            left,
-            right,
-            kind: JoinKind::Left,
-            conditions,
-            on_probes,
-            lock: None, ..
-        } if on_probes.is_empty() => {
-            let [Predicate::Compare {
-                operator,
-                left: a,
-                right: b,
-                ..
-            }] = conditions.as_slice()
-            else {
-                return None;
-            };
-            if access::key_comparison(*operator) != Some(query::Comparison::Eq) {
-                return None;
-            }
-            let start = fields.len();
-            inspect(left, fields)?;
-            let split = fields.len();
-            inspect(right, fields)?;
-            let (mut x, mut y) = (column(a)?, column(b)?);
-            if x.0 > y.0 {
-                std::mem::swap(&mut x, &mut y)
-            }
-            if !(start..split).contains(&x.0) || !(split..fields.len()).contains(&y.0) {
-                return None;
-            }
-            remember(fields, x)?;
-            remember(fields, y)?;
-        }
-        _ => return None,
-    }
-    Some(())
-}
-
-fn request(plan: &LogicalOperator<'_>) -> Option<Request> {
-    let LogicalOperator::Inline {
-        input,
-        lateral: false,
-        row_presence: false,
-        ..
-    } = plan
-    else {
-        return None;
-    };
-    let LogicalOperator::Project {
-        input,
-        columns,
-        final_outputs,
-        ..
-    } = input.as_ref()
-    else {
-        return None;
-    };
-    let [item] = columns.as_slice() else {
-        return None;
-    };
-    let LogicalOperator::Filter { input, predicates } = input.as_ref() else {
-        return None;
-    };
-    let LogicalOperator::Join { left, right, .. } = input.as_ref() else {
-        return None;
-    };
-    if !final_outputs.is_empty()
-        || !matches!(**left, LogicalOperator::Join { .. })
-        || !matches!(**right, LogicalOperator::Join { .. })
-    {
-        return None;
-    }
-    let mut fields = vec![];
-    inspect(input, &mut fields)?;
-    let result = column(&item.expression)?;
-    remember(&mut fields, result)?;
-    for p in predicates {
-        if !p.is_immutable() {
-            return None;
-        }
-        let mut valid = true;
-        p.clone().substitute_columns(&mut |v, level| {
-            valid &= level == 0
-                && v.catalog_id()
-                    .and_then(|id| remember(&mut fields, (v.relation.0, id.0)))
-                    .is_some();
-            None
-        });
-        if !valid {
-            return None;
-        }
-    }
-    Some(Request { fields, result })
-}
+use optimizer::physical_planner::subquery::BranchPlan;
 
 struct Branch<T, I> {
     plan: PhysicalPlan<T, I>,
-    ordered: Option<u64>,
 }
 
 fn condition<T, I>(output: JoinOutput) -> JoinCondition<T, I> {
@@ -167,143 +41,121 @@ fn condition<T, I>(output: JoinOutput) -> JoinCondition<T, I> {
     }
 }
 
-impl Request {
-    fn branch<C: PlanCatalog>(
-        &self,
-        node: LogicalOperator<'_>,
-        catalog: &mut C,
-        params: &mut BTreeMap<usize, SqlType>,
-        start: &mut usize,
-        probe: bool,
-    ) -> Result<Branch<C::Table, C::Index>, C::Error> {
-        let begin = *start;
-        if let LogicalOperator::Join {
-            left,
-            right,
-            conditions,
-            ..
-        } = node
-        {
-            let left = self.branch(*left, catalog, params, start, probe)?;
-            let split = *start;
-            let right = self.branch(*right, catalog, params, start, false)?;
-            let mut bindings = PhysicalExprBuilder::join(
-                self.fields[..*start]
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| if i < begin { &[][..] } else { s.as_slice() })
-                    .collect(),
-            );
-            let width = left.plan.output.len();
-            let (a, b) = reduce::subtree_key(&conditions, width, &mut bindings).ok_or(Unsupported)?;
-            let mut guard = condition(JoinOutput::PreserveLeft {
-                null_width: right.plan.output.len(),
-            });
-            guard.predicates.push_predicate(bindings.predicate(&conditions[0])?);
-            let ordered = probe
-                && catalog.join_methods().merge
-                && split == begin + 1
-                && *start == split + 1
-                && left.ordered.is_some()
-                && right.ordered.is_some()
-                && a.0 == 0
-                && b.0 == 0;
-            let method = if ordered {
-                guard.reuse = InnerReuse::Materialize;
-                JoinMethod::Merge { keys: vec![(a, b)] }
-            } else {
-                JoinMethod::Hash {
-                    outer: vec![a],
-                    inner: b,
-                }
-            };
-            let mut columns = left.plan.output.columns().to_vec();
-            columns.extend(right.plan.output.columns().iter().cloned().map(|mut c| {
-                c.nullable = true;
-                c
-            }));
-            let root = Node::Join {
-                outer: Box::new(left.plan.root),
-                inner: Inner::Query(Box::new(right.plan)),
-                condition: guard,
-                method,
-            };
-            return Ok(Branch {
-                plan: PhysicalPlan {
-                    root,
-                    output: RowLayout::new(columns),
-                },
-                ordered: None,
-            });
-        }
-        let scan = input(node, &[], &[], &[], catalog, params)?;
-        let Inner::Table(table) = scan.source else {
-            return Err(Unsupported.into());
-        };
-        let fields = &self.fields[begin];
-        *start += 1;
-        let mut columns = Vec::new();
-        let mut items = Vec::new();
-        for &id in fields {
-            let slot = scan
-                .slots
+fn branch<C: PlanCatalog>(
+    path: &BranchPlan,
+    node: LogicalOperator<'_>,
+    catalog: &mut C,
+    params: &mut BTreeMap<usize, SqlType>,
+    start: &mut usize,
+) -> Result<Branch<C::Table, C::Index>, C::Error> {
+    let begin = *start;
+    if let LogicalOperator::Join {
+        left,
+        right,
+        conditions,
+        ..
+    } = node
+    {
+        let left = branch(path, *left, catalog, params, start)?;
+        let right = branch(path, *right, catalog, params, start)?;
+        let mut bindings = PhysicalExprBuilder::join(
+            path.fields[..*start]
                 .iter()
-                .position(|&key| key == id)
-                .ok_or(Unsupported)?;
-            items.push(ProjectionItem::Forward(InputSlot(slot)));
-            columns.push(
-                scan.columns
-                    .iter()
-                    .find(|c| c.id == id)
-                    .ok_or(Unsupported)?
-                    .column_type
-                    .clone(),
-            );
+                .enumerate()
+                .map(|(i, s)| if i < begin { &[][..] } else { s.as_slice() })
+                .collect(),
+        );
+        let width = left.plan.output.len();
+        let (a, b) = reduce::subtree_key(&conditions, width, &mut bindings).ok_or(Unsupported)?;
+        let mut guard = condition(JoinOutput::PreserveLeft {
+            null_width: right.plan.output.len(),
+        });
+        guard
+            .predicates
+            .push_predicate(bindings.predicate(&conditions[0])?);
+        let ordered = path.merge && begin == 0 && *start == 2;
+        if ordered && (a.0 != 0 || b.0 != 0) {
+            return Err(Unsupported.into());
         }
-        let path = catalog
-            .covering_index(&table, &fields[..1], fields)?
-            .filter(|p| !p.fetch_heap && p.positions == [0]);
-        let ordered = path.as_ref().map(|_| fields[0]);
-        let source = match path {
-            Some(index) => Node::Scan {
-                table,
-                access: merge_group::scan(index),
-            },
-            None => outer_node(Inner::Table(table)),
+        let method = if ordered {
+            guard.reuse = InnerReuse::Materialize;
+            JoinMethod::Merge { keys: vec![(a, b)] }
+        } else {
+            JoinMethod::Hash {
+                outer: vec![a],
+                inner: b,
+            }
         };
-        let root = Node::Projection {
-            input: Box::new(source),
-            expressions: Projection::from_items(items, 0),
+        let mut columns = left.plan.output.columns().to_vec();
+        columns.extend(right.plan.output.columns().iter().cloned().map(|mut c| {
+            c.nullable = true;
+            c
+        }));
+        let root = Node::Join {
+            outer: Box::new(left.plan.root),
+            inner: Inner::Query(Box::new(right.plan)),
+            condition: guard,
+            method,
         };
-        Ok(Branch {
+        return Ok(Branch {
             plan: PhysicalPlan {
                 root,
                 output: RowLayout::new(columns),
             },
-            ordered,
-        })
+        });
     }
-}
-
-pub(super) fn choose(plan: &LogicalOperator<'_>, test: &optimizer::SubqueryTest) -> Option<Request> {
-    let optimizer::SubqueryTest::Quantified {
-        operator,
-        any: true,
-        left,
-        ..
-    } = test
-    else {
-        return None;
+    let scan = input(node, &[], &[], &[], catalog, params)?;
+    let Inner::Table(table) = scan.source else {
+        return Err(Unsupported.into());
     };
-    if access::key_comparison(*operator) != Some(query::Comparison::Eq) {
-        return None;
+    let fields = &path.fields[begin];
+    *start += 1;
+    let mut columns = Vec::new();
+    let mut items = Vec::new();
+    for &id in fields {
+        let slot = scan
+            .slots
+            .iter()
+            .position(|&key| key == id)
+            .ok_or(Unsupported)?;
+        items.push(ProjectionItem::Forward(InputSlot(slot)));
+        columns.push(
+            scan.columns
+                .iter()
+                .find(|c| c.id == id)
+                .ok_or(Unsupported)?
+                .column_type
+                .clone(),
+        );
     }
-    column(left)?;
-    request(plan)
+    let source = match path.indexes.get(begin).ok_or(Unsupported)? {
+        Some(index) => {
+            let storage = catalog.bind_index(&table, *index)?;
+            Node::Scan {
+                table,
+                access: merge_group::scan(super::OrderedIndex {
+                    storage,
+                    positions: vec![0],
+                    fetch_heap: false,
+                }),
+            }
+        }
+        None => outer_node(Inner::Table(table)),
+    };
+    let root = Node::Projection {
+        input: Box::new(source),
+        expressions: Projection::from_items(items, 0),
+    };
+    Ok(Branch {
+        plan: PhysicalPlan {
+            root,
+            output: RowLayout::new(columns),
+        },
+    })
 }
 
 pub(super) fn build<C: PlanCatalog>(
-    path: Request,
+    path: BranchPlan,
     node: LogicalOperator<'_>,
     catalog: &mut C,
     params: &mut BTreeMap<usize, SqlType>,
@@ -318,7 +170,7 @@ pub(super) fn build<C: PlanCatalog>(
         return Err(Unsupported.into());
     };
     let mut start = 0;
-    let branch = path.branch(*input, catalog, params, &mut start, true)?.plan;
+    let branch = branch(&path, *input, catalog, params, &mut start)?.plan;
     let mut bindings = PhysicalExprBuilder::join(path.fields.iter().map(Vec::as_slice).collect());
     let predicates = predicates
         .iter()

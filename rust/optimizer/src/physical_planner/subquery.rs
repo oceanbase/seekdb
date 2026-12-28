@@ -14,6 +14,8 @@
 
 //! Decide membership semantics while the original child scopes and
 //! comparison expressions are available. A child can use one strategy.
+mod branch;
+pub use branch::BranchPlan;
 pub(crate) mod values;
 use super::{cte, join::equality, membership::UniquePairs};
 use crate::{
@@ -30,6 +32,9 @@ pub enum SubqueryStrategy {
 }
 
 pub struct Probe {
+    pub branch: Option<BranchPlan>,
+    pub unique_probe: Option<(u64, sql_types::Oid)>,
+    pub filtered: Option<bool>,
     pub values: Option<ValuesProbe>,
     pub pairs: Option<Box<UniquePairs>>,
     pub semi_rows: Option<f32>,
@@ -127,7 +132,39 @@ pub(crate) fn select<C: Statistics>(
     } else {
         None
     };
+    let direct = matches!(outer.as_ref(), Scan { lock: None, .. });
+    let branch = if simple
+        && !filtered
+        && direct
+        && !demand.startup
+        && methods.hash
+        && catalog.index_scans_enabled()
+    {
+        branch::select(catalog, inner, test)?
+    } else {
+        None
+    };
+    let unique_probe = if independent && direct && !demand.startup && exists {
+        unique_probe(catalog, inner, predicates)?
+    } else {
+        None
+    };
+    let filtered = if independent
+        && !demand.startup
+        && methods.nested_loop
+        && !methods.hash
+        && !methods.merge
+        && !predicates.is_empty()
+        && !matches!(outer.as_ref(), Join { .. } | Scan { lock: Some(_), .. })
+    {
+        Some(prefer_groups(catalog, inner, test)?)
+    } else {
+        None
+    };
     Ok(Some(SubqueryStrategy::Probe(Probe {
+        branch,
+        unique_probe,
+        filtered,
         values,
         pairs,
         semi_rows,
@@ -468,4 +505,118 @@ pub fn series_size(argument: &Expr) -> Option<u64> {
         (last - first) / step + 1
     };
     u64::try_from(size).ok()
+}
+
+/// A positive EXISTS may emit the matching pair and project away the inner
+/// columns only if the correlation alone proves at most one matching row.
+/// Local restrictions still have to be checked on that row.
+fn unique_probe<C: Statistics>(
+    catalog: &mut C,
+    inner: &LogicalOperator<'_>,
+    predicates: &[Predicate],
+) -> Result<Option<(u64, sql_types::Oid)>, C::Error> {
+    let methods = catalog.join_methods();
+    let LogicalOperator::Scan {
+        table, lock: None, ..
+    } = inner
+    else {
+        return Ok(None);
+    };
+    if !methods.nested_loop
+        || methods.hash
+        || methods.merge
+        || !catalog.index_scans_enabled()
+        || table.index_hints.is_some()
+        || table.sampling.is_some()
+        || predicates.len() < 2
+    {
+        return Ok(None);
+    }
+    let mut probe = None;
+    for p in predicates {
+        let Predicate::Compare {
+            operator,
+            left,
+            right,
+            ..
+        } = p
+        else {
+            return Ok(None);
+        };
+        let Some(op) = access::key_comparison(*operator) else {
+            return Ok(None);
+        };
+        if !p.is_immutable() {
+            return Ok(None);
+        }
+        let (a, b) = match (left, right) {
+            (
+                Expr::OuterColumn {
+                    levels: 1,
+                    value: ColumnRef::Column(a),
+                },
+                Expr::Column(ColumnRef::Column(b)),
+            )
+            | (
+                Expr::Column(ColumnRef::Column(b)),
+                Expr::OuterColumn {
+                    levels: 1,
+                    value: ColumnRef::Column(a),
+                },
+            ) => (a, b),
+            (Expr::Column(ColumnRef::Column(_)), Expr::SignedInteger { .. }) => continue,
+            _ => return Ok(None),
+        };
+        if probe.is_some()
+            || op != query::Comparison::Eq
+            || !a.column_type.sql_type.is_signed_integer()
+            || a.column_type.sql_type != b.column_type.sql_type
+        {
+            return Ok(None);
+        }
+        let (Some(x), Some(y)) = (a.catalog_id(), b.catalog_id()) else {
+            return Ok(None);
+        };
+        if a.relation.0 != 0 || !catalog.strict_join_key(table, y.0)? {
+            return Ok(None);
+        }
+        probe = Some((x.0, y.0));
+    }
+    let Some((driver, key)) = probe else {
+        return Ok(None);
+    };
+    catalog.prepare_access(table, &[])?;
+    Ok(catalog
+        .strict_point_access(table, key)?
+        .map(|index| (driver, index)))
+}
+
+// If grouping removes enough repeated candidates, pay the one-time
+// hash build instead of repeatedly comparing the same inner keys.
+fn prefer_groups<C: Statistics>(
+    catalog: &C,
+    inner: &LogicalOperator<'_>,
+    test: &SubqueryTest,
+) -> Result<bool, C::Error> {
+    let (
+        LogicalOperator::Scan { table, .. },
+        SubqueryTest::Quantified {
+            right: Expr::Column(ColumnRef::Column(key)),
+            any: true,
+            ..
+        },
+    ) = (inner, test)
+    else {
+        return Ok(false);
+    };
+    let Some(id) = key.catalog_id() else {
+        return Ok(false);
+    };
+    if !catalog.hash_aggregation_enabled() {
+        return Ok(false);
+    }
+    Ok(
+        matches!((catalog.estimated_groups(table,id.0)?,catalog.estimated_rows(table)?),
+            (Some(groups),Some(rows)) if groups*2.0<=rows),
+    )
 }
