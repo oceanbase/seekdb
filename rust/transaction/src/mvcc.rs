@@ -871,9 +871,9 @@ impl Rows {
         Ok(None)
     }
 
-    pub(crate) fn split_active(&mut self, tablet: TabletId, request: memtable::SplitRequest<'_, VersionChain>) {
+    pub(crate) fn update_tablet(&mut self, tablet: TabletId, update: impl FnOnce(&mut Tablet<VersionChain>)) {
         if let Some(table) = self.tablets.get_mut(&tablet) {
-            table.split_active(request);
+            update(table);
         }
     }
 

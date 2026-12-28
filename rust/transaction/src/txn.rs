@@ -4585,8 +4585,8 @@ impl Engine {
                 Ok(chains) => chains,
                 Err(index) => {
                     drop(state);
-                    if let Some(request) = index.wait_for_admission(tx.id.0) {
-                        self.reader.state.write().unwrap().rows.split_active(tablet, request);
+                    if let Some(update) = index.wait_for_admission(tx.id.0) {
+                        self.reader.state.write().unwrap().rows.update_tablet(tablet, update);
                     }
                     self.check_deadline_locked(tx)?;
                     continue;
