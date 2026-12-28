@@ -99,7 +99,6 @@ fn compatible(current: &Arc<super::TabletView>, input: &Arc<super::TabletView>) 
             && current.major_baseline == input.major_baseline
             && current.history_floor == input.history_floor
             && current.backfill == input.backfill
-            && current.attempt == input.attempt
             && current.tables.len() >= input.tables.len()
             && current.tables.iter().zip(&input.tables).all(|(a, b)| a.same_root(b)))
 }
@@ -206,7 +205,7 @@ impl TabletStore {
                         continue 'tablet;
                     }
                 }
-                for key in [Key::HistoryFloor, Key::Retired, Key::BackfillAttempt, Key::InitialBound, Key::MajorBaseline] {
+                for key in [Key::HistoryFloor, Key::Retired, Key::InitialBound, Key::MajorBaseline] {
                     keys.push(key.for_tablet(id).to_vec());
                 }
             }

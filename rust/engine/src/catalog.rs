@@ -403,7 +403,19 @@ impl NewIndex for StagedTablet<'_> {
             None
         };
 
-        let snapshot = storage.catalog_snapshot(tx)?;
+        // Retain history across the marker commit. A concurrent scan uses
+        // exactly that SCN, even if a writer commits before we open the scan.
+        // A locked build also includes the owner's earlier SQL commands.
+        let pin = storage.catalog_snapshot(tx)?;
+        let mut runs = crate::tablet::index::IndexRuns::start(storage, tx, self.id())?;
+        let snapshot = if tracking.is_some() {
+            let mut snapshot = storage.snapshot(None)?;
+            snapshot.view = snapshot.view.committed_at(runs.version()).map_err(crate::TransactionError::classify)?;
+            snapshot
+        } else {
+            pin.clone()
+        };
+        drop(pin);
         let initial = storage.read(tablet, &snapshot, None)?;
         let rows = initial.scan(ScanRange {
             lower: Unbounded,
@@ -412,7 +424,6 @@ impl NewIndex for StagedTablet<'_> {
             limit: usize::MAX,
         })?;
 
-        let mut runs = crate::tablet::index::IndexRuns::start(storage, tx, self.id(), snapshot.version())?;
         for row in rows {
             let (primary, row) = row?;
             for entry in project(&primary, &row.value)? {

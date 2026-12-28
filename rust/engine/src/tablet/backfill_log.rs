@@ -15,78 +15,42 @@
 //! Backfill records in durable tablet metadata and external WAL effects.
 
 use std::num::NonZeroU64;
-use transaction::{SnapshotId, TabletId, TabletPublication};
+use transaction::TabletId;
 
 use super::Error;
 
-const HEADER_SIZE: usize = 32;
+const HEADER_SIZE: usize = 16;
 pub(super) const MAX_BYTES: usize = 3 * 1024 * 1024;
 
-/// The identity of one scan of a held snapshot into an index tablet.
+/// A new build always gets a fresh tablet. The start record's commit
+/// version cannot coincide with the commit of a foreground projection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BackfillAttempt {
+pub(crate) struct Baseline {
     pub tablet: TabletId,
-    pub source: SnapshotId,
-    pub base_version: NonZeroU64,
-    pub attempt: NonZeroU64,
+    pub version: NonZeroU64,
 }
 
-impl BackfillAttempt {
+impl Baseline {
     pub(crate) fn encode(self) -> [u8; HEADER_SIZE] {
         let mut bytes = [0; HEADER_SIZE];
         bytes[..8].copy_from_slice(&self.tablet.0.to_be_bytes());
-        bytes[8..16].copy_from_slice(&self.source.0.get().to_be_bytes());
-        bytes[16..24].copy_from_slice(&self.base_version.get().to_be_bytes());
-        bytes[24..].copy_from_slice(&self.attempt.get().to_be_bytes());
+        bytes[8..].copy_from_slice(&self.version.get().to_be_bytes());
         bytes
     }
 
-    pub(crate) fn decode(payload: &[u8]) -> Result<(Self, &[u8]), Error> {
+    pub(crate) fn decode(payload: &[u8], commit: u64) -> Result<(Self, &[u8]), Error> {
         if payload.len() > MAX_BYTES {
             return Err(Error::InvalidExport);
         }
         let (header, rows) = payload.split_at_checked(HEADER_SIZE).ok_or(Error::InvalidExport)?;
         let tablet = TabletId(u64::from_be_bytes(header[..8].try_into().unwrap()));
-        if tablet.0 == 0 {
-            return Err(Error::InvalidTablet);
-        }
-        let nonzero = |bytes: &[u8]| {
-            NonZeroU64::new(u64::from_be_bytes(bytes.try_into().unwrap())).ok_or(Error::InvalidExport)
-        };
-        Ok((Self {
-            tablet,
-            source: SnapshotId(nonzero(&header[8..16])?),
-            base_version: nonzero(&header[16..24])?,
-            attempt: nonzero(&header[24..])?,
-        }, rows))
-    }
-}
-
-pub(crate) fn decode_finish(
-    payload: &[u8], commit_version: u64, commit_lsn: u64,
-) -> Result<Vec<(BackfillAttempt, TabletPublication)>, Error> {
-    let (headers, coverage) = payload.split_last_chunk::<16>().ok_or(Error::InvalidExport)?;
-    let through = u64::from_be_bytes(coverage[..8].try_into().unwrap());
-    let replay_lsn = u64::from_be_bytes(coverage[8..].try_into().unwrap());
-    if headers.is_empty() || headers.len() % HEADER_SIZE != 0 || payload.len() > MAX_BYTES
-        || through >= commit_version || replay_lsn == 0 || replay_lsn > commit_lsn
-    {
-        return Err(Error::InvalidExport);
-    }
-    let mut group = Vec::with_capacity(headers.len() / HEADER_SIZE);
-    for header in headers.chunks_exact(HEADER_SIZE) {
-        let (attempt, _) = BackfillAttempt::decode(header)?;
-        if through < attempt.base_version.get()
-            || group.last().is_some_and(|(previous, _): &(BackfillAttempt, TabletPublication)| {
-                previous.tablet >= attempt.tablet || previous.source != attempt.source
-                    || previous.base_version != attempt.base_version || previous.attempt != attempt.attempt
-            })
-        {
+        let version = NonZeroU64::new(u64::from_be_bytes(header[8..].try_into().unwrap()))
+            .ok_or(Error::InvalidExport)?;
+        if tablet.0 == 0 || version.get() >= commit {
             return Err(Error::InvalidExport);
         }
-        group.push((attempt, TabletPublication { tablet: attempt.tablet, from_exclusive: 0, through, replay_lsn }));
+        Ok((Self { tablet, version }, rows))
     }
-    Ok(group)
 }
 
 pub(crate) fn encode_row(payload: &mut Vec<u8>, key: &[u8], value: &[u8]) {

@@ -175,15 +175,6 @@ fn write_metadata(
             txn.put(&Key::MajorBaseline.for_tablet(id), &version.to_be_bytes())?;
         }
     }
-    let attempt = next.and_then(|v| v.attempt);
-    if old.and_then(|v| v.attempt) != attempt {
-        let key = Key::BackfillAttempt.for_tablet(id);
-        if let Some(a) = attempt {
-            txn.put(&key, &a.encode())?;
-        } else if !txn.delete(&key)? {
-            return Err(Error::Corrupt);
-        }
-    }
     let lsn = |v: &TabletView| v.coverage.map(|c| c.replay_lsn);
     let from = old.and_then(lsn);
     let to = next.and_then(lsn);

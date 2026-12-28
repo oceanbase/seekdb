@@ -15,12 +15,11 @@
 //! A private index accepts transactional changes while its sorted snapshot
 //! runs are built. Only the catalog owner's decision publishes the baseline.
 
-use super::{BackfillAttempt, Error, Key, TabletStore, backfill_log, effects};
+use super::{Backfill, Error, Key, TabletStore, backfill_log, backfill_log::Baseline, effects};
 use crate::{StorageEngine, TabletId, Transaction, TransactionError};
 use std::collections::BTreeMap;
-use std::num::NonZeroU64;
 use std::sync::Arc;
-use transaction::{Engine, SnapshotId, StorageEffect};
+use transaction::{Engine, StorageEffect};
 
 pub(crate) struct PrivateIndex {
     engine: Arc<Engine>,
@@ -132,7 +131,7 @@ impl StorageEngine {
 pub(crate) struct IndexRuns<'a> {
     storage: &'a StorageEngine,
     tx: &'a Transaction,
-    attempt: BackfillAttempt,
+    base: Baseline,
     rows: BTreeMap<Vec<u8>, Vec<u8>>,
     bytes: usize,
     previous: Option<super::PhysicalTablet>,
@@ -143,41 +142,47 @@ impl<'a> IndexRuns<'a> {
         storage: &'a StorageEngine,
         tx: &'a Transaction,
         tablet: TabletId,
-        version: u64,
     ) -> Result<Self, Error> {
-        let attempt = BackfillAttempt {
-            tablet,
-            source: SnapshotId(NonZeroU64::new(tablet.0).ok_or(Error::InvalidTablet)?),
-            base_version: NonZeroU64::new(version).ok_or(Error::InvalidExport)?,
-            attempt: NonZeroU64::MIN,
+        storage.tablets.commit_storage_effect(
+            &storage.engine,
+            tx.statement_deadline(),
+            StorageEffect {
+                kind: effects::START_BACKFILL,
+                payload: &tablet.0.to_be_bytes(),
+            },
+        )?;
+        let Some(Backfill::Pending(version)) = storage.tablets.pin(tablet)?.backfill else {
+            return Err(Error::StaleRoot);
         };
-        let mut runs = Self {
+        Ok(Self {
             storage,
             tx,
-            attempt,
+            base: Baseline { tablet, version },
             rows: BTreeMap::new(),
             bytes: 0,
             previous: None,
-        };
-        runs.flush()?;
-        Ok(runs)
+        })
+    }
+
+    pub(crate) fn version(&self) -> u64 {
+        self.base.version.get()
     }
 
     pub(crate) fn append(&mut self, key: &[u8], value: &[u8], unique: bool) -> Result<(), Error> {
         let len = 8 + key.len() + value.len();
-        let limit = backfill_log::MAX_BYTES - self.attempt.encode().len();
+        let limit = backfill_log::MAX_BYTES - self.base.encode().len();
         if key.is_empty() || !backfill_log::valid_lengths(key, value) || len > limit {
             return Err(Error::InvalidExport);
         }
         if self.bytes + len > limit {
-            self.flush()?;
+            self.flush(false)?;
         }
         if unique
             && (self.rows.contains_key(key)
                 || self
                     .previous
                     .as_ref()
-                    .map(|view| view.read_version_at(key, self.attempt.base_version.get()))
+                    .map(|view| view.baseline_value(key, self.base.version))
                     .transpose()?
                     .flatten()
                     .is_some())
@@ -191,8 +196,8 @@ impl<'a> IndexRuns<'a> {
         Ok(())
     }
 
-    fn flush(&mut self) -> Result<(), Error> {
-        let mut payload = self.attempt.encode().to_vec();
+    fn flush(&mut self, last: bool) -> Result<(), Error> {
+        let mut payload = self.base.encode().to_vec();
         payload.reserve(self.bytes);
         for (key, value) in std::mem::take(&mut self.rows) {
             backfill_log::encode_row(&mut payload, &key, &value);
@@ -202,29 +207,20 @@ impl<'a> IndexRuns<'a> {
             &self.storage.engine,
             self.tx.statement_deadline(),
             StorageEffect {
-                kind: effects::STAGE_BACKFILL,
+                kind: if last { effects::COMPLETE_BACKFILL } else { effects::STAGE_BACKFILL },
                 payload: &payload,
             },
         )?;
-        if self.bytes != 0 {
-            self.previous = Some(self.storage.tablets.pin(self.attempt.tablet)?);
+        if !last {
+            self.previous = Some(self.storage.tablets.pin(self.base.tablet)?);
         }
         self.bytes = 0;
         Ok(())
     }
 
     pub(crate) fn finish(mut self) -> error::Result<()> {
-        if !self.rows.is_empty() {
-            self.flush()?;
-        }
-        let position = self
-            .storage
-            .engine
-            .applied_wal_position(self.attempt.base_version.get())
-            .map_err(TransactionError::classify)?;
-        let mut payload = self.attempt.encode().to_vec();
-        payload.extend_from_slice(&position.prev_scn.to_be_bytes());
-        payload.extend_from_slice(&position.curr_lsn.to_be_bytes());
+        self.flush(true)?;
+        let payload = self.base.encode();
         self.storage
             .engine
             .stage_storage_effect(

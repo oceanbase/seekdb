@@ -148,10 +148,7 @@ impl StorageEngine {
             CommitProgress::Install(commit) => commit
                 .install(|commit| {
                     if catalog { crate::catalog_step("durable"); }
-                    install_effects(
-                        &self.tablets, commit.effects(), commit.version(), commit.lsn(),
-                        |tablet, lower, through| commit.stream_source_rows(tablet, lower, through),
-                    )
+                    install_effects(&self.tablets, commit.effects(), commit.version())
                 })
                 .map_err(|error| {
                     let cause = match error {
@@ -168,8 +165,6 @@ pub(crate) fn install_effects<T: AsRef<[u8]>>(
     tablets: &TabletStore,
     effects: &[StorageEffect<T>],
     version: u64,
-    lsn: u64,
-    mut source_rows: impl FnMut(TabletId, u64, u64) -> transaction::Result<transaction::FrozenRows>,
 ) -> Result<(), Error> {
     for effect in effects {
         match effect.kind {
@@ -191,7 +186,7 @@ pub(crate) fn install_effects<T: AsRef<[u8]>>(
                 }
             }
             EffectKind::External(_) => tablets
-                .install_tablet_effect(effect, version, lsn, &mut source_rows)
+                .install_tablet_effect(effect, version)
                 .map_err(Error::Tablet)?,
             EffectKind::RowIdBound | EffectKind::WriteSchema | EffectKind::DdlSignal | EffectKind::SnapshotRetention
                 | EffectKind::WriteReservation | EffectKind::ObjectLocks => {}

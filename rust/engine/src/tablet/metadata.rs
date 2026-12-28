@@ -19,7 +19,6 @@ pub(super) enum Key {
     Root = 0,
     HistoryFloor = 3,
     Retired = 5,
-    BackfillAttempt = 6,
     InitialBound = 7,
     MajorSum = 8,
     MajorBaseline = 9,

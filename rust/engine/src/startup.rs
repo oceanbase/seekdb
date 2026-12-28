@@ -180,10 +180,7 @@ fn replay(
     recovery.enable_history_retention();
     let end = log.replay_from(recovery.required_wal_lsn(), |entry| {
         recovery.apply_record_with_effects(entry.lsn, entry.scn, entry.payload, |pending| {
-            tablet_lifecycle::install_effects(
-                tablets, &pending.effects, pending.version, pending.lsn,
-                |tablet, lower, through| pending.stream_source_rows(tablet, lower, through),
-            )
+            tablet_lifecycle::install_effects(tablets, &pending.effects, pending.version)
         }).map_err(|error| ReplayError(match error {
             EffectCommitError::Install(error) => error,
             EffectCommitError::Transaction(error) => Error::transaction(error),
