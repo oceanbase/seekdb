@@ -15,7 +15,8 @@
 //! A strict equality to a projected key rejects a whole nullable
 //! dimension. Propagate its fixed value to the other dimension scans,
 //! retaining the correlated projection as the source of the probe key.
-use super::dimensions::{connects, scan_at};
+use super::dimensions::connects;
+use crate::logical_plan::scan_at;
 use super::{Requirements, projected::split};
 use crate::{LogicalOperator, Statistics, access};
 use query::{ColumnIdentity, ColumnRef, Comparison, Expr, JoinKind, Predicate, Var};

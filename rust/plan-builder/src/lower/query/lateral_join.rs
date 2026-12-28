@@ -44,7 +44,7 @@ mod nested;
 mod dependent;
 pub(super) mod append;
 pub(super) mod append_lookup;
-pub(super) use dependent::{inject,repeated};
+pub(super) use dependent::inject;
 pub(super) mod projected;
 mod array;
 

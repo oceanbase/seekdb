@@ -35,7 +35,7 @@ pub(crate) enum Step {
     Order(super::OrderStrategy),
     Scan(Box<ScanStrategy>),
     Distinct(super::distinct::DistinctStrategy),
-    Join(JoinStrategy,join::Probe,Option<Box<join::point::Projected>>),
+    Join(JoinStrategy,join::Probe,Option<Box<join::projection::Projected>>),
     Aggregate(super::aggregate::AggregateStrategy),
     Window(super::window::WindowStrategy),
     Set(Box<super::set::SetStrategy>),
@@ -196,7 +196,9 @@ impl<C: Statistics> Search<'_, C> {
             (Some(info),Some(plan)) if !demand.prefix => {
                 let point=join::point::resolve(self.catalog,node,demand,info)?;
                 let reorder=plan.reorder.clone();
-                (point.is_some()||reorder.is_some()).then(||Box::new(join::point::Projected{point,reorder}))
+                let lateral=plan.lateral.clone();
+                (point.is_some()||reorder.is_some()||lateral.is_some())
+                    .then(||Box::new(join::projection::Projected{point,reorder,lateral}))
             }
             _=>None
         };
@@ -366,7 +368,7 @@ impl<C: Statistics> Search<'_, C> {
                 Project { input, .. } | Window { input, .. } | Aggregate { input, .. }
                     if matches!(input.as_ref(), Scan { .. } | Filter { .. } | Join { .. }) =>
                 {
-                    projected = join::point::select(self.catalog,node,demand,if demand.order.is_empty() {
+                    projected = join::projection::select(self.catalog,node,demand,if demand.order.is_empty() {
                         join::restriction::nested_key(node)
                     } else { None })?;
                     Demand {

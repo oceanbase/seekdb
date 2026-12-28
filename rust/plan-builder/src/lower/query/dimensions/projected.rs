@@ -17,7 +17,7 @@
 //! before the next LATERAL input can observe it.
 use super::*;
 
-use optimizer::physical_planner::join::point::Pulled;
+use optimizer::physical_planner::join::projection::Pulled;
 pub(in super::super) fn build<C: PlanCatalog>(
     path: Pulled,
     node: LogicalOperator<'_>,

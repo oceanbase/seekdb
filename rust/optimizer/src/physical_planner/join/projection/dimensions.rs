@@ -21,9 +21,7 @@ use crate::{LogicalOperator, Statistics, Unsupported, access};
 use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, RelationIndex};
 use sql_types::Oid;
 
-pub(super) fn scan_at(node: &LogicalOperator<'_>, index: usize) -> bool {
-    crate::logical_plan::logical_scan(node).is_some_and(|(relation, _)| relation.0 == index)
-}
+use crate::logical_plan::scan_at;
 
 #[derive(Clone)]
 pub struct Dimensions {

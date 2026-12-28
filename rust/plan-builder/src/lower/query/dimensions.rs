@@ -35,7 +35,7 @@ pub(super) mod preserved;
 pub(super) mod projected;
 pub(super) mod propagate;
 
-use optimizer::physical_planner::join::point::{Dimensions, Fixed, LoopQuals, join_key};
+use optimizer::physical_planner::join::projection::{Dimensions, Fixed, LoopQuals, join_key};
 
 pub(super) fn build<C: PlanCatalog>(
     path: Dimensions,

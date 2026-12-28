@@ -37,6 +37,7 @@ pub(crate) use bounded::select;
 mod pair;
 pub mod placement;
 pub mod point;
+pub mod projection;
 mod memoize;
 pub use memoize::Cache;
 

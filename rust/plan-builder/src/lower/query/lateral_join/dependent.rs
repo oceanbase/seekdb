@@ -158,66 +158,6 @@ fn rebind<T, I>(root: &mut Node<T, I>, skip: usize, width: usize) -> Option<()> 
     Some(())
 }
 
-/// Repeated equality keys in the preserved scan can emit the same
-/// matching tuple many times. A plain probe can reuse the whole projected
-/// row as its binary key, covering both scan and post-join conditions.
-pub(in super::super) fn repeated<C: super::super::PlanCatalog>(
-    node: &super::super::LogicalOperator<'_>,
-    catalog: &C,
-) -> Result<bool, C::Error> {
-    use super::super::{access, LogicalOperator};
-    let LogicalOperator::Join { left, right, .. } = node else {
-        return Ok(false);
-    };
-    if !matches!(**right, LogicalOperator::Inline { lateral: true, .. }) || !catalog.memoize_enabled() {
-        return Ok(false);
-    }
-    let LogicalOperator::Join { right, .. } = left.as_ref() else {
-        return Ok(false);
-    };
-    let LogicalOperator::Inline {
-        input,
-        lateral: false,
-        ..
-    } = right.as_ref()
-    else {
-        return Ok(false);
-    };
-    let LogicalOperator::Project { input, .. } = input.as_ref() else {
-        return Ok(false);
-    };
-    let LogicalOperator::Join {
-        left,
-        right,
-        conditions,
-        kind: query::JoinKind::Left,
-        ..
-    } = input.as_ref()
-    else {
-        return Ok(false);
-    };
-    let (
-        LogicalOperator::Scan {
-            table, relation: a, ..
-        },
-        LogicalOperator::Scan { relation: b, .. },
-        [test],
-    ) = (left.as_ref(), right.as_ref(), conditions.as_slice())
-    else {
-        return Ok(false);
-    };
-    let Some((var, _)) = access::hash_equality(test, *b) else {
-        return Ok(false);
-    };
-    let Some(column) = var.catalog_id().filter(|_| var.relation == *a) else {
-        return Ok(false);
-    };
-    Ok(
-        matches!((catalog.estimated_rows(table)?,catalog.estimated_groups(table,column.0)?),
-        (Some(rows),Some(groups)) if groups>0.0 && groups<rows),
-    )
-}
-
 pub(super) fn regroup<T, I>(
     root: &mut Node<T, I>,
     slots: &[Vec<u64>],

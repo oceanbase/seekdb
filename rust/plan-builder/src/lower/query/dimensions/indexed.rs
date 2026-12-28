@@ -51,11 +51,11 @@ fn bind(e: &Expr, slots: &[Vec<u64>], order: [usize; 2]) -> Option<Arc<PhysicalE
 pub(super) fn lookup<C: PlanCatalog>(
     catalog: &C,
     table: &C::Table,
-    path: optimizer::physical_planner::join::point::DimensionLookup,
+    path: optimizer::physical_planner::join::projection::DimensionLookup,
     build: usize,
     slots: &[Vec<u64>],
 ) -> Result<Lookup<C::Index>, C::Error> {
-    use optimizer::physical_planner::join::point::DimensionLookup;
+    use optimizer::physical_planner::join::projection::DimensionLookup;
     let direct = |keys: Vec<Expr>, order| {
         keys.iter()
             .map(|expr| {

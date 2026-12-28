@@ -15,7 +15,6 @@
 //! Borrow operator shapes without traversing filters, samples or bindings.
 //! Only the calling rewrite knows which wrappers it can preserve.
 
-use optimizer::LogicalOperator;
 use physical_plan::{
     Operator as Node, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem as Item,
     ScanAccess,
@@ -23,9 +22,6 @@ use physical_plan::{
 
 pub(super) use optimizer::logical_plan::logical_scan;
 
-pub(super) fn scan_at(node: &LogicalOperator<'_>, index: usize) -> bool {
-    logical_scan(node).is_some_and(|(relation, _)| relation.0 == index)
-}
 
 /// A serial scan of the entire table, with no range or point selection.
 pub(super) fn full_scan<T, I>(node: &Node<T, I>) -> Option<&T> {

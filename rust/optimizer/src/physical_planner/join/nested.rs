@@ -38,7 +38,7 @@ pub struct Probe {
 }
 
 pub struct JoinPlan {
-    pub projected:Option<Box<super::point::Projected>>,
+    pub projected:Option<Box<super::projection::Projected>>,
     pub method: JoinStrategy,
     pub probe: Probe,
 }
@@ -93,7 +93,7 @@ pub(crate) fn chain<C: Statistics>(
         }
     };
     let binary = base == 0 && operands.len() == 1;
-    let buffer_left = binary && super::point::product::prefer_left_buffer(node,demand.filters,catalog)?;
+    let buffer_left = binary && super::projection::product::prefer_left_buffer(node,demand.filters,catalog)?;
     let first_row = demand.startup;
     let methods = catalog.join_methods();
     let independent = !demand.correlated;
@@ -359,7 +359,7 @@ pub(crate) fn chain<C: Statistics>(
                 cache,
                 buffer_left,
                 single_pass_product: kind == JoinKind::Left && !first_row && rescan
-                    && super::point::product::single_pass(right,catalog)?,
+                    && super::projection::product::single_pass(right,catalog)?,
                 single_group_driver,
                 split,
                 unmatched: None,

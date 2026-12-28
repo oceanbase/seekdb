@@ -16,94 +16,12 @@
 //! rejects NULL extensions between the equality and its lateral consumer.
 //! A table arm can seek the outer key while literal arms keep their own
 //! equality checks, including duplicates.
-use super::super::{LogicalOperator, PlanCatalog};
+use super::super::{PlanCatalog};
 use super::*;
 use physical_plan::{IndexSearch, ScanAccess};
-use query::{ColumnRef, Expr};
 use sql_types::ColumnDesc;
 
-pub(in super::super) struct Key {
-    slot: usize,
-    column: u64,
-}
-
-fn branch<'a, 's>(mut n: &'a LogicalOperator<'s>) -> Option<(&'a query::RelationRef<'s>, u64)> {
-    let LogicalOperator::Join {
-        left,
-        right,
-        lock: None,
-        ..
-    } = n
-    else {
-        return None;
-    };
-    if !matches!(**right, LogicalOperator::Inline { lateral: true, .. }) {
-        return None;
-    }
-    n = left;
-    loop {
-        match n {
-            LogicalOperator::Join {
-                left, lock: None, ..
-            } => n = left,
-            LogicalOperator::Inline {
-                input,
-                lateral: false,
-                ..
-            }
-            | LogicalOperator::Project { input, .. }
-            | LogicalOperator::Filter { input, .. } => n = input,
-            LogicalOperator::Set {
-                operator: sql_types::query::SetOperator::UnionAll,
-                branches,
-                values: false,
-                ..
-            } => {
-                let (LogicalOperator::Project { input, columns, .. }, optimizer::SetBranchExecution::Read) =
-                    branches.first()?
-                else {
-                    return None;
-                };
-                let [entry] = columns.as_slice() else {
-                    return None;
-                };
-                let Expr::Column(ColumnRef::Column(v)) = &entry.expression else {
-                    return None;
-                };
-                let LogicalOperator::Scan {
-                    table, lock: None, ..
-                } = &**input
-                else {
-                    return None;
-                };
-                if table.sampling.is_some()
-                    || table.index_hints.is_some()
-                    || !v.column_type.sql_type.is_signed_integer()
-                {
-                    return None;
-                }
-                return Some((table, v.catalog_id()?.0));
-            }
-            _ => return None,
-        }
-    }
-}
-pub(in super::super) fn request<C: PlanCatalog>(
-    node: &LogicalOperator<'_>,
-    catalog: &C,
-) -> Result<Option<Key>, C::Error> {
-    let Some((table, column)) = branch(node) else {
-        return Ok(None);
-    };
-    let Some(slot) = catalog.scan_slot(table, column) else {
-        return Ok(None);
-    };
-    if !catalog.strict_join_key(table, column)? {
-        return Ok(None);
-    }
-    Ok(Some(Key { slot, column }))
-}
-
+use optimizer::physical_planner::join::projection::Append;
 fn pair<T, I>(
     node: &Node<T, I>,
 ) -> Option<(&Node<T, I>, &PhysicalPlan<T, I>, &JoinCondition<T, I>)> {
@@ -265,26 +183,18 @@ fn inspect<'a, T, I>(root: &'a Node<T, I>, slot: usize) -> Option<Lookup<'a, T>>
 pub(in super::super) fn apply<C: PlanCatalog>(
     root: &mut Node<C::Table, C::Index>,
     catalog: &C,
-    key: Key,
+    (slot,key): (usize,Append),
 ) -> Result<(), C::Error> {
     let Some(Lookup {
         table,
         projected,
         guard,
         columns,
-    }) = inspect(root, key.slot)
+    }) = inspect(root, slot)
     else {
         return Ok(());
     };
-    if !catalog.required_input(table, key.slot)? {
-        return Ok(());
-    }
-    let Some(index) = catalog
-        .strict_point_index(table, key.column)?
-        .filter(|i| !i.fetch_heap && i.positions == [0])
-    else {
-        return Ok(());
-    };
+    let index=catalog.bind_index(table,key.index)?;
     let Node::Projection { input, .. } = std::mem::replace(root, Node::OneRow) else {
         unreachable!()
     };
@@ -339,7 +249,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         unreachable!()
     };
     *access = ScanAccess::Secondary {
-        index: index.storage,
+        index,
         key: IndexSearch::Outer {
             slot: InputSlot(0),
             position: 0,

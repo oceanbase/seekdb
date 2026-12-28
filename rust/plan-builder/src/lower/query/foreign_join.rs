@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::lateral_join;
-use optimizer::physical_planner::join::point::ForeignJoin;
+use optimizer::physical_planner::join::projection::ForeignJoin;
 use physical_expr::InputSlot;
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,

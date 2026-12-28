@@ -19,7 +19,7 @@ use super::*;
 use physical_plan::{IndexSearch, ScanAccess};
 use sql_types::Oid;
 
-use optimizer::physical_planner::join::point::Propagated;
+use optimizer::physical_planner::join::projection::Propagated;
 pub(in super::super) fn build<C: PlanCatalog>(
     path: Propagated,
     node: LogicalOperator<'_>,

@@ -15,14 +15,12 @@
 //! Recognize chains of equalities with a single constant driving key.
 use super::{Requirements, key};
 use crate::physical_planner::scan::choose::covering;
-use crate::{LogicalOperator, Statistics, Unsupported, access, logical_plan::logical_scan};
+use crate::{LogicalOperator, Statistics, Unsupported, access};
 use query::{Comparison, Expr, JoinKind, Predicate};
 use sql_types::Oid;
 use std::collections::BTreeMap;
 
-fn scan_at(node: &LogicalOperator<'_>, index: usize) -> bool {
-    logical_scan(node).is_some_and(|(relation, _)| relation.0 == index)
-}
+use crate::logical_plan::scan_at;
 
 #[derive(Clone)]
 pub struct Chain {

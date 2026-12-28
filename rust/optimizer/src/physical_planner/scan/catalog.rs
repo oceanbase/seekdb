@@ -81,6 +81,14 @@ pub trait AccessCatalog {
         &self,
         source: &ScanBinding<'_>,
         column: u64,
+    ) -> Result<Option<Oid>, Self::AccessError>{
+        self.bitmap_path(source,column,false)
+    }
+    fn bitmap_path(
+        &self,
+        source: &ScanBinding<'_>,
+        column: u64,
+        range: bool,
     ) -> Result<Option<Oid>, Self::AccessError>;
     fn endpoint_indexes(
         &self,

@@ -17,7 +17,7 @@
 use super::shape;
 mod product;
 mod dimensions;
-use optimizer::physical_planner::join::point::LoopQuals;
+use optimizer::physical_planner::join::projection::LoopQuals;
 mod point_join;
 mod probe_chain;
 mod single_row;
@@ -2588,25 +2588,27 @@ fn build_source<'sql, C: PlanCatalog>(
                 && parents.is_empty() && partition_full.is_none() && spec.filter.is_empty() {
                 partition_pairs::projected::multi::Request::choose(&node)
             } else { None };
-            use optimizer::physical_planner::join::point::Reorder;
-            let (chain,reorder) = match &mut node {
+            use optimizer::physical_planner::join::projection::Reorder;
+            let (chain,reorder,lateral) = match &mut node {
                 LogicalOperator::Join { strategy: Some(JoinPlan{projected:Some(projected),..}), .. } if target.is_none() => {
                     let chain = if matches!(projected.point,Some(point_join::Access::Chain(_))) {
                         let Some(point_join::Access::Chain(chain)) = projected.point.take() else {unreachable!()};
                         Some(chain)
                     } else {None};
-                    (chain,projected.reorder.take())
+                    (chain,projected.reorder.take(),projected.lateral.take())
                 }
-                _ => (None,None),
+                _ => (None,None,None),
             };
-            let repeated=target.is_none() && spec.filter.is_empty() && lateral_join::repeated(&node,catalog)?;
-            let independent = if target.is_none() && parents.is_empty() && methods.nested_loop && spec.filter.len()==1 {
-                lateral_join::restrict::request(&node, catalog)?
-            } else { None };
-            let append_key = if target.is_none() && parents.is_empty() && methods.nested_loop
-                && catalog.index_scans_enabled() && spec.filter.is_empty() {
-                lateral_join::append_lookup::request(&node, catalog)?
-            } else { None };
+            let repeated=lateral.as_ref().is_some_and(|plan|plan.repeated);
+            let (independent,append_key)=if let Some(plan)=lateral{
+                let key=if let Some(key)=plan.append{
+                    let (table,column)=optimizer::physical_planner::join::projection::append_source(&node).ok_or(Unsupported)?;
+                    if column!=key.column{return Err(Unsupported.into());}
+                    let slot=catalog.scan_slot(table,column).ok_or(Unsupported)?;
+                    Some((slot,key))
+                }else{None};
+                (plan.restriction,key)
+            }else{(None,None)};
             let mut lateral_columns = vec![];
             let mut group_columns = Vec::new();
             let mut group_join = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty()
@@ -2622,13 +2624,6 @@ fn build_source<'sql, C: PlanCatalog>(
                 && target.is_none() && parents.is_empty() && !spec.group_keys.is_empty()
                 && spec.filter.iter().all(query::Predicate::is_immutable)
                 && catalog.partition_aggregation_enabled();
-            let disjunction = if target.is_none() && parents.is_empty() && direct.is_none() {
-                or_join::Path::choose(catalog, &node, &spec)?
-            } else { None };
-            let lookup = if target.is_none() && parents.is_empty() && spec.filter.is_empty()
-                && catalog.index_scans_enabled() && catalog.join_methods().nested_loop && !first_row {
-                lateral_join::seek::request(&node)
-            } else {None};
             let (root, slots, origins) = if let Some(Reorder::SmallLoops(mut quals)) = reorder {
                 spec.filter = std::mem::take(&mut quals.joins);
                 if quals.reverse {
@@ -2636,10 +2631,10 @@ fn build_source<'sql, C: PlanCatalog>(
                 } else {
                     dimensions::build_fixed(node, &mut spec, catalog, &mut parameters, Some(quals),None)?
                 }
-            } else if let Some(path) = lookup {
-                path.build(node,catalog,&mut parameters)?
-            } else if let Some(path) = disjunction {
-                path.build(node, &mut spec, catalog, &mut parameters)?
+            } else if let Some(Reorder::Seek(path)) = reorder {
+                lateral_join::seek::build(*path,node,catalog,&mut parameters)?
+            } else if let Some(Reorder::Disjunction(path)) = reorder {
+                or_join::build(*path,node, &mut spec, catalog, &mut parameters)?
             } else if let Some(Reorder::Pulled(path))=reorder {
                 spec.filter.clear();
                 dimensions::projected::build(*path,node,catalog,&mut parameters)?

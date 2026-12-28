@@ -15,7 +15,7 @@
 //! Pull a restricted product through a null-rejecting equality. The
 //! projected tuple (including any constant fields) must be reconstructed
 //! before the next LATERAL input can observe it.
-use super::dimensions::scan_at;
+use crate::logical_plan::scan_at;
 use crate::{LogicalOperator, access};
 use query::{ColumnIdentity, ColumnRef, Comparison, Expr, JoinKind, Predicate, RelationIndex};
 

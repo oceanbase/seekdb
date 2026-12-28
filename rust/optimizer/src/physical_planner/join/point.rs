@@ -14,164 +14,26 @@
 
 //! Derive point-lookup requirements from the output and filter of a join.
 use super::super::scan::choose::Demand;
+use super::projection::Requirements;
 use crate::{LogicalOperator, access, logical_plan::logical_scan};
 use query::{
     ColumnIdentity, ColumnRef, Comparison, Expr, JoinKind, LogicalOperator as Op, Predicate,
     RelationIndex,
 };
 use sql_types::Oid;
-pub(super) mod product;
-pub use product::Product;
-mod dimensions;
-mod indexed;
-pub use indexed::Lookup as DimensionLookup;
-mod projected;
-mod propagate;
-pub use dimensions::{Dimensions, Fixed, LoopQuals, join_key};
-pub use projected::Pulled;
-pub use propagate::Propagated;
-mod foreign;
-mod lookup;
-pub use foreign::ForeignJoin;
-pub use lookup::LookupOrder;
 
-/// Decisions that depend on the consumer of the complete join, rather
-/// than a single binary join in the left-deep input.
-#[derive(Clone)]
-pub struct Projected {
-    pub point: Option<Access>,
-    pub reorder: Option<Reorder>,
-}
-#[derive(Clone)]
-pub enum Reorder {
-    Product(Product),
-    SmallLoops(LoopQuals),
-    Pulled(Box<Pulled>),
-    Propagated(Propagated),
-    Dimensions(Box<Dimensions>),
-    Optional,
-    Fixed(Fixed),
-    Lookup(Box<LookupOrder>),
-    Foreign(ForeignJoin),
-}
 mod chain;
 pub use chain::Chain;
 
-struct Requirements<'a> {
-    projection: &'a [query::TargetEntry<'a>],
-    filter: &'a [Predicate],
-    group_keys: &'a [query::SortKey],
-    group_sets: &'a [Vec<usize>],
-    having: &'a [Predicate],
-    order: &'a [query::SortKey],
-    distinct: bool,
-    fixed_distinct: bool,
-    nested_key: Option<(u64, i64)>,
-}
-
-pub(in crate::physical_planner) fn select<C: crate::Statistics>(
+pub(super) fn choose<C: crate::Statistics>(
     catalog: &mut C,
-    node: &LogicalOperator<'_>,
-    demand: Demand<'_>,
-    nested_key: Option<(u64, i64)>,
-) -> Result<Option<Projected>, C::Error> {
-    use LogicalOperator::*;
-    let (input, columns) = match node {
-        Project { input, columns, .. }
-        | Window { input, columns, .. }
-        | Aggregate { input, columns, .. } => (input, columns),
-        _ => return Ok(None),
-    };
-    let (join, filter) = match input.as_ref() {
-        Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
-        input => (input, &[][..]),
-    };
-    let Join { lock: None, .. } = join else {
-        return Ok(None);
-    };
-    let mut spec = Requirements {
-        projection: columns,
-        filter,
-        group_keys: &[],
-        group_sets: &[],
-        having: &[],
-        order: demand.order,
-        distinct: demand.distinct.is_some(),
-        fixed_distinct: demand.fixed_distinct,
-        nested_key,
-    };
-    if let Aggregate {
-        keys, sets, having, ..
-    } = node
-    {
-        spec.group_keys = keys;
-        spec.group_sets = sets;
-        spec.having = having;
+    join: &LogicalOperator<'_>,
+    spec: &Requirements<'_>,
+) -> Result<Option<Access>, C::Error> {
+    if let Some(path) = Chain::choose(catalog, join, spec)? {
+        return Ok(Some(Access::Chain(path)));
     }
-    let point = if let Some(path) = Chain::choose(catalog, join, &spec)? {
-        Some(Access::Chain(path))
-    } else {
-        access_path(&spec, join)
-    };
-    let startup = (demand.startup || demand.limit.count == Some(1) && demand.limit.offset == 0)
-        && spec.order.is_empty()
-        && !spec.distinct
-        && spec.group_keys.is_empty()
-        && filter.is_empty();
-    let methods = catalog.join_methods();
-    let independent = !demand.correlated;
-    let loops = if independent && !demand.startup {
-        dimensions::small_loops(join, &spec, catalog)?
-    } else {
-        None
-    };
-    let reorder = if let Some(plan) = loops {
-        Some(Reorder::SmallLoops(plan))
-    } else if let Some(path) =
-        (independent && methods.hash && methods.nested_loop && !demand.startup)
-            .then(|| Pulled::choose(join, spec.filter))
-            .flatten()
-    {
-        Some(Reorder::Pulled(Box::new(path)))
-    } else if matches!(point, Some(Access::Chain(_))) {
-        None
-    } else if let Some(path) =
-        if independent && methods.hash && methods.nested_loop && catalog.index_scans_enabled() {
-            Propagated::choose(join, &spec, catalog)?
-        } else {
-            None
-        }
-    {
-        Some(Reorder::Propagated(path))
-    } else if let Some(path) = Dimensions::choose(catalog, join, &spec)? {
-        Some(Reorder::Dimensions(Box::new(path)))
-    } else if independent
-        && spec.filter.is_empty()
-        && methods.nested_loop
-        && dimensions::optional(join)
-    {
-        Some(Reorder::Optional)
-    } else if methods.nested_loop && dimensions::fixed(join, spec.filter) {
-        Some(Reorder::Fixed(dimensions::fixed_access(
-            join,
-            spec.filter,
-            catalog,
-        )?))
-    } else if startup {
-        None
-    } else if let Some(path) = (demand.distinct == Some(0))
-        .then(|| product::select(join, &spec, catalog))
-        .flatten()
-    {
-        Some(Reorder::Product(path))
-    } else if let Some(path) = lookup::request(catalog, join, &spec)? {
-        Some(Reorder::Lookup(Box::new(path)))
-    } else if !demand.correlated && catalog.join_methods().hash {
-        foreign::estimate(catalog, join, &spec)?.map(Reorder::Foreign)
-    } else {
-        None
-    };
-    Ok((point.is_some() || reorder.is_some()).then_some(Projected { point, reorder }))
+    Ok(access_path(spec, join))
 }
 
 fn key(expr: &Expr) -> Option<(usize, u64)> {

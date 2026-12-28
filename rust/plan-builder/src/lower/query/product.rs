@@ -18,7 +18,7 @@ use physical_plan::{
     Projection, ProjectionItem,
 };
 use query::Predicate;
-use optimizer::physical_planner::join::point::Product;
+use optimizer::physical_planner::join::projection::Product;
 use sql_types::{RowLayout, SqlType};
 use std::collections::BTreeMap;
 

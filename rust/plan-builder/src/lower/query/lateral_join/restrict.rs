@@ -16,105 +16,11 @@
 //! Both nullable inputs must be present for the comparison to succeed.
 //! A constant driver can be evaluated on the independent product so the
 //! parent still sees exactly the same columns, including function inputs.
-use super::super::{LogicalOperator, PlanCatalog, PrimaryKeySelection, PrimaryScan};
+use super::super::{PrimaryKeySelection, PrimaryScan};
 use super::*;
 use physical_plan::ScanAccess;
 
-pub(in super::super) struct Path {
-    width: usize,
-    single_driver: bool,
-}
-
-pub(in super::super) fn request<C: PlanCatalog>(
-    node: &LogicalOperator<'_>,
-    catalog: &C,
-) -> Result<Option<Path>, C::Error> {
-    let Some((source, driver)) = inputs(node) else {
-        return Ok(None);
-    };
-    let Some(width) = catalog.scan_width(source) else {
-        return Ok(None);
-    };
-    let single_driver = catalog.estimated_rows(driver)?.is_some_and(|n| n <= 1.0);
-    Ok(Some(Path {
-        width,
-        single_driver,
-    }))
-}
-
-fn inputs<'a, 's>(
-    node: &'a LogicalOperator<'s>,
-) -> Option<(&'a query::RelationRef<'s>, &'a query::RelationRef<'s>)> {
-    let mut n = node;
-    if let LogicalOperator::Join { left, right, .. } = n {
-        if matches!(**right, LogicalOperator::FunctionScan { .. }) {
-            n = left;
-        }
-    }
-    let LogicalOperator::Join {
-        left,
-        right,
-        lock: None,
-        ..
-    } = n
-    else {
-        return None;
-    };
-    if !matches!(**right, LogicalOperator::Inline { lateral: true, .. }) {
-        return None;
-    }
-    let LogicalOperator::Join {
-        right, lock: None, ..
-    } = &**left
-    else {
-        return None;
-    };
-    let LogicalOperator::Inline {
-        input,
-        lateral: false,
-        ..
-    } = &**right
-    else {
-        return None;
-    };
-    let LogicalOperator::Project { input, .. } = &**input else {
-        return None;
-    };
-    let mut first = &**input;
-    let mut side = None;
-    while let LogicalOperator::Join {
-        left,
-        right,
-        lock: None,
-        ..
-    } = first
-    {
-        side = Some(&**right);
-        first = left;
-    }
-    let mut other = side?;
-    while let LogicalOperator::Join {
-        left, lock: None, ..
-    } = other
-    {
-        other = left;
-    }
-    let LogicalOperator::Scan {
-        table: driver,
-        lock: None,
-        ..
-    } = other
-    else {
-        return None;
-    };
-    let LogicalOperator::Scan {
-        table, lock: None, ..
-    } = first
-    else {
-        return None;
-    };
-    Some((table, driver))
-}
+use optimizer::physical_planner::join::projection::Restriction;
 
 fn plain<T, I>(c: &JoinCondition<T, I>) -> bool {
     c.left_nulls.is_none()
@@ -215,7 +121,7 @@ fn restriction<T, I>(node: &Node<T, I>, width: usize) -> Option<Arc<PhysicalExpr
     })
 }
 
-pub(in super::super) fn apply<T, I>(root: &mut Node<T, I>, path: Path) -> Option<()> {
+pub(in super::super) fn apply<T, I>(root: &mut Node<T, I>, path: Restriction) -> Option<()> {
     let Node::Projection { input, .. } = root else {
         return None;
     };

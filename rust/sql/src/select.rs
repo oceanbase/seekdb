@@ -1206,8 +1206,8 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
         let [keys,left,right]=sources;
         self.catalog.pair_indexes([self.ready(keys)?,self.ready(left)?,self.ready(right)?],columns)
     }
-    fn bitmap_access(&self,source:&optimizer::ScanBinding<'_>,column:u64)->error::Result<Option<sql_types::Oid>>{
-        Ok(self.catalog.bitmap_key(self.ready(source)?,column,false)?.map(Into::into))
+    fn bitmap_path(&self,source:&optimizer::ScanBinding<'_>,column:u64,range:bool)->error::Result<Option<sql_types::Oid>>{
+        Ok(self.catalog.bitmap_key(self.ready(source)?,column,range)?.map(Into::into))
     }
     fn endpoint_indexes(&self,source:&optimizer::ScanBinding<'_>,column:u64)->error::Result<Vec<optimizer::physical_planner::scan::LeafIndex>>{
         self.catalog.extremum_leaves(self.ready(source)?,column)

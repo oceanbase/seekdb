@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::{PhysicalExprBuilder, PlanCatalog, Unsupported};
-use optimizer::physical_planner::join::point::LookupOrder;
+use optimizer::physical_planner::join::projection::LookupOrder;
 use physical_expr::InputSlot;
 use physical_plan::{
     IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,

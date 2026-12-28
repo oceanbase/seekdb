@@ -226,3 +226,7 @@ pub fn logical_scan<'a, 'sql>(
         _ => None,
     }
 }
+
+pub fn scan_at(node: &LogicalOperator<'_>, index: usize) -> bool {
+    logical_scan(node).is_some_and(|(relation, _)| relation.0 == index)
+}
