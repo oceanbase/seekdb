@@ -1098,11 +1098,6 @@ WITH RECURSIVE foo(i) AS
    SELECT (i+1)::numeric(10,0) FROM foo WHERE i < 10)
 SELECT * FROM foo;
 
--- disallow OLD/NEW reference in CTE
-CREATE TEMPORARY TABLE x (n integer);
-CREATE RULE r2 AS ON UPDATE TO x DO INSTEAD
-    WITH t AS (SELECT OLD.*) UPDATE y SET a = t.n FROM t;
-
 --
 -- test for bug #4902
 --
@@ -1321,20 +1316,15 @@ SELECT * FROM t2;
 
 SELECT * FROM y order by a;
 
--- unconditional DO INSTEAD rule
-CREATE RULE y_rule AS ON DELETE TO y DO INSTEAD
-  INSERT INTO y VALUES(42) RETURNING *;
-
+-- Exercise writable CTEs directly and keep y populated for the later joins.
 WITH t AS (
-	DELETE FROM y RETURNING *
+    INSERT INTO y VALUES (42) RETURNING *
 )
 SELECT * FROM t;
 
 SELECT * FROM y order by a;
 
-DROP RULE y_rule ON y;
-
--- check merging of outer CTE with CTE in a rule action
+-- Move rows through DELETE RETURNING, first back to the same table.
 CREATE TEMP TABLE bug6051 AS
   select i from generate_series(1,3) as t(i);
 
@@ -1347,63 +1337,31 @@ SELECT * FROM bug6051;
 
 CREATE TEMP TABLE bug6051_2 (i int);
 
-CREATE RULE bug6051_ins AS ON INSERT TO bug6051 DO INSTEAD
- INSERT INTO bug6051_2
- VALUES(NEW.i);
-
 WITH t1 AS ( DELETE FROM bug6051 RETURNING * )
-INSERT INTO bug6051 SELECT * FROM t1;
+INSERT INTO bug6051_2 SELECT * FROM t1;
 
 SELECT * FROM bug6051;
+SELECT * FROM bug6051_2 ORDER BY i;
+
+-- A modifying CTE must finish even with parallel query debugging enabled.
+BEGIN;
+SET LOCAL debug_parallel_query = on;
+WITH moved AS ( DELETE FROM bug6051_2 RETURNING i )
+SELECT i FROM moved ORDER BY i;
+COMMIT;
 SELECT * FROM bug6051_2;
 
--- check INSERT ... SELECT rule actions are disallowed on commands
--- that have modifyingCTEs
-CREATE OR REPLACE RULE bug6051_ins AS ON INSERT TO bug6051 DO INSTEAD
- INSERT INTO bug6051_2
- SELECT NEW.i;
-
-WITH t1 AS ( DELETE FROM bug6051 RETURNING * )
-INSERT INTO bug6051 SELECT * FROM t1;
-
--- silly example to verify that hasModifyingCTE flag is propagated
-CREATE TEMP TABLE bug6051_3 AS
-  SELECT a FROM generate_series(11,13) AS a;
-
-CREATE RULE bug6051_3_ins AS ON INSERT TO bug6051_3 DO INSTEAD
-  SELECT i FROM bug6051_2;
-
-BEGIN; SET LOCAL debug_parallel_query = on;
-
-WITH t1 AS ( DELETE FROM bug6051_3 RETURNING * )
-  INSERT INTO bug6051_3 SELECT * FROM t1;
-
-COMMIT;
-
-SELECT * FROM bug6051_3;
-
--- check that recursive CTE processing doesn't rewrite a CTE more than once
--- (must not try to expand GENERATED ALWAYS IDENTITY columns more than once)
+-- Expand each identity default once, including through nested updatable views.
 CREATE TEMP TABLE id_alw1 (i int GENERATED ALWAYS AS IDENTITY);
-
 CREATE TEMP TABLE id_alw2 (i int GENERATED ALWAYS AS IDENTITY);
 CREATE TEMP VIEW id_alw2_view AS SELECT * FROM id_alw2;
+CREATE TEMP VIEW id_alw2_outer AS SELECT * FROM id_alw2_view;
 
-CREATE TEMP TABLE id_alw3 (i int GENERATED ALWAYS AS IDENTITY);
-CREATE RULE id_alw3_ins AS ON INSERT TO id_alw3 DO INSTEAD
-  WITH t1 AS (INSERT INTO id_alw1 DEFAULT VALUES RETURNING i)
-    INSERT INTO id_alw2_view DEFAULT VALUES RETURNING i;
-CREATE TEMP VIEW id_alw3_view AS SELECT * FROM id_alw3;
+WITH t1 AS (INSERT INTO id_alw1 DEFAULT VALUES RETURNING i)
+  INSERT INTO id_alw2_outer DEFAULT VALUES RETURNING i;
 
-CREATE TEMP TABLE id_alw4 (i int GENERATED ALWAYS AS IDENTITY);
-
-WITH t4 AS (INSERT INTO id_alw4 DEFAULT VALUES RETURNING i)
-  INSERT INTO id_alw3_view DEFAULT VALUES RETURNING i;
-
-SELECT * from id_alw1;
-SELECT * from id_alw2;
-SELECT * from id_alw3;
-SELECT * from id_alw4;
+SELECT * FROM id_alw1;
+SELECT * FROM id_alw2;
 
 -- check case where CTE reference is removed due to optimization
 EXPLAIN (VERBOSE, COSTS OFF)
@@ -1742,19 +1700,6 @@ SELECT * FROM (
 	WITH t AS (UPDATE y SET a=a+1 RETURNING *)
 	SELECT * FROM t
 ) ss;
-
--- most variants of rules aren't allowed
-CREATE RULE y_rule AS ON INSERT TO y WHERE a=0 DO INSTEAD DELETE FROM y;
-WITH t AS (
-	INSERT INTO y VALUES(0)
-)
-VALUES(FALSE);
-CREATE OR REPLACE RULE y_rule AS ON INSERT TO y DO INSTEAD NOTHING;
-WITH t AS (
-	INSERT INTO y VALUES(0)
-)
-VALUES(FALSE);
-DROP RULE y_rule ON y;
 
 -- check that parser lookahead for WITH doesn't cause any odd behavior
 create table foo (with baz);  -- fail, WITH is a reserved word

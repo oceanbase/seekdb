@@ -281,8 +281,8 @@ SELECT * FROM orders_view;
 DROP TABLE orderstest cascade;
 
 --
--- Test cases to catch situations where rule rewriter fails to propagate
--- hasSubLinks flag correctly.  Per example from Kyle Bateman.
+-- Check that subqueries in INSERT and UPDATE survive rewriting through
+-- an automatically updatable view.  Adapted from an example by Kyle Bateman.
 --
 
 create temp table parts (
@@ -300,19 +300,12 @@ create temp table shipped (
 create temp view shipped_view as
     select * from shipped where ttype = 'wt';
 
-create rule shipped_view_insert as on insert to shipped_view do instead
-    insert into shipped values('wt', new.ordnum, new.partnum, new.value);
-
 insert into parts (partnum, cost) values (1, 1234.56);
 
-insert into shipped_view (ordnum, partnum, value)
-    values (0, 1, (select cost from parts where partnum = '1'));
+insert into shipped_view (ttype, ordnum, partnum, value)
+    values ('wt', 0, 1, (select cost from parts where partnum = '1'));
 
 select * from shipped_view;
-
-create rule shipped_view_update as on update to shipped_view do instead
-    update shipped set partnum = new.partnum, value = new.value
-        where ttype = new.ttype and ordnum = new.ordnum;
 
 update shipped_view set value = 11
     from int4_tbl a join int4_tbl b

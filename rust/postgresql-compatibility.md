@@ -31,8 +31,10 @@ Follow [oceanbase/seekdb#2897](https://github.com/oceanbase/seekdb/pull/2897).
 User-defined `CREATE RULE` actions are unsupported (`0A000`). Keep ordinary
 view updates, triggers and data-modifying CTEs on their own execution paths.
 The `ddl.create_rule_unsupported` case checks rejection. The EXPLAIN cases
-exercise supported statements directly. Core scripts that require custom
-rules remain visible in the PostgreSQL comparison.
+exercise supported statements directly. Core's `subselect`, `join` and
+`with` tests omit custom rule actions. They still exercise subqueries in
+view writes, self-joins and data-modifying CTEs. Keep the original rule
+tests in the upstream fixtures.
 
 This change provides no migration for previously stored BRIN indexes or
 catalog formats.
