@@ -115,11 +115,23 @@ PG 19 在 `namespace.c` 中通过 `SearchSysCacheList1` 取得同名函数和运
 
 产品的 Wasm 参数代理使用默认声明。这次测到的逐行复用收益来自隔离的原生直连实验。完整 SPI 查询仍按隔离级别和函数易变性选择快照。
 
+### 同一条语句怎样复用语言程序
+
+[ProgramSlot](../../../rust/sql-spi/src/language.rs) 随已接纳的函数定义一起存在。只有函数定义、角色和类型解析环境仍有效时，宿主才能再次提供同一个槽。不能证明这些条件时，传入 `None`。槽只保存进程内的弱引用。语言取到的程序类型不匹配，或程序已被淘汰且最后一个使用者已退出时，按原有流程查找或重新编译。Wasm 消息不携带这个引用。
+
+[PL/pgSQL 的 Handler](../../../extensions/plpgsql/interpreter/src/lib.rs) 只发布本来就能放进语言缓存的程序。跨语句仍要匹配定义、参数与局部类型名。每次调用独立建立[执行帧](../../../extensions/plpgsql/interpreter/src/exec.rs)，重新填入实参并初始化局部变量。递归时每层有自己的变量、错误状态和返回值。扩展其他语言时，只能共享不依赖某次调用的编译结果，不能把宿主、事务、快照、当前行或变量值放入程序。
+
 ### 带局部变量的函数如何重新绑定
 
 [ExpressionSite](../../../rust/sql-spi/src/statement.rs) 持有编译期 SQL。只有同一份编译结果中的同一绑定才能共享它。重新编译须创建新的标识，即使 SQL 字节完全相同。语言通过 `Parameters::scalar` 提供当前帧中编号和声明类型固定的标量。SQL NULL 也是可读取的值。成员编号或类型取决于当前记录时应返回 `None`。不提供该能力的代理沿用 `prepare`。
 
 [bind_slots](../../../rust/sql/src/session/ddl/language/statement/cache.rs) 仅在可以借用调用者服务、无需捕获实参投影、计划只含不可变内置运算、环境与编译标识都匹配时读取这些槽。易变函数还要核对当前目录代次。其他调用重新取得正常的 SQL 环境，按原文重放简单名称查找，包括未命中的名字，并检查编号和完整声明类型。成功后可以记住新标识。不能验证时重新规划。两个入口都交给同一个标量执行器。具体对照见[局部变量实测](native-expression-locals.md)。
+
+一次函数调用内，[语言编译器](../../../extensions/plpgsql/interpreter/src/compile.rs)把循环里的表达式、同一作用域中出现多次的相同 SQL 标为 `ExpressionUse::Repeated`。其他位置标为 `Once`。这是给 [Statements::start_expression](../../../rust/sql-spi/src/statement.rs) 的分配提示。任何宿主都可以返回普通计划，新语言不确定时可以始终传 `Repeated`。
+
+- 对于 `Once`，命中以上条件后，[SQL 执行器](../../../rust/sql/src/session/ddl/language/statement/scalar.rs)先确认所有输入槽都可读，再从当前帧借用标量。单列内置类型的结果可以直接交给语言，无需复制参数行和保留本次绑定。检查可读性不执行表达式，分支和短路仍由原 SQL 程序决定。
+- 对于 `Repeated`，[执行帧](../../../extensions/plpgsql/interpreter/src/exec/expressions.rs)可以保留可复用的绑定。每次重新读取当前变量。若绑定已失效，须在求值前丢弃。即使某个 `Once` 位置再次到达，也会重新求值。
+- 准备失败与首次求值失败分开传递。SQL 标量计划首次求值共用 `Services::first`，语言在原位置补充诊断。开始求值后出现的错误直接上报，禁止再走其他路径重试。目标类型转换、域约束和赋值仍由原来的代码处理。
 
 例如，`nextval` 可以出现在已编译的程序里，每次到达都必须执行。即使整个查询必须走完整执行计划，其中的标量仍可编译。能否共享某个中间结果、能否跳过完整查询、能否跨调用复用计划，分别有自己的条件。
 
