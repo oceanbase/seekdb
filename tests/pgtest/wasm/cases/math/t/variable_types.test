@@ -1,0 +1,31 @@
+-- Use the staged math package and test root described in scalar_types.test.
+--disable_query_log
+CREATE EXTENSION math;
+CREATE TABLE payloads (id int, label text, raw bytea);
+INSERT INTO payloads VALUES
+    (1, '数据库🚀', '\x00ff80'::bytea),
+    (2, '', '\x'::bytea),
+    (3, NULL, NULL),
+    (4, 'abc', '\x01000200'::bytea);
+SELECT id, wasm_reverse(label) AS chars, wasm_reverse(raw) AS bytes,
+       wasm_byte_length(raw) AS len FROM payloads ORDER BY id;
+CREATE FUNCTION reverse_varchar(varchar) RETURNS varchar
+AS '$libdir/math', 'reverse-text' LANGUAGE WASM STRICT;
+SELECT reverse_varchar('Rust'::varchar) AS reversed;
+DROP FUNCTION reverse_varchar(varchar);
+--error 38000
+CREATE FUNCTION wrong_input(bytea) RETURNS text
+AS '$libdir/math', 'reverse-text' LANGUAGE WASM STRICT;
+--error 38000
+CREATE FUNCTION wrong_output(bytea) RETURNS text
+AS '$libdir/math', 'reverse-bytes' LANGUAGE WASM STRICT;
+--error 38000
+SELECT wasm_byte_length(decode(repeat('ff', 1048576), 'hex'));
+--shutdown
+--start
+SELECT wasm_reverse(wasm_reverse(label)) = label AS same_text,
+       wasm_reverse(wasm_reverse(raw)) = raw AS same_bytes FROM payloads WHERE id = 1;
+DROP TABLE payloads;
+DROP EXTENSION math;
+--error 42883
+SELECT wasm_reverse('x'::text);

@@ -23,6 +23,9 @@ wit_bindgen::generate!({
             export min-int: func(a: s32, b: s32) -> s32;
             export select-bigint: func(first: bool, a: s64, b: s64) -> s64;
             export abs-real: func(x: f32) -> f32;
+            export reverse-text: func(input: string) -> string;
+            export reverse-bytes: func(input: list<u8>) -> list<u8>;
+            export byte-length: func(input: list<u8>) -> s64;
             export in-range: func(x: f64, min: f64, max: f64) -> bool;
         }
     "#,
@@ -49,6 +52,19 @@ impl Guest for Math {
 
     fn abs_real(x: f32) -> f32 {
         x.abs()
+    }
+
+    fn reverse_text(input: String) -> String {
+        input.chars().rev().collect()
+    }
+
+    fn reverse_bytes(mut input: Vec<u8>) -> Vec<u8> {
+        input.reverse();
+        input
+    }
+
+    fn byte_length(input: Vec<u8>) -> i64 {
+        input.len() as i64
     }
 
     fn in_range(x: f64, min: f64, max: f64) -> bool {
