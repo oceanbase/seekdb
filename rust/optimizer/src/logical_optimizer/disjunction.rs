@@ -14,7 +14,7 @@
 
 //! Expose common scan restrictions without distributing AND over OR.
 
-use super::predicate::{join_key, restriction};
+use super::predicate::{comparison, join_key, restriction};
 use super::PlanRule;
 use crate::{LogicalPlan, Unsupported};
 use query::{Expr, LogicalOperator, Predicate};
@@ -75,6 +75,7 @@ impl PlanRule for FactorDisjunctions {
         }
         for mut test in std::mem::take(predicates) {
             if let Predicate::Logical { operands, .. } = &mut test {
+                absorb(operands);
                 if factor(operands, predicates) {
                     continue;
                 }
@@ -83,6 +84,38 @@ impl PlanRule for FactorDisjunctions {
         }
         Ok(())
     }
+}
+
+// A narrower arm adds no rows to a wider one. Only compare against
+// singleton arms, keeping the first of equivalent alternatives. The
+// caller has already checked every operand and bounded both dimensions.
+fn absorb(arms: &mut Vec<Expr>) {
+    let facts = arms
+        .iter()
+        .map(|arm| {
+            terms(arm)
+                .iter()
+                .filter_map(|expr| match expr {
+                    Expr::Predicate(p) => comparison(p),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let mut index = 0;
+    arms.retain(|_| {
+        let i = index;
+        index += 1;
+        !facts.iter().enumerate().any(|(j, alternative)| {
+            let [wide] = alternative.as_slice() else {
+                return false;
+            };
+            i != j
+                && facts[i].iter().any(|term| {
+                    term.implies(wide) && (facts[i].len() > 1 || j < i || !wide.implies(term))
+                })
+        })
+    });
 }
 
 // (A AND B) OR (A AND C) becomes A AND (B OR C). If one arm is

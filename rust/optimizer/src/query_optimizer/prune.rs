@@ -453,6 +453,36 @@ fn forward_alias<'s, C: Catalog>(
     Ok(())
 }
 
+// Only conditions on live inner-join inputs are global requirements.
+// Reuse the statement gate so authorization and output binding still run.
+fn impossible_bounds(q: &Query<'_>) -> bool {
+    if (q.filter.len() < 2 && q.relations.len() <= 1)
+        || q.filter.len() > 64 || q.sources.nodes.len() > 64
+        || q.relations.is_empty() || !q.hints.items.is_empty()
+        || !q.relations.iter().all(|e| plain_table(e) && matches!(e, RangeTableEntry::Table(t)
+            if t.snapshot.is_none() && t.partitions.is_none() && !t.returning_image))
+    {
+        return false;
+    }
+    let mut pending = q.sources.roots.clone();
+    let mut tests = Vec::new();
+    while let Some(id) = pending.pop() {
+        match q.sources.get(id) {
+            Some(Source::Table(_)) => (),
+            Some(Source::Join { kind: JoinKind::Inner, left, right, conditions, .. }) => {
+                if tests.len() + conditions.len() > 64 {
+                    return false;
+                }
+                tests.extend(conditions);
+                pending.extend([*left, *right]);
+            }
+            _ => return false,
+        }
+    }
+    q.filter.len() + tests.len() >= 2
+        && crate::logical_optimizer::incompatible(q.filter.iter().chain(tests))
+}
+
 pub(crate) fn empty_filter(q: &Query<'_>) -> bool {
     let bounded = matches!(q.relations.as_slice(),[RangeTableEntry::Derived {
         query:child, lateral:false, snapshot:None, hybrid_search:false, ..
@@ -480,7 +510,8 @@ pub(crate) fn empty_filter(q: &Query<'_>) -> bool {
     let filter = bounded || join && q.filter.iter().any(|p| matches!(p, Predicate::Truth(_)))
         || q.filter.len() >= 2 && !q.relations.is_empty() && q.relations.iter().all(plain_table);
     (filter && crate::physical_planner::contradiction(&q.filter)
-        || join && q.sources.roots.iter().any(|id| rejects(q, *id)))
+        || join && q.sources.roots.iter().any(|id| rejects(q, *id))
+        || impossible_bounds(q))
         && q.grouping.is_none()
         && q.having.is_empty()
         && !q.locks_rows()

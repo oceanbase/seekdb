@@ -1,0 +1,26 @@
+QUERY PLAN
+Result
+  Replaces: Scan on rc
+  One-Time Filter: false
+k
+QUERY PLAN
+Result
+  Replaces: Join on x, y, z
+  One-Time Filter: false
+k
+k
+11
+11
+11
+11
+k
+9223372036854775807
+QUERY PLAN
+Result
+  Replaces: Scan on rc
+  One-Time Filter: false
+count
+0
+k	k
+11	NULL
+11	NULL

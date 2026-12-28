@@ -1,0 +1,14 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE alternatives(k bigint,v int);
+INSERT INTO alternatives VALUES (0,4),(1,2),(2,NULL),(2,4),(3,3),(NULL,2),(9223372036854775807,7);
+-- Keep the first equivalent integer range. NULL is still rejected.
+EXPLAIN (COSTS OFF) SELECT k FROM alternatives WHERE k>1 OR k>=2 OR k>2 OR k=3;
+SELECT k FROM alternatives WHERE k>1 OR k>=2 OR k>2 OR k=3 ORDER BY k;
+-- A conjunction can be absorbed even with a third, unrelated branch.
+EXPLAIN (COSTS OFF) SELECT k FROM alternatives WHERE (k=2 AND v=4) OR k>=1 OR v=2;
+SELECT k FROM alternatives WHERE (k=2 AND v=4) OR k>=1 OR v=2 ORDER BY k;
+SELECT k FROM alternatives WHERE k>9223372036854775807 OR k>=9223372036854775807;
+SELECT k FROM alternatives WHERE k>1 OR k<1 ORDER BY k;
+SELECT k FROM alternatives WHERE k=1 OR v=1 OR k IS NULL ORDER BY k;
+ROLLBACK;

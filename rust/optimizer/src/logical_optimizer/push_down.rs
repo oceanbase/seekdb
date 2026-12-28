@@ -16,7 +16,7 @@
 //! column identities in the enclosing join scope until physical slot binding.
 
 use super::predicate::{join_key, restriction};
-use super::{disjunction, PlanRule};
+use super::{bounds, disjunction, PlanRule};
 use crate::{logical_plan::join::Spine, JoinScope, LogicalPlan, Unsupported};
 
 pub struct PredicatePushDown;
@@ -76,6 +76,12 @@ impl PlanRule for PredicatePushDown {
         {
             return Ok(());
         }
+        // Infer only inside the same validated inner-join scope as pushdown.
+        let inferred = bounds::implied(
+            predicates
+                .iter()
+                .chain(spine.joins.iter().flat_map(|on| on.iter())),
+        );
         let mut push = |slot: usize, term| {
             let leaf = &mut *spine.tables[slot];
             if let LogicalPlan::Filter { predicates, .. } = leaf {
@@ -91,7 +97,11 @@ impl PlanRule for PredicatePushDown {
             .joins
             .into_iter()
             .flat_map(|on| on.extract_if(.., |p| !join_key(p)));
-        for term in std::mem::take(predicates).into_iter().chain(local_on) {
+        for term in std::mem::take(predicates)
+            .into_iter()
+            .chain(local_on)
+            .chain(inferred)
+        {
             if let Some(slot) = restriction(&term) {
                 push(slot, term);
             } else if let Some(residual) = disjunction::push(term, &mut push) {

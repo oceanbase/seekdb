@@ -463,7 +463,10 @@ fn join_tree<C: PlanCatalog>(
     // Restore driver restrictions to the first prefix so its point and
     // covering paths see the same tests as the logical scan.
     let mut driver_filters = Vec::new();
+    let mut pushed_point = false;
     if let LogicalPlan::Filter { input, mut predicates } = node {
+        pushed_point = base == 0 && parents.is_empty() && catalog.index_scans_enabled()
+            && point_join::unique_driver(catalog, &input, &predicates)?;
         // ORs already placed on the driver are local by construction.
         // Keep them separate from unplaced WHERE terms across the join.
         driver_filters = predicates.extract_if(.., |p| matches!(p, query::Predicate::Logical { .. })).collect();
@@ -826,7 +829,7 @@ fn join_tree<C: PlanCatalog>(
             estimates.filter(&early);
             if key_product && point_access && slots.len() == 1 {
                 point_join::seek_covered(catalog, &mut root, &early)?;
-            } else if (composite || point_access || fixed_group && catalog.index_scans_enabled() || derived.is_some() || movable.is_some() || inherited.is_some() || chain) && slots.len() == 1 {
+            } else if (pushed_point || composite || point_access || fixed_group && catalog.index_scans_enabled() || derived.is_some() || movable.is_some() || inherited.is_some() || chain) && slots.len() == 1 {
                 point_join::seek(catalog, &mut root, &early, inherited.is_some() || chain)?;
             }
             let mut bindings = PhysicalExprBuilder::join(slots.iter().map(Vec::as_slice).collect());
@@ -1246,7 +1249,7 @@ fn join_tree<C: PlanCatalog>(
             let want_loop = !frequency && !covered_driver && unmatched_key.is_none() && !widen && (methods.nested_loop || !ty.is_signed_integer()
                 || !(methods.hash || (methods.merge && outer_slots.len() == 1)));
             if let (true, [slot], Some(primary)) =
-                (want_loop && !small, outer_slots.as_slice(), inner.origin.primary_key)
+                (want_loop && !small && catalog.index_scans_enabled(), outer_slots.as_slice(), inner.origin.primary_key)
             {
                 if primary == key && ty.is_integer() {
                     probe = Some(*slot);

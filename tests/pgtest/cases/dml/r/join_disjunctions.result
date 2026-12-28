@@ -24,11 +24,11 @@ count	sum
 count	sum
 4	47
 QUERY PLAN
-Hash Left Join
+Hash Join
   Hash Cond: (a.k = b.k)
-  Filter: ((b.v = 2) OR (b.v = 3))
   ->  Seq Scan on tr_a a
   ->  Hash
         ->  Seq Scan on tr_b b
+              Filter: ((v = 2) OR (v = 3))
 count
 4

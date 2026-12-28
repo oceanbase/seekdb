@@ -23,7 +23,7 @@ WHERE (a.v=7 AND b.v=2) OR a.v=8;
 SELECT count(*), sum(b.id) FROM tr_a a JOIN tr_b b ON a.k=b.k
 WHERE a.v=7 OR b.v=2;
 
--- Filtering only the nullable input would introduce unmatched rows.
+-- Both OR arms reject null extensions. Reduce the join before pushing the filter.
 EXPLAIN (COSTS OFF) SELECT a.id,b.id FROM tr_a a LEFT JOIN tr_b b ON a.k=b.k
 WHERE b.v=2 OR b.v=3;
 SELECT count(*) FROM tr_a a LEFT JOIN tr_b b ON a.k=b.k WHERE b.v=2 OR b.v=3;

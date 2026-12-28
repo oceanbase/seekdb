@@ -597,6 +597,22 @@ pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> 
         .then_some(Access::Lookup)
 }
 
+// A pushed equality on a unique driver is selective even without
+// statistics. Avoid point scans on a potentially frequent non-unique key.
+pub(super) fn unique_driver<C: PlanCatalog>(
+    catalog: &C,
+    input: &LogicalPlan<'_>,
+    predicates: &[Predicate],
+) -> Result<bool, C::Error> {
+    let (LogicalPlan::Scan { table, lock: None, .. }, [test]) = (input, predicates) else {
+        return Ok(false);
+    };
+    let Some(id) = crate::logical_optimizer::fixed_column(test) else {
+        return Ok(false);
+    };
+    catalog.strict_join_key(table, id)
+}
+
 pub(super) fn seek<C: PlanCatalog>(
     catalog: &C,
     node: &mut Node<C::Table, C::Index>,
