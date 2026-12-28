@@ -5,4 +5,5 @@ edition = "2021"
 publish = false
 
 [dependencies]
+bbtree = { workspace = true }
 smallvec = { workspace = true }

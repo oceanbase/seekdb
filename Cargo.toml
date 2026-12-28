@@ -61,6 +61,7 @@ exclude = ["rust/legacy"]
 
 [workspace.dependencies]
 base64 = "0.22.1"
+bbtree = "=0.2.2"
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 libc = "=0.2.189"
 libm = { version = "=0.2.16", default-features = false }
