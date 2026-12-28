@@ -18,6 +18,9 @@ wit_bindgen::generate!({
         package example:math;
 
         world math {
+            export add-i32: func(a: s32, b: s32) -> s32;
+            export add-i64: func(a: s64, b: s64) -> s64;
+            export add-f32: func(a: f32, b: f32) -> f32;
             export add: func(a: f64, b: f64) -> f64;
             export sub: func(a: f64, b: f64) -> f64;
             export min-int: func(a: s32, b: s32) -> s32;
@@ -34,6 +37,22 @@ wit_bindgen::generate!({
 struct Math;
 
 impl Guest for Math {
+    // Trap directly on overflow so release builds cannot wrap and the panic
+    // handler does not need WASI imports to report a failure.
+    fn add_i32(a: i32, b: i32) -> i32 {
+        a.checked_add(b)
+            .unwrap_or_else(|| core::arch::wasm32::unreachable())
+    }
+
+    fn add_i64(a: i64, b: i64) -> i64 {
+        a.checked_add(b)
+            .unwrap_or_else(|| core::arch::wasm32::unreachable())
+    }
+
+    fn add_f32(a: f32, b: f32) -> f32 {
+        a + b
+    }
+
     fn add(a: f64, b: f64) -> f64 {
         a + b
     }
