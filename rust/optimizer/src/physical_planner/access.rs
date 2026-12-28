@@ -29,6 +29,7 @@ pub(super) enum AccessStrategy<I> {
     Base(PrimaryKeySelection),
     Point(Vec<physical_plan::KeyArgument>),
     Index { storage: I, value: IndexSearch },
+    BitmapOr(Vec<(I, physical_plan::TupleSearch)>),
     ParallelScan,
     Fulltext { index: FulltextIndex, matched: query::FulltextMatch, output: u64 },
 }
@@ -120,6 +121,15 @@ pub(super) fn index_search_key(
     }
     if !use_range {
         return None;
+    }
+    if let Some(value) = matching_keys(filter, column_id, Comparison::Eq).find_map(|(column, expr)| {
+        match expr {
+            Expr::Boolean(value) if column.column_type.sql_type.builtin() == Some(sql_types::Oid::BOOL) =>
+                Some(ScalarValue::boolean(*value)),
+            _ => None,
+        }
+    }) {
+        return Some(IndexSearch::Point(value));
     }
     let (lower, upper) = crate::access::signed_range(filter, column_id)?;
     Some(IndexSearch::SignedRange { lower, upper })

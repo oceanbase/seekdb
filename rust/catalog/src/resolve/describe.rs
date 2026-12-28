@@ -1078,6 +1078,17 @@ impl Resolver<'_, '_> {
         Ok(best)
     }
 
+    /// A single expression under the default operator class and collation.
+    pub fn single_index_expression(self, oid: Oid) -> Result<Option<query::Expr>> {
+        let index = self.reader.require::<IndexEntry>(oid)?;
+        let mut parts = self.reader.index_parts(&index)?.parts;
+        if parts.len() != 1 { return Ok(None); }
+        Ok(match parts.pop() {
+            Some(crate::IndexPart::Expression(expr, options)) if options == Default::default() => Some(expr.value),
+            _ => None,
+        })
+    }
+
     pub fn single_index_key_matches(self, oid: Oid, value: &query::Expr) -> Result<bool> {
         use crate::IndexPart;
         let index = self.reader.require::<IndexEntry>(oid)?;

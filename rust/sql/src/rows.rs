@@ -1512,9 +1512,10 @@ impl ReadCatalog for &Access<'_> {
     }
 
     fn tuple_index(
-        &mut self, table: &BindingId, filters: &[query::Predicate], order: &[u64], bounded: bool,
+        &mut self, table: &BindingId, filters: &mut Vec<query::Predicate>, output: Option<&[u64]>,
+        order: &[u64], bounded: bool,
     ) -> error::Result<Option<(Oid, physical_plan::TupleSearch)>> {
-        tuple::choose(self, table, filters, order, bounded)
+        tuple::choose(self, table, filters, output, order, bounded)
     }
 
     fn catalog_index(&self, table: &BindingId, encoding: row_store::IndexEncoding, slots: &[usize])

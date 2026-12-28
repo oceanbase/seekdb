@@ -212,7 +212,8 @@ pub(crate) trait ReadCatalog {
     fn eager_aggregate_enabled(&self) -> bool { true }
     fn hash_aggregation_enabled(&self) -> bool { true }
     fn tuple_index(
-        &mut self, _table: &Self::Table, _filter: &[query::Predicate], _order: &[u64], _bounded: bool,
+        &mut self, _table: &Self::Table, _filter: &mut Vec<query::Predicate>, _output: Option<&[u64]>,
+        _order: &[u64], _bounded: bool,
     ) -> error::Result<Option<(Self::Index, physical_plan::TupleSearch)>> { Ok(None) }
     fn find_index<V>(
         &mut self, table: &Self::Table,
@@ -1582,9 +1583,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     }
 
     fn tuple_index(
-        &mut self, table: &C::Table, filter: &[query::Predicate], order: &[u64], bounded: bool,
+        &mut self, table: &C::Table, filter: &mut Vec<query::Predicate>, output: Option<&[u64]>,
+        order: &[u64], bounded: bool,
     ) -> error::Result<Option<(C::Index, physical_plan::TupleSearch)>> {
-        self.catalog.tuple_index(table, filter, order, bounded)
+        self.catalog.tuple_index(table, filter, output, order, bounded)
     }
 
     fn index<V>(&mut self, table: &C::Table, allowed: impl Fn(&[u8]) -> bool,

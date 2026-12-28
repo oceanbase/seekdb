@@ -1,0 +1,23 @@
+--disable_query_log
+-- Both indexes share the same signed locator blocks. Probe each encoding
+-- first and include two distinct row IDs in the block containing zero.
+CREATE TABLE bitmap_left (id bigint PRIMARY KEY, k int, v int);
+CREATE TABLE bitmap_right (k int, v int);
+INSERT INTO bitmap_left SELECT i*64,1,3 FROM generate_series(-64,64) AS g(i);
+INSERT INTO bitmap_left VALUES (1,1,3);
+INSERT INTO bitmap_right VALUES (2,1),(4,2);
+CREATE INDEX signed_k ON bitmap_left(k);
+CREATE INDEX tuple_v ON bitmap_left(v,k);
+ANALYZE bitmap_left;
+ANALYZE bitmap_right;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+ SELECT a.k,b.v FROM bitmap_left a, bitmap_right b
+ WHERE (a.k=1 AND b.k=2) OR (a.v=3 AND b.k=4);
+SELECT count(a.id) AS pairs, sum(a.id) AS id_sum FROM bitmap_left a, bitmap_right b
+ WHERE (a.k=1 AND b.k=2) OR (a.v=3 AND b.k=4);
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+ SELECT a.k,b.v FROM bitmap_left a, bitmap_right b
+ WHERE (a.v=3 AND b.k=4) OR (a.k=1 AND b.k=2);
+SELECT count(a.id) AS pairs, sum(a.id) AS id_sum FROM bitmap_left a, bitmap_right b
+ WHERE (a.v=3 AND b.k=4) OR (a.k=1 AND b.k=2);
+DROP TABLE bitmap_left,bitmap_right;

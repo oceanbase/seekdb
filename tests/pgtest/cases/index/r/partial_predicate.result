@@ -147,19 +147,15 @@ Seq Scan on partial_pk
 QUERY PLAN
 Index Scan using flagged_active on flagged (actual rows=1.00 loops=1)
   Index Cond: (k = 42)
-  Filter: (flag = 1)
 QUERY PLAN
 Index Scan using flagged_active on flagged
   Index Cond: (k = 42)
-  Filter: (flag = 1)
 QUERY PLAN
 Index Scan using flagged_active on flagged
   Index Cond: (k = 42)
-  Filter: (flag = 1)
 QUERY PLAN
 Index Scan using flagged_exact on flagged (actual rows=1.00 loops=1)
   Index Cond: (k = 42)
-  Filter: (flag = 1)
 QUERY PLAN
 Index Scan using narrow_v on competing (actual rows=1.00 loops=1)
   Index Cond: (v >= 128)

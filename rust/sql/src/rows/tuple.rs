@@ -14,6 +14,8 @@
 
 //! Bounds on a leading tuple prefix are conservative. The normal executor
 //! filter still checks the complete comparison, including trailing NULLs.
+mod boolean;
+
 use super::{Access, BindingId, Oid};
 use crate::ReadCatalog;
 use physical_plan::TupleSearch;
@@ -483,9 +485,16 @@ fn prefer_partial_scan(
     let Some(rows) = resolver.estimated_rows(table)? else { return Ok(false) };
     let Some(fraction) = resolver.integer_range_fraction(table, column.0, value, comparison)?
         else { return Ok(false) };
-    let hits = f64::from(rows) * fraction;
-    let pages = optimizer::physical_planner::cost::heap_pages(f64::from(rows), resolver.estimated_payload(table)?);
-    Ok(2.0 + access.random_page_cost() * hits.max(1.0).min(pages) < pages)
+    use optimizer::physical_planner::cost;
+    let rows = f64::from(rows);
+    let hits = (rows * fraction).max(1.0);
+    let pages = cost::heap_pages(rows, resolver.estimated_payload(table)?);
+    if pages <= 1.0 { return Ok(false); }
+    // Uniform locators can hit an already visited page. Compare both page
+    // reads and the work of checking each tuple on a full scan.
+    let fetched = pages * (1.0 - (1.0 - 1.0 / pages).powf(hits));
+    let cpu = cost::CPU_TUPLE_COST + cost::CPU_OPERATOR_COST;
+    Ok(2.0 + access.random_page_cost() * fetched + hits * cpu < pages + rows * cpu)
 }
 
 /// Partial indexes and expression keys use the tuple encoding even for
@@ -522,9 +531,12 @@ fn integer_tuple_search(
         if target.encoding != row_store::IndexEncoding::Tuple { continue; }
         let resolver = access.resolver()?;
         let exact = if index.partial {
-            let Some(Expr::Predicate(required)) = resolver.index_predicate(index.oid)? else { continue };
-            if !implies_index_predicate(filter, &required) { continue; }
-            filter.contains(&required)
+            let Some(Expr::Predicate(mut required)) = resolver.index_predicate(index.oid)? else { continue };
+            boolean::simplify(relation, &mut required);
+            let guaranteed = matches!(*required, Predicate::Truth(Expr::Boolean(true)));
+            let exact = guaranteed || filter.iter().any(|test| same_predicate(test, &required));
+            if !exact && !implies_index_predicate(filter, &required) { continue; }
+            exact
         } else {
             true
         };
@@ -590,6 +602,98 @@ fn integer_tuple_search(
     Ok(point.or(range))
 }
 
+// PostgreSQL binds an untyped string compared with name as text here.
+// An explicit name literal has the same boundary only if its converted
+// bytes and the comparison agree. Do not strip arbitrary casts or COLLATE.
+fn same_predicate(left: &Predicate, right: &Predicate) -> bool {
+    fn name_bound(test: &Predicate) -> Option<(&Expr, Comparison, ScalarValue)> {
+        let Predicate::Compare {
+            left: column @ Expr::Column(ColumnRef::Column(_)), right, operator,
+            comparison_type: query::ComparisonType::Text(charset::TextCollation::C),
+        } = test else { return None };
+        if column.sql_type()?.builtin() != Some(Oid::NAME)
+            || !matches!(right.sql_type()?.builtin(), Some(Oid::NAME | Oid::TEXT))
+            || !matches!(right.sql_type()?.collation_oid(), Oid::C_COLLATION | Oid::DEFAULT_COLLATION)
+        {
+            return None;
+        }
+        match right {
+            Expr::Literal(literal) if literal.form == query::LiteralForm::Text => {}
+            Expr::Call { function: Function::Cast, sql: None, operands, return_type, .. }
+                if return_type.builtin() == Some(Oid::NAME) && matches!(operands.as_ref(),
+                    [Expr::Literal(literal)] if literal.form == query::LiteralForm::Text) => {}
+            _ => return None,
+        }
+        let value = crate::select::constant_value(right)?;
+        value.as_bytes().ok()??;
+        Some((column, optimizer::access::key_comparison(*operator)?, value))
+    }
+    left == right || name_bound(left).is_some_and(|bound| Some(bound) == name_bound(right))
+}
+
+// Query => predicate permits a probe. Only the reverse direction permits
+// dropping a clause. Require an identical immutable clause and retain
+// every bound, including a strict endpoint normalized by integer_bound.
+fn refine_partial(
+    access: &Access<'_>, relation: &catalog::Relation, index: Oid, key: &mut TupleSearch,
+    filter: &mut Vec<Predicate>, output: &[u64], covering: bool,
+) -> error::Result<()> {
+    use physical_plan::HeapFetch;
+    let target = relation.index_target(index)?;
+    if target.predicate.is_none() { return Ok(()); }
+    let Some(Expr::Predicate(required)) = access.resolver()?.index_predicate(index)? else { return Ok(()) };
+    if !required.is_immutable() { return Ok(()); }
+    let Some(position) = filter.iter().position(|term| same_predicate(term, &required)) else { return Ok(()) };
+    let Some(HeapFetch::Condition(slot)) = &mut key.heap else { return Ok(()) };
+    if *slot == position { return Ok(()); }
+    filter.remove(position);
+    if *slot > position { *slot -= 1; }
+    if covering {
+        let mut columns = output.iter().copied().collect::<std::collections::BTreeSet<_>>();
+        for test in filter {
+            test.for_each_child(|expr| expr.read_columns(&mut columns));
+        }
+        if target.projected_key(relation.codec(), &columns.into_iter().collect::<Vec<_>>()).is_some() {
+            key.heap = Some(HeapFetch::CoveredPrefix);
+        }
+    }
+    Ok(())
+}
+
+// A complete partial index can itself supply all qualifying rows. Use
+// its analyzed population, not the cardinality of the entire relation.
+fn partial_walk(
+    access: &Access<'_>, relation: &catalog::Relation, filter: &[Predicate],
+    output: &[u64], prefer_index: bool,
+) -> error::Result<Option<(Oid, TupleSearch)>> {
+    use optimizer::physical_planner::cost;
+    let [test] = filter else { return Ok(None) };
+    if !test.is_immutable() { return Ok(None); }
+    for index in relation.indexes().iter().filter(|index| index.partial) {
+        let target = relation.index_target(index.oid)?;
+        let Some(key) = target.projected_key(relation.codec(), output) else { continue };
+        let resolver = access.resolver()?;
+        let Some(Expr::Predicate(required)) = resolver.index_predicate(index.oid)? else { continue };
+        if !same_predicate(test, &required) { continue; }
+        if !prefer_index {
+            let Some(rows) = resolver.estimated_rows(relation.oid())? else { continue };
+            let Some(entries) = resolver.estimated_rows(index.oid)? else { continue };
+            let width = key.slots().iter().map(|&slot| {
+                i64::from(relation.codec().columns()[slot].column_type.sql_type.oid().len_bytes())
+            }).sum::<i64>();
+            let pages = cost::heap_pages(f64::from(rows), resolver.estimated_payload(relation.oid())?);
+            if width <= 0 || cost::index_pages_cost(f64::from(entries), width, access.random_page_cost()) >= pages {
+                continue;
+            }
+        }
+        return Ok(Some((index.oid, TupleSearch {
+            heap: Some(physical_plan::HeapFetch::CoveredPrefix), bound: Vec::new(),
+            comparison: Comparison::Eq, bitmap: false,
+        })));
+    }
+    Ok(None)
+}
+
 /// Select a contiguous leading prefix in declared key order. Keep all SQL
 /// predicates for recheck, including strict inequalities at either endpoint.
 fn clustered_search(
@@ -653,7 +757,8 @@ fn clustered_search(
 pub(super) fn choose(
     access: &Access<'_>,
     table: &BindingId,
-    filter: &[Predicate],
+    filter: &mut Vec<Predicate>,
+    output: Option<&[u64]>,
     order: &[u64],
     bounded: bool,
 ) -> error::Result<Option<(Oid, TupleSearch)>> {
@@ -828,8 +933,22 @@ pub(super) fn choose(
         let relation = access.resolve(table)?;
         if !relation.has_descendants() && !relation.is_partitioned() {
             let prefer_index = !enabled(variables::Key::EnableSeqscan);
-            if let Some(path) = integer_tuple_search(access, &relation, filter, prefer_index)? {
-                return Ok(Some(path));
+            if output.is_some() {
+                if let Some(path) = boolean::probe(access, &relation, filter, prefer_index)? {
+                    return Ok(Some(path));
+                }
+            }
+            if let Some((index, mut key)) = integer_tuple_search(access, &relation, filter, prefer_index)? {
+                if let Some(output) = output {
+                    refine_partial(access, &relation, index, &mut key, filter, output, covering)?;
+                }
+                return Ok(Some((index, key)));
+            }
+            if let Some(output) = output.filter(|_| covering) {
+                if let Some(path) = partial_walk(access, &relation, filter, output, prefer_index)? {
+                    filter.clear();
+                    return Ok(Some(path));
+                }
             }
         }
     }
@@ -839,6 +958,31 @@ pub(super) fn choose(
     if bitmap && !filter.is_empty() {
         let relation = access.resolve(table)?;
         if !relation.has_descendants() && !relation.is_partitioned() {
+            if !enabled(variables::Key::EnableIndexscan) && !bounded
+                && relation.indexes().iter().any(|index| index.partial)
+            {
+                let prefer_index = !enabled(variables::Key::EnableSeqscan);
+                if let Some((index, mut key)) = integer_tuple_search(access, &relation, filter, prefer_index)? {
+                    let target = relation.index_target(index)?;
+                    if target.predicate.is_some() && key.comparison == Comparison::Eq
+                        && default_prefix(target, relation.codec(), target.column)
+                    {
+                        // Tuple point scans produce locators. Keep the entire
+                        // original filter for the heap recheck, even on a hit.
+                        use physical_plan::HeapFetch;
+                        let recheck = match access.resolver()?.index_predicate(index)? {
+                            Some(Expr::Predicate(required)) =>
+                                filter.iter().position(|test| same_predicate(test, &required)),
+                            _ => None,
+                        };
+                        key.heap = Some(recheck.map_or(HeapFetch::BitmapPoints, |predicate| {
+                            HeapFetch::BitmapRecheck { predicate, points: true }
+                        }));
+                        key.bitmap = true;
+                        return Ok(Some((index, key)));
+                    }
+                }
+            }
             if let Some(path) = signed_bitmap(access, &relation, filter)? {
                 return Ok(Some(path));
             }
@@ -898,7 +1042,7 @@ pub(super) fn choose(
             }
         }
     }
-    let row = match filter {
+    let row = match filter.as_slice() {
         [Predicate::Compare {
             left:
                 Expr::Call {

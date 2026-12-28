@@ -2598,8 +2598,12 @@ impl<'a> Description<'a> {
                     } else {
                         &relation.columns
                     };
-                    let (index, child) =
+                    let (mut index, child) =
                         self.bitmap(access, owner, first, relation, labels, outer)?;
+                    if let Some(slot) = owner.bitmap_recheck() {
+                        index.condition_slot = Some(slot);
+                        index.condition = Some(expressions::term(access, tests.get(slot)?, labels, outer, 0)?);
+                    }
                     children.push(child);
                     Some(index)
                 }

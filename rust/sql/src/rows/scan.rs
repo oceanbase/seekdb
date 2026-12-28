@@ -442,6 +442,10 @@ fn partial_tuple_rows<R: storage_row::RowRead>(
     read: &R, target: &row_store::IndexTarget, key: &physical_plan::TupleSearch,
 ) -> error::Result<R::Rows> {
     use sql_types::postgres::Comparison;
+    // An unbounded covering walk must include even NULL keys.
+    if key.bound.is_empty() {
+        return Ok(row_store::tuple_range(read, target, None, None)?);
+    }
     if matches!(key.heap, Some(physical_plan::HeapFetch::BoundedRange)) {
         let [lower, upper] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
         return Ok(row_store::tuple_range(read, target,
@@ -569,7 +573,9 @@ impl executor::ResumableReader for Access<'_> {
         let heap = Resumable::new(memory, self, read, leaf.leaf()?.base.tablet);
         let mut keys = match (probe, key) {
             (Probe::Secondary(read, IndexEncoding::Tuple, id, _), IndexSearch::Tuple(bounds))
-                if bounds.bitmap && matches!(bounds.heap, Some(HeapFetch::BitmapPoints)) => {
+                if bounds.bitmap && matches!(bounds.heap, Some(
+                    HeapFetch::BitmapPoints | HeapFetch::BitmapRecheck { points: true, .. }
+                )) => {
                 let mut bitmap = row_store::LocatorBitmap::default();
                 let mut charge = memory.reserve();
                 let codec = leaf.codec();
@@ -589,11 +595,26 @@ impl executor::ResumableReader for Access<'_> {
                 }));
             }
             (Probe::Secondary(read, IndexEncoding::Tuple, id, _), IndexSearch::Tuple(bounds))
-                if matches!(bounds.heap, Some(HeapFetch::Condition(_) | HeapFetch::BoundedRange)) && !bounds.bitmap
-                    && leaf.index_target(*id)?.predicate.is_some() => {
+                if matches!(bounds.heap, Some(
+                    HeapFetch::Condition(_) | HeapFetch::BoundedRange | HeapFetch::CoveredPrefix
+                )) && !bounds.bitmap && leaf.index_target(*id)?.predicate.is_some() => {
                 let target = leaf.index_target(*id)?;
                 let index = Resumable::new(memory, self, read, target.tablet);
-                row_store::IndexCursor::tuple(partial_tuple_rows(&index, target, bounds)?)
+                let rows = partial_tuple_rows(&index, target, bounds)?;
+                // The stream owns the snapshot and resume key. Decode only
+                // the requested index entries, including across FETCH calls.
+                if matches!(bounds.heap, Some(HeapFetch::CoveredPrefix)) {
+                    let covering = target.projected_key(table.codec(), &[]).ok_or_else(sql_error::invalid_row)?;
+                    let table = table.clone();
+                    let width = extended.as_ref().map(RowLayout::len);
+                    return Ok(ScanRows::Visible(Box::new(rows.map(move |entry| {
+                        let (key, payload) = entry?;
+                        let mut values = covering.decode(table.codec(), &key, &payload)?;
+                        if let Some(width) = width { values.resize(width, ScalarValue::NULL); }
+                        Ok(values)
+                    }))));
+                }
+                row_store::IndexCursor::tuple(rows)
             }
             (_, IndexSearch::Tuple(bounds)) => {
                 if let (Probe::Secondary(read, IndexEncoding::Signed, id, format),
@@ -1182,11 +1203,13 @@ impl<'tx> IndexReader for Access<'tx> {
                 // Primary probes are candidates, not postings. A miss is normal.
                 if !codec.compact_primary() || searches.len() != 1 { return Err(sql_error::invalid_row()); }
                 let mut bitmap = row_store::LocatorBitmap::default();
+                let mut charge = self.memory.reserve();
                 for value in &key.bound {
                     let id = value.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)?;
-                    bitmap.insert_id(id);
+                    charge.grow(bitmap.insert_id(id))?;
                 }
                 return Ok(heap_rows(bitmap_io, bitmap.keys().filter_map(move |id| {
+                    let _keep = &charge;
                     let point = (|| {
                         check()?;
                         let mut cursor = scan(table, leaf, read, ScanBounds::Encoded(&id))?;
@@ -1228,10 +1251,11 @@ impl<'tx> IndexReader for Access<'tx> {
                 Ok(())
             }
             let mut bitmap = row_store::LocatorBitmap::default();
-            // A parameter prefix owns a single bitmap through the heap
-            // scan. A BitmapAnd has separate live inputs and discards
-            // locators between probes. Keep its accounting independent.
-            let mut charge = (searches.len() == 1 && matches!(key.heap, Some(HeapFetch::BitmapPoints)))
+            // Point probes and BitmapOr share a single bitmap through the
+            // heap scan. Both key encodings charge only new locator storage.
+            // BitmapAnd discards locators between probes and owns separate inputs.
+            let mut charge = (!searches.iter().any(|(_, key)|
+                matches!(key.heap, Some(HeapFetch::BitmapIntersection))))
                 .then(|| self.memory.reserve());
             for (ordinal, &(probe, key)) in searches.iter().enumerate() {
                 let stats = inputs.as_deref_mut().and_then(|s| s.get_mut(ordinal));
@@ -1271,7 +1295,10 @@ impl<'tx> IndexReader for Access<'tx> {
                     if let Some((lo, hi)) = bounds {
                         collect(row_store::signed_range(index, lo, hi)?.signed(), |id| {
                             check()?;
-                            bitmap.insert_id(id?);
+                            let bytes = bitmap.insert_id(id?);
+                            if let Some(charge) = &mut charge {
+                                charge.grow(bytes)?;
+                            }
                             Ok(())
                         }, stats.as_ref().map(|_| &mut entries))?;
                     }
@@ -1372,8 +1399,9 @@ impl<'tx> IndexReader for Access<'tx> {
             }
             IndexEncoding::Signed if key.bound.is_empty() =>
                 row_store::tuple_range(index, leaf.index_target(*id)?, None, None)?,
-            IndexEncoding::Tuple if matches!(key.heap, Some(physical_plan::HeapFetch::Condition(_) | physical_plan::HeapFetch::BoundedRange))
-                && !key.bitmap && leaf.index_target(*id)?.predicate.is_some() =>
+            IndexEncoding::Tuple if matches!(key.heap, Some(
+                HeapFetch::Condition(_) | HeapFetch::BoundedRange | HeapFetch::CoveredPrefix
+            )) && !key.bitmap && leaf.index_target(*id)?.predicate.is_some() =>
                 partial_tuple_rows(index, leaf.index_target(*id)?, key)?,
             IndexEncoding::Tuple if key.comparison == Comparison::Lt && !key.bitmap =>
                 row_store::tuple_before(index, leaf.index_target(*id)?, &key.bound)?,
@@ -1397,9 +1425,10 @@ impl<'tx> IndexReader for Access<'tx> {
         // An unchanged covering index entry can outlive several base-row versions.
         if key.bitmap || (need_xid && !key_only) {
             let mut bitmap = row_store::LocatorBitmap::default();
+            let mut charge = self.memory.reserve();
             for row in rows {
                 check()?;
-                bitmap.insert_entry(leaf.codec(), row?)?;
+                charge.grow(bitmap.insert_entry(leaf.codec(), row?)?)?;
             }
             finish_input(0);
             let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
@@ -1407,6 +1436,7 @@ impl<'tx> IndexReader for Access<'tx> {
                 *rows = Some(bitmap.cardinality());
             }
             return Ok(heap_rows(bitmap_io, bitmap.keys().map(move |id| {
+                let _keep = &charge;
                 let mut point = scan(table, leaf, read, ScanBounds::Encoded(&id))?;
                 let (row, writer) = point.advance_with_writer()?.ok_or_else(sql_error::invalid_row)?;
                 finish(row.into_values(), writer)

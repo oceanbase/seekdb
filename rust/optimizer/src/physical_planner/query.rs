@@ -4168,7 +4168,7 @@ fn scan<C: PlanCatalog>(
                 let rows = catalog.estimated_rows(source)?.unwrap_or(1000.);
                 (limit.offset.saturating_add(count) as f32) < rows / 10.
             } else { false };
-            if let Some((storage, key)) = catalog.tuple_index(&input.handle, &spec.filter, &order, bounded)? {
+            if let Some((storage, key)) = catalog.tuple_index(&input.handle, &mut spec.filter, None, &order, bounded)? {
                 spec.input_order = (0..order.len()).collect();
                 return Ok(AccessStrategy::Index { storage, value: physical_plan::IndexSearch::Tuple(key) });
             }
@@ -4186,7 +4186,21 @@ fn scan<C: PlanCatalog>(
                 }
             }
         }
-        if let Some((storage, key)) = catalog.tuple_index(&input.handle, &spec.filter, &[], false)? {
+        if !catalog.index_scans_enabled() && !parallel && spec.lock.is_none()
+            && source.sampling.is_none() && source.snapshot.is_none()
+        {
+            if let Some(paths) = bitmap_join::disjunction(catalog, &input.handle, &spec.filter)? {
+                return Ok(AccessStrategy::BitmapOr(paths));
+            }
+        }
+        let output = if !parallel && spec.lock.is_none() && !source.returning_image
+            && source.sampling.is_none() && source.snapshot.is_none() && catalog.index_scans_enabled()
+        {
+            covering::scan_columns(spec)
+        } else { None };
+        if let Some((storage, key)) = catalog.tuple_index(
+            &input.handle, &mut spec.filter, output.as_deref(), &[], false,
+        )? {
             return Ok(AccessStrategy::Index { storage, value: physical_plan::IndexSearch::Tuple(key) });
         }
         if !parallel && spec.lock.is_none() && source.sampling.is_none() && source.snapshot.is_none() {

@@ -38,6 +38,24 @@ pub(super) fn supported_with_probe(expr: &Expr, probe: Option<usize>) -> bool {
     }
 }
 
+/// Include hidden sort keys and reject expressions with untracked inputs.
+/// The selected index determines which filter columns are still needed.
+pub(super) fn scan_columns(spec: &ProjectionSpec<'_>) -> Option<Vec<u64>> {
+    if !spec.group_keys.is_empty() || !spec.group_sets.is_empty() || !spec.having.is_empty()
+        || spec.filter.iter().any(|term| term.any_child(|expr| !supported(expr)))
+    {
+        return None;
+    }
+    let mut columns = std::collections::BTreeSet::new();
+    for expr in spec.projection.iter().map(|item| &item.expression)
+        .chain(spec.order.iter().map(|key| &key.expression))
+    {
+        if !supported(expr) { return None; }
+        expr.read_columns(&mut columns);
+    }
+    Some(columns.into_iter().collect())
+}
+
 pub(super) fn set_input<C: PlanCatalog>(
     spec: &mut ProjectionSpec<'_>,
     source: &RelationRef<'_>,

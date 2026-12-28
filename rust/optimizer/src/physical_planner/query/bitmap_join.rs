@@ -22,6 +22,49 @@ use physical_plan::{
 use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex};
 use values::ScalarValue;
 
+// Prove each arm with its own predicates and the enclosing conjunction.
+// The original filter remains above the deduplicated bitmap. In particular,
+// a condition common to both arms may be guaranteed on just one side.
+pub(super) fn disjunction<C: PlanCatalog>(
+    catalog: &mut C,
+    table: &C::Table,
+    filter: &[Predicate],
+) -> Result<Option<Vec<(C::Index, TupleSearch)>>, C::Error> {
+    use query::LogicalOperator::{And, Or};
+    let Some((slot, arms)) = filter.iter().enumerate().find_map(|(slot, test)| match test {
+        Predicate::Logical { operator: Or, operands } if operands.len() > 1 => Some((slot, operands)),
+        _ => None,
+    }) else { return Ok(None) };
+    let mut paths = Vec::with_capacity(arms.len());
+    for arm in arms {
+        let Expr::Predicate(test) = arm else { return Ok(None) };
+        let mut branch = Vec::new();
+        if let Predicate::Logical { operator: And, operands } = test.as_ref() {
+            for expr in operands {
+                let Expr::Predicate(term) = expr else { return Ok(None) };
+                branch.push(*term.clone());
+            }
+        } else {
+            branch.push(*test.clone());
+        }
+        branch.extend(filter.iter().enumerate().filter(|(i, _)| *i != slot).map(|(_, t)| t.clone()));
+        let Some((index, mut key)) = catalog.tuple_index(table, &mut branch, None, &[], false)?
+            else { return Ok(None) };
+        // Array membership also produces point bitmaps. Only combine
+        // scalar probes; every branch must recheck the original OR slot.
+        let point = match key.heap {
+            Some(HeapFetch::BitmapPoints) => true,
+            Some(HeapFetch::BitmapRecheck { predicate, points: true }) =>
+                matches!(branch.get(predicate), Some(Predicate::Compare { .. })),
+            _ => false,
+        };
+        if !key.bitmap || !point { return Ok(None); }
+        key.heap = Some(HeapFetch::BitmapRecheck { predicate: slot, points: true });
+        paths.push((index, key));
+    }
+    Ok(Some(paths))
+}
+
 fn bitmap<I>(index: I, point: Option<i64>) -> ScanAccess<I> {
     ScanAccess::Secondary {
         index,

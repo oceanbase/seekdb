@@ -598,10 +598,13 @@ pub trait PlanCatalog {
     ) -> Result<ScanTable<Self::Table>, Self::Error>;
     fn require_base(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
     fn fulltext(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error>;
+    /// Only a plain read may drop an index-guaranteed filter. In this
+    /// case output lists every column used above the filter.
     fn tuple_index(
         &mut self,
         table: &Self::Table,
-        filter: &[query::Predicate],
+        filter: &mut Vec<query::Predicate>,
+        output: Option<&[u64]>,
         order: &[u64],
         bounded: bool,
     ) -> Result<Option<(Self::Index, physical_plan::TupleSearch)>, Self::Error>;

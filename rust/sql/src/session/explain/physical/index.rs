@@ -225,6 +225,10 @@ impl Index {
                 None | Some(HeapFetch::CoveredPrefix) => (!key.bitmap, false),
                 Some(HeapFetch::CoveredBackward) => (true, true),
                 Some(HeapFetch::Member { covered, .. }) => (covered, false),
+                Some(HeapFetch::BitmapRecheck { predicate, points: true }) if selected.partial => {
+                    index.condition_slot = Some(predicate);
+                    (false, false)
+                }
                 Some(HeapFetch::BitmapRecheck { predicate, .. }) => {
                     index.bitmap = true;
                     index.condition_slot = Some(predicate);
@@ -253,7 +257,7 @@ impl Index {
                 if selected.column == 0
                     || field.is_some_and(|f| {
                         let oid = f.column_type.sql_type.oid();
-                        oid == sql_types::Oid::BPCHAR || row_store::integer_array(oid)
+                        matches!(oid, sql_types::Oid::BPCHAR | sql_types::Oid::BOOL) || row_store::integer_array(oid)
                     })
                 {
                     // Use the unpadded BPCHAR value, array or indexed expression.
@@ -550,6 +554,14 @@ impl Index {
             1 => terms.pop(),
             _ => Some(format!("({})", terms.join(" AND "))),
         };
+        if selected.partial && index.bitmap {
+            if let Some(slot) = index.condition_slot {
+                let extra = expressions::term(access, tests.get(slot)?, labels, outer, 0)?;
+                let probe = index.condition.take()?;
+                index.condition = Some(format!("({probe} AND {extra})"));
+                index.probe_condition = Some(probe);
+            }
+        }
         Some(index)
     }
 

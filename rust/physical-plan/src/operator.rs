@@ -1007,6 +1007,10 @@ impl<T, I> Operator<T, I> {
                     heap: Some(HeapFetch::BitmapRecheck { predicate, .. }), ..
                 }), ..
             }, .. } => Some(*predicate),
+            Self::Scan { access: ScanAccess::BitmapOr(paths), .. } => match paths.first()?.1.heap {
+                Some(HeapFetch::BitmapRecheck { predicate, .. }) => Some(predicate),
+                _ => None,
+            },
             _ => None,
         }
     }

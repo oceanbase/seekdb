@@ -366,13 +366,16 @@ impl LocatorBitmap {
         row_format::decode_signed(bytes)
     }
 
-    pub fn insert(&mut self, payload: &[u8]) -> Result<(), Error> {
-        self.insert_id(Self::locator(payload)?);
-        Ok(())
+    pub fn insert(&mut self, payload: &[u8]) -> Result<usize, Error> {
+        Ok(self.insert_id(Self::locator(payload)?))
     }
 
-    pub fn insert_id(&mut self, id: i64) {
+    /// A signed locator consumes space only on the first hit in its block,
+    /// whichever index supplied that hit.
+    pub fn insert_id(&mut self, id: i64) -> usize {
+        let before = self.0.len();
         *self.0.entry(id >> 6).or_default() |= 1 << (id & 63);
+        (self.0.len() - before) * size_of::<(i64, u64)>()
     }
 
     pub fn intersect(&mut self, other: &Self) {
@@ -393,9 +396,7 @@ impl LocatorBitmap {
     pub fn insert_entry(&mut self, codec: &RowCodec, (key, payload): storage_row::ScannedRow) -> Result<usize, Error> {
         let locator = codec.index_locator(&key, &payload)?;
         if codec.compact_primary() {
-            let before = self.0.len();
-            self.insert(locator)?;
-            Ok((self.0.len() - before) * size_of::<(i64, u64)>())
+            self.insert(locator)
         } else if self.1.insert(crate::RowKey::from_slice(locator)) {
             Ok(size_of::<crate::RowKey>() + locator.len())
         } else {
