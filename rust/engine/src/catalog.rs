@@ -443,10 +443,9 @@ impl NewIndex for StagedTablet<'_> {
         })?;
 
         let Some((lock, changes)) = tracking else { return Ok(()) };
-        // Keep the index private until the final lock drains writers. The
-        // revision fence excludes stale write plans after publication.
-        storage.lock_object(tx, lock, ObjectLockMode::Share, false)?;
-        storage.stage_tablet_write_revision(tx, tablet, revision)?;
+        storage.engine.reserve_index_publication(&tx.0, tablet, lock.id, revision)
+            .map_err(crate::TransactionError::classify)?;
+        crate::catalog_step("revision");
         let keys = changes.finish();
         if keys.is_empty() {
             return Ok(());

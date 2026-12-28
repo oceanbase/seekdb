@@ -61,3 +61,50 @@ impl Drop for IndexChanges<'_> {
         drop(removed);
     }
 }
+
+impl Engine {
+    /// Never queue a Share request behind a writer. A queued request would
+    /// also stop later RowExclusive requests, even for unrelated keys.
+    pub fn reserve_index_publication(
+        &self, tx: &Transaction, tablet: TabletId, relation: NonZeroU64, revision: NonZeroU64,
+    ) -> Result<()> {
+        let start = Instant::now();
+        let object = LockObject { kind: ObjectLockKind::Table, id: relation };
+        while let Some(watch) = self.watch_row_blocker(tx, |state| {
+            state.running()?;
+            for (&owner, locks) in &state.live.transient_object_locks {
+                if owner != tx.id && locks.iter().any(|&(held, mode)|
+                    held == object && !ObjectLockMode::Share.compatible(mode))
+                {
+                    return Ok(Some(owner));
+                }
+            }
+            for (&owner, entry) in state.transactions.active_entries() {
+                if owner != tx.id && entry.workspace().writer.lock().unwrap().tablets.contains_key(&tablet) {
+                    return Ok(Some(owner));
+                }
+            }
+            if let Some(owner) = state.live.row_locks.get(&tablet).into_iter()
+                .flat_map(|locks| locks.values()).flat_map(RowOwners::holders).find(|&id| id != tx.id)
+            {
+                return Ok(Some(owner));
+            }
+            // No gap between the last holder check and the schema fence.
+            Self::acquire_transient_locks(state, tx.id, &[(object, ObjectLockMode::Share)], None)?;
+            let mut payload = [0; 16];
+            payload[..8].copy_from_slice(&revision.get().to_be_bytes());
+            payload[8..].copy_from_slice(&tablet.0.to_le_bytes());
+            self.stage_effect(state, tx.id, StorageEffect {
+                kind: log::EffectKind::WriteSchema, payload: &payload,
+            })?;
+            Ok(None)
+        })? {
+            let (timeout, expired) = tx.wait_limit(start);
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if remaining.is_zero() || !tx.wait_interruptible(remaining, |duration| watch.wait(duration))? {
+                return Err(expired);
+            }
+        }
+        Ok(())
+    }
+}

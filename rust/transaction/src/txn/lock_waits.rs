@@ -584,7 +584,7 @@ impl Engine {
     pub(super) fn watch_row_blocker(
         &self,
         tx: &Transaction,
-        find_blocker: impl Fn(&State) -> Result<Option<TxId>>,
+        find_blocker: impl FnOnce(&mut State) -> Result<Option<TxId>>,
     ) -> Result<Option<LockRelease>> {
         self.reader.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
@@ -592,7 +592,7 @@ impl Engine {
         if state.suspended_child(tx.id).is_some() {
             return Err(TxFailure::Conflict.into());
         }
-        let Some(holder) = find_blocker(&state)? else {
+        let Some(holder) = find_blocker(&mut state)? else {
             return Ok(None);
         };
         if let Some(edge) = state.live.lock_waits.waiting_edge(tx.id) {
