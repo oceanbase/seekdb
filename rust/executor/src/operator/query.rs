@@ -948,6 +948,16 @@ fn instantiate_node<R: StatementReader>(
                 // supply one saved result or are executed afresh at each probe.
                 let buffer = *materialize && matches!(inner, physical_plan::Inner::Table(table) if reader.cacheable(table));
                 let rescan = !*materialize && matches!(inner, physical_plan::Inner::Query(_));
+                // The planner opts in only for a repeatable single-column key
+                // query. Ordinary independent queries retain their materialization.
+                let mut stream = match (inner, test) {
+                    (physical_plan::Inner::Query(plan), SubqueryTest::Quantified {
+                        any: true, membership: Some((slot, physical_expr::InputSlot(0))),
+                        text: None, numeric_probe: None, pair: None, ..
+                    }) if rescan && predicates.is_empty() && plan.output.len() == 1 =>
+                        Some((*slot, plan, inner::QueryKeys::Unbuilt)),
+                    _ => None,
+                };
                 // Building a key set, reading a saved batch, and probing
                 // after a failed build are separate physical operations.
                 let mut build_rows = control.metrics.map(|_| 0u64);
@@ -1028,6 +1038,15 @@ fn instantiate_node<R: StatementReader>(
                         let candidates = batch.len();
                         let mut selected = Vec::new();
                         for left in batch {
+                            if let Some((slot, plan, keys)) = &mut stream {
+                                let Some(key) = left.get(slot.0).ok_or(Error::MissingInput)?
+                                    .as_i64().map_err(Error::from)? else { continue };
+                                let context = Context { inputs, reader, control, eval, memory };
+                                if keys.contains(key, plan, node, context)? {
+                                    selected.push(left);
+                                }
+                                continue;
+                            }
                             if let Some((expr, slot)) = numeric_probe.take() {
                                 let storage = build()?;
                                 let layout = storage.layout::<R>();

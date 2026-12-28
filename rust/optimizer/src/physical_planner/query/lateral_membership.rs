@@ -243,6 +243,7 @@ pub(super) fn right_keys<C: super::PlanCatalog>(
         predicates,
         test,
         negated: false,
+        stream_keys: false,
     } = plan
     else {
         return None;

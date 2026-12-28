@@ -27,4 +27,22 @@ delete from lookup;
 select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v));
 set local work_mem='64kB';
 explain (costs off) select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v));
+-- Leave small estimates in place as the independent key input grows.
+delete from lhs;
+insert into lookup values(1,1);
+analyze rhs;
+analyze lookup;
+insert into lookup select 1,1 from generate_series(2,4096);
+explain (analyze,costs off,buffers off,timing off,summary off)
+select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v));
+insert into lhs values(1,1),(1,2),(4096,3),(5001,4),(NULL,5);
+explain (analyze,costs off,buffers off,timing off,summary off)
+select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v));
+-- Force a failed key build. Retain the first match and find a later one by rescanning.
+insert into lookup select n,1 from generate_series(2,4096) n;
+select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v)) order by k,v;
+delete from lhs;
+insert into lhs values(5001,4),(5002,5);
+explain (analyze,costs off,buffers off,timing off,summary off)
+select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v));
 rollback;

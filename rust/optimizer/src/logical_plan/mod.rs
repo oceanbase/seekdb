@@ -23,7 +23,7 @@ pub use nodes::{JoinScope, LogicalPlan, RecursiveAnchor, RowLimit, RowProbe, Sca
 pub(crate) mod cte;
 pub use cte::prune_scalar_outputs;
 mod grouping;
-pub(super) mod existence;
+mod existence;
 pub mod fixed_exists;
 pub mod joined_exists;
 pub mod witness;
@@ -42,7 +42,18 @@ pub fn logical_plan(query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
     optimize_block(query, false)
 }
 
-fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>, Unsupported> {
+pub(super) fn root<'sql, C: crate::PlanCatalog>(
+    mut query: Query<'sql>, catalog: &C,
+) -> Result<LogicalPlan<'sql>, C::Error> {
+    let stream_keys = existence::pull_up_membership(&mut query, catalog)?;
+    Ok(build_block(query, false, stream_keys)?)
+}
+
+fn optimize_block(query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>, Unsupported> {
+    build_block(query, lateral, false)
+}
+
+fn build_block(mut query: Query<'_>, lateral: bool, stream_keys: bool) -> Result<LogicalPlan<'_>, Unsupported> {
     if query.options.calc_found_rows
         || query.options.straight_join
         || query
@@ -236,7 +247,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
                 LogicalPlan::ScalarApply { outer: Box::new(outer), probes }
             }
         } else {
-            subquery_filter(&mut query, correlation)?
+            subquery_filter(&mut query, correlation, stream_keys)?
         }
     } else if query.subqueries.is_empty() {
         source(&mut query)?
@@ -1091,7 +1102,9 @@ fn projects_window(child: &Query<'_>) -> bool {
 
 // A set predicate in WHERE only needs to know whether the outer row
 // survives. Keep both blocks' column identities intact until slot assignment.
-fn subquery_filter<'sql>(query: &mut Query<'sql>, correlation: Option<Predicate>) -> Result<LogicalPlan<'sql>, Unsupported> {
+fn subquery_filter<'sql>(
+    query: &mut Query<'sql>, correlation: Option<Predicate>, stream_keys: bool,
+) -> Result<LogicalPlan<'sql>, Unsupported> {
     use query::Predicate;
     let [mut child] = std::mem::take(&mut query.subqueries).try_into().map_err(|_| Unsupported)?;
     // A flat scan can apply correlated predicates to each outer row. A
@@ -1163,7 +1176,7 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>, correlation: Option<Predicate>
         source(&mut child)?
     };
     Ok(LogicalPlan::SubqueryFilter {
-        negated,
+        negated, stream_keys,
         outer: Box::new(source(query)?),
         inner: Box::new(inner),
         predicates,

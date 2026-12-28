@@ -156,6 +156,8 @@ pub enum LogicalPlan<'sql> {
     },
     SubqueryFilter {
         negated: bool,
+        /// The decorrelated, independent key query can be safely reopened.
+        stream_keys: bool,
         outer: Box<Self>,
         inner: Box<Self>,
         predicates: Vec<Predicate>,

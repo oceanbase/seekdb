@@ -193,10 +193,10 @@ fn integer_equality(operator: query::ComparisonOperator, left: &Var, right: &Var
 /// for both equalities on the same C row. In a positive filter, FALSE and
 /// UNKNOWN both reject the candidate, and duplicate witnesses are immaterial.
 /// Let the independent IN chain build B.y first, then the surviving C.x.
-pub(crate) fn pull_up_membership<C: crate::PlanCatalog>(
+pub(super) fn pull_up_membership<C: crate::PlanCatalog>(
     q: &mut Query<'_>,
     catalog: &C,
-) -> Result<(), C::Error> {
+) -> Result<bool, C::Error> {
     let [Predicate::Exists {
         query:
             Expr::Subquery {
@@ -208,13 +208,13 @@ pub(crate) fn pull_up_membership<C: crate::PlanCatalog>(
         negated: false,
     }] = q.filter.as_slice()
     else {
-        return Ok(());
+        return Ok(false);
     };
     let [middle] = q.subqueries.as_slice() else {
-        return Ok(());
+        return Ok(false);
     };
     let [inner] = middle.subqueries.as_slice() else {
-        return Ok(());
+        return Ok(false);
     };
     let [Predicate::Compare {
         operator,
@@ -230,13 +230,13 @@ pub(crate) fn pull_up_membership<C: crate::PlanCatalog>(
         },
     }] = middle.filter.as_slice()
     else {
-        return Ok(());
+        return Ok(false);
     };
     let [target] = inner.projection.as_slice() else {
-        return Ok(());
+        return Ok(false);
     };
     let Expr::Column(ColumnRef::Column(key)) = &target.expression else {
-        return Ok(());
+        return Ok(false);
     };
     let [Predicate::Compare {
         operator: correlation,
@@ -245,7 +245,7 @@ pub(crate) fn pull_up_membership<C: crate::PlanCatalog>(
         right,
     }] = inner.filter.as_slice()
     else {
-        return Ok(());
+        return Ok(false);
     };
     let (local, parent) = match (left, right) {
         (
@@ -262,12 +262,12 @@ pub(crate) fn pull_up_membership<C: crate::PlanCatalog>(
             },
             Expr::Column(ColumnRef::Column(local)),
         ) => (local, parent),
-        _ => return Ok(()),
+        _ => return Ok(false),
     };
     let (Some(driver), Some(build), Some(lookup)) =
         (single_scan(q), single_scan(middle), single_scan(inner))
     else {
-        return Ok(());
+        return Ok(false);
     };
     let methods = catalog.join_methods();
     if !matches!(
@@ -298,7 +298,7 @@ pub(crate) fn pull_up_membership<C: crate::PlanCatalog>(
             .into_iter()
             .any(|t| !catalog.can_reorder_scan(t))
     {
-        return Ok(());
+        return Ok(false);
     }
     // The projected C keys accumulate while the B set is live. Charge
     // both as full single-key builds even when duplicate keys are likely.
@@ -307,13 +307,13 @@ pub(crate) fn pull_up_membership<C: crate::PlanCatalog>(
         catalog.estimated_rows(lookup)?,
         catalog.work_mem_bytes(),
     ) else {
-        return Ok(());
+        return Ok(false);
     };
     if catalog.single_key_build_bytes(rows.ceil() as usize)
         + catalog.single_key_build_bytes(candidates.ceil() as usize)
         > budget as f64
     {
-        return Ok(());
+        return Ok(false);
     }
 
     let outer_test = Predicate::Compare {
@@ -354,5 +354,5 @@ pub(crate) fn pull_up_membership<C: crate::PlanCatalog>(
     inner.subqueries.push(middle);
     q.filter[0] = outer_test;
     q.subqueries.push(inner);
-    Ok(())
+    Ok(true)
 }

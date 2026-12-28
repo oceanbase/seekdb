@@ -2911,7 +2911,7 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
-        LogicalPlan::SubqueryFilter { outer, inner, predicates, test, negated } => {
+        LogicalPlan::SubqueryFilter { outer, inner, predicates, test, negated, stream_keys } => {
             let methods = catalog.join_methods();
             let filtered_pair = !negated && !predicates.is_empty()
                 && matches!(test.as_ref(), crate::SubqueryTest::Quantified { left: query::Expr::Row(_), .. })
@@ -3326,7 +3326,23 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
                         .map(|p| bindings.predicate(&p)).collect::<Result<_, _>>()?;
                     outer = Operator::Filter { input: Box::new(outer), predicates: physical_expr::ExpressionGroup::predicates(local)};
                 }
-                let filter = Operator::subquery_filter(Box::new(outer), inner.source, predicates, test);
+                let filter = if stream_keys {
+                    // Only the proven independent positive membership can discard a partial
+                    // build and reopen its input without repeating observable expressions.
+                    if !matches!(&inner.source, Inner::Query(plan) if plan.output.len() == 1)
+                        || !predicates.is_empty() || !matches!(&test, physical_plan::SubqueryTest::Quantified {
+                            any: true, membership: Some((_, InputSlot(0))), ..
+                        })
+                    {
+                        return Err(Unsupported.into());
+                    }
+                    Operator::SubqueryFilter {
+                        outer: Box::new(outer), inner: inner.source, predicates: Default::default(),
+                        test, materialize: false,
+                    }
+                } else {
+                    Operator::subquery_filter(Box::new(outer), inner.source, predicates, test)
+                };
                 if merge_outer {
                     joined_membership::restrict_preserved(catalog, filter, &slots, &logical)?
                 } else { filter }

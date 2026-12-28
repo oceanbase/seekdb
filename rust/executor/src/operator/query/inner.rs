@@ -328,7 +328,7 @@ pub(super) fn exists<'a, R: StatementReader>(
                         control.check()?;
                         let Some(value) = row.get(slot.0).ok_or_else(R::invalid_row)?
                             .as_i64().map_err(physical_expr::Error::from)? else { continue };
-                        if !insert_key(&mut keys, &mut reservation, value) { return Ok(()); }
+                        if !insert_key(&mut keys, &mut reservation, value, None) { return Ok(()); }
                     }
                 }
                 complete = true;
@@ -476,11 +476,14 @@ pub(super) struct TextKeys {
 
 pub(super) use values::float_key;
 
-fn insert_key(keys: &mut HashSet<i64>, reservation: &mut Reservation, value: i64) -> bool {
+fn insert_key(
+    keys: &mut HashSet<i64>, reservation: &mut Reservation, value: i64, limit: Option<usize>,
+) -> bool {
     if keys.len() == keys.capacity() {
         if keys.contains(&value) { return true; }
         let target = keys.len().saturating_mul(2).max(16);
-        if reservation.resize(target.saturating_mul(24)).is_err()
+        let bytes = target.saturating_mul(24);
+        if limit.is_some_and(|limit| bytes > limit) || reservation.resize(bytes).is_err()
             || keys.try_reserve(target - keys.len()).is_err()
         {
             return false;
@@ -517,6 +520,68 @@ impl NumericKeys {
     pub(super) fn excludes(&self, key: Option<i64>) -> bool {
         // ALL over an empty set is true even when the left side is NULL.
         !self.has_null && (self.keys.is_empty() || key.is_some_and(|k| !self.contains(k)))
+    }
+}
+
+/// A positive membership filter may ignore NULL keys. Only a proven
+/// repeatable query can be reopened after abandoning its partial key set.
+pub(super) enum QueryKeys {
+    Unbuilt,
+    Complete(NumericKeys),
+    Rescan,
+}
+
+impl QueryKeys {
+    pub(super) fn contains<R: StatementReader>(
+        &mut self,
+        key: i64,
+        plan: &PhysicalPlan<R::Table, R::Index>,
+        owner: &Operator<R::Table, R::Index>,
+        context: Context<'_, R>,
+    ) -> Result<bool, R::Error> {
+        if let Self::Complete(keys) = self {
+            return Ok(keys.contains(key));
+        }
+        let Context { inputs, reader, control, eval, memory } = context;
+        let building = matches!(self, Self::Unbuilt);
+        let mut cache = building.then(|| (HashSet::new(), memory.reserve()));
+        let mut read = 0;
+        let mut found = false;
+        instantiate(&plan.root, inputs.subquery(), reader, control, eval, memory, &mut |input| {
+            while let Some(batch) = input(NonZeroUsize::new(64).unwrap())? {
+                for row in batch {
+                    control.check()?;
+                    read += 1;
+                    let [value] = row.as_slice() else { return Err(Error::InvalidRow.into()) };
+                    let Some(value) = value.as_i64().map_err(Error::from)? else { continue };
+                    // Keep the first probe's answer independently of the build.
+                    // On overflow, drop all retained keys and finish this probe
+                    // from the same cursor, including matches before the overflow.
+                    found |= value == key;
+                    if let Some((keys, held)) = &mut cache {
+                        if !insert_key(keys, held, value, memory.hash_target) {
+                            cache = None;
+                        }
+                    }
+                    if cache.is_none() && found {
+                        return Ok(());
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        if let Some(metrics) = control.metrics {
+            if building {
+                metrics.record_build(owner, read, cache.as_ref().map(|(keys, _)| keys.len()));
+            } else {
+                metrics.record_probes(owner, crate::operator::ProbeStats { loops: 1, rows: read });
+            }
+        }
+        *self = match cache {
+            Some((keys, held)) => Self::Complete(NumericKeys::new(keys, false, held)),
+            None => Self::Rescan,
+        };
+        Ok(found)
     }
 }
 
@@ -723,7 +788,7 @@ impl<'m, S> Prepared<'m, S> {
                 ScalarValueView::Float64 { value, .. } => float_key(value),
                 v => v.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(R::invalid_row)?,
             };
-            if !insert_key(&mut keys, &mut reservation, value) { return Ok(None); }
+            if !insert_key(&mut keys, &mut reservation, value, None) { return Ok(None); }
         }
         Ok(Some(NumericKeys::new(keys, has_null, reservation)))
     }
