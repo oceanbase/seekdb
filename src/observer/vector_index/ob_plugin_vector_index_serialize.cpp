@@ -556,7 +556,8 @@ bool can_prefetch_base(ObPluginVectorIndexAdaptor &adapter, const blocksstable::
 } // namespace
 
 int deserialize_base_snapshot(ObPluginVectorIndexAdaptor &adapter, void *&index,
-                              ObVectorQueryConditions &query, const blocksstable::ObDatumRow &first_row)
+                              ObVectorQueryConditions &query, const blocksstable::ObDatumRow &first_row,
+                              const bool *cancelled)
 {
   int ret = OB_SUCCESS;
   auto *rows = static_cast<ObTableScanIterator *>(query.row_iter_);
@@ -570,8 +571,8 @@ int deserialize_base_snapshot(ObPluginVectorIndexAdaptor &adapter, void *&index,
     BaseSnapshotPrefetch prefetch(*rows);
     const int start_ret = prefetch.open(*query.lob_read_options_, first_row.storage_datums_[1].get_string());
     if (OB_SUCCESS == start_ret) {
-      ObIStreamBuf::Callback callback = [&prefetch](char *&data, int64_t, int64_t &size, ObIStreamBuf::CbParam &) {
-        return prefetch.next_block(data, size);
+      ObIStreamBuf::Callback callback = [&prefetch, cancelled](char *&data, int64_t, int64_t &size, ObIStreamBuf::CbParam &) {
+        return cancelled != nullptr && ATOMIC_LOAD(cancelled) ? OB_CANCELED : prefetch.next_block(data, size);
       };
       if (OB_FAIL(adapter.try_init_snap_data(VIAT_HNSW))) {
       } else if (OB_FAIL(serializer.deserialize(index, prefetch, callback))) {
@@ -596,7 +597,11 @@ int deserialize_base_snapshot(ObPluginVectorIndexAdaptor &adapter, void *&index,
   if (OB_FAIL(ObPluginVectorIndexUtils::iter_table_rescan(*query.scan_param_, rows))) {
   } else {
     ObHNSWDeserializeCallback::CbParam param(query.row_iter_, &scratch, *query.lob_read_options_);
-    ObIStreamBuf::Callback callback = ObHNSWDeserializeCallback(&adapter);
+    ObHNSWDeserializeCallback reader(&adapter);
+    ObIStreamBuf::Callback callback = [&reader, cancelled](char *&data, int64_t limit, int64_t &size,
+                                                          ObIStreamBuf::CbParam &param) {
+      return cancelled != nullptr && ATOMIC_LOAD(cancelled) ? OB_CANCELED : reader(data, limit, size, param);
+    };
     ret = serializer.deserialize(index, param, callback);
   }
   return ret;

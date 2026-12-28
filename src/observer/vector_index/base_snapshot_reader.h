@@ -27,8 +27,15 @@ namespace share
 class ObPluginVectorIndexAdaptor;
 class ObVectorQueryConditions;
 
+// The first foreground reader and the periodic sync task can encounter the
+// same empty graph through different adapters. Only one should decode it.
+bool can_load_initial_base(ObPluginVectorIndexAdaptor &adapter);
+int sync_initial_base(ObPluginVectorIndexAdaptor &adapter, ObVectorQueryConditions &query,
+                      blocksstable::ObDatumRow &first_row);
+
 // The caller owns the snapshot write lock and the scan positioned on first_row.
 int deserialize_base_snapshot(ObPluginVectorIndexAdaptor &adapter, void *&index,
-                              ObVectorQueryConditions &query, const blocksstable::ObDatumRow &first_row);
+                              ObVectorQueryConditions &query, const blocksstable::ObDatumRow &first_row,
+                              const bool *cancelled);
 } // namespace share
 } // namespace oceanbase

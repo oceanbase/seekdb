@@ -737,10 +737,11 @@ bool DeltaCheckpoint::restore(ObPluginVectorIndexAdaptor &adapter,
     LOG_WARN("cannot verify HNSW delta checkpoint base", K(ret), K(read_scn));
     return false;
   }
-  // A complete adapter without the nonempty Base is about to be replaced
-  // by query_result(). Let its replacement restore once, after reading Base.
+  // A cold heap query installs Base in the shared slot. Its parallel Delta
+  // read can proceed even before Base has published its prefix.
   if (key.base_version_ > 0 && adapter.get_create_type() == CreateTypeComplete
-      && (query == nullptr || query->get_flag() == PVQP_SECOND) && adapter.get_snapshot_key_prefix().empty()) {
+      && !supports_flat_tail(adapter) && (query == nullptr || query->get_flag() == PVQP_SECOND)
+      && adapter.get_snapshot_key_prefix().empty()) {
     // On write-first acquisition a fresh, empty adapter lets the normal
     // Base refresh restore both graphs at the query's read version. Never
     // defer on a merge that still shares the writer's initialized Delta.

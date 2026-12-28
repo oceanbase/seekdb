@@ -15,6 +15,7 @@
  */
 #define USING_LOG_PREFIX SERVER
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
+#include "observer/vector_index/base_snapshot_reader.h"
 #include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
 #include "observer/vector_index/delta_checkpoint.h"
@@ -827,7 +828,13 @@ int ObPluginVectorIndexUtils::try_sync_snapshot_memdata(ObPluginVectorIndexAdapt
       if (OB_ITER_END == ret) {
         ret = OB_SUCCESS;
       }
-    } else if (adapter->get_snapshot_key_prefix().empty() || 
+    } else if (create_new_adp && can_load_initial_base(*adapter)) {
+      ObVectorQueryConditions query;
+      query.row_iter_ = snapshot_idx_iter;
+      query.scan_param_ = &snapshot_scan_param;
+      query.lob_read_options_ = &lob_read_options;
+      ret = sync_initial_base(*adapter, query, *row);
+    } else if (adapter->get_snapshot_key_prefix().empty() ||
                !row->storage_datums_[0].get_string().prefix_match(adapter->get_snapshot_key_prefix())) {
       ObString key_prefix;
       ObString target_prefix;
@@ -1190,7 +1197,11 @@ int ObPluginVectorIndexUtils::read_local_tablet(ObPluginVectorIndexAdaptor* adap
         ObAccessService *oas = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>();
         if (OB_ISNULL(oas)) {
           ret = OB_ERR_INTERVAL_INVALID;
-        } else if (OB_FAIL(oas->table_scan(scan_param, scan_iter))) {
+        } else {
+          if (type == INDEX_TYPE_VEC_INDEX_SNAPSHOT_DATA_LOCAL && THIS_WORKER.get_timeout_ts() > 0) {
+            scan_param.timeout_ = std::min(scan_param.timeout_, THIS_WORKER.get_timeout_ts());
+          }
+          ret = oas->table_scan(scan_param, scan_iter);
         }
       }
 

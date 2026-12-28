@@ -113,11 +113,16 @@ struct ObVectorIndexRoaringBitMap
   roaring::api::roaring64_bitmap_t *delete_bitmap_;
 };
 
+class InitialBaseLoad;
+
 // A query owns its visibility bitmaps and the exact snapshot that produced
 // them. The Base scan is optional and cannot supply the row lookup SCN.
 struct VectorQueryBitmapView final : ObVectorIndexRoaringBitMap
 {
   SCN read_scn_{};
+  InitialBaseLoad *initial_base_ = nullptr;
+  bool base_missing_ = false;
+  bool verify_base_version_ = false;
 };
 
 enum PluginVectorQueryResStatus
@@ -517,6 +522,14 @@ public:
   ObCanSkip3rdAnd4thVecIndex can_skip_;
   // Owned only by the serial vector index scheduler.
   uint64_t tail_rebuild_cursor_ = 0;
+
+  // Cold Base ownership and its immutable TabletID_SCN travel with the
+  // shared graph across a FullPartial -> Complete promotion.
+  bool loading_base_ = false;
+  bool saw_empty_base_ = false;
+  SCN initial_base_visible_at_{};
+  char base_key_[2 * 20 + 1]{};
+  ObString initial_base_prefix_{};
 };
 
 struct ObVectorIndexFollowerSyncStatic
@@ -598,6 +611,7 @@ class ObPluginVectorIndexAdaptor
 public:
   friend class ObVsagMemContext;
   friend class DeltaCheckpoint;
+  friend class InitialBaseLoad;
   ObPluginVectorIndexAdaptor(common::ObIAllocator *allocator, lib::MemoryContext &entity);
   ~ObPluginVectorIndexAdaptor();
 
@@ -640,7 +654,7 @@ public:
   uint64_t get_vid_rowkey_table_id() { return vid_rowkey_table_id_; }
   void close_snap_data_rb_flag() {
     if (is_mem_data_init_atomic(VIRT_SNAP)) {
-      snap_data_->rb_flag_ = false;
+      ATOMIC_STORE(&snap_data_->rb_flag_, false);
     }
   }
 
@@ -738,7 +752,8 @@ public:
   int query_result(ObVectorQueryAdaptorResultContext *ctx,
                    ObVectorQueryConditions *query_cond,
                    ObVectorQueryVidIterator *&vids_iter);
-  int deserialize_snap_data(ObVectorQueryConditions *query_cond, blocksstable::ObDatumRow *row);
+  int deserialize_snap_data(ObVectorQueryConditions *query_cond, blocksstable::ObDatumRow *row,
+                            const bool *cancelled = nullptr);
   int query_next_result(ObVectorQueryAdaptorResultContext *ctx,
                         ObVectorQueryConditions *query_cond,
                         ObVectorQueryVidIterator *&vids_iter);
@@ -831,7 +846,11 @@ public:
     }
   }
 
-  ObString &get_snapshot_key_prefix() { return snapshot_key_prefix_; }
+  ObString &get_snapshot_key_prefix()
+  {
+    return snapshot_key_prefix_.empty() && snap_data_ != nullptr && snap_data_->is_inited()
+        ? snap_data_->initial_base_prefix_ : snapshot_key_prefix_;
+  }
   int set_snapshot_key_prefix(const ObString &key_prefix);
   int set_snapshot_key_prefix(uint64_t tablet_id, uint64_t scn, uint64_t max_length);
   int copy_meta_info(ObPluginVectorIndexAdaptor &other);
