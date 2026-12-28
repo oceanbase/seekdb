@@ -929,7 +929,18 @@ FROM explain_parallel_append('select count(*) from ab where (a = (select 1) or a
 select count(*) from ab where (a = (select 1) or a = (select 3)) and b = 2;
 
 -- The same bindings and rows with parallel workers disabled.
+-- Prepare again so a cached generic plan cannot keep its Gather.
 set max_parallel_workers_per_gather = 0;
+deallocate ab_q4;
+deallocate ab_q5;
+prepare ab_q4 (int, int) as
+select avg(a) from ab where a between $1 and $2 and b < 4;
+prepare ab_q5 (int, int, int) as
+select avg(a) from ab where a in($1,$2,$3) and b < 4;
+SELECT bool_or(line LIKE '%Aggregate%') AND bool_and(line NOT LIKE '%Gather%') AS serial_range
+FROM explain_parallel_append('execute ab_q4 (2, 2)') AS p(line);
+SELECT bool_or(line LIKE '%Aggregate%') AND bool_and(line NOT LIKE '%Gather%') AS serial_list
+FROM explain_parallel_append('execute ab_q5 (1, 1, 1)') AS p(line);
 execute ab_q4 (2, 2);
 execute ab_q5 (1, 1, 1);
 execute ab_q5 (2, 3, 3);
