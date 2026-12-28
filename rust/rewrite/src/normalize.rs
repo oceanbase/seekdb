@@ -95,23 +95,32 @@ pub fn normalize(block: &mut Query<'_>) {
 }
 
 fn conditions(values: &mut Vec<Predicate>) {
-    let mut rewritten = Vec::with_capacity(values.len());
-    for mut value in std::mem::take(values) {
-        predicate(&mut value);
-        match value {
+    for value in &mut *values {
+        predicate(value);
+    }
+    if !values.iter().any(conjunction) {
+        return;
+    }
+    // Normalizing BETWEEN can introduce an AND inside another conjunct.
+    // Flatten the entire top-level chain in evaluation order in this pass.
+    let mut pending = std::mem::take(values);
+    pending.reverse();
+    while let Some(test) = pending.pop() {
+        match test {
             Predicate::Logical {
                 operator: LogicalOperator::And,
                 operands,
-            } => {
-                rewritten.extend(operands.into_iter().map(|operand| match operand {
-                    Expr::Predicate(test) => *test,
-                    other => Predicate::Truth(other),
-                }));
-            }
-            other => rewritten.push(other),
+            } => pending.extend(operands.into_iter().rev().map(|operand| match operand {
+                Expr::Predicate(test) => *test,
+                other => Predicate::Truth(other),
+            })),
+            other => values.push(other),
         }
     }
-    *values = rewritten;
+}
+
+fn conjunction(value: &Predicate) -> bool {
+    matches!(value, Predicate::Logical { operator: LogicalOperator::And, .. })
 }
 
 fn expression(expr: &mut Expr) {
