@@ -211,7 +211,7 @@ impl<C: Statistics> Search<'_, C> {
         };
         let sequence=match candidate {
             Some(info) if !demand.prefix && info.base==0 && !demand.correlated =>
-                join::sequence::select(self.catalog,node,demand)?.map(Box::new),
+                join::sequence::select(self.catalog,node,demand,info.probe.right_rows)?.map(Box::new),
             _=>None,
         };
         let lookups=match candidate{

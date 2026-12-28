@@ -21,6 +21,7 @@ pub(super) mod product;
 pub use product::Product;
 pub mod branches;
 mod dimensions;
+pub mod group;
 pub mod inner;
 mod lateral;
 pub use lateral::{Append, Lateral, Restriction, append_source};
@@ -44,6 +45,7 @@ pub use lookup::LookupOrder;
 /// than a single binary join in the left-deep input.
 #[derive(Clone)]
 pub struct Projected {
+    pub group: Option<Box<group::Group>>,
     pub inner: Option<inner::Inner>,
     pub filtered: Option<inner::Filtered>,
     pub branches: Option<branches::Branches>,
@@ -196,6 +198,7 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
     } else {
         None
     };
+    let group = group::select(catalog, join, &spec, independent, startup)?;
     let inner = if !startup {
         inner::select(catalog, join, &spec, independent)?
     } else {
@@ -228,7 +231,8 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
     } else {
         None
     };
-    Ok((inner.is_some()
+    Ok((group.is_some()
+        || inner.is_some()
         || filtered.is_some()
         || branches.is_some()
         || point.is_some()
@@ -237,6 +241,7 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
         || partitions.is_some()
         || partition_lateral.is_some())
     .then_some(Projected {
+        group,
         inner,
         filtered,
         branches,

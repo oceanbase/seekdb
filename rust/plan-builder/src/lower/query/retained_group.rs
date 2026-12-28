@@ -14,38 +14,12 @@
 
 //! Select a join path when the join equality covers only part of a
 //! derived GROUP BY or DISTINCT key. Each distinct tuple must survive.
-use super::{merge_group, LogicalOperator, PlanCatalog};
+use super::{OrderedIndex, PlanCatalog, merge_group};
+use optimizer::physical_planner::join::extension::Retained;
+use physical_expr::InputSlot;
 use physical_plan::{
     AggregateExpr, Inner, JoinMethod, Operator as Node, PhysicalPlan, Projection, ProjectionItem,
 };
-use query::{ColumnRef, Expr};
-use physical_expr::InputSlot;
-
-pub(super) fn direct_columns(right: &LogicalOperator<'_>) -> Option<Vec<u64>> {
-    let LogicalOperator::Inline {
-        input,
-        lateral: false,
-        ..
-    } = right
-    else {
-        return None;
-    };
-    let LogicalOperator::Aggregate { input, columns, .. } = &**input else {
-        return None;
-    };
-    if !matches!(**input, LogicalOperator::Scan { .. }) {
-        return None;
-    }
-    columns
-        .iter()
-        .map(|p| {
-            let Expr::Column(ColumnRef::Column(v)) = &p.expression else {
-                return None;
-            };
-            Some(v.catalog_id()?.0)
-        })
-        .collect()
-}
 
 // A constant projection over independent empty grouping sets emits one
 // row per set, even on an empty relation. The internal count is unused.
@@ -128,18 +102,17 @@ pub(super) fn replace_empty<T, I>(plan: &mut PhysicalPlan<T, I>) -> bool {
     true
 }
 
-pub(super) fn choose<C: PlanCatalog>(
+pub(super) fn bind<C: PlanCatalog>(
     catalog: &C,
     inner: &mut Inner<C::Table, C::Index>,
-    columns: Option<&[u64]>,
+    choice: Retained,
     (outer, key): (InputSlot, InputSlot),
 ) -> Result<Option<JoinMethod>, C::Error> {
     let Inner::Query(plan) = inner else {
         return Ok(None);
     };
-    let methods = catalog.join_methods();
     let hash = || {
-        methods.hash.then(|| JoinMethod::Hash {
+        matches!(choice, Retained::Hash).then(|| JoinMethod::Hash {
             outer: vec![outer],
             inner: key,
         })
@@ -155,8 +128,7 @@ pub(super) fn choose<C: PlanCatalog>(
     match &mut plan.root {
         Node::Aggregate { sets, .. } if !sets.is_empty() => Ok(hash()),
         Node::Distinct { keys, .. }
-            if methods.merge
-                && catalog.sort_enabled()
+            if matches!(choice, Retained::Distinct)
                 && keys
                     .first()
                     .is_some_and(|k| k.slot == key && !k.descending && !k.nulls_first) =>
@@ -170,10 +142,7 @@ pub(super) fn choose<C: PlanCatalog>(
             expressions,
             sets,
             ..
-        } if methods.merge
-            && catalog.sort_enabled()
-            && catalog.index_scans_enabled()
-            && sets.is_empty()
+        } if sets.is_empty()
             && *hashed
             && keys.len() == 1
             && matches!(expressions.get(key.0),Some(AggregateExpr::GroupKey(slot)) if *slot==keys[0].slot)
@@ -181,12 +150,17 @@ pub(super) fn choose<C: PlanCatalog>(
                 .iter()
                 .all(|e| matches!(e, AggregateExpr::GroupKey(_) | AggregateExpr::Dependent(_))) =>
         {
-            let Some(columns) = columns else {
+            let Retained::Group {
+                output,
+                index,
+                fetch_heap,
+            } = choice
+            else {
                 return Ok(None);
             };
-            let Some(&id) = columns.get(key.0) else {
-                return Ok(None);
-            };
+            if key.0 != output {
+                return Err(optimizer::Unsupported.into());
+            }
             let Node::Projection { input, .. } = &mut **input else {
                 return Ok(None);
             };
@@ -198,16 +172,14 @@ pub(super) fn choose<C: PlanCatalog>(
             };
             // The index supplies both the streaming group order and
             // the merge order. Fetch dependent values from the heap.
-            if let Some(mut path) = catalog
-                .covering_index(table, &[id], &[id])?
-                .filter(|p| p.positions == [0])
-            {
-                path.fetch_heap |= columns.iter().any(|&c| c != id);
-                *access = merge_group::scan(path);
-                *hashed = false;
-                return Ok(merge());
-            }
-            Ok(None)
+            let storage = catalog.bind_index(table, index)?;
+            *access = merge_group::scan(OrderedIndex {
+                storage,
+                positions: vec![0],
+                fetch_heap,
+            });
+            *hashed = false;
+            Ok(merge())
         }
         _ => Ok(None),
     }

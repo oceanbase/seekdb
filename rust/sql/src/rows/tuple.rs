@@ -1124,8 +1124,8 @@ pub(super) fn partial_join(
     table: &BindingId,
     key: u64,
     filters: &[Predicate],
-) -> error::Result<Option<(Oid, physical_plan::IndexSearch)>> {
-    use physical_plan::{HeapFetch, IndexSearch};
+) -> error::Result<Option<(Oid, optimizer::physical_planner::join::projection::group::Bound)>> {
+    use optimizer::physical_planner::join::projection::group::Bound;
     use row_store::{IndexEncoding, KeyPart};
     if table.is_virtual() || filters.is_empty() || filters.len() > 2 {
         return Ok(None);
@@ -1161,12 +1161,7 @@ pub(super) fn partial_join(
         let Some(pos) = filters.iter().position(|p| p == &*required) else {
             continue;
         };
-        let mut search = TupleSearch {
-            bound: Vec::new(),
-            heap: Some(HeapFetch::Ordered),
-            comparison: Comparison::Eq,
-            bitmap: false,
-        };
+        let mut search = Bound::All;
         if filters.len() == 2 {
             let Some((column, op, values)) = array_range(&filters[1 - pos]) else {
                 continue;
@@ -1180,26 +1175,9 @@ pub(super) fn partial_join(
                 Comparison::Le => *values.iter().max().unwrap(),
                 _ => continue,
             };
-            let value = ScalarValue::bigint(extreme);
-            if signed {
-                let key = match op {
-                    Comparison::Eq => IndexSearch::Point(value),
-                    Comparison::Ge => IndexSearch::SignedRange {
-                        lower: extreme,
-                        upper: i64::MAX,
-                    },
-                    Comparison::Le => IndexSearch::SignedRange {
-                        lower: i64::MIN,
-                        upper: extreme,
-                    },
-                    _ => unreachable!(),
-                };
-                return Ok(Some((index.oid, key)));
-            }
-            search.bound.push(value);
-            search.comparison = op;
+            search=if signed{Bound::Signed(op,extreme)}else{Bound::Tuple(op,extreme)};
         }
-        return Ok(Some((index.oid, IndexSearch::Tuple(search))));
+        return Ok(Some((index.oid,search)));
     }
     Ok(None)
 }

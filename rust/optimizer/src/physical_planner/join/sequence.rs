@@ -15,6 +15,8 @@
 //! Restrictions spanning several consecutive joins. Proofs use the
 //! original join kinds and predicates, before null extension or binding.
 use crate::{LogicalOperator, Statistics, physical_planner::scan::choose::Demand};
+mod bitmap;
+pub use bitmap::Bitmap;
 mod coalesced;
 mod full;
 mod movable;
@@ -26,6 +28,7 @@ pub use probe::{Key, Tail};
 
 #[derive(Clone)]
 pub enum Sequence {
+    Bitmap(Bitmap),
     Constant(Vec<Option<Step>>),
     Movable(Movable),
     Inherited(Inherited),
@@ -36,6 +39,7 @@ pub(in crate::physical_planner) fn select<C: Statistics>(
     catalog: &mut C,
     node: &LogicalOperator<'_>,
     demand: Demand<'_>,
+    right_rows: Option<f32>,
 ) -> Result<Option<Sequence>, C::Error> {
     let methods = catalog.join_methods();
     if methods.merge {
@@ -55,6 +59,9 @@ pub(in crate::physical_planner) fn select<C: Statistics>(
                 return Ok(Some(Sequence::Probe(tail)));
             }
         }
+    }
+    if methods.nested_loop && !catalog.seqscan_enabled() {
+        return Ok(bitmap::select(catalog, node, demand.filters, right_rows)?.map(Sequence::Bitmap));
     }
     Ok(None)
 }

@@ -389,6 +389,10 @@ fn join_tree<C: PlanCatalog>(
         LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_deref().and_then(|p|p.partition_lateral.clone()),
         _=>None,
     };
+    let partial=match &node {
+        LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_ref().and_then(|p|p.group.as_ref()?.partial),
+        _=>None,
+    };
     let (point,mut lookups)=match &mut node{
         LogicalOperator::Join{strategy:Some(plan),..}=>(plan.projected.take().and_then(|plan|plan.point),plan.lookups.take()),
         _=>(None,None),
@@ -402,12 +406,17 @@ fn join_tree<C: PlanCatalog>(
         LogicalOperator::Join{strategy:Some(plan),..}=>plan.sequence.take().map(|path|*path),
         _=>None,
     };
+    use optimizer::physical_planner::join::sequence::Bitmap;
+    let (sequence,bitmap)=match sequence{
+        Some(Sequence::Bitmap(path))=>(None,Some(path)),
+        path=>(path,None),
+    };
     let (mut fixed_keys,movable,inherited,tail)=match sequence{
         Some(Sequence::Constant(steps))=>(Some(steps),None,None,None),
         Some(Sequence::Movable(path))=>(None,Some(path),None,None),
         Some(Sequence::Inherited(path))=>(None,None,Some(path),None),
         Some(Sequence::Probe(path))=>(None,None,None,Some(path)),
-        None=>(None,None,None,None)
+        None|Some(Sequence::Bitmap(_))=>(None,None,None,None)
     };
     if matches!(node, LogicalOperator::OneRow) {
         return Ok((Operator::OneRow, Vec::new(), Vec::new()));
@@ -615,7 +624,6 @@ fn join_tree<C: PlanCatalog>(
         {
             return Err(Unsupported.into());
         }
-        let right_rows=policy.right_rows;
         let buffer_scan=policy.buffer_scan && !lateral
             && matches!(&root,Operator::Projection{input,..} if matches!(input.as_ref(),Operator::IndexNestedLoopJoin(_)));
         // A simple immutable projection can share the same scan buffer
@@ -634,7 +642,6 @@ fn join_tree<C: PlanCatalog>(
         let driver_keys = if binary && kind == query::JoinKind::Left && lateral && parents.is_empty() {
             lateral_join::qualify::driver_keys(&right)
         } else { None };
-        let group_fields = retained_group::direct_columns(&right);
         let rescan=policy.rescan && !full_keys::singleton(&root);
         let single_pass_product = preserve_left && !first_row && !lateral && rescan
             && policy.single_pass_product;
@@ -785,15 +792,16 @@ fn join_tree<C: PlanCatalog>(
                 }
             }
         }
-        let scan_bitmap = binary && !catalog.seqscan_enabled() && parents.is_empty() && !lateral
-            && subtree.is_none() && kind == query::JoinKind::Left && catalog.join_methods().nested_loop;
-        let bitmap_anti = scan_bitmap && on_probes.is_empty()
-            && bitmap_join::exclusion(catalog, &mut inner, relation, &conditions, filters, right_rows)?;
-        let bitmap_probes = scan_bitmap && !catalog.index_scans_enabled() && !on_probes.is_empty();
-        if bitmap_probes {
-            bitmap_join::full(catalog, &mut root)?;
-            bitmap_join::full_inner(catalog, &mut inner)?;
-        }
+        let (bitmap_anti,bitmap_probes)=match bitmap.as_ref().filter(|_|binary&&!lateral&&subtree.is_none()){
+            Some(Bitmap::Exclude{index,value,direct}) if on_probes.is_empty() =>
+                (bitmap_join::exclusion(catalog,&mut inner,*index,*value,*direct)?,None),
+            Some(Bitmap::Probes{outer,inner:choice,queries}) if !on_probes.is_empty()=>{
+                bitmap_join::full(*outer,catalog,&mut root)?;
+                bitmap_join::full_inner(*choice,catalog,&mut inner)?;
+                (false,Some(queries))
+            }
+            _=>(false,None),
+        };
         let mut pushed = false;
         if kind == query::JoinKind::Left && !lateral && subtree.is_none() {
             (inner, pushed) = correlated_semi::restrict_right(inner, relation, &mut conditions,
@@ -840,11 +848,8 @@ fn join_tree<C: PlanCatalog>(
             lateral |= coalesced::apply(path,catalog, &slots, &mut inner)?;
         }
         let methods = catalog.join_methods();
-        let ordered = if binary && !first_row && kind == query::JoinKind::Inner
-            && !lateral && parents.is_empty() && on_probes.is_empty() && early.is_empty()
-            && methods.merge && !methods.hash && !methods.nested_loop && catalog.index_scans_enabled()
-            && !filters.is_empty() {
-            merge_group::partial(catalog, &mut root, &slots[0], &mut inner, &conditions, filters)?
+        let ordered = if let Some(choice)=partial.filter(|_|binary && !lateral && early.is_empty() && !filters.is_empty()){
+            merge_group::partial(catalog, &mut root, &slots[0], &mut inner, choice, filters)?
         } else { None };
         let mut probe = None;
         let mut index_probe = None;
@@ -974,12 +979,12 @@ fn join_tree<C: PlanCatalog>(
                 inner:bind(key,0,&inner.slots)?,
             });
         }
-        if methods.nested_loop && catalog.index_scans_enabled() && parents.is_empty()
-            && kind == query::JoinKind::Inner && !lateral && on_probes.is_empty() && subtree.is_none()
-            && method.is_none() && index_probe.is_none() && probe.is_none()
-            && coalesced::probe(catalog, &slots, &mut inner, &conditions)? {
-            method = Some(JoinMethod::NestedLoop { probe: None });
-            lateral = true;
+        if let Some(index)=policy.coalesced.filter(|_| !lateral && subtree.is_none()
+            && method.is_none() && index_probe.is_none() && probe.is_none()) {
+            if coalesced::probe(index,catalog, &slots, &mut inner, &conditions)? {
+                method = Some(JoinMethod::NestedLoop { probe: None });
+                lateral = true;
+            }
         }
         if binary && kind == query::JoinKind::Left && parents.is_empty() && index_probe.is_some()
             && !lateral && on_probes.is_empty() && subtree.is_none() && probe.is_none()
@@ -1035,6 +1040,8 @@ fn join_tree<C: PlanCatalog>(
             if !anti { origins.push(inner.origin); }
         }
         let (ids, probes): (Vec<_>, Vec<_>) = on_probes.into_iter().unzip();
+        let bitmap_indexes=bitmap_probes.map(|paths|ids.iter().map(|id|paths.iter()
+            .find(|(probe,_)|probe==id).map(|(_,index)|*index)).collect::<Vec<_>>());
         // qualify() prefixes the same preceding tuple that the lateral
         // input sees. Keep local column positions after that prefix.
         let qualified = external.then(|| {
@@ -1060,7 +1067,9 @@ fn join_tree<C: PlanCatalog>(
             && conditions.len() == 1 && matches!(&inner.source, Inner::Query(_))
         {
             if let Some(pair) = reduce::subtree_key(&conditions, slots[0].len(), &mut bindings) {
-                method = retained_group::choose(catalog, &mut inner.source, group_fields.as_deref(), pair)?;
+                if let Some(choice)=policy.retained{
+                    method=retained_group::bind(catalog,&mut inner.source,choice,pair)?;
+                }
             }
         }
         // A projected scan reused below a lateral consumer has no
@@ -1198,9 +1207,9 @@ fn join_tree<C: PlanCatalog>(
             scopes.push(qualification);
             build_probes(probes, &scopes, false, catalog, parameters)?
         };
-        if bitmap_probes {
-            for probe in &mut on_probes {
-                bitmap_join::full(catalog, &mut probe.input)?;
+        if let Some(indexes)=bitmap_indexes{
+            for (probe,choice) in on_probes.iter_mut().zip(indexes){
+                bitmap_join::full(choice,catalog,&mut probe.input)?;
             }
         }
         // A non-correlated derived join can require a complete product
@@ -2511,6 +2520,11 @@ fn build_source<'sql, C: PlanCatalog>(
             if access::match_predicate(&spec.filter).is_some() {return Err(Unsupported.into());}
             let mut parameters = Default::default();
             let methods = catalog.join_methods();
+            let (counted,runs)=match &mut node{
+                LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_mut()
+                    .and_then(|p|p.group.as_mut()).map(|p|(p.counted.take(),p.runs.take())).unwrap_or_default(),
+                _=>(None,None)
+            };
             let (filtered,inner_plan)=match &mut node{
                 LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_mut().map(|p|(p.filtered.take(),p.inner.take())).unwrap_or_default(),
                 _=> (None,None),
@@ -2730,7 +2744,9 @@ fn build_source<'sql, C: PlanCatalog>(
                 lateral_join::function_filter(&mut root, &slots, &mut spec.filter,
                     |old, new| catalog.rebind_function(old, new));
                 values_join::filter_probe(&mut root, &slots, &mut spec.filter)?;
-                multiplicity::compact(catalog,&mut root,&slots,&mut spec)?;
+                if let Some(path)=counted {
+                    multiplicity::compact(catalog,&mut root,&slots,&mut spec,path)?;
+                }
                 lateral_join::unit::postpone(&mut root, &slots);
                 lateral_join::qualify::empty(&mut root, |gate, input, projection| {
                     catalog.observe_empty_join(gate, input, Some(projection));
@@ -2790,10 +2806,8 @@ fn build_source<'sql, C: PlanCatalog>(
                 Some(OuterJoin::Multi(path))=>partition_pairs::projected::multi::apply(path,catalog,&mut plan.plan.root)?,
                 None=>{}
             }
-            if unlocked && parents.is_empty() && methods.merge && !methods.nested_loop && !methods.hash {
-                if catalog.eager_aggregate_enabled() {
-                    merge_group::count_runs(catalog, &mut plan.plan.root, &slots)?;
-                }
+            if let Some(path)=runs{
+                merge_group::count_runs(path,catalog, &mut plan.plan.root, &slots)?;
             }
             if unlocked && parents.is_empty() && methods.partitionwise && catalog.partition_aggregation_enabled() {
                 partition_pairs::grouped::local::apply(&mut plan.plan.root, catalog.hash_aggregation_enabled());

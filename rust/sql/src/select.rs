@@ -152,7 +152,7 @@ pub(crate) trait ReadCatalog {
     fn record_equality_index(&self, _table: &Self::Table, _slot: usize)
         -> error::Result<Option<(Self::Index, Vec<sql_types::SqlType>)>> { Ok(None) }
     fn partial_join_index(&self, _table: &Self::Table, _key: u64, _filters: &[query::Predicate])
-        -> error::Result<Option<(Self::Index, physical_plan::IndexSearch)>> { Ok(None) }
+        -> error::Result<Option<(Self::Index, optimizer::physical_planner::join::projection::group::Bound)>> { Ok(None) }
     fn positive_key_index(&self, _table: &Self::Table, _slot: usize)
         -> error::Result<Option<Self::Index>> { Ok(None) }
     fn probe_leaves(&self, _: &Self::Table, _: &Self::Table)
@@ -1219,6 +1219,10 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
             .filter(|path| !path.fetch_heap && path.positions == [0])
             .map(|path|path.storage.into()))
     }
+    fn partial_access(&self,source:&optimizer::ScanBinding<'_>,column:u64,filters:&[query::Predicate])
+        ->error::Result<Option<(catalog::Oid,optimizer::physical_planner::join::projection::group::Bound)>>{
+        Ok(self.catalog.partial_join_index(self.ready(source)?,column,filters)?.map(|(index,key)|(index.into(),key)))
+    }
     fn positive_access(&self, source:&optimizer::ScanBinding<'_>, column:u64)
         -> error::Result<Option<sql_types::Oid>> {
         let slots = &self.tables.get(source)?.slots;
@@ -1233,6 +1237,9 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
         ->error::Result<Vec<optimizer::physical_planner::membership::PartitionIndex>>{
         let [keys,left,right]=sources;
         self.catalog.pair_indexes([self.ready(keys)?,self.ready(left)?,self.ready(right)?],columns)
+    }
+    fn full_bitmap(&self,table:&optimizer::ScanBinding<'_>)->error::Result<Option<catalog::Oid>>{
+        Ok(self.catalog.full_bitmap_index(self.ready(table)?)?.map(Into::into))
     }
     fn bitmap_path(&self,source:&optimizer::ScanBinding<'_>,column:u64,range:bool)->error::Result<Option<sql_types::Oid>>{
         Ok(self.catalog.bitmap_key(self.ready(source)?,column,range)?.map(Into::into))
@@ -1315,6 +1322,7 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
         }
         Ok(self.resolver.aggregate(function.oid)?)
     }
+    fn eager_aggregate_enabled(&self) -> bool { self.catalog.eager_aggregate_enabled() }
     fn memoize_enabled(&self) -> bool { self.catalog.memoize_enabled() }
     fn scope_catalog(&self) -> Self::ScopeCatalog { QueryCatalog(self.resolver) }
     fn collapse_limits(&self) -> (usize, usize) { (self.collapse.from, self.collapse.join) }
@@ -1689,11 +1697,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     fn required_input(&self, table: &Self::Table, slot: usize) -> error::Result<bool> {
         self.catalog.required_input(table, slot)
     }
-    fn partial_join_index(&self, table: &Self::Table, key: u64, filters: &[query::Predicate])
-        -> error::Result<Option<(Self::Index, physical_plan::IndexSearch)>> {
-        self.catalog.partial_join_index(table, key, filters)
-    }
-
     fn positive_key_index(&self, table: &Self::Table, slot: usize)
         -> error::Result<Option<Self::Index>> {
         self.catalog.positive_key_index(table, slot)
@@ -1744,11 +1747,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         self.catalog.distinct_index(table, keys, required)
     }
 
-    fn eager_aggregate_enabled(&self) -> bool { self.catalog.eager_aggregate_enabled() }
-
-    fn full_bitmap_index(&self, table: &Self::Table) -> error::Result<Option<Self::Index>> {
-        self.catalog.full_bitmap_index(table)
-    }
 
     fn bitmap_key(&self, table: &Self::Table, key: u64, range: bool) -> error::Result<Option<Self::Index>> {
         self.catalog.bitmap_key(table, key, range)

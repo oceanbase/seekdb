@@ -168,14 +168,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     fn required_input(&self, _table: &Self::Table, _slot: usize) -> Result<bool, Self::Error> {
         Ok(false)
     }
-    fn partial_join_index(
-        &self,
-        _table: &Self::Table,
-        _key: u64,
-        _filters: &[query::Predicate],
-    ) -> Result<Option<(Self::Index, physical_plan::IndexSearch)>, Self::Error> {
-        Ok(None)
-    }
     fn positive_key_index(
         &self,
         _table: &Self::Table,
@@ -219,12 +211,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
         _keys: &[u64],
         _required: &[u64],
     ) -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
-        Ok(None)
-    }
-    fn eager_aggregate_enabled(&self) -> bool {
-        true
-    }
-    fn full_bitmap_index(&self, _: &Self::Table) -> Result<Option<Self::Index>, Self::Error> {
         Ok(None)
     }
     fn bitmap_key(

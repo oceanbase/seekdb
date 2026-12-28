@@ -17,44 +17,10 @@
 use super::{Input, PhysicalExprBuilder, PlanCatalog, access};
 use physical_expr::InputSlot;
 use physical_plan::{IndexSearch, Inner, Operator as Node, PhysicalPlan, ScanAccess};
-use query::{ColumnRef, Comparison, Expr, Predicate};
-
-fn parameter(slots: &[Vec<u64>], conditions: &[Predicate]) -> Option<(u64, Vec<InputSlot>)> {
-    let [
-        Predicate::Compare {
-            left,
-            right,
-            operator,
-            ..
-        },
-    ] = conditions
-    else {
-        return None;
-    };
-    if access::key_comparison(*operator) != Some(Comparison::Eq) {
-        return None;
-    }
-    let (var, args) = match (left, right) {
-        (Expr::Column(ColumnRef::Column(v)), Expr::Coalesce { operands, .. })
-        | (Expr::Coalesce { operands, .. }, Expr::Column(ColumnRef::Column(v))) => (v, operands),
-        _ => return None,
-    };
-    if var.relation.0 != slots.len() || !var.column_type.sql_type.is_signed_integer() {
-        return None;
-    }
-    let mut bindings = PhysicalExprBuilder::correlated(&[], slots);
-    let mut inputs = Vec::new();
-    for arg in args.iter() {
-        if !matches!(arg,Expr::Column(ColumnRef::Column(v)) if v.relation.0<slots.len() && v.column_type.sql_type.is_signed_integer())
-        {
-            return None;
-        }
-        inputs.push(bindings.expression(arg).ok()?.input_slot()?);
-    }
-    Some((var.catalog_id()?.0, inputs))
-}
+use query::{ColumnRef, Expr, Predicate};
 
 pub(super) fn probe<C: PlanCatalog>(
+    index: sql_types::Oid,
     catalog: &C,
     slots: &[Vec<u64>],
     inner: &mut Input<C::Table, C::Index>,
@@ -63,16 +29,25 @@ pub(super) fn probe<C: PlanCatalog>(
     let Inner::Table(table) = &inner.source else {
         return Ok(false);
     };
-    let Some((id, inputs)) = parameter(slots, conditions) else {
-        return Ok(false);
+    let [Predicate::Compare { left, right, .. }] = conditions else {
+        return Err(optimizer::Unsupported.into());
     };
-    let Some(path) = catalog
-        .covering_index(table, &[id], &[id])?
-        .filter(|p| p.positions == [0])
-    else {
-        return Ok(false);
+    let args = match (left, right) {
+        (Expr::Coalesce { operands, .. }, _) | (_, Expr::Coalesce { operands, .. }) => operands,
+        _ => return Err(optimizer::Unsupported.into()),
     };
-    indexed::<C>(inner, path.storage, IndexSearch::OuterCoalesce(inputs))
+    let mut bindings = PhysicalExprBuilder::correlated(&[], slots);
+    let mut inputs = Vec::with_capacity(args.len());
+    for arg in args.iter() {
+        inputs.push(
+            bindings
+                .expression(arg)?
+                .input_slot()
+                .ok_or(optimizer::Unsupported)?,
+        );
+    }
+    let index = catalog.bind_index(table, index)?;
+    indexed::<C>(inner, index, IndexSearch::OuterCoalesce(inputs))
 }
 
 // If the preserved key is fixed by a restriction on its own input, the

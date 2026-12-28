@@ -14,34 +14,20 @@
 
 //! When a parent consumes only the cardinality of an inner join, repeated
 //! build keys need a count rather than a copy of each matching heap row.
-use super::{access, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
+use super::{OrderedIndex, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
     Inner, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan, Projection, ProjectionItem,
 };
-use query::{ColumnRef, Expr, RelationIndex};
 use sql_types::RowLayout;
-
-fn local(expr: &Expr) -> bool {
-    match expr {
-        Expr::Column(ColumnRef::Column(v)) => v.relation.0 == 1,
-        Expr::Column(_)
-        | Expr::OuterColumn { .. }
-        | Expr::Subquery { .. }
-        | Expr::OutputRef { .. } => false,
-        _ => !expr.any_child(|c| !local(c)),
-    }
-}
 
 pub(super) fn compact<C: PlanCatalog>(
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
     spec: &mut ProjectionSpec<'_>,
+    choice: optimizer::physical_planner::join::projection::group::Multiplicity,
 ) -> Result<(), C::Error> {
     let [lhs, rhs] = slots else { return Ok(()) };
-    if !cardinality_only(spec) {
-        return Ok(());
-    }
     let Node::Join {
         outer,
         inner,
@@ -79,32 +65,21 @@ pub(super) fn compact<C: PlanCatalog>(
     if !matches!(inner, Inner::Table(_)) {
         return Ok(());
     }
-    let mut equality = None;
-    for (i, p) in spec.filter.iter().enumerate() {
-        if let Some((v, id)) = access::join_equality(p, RelationIndex(1)) {
-            if v.relation.0 != 0
-                || v.catalog_id().map(|k| k.0) != lhs.get(probe.0).copied()
-                || rhs.get(build.0) != Some(&id)
-                || !v.column_type.sql_type.is_signed_integer()
-                || equality.replace((i, v.column_type)).is_some()
-            {
-                return Ok(());
-            }
-        } else if p.uses_parameter() || !p.is_immutable() || p.any_child(|e| !local(e)) {
-            return Ok(());
-        }
-    }
-    let Some((index, mut column)) = equality else {
+    let [left, right] = choice.keys;
+    if lhs.get(probe.0) != Some(&left) || rhs.get(build.0) != Some(&right) {
         return Ok(());
-    };
-    let key = *lhs.get(probe.0).ok_or(Unsupported)?;
-    if catalog.index_scans_enabled() {
-        if let Some(cover) = catalog
-            .covering_index(table, &[key], &[key])?
-            .filter(|c| !c.fetch_heap && c.positions == [0])
-        {
-            *path = super::merge_group::scan(cover);
-        }
+    }
+    let index = choice.equality;
+    if index >= spec.filter.len() {
+        return Err(Unsupported.into());
+    }
+    let mut column = choice.column;
+    if let Some(index) = choice.index {
+        *path = super::merge_group::scan(OrderedIndex {
+            storage: catalog.bind_index(table, index)?,
+            positions: vec![0],
+            fetch_heap: false,
+        });
     }
     let mut bindings = PhysicalExprBuilder::join(vec![&[], rhs]);
     spec.filter.remove(index);
@@ -138,16 +113,4 @@ pub(super) fn compact<C: PlanCatalog>(
     };
     *method = JoinMethod::CountedHash { probe: *probe };
     Ok(())
-}
-
-fn cardinality_only(spec: &ProjectionSpec<'_>) -> bool {
-    spec.group_keys.is_empty()
-        && spec.group_sets.is_empty()
-        && spec.having.is_empty()
-        && spec.order.is_empty()
-        && !spec.projection.is_empty()
-        && spec.projection.iter().all(|t| {
-            matches!(&t.expression,Expr::Aggregate(a)
-        if a.arguments.is_empty() && a.filter.is_none() && a.order.is_empty() && !a.distinct)
-        })
 }

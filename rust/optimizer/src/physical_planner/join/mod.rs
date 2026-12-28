@@ -28,6 +28,7 @@ pub use nested::{JoinPlan, Probe, smaller_left};
 pub use preserve::Unmatched;
 pub mod hash;
 pub mod equality;
+pub mod extension;
 pub mod catalog;
 pub mod fractional;
 pub(crate) mod parameterized;

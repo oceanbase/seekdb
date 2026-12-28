@@ -89,6 +89,8 @@ pub trait AccessCatalog {
         ->Result<Option<Oid>,Self::AccessError>;
     fn strict_point_access(&self,source:&ScanBinding<'_>,column:u64)
         -> Result<Option<Oid>,Self::AccessError>;
+    fn partial_access(&self,source:&ScanBinding<'_>,column:u64,filters:&[Predicate])
+        ->Result<Option<(Oid,crate::physical_planner::join::projection::group::Bound)>,Self::AccessError>;
     fn positive_access(&self, source:&ScanBinding<'_>, column:u64)
         ->Result<Option<Oid>, Self::AccessError>;
     fn parameter_access(&self, source: &ScanBinding<'_>, key: &query::Expr)
@@ -105,6 +107,7 @@ pub trait AccessCatalog {
     ) -> Result<Option<Oid>, Self::AccessError>{
         self.bitmap_path(source,column,false)
     }
+    fn full_bitmap(&self,table:&ScanBinding<'_>)->Result<Option<Oid>,Self::AccessError>;
     fn bitmap_path(
         &self,
         source: &ScanBinding<'_>,

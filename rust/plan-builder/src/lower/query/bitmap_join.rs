@@ -14,12 +14,13 @@
 
 //! Select bitmap paths for independent scans in a loop. Full passes
 //! need an index containing every row, including rows with null keys.
-use super::{access, Input, PlanCatalog};
+use super::{Input, PlanCatalog};
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, Operator as Node, PhysicalPlan, PrimaryKeySelection,
     PrimaryScan, ScanAccess, TupleSearch,
 };
-use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex};
+use query::Comparison;
+use sql_types::Oid;
 use values::ScalarValue;
 
 fn bitmap<I>(index: I, point: Option<i64>) -> ScanAccess<I> {
@@ -53,6 +54,7 @@ fn install<T, I>(
 }
 
 pub(super) fn full<C: PlanCatalog>(
+    choice: Option<Oid>,
     catalog: &C,
     node: &mut Node<C::Table, C::Index>,
 ) -> Result<(), C::Error> {
@@ -68,7 +70,8 @@ pub(super) fn full<C: PlanCatalog>(
         access: access @ ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
     } = scan
     {
-        if let Some(index) = catalog.full_bitmap_index(table)? {
+        if let Some(oid) = choice {
+            let index = catalog.bind_index(table, oid)?;
             *access = bitmap(index, None);
         }
     }
@@ -76,11 +79,13 @@ pub(super) fn full<C: PlanCatalog>(
 }
 
 pub(super) fn full_inner<C: PlanCatalog>(
+    choice: Option<Oid>,
     catalog: &C,
     inner: &mut Input<C::Table, C::Index>,
 ) -> Result<(), C::Error> {
     if let Inner::Table(table) = &inner.source {
-        if let Some(index) = catalog.full_bitmap_index(table)? {
+        if let Some(oid) = choice {
+            let index = catalog.bind_index(table, oid)?;
             install(inner, bitmap(index, None))?;
         }
     }
@@ -92,60 +97,22 @@ pub(super) fn full_inner<C: PlanCatalog>(
 pub(super) fn exclusion<C: PlanCatalog>(
     catalog: &C,
     inner: &mut Input<C::Table, C::Index>,
-    relation: RelationIndex,
-    on: &[Predicate],
-    filters: &[Predicate],
-    rows: Option<f32>,
+    oid: Oid,
+    value: i64,
+    direct: bool,
 ) -> Result<bool, C::Error> {
-    let (
-        Inner::Table(table),
-        [Predicate::NullTest { row_width: None,
-            operand: Expr::Column(ColumnRef::Column(v)),
-            negated: false,
-        }],
-        [Predicate::Compare {
-            left,
-            right,
-            operator,
-            ..
-        }],
-    ) = (&inner.source, filters, on)
-    else {
+    let Inner::Table(table) = &inner.source else {
         return Ok(false);
     };
-    if v.relation != relation
-        || access::key_comparison(*operator) != Some(Comparison::Eq)
-        || !v.column_type.sql_type.is_signed_integer()
-    {
-        return Ok(false);
-    }
-    let (Expr::Column(ColumnRef::Column(field)), Expr::SignedInteger { value, .. }) =
-        (if matches!(left, Expr::Column(_)) {
-            (left, right)
-        } else {
-            (right, left)
-        })
-    else {
-        return Ok(false);
-    };
-    let Some(id) = v.catalog_id() else {
-        return Ok(false);
-    };
-    if field.relation != relation || field.catalog_id() != Some(id) {
-        return Ok(false);
-    }
-    // With a handful of possible hits, a direct lookup avoids the
-    // bitmap startup cost. Both paths retain the original equality.
-    if catalog.index_scans_enabled() && rows.is_some_and(|n| n <= 4.) {
-        if let Some(index) = catalog.bitmap_key(table, id.0, true)? {
-            let key = IndexSearch::Point(ScalarValue::bigint(*value));
-            install(inner, ScanAccess::Secondary { index, key })?;
-            return Ok(true);
+    let index = catalog.bind_index(table, oid)?;
+    let access = if direct {
+        ScanAccess::Secondary {
+            index,
+            key: IndexSearch::Point(ScalarValue::bigint(value)),
         }
-    }
-    let Some(index) = catalog.bitmap_key(table, id.0, false)? else {
-        return Ok(false);
+    } else {
+        bitmap(index, Some(value))
     };
-    install(inner, bitmap(index, Some(*value)))?;
+    install(inner, access)?;
     Ok(true)
 }

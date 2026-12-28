@@ -22,6 +22,8 @@ use query::{Expr, JoinKind, Predicate};
 #[derive(Clone, Copy, Default)]
 pub struct Probe {
     pub cache: super::Cache,
+    pub coalesced: Option<sql_types::Oid>,
+    pub retained: Option<super::extension::Retained>,
     pub buffer_left: bool,
     pub buffer_scan: bool,
     pub single_pass_product: bool,
@@ -59,7 +61,7 @@ pub(crate) struct Candidate {
 }
 
 pub(crate) fn chain<C: Statistics>(
-    catalog: &C,
+    catalog: &mut C,
     node: &LogicalOperator<'_>,
     demand: Demand<'_>,
 ) -> Result<Vec<Candidate>, C::Error> {
@@ -366,6 +368,12 @@ pub(crate) fn chain<C: Statistics>(
             split: width,
             probe: Probe {
                 cache,
+                coalesced:if independent && simple && kind==JoinKind::Inner && methods.nested_loop && catalog.index_scans_enabled(){
+                    super::extension::coalesced(catalog,right,conditions,width)?
+                }else{None},
+                retained:if independent&&simple&&kind==JoinKind::Left&&width==1&&!first_row&&!demand.grouped{
+                    super::extension::retained(catalog,right,conditions)?
+                }else{None},
                 buffer_left,
                 buffer_scan,
                 single_pass_product: kind == JoinKind::Left && !first_row && rescan

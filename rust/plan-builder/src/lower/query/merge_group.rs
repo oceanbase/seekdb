@@ -14,13 +14,14 @@
 
 //! Order a binary equijoin by its outer path, exposing the merge order
 //! to a streaming aggregate. Keep both original table slot layouts.
-use super::{access, Input, PlanCatalog};
-use physical_plan::{
-    HeapFetch, IndexSearch, Inner, JoinMethod, Operator as Node, PhysicalPlan, ScanAccess,
-    SortKey, TupleSearch,
-};
-use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex};
+use super::{Input, PlanCatalog};
+use optimizer::physical_planner::join::projection::group::{Bound, Partial, Runs};
 use physical_expr::InputSlot;
+use physical_plan::{
+    HeapFetch, IndexSearch, Inner, JoinMethod, Operator as Node, PhysicalPlan, ScanAccess, SortKey,
+    TupleSearch,
+};
+use query::{ColumnRef, Comparison, Expr, Predicate};
 use sql_types::{ColumnDesc, Oid, RowLayout};
 
 pub(super) fn sort<T, I>(
@@ -62,7 +63,7 @@ pub(super) fn scan<I>(path: super::OrderedIndex<I>) -> ScanAccess<I> {
 }
 
 pub(super) fn bind<C: PlanCatalog>(
-    plan:&optimizer::physical_planner::aggregate::GroupMerge,
+    plan: &optimizer::physical_planner::aggregate::GroupMerge,
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,
     slots: &[u64],
@@ -70,29 +71,48 @@ pub(super) fn bind<C: PlanCatalog>(
     inner: &mut Input<C::Table, C::Index>,
 ) -> Result<JoinMethod, C::Error> {
     use super::Unsupported;
-    let Node::Scan {table:left, access:lhs} = root else { return Err(Unsupported.into()); };
-    let Inner::Table(right) = &inner.source else {return Err(Unsupported.into());};
-    let mut keys=Vec::with_capacity(plan.keys.len());
-    for (left_id,right_id) in &plan.keys {
-        let a=slots.iter().position(|id| id==left_id).ok_or(Unsupported)?;
-        let b=inner.slots.iter().position(|id| id==right_id).ok_or(Unsupported)?;
+    let Node::Scan {
+        table: left,
+        access: lhs,
+    } = root
+    else {
+        return Err(Unsupported.into());
+    };
+    let Inner::Table(right) = &inner.source else {
+        return Err(Unsupported.into());
+    };
+    let mut keys = Vec::with_capacity(plan.keys.len());
+    for (left_id, right_id) in &plan.keys {
+        let a = slots
+            .iter()
+            .position(|id| id == left_id)
+            .ok_or(Unsupported)?;
+        let b = inner
+            .slots
+            .iter()
+            .position(|id| id == right_id)
+            .ok_or(Unsupported)?;
         keys.push((InputSlot(a), InputSlot(b)));
     }
-    let mut prefix=0;
-    if let Some(index)=&plan.left {
-        prefix=index.positions.len();
-        *lhs=scan(super::OrderedIndex{
-            storage:catalog.bind_index(left,index.index)?,
-            positions:Vec::new(), fetch_heap:index.fetch_heap,
+    let mut prefix = 0;
+    if let Some(index) = &plan.left {
+        prefix = index.positions.len();
+        *lhs = scan(super::OrderedIndex {
+            storage: catalog.bind_index(left, index.index)?,
+            positions: Vec::new(),
+            fetch_heap: index.fetch_heap,
         });
     }
-    let supplied=plan.right_prefix;
-    let access=if let Some(index)=&plan.right {
-        Some(scan(super::OrderedIndex{
-            storage:catalog.bind_index(right,index.index)?,
-            positions:Vec::new(),fetch_heap:index.fetch_heap,
+    let supplied = plan.right_prefix;
+    let access = if let Some(index) = &plan.right {
+        Some(scan(super::OrderedIndex {
+            storage: catalog.bind_index(right, index.index)?,
+            positions: Vec::new(),
+            fetch_heap: index.fetch_heap,
         }))
-    } else {None};
+    } else {
+        None
+    };
     let mut desc = Vec::new();
     inner.append_columns(&mut desc)?;
     let plan = PhysicalPlan {
@@ -103,9 +123,11 @@ pub(super) fn bind<C: PlanCatalog>(
         &mut inner.source,
         Inner::Query(Box::new(plan)),
     ));
-    if let Some(chosen)=access {
-        let Node::Scan{access,..}=&mut child else {return Err(Unsupported.into())};
-        *access=chosen;
+    if let Some(chosen) = access {
+        let Node::Scan { access, .. } = &mut child else {
+            return Err(Unsupported.into());
+        };
+        *access = chosen;
     }
     let Inner::Query(plan) = &mut inner.source else {
         unreachable!()
@@ -203,12 +225,40 @@ pub(super) fn ordered_sets<T, I>(
 
 /// A partial index can supply a merge key only when its own input
 /// restrictions imply the predicate. Keep all ON clauses for recheck.
+fn search(key: Bound) -> Result<IndexSearch, optimizer::Unsupported> {
+    use values::ScalarValue;
+    let (comparison, bound) = match key {
+        Bound::All => (Comparison::Eq, vec![]),
+        Bound::Tuple(op, value) => (op, vec![ScalarValue::bigint(value)]),
+        Bound::Signed(op, value) => {
+            return Ok(match op {
+                Comparison::Eq => IndexSearch::Point(ScalarValue::bigint(value)),
+                Comparison::Ge => IndexSearch::SignedRange {
+                    lower: value,
+                    upper: i64::MAX,
+                },
+                Comparison::Le => IndexSearch::SignedRange {
+                    lower: i64::MIN,
+                    upper: value,
+                },
+                _ => return Err(optimizer::Unsupported),
+            });
+        }
+    };
+    Ok(IndexSearch::Tuple(TupleSearch {
+        bound,
+        heap: Some(HeapFetch::Ordered),
+        comparison,
+        bitmap: false,
+    }))
+}
+
 pub(super) fn partial<C: PlanCatalog>(
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,
     slots: &[u64],
     inner: &mut Input<C::Table, C::Index>,
-    conditions: &[Predicate],
+    choice: Partial,
     filters: &mut Vec<Predicate>,
 ) -> Result<Option<JoinMethod>, C::Error> {
     let (
@@ -221,74 +271,50 @@ pub(super) fn partial<C: PlanCatalog>(
     else {
         return Ok(None);
     };
-    let mut local = [Vec::new(), Vec::new()];
-    for mut p in filters.iter().cloned() {
-        let mut side = None;
-        let mut valid = p.is_immutable();
-        p.substitute_columns(&mut |mut v, level| {
-            valid &= level == 0 && v.relation.0 < 2 && side.is_none_or(|s| s == v.relation.0);
-            side = Some(v.relation.0);
-            v.relation = RelationIndex(0);
-            Some(Expr::Column(ColumnRef::Column(v)))
-        });
-        let Some(i) = side.filter(|_| valid) else {
-            return Ok(None);
-        };
-        local[i].push(p);
-    }
-    if local.iter().any(Vec::is_empty) {
-        return Ok(None);
-    }
-    for p in conditions {
-        let Some((var, b)) = access::join_equality(p, RelationIndex(1)) else {
-            continue;
-        };
-        let Some(a) = var.catalog_id() else { continue };
-        if var.relation.0 != 0 || var.column_type.sql_type.builtin() != Some(Oid::INT4) {
-            continue;
-        }
-        let (Some(l), Some(r)) = (
-            slots.iter().position(|id| *id == a.0),
-            inner.slots.iter().position(|id| *id == b),
-        ) else {
-            continue;
-        };
-        let Some((i, key)) = catalog.partial_join_index(left, a.0, &local[0])? else {
-            continue;
-        };
-        let Some((j, other)) = catalog.partial_join_index(right, b, &local[1])? else {
-            continue;
-        };
-        let mut fields = Vec::new();
-        inner.append_columns(&mut fields)?;
-        let plan = PhysicalPlan {
-            root: Node::OneRow,
-            output: RowLayout::new(fields),
-        };
-        let source = std::mem::replace(&mut inner.source, Inner::Query(Box::new(plan)));
-        let (Inner::Table(table), Inner::Query(plan)) = (source, &mut inner.source) else {
-            unreachable!()
-        };
-        plan.root = Node::Scan {
-            table,
-            access: ScanAccess::Secondary {
-                index: j,
-                key: other,
-            },
-        };
-        *lhs = ScanAccess::Secondary { index: i, key };
-        filters.clear();
-        return Ok(Some(JoinMethod::Merge {
-            keys: vec![(InputSlot(l), InputSlot(r))],
-        }));
-    }
-    Ok(None)
+    let [a, b] = choice.columns;
+    let l = slots
+        .iter()
+        .position(|id| *id == a)
+        .ok_or(optimizer::Unsupported)?;
+    let r = inner
+        .slots
+        .iter()
+        .position(|id| *id == b)
+        .ok_or(optimizer::Unsupported)?;
+    let [(i, key), (j, other)] = choice.indexes;
+    let i = catalog.bind_index(left, i)?;
+    let j = catalog.bind_index(right, j)?;
+    let key = search(key)?;
+    let other = search(other)?;
+    let mut fields = Vec::new();
+    inner.append_columns(&mut fields)?;
+    let plan = PhysicalPlan {
+        root: Node::OneRow,
+        output: RowLayout::new(fields),
+    };
+    let source = std::mem::replace(&mut inner.source, Inner::Query(Box::new(plan)));
+    let (Inner::Table(table), Inner::Query(plan)) = (source, &mut inner.source) else {
+        unreachable!()
+    };
+    plan.root = Node::Scan {
+        table,
+        access: ScanAccess::Secondary {
+            index: j,
+            key: other,
+        },
+    };
+    *lhs = ScanAccess::Secondary { index: i, key };
+    filters.clear();
+    Ok(Some(JoinMethod::Merge {
+        keys: vec![(InputSlot(l), InputSlot(r))],
+    }))
 }
 
 /// For a row count grouped entirely on the left, a matching key on
 /// the right contributes its multiplicity to every left tuple. Transfer
 /// that state across the join instead of expanding every matching pair.
 pub(super) fn count_runs<C: PlanCatalog>(
+    choice: Runs,
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
@@ -319,7 +345,6 @@ pub(super) fn count_runs<C: PlanCatalog>(
         || !keys[0].nulls_first
         || keys[0].slot.0 != 0
         || keys[0].comparison != Default::default()
-        || !catalog.index_scans_enabled()
     {
         return Ok(());
     }
@@ -415,12 +440,10 @@ pub(super) fn count_runs<C: PlanCatalog>(
     if !col.sql_type.is_signed_integer() {
         return Ok(());
     }
-    let Some(path) = catalog.distinct_index(table, &[*id], &[*id])? else {
-        return Ok(());
-    };
-    if path.fetch_heap || path.positions != [0] {
+    if *id != choice.column {
         return Ok(());
     }
+    let index = catalog.bind_index(table, choice.index)?;
     let Some((partial, combine)) = count.row_count_calls(InputSlot(items.len())) else {
         return Ok(());
     };
@@ -444,7 +467,7 @@ pub(super) fn count_runs<C: PlanCatalog>(
     // The new merge input emits (key, count state). Shift the original
     // driver slots past these two fields and carry the state through sort.
     *access = ScanAccess::Secondary {
-        index: path.storage,
+        index,
         key: IndexSearch::Tuple(TupleSearch {
             heap: Some(HeapFetch::CoveredBackward),
             bound: vec![],

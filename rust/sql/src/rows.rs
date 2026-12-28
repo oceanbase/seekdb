@@ -1037,7 +1037,7 @@ impl ReadCatalog for &Access<'_> {
     }
 
     fn partial_join_index(&self, table: &BindingId, key: u64, filters: &[query::Predicate])
-        -> error::Result<Option<(Oid, physical_plan::IndexSearch)>> {
+        -> error::Result<Option<(Oid, optimizer::physical_planner::join::projection::group::Bound)>> {
         tuple::partial_join(self, table, key, filters)
     }
 
