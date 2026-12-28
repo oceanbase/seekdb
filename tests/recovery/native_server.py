@@ -2238,7 +2238,7 @@ def check_unique_backfill_writes(port, password):
         build = pool.submit(builder.execute, "CREATE UNIQUE INDEX CONCURRENTLY claims_v ON claims(v)")
         wait_for_blocker(writer, holder, builder, build)
 
-        # Distinct base rows contend on one private key. After the winning
+        # Distinct base rows contend on one write-only key. After the winning
         # commit the retry must identify the building index.
         writer.execute("BEGIN")
         writer.execute("INSERT INTO claims VALUES (4,40)")
@@ -2302,6 +2302,11 @@ def run_concurrent_clients(binary, work):
             sql = "CREATE INDEX CONCURRENTLY by_pair ON events(amount,id)"
             pending = pool.submit(builder.execute, sql)
             wait_for_blocker(observer, holder, builder, pending)
+            state = """SELECT c.oid, c.relfilenode, i.indisready, i.indisvalid
+                       FROM pg_class c JOIN pg_index i ON c.oid=i.indexrelid
+                       WHERE c.relname='by_pair'"""
+            registered = observer.execute(state).fetchone()
+            assert registered and registered[2:] == (True, False)
             observer.execute("INSERT INTO events VALUES (3, 300)")
         try:
             pending.result(timeout=5)
@@ -2315,8 +2320,11 @@ def run_concurrent_clients(binary, work):
             assert client.execute("SELECT * FROM events ORDER BY id").fetchall() == [
                 (1, 11), (2, 200), (3, 300)
             ]
-            assert client.execute("SELECT count(*) FROM pg_class WHERE relname='by_pair'").fetchone() == (0,)
+            assert client.execute(state).fetchone() == registered
+            expect_error(client, sql, "42P07")
+            client.execute("DROP INDEX by_pair")
             client.execute(sql)
+            assert client.execute(state).fetchone()[2:] == (True, True)
             client.execute("DELETE FROM events WHERE id=3")
         check_index_backfill_writes(port, password)
         check_unique_backfill_writes(port, password)

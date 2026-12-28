@@ -638,6 +638,48 @@ def check_actions(binary, root):
             print("DDL recovery passed", sql, counts, flush=True)
 
 
+def check_index_publication(binary, root):
+    # A regular build has one decision. A concurrent build first commits
+    # write ownership, then commits completeness of the same physical root.
+    for concurrent in (False, True):
+        sql = "CREATE UNIQUE INDEX " + ("CONCURRENTLY " if concurrent else "") + "by_value ON items(v)"
+        cases = {"revision:1": None, "backfill:1": None, "durable:1": True, "published:1": True}
+        if concurrent:
+            cases.update({"durable:1": False, "published:1": False, "backfill:1": False,
+                          "revision:2": False, "durable:2": True, "published:2": True})
+        for target, valid in cases.items():
+            with TemporaryDirectory(dir=root) as tmp:
+                directory = Path(tmp)
+                log = directory / "server.log"
+                with server(binary, directory, "", log) as port, closing(connect(port, "")) as db:
+                    db.execute("CREATE TABLE items(id int PRIMARY KEY, v int)")
+                    db.execute("INSERT INTO items VALUES (1,10),(2,20)")
+                crash(binary, directory, log, target, sql)
+                with server(binary, directory, "", log) as port, closing(connect(port, "")) as db:
+                    flags = db.execute("""
+                        SELECT indisready, indisvalid FROM pg_index i
+                        JOIN pg_class c ON c.oid=i.indexrelid WHERE relname='by_value'
+                    """).fetchall()
+                    assert flags == ([] if valid is None else [(True, valid)]), (sql, target, flags)
+                    db.execute("SET enable_seqscan=off")
+                    query = "SELECT id FROM items WHERE v=20"
+                    assert db.execute(query).fetchall() == [(2,)], (sql, target)
+                    if valid is None:
+                        db.execute(sql)
+                    elif not valid:
+                        assert "by_value" not in str(db.execute("EXPLAIN (COSTS OFF) " + query).fetchall())
+                        db.execute("REINDEX INDEX by_value")
+                    assert "by_value" in str(db.execute("EXPLAIN (COSTS OFF) " + query).fetchall())
+                    assert db.execute(query).fetchall() == [(2,)], (sql, target)
+                    try:
+                        db.execute("INSERT INTO items VALUES (3,10)")
+                    except psycopg.errors.UniqueViolation as error:
+                        assert error.diag.constraint_name == "by_value"
+                    else:
+                        raise AssertionError((sql, target, "missing unique check"))
+        print(sql, "passed", len(cases), "crash points", flush=True)
+
+
 def check(binary, root):
     log = root / "server.log"
     with server(binary, root / "reference", "", log) as port, closing(connect(port, "")) as db:
@@ -673,6 +715,7 @@ def check(binary, root):
     check_database(binary, root)
     if "--databases-only" in sys.argv:
         return
+    check_index_publication(binary, root)
     check_actions(binary, root)
     directory = root / "ddl"
     statements = [
