@@ -344,9 +344,11 @@ impl<C: Statistics> Search<'_, C> {
                         *unordered_consumer,
                     )?;
                     let hash_distinct = strategy.hash;
+                    let fixed_distinct = strategy.fixed.is_some();
                     selected = Some(Alternatives::rule(Step::Distinct(strategy)));
                     Demand {
                         distinct: Some(*prefix),
+                        fixed_distinct,
                         hash_distinct,
                         requested_order: *requested_order,
                         ..demand
@@ -356,9 +358,9 @@ impl<C: Statistics> Search<'_, C> {
                     if matches!(input.as_ref(), Scan { .. } | Filter { .. } | Join { .. }) =>
                 {
                     Demand {
-                        nested_key: if demand.order.is_empty() {
+                        point: join::point::select(node,demand,if demand.order.is_empty() {
                             join::restriction::nested_key(node)
-                        } else { None },
+                        } else { None }),
                         correlated:demand.correlated,
                         root_projection:result==ResultId(0)&&matches!(node,Project{..}),
                         grouped:matches!(node,Aggregate{keys,..} if !keys.is_empty()),

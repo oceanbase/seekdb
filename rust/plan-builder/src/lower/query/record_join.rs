@@ -13,54 +13,13 @@
 // limitations under the License.
 
 //! Use a lossless composite index for equality when no heap values are needed.
-use super::{access, Input, PlanCatalog, ProjectionSpec, Unsupported};
+use super::{Input, PlanCatalog, Unsupported};
+use physical_expr::InputSlot;
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, JoinMethod, Operator as Node, PhysicalPlan, ScanAccess,
     TupleSearch,
 };
-use query::{ColumnRef, Comparison, Expr, Predicate};
-use physical_expr::InputSlot;
-
-#[derive(Clone, Copy)]
-pub(super) struct Request([u64; 2]);
-
-pub(super) fn request(spec: &ProjectionSpec<'_>) -> Option<Request> {
-    let [Predicate::Compare {
-        left: Expr::Column(ColumnRef::Column(a)),
-        right: Expr::Column(ColumnRef::Column(b)),
-        operator,
-        ..
-    }] = spec.filter.as_slice()
-    else {
-        return None;
-    };
-    if !a.column_type.sql_type.is_composite()
-        || a.column_type.sql_type != b.column_type.sql_type
-        || access::key_comparison(*operator) != Some(Comparison::Eq)
-        || !spec.order.is_empty()
-        || !spec.group_keys.is_empty()
-        || !spec.having.is_empty()
-        || !spec.group_sets.is_empty()
-        || spec.distinct
-    {
-        return None;
-    }
-    let (left, right) = match (a.relation.0, b.relation.0) {
-        (0, 1) => (a, b),
-        (1, 0) => (b, a),
-        _ => return None,
-    };
-    let ids = [left.catalog_id()?.0, right.catalog_id()?.0];
-    for p in &spec.projection {
-        let Expr::Column(ColumnRef::Column(x)) = &p.expression else {
-            return None;
-        };
-        if x.catalog_id()?.0 != *ids.get(x.relation.0)? {
-            return None;
-        }
-    }
-    Some(Request(ids))
-}
+use query::Comparison;
 
 fn full() -> IndexSearch {
     IndexSearch::Tuple(TupleSearch {
@@ -74,87 +33,85 @@ fn full() -> IndexSearch {
     })
 }
 
-impl Request {
-    pub(super) fn bind<C: PlanCatalog>(
-        self,
-        catalog: &C,
-        root: &mut Node<C::Table, C::Index>,
-        slots: &[u64],
-        inner: &mut Input<C::Table, C::Index>,
-    ) -> Result<Option<(JoinMethod, bool)>, C::Error> {
-        let Node::Scan {
-            table: outer,
-            access,
-        } = root
-        else {
+pub(super) fn bind<C: PlanCatalog>(
+    choice: optimizer::physical_planner::join::point::Record,
+    catalog: &C,
+    root: &mut Node<C::Table, C::Index>,
+    slots: &[u64],
+    inner: &mut Input<C::Table, C::Index>,
+) -> Result<Option<(JoinMethod, bool)>, C::Error> {
+    let Node::Scan {
+        table: outer,
+        access,
+    } = root
+    else {
+        return Ok(None);
+    };
+    let Inner::Table(table) = &inner.source else {
+        return Ok(None);
+    };
+    let left = InputSlot(
+        slots
+            .iter()
+            .position(|n| *n == choice.0[0])
+            .ok_or(Unsupported)?,
+    );
+    let right = InputSlot(
+        inner
+            .slots
+            .iter()
+            .position(|n| *n == choice.0[1])
+            .ok_or(Unsupported)?,
+    );
+    let Some((index, fields)) = catalog.record_equality_index(table, right.0)? else {
+        return Ok(None);
+    };
+    let methods = catalog.join_methods();
+    let (method, key, lateral) = if methods.merge {
+        let Some((lhs, _)) = catalog.record_equality_index(outer, left.0)? else {
             return Ok(None);
         };
-        let Inner::Table(table) = &inner.source else {
-            return Ok(None);
+        *access = ScanAccess::Secondary {
+            index: lhs,
+            key: full(),
         };
-        let left = InputSlot(
-            slots
-                .iter()
-                .position(|n| *n == self.0[0])
-                .ok_or(Unsupported)?,
-        );
-        let right = InputSlot(
-            inner
-                .slots
-                .iter()
-                .position(|n| *n == self.0[1])
-                .ok_or(Unsupported)?,
-        );
-        let Some((index, fields)) = catalog.record_equality_index(table, right.0)? else {
-            return Ok(None);
-        };
-        let methods = catalog.join_methods();
-        let (method, key, lateral) = if methods.merge {
-            let Some((lhs, _)) = catalog.record_equality_index(outer, left.0)? else {
-                return Ok(None);
-            };
-            *access = ScanAccess::Secondary {
-                index: lhs,
-                key: full(),
-            };
-            (
-                JoinMethod::RecordMerge {
-                    left,
-                    right,
-                    fields,
-                },
-                full(),
-                false,
-            )
-        } else if methods.nested_loop {
-            (
-                JoinMethod::NestedLoop { probe: None },
-                IndexSearch::Outer {
-                    slot: left,
-                    position: 0,
-                    covered: true,
-                },
-                true,
-            )
-        } else {
-            return Ok(None);
-        };
-        let mut columns = vec![];
-        inner.append_columns(&mut columns)?;
-        let plan = Box::new(PhysicalPlan {
-            root: Node::OneRow,
-            output: sql_types::RowLayout::new(columns),
-        });
-        let Inner::Table(table) = std::mem::replace(&mut inner.source, Inner::Query(plan)) else {
-            unreachable!()
-        };
-        let Inner::Query(plan) = &mut inner.source else {
-            unreachable!()
-        };
-        plan.root = Node::Scan {
-            table,
-            access: ScanAccess::Secondary { index, key },
-        };
-        Ok(Some((method, lateral)))
-    }
+        (
+            JoinMethod::RecordMerge {
+                left,
+                right,
+                fields,
+            },
+            full(),
+            false,
+        )
+    } else if methods.nested_loop {
+        (
+            JoinMethod::NestedLoop { probe: None },
+            IndexSearch::Outer {
+                slot: left,
+                position: 0,
+                covered: true,
+            },
+            true,
+        )
+    } else {
+        return Ok(None);
+    };
+    let mut columns = vec![];
+    inner.append_columns(&mut columns)?;
+    let plan = Box::new(PhysicalPlan {
+        root: Node::OneRow,
+        output: sql_types::RowLayout::new(columns),
+    });
+    let Inner::Table(table) = std::mem::replace(&mut inner.source, Inner::Query(plan)) else {
+        unreachable!()
+    };
+    let Inner::Query(plan) = &mut inner.source else {
+        unreachable!()
+    };
+    plan.root = Node::Scan {
+        table,
+        access: ScanAccess::Secondary { index, key },
+    };
+    Ok(Some((method, lateral)))
 }

@@ -291,41 +291,6 @@ fn bitmap<C: PlanCatalog>(
     Ok(Some(ScanAccess::BitmapOr(paths)))
 }
 
-/// A pure row count needs no payload from a matching index tuple.
-pub(super) fn count_alternatives(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> bool {
-    let LogicalOperator::Join {
-        conditions,
-        lock: None,
-        ..
-    } = node
-    else {
-        return false;
-    };
-    matches!(
-        (conditions.as_slice(), spec.filter.as_slice()),
-        (
-            [Predicate::Logical {
-                operator: Op::Or,
-                ..
-            }],
-            []
-        ) | (
-            [],
-            [Predicate::Logical {
-                operator: Op::Or,
-                ..
-            }]
-        )
-    ) && spec.order.is_empty()
-        && spec.group_keys.is_empty()
-        && spec.group_sets.is_empty()
-        && spec.having.is_empty()
-        && spec.lock.is_none()
-        && matches!(spec.projection.as_slice(),[item] if matches!(&item.expression,Expr::Aggregate(a)
-            if a.function.as_ref().is_some_and(|p| p.oid == sql_types::postgres::builtins::procedure::COUNT_STAR)
-            && a.filter.is_none() && a.order.is_empty() && a.arguments.is_empty() && a.ordered_alias.is_none()))
-}
-
 pub(super) fn alternatives<C: PlanCatalog>(
     catalog: &C,
     inner: &mut super::Input<C::Table, C::Index>,

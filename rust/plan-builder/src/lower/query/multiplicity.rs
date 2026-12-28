@@ -32,45 +32,6 @@ fn local(expr: &Expr) -> bool {
     }
 }
 
-/// Repeated index probes would fetch every duplicate before testing
-/// an inner-local filter. Count the qualified build keys in one pass.
-pub(super) fn filtered_count(spec: &ProjectionSpec<'_>, node: &super::LogicalOperator<'_>) -> bool {
-    use super::LogicalOperator;
-    let LogicalOperator::Join {
-        left,
-        right,
-        kind: query::JoinKind::Inner,
-        conditions,
-        on_probes,
-        lock: None, ..
-    } = node
-    else {
-        return false;
-    };
-    if !conditions.is_empty()
-        || !on_probes.is_empty()
-        || spec.filter.len() < 2
-        || ![left, right]
-            .iter()
-            .all(|p| matches!(&***p, LogicalOperator::Scan { lock: None, .. }))
-        || !cardinality_only(spec)
-    {
-        return false;
-    }
-    let mut equality = false;
-    for p in &spec.filter {
-        if let Some((v, _)) = access::join_equality(p, RelationIndex(1)) {
-            if equality || v.relation.0 != 0 || !v.column_type.sql_type.is_signed_integer() {
-                return false;
-            }
-            equality = true;
-        } else if p.uses_parameter() || !p.is_immutable() || p.any_child(|e| !local(e)) {
-            return false;
-        }
-    }
-    equality
-}
-
 pub(super) fn compact<C: PlanCatalog>(
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,

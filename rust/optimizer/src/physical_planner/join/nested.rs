@@ -27,7 +27,7 @@ pub struct Probe {
     pub unmatched: Option<super::preserve::Unmatched>,
     pub repeated: bool,
     pub push_right: bool,
-    pub nested_key: Option<(u64, i64)>,
+    pub point:Option<super::point::Access>,
     pub restricted_driver: bool,
     pub first_rows: Option<f32>,
     pub driver_floor: Option<f32>,
@@ -345,7 +345,7 @@ pub(crate) fn chain<C: Statistics>(
         let push_right = kind == JoinKind::Left
             && independent
             && simple
-            && demand.nested_key.is_none()
+            && !matches!(demand.point,Some(super::point::Access::NestedKey{..}))
             && super::restriction::push_filters(right, conditions, width, methods.hash);
         result.push(Candidate {
             base,
@@ -356,7 +356,7 @@ pub(crate) fn chain<C: Statistics>(
                 split,
                 unmatched: None,
                 push_right,
-                nested_key: demand.nested_key,
+                point: demand.point,
                 repeated,
                 restricted_driver,
                 first_rows,

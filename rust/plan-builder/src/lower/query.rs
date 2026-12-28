@@ -509,7 +509,8 @@ fn join_tree<C: PlanCatalog>(
         Some(point_join::Access::Single(request)) if base == 0 && parents.is_empty() => Some(request),
         _ => None,
     };
-    let full_key = single.and_then(single_row::Request::full_scan_key);
+    let full_key = single.and_then(|request|
+        matches!(request.kind,query::JoinKind::Full|query::JoinKind::Left).then_some(request.key));
     let single_estimate = match (&node, full_key) {
         (LogicalOperator::Scan { table, .. }, Some(key)) if catalog.seqscan_enabled() =>
             Some((key, catalog.analyzed_rows(table)?, catalog.estimated_payload(table)?)),
@@ -1037,7 +1038,7 @@ fn join_tree<C: PlanCatalog>(
         }
         if let Some(point_join::Access::Record(request)) = access_path.filter(|_| binary && kind == query::JoinKind::Inner
             && conditions.is_empty() && on_probes.is_empty() && !lateral && subtree.is_none()) {
-            if let Some((chosen, correlated)) = request.bind(catalog, &mut root, &slots[0], &mut inner)? {
+            if let Some((chosen, correlated)) = record_join::bind(request,catalog, &mut root, &slots[0], &mut inner)? {
                 conditions.append(filters);
                 method = Some(chosen);
                 index_probe = None;
@@ -1396,7 +1397,7 @@ fn join_tree<C: PlanCatalog>(
             full_keys::restrict_preserved(&mut root, &slots);
         }
         if let Some(request) = derived.filter(|_| binary) {
-            request.apply(catalog, &mut root, &slots[0])?;
+            derived_probe::apply(request,catalog, &mut root, &slots[0])?;
         }
         if let Some(point_join::Access::NestedKey { column, value }) =
             access_path.filter(|_| binary && parents.is_empty() && catalog.index_scans_enabled())
@@ -1404,10 +1405,10 @@ fn join_tree<C: PlanCatalog>(
             point_join::restrict_nested(catalog, &mut root, column, value)?;
         }
         if let Some(path) = reverse.filter(|_| binary && early.len() == 1) {
-            path.apply(catalog, &mut root, &slots, std::mem::take(&mut projected), filters)?;
+            derived_probe::apply_reverse(path,catalog, &mut root, &slots, std::mem::take(&mut projected), filters)?;
         }
         if let Some(request) = single.filter(|_| binary) {
-            request.apply(catalog, &mut root, std::mem::take(&mut projected), filters)?;
+            single_row::apply(request,catalog, &mut root, std::mem::take(&mut projected), filters)?;
         }
         if function_right && prefix == 1 {
             root = values_join::preserve_constant(root, std::mem::take(&mut projected));
@@ -2698,7 +2699,10 @@ fn build_source<'sql, C: PlanCatalog>(
                 let ordered = matches!(&node, LogicalOperator::Join {
                     strategy: Some(JoinPlan { method: JoinStrategy::GroupMerge(_), .. }), ..
                 });
-                let access_path = target.is_none().then(|| point_join::access_path(&spec, &node)).flatten();
+                let access_path = match &node {
+                    LogicalOperator::Join { strategy: Some(plan), .. } if target.is_none() => plan.probe.point,
+                    _ => None,
+                };
                 let mut lookups = if target.is_none() && !startup && window.is_none() && !ordered {
                     lookup_order::request(catalog, &node, &spec)?
                 } else { None };

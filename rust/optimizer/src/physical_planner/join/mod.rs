@@ -36,6 +36,7 @@ pub use bounded::{JoinStrategy,Side,Rescan};
 pub(crate) use bounded::select;
 mod pair;
 pub mod placement;
+pub mod point;
 mod memoize;
 pub use memoize::Cache;
 

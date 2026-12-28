@@ -47,7 +47,8 @@ pub(crate) struct Demand<'a> {
     pub ranges: &'a [query::RelationIndex],
     pub filters: &'a [Predicate],
     pub window_filters: &'a [Predicate],
-    pub nested_key: Option<(u64,i64)>,
+    pub point:Option<super::super::join::point::Access>,
+    pub fixed_distinct:bool,
     pub parallel: bool,
     pub root_projection:bool,
 }
