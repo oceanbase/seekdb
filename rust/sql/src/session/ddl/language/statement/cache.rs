@@ -176,8 +176,8 @@ impl Invocation<'_, '_> {
     // Built-in immutable expressions need the current catalog but read no
     // rows. Reuse only the binding, never a previous call's values or frame.
     pub(super) fn bind_slots(
-        &self, site: &ExpressionSite, locals: &dyn sql_spi::Parameters,
-    ) -> error::Result<Option<Box<dyn sql_spi::Plan + '_>>> {
+        &self, site: &ExpressionSite, locals: &dyn sql_spi::Parameters, usage: sql_spi::ExpressionUse,
+    ) -> error::Result<Option<sql_spi::Expression<'_>>> {
         let ExpressionServices::Borrowed { frame, .. } = &self.expression_services else {
             return Ok(None);
         };
@@ -201,12 +201,7 @@ impl Invocation<'_, '_> {
         {
             return Ok(None);
         }
-        let mut values = Row::with_capacity(saved.plan.ids.len());
-        for &id in &saved.plan.ids {
-            let Some(value) = locals.scalar(id) else { return Ok(None) };
-            values.push(value.clone());
-        }
-        Ok(Some(saved.plan.clone().bind_immutable(self, values)))
+        Ok(saved.plan.bind_slots(self, locals, usage))
     }
 
     pub(super) fn rebind_expression(

@@ -59,7 +59,7 @@ pub(crate) enum Jump {
 pub(super) struct Label {
     offset: usize,
     name: Option<Arc<str>>,
-    is_loop: bool,
+    pub(super) is_loop: bool,
 }
 
 pub(super) enum Target {

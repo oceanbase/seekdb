@@ -94,16 +94,40 @@ impl ScalarPlan {
         }
     }
 
-    pub(super) fn bind_immutable<'a>(
+    /// Only a validated immutable program can borrow this frame's inputs.
+    /// A miss must precede evaluation, including for short-circuited slots.
+    pub(super) fn bind_slots<'a>(
+        self: &Arc<Self>,
+        host: &'a Invocation<'_, '_>,
+        locals: &dyn sql_spi::Parameters,
+        usage: sql_spi::ExpressionUse,
+    ) -> Option<sql_spi::Expression<'a>> {
+        debug_assert!(self.scope.is_none());
+        if matches!(usage, sql_spi::ExpressionUse::Once) {
+            let [(_, ty)] = &*self.columns else { return None };
+            let ty = ty.builtin()?;
+            if !self.ids.iter().all(|&id| locals.scalar(id).is_some()) {
+                return None;
+            }
+            let result = Immutable::new(host).first(|ctx| {
+                self.expression.evaluate_lazy(&|id| locals.scalar(id), ctx)
+            });
+            return Some(sql_spi::Expression::Scalar {
+                ty, parameterized: !self.ids.is_empty(), constant: self.constant, result,
+            });
+        }
+        let mut values = Row::with_capacity(self.ids.len());
+        for &id in &self.ids {
+            values.push(locals.scalar(id)?.clone());
+        }
+        Some(sql_spi::Expression::Plan(self.clone().bind_immutable(host, values)))
+    }
+
+    fn bind_immutable<'a>(
         self: Arc<Self>, host: &'a Invocation<'_, '_>, initial: Row,
     ) -> Box<dyn Plan + 'a> {
         debug_assert!(self.scope.is_none());
-        let services = Immutable {
-            calls: host.scalar_calls(),
-            context: host.scalar_context(),
-            generation: &host.expression_epoch,
-            epoch: host.expression_epoch.get(),
-        };
+        let services = Immutable::new(host);
         Box::new(ScalarExecution { plan: self, initial, services })
     }
 }
@@ -120,6 +144,13 @@ enum Evaluation {
 }
 
 trait Services {
+    fn first(
+        &self,
+        run: impl FnOnce(&physical_expr::EvalContext<'_>) -> Result<ScalarValue, physical_expr::Error>,
+    ) -> error::Result<ScalarValue> {
+        self.evaluate(Evaluation::First, run)?.ok_or_else(sql_error::invalid_row)
+    }
+
     fn evaluate(
         &self,
         evaluation: Evaluation,
@@ -132,6 +163,17 @@ struct Immutable<'a, 'call> {
     context: &'a physical_expr::EvalContext<'call>,
     generation: &'a Cell<u64>,
     epoch: u64,
+}
+
+impl<'a, 'call> Immutable<'a, 'call> {
+    fn new(host: &'a Invocation<'call, '_>) -> Self {
+        Self {
+            calls: host.scalar_calls(),
+            context: host.scalar_context(),
+            generation: &host.expression_epoch,
+            epoch: host.expression_epoch.get(),
+        }
+    }
 }
 
 impl Services for Immutable<'_, '_> {
@@ -307,11 +349,7 @@ impl<S: Services> Plan for ScalarExecution<S> {
     }
 
     fn read_scalar(&self) -> error::Result<ScalarValue> {
-        self.services
-            .evaluate(Evaluation::First, |ctx| {
-                self.plan.expression.evaluate(&self.initial, ctx)
-            })?
-            .ok_or_else(sql_error::invalid_row)
+        self.services.first(|ctx| self.plan.expression.evaluate(&self.initial, ctx))
     }
 
     fn read(&self, demand: Demand) -> error::Result<Output> {

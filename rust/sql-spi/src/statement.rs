@@ -168,11 +168,33 @@ pub struct Executed {
     pub processed: u64,
 }
 
+/// Expected use of a binding in this invocation. Each use evaluates the
+/// expression anew. The host may always return an ordinary plan.
+#[derive(Clone, Copy)]
+pub enum ExpressionUse {
+    Once,
+    Repeated,
+}
+
+pub enum Expression<'a> {
+    Plan(Box<dyn Plan + 'a>),
+    /// The single read has already happened. Carry its error separately
+    /// from preparation errors so the language can add its read context.
+    Scalar {
+        ty: sql_types::Oid,
+        parameterized: bool,
+        constant: bool,
+        result: Result<ScalarValue>,
+    },
+}
+
 pub trait Statements {
     /// Simple names, including unresolved ones, must keep the same binding
     /// at this site. A transport can always use ordinary SQL preparation.
-    fn prepare_expression(&self, site: &ExpressionSite, bind: Bind<'_>) -> Result<Box<dyn Plan + '_>> {
-        self.prepare(site, bind, Purpose::Expression)
+    fn start_expression(
+        &self, site: &ExpressionSite, bind: Bind<'_>, _usage: ExpressionUse,
+    ) -> Result<Expression<'_>> {
+        self.prepare(site, bind, Purpose::Expression).map(Expression::Plan)
     }
 
     fn prepare(

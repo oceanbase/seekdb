@@ -355,7 +355,7 @@ impl Execution<'_> {
             }
         }
         let rows = plan.read(destination.demand())
-            .map_err(|err| self.read_error(source, destination, plan, err))?;
+            .map_err(|err| self.read_error(source, destination, plan.constant(), err))?;
         read::check_cardinality(destination, rows.processed)?;
         Ok(rows)
     }
@@ -364,13 +364,13 @@ impl Execution<'_> {
         &self,
         source: &[u8],
         destination: Destination<'_>,
-        plan: &dyn sql_spi::Plan,
+        constant: bool,
         err: error::Error,
     ) -> error::Error {
         let Destination::Expression(prefix) = destination else {
             return err;
         };
-        if !plan.constant() {
+        if !constant {
             return err;
         }
         exec::annotate(self.host, err, |report| {

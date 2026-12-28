@@ -21,6 +21,7 @@ pub(super) use cursor::{Cursor, Open, Source};
 pub(super) use loops::{IntLoop, Jump, Loop, LoopKind, Query};
 use crate::syntax::{BlockAction, BlockExpr, BlockStatement};
 use sql_error::{Diagnostic, SqlState};
+use sql_spi::{ExpressionSite, ExpressionUse};
 use sql_types::SqlType;
 use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, sync::Arc};
 
@@ -118,7 +119,7 @@ pub(crate) struct ReturnSpec<'a> {
 pub(crate) struct Program {
     // None means the program depends on more than built-in type names.
     pub(super) type_names: Option<Vec<(String, Oid)>>,
-    pub(super) expression_count: usize,
+    pub(super) expression_uses: Vec<ExpressionUse>,
     pub(super) namespace: Namespace,
     pub(super) found: usize,
     pub(super) inputs: usize,
@@ -245,9 +246,26 @@ pub(super) enum Action {
     Return(Option<Expression>),
 }
 
-// Only the compiler needs the index. The program keeps the shared SQL
-// and a dense slot number for the binding in each invocation's frame.
-type ExpressionBindings = BTreeMap<(Scope, Vec<u8>), (usize, sql_spi::ExpressionSite)>;
+// Only the compiler needs the map. The first occurrence can become
+// repeatable when we see the same SQL later in the same lexical scope.
+#[derive(Default)]
+struct ExpressionBindings {
+    sites: BTreeMap<(Scope, Vec<u8>), (usize, ExpressionSite)>,
+    uses: Vec<ExpressionUse>,
+}
+
+impl ExpressionBindings {
+    fn register(&mut self, scope: Scope, sql: Vec<u8>, in_loop: bool) -> (usize, ExpressionSite) {
+        let (index, site) = self.sites.entry((scope, sql))
+            .and_modify(|(index, _)| self.uses[*index] = ExpressionUse::Repeated)
+            .or_insert_with_key(|(_, sql)| {
+                let index = self.uses.len();
+                self.uses.push(if in_loop { ExpressionUse::Repeated } else { ExpressionUse::Once });
+                (index, ExpressionSite::new(sql))
+            });
+        (*index, site.clone())
+    }
+}
 
 struct Compiler<'a, 'b> {
     type_names: Option<Vec<(String, Oid)>>,
@@ -397,7 +415,7 @@ impl Program {
             type_names: compiler.type_names.filter(|_| {
                 compiler.namespace.types.iter().all(|ty| ty.as_builtin().is_some())
             }),
-            expression_count: compiler.expressions.into_inner().len(),
+            expression_uses: compiler.expressions.into_inner().uses,
             namespace: compiler.namespace,
             print_strict_params,
             variable_conflict,
@@ -550,13 +568,11 @@ impl Compiler<'_, '_> {
         // Each occurrence still evaluates and reports its own source
         // location. Direct variable reads and rows never bind a scalar.
         let (binding, sql) = if variable.is_none() && row.is_none() {
-            let mut expressions = self.expressions.borrow_mut();
-            let next = expressions.len();
-            let (index, site) = expressions.entry((scope, sql))
-                .or_insert_with_key(|(_, sql)| (next, sql_spi::ExpressionSite::new(sql)));
-            (Some(*index), site.clone())
+            let in_loop = self.labels.iter().any(|label| label.is_loop);
+            let (index, site) = self.expressions.borrow_mut().register(scope, sql, in_loop);
+            (Some(index), site)
         } else {
-            (None, sql_spi::ExpressionSite::new(&sql))
+            (None, ExpressionSite::new(&sql))
         };
         Expression {
             binding,

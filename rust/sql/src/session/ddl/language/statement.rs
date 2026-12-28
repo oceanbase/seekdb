@@ -716,15 +716,16 @@ impl Invocation<'_, '_> {
 }
 
 impl Statements for Invocation<'_, '_> {
-    fn prepare_expression(
-        &self, site: &ExpressionSite, bind: Bind<'_>,
-    ) -> error::Result<Box<dyn Plan + '_>> {
+    fn start_expression(
+        &self, site: &ExpressionSite, bind: Bind<'_>, usage: sql_spi::ExpressionUse,
+    ) -> error::Result<sql_spi::Expression<'_>> {
         if let Bind::Named(locals) = &bind {
-            if let Some(plan) = self.bind_slots(site, *locals)? {
-                return Ok(plan);
+            if let Some(expression) = self.bind_slots(site, *locals, usage)? {
+                return Ok(expression);
             }
         }
         self.prepare_statement(site, bind, Purpose::Expression, Some(site))
+            .map(sql_spi::Expression::Plan)
     }
 
     fn prepare(
