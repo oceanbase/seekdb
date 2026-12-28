@@ -109,7 +109,7 @@ impl<'sql> LogicalOperator<'sql> {
                     visit(branch, 0)?;
                 }
             }
-            ScalarApply { outer, probes } => {
+            ScalarApply { outer, probes, .. } => {
                 visit(outer, 0)?;
                 walk_probes(probes, 1, visit)?;
             }

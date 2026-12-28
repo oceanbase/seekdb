@@ -34,7 +34,6 @@ pub use reduce::contradiction;
 mod retained_group;
 mod merge_prefix;
 mod scan_cost;
-use optimizer::physical_planner::scan::choose::covering;
 mod ordered_union;
 mod record_join;
 mod coalesced;
@@ -2077,7 +2076,9 @@ fn build_source<'sql, C: PlanCatalog>(
             }
             Ok((result, ColumnOrigins::SingleTable(input.origin)))
         }
-        LogicalOperator::ScalarApply { outer, probes } => {
+        LogicalOperator::ScalarApply { outer, probes, strategy } => {
+            let optimizer::physical_planner::apply::ApplyPlan { pair, semi_build, computed_hash, existence } =
+                *strategy.ok_or(Unsupported)?;
             let (mut outer, mut filters) = match *outer {
                 LogicalOperator::Filter { input, predicates } => (*input, predicates),
                 node => (node, Vec::new()),
@@ -2094,24 +2095,7 @@ fn build_source<'sql, C: PlanCatalog>(
                 }
             }
             let mut parameters = Default::default();
-            let semi_build = if parents.is_empty() && !first_row && catalog.join_methods().hash
-                && probes.len() == 1 {
-                lateral_join::semi_filter::estimate(catalog, &outer)?
-            } else { None };
-            let pair_probe = if parents.is_empty() {
-                unique_pairs::existence::choose(catalog, &outer, &filters, &probes, &spec)?
-            } else { None };
-            let estimate = if parents.is_empty() && probes.len() > 1
-                && matches!(filters.as_slice(), [query::Predicate::Truth(query::Expr::Call {
-                    function: query::Function::ArrayMember, ..
-                })])
-                && spec.projection.iter().all(|e| matches!(e.expression, query::Expr::Column(_)))
-            {
-                computed_semi::estimate(&outer, &probes, catalog)?
-            } else { None };
-            let existence = if parents.is_empty() {
-                exists::estimate(&outer, &filters, &probes, catalog)?
-            } else { None };
+            let pair_probe = pair.map(|path| unique_pairs::existence::bind(catalog, *path, &probes)).transpose()?;
             let key = if parents.is_empty() { None } else {
                 parameterized::lateral_key(catalog, &outer, &filters)?
             };
@@ -2170,8 +2154,8 @@ fn build_source<'sql, C: PlanCatalog>(
                 if !parents.is_empty() {
                     lateral_membership::constrain_equal_keys(&mut filters, &plans);
                 }
-                if let Some(choice) = existence {
-                    choice.apply(catalog, &mut root, &mut plans, &spec, &filters, &slots)?;
+                if let Some(choice) = &existence {
+                    exists::bind(choice, catalog, &mut root, &mut plans)?;
                 }
                 // A restriction on the correlation key bounds both inputs.
                 // A selective equality on another attribute bounds only the
@@ -2221,7 +2205,7 @@ fn build_source<'sql, C: PlanCatalog>(
                         outer: Box::new(root), inner: Inner::Table(inner), condition,
                         method: physical_plan::JoinMethod::NestedLoop { probe: None },
                     }
-                } else if let (Some(cost), [filter], [columns]) = (estimate, filters.as_slice(), slots.as_slice()) {
+                } else if let (Some(cost), [filter], [columns]) = (computed_hash, filters.as_slice(), slots.as_slice()) {
                     let predicate = bindings.predicate(filter)?;
                     filters.clear();
                     match computed_semi::prepare(catalog, cost, columns.len(), &mut plans, &predicate)? {
@@ -2244,8 +2228,8 @@ fn build_source<'sql, C: PlanCatalog>(
                     root = Operator::Filter { input: Box::new(root), predicates: physical_expr::ExpressionGroup::predicates(predicates)};
                 }
             }
-            if existence.is_some() {
-                exists::partition(catalog, &mut root)?;
+            if let Some(optimizer::physical_planner::apply::Existence::Partitioned(leaves)) = existence {
+                exists::partition(leaves, catalog, &mut root)?;
             }
             let mut plan = builder::project_with_probes(
                 spec, bindings, root, limit, post_ids.into_iter().zip(post).collect(),
@@ -2258,7 +2242,7 @@ fn build_source<'sql, C: PlanCatalog>(
         }
         LogicalOperator::SubqueryFilter { outer,inner,predicates,test,negated,strategy } => {
             use optimizer::physical_planner::subquery::{Probe,SubqueryStrategy};
-            let Probe {pairs:chosen_pairs,semi_rows,hash_expansion,merge_inner:merge,
+            let Probe {pairs:chosen_pairs,parallel,hash_expansion,merge_inner:merge,
                        point_anti,merge_outer,unique_member,values,branch,unique_probe,filtered} = match *strategy.ok_or(super::InvalidPlan::MissingStrategy("subquery filter"))? {
                 SubqueryStrategy::Common(choice) => {
                     let mut parameters=Default::default();
@@ -2369,23 +2353,26 @@ fn build_source<'sql, C: PlanCatalog>(
                     return Ok((plan, ColumnOrigins::Relations(origins)));
                 }
             }
-            if let Some(rows)=semi_rows.filter(|_|allow_semi) {
-                if let Some((scan,probe,key))=exists::parallel_semi(catalog,&outer,&slots[0],&inner,&spec.filter,&predicates,rows)? {
-                    use physical_plan::{Projection,JoinMethod,JoinOutput,InnerReuse,JoinCondition};
-                    let predicates=spec.filter.drain(..).map(|p|bindings.predicate(&p)).collect::<Result<_,_>>()?;
-                    let filtered=Operator::Filter{input:Box::new(outer),predicates: physical_expr::ExpressionGroup::predicates(predicates)};
-                    let probe_input=Operator::Projection{input:Box::new(filtered),expressions:Projection::Prefix(slots[0].len())};
-                    let join=Operator::Join{
-                        outer:Box::new(probe_input),inner:inner.source,
-                        method:JoinMethod::Hash{outer:vec![probe],inner:key},
-                        condition:JoinCondition{reuse:InnerReuse::Scan,on_probes:Vec::new(),lateral:false,parent_width:0,
-                            predicates: Default::default(),output:JoinOutput::Semi,left_nulls:None},
-                    };
-                    let root=Operator::Gather{mode: physical_plan::GatherMode::Ranges,input:Box::new(join),splits:scan.splits,leader_end:scan.leader_end,keys:Vec::new()};
-                    let mut plan=builder::project_query(spec,bindings,root,limit)?;
-                    plan.parameter_types.extend(parameters);
-                    return Ok((plan,ColumnOrigins::Relations(origins)));
-                }
+            if let Some(path) = parallel {
+                let slot = |layout: &[u64], column| layout.iter().position(|id| *id == column)
+                    .map(physical_expr::InputSlot).ok_or(super::InvalidPlan::UnboundColumn);
+                let probe = slot(&slots[0], path.outer)?;
+                let key = slot(&inner.slots, path.inner)?;
+                let scan = path.scan;
+                use physical_plan::{Projection,JoinMethod,JoinOutput,InnerReuse,JoinCondition};
+                let predicates=spec.filter.drain(..).map(|p|bindings.predicate(&p)).collect::<Result<_,_>>()?;
+                let filtered=Operator::Filter{input:Box::new(outer),predicates: physical_expr::ExpressionGroup::predicates(predicates)};
+                let probe_input=Operator::Projection{input:Box::new(filtered),expressions:Projection::Prefix(slots[0].len())};
+                let join=Operator::Join{
+                    outer:Box::new(probe_input),inner:inner.source,
+                    method:JoinMethod::Hash{outer:vec![probe],inner:key},
+                    condition:JoinCondition{reuse:InnerReuse::Scan,on_probes:Vec::new(),lateral:false,parent_width:0,
+                        predicates: Default::default(),output:JoinOutput::Semi,left_nulls:None},
+                };
+                let root=Operator::Gather{mode: physical_plan::GatherMode::Ranges,input:Box::new(join),splits:scan.splits,leader_end:scan.leader_end,keys:Vec::new()};
+                let mut plan=builder::project_query(spec,bindings,root,limit)?;
+                plan.parameter_types.extend(parameters);
+                return Ok((plan,ColumnOrigins::Relations(origins)));
             }
             if allow_semi && matches!(inner.source, Inner::Table(_)) && matches!(outer, Operator::Scan { .. }) {
                 if predicates.is_empty() && catalog.hash_aggregation_enabled() && !first_row {

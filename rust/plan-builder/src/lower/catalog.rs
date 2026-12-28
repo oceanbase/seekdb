@@ -354,6 +354,7 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     /// ascending, NULLS LAST index on the requested expression if available.
     fn observe_leaf(&self, parent:&Self::Table, leaf:&Self::Table);
     fn observe_write_partitions(&mut self, parent:&Self::Table, leaves:&[Self::Table]) -> Result<(), Self::Error>;
+    fn bind_probe(&self,table:&Self::Table)->Result<Self::Table,Self::Error>;
     fn bind_leaf(&self,table:&Self::Table,position:usize)->Result<Self::Table,Self::Error>;
     fn ordered_leaves(
         &self,

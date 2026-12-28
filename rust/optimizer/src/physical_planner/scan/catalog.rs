@@ -23,6 +23,7 @@ pub struct ScanMetadata<'a> {
     pub primary: Option<u64>,
     pub row_key: &'a [u64],
     pub columns: &'a [catalog_types::Column],
+    pub width: usize,
     pub ordinary: bool,
     pub fulltext: bool,
 }
@@ -51,11 +52,15 @@ pub trait AccessCatalog {
         source: &ScanBinding<'_>,
         index: bool,
         first: bool,
+        branches: usize,
     ) -> Result<Option<super::ParallelScan>, Self::AccessError>;
     fn catalog_access(&self, source:&ScanBinding<'_>, key:crate::physical_planner::join::catalog::CatalogKey, columns:&[u64])
         ->Result<Option<Oid>,Self::AccessError>;
     fn join_leaves(&self, tables:[&ScanBinding<'_>;2], keys:[u64;2], inner:&query::Expr, ordered:bool)
         ->Result<Vec<crate::physical_planner::join::fractional::Leaf>,Self::AccessError>;
+    fn probe_leaves(
+        &self,outer:&ScanBinding<'_>,inner:&ScanBinding<'_>
+    )->Result<Vec<(usize,f32)>,Self::AccessError>;
     fn null_partitions(&self, source: &ScanBinding<'_>, column: &query::Expr) -> Result<Vec<usize>, Self::AccessError>;
     fn strict_point_access(&self,source:&ScanBinding<'_>,column:u64)
         -> Result<Option<Oid>,Self::AccessError>;
@@ -72,7 +77,7 @@ pub trait AccessCatalog {
         &self,
         source: &ScanBinding<'_>,
         column: u64,
-    ) -> Result<bool, Self::AccessError>;
+    ) -> Result<Option<Oid>, Self::AccessError>;
     fn endpoint_indexes(
         &self,
         source: &ScanBinding<'_>,

@@ -94,7 +94,7 @@ pub(super) fn select<C: Statistics>(
         matches!(&column.expression,Expr::Column(ColumnRef::Column(v)) if v.relation.0==0)) {
         return Ok(None)
     }
-    let ScalarApply { outer, probes } = input.as_ref() else {
+    let ScalarApply { outer, probes, .. } = input.as_ref() else {
         return Ok(None);
     };
     let [(id, ScalarProbe::Rows(probe))] = probes.as_slice() else {

@@ -15,7 +15,9 @@
 //! Decide membership semantics while the original child scopes and
 //! comparison expressions are available. A child can use one strategy.
 mod branch;
+mod parallel;
 pub use branch::BranchPlan;
+pub use parallel::ParallelSemi;
 pub(crate) mod values;
 use super::{cte, join::equality, membership::UniquePairs};
 use crate::{
@@ -37,7 +39,7 @@ pub struct Probe {
     pub filtered: Option<bool>,
     pub values: Option<ValuesProbe>,
     pub pairs: Option<Box<UniquePairs>>,
-    pub semi_rows: Option<f32>,
+    pub parallel: Option<ParallelSemi>,
     pub hash_expansion: bool,
     pub merge_inner: bool,
     pub merge_outer: bool,
@@ -73,10 +75,11 @@ pub(crate) fn select<C: Statistics>(
         ),
         _ => return Ok(None),
     };
-    let (input, filtered) = match input {
-        Filter { input, predicates } => (input.as_ref(), !predicates.is_empty()),
-        input => (input, false),
+    let (input, filters) = match input {
+        Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
+        input => (input, &[][..]),
     };
+    let filtered = !filters.is_empty();
     let SubqueryFilter {
         outer,
         inner,
@@ -104,13 +107,10 @@ pub(crate) fn select<C: Statistics>(
             return Ok(Some(SubqueryStrategy::Fixed(keys)));
         }
     }
-    let semi_rows = match outer.as_ref() {
-        Scan {
-            table, lock: None, ..
-        } if positive && methods.hash && exists && filtered && !demand.startup => {
-            catalog.estimated_rows(table)?
-        }
-        _ => None,
+    let parallel = if positive && methods.hash && exists && filtered && !demand.startup {
+        parallel::select(catalog, outer, inner, filters, predicates)?
+    } else {
+        None
     };
     let simple = positive && predicates.is_empty();
     let unique_member = simple
@@ -167,7 +167,7 @@ pub(crate) fn select<C: Statistics>(
         filtered,
         values,
         pairs,
-        semi_rows,
+        parallel,
         hash_expansion: simple && hash_expansion(catalog, outer, inner)?,
         merge_inner: prefer_merge(catalog, inner)?,
         point_anti: independent && prefer_points(catalog, outer, inner, test)?,

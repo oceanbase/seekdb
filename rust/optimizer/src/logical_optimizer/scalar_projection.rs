@@ -37,7 +37,7 @@ pub(super) fn pull_up(plan: &mut LogicalOperator<'_>) {
     else {
         return;
     };
-    let LogicalOperator::ScalarApply { outer, probes } = apply.as_mut() else {
+    let LogicalOperator::ScalarApply { outer, probes, .. } = apply.as_mut() else {
         return;
     };
     if !matches!(**outer, LogicalOperator::Inline { lateral: false, .. }) {

@@ -310,7 +310,7 @@ impl Access<'_> {
         Ok(selected.into_iter().map(|i| [left[i], right[i]]).collect())
     }
 
-    fn leaf_scans(&self, table: &BindingId) -> error::Result<Vec<(BindingId, f32)>> {
+    fn leaf_estimates(&self, table: &BindingId) -> error::Result<Vec<(usize, f32)>> {
         let relation = self.resolve(table)?;
         if !relation.is_partitioned() || relation.has_row_security() {
             return Ok(Vec::new());
@@ -322,6 +322,13 @@ impl Access<'_> {
         if slots.len() < 2 {
             return Ok(Vec::new());
         }
+        Ok(slots)
+    }
+
+    fn leaf_scans(&self, table: &BindingId) -> error::Result<Vec<(BindingId, f32)>> {
+        let slots = self.leaf_estimates(table)?;
+        if slots.is_empty() { return Ok(Vec::new()) }
+        let relation = self.resolve(table)?;
         let mut bindings = self.bindings.borrow_mut();
         Ok(slots.into_iter().map(|(slot, rows)| {
             let id = BindingId { version: table.version, source: ScanSource::Stored(bindings.len()) };
@@ -1332,6 +1339,15 @@ impl ReadCatalog for &Access<'_> {
             return Ok(Vec::new());
         }
         self.leaf_scans(table)
+    }
+
+    fn probe_leaves(&self, table:&BindingId, probe:&BindingId) -> error::Result<Vec<(usize,f32)>> {
+        if table.is_virtual() || probe.is_virtual() { return Ok(Vec::new()) }
+        self.leaf_estimates(table)
+    }
+
+    fn bind_probe(&self, probe:&BindingId) -> error::Result<BindingId> {
+        Ok(*probe)
     }
 
     fn probe_partitions(&self, table: &BindingId, probe: &BindingId)

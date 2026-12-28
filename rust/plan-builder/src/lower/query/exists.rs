@@ -14,300 +14,144 @@
 
 //! Choose between building a set of inner keys and probing an index for
 //! each candidate. EXISTS beneath OR must retain its boolean result.
-use super::{LogicalOperator, PlanCatalog};
+use super::PlanCatalog;
 use physical_plan::{
     HeapFetch, IndexSearch, Operator as Node, ProbeKind, ScalarProbe, ScanAccess, TupleSearch,
 };
-use query::{ColumnRef, Comparison, Expr, Predicate};
+use query::Comparison;
 
-#[derive(Clone, Copy)]
-pub(super) struct Choice {
-    probe: usize,
-    key: u64,
-    bitmap: Option<(u64, i64)>,
-    point: bool,
-    cover: bool,
-}
+use optimizer::physical_planner::apply::{Existence, ProbeBuild};
 
-pub(super) fn estimate<C: PlanCatalog>(
-    outer: &LogicalOperator<'_>,
-    filters: &[Predicate],
-    probes: &[(usize, optimizer::ScalarProbe<'_>)],
+pub(super) fn bind<C: PlanCatalog>(
+    choice: &Existence,
     catalog: &C,
-) -> Result<Option<Choice>, C::Error> {
-    let LogicalOperator::Scan {
-        table: lhs,
-        lock: None,
-        ..
-    } = outer
+    root: &mut Node<C::Table, C::Index>,
+    probes: &mut [ScalarProbe<C::Table, C::Index>],
+) -> Result<(), C::Error> {
+    let Existence::Indexed {
+        outer: restriction,
+        inner: lookup,
+    } = choice
     else {
-        return Ok(None);
+        return Ok(());
     };
-    let [(id, optimizer::ScalarProbe::Rows(probe))] = probes else {
-        return Ok(None);
-    };
-    let LogicalOperator::Scan {
-        table: rhs,
-        lock: None,
-        ..
-    } = &probe.input
-    else {
-        return Ok(None);
-    };
-    if probe.kind != query::SubqueryKind::Set
-        || !catalog.index_scans_enabled()
-        || [lhs, rhs]
-            .iter()
-            .any(|t| t.index_hints.is_some() || t.sampling.is_some())
-        || !filters.iter().any(|p| {
-            matches!(
-                p,
-                Predicate::Logical {
-                    operator: query::LogicalOperator::Or,
-                    ..
-                }
-            )
-        })
-    {
-        return Ok(None);
-    }
-    let [Predicate::Compare { left, right, .. }] = probe.predicates.as_slice() else {
-        return Ok(None);
-    };
-    let Some(key) = [left, right].into_iter().find_map(|expr| match expr {
-        Expr::Column(ColumnRef::Column(v)) => v.catalog_id().map(|id| id.0),
-        _ => None,
-    }) else {
-        return Ok(None);
-    };
-    let (Some(left), Some(right)) = (catalog.estimated_rows(lhs)?, catalog.estimated_rows(rhs)?)
-    else {
-        return Ok(None);
-    };
-    let mut calls = f64::from(left);
-    let mut bitmap = None;
-    use super::scan_cost::{heap_pages, index_pages_cost};
-    for p in filters {
-        let Predicate::Compare {
-            left: Expr::Column(ColumnRef::Column(v)),
-            operator,
-            right: Expr::SignedInteger { value, .. },
-            ..
-        } = p
-        else {
-            continue;
-        };
-        if !v.column_type.sql_type.is_signed_integer()
-            || optimizer::access::key_comparison(*operator) != Some(Comparison::Eq)
-        {
-            continue;
-        }
-        let Some(id) = v.catalog_id() else { continue };
-        let Some(groups) = catalog.estimated_groups(lhs, id.0)? else {
-            continue;
-        };
-        calls = (calls / f64::from(groups).max(1.)).max(1.);
-        if 4. * (1. + calls) < heap_pages(f64::from(left), catalog.estimated_payload(lhs)?) {
-            bitmap = Some((id.0, *value));
-        }
-        break;
-    }
-    let rows = f64::from(right);
-    let heap = heap_pages(rows, catalog.estimated_payload(rhs)?);
-    let covering = index_pages_cost(rows, 8);
-    let build = heap.min(covering) + rows * 0.0125;
-    let point = calls * (4. + 0.0025 * rows.max(1.).log2()) < build;
-    Ok(Some(Choice {
-        probe: *id,
-        key,
-        bitmap,
-        point,
-        cover: covering < heap,
-    }))
-}
-
-// Include the correlation column even when the parent only counts rows.
-// A whole row or a system attribute may need an actual heap tuple.
-fn required_columns(
-    spec: &super::ProjectionSpec<'_>,
-    filters: &[Predicate],
-    slots: &[Vec<u64>],
-    correlation: usize,
-    probe: usize,
-) -> Option<Vec<u64>> {
-    use super::covering::supported;
-    if !spec.order.is_empty()
-        || !spec.group_keys.is_empty()
-        || !spec.having.is_empty()
-        || !spec.group_sets.is_empty()
-        || !spec.filter.is_empty()
-    {
-        return None;
-    }
-    let [columns] = slots else { return None };
-    let mut required = std::collections::BTreeSet::from([*columns.get(correlation)?]);
-    for target in &spec.projection {
-        if !supported(&target.expression) {
-            return None;
-        }
-        target.expression.read_columns(&mut required);
-    }
-    for filter in filters {
-        if filter.any_child(|expr| !super::covering::supported_with_probe(expr, Some(probe))) {
-            return None;
-        }
-        filter.for_each_child(|expr| expr.read_columns(&mut required));
-    }
-    Some(required.into_iter().collect())
-}
-
-impl Choice {
-    pub(super) fn apply<C: PlanCatalog>(
-        self,
-        catalog: &C,
-        root: &mut Node<C::Table, C::Index>,
-        probes: &mut [ScalarProbe<C::Table, C::Index>],
-        spec: &super::ProjectionSpec<'_>,
-        filters: &[Predicate],
-        slots: &[Vec<u64>],
-    ) -> Result<(), C::Error> {
-        let [ScalarProbe {
+    let [
+        ScalarProbe {
             input: Node::Scan { table, access },
             kind,
             ..
-        }] = probes
-        else {
-            return Ok(());
-        };
-        let ProbeKind::IntegerExists {
-            outer,
-            strategy: physical_plan::ExistsStrategy::HashInner,
-            ..
-        } = *kind
-        else {
-            return Ok(());
-        };
-        let Node::Scan {
-            table: lhs,
-            access: path,
-        } = root
-        else {
-            return Ok(());
-        };
-        if let Some((id, value)) = self.bitmap {
-            let required = required_columns(spec, filters, slots, outer.0, self.probe);
-            let covering = if let Some(keys) = required {
-                catalog
-                    .covering_index(lhs, &[id], &keys)?
-                    .filter(|p| !p.fetch_heap && p.positions == [0])
-            } else {
-                None
-            };
-            if let Some(index) = covering {
-                *path = ScanAccess::Secondary {
-                    index: index.storage,
-                    key: IndexSearch::Tuple(TupleSearch {
-                        bound: vec![values::ScalarValue::bigint(value)],
-                        comparison: Comparison::Eq,
-                        bitmap: false,
-                        heap: Some(HeapFetch::Member {
-                            position: 0,
-                            covered: true,
-                        }),
-                    }),
-                };
-            } else if let Some(index) = catalog.bitmap_key(lhs, id, false)? {
-                *path = ScanAccess::Secondary {
-                    index,
-                    key: IndexSearch::Tuple(TupleSearch {
-                        bound: vec![values::ScalarValue::bigint(value)],
-                        comparison: Comparison::Eq,
-                        bitmap: true,
-                        heap: Some(HeapFetch::BitmapPoints),
-                    }),
-                };
-            }
-        }
-        if self.point || self.cover {
-            if let Some(index) = catalog
-                .covering_index(table, &[self.key], &[self.key])?
-                .filter(|p| !p.fetch_heap && p.positions == [0])
-            {
-                let key = if self.point {
-                    *kind = ProbeKind::Exists(None);
-                    IndexSearch::Outer {
-                        slot: outer,
+        },
+    ] = probes
+    else {
+        return Err(super::Unsupported.into());
+    };
+    let ProbeKind::IntegerExists {
+        outer,
+        strategy: physical_plan::ExistsStrategy::HashInner,
+        ..
+    } = *kind
+    else {
+        return Err(super::Unsupported.into());
+    };
+    let Node::Scan {
+        table: lhs,
+        access: path,
+    } = root
+    else {
+        return Err(super::Unsupported.into());
+    };
+    if let Some(restriction) = restriction {
+        *path = ScanAccess::Secondary {
+            index: catalog.bind_index(lhs, restriction.index)?,
+            key: IndexSearch::Tuple(TupleSearch {
+                bound: vec![values::ScalarValue::bigint(restriction.value)],
+                comparison: Comparison::Eq,
+                bitmap: restriction.bitmap,
+                heap: Some(if restriction.bitmap {
+                    HeapFetch::BitmapPoints
+                } else {
+                    HeapFetch::Member {
                         position: 0,
                         covered: true,
                     }
-                } else {
-                    IndexSearch::Tuple(TupleSearch {
-                        heap: Some(HeapFetch::Member {
-                            position: 0,
-                            covered: true,
-                        }),
-                        bound: Vec::new(),
-                        comparison: Comparison::Eq,
-                        bitmap: false,
-                    })
-                };
-                *access = ScanAccess::Secondary {
-                    index: index.storage,
-                    key,
-                };
-            }
-        }
-        Ok(())
+                }),
+            }),
+        };
     }
+    if let Some(lookup) = lookup {
+        let key = if lookup.point {
+            *kind = ProbeKind::Exists(None);
+            IndexSearch::Outer {
+                slot: outer,
+                position: 0,
+                covered: true,
+            }
+        } else {
+            IndexSearch::Tuple(TupleSearch {
+                heap: Some(HeapFetch::Member {
+                    position: 0,
+                    covered: true,
+                }),
+                bound: Vec::new(),
+                comparison: Comparison::Eq,
+                bitmap: false,
+            })
+        };
+        *access = ScanAccess::Secondary {
+            index: catalog.bind_index(table, lookup.index)?,
+            key,
+        };
+    }
+    Ok(())
 }
 
-/// Each partition invokes its own correlated subplan. One expected call
-/// cannot amortize a hash build, while repeated scans of the full inner
-/// relation can. Preserve the parent binding's selected leaf order.
+/// Preserve the optimizer's selected leaf order and bind each probe
+/// against the same authorized inner relation.
 pub(super) fn partition<C: PlanCatalog>(
+    leaves: Vec<(usize, ProbeBuild)>,
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,
 ) -> Result<(), C::Error> {
     use physical_plan::{ExistsStrategy, PrimaryKeySelection, PrimaryScan};
     let Node::Filter { input, predicates } = root else {
-        return Ok(());
+        return Err(super::Unsupported.into());
     };
     let Node::ScalarApply { outer, probes } = &**input else {
-        return Ok(());
+        return Err(super::Unsupported.into());
     };
-    let [ScalarProbe {
-        input: probe,
-        kind:
-            ProbeKind::IntegerExists {
-                outer: left,
-                inner: right,
-                strategy: ExistsStrategy::HashInner,
-            },
-        scope: physical_plan::ProbeScope::Row,
-    }] = probes.as_slice()
+    let [
+        ScalarProbe {
+            input: probe,
+            kind:
+                ProbeKind::IntegerExists {
+                    outer: left,
+                    inner: right,
+                    strategy: ExistsStrategy::HashInner,
+                },
+            scope: physical_plan::ProbeScope::Row,
+        },
+    ] = probes.as_slice()
     else {
-        return Ok(());
+        return Err(super::Unsupported.into());
     };
-    let (Some(table), Some(inner)) =
-        (super::shape::full_scan(outer), super::shape::full_scan(probe))
-    else {
-        return Ok(());
+    let (Some(table), Some(inner)) = (
+        super::shape::full_scan(outer),
+        super::shape::full_scan(probe),
+    ) else {
+        return Err(super::Unsupported.into());
     };
-    let leaves = catalog.probe_partitions(table, inner)?;
-    if leaves.len() <= 1 {
-        return Ok(());
-    }
     let scan = |table| Node::Scan {
         table,
         access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
     };
     let children = leaves
         .into_iter()
-        .map(|(leaf, inner, rows)| {
-            let strategy = if rows <= 1. {
-                ExistsStrategy::Rescan
-            } else {
-                ExistsStrategy::HashInner
+        .map(|(position, build)| {
+            let leaf = catalog.bind_leaf(table, position)?;
+            let inner = catalog.bind_probe(inner)?;
+            let strategy = match build {
+                ProbeBuild::Rescan => ExistsStrategy::Rescan,
+                ProbeBuild::HashInner => ExistsStrategy::HashInner,
             };
             let local = ScalarProbe {
                 input: scan(inner),
@@ -318,94 +162,15 @@ pub(super) fn partition<C: PlanCatalog>(
                     strategy,
                 },
             };
-            Node::Filter {
+            Ok(Node::Filter {
                 input: Box::new(Node::ScalarApply {
                     outer: Box::new(scan(leaf)),
                     probes: vec![local],
                 }),
                 predicates: predicates.clone(),
-            }
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, C::Error>>()?;
     *root = Node::Append { children };
     Ok(())
-}
-
-/// A selective EXISTS probe can share one set of build keys across the
-/// scan workers. Keep the candidate side as the probe: emitting a build
-/// tuple from multiple workers would require global duplicate suppression.
-pub(super) fn parallel_semi<C: PlanCatalog>(
-    catalog: &C,
-    outer: &Node<C::Table, C::Index>,
-    slots: &[u64],
-    inner: &super::Input<C::Table, C::Index>,
-    filters: &[Predicate],
-    conditions: &[Predicate],
-    rows: f32,
-) -> Result<Option<(super::ParallelScan, physical_expr::InputSlot, physical_expr::InputSlot)>, C::Error> {
-    let (Node::Scan { table, .. }, physical_plan::Inner::Table(build)) = (outer, &inner.source)
-    else {
-        return Ok(None);
-    };
-    let [Predicate::Compare {
-        left,
-        right,
-        operator,
-        ..
-    }] = conditions
-    else {
-        return Ok(None);
-    };
-    if super::access::key_comparison(*operator)!=Some(Comparison::Eq) || filters.is_empty() ||
-        !filters.iter().all(|p|matches!(p,Predicate::Compare{left:Expr::Column(_),right:Expr::SignedInteger{..},operator,..}
-            if super::access::key_comparison(*operator).is_some() && p.is_immutable())){
-        return Ok(None);
-    }
-    let (a, b) = match (left, right) {
-        (
-            Expr::OuterColumn {
-                levels: 1,
-                value: ColumnRef::Column(a),
-            },
-            Expr::Column(ColumnRef::Column(b)),
-        )
-        | (
-            Expr::Column(ColumnRef::Column(b)),
-            Expr::OuterColumn {
-                levels: 1,
-                value: ColumnRef::Column(a),
-            },
-        ) => (a, b),
-        _ => return Ok(None),
-    };
-    if !a.column_type.sql_type.is_signed_integer() || !b.column_type.sql_type.is_signed_integer() {
-        return Ok(None);
-    }
-    let (Some(x), Some(y)) = (a.catalog_id(), b.catalog_id()) else {
-        return Ok(None);
-    };
-    let (Some(probe), Some(key)) = (
-        slots.iter().position(|id| *id == x.0),
-        inner.slots.iter().position(|id| *id == y.0),
-    ) else {
-        return Ok(None);
-    };
-    // Grow fanout by one at each threefold increase in heap pages.
-    // The catalog also applies the session worker limit and scan costs.
-    let pages = (rows * (28 + 4 * slots.len()) as f32 / 8192.).ceil() as usize;
-    let fanout = 1 + pages.max(1).ilog(3) as usize;
-    let Some(scan) = catalog.parallel_scan(table, false, false, fanout)? else {
-        return Ok(None);
-    };
-    if catalog
-        .parallel_scan(build, false, false, fanout)?
-        .is_none()
-    {
-        return Ok(None);
-    }
-    Ok(Some((
-        scan,
-        physical_expr::InputSlot(probe),
-        physical_expr::InputSlot(key),
-    )))
 }

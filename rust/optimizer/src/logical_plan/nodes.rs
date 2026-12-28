@@ -168,6 +168,7 @@ pub enum LogicalOperator<'sql> {
         input: Box<Self>,
     },
     ScalarApply {
+        strategy: Option<Box<crate::physical_planner::apply::ApplyPlan>>,
         outer: Box<Self>,
         probes: Vec<(usize, ScalarProbe<'sql>)>,
     },

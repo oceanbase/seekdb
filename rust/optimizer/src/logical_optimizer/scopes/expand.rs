@@ -215,7 +215,7 @@ pub(super) fn build_block(mut query: Scope<'_>, lateral: bool) -> Result<Logical
                 if !query.predicates.is_empty() {
                     outer = LogicalOperator::Filter { input: Box::new(outer), predicates: std::mem::take(&mut query.predicates) };
                 }
-                LogicalOperator::ScalarApply { outer: Box::new(outer), probes }
+                LogicalOperator::ScalarApply { strategy: None, outer: Box::new(outer), probes }
             }
         } else {
             subquery_filter(&mut query, correlation)?

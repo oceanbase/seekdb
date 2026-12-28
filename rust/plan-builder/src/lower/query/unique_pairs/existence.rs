@@ -16,177 +16,33 @@
 //! Each candidate pair must contribute once, regardless of the number of
 //! witnesses. Neither input to the product can lose duplicate rows.
 use super::*;
+use optimizer::physical_planner::apply::pair::PairProbe;
 use physical_plan::{HeapFetch, ScalarProbe};
-use query::{Comparison, Predicate, Var};
 
-pub(in super::super) struct Choice {
-    candidates: [u64; 2],
-    witnesses: [u64; 2],
+pub(in super::super) struct BoundPair {
+    path: PairProbe,
     fields: [usize; 2],
-    layout: [ColumnDesc; 2],
-    upper: i64,
-    unique: bool,
 }
 
-pub(super) fn equality(p: &Predicate) -> Option<(&Var, &Var)> {
-    let Predicate::Compare {
-        left,
-        right,
-        operator,
-        ..
-    } = p
-    else {
-        return None;
-    };
-    let (
-        Expr::OuterColumn {
-            levels: 1,
-            value: ColumnRef::Column(a),
-        },
-        Expr::Column(ColumnRef::Column(b)),
-    ) = (match (left, right) {
-        (Expr::OuterColumn { .. }, _) => (left, right),
-        _ => (right, left),
-    })
-    else {
-        return None;
-    };
-    (access::key_comparison(*operator) == Some(Comparison::Eq)
-        && b.relation.0 == 0
-        && a.column_type.sql_type == b.column_type.sql_type
-        && a.column_type.sql_type.is_signed_integer())
-    .then_some((a, b))
-}
-
-fn inspect<C: PlanCatalog>(
+pub(in super::super) fn bind<C: PlanCatalog>(
     catalog: &C,
-    source: &query::RelationRef<'_>,
-    predicates: &[Predicate],
-    test: &Predicate,
-    spec: &ProjectionSpec<'_>,
-) -> Option<Choice> {
-    let [a, b] = predicates else { return None };
-    let mut pairs = [equality(a)?, equality(b)?];
-    pairs.sort_by_key(|(v, _)| v.relation.0);
-    let [(x, u), (y, v)] = pairs;
-    if x.relation.0 != 0 || y.relation.0 != 1 || u.identity == v.identity {
-        return None;
-    }
-    let Predicate::Compare {
-        left: Expr::Column(ColumnRef::Column(key)),
-        operator,
-        right: Expr::SignedInteger { value, .. },
-        ..
-    } = test
-    else {
-        return None;
-    };
-    if key.relation != x.relation
-        || key.identity != x.identity
-        || access::key_comparison(*operator) != Some(Comparison::Lt)
-    {
-        return None;
-    }
-    let candidates = [x.catalog_id()?.0, y.catalog_id()?.0];
-    let witnesses = [u.catalog_id()?.0, v.catalog_id()?.0];
-    if !spec.projection.iter().all(|p| {
-        matches!(&p.expression,Expr::Column(ColumnRef::Column(v))
-        if v.catalog_id().is_some_and(|id|candidates.get(v.relation.0)==Some(&id.0)))
-    }) {
-        return None;
-    }
-    Some(Choice {
-        candidates,
-        witnesses,
-        fields: [
-            catalog.scan_slot(source, witnesses[0])?,
-            catalog.scan_slot(source, witnesses[1])?,
-        ],
-        layout: [x.column_type.clone(), y.column_type.clone()],
-        upper: *value,
-        unique: false,
-    })
-}
-
-pub(in super::super) fn choose<C: PlanCatalog>(
-    catalog: &C,
-    outer: &LogicalOperator<'_>,
-    filters: &[Predicate],
+    path: PairProbe,
     probes: &[(usize, optimizer::ScalarProbe<'_>)],
-    spec: &ProjectionSpec<'_>,
-) -> Result<Option<Choice>, C::Error> {
-    let LogicalOperator::Join {
-        left,
-        right,
-        kind: query::JoinKind::Inner,
-        conditions,
-        on_probes,
-        lock: None, ..
-    } = outer
-    else {
-        return Ok(None);
+) -> Result<BoundPair, C::Error> {
+    let [(_, optimizer::ScalarProbe::Rows(probe))] = probes else {
+        return Err(Unsupported.into());
     };
-    let [(id, optimizer::ScalarProbe::Rows(p))] = probes else {
-        return Ok(None);
+    let LogicalOperator::Scan { table, .. } = &probe.input else {
+        return Err(Unsupported.into());
     };
-    let (
-        LogicalOperator::Scan {
-            table: l,
-            lock: None,
-            ..
-        },
-        LogicalOperator::Scan {
-            table: r,
-            lock: None,
-            ..
-        },
-        LogicalOperator::Scan {
-            table: source,
-            lock: None,
-            ..
-        },
-    ) = (&**left, &**right, &p.input)
-    else {
-        return Ok(None);
+    let [first, second] = path.keys.witnesses;
+    let slot = |id| {
+        catalog
+            .scan_slot(table, id)
+            .ok_or(crate::lower::InvalidPlan::UnboundColumn)
     };
-    if !conditions.is_empty()
-        || !on_probes.is_empty()
-        || [l, r, source]
-            .iter()
-            .any(|t| t.index_hints.is_some() || t.sampling.is_some())
-        || !catalog.join_methods().nested_loop
-        || !catalog.index_scans_enabled()
-        || !spec.filter.is_empty()
-        || !spec.group_keys.is_empty()
-        || !spec.group_sets.is_empty()
-        || !spec.having.is_empty()
-        || !spec.order.is_empty()
-        || spec.distinct
-        || spec.lock.is_some()
-        || p.independent
-        || p.kind != query::SubqueryKind::Set
-        || !p.children.is_empty()
-        || !p.order.is_empty()
-        || p.limit.count.is_some()
-        || p.limit.offset != 0
-        || !p.target.expression.is_immutable()
-    {
-        return Ok(None);
-    }
-    let [a, b] = filters else { return Ok(None) };
-    let exists = |e: &Predicate| matches!(e,Predicate::Exists{negated:false,query:Expr::Subquery{index,..}} if index==id);
-    let test = if exists(a) {
-        b
-    } else if exists(b) {
-        a
-    } else {
-        return Ok(None);
-    };
-    let Some(mut path) = inspect(catalog, source, &p.predicates, test, spec) else {
-        return Ok(None);
-    };
-    path.unique = catalog.strict_join_columns(source, &path.witnesses)?;
-    Ok((path.unique || catalog.join_methods().merge).then_some(path))
+    let fields = [slot(first)?, slot(second)?];
+    Ok(BoundPair { path, fields })
 }
 
 fn covered<T, I>(table: T, index: I, search: IndexSearch) -> Node<T, I> {
@@ -214,7 +70,7 @@ fn scan<T, I>(root: &mut Node<T, I>) -> Option<&mut Node<T, I>> {
     }
 }
 
-impl Choice {
+impl BoundPair {
     pub(in super::super) fn apply<C: PlanCatalog>(
         self,
         catalog: &C,
@@ -237,25 +93,10 @@ impl Choice {
         let (Node::Scan { table: l, .. }, Node::Scan { table: w, .. }) = (&*first, &*pair) else {
             return Ok(None);
         };
-        let [x, y] = self.candidates;
-        let Some(left) = catalog
-            .strict_point_index(l, x)?
-            .filter(|p| !p.fetch_heap && p.positions == [0])
-        else {
-            return Ok(None);
-        };
-        let Some(right) = catalog
-            .strict_point_index(r, y)?
-            .filter(|p| !p.fetch_heap && p.positions == [0])
-        else {
-            return Ok(None);
-        };
-        let Some(pair_index) = catalog
-            .covering_index(w, &self.witnesses, &self.witnesses)?
-            .filter(|p| !p.fetch_heap && p.positions == [0, 1])
-        else {
-            return Ok(None);
-        };
+        let [x, y] = self.path.keys.candidates;
+        let left = catalog.bind_index(l, self.path.left)?;
+        let right = catalog.bind_index(r, self.path.right)?;
+        let pair_index = catalog.bind_index(w, self.path.witness)?;
         let a = slots[0].iter().position(|v| *v == x).ok_or(Unsupported)?;
         let b = slots[1].iter().position(|v| *v == y).ok_or(Unsupported)?;
         let Node::Scan { table: l, .. } = std::mem::replace(first, Node::OneRow) else {
@@ -278,25 +119,25 @@ impl Choice {
             }),
             bitmap: false,
             comparison: sql_types::postgres::Comparison::Lt,
-            bound: vec![values::ScalarValue::bigint(self.upper)],
+            bound: vec![values::ScalarValue::bigint(self.path.keys.upper)],
         });
-        let driver = project(covered(l, left.storage, range), [a]);
-        let [lcol, rcol] = self.layout.clone();
-        let candidates = if self.unique {
-            let rows = project(covered(w, pair_index.storage, point(0)), self.fields);
+        let driver = project(covered(l, left, range), [a]);
+        let [lcol, rcol] = self.path.keys.layout.clone();
+        let candidates = if self.path.keys.unique {
+            let rows = project(covered(w, pair_index, point(0)), self.fields);
             let join = Node::Join {
                 outer: Box::new(driver),
-                inner: query(rows, self.layout.to_vec()),
+                inner: query(rows, self.path.keys.layout.to_vec()),
                 method: JoinMethod::NestedLoop { probe: None },
                 condition: condition(InnerReuse::Scan, true),
             };
             project(join, [0, 2])
         } else {
-            let rows = project(index(w, pair_index.storage), self.fields);
+            let rows = project(index(w, pair_index), self.fields);
             let distinct = Node::Distinct {
                 input: Box::new(rows),
                 keys: vec![key(InputSlot(0)), key(InputSlot(1))],
-                input_layout: Arc::new(RowLayout::new(self.layout.to_vec())),
+                input_layout: Arc::new(RowLayout::new(self.path.keys.layout.to_vec())),
             };
             let join = Node::Join {
                 outer: Box::new(distinct),
@@ -308,7 +149,7 @@ impl Choice {
             };
             project(join, [2, 1])
         };
-        let matches = project(covered(r, right.storage, point(1)), [b]);
+        let matches = project(covered(r, right, point(1)), [b]);
         let join = Node::Join {
             outer: Box::new(candidates),
             inner: query(matches, vec![rcol]),
@@ -316,6 +157,6 @@ impl Choice {
             condition: condition(InnerReuse::Scan, true),
         };
         *root = project(join, [0, 2]);
-        Ok(Some(self.candidates))
+        Ok(Some(self.path.keys.candidates))
     }
 }

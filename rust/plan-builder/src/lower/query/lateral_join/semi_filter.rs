@@ -15,42 +15,8 @@
 //! A correlated EXISTS consisting of strict comparisons can use a hash
 //! bucket for candidate selection. Keep all tests on the join so a failed
 //! residual never hides a later witness in the same bucket.
-use super::super::{LogicalOperator, PlanCatalog};
 use super::*;
 use physical_plan::ProbeKind;
-
-pub(in super::super) fn estimate<C: PlanCatalog>(
-    catalog: &C,
-    outer: &LogicalOperator<'_>,
-) -> Result<Option<bool>, C::Error> {
-    let LogicalOperator::Join {
-        left,
-        right,
-        kind: query::JoinKind::Inner,
-        ..
-    } = outer
-    else {
-        return Ok(None);
-    };
-    let (
-        LogicalOperator::Scan {
-            table: a,
-            lock: None,
-            ..
-        },
-        LogicalOperator::Scan {
-            table: b,
-            lock: None,
-            ..
-        },
-    ) = (left.as_ref(), right.as_ref())
-    else {
-        return Ok(None);
-    };
-    let left = catalog.estimated_rows(a)?;
-    let right = catalog.estimated_rows(b)?;
-    Ok(Some(matches!((left,right),(Some(l),Some(r)) if l<=r)))
-}
 
 fn key(tests: &[Arc<PhysicalExpr>], width: usize) -> Option<Keys> {
     let mut key = None;

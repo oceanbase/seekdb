@@ -191,12 +191,12 @@ pub(super) fn select<C: Statistics>(
                     };
                     PairMethod::Ordered { pairs, left, right }
                 } else {
-                    if !catalog.hash_aggregation_enabled() || !catalog.bitmap_access(r, y)? {
+                    if !catalog.hash_aggregation_enabled() || catalog.bitmap_access(r, y)?.is_none() {
                         return Ok(None);
                     }
                     let (Some(pairs), Some(left)) = (
-                        catalog.parallel_access(table, false, false)?,
-                        catalog.parallel_access(l, false, false)?,
+                        catalog.parallel_access(table, false, false, 1)?,
+                        catalog.parallel_access(l, false, false, 1)?,
                     ) else {
                         return Ok(None);
                     };

@@ -16,6 +16,7 @@
 
 mod properties;
 pub mod probe;
+pub mod apply;
 pub mod membership;
 pub mod subquery;
 pub mod cte;

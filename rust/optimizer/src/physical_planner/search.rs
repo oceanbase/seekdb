@@ -30,6 +30,7 @@ pub(crate) enum Step {
     Materialize,
     PartitionedDelete(Box<super::partition_exists::DeleteProbe>),
     Subquery(Box<super::subquery::SubqueryStrategy>),
+    Apply(Box<super::apply::ApplyPlan>),
     Membership(super::cte::Membership),
     Order(super::OrderStrategy),
     Scan(Box<ScanStrategy>),
@@ -136,6 +137,11 @@ impl<C: Statistics> Search<'_, C> {
             child = Some(Alternatives::rule(Step::join(JoinStrategy::Partitioned(Box::new(partitions)))));
         } else if let Some(probe) = join::parameterized::select(self.catalog,node,demand)? {
             child = Some(Alternatives::rule(Step::join(JoinStrategy::Parameterized(Box::new(probe)))));
+        }
+        if child.is_none() {
+            if let Some(plan) = super::apply::select(self.catalog, node, demand)? {
+                child = Some(Alternatives::rule(Step::Apply(Box::new(plan))));
+            }
         }
         if child.is_none() {
             let pairs=super::membership::select(self.catalog,node,order,demand.distinct.is_some())?;
@@ -497,7 +503,11 @@ impl<C: Statistics> Search<'_, C> {
             (LogicalOperator::SubqueryFilter { strategy, .. }, Step::Subquery(plan)) => {
                 *strategy = Some(plan)
             }
-            (LogicalOperator::ScalarApply { probes, .. }, Step::PartitionedDelete(choice)) => {
+            (LogicalOperator::ScalarApply { strategy, .. }, Step::Apply(plan)) => {
+                *strategy = Some(plan)
+            }
+            (LogicalOperator::ScalarApply { probes, strategy, .. }, Step::PartitionedDelete(choice)) => {
+                *strategy = Some(Box::default());
                 let [(_,crate::ScalarProbe::Rows(probe))] = probes.as_mut_slice() else {return Err(Unsupported)};
                 probe.strategy.as_mut().ok_or(Unsupported)?.method = super::probe::ProbeMethod::PartitionedDelete(choice);
             }

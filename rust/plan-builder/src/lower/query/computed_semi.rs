@@ -21,44 +21,6 @@ use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
 use sql_types::Oid;
 use std::sync::Arc;
 
-pub(super) struct Estimate {
-    hash: bool,
-}
-
-pub(super) fn estimate<C: PlanCatalog>(
-    outer: &LogicalOperator<'_>,
-    probes: &[(usize, optimizer::ScalarProbe<'_>)],
-    catalog: &C,
-) -> Result<Option<Estimate>, C::Error> {
-    let LogicalOperator::Scan {
-        lock: None, table, ..
-    } = outer
-    else {
-        return Ok(None);
-    };
-    let Some((_, optimizer::ScalarProbe::Rows(last))) = probes.last() else {
-        return Ok(None);
-    };
-    if !last.independent || last.kind != query::SubqueryKind::Array {
-        return Ok(None);
-    }
-    let LogicalOperator::Scan {
-        lock: None,
-        table: rhs,
-        ..
-    } = &last.input
-    else {
-        return Ok(None);
-    };
-    let methods = catalog.join_methods();
-    let left = catalog.estimated_rows(table)?.unwrap_or(1000.0);
-    let right = catalog.estimated_rows(rhs)?.unwrap_or(1000.0);
-    // For repeated keys a semi join stops after the first matching row.
-    // Estimate sqrt(N) probes before a hit without column statistics.
-    let hash = methods.hash && (!methods.nested_loop || left * right.sqrt() >= right);
-    Ok(Some(Estimate { hash }))
-}
-
 type Node<T, I> = Operator<T, I>;
 pub(super) struct Join<T> {
     table: T,
@@ -104,7 +66,7 @@ fn direct_column<T, I>(node: &Node<T, I>, width: usize) -> Option<(&T, usize)> {
 
 pub(super) fn prepare<C: PlanCatalog>(
     catalog: &C,
-    cost: Estimate,
+    hash: bool,
     width: usize,
     plans: &mut Vec<ScalarProbe<C::Table, C::Index>>,
     predicate: &PhysicalExpr,
@@ -220,7 +182,7 @@ pub(super) fn prepare<C: PlanCatalog>(
         Oid::BOOL.sql_type(),
     )
     .map_err(|_| Unsupported)?;
-    let membership = cost.hash.then_some((InputSlot(width), InputSlot(inner)));
+    let membership = hash.then_some((InputSlot(width), InputSlot(inner)));
     let test = SubqueryTest::Quantified {
         comparison,
         any: true,

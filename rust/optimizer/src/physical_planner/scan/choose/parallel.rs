@@ -66,7 +66,7 @@ pub(super) fn choose<C: Statistics>(
     {
         return Ok(None);
     }
-    let Some(scan) = catalog.parallel_access(table, index, !spec.distinct)? else {
+    let Some(scan) = catalog.parallel_access(table, index, !spec.distinct, 1)? else {
         return Ok(None);
     };
     let mut computed = false;

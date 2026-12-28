@@ -155,6 +155,9 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Option<(Self::Index, physical_plan::IndexSearch)>> { Ok(None) }
     fn positive_key_index(&self, _table: &Self::Table, _slot: usize)
         -> error::Result<Option<Self::Index>> { Ok(None) }
+    fn probe_leaves(&self, _: &Self::Table, _: &Self::Table)
+        -> error::Result<Vec<(usize,f32)>> { Ok(Vec::new()) }
+    fn bind_probe(&self, _: &Self::Table) -> error::Result<Self::Table> { Err(sql_error::invalid_row()) }
     fn probe_partitions(&self, _: &Self::Table, _: &Self::Table)
         -> error::Result<Vec<(Self::Table, Self::Table, f32)>> { Ok(Vec::new()) }
     fn covering_scans_enabled(&self) -> bool { false }
@@ -1131,15 +1134,19 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
         let table = self.tables.get(source)?;
         Ok(optimizer::physical_planner::scan::ScanMetadata {
             primary: table.primary_key, row_key: &table.row_key,
-            columns: &table.columns.columns, ordinary: table.ordinary_columns, fulltext: table.fulltext_columns,
+            columns: &table.columns.columns, width: table.slots.len(), ordinary: table.ordinary_columns, fulltext: table.fulltext_columns,
         })
     }
 
+    fn probe_leaves(&self,outer:&optimizer::ScanBinding<'_>,inner:&optimizer::ScanBinding<'_>)
+        -> error::Result<Vec<(usize, f32)>> {
+        self.catalog.probe_leaves(self.ready(outer)?, self.ready(inner)?)
+    }
     fn parallel_safe(&self, oid: sql_types::Oid) -> error::Result<bool> {
         Ok(self.resolver.routine_parallel_safe(oid)?)
     }
-    fn parallel_access(&self, source:&optimizer::ScanBinding<'_>, index:bool, first:bool) -> error::Result<Option<plan_builder::ParallelScan>> {
-        self.catalog.parallel_scan(self.ready(source)?, index, first, 1)
+    fn parallel_access(&self, source:&optimizer::ScanBinding<'_>, index:bool, first:bool, branches:usize) -> error::Result<Option<plan_builder::ParallelScan>> {
+        self.catalog.parallel_scan(self.ready(source)?, index, first, branches)
     }
     fn common_input(&self,source:&optimizer::ScanBinding<'_>,ordinal:usize)->error::Result<bool> {
         Ok(matches!(&self.tables.get(source)?.handle, InputHandle::Source(meta) if self.catalog.common_input(meta,ordinal)))
@@ -1188,8 +1195,8 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
         let [keys,left,right]=sources;
         self.catalog.pair_indexes([self.ready(keys)?,self.ready(left)?,self.ready(right)?],columns)
     }
-    fn bitmap_access(&self,source:&optimizer::ScanBinding<'_>,column:u64)->error::Result<bool>{
-        Ok(self.catalog.bitmap_key(self.ready(source)?,column,false)?.is_some())
+    fn bitmap_access(&self,source:&optimizer::ScanBinding<'_>,column:u64)->error::Result<Option<sql_types::Oid>>{
+        Ok(self.catalog.bitmap_key(self.ready(source)?,column,false)?.map(Into::into))
     }
     fn endpoint_indexes(&self,source:&optimizer::ScanBinding<'_>,column:u64)->error::Result<Vec<optimizer::physical_planner::scan::LeafIndex>>{
         self.catalog.extremum_leaves(self.ready(source)?,column)
@@ -1738,6 +1745,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
             observer.write_partitions(parent,leaves)?;
         }
         Ok(())
+    }
+    fn bind_probe(&self, table:&Self::Table)->error::Result<Self::Table>{
+        self.catalog.bind_probe(table)
     }
     fn bind_leaf(&self,table:&Self::Table,position:usize)->error::Result<Self::Table>{
         let leaf=self.catalog.bind_leaf(table,position)?;

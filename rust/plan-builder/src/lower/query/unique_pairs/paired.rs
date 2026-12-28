@@ -87,7 +87,7 @@ fn arm<C: PlanCatalog>(catalog: &C, node: &LogicalOperator<'_>) -> Option<Arm> {
     let Expr::Column(ColumnRef::Column(key)) = &target.expression else {
         return None;
     };
-    let LogicalOperator::ScalarApply { outer, probes } = &**input else {
+    let LogicalOperator::ScalarApply { outer, probes, .. } = &**input else {
         return None;
     };
     let LogicalOperator::Filter {
@@ -119,9 +119,9 @@ fn arm<C: PlanCatalog>(catalog: &C, node: &LogicalOperator<'_>) -> Option<Arm> {
     let [a, b] = p.predicates.as_slice() else {
         return None;
     };
-    let ((parent, correlated), test) = super::existence::equality(a)
+    let ((parent, correlated), test) = optimizer::physical_planner::apply::pair::equality(a)
         .map(|e| (e, b))
-        .or_else(|| super::existence::equality(b).map(|e| (e, a)))?;
+        .or_else(|| optimizer::physical_planner::apply::pair::equality(b).map(|e| (e, a)))?;
     let Predicate::Compare {
         operator,
         left: Expr::Column(ColumnRef::Column(fixed)),
