@@ -2566,15 +2566,15 @@ fn build_source<'sql, C: PlanCatalog>(
                 partition_pairs::projected::multi::Request::choose(&node)
             } else { None };
             use optimizer::physical_planner::join::projection::Reorder;
-            let (chain,reorder,lateral,aligned,expressions) = match &mut node {
+            let (chain,reorder,lateral,aligned,expressions,levels) = match &mut node {
                 LogicalOperator::Join { strategy: Some(JoinPlan{projected:Some(projected),..}), .. } if target.is_none() => {
                     let chain = if matches!(projected.point,Some(point_join::Access::Chain(_))) {
                         let Some(point_join::Access::Chain(chain)) = projected.point.take() else {unreachable!()};
                         Some(chain)
                     } else {None};
-                    (chain,projected.reorder.take(),projected.lateral.take(),projected.partitions.take(),projected.computed.take())
+                    (chain,projected.reorder.take(),projected.lateral.take(),projected.partitions.take(),projected.computed.take(),projected.levels.take())
                 }
-                _ => (None,None,None,None,None),
+                _ => (None,None,None,None,None,None),
             };
             let repeated=lateral.as_ref().is_some_and(|plan|plan.repeated);
             let (independent,append_key)=if let Some(plan)=lateral{
@@ -2678,17 +2678,14 @@ fn build_source<'sql, C: PlanCatalog>(
                     && !startup && window.is_none() && !ordered && !regroup && !aggregate_lookup {
                     partition_pairs::global::Request::choose(catalog, &node, &spec)
                 } else { None };
-                let mut empty_side = if methods.partitionwise && methods.hash && target.is_none()
-                    && parents.is_empty() && !startup && window.is_none() && !ordered {
-                    partition_pairs::projected::empty::Request::choose(&node, &spec)
-                } else { None };
+                use optimizer::physical_planner::partition::levels::Plan as PartitionPlan;
+                let (mut empty_side,mut levels)=match levels.as_deref().filter(|_|window.is_none()&&!ordered){
+                    Some(PartitionPlan::Empty(path))=>(Some(partition_pairs::projected::empty::Request::new(path)),None),
+                    Some(PartitionPlan::Join(path)) if !aggregate_lookup&&!regroup=>(None,Some(partition_pairs::projected::levels::Request::new(path))),
+                    _=>(None,None),
+                };
                 let mut partitions = aligned.filter(|_|window.is_none()&&!ordered&&!aggregate_lookup&&!regroup)
                     .map(partition_pairs::Path::new);
-                let mut levels = if methods.partitionwise && target.is_none() && parents.is_empty()
-                    && !startup && methods.hash && window.is_none() && !ordered && !aggregate_lookup
-                    && !regroup && empty_side.is_none() {
-                    partition_pairs::projected::levels::Request::choose(&node, &spec)
-                } else { None };
                 let expressions=expressions.filter(|_|window.is_none()&&!ordered);
                 let mut expression_pairs=expressions.as_ref().and_then(|p|p.pair.clone()).map(partition_pairs::computed::Request::new);
                 let mut expression_chain=expressions.as_ref().and_then(|p|p.chain.clone()).map(partition_pairs::computed::chain::Request::new);

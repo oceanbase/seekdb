@@ -247,14 +247,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     ) -> Result<Vec<[(Self::Table, f32); 2]>, Self::Error> {
         Ok(Vec::new())
     }
-    fn leaf_fraction(
-        &self,
-        _: &Self::Table,
-        _: u64,
-        _: &[(i64, i64)],
-    ) -> Result<Option<f32>, Self::Error> {
-        Ok(None)
-    }
     /// Position of a single selected leaf in its parent's partition map.
     fn partition_slot(&self, _: &Self::Table) -> Result<Option<usize>, Self::Error> {
         Ok(None)

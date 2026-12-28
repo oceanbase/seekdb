@@ -14,8 +14,7 @@
 
 //! Choose storage access for bound predicates and join keys.
 
-mod intervals;
-pub use intervals::integer_intervals;
+pub(super) use optimizer::access::integer_intervals;
 pub(super) use optimizer::physical_planner::scan::match_predicate;
 
 use catalog_types::FulltextIndex;

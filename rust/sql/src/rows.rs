@@ -1121,13 +1121,11 @@ impl ReadCatalog for &Access<'_> {
         self.leaf_statistics(leaf, column)
     }
 
-    fn leaf_fraction(&self, table: &BindingId, column: u64, ranges: &[(i64,i64)])
+    fn leaf_fraction(&self, table: &BindingId, position:usize, column: u64, ranges: &[(i64,i64)])
         -> error::Result<Option<f32>> {
         use sql_types::postgres::Comparison;
-        let binding = self.binding(table)?;
-        let mut leaves = binding.leaves();
-        let Some((_, leaf)) = leaves.next() else { return Ok(None) };
-        if leaves.next().is_some() { return Ok(None); }
+        let parent=self.resolve(table)?;
+        let leaf=parent.leaves().get(position).ok_or_else(sql_error::invalid_row)?;
         let id = leaf.leaf_ids(&[column])?[0];
         let resolver = self.resolver()?;
         let mut fraction = 0.;
@@ -1708,7 +1706,7 @@ fn partition_choices(filters: &[query::Predicate]) -> Vec<catalog::partition::Jo
             }).collect::<Option<Vec<_>>>()?;
             Some(JoinRestriction::Values(subject, values))
         }
-        _ => plan_builder::integer_intervals(test).map(|(col,ranges)| JoinRestriction::Intervals(col, ranges)),
+        _ => optimizer::access::integer_intervals(test).map(|(col,ranges)| JoinRestriction::Intervals(col, ranges)),
     }).collect()
 }
 

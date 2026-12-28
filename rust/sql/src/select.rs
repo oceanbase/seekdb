@@ -170,7 +170,7 @@ pub(crate) trait ReadCatalog {
         -> error::Result<(Option<f32>, Option<Self::Index>)> { Ok((None, None)) }
     fn expression_partitions(&self, _tables: [&Self::Table; 2], _expressions: &[[&query::Expr; 2]])
         -> error::Result<Vec<[(Self::Table, f32); 2]>> { Ok(Vec::new()) }
-    fn leaf_fraction(&self, _: &Self::Table, _: u64, _: &[(i64,i64)])
+    fn leaf_fraction(&self, _: &Self::Table, _: usize, _: u64, _: &[(i64,i64)])
         -> error::Result<Option<f32>> { Ok(None) }
     fn partition_slot(&self, _: &Self::Table) -> error::Result<Option<usize>> { Ok(None) }
     fn join_subtrees(&self, _tables: [&Self::Table; 2], _keys: &[[u64; 2]],
@@ -1189,6 +1189,10 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
         ->error::Result<Vec<optimizer::physical_planner::partition::Leaves>> {
         self.catalog.aligned_leaves([self.ready(tables[0])?,self.ready(tables[1])?],keys,bounds)
     }
+    fn leaf_fraction(&self,table:&optimizer::ScanBinding<'_>,position:usize,column:u64,ranges:&[(i64,i64)])
+        ->error::Result<Option<f32>>{
+        self.catalog.leaf_fraction(self.ready(table)?,position,column,ranges)
+    }
     fn leaf_parameter(&self,table:&optimizer::ScanBinding<'_>,position:usize,key:&Expr)->error::Result<Option<catalog::Oid>>{
         self.catalog.leaf_parameter(self.ready(table)?,position,key)
     }
@@ -1741,10 +1745,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
             observer.partition_pairs(tables, &pairs);
         }
         Ok(pairs)
-    }
-    fn leaf_fraction(&self, table: &Self::Table, key: u64, ranges: &[(i64,i64)])
-        -> error::Result<Option<f32>> {
-        self.catalog.leaf_fraction(table, key, ranges)
     }
     fn partition_slot(&self, table: &Self::Table) -> error::Result<Option<usize>> {
         self.catalog.partition_slot(table)

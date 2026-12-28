@@ -42,6 +42,7 @@ pub use lookup::LookupOrder;
 /// than a single binary join in the left-deep input.
 #[derive(Clone)]
 pub struct Projected {
+    pub levels:Option<std::sync::Arc<crate::physical_planner::partition::levels::Plan>>,
     pub computed:Option<std::sync::Arc<crate::physical_planner::partition::computed::Computed>>,
     pub partitions:Option<std::sync::Arc<crate::physical_planner::partition::Aligned>>,
     pub lateral: Option<Lateral>,
@@ -194,12 +195,15 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
     let partitions=if independent && methods.partitionwise && methods.hash && !startup {
         crate::physical_planner::partition::Aligned::select(catalog,join,filter,!spec.group_keys.is_empty(),columns)?
     }else{None};
+    let levels=if independent && methods.partitionwise && methods.hash && !startup{
+        crate::physical_planner::partition::levels::select(catalog,join,filter,columns)?
+    }else{None};
     let computed=if independent && methods.partitionwise{
         crate::physical_planner::partition::computed::Computed::select(catalog,join,filter,!spec.group_keys.is_empty() && spec.group_sets.is_empty(),startup,partitions.is_some())?
     }else{None};
     Ok(
-        (point.is_some() || reorder.is_some() || lateral.is_some() || partitions.is_some() || computed.is_some()).then_some(Projected {
-            computed,partitions,
+        (point.is_some() || reorder.is_some() || lateral.is_some() || partitions.is_some() || computed.is_some() || levels.is_some()).then_some(Projected {
+            levels,computed,partitions,
             point,
             reorder,
             lateral,

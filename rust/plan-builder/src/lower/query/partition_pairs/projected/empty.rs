@@ -18,90 +18,19 @@
 use super::*;
 use computed::chain::{filtered, hash, split};
 
-pub(in super::super::super) struct Request {
-    empty: Input,
-    keys: Vec<(InputSlot, u64)>,
-    tail: Option<u64>,
-    filters: Vec<Predicate>,
+pub(in super::super::super) struct Request<'a> {
+    path: &'a optimizer::physical_planner::partition::levels::Empty,
     pub(in super::super::super) columns: Vec<ColumnDesc>,
 }
-
-impl Request {
-    pub(in super::super::super) fn choose(
-        node: &LogicalOperator<'_>,
-        spec: &ProjectionSpec<'_>,
-    ) -> Option<Self> {
-        let (pair, tail) = match node {
-            LogicalOperator::Join {
-                left,
-                right,
-                kind: JoinKind::Inner,
-                conditions,
-                on_probes,
-                lock: None, ..
-            } if conditions.is_empty() && on_probes.is_empty() && plain_scan(right) == Some(2) => {
-                (left.as_ref(), true)
-            }
-            _ => (node, false),
-        };
-        let LogicalOperator::Join {
-            left,
-            right,
-            kind: JoinKind::Right | JoinKind::Full,
-            conditions,
-            on_probes,
-            lock: None, ..
-        } = pair
-        else {
-            return None;
-        };
-        if !on_probes.is_empty() || plain_scan(right) != Some(1) {
-            return None;
-        }
-        let empty = columns(left)?;
-        if !super::super::super::contradiction(&empty.filters) {
-            return None;
-        }
-        let keys = conditions
-            .iter()
-            .map(|p| {
-                let [a, b] = levels::equality(p)?;
-                let query::ColumnIdentity::Output(field) = a.identity else {
-                    return None;
-                };
-                empty.fields.get(field.0).copied().flatten()?;
-                Some((InputSlot(field.0), b.catalog_id()?.0))
-            })
-            .collect::<Option<Vec<_>>>()?;
-        let key = keys.first()?.1;
-        let (tail, filters) = if tail {
-            let [link] = spec.filter.as_slice() else {
-                return None;
-            };
-            let (b, c) = access::join_equality(link, RelationIndex(2))?;
-            if b.relation.0 != 1 || b.catalog_id()?.0 != key {
-                return None;
-            }
-            (Some(c), vec![])
-        } else {
-            if !spec
-                .filter
-                .iter()
-                .all(|p| product::local_filter(p) == Some(1))
-            {
-                return None;
-            }
-            (None, spec.filter.clone())
-        };
-        Some(Self {
-            empty,
-            keys,
-            tail,
-            filters,
+impl<'a> Request<'a> {
+    pub(in super::super::super) fn new(
+        path: &'a optimizer::physical_planner::partition::levels::Empty,
+    ) -> Self {
+        Self {
+            path,
             columns: vec![],
-        })
+        }
     }
-
     pub(in super::super::super) fn apply<C: PlanCatalog>(
         self,
         catalog: &C,
@@ -113,20 +42,21 @@ impl Request {
             return Ok(());
         };
         let (x, y) = (a.len(), b.len());
-        if x != self.empty.layout.len()
+        if x != self.path.empty.layout.len()
             || self.columns.len() != slots.iter().map(Vec::len).sum::<usize>()
         {
             return Ok(());
         }
         let Some(keys) = self
+            .path
             .keys
             .iter()
-            .map(|(a, key)| Some((*a, b.iter().position(|v| v == key)?)))
+            .map(|(a, key)| Some((InputSlot(*a), b.iter().position(|v| v == key)?)))
             .collect::<Option<Vec<_>>>()
         else {
             return Ok(());
         };
-        let (pair, third) = match (self.tail, tail) {
+        let (pair, third) = match (self.path.tail, tail) {
             (Some(id), [c]) => {
                 let Some((pair, table)) = split(root) else {
                     return Ok(());
@@ -142,40 +72,51 @@ impl Request {
         let Some((outer, table)) = split(pair) else {
             return Ok(());
         };
-        let Some(scan) = Scan::read(outer, keys[0].0 .0) else {
+        if Scan::read(outer, keys[0].0.0).is_none() {
             return Ok(());
-        };
-        let span = i64::MIN..=i64::MAX;
-        let (children, z) = if let Some((third, key, z, j)) = third {
-            let pairs = catalog.aligned_partitions([third, table], [key, self.keys[0].1], span)?;
-            let children = pairs
+        }
+        let (children, z) = if let Some((third, _, z, j)) = third {
+            let leaves = self
+                .path
+                .leaves
+                .iter()
+                .map(|&(pos, build_left)| {
+                    Ok((
+                        catalog.bind_leaf(third, pos)?,
+                        catalog.bind_leaf(table, pos)?,
+                        build_left,
+                    ))
+                })
+                .collect::<Result<Vec<_>, C::Error>>()?;
+            let children = leaves
                 .into_iter()
-                .map(|[(l, n), (r, m)]| {
+                .map(|(l, r, build_left)| {
                     hash(
                         outer_node(Inner::Table(l)),
                         outer_node(Inner::Table(r)),
                         self.columns[x..x + y].to_vec(),
                         z,
                         (InputSlot(j), InputSlot(keys[0].1)),
-                        n < m,
+                        build_left,
                         JoinKind::Inner,
                     )
                 })
                 .collect::<Vec<_>>();
             (children, z)
         } else {
-            let probes = catalog.probe_partitions(table, scan.table)?;
             let mut bindings = PhysicalExprBuilder::join(vec![&[], b.as_slice()]);
             let tests = self
+                .path
                 .filters
                 .iter()
                 .map(|p| bindings.predicate(p))
                 .collect::<Result<Vec<_>, _>>()?;
             (
-                probes
-                    .into_iter()
-                    .map(|(t, _, _)| filtered(t, &tests))
-                    .collect(),
+                self.path
+                    .leaves
+                    .iter()
+                    .map(|&(i, _)| Ok(filtered(catalog.bind_leaf(table, i)?, &tests)))
+                    .collect::<Result<Vec<_>, C::Error>>()?,
                 0,
             )
         };
@@ -192,7 +133,7 @@ impl Request {
         let joined = computed::chain::keyed_hash(
             Node::Append { children },
             empty,
-            self.empty.layout,
+            self.path.empty.layout.clone(),
             z + y,
             keys.into_iter()
                 .map(|(a, k)| (InputSlot(z + k), a))

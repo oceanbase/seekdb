@@ -14,7 +14,7 @@
 
 //! Conservative signed key intervals for partition pruning. A disjunction
 //! is usable only if every arm constrains the same input column.
-use super::*;
+use super::key_comparison;
 use query::{ColumnRef, Comparison, Expr, LogicalOperator, Predicate};
 
 fn leaf(p: &Predicate) -> Option<(&Expr, (i64, i64))> {

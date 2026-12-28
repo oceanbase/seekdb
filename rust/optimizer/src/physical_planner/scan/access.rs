@@ -18,6 +18,8 @@ use query::{
     BoundParameter, ColumnRef, Comparison, Expr, Predicate, RelationIndex, Var,
 };
 
+mod intervals;
+pub use intervals::integer_intervals;
 pub use query::{key_comparison, signed_key_pair};
 pub use values::{PrimaryKeyOperand, PrimaryKeySelection};
 

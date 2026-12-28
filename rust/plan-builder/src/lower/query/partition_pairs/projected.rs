@@ -25,85 +25,12 @@ pub(in super::super) mod levels;
 pub(in super::super) mod empty;
 pub(in super::super) mod multi;
 
-struct Input {
-    fields: Vec<Option<u64>>,
-    layout: Vec<ColumnDesc>,
-    filters: Vec<Predicate>,
-}
-
-impl Input {
-    fn bounds(&self, id: u64) -> std::ops::RangeInclusive<i64> {
-        match access::index_search_key(&access::search_keys(&self.filters), id, true) {
-            Some(physical_plan::IndexSearch::SignedRange { lower, upper }) => lower..=upper,
-            _ => i64::MIN..=i64::MAX,
-        }
-    }
-}
+use optimizer::physical_planner::partition::levels::{Input,columns};
 
 pub(in super::super) struct Request {
     inputs: [Input; 2],
     continuation: Option<chain::Continuation>,
     keys: (InputSlot, InputSlot),
-}
-
-fn columns(node: &LogicalOperator<'_>) -> Option<Input> {
-    let LogicalOperator::Inline {
-        input,
-        lateral: false,
-        row_presence: false,
-        ..
-    } = node
-    else {
-        return None;
-    };
-    let LogicalOperator::Project {
-        input,
-        columns,
-        final_outputs,
-        ..
-    } = input.as_ref()
-    else {
-        return None;
-    };
-    if !final_outputs.is_empty() {
-        return None;
-    }
-    let (scan, filters) = match input.as_ref() {
-        LogicalOperator::Filter { input, predicates }
-            if predicates.iter().all(Predicate::is_immutable) =>
-        {
-            (input.as_ref(), predicates.clone())
-        }
-        n => (n, vec![]),
-    };
-    if plain_scan(scan)? != 0 {
-        return None;
-    }
-    let fields = columns
-        .iter()
-        .map(|item| match &item.expression {
-            Expr::Column(ColumnRef::Column(v)) if v.relation.0 == 0 => {
-                Some(v.catalog_id().map(|id| id.0))
-            }
-            Expr::SignedInteger { .. } => Some(None),
-            _ => None,
-        })
-        .collect::<Option<_>>()?;
-    let layout = columns
-        .iter()
-        .map(|item| {
-            let ty = item
-                .sql_type
-                .clone()
-                .or_else(|| item.expression.sql_type())?;
-            Some(ColumnDesc::new(ty, item.expression.nullable()))
-        })
-        .collect::<Option<_>>()?;
-    Some(Input {
-        fields,
-        layout,
-        filters,
-    })
 }
 
 struct Scan<'a, T> {
