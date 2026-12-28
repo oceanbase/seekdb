@@ -188,7 +188,7 @@ impl Compiler<'_, '_> {
     }
 
     fn declaration_type(
-        &self,
+        &mut self,
         scope: Scope,
         var: &BlockVariable,
         offset: usize,
@@ -201,6 +201,7 @@ impl Compiler<'_, '_> {
                 if let Some(modifier) = &var.modifier {
                     return Err(self.invalid_type(var.type_span, modifier.open, modifier.open + 1));
                 }
+                self.type_names = None;
                 self.reference_type(scope, path, offset)
             }
             BlockVariableType::Named {
@@ -234,6 +235,17 @@ impl Compiler<'_, '_> {
                         )
                         .at_offset(start)
                     })?;
+                // Record the name we actually resolved, before applying a
+                // modifier or array dimensions. With the same built-in type
+                // and declaration text those have a fixed meaning. A later
+                // search path can still shadow the name.
+                if schema.is_some() || *rowtype || !oid.is_builtin() {
+                    self.type_names = None;
+                } else if let Some(names) = &mut self.type_names {
+                    if !names.iter().any(|(key, _)| key == name) {
+                        names.push((name.clone(), oid));
+                    }
+                }
                 if let Some(modifier) = &var.modifier {
                     if oid == Oid::NUMERIC && !rowtype {
                         let spelling = std::str::from_utf8(&self.source[start..var.type_span.end])?;
@@ -340,22 +352,6 @@ impl Compiler<'_, '_> {
                 BlockDeclarationKind::Variable(declaration) => declaration,
             };
             let (mut ty, declared) = self.declaration_type(*scope, &declaration, offset)?;
-            // An unqualified name can resolve differently on the next call.
-            // Keep only lookups whose entire result is the built-in OID.
-            match &declaration.ty {
-                BlockVariableType::Named { schema: None, name, rowtype: false }
-                    if ty.as_builtin().is_some() && declaration.modifier.is_none()
-                        && declaration.array_dims == 0 =>
-                {
-                    if let Some(names) = &mut self.type_names {
-                        if !names.iter().any(|(key, _)| key == name) {
-                            names.push((name.clone(), ty));
-                        }
-                    }
-                }
-                BlockVariableType::Character { .. } if declaration.array_dims == 0 => {}
-                _ => self.type_names = None,
-            }
             let slot = self.namespace.types.len();
             if declaration.array_dims != 0 && self.resolver.array_type(ty)?.is_none() {
                 let Some(array) = self.resolver.array_type_oid(ty)? else {
