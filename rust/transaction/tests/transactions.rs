@@ -1650,3 +1650,57 @@ fn insert_rechecks_physical_coverage_across_eviction_and_checkpoint() {
     assert_eq!(stale_probe(), Err(Error::PhysicalMergeRequired));
     engine.abort(&writer).unwrap();
 }
+
+#[test]
+fn incremental_eviction_preserves_writes_on_both_sides_of_the_cursor() {
+    let (_dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let tablet = TabletId(71);
+    let commit = |keys: &[[u8; 2]]| {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let rows: Vec<_> = keys.iter().map(|key| Mutation::put(key, b"v")).collect();
+        write(&engine, &tx, tablet, &rows).unwrap();
+        engine.commit(&tx).unwrap();
+        let position = wal.applied_tail().unwrap();
+        TabletPublication {
+            tablet, from_exclusive: 0, through: position.prev_scn, replay_lsn: position.curr_lsn,
+        }
+    };
+    let keys: Vec<_> = (1..=513u16).map(u16::to_be_bytes).collect();
+    let installed = commit(&keys);
+    {
+        let snapshot = engine.snapshot(None).unwrap();
+        let lease = snapshot.pin_physical(tablet, None).unwrap();
+        assert_eq!(lease.estimate_resident_rows(8), Ok(Some(keys.len())));
+        assert_eq!(lease.estimate_resident_rows(keys.len()), Ok(Some(keys.len())));
+    }
+    let step = || engine.evict_installed_tablet_rows(installed, NonZeroUsize::MIN).unwrap();
+    assert_eq!(step(), (1, true));
+    let later = [[0, 0], [255, 255]];
+    let latest = commit(&later);
+    let mut removed = 1;
+    let mut done = false;
+    for _ in 0..=keys.len() + later.len() {
+        let (count, more) = step();
+        removed += count;
+        if !more {
+            done = true;
+            break;
+        }
+    }
+    assert!(done);
+    assert_eq!(removed, keys.len());
+    {
+        let snapshot = engine.snapshot(None).unwrap();
+        let lease = snapshot.pin_physical(tablet, Some(installed)).unwrap();
+        let changes = lease.scan_key_changes(transaction::ScanRange {
+            lower: std::ops::Bound::Unbounded,
+            upper: std::ops::Bound::Unbounded,
+            reverse: false,
+            limit: 10,
+        }).unwrap();
+        assert_eq!(changes, later.map(|key| (key.to_vec(), true)));
+    }
+    assert_eq!(engine.evict_installed_tablet_rows(latest, NonZeroUsize::MAX), Ok((2, false)));
+    assert_eq!(engine.reader().retained_row_bytes(), 0);
+}
