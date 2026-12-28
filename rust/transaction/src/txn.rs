@@ -856,6 +856,7 @@ pub struct PhysicalReadLease {
     tablet: TabletId,
     coverage: Option<crate::TabletPublication>,
     projection: Vec<u32>,
+    points: OnceLock<Option<Arc<crate::mvcc::PointView>>>,
     live_at_snapshot: OnceLock<bool>,
 }
 
@@ -962,6 +963,14 @@ impl PhysicalReadLease {
             }
             return Ok(Some((0..keys.len()).map(|_| None).collect()));
         }
+        // A committed snapshot can reuse a single generation's partition
+        // boundaries. Batches use the shared ordered cursors below.
+        if let ([key], Some(Some(points))) = (keys, self.points.get()) {
+            if !self.is_live()? { return Ok(None); }
+            if let Some(change) = Rows::point_from_view(points, view, key, self.coverage, &self.projection) {
+                return Ok(Some(vec![change?]));
+            }
+        }
         let reader = &self.snapshot.handles.reader;
         let state = reader.state.read().unwrap();
         reader.validate_snapshot(&state, &self.snapshot)?;
@@ -970,6 +979,10 @@ impl PhysicalReadLease {
         }
         if let Some(serial) = self.snapshot.serial() {
             serial.points(self.tablet, keys);
+        }
+        if keys.len() == 1 && self.snapshot.handles.transaction.is_none()
+            && view.transaction.is_none() && view.version <= state.latest_version {
+            self.points.get_or_init(|| state.rows.point_view(self.tablet));
         }
         state.rows.point_changes(self.tablet, view, keys, self.coverage, &self.projection).map(Some)
     }

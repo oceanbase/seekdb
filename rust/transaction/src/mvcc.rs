@@ -446,7 +446,10 @@ impl RetiredTables {
         let mut bytes = 0;
         let mut count = 0;
         for table in self.tables {
-            for (key, chain) in table.read().unwrap().slots() {
+            // A retired view may still reference the partition. Release its
+            // storage as soon as the generation is detached.
+            let rows = std::mem::take(&mut *table.reclaim());
+            for (key, chain) in rows.slots() {
                 bytes += resident_key_bytes(key);
                 for row in chain.lock().unwrap().iter() {
                     debug_assert_ne!(row.visibility.outcome(), Outcome::Active);
@@ -618,6 +621,7 @@ pub(crate) struct FrozenRow {
 }
 
 type VersionChain = Arc<Mutex<Versions>>;
+pub(crate) type PointView = memtable::PointView<VersionChain>;
 
 struct History<'a>(SmallVec<[MutexGuard<'a, Versions>; 1]>);
 
@@ -1543,6 +1547,21 @@ impl Rows {
             }
         }
         None
+    }
+
+    pub(crate) fn point_view(&self, tablet: TabletId) -> Option<Arc<PointView>> {
+        self.tablets.get(&tablet)?.point_view()
+    }
+
+    pub(crate) fn point_from_view(
+        table: &PointView, view: ReadView, key: &[u8], coverage: Option<crate::TabletPublication>,
+        projection: &[u32],
+    ) -> Option<Result<Option<PointChange>>> {
+        table.lookup(key, |chain| {
+            Self::project_history(chain.into_iter(), view, coverage, |row, older, version| {
+                project_change(row, older, version, view, coverage, projection, true).map(Some)
+            })
+        })
     }
 
     pub(crate) fn point_changes(

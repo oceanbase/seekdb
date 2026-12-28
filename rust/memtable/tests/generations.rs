@@ -161,6 +161,57 @@ fn byte_order_survives_prefix_collisions_removal_and_freeze() {
 }
 
 #[test]
+fn point_views_retry_after_a_split_or_freeze() {
+    let mut tablet = Tablet::<u16>::default();
+    let key = 2047_u16.to_be_bytes();
+    let original = tablet.point_view().unwrap();
+    assert_eq!(original.lookup(&key, |v| v.copied()), Some(None));
+    {
+        let mut rows = tablet.write_active();
+        for n in 0..2048_u16 {
+            rows.reserve_prepared(n.to_be_bytes().into(), n);
+        }
+    }
+    assert_eq!(original.lookup(&key, |v| v.copied()), Some(Some(2047)));
+    let index = tablet.sources().next().unwrap().clone();
+    tablet.apply_admission_update(index.wait_for_admission(1).unwrap());
+    assert_eq!(original.lookup(&key, |v| v.copied()), None);
+    let split = tablet.point_view().unwrap();
+    assert_eq!(split.lookup(&key, |v| v.copied()), Some(Some(2047)));
+    drop(tablet.freeze(Some(1)).unwrap());
+    assert_eq!(split.lookup(&key, |v| v.copied()), None);
+    assert!(tablet.point_view().is_none());
+    assert_eq!(
+        tablet.read_key(&key).lookup(&key).copied().next(),
+        Some(2047)
+    );
+}
+
+#[test]
+fn point_views_retry_when_publication_moves_a_key_or_the_tablet_is_removed() {
+    use std::sync::{Arc, Mutex};
+
+    let mut tablet = Tablet::<Arc<Mutex<u32>>>::default();
+    let key = b"published";
+    tablet
+        .write_active()
+        .reserve_prepared(key.as_slice().into(), Arc::new(Mutex::new(42)));
+    let view = tablet.point_view().unwrap();
+    tablet.publish_prefix(key, 1, |target, source| {
+        *target.lock().unwrap() = *source.lock().unwrap();
+    });
+    assert_eq!(view.lookup(key, |v| v.is_some()), None);
+    assert!(tablet.point_view().is_none());
+    let read = tablet.read_key(key);
+    assert_eq!(*read.lookup(key).next().unwrap().lock().unwrap(), 42);
+
+    let other = Tablet::<u32>::default();
+    let detached = other.point_view().unwrap();
+    drop(other);
+    assert_eq!(detached.lookup(key, |v| v.is_some()), None);
+}
+
+#[test]
 fn split_preserves_inflight_chains_and_drain_covers_every_range() {
     use std::sync::Arc;
 
@@ -406,7 +457,7 @@ fn late_contention_separates_key_ranges_without_losing_existing_rows() {
 #[test]
 fn batch_prefixes_follow_each_generations_boundaries_and_allow_unrelated_writes() {
     let mut tablet = Tablet::<u16>::default();
-    for offset in [0_u16, 64] {
+    for offset in [0_u16, 8] {
         {
             let mut rows = tablet.write_active();
             for n in offset..offset + 2048 {
@@ -421,10 +472,10 @@ fn batch_prefixes_follow_each_generations_boundaries_and_allow_unrelated_writes(
         }
     }
 
-    let inputs = [127_u16, 128, 128, 191, 192, 191, 0, 2111, 2112].map(u16::to_be_bytes);
+    let inputs = [127_u16, 128, 128, 135, 136, 135, 0, 2055, 2056].map(u16::to_be_bytes);
     let keys = inputs.each_ref().map(|key| key.as_slice());
     // Duplicate lower bounds belong to the same prefix. The active partition
-    // ends at 192 even though the frozen partition continues to 256.
+    // ends at 136 inside a frozen partition.
     assert_eq!(tablet.read_key_prefix(&keys[1..]).unwrap().1, 3);
     let mut remaining = keys.as_slice();
     let mut values = Vec::new();
@@ -439,14 +490,14 @@ fn batch_prefixes_follow_each_generations_boundaries_and_allow_unrelated_writes(
     assert_eq!(
         values,
         [
-            vec![191, 127],
-            vec![192, 128],
-            vec![192, 128],
-            vec![255, 191],
-            vec![256, 192],
-            vec![255, 191],
+            vec![135, 127],
+            vec![136, 128],
+            vec![136, 128],
+            vec![143, 135],
+            vec![144, 136],
+            vec![143, 135],
             vec![0],
-            vec![2175],
+            vec![2063],
             vec![],
         ]
     );

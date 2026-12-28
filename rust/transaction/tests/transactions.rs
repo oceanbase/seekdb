@@ -172,6 +172,10 @@ fn repeated_point_reads_keep_their_snapshot_across_freeze() {
         let batch = lease.read_changes(keys).unwrap();
         let values = batch.iter().map(|c| c.as_ref().and_then(|c| c.value.as_deref())).collect::<Vec<_>>();
         assert_eq!(values, [Some(expected), gap, Some(expected)]);
+        for (key, value) in keys.iter().zip(values) {
+            let single = lease.read_changes(&[key]).unwrap();
+            assert_eq!(single[0].as_ref().and_then(|c| c.value.as_deref()), value);
+        }
     };
     let before = engine.reader().retained_row_bytes();
     for _ in 0..2048 {
@@ -214,6 +218,8 @@ fn repeated_point_reads_allow_aborted_rows_to_be_reclaimed_and_observe_fencing()
     let check = || {
         let batch = lease.read_changes(keys).unwrap();
         assert_eq!(batch.len(), 3);
+        assert!(lease.read_changes(&[&aborted_key]).unwrap()[0].is_none());
+        assert_eq!(lease.read_changes(&[b"k"]).unwrap()[0].as_ref().unwrap().value.as_deref(), Some(&b"keep"[..]));
         assert_eq!(batch[0].as_ref().unwrap().value.as_deref(), Some(&b"keep"[..]));
         assert!(batch[1].is_none());
         assert_eq!(batch[2].as_ref().unwrap().value.as_deref(), Some(&b"keep"[..]));
@@ -225,6 +231,7 @@ fn repeated_point_reads_allow_aborted_rows_to_be_reclaimed_and_observe_fencing()
     assert_eq!(engine.reader().retained_row_bytes(), committed);
     check();
     engine.retire();
+    assert!(matches!(lease.read_changes(&[b"k"]), Err(Error::Fenced)));
     assert!(matches!(lease.read_changes(keys), Err(Error::Fenced)));
 }
 

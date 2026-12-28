@@ -224,14 +224,15 @@ impl<C> MemTable<C> {
 // extra indexes. Small or uncontended generations keep a single tree.
 const MIN_SPLIT_SLOTS: usize = 2048;
 const MAX_MOVED_SLOTS: usize = 4096;
-const PARTS: usize = 16;
+const PARTS: usize = 64;
 
+#[derive(Clone)]
 struct Partition<C> {
     lower: Arc<[u8]>,
     index: Arc<MemTable<C>>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Generation<C> {
     // Admission, pins and the freeze cut belong to the whole generation.
     first: Arc<MemTable<C>>,
@@ -286,9 +287,58 @@ pub struct Tablet<C> {
     published: Option<Arc<MemTable<C>>>,
     frozen: Vec<Generation<C>>,
     active: Generation<C>,
+    points: OnceLock<Arc<PointView<C>>>,
+}
+
+/// Routing for a single generation. Readers still lock the actual partition
+/// and check MVCC. A layout edit retires this view before moving any keys.
+pub struct PointView<C> {
+    active: Generation<C>,
+    stale: AtomicBool,
+}
+
+impl<C> PointView<C> {
+    /// None asks the caller to retry through the current tablet directory.
+    pub fn lookup<T>(&self, key: &[u8], project: impl FnOnce(Option<&C>) -> T) -> Option<T> {
+        let rows = self.active.for_key(key).read().unwrap();
+        // Check under the partition latch. A split or publication that already
+        // moved a key released this same latch after invalidating the view.
+        if self.stale.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(project(rows.get(key)))
+    }
+}
+
+impl<C> Drop for Tablet<C> {
+    fn drop(&mut self) {
+        self.invalidate_points();
+    }
 }
 
 impl<C> Tablet<C> {
+    /// A single directory suffices only while there are no older sources.
+    pub fn point_view(&self) -> Option<Arc<PointView<C>>>
+    where
+        C: Clone,
+    {
+        if self.older().next().is_some() {
+            return None;
+        }
+        Some(Arc::clone(self.points.get_or_init(|| {
+            Arc::new(PointView {
+                active: self.active.clone(),
+                stale: AtomicBool::new(false),
+            })
+        })))
+    }
+
+    fn invalidate_points(&mut self) {
+        if let Some(view) = self.points.take() {
+            view.stale.store(true, Ordering::Release);
+        }
+    }
+
     pub fn draining(&self) -> bool {
         self.active.first.draining()
     }
@@ -561,6 +611,7 @@ impl<C: Default> Tablet<C> {
         if n < MIN_SPLIT_SLOTS {
             return;
         }
+        self.invalidate_points();
         // Move bounded suffixes in descending key order. With late contention
         // the original index keeps the (possibly large) remaining prefix.
         let step = (n / PARTS).min(MAX_MOVED_SLOTS / (PARTS - 1));
@@ -596,6 +647,7 @@ impl<C: Default> Tablet<C> {
         C: Clone,
     {
         debug_assert!(!self.pinned() && !self.writing());
+        self.invalidate_points();
         let mut published = self
             .published
             .get_or_insert_with(Default::default)
@@ -632,6 +684,7 @@ impl<C: Default> Tablet<C> {
                     .set(end)
                     .expect("only the active generation can be sealed");
             }
+            self.invalidate_points();
             self.frozen.push(std::mem::take(&mut self.active));
         }
         Ok(Cursor::new(self.older()))
