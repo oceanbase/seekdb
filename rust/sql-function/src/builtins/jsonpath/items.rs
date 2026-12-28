@@ -99,11 +99,38 @@ pub(super) struct Charge {
 }
 
 impl Charge {
+    pub(super) fn reserve(
+        account: &Rc<Cell<usize>>,
+        control: &dyn ExecutionControl,
+        bytes: usize,
+    ) -> Result<Self> {
+        let mut charge = Self::default();
+        charge.grow(account, control, bytes)?;
+        Ok(charge)
+    }
+
     pub(super) fn add(&mut self, cx: &Context<'_>, bytes: usize) -> Result<()> {
-        let total = cx.retained.get().saturating_add(bytes);
-        cx.check_budget(total)?;
-        self.account.get_or_insert_with(|| cx.retained.clone());
-        cx.retained.set(total);
+        if bytes > cx.available() {
+            cx.method_cache.evict();
+        }
+        self.grow(&cx.retained, cx.control, bytes)
+    }
+
+    fn grow(
+        &mut self,
+        account: &Rc<Cell<usize>>,
+        control: &dyn ExecutionControl,
+        bytes: usize,
+    ) -> Result<()> {
+        let total = account.get().saturating_add(bytes);
+        if total > control.memory_budget_bytes() {
+            return Err(report(
+                SqlState::OUT_OF_MEMORY,
+                "query memory limit exceeded",
+            ));
+        }
+        self.account.get_or_insert_with(|| account.clone());
+        account.set(total);
         self.bytes += bytes;
         Ok(())
     }

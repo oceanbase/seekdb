@@ -32,3 +32,9 @@ escaped_name	aligned_id
 ["Hi\nB"]	[16]
 folded	compared
 ["a\tb", "xyz", "中文"]	["a\nb"]
+shrunk	trimmed_long
+["x"]	["x"]
+boundary_field	overlap_field
+["end"]	["ba"]
+fields
+["a", "b", "c"]

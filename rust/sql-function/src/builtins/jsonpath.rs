@@ -147,13 +147,6 @@ impl<'d> Context<'d> {
         Ok(())
     }
 
-    fn check_budget(&self, bytes: usize) -> Result<()> {
-        if bytes > self.control.memory_budget_bytes() {
-            return Err(report(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
-        }
-        Ok(())
-    }
-
     fn values(&self, expr: &Expr, scope: Scope<'_,'d>, unwrap: bool) -> Result<Items<'d>> {
         self.evaluate(expr, scope, unwrap, false)
     }
@@ -345,7 +338,12 @@ fn execute<'d>(
         vars,
         silent,
     } = args;
-    let path = parse(input(path)?, &mut |_, _| {}).map_err(|_| Error::InvalidText)?;
+    // The lexer owns decoded path literals until evaluation returns. Its
+    // string buffers grow geometrically. Reject oversize input before parsing.
+    let source = input(path)?;
+    let retained = Default::default();
+    let _literals = Charge::reserve(&retained, control, source.len().saturating_mul(2))?;
+    let path = parse(source, &mut |_, _| {}).map_err(|_| Error::InvalidText)?;
     let cx = Context {
         root: input(doc)?,
         generated: Cell::new(1 + vars.base_count()),
@@ -359,7 +357,7 @@ fn execute<'d>(
         silent,
         with_ids: path.uses_keyvalue,
         ticks: Cell::new(0),
-        retained: Default::default(),
+        retained,
         method_cache: scalar::MethodCache::default(),
     };
     let result = cx.evaluate(&path.expr, Scope::default(), false, true);

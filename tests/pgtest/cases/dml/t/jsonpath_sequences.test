@@ -72,3 +72,13 @@ SELECT jsonb_path_query_array('{"a\"b":"Hi\nb"}', '$."a\"b".initcap()') AS escap
        jsonb_path_query_array('["a\nb",{"x":1}]', '$[1].keyvalue().id') AS aligned_id;
 SELECT jsonb_path_query_array('["A\tb","xyZ","中文"]', '$[*].lower()') AS folded,
        jsonb_path_query_array('["a\nb","a\\nb"]', '$[*] ? (@ starts with "a\n")') AS compared;
+SELECT jsonb_path_query_array(('"' || repeat('a',6000) || 'x"')::jsonb,
+                             '$.replace("a","")') AS shrunk,
+       jsonb_path_query_array(('"' || repeat('界',2100) || 'x界"')::jsonb,
+                             '$.btrim("界")') AS trimmed_long;
+SELECT jsonb_path_query_array(('"' || repeat('x',2049) || '界:end"')::jsonb,
+                             '$.split_part("界:",-1)') AS boundary_field,
+       jsonb_path_query_array(('"' || repeat('x',2100) || 'ababa"')::jsonb,
+                             '$.split_part("aba",-1)') AS overlap_field;
+SELECT jsonb_path_query_array('[" ax "," bx "," cx "]',
+                             '$[*].btrim().replace("x",",tail").split_part(",",1)') AS fields;

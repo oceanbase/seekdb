@@ -49,121 +49,56 @@ fn diagnostic(name: &str, err: EvalError) -> Error {
     }
 }
 
-// Steps belong to the immutable path that outlives this evaluation. The key
-// is only an identity, never dereferenced. Compile lazily for short circuits.
+mod strings;
+
+// The parsed steps outlive this execution. The key is an identity only,
+// never dereferenced. Releasing a compiled path also releases its charge.
 #[derive(Default)]
 pub(super) struct MethodCache {
-    paths: std::cell::RefCell<std::collections::HashMap<*const Step, JsonPath>>,
-    bytes: Cell<usize>,
+    paths: std::cell::RefCell<std::collections::HashMap<*const Step, (JsonPath, Charge)>>,
 }
 
 impl MethodCache {
-    fn query(&self, step: &Step, name: &str, doc: &Value, budget: usize) -> Result<String> {
-        let mut paths = self.paths.borrow_mut();
-        let key = std::ptr::from_ref(step);
-        let compiled;
-        let path = if let Some(path) = paths.get(&key) {
-            path
-        } else {
-            let mut source = String::from("strict $");
-            step.format(&mut source);
-            compiled = JsonPath::new(&source).map_err(|e| method_error(name, e.to_string()))?;
-            // Keep the cache optional under tight budgets. Account for the
-            // method node, argument strings and hash table headroom.
-            let bytes = self
-                .bytes
-                .get()
-                .saturating_add(source.len() + 2 * std::mem::size_of::<JsonPath>());
-            if bytes <= budget / 4 {
-                self.bytes.set(bytes);
-                paths.entry(key).or_insert(compiled)
-            } else {
-                &compiled
-            }
+    pub(super) fn evict(&self) {
+        *self.paths.borrow_mut() = Default::default();
+    }
+
+    fn query(&self, cx: &Context<'_>, step: &Step, doc: &Value) -> Result<String> {
+        let Step::Method(name, args) = step else {
+            return Err(Error::InvalidProgram);
         };
-        let result = path.query_first(doc).map_err(|e| diagnostic(name, e))?;
-        Ok(result.ok_or(Error::InvalidProgram)?.as_ref().to_string())
-    }
-}
+        let run = |path: &JsonPath| {
+            let result = path.query_first(doc).map_err(|e| diagnostic(name, e))?;
+            Ok(result.ok_or(Error::InvalidProgram)?.as_ref().to_string())
+        };
+        let key = std::ptr::from_ref(step);
+        if let Some((path, _)) = self.paths.borrow().get(&key) {
+            return run(path);
+        }
 
-// 0.2.0 accepts the short JSON escapes but cannot parse \uXXXX. Inspect
-// decoded arguments so a literal backslash followed by 'u' stays literal.
-fn needs_unicode_escape(s: &str) -> bool {
-    s.bytes().any(|b| b < 32 && !matches!(b, 8..=10 | 12 | 13))
-}
-
-fn string_override(
-    cx: &Context<'_>,
-    scratch: &mut Charge,
-    text: &str,
-    name: &str,
-    args: &[Expr],
-) -> Result<Option<String>> {
-    match (name, args) {
-        ("replace", [Expr::String(from), Expr::String(to)]) => {
-            if from.is_empty() {
-                return Ok(Some(quote(text)));
-            }
-            // Account for both the expanded text and its JSON encoding.
-            // A control character may occupy six bytes when quoted.
-            let encoded = to.bytes().fold(0usize, |n, b| {
-                n.saturating_add(match b {
-                    b'"' | b'\\' | 8..=10 | 12 | 13 => 2,
-                    0..=7 | 11 | 14..=31 => 6,
-                    _ => 1,
-                })
-            });
-            let growth = encoded.saturating_sub(from.len());
-            if growth > 0 {
-                let mut count = 0usize;
-                for _ in text.matches(from) {
-                    cx.poll()?;
-                    count += 1;
-                }
-                scratch.add(cx, count.saturating_mul(growth).saturating_mul(3))?;
-            }
-            if needs_unicode_escape(from) || needs_unicode_escape(to) {
-                return Ok(Some(quote(&text.replace(from, to))));
-            }
+        // Reserve before formatting, including JSON quoting, parser scratch
+        // and owned arguments. Only the compiled part survives this block.
+        let mut len = "strict $.()".len() + name.len();
+        for arg in args {
+            len += 1 + match arg {
+                Expr::String(s) => strings::encoded_len(cx, s)? + 2,
+                Expr::Number(n) => n.len(),
+                _ => return Err(Error::InvalidProgram),
+            };
         }
-        ("split_part", [Expr::String(delimiter), Expr::Number(field)]) => {
-            let n = field
-                .parse::<i32>()
-                .map_err(|_| diagnostic(name, EvalError::SplitPartOutOfRange))?;
-            if n == 0 {
-                return Err(diagnostic(name, EvalError::SplitPartZero));
-            }
-            if delimiter.is_empty() {
-                return Ok(Some(quote(if n.unsigned_abs() == 1 { text } else { "" })));
-            }
-            // The library collects every part. Stream instead under memory
-            // pressure, matching overlapping delimiters from the left.
-            let per_part = 2 * std::mem::size_of::<&str>();
-            let parts_bytes = text.len().saturating_add(1).saturating_mul(per_part);
-            if needs_unicode_escape(delimiter) || parts_bytes > cx.available() {
-                let mut parts = text.split(delimiter);
-                let index = if n < 0 {
-                    parts.clone().count().checked_sub(n.unsigned_abs() as usize)
-                } else {
-                    Some(n as usize - 1)
-                };
-                return Ok(Some(quote(
-                    index.and_then(|i| parts.nth(i)).unwrap_or_default(),
-                )));
-            }
-            scratch.add(cx, parts_bytes)?;
-        }
-        ("ltrim" | "rtrim" | "btrim", [Expr::String(set)]) if needs_unicode_escape(set) => {
-            let remove = |ch: char| set.contains(ch);
-            return Ok(Some(quote(match name {
-                "ltrim" => text.trim_start_matches(remove),
-                "rtrim" => text.trim_end_matches(remove),
-                _ => text.trim_matches(remove),
-            })));
-        }
-        _ => {}
+        let entry = cx.reserve(len * 2 + 4 * size_of::<(JsonPath, Charge)>())?;
+        let compiled = {
+            let _temporary = cx.reserve(len + (len * 2).max(128))?;
+            let mut source = String::with_capacity(len);
+            source.push_str("strict $");
+            step.format(&mut source);
+            cx.control.check()?;
+            JsonPath::new(&source).map_err(|e| method_error(name, e.to_string()))?
+        };
+        let result = run(&compiled)?;
+        self.paths.borrow_mut().insert(key, (compiled, entry));
+        Ok(result)
     }
-    Ok(None)
 }
 
 impl Context<'_> {
@@ -172,22 +107,21 @@ impl Context<'_> {
             return Err(Error::InvalidProgram);
         };
         self.control.check()?;
-        // 0.2.0 materializes its argument, method result and serialized
-        // output. Reserve space for all three before entering the library.
-        let mut scratch = self.reserve(value.len().saturating_mul(4))?;
+        let mut scratch = self.reserve(value.len())?;
         let doc = if value.starts_with('"') {
             Value::String(self.decode_text(value)?)
         } else {
             serde_json::from_str(value).map_err(|_| Error::InvalidText)?
         };
-        let result = match &doc {
-            Value::String(text) => string_override(self, &mut scratch, text, name, args)?,
-            _ => None,
-        };
-        let output = result.map_or_else(
-            || self.method_cache.query(step, name, &doc, self.available()),
-            Ok,
-        );
+        if let Value::String(text) = &doc {
+            if let Some(output) = strings::prepare(self, &mut scratch, text, name, args)? {
+                self.control.check()?;
+                return Ok(output);
+            }
+        } else {
+            scratch.add(self, value.len().max(128))?;
+        }
+        let output = self.method_cache.query(self, step, &doc);
         self.control.check()?;
         output
     }

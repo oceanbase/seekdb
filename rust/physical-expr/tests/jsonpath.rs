@@ -278,3 +278,86 @@ fn strings_and_object_offsets_respect_the_execution_control() {
         Ok(postgres_input(r#"["Hi\nB"]"#.into(), Oid::JSONB, -1).unwrap())
     );
 }
+
+#[test]
+fn method_arguments_and_live_results_share_the_statement_limit() {
+    let array = expression(procedure::JSONB_PATH_QUERY_ARRAY);
+    let budget = ExecControl::default().with_memory_budget_bytes(16 * 1024);
+    let long = "x".repeat(131072);
+    for path in [
+        format!(r#"$.replace("z","{long}")"#),
+        format!(r#"$.btrim("{long}")"#),
+        format!(r#"$.split_part("{long}",1)"#),
+    ] {
+        assert!(matches!(run(&array, r#""abc""#, &path, budget),
+            Err(Error::Function(d)) if d.state == sql_error::SqlState::OUT_OF_MEMORY));
+    }
+    // A short path can still produce an over-budget replacement.
+    let expanding = format!(r#""{}""#, "a".repeat(6000));
+    assert!(
+        matches!(run(&array, &expanding, r#"$.replace("a","aaaa")"#, budget),
+        Err(Error::Function(d)) if d.state == sql_error::SqlState::OUT_OF_MEMORY)
+    );
+
+    // Distinct compiled steps must yield their space to live traversal state.
+    let chain = format!("${}", ".btrim()".repeat(80));
+    assert_eq!(
+        run(&array, r#"" x ""#, &chain, budget),
+        Ok(postgres_input(r#"["x"]"#.into(), Oid::JSONB, -1).unwrap())
+    );
+    // The output fits, including when the library would collect all fields.
+    let expected = postgres_input(r#"["x"]"#.into(), Oid::JSONB, -1).unwrap();
+    for (doc, path) in [
+        (
+            format!(r#""x,{}""#, ",".repeat(6000)),
+            r#"$.split_part(",",1)"#,
+        ),
+        (format!(r#""{}x""#, " ".repeat(6000)), "$.btrim()"),
+        (
+            format!(r#""{}x""#, "a".repeat(6000)),
+            r#"$.replace("a","")"#,
+        ),
+    ] {
+        assert_eq!(
+            run(&array, &doc, path, budget),
+            Ok(expected.clone()),
+            "{path}"
+        );
+    }
+    let path = format!(r#"$[*].replace("a","{}")"#, "z".repeat(100));
+    let rows = format!("[{}]", vec![r#""a""#; 32].join(","));
+    let result = format!(
+        "[{}]",
+        vec![format!(r#""{}""#, "z".repeat(100)); 32].join(",")
+    );
+    assert_eq!(
+        run(&array, &rows, &path, budget),
+        Ok(postgres_input(result, Oid::JSONB, -1).unwrap())
+    );
+}
+
+#[test]
+fn long_trim_sets_and_string_scans_yield_to_cancellation() {
+    let array = expression(procedure::JSONB_PATH_QUERY_ARRAY);
+    let doc = format!(r#""{}""#, "a".repeat(16384));
+    let set = "b".repeat(32768);
+    for path in [
+        format!(r#"$.btrim("{set}a")"#),
+        r#"$.split_part("a",-1)"#.to_owned(),
+        r#"$.replace("z","x")"#.to_owned(),
+    ] {
+        // Allow the input decoder to finish. The method itself must yield.
+        let checks = AtomicUsize::new(0);
+        let cancel = |_| checks.fetch_add(1, Ordering::Relaxed) >= 20;
+        let control = ExecControl::default().with_cancellation_probe(&cancel);
+        assert_eq!(
+            run(&array, &doc, &path, control),
+            Err(Error::Interrupted(ExecutionInterruption::Cancelled))
+        );
+    }
+    let path = format!(r#"$.btrim("{set}a界")"#);
+    assert_eq!(
+        run(&array, r#""界ax界""#, &path, ExecControl::default()),
+        Ok(postgres_input(r#"["x"]"#.into(), Oid::JSONB, -1).unwrap())
+    );
+}
