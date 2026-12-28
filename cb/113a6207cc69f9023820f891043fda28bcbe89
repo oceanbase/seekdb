@@ -1,0 +1,26 @@
+tests/pg_regress/README.md
+  s_6e573b2ada4587::t_7c50092eb90869 17-18,89-111,130
+tests/pg_regress/permissions.py
+  s_6e573b2ada4587::t_92d2bf33f085cf 1-175
+tests/pg_regress/run.py
+  s_6e573b2ada4587::t_6c07813675aa67 515,532-533,645-651
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "cb113a6207cc69f9023820f891043fda28bcbe89",
+  "prompts": {},
+  "sessions": {
+    "s_6e573b2ada4587": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "dc01c18d-bfb4-4a34-adf5-f47be0b65237",
+        "model": "gemini-4-carbon-medium"
+      },
+      "human_author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  },
+  "trace_turns": {
+    "t_b3d7f3ecd9e9a7": 48
+  }
+}
