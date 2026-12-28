@@ -36,4 +36,10 @@ SELECT k, (k - 1) IN (SELECT v FROM kright) AS is_in,
        (k - 1) NOT IN (SELECT v FROM kright) AS not_in,
        (k - 1) <> ALL (SELECT v FROM kright) AS ne_all
 FROM kleft ORDER BY k;
+
+-- Even a SELECT without FROM must not re-evaluate the key for the second 2.
+CREATE SEQUENCE singleton_keys;
+INSERT INTO kright(v) VALUES (2),(2);
+SELECT 1 AS unexpected WHERE nextval('singleton_keys')::int IN (SELECT v FROM kright);
+SELECT currval('singleton_keys') AS calls;
 ROLLBACK;

@@ -32,3 +32,6 @@ k	is_in	not_in	ne_all
 3	f	t	t
 4	f	t	t
 NULL	f	t	t
+unexpected
+calls
+1

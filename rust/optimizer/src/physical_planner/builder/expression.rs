@@ -230,8 +230,11 @@ impl<'a> PhysicalExprBuilder<'a> {
                     .map(|slot| physical_expr::InputSlot(slot.0 - outer_width));
                 let membership = left.input_slot().filter(|slot| slot.0 < outer_width).zip(inner_key);
                 // A parameter-only filter (e.g. a view check on one OLD
-                // tuple) has no outer input over which to reuse the build.
-                let numeric_probe = if outer_width > 0 && left.input_slot().is_none() && !lhs.references_outer() {
+                // tuple) cannot reuse the build. A volatile key still needs
+                // one evaluation for a nonempty set, even without FROM.
+                let numeric_probe = if (outer_width > 0 || lhs.is_volatile())
+                    && left.input_slot().is_none() && !lhs.references_outer()
+                {
                     inner_key.map(|slot| (left.clone(), slot))
                 } else {
                     None
