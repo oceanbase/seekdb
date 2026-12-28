@@ -22,7 +22,6 @@ plugins:
 nav:
   - Overview: README.md
   - Get started:
-      - Install the toolchain: toolchain.md
       - Build and run: build-and-run.md
       - Android: android.md
       - iOS: ios.md
