@@ -32,7 +32,7 @@ mod multiplicity;
 mod reduce;
 pub use reduce::contradiction;
 mod retained_group;
-mod set_cost;
+mod merge_prefix;
 mod scan_cost;
 mod covering;
 mod ordered_union;
@@ -3462,7 +3462,7 @@ fn build_source<'sql, C: PlanCatalog>(
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
-        LogicalOperator::Set { branches, operator, values } => {
+        LogicalOperator::Set { strategy, branches, operator, values } => {
             let mut parameters = std::collections::BTreeMap::new();
             let mut children = Vec::new();
             let output =
@@ -3470,71 +3470,24 @@ fn build_source<'sql, C: PlanCatalog>(
             use sql_types::query::SetOperator;
             let convert = operator == SetOperator::UnionAll && spec.projection.iter()
                 .any(|column| !matches!(column.expression, query::Expr::OutputRef { .. }));
-            if operator != SetOperator::UnionAll && catalog.hash_aggregation_enabled() {
-                spec.hash_record = hashable_records(catalog, output.iter()
-                    .filter(|c| c.sql_type.is_composite()).map(|c| c.sql_type.oid()))?;
-            }
-            let hashable = !output.is_empty() && (catalog.hash_aggregation_enabled()
-                || output.iter().any(|c| c.sql_type.oid() == sql_types::Oid::XID))
-                && output.iter().all(|c| physical_plan::hashable_group_column(&c.sql_type)
-                    || spec.hash_record && c.sql_type.is_composite()
-                    || !matches!(operator, SetOperator::Union | SetOperator::UnionAll)
-                        && c.sql_type.builtin() == Some(sql_types::Oid::NAME));
+            use optimizer::physical_planner::set::{ArmOrder, SetMethod};
             use optimizer::SetBranchExecution::{Read, Empty, Pruned};
-            let live = branches.iter().filter(|(_, state)| *state != Pruned).count();
-            if operator == SetOperator::Union && hashable {
-                spec.hash_distinct = spec.order.is_empty() || live == 1;
-                if live > 1 && catalog.sort_enabled() && set_cost::small_constant_union(&branches) {
-                    spec.hash_distinct = false;
-                }
-                if live == 1 && catalog.sort_enabled() {
-                    // A constant-false branch can be the only remaining
-                    // input. Only a real scan has a group estimate to cost.
-                    if let Some((child, _)) = branches.iter().find(|(_, state)| *state == Read) {
-                        if set_cost::prefer_unique(child, catalog)? {
-                            spec.hash_distinct = false;
-                        }
-                    }
-                }
-            }
-            if live == 0 {
-                spec.distinct = false;
-            }
-            let merge_union = !output.is_empty() && operator == SetOperator::Union && !hashable && spec.order.is_empty()
-                && live == 2 && branches.iter().filter(|(_, state)| *state != Pruned).all(|(branch, _)| matches!(branch,
-                    LogicalOperator::Project { input, .. } if matches!(**input, LogicalOperator::Scan { .. })));
-            let sorted = merge_union || (live == 2 && !output.is_empty() && !hashable && !matches!(operator, SetOperator::Union | SetOperator::UnionAll));
+            let strategy = strategy.ok_or(Unsupported)?;
+            let live = strategy.live;
+            spec.hash_record |= strategy.hash_record;
+            if let Some(hash) = strategy.hash_distinct { spec.hash_distinct = hash; }
+            if live == 0 { spec.distinct = false; }
+            let merge_union = strategy.method == SetMethod::MergeAppend;
+            let hashable = strategy.method == SetMethod::Hash;
             let keys = || (0..output.len()).map(|i| physical_plan::SortKey {
                 comparison: sql_types::query::SortComparison::Default,
                 slot: InputSlot(i), descending: false, nulls_first: false,
             }).collect::<Vec<_>>();
-            for (branch, state) in branches {
-                // Request a compatible index order on plain projections.
-                // A branch with its own ORDER BY or LIMIT is sorted only
-                // after its own semantics have been applied.
-                let requested = if sorted {
-                    match &branch {
-                        LogicalOperator::Project { columns, input, .. } if matches!(**input, LogicalOperator::Scan { .. } | LogicalOperator::Filter { .. })
-                            && columns.iter().all(|c| matches!(c.expression, query::Expr::Column(_))) =>
-                            Some(columns.iter().map(|c| query::SortKey {
-                                comparison: sql_types::query::SortComparison::Default,
-                                expression: c.expression.clone(), descending: false, nulls_first: false,
-                            }).collect()),
-                        _ => None,
-                    }
-                } else { None };
-                let ordered = requested.is_some();
-                let branch = match requested {
-                    Some(keys) => LogicalOperator::Order { input: Box::new(branch), keys },
-                    None => branch,
-                };
-                let startup = operator == SetOperator::UnionAll && spec.order.is_empty()
-                    && limit.count == Some(1) && limit.offset == 0;
-                // A bounded UNION ALL can stop before reading both inputs.
-                let full_input = operator != SetOperator::UnionAll || limit.count.is_none();
+            if strategy.arms.len() != branches.len() { return Err(Unsupported.into()); }
+            for ((branch, state), order) in branches.into_iter().zip(strategy.arms) {
                 let (mut child, _) = PhysicalPlanBuilder::new(catalog, false)
-                    .build_input(branch, parents, full_input, startup)?;
-                if sorted && !ordered {
+                    .build_input(branch, parents, strategy.full_input, strategy.startup)?;
+                if matches!(order, ArmOrder::SortOutput) {
                     child.plan.root = Operator::Sort {
                         input: Box::new(child.plan.root), presorted: 0, window_order: false, keys: keys(),
                         input_layout: std::sync::Arc::new(child.plan.output.clone()),
@@ -3606,7 +3559,7 @@ fn build_source<'sql, C: PlanCatalog>(
                 ordered_union::apply(&mut spec, &mut child, order, catalog)?;
             }
             window::push_conditions(&mut spec, &mut child, &monotone);
-            set_cost::merge_ordered_prefix(&mut spec, &mut child);
+            merge_prefix::merge_ordered_prefix(&mut spec, &mut child);
             catalog.observe_inline(&child.origin, &child.source, &[], &[]);
             let mut plan = builder::project_query(spec, PhysicalExprBuilder::new(&child.slots), outer_node(child.source), limit)?;
             plan.parameter_types.extend(parameters);

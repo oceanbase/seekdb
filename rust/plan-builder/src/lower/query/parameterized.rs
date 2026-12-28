@@ -106,6 +106,7 @@ pub(super) fn request(node: &LogicalOperator<'_>, first_row: bool, reverse: bool
         values: false,
         operator: SetOperator::UnionAll,
         branches,
+        ..
     } = &**input
     else {
         return None;

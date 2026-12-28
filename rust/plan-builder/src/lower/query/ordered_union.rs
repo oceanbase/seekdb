@@ -74,6 +74,7 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalOperator<'_>) -> 
         values: false,
         operator: SetOperator::UnionAll,
         branches,
+        ..
     } = &**input
     else {
         return None;

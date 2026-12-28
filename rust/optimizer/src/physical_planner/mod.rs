@@ -19,6 +19,6 @@ pub mod cost;
 pub mod join;
 pub mod scan;
 pub(crate) mod search;
-pub(crate) mod set;
+pub mod set;
 mod statistics;
 pub use statistics::{JoinMethods, Statistics};

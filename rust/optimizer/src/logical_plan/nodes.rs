@@ -141,7 +141,7 @@ pub enum LogicalOperator<'sql> {
         relation: RelationIndex,
         table: crate::ScanBinding<'sql>,
     },
-    Set { values: bool, branches: Vec<(Self, SetBranchExecution)>, operator: sql_types::query::SetOperator },
+    Set { strategy: Option<Box<crate::physical_planner::set::SetStrategy>>, values: bool, branches: Vec<(Self, SetBranchExecution)>, operator: sql_types::query::SetOperator },
     Values {
         cells: Vec<Expr>,
     },

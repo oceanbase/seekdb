@@ -1024,6 +1024,9 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
     fn scope_catalog(&self) -> Self::ScopeCatalog { QueryCatalog(self.resolver) }
     fn collapse_limits(&self) -> (usize, usize) { (self.collapse.from, self.collapse.join) }
 
+    fn hashable_group_column(&self, column: &sql_types::SqlType) -> bool {
+        physical_plan::hashable_group_column(column)
+    }
     fn hashable_record(&self, oid: sql_types::Oid) -> error::Result<bool> {
         Ok(self.resolver.composite_fields(oid)?.iter().all(|(_, ty)|
             physical_plan::hashable_group_column(ty) && ty.oid().array_element().is_none()))

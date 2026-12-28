@@ -57,6 +57,7 @@ fn branch<'a, 's>(mut n: &'a LogicalOperator<'s>) -> Option<(&'a query::Relation
                 operator: sql_types::query::SetOperator::UnionAll,
                 branches,
                 values: false,
+                ..
             } => {
                 let (LogicalOperator::Project { input, columns, .. }, optimizer::SetBranchExecution::Read) =
                     branches.first()?

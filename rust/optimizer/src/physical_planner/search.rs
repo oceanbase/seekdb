@@ -30,6 +30,7 @@ pub(crate) enum Step {
     Scan(ScanStrategy),
     Join(JoinStrategy),
     Aggregate(super::aggregate::AggregateStrategy),
+    Set(Box<super::set::SetStrategy>),
 }
 
 pub(crate) enum Alternatives {
@@ -78,17 +79,34 @@ impl<C: Statistics> Search<'_, C> {
             child = selected.take();
         }
 
+        if let Project { input, columns, .. } = node {
+            if let Some(set) =
+                super::set::strategy(self.catalog, input, columns, !order.is_empty(), goal)?
+            {
+                child = Some(Alternatives::rule(Step::Set(Box::new(set))));
+            }
+        }
         if matches!(node, Aggregate { .. }) {
             let strategy = super::aggregate::select(self.catalog, node, order)?;
             selected = Some(Alternatives::rule(Step::Aggregate(strategy)));
         }
         let child_goal = match node {
             Limit { limit, .. } => limit.count.map(|count| count.saturating_add(limit.offset)),
-            Project { .. } | Filter { .. } => goal,
+            Project { .. } | Filter { .. } | Order { .. } | Distinct { .. } => goal,
             _ => None,
         };
         let mut inputs = Inputs::None;
-        if let Order { input, keys } = node {
+        if let (Set { branches, .. }, Some(Alternatives::One((Step::Set(set), _)))) =
+            (&mut *node, &selected)
+        {
+            for ((branch, _), required) in branches.iter_mut().zip(&set.arms) {
+                let keys = match required {
+                    super::set::ArmOrder::Request(keys) => keys.as_slice(),
+                    _ => &[],
+                };
+                inputs.push(self.enumerate(branch, None, None, keys)?);
+            }
+        } else if let Order { input, keys } = node {
             inputs.push(self.enumerate(input, child, child_goal, keys)?);
         } else {
             let child_order = if matches!(node, Distinct { .. }) {
@@ -151,6 +169,23 @@ impl<C: Statistics> Search<'_, C> {
             }
             (LogicalOperator::Aggregate { strategy, .. }, Step::Aggregate(method)) => {
                 *strategy = Some(method)
+            }
+            (
+                LogicalOperator::Set {
+                    strategy, branches, ..
+                },
+                Step::Set(mut selected),
+            ) => {
+                for ((branch, _), order) in branches.iter_mut().zip(&mut selected.arms) {
+                    if let super::set::ArmOrder::Request(keys) = order {
+                        let input = Box::new(std::mem::replace(branch, LogicalOperator::OneRow));
+                        *branch = LogicalOperator::Order {
+                            input,
+                            keys: std::mem::take(keys),
+                        };
+                    }
+                }
+                *strategy = Some(selected);
             }
             (_, Step::Operator) => {}
             _ => return Err(Unsupported),

@@ -43,6 +43,7 @@ pub trait Statistics {
     fn scope_catalog(&self) -> Self::ScopeCatalog;
     fn collapse_limits(&self) -> (usize, usize);
 
+    fn hashable_group_column(&self, column: &sql_types::SqlType) -> bool;
     fn hashable_record(&self, _: sql_types::Oid) -> Result<bool, Self::Error> {
         Ok(false)
     }

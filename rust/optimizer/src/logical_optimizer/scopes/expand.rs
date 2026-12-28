@@ -127,6 +127,7 @@ pub(super) fn build_block(mut query: Scope<'_>, lateral: bool) -> Result<Logical
         match set.input {
             SetInput::Values { rows, .. } => LogicalOperator::Values { cells: rows },
             SetInput::Compound(branches) => LogicalOperator::Set {
+                strategy: None,
                 values: query.output.values_list,
                 operator: set.operator,
                 branches: branches.into_iter().map(|b| build_block(b, lateral).map(|p| (p, SetBranchExecution::Read))).collect::<Result<_, _>>()?,
