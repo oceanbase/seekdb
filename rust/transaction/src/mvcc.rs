@@ -1627,7 +1627,8 @@ impl Rows {
         let mut count = 0;
         let complete = rows.range((range.lower, range.upper), false).all(|(_, chains)| {
             let versions = History::lock(chains.into_iter());
-            let Some(remaining) = version_budget.checked_sub(versions.len()) else { return false };
+            // A cancelled reservation may still occupy a key with no versions.
+            let Some(remaining) = version_budget.checked_sub(versions.len().max(1)) else { return false };
             version_budget = remaining;
             count += usize::from(visible(versions.iter().rev(), view)
                 .is_some_and(|(value, version)| value.is_some() && include(version)));

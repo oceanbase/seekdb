@@ -827,7 +827,7 @@ impl ReadCatalog for &Access<'_> {
             return Ok(false);
         }
         let read = self.instance.engine().read(relation.leaf()?.base.tablet, &self.snapshot, None)?;
-        let bounded = read.count_rows(limit)?.is_some();
+        let bounded = read.rows_at_most(limit)?;
         if bounded {
             if let Some(dependent) = self.snapshot_dependent { dependent.set(true); }
         }
