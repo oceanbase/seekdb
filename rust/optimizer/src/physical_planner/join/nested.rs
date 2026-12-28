@@ -28,8 +28,6 @@ pub struct Probe {
     pub repeated: bool,
     pub push_right: bool,
     pub restricted_driver: bool,
-    pub first_rows: Option<f32>,
-    pub driver_floor: Option<f32>,
     pub right_rows: Option<f32>,
     pub rescan: bool,
     pub small: bool,
@@ -45,6 +43,8 @@ pub struct JoinPlan {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Candidate {
+    pub first_rows:Option<f32>,
+    pub driver_floor:Option<f32>,
     pub base: usize,
     pub split: usize,
     pub probe: Probe,
@@ -348,6 +348,8 @@ pub(crate) fn chain<C: Statistics>(
             && !matches!(demand.point,Some(super::point::Access::NestedKey{..}))
             && super::restriction::push_filters(right, conditions, width, methods.hash);
         result.push(Candidate {
+            first_rows,
+            driver_floor,
             base,
             split: width,
             probe: Probe {
@@ -358,8 +360,6 @@ pub(crate) fn chain<C: Statistics>(
                 push_right,
                 repeated,
                 restricted_driver,
-                first_rows,
-                driver_floor,
                 right_rows,
                 rescan,
                 small,

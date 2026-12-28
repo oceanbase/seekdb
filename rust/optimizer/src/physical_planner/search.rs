@@ -362,9 +362,9 @@ impl<C: Statistics> Search<'_, C> {
                 Project { input, .. } | Window { input, .. } | Aggregate { input, .. }
                     if matches!(input.as_ref(), Scan { .. } | Filter { .. } | Join { .. }) =>
                 {
-                    point = join::point::select(node,demand,if demand.order.is_empty() {
+                    point = join::point::select(self.catalog,node,demand,if demand.order.is_empty() {
                         join::restriction::nested_key(node)
-                    } else { None });
+                    } else { None })?;
                     Demand {
                         point: point.as_ref(),
                         correlated:demand.correlated,

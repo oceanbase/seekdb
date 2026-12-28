@@ -100,7 +100,7 @@ pub(in crate::physical_planner) fn select<C: Statistics>(
             keys,
         })
     };
-    let prefix = probe
+    let prefix = candidate
         .driver_floor
         .zip(probe.right_rows)
         .is_some_and(|(left, right)| !super::super::cost::cheap_rescan(right) && left >= right);

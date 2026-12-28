@@ -2588,7 +2588,15 @@ fn build_source<'sql, C: PlanCatalog>(
                 && parents.is_empty() && partition_full.is_none() && spec.filter.is_empty() {
                 partition_pairs::projected::multi::Request::choose(&node)
             } else { None };
-            let chain = if target.is_none() { point_join::Chain::choose(catalog,&node,&spec)? } else { None };
+            let chain = match &mut node {
+                LogicalOperator::Join { strategy: Some(plan), .. }
+                    if matches!(plan.point.as_deref(), Some(point_join::Access::Chain(_))) => {
+                        let Some(point) = plan.point.take() else {return Err(Unsupported.into())};
+                        let point_join::Access::Chain(chain) = *point else {return Err(Unsupported.into())};
+                        Some(chain)
+                    }
+                _ => None,
+            };
             let propagated = if target.is_none() && parents.is_empty() && direct.is_none()
                 && methods.hash && methods.nested_loop && catalog.index_scans_enabled() {
                 dimensions::propagate::Path::choose(&node, &spec, catalog)
@@ -2650,7 +2658,7 @@ fn build_source<'sql, C: PlanCatalog>(
             } else if matches!(&node, LogicalOperator::Join{strategy:Some(JoinPlan{method:JoinStrategy::Singleton(_),..}),..}) {
                 dimensions::preserved::build(node, catalog, &mut parameters)?
             } else if let Some(chain) = chain {
-                chain.build(node, &mut spec, catalog, &mut parameters)?
+                point_join::build(chain, node, &mut spec, catalog, &mut parameters)?
             } else if let Some(path) = propagated {
                 path.build(node, &mut spec, catalog, &mut parameters)?
             } else if let Some(path) = dimensions {

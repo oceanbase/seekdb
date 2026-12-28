@@ -20,6 +20,8 @@ use query::{
     RelationIndex,
 };
 use sql_types::Oid;
+mod chain;
+pub use chain::Chain;
 
 struct Requirements<'a> {
     projection: &'a [query::TargetEntry<'a>],
@@ -33,24 +35,25 @@ struct Requirements<'a> {
     nested_key: Option<(u64, i64)>,
 }
 
-pub(in crate::physical_planner) fn select(
+pub(in crate::physical_planner) fn select<C: crate::Statistics>(
+    catalog: &mut C,
     node: &LogicalOperator<'_>,
     demand: Demand<'_>,
     nested_key: Option<(u64, i64)>,
-) -> Option<Access> {
+) -> Result<Option<Access>, C::Error> {
     use LogicalOperator::*;
     let (input, columns) = match node {
         Project { input, columns, .. }
         | Window { input, columns, .. }
         | Aggregate { input, columns, .. } => (input, columns),
-        _ => return None,
+        _ => return Ok(None),
     };
     let (join, filter) = match input.as_ref() {
         Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
         input => (input, &[][..]),
     };
     let Join { lock: None, .. } = join else {
-        return None;
+        return Ok(None);
     };
     let mut spec = Requirements {
         projection: columns,
@@ -71,9 +74,12 @@ pub(in crate::physical_planner) fn select(
         spec.group_sets = sets;
         spec.having = having;
     }
-    access_path(&spec, join)
+    if let Some(path) = Chain::choose(catalog, join, &spec)? {
+        return Ok(Some(Access::Chain(path)));
+    }
+    Ok(access_path(&spec, join))
 }
-pub fn key(expr: &Expr) -> Option<(usize, u64)> {
+fn key(expr: &Expr) -> Option<(usize, u64)> {
     let Expr::Column(ColumnRef::Column(v)) = expr else {
         return None;
     };
@@ -86,6 +92,7 @@ pub fn key(expr: &Expr) -> Option<(usize, u64)> {
 /// Point access chosen for this query block.
 #[derive(Clone)]
 pub enum Access {
+    Chain(Chain),
     Record(Record),
     Single(Single),
     Derived(Derived),
@@ -1119,7 +1126,7 @@ pub(in crate::physical_planner) fn resolve<C: crate::Statistics>(
             if catalog.seqscan_enabled() {
                 let payload = catalog.estimated_payload(table)?;
                 let columns = catalog.scan_metadata(table)?.columns;
-                if !candidate.probe.first_rows.is_some_and(|rows| {
+                if !candidate.first_rows.is_some_and(|rows| {
                     super::super::cost::prefer_covering_columns(rows, payload, columns, &[*key])
                 }) {
                     return Ok(None);
