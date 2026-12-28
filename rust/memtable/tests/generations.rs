@@ -16,11 +16,10 @@ use memtable::Tablet;
 use std::time::{Duration, Instant};
 
 #[test]
-fn reserved_write_prevents_rotation_and_old_cursors_never_see_new_slots() {
+fn reserved_write_prevents_rotation_and_old_cursors_never_see_new_keys() {
     let mut tablet = Tablet::<u32>::default();
-    let (mut rows, pin) = tablet.try_begin_write().ok().unwrap();
+    let (rows, pin) = tablet.try_begin_write().ok().unwrap();
     rows.reserve(b"middle", true);
-    drop(rows);
     let drain = tablet.drain().unwrap();
     assert!(tablet.draining());
     assert!(tablet.freeze(None).is_err());
@@ -30,9 +29,9 @@ fn reserved_write_prevents_rotation_and_old_cursors_never_see_new_slots() {
     let mut first = tablet.freeze(Some(10)).unwrap().unwrap();
     drop(drain);
     assert!(!tablet.draining());
-    assert!(tablet.read_active().slots().next().is_none());
+    assert!(tablet.active().is_empty());
     {
-        let mut rows = tablet.write_active();
+        let rows = tablet.active();
         for key in [b"middle".as_slice(), b"after", b"tail"] {
             assert!(rows.reserve(key, true).1);
         }
@@ -49,7 +48,7 @@ fn reserved_write_prevents_rotation_and_old_cursors_never_see_new_slots() {
     drop((first, second));
     assert!(tablet.detach_decided(9).is_empty());
     assert_eq!(tablet.detach_decided(10).len(), 1);
-    assert_eq!(tablet.read().lookup(b"middle").count(), 1);
+    assert_eq!(tablet.read().lookup(b"middle").len(), 1);
     assert_eq!(tablet.detach_decided(20).len(), 1);
     assert!(tablet.prune());
 }
@@ -68,7 +67,7 @@ fn scan_runs_stop_at_shared_keys_in_both_directions() {
     let mut expected = std::collections::BTreeMap::<u8, Vec<usize>>::new();
     for (generation, keys) in sources.iter().enumerate() {
         {
-            let mut rows = tablet.write_active();
+            let rows = tablet.active();
             for &key in *keys {
                 assert!(rows.reserve_prepared([key].into(), generation).1);
                 expected.entry(key).or_default().push(generation);
@@ -92,7 +91,7 @@ fn scan_runs_stop_at_shared_keys_in_both_directions() {
             }
             let actual = read
                 .range(bounds, reverse)
-                .map(|(key, chains)| (key[0], chains.into_iter().copied().collect::<Vec<_>>()))
+                .map(|(key, chains)| (key[0], chains.into_vec()))
                 .collect::<Vec<_>>();
             assert_eq!(actual, wanted);
         }
@@ -128,13 +127,13 @@ fn byte_order_survives_prefix_collisions_removal_and_freeze() {
     ];
     let mut tablet = Tablet::<usize>::default();
     {
-        let mut rows = tablet.write_active();
+        let rows = tablet.active();
         for (i, &key) in keys.iter().enumerate().rev() {
             assert!(rows.reserve_prepared(key.into(), i).1);
         }
         rows.remove(keys[6]);
         assert_eq!(rows.get(keys[6]), None);
-        assert_eq!(rows.get(keys[0]), Some(&0));
+        assert_eq!(rows.get(keys[0]), Some(0));
         assert_eq!(rows.reserve(keys[7], true), (7, false));
     }
     let mut cursor = tablet.freeze(None).unwrap().unwrap();
@@ -154,12 +153,12 @@ fn byte_order_survives_prefix_collisions_removal_and_freeze() {
 }
 
 #[test]
-fn split_preserves_inflight_chains_and_drain_covers_every_range() {
+fn drain_preserves_inflight_chains_and_covers_every_key() {
     use std::sync::Arc;
 
     let mut tablet = Tablet::<Arc<usize>>::default();
     {
-        let mut rows = tablet.write_active();
+        let rows = tablet.active();
         for n in (0..2048_u16).rev() {
             rows.reserve_prepared(n.to_be_bytes().into(), Arc::new(n as usize));
         }
@@ -167,25 +166,10 @@ fn split_preserves_inflight_chains_and_drain_covers_every_range() {
     let key = 2047_u16.to_be_bytes();
     let (chain, inserted, pin) = tablet.try_reserve_one(&key).ok().unwrap();
     assert!(!inserted);
-    let index = {
-        let _busy = tablet.write_active();
-        tablet.try_reserve_one(&key).err().unwrap()
-    };
-    tablet.split_active(index.wait_for_admission(1).unwrap());
-
-    // A reader in the low range need not delay a high-key insert. A batch
-    // must release earlier locks if another range is unavailable.
-    let low = tablet.read_key(&[0, 0]);
     let (_, inserted, _) = tablet.try_reserve_one(b"high").ok().unwrap();
     assert!(inserted);
-    assert!(tablet.try_reserve_one(&[0, 0]).is_err());
-    drop(low);
-    let high = tablet.read_key(&key);
-    assert!(tablet.try_begin_write().is_err());
-    assert!(tablet.try_reserve_one(&[0, 0]).is_ok());
-    drop(high);
-
-    let (again, pending) = tablet.try_pin_existing(|get| get(&key)).unwrap();
+    let (again, inserted, pending) = tablet.try_reserve_one(&key).ok().unwrap();
+    assert!(!inserted);
     assert!(Arc::ptr_eq(&again, &chain));
     drop(pin);
     let drain = tablet.drain().unwrap();
@@ -198,42 +182,37 @@ fn split_preserves_inflight_chains_and_drain_covers_every_range() {
     assert_eq!(tablet.frozen_count(), 1);
 
     {
-        let mut rows = tablet.write_active();
+        let rows = tablet.active();
         for n in 0..2048_u16 {
             rows.reserve_prepared(n.to_be_bytes().into(), Arc::new(1000 + n as usize));
         }
     }
     for n in 0..2048_u16 {
         let k = n.to_be_bytes();
-        let read = tablet.read_key(&k);
-        let values: Vec<_> = read.lookup(&k).map(|x| **x).collect();
+        let read = tablet.read();
+        let values: Vec<_> = read.lookup(&k).into_iter().map(|x| *x).collect();
         assert_eq!(values, [1000 + n as usize, n as usize]);
     }
     drop(tablet.detach_decided(42));
     assert_eq!(tablet.frozen_count(), 0);
-    assert_eq!(tablet.read().lookup(&key).count(), 1);
-    assert_eq!(tablet.read().lookup(b"high").count(), 0);
+    assert_eq!(tablet.read().lookup(&key).len(), 1);
+    assert_eq!(tablet.read().lookup(b"high").len(), 0);
 }
 
 #[test]
-fn split_respects_paged_exports_and_preserves_order_after_batch_edits() {
+fn paged_exports_and_batch_edits_preserve_order() {
     use std::ops::Bound::{Excluded, Included};
 
-    let mut tablet = Tablet::<usize>::default();
+    let tablet = Tablet::<usize>::default();
     {
-        let mut rows = tablet.write_active();
+        let rows = tablet.active();
         for i in 0..2048_u16 {
             let n = i.wrapping_mul(37) % 2048;
             rows.reserve_prepared(n.to_be_bytes().into(), n as usize);
         }
     }
-    let index = tablet.sources().next().unwrap().clone();
-    let request = index.wait_for_admission(1).unwrap();
-    assert!(index.wait_for_admission(2).is_none());
     let mut cursor = tablet.pin().unwrap();
     let mut seen = cursor.page(37).unwrap();
-    tablet.split_active(request);
-    assert!(index.wait_for_admission(2).is_none());
     while let Some(page) = cursor.page(37) {
         seen.extend(page);
     }
@@ -243,13 +222,8 @@ fn split_respects_paged_exports_and_preserves_order_after_batch_edits() {
         assert_eq!(chains.as_slice(), [n]);
     }
     drop(cursor);
-    tablet.split_active(index.wait_for_admission(3).unwrap());
-    assert!(index.wait_for_admission(4).is_none());
-    let low = tablet.read_key(&[0, 0]);
-    assert!(tablet.try_reserve_one(&[7, 255]).is_ok());
-    drop(low);
     {
-        let (mut rows, _pin) = tablet.try_begin_write().ok().unwrap();
+        let (rows, _pin) = tablet.try_begin_write().ok().unwrap();
         for n in (0..2048_u16).step_by(3) {
             let key = n.to_be_bytes();
             assert_eq!(rows.remove(&key).1, n as usize);
@@ -257,86 +231,45 @@ fn split_respects_paged_exports_and_preserves_order_after_batch_edits() {
             assert!(!rows.reserve(&key, true).1);
         }
     }
-    let rows = tablet.read_active();
+    let rows = tablet.active();
     let range = (Excluded(&[0, 7][..]), Included(&[7, 245][..]));
     let expected = (8..=2037)
         .rev()
         .map(|n| if n % 3 == 0 { n + 1000 } else { n });
-    assert!(rows.range(range).rev().map(|(_, v)| *v).eq(expected));
-    assert_eq!(rows.slot_count(), 2048);
-    assert!(rows
-        .slots()
-        .enumerate()
-        .all(|(i, entry)| rows.slot(i) == entry));
+    assert!(rows.range(range).rev().map(|(_, v)| v).eq(expected));
+    assert_eq!(rows.len(), 2048);
 }
 
 #[test]
-fn split_request_after_rotation_cannot_move_frozen_keys_into_a_new_generation() {
-    let mut tablet = Tablet::<usize>::default();
-    {
-        let mut rows = tablet.write_active();
-        for n in 0..2048_u16 {
-            rows.reserve_prepared(n.to_be_bytes().into(), n as usize);
-        }
-    }
-    let stale = tablet.sources().next().unwrap().clone();
-    let request = stale.wait_for_admission(1).unwrap();
-    drop(tablet.freeze(Some(10)).unwrap());
-    tablet.write_active().reserve(b"next", true);
-
-    tablet.split_active(request);
-    assert_eq!(tablet.read_active().slot_count(), 1);
-    drop(tablet.detach_decided(10));
-    assert_eq!(tablet.read().lookup(&2047_u16.to_be_bytes()).count(), 0);
-    assert_eq!(tablet.read().lookup(b"next").count(), 1);
-}
-
-#[test]
-fn split_scan_includes_both_boundaries_and_leaves_unrelated_ranges_writable() {
+fn range_includes_both_boundaries_and_allows_other_writes() {
     use std::ops::Bound::Included;
-    let mut tablet = Tablet::<usize>::default();
-    {
-        let mut rows = tablet.write_active();
-        for n in 0..2048_u16 {
-            rows.reserve_prepared(n.to_be_bytes().into(), n as usize);
-        }
+    let tablet = Tablet::<usize>::default();
+    for n in 0..2048_u16 {
+        tablet
+            .active()
+            .reserve_prepared(n.to_be_bytes().into(), n as usize);
     }
-    let index = tablet.sources().next().unwrap().clone();
-    tablet.split_active(index.wait_for_admission(1).unwrap());
     let bounds = (Included(&[2, 0][..]), Included(&[4, 0][..]));
-    let read = tablet.read_active_range(bounds);
-    assert!(read.range(bounds).map(|(_, n)| *n).eq(512..=1024));
+    let read = tablet.active();
+    assert!(read.range(bounds).map(|(_, n)| n).eq(512..=1024));
     assert!(tablet.try_reserve_one(&[0, 1]).is_ok());
     assert!(tablet.try_reserve_one(&[7, 1]).is_ok());
 }
 
 #[test]
-fn late_contention_separates_key_ranges_without_losing_existing_rows() {
+fn paged_scan_preserves_existing_rows_after_late_insert() {
     for n in [4_097_u32, 65_537] {
         let mut tablet = Tablet::<u32>::default();
         {
-            let mut rows = tablet.write_active();
+            let rows = tablet.active();
             for i in 0..n {
                 let key = (i * 37) % n;
                 rows.reserve_prepared(key.to_be_bytes().into(), key);
             }
         }
         let high = n.to_be_bytes();
-        let index = {
-            let _busy = tablet.write_active();
-            tablet.try_reserve_one(&high).err().unwrap()
-        };
-        tablet.split_active(index.wait_for_admission(1).unwrap());
-        assert!(index.wait_for_admission(2).is_none());
-        // The existing index retains the prefix. A late split must not
-        // relocate the entire generation under exclusive transaction state.
-        let retained = index.read().unwrap().slots().len();
-        assert!(n as usize - retained <= 4096);
-        let low = tablet.read_key(&0_u32.to_be_bytes());
         let (_, inserted, pin) = tablet.try_reserve_one(&high).ok().unwrap();
         assert!(inserted);
-        drop(low);
-        // A single-key reservation in a split range pins the entire generation.
         assert!(tablet.freeze(Some(1)).is_err());
         drop(pin);
         let mut cursor = tablet.freeze(Some(1)).unwrap().unwrap();
@@ -353,17 +286,15 @@ fn late_contention_separates_key_ranges_without_losing_existing_rows() {
 }
 
 #[test]
-fn batch_prefixes_follow_each_generations_boundaries_and_allow_unrelated_writes() {
+fn repeated_keys_across_generations_return_all_versions_in_order() {
     let mut tablet = Tablet::<u16>::default();
     for offset in [0_u16, 64] {
         {
-            let mut rows = tablet.write_active();
+            let rows = tablet.active();
             for n in offset..offset + 2048 {
                 rows.reserve_prepared(n.to_be_bytes().into(), n + offset);
             }
         }
-        let index = tablet.sources().last().unwrap().clone();
-        tablet.split_active(index.wait_for_admission(1).unwrap());
         if offset == 0 {
             drop(tablet.freeze(Some(1)).unwrap());
         }
@@ -371,19 +302,8 @@ fn batch_prefixes_follow_each_generations_boundaries_and_allow_unrelated_writes(
 
     let inputs = [127_u16, 128, 128, 191, 192, 191, 0, 2111, 2112].map(u16::to_be_bytes);
     let keys = inputs.each_ref().map(|key| key.as_slice());
-    // Duplicate lower bounds belong to the same prefix. The active partition
-    // ends at 192 even though the frozen partition continues to 256.
-    assert_eq!(tablet.read_key_prefix(&keys[1..]).unwrap().1, 3);
-    let mut remaining = keys.as_slice();
-    let mut values = Vec::new();
-    while let Some((read, count)) = tablet.read_key_prefix(remaining) {
-        assert!(tablet.try_reserve_one(&1024_u16.to_be_bytes()).is_ok());
-        let (run, rest) = remaining.split_at(count);
-        for key in run {
-            values.push(read.lookup(key).copied().collect::<Vec<_>>());
-        }
-        remaining = rest;
-    }
+    let read = tablet.read();
+    let values = keys.map(|key| read.lookup(key).into_vec());
     assert_eq!(
         values,
         [
@@ -401,34 +321,26 @@ fn batch_prefixes_follow_each_generations_boundaries_and_allow_unrelated_writes(
 }
 
 #[test]
-fn competing_reservations_after_a_read_share_one_slot_and_pin_the_generation() {
+fn competing_reservations_share_one_chain_and_pin_the_generation() {
     use std::sync::{Arc, Barrier};
 
     let mut tablet = Tablet::<Arc<u32>>::default();
     let key = b"contended";
-    let read = tablet.read_key(key);
+    let read = tablet.read();
     let ready = Barrier::new(9);
     let reservations = std::thread::scope(|scope| {
         let jobs = (0..8)
-            .map(|id| {
+            .map(|_| {
                 let tablet = &tablet;
                 let ready = &ready;
                 scope.spawn(move || {
-                    let blocked = tablet.try_reserve_one(key);
                     ready.wait();
-                    let mut index = blocked.err().expect("reader still holds this partition");
-                    loop {
-                        drop(index.wait_for_admission(id));
-                        match tablet.try_reserve_one(key) {
-                            Ok(reservation) => return reservation,
-                            Err(busy) => index = busy,
-                        }
-                    }
+                    tablet.try_reserve_one(key).ok().unwrap()
                 })
             })
             .collect::<Vec<_>>();
+        assert!(read.lookup(key).is_empty());
         ready.wait();
-        assert!(read.lookup(key).next().is_none());
         drop(read);
         jobs.into_iter()
             .map(|job| job.join().unwrap())
@@ -436,13 +348,45 @@ fn competing_reservations_after_a_read_share_one_slot_and_pin_the_generation() {
     });
     assert_eq!(reservations.iter().filter(|(_, new, _)| *new).count(), 1);
     {
-        let read = tablet.read_key(key);
-        let stored = read.lookup(key).next().unwrap();
+        let read = tablet.read();
+        let stored = read.lookup(key).pop().unwrap();
         assert!(reservations
             .iter()
-            .all(|(row, _, _)| Arc::ptr_eq(row, stored)));
+            .all(|(row, _, _)| Arc::ptr_eq(row, &stored)));
     }
     assert!(tablet.freeze(None).is_err());
     drop(reservations);
     assert!(tablet.freeze(None).unwrap().is_some());
+}
+
+#[test]
+fn cursor_survives_growth_between_pages_without_revisiting_keys() {
+    let tablet = Tablet::<u32>::default();
+    for i in 0..2048u32 {
+        tablet
+            .active()
+            .reserve_prepared((2 * i).to_be_bytes().into(), 2 * i);
+    }
+    let mut cursor = tablet.pin().unwrap();
+    let first = cursor.page(13).unwrap();
+    assert_eq!(first.last().unwrap().1.as_slice(), [24]);
+    for i in 0..4096u32 {
+        tablet
+            .active()
+            .reserve_prepared((2 * i + 1).to_be_bytes().into(), 2 * i + 1);
+    }
+    let mut last = 24;
+    let mut evens = 13;
+    while let Some(page) = cursor.page(23) {
+        for (key, chains) in page {
+            let n = chains[0];
+            assert!(n > last && n <= 4094);
+            assert_eq!(key.as_ref(), n.to_be_bytes());
+            if n % 2 == 0 {
+                evens += 1;
+            }
+            last = n;
+        }
+    }
+    assert_eq!((evens, last), (2048, 4094));
 }

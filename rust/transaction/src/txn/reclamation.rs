@@ -457,8 +457,7 @@ impl Engine {
         }
         let index;
         let retired;
-        let mut tablet_rows;
-        let (mut result, more) = {
+        let (result, more) = {
             let mut state = self.reader.state.write().unwrap();
             state.running()?;
             if state.retired_tablets.contains_key(&installed.tablet) {
@@ -531,8 +530,7 @@ impl Engine {
             } else {
                 None
             };
-            tablet_rows = index.as_ref().map(|index| index.reclaim());
-            let mut result = if let Some(tablet_rows) = tablet_rows.as_mut() {
+            let mut result = if let Some(tablet_rows) = index.as_ref() {
                 rows.reclaim_versions(tablet_rows, installed, through, budget, transactions, false)
             } else {
                 // The entire interval is still protected; leave the index untouched.
@@ -565,16 +563,12 @@ impl Engine {
                     state.live.deferred_evictions.remove(&installed.tablet);
                 }
             }
+            if index.as_ref().is_some_and(|m| m.is_empty()) {
+                state.rows.forget_empty_tablet(installed.tablet);
+            }
             (result, more)
         };
-        // The tablet latch still excludes new reservations on these slots.
-        // The coverage and visibility changes above are already published.
-        let empty = tablet_rows.as_mut().is_some_and(|rows| rows.unlink(&result.empty_slots, &mut result.empty_chains));
-        drop(tablet_rows);
         drop(index);
-        if empty {
-            self.reader.state.write().unwrap().rows.forget_empty_tablet(installed.tablet);
-        }
         let detached = retired.map_or(0, crate::mvcc::RetiredTables::release);
         Ok((detached + result.removed_versions(), more))
     }

@@ -131,14 +131,14 @@ impl PointReads {
                 return;
             }
             // Amortize the key walk over the estimated binary search work.
-            let source = table.read_active();
-            let len = source.slot_count();
+            let source = table.active();
+            let len = source.len();
             let probes = len.checked_ilog2().unwrap_or(0) as usize + 1;
             if batches.saturating_mul(probes) < len {
                 return;
             }
             self.index
-                .get_or_init(|| Index::new(&source, &rows.point_index_bytes));
+                .get_or_init(|| Index::new(source, &rows.point_index_bytes));
         }
         let Some(index) = self.index() else { return };
         let Some(i) = keys
@@ -150,26 +150,26 @@ impl PointReads {
         };
         // Rotation may require a merge. Never publish a partial range.
         if table.older().next().is_none() {
-            index.extend(i, &table.read_active());
+            index.extend(i, table.active());
         }
     }
 }
 
 impl Index {
     fn new(
-        source: &memtable::ActiveRead<'_, super::VersionChain>,
+        source: &memtable::MemTable<super::VersionChain>,
         bytes: &Arc<AtomicUsize>,
     ) -> Option<Self> {
-        // Samples choose split points only. Every range is walked in key
-        // order, regardless of slot order, skew or later inserts.
-        let len = source.slot_count();
-        let n = len.div_ceil(1024).clamp(1, 64);
+        // Pivots only select work ranges. Walk every range in key order.
+        let mut keys = source.sample_keys();
+        keys.sort_unstable();
+        keys.dedup();
+        let n = source.len().div_ceil(1024).clamp(1, 64).min(keys.len().max(1));
         let charge = Charge::reserve(
             bytes,
             n * size_of::<Partition>() + (n - 1) * size_of::<Arc<[u8]>>(),
         )?;
-        let mut upper: Box<[_]> = (1..n).map(|i| source.slot(i * len / n).0.clone()).collect();
-        upper.sort_unstable();
+        let upper = (1..n).map(|i| keys[i * keys.len() / n].clone()).collect();
         Some(Self {
             upper,
             parts: (0..n).map(|_| Partition::default()).collect(),
@@ -181,7 +181,7 @@ impl Index {
         self.upper.partition_point(|k| k.as_ref() < key)
     }
 
-    fn extend(&self, i: usize, source: &memtable::ActiveRead<'_, super::VersionChain>) {
+    fn extend(&self, i: usize, source: &memtable::MemTable<super::VersionChain>) {
         const PAGE: usize = 512;
         let part = &self.parts[i];
         let Ok(mut pages) = part.pending.try_lock() else {
@@ -204,7 +204,7 @@ impl Index {
             let slots: Box<[Slot]> = entries
                 .by_ref()
                 .take(PAGE)
-                .map(|(key, chain)| (key.clone(), Arc::downgrade(chain)))
+                .map(|(key, chain)| (key, Arc::downgrade(&chain)))
                 .collect();
             (slots, entries.next().is_none())
         };

@@ -15,8 +15,7 @@
 use error::transaction::Failure as TxFailure;
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, HashMap},
-    hash::{BuildHasher, BuildHasherDefault, DefaultHasher},
+    collections::{BTreeMap, BTreeSet},
     num::NonZeroUsize,
     ops::{
         Bound::{Excluded, Included, Unbounded},
@@ -274,12 +273,12 @@ impl Versions {
     }
 }
 
-// Charge the key and chain allocations and the entries in both indexes.
+// Charge the key and chain allocations and the entry in the ordered index.
 // Version bytes are charged separately, including the inline version.
 fn resident_key_bytes(key: &[u8]) -> usize {
     let arc_counters = 4 * size_of::<AtomicUsize>();
     let chain_overhead = size_of::<Mutex<Versions>>() - size_of::<Version>();
-    key.len() + arc_counters + TabletRows::ENTRY_BYTES + chain_overhead
+    key.len() + arc_counters + TabletIndex::ENTRY_BYTES + chain_overhead
 }
 
 fn version_bytes(data: &ResidentImage) -> usize {
@@ -407,7 +406,7 @@ impl Rows {
         &self, tablet: TabletId, key: &[u8], owner: TxId, after: u64, matches: impl Fn(bool) -> bool,
     ) -> bool {
         let Some(table) = self.tablets.get(&tablet) else { return false };
-        let rows = table.read_key(key);
+        let rows = table.read();
         for chain in rows.lookup(key) {
             if chain.lock().unwrap().iter().rev().any(|version| {
                 version.sequence > after && version.visibility.id() == owner
@@ -449,8 +448,8 @@ impl RetiredTables {
         let mut bytes = 0;
         let mut count = 0;
         for table in self.tables {
-            for (key, chain) in table.read().unwrap().slots() {
-                bytes += resident_key_bytes(key);
+            for (key, chain) in table.range(..) {
+                bytes += resident_key_bytes(&key);
                 for row in chain.lock().unwrap().iter() {
                     debug_assert_ne!(row.visibility.outcome(), Outcome::Active);
                     row.visibility.resident_rows.fetch_sub(1, Ordering::Relaxed);
@@ -467,7 +466,7 @@ impl RetiredTables {
 struct ReclaimCursor {
     root: crate::TabletPublication,
     sources: Vec<Arc<TabletIndex>>,
-    end: Option<usize>,
+    next_key: Option<Arc<[u8]>>,
 }
 
 struct ReclaimPass {
@@ -492,7 +491,6 @@ pub struct FrozenTabletRow {
 }
 
 pub(crate) type TabletIndex = memtable::MemTable<VersionChain>;
-pub(crate) type TabletRows = memtable::Rows<VersionChain>;
 
 /// A writer may commit, abort or roll back to a savepoint before any
 /// page is consumed. Pin its durable sequence and undo ranges at rotation.
@@ -567,7 +565,7 @@ impl TabletExport {
     ) -> Result<Option<TabletRowsExport>> {
         let Some(batch) = self.cursor.page(max_keys) else { return Ok(None) };
         let mut export = TabletRowsExport { rows: Vec::new(), logical_row_delta: Some(0) };
-        Rows::freeze_row_chains(batch.iter().map(|(key, chains)| (key, chains.iter().collect())), lower, through,
+        Rows::freeze_row_chains(batch.into_iter(), lower, through,
             self.pending.as_ref().map(|p| p.writers.as_ref()),
             self.pending.as_ref().map(|p| &p.installed), sparse, true, &mut export)?;
         if let Some(pending) = &self.pending {
@@ -590,9 +588,7 @@ impl TabletRowsExport {
 
 #[derive(Default)]
 pub(crate) struct CommittedReclaim {
-    pub(crate) empty_slots: Vec<usize>,
     pub images: Vec<ResidentImage>,
-    pub(crate) detached_versions: usize,
     pub decisions: Vec<Box<crate::txn::TxEntry>>,
     pub empty_chains: Vec<(Arc<[u8]>, VersionChain)>,
     pub discarded_through: u64,
@@ -601,7 +597,7 @@ pub(crate) struct CommittedReclaim {
 
 impl CommittedReclaim {
     pub(crate) fn removed_versions(&self) -> usize {
-        self.images.len() + self.detached_versions
+        self.images.len()
     }
 }
 
@@ -659,74 +655,42 @@ pub(crate) enum LockedChains<'a> {
     Many(Vec<(&'a [u8], MutexGuard<'a, Versions>)>),
 }
 
-// A retry keeps only information derived from the input and unused
-// allocations. Chains from an index lookup belong to one admission attempt.
+// Only the sorted, distinct input keys survive an admission retry.
 pub(crate) struct ReservationPlan<'a> {
     mutations: &'a [Mutation<'a>],
-    batch: Option<BatchKeys<'a>>,
-}
-
-struct BatchKeys<'a> {
     keys: Vec<&'a [u8]>,
-    prepared: Vec<(Arc<[u8]>, VersionChain)>,
 }
 
 impl<'a> ReservationPlan<'a> {
     pub(crate) fn new(mutations: &'a [Mutation<'a>]) -> Self {
-        Self { mutations, batch: None }
+        let mut keys = Vec::new();
+        if mutations.len() > 1 {
+            keys.extend(mutations.iter().map(Mutation::key));
+            keys.sort_unstable();
+            keys.dedup();
+        }
+        Self { mutations, keys }
     }
 
     fn reserve(
-        &mut self, table: &Tablet<VersionChain>,
+        &self, table: &Tablet<VersionChain>,
     ) -> memtable::Admission<VersionChain, (BatchChains<'a>, WritePin<VersionChain>, usize)> {
-        if let [row] = self.mutations {
-            let key = row.key();
-            if !matches!(row.dml(), Some(Dml::Insert)) {
-                if let Some((chain, pin)) = table.try_pin_existing(|get| get(key)) {
-                    return Ok((BatchChains::One(chain), pin, 0));
-                }
-            }
-            let (chain, inserted, pin) = table.try_reserve_one(key)?;
-            return Ok((BatchChains::One(chain), pin, if inserted { resident_key_bytes(key) } else { 0 }));
-        }
-
-        // Latch distinct keys in order. Staging still follows input order.
-        let BatchKeys { keys, prepared } = self.batch.get_or_insert_with(|| {
-            let mut keys: Vec<_> = self.mutations.iter().map(|row| row.key()).collect();
-            keys.sort_unstable();
-            keys.dedup();
-            BatchKeys { keys, prepared: Vec::new() }
-        });
-        let probe = !self.mutations.iter().any(|row| matches!(row.dml(), Some(Dml::Insert)));
-        let mut slots = Vec::with_capacity(keys.len());
-        if probe {
-            let hit = table.try_pin_existing(|get| {
-                for &key in keys.iter() {
-                    slots.push((key, get(key)?));
-                }
-                Some(())
-            });
-            if let Some(((), pin)) = hit {
-                return Ok((BatchChains::Many(slots), pin, 0));
-            }
-            slots.clear();
-        }
-
-        // Prepare storage before taking the exclusive index latch. A concurrent
-        // writer may have installed any of these keys since the shared probe.
-        if prepared.is_empty() {
-            prepared.extend(keys.iter().map(|&key| (Arc::from(key), VersionChain::default())));
-        }
+        let (rows, pin) = table.try_begin_write()?;
         let mut key_bytes = 0;
-        let (mut rows, pin) = table.try_begin_write()?;
-        for (&key, (owned, candidate)) in keys.iter().zip(prepared.drain(..)) {
-            let (chain, inserted) = rows.reserve_prepared(owned, candidate);
+        let inserting = self.mutations.iter().any(|r| matches!(r.dml(), Some(Dml::Insert)));
+        let mut reserve = |key: &[u8]| {
+            let (chain, inserted) = rows.reserve(key, inserting);
             if inserted {
                 key_bytes += resident_key_bytes(key);
             }
-            slots.push((key, chain));
-        }
-        Ok((BatchChains::Many(slots), pin, key_bytes))
+            chain
+        };
+        let chains = if let [row] = self.mutations {
+            BatchChains::One(reserve(row.key()))
+        } else {
+            BatchChains::Many(self.keys.iter().map(|&key| (key, reserve(key))).collect())
+        };
+        Ok((chains, pin, key_bytes))
     }
 }
 
@@ -758,11 +722,11 @@ impl LockedChains<'_> {
         let mut affected = 0;
         // The active row latch serializes competitors. Frozen chains can only
         // lose history under the state latch, so pin their visibility here.
-        let older: SmallVec<[_; 2]> = frozen.iter().map(|m| m.read().unwrap()).collect();
         let mut changes = SmallVec::<[_; 1]>::new();
         for row in mutations {
             let active = self.versions(row.key());
-            let history = History::lock(older.iter().filter_map(|m| m.get(row.key())));
+            let older: SmallVec<[_; 2]> = frozen.iter().filter_map(|m| m.get(row.key())).collect();
+            let history = History::lock(older.iter());
             let newest = || active.iter().rev().chain(history.iter().rev());
             if newest().find_map(writer_of).is_some_and(|(owner, outcome)| {
                 owner != visibility.id() && !matches!(outcome, Outcome::Committed { version } if version <= view.version)
@@ -846,7 +810,7 @@ impl Rows {
         tablet: TabletId,
         key: &[u8],
     ) -> Option<(TxId, Outcome)> {
-        let rows = self.tablets.get(&tablet)?.read_key(key);
+        let rows = self.tablets.get(&tablet)?.read();
         for chain in rows.lookup(key) {
             if let Some(writer) = latest_writer(&chain.lock().unwrap()) { return Some(writer); }
         }
@@ -871,20 +835,6 @@ impl Rows {
             }
         }
         Ok(None)
-    }
-
-    // A suspended reclaim pass resumes by physical slot number. Check before
-    // queuing for exclusive state and again after acquiring it.
-    pub(crate) fn can_split(&self, tablet: TabletId) -> bool {
-        !self.committed_reclaim_remaining.contains_key(&tablet)
-    }
-
-    pub(crate) fn split_active(&mut self, tablet: TabletId, request: memtable::SplitRequest<'_, VersionChain>) {
-        if self.can_split(tablet) {
-            if let Some(table) = self.tablets.get_mut(&tablet) {
-                table.split_active(request);
-            }
-        }
     }
 
     pub(crate) fn ensure_tablet(&mut self, tablet: TabletId) {
@@ -935,18 +885,15 @@ impl Rows {
         let table = &self.tablets[&tablet];
         let (active, pin, key_bytes) = plan.reserve(table)?;
         let mutations = plan.mutations;
-        // Deduplication applies only to slots. Every mutation adds a version.
+        // Deduplication applies only to keys. Every mutation adds a version.
         let bytes = key_bytes + mutations.iter().map(reserved_bytes).sum::<usize>();
         self.retained_bytes.fetch_add(bytes, Ordering::Relaxed);
-        let frozen = match mutations {
-            [row] => table.older_for(row.key()).cloned().collect(),
-            _ => table.older().cloned().collect(),
-        };
+        let frozen = table.older().cloned().collect();
         Ok(Reservation { pin, active, frozen })
     }
 
     fn reserve_version(&self, tablet: TabletId, key: &[u8], bytes: usize, likely_new: bool) -> VersionChain {
-        let (chain, inserted) = self.tablets[&tablet].write_active().reserve(key, likely_new);
+        let (chain, inserted) = self.tablets[&tablet].active().reserve(key, likely_new);
         let charge = if inserted { bytes + resident_key_bytes(key) } else { bytes };
         self.retained_bytes.fetch_add(charge, Ordering::Relaxed);
         chain
@@ -954,7 +901,7 @@ impl Rows {
 
     pub(crate) fn cancel_reservation(&mut self, tablet: TabletId, row: &Mutation<'_>) {
         self.retained_bytes.fetch_sub(reserved_bytes(row), Ordering::Relaxed);
-        let Some(mut rows) = self.tablets.get(&tablet).map(|r| r.write_active()) else { return };
+        let Some(rows) = self.tablets.get(&tablet).map(Tablet::active) else { return };
         if rows.get(row.key()).is_some_and(|chain| chain.lock().unwrap().is_empty()) {
             rows.remove(row.key());
             self.retained_bytes.fetch_sub(resident_key_bytes(row.key()), Ordering::Relaxed);
@@ -973,7 +920,7 @@ impl Rows {
         first: u64,
         mutations: &[Mutation<'_>],
     ) {
-        let mut rows = self.tablets[&tablet].write_active();
+        let rows = self.tablets[&tablet].active();
         for mutation in mutations {
             if let Some(chain) = rows.get(mutation.key()) {
                 let mut versions = chain.lock().unwrap();
@@ -1009,7 +956,7 @@ impl Rows {
             Some(pass) => (Some(pass.after), pass.through),
             None => {
                 let Some((tablet, key)) = tablets.iter().rev().find_map(|(&tablet, rows)| {
-                    rows.sources().filter_map(|m| m.read().unwrap().last_key().cloned()).max().map(|key| (tablet, key))
+                    rows.sources().filter_map(|m| m.range(..).next_back().map(|(key, _)| key)).max().map(|key| (tablet, key))
                 }) else {
                     return Vec::new();
                 };
@@ -1045,17 +992,17 @@ impl Rows {
             };
             let is_retired = retired.get(&tablet).is_some_and(|&v| v <= retired_floor);
             for (key, chains) in rows.read().range((key_start, key_end), false) {
-                let history = History::lock(chains.into_iter());
+                let history = History::lock(chains.iter());
                 examined += history.len();
                 // The budget counts every version. Only keys with work to do
-                // need another tree lookup and exclusive generation latches.
+                // need another tree lookup under exclusive state.
                 if is_retired || history.needs_reclaim(obsolete) {
-                    candidates.push((tablet, Arc::clone(key)));
+                    candidates.push((tablet, Arc::clone(&key)));
                 }
                 if examined >= version_budget {
-                    if tablet != through.0 || key != &through.1 {
+                    if tablet != through.0 || key != through.1 {
                         self.reclaim_pass = Some(ReclaimPass {
-                            after: (tablet, Arc::clone(key)),
+                            after: (tablet, Arc::clone(&key)),
                             through: through.clone(),
                         });
                     }
@@ -1068,8 +1015,7 @@ impl Rows {
         for (tablet, key) in candidates {
             let table = tablets.get_mut(&tablet).unwrap();
             let retired = retired.get(&tablet).is_some_and(|&version| version <= retired_floor);
-            for source in table.sources_for(&key) {
-                let mut rows = source.reclaim();
+            for rows in table.sources() {
                 let Some(chain) = rows.get(&key) else { continue };
                 let mut chain = chain.lock().unwrap();
                 chain.reclaim(&mut reclaimed, |row| {
@@ -1148,7 +1094,7 @@ impl Rows {
                 }
                 if prefix != 0 { prefixes.push((key.clone(), prefix)); }
                 if remaining == 0 {
-                    if keys.peek().is_some() { *resume_after = Some(Arc::clone(key)); }
+                    if keys.peek().is_some() { *resume_after = Some(Arc::clone(&key)); }
                     break;
                 }
             }
@@ -1193,9 +1139,9 @@ impl Rows {
         if !self.has_pending_committed_reclaim(root) {
             self.committed_reclaim_remaining.remove(&tablet);
             let sources = self.tablets.get(&tablet)?.sources().rev()
-                .filter(|m| !m.read().unwrap().slots().is_empty()).cloned().collect::<Vec<_>>();
+                .filter(|m| !m.is_empty()).cloned().collect::<Vec<_>>();
             if sources.is_empty() { return None; }
-            self.committed_reclaim_remaining.insert(tablet, ReclaimCursor { root, sources, end: None });
+            self.committed_reclaim_remaining.insert(tablet, ReclaimCursor { root, sources, next_key: None });
         }
         self.committed_reclaim_remaining[&tablet].sources.last().cloned()
     }
@@ -1206,24 +1152,22 @@ impl Rows {
     }
 
     pub(crate) fn reclaim_versions(
-        &mut self, rows: &mut TabletRows, installed: crate::TabletPublication, through: u64,
+        &mut self, rows: &TabletIndex, installed: crate::TabletPublication, through: u64,
         version_budget: NonZeroUsize, transactions: &mut TransactionDirectory, no_pending_sstables: bool,
     ) -> CommittedReclaim {
         let tablet = installed.tablet;
         let mut result = CommittedReclaim::default();
         let pass = self.committed_reclaim_remaining.get_mut(&tablet).unwrap();
-        let remaining_slots = pass.end.take();
-        // Descending slots bound this pass to the keys present at its start.
-        // swap_remove fills a hole from the already visited suffix. Appended
-        // versions cannot belong to the installed interval.
-        let mut end = remaining_slots.unwrap_or(rows.slots().len()).min(rows.slots().len());
+        // Save the next unvisited key before yielding the state latch. A key inserted between
+        // calls has no version in the already installed interval.
+        let next_key = pass.next_key.take();
+        let upper = next_key.as_deref().map_or(Unbounded, Included);
+        let mut entries = rows.range((Unbounded, upper)).rev();
         let mut remaining = version_budget.get();
         let mut released_bytes = 0;
-        while end > 0 && remaining > 0 {
-            end -= 1;
-            let (key, chain) = rows.slot_mut(end);
+        while let Some((key, chain)) = entries.next() {
             let CommittedReclaim { protected_through, discarded_through, decisions, images, .. } = &mut result;
-            let mut remove = |row: &Version| {
+            let remove = |row: &Version| {
                 if let Some(version) =
                     committed_at(row).filter(|&version| installed.from_exclusive < version && version <= installed.through)
                 {
@@ -1241,31 +1185,22 @@ impl Rows {
                     false
                 }
             };
-            // A sole index owner excludes writers that already reserved this chain.
-            // Keep a single retired version in place and destroy it with the slot
-            // after releasing the tablet latch.
-            if let Some(versions) = Arc::get_mut(chain) {
-                if let Versions::Inline(Some(row)) = versions.get_mut().unwrap() {
-                    remaining -= 1;
-                    if remove(row) {
-                        released_bytes += resident_key_bytes(key) + version_bytes(&row.data);
-                        result.empty_slots.push(end);
-                        result.detached_versions += 1;
-                    }
-                    continue;
-                }
-            }
             let mut chain = chain.lock().unwrap();
             remaining = remaining.saturating_sub(chain.len().max(1));
             chain.reclaim(images, remove);
             if chain.is_empty() {
-                released_bytes += resident_key_bytes(key);
-                result.empty_slots.push(end);
+                drop(chain);
+                released_bytes += resident_key_bytes(&key);
+                // Exclusive transaction state still excludes new reservations.
+                // Keep destructors out of the critical section.
+                result.empty_chains.push(rows.remove(&key));
+            }
+            if remaining == 0 {
+                pass.next_key = entries.next().map(|(key, _)| key);
+                break;
             }
         }
-        if end > 0 {
-            pass.end = Some(end);
-        } else {
+        if pass.next_key.is_none() {
             pass.sources.pop();
             if pass.sources.is_empty() { self.committed_reclaim_remaining.remove(&tablet); }
         }
@@ -1287,13 +1222,21 @@ impl Rows {
         if let Some(table) = self.tablets.get(&tablet) {
             idle = sample;
             for rows in table.sources() {
-                let rows = rows.read().unwrap();
                 idle &= !sample || !rows.take_activity();
-                // Soft writeback only needs a nomination. Hard pressure accounts for every key.
-                let stride = if sample { rows.slots().len().div_ceil(256).max(1) } else { 1 };
-                for chunk in rows.slots().chunks(stride) {
-                    let (key, chain) = &chunk[chunk.len() / 2];
-                    let mut key_bytes = resident_key_bytes(key);
+                // Exact pressure checks walk all keys. Soft writeback is
+                // advisory and only inspects a bounded sample.
+                let total = rows.len();
+                let hints = if sample && total > 256 {
+                    rows.sampled().take(256).collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
+                let sampled = !hints.is_empty();
+                let count = hints.len();
+                let exact = rows.range(..).take(if sampled { 0 } else if sample { 256 } else { usize::MAX });
+                for (i, (key, chain)) in hints.into_iter().chain(exact).enumerate() {
+                    let weight = if sampled { total / count + usize::from(i < total % count) } else { 1 };
+                    let mut key_bytes = resident_key_bytes(&key);
                     for row in chain.lock().unwrap().iter() {
                         if row.published_presence.is_none()
                             && (committed_at(row).is_some_and(|version| version > published_through)
@@ -1302,7 +1245,7 @@ impl Rows {
                                     && !row.visibility.is_undone(row.sequence)))
                         {
                             let charge = key_bytes + size_of::<Version>() + row.data.materialized_bytes();
-                            bytes = bytes.saturating_add(charge.saturating_mul(chunk.len()));
+                            bytes = bytes.saturating_add(charge.saturating_mul(weight));
                             if bytes >= limit {
                                 return (limit, idle);
                             }
@@ -1337,8 +1280,8 @@ impl Rows {
         Ok(export)
     }
 
-    fn freeze_row_chains<'a>(
-        chains: impl Iterator<Item = (&'a Arc<[u8]>, memtable::Chains<'a, VersionChain>)>,
+    fn freeze_row_chains(
+        chains: impl Iterator<Item = (Arc<[u8]>, memtable::Chains<VersionChain>)>,
         lower_exclusive: u64,
         through: u64,
         pending: Option<&FrozenWriters>,
@@ -1350,7 +1293,7 @@ impl Rows {
         let mut incomplete_transactions = BTreeSet::new();
         let mut versions = Vec::new();
         for (key, chain) in chains {
-            let history = History::lock(chain.into_iter());
+            let history = History::lock(chain.iter());
             let chain: SmallVec<[&Version; 4]> = history.iter().collect();
             let frozen_data = |index: usize, version: Option<u64>, sparse: bool| match chain[index].data.export() {
                 RowData::Value(value) => Ok(FrozenTabletData::Value(value)),
@@ -1399,7 +1342,7 @@ impl Rows {
                         }).map(|base| (base.visibility.id(), base.sequence))
                     } else { None };
                     export.rows.push(FrozenTabletRow {
-                        key: Arc::clone(key),
+                        key: Arc::clone(&key),
                         data,
                         shadow: None,
                         physical_base,
@@ -1440,7 +1383,7 @@ impl Rows {
                 let shadow = (position == 0 && matches!(data, FrozenTabletData::Sparse(_)))
                     .then(|| frozen_data(index, Some(version), false)).transpose()?;
                 export.rows.push(FrozenTabletRow {
-                    key: Arc::clone(key),
+                    key: Arc::clone(&key),
                     data,
                     shadow,
                     version: FrozenRowVersion::Committed { version },
@@ -1470,7 +1413,7 @@ impl Rows {
         for (&tablet, rows) in self.tablets.iter() {
             if retired.get(&tablet).is_some_and(|&version| held_floor >= version) { continue; }
             for (key, versions) in rows.read().range((Unbounded, Unbounded), false) {
-                for row in History::lock(versions.into_iter()).iter() {
+                for row in History::lock(versions.iter()).iter() {
                     if row.published_presence.is_none() && row.sequence <= transactions[&row.visibility.id()].checkpoint_sequence()
                         && !row.visibility.rolled_back(row.sequence)
                     {
@@ -1479,7 +1422,7 @@ impl Rows {
                             return Err(Error::CheckpointRowsPending);
                         }
                         frozen.push(FrozenRow { tablet, tx: row.visibility.id(), sequence: row.sequence,
-                            key: Arc::clone(key), data: row.data.export(), was_present: row.was_present });
+                            key: Arc::clone(&key), data: row.data.export(), was_present: row.was_present });
                     }
                 }
             }
@@ -1523,29 +1466,11 @@ impl Rows {
         let Some(table) = self.tablets.get(&tablet) else {
             return Ok(empty());
         };
-        if let [key] = keys {
-            let rows = table.read_key(key);
-            let result = Self::project_history(rows.lookup(key), view, coverage, &project)?;
-            return Ok(vec![result]);
-        }
-        let mut results = Vec::with_capacity(keys.len());
-        let mut remaining = keys;
-        while let Some((rows, count)) = table.read_key_prefix(remaining) {
-            let (run, rest) = remaining.split_at(count);
-            if run.len() >= 8 && run.is_sorted() {
-                let mut indexes = rows.ordered_lookups(run[0]);
-                for key in run {
-                    let chains = indexes.iter_mut().filter_map(|index| index.probe(key));
-                    results.push(Self::project_history(chains, view, coverage, &project)?);
-                }
-            } else {
-                for key in run {
-                    results.push(Self::project_history(rows.lookup(key), view, coverage, &project)?);
-                }
-            }
-            remaining = rest;
-        }
-        Ok(results)
+        let rows = table.read();
+        keys.iter().map(|key| {
+            let chains = rows.lookup(key);
+            Self::project_history(chains.iter(), view, coverage, &project)
+        }).collect()
     }
 
     pub(crate) fn get_many(
@@ -1563,7 +1488,7 @@ impl Rows {
         &self, tablet: TabletId, view: ReadView, key: &[u8],
         project: impl FnOnce(Option<&ResidentImage>, VisibleVersion, Option<bool>) -> T,
     ) -> Option<T> {
-        let rows = self.tablets.get(&tablet)?.read_key(key);
+        let rows = self.tablets.get(&tablet)?.read();
         for chain in rows.lookup(key) {
             let chain = chain.lock().unwrap();
             if let Some((row, version)) = visible_row(chain.iter().rev(), view) {
@@ -1600,7 +1525,7 @@ impl Rows {
         };
         let mut count = 0;
         let complete = rows.range((range.lower, range.upper), false).all(|(_, chains)| {
-            let versions = History::lock(chains.into_iter());
+            let versions = History::lock(chains.iter());
             let Some(remaining) = version_budget.checked_sub(versions.len()) else { return false };
             version_budget = remaining;
             count += usize::from(visible(versions.iter().rev(), view)
@@ -1619,49 +1544,38 @@ impl Rows {
     ) -> Option<usize> {
         let Some(table) = self.tablets.get(&tablet) else { return Some(0) };
         if table.older().next().is_some() {
-            // A key may have several slots. Never sample it with higher weight.
+            // A key may be present in several generations. Never sample it with higher weight.
             let rows = table.read();
             let mut remaining = version_budget;
             let mut live = 0;
             for (_, chains) in rows.range((Unbounded, Unbounded), false) {
-                let history = History::lock(chains.into_iter());
+                let history = History::lock(chains.iter());
                 remaining = remaining.checked_sub(history.len())?;
                 live += usize::from(visible(history.iter().rev(), view)
                     .is_some_and(|(value, version)| value.is_some() && include(version)));
             }
             return Some(live);
         }
-        let rows = table.read_active();
-        let total = rows.slot_count();
-        if total <= version_budget && rows.slots()
-            .try_fold(version_budget, |left, (_, chain)| left.checked_sub(chain.lock().unwrap().len())).is_some()
-        {
-            return Some(rows.slots().filter(|(_, chain)| {
-                visible(chain.lock().unwrap().iter().rev(), view)
-                    .is_some_and(|(value, version)| value.is_some() && include(version))
-            }).count());
+        let rows = table.active();
+        let total = rows.len();
+        if total == 0 { return Some(0); }
+        if total <= version_budget {
+            let mut remaining = version_budget;
+            let exact = rows.range(..).try_fold(0, |live, (_, chain)| {
+                let chain = chain.lock().unwrap();
+                remaining = remaining.checked_sub(chain.len())?;
+                Some(live + usize::from(visible(chain.iter().rev(), view)
+                    .is_some_and(|(value, version)| value.is_some() && include(version))))
+            });
+            if exact.is_some() { return exact; }
         }
-        if version_budget < 2 {
-            return None;
-        }
-        // Draw slots without replacement. A sparse Fisher-Yates shuffle takes
-        // space proportional to the sample, even for a very large tablet.
-        let hasher = BuildHasherDefault::<DefaultHasher>::default();
-        let mut swaps = HashMap::new();
+        if version_budget < 2 { return None; }
         let mut remaining = version_budget;
         let mut sampled = 0;
         let mut live = 0usize;
-        while sampled < total && remaining > 0 {
-            let available = total - sampled;
-            let bits = hasher.hash_one((tablet.0, sampled));
-            let pick = ((u128::from(bits) * available as u128) >> 64) as usize;
-            let last = swaps.remove(&(available - 1)).unwrap_or(available - 1);
-            let slot = if pick == available - 1 {
-                last
-            } else {
-                swaps.insert(pick, last).unwrap_or(pick)
-            };
-            let chain = rows.slot(slot).1.lock().unwrap();
+        for (_, chain) in rows.sampled() {
+            if remaining == 0 { break; }
+            let chain = chain.lock().unwrap();
             let limit = remaining;
             let candidates = chain.iter().rev().take(limit).inspect(|_| remaining -= 1);
             let found = visible(candidates, view);
@@ -1685,7 +1599,7 @@ impl Rows {
         let Some(table) = self.tablets.get(&tablet) else { return Ok(0) };
         let mut delta = 0;
         for (_, chains) in table.read().range((Unbounded, Unbounded), false) {
-            let chain = History::lock(chains.into_iter());
+            let chain = History::lock(chains.iter());
             version_budget = version_budget.checked_sub(chain.len()).ok_or(Error::PhysicalMergeRequired)?;
             for row in chain.iter() {
                 let Some(version) = row.visibility.visible_version(row.sequence, view) else {
@@ -1760,20 +1674,20 @@ impl Rows {
         };
         let bounds = (range.lower, range.upper);
         if table.older().next().is_none() {
-            let rows = table.read_active_range(bounds);
+            let rows = table.active();
             let mut entries = rows.range(bounds);
             return std::iter::from_fn(|| if range.reverse { entries.next_back() } else { entries.next() })
                 .filter_map(|(key, chain)| {
-                    Self::project_history(std::iter::once(chain), view, coverage,
-                        |row, older, v| project(key, row, older, v)).transpose()
+                    Self::project_history(std::iter::once(&chain), view, coverage,
+                        |row, older, v| project(&key, row, older, v)).transpose()
                 })
                 .take(range.limit)
                 .collect();
         }
         table.read().range(bounds, range.reverse)
             .filter_map(|(key, chains)| {
-                Self::project_history(chains.into_iter().rev(), view, coverage,
-                    |row, older, v| project(key, row, older, v)).transpose()
+                Self::project_history(chains.iter().rev(), view, coverage,
+                    |row, older, v| project(&key, row, older, v)).transpose()
             })
             .take(range.limit)
             .collect()
