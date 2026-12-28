@@ -44,6 +44,32 @@ COMMIT;
 COMMIT;
 SELECT * FROM seats ORDER BY id;
 SELECT * FROM ledger ORDER BY id;
+-- Plain EXPLAIN must not read owner rows on behalf of the optimizer.
+-- An owner read would complete a dependency cycle with the ledger reader.
+--switch default
+CREATE TABLE owners(k int);
+CREATE TABLE offers(v int);
+CREATE TABLE pairs(k int,v int);
+INSERT INTO owners SELECT i FROM generate_series(1,16) AS i;
+INSERT INTO offers VALUES(1);
+INSERT INTO pairs VALUES(1,1);
+ANALYZE owners;
+ANALYZE offers;
+ANALYZE pairs;
+--switch peer
+BEGIN;
+--disable_result_log
+EXPLAIN SELECT * FROM owners a LEFT JOIN offers b ON a.k IN (SELECT c.k FROM pairs c WHERE c.v=b.v);
+--enable_result_log
+--switch default
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SELECT count(*) AS existing FROM ledger;
+INSERT INTO owners VALUES(17);
+COMMIT;
+--switch peer
+INSERT INTO ledger VALUES (3);
+COMMIT;
+SELECT * FROM ledger ORDER BY id;
 --disconnect peer
 --switch default
-DROP TABLE seats,ledger;
+DROP TABLE seats,ledger,owners,offers,pairs;

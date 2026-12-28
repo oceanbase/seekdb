@@ -222,6 +222,7 @@ impl Session {
             transition_tables: &[],
             path: self.search_path(),
             settings: Some((self.config.as_ref(), &self.settings)),
+            snapshot_dependent: None,
             bindings: Default::default(),
             owner: Some(owner),
             reads: None,

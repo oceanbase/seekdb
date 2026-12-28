@@ -1591,6 +1591,7 @@ impl PartitionedReader for Access<'_> {
         let memory = self.memory;
         Some(move || Access {
             memory,
+            snapshot_dependent: None,
             instance, path, snapshot, bindings: std::cell::RefCell::new(bindings),
             transaction_micros: None,
             statement_settings: None, prepared: None, cursors: None,

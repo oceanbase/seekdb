@@ -999,6 +999,7 @@ impl Session {
             path: self.search_path(),
             transaction_micros: Some(self.transaction_timestamp),
             statement_settings: None,
+            snapshot_dependent: None,
             bindings: Default::default(),
             common: &[], transition_tables: &[],
             instance: &self.instance,
@@ -1677,6 +1678,7 @@ impl Session {
                     .with_temporary(self.temporary.get()),
                 transaction_micros: Some(self.transaction_timestamp),
                 statement_settings: Some(&settings),
+                snapshot_dependent: None,
                 bindings: Default::default(),
                 common: &[], transition_tables: &[],
                 instance: &self.instance,
@@ -1736,6 +1738,7 @@ impl Session {
             self.active = Some(self.begin_transaction(!temporary)?);
         }
         let result = (|| {
+            let snapshot_dependent = std::cell::Cell::new(false);
             let mut access = Access {
                 memory: &self.memory,
                 statement: None,
@@ -1746,6 +1749,7 @@ impl Session {
                     .with_temporary(self.temporary.get()),
                 transaction_micros: Some(self.transaction_timestamp),
                 statement_settings: attempt.map(|(_, settings)| settings),
+                snapshot_dependent: Some(&snapshot_dependent),
                 bindings: Default::default(),
                 common: &[], transition_tables: &[],
                 owner: self.active.as_ref(),
@@ -1770,13 +1774,23 @@ impl Session {
                         break;
                     }
                     access.bindings.get_mut().clear();
+                    snapshot_dependent.set(false);
                     access.snapshot = current;
                     execution = compile(&access, &mut self.point_reads);
                 }
             }
-            let execution = execution?;
+            let mut execution = execution?;
             if refresh {
-                access.snapshot = self.instance.engine().snapshot(owner)?;
+                // Waiting for a table lock may let data change without any
+                // catalog invalidation. Validate bounded builds on exactly
+                // the snapshot that will be executed, under the retained locks.
+                let current = self.instance.engine().snapshot(owner)?;
+                let replan = snapshot_dependent.get() && current.version() != access.snapshot.version();
+                access.snapshot = current;
+                if replan {
+                    access.bindings.get_mut().clear();
+                    execution = compile(&access, &mut self.point_reads)?;
+                }
             }
             self.activity.constraints.attempt(|| run(self, &access, execution))
         })();
