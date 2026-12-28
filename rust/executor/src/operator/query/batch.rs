@@ -70,7 +70,10 @@ impl RowBatch {
 
 enum Source<'a, E> {
     Rows(&'a mut Pull<'a, E>),
-    Product(&'a mut product::Stream<'a, E>),
+    Product {
+        pull: &'a mut product::Stream<'a, E>,
+        first_pass: Option<usize>,
+    },
 }
 
 pub struct QueryBatches<'a, E> {
@@ -100,10 +103,11 @@ impl<'a, E: From<ReadInterruption>> QueryBatches<'a, E> {
         root: &'a mut product::Stream<'a, E>,
         control: ExecContext<'a>,
         ordered: bool,
+        first_pass: Option<usize>,
     ) -> Self {
         Self {
             layout,
-            root: Some(Source::Product(root)),
+            root: Some(Source::Product { pull: root, first_pass }),
             control,
             ordered,
         }
@@ -115,8 +119,8 @@ impl<'a, E: From<ReadInterruption>> QueryBatches<'a, E> {
     where
         E: From<physical_expr::Error>,
     {
-        if let Some(Source::Product(source)) = &mut self.root {
-            product::drain(source)?;
+        if let Some(Source::Product { pull, .. }) = &mut self.root {
+            product::drain(pull)?;
         } else {
             while self.next_batch(max_rows)?.is_some() {}
         }
@@ -125,6 +129,12 @@ impl<'a, E: From<ReadInterruption>> QueryBatches<'a, E> {
 
     pub fn layout(&self) -> &RowLayout {
         self.layout
+    }
+
+    /// The first pass validates the saved rows on demand. Later pulls may
+    /// batch those rows without advancing the outer input more than once.
+    pub fn can_batch_replay(&self) -> bool {
+        !self.ordered && matches!(self.root, Some(Source::Product { first_pass: Some(0), .. }))
     }
 
     /// A closed stream always yields an empty batch, even after cancellation.
@@ -146,9 +156,13 @@ impl<'a, E: From<ReadInterruption>> QueryBatches<'a, E> {
             loop {
                 let rows = match root {
                     Source::Rows(pull) => pull(request)?,
-                    Source::Product(pull) => {
+                    Source::Product { pull, first_pass } => {
                         let mut rows = Vec::new();
-                        pull(request, Some(&mut rows))?.map(|_| rows)
+                        let size = pull(request, Some(&mut rows))?;
+                        if let Some(remaining) = first_pass {
+                            *remaining = remaining.saturating_sub(rows.len());
+                        }
+                        size.map(|_| rows)
                     }
                 };
                 self.control.check()?;

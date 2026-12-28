@@ -262,8 +262,8 @@ pub fn execute<R: StatementReader>(
     let inputs = Inputs { parameters, worker: None, scan_slots: slots.as_deref(), constants: &apply::Constants::default() };
     if let Some(product) = product::Product::bind(&plan.root) {
         let ctx = Context { inputs, reader, control, eval, memory: &memory };
-        return product.open(ctx, &mut |source| {
-            consume(QueryBatches::product(&plan.output, source, control, ordered))
+        return product.open(ctx, &mut |source, first_pass| {
+            consume(QueryBatches::product(&plan.output, source, control, ordered, first_pass))
         });
     }
     instantiate(
@@ -308,7 +308,7 @@ fn instantiate_scoped<R: StatementReader>(
 ) -> Result<(), R::Error> {
     if let Some(product) = product::Product::bind(node) {
         let ctx = Context { inputs, reader, control, eval, memory };
-        return product.open(ctx, &mut |source| run(&mut |max| {
+        return product.open(ctx, &mut |source, _| run(&mut |max| {
             let mut rows = Vec::new();
             Ok(source(max, Some(&mut rows))?.map(|_| rows))
         }));
@@ -411,7 +411,7 @@ fn instantiate_node<R: StatementReader>(
         if keys.is_empty() && sets.is_empty() && count_rows {
             if let Some(product) = product::Product::bind(input) {
                 let ctx = Context { inputs, reader, control, eval, memory };
-                return product.open(ctx, &mut |source| {
+                return product.open(ctx, &mut |source, _| {
                     let mut pending = true;
                     run(&mut |_| {
                         if !std::mem::take(&mut pending) { return Ok(None); }

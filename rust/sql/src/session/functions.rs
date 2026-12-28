@@ -320,7 +320,10 @@ impl<'a> Calls<'a> {
                 let Some(deliver) = &mut deliver else {
                     return batches.drain(limit);
                 };
-                while let Some(batch) = batches.next_batch(limit)? {
+                let replay = std::cell::LazyCell::new(|| super::replay_batch_size(plan.columns()));
+                loop {
+                    let request = if batches.can_batch_replay() { *replay } else { limit };
+                    let Some(batch) = batches.next_batch(request)? else { break };
                     deliver(batch)?;
                 }
                 Ok(())

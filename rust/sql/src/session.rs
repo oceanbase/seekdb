@@ -170,8 +170,6 @@ pub enum Reply {
 // Bound the input and output rows held before the next socket write.
 // Large or unknown payloads and ordered diagnostics stay row-at-a-time.
 fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZeroUsize> {
-    const MAX_ROWS: usize = 1024;
-    const MEMORY_BUDGET: usize = 64 * 1024;
     let Some(table) = plan.streaming_scan().filter(|table| !table.is_virtual()) else {
         return Ok(NonZeroUsize::MIN);
     };
@@ -194,7 +192,26 @@ fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZ
             return Ok(NonZeroUsize::MIN);
         }
     }
-    Ok(NonZeroUsize::new((MEMORY_BUDGET / row_bytes).min(MAX_ROWS)).unwrap_or(NonZeroUsize::MIN))
+    Ok(bounded_batch_size(row_bytes))
+}
+
+fn bounded_batch_size(row_bytes: usize) -> NonZeroUsize {
+    const MAX_ROWS: usize = 1024;
+    const MEMORY_BUDGET: usize = 64 * 1024;
+    NonZeroUsize::new((MEMORY_BUDGET / row_bytes).min(MAX_ROWS)).unwrap_or(NonZeroUsize::MIN)
+}
+
+// Replaying a materialized product only allocates the projected output.
+// Keep variable payloads and values requiring catalog lookups row-at-a-time.
+fn replay_batch_size(columns: &[crate::SelectColumn]) -> NonZeroUsize {
+    if columns.iter().any(|column| !matches!(
+        column.descriptor.sql_type.builtin(),
+        Some(Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::FLOAT4 | Oid::FLOAT8)
+    )) {
+        return NonZeroUsize::MIN;
+    }
+    // Vec<Row> can have spare capacity as it grows.
+    bounded_batch_size(2 * size_of::<Vec<ScalarValue>>() + columns.len() * size_of::<ScalarValue>())
 }
 
 pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);

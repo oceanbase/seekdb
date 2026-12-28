@@ -84,7 +84,7 @@ impl<'a, T, I> Product<'a, T, I> {
     pub(super) fn open<R: StatementReader<Table = T, Index = I>>(
         self,
         ctx: Context<'_, R>,
-        consume: &mut impl FnMut(&mut Stream<'_, R::Error>) -> Result<(), R::Error>,
+        consume: &mut impl FnMut(&mut Stream<'_, R::Error>, Option<usize>) -> Result<(), R::Error>,
     ) -> Result<(), R::Error> {
         let Context {
             inputs,
@@ -158,6 +158,9 @@ impl<'a, T, I> Product<'a, T, I> {
                     })
                     .transpose()
                 };
+                // Only the unfiltered product replays exactly one output per saved
+                // row, without rescanning or crossing the next outer tuple.
+                let first_pass = self.comparison.is_none().then_some(values.len());
                 let result = consume(&mut |max, output| {
                     let next = || match self.comparison {
                         None => cursor.pull(outer, control, max, output),
@@ -173,7 +176,7 @@ impl<'a, T, I> Product<'a, T, I> {
                         Some(sample) => sample.pull(pull, |size| size.get()),
                         None => pull(),
                     }
-                });
+                }, first_pass);
                 if let (Some(metrics), Some(probes)) = (control.metrics, cursor.probes) {
                     metrics.record_probes(self.join, probes);
                     if self.comparison.is_some() {
