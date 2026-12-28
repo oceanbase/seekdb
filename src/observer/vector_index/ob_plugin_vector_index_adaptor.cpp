@@ -580,20 +580,6 @@ ObVectorQueryAdaptorResultContext::~ObVectorQueryAdaptorResultContext() {
   search_allocator_.reset();
 };
 
-uint64_t ObVectorQueryAdaptorResultContext::select_tail_batch(uint64_t after_vid, int64_t limit)
-{
-  // IDs are ordered. Advance even over NULLs, which never become graph members.
-  while (if_next_batch() && after_vid != 0 && get_vids()[get_curr_idx()].get_uint64() <= after_vid) {
-    ++vec_data_.curr_idx_;
-  }
-  uint64_t next_cursor = 0;
-  if (get_count() - get_curr_idx() > limit) {
-    vec_data_.count_ = get_curr_idx() + limit;
-    next_cursor = get_vids()[get_count() - 1].get_uint64();
-  }
-  return next_cursor;
-}
-
 int ObVectorQueryAdaptorResultContext::init_bitmaps()
 {
   INIT_SUCC(ret);
@@ -750,6 +736,7 @@ void free_memdata_resource(ObVectorIndexRecordType type,
                            ObVectorIndexMemData *&memdata,
                            ObIAllocator *allocator)
 {
+  memdata->tail_rebuild_.reset();
   LOG_INFO("free memdata", K(type), KP(memdata), K(allocator), K(lbt())); // remove later
   if (OB_NOT_NULL(memdata->bitmap_)) {
     if (OB_NOT_NULL(memdata->bitmap_->insert_bitmap_)) {
@@ -2991,7 +2978,7 @@ int ObPluginVectorIndexAdaptor::build_temp_bitmap_from_index_id_table(
     ObVectorQueryAdaptorResultContext *ctx,
     common::ObNewRowIterator *row_iter,
     SCN query_scn,
-    blocksstable::ObDatumRow *first_row)
+    blocksstable::ObDatumRow *first_row, TailRebuildProgress *progress)
 {
   INIT_SUCC(ret);
   blocksstable::ObDatumRow *datum_row = nullptr;
@@ -3004,35 +2991,9 @@ int ObPluginVectorIndexAdaptor::build_temp_bitmap_from_index_id_table(
   } else {
     lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapAsync"));
 
-    // First process the first_row which has already been read
-    if (first_row->get_column_count() < 3) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      int64_t vid = first_row->storage_datums_[1].get_int();
-      ObString op = first_row->storage_datums_[2].get_string();
-      if (op.length() != 1) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (op.ptr()[0] == sql::ObVecIndexDMLIterator::VEC_DELTA_INSERT[0]) {
-        if (!roaring::api::roaring64_bitmap_contains(ctx->bitmaps_->delete_bitmap_, vid)) {
-          CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(ctx->bitmaps_->insert_bitmap_, vid));
-        }
-      } else if (op.ptr()[0] == sql::ObVecIndexDMLIterator::VEC_DELTA_DELETE[0]) {
-        CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_remove(ctx->bitmaps_->insert_bitmap_, vid));
-        CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(ctx->bitmaps_->delete_bitmap_, vid));
-      } else {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
-
-    // Then process remaining rows
+    datum_row = first_row;
     while (OB_SUCC(ret)) {
-      if (OB_FAIL(table_scan_iter->get_next_row(datum_row))) {
-        if (OB_ITER_END != ret) {
-        }
-        break;
-      } else if (OB_ISNULL(datum_row) || !datum_row->is_valid()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (datum_row->get_column_count() < 3) {
+      if (OB_ISNULL(datum_row) || !datum_row->is_valid() || datum_row->get_column_count() < 3) {
         ret = OB_ERR_UNEXPECTED;
       } else {
         int64_t vid = datum_row->storage_datums_[1].get_int();
@@ -3049,11 +3010,23 @@ int ObPluginVectorIndexAdaptor::build_temp_bitmap_from_index_id_table(
         } else {
           ret = OB_ERR_UNEXPECTED;
         }
+        if (OB_SUCC(ret) && progress != nullptr) {
+          // The Index ID key is the source SCN, which can lag the read SCN.
+          // Only advance past rows actually consumed from this committed scan.
+          SCN row_scn;
+          if (OB_FAIL(row_scn.convert_for_inner_table_field(datum_row->storage_datums_[0].get_uint64()))) {
+          } else {
+            progress->last_id_scn_.inc_update(row_scn);
+            ++progress->id_rows_;
+          }
+        }
       }
-    }
-
-    if (ret == OB_ITER_END) {
-      ret = OB_SUCCESS;
+      if (OB_SUCC(ret) && OB_FAIL(table_scan_iter->get_next_row(datum_row))) {
+        if (OB_ITER_END == ret) {
+          ret = OB_SUCCESS;
+        }
+        break;
+      }
     }
 
 #ifndef NDEBUG

@@ -126,7 +126,7 @@ int read_checkpoint_key(ObPluginVectorIndexAdaptor &adapter, SCN scn, DeltaCheck
 // Reconstruct a query-local view from both durable tables at one SCN. The
 // refresh worker can move older rows after a newer Index ID row is visible.
 int scan_checkpoint_view(ObPluginVectorIndexAdaptor &adapter, SCN scn,
-                         ObVectorQueryAdaptorResultContext &view)
+                         ObVectorQueryAdaptorResultContext &view, TailRebuildProgress *progress = nullptr)
 {
   int ret = OB_SUCCESS;
   const auto *param = static_cast<ObVectorIndexParam *>(adapter.get_algo_data());
@@ -142,7 +142,9 @@ int scan_checkpoint_view(ObPluginVectorIndexAdaptor &adapter, SCN scn,
     schema::ObTableParam table(arena);
     ObNewRowIterator *iter = nullptr;
     const auto type = i == 0 ? schema::INDEX_TYPE_VEC_DELTA_BUFFER_LOCAL : schema::INDEX_TYPE_VEC_INDEX_ID_LOCAL;
-    if (OB_FAIL(ObPluginVectorIndexUtils::read_local_tablet(&adapter, scn, type, arena, arena, scan, table, iter))) {
+    const SCN *after = progress != nullptr ? &progress->last_id_scn_ : nullptr;
+    if (OB_FAIL(ObPluginVectorIndexUtils::read_local_tablet(&adapter, scn, type, arena, arena, scan, table, iter,
+                                                           nullptr, false, false, after))) {
     } else if (i == 0) {
       ret = adapter.check_delta_buffer_table_readnext_status(&view, iter, scn);
     } else {
@@ -152,7 +154,7 @@ int scan_checkpoint_view(ObPluginVectorIndexAdaptor &adapter, SCN scn,
           ret = OB_SUCCESS;
         }
       } else {
-        ret = adapter.build_temp_bitmap_from_index_id_table(&view, iter, scn, row);
+        ret = adapter.build_temp_bitmap_from_index_id_table(&view, iter, scn, row, progress);
       }
     }
     if (iter != nullptr) {
@@ -162,9 +164,46 @@ int scan_checkpoint_view(ObPluginVectorIndexAdaptor &adapter, SCN scn,
   return ret;
 }
 
+// Merge the newly committed events into a scheduler-private bitmap. Remove
+// already indexed nodes on the first pass. Subsequent batches recheck graph
+// membership for their selected VIDs in prepare_delta_mem_data().
+int select_tail_batch(ObVectorIndexMemData &data, const ObVectorIndexRoaringBitMap &changes,
+                      roaring64_bitmap_t *batch)
+{
+  int ret = OB_SUCCESS;
+  constexpr int64_t BATCH_SIZE = 64;
+  auto &progress = data.tail_rebuild_;
+  auto &pending = progress.pending_;
+  lib::ObMallocHookAttrGuard guard(lib::ObMemAttr("VIBitmapCkpt"));
+  if (pending == nullptr) {
+    CROARING_TRY_CATCH(pending = roaring64_bitmap_copy(changes.insert_bitmap_));
+    if (OB_SUCC(ret) && OB_ISNULL(pending)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_SUCC(ret) && data.is_inited()) {
+      TCRLockGuard members(data.bitmap_rwlock_);
+      CROARING_TRY_CATCH(roaring64_bitmap_andnot_inplace(pending, data.bitmap_->insert_bitmap_));
+    }
+  } else if (!roaring64_bitmap_is_empty(changes.insert_bitmap_)) {
+    CROARING_TRY_CATCH(roaring64_bitmap_or_inplace(pending, changes.insert_bitmap_));
+  }
+  if (OB_SUCC(ret) && !roaring64_bitmap_is_empty(changes.delete_bitmap_)) {
+    CROARING_TRY_CATCH(roaring64_bitmap_andnot_inplace(pending, changes.delete_bitmap_));
+  }
+  // Consume NULLs too. They have a VID but never become graph members.
+  for (int64_t i = 0; OB_SUCC(ret) && i < BATCH_SIZE && !roaring64_bitmap_is_empty(pending); ++i) {
+    const uint64_t vid = roaring64_bitmap_minimum(pending);
+    CROARING_TRY_CATCH(roaring64_bitmap_add(batch, vid));
+    if (OB_SUCC(ret)) {
+      CROARING_TRY_CATCH(roaring64_bitmap_remove(pending, vid));
+    }
+  }
+  ++progress.batches_;
+  return ret;
+}
+
 int fill_missing_vectors(ObPluginVectorIndexAdaptor &adapter, SCN scn,
                          ObVectorIndexRoaringBitMap &visible, int64_t &missing_count,
-                         uint64_t *cursor = nullptr)
+                         TailRebuildProgress *progress = nullptr)
 {
   int ret = OB_SUCCESS;
   ObArenaAllocator arena("VecCkptFill");
@@ -174,30 +213,27 @@ int fill_missing_vectors(ObPluginVectorIndexAdaptor &adapter, SCN scn,
   } else {
     auto *live = replay.get_bitmaps()->insert_bitmap_;
     lib::ObMallocHookAttrGuard guard(lib::ObMemAttr("VIBitmapCkpt"));
-    CROARING_TRY_CATCH(roaring64_bitmap_or_inplace(live, visible.insert_bitmap_));
-    if (OB_SUCC(ret)) {
-      CROARING_TRY_CATCH(roaring64_bitmap_andnot_inplace(live, visible.delete_bitmap_));
+    if (progress != nullptr) {
+      ret = select_tail_batch(*adapter.get_incr_data(), visible, live);
+    } else {
+      CROARING_TRY_CATCH(roaring64_bitmap_or_inplace(live, visible.insert_bitmap_));
+      if (OB_SUCC(ret)) {
+        CROARING_TRY_CATCH(roaring64_bitmap_andnot_inplace(live, visible.delete_bitmap_));
+      }
     }
     if (OB_SUCC(ret)) {
       ret = adapter.prepare_delta_mem_data(live, no_extra_ids, &replay);
     }
   }
-  uint64_t next_cursor = 0;
-  if (OB_SUCC(ret) && cursor != nullptr) {
-    // Bound graph construction on the shared scheduler and the duration of
-    // each graph write lock. Reconcile a fresh view at the next tick.
-    constexpr int64_t REBUILD_BATCH_SIZE = 64;
-    next_cursor = replay.select_tail_batch(*cursor, REBUILD_BATCH_SIZE);
-  }
-  if (OB_SUCC(ret) && (missing_count = replay.get_count() - replay.get_curr_idx()) > 0) {
+  if (OB_SUCC(ret) && (missing_count = replay.get_count()) > 0) {
+    if (progress != nullptr) {
+      progress->materialized_ += missing_count;
+    }
     int64_t null_vector_count = 0;
     ret = ObPluginVectorIndexUtils::read_vector_info(&adapter, arena, scn, replay, &null_vector_count);
     if (OB_SUCC(ret)) {
       missing_count -= null_vector_count;
     }
-  }
-  if (OB_SUCC(ret) && cursor != nullptr) {
-    *cursor = next_cursor;
   }
   return ret;
 }
@@ -372,6 +408,15 @@ int decode_graph(ObVectorIndexMemData &data, const DeltaCheckpointKey &key, SCN 
 }
 } // namespace
 
+void TailRebuildProgress::reset()
+{
+  if (pending_ != nullptr) {
+    lib::ObMallocHookAttrGuard guard(lib::ObMemAttr("VIBitmapCkpt"));
+    roaring64_bitmap_free(pending_);
+  }
+  *this = TailRebuildProgress{};
+}
+
 int DeltaCheckpoint::capture(ObPluginVectorIndexMgr &manager, ObPluginVectorIndexAdaptor &adapter,
                              bool rebuild_only)
 {
@@ -389,7 +434,14 @@ int DeltaCheckpoint::capture(ObPluginVectorIndexMgr &manager, ObPluginVectorInde
   int64_t missing_count = 0;
   uint64_t changes = 0;
   const uint64_t observed = ATOMIC_LOAD(&data->checkpoint_changes_);
-  uint64_t *cursor = supports_flat_tail(adapter) ? &data->tail_rebuild_cursor_ : nullptr;
+  auto *progress = supports_flat_tail(adapter) ? &data->tail_rebuild_ : nullptr;
+  // Only a continuation may use a partial view. Publication always needs
+  // a complete scan. Discard the worklist on error so retries lose no IDs.
+  if (progress != nullptr && !rebuild_only) {
+    progress->reset();
+  }
+  DEFER(if (progress != nullptr && (OB_SUCCESS != ret || progress->pending_ == nullptr
+             || roaring64_bitmap_is_empty(progress->pending_))) { progress->reset(); });
   int64_t nodes = 0;
   if (OB_ISNULL(txs)) {
     ret = OB_NOT_INIT;
@@ -402,14 +454,15 @@ int DeltaCheckpoint::capture(ObPluginVectorIndexMgr &manager, ObPluginVectorInde
   } else if (OB_FAIL(txs->get_read_snapshot_version(
                  ObTimeUtility::current_time() + config::internal_sql_execute_timeout(), scn))) {
   } else if (!rebuild_only && OB_FAIL(read_checkpoint_key(adapter, scn, key))) {
-  } else if (OB_FAIL(scan_checkpoint_view(adapter, scn, view))) {
-  } else if (OB_FAIL(fill_missing_vectors(adapter, scn, *view.get_bitmaps(), missing_count, cursor))) {
-  } else if (cursor != nullptr && *cursor != 0) {
+  } else if (OB_FAIL(scan_checkpoint_view(adapter, scn, view, progress))) {
+  } else if (OB_FAIL(fill_missing_vectors(adapter, scn, *view.get_bitmaps(), missing_count, progress))) {
+  } else if (progress != nullptr && !roaring64_bitmap_is_empty(progress->pending_)) {
     // A regular checkpoint may also discover an unindexed tail. Do not
     // publish an intermediate graph or spend another batch in this tick.
     ATOMIC_STORE(&data->tail_rebuild_requested_, true);
   } else if (rebuild_only) {
-    LOG_INFO("HNSW background tail rebuilt", K(scn), K(missing_count));
+    LOG_INFO("HNSW background tail rebuilt", K(scn), K(missing_count), K(progress->batches_),
+             K(progress->id_rows_), K(progress->materialized_), K(adapter.get_inc_tablet_id()));
   } else {
     header.fingerprint_ = key.fingerprint_;
     header.observed_scn_ = scn.get_val_for_inner_table_field();

@@ -308,7 +308,6 @@ public:
   int64_t get_dim() { return vec_data_.dim_; }
   int64_t get_extra_column_count() { return extra_column_count_; }
   int64_t get_count() { return vec_data_.count_; }
-  uint64_t select_tail_batch(uint64_t after_vid, int64_t limit);
   bool if_next_batch() { return vec_data_.count_ > vec_data_.curr_idx_; }
   bool is_query_end() { return get_curr_idx() + get_vec_cnt() >= get_count();}
   PluginVectorQueryResStatus get_status() { return status_; }
@@ -431,6 +430,18 @@ enum ObCanSkip3rdAnd4thVecIndex
   SKIPMAX
 };
 
+// The serial maintenance task owns this worklist. It is never used as a
+// query visibility bitmap or as evidence for publishing a checkpoint.
+struct TailRebuildProgress
+{
+  void reset();
+  SCN last_id_scn_{SCN::min_scn()};
+  roaring::api::roaring64_bitmap_t *pending_ = nullptr;
+  int64_t id_rows_ = 0;
+  int64_t materialized_ = 0;
+  int64_t batches_ = 0;
+};
+
 struct ObVectorIndexMemData
 {
   ObVectorIndexMemData()
@@ -521,7 +532,7 @@ public:
   SCN last_read_scn_;
   ObCanSkip3rdAnd4thVecIndex can_skip_;
   // Owned only by the serial vector index scheduler.
-  uint64_t tail_rebuild_cursor_ = 0;
+  TailRebuildProgress tail_rebuild_;
 
   // Cold Base ownership and its immutable TabletID_SCN travel with the
   // shared graph across a FullPartial -> Complete promotion.
@@ -747,7 +758,8 @@ public:
   int build_temp_bitmap_from_index_id_table(ObVectorQueryAdaptorResultContext *ctx,
                                             common::ObNewRowIterator *row_iter,
                                             SCN query_scn,
-                                            blocksstable::ObDatumRow *first_row);
+                                            blocksstable::ObDatumRow *first_row,
+                                            TailRebuildProgress *progress = nullptr);
   // Query Processor third
   int check_snapshot_table_wait_status(ObVectorQueryAdaptorResultContext *ctx);
 
