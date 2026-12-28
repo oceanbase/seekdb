@@ -138,6 +138,7 @@ public:
                               SCN target_scn,
                               ObVectorQueryAdaptorResultContext &ada_ctx,
                               int64_t *null_vector_count = nullptr);
+  enum class ScanPurpose { Default, QueryTail, IncrementalIds };
   static int read_local_tablet(ObPluginVectorIndexAdaptor* adapter,
                                SCN target_scn,
                                schema::ObIndexType type,
@@ -149,7 +150,8 @@ public:
                                ObIArray<uint64_t> *out_column_ids = nullptr,
                                const bool need_all_columns = false,
                                const bool need_ora_scn = false,
-                               const SCN *min_scn = nullptr);
+                               const SCN *min_scn = nullptr,
+                               ScanPurpose purpose = ScanPurpose::Default);
 
   static int erase_ivf_build_helper(const ObIvfHelperKey &key);
   static int get_mem_context_detail_info(ObPluginVectorIndexService *service,

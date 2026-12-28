@@ -468,16 +468,18 @@ bool use_heap_vector_range(const ObObj *vids, int64_t count)
 
 int read_heap_vector_range(storage::ObTableScanParam &scan_param, common::ObNewRowIterator *iter,
                            ObVectorQueryAdaptorResultContext &ctx, ObIAllocator &batch_allocator,
-                           ObObj *vectors, IHeapVectorConsumer *consumer, int64_t *null_vector_count)
+                           int64_t count, ObObj *vectors, IHeapVectorConsumer *consumer, int64_t *null_vector_count)
 {
   int ret = OB_SUCCESS;
   auto *scan_iter = dynamic_cast<storage::ObTableScanIterator *>(iter);
   ObObj *vids = ctx.get_vids() + ctx.get_curr_idx();
-  const int64_t count = ctx.get_vec_cnt();
   const int64_t vector_bytes = ctx.get_dim() * sizeof(float);
+  // The streaming consumer never indexes the batch-sized output array.
   for (int64_t i = 0; i < count; ++i) {
     vids[i].meta_.set_uint64();
-    vectors[i].reset();
+    if (consumer == nullptr) {
+      vectors[i].reset();
+    }
   }
   ObRowkey first(vids, 1);
   ObRowkey last(vids + count - 1, 1);
@@ -488,7 +490,12 @@ int read_heap_vector_range(storage::ObTableScanParam &scan_param, common::ObNewR
   }
 
   int64_t index = 0;
+  int64_t rows_read = 0;
   while (OB_SUCC(ret) && index < count) {
+    if (consumer != nullptr && ++rows_read % ObVectorParamData::VI_PARAM_DATA_BATCH_SIZE == 0
+        && OB_FAIL(consumer->check_status())) {
+      break;
+    }
     blocksstable::ObDatumRow *row = nullptr;
     if (OB_FAIL(scan_iter->get_next_row(row))) {
       if (ret == OB_ITER_END) {
@@ -584,7 +591,11 @@ int read_vector_info_impl(ObPluginVectorIndexAdaptor *adapter, ObIAllocator &all
                                         data_table_param,
                                         data_iter,
                                         nullptr,
-                                        is_hybrid_vector))) {
+                                        is_hybrid_vector,
+                                        false,
+                                        nullptr,
+                                        consumer != nullptr ? Utils::ScanPurpose::QueryTail
+                                                            : Utils::ScanPurpose::Default))) {
     } else if (OB_FAIL(Utils::get_extra_column_count(*adapter, extra_column_count))) {
     } else if (extra_column_count > 0) {
       if (OB_ISNULL(output_extra_info_obj = static_cast<ObVecExtraInfoObj *>(allocator.alloc(sizeof(ObVecExtraInfoObj) * extra_column_count * alloc_size)))) { // use lots of memory
@@ -678,16 +689,21 @@ int read_vector_info_impl(ObPluginVectorIndexAdaptor *adapter, ObIAllocator &all
       }
     } else {
       bool get_data = false;
+      // A streaming query can keep one cursor across batches. A materialized
+      // batch still needs its own output array, and sparse VIDs keep point gets.
+      const int64_t remaining = ada_ctx.get_count() - ada_ctx.get_curr_idx();
+      const bool stream_range = heap_scan && consumer != nullptr && remaining > ada_ctx.get_vec_cnt()
+          && use_heap_vector_range(ada_ctx.get_vids() + ada_ctx.get_curr_idx(), remaining);
       while (OB_SUCC(ret) && ada_ctx.if_next_batch()) {
         if (consumer != nullptr && OB_FAIL(consumer->check_status())) {
           break;
         }
         batch_temp_allocator.reuse();
         ObObj *vids = ada_ctx.get_vids() + ada_ctx.get_curr_idx();
-        const int64_t vec_cnt = ada_ctx.get_vec_cnt();
-        if (heap_scan && use_heap_vector_range(vids, vec_cnt)) {
+        const int64_t vec_cnt = stream_range ? remaining : ada_ctx.get_vec_cnt();
+        if (stream_range || (heap_scan && use_heap_vector_range(vids, vec_cnt))) {
           ret = read_heap_vector_range(data_scan_param, data_iter, ada_ctx, batch_temp_allocator,
-                                       output_vec_obj, consumer, null_vector_count);
+                                       vec_cnt, output_vec_obj, consumer, null_vector_count);
         } else {
           for (int64_t i = 0; OB_SUCC(ret) && i < vec_cnt; ++i) {
             ObObj *input_obj = &vids[i];
@@ -719,7 +735,9 @@ int read_vector_info_impl(ObPluginVectorIndexAdaptor *adapter, ObIAllocator &all
 
         if (OB_FAIL(ret)) {
         } else if (consumer != nullptr) {
-          ada_ctx.do_next_batch();
+          do {
+            ada_ctx.do_next_batch();
+          } while (stream_range && ada_ctx.if_next_batch());
         } else {
           ada_ctx.set_vectors(output_vec_obj);
           ret = adapter->complete_delta_buffer_table_data(&ada_ctx);
@@ -1061,7 +1079,8 @@ int ObPluginVectorIndexUtils::read_local_tablet(ObPluginVectorIndexAdaptor* adap
                                                 ObIArray<uint64_t> *out_column_ids,
                                                 const bool need_all_columns,
                                                 const bool need_ora_scn,
-                                                const SCN *min_scn)
+                                                const SCN *min_scn,
+                                                ScanPurpose purpose)
 {
   int ret = OB_SUCCESS;
   scan_iter = nullptr;
@@ -1200,6 +1219,20 @@ int ObPluginVectorIndexUtils::read_local_tablet(ObPluginVectorIndexAdaptor* adap
         } else {
           if (type == INDEX_TYPE_VEC_INDEX_SNAPSHOT_DATA_LOCAL && THIS_WORKER.get_timeout_ts() > 0) {
             scan_param.timeout_ = std::min(scan_param.timeout_, THIS_WORKER.get_timeout_ts());
+          }
+          if (purpose == ScanPurpose::QueryTail || purpose == ScanPurpose::IncrementalIds) {
+            // Coalesce adjacent micro blocks without reading across gaps.
+            scan_param.table_scan_opt_.io_read_batch_size_ = 256_KB;
+            scan_param.table_scan_opt_.io_read_gap_size_ = 0;
+            if (purpose == ScanPurpose::QueryTail) {
+              // Repeated queries read this tail until the graph catches up.
+              // Background builds must not displace the query working set.
+              scan_param.scan_flag_.set_use_block_cache();
+            } else {
+              // This reader folds the whole interval into insert/delete sets
+              // and computes the maximum SCN. It does not require newest first.
+              scan_param.scan_flag_.scan_order_ = ObQueryFlag::Forward;
+            }
           }
           ret = oas->table_scan(scan_param, scan_iter);
         }

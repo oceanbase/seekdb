@@ -3316,7 +3316,10 @@ int ObPluginVectorIndexAdaptor::complete_index_mem_data_incremental(ObVectorQuer
                                                               nullptr,
                                                               false,
                                                               false,
-                                                              &base_scn))) {
+                                                              &base_scn,
+                                                              DeltaCheckpoint::supports_flat_tail(*this)
+                                                                  ? ObPluginVectorIndexUtils::ScanPurpose::IncrementalIds
+                                                                  : ObPluginVectorIndexUtils::ScanPurpose::Default))) {
       } else {
         ObTableScanIterator *table_scan_iter = static_cast<ObTableScanIterator *>(incr_iter);
         while (OB_SUCC(ret)) {
@@ -3347,15 +3350,13 @@ int ObPluginVectorIndexAdaptor::complete_index_mem_data_incremental(ObVectorQuer
         } else if (!last_row_scn.is_valid_and_not_min() || last_row_scn <= base_scn) {
           // No rows read or nothing to merge
         } else {
-          // 2. Apply incremental to copies (no lock)
-          for (int64_t i = 0; OB_SUCC(ret) && i < i_vids.count(); i++) {
-            CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(ibitmap, i_vids[i]));
+          // Apply all inserts before deletes, independent of scan order.
+          if (i_vids.count() > 0) {
+            CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add_many(ibitmap, i_vids.count(), &i_vids.at(0)));
           }
-          for (int64_t i = 0; OB_SUCC(ret) && i < d_vids.count(); i++) {
-            CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(dbitmap, d_vids[i]));
-          }
-          for (int64_t i = 0; OB_SUCC(ret) && i < d_vids.count(); i++) {
-            CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_remove(ibitmap, d_vids.at(i)));
+          if (d_vids.count() > 0) {
+            CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add_many(dbitmap, d_vids.count(), &d_vids.at(0)));
+            CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_remove_many(ibitmap, d_vids.count(), &d_vids.at(0)));
           }
         }
       }
