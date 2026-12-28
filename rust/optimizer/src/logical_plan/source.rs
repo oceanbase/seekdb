@@ -171,6 +171,7 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
                 anchor.work.columns = std::mem::take(&mut column_aliases);
             }
             return Ok(LogicalOperator::Inline {
+                common_table: true,
                 view: None,
                 column_aliases,
                 row_presence: false,
@@ -186,6 +187,7 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
         RangeTableEntry::Table(table) => table,
         RangeTableEntry::Derived { query, snapshot: None, hybrid_search: false, lateral, alias, column_aliases, .. } => {
             return Ok(LogicalOperator::Inline {
+                common_table: false,
                 view: None,
                 column_aliases,
                 row_presence: query.options.row_presence,
@@ -199,6 +201,7 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
         RangeTableEntry::View { table, query } if table.snapshot.is_none() && table.sampling.is_none()
             && table.partitions.is_none() && table.index_hints.is_none() => {
             return Ok(LogicalOperator::Inline {
+                common_table: false,
                 view: Some(table.id),
                 column_aliases: Vec::new(),
                 row_presence: query.options.row_presence,
@@ -225,7 +228,7 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
 /// Visit each expression root with its parameter-frame depth. Only
 /// scalar subqueries and lateral inputs add a frame. Set branches,
 /// WITH definitions and ordinary derived tables inherit the parent scope.
-pub(super) fn visit_scoped_expressions(
+pub(crate) fn visit_scoped_expressions(
     q: &mut Query<'_>,
     depth: usize,
     visit: impl Fn(&mut Expr, usize) + Copy,

@@ -15,6 +15,7 @@
 //! Structural and predicate rewrites over bound plans.
 
 mod aggregate;
+mod derived;
 mod scalar_projection;
 mod conditions;
 pub use conditions::{contradiction, order_scan_filters};
@@ -59,6 +60,7 @@ impl Optimizer {
     ) -> Result<(), C::Error> {
         let mut count_star = None;
         plan.root.walk(Traversal::BottomUp, &mut |node| {
+            derived::push_filters(node);
             scalar_projection::pull_up(node);
             aggregate::simplify_count(catalog, node, &mut count_star)
         })?;

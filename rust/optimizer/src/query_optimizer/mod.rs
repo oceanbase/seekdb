@@ -18,6 +18,7 @@
 mod associate;
 mod constant;
 mod full;
+mod fields;
 mod inline;
 mod pull_up;
 mod prune;
@@ -74,6 +75,7 @@ pub fn prepare<'sql, C: Catalog>(
     write_target: bool,
 ) -> Result<Prepared<'sql>, C::Error> {
     debug_assert!(query.has_valid_conditions());
+    crate::logical_plan::visit_scoped_expressions(query, 0, |expr, _| fields::project(expr));
     pull_up::rewrite(query);
     debug_assert!(query.has_valid_conditions());
     set_inputs::plan(catalog, query)?;

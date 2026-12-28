@@ -14,10 +14,24 @@
 
 //! A filter on grouped or expanded output can move below the projection
 //! only when it depends on scalar grouping keys or ordinary scalar outputs.
-use query::{ColumnIdentity, Expr, Predicate, Query, RangeTableEntry};
+use crate::LogicalOperator;
+use query::{ColumnIdentity, Expr, Predicate, SortKey, TargetEntry};
+
+struct Output<'a, 'sql> {
+    projection: &'a [TargetEntry<'sql>],
+    grouping: Option<&'a [SortKey]>,
+    distinct: Option<usize>,
+    order: &'a [SortKey],
+}
+
+fn contains_subquery(expr: &Expr) -> bool {
+    matches!(expr, Expr::Subquery { .. }) || expr.any_child(contains_subquery)
+}
 
 fn safe(expr: &Expr) -> bool {
-    !expr.is_volatile()
+    !matches!(expr, Expr::Subquery { .. })
+        && !expr.any_child(contains_subquery)
+        && !expr.is_volatile()
         && !expr.contains_window()
         && !expr.contains_aggregate()
         && !expr.contains_set_returning_call()
@@ -31,7 +45,7 @@ fn changes_type(expr: &Expr) -> bool {
         || expr.any_child(changes_type)
 }
 
-fn substitute(child: &Query<'_>, filter: &Predicate) -> Option<Predicate> {
+fn substitute(child: &Output<'_, '_>, filter: &Predicate) -> Option<Predicate> {
     match filter {
         Predicate::Truth(e) if safe(e) => {}
         Predicate::Compare {
@@ -61,8 +75,7 @@ fn substitute(child: &Query<'_>, filter: &Predicate) -> Option<Predicate> {
             }) {
                 return None;
             }
-            if child.options.distinct {
-                let prefix = child.options.distinct_on;
+            if let Some(prefix) = child.distinct {
                 if prefix > 0 && !child.order.get(..prefix)?.iter().any(|k| match &k.expression {
                     Expr::OutputRef { index: key, .. } => *key == index,
                     e => e == expr,
@@ -74,14 +87,14 @@ fn substitute(child: &Query<'_>, filter: &Predicate) -> Option<Predicate> {
                 }
             }
             if expr.sql_type().is_some_and(|ty| ty.is_composite())
-                && (child.options.distinct || child.grouping.is_some()
+                && (child.distinct.is_some() || child.grouping.is_some()
                     || child.projection.iter().any(|t| t.expression.contains_window()))
                 && !filter.fixes_record_key(&Expr::Column(query::ColumnRef::Column(v)))
             {
                 return None;
             }
             if let Some(group) = &child.grouping {
-                if !group.keys.iter().any(|k| match &k.expression {
+                if !group.iter().any(|k| match &k.expression {
                     Expr::OutputRef { index: key, .. } => *key == index,
                     e => e == expr,
                 }) {
@@ -97,93 +110,139 @@ fn substitute(child: &Query<'_>, filter: &Predicate) -> Option<Predicate> {
     (valid && replaced).then_some(value)
 }
 
-pub(super) fn push_filters(q: &mut Query<'_>) {
-    if q.filter.is_empty() || !q.subqueries.is_empty() || q.lock.is_some() {
+/// Move only terms that translate to complete groups or window partitions.
+/// The original filter retains aggregate results and all other residuals.
+pub(super) fn push_filters(node: &mut LogicalOperator<'_>) {
+    use LogicalOperator::*;
+    let Filter { input, predicates } = node else {
         return;
-    }
-    let [RangeTableEntry::Derived {
-        query: child,
+    };
+    let Inline {
+        input: child,
+        view: None,
         lateral: false,
-        snapshot: None,
-        hybrid_search: false,
+        common_table: false,
         ..
-    }] = q.relations.as_mut_slice()
+    } = input.as_mut()
     else {
         return;
     };
-    let windowed = child
-        .projection
-        .iter()
-        .any(|t| t.expression.contains_window());
-    if windowed
-        && (child.grouping.is_some()
-            || child
-                .order
-                .iter()
-                .any(|key| key.expression.contains_window())
-            || child.projection.iter().any(|t| {
-                let e = &t.expression;
-                e.is_volatile()
-                    || e.contains_set_returning_call()
-                    || (e.contains_window() && !matches!(e, Expr::Window(_)))
-            }))
-    {
+
+    let (child, order): (_, &[SortKey]) = match child.as_mut() {
+        Order { input, keys } => (input.as_mut(), keys),
+        other => (other, &[]),
+    };
+    let (child, distinct) = match child {
+        Distinct { input, prefix, .. } => (input.as_mut(), Some(*prefix)),
+        other => (other, None),
+    };
+    let (source, columns, grouping, windowed) = match child {
+        Aggregate {
+            input,
+            columns,
+            keys,
+            sets,
+            having,
+        } if distinct.is_none()
+            && !keys.is_empty()
+            && sets.is_empty()
+            && having.is_empty()
+            && !columns.iter().any(|item| item.expression.contains_window()) =>
+        {
+            (input, columns, Some(keys.as_slice()), false)
+        }
+        Window { input, columns, .. }
+            if distinct.is_none()
+                && !order.iter().any(|key| key.expression.contains_window())
+                && columns.iter().all(|item| {
+                    let e = &item.expression;
+                    !e.is_volatile()
+                        && !e.contains_set_returning_call()
+                        && (!e.contains_window() || matches!(e, Expr::Window(_)))
+                }) =>
+        {
+            (input, columns, None, true)
+        }
+        Project { input, columns, .. }
+            if (distinct.is_some() && columns.iter().all(|item| safe(&item.expression)))
+                || (distinct.is_none()
+                    && columns
+                        .iter()
+                        .any(|item| item.expression.contains_set_returning_call())) =>
+        {
+            (input, columns, None, false)
+        }
+        // In particular never cross LIMIT, WITH TIES, set operations or HAVING.
+        _ => return,
+    };
+    let base = match source.as_ref() {
+        Filter { input, .. } => input.as_ref(),
+        base => base,
+    };
+    if matches!(
+        base,
+        Scan { lock: Some(_), .. }
+            | Join { lock: Some(_), .. }
+            | Set { .. }
+            | ScalarApply { .. }
+            | SubqueryFilter { .. }
+    ) {
         return;
     }
-    if child.limit.is_some()
-        || child.set.is_some()
-        || (child.options.distinct
-            && (windowed
-                || child.grouping.is_some()
-                || child.projection.iter().any(|t| !safe(&t.expression))))
-        || child.lock.is_some()
-        || !child.subqueries.is_empty()
-        || !child.having.is_empty()
-        || child
-            .grouping
-            .as_ref()
-            .is_some_and(|g| !g.sets.is_empty() || g.keys.is_empty())
-    {
-        return;
-    }
-    if !windowed
-        && !child.options.distinct
-        && child.grouping.is_none()
-        && (!child
-            .projection
-            .iter()
-            .any(|t| t.expression.contains_set_returning_call())
-            || child
-                .projection
-                .iter()
-                .any(|t| t.expression.contains_aggregate()))
-    {
-        return;
-    }
-    q.filter.retain(|filter| {
-        if ((windowed || child.options.distinct) && !filter.is_immutable())
-            || (child.options.distinct && filter.any_child(changes_type))
+
+    let output = Output {
+        projection: columns,
+        grouping,
+        distinct,
+        order,
+    };
+    let mut pushed = Vec::new();
+    predicates.retain(|filter| {
+        if ((windowed || distinct.is_some()) && !filter.is_immutable())
+            || (distinct.is_some() && filter.any_child(changes_type))
         {
             return true;
         }
-        if let Some(value) = substitute(child, filter) {
-            child.filter.push(value);
+        if let Some(value) = substitute(&output, filter) {
+            pushed.push(value);
             false
         } else {
             true
         }
     });
+    if pushed.is_empty() {
+        return;
+    }
+    let filters = match source.as_mut() {
+        Filter { predicates, .. } => {
+            predicates.extend(pushed);
+            predicates
+        }
+        _ => {
+            let old = std::mem::replace(source.as_mut(), OneRow);
+            **source = Filter {
+                input: Box::new(old),
+                predicates: pushed,
+            };
+            let Filter { predicates, .. } = source.as_mut() else {
+                unreachable!()
+            };
+            predicates
+        }
+    };
     if windowed {
-        for item in &mut child.projection {
+        for item in columns {
             if let Expr::Window(window) = &mut item.expression {
-                // Preserve ORDER BY even for a fixed key. RANGE offsets
-                // use its value when computing the frame endpoints.
+                // Keep ORDER BY for RANGE offsets even when its value is fixed.
                 window
                     .specification
                     .partition
-                    .retain(|key| !child.filter.iter().any(|p| fixes_key(p, key)));
+                    .retain(|key| !filters.iter().any(|p| fixes_key(p, key)));
             }
         }
+    }
+    if predicates.is_empty() {
+        *node = std::mem::replace(input.as_mut(), OneRow);
     }
 }
 

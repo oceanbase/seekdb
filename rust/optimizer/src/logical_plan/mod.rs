@@ -16,7 +16,8 @@
 
 mod nodes;
 mod source;
-use source::{source, visit_scoped_expressions};
+use source::source;
+pub(crate) use source::visit_scoped_expressions;
 pub(crate) mod join;
 pub use nodes::{JoinScope, LogicalOperator, RecursiveAnchor, RowLimit, RowProbe, ScalarProbe,
     SubqueryTest, Unsupported, WorkTable};

@@ -1101,6 +1101,7 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>, correlation: Option<Predicate>
     let predicates = if projected { correlation.into_iter().collect() } else { std::mem::take(&mut child.filter) };
     let inner = if projected {
         LogicalOperator::Inline {
+            common_table: false,
             view: None,
             column_aliases: Vec::new(),
             row_presence: false,

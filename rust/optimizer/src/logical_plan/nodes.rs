@@ -132,6 +132,8 @@ pub enum LogicalOperator<'sql> {
         cells: Vec<Expr>,
     },
     Inline {
+        /// CTE readers preserve their own evaluation and visibility boundary.
+        common_table: bool,
         view: Option<sql_types::Oid>,
         column_aliases: Vec<std::borrow::Cow<'sql, [u8]>>,
         row_presence: bool,
