@@ -280,13 +280,14 @@ public:
     wait();
   }
 
-  int open(ObILobReadService &service, int64_t deadline, ObIAllocator &allocator)
+  int open(ObILobReadService &service, int64_t deadline, ObIAllocator &allocator, int buffer_count)
   {
     int ret = OB_SUCCESS;
     service_ = &service;
     deadline_ = deadline;
+    buffer_count_ = buffer_count;
     set_run_wrapper(server_run_wrapper());
-    if (OB_ISNULL(buffers_ = static_cast<char *>(allocator.alloc(2 * BLOCK_SIZE)))) {
+    if (OB_ISNULL(buffers_ = static_cast<char *>(allocator.alloc(buffer_count_ * BLOCK_SIZE)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FAIL(start())) {
     } else {
@@ -320,7 +321,7 @@ public:
     return ret;
   }
 
-  int next_block(char *&data, int64_t &size)
+  int next_block(char *&data, int64_t &size, int64_t &wait_us)
   {
     int ret = OB_SUCCESS;
     std::unique_lock<std::mutex> lock(mutex_);
@@ -330,7 +331,10 @@ public:
       changed_.notify_one();
     }
     while (reading_ && block_.empty() && OB_SUCC(ret)) {
+      const auto start = std::chrono::steady_clock::now();
       changed_.wait_for(lock, std::chrono::milliseconds(10));
+      wait_us += std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now() - start).count();
       ret = THIS_WORKER.check_status();
     }
     if (OB_FAIL(ret)) {
@@ -364,16 +368,22 @@ private:
     }
   }
 
-  int publish(const ObString &block)
+  int publish(const ObString &block, bool wait_for_release = false)
   {
     std::unique_lock<std::mutex> lock(mutex_);
-    changed_.wait(lock, [this] { return stopping_ || block_.empty(); });
+    const auto available = [this] { return stopping_ || block_.empty(); };
+    changed_.wait(lock, available);
     if (stopping_) {
       return OB_CANCELED;
     }
     block_ = block;
     changed_.notify_one();
-    return OB_SUCCESS;
+    // A later part can span more blocks than the first. A single-buffer
+    // reader must then wait for the decoder before reusing this buffer.
+    if (wait_for_release) {
+      changed_.wait(lock, available);
+    }
+    return stopping_ ? OB_CANCELED : OB_SUCCESS;
   }
 
   int read_part()
@@ -393,7 +403,7 @@ private:
       }
     } else {
       ObArenaAllocator scratch("VecBaseRead");
-      // Binary blocks have no reserved character suffix. Alternate the output
+      // Binary blocks have no reserved character suffix. Fill the output
       // buffers directly, without copying through the SQL access context.
       ObLobTextIterCtx context(locator, *service_, deadline_, &scratch);
       context.init();
@@ -413,8 +423,8 @@ private:
           ret = OB_INVALID_DATA;
         } else if (OB_SUCC(ret)) {
           remaining -= block.length();
-          ret = publish(block);
-          next ^= 1;
+          ret = publish(block, buffer_count_ == 1 && remaining > 0);
+          next = (next + 1) % buffer_count_;
         }
       }
       context.reuse();
@@ -424,6 +434,7 @@ private:
 
   ObILobReadService *service_ = nullptr;
   int64_t deadline_ = 0;
+  int buffer_count_ = 0;
   char *buffers_ = nullptr;
   ObArenaAllocator locator_allocator_{"VecBaseLoc"};
   ObString locator_;
@@ -445,10 +456,18 @@ public:
   int open(const ObLobReadOptions &options, const ObString &first)
   {
     int ret = OB_SUCCESS;
+    int64_t first_bytes = 0;
+    if (OB_FAIL(ObLobLocatorV2(first, true).get_lob_data_byte_len(first_bytes))) {
+      return ret;
+    }
+    // Spend the same four blocks on more concurrent LOBs when one block
+    // holds a whole part, or on double buffering within longer LOBs.
+    const int buffers_per_reader = first_bytes <= BaseLobReader::BLOCK_SIZE ? 1 : 2;
+    window_ = BLOCK_COUNT / buffers_per_reader;
     const int64_t deadline = options.timeout_ts_ > 0
         ? std::min(options.timeout_ts_, THIS_WORKER.get_timeout_ts()) : THIS_WORKER.get_timeout_ts();
-    for (auto &reader : readers_) {
-      if (OB_FAIL(reader.open(*options.read_service_, deadline, buffers_))) {
+    for (int i = 0; i < window_; ++i) {
+      if (OB_FAIL(readers_[i].open(*options.read_service_, deadline, buffers_, buffers_per_reader))) {
         break;
       }
     }
@@ -471,10 +490,10 @@ public:
       } else if (OB_FAIL(fill_window())) {
       } else if (outstanding_ == 0) {
         ret = OB_ITER_END;
-      } else if (OB_FAIL(readers_[head_].next_block(data, size))) {
+      } else if (OB_FAIL(readers_[head_].next_block(data, size, wait_us_))) {
         if (ret == OB_ITER_END) {
           ret = OB_SUCCESS;
-          head_ = (head_ + 1) % WINDOW;
+          head_ = (head_ + 1) % window_;
           --outstanding_;
           ++parts_;
         }
@@ -486,20 +505,20 @@ public:
     return ret;
   }
 
-  TO_STRING_KV(K_(parts), K_(blocks), K_(bytes));
+  TO_STRING_KV(K_(parts), K_(blocks), K_(bytes), K_(window), K_(wait_us));
 
 private:
   int fill_window()
   {
     int ret = OB_SUCCESS;
-    while (OB_SUCC(ret) && !finished_ && outstanding_ < WINDOW) {
+    while (OB_SUCC(ret) && !finished_ && outstanding_ < window_) {
       blocksstable::ObDatumRow *row = nullptr;
       if (OB_FAIL(ObPluginVectorIndexUtils::next_base_row(rows_, row))) {
         if (ret == OB_ITER_END) {
           ret = OB_SUCCESS;
           finished_ = true;
         }
-      } else if (OB_FAIL(readers_[(head_ + outstanding_) % WINDOW].submit_part(
+      } else if (OB_FAIL(readers_[(head_ + outstanding_) % window_].submit_part(
                              row->storage_datums_[1].get_string()))) {
       } else {
         ++outstanding_;
@@ -508,16 +527,18 @@ private:
     return ret;
   }
 
-  static constexpr int WINDOW = 2;
+  static constexpr int BLOCK_COUNT = 4;
   ObTableScanIterator &rows_;
   ObArenaAllocator buffers_{"VecBaseBuf"};
-  BaseLobReader readers_[WINDOW];
+  BaseLobReader readers_[BLOCK_COUNT];
+  int window_ = 0;
   int head_ = 0;
   int outstanding_ = 0;
   bool finished_ = false;
   int64_t parts_ = 0;
   int64_t blocks_ = 0;
   int64_t bytes_ = 0;
+  int64_t wait_us_ = 0;
 };
 
 bool can_prefetch_base(ObPluginVectorIndexAdaptor &adapter, const blocksstable::ObDatumRow &row)
@@ -541,7 +562,7 @@ int deserialize_base_snapshot(ObPluginVectorIndexAdaptor &adapter, void *&index,
   auto *rows = static_cast<ObTableScanIterator *>(query.row_iter_);
   ObArenaAllocator scratch("VectorAdaptor");
   ObVectorIndexSerializer serializer(scratch);
-  // Bound aggregate prefetch to two cursors and 8 MiB of block buffers even
+  // Bound aggregate prefetch to four blocks and 8 MiB of block buffers even
   // when independent indexes are being restored concurrently.
   static std::atomic_flag busy = ATOMIC_FLAG_INIT;
   if (can_prefetch_base(adapter, first_row) && !busy.test_and_set()) {
