@@ -1,5 +1,5 @@
-missing
-0
+indisready	indisvalid
+t	f
 QUERY PLAN
 Bitmap Heap Scan on posting
   Recheck Cond: (lower(v) ~~ '%alpha%'::text)
@@ -14,8 +14,12 @@ id
 3
 id
 1
-failed_index
-0
+indisready	indisvalid
+t	f
+indisready	indisvalid
+t	f
+indisready	indisvalid
+t	t
 k
 20
 k

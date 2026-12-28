@@ -17,8 +17,14 @@ UPDATE posting SET v='Alpha' WHERE id=1;
 SET lock_timeout='150ms';
 --error 55P03
 CREATE INDEX CONCURRENTLY posting_search ON posting USING gin (lower(v) gin_trgm_ops);
-SELECT count(*) AS missing FROM pg_class WHERE relname='posting_search';
+SELECT indisready,indisvalid FROM pg_index WHERE indexrelid='posting_search'::regclass;
 SET lock_timeout='8s';
+--switch default
+ROLLBACK;
+DROP INDEX posting_search;
+BEGIN;
+UPDATE posting SET v='Alpha' WHERE id=1;
+--switch waiter
 --send
 CREATE INDEX CONCURRENTLY posting_search ON posting USING gin (lower(v) gin_trgm_ops);
 --source include/wait_for_ddl_lock.inc
@@ -60,6 +66,7 @@ UPDATE posting SET v='Alpha' WHERE id=1;
 CREATE UNIQUE INDEX CONCURRENTLY posting_unique ON posting(v);
 --source include/wait_for_ddl_lock.inc
 --switch observer
+SELECT indisready,indisvalid FROM pg_index WHERE indexrelid='posting_unique'::regclass;
 BEGIN;
 INSERT INTO posting VALUES (4,'Alpha');
 --switch default
@@ -73,9 +80,14 @@ COMMIT;
 --error 23505
 --reap
 --switch default
-SELECT count(*) AS failed_index FROM pg_class WHERE relname='posting_unique';
-DELETE FROM posting WHERE id=4;
+SELECT indisready,indisvalid FROM pg_index WHERE indexrelid='posting_unique'::regclass;
+--error 42P07
 CREATE UNIQUE INDEX CONCURRENTLY posting_unique ON posting(v);
+--error 23505
+INSERT INTO posting VALUES (5,'Alpha updated');
+DELETE FROM posting WHERE id=4;
+REINDEX INDEX posting_unique;
+SELECT indisready,indisvalid FROM pg_index WHERE indexrelid='posting_unique'::regclass;
 --error 23505
 INSERT INTO posting VALUES (5,'Alpha');
 -- A new index must not invalidate the original row snapshot. The writer
@@ -136,7 +148,7 @@ INSERT INTO crossing VALUES (6,40);
 SELECT id,k FROM crossing WHERE k IN (13,30,40) ORDER BY id;
 DROP INDEX crossing_unique;
 -- A writer admitted after registration can commit after a non-unique
--- index becomes visible. Its private entries must follow the base row.
+-- index becomes visible. Its index entries must follow the base row.
 DROP INDEX crossing_k, crossing_both;
 BEGIN;
 UPDATE crossing SET k=14 WHERE id=1;

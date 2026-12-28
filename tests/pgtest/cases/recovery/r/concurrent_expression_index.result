@@ -6,3 +6,13 @@ leaf_expr	t	t
 root_expr	t	t
 k	v
 4	2
+indisready	indisvalid
+t	f
+id
+1
+indisready	indisvalid
+t	t
+id	v
+1	10
+2	20
+3	30
