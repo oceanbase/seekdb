@@ -41,7 +41,7 @@ pub struct BuiltQuery<T, I> {
 }
 
 pub fn build_init<C: PlanCatalog>(
-    plan: LogicalPlan<'_>,
+    plan: LogicalPlan<'_,C::Bindings>,
     catalog: &mut C,
     parallel: bool,
 ) -> Result<PhysicalPlan<C::Table, C::Index>, C::Error> {
@@ -56,7 +56,7 @@ pub struct QueryOptions {
 }
 
 pub fn build_query<C: PlanCatalog>(
-    plan: LogicalPlan<'_>,
+    plan: LogicalPlan<'_,C::Bindings>,
     catalog: &mut C,
     options: QueryOptions,
 ) -> Result<BuiltQuery<C::Table, C::Index>, C::Error> {

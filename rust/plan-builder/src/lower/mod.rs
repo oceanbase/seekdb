@@ -40,16 +40,19 @@ type LoweredBlock<'sql, T, I> = (builder::PlannedBlock<'sql, T, I>, ColumnOrigin
 
 /// Use the same recursive builder for statements and retained CTE definitions.
 pub(crate) fn build<'sql, C: PlanCatalog>(
-    plan: optimizer::LogicalPlan<'sql>,
+    plan: optimizer::LogicalPlan<'sql,C::Bindings>,
     catalog: &mut C,
     parallel: bool,
 ) -> Result<LoweredBlock<'sql, C::Table, C::Index>, C::Error> {
-    let (mut root, discarded) = plan.into_parts();
+    let (mut root, discarded,bindings) = plan.into_parts();
+    catalog.install_bindings(bindings)?;
     validate::check(&mut root,&discarded,catalog)?;
     for source in discarded {
         catalog.discard(&source)?;
     }
-    query::PhysicalPlanBuilder::new(catalog, parallel).build_tree(root)
+    let built=query::PhysicalPlanBuilder::new(catalog, parallel).build_tree(root)?;
+    catalog.finish_bindings()?;
+    Ok(built)
 }
 
 /// EXPLAIN identifies an eliminated input by the gate's Arc. Bind the

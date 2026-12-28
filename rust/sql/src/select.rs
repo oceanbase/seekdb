@@ -892,11 +892,13 @@ impl<'sql,'a,'b,C:ReadCatalog> ReadInput<'sql,'a,'b,C> {
         observer:Option<&'b mut dyn PlanOrigins<C::Table,C::Index>>) ->error::Result<Self>{
         prepare_read(resolver,analyzed,ScanParameters::Execute(&[]),observer, |_|Ok(()),None)
     }
-    pub(crate) fn membership<P:ReadCatalog<Table=C::Table,Index=C::Index>>(mut self,mut source:Option<ReadInput<'_,'_,'_,P>>)->error::Result<(Option<CompiledQuery<C::Table,C::Index>>,CompiledQuery<C::Table,C::Index>)>{
-        let producer=source.as_mut().map(|input| (&mut input.plan,&mut input.context.storage,input.purpose));
-        optimizer::optimize_membership(producer,(&mut self.plan,&mut self.context.storage,self.purpose),self.rules)?;
-        let first=source.map(|input|input.context.generate(input.plan).map(|(plan,_)| plan)).transpose()?;
-        Ok((first,self.context.generate(self.plan)?.0))
+    pub(crate) fn membership<P:ReadCatalog<Table=C::Table,Index=C::Index>>(mut self,source:Option<ReadInput<'_,'_,'_,P>>)->error::Result<(Option<CompiledQuery<C::Table,C::Index>>,CompiledQuery<C::Table,C::Index>)>{
+        let (source,mut context)=source.map(|input|((input.plan,input.purpose),input.context)).unzip();
+        let producer=source.zip(context.as_mut())
+            .map(|((plan,purpose),context)|(plan,&mut context.storage,purpose));
+        let (first,main)=optimizer::optimize_membership(producer,(self.plan,&mut self.context.storage,self.purpose),self.rules)?;
+        let first=first.zip(context).map(|(plan,context)|context.generate(plan).map(|(plan,_)|plan)).transpose()?;
+        Ok((first,self.context.generate(main)?.0))
     }
 }
 
@@ -1016,7 +1018,7 @@ fn prepare_read<'sql,'a,'b, C: ReadCatalog>(
 }
 
 impl<C:ReadCatalog> ReadContext<'_, '_, C>{
-    fn generate(self,mut plan:optimizer::LogicalPlan<'_>)->error::Result<SampledQuery<C::Table,C::Index>>{
+    fn generate(self,mut plan:optimizer::LogicalPlan<'_,AuthorizedInputs<InputHandle<C::Metadata,C::Table>>>)->error::Result<SampledQuery<C::Table,C::Index>>{
         let Self{mut storage,records,requires_transaction,scalar_safety,expanded,timeout_hint_us}=self;
         let parallel=storage.parallel;
         let locks_rows=storage.locks_rows;
@@ -1039,7 +1041,6 @@ impl<C:ReadCatalog> ReadContext<'_, '_, C>{
             parallel,
         };
         let built = plan_builder::build_query(plan, &mut storage, options)?;
-        if storage.tables.remaining != 0 { return Err(sql_error::unsupported()); }
         let mut plan = make_plan(built);
         plan.retained_ctes = init_plans;
         plan.action_filter = action_filter;
@@ -1256,6 +1257,22 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
 impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
     type Error = error::Error;
     type ScopeCatalog = QueryCatalog<'a, 'a>;
+    type Bindings=AuthorizedInputs<InputHandle<C::Metadata,C::Table>>;
+
+    fn take_bindings(&mut self,instances:Option<&[usize]>)->error::Result<Self::Bindings>{
+        let Some(instances)=instances else{
+            return Ok(std::mem::replace(&mut self.tables,AuthorizedInputs{entries:Vec::new(),remaining:0}));
+        };
+        let mut entries=Vec::new();
+        for &instance in instances{
+            let table=self.tables.entries.get_mut(instance)
+                .and_then(Option::take).ok_or_else(sql_error::invalid_row)?;
+            self.tables.remaining-=1;
+            if entries.len()<=instance {entries.resize_with(instance+1,||None);}
+            entries[instance]=Some(table);
+        }
+        Ok(AuthorizedInputs{entries,remaining:instances.len()})
+    }
 
     fn aggregate(
         &self,
@@ -1429,6 +1446,15 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
 impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     fn function_type(&self, oid: sql_types::Oid) -> error::Result<SqlType> { Ok(self.resolver.function_type(oid)?) }
     type Table = C::Table;
+    fn install_bindings(&mut self,bindings:Self::Bindings)->error::Result<()>{
+        self.finish_bindings()?;
+        self.tables=bindings;
+        Ok(())
+    }
+    fn finish_bindings(&self)->error::Result<()>{
+        if self.tables.remaining!=0{return Err(sql_error::invalid_row())}
+        Ok(())
+    }
     type Index = C::Index;
     fn observe_work_table(&mut self, key: &std::sync::Arc<physical_expr::PhysicalExpr>,
         work: &optimizer::WorkTable<'_>, columns: &[query::TargetEntry<'_>]) {

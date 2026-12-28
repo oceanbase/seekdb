@@ -47,32 +47,32 @@ pub fn optimize<'sql, C: Statistics>(
     catalog: &mut C,
     optimizer: &Optimizer,
     purpose: Purpose<'_>,
-) -> Result<LogicalPlan<'sql>, C::Error> {
+) -> Result<LogicalPlan<'sql,C::Bindings>, C::Error> {
     rewrite(&mut plan, catalog, optimizer, purpose)?;
     select(&mut plan, catalog, purpose, None)?;
-    Ok(plan)
+    plan.bind(catalog,false)
 }
 
 /// Jointly plan one materialized read and its IN consumer. A singleton
 /// INSERT RETURNING has a write plan with no independent producer scan.
-pub fn optimize_membership<P: Statistics<Error = C::Error>, C: Statistics>(
-    mut producer: Option<(&mut LogicalPlan<'_>, &mut P, Purpose<'_>)>,
-    consumer: (&mut LogicalPlan<'_>, &mut C, Purpose<'_>),
-    optimizer: &Optimizer,
-) -> Result<(), C::Error> {
-    if let Some((plan, catalog, purpose)) = producer.as_mut() {
-        rewrite(plan, *catalog, optimizer, *purpose)?;
+pub fn optimize_membership<'p,'c,P:Statistics<Error=C::Error>,C:Statistics>(
+    mut producer:Option<(LogicalPlan<'p>,&mut P,Purpose<'_>)>,
+    consumer:(LogicalPlan<'c>,&mut C,Purpose<'_>),
+    optimizer:&Optimizer,
+)->Result<(Option<LogicalPlan<'p,P::Bindings>>,LogicalPlan<'c,C::Bindings>),C::Error>{
+    if let Some((plan,catalog,purpose))=producer.as_mut(){
+        rewrite(plan,*catalog,optimizer,*purpose)?;
     }
-    let (main, catalog, purpose) = consumer;
-    rewrite(main, catalog, optimizer, purpose)?;
-    let source = producer
-        .as_mut()
-        .map(|(plan, inputs, _)| (&**plan, &mut **inputs));
-    let (read, member) = physical_planner::cte::choose(source, main, catalog)?;
-    if let Some((plan, inputs, context)) = producer {
-        select(plan, inputs, context, read)?;
-    }
-    select(main, catalog, purpose, member)
+    let (mut main,catalog,purpose)=consumer;
+    rewrite(&mut main,catalog,optimizer,purpose)?;
+    let source=producer.as_mut().map(|(plan,inputs,_)|(&*plan,&mut **inputs));
+    let (read,member)=physical_planner::cte::choose(source,&main,catalog)?;
+    let first=if let Some((mut plan,inputs,context))=producer{
+        select(&mut plan,inputs,context,read)?;
+        Some(plan.bind(inputs,false)?)
+    }else{None};
+    select(&mut main,catalog,purpose,member)?;
+    Ok((first,main.bind(catalog,false)?))
 }
 
 fn rewrite<C: Statistics>(

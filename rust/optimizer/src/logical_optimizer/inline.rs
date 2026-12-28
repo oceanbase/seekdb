@@ -46,7 +46,7 @@ impl FunctionSource {
     pub fn capture(mut plan: LogicalPlan<'_>, slots: Vec<usize>) -> Option<Self> {
         use LogicalOperator::*;
         plan.expand().ok()?;
-        let (root, discarded) = plan.into_parts();
+        let (root, discarded, ()) = plan.into_parts();
         if !discarded.is_empty() {
             return None;
         }

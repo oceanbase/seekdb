@@ -83,16 +83,17 @@ pub fn build(query: query::BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupporte
 }
 /// Pull-based definitions whose last live consumer was removed. Retain
 /// their original ordinals for EXPLAIN without opening their scans.
-pub struct Initializers<'sql> {
+pub struct Initializers<'sql, Bindings=()> {
     pub names: Vec<String>,
-    pub definitions: Vec<(usize, LogicalPlan<'sql>)>,
+    pub definitions: Vec<(usize, LogicalPlan<'sql, Bindings>)>,
 }
 
 /// Own the relational tree and the authorized inputs that became unused
 /// during CTE localization. The latter must still be accounted for once.
-pub struct LogicalPlan<'sql> {
+pub struct LogicalPlan<'sql, Bindings=()> {
+    bindings:Bindings,
     sources: Vec<SourceIdentity>,
-    pub(crate) retained: Option<Box<Initializers<'sql>>>,
+    pub(crate) retained: Option<Box<Initializers<'sql,Bindings>>>,
     pub(crate) scan_cost: Option<f64>,
     pub(crate) startup: Vec<query::Expr>,
     pub(crate) empty: bool,
@@ -110,12 +111,46 @@ impl<'sql> LogicalPlan<'sql> {
 
     fn new(root:LogicalOperator<'sql>)->Self{
         Self {
-            root, action:None, action_filter:false,
+            root, bindings:(), action:None, action_filter:false,
             sources: Vec::new(), retained: None, discarded: Vec::new(), scan_cost: None, startup: Vec::new(), empty: false, statement: Default::default(),
         }
     }
 
-    pub fn take_initializers(&mut self) -> Option<Initializers<'sql>> {
+
+    /// Move each authorized input once after the path arena is gone.
+    /// Initializers keep their original statement-wide scan identities.
+    pub(crate) fn bind<C:crate::Statistics>(
+        mut self,catalog:&mut C,initializer:bool,
+    )->Result<LogicalPlan<'sql,C::Bindings>,C::Error>{
+        let retained=if let Some(plans)=self.take_initializers(){
+            let mut definitions=Vec::with_capacity(plans.definitions.len());
+            for (ordinal,init) in plans.definitions {
+                definitions.push((ordinal,init.bind(catalog,true)?));
+            }
+            Some(Box::new(Initializers{names:plans.names,definitions}))
+        }else{None};
+        let bindings=if initializer {
+            let mut instances=self.discarded.iter().map(ScanBinding::instance).collect::<Vec<_>>();
+            self.root.walk(crate::logical_optimizer::Traversal::TopDown,&mut |node|{
+                use LogicalOperator::*;
+                match node{
+                    Scan{table,..}|Sample{table,..}|Recursive{joined:Some((_,table)),..}=>instances.push(table.instance()),
+                    _=>(),
+                }
+                Ok::<_,C::Error>(())
+            })?;
+            catalog.take_bindings(Some(&instances))?
+        }else{
+            catalog.take_bindings(None)?
+        };
+        Ok(LogicalPlan{root:self.root,sources:self.sources,retained,bindings,discarded:self.discarded,
+            scan_cost:self.scan_cost,startup:self.startup,empty:self.empty,action:self.action,
+            action_filter:self.action_filter,statement:self.statement})
+    }
+}
+
+impl<'sql,Bindings> LogicalPlan<'sql,Bindings>{
+    pub fn take_initializers(&mut self) -> Option<Initializers<'sql,Bindings>> {
         self.retained.take().map(|plans| *plans)
     }
 
@@ -150,8 +185,8 @@ impl<'sql> LogicalPlan<'sql> {
     }
 
     /// Consume the plan once, accounting for references removed during planning.
-    pub fn into_parts(self) -> (LogicalOperator<'sql>, Vec<ScanBinding<'sql>>) {
-        (self.root, self.discarded)
+    pub fn into_parts(self) -> (LogicalOperator<'sql>, Vec<ScanBinding<'sql>>, Bindings) {
+        (self.root, self.discarded,self.bindings)
     }
 }
 

@@ -56,7 +56,7 @@ pub fn build_write(
     plan: optimizer::LogicalPlan<'_>,
     columns: &[WriteColumn],
 ) -> Result<BuiltWrite, PlanBuildError> {
-    let (optimizer::LogicalOperator::Modify{command,strategy:Some(planned)},discarded) = plan.into_parts()
+    let (optimizer::LogicalOperator::Modify{command,strategy:Some(planned)},discarded,()) = plan.into_parts()
         else { return Err(PlanBuildError::Unsupported) };
     if !discarded.is_empty() {return Err(PlanBuildError::Unsupported);}
     let write=*command;

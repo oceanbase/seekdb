@@ -399,6 +399,8 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     }
     type Table;
     type Index;
+    fn install_bindings(&mut self,bindings:Self::Bindings)->Result<(),Self::Error>;
+    fn finish_bindings(&self)->Result<(),Self::Error>;
 
     fn function_type(&self, oid: sql_types::Oid) -> Result<sql_types::SqlType, Self::Error>;
     fn routine_support(&self, _oid: sql_types::Oid) -> Result<sql_types::Oid, Self::Error> {
