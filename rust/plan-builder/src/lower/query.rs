@@ -369,7 +369,6 @@ struct JoinRequest<'a> {
     output_columns: Option<&'a mut Vec<sql_types::ColumnDesc>>,
     first_row: bool,
     grouped: bool,
-    merge_order: Option<&'a mut Vec<(query::Expr, query::Expr)>>,
     access_path: Option<point_join::Access>,
 }
 
@@ -385,7 +384,7 @@ fn join_tree<C: PlanCatalog>(
     request: JoinRequest<'_>,
 ) -> Result<(Operator<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
     let JoinRequest {
-        preceding, mut output_columns, first_row, grouped, mut merge_order, access_path,
+        preceding, mut output_columns, first_row, grouped, access_path,
     } = request;
     let base = preceding.len();
     let movable = (base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
@@ -503,7 +502,7 @@ fn join_tree<C: PlanCatalog>(
     };
     let bounded = match inputs.as_slice() {
         [(_, _, _, probes)] if base == 0 && parents.is_empty() && !first_row
-            && !grouped && probes.is_empty() && access_path.is_none() && merge_order.is_none()
+            && !grouped && probes.is_empty() && access_path.is_none()
             && fixed_keys.is_none() =>
             strategies[0].as_ref().filter(|plan|matches!(plan,JoinStrategy::Hash{..}|JoinStrategy::Loop{..})),
         _ => None,
@@ -562,7 +561,7 @@ fn join_tree<C: PlanCatalog>(
         outer.append_columns(&mut gated_columns)?;
     }
     let mut projected = Vec::new();
-    if inputs.len() != 1 || !filters.is_empty() { merge_order = None; }
+    let merge_group = matches!(strategies.as_slice(), [Some(JoinStrategy::GroupMerge(_))]);
     let ordered_full = base == 0 && matches!(inputs.as_slice(),
         [(LogicalOperator::Inline{lateral:false,..},query::JoinKind::Full,_,_)])
         && matches!(outer.source, Inner::Table(_));
@@ -580,7 +579,7 @@ fn join_tree<C: PlanCatalog>(
             && catalog.join_methods().nested_loop && catalog.index_scans_enabled() => Some(path),
         _ => None,
     };
-    if request.is_some() || merge_order.is_some() || ordered_full || function_right || single.is_some()
+    if request.is_some() || merge_group || ordered_full || function_right || single.is_some()
         || startup_product.is_some() || reverse.is_some() {
         outer.append_columns(&mut projected)?;
     }
@@ -1076,14 +1075,9 @@ fn join_tree<C: PlanCatalog>(
                 lateral = correlated;
             }
         }
-        if let Some(order) = merge_order.take() {
-            if kind == query::JoinKind::Inner && on_probes.is_empty() && !lateral && !conditions.is_empty() {
-                if let Some(chosen) = merge_group::bind(catalog, &mut root, &slots[0], &projected,
-                    &mut inner, &conditions, order)? {
-                    method = Some(chosen);
-                    index_probe = None;
-                }
-            }
+        if let Some(JoinStrategy::GroupMerge(plan))=strategy {
+            method=Some(merge_group::bind(plan,catalog,&mut root,&slots[0],&projected,&mut inner)?);
+            index_probe=None;
         }
         if let Some(JoinStrategy::Window(request))=strategy {
             let (chosen,correlated)=window_join::bind(request,catalog,&mut root,&slots[0],&mut inner,filters)?;
@@ -1923,6 +1917,7 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
             projection: block.projection, final_outputs: block.final_outputs,
             windows:block.aggregate.windows,
             aggregate_order: block.aggregate.order,
+            group_path: block.aggregate.group_path,
             group_sets: block.group_sets, group_keys: block.group_keys, having: block.having,
             ..Default::default()
         };
@@ -2865,9 +2860,9 @@ fn build_source<'sql, C: PlanCatalog>(
                     _=>None,
                 };
                 let methods = catalog.join_methods();
-                let mut path = Vec::new();
-                let ordered = !spec.group_keys.is_empty() && spec.group_sets.is_empty() && !spec.hash_group
-                    && methods.merge && !methods.hash && !methods.nested_loop && window.is_none();
+                let ordered = matches!(&node, LogicalOperator::Join {
+                    strategy: Some(JoinPlan { method: JoinStrategy::GroupMerge(_), .. }), ..
+                });
                 let access_path = target.is_none().then(|| point_join::access_path(&spec, &node)).flatten();
                 let mut lookups = if target.is_none() && !startup && window.is_none() && !ordered {
                     lookup_order::request(catalog, &node, &spec)?
@@ -2951,7 +2946,6 @@ fn build_source<'sql, C: PlanCatalog>(
                     output_columns: columns,
                     first_row: startup,
                     grouped: !spec.group_keys.is_empty(),
-                    merge_order: ordered.then_some(&mut path),
                     access_path,
                 };
                 let mut result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, request)?;
@@ -2998,7 +2992,6 @@ fn build_source<'sql, C: PlanCatalog>(
                 if let Some(request) = global {
                     request.apply(catalog, &mut result.0, &result.1, &mut spec)?;
                 }
-                if !path.is_empty() { grouping::merge_order(&mut spec, path); }
                 spec.window_presorted = window.unwrap_or(false);
                 result
             };
@@ -3207,7 +3200,6 @@ fn build_source<'sql, C: PlanCatalog>(
             ColumnOrigins::Relations(vec![]),
         )),
         LogicalOperator::Inline { .. } => {
-            grouping::derived_path(&node, &mut spec);
             let order = ordered_union::request(&spec, &node);
             let mut parameters = Default::default();
             let mut child = input(node, &[], &[], &[], catalog, &mut parameters)?;

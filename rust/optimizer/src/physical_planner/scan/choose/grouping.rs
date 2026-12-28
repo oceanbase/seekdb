@@ -21,39 +21,15 @@ fn column(e: &Expr) -> Option<&Var> {
     }
 }
 
-/// Return simple keys for which a change of comparison order preserves
-/// both the partition and the semantics of each projected expression.
-fn simple_keys(spec: &Requirements<'_, '_>) -> Option<Vec<Expr>> {
-    if spec.group_keys.len() < 2
-        || spec.lock
-        || !spec.group_sets.is_empty()
-        || spec.distinct
-        || !spec.having.is_empty()
-        || spec
-            .projection
-            .iter()
-            .any(|t| t.expression.contains_window())
-    {
-        return None;
-    }
-    spec.group_keys
-        .iter()
-        .map(|k| {
-            let e = match &k.expression {
-                Expr::OutputRef { index, .. } => &spec.projection.get(index.0)?.expression,
-                e => e,
-            };
-            column(e).map(|_| e.clone())
-        })
-        .collect()
-}
-
 pub(super) fn indexed_path<C: Statistics>(
     source: &ScanBinding<'_>,
     catalog: &C,
     spec: &mut Requirements<'_, '_>,
 ) -> Result<Option<AccessMethod>, C::Error> {
-    let Some(mut expressions) = simple_keys(spec) else {
+    if spec.lock || !spec.group_sets.is_empty() || spec.distinct || !spec.having.is_empty() {
+        return Ok(None);
+    }
+    let Some(mut expressions) = crate::physical_planner::aggregate::input::simple_keys(spec.projection,spec.group_keys) else {
         return Ok(None);
     };
     let count = expressions.len();

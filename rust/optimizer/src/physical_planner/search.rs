@@ -152,6 +152,11 @@ impl<C: Statistics> Search<'_, C> {
         if matches!(node, Aggregate { .. }) {
             let mut strategy = super::aggregate::select(self.catalog, node, order)?;
             strategy.windows=super::window::select(node,order);
+            if child.is_none() {
+                if let Some(merge)=super::aggregate::input::select(self.catalog,node,demand.distinct.is_some(),&mut strategy)? {
+                    child=Some(Alternatives::rule(Step::join(JoinStrategy::GroupMerge(Box::new(merge)))));
+                }
+            }
             strategy.order=super::aggregate::order::select(
                 node,order,self.catalog.presorted_aggregate_enabled(),&strategy.dependent_keys,
             );

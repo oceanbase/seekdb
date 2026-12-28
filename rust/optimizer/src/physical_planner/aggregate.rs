@@ -15,6 +15,8 @@
 //! Grouping strategies use logical keys and the requested output order.
 //! Dependent keys are ordinals in the GROUP BY list, independent of layout.
 
+pub(crate) mod input;
+pub use input::GroupMerge;
 pub(crate) mod order;
 pub use order::AggregateOrder;
 
@@ -25,6 +27,7 @@ use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, SortKey, TargetEnt
 pub struct AggregateStrategy {
     pub windows:super::window::WindowStrategy,
     pub order: AggregateOrder,
+    pub group_path: Vec<Expr>,
     pub method: AggregateMethod,
     pub dependent_keys: Vec<usize>,
     pub hash_record: bool,

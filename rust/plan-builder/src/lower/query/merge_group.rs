@@ -62,76 +62,37 @@ pub(super) fn scan<I>(path: super::OrderedIndex<I>) -> ScanAccess<I> {
 }
 
 pub(super) fn bind<C: PlanCatalog>(
+    plan:&optimizer::physical_planner::aggregate::GroupMerge,
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,
     slots: &[u64],
     columns: &[ColumnDesc],
     inner: &mut Input<C::Table, C::Index>,
-    conditions: &[Predicate],
-    order: &mut Vec<(Expr, Expr)>,
-) -> Result<Option<JoinMethod>, C::Error> {
-    let Node::Scan {
-        table: left,
-        access: lhs,
-    } = root
-    else {
-        return Ok(None);
-    };
-    let Inner::Table(right) = &inner.source else {
-        return Ok(None);
-    };
-    let mut keys = Vec::new();
-    let mut left_ids = Vec::new();
-    let mut right_ids = Vec::new();
-    let mut terms = Vec::new();
-    for predicate in conditions {
-        let Some((var, r)) = access::join_equality(predicate, RelationIndex(1)) else {
-            return Ok(None);
-        };
-        let ty = &var.column_type.sql_type;
-        if !ty.is_signed_integer() && ty.builtin() != Some(Oid::TEXT) {
-            return Ok(None);
-        }
-        let Some(l) = var.catalog_id() else {
-            return Ok(None);
-        };
-        let Some(a) = slots.iter().position(|v| *v == l.0) else {
-            return Ok(None);
-        };
-        let Some(b) = inner.slots.iter().position(|v| *v == r) else {
-            return Ok(None);
-        };
-        left_ids.push(l.0);
-        right_ids.push(r);
+) -> Result<JoinMethod, C::Error> {
+    use super::Unsupported;
+    let Node::Scan {table:left, access:lhs} = root else { return Err(Unsupported.into()); };
+    let Inner::Table(right) = &inner.source else {return Err(Unsupported.into());};
+    let mut keys=Vec::with_capacity(plan.keys.len());
+    for (left_id,right_id) in &plan.keys {
+        let a=slots.iter().position(|id| id==left_id).ok_or(Unsupported)?;
+        let b=inner.slots.iter().position(|id| id==right_id).ok_or(Unsupported)?;
         keys.push((InputSlot(a), InputSlot(b)));
-        let lhs = Expr::Column(ColumnRef::Column(var));
-        let Predicate::Compare { left, right, .. } = predicate else {
-            return Ok(None);
-        };
-        let rhs = if left == &lhs { right } else { left };
-        terms.push((lhs, rhs.clone()));
     }
-    let mut prefix = 0;
-    if catalog.index_scans_enabled() {
-        if let Some(path) = catalog.distinct_index(left, &left_ids, slots)? {
-            prefix = path.positions.len();
-            let permutation = super::builder::group_sequence(
-                keys.len(),
-                path.positions.iter().copied().filter(|&i| i < keys.len()),
-            );
-            query::permutation::apply(permutation, |a, b| {
-                keys.swap(a, b);
-                terms.swap(a, b);
-                right_ids.swap(a, b);
-            });
-            *lhs = scan(path);
-        }
+    let mut prefix=0;
+    if let Some(index)=&plan.left {
+        prefix=index.positions.len();
+        *lhs=scan(super::OrderedIndex{
+            storage:catalog.bind_index(left,index.index)?,
+            positions:Vec::new(), fetch_heap:index.fetch_heap,
+        });
     }
-    let path = if catalog.index_scans_enabled() {
-        catalog.distinct_index(right, &right_ids, &inner.slots)?
-    } else {
-        None
-    };
+    let supplied=plan.right_prefix;
+    let access=if let Some(index)=&plan.right {
+        Some(scan(super::OrderedIndex{
+            storage:catalog.bind_index(right,index.index)?,
+            positions:Vec::new(),fetch_heap:index.fetch_heap,
+        }))
+    } else {None};
     let mut desc = Vec::new();
     inner.append_columns(&mut desc)?;
     let plan = PhysicalPlan {
@@ -142,14 +103,9 @@ pub(super) fn bind<C: PlanCatalog>(
         &mut inner.source,
         Inner::Query(Box::new(plan)),
     ));
-    // The materialized inner must support replaying an entire matching
-    // run. Sort it in full unless the access path supplies every key.
-    let mut supplied = 0;
-    if let (Some(path), Node::Scan { access, .. }) = (path, &mut child) {
-        if path.positions.iter().copied().eq(0..keys.len()) {
-            supplied = keys.len();
-        }
-        *access = scan(path);
+    if let Some(chosen)=access {
+        let Node::Scan{access,..}=&mut child else {return Err(Unsupported.into())};
+        *access=chosen;
     }
     let Inner::Query(plan) = &mut inner.source else {
         unreachable!()
@@ -166,8 +122,7 @@ pub(super) fn bind<C: PlanCatalog>(
         keys.iter().map(|p| p.0),
         prefix,
     );
-    *order = terms;
-    Ok(Some(JoinMethod::Merge { keys }))
+    Ok(JoinMethod::Merge { keys })
 }
 
 /// A DISTINCT ON input keeps its key order while a ProjectSet repeats
