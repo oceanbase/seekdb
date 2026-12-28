@@ -186,9 +186,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     ) -> Result<Option<ParallelScan>, Self::Error> {
         Ok(None)
     }
-    fn is_working_table(&self, _: &Self::Table) -> bool {
-        false
-    }
     fn foreign_join(
         &self,
         _: &RelationRef<'_>,

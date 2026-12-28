@@ -41,6 +41,10 @@ pub(crate) struct Demand<'a> {
     pub startup: bool,
     pub grouped: bool,
     pub prefix: bool,
+    pub nullable: bool,
+    pub correlated: bool,
+    pub merge_prefix: bool,
+    pub ranges: &'a [query::RelationIndex],
     pub filters: &'a [Predicate],
     pub parallel: bool,
 }

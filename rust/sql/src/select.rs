@@ -1211,6 +1211,9 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
     fn fulltext_access(&self, source: &optimizer::ScanBinding<'_>) -> error::Result<Vec<FulltextIndex>> {
         self.catalog.fulltext_indexes(self.ready(source)?)
     }
+    fn working_table(&self,source:&optimizer::ScanBinding<'_>)->error::Result<bool>{
+        Ok(self.catalog.is_working_table(self.ready(source)?))
+    }
     fn forced_parallel(&self) -> bool { self.parallel }
     fn index_scans_enabled(&self) -> bool { self.index_scan }
     fn seqscan_enabled(&self) -> bool { self.catalog.seqscan_enabled() }
@@ -1774,10 +1777,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     fn discard(&mut self, source: &optimizer::ScanBinding<'_>) -> error::Result<()> {
         self.tables.take(source)?;
         Ok(())
-    }
-
-    fn is_working_table(&self, table: &Self::Table) -> bool {
-        self.catalog.is_working_table(table)
     }
 
     fn take_table(&mut self, source: &optimizer::ScanBinding<'_>, filters: &[query::Predicate]) -> error::Result<ScanTable<C::Table>> {

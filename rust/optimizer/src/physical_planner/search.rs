@@ -153,9 +153,12 @@ impl<C: Statistics> Search<'_, C> {
             }
         }
         if matches!(node, Join { .. }) && selected.is_none(){
-            if let Some(method)=join::hash::select(self.catalog,node,demand)?{
-                selected=Some(Alternatives::rule(Step::Join(method)));
-            }
+            let hash=if demand.ranges.is_empty(){join::hash::select(self.catalog,node,demand)?}else{None};
+            let method=match hash {
+                Some(strategy)=>Some(strategy),
+                None=>join::equality::select(self.catalog,node,demand)?,
+            };
+            selected=method.map(|method|Alternatives::rule(Step::Join(method)));
         }
         if matches!(node, Scan { .. }) && selected.is_none() {
             let access = ScanStrategy::primary(values::PrimaryKeySelection::Full);
@@ -190,11 +193,16 @@ impl<C: Statistics> Search<'_, C> {
             }
         } else if let Filter{input,predicates}=node {
             inputs.push(self.enumerate(input,child,Demand{filters:predicates,startup:false,..demand})?);
-        } else if let Join{left,..}=node {
+        } else if let Project{input,join_scope:crate::JoinScope::Ordered(ranges),..}=node {
+            inputs.push(self.enumerate(input,child,Demand{ranges,..demand})?);
+        } else if matches!(node,Join{..}) {
+            let merge_prefix=join::equality::prefix_merge(self.catalog,node,demand)?;
+            let Join{left,kind,..}=node else {unreachable!()};
+            let nullable=demand.nullable || matches!(kind,query::JoinKind::Full|query::JoinKind::Right);
             let prefix=matches!(left.as_ref(),Join{..});
             let mut ordinal=0;
             node.visit_inputs(&mut |input|{
-                let next=if ordinal==0&&prefix{Demand{prefix:true,..demand}}else{Demand::default()};
+                let next=if ordinal==0&&prefix{Demand{prefix:true,nullable,merge_prefix,..demand}}else{Demand{correlated:demand.correlated,..Default::default()}};
                 ordinal+=1;
                 inputs.push(self.enumerate(input,None,next)?);
                 Ok::<_, C::Error>(())
@@ -222,6 +230,7 @@ impl<C: Statistics> Search<'_, C> {
             request.order = Some(id);
         } else {
             let next = match node {
+                Inline {lateral,..} => Demand{correlated:demand.correlated||*lateral,..Default::default()},
                 Limit { limit, .. } => Demand {
                     limit: *limit,
                     ..demand
@@ -253,6 +262,7 @@ impl<C: Statistics> Search<'_, C> {
                     if matches!(input.as_ref(), Scan { .. } | Filter { .. } | Join { .. }) =>
                 {
                     Demand {
+                        correlated:demand.correlated,
                         grouped:matches!(node,Aggregate{keys,..} if !keys.is_empty()),
                         startup:(demand.startup||demand.limit.count==Some(1)&&demand.limit.offset==0)
                             && demand.order.is_empty()&&demand.distinct.is_none()
@@ -264,7 +274,7 @@ impl<C: Statistics> Search<'_, C> {
                         ..Default::default()
                     }
                 }
-                _ => Demand::default(),
+                _ => Demand{correlated:demand.correlated,..Default::default()},
             };
             node.visit_inputs(&mut |input| {
                 inputs.push(self.enumerate(input, child.take(), next)?);

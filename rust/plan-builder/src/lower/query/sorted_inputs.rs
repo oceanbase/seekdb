@@ -21,52 +21,6 @@ use physical_plan::{
 use query::{Expr, Predicate};
 use physical_expr::InputSlot;
 
-/// Projecting either side of a strict inner merge key preserves its
-/// order. Verify the logical column identity before it becomes a slot.
-pub(super) fn forwards_join_key(node: &LogicalOperator<'_>) -> bool {
-    let LogicalOperator::Inline {
-        input,
-        lateral: false,
-        ..
-    } = node
-    else {
-        return false;
-    };
-    let LogicalOperator::Project { input, columns, .. } = &**input else {
-        return false;
-    };
-    let [item] = columns.as_slice() else {
-        return false;
-    };
-    let LogicalOperator::Join {
-        kind: query::JoinKind::Inner,
-        conditions,
-        left,
-        right,
-        ..
-    } = &**input
-    else {
-        return false;
-    };
-    let (LogicalOperator::Scan { .. }, LogicalOperator::Scan { .. }, [p]) =
-        (&**left, &**right, conditions.as_slice())
-    else {
-        return false;
-    };
-    let Predicate::Compare {
-        left,
-        right,
-        operator,
-        ..
-    } = p
-    else {
-        return false;
-    };
-    super::access::key_comparison(*operator) == Some(query::Comparison::Eq)
-        && matches!(item.expression, Expr::Column(_))
-        && (left == &item.expression || right == &item.expression)
-}
-
 pub(super) fn merge_extension<T, I>(
     right: &Inner<T, I>,
     conditions: &[Predicate],

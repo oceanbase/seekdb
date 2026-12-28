@@ -140,55 +140,6 @@ pub(super) fn null_extend(left: usize, right: usize) -> physical_plan::Projectio
     Projection::from_items(items, 0)
 }
 
-pub(super) fn outer<C: PlanCatalog>(
-    node: &LogicalOperator<'_>,
-    filters: &[Predicate],
-    catalog: &C,
-    first_row: bool,
-) -> Result<bool, C::Error> {
-    let LogicalOperator::Join {
-        left,
-        right,
-        kind,
-        conditions,
-        on_probes,
-        lock: None, ..
-    } = node
-    else {
-        return Ok(false);
-    };
-    if !first_row && catalog.join_methods().merge && catalog.sort_enabled()
-        && on_probes.is_empty() && matches!(kind, JoinKind::Inner | JoinKind::Left) {
-        if let (LogicalOperator::Scan { table:l, relation:li, .. },
-                LogicalOperator::Scan { table:r, relation:ri, .. }) = (&**left, &**right) {
-            let predicate = match (conditions.as_slice(), filters) {
-                ([on], []) => Some(on),
-                ([], [filter]) if *kind == JoinKind::Inner => Some(filter),
-                _ => None,
-            };
-            if let Some((outer, inner)) = predicate.and_then(|p|access::join_equality(p,*ri)).filter(|(v,_)| v.relation == *li) {
-                if let Some(key) = outer.catalog_id().filter(|_| outer.column_type.sql_type.is_signed_integer()) {
-                    return prefer_merge(catalog,l,key.0,r,inner);
-                }
-            }
-        }
-    }
-    Ok(false)
-}
-
-pub(super) fn prefer_merge<C: PlanCatalog>(
-    catalog: &C, l: &query::RelationRef<'_>, lhs: u64, r: &query::RelationRef<'_>, rhs: u64,
-) -> Result<bool, C::Error> {
-    // A merge walks duplicate ranges sequentially. Prefer it when a
-    // hash lookup would revisit many entries in a bucket for both sides.
-    let duplicates = |table, column| -> Result<f32, C::Error> {
-        let rows = catalog.estimated_rows(table)?.unwrap_or(1000.);
-        let distinct = catalog.estimated_groups(table, column)?.unwrap_or(200.);
-        Ok(rows / distinct.max(1.))
-    };
-    Ok(duplicates(l, lhs)? > 4. && duplicates(r, rhs)? > 4.)
-}
-
 /// Find ordered keys without discarding residual ON qualifications.
 pub(super) fn preserving_merge(
     conditions: &[Predicate],
@@ -530,13 +481,6 @@ pub(super) fn hash_right_prefix(
         build_left: false,
         widths,
     })
-}
-
-pub(super) fn is_append(mut input: &LogicalOperator<'_>) -> bool {
-    while let LogicalOperator::Project { input: child, .. } = input {
-        input = child;
-    }
-    matches!(input, LogicalOperator::Set { operator: sql_types::query::SetOperator::UnionAll, .. })
 }
 
 /// When an inner join cannot match, a single false gate replaces the

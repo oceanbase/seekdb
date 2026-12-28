@@ -68,7 +68,7 @@ pub(super) fn prefer_merge<C: PlanCatalog>(
                 if !var.column_type.sql_type.is_signed_integer() {
                     return Ok(false);
                 }
-                return reduce::prefer_merge(catalog, l, key.0, r, id);
+                return equality::prefer_merge(catalog, l, key.0, r, id);
             }
             _ => return Ok(false),
         }

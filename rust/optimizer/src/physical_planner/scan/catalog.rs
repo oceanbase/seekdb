@@ -78,6 +78,7 @@ pub trait AccessCatalog {
         &self,
         source: &ScanBinding<'_>,
     ) -> Result<Vec<catalog_types::FulltextIndex>, Self::AccessError>;
+    fn working_table(&self,source:&ScanBinding<'_>)->Result<bool,Self::AccessError>;
     fn forced_parallel(&self) -> bool;
     fn index_scans_enabled(&self) -> bool;
     fn common_input(&self,source:&ScanBinding<'_>,ordinal:usize)->Result<bool,Self::AccessError>;

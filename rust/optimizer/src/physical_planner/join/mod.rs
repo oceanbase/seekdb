@@ -17,6 +17,7 @@
 //! among ties. The selected layout is bound only after search completes.
 mod bounded;
 pub mod hash;
+pub mod equality;
 pub mod catalog;
 pub mod fractional;
 pub(crate) mod parameterized;

@@ -69,7 +69,7 @@ mod sorted_inputs;
 
 use query::{RelationRef, RelationIndex};
 use optimizer::{LogicalOperator, Unsupported};
-use optimizer::physical_planner::join::{JoinStrategy,Side,Rescan};
+use optimizer::physical_planner::join::{JoinStrategy,Side,Rescan,equality};
 use physical_plan::{
     LockPolicy, LockSource, Inner, IndexNestedLoopJoin, IndexProbe, Operator, PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
@@ -431,7 +431,7 @@ fn join_tree<C: PlanCatalog>(
         return Ok((root, slots, vec![left.origin, build.origin, unused.origin]));
     }
     let prefer_merge = parents.is_empty() && (base == 0 || filters.is_empty())
-        && reduce::outer(&node, filters, catalog, first_row)?;
+        && equality::outer_merge(&node, filters, catalog, first_row)?;
     let request = match &mut node {
         LogicalOperator::Join { strategy, .. } if matches!(strategy, Some(JoinStrategy::Parameterized(_))) =>
             match strategy.take() { Some(JoinStrategy::Parameterized(request)) => Some(request), _ => unreachable!() },
@@ -460,27 +460,16 @@ fn join_tree<C: PlanCatalog>(
     }
     let ordered_extension = base == 0 && parents.is_empty() && !first_row && catalog.sort_enabled()
         && catalog.join_methods().merge && matches!(inputs.first(),
-            Some((right, query::JoinKind::Left, _, _)) if sorted_inputs::forwards_join_key(right));
-    // A lateral append repeatedly reads both prefix rows. Cost the
-    // prefix equality using the same duplicate estimates as an ordered extension.
-    let lateral_append = base == 0 && parents.is_empty() && !first_row && catalog.sort_enabled()
-        && catalog.join_methods().merge && matches!(inputs.first(),
-            Some((LogicalOperator::Inline { lateral: true, input, .. }, query::JoinKind::Inner, _, _))
-            if reduce::is_append(input));
-    let prefer_merge = if (ordered_extension || lateral_append || fixed_keys.is_some()) && inputs.len() > 1 {
-        match (&node, inputs.last()) {
-            (LogicalOperator::Scan { table: a, .. }, Some((LogicalOperator::Scan { table: b, relation, .. },
-                query::JoinKind::Left | query::JoinKind::Inner, on, _)))
-                if on.len() == 1 || fixed_keys.is_some() => {
-                match on.iter().find_map(|p| access::join_equality(p, *relation)) {
-                    Some((v, key)) if v.column_type.sql_type.is_signed_integer() =>
-                        reduce::prefer_merge(catalog, a, v.catalog_id().ok_or(Unsupported)?.0, b, key)?,
-                    _ => false,
-                }
-            }
-            _ => false,
-        }
-    } else { prefer_merge };
+            Some((right, query::JoinKind::Left, _, _)) if equality::forwards_join_key(right));
+    let prefer_merge = prefer_merge || fixed_keys.is_some() && inputs.len()>1 && match (&node,inputs.last()) {
+        (LogicalOperator::Scan{table:a,..},Some((LogicalOperator::Scan{table:b,relation,..},_,on,_)))=>
+            match on.iter().find_map(|p|access::join_equality(p,*relation)) {
+                Some((v,key)) if v.column_type.sql_type.is_signed_integer()=>
+                    equality::prefer_merge(catalog,a,v.catalog_id().ok_or(Unsupported)?.0,b,key)?,
+                _=>false,
+            },
+        _=>false,
+    };
     let input_count = inputs.len();
     let chain = base == 0 && parents.is_empty() && !first_row && input_count >= 2
         && catalog.index_scans_enabled() && catalog.join_methods().nested_loop
@@ -523,19 +512,6 @@ fn join_tree<C: PlanCatalog>(
                 memoize::choose(input, table, base, catalog)?,
         _ => None,
     };
-    // Two readers of the same unindexed spool have equal cardinality and
-    // no independent key statistics. Prefer sorting both for a complete
-    // equality join, keeping the startup path for a first-row consumer.
-    let binary_input = match (&node, inputs.as_slice()) {
-        (LogicalOperator::Scan { table, .. }, [(_, query::JoinKind::Inner, _, _)])
-            if base == 0 && parents.is_empty() && !first_row => Some(table.id),
-        _ => None,
-    };
-    let shared_input = !first_row && matches!((&node, inputs.as_slice()),
-        (LogicalOperator::Scan { table: left, .. },
-         [(LogicalOperator::Scan { table: right, .. }, query::JoinKind::Inner, _, _)])
-            if left.id == sql_types::Oid::INVALID && right.id == left.id && right.version == left.version);
-
     let bounded = match inputs.as_slice() {
         [(_, _, _, probes)] if base == 0 && parents.is_empty() && !first_row
             && !grouped && probes.is_empty() && access_path.is_none() && merge_order.is_none()
@@ -564,14 +540,6 @@ fn join_tree<C: PlanCatalog>(
                 && !catalog.join_methods().merge && !catalog.join_methods().hash
                 && catalog.join_methods().nested_loop && catalog.seqscan_enabled() =>
             catalog.estimated_rows(b)?.is_some_and(scan_cost::cheap_rescan),
-        _ => false,
-    };
-    let small_driver = match (&node, inputs.as_slice()) {
-        (LogicalOperator::Scan { table: a, lock: None, .. },
-            [(LogicalOperator::Scan { table: b, lock: None, .. }, query::JoinKind::Left, _, _)])
-            if base == 0 && parents.is_empty() && a.sampling.is_none() && b.sampling.is_none()
-                && b.index_hints.is_none() && catalog.index_scans_enabled() && catalog.join_methods().nested_loop =>
-            matches!((catalog.estimated_rows(a)?,catalog.estimated_rows(b)?), (Some(l), Some(r)) if l * 4.0 < r),
         _ => false,
     };
     // A fixed strict unique key drives at most one pass over the
@@ -1042,11 +1010,6 @@ fn join_tree<C: PlanCatalog>(
         } else { None };
         let mut probe = None;
         let mut index_probe = None;
-        // A WHERE equality can constrain the inner side of an inner join.
-        // Never use a post-join filter to decide whether a left join matched.
-        // Keep every original predicate as a residual check.
-        let candidates = conditions.iter().chain(filters.iter().filter(|_| !anti && !preserve_left && !nullable_prefix))
-            .filter(|_| left_nulls.is_none());
         use physical_plan::JoinMethod;
         let unmatched_key = if binary && kind == query::JoinKind::Left
             && !lateral && on_probes.is_empty() && parents.is_empty() && !first_row
@@ -1054,13 +1017,6 @@ fn join_tree<C: PlanCatalog>(
             let ids = subtree.as_ref().map_or(&inner.slots, |(s, _)| &s[0]);
             reduce::unmatched_key(catalog, filters, &conditions, relation, &inner.source, ids)?
         } else { None };
-        let keys = candidates.clone().find_map(|p| access::join_keys(p, relation));
-        let widen = keys.is_none() && methods.hash;
-        let keys = keys.or_else(|| {
-            if !widen { return None; }
-            candidates.into_iter().find_map(|p| access::hash_equality(p, relation))
-                .map(|(outer, inner)| (vec![outer], inner))
-        });
         let mut method = if let Some(JoinStrategy::Hash {build,keys}) = &bounded {
             let bind=|ids:&[u64],id:u64|ids.iter().position(|&column|column==id)
                 .map(InputSlot).ok_or(super::InvalidPlan::UnboundColumn);
@@ -1111,7 +1067,9 @@ fn join_tree<C: PlanCatalog>(
                 method=Some(JoinMethod::Hash{outer:vec![probe],inner:key});
             }
         }
-        if let (Inner::Table(handle), Some((outer_keys, key))) = (&inner.source, keys.filter(|_| method.is_none() && bounded.is_none())) {
+        if let (Inner::Table(handle), Some(JoinStrategy::Equality(selected))) = (&inner.source, strategy) {
+            if method.is_none() {
+            let outer_keys=&selected.outer;
             let outer_slots = outer_keys.iter().map(|outer_key| {
                 let pos = outer_key.relation.0;
                 let offset = slots[..pos].iter().map(Vec::len).sum::<usize>();
@@ -1122,53 +1080,21 @@ fn join_tree<C: PlanCatalog>(
                 }.ok_or(Unsupported)?;
                 Ok(InputSlot(offset + index))
             }).collect::<Result<Vec<_>, Unsupported>>()?;
-            let ty = &outer_keys[0].column_type.sql_type;
-            // A disabled nested loop remains legal if neither of the other
-            // methods can evaluate the bound equality.
-            let frequency = methods.hash && matches!(access_path, Some(point_join::Access::Frequency));
-            let want_loop = !frequency && !covered_driver && unmatched_key.is_none() && !widen && (methods.nested_loop || !ty.is_signed_integer()
-                || !(methods.hash || (methods.merge && outer_slots.len() == 1)));
-            if let (true, [slot], Some(primary)) =
-                (want_loop && !small, outer_slots.as_slice(), inner.origin.primary_key)
-            {
-                if primary == key && ty.is_integer() {
-                    probe = Some(*slot);
+            let inner_key=inner.slots.iter().position(|id|*id==selected.column)
+                .map(InputSlot).ok_or(super::InvalidPlan::UnboundColumn)?;
+            let first=*outer_slots.first().ok_or(super::InvalidPlan::UnboundColumn)?;
+            method=match selected.method {
+                equality::Method::Lookup{primary,index}=>{
+                    probe=primary.then_some(first);
+                    index_probe=index.map(|id|catalog.bind_index(handle,id).map(|index|(index,first))).transpose()?;
+                    None
                 }
-                index_probe = catalog.index(handle, |_| true, |id, _| (id == key).then_some(*slot))?;
-            }
-            // Signed integer indexes encode the whole i64 key. A wider
-            // argument need not be narrowed to the indexed SQL type.
-            if widen && small_driver && !small && !lateral && unmatched_key.is_none() {
-                if let [slot] = outer_slots.as_slice() {
-                    index_probe = catalog.covering_index(handle, &[key], &[key])?
-                        .filter(|path| path.positions == [0]).map(|path| (path.storage, *slot));
-                }
-            }
-            if index_probe.is_none() && probe.is_none()
-                && (!want_loop || !small || repeated || !filters.is_empty()) && ty.is_signed_integer()
-            {
-                if let Some(i) = inner.slots.iter().position(|id| *id == key) {
-                    let inner_width = inner.slots.len();
-                    let inner = InputSlot(i);
-                    let sort_shared = shared_input && methods.merge && outer_slots.len() == 1;
-                    // A work table changes cardinality at every iteration.
-                    // Avoid sizing a hash table from one transient level.
-                    // For two spools the fixed input can be hashed instead.
-                    let work = catalog.is_working_table(handle) && binary_input.is_some()
-                        && outer_slots.len() == 1;
-                    let fixed_spool = binary_input == Some(sql_types::Oid::INVALID);
-                    if work && fixed_spool && methods.hash && ty.oid() == sql_types::Oid::INT4 {
-                        method = Some(JoinMethod::HashPairs {
-                            keys: vec![(outer_slots[0], inner)], build_left: true,
-                            widths: (slots[0].len(), inner_width),
-                        });
-                    } else if widen || methods.hash && !prefer_merge && !sort_shared
-                        && !(work && !fixed_spool && methods.merge) {
-                        method = Some(JoinMethod::Hash { outer: outer_slots, inner });
-                    } else if let (true, [outer]) = (methods.merge, outer_slots.as_slice()) {
-                        method = Some(JoinMethod::Merge { keys: vec![(*outer, inner)] });
-                    }
-                }
+                equality::Method::Hash=>Some(JoinMethod::Hash{outer:outer_slots,inner:inner_key}),
+                equality::Method::HashLeft=>Some(JoinMethod::HashPairs{
+                    keys:vec![(first,inner_key)],build_left:true,widths:(slots[0].len(),inner.slots.len()),
+                }),
+                equality::Method::Merge=>Some(JoinMethod::Merge{keys:vec![(first,inner_key)]}),
+            };
             }
         }
         if !local_filters.is_empty() {

@@ -193,8 +193,15 @@ fn bind_ranges(
                 conditions,
                 lock: None,
                 on_probes,
+                strategy,
                 ..
             } if on_probes.is_empty() => {
+                if let Some(optimizer::physical_planner::join::JoinStrategy::Equality(keys))=strategy {
+                    for key in &mut keys.outer {
+                        let Some(Expr::Column(ColumnRef::Column(mapped)))=bind(key.clone(),0) else {return Err(Unsupported)};
+                        *key=mapped;
+                    }
+                }
                 bind_input(left, order, position, bind)?;
                 bind_input(right, order, position, bind)?;
                 for term in conditions {
