@@ -5,9 +5,6 @@
 The scope covers the row store, its indexes, and the independent metadata KV
 instance. Both instances use the same engine code and own separate state.
 
-The [storage memory guide](rust-storage-memory.md) describes per-engine
-accounting and the tradeoffs measured with shared and fixed budgets.
-
 Use the former product at `6e03f16f759b2f7e3c1f695b56c1cd7d46bc214f` as a
 reference for behavior. All changes, tests and release decisions belong to
 `seekrust`. Fresh deployments allow new formats. There is no branch

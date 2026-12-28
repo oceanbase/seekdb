@@ -9,7 +9,7 @@ It installs the pinned Rust toolchain and prepares native dependencies in `deps/
 
 For native builds, `./build.py init` also prepares the
 [workspace boundary checker](../../../rust/README.md#verify-the-boundary).
-It installs `nightly-2026-06-22` for rustdoc JSON format 57 and
+It installs `nightly-2026-03-20` for rustdoc JSON and
 `cargo-check-external-types` 0.5.0. Rust 1.100.0 builds the checker and the
 server. The checker has its own Cargo workspace and lockfile in `tools/arch`.
 
