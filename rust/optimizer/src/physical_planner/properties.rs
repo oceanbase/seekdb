@@ -198,6 +198,9 @@ pub(super) fn delivered(
             }
             properties.parallel = matches!(scan.access, AccessMethod::ParallelScan);
         }
+        (Step::Join(super::join::JoinStrategy::Partitioned(join)), _) if join.order.is_some() => {
+            properties.order = order.map(|(id,_)| id);
+        }
         (Step::Order(super::OrderStrategy::Input), _) => {
             properties.order = input.and_then(|input| input.order);
             properties.parallel = input.is_some_and(|input| input.parallel);

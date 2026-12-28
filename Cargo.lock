@@ -1360,6 +1360,7 @@ name = "optimizer"
 version = "0.1.0"
 dependencies = [
  "catalog-types",
+ "charset",
  "error",
  "expression-builder",
  "physical-expr",

@@ -3014,6 +3014,25 @@ fn build_source<'sql, C: PlanCatalog>(
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
+        LogicalOperator::Join { left, right, strategy: Some(JoinStrategy::Partitioned(join)), .. } => {
+            let mut parameters=Default::default();
+            let left=input(*left,&[],&[],&[],catalog,&mut parameters)?;
+            let right=input(*right,&[],&[],&[],catalog,&mut parameters)?;
+            let mut columns=Vec::new();
+            left.append_columns(&mut columns)?;
+            right.append_columns(&mut columns)?;
+            if join.kind==query::JoinKind::Left {
+                for column in &mut columns[left.slots.len()..] { column.nullable=true; }
+            }
+            let (Inner::Table(a),Inner::Table(b))=(&left.source,&right.source) else {return Err(Unsupported.into())};
+            let root=partition_pairs::fractional::bind(catalog,*join,[a,b],[&left.slots,&right.slots],&columns)?;
+            spec.filter.clear();
+            spec.order.clear();
+            spec.input_order.clear();
+            let bindings=PhysicalExprBuilder::join(vec![&left.slots,&right.slots]);
+            let plan=builder::project_query(spec,bindings,root,limit)?;
+            Ok((plan,ColumnOrigins::Relations(vec![left.origin,right.origin])))
+        }
         LogicalOperator::Join { .. } | LogicalOperator::FunctionScan { .. } | LogicalOperator::Sample { .. } => {
             if access::match_predicate(&spec.filter).is_some() {return Err(Unsupported.into());}
             let mut parameters = Default::default();
@@ -3194,10 +3213,6 @@ fn build_source<'sql, C: PlanCatalog>(
                     && parents.is_empty() && !startup && window.is_none() && !ordered {
                     partition_pairs::projected::empty::Request::choose(&node, &spec)
                 } else { None };
-                let fractional = if methods.partitionwise && target.is_none() && parents.is_empty()
-                    && methods.nested_loop && window.is_none() && !ordered && !aggregate_lookup && !regroup {
-                    partition_pairs::fractional::Request::choose(&node, &spec, limit)
-                } else { None };
                 let mut partitions = if methods.partitionwise && target.is_none() && parents.is_empty() && !startup
                     && methods.hash && window.is_none() && !ordered && !aggregate_lookup && !regroup {
                     partition_pairs::Path::request(&node, &spec)
@@ -3216,7 +3231,6 @@ fn build_source<'sql, C: PlanCatalog>(
                     && target.is_none() && parents.is_empty() && !startup && window.is_none() && !ordered {
                     partition_pairs::computed::chain::Request::choose(&node, &spec)
                 } else { None };
-                let mut fractional_columns = Vec::new();
                 let columns = lookups.as_mut().map(|p| &mut p.columns)
                     .or_else(|| foreign.as_mut().map(|p| &mut p.columns))
                     .or_else(|| indexed.as_mut().map(|p| &mut p.columns))
@@ -3230,7 +3244,6 @@ fn build_source<'sql, C: PlanCatalog>(
                     .or_else(|| levels.as_mut().map(|p| &mut p.columns))
                     .or_else(|| expression_pairs.as_mut().map(|p| &mut p.columns))
                     .or_else(|| expression_chain.as_mut().map(|p| &mut p.columns))
-                    .or_else(|| fractional.is_some().then_some(&mut fractional_columns))
                     .or_else(|| group_join.as_mut().map(|p| &mut p.columns))
                     .or_else(|| full_chain.then_some(&mut full_columns))
                     .or_else(|| (record_merge || partition_group || reduced_group).then_some(&mut group_columns))
@@ -3269,16 +3282,6 @@ fn build_source<'sql, C: PlanCatalog>(
                 }
                 if let Some(path) = empty_side {
                     path.apply(catalog, &mut result.0, &result.1, &mut spec)?;
-                }
-                if let Some(request) = fractional {
-                    let layout = partitions.as_ref().map(|p| &p.columns)
-                        .or_else(|| levels.as_ref().map(|p| &p.columns)).unwrap_or(&fractional_columns);
-                    if request.apply(catalog, &mut result.0, &result.1, layout, &mut spec)? {
-                        levels = None;
-                        partitions = None;
-                        expression_pairs = None;
-                        expression_chain = None;
-                    }
                 }
                 if let Some(mut path) = levels {
                     let columns = std::mem::take(&mut path.columns);

@@ -223,9 +223,63 @@ impl catalog::ILiteralOutput for Access<'_> {
 }
 
 impl Access<'_> {
-    fn aligned_scans<'a>(&self, tables: [&BindingId; 2], keys: std::ops::RangeInclusive<i64>,
+    fn leaf_statistics(&self,leaf:&Relation,column:u64) -> error::Result<(Option<f32>,Option<Oid>)>{
+        let id = leaf.leaf_ids(&[column])?[0];
+        let distinct = self.resolver()?.estimated_join_keys(leaf.oid(), id)?;
+        for index in leaf.indexes().iter().filter(|i| !i.partial) {
+            let target = leaf.index_target(index.oid)?;
+            if target.column == id && target.encoding == row_store::IndexEncoding::Signed {
+                return Ok((distinct, Some(index.oid)));
+            }
+        }
+        Ok((distinct, None))
+    }
+
+    fn parameter_key(&self,relation:&Relation,key:&query::Expr) -> error::Result<Option<(Oid,usize)>> {
+        if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned() {
+            return Ok(None);
+        }
+        let resolver = self.resolver()?;
+        if let query::Expr::Call { function: query::Function::Sql { oid, .. }, .. } = key {
+            if resolver.routine_result_and_volatility(*oid)?.1 != sql_types::postgres::routines::Volatility::Immutable {
+                return Ok(None);
+            }
+        } else if !key.is_immutable() { return Ok(None); }
+        if let (Some(oid), query::Expr::Column(query::ColumnRef::Column(var))) =
+            (relation.primary_index_oid(), key)
+        {
+            let codec = relation.codec();
+            let primary = &codec.columns()[codec.primary_slot()];
+            if var.catalog_id() == Some(query::CatalogColumnId(primary.id))
+                && row_store::KeyFormat::supports_order(&primary.column_type.sql_type)
+            {
+                return Ok(Some((oid, 0)));
+            }
+        }
+        let mut fallback = None;
+        for index in relation.indexes().iter().filter(|i| !i.partial) {
+            let target = relation.index_target(index.oid)?;
+            if target.encoding != row_store::IndexEncoding::Tuple { continue; }
+            if resolver.single_index_key_matches(index.oid, key)? {
+                return Ok(Some((index.oid, 0)));
+            }
+            if let query::Expr::Column(query::ColumnRef::Column(var)) = key {
+                let codec = relation.codec();
+                let Some(covering) = target.projected_key(codec, &[]) else { continue };
+                if let Some(pos) = covering.slots().iter().position(|&slot|
+                    var.catalog_id() == Some(query::CatalogColumnId(codec.columns()[slot].id)))
+                {
+                    if pos == 0 { return Ok(Some((index.oid, pos))); }
+                    fallback = Some((index.oid, pos));
+                }
+            }
+        }
+        Ok(fallback)
+    }
+
+    fn aligned_slots<'a>(&self, tables: [&BindingId; 2], keys: std::ops::RangeInclusive<i64>,
         key: impl Fn(usize, &Relation) -> Option<Vec<catalog::partition::PartitionJoinKey<'a>>>)
-        -> error::Result<Vec<[(BindingId, f32); 2]>> {
+        -> error::Result<Vec<usize>> {
         let mut layouts = std::array::from_fn::<_,2,_>(|_| (Oid::INVALID, Vec::new(), Vec::new()));
         for (i, table) in tables.iter().enumerate() {
             if table.is_virtual() || self.binding(table)?.selected.is_some() {
@@ -242,7 +296,13 @@ impl Access<'_> {
             layouts[i] = (relation.oid(), slot, relation.leaves().iter().map(|l| l.oid()).collect());
         }
         let sides = layouts.each_ref().map(|(oid, slot, leaves)| (*oid, slot.as_slice(), leaves.as_slice()));
-        let selected = self.resolver()?.aligned_leaf_slots(sides, keys)?;
+        Ok(self.resolver()?.aligned_leaf_slots(sides, keys)?)
+    }
+
+    fn aligned_scans<'a>(&self, tables: [&BindingId; 2], keys: std::ops::RangeInclusive<i64>,
+        key: impl Fn(usize, &Relation) -> Option<Vec<catalog::partition::PartitionJoinKey<'a>>>)
+        -> error::Result<Vec<[(BindingId, f32); 2]>> {
+        let selected = self.aligned_slots(tables, keys, key)?;
         if selected.is_empty() {
             return Ok(Vec::new());
         }
@@ -1049,15 +1109,7 @@ impl ReadCatalog for &Access<'_> {
         if leaves.next().is_some() || !binding.table.codec().columns().iter().any(|c| c.id == column) {
             return Ok((None, None));
         }
-        let id = leaf.leaf_ids(&[column])?[0];
-        let distinct = self.resolver()?.estimated_join_keys(leaf.oid(), id)?;
-        for index in leaf.indexes().iter().filter(|i| !i.partial) {
-            let target = leaf.index_target(index.oid)?;
-            if target.column == id && target.encoding == row_store::IndexEncoding::Signed {
-                return Ok((distinct, Some(index.oid)));
-            }
-        }
-        Ok((distinct, None))
+        self.leaf_statistics(leaf, column)
     }
 
     fn leaf_frequencies(&self, table: &BindingId, column: u64) -> error::Result<Vec<(i64, f32)>> {
@@ -1116,6 +1168,39 @@ impl ReadCatalog for &Access<'_> {
         let scans = [self.leaf_scans(tables[0])?,self.leaf_scans(tables[1])?];
         Ok(groups.into_iter().map(|pair| std::array::from_fn(|i|
             pair[i].iter().map(|&j| scans[i][j]).collect())).collect())
+    }
+
+    fn join_leaves(&self, tables:[&BindingId;2], keys:[u64;2], inner_key:&query::Expr, ordered:bool)
+        ->error::Result<Vec<optimizer::physical_planner::join::fractional::Leaf>> {
+        use optimizer::physical_planner::join::fractional::Leaf;
+        let positions = self.aligned_slots(tables, i64::MIN..=i64::MAX, |i, relation| {
+            relation.codec().columns().iter().position(|c| c.id == keys[i])
+                .map(|slot| vec![catalog::partition::PartitionJoinKey::Slot(slot)])
+        })?;
+        if positions.is_empty() {return Ok(Vec::new())}
+        let left = self.resolve(tables[0])?;
+        let right = self.resolve(tables[1])?;
+        let resolver = self.resolver()?;
+        let estimate = |leaf:&Relation| -> error::Result<f32> {
+            Ok(resolver.estimated_rows(leaf.oid())?.unwrap_or(1000.).max(1.))
+        };
+        let covering = |leaf:&Relation, key:u64| -> error::Result<Option<Oid>> {
+            let index = tuple::ordered_relation(self, leaf, &[key], &[key], tuple::IndexUse::Leaf, leaf.converts_partition_row())?;
+            Ok(index.filter(|i| !i.fetch_heap && i.positions == [0]).map(|i| i.storage))
+        };
+        positions.into_iter().map(|position| {
+            let left=&left.leaves()[position];
+            let right=&right.leaves()[position];
+            let (distinct,point)=self.leaf_statistics(right,keys[1])?;
+            let indexes=if ordered {
+                covering(left,keys[0])?.zip(covering(right,keys[1])?).map(|(l,r)|(Some(l),r))
+            } else if let Some(index)=point {
+                Some((None,index))
+            } else if !right.converts_partition_row() && inner_key.is_immutable() {
+                self.parameter_key(right,inner_key)?.filter(|(_,position)| *position==0).map(|(index,_)|(None,index))
+            } else {None};
+            Ok(Leaf{position,rows:[estimate(left)?,estimate(right)?],distinct,indexes})
+        }).collect()
     }
 
     fn aligned_partitions(&self, tables: [&BindingId; 2], columns: [u64; 2],
@@ -1301,45 +1386,7 @@ impl ReadCatalog for &Access<'_> {
             if leaves.next().is_some() || leaf.converts_partition_row() { return Ok(None); }
             relation = leaf.clone();
         }
-        if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned() {
-            return Ok(None);
-        }
-        let resolver = self.resolver()?;
-        if let query::Expr::Call { function: query::Function::Sql { oid, .. }, .. } = key {
-            if resolver.routine_result_and_volatility(*oid)?.1 != sql_types::postgres::routines::Volatility::Immutable {
-                return Ok(None);
-            }
-        } else if !key.is_immutable() { return Ok(None); }
-        if let (Some(oid), query::Expr::Column(query::ColumnRef::Column(var))) =
-            (relation.primary_index_oid(), key)
-        {
-            let codec = relation.codec();
-            let primary = &codec.columns()[codec.primary_slot()];
-            if var.catalog_id() == Some(query::CatalogColumnId(primary.id))
-                && row_store::KeyFormat::supports_order(&primary.column_type.sql_type)
-            {
-                return Ok(Some((oid, 0)));
-            }
-        }
-        let mut fallback = None;
-        for index in relation.indexes().iter().filter(|i| !i.partial) {
-            let target = relation.index_target(index.oid)?;
-            if target.encoding != row_store::IndexEncoding::Tuple { continue; }
-            if resolver.single_index_key_matches(index.oid, key)? {
-                return Ok(Some((index.oid, 0)));
-            }
-            if let query::Expr::Column(query::ColumnRef::Column(var)) = key {
-                let codec = relation.codec();
-                let Some(covering) = target.projected_key(codec, &[]) else { continue };
-                if let Some(pos) = covering.slots().iter().position(|&slot|
-                    var.catalog_id() == Some(query::CatalogColumnId(codec.columns()[slot].id)))
-                {
-                    if pos == 0 { return Ok(Some((index.oid, pos))); }
-                    fallback = Some((index.oid, pos));
-                }
-            }
-        }
-        Ok(fallback)
+        self.parameter_key(&relation, key)
     }
 
     fn distinct_index(&self, table: &BindingId, keys: &[u64], required: &[u64])

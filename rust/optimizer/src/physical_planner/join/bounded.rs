@@ -32,6 +32,7 @@ pub enum Rescan {
 }
 
 pub enum JoinStrategy {
+    Partitioned(Box<super::fractional::PartitionJoin>),
     Parameterized(Box<super::Parameterized>),
     Hash { build: Side, keys: Vec<(u64, u64)> },
     Loop { driver: Side, inner: Rescan },

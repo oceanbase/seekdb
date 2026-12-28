@@ -71,8 +71,6 @@ pub(super) fn ordered_index(
     access: &Access<'_>, table: &BindingId, keys: &[u64], required: &[u64], usage: IndexUse,
 ) -> error::Result<Option<plan_builder::OrderedIndex<Oid>>> {
     if table.is_virtual() { return Ok(None); }
-    let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));
-    let prefer_index = !enabled(variables::Key::EnableSeqscan);
     let mut relation = access.resolve(table)?;
     let mut convert_leaf = false;
     if matches!(usage, IndexUse::Leaf) {
@@ -88,6 +86,13 @@ pub(super) fn ordered_index(
         convert_leaf = leaf.converts_partition_row();
         relation = leaf.clone();
     }
+    ordered_relation(access, &relation, keys, required, usage, convert_leaf)
+}
+
+pub(super) fn ordered_relation(access:&Access<'_>, relation:&catalog::Relation, keys:&[u64], required:&[u64], usage:IndexUse, convert_leaf:bool)
+    ->error::Result<Option<plan_builder::OrderedIndex<Oid>>>{
+    let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));
+    let prefer_index = !enabled(variables::Key::EnableSeqscan);
     if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned() {
         return Ok(None);
     }

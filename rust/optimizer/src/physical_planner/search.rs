@@ -116,7 +116,9 @@ impl<C: Statistics> Search<'_, C> {
             child = selected.take();
         }
 
-        if let Some(probe) = join::parameterized::select(self.catalog,node,demand)? {
+        if let Some(partitions) = join::fractional::select(self.catalog,node,demand)? {
+            child = Some(Alternatives::rule(Step::Join(JoinStrategy::Partitioned(Box::new(partitions)))));
+        } else if let Some(probe) = join::parameterized::select(self.catalog,node,demand)? {
             child = Some(Alternatives::rule(Step::Join(JoinStrategy::Parameterized(Box::new(probe)))));
         }
         if let Some(pairs) =
@@ -227,7 +229,7 @@ impl<C: Statistics> Search<'_, C> {
                 }
                 Filter { .. } => demand,
                 Project { input, .. } | Window { input, .. } | Aggregate { input, .. }
-                    if matches!(input.as_ref(), Scan { .. } | Filter { .. }) =>
+                    if matches!(input.as_ref(), Scan { .. } | Filter { .. } | Join { .. }) =>
                 {
                     Demand {
                         order: demand.order,

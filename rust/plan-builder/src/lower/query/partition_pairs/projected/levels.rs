@@ -16,64 +16,8 @@
 //! permit. Each input of a local hash join can itself be an append.
 use super::*;
 use query::{ColumnIdentity, Var};
-use sql_types::Oid;
 
-fn field(expr: &Expr) -> Option<&Var> {
-    let e = match expr {
-        Expr::Call {
-            function: query::Function::Cast,
-            operands,
-            ..
-        } if expr.sql_type()?.oid() == Oid::TEXT => {
-            let [arg] = operands.as_ref() else {
-                return None;
-            };
-            if !matches!(arg.sql_type()?.oid(), Oid::VARCHAR | Oid::TEXT) {
-                return None;
-            }
-            arg
-        }
-        _ => expr,
-    };
-    let Expr::Column(ColumnRef::Column(v)) = e else {
-        return None;
-    };
-    Some(v)
-}
-
-pub(in super::super::super) fn equality(p: &Predicate) -> Option<[&Var; 2]> {
-    let [a, b] = variables(p)?;
-    match (a.relation.0, b.relation.0) {
-        (0, 1) => Some([a, b]),
-        (1, 0) => Some([b, a]),
-        _ => None,
-    }
-}
-
-pub(in super::super) fn variables(p: &Predicate) -> Option<[&Var; 2]> {
-    let Predicate::Compare {
-        left,
-        right,
-        operator,
-        ..
-    } = p
-    else {
-        return None;
-    };
-    if access::key_comparison(*operator) != Some(query::Comparison::Eq) {
-        return None;
-    }
-    let (a, b) = (left.sql_type()?, right.sql_type()?);
-    if !((a.is_signed_integer() || matches!(a.oid(), Oid::FLOAT4 | Oid::FLOAT8)) && a == b)
-        && ![a, b].iter().all(|t| {
-            matches!(t.oid(), Oid::VARCHAR | Oid::TEXT)
-                && t.text_collation() == Some(charset::TextCollation::C)
-        })
-    {
-        return None;
-    }
-    Some([field(left)?, field(right)?])
-}
+pub(in super::super::super) use optimizer::physical_planner::join::fractional::{field,equality,variables};
 
 pub(in super::super::super) struct Request {
     projected: Option<[Input; 2]>,

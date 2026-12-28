@@ -51,21 +51,7 @@ struct Link {
     keys: [u64; 2],
 }
 
-fn plain_scan(scan: &LogicalOperator<'_>) -> Option<usize> {
-    let LogicalOperator::Scan {
-        table,
-        relation,
-        lock: None, ..
-    } = scan
-    else {
-        return None;
-    };
-    (table.index_hints.is_none()
-        && table.sampling.is_none()
-        && table.snapshot.is_none()
-        && table.partitions.is_none())
-    .then_some(relation.0)
-}
+use optimizer::physical_planner::join::fractional::plain_scan;
 
 pub(super) struct Path {
     chain: Vec<Link>,

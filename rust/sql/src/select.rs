@@ -172,6 +172,8 @@ pub(crate) trait ReadCatalog {
     fn partition_slot(&self, _: &Self::Table) -> error::Result<Option<usize>> { Ok(None) }
     fn join_subtrees(&self, _tables: [&Self::Table; 2], _keys: &[[u64; 2]],
         _filters: [&[query::Predicate]; 2], _bounds: Option<query::PartitionJoinBounds>) -> error::Result<Vec<[Vec<(Self::Table, f32)>; 2]>> { Ok(Vec::new()) }
+    fn join_leaves(&self, _tables:[&Self::Table;2], _keys:[u64;2], _inner:&Expr, _ordered:bool)
+        ->error::Result<Vec<optimizer::physical_planner::join::fractional::Leaf>>{Ok(Vec::new())}
     fn aligned_partitions(&self, _tables: [&Self::Table; 2], _columns: [u64; 2],
         _keys: std::ops::RangeInclusive<i64>)
         -> error::Result<Vec<[(Self::Table, f32); 2]>> { Ok(Vec::new()) }
@@ -1054,6 +1056,10 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
 
     fn prepare_access(&mut self, source: &optimizer::ScanBinding<'_>, predicates: &[query::Predicate]) -> error::Result<()> {
         let entry = self.tables.entries.get_mut(source.instance()).ok_or_else(sql_error::invalid_row)?;
+        // Several access methods can share the same unrestricted instance.
+        if predicates.is_empty() && matches!(entry.as_ref().map(|table| &table.handle), Some(InputHandle::Ready(_))) {
+            return Ok(());
+        }
         let mut table = entry.take().ok_or_else(sql_error::invalid_row)?;
         let virtuals = std::mem::take(&mut table.virtuals);
         *entry = Some(table.map_handle(|handle| {
@@ -1077,6 +1083,10 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
     }
     fn parallel_access(&self, source:&optimizer::ScanBinding<'_>, index:bool, first:bool) -> error::Result<Option<plan_builder::ParallelScan>> {
         self.catalog.parallel_scan(self.ready(source)?, index, first, 1)
+    }
+    fn join_leaves(&self, tables:[&optimizer::ScanBinding<'_>;2], keys:[u64;2], inner:&Expr, ordered:bool)
+        ->error::Result<Vec<optimizer::physical_planner::join::fractional::Leaf>>{
+        self.catalog.join_leaves([self.ready(tables[0])?,self.ready(tables[1])?],keys,inner,ordered)
     }
     fn null_partitions(&self, source:&optimizer::ScanBinding<'_>, column:&Expr) -> error::Result<Vec<usize>> {
         self.catalog.null_partitions(self.ready(source)?,column)
@@ -1590,6 +1600,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(leaves)
     }
 
+    fn observe_leaf(&self, parent:&Self::Table, leaf:&Self::Table) {
+        if let Some(observer)=self.origins_observer.as_deref(){observer.partition(parent,leaf);}
+    }
     fn observe_write_partitions(&mut self, parent:&Self::Table, leaves:&[Self::Table]) -> error::Result<()> {
         if let Some(observer)=self.origins_observer.as_deref_mut() {
             observer.write_partitions(parent,leaves)?;
