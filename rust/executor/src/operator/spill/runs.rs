@@ -178,7 +178,8 @@ impl SortRuns {
                 0,
             ),
         };
-        let head = retained.saturating_add(size_of::<Reader>() + size_of::<SortRow>());
+        let overhead = size_of::<Reader>() + size_of::<SortRow>();
+        let head = retained.saturating_add(overhead);
         // A value wider than work_mem still needs two readers to make
         // progress. Reserve real blocks even when the soft target is spent.
         let minimum = head.saturating_add(1024).saturating_mul(2);
@@ -190,11 +191,11 @@ impl SortRuns {
         let block = (available / fan_in).saturating_sub(head).min(BLOCK_BYTES);
         let block = (block / stride).max(1) * stride;
         let capacity = self.count.min(fan_in);
-        memory.grow(
-            capacity
-                .saturating_mul(head.saturating_add(block))
-                .saturating_add(replacement),
-        )?;
+        // Singleton runs have no replacement. Even across intermediate
+        // passes, live rows cannot exceed the entire input of this group.
+        let rows = capacity.saturating_mul(retained).saturating_add(replacement);
+        let rows = self.scalar_heads.map_or(rows, |heads| rows.min(heads.total));
+        memory.grow(capacity.saturating_mul(overhead + block).saturating_add(rows))?;
         self.readers
             .try_reserve_exact(capacity)
             .map_err(|_| MemoryLimit)?;

@@ -33,6 +33,7 @@ const COMPRESSED: u8 = 5;
 pub(super) struct HeadSizes {
     pub(super) largest: usize,
     pub(super) second: usize,
+    pub(super) total: usize,
 }
 
 /// Measure the first pass before streaming it. Merging preserves the
@@ -48,6 +49,7 @@ pub(super) fn measure<E: From<Error>>(
             check()?;
         }
         let size = row.retained_bytes();
+        heads.total = heads.total.saturating_add(size);
         heads.second = heads.second.max(size.min(heads.largest));
         heads.largest = heads.largest.max(size);
         for value in row.values()? {

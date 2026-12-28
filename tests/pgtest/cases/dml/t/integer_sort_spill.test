@@ -37,4 +37,6 @@ SELECT i FROM generate_series(1, 2) i
 ORDER BY repeat('a', CASE WHEN i = 1 THEN 18000000 ELSE 1 END);
 SELECT i FROM generate_series(1, 2) i
 ORDER BY repeat('a', CASE WHEN i = 2 THEN 18000000 ELSE 1 END);
+-- Two singleton runs need room for their heads, with no third row.
+SELECT i FROM generate_series(1, 2) i ORDER BY repeat('a', 24000000 + i);
 ROLLBACK;
