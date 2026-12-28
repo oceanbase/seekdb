@@ -183,17 +183,36 @@ pub(super) fn promote(expr: Expr, children: &mut Vec<Query<'_>>) -> Expr {
     result
 }
 
-/// Keep a scalar scan with its own cardinality check. Its aggregate
-/// can be passed down as a parameter computed by the enclosing group.
+// Only the target reads the completed parent group. Keep filters and
+// constant paging bounds on the inner scan so they still determine how
+// many rows reach the scalar subquery's cardinality check.
+fn local_scan(block: &Query<'_>) -> bool {
+    block.grouping.is_none() && block.having.is_empty() && block.set.is_none()
+        && block.order.is_empty() && block.subqueries.is_empty() && block.common_tables.is_empty()
+        && !block.locks_rows() && !block.options.distinct && block.named_window_columns.is_empty()
+        && !block.filter.iter().any(|predicate| predicate.any_child(Expr::references_outer))
+        && block.limit.as_ref().is_none_or(|limit| {
+            !limit.with_ties && limit.count.iter().chain(&limit.offset).all(|bound| {
+                matches!(bound.expression, Expr::SignedInteger { value: 0.., .. } | Expr::UnsignedInteger { .. })
+            })
+        })
+}
+
+/// Pass the aggregate down as a parameter computed by the enclosing group.
 pub(super) fn grouped_parameter(targets: &[query::TargetEntry<'_>], children: &[Query<'_>]) -> bool {
     let ([target], [child]) = (targets, children) else { return false };
     let [output] = child.projection.as_slice() else { return false };
+    let supported_source = match child.relations.as_slice() {
+        [RangeTableEntry::Table(_)] => true,
+        [RangeTableEntry::Derived { query, lateral: false, snapshot: None, hybrid_search: false, .. }] => {
+            matches!(query.relations.as_slice(), [RangeTableEntry::Table(table)] if table.sampling.is_none())
+                && local_scan(query)
+                && query.projection.iter().all(|item| matches!(item.expression, Expr::Column(_)))
+        }
+        _ => false,
+    };
     matches!(target.expression, Expr::Subquery { index: 0, kind: SubqueryKind::Scalar, .. })
-        && matches!(child.relations.as_slice(), [RangeTableEntry::Table(_)])
-        && child.grouping.is_none() && child.filter.is_empty() && child.having.is_empty()
-        && child.limit.is_none() && child.set.is_none() && child.order.is_empty()
-        && child.subqueries.is_empty() && child.common_tables.is_empty() && !child.locks_rows()
-        && !child.options.distinct && child.named_window_columns.is_empty()
+        && supported_source && local_scan(child)
         && matches!(output.expression, Expr::Aggregate(_)) && output.expression.references_outer()
         && !output.expression.references_local_input() && !output.expression.references_beyond(1)
 }
