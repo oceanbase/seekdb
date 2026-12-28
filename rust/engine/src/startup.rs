@@ -136,14 +136,14 @@ impl StorageEngine {
         tracing::info!(checkpoint_scn, "storage recovery complete");
         let storage = Self {
             engine: Arc::new(engine),
-            indexes: Default::default(),
+            validation: Default::default(),
             maintenance: Mutex::new(Default::default()),
             tablets: Arc::new(tablets),
             stream,
             wal,
             checkpoint: CheckpointStore::new(checkpoint_scn),
         };
-        storage.discard_unfinished_indexes()?;
+        storage.discard_private_indexes()?;
         Ok(storage)
     }
 }

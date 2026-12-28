@@ -356,6 +356,17 @@ impl SchemaChange for CatalogTransaction<'_> {
         Ok(StagedTablet { storage: self.engine, tx: self.tx, id: tablet })
     }
 
+    fn registered_index(&self, tablet: TabletId) -> error::Result<impl NewIndex + '_> {
+        Ok(StagedTablet { storage: self.engine, tx: self.tx, id: tablet })
+    }
+
+    fn stage_index_revision(&self, tablet: TabletId, revision: NonZeroU64) -> error::Result<()> {
+        self.engine.engine.reserve_index_publication(&self.tx.0, tablet, revision)
+            .map_err(crate::TransactionError::classify)?;
+        crate::catalog_step("revision");
+        Ok(())
+    }
+
     fn retire(&self, tablets: &[TabletId]) -> error::Result<()> {
         Ok(self.engine.stage_retire_tablets(self.tx, tablets)?)
     }
@@ -378,19 +389,19 @@ impl NewIndex for StagedTablet<'_> {
         let catalog_storage::IndexSource { tablet, revision, online } = source;
         let storage = self.storage;
         let tx = self.tx;
-        let tracking = if let Some(online) = online {
-            Some(storage.register_index(tx, tablet, self.id(), revision, online)?)
+        if let Some(build) = &online {
+            storage.engine.wait_for_index_writers(&tx.0, tablet, build.lock.id)
+                .map_err(crate::TransactionError::classify)?;
         } else {
             storage.stage_tablet_write_revision(tx, tablet, revision)?;
-            None
-        };
+        }
 
         // Retain history across the marker commit. A concurrent scan uses
         // exactly that SCN, even if a writer commits before we open the scan.
         // A locked build also includes the owner's earlier SQL commands.
         let pin = storage.catalog_snapshot(tx)?;
         let mut runs = crate::tablet::index::IndexRuns::start(storage, tx, self.id())?;
-        let snapshot = if tracking.is_some() {
+        let snapshot = if online.is_some() {
             let mut snapshot = storage.snapshot(None)?;
             snapshot.view = snapshot.view.committed_at(runs.version()).map_err(crate::TransactionError::classify)?;
             snapshot
@@ -419,12 +430,10 @@ impl NewIndex for StagedTablet<'_> {
                 crate::catalog_step("backfill");
             }
         }
-        runs.finish()?;
-
         drop(initial);
         drop(snapshot);
-        let Some(registration) = tracking else { return Ok(()) };
-        registration.publish(storage, tx, || {
+        let Some(online) = online else { return runs.finish() };
+        storage.validate_index(tx, tablet, self.id(), online, unique, || runs.finish(), || {
             // Both sides must see the same decisions. A concurrent transaction
             // changes the base row and all its entries in a single commit.
             let view = storage.snapshot(None)?;

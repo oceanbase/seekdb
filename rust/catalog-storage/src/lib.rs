@@ -208,24 +208,21 @@ pub trait Bootstrap {
     ) -> Result<(), E>;
 }
 
-/// The planner cannot use a building index. Writers can still project its
-/// entries from the row images supplied by the base table.
+/// An existing write-only catalog index needs a source snapshot after
+/// prior writers decide, and optional expression validation before use.
 pub struct OnlineIndex {
     pub lock: LockObject,
-    pub project: Box<dyn Fn(&[u8], &[u8]) -> error::Result<storage_row::IndexRows> + Send + Sync>,
-    /// A write-only key is absent from the writer's catalog descriptor.
-    pub unique_name: Option<String>,
     pub validate_expression: bool,
 }
 
 pub struct IndexSource {
     pub tablet: TabletId,
     pub revision: NonZeroU64,
-    /// Concurrent builds defer the write fence until after the scan.
+    /// Concurrent builds have already committed their write targets.
     pub online: Option<OnlineIndex>,
 }
 
-/// Only a newly staged index can be backfilled without reading existing rows.
+/// A newly allocated index with no prior baseline.
 pub trait NewIndex {
     fn backfill(
         self,
@@ -247,6 +244,8 @@ pub trait SchemaChange: Edit {
     ) -> error::Result<T>;
     fn read(&self, tablet: TabletId) -> error::Result<impl RowRead>;
     fn stage_index(&self, tablet: TabletId) -> error::Result<impl NewIndex + '_>;
+    fn registered_index(&self, tablet: TabletId) -> error::Result<impl NewIndex + '_>;
+    fn stage_index_revision(&self, tablet: TabletId, revision: NonZeroU64) -> error::Result<()>;
     fn retire(&self, tablets: &[TabletId]) -> error::Result<()>;
     fn stage_revision(&self, tablet: TabletId, revision: NonZeroU64) -> error::Result<()>;
 }

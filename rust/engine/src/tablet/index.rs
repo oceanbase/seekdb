@@ -24,12 +24,12 @@ use transaction::{Engine, StorageEffect};
 pub(crate) struct PrivateIndex {
     engine: Arc<Engine>,
     tablets: Arc<TabletStore>,
-    pub(crate) tablet: TabletId,
+    tablet: TabletId,
 }
 
 impl PrivateIndex {
     fn discard(&self) -> Result<(), Error> {
-        let key = Key::BuildingIndex.for_tablet(self.tablet);
+        let key = Key::PrivateIndex.for_tablet(self.tablet);
         if self.tablets.store.snapshot()?.get(&key)?.is_none() {
             return Ok(());
         }
@@ -86,20 +86,20 @@ impl StorageEngine {
             return Err(error);
         }
         self.commit_storage(&tx, false)?;
-        owner.1.keep_index(&Arc::new(PrivateIndex {
+        owner.1.keep_index(PrivateIndex {
             engine: self.engine.clone(),
             tablets: self.tablets.clone(),
             tablet,
-        }));
+        });
         Ok(())
     }
 
-    pub(crate) fn discard_unfinished_indexes(&self) -> Result<(), crate::Error> {
+    pub(crate) fn discard_private_indexes(&self) -> Result<(), crate::Error> {
         let snapshot = self.tablets.store.snapshot()?;
         let mut ids = Vec::new();
-        for row in snapshot.scan_keys(Key::BuildingIndex.range())? {
+        for row in snapshot.scan_keys(Key::PrivateIndex.range())? {
             ids.push(
-                Key::BuildingIndex
+                Key::PrivateIndex
                     .tablet(&row?)
                     .ok_or(crate::Error::InvalidTabletEffect)?,
             );

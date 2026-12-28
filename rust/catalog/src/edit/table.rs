@@ -69,7 +69,7 @@ impl TableEdit {
         ids.iter().zip(roots).map(|(&oid, &root)| {
             let index = self.table.indexes.iter_mut().find(|index| index.oid == oid)
                 .ok_or(Error::IndexNotFound)?;
-            index.ready = true;
+            index.valid = true;
             Ok(std::mem::replace(&mut index.tablet, root))
         }).collect()
     }

@@ -160,12 +160,6 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
     if let Some(assignment) = error.downcast_ref::<physical_expr::AssignmentDiagnostic>() {
         return Ok(assignment.diagnostic());
     }
-    if let Some(engine::TabletError::DuplicateIndexKey(name)) = error.downcast_ref() {
-        let mut report = Diagnostic::error(SqlState::UNIQUE_VIOLATION,
-            format!(r#"duplicate key value violates unique constraint "{name}""#));
-        report.constraint = Some(name.clone());
-        return Ok(report);
-    }
     if let Some(failure) = engine::transaction_failure(&error) {
         let report = transaction(failure);
         return Ok(if failure == Failure::CommitUnknown {

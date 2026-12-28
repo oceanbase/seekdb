@@ -287,6 +287,10 @@ impl TabletStore {
         self.install_one_locked(staged)
     }
 
+    pub(crate) fn baseline_complete(&self, tablet: TabletId) -> Result<bool, Error> {
+        Ok(self.pin(tablet)?.backfill.and_then(Backfill::baseline).is_some())
+    }
+
     pub(super) fn start_backfill(&self, tablet: TabletId, commit: u64) -> Result<(), Error> {
         let version = NonZeroU64::new(commit).ok_or(Error::InvalidExport)?;
         let _guard = self.lock_publisher(tablet)?;
@@ -294,7 +298,9 @@ impl TabletStore {
         if old.backfill.and_then(Backfill::version) == Some(version) {
             return Ok(());
         }
-        if old.backfill != Some(Backfill::Reserved) {
+        // A catalog registration owns an ordinary root from its first
+        // commit. Only single-transaction builds reserve a private root.
+        if !matches!(old.backfill, None | Some(Backfill::Reserved)) {
             return Err(Error::StaleRoot);
         }
         let mut next = old.with_tables(old.tables.clone());

@@ -153,14 +153,14 @@ fn write_metadata(
             }
         }
     }
-    let building = |view: &TabletView| view.backfill.is_some_and(Backfill::is_pending);
-    if old.is_some_and(building) != next.is_some_and(building) {
-        let key = Key::BuildingIndex.for_tablet(id);
-        if next.is_some_and(building) {
-            txn.put(&key, &[])?;
-        } else {
-            txn.erase(&key)?;
-        }
+    // Never enroll a catalog-owned index in private-root recovery. The
+    // reservation survives intermediate baseline runs until publish/drop.
+    if old.is_none() && next.is_some_and(|v| v.backfill == Some(Backfill::Reserved)) {
+        txn.put(&Key::PrivateIndex.for_tablet(id), &[])?;
+    } else if old.is_some_and(|v| v.backfill.is_some_and(Backfill::is_pending))
+        && !next.is_some_and(|v| v.backfill.is_some_and(Backfill::is_pending))
+    {
+        txn.erase(&Key::PrivateIndex.for_tablet(id))?;
     }
     // Retirement leaves auxiliary records for bounded cleanup under the tombstone.
     if let Some(view) = next {

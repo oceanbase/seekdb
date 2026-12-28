@@ -32,9 +32,9 @@ pub struct Index {
     /// Bootstrap indexes use the record codec's physical key format.
     /// User index encoding is derived from the current row layout.
     pub catalog_encoding: Option<IndexEncoding>,
-    /// Unbuilt indexes own catalog entries and storage but do not
-    /// participate in reads or writes until backfill commits.
-    pub ready: bool,
+    /// Physical secondary indexes accept writes from registration onward.
+    /// Only validation makes them eligible for planning and inference.
+    pub valid: bool,
     pub tablet: TabletId,
     pub column: u64,
     pub name: Vec<u8>,
@@ -293,7 +293,14 @@ impl Table {
         let mut indexes = Vec::with_capacity(self.indexes.len());
         let mut targets = Vec::with_capacity(self.indexes.len());
         let compiler = crate::IndexCompiler::new(self.compiler, &codec, self.index_owner.as_deref(), &virtuals);
-        for index in self.indexes.into_iter().filter(|i| i.ready) {
+        // Keep the readable prefix in catalog order. Diagnostics also need
+        // names and key columns for conflicts with the write-only suffix.
+        let mut definitions = self.indexes;
+        let valid = definitions.iter().filter(|i| i.valid).count();
+        if valid != definitions.len() {
+            definitions.sort_by_key(|i| !i.valid);
+        }
+        for index in definitions {
             let (encoding, parts) = if let Some(encoding) = index.catalog_encoding {
                 (encoding, Vec::new())
             } else if let Some(encoding) = index.access.projected_encoding() {
@@ -342,6 +349,7 @@ impl Table {
                 encoding,
             });
         }
+        let write_only = targets.split_off(valid);
         Ok(Relation {
             virtuals,
             schema_name: "".into(),
@@ -366,6 +374,7 @@ impl Table {
                     base,
                     codec,
                     indexes: targets,
+                    write_only,
                 }),
             }),
         })
@@ -651,9 +660,12 @@ impl Relation {
         })
     }
 
-    /// Independent physical indexes, in the order of leaf write targets.
+    /// The planner only sees validated indexes.
     pub fn indexes(&self) -> &[IndexDescriptor] {
-        &self.indexes
+        match &self.storage {
+            Storage::Leaf(leaf) => &self.indexes[..leaf.indexes.len()],
+            _ => &self.indexes,
+        }
     }
     pub(crate) fn parent(
         class: &crate::records::Class,
@@ -765,7 +777,12 @@ impl Relation {
             .iter()
             .position(|i| i.oid == id)
             .ok_or(Error::InvalidCatalog)?;
-        Ok(&self.leaf()?.indexes[slot])
+        let leaf = self.leaf()?;
+        Ok(if slot < leaf.indexes.len() {
+            &leaf.indexes[slot]
+        } else {
+            &leaf.write_only[slot - leaf.indexes.len()]
+        })
     }
 
     /// Resolve the physical conflict while the target relation still
@@ -823,12 +840,8 @@ impl Relation {
     }
 
     pub fn index_for_tablet(&self, tablet: TabletId) -> Option<&IndexDescriptor> {
-        let slot = self
-            .leaf()
-            .ok()?
-            .indexes
-            .iter()
-            .position(|i| i.tablet == tablet)?;
+        let leaf = self.leaf().ok()?;
+        let slot = leaf.indexes.iter().chain(&leaf.write_only).position(|i| i.tablet == tablet)?;
         self.indexes.get(slot)
     }
 
@@ -849,7 +862,7 @@ impl Relation {
                 .iter()
                 .map(|i| i.name.capacity())
                 .sum::<usize>()
-            + self.leaf().map_or(0, |l| l.indexes.capacity()) * size_of::<IndexTarget>()
+            + self.leaf().map_or(0, |l| l.indexes.capacity() + l.write_only.capacity()) * size_of::<IndexTarget>()
             + self.defaults.values.capacity() * size_of::<Option<Arc<query::Expr>>>()
             + self.defaults.identities.capacity() * size_of::<(usize, bool, crate::SequenceCounter)>()
             + self.defaults.generated.capacity() * size_of::<(usize, row_store::RowExpression)>()
@@ -864,8 +877,7 @@ impl Relation {
                 .map(|(_, fields)| fields.capacity() * size_of::<SqlType>())
                 .sum::<usize>()
             + self.leaf().map_or(0, |l| {
-                l.indexes
-                    .iter()
+                l.indexes.iter().chain(&l.write_only)
                     .map(IndexTarget::expression_bytes)
                     .sum::<usize>()
             })

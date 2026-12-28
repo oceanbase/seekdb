@@ -31,7 +31,7 @@ pub(super) enum Key {
     Replay = 19,
     Pending = 20,
     Decision = 21,
-    BuildingIndex = 22,
+    PrivateIndex = 22,
 }
 
 impl Key {

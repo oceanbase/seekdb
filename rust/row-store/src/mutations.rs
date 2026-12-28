@@ -47,6 +47,7 @@ struct IndexKeys {
     encoding: crate::IndexEncoding,
     tablet: TabletId,
     unique: bool,
+    write_only: bool,
     before: storage_row::IndexRows,
     after: storage_row::IndexRows,
 }
@@ -137,7 +138,12 @@ impl<'a, W: StatementWrite> RowWriter<'a, W> {
                     }
                     _ => unreachable!(),
                 };
-                self.stage_row(keys.tablet.into(), mutation)?;
+                if keys.write_only {
+                    self.writes.write_projection(keys.tablet, keys.unique, mutation)
+                        .map_err(|error| write_error(keys.tablet, error))?;
+                } else {
+                    self.stage_row(keys.tablet.into(), mutation)?;
+                }
             }
         }
         Ok(())
@@ -168,14 +174,19 @@ impl<'a, W: StatementWrite> RowWriter<'a, W> {
     }
 
     fn stage_row(&self, target: WriteTarget, mutation: Mutation<'_>) -> Result<(), Error> {
-        self.writes.write(target, mutation).map_err(|error| match error {
-            WriteFailure::DuplicateKey => Error::DuplicateKey { tablet: target.tablet },
-            WriteFailure::Storage(error) => Error::Engine(error),
-        })
+        self.writes.write(target, mutation).map_err(|error| write_error(target.tablet, error))
+    }
+}
+
+fn write_error(tablet: TabletId, error: WriteFailure) -> Error {
+    match error {
+        WriteFailure::DuplicateKey => Error::DuplicateKey { tablet },
+        WriteFailure::Storage(error) => Error::Engine(error),
     }
 }
 
 fn index_keys<'a>(
+    writes: &'a impl StatementWrite,
     actor: Option<&'a str>,
     table: &'a LeafStorage,
     primary: &'a [u8],
@@ -194,7 +205,9 @@ fn index_keys<'a>(
     // Stable primary bytes mean that unassigned ordinary columns have
     // identical postings, including any covering image. Expressions and
     // partial indexes may depend on columns outside their visible key.
-    preferred.chain(others).filter(move |index| {
+    preferred.chain(others).map(|index| (index, false))
+        .chain(table.write_only.iter().map(|index| (index, true)))
+        .filter(move |(index, _)| {
         let Some(ids) = assigned else { return true };
         if table.codec.has_virtual_columns() || index.predicate.is_some() { return true; }
         if index.parts.is_empty() {
@@ -206,16 +219,21 @@ fn index_keys<'a>(
             crate::KeyPart::Included(id) => ids.contains(id),
             crate::KeyPart::Expression(..) | crate::KeyPart::Record(..) => true,
         })
-    }).map(move |index| {
-        let encode = |row| {
-            index.entries_as(&table.codec, primary, row, notice, actor)
+    }).map(move |(index, write_only)| {
+        let encode = |row, old| match index.entries_as(&table.codec, primary, row, notice, actor) {
+            // A bad historical row may itself be the reason for REINDEX.
+            // Allow its owner to delete or repair it without evaluating it again.
+            Err(_) if write_only && (old || writes.defer_projection_error(index.tablet).map_err(Error::Engine)?) =>
+                Ok(storage_row::IndexRows::new()),
+            result => result,
         };
         Ok(IndexKeys {
             encoding: index.encoding,
             tablet: index.tablet,
             unique: index.unique,
-            before: before.map(encode).transpose()?.unwrap_or_default(),
-            after: after.map(encode).transpose()?.unwrap_or_default(),
+            write_only,
+            before: before.map(|row| encode(row, true)).transpose()?.unwrap_or_default(),
+            after: after.map(|row| encode(row, false)).transpose()?.unwrap_or_default(),
         })
     })
 }
@@ -307,7 +325,7 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
                 key: &key,
                 value: &value,
             },
-            index_keys(self.actor, table, &key, None, Some(row), notice, arbiters, None),
+            index_keys(&self.writes, self.actor, table, &key, None, Some(row), notice, arbiters, None),
         )?;
         Ok(key)
     }
@@ -321,7 +339,7 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
                 key: &key,
                 before: &old,
             },
-            index_keys(self.actor, table, &key, Some(row), None, None, &[], None),
+            index_keys(&self.writes, self.actor, table, &key, Some(row), None, None, &[], None),
         )
     }
 
@@ -354,7 +372,7 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
                 before: &old,
                 after: &new,
             },
-            index_keys(self.actor, table, &key, Some(before), Some(after), None, &[], Some(assigned)),
+            index_keys(&self.writes, self.actor, table, &key, Some(before), Some(after), None, &[], Some(assigned)),
         )?;
         Ok(key)
     }

@@ -68,10 +68,6 @@ pub enum Error {
     CommitUnknown(#[source] Box<Error>),
     #[error("failed to persist allocation: {0}")]
     Reservation(#[source] Box<crate::Error>),
-    #[error("duplicate key in write-only index {0}")]
-    DuplicateIndexKey(String),
-    #[error("write conflict in write-only index {tablet:?}")]
-    IndexWriteConflict { tablet: TabletId, key: Vec<u8> },
     #[error("invalid tablet")]
     InvalidTablet,
     #[error("unregistered tablet {0:?}")]
@@ -858,7 +854,7 @@ impl TabletStore {
         summary: &mut file_io::DirectorySyncSummary,
     ) -> Result<Self, Error> {
         // Row storage shares this backend with other users of the instance.
-        let store = store.restrict_families(Key::BuildingIndex as u8);
+        let store = store.restrict_families(Key::PrivateIndex as u8);
         let tables = sstable_manifest::Store::open(
             store.clone(),
             &directory.join("sstables"),

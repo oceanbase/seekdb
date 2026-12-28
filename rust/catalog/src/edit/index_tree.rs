@@ -585,7 +585,7 @@ impl CatalogEdit<'_> {
                         unique: definition.unique || definition.exclusion(),
                         nulls_not_distinct: definition.nulls_not_distinct,
                         column,
-                        ready: true, catalog_encoding: None,
+                        valid: true, catalog_encoding: None,
                     })?;
                     indexes.push(id);
                     Some(tablet)

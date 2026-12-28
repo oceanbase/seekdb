@@ -1,5 +1,5 @@
 idx	indisvalid	indisready
-leaf_expr	f	f
+leaf_expr	f	t
 root_expr	f	t
 idx	indisvalid	indisready
 leaf_expr	t	t

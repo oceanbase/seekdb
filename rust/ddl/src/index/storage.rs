@@ -19,14 +19,40 @@ use catalog::{ObjectAddress, TableEdit};
 use catalog_storage::IndexSource;
 use std::collections::BTreeSet;
 
-/// A registered expression index that needs a scan in a fresh transaction.
-pub struct IndexBuild(catalog::Oid);
+/// The definition and its write revision committed together. Recheck
+/// their identity under the table lock before touching the registered root.
+pub struct IndexBuild {
+    id: catalog::Oid,
+    owner: RelationVersion,
+}
 
 impl IndexBuild {
     pub fn finish(self, ddl: &Ddl<'_, impl catalog_storage::SchemaChange>) -> error::Result<()> {
         ddl.execute(|catalog| {
-            let edit = catalog.lock_index_table(self.0, true)?;
-            ddl.rebuild_secondary_indexes(&catalog, edit, &[self.0], true)
+            let mut edit = catalog.lock_index_table(self.id)?;
+            edit.require_identity(self.owner)?;
+            edit.advance_index_revision()?;
+            let table = edit.table();
+            let definition = table.indexes.iter().find(|index| index.oid == self.id && !index.valid)
+                .ok_or(catalog::Error::IndexNotFound)?;
+            let relation = table.clone().into_descriptor()?.in_schema(&edit.namespace);
+            let index = relation.index_target(self.id)?;
+            let input = IndexSource {
+                tablet: table.tablet,
+                revision: table.revision,
+                online: Some(catalog_storage::OnlineIndex {
+                    lock: catalog.index_build_lock(table.oid)?,
+                    validate_expression: definition.predicate.is_some()
+                        || definition.parts.iter().any(|part| matches!(part, catalog::IndexPart::Expression(..))),
+                }),
+            };
+            let target = ddl.storage.registered_index(index.tablet)?;
+            ddl.backfill_index(target, input, index.unique, index.unique.then_some(table), None,
+                &mut checked_projection(&relation, index, ddl.notice))?;
+            ddl.storage.stage_index_revision(table.tablet, table.revision)?;
+            catalog.publish_rebuilt_index(self.id)?;
+            catalog.stage_table(edit, TableChange::Storage)?;
+            Ok(())
         })
     }
 }
@@ -38,7 +64,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         }
         self.with_catalog(|catalog| {
             for (edit, ids) in indexes.stage(&catalog)? {
-                self.rebuild_secondary_indexes(&catalog, edit, &ids, false)?;
+                self.rebuild_secondary_indexes(&catalog, edit, &ids)?;
             }
             Ok(())
         })
@@ -49,7 +75,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         catalog: &CatalogEdit<'_>,
         mut edit: TableEdit,
         ids: &[catalog::Oid],
-        concurrent: bool,
     ) -> error::Result<()> {
         let roots = catalog.new_tablets(ids.len())?;
         let retired = edit.replace_index_roots(ids, &roots)?;
@@ -59,14 +84,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let index = source.index_target(id)?;
             let target = self.storage.stage_index(index.tablet)?;
             let exclusion = gist_exclusion(&source, index)?;
-            if concurrent && (exclusion.is_some() || source.deferred_index(index.tablet)) {
-                return Err(catalog::Error::UnsupportedConstraint.into());
-            }
             let mut project = checked_projection(&source, index, self.notice);
             let input = IndexSource {
                 tablet: table.tablet,
                 revision: table.revision,
-                online: concurrent.then(|| online_index(catalog, table, id, index.unique)).transpose()?,
+                online: None,
             };
             self.backfill_index(target, input, index.unique, index.unique.then_some(table), exclusion, &mut project)?;
             catalog.publish_rebuilt_index(id)?;
@@ -78,7 +100,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub(crate) fn reindex(&self, name: TableName<'_>) -> error::Result<()> {
         self.execute(|catalog| {
             for (edit, id) in catalog.lock_reindex(name)? {
-                self.rebuild_secondary_indexes(&catalog, edit, &[id], false)?;
+                self.rebuild_secondary_indexes(&catalog, edit, &[id])?;
             }
             Ok(())
         })
@@ -198,8 +220,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     ) -> error::Result<Option<IndexBuild>> {
         self.execute(|catalog| {
             let unique = kind != IndexKind::Ordinary;
-            let separate_build = concurrently && !unique && access == catalog::IndexAccess::Btree
-                && parts.iter().any(|part| matches!(part, catalog::IndexPart::Expression(..)));
+            if concurrently && matches!(kind, IndexKind::Exclusion(_)) {
+                return Err(catalog::Error::UnsupportedConstraint.into());
+            }
             let mode = if matches!(kind, IndexKind::Exclusion(_)) {
                 catalog_storage::ObjectLockMode::AccessExclusive
             } else if concurrently {
@@ -223,7 +246,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 nulls_not_distinct: kind == IndexKind::UniqueNullsNotDistinct,
                 primary: false,
                 oid,
-                ready: !separate_build, catalog_encoding: None,
+                valid: !concurrently, catalog_encoding: None,
                 predicate,
                 parts,
                 tablet,
@@ -234,14 +257,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             edit.add_index(index)?;
             edit.advance_index_revision()?;
             let table = edit.table();
-            let source = IndexSource {
-                tablet: table.tablet,
-                revision: table.revision,
-                online: (concurrently && !separate_build).then(|| online_index(&catalog, table, oid, unique)).transpose()?,
-            };
-            if separate_build {
+            let build = concurrently.then(|| IndexBuild { id: oid, owner: table.version() });
+            if concurrently {
                 self.storage.stage_roots(&[tablet])?;
+                self.storage.stage_index_revision(table.tablet, table.revision)?;
             } else {
+                let source = IndexSource { tablet: table.tablet, revision: table.revision, online: None };
                 let target = self.storage.stage_index(tablet)?;
                 let exclusion = if let catalog::IndexAccess::GistExclusion(_) = access {
                     let relation = table.clone().into_descriptor()?.in_schema(&edit.namespace);
@@ -258,7 +279,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 }
             }
             catalog.stage_table(edit, TableChange::Index { constraint: false })?;
-            Ok(separate_build.then_some(IndexBuild(oid)))
+            Ok(build)
         })
     }
 
@@ -281,24 +302,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         }
         Ok(())
     }
-}
-
-fn online_index(
-    catalog: &CatalogEdit<'_>, table: &catalog::Table, id: catalog::Oid, unique: bool,
-) -> error::Result<catalog_storage::OnlineIndex> {
-    let relation = table.clone().into_descriptor()?;
-    relation.index_target(id)?;
-    let index = table.indexes.iter().find(|index| index.oid == id).ok_or(catalog::Error::InvalidCatalog)?;
-    let validate_expression = index.predicate.is_some()
-        || index.parts.iter().any(|p| matches!(p, catalog::IndexPart::Expression(..)));
-    Ok(catalog_storage::OnlineIndex {
-        lock: catalog.index_build_lock(table.oid)?,
-        project: Box::new(move |primary, row| {
-            Ok(relation.index_target(id)?.backfill(relation.codec(), primary, row)?)
-        }),
-        unique_name: unique.then(|| String::from_utf8_lossy(&index.name).into_owned()),
-        validate_expression,
-    })
 }
 
 fn checked_projection<'a>(

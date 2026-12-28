@@ -177,7 +177,7 @@ pub fn transaction_failure(error: &error::Error) -> Option<error::transaction::F
 
 pub struct StorageEngine {
     engine: Arc<Engine>,
-    indexes: online_index::Builds,
+    validation: online_index::Validation,
     tablets: Arc<TabletStore>,
     stream: Stream,
     wal: Env,

@@ -75,8 +75,9 @@ impl Engine {
             kind: log::EffectKind::WriteSchema,
             payload: &payload[..],
         };
-        // Existing writers maintain the index across publication. Fence
-        // new stale admissions without queueing a table lock behind them.
+        // Fence new stale admissions without queueing a table lock. At
+        // registration the builder waits out prior writers before taking
+        // its snapshot. At validation they already maintain this index.
         self.reader.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
         let mut state = self.reader.state.write().unwrap();
