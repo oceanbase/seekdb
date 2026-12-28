@@ -86,6 +86,30 @@ pub struct ScanStrategy {
 }
 
 impl ScanStrategy {
+    /// Specialize a fresh plan only. A NULL key must retain the executor's
+    /// empty-scan semantics, and the residual filter still sees the parameter.
+    pub(super) fn specialize<C: Statistics>(&mut self, catalog: &C) {
+        use values::PrimaryKeyOperand;
+        let AccessMethod::Base(selection) = &mut self.access else { return };
+        let specialize = |operand: &mut PrimaryKeyOperand| {
+            if let PrimaryKeyOperand::Parameter(index) = *operand {
+                if let Some(value) = catalog.custom_integer(index) {
+                    *operand = PrimaryKeyOperand::Signed(value);
+                }
+            }
+        };
+        match selection {
+            PrimaryKeySelection::Point(key) => specialize(key),
+            PrimaryKeySelection::Range { lower, upper } => {
+                use std::ops::Bound::{Excluded, Included};
+                for bound in [lower, upper] {
+                    if let Included(key) | Excluded(key) = bound { specialize(key); }
+                }
+            }
+            PrimaryKeySelection::Full => {}
+        }
+    }
+
     pub fn primary(selection: PrimaryKeySelection) -> Self {
         Self {
             access: AccessMethod::Base(selection),

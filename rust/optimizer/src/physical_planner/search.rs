@@ -281,6 +281,7 @@ impl<C: Statistics> Search<'_, C> {
                 {
                     Demand {
                         correlated:demand.correlated,
+                        root_projection:result==ResultId(0)&&matches!(node,Project{..}),
                         grouped:matches!(node,Aggregate{keys,..} if !keys.is_empty()),
                         startup:(demand.startup||demand.limit.count==Some(1)&&demand.limit.offset==0)
                             && demand.order.is_empty()&&demand.distinct.is_none()
@@ -309,6 +310,9 @@ impl<C: Statistics> Search<'_, C> {
         }
         request.allow_parallel = demand.parallel;
         let mut path = |mut strategy: Step, cost, mut inputs: Inputs| -> Result<PathId, Unsupported> {
+            if demand.root_projection {
+                if let Step::Scan(scan)=&mut strategy{scan.specialize(self.catalog);}
+            }
             if let Step::Join(_,probe)=&mut strategy {
                 *probe=candidate.ok_or(Unsupported)?.probe;
             }

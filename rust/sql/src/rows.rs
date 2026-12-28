@@ -872,7 +872,7 @@ impl ReadCatalog for &Access<'_> {
         // Each execution opens its own selection in the current catalog snapshot.
         let only = only || (source.is_partitioned() && matches!(parameters, ScanParameters::Describe));
         let equal = match parameters {
-            ScanParameters::Execute(values) if source.is_partitioned() && !only => partition_equalities(filters, values),
+            ScanParameters::Execute(values) | ScanParameters::Custom(values) if source.is_partitioned() && !only => partition_equalities(filters, values),
             _ => Vec::new(),
         };
         let table = source.open(resolver, only, &equal, virtuals)?;

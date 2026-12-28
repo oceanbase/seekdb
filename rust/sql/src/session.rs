@@ -1458,11 +1458,9 @@ impl Session {
                     return cache.generic(access, query, metadata, value);
                 }
             }
-            let mut plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;
+            let scans = if custom {ScanParameters::Custom(parameters)} else {ScanParameters::Execute(parameters)};
+            let plan = plan_read(access, query, types, scans)?;
             let parameters = crate::relation_names::bind(access, types, parameters)?.into_owned();
-            if custom && !parameters.is_empty() {
-                plan.specialize_primary_key(&parameters);
-            }
             Ok(ReadExecution::Ordinary(plan, parameters))
         })
     }

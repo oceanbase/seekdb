@@ -100,6 +100,7 @@ impl ColumnChecks {
 pub(crate) enum ScanParameters<'a> {
     Describe,
     Execute(&'a [ScalarValue]),
+    Custom(&'a [ScalarValue]),
 }
 
 /// Schema lookup and explicit authorization against one statement catalog.
@@ -335,34 +336,6 @@ impl<T, I> CompiledQuery<T, I> {
 
     pub(crate) fn streaming_scan(&self) -> Option<&T> {
         self.plan.streaming_scan()
-    }
-
-    /// Specialize a fresh plan only. A NULL key must retain the executor's
-    /// empty-scan semantics, and the residual filter still sees the parameter.
-    pub(crate) fn specialize_primary_key(&mut self, values: &[ScalarValue]) {
-        use physical_plan::PrimaryKeyOperand;
-        let mut node = &mut self.plan.root;
-        while let Operator::Projection { input, .. } | Operator::Filter { input, .. } = node {
-            node = input;
-        }
-        let Operator::Scan { access: ScanAccess::Table(PrimaryScan::Serial(selection)), .. } = node else { return };
-        let specialize = |operand: &mut PrimaryKeyOperand| {
-            if let PrimaryKeyOperand::Parameter(index) = *operand {
-                if let Some(value) = values.get(index).and_then(|v| v.as_i64().ok().flatten()) {
-                    *operand = PrimaryKeyOperand::Signed(value);
-                }
-            }
-        };
-        match selection {
-            PrimaryKeySelection::Point(key) => specialize(key),
-            PrimaryKeySelection::Range { lower, upper } => {
-                use std::ops::Bound::{Excluded, Included};
-                for bound in [lower, upper] {
-                    if let Included(key) | Excluded(key) = bound { specialize(key); }
-                }
-            }
-            PrimaryKeySelection::Full => {}
-        }
     }
 
     pub fn primary_point_table(&self) -> Option<&T> {
@@ -1305,6 +1278,10 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
         inline::bind(self.resolver, self.function_settings?, function)
     }
 
+    fn custom_integer(&self,index:usize)->Option<i64>{
+        let ScanParameters::Custom(parameters)=self.scans else{return None};
+        parameters.get(index)?.as_i64().ok().flatten()
+    }
     fn sample_parameters(&self) -> bool {
         self.sampler.is_some() && !self.parallel && !self.locks_rows
     }

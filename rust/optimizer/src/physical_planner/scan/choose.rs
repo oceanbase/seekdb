@@ -47,6 +47,7 @@ pub(crate) struct Demand<'a> {
     pub ranges: &'a [query::RelationIndex],
     pub filters: &'a [Predicate],
     pub parallel: bool,
+    pub root_projection:bool,
 }
 
 struct Requirements<'a, 'sql> {

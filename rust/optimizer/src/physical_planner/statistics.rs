@@ -72,6 +72,7 @@ pub trait Statistics: super::scan::AccessCatalog<AccessError=Self::Error> {
     fn count_star_equivalent(&self) -> Result<bool, Self::Error>;
     fn analyzed_rows(&self, table: &RelationRef<'_>) -> Result<Option<f32>, Self::Error>;
     fn base_scan(&self, source: &RelationRef<'_>) -> Option<super::scan::BaseScan>;
+    fn custom_integer(&self,index:usize)->Option<i64>;
     fn sample_parameters(&self) -> bool {
         false
     }
