@@ -89,14 +89,14 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     let mut row_tests = RowTests::new(query.subqueries.len());
     if !query.subqueries.is_empty() {
         for item in &mut query.projection {
-            projected_row_test(&mut item.expression, &mut row_tests);
+            projected_row_test(&mut item.expression, &mut row_tests, &query.subqueries);
         }
         for predicate in &mut query.filter {
             // A correlated aggregate, window or VALUES branch must be evaluated
             // with the current parent row, including nested subqueries.
             if let Predicate::Compare { left, operator, right: Expr::Quantified { query: sub, any }, .. } = predicate {
-                if let Expr::Subquery { index, .. } = **sub {
-                    let child = query.subqueries.get(index).ok_or(Unsupported)?;
+                if let Some(Expr::Subquery { index, .. }) = quantified_input(sub) {
+                    let child = query.subqueries.get(*index).ok_or(Unsupported)?;
                     let grouped = child.grouping.is_some() || !child.having.is_empty()
                         || child.has_aggregates();
                     // An ordinary derived table nested inside LATERAL can
@@ -114,8 +114,11 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
                     let correlated_function = child.relations.iter().any(|relation| {
                         matches!(relation, RangeTableEntry::Generator { argument, .. } if argument.references_outer())
                     });
+                    // Sort and page the qualifying rows for each outer binding
+                    // before comparing them. A flat semi-join would test too early.
                     let parameterized = !hashable
-                        && (lateral || correlated_function || !independent_probe(child, 1));
+                        && (lateral || correlated_function || ordered_or_limited(child)
+                            || !independent_probe(child, 1));
                     let row_projection = matches!(left, Expr::Row(_)) && (grouped || projects_window(child));
                     if (parameterized || child.options.values_list || row_projection)
                         && !independent_probe(child, 0)
@@ -123,16 +126,14 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
                         // Keep the complete child plan under the parent bindings.
                         // A parameterized row comparison runs for each candidate,
                         // so volatile fields must stay in the row test.
-                        if let Some(expr) = take_row_test(predicate, &mut row_tests, parameterized) {
+                        if let Some(expr) = take_row_test(predicate, &mut row_tests, |_| parameterized) {
                             *predicate = Predicate::Truth(expr);
                             continue;
                         }
                     }
                 }
             }
-            if let Predicate::Not(expr) | Predicate::Truth(expr) = predicate {
-                projected_row_test(expr, &mut row_tests);
-            }
+            predicate.for_each_child_mut(|expr| projected_row_test(expr, &mut row_tests, &query.subqueries));
         }
     }
     let (targets, copies) = probe_kinds(&mut query)?;
@@ -791,7 +792,7 @@ impl RowTests {
     }
 
     fn record(
-        &mut self, index: usize, left: &mut Expr, operator: query::ComparisonOperator, any: bool,
+        &mut self, index: usize, left: &mut Expr, operator: query::ComparisonOperator, right: &mut Expr, any: bool,
     ) -> Option<()> {
         if index >= self.count {
             return None;
@@ -802,6 +803,7 @@ impl RowTests {
         self.slots[index] = Some(Box::new(RowTest {
             left: std::mem::replace(left, Expr::Null),
             operator,
+            right: std::mem::replace(right, Expr::Null),
             any,
         }));
         Some(())
@@ -811,40 +813,100 @@ impl RowTests {
 struct RowTest {
     left: Expr,
     operator: query::ComparisonOperator,
+    right: Expr,
     any: bool,
 }
 
-fn projected_row_test(expr: &mut Expr, tests: &mut RowTests) {
+// Keep the comparison's implicit cast around each projected value. In
+// particular, it must not change the type used to order the inner rows.
+fn quantified_input(expr: &mut Expr) -> Option<&mut Expr> {
+    match expr {
+        Expr::Call {
+            function: query::Function::CatalogCast { .. } | query::Function::Cast | query::Function::AssignmentCast,
+            operands, ..
+        } => {
+            let [input] = operands.as_mut() else { return None };
+            Some(input)
+        }
+        input => Some(input),
+    }
+}
+
+impl RowTest {
+    fn bind(self, child: &Query<'_>, projected: bool) -> Result<SubqueryTest, Unsupported> {
+        let Self { left, operator, mut right, any } = self;
+        let input = quantified_input(&mut right).ok_or(Unsupported)?;
+        let Expr::Subquery { width, .. } = input else { return Err(Unsupported) };
+        if *width != child.projection.len() || *width != left.value_width() {
+            return Err(Unsupported);
+        }
+        let mut fields = Vec::with_capacity(*width);
+        for (i, column) in child.projection.iter().enumerate() {
+            fields.push(if projected {
+                let ty = column.sql_type.clone().or_else(|| column.expression.sql_type()).ok_or(Unsupported)?;
+                Expr::Column(query::ColumnRef::Column(query::Var {
+                    relation: RelationIndex(0),
+                    identity: query::ColumnIdentity::Output(query::OutputOrdinal(i)),
+                    column_type: sql_types::ColumnDesc::new(ty, column.expression.nullable()),
+                    width: column.expression.width(),
+                    generated: false,
+                }))
+            } else {
+                column.expression.clone()
+            });
+        }
+        *input = if *width == 1 {
+            fields.pop().ok_or(Unsupported)?
+        } else {
+            Expr::Row(fields)
+        };
+        Ok(SubqueryTest::Quantified { left, operator, right, any })
+    }
+}
+
+fn ordered_or_limited(child: &Query<'_>) -> bool {
+    !child.order.is_empty() || child.limit.is_some()
+}
+
+fn projected_row_test(expr: &mut Expr, tests: &mut RowTests, children: &[Query<'_>]) {
     if let Expr::Predicate(predicate) = expr {
-        if let Some(probe) = take_row_test(predicate, tests, false) {
+        // NOT and other boolean expressions consume the nullable result.
+        // The inner sort or limit still runs once per outer binding.
+        let parameterized = |index: usize| children.get(index)
+            .is_some_and(|child| ordered_or_limited(child) && !independent_probe(child, 0));
+        if let Some(probe) = take_row_test(predicate, tests, parameterized) {
             *expr = probe;
             return;
         }
     }
-    expr.for_each_child_mut(|child| projected_row_test(child, tests));
+    expr.for_each_child_mut(|child| projected_row_test(child, tests, children));
 }
 
 // Keep a three-valued probe for quantified comparisons that cannot use the
 // array path. Move the operand only once the whole predicate can be replaced.
 fn take_row_test(
-    predicate: &mut Predicate, tests: &mut RowTests, parameterized: bool,
+    predicate: &mut Predicate, tests: &mut RowTests, parameterized: impl FnOnce(usize) -> bool,
 ) -> Option<Expr> {
     let Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. } = predicate else {
         return None;
     };
-    let Expr::Subquery { index, width, .. } = query.as_ref() else { return None };
-    if *width != left.value_width()
-        || !(matches!(operator.operation(), Some(query::Comparison::Eq | query::Comparison::Ne))
-            || matches!(operator, query::ComparisonOperator::NamedComparison { .. }))
+    let Expr::Subquery { index, width, .. } = *quantified_input(query)? else { return None };
+    let parameterized = parameterized(index);
+    let supported = match operator.operation() {
+        Some(query::Comparison::Eq | query::Comparison::Ne) => true,
+        Some(_) => parameterized,
+        None => matches!(operator, query::ComparisonOperator::NamedComparison { .. }),
+    };
+    if width != left.value_width() || !supported
         || !(left.is_immutable()
             || parameterized && !left.contains_window() && !left.contains_set_returning_call() && !contains_probe(left))
         || left.contains_aggregate()
     {
         return None;
     }
-    tests.record(*index, left, *operator, *any)?;
+    tests.record(index, left, *operator, query, *any)?;
     Some(Expr::Subquery {
-        index: *index,
+        index,
         width: 1,
         kind: SubqueryKind::Scalar,
         return_type: Some(sql_types::Oid::BOOL.sql_type()),
@@ -863,23 +925,10 @@ fn plan_probes<'sql>(
     let mut probes = std::mem::take(&mut query.subqueries).into_iter().zip(kinds).map(|(mut child, kind)| {
         let kind = kind.ok_or(Unsupported)?;
         if let Some(test) = tests.next().flatten() {
-            let RowTest { left, operator, any } = *test;
-            let fields=child.projection.iter().enumerate().map(|(i,c)| {
-                let ty=c.sql_type.clone().or_else(||c.expression.sql_type()).ok_or(Unsupported)?;
-                Ok(Expr::Column(query::ColumnRef::Column(query::Var {
-                    relation:RelationIndex(0), identity:query::ColumnIdentity::Output(query::OutputOrdinal(i)),
-                    column_type:sql_types::ColumnDesc::new(ty,c.expression.nullable()),width:c.expression.width(),generated:false,
-                })))
-            }).collect::<Result<Vec<_>,Unsupported>>()?;
-            let correlated=!independent_probe(&child,0);
-            let input=Box::new(optimize_block(child,correlated)?);
-            let right = if fields.len() == 1 {
-                fields.into_iter().next().ok_or(Unsupported)?
-            } else {
-                Expr::Row(fields)
-            };
-            let test=Box::new(SubqueryTest::Quantified{left,operator,right,any});
-            return Ok(ScalarProbe::RowTest{input,test,correlated});
+            let test = Box::new(test.bind(&child, true)?);
+            let correlated = !independent_probe(&child, 0);
+            let input = Box::new(optimize_block(child, correlated)?);
+            return Ok(ScalarProbe::RowTest { input, test, correlated });
         }
         if kind == SubqueryKind::Set {
             if plain_exists(&child) {
@@ -1087,41 +1136,11 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>, correlation: Option<Predicate>
                 SubqueryTest::Exists { negated }
             }
             Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. } => {
-                // Apply the comparison's implicit cast to each projected value,
-                // preserving the type chosen by operator resolution.
                 let mut right = *query;
-                let input = match &mut right {
-                    Expr::Call { function: query::Function::CatalogCast { .. } | query::Function::Cast | query::Function::AssignmentCast, operands, .. } => {
-                        let [input] = operands.as_mut() else { return Err(Unsupported) };
-                        input
-                    }
-                    input => input,
-                };
-                let Expr::Subquery { index: 0, width, .. } = input else { return Err(Unsupported) };
-                if *width != child.projection.len() || *width != left.value_width() {
+                if !matches!(quantified_input(&mut right), Some(Expr::Subquery { index: 0, .. })) {
                     return Err(Unsupported);
                 }
-                let mut fields = Vec::with_capacity(*width);
-                for (i, column) in child.projection.iter().enumerate() {
-                    fields.push(if projected {
-                        let ty = column.sql_type.clone().or_else(|| column.expression.sql_type()).ok_or(Unsupported)?;
-                        Expr::Column(query::ColumnRef::Column(query::Var {
-                            relation: RelationIndex(0),
-                            identity: query::ColumnIdentity::Output(query::OutputOrdinal(i)),
-                            column_type: sql_types::ColumnDesc::new(ty, column.expression.nullable()),
-                            width: column.expression.width(),
-                            generated: false,
-                        }))
-                    } else {
-                        column.expression.clone()
-                    });
-                }
-                *input = if *width == 1 {
-                    fields.pop().ok_or(Unsupported)?
-                } else {
-                    Expr::Row(fields)
-                };
-                SubqueryTest::Quantified { left, operator, right, any }
+                RowTest { left, operator, right, any }.bind(&child, projected)?
             }
             other => { remaining.push(other); continue; }
         };
