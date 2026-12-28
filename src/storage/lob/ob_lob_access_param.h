@@ -199,6 +199,7 @@ public:
   bool try_flush_redo_;
   bool main_table_rowkey_col_; // true: main table rowkey column
   bool is_index_table_;
+  bool prefetch_adjacent_blocks_ = false;
   int64_t inrow_threshold_;
   int64_t schema_chunk_size_;
   ObObj ext_info_log_;

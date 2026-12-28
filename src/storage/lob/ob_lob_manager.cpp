@@ -1992,6 +1992,9 @@ static int init_lob_access_param(storage::ObLobManager &lob_mngr,
     // second read shoud get "v11" not "v0"
     param.access_ctx_ = static_cast<ObLobAccessCtx *>(lob_iter_ctx->access_context_);
   }
+  if (OB_SUCC(ret)) {
+    param.prefetch_adjacent_blocks_ = lob_iter_ctx->prefetch_adjacent_blocks_;
+  }
 
   return ret;
 }

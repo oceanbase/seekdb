@@ -407,6 +407,7 @@ private:
       // buffers directly, without copying through the SQL access context.
       ObLobTextIterCtx context(locator, *service_, deadline_, &scratch);
       context.init();
+      context.prefetch_adjacent_blocks_ = true;
       ObTextStringIterState state = TEXTSTRING_ITER_INIT;
       int next = 0;
       while (OB_SUCC(ret) && remaining > 0) {
