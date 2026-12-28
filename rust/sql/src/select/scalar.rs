@@ -105,6 +105,8 @@ pub(super) fn immutable(node: &PhysicalExpr) -> bool {
         | Kind::MinMax { .. }
         | Kind::Case { selector: None, .. }
         | Kind::FirstNonNull { .. }
+        | Kind::Array { .. }
+        | Kind::Subscript { .. }
         | Kind::And(_)
         | Kind::Or(_)
         | Kind::Not(_)

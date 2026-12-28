@@ -334,7 +334,7 @@ impl Execution<'_> {
         destination: Destination<'_>,
         locals: Bindings<'_, '_>,
     ) -> error::Result<QueryResult> {
-        let purpose = if matches!(destination, Destination::Expression(_)) {
+        let purpose = if matches!(destination, Destination::Expression(_) | Destination::Subscript) {
             sql_spi::Purpose::Expression
         } else {
             sql_spi::Purpose::Query
