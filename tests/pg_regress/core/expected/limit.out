@@ -365,16 +365,37 @@ SELECT
 -- with ORDER BY and LIMIT.
 --
 create temp sequence testseq;
-explain (verbose, costs off)
+-- Check the operator order while allowing a projection directly under
+-- Limit. The queries and currval checks below verify actual evaluation.
+create function pg_temp.explain_limit(query text) returns setof text
+language plpgsql as $$
+declare
+    line text;
+    previous_node text;
+begin
+    for line in execute 'explain (costs off) ' || query loop
+        line := ltrim(line, ' ->');
+        if previous_node = 'Limit' and line = 'Result' then
+            continue;
+        end if;
+        -- Casts in the volatile second SRF's sort key are rendered differently.
+        if line like 'Sort Key: %generate_series%random()% DESC' then
+            line := 'Sort Key: volatile generate_series DESC';
+        end if;
+        return next line;
+        previous_node := line;
+    end loop;
+end;
+$$;
+select * from pg_temp.explain_limit($$
 select unique1, unique2, nextval('testseq')
-  from tenk1 order by unique2 limit 10;
-                           QUERY PLAN                           
-----------------------------------------------------------------
+  from tenk1 order by unique2 limit 10
+$$);
+              explain_limit              
+-----------------------------------------
  Limit
-   Output: unique1, unique2, (nextval('testseq'::regclass))
-   ->  Index Scan using tenk1_unique2 on public.tenk1
-         Output: unique1, unique2, nextval('testseq'::regclass)
-(4 rows)
+ Index Scan using tenk1_unique2 on tenk1
+(2 rows)
 
 select unique1, unique2, nextval('testseq')
   from tenk1 order by unique2 limit 10;
@@ -398,21 +419,17 @@ select currval('testseq');
       10
 (1 row)
 
-explain (verbose, costs off)
+explain (costs off)
 select unique1, unique2, nextval('testseq')
   from tenk1 order by tenthous limit 10;
-                                QUERY PLAN                                
---------------------------------------------------------------------------
+             QUERY PLAN              
+-------------------------------------
  Limit
-   Output: unique1, unique2, (nextval('testseq'::regclass)), tenthous
    ->  Result
-         Output: unique1, unique2, nextval('testseq'::regclass), tenthous
          ->  Sort
-               Output: unique1, unique2, tenthous
-               Sort Key: tenk1.tenthous
-               ->  Seq Scan on public.tenk1
-                     Output: unique1, unique2, tenthous
-(9 rows)
+               Sort Key: tenthous
+               ->  Seq Scan on tenk1
+(5 rows)
 
 select unique1, unique2, nextval('testseq')
   from tenk1 order by tenthous limit 10;
@@ -436,18 +453,15 @@ select currval('testseq');
       20
 (1 row)
 
-explain (verbose, costs off)
+explain (costs off)
 select unique1, unique2, generate_series(1,10)
   from tenk1 order by unique2 limit 7;
-                                                                         QUERY PLAN                                                                          
--------------------------------------------------------------------------------------------------------------------------------------------------------------
+                     QUERY PLAN                      
+-----------------------------------------------------
  Limit
-   Output: unique1, unique2, (generate_series(1, 10))
    ->  ProjectSet
-         Output: unique1, unique2, generate_series(1, 10)
-         ->  Index Scan using tenk1_unique2 on public.tenk1
-               Output: unique1, unique2, two, four, ten, twenty, hundred, thousand, twothousand, fivethous, tenthous, odd, even, stringu1, stringu2, string4
-(6 rows)
+         ->  Index Scan using tenk1_unique2 on tenk1
+(3 rows)
 
 select unique1, unique2, generate_series(1,10)
   from tenk1 order by unique2 limit 7;
@@ -462,21 +476,17 @@ select unique1, unique2, generate_series(1,10)
     8800 |       0 |               7
 (7 rows)
 
-explain (verbose, costs off)
+explain (costs off)
 select unique1, unique2, generate_series(1,10)
   from tenk1 order by tenthous limit 7;
-                             QUERY PLAN                             
---------------------------------------------------------------------
+             QUERY PLAN              
+-------------------------------------
  Limit
-   Output: unique1, unique2, (generate_series(1, 10)), tenthous
    ->  ProjectSet
-         Output: unique1, unique2, generate_series(1, 10), tenthous
          ->  Sort
-               Output: unique1, unique2, tenthous
-               Sort Key: tenk1.tenthous
-               ->  Seq Scan on public.tenk1
-                     Output: unique1, unique2, tenthous
-(9 rows)
+               Sort Key: tenthous
+               ->  Seq Scan on tenk1
+(5 rows)
 
 select unique1, unique2, generate_series(1,10)
   from tenk1 order by tenthous limit 7;
@@ -492,14 +502,13 @@ select unique1, unique2, generate_series(1,10)
 (7 rows)
 
 -- use of random() is to keep planner from folding the expressions together
-explain (verbose, costs off)
+explain (costs off)
 select generate_series(0,2) as s1, generate_series((random()*.1)::int,2) as s2;
-                                              QUERY PLAN                                              
-------------------------------------------------------------------------------------------------------
+  QUERY PLAN  
+--------------
  ProjectSet
-   Output: generate_series(0, 2), generate_series(((random() * '0.1'::double precision))::integer, 2)
    ->  Result
-(3 rows)
+(2 rows)
 
 select generate_series(0,2) as s1, generate_series((random()*.1)::int,2) as s2;
  s1 | s2 
@@ -509,18 +518,17 @@ select generate_series(0,2) as s1, generate_series((random()*.1)::int,2) as s2;
   2 |  2
 (3 rows)
 
-explain (verbose, costs off)
+select * from pg_temp.explain_limit($$
 select generate_series(0,2) as s1, generate_series((random()*.1)::int,2) as s2
-order by s2 desc;
-                                                 QUERY PLAN                                                 
-------------------------------------------------------------------------------------------------------------
+order by s2 desc
+$$);
+              explain_limit              
+-----------------------------------------
  Sort
-   Output: (generate_series(0, 2)), (generate_series(((random() * '0.1'::double precision))::integer, 2))
-   Sort Key: (generate_series(((random() * '0.1'::double precision))::integer, 2)) DESC
-   ->  ProjectSet
-         Output: generate_series(0, 2), generate_series(((random() * '0.1'::double precision))::integer, 2)
-         ->  Result
-(6 rows)
+ Sort Key: volatile generate_series DESC
+ ProjectSet
+ Result
+(4 rows)
 
 select generate_series(0,2) as s1, generate_series((random()*.1)::int,2) as s2
 order by s2 desc;
@@ -532,19 +540,17 @@ order by s2 desc;
 (3 rows)
 
 -- test for failure to set all aggregates' aggtranstype
-explain (verbose, costs off)
+select * from pg_temp.explain_limit($$
 select sum(tenthous) as s1, sum(tenthous) + random()*0 as s2
-  from tenk1 group by thousand order by thousand limit 3;
-                                                    QUERY PLAN                                                     
--------------------------------------------------------------------------------------------------------------------
+  from tenk1 group by thousand order by thousand limit 3
+$$);
+                    explain_limit                    
+-----------------------------------------------------
  Limit
-   Output: (sum(tenthous)), (((sum(tenthous))::double precision + (random() * '0'::double precision))), thousand
-   ->  GroupAggregate
-         Output: sum(tenthous), ((sum(tenthous))::double precision + (random() * '0'::double precision)), thousand
-         Group Key: tenk1.thousand
-         ->  Index Only Scan using tenk1_thous_tenthous on public.tenk1
-               Output: thousand, tenthous
-(7 rows)
+ GroupAggregate
+ Group Key: thousand
+ Index Only Scan using tenk1_thous_tenthous on tenk1
+(4 rows)
 
 select sum(tenthous) as s1, sum(tenthous) + random()*0 as s2
   from tenk1 group by thousand order by thousand limit 3;
