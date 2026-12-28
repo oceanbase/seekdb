@@ -63,45 +63,68 @@ pub fn inexpensive_filter(predicate: &query::Predicate, barrier: bool) -> bool {
             .all(|arg| matches!(arg, Expr::Column(ColumnRef::Column(_))))
 }
 
-/// Preserve the view's security boundary and the order of any residual
-/// predicates. The column IDs on the outside name catalog attributes,
-/// while the inside uses the projected expressions.
+/// Push predicates from the statement's immediate view reference only.
+/// Nested query blocks keep their evaluation and EXPLAIN boundaries.
 pub(super) fn push_filters<C: crate::Statistics>(
     node: &mut crate::LogicalOperator<'_>,
     catalog: &C,
 ) -> Result<(), C::Error> {
-    use crate::LogicalOperator::*;
-    let Filter { input, predicates } = node else { return Ok(()) };
-    let Inline { input: child, view: Some(view), .. } = input.as_mut() else {
+    use crate::logical_plan::scope::Operand;
+    let crate::LogicalOperator::Scope(scope) = node else {
         return Ok(());
     };
-    let (child, ordered) = match child.as_mut() {
-        Order { input, .. } => (input.as_mut(), true),
-        child => (child, false),
+    let [
+        Operand::View {
+            table,
+            query: child,
+            ..
+        },
+    ] = scope.input.operands.as_mut_slice()
+    else {
+        return Ok(());
     };
-    let Project { input: source, columns, .. } = child else { return Ok(()) };
-    let (source, probes) = match source.as_mut() {
-        ScalarApply { outer, .. } => (outer.as_mut(), true),
-        source => (source, false),
-    };
-    let unfiltered = match source {
-        Filter { input, .. } if matches!(input.as_ref(), Scan { lock: None, .. } | Inline { .. }) => false,
-        Scan { lock: None, .. } if !ordered && !probes => true,
-        _ => return Ok(()),
-    };
-    let barrier = catalog.security_barrier(*view)?;
+    let predicates = &mut scope.predicates;
+    if predicates.is_empty()
+        || scope.input.lock.is_some()
+        || child.input.lock.is_some()
+        || child.limit.is_some()
+        || child.group.is_some()
+        || child.input.set.is_some()
+        || child.output.distinct
+        || child.input.operands.len() != 1
+    {
+        return Ok(());
+    }
+    let columns = &child.output.columns;
+    let barrier = catalog.security_barrier(table.id)?;
+    let unfiltered = child.predicates.is_empty();
     if unfiltered {
-        if barrier || predicates.len() != 1 || columns.iter().any(|column| {
-            let expr = &column.expression;
-            !expr.is_immutable() || expr.contains_window() || expr.contains_aggregate()
-                || expr.contains_set_returning_call()
-        }) {
+        if barrier
+            || predicates.len() != 1
+            || !scope.apply.is_empty()
+            || !child.having.is_empty()
+            || !child.order.is_empty()
+            || !child.apply.is_empty()
+            || !matches!(child.input.operands.as_slice(), [Operand::Scan(_)])
+            || columns.iter().any(|column| {
+                let expr = &column.expression;
+                !expr.is_immutable()
+                    || expr.contains_window()
+                    || expr.contains_aggregate()
+                    || expr.contains_set_returning_call()
+            })
+        {
             return Ok(());
         }
     } else if !columns.iter().all(|column| {
-        matches!(column.expression, Expr::Column(_) | Expr::Subquery {
-            kind: query::SubqueryKind::Scalar, ..
-        })
+        matches!(
+            column.expression,
+            Expr::Column(_)
+                | Expr::Subquery {
+                    kind: query::SubqueryKind::Scalar,
+                    ..
+                }
+        )
     }) {
         return Ok(());
     }
@@ -131,19 +154,6 @@ pub(super) fn push_filters<C: crate::Statistics>(
         early.push(pushed);
         false
     });
-    if early.is_empty() {
-        return Ok(());
-    }
-    if let Filter { predicates, .. } = source {
-        predicates.splice(..0, early);
-    } else {
-        *source = Filter {
-            input: Box::new(std::mem::replace(source, OneRow)),
-            predicates: early,
-        };
-    }
-    if predicates.is_empty() {
-        *node = std::mem::replace(input.as_mut(), OneRow);
-    }
+    child.predicates.splice(..0, early);
     Ok(())
 }

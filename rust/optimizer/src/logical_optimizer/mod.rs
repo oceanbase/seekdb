@@ -83,6 +83,7 @@ impl Optimizer {
             plan.action_filter=write_source::rewrite(scope,action);
         }
         if !matches!(purpose, crate::Purpose::Init) {
+            view::push_filters(&mut plan.root,catalog)?;
             let (from_limit, join_limit) = catalog.collapse_limits();
             plan.retained = scopes::rewrite_scopes(
                 catalog.scope_catalog(), plan, from_limit, join_limit,
@@ -108,7 +109,6 @@ impl Optimizer {
             values_array::simplify(node);
             fields::project_inputs(node);
             // A parent restriction may fix a DISTINCT ON key in its child.
-            view::push_filters(node, catalog)?;
             set_inputs::push_filters(node);
             derived::push_filters(node);
             distinct::simplify(node);
