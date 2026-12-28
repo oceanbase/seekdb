@@ -2198,13 +2198,37 @@ def run_concurrent_clients(binary, work):
     primary = work / "concurrent-clients"
     password = secrets.token_hex(16)
     log = work / "concurrent-clients.log"
-    with server(binary, primary, password, log) as port:
-        with closing(connect(port, password)) as client, client.cursor() as cursor:
-            cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, amount BIGINT)")
-            cursor.execute("INSERT INTO events VALUES (1, 11), (2, 200)")
-            cursor.execute("CREATE UNIQUE INDEX by_amount ON events(amount)")
+    # Stop the server with the builder waiting on a pre-registration writer.
+    # Closing the clients first would let the DDL complete or abort cleanly.
+    with ThreadPoolExecutor(max_workers=1) as pool, ExitStack() as clients:
+        with server(binary, primary, password, log) as port:
+            holder, builder, observer = [
+                clients.enter_context(closing(connect(port, password))) for _ in range(3)
+            ]
+            holder.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, amount BIGINT)")
+            holder.execute("INSERT INTO events VALUES (1, 11), (2, 200)")
+            holder.execute("CREATE UNIQUE INDEX by_amount ON events(amount)")
+            holder.execute("BEGIN")
+            holder.execute("UPDATE events SET amount=12 WHERE id=1")
+            sql = "CREATE INDEX CONCURRENTLY by_pair ON events(amount,id)"
+            pending = pool.submit(builder.execute, sql)
+            wait_for_blocker(observer, holder, builder, pending)
+            observer.execute("INSERT INTO events VALUES (3, 300)")
+        try:
+            pending.result(timeout=5)
+        except psycopg.OperationalError:
+            pass
+        else:
+            raise AssertionError("index builder completed before its blocker")
 
     with server(binary, primary, password, log) as port:
+        with closing(connect(port, password)) as client:
+            assert client.execute("SELECT * FROM events ORDER BY id").fetchall() == [
+                (1, 11), (2, 200), (3, 300)
+            ]
+            assert client.execute("SELECT count(*) FROM pg_class WHERE relname='by_pair'").fetchone() == (0,)
+            client.execute(sql)
+            client.execute("DELETE FROM events WHERE id=3")
         check_serializable_commits(port, password)
 
         def increment(_):
