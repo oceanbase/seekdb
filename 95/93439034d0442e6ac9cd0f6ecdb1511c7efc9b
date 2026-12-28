@@ -1,0 +1,26 @@
+.github/script/seekdb/postgres_tests.sh
+  h_d52e93c5978515 14-108,116-117,121-138,150-152,157-158,163-173
+.github/workflows/seekdb.yml
+  h_d52e93c5978515 110
+tests/pg_regress/README.md
+  h_d52e93c5978515 17-19,22,90-125
+tests/pg_regress/UPSTREAM_VERSION
+  h_d52e93c5978515 7
+tests/pg_regress/run.py
+  h_d52e93c5978515 17,33-34,353-354,370-374,376,381,383,386,388-389,391-392,396,400,404-406,411,413,415-541,640-644,655-661,669,671,677-681,683-690,700-705,750-787,789-796,799,811-812,814,818-819,822,827-828,832,842,845,859-865,879,908-910,915-918,980,985-1011,1059-1071
+tests/pg_regress/sync_from_pg.py
+  h_d52e93c5978515 17,154-167,233,242,266
+tests/pg_regress/upstream_ci.list
+  h_d52e93c5978515 1-2
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "9593439034d0442e6ac9cd0f6ecdb1511c7efc9b",
+  "prompts": {},
+  "humans": {
+    "h_d52e93c5978515": {
+      "author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  }
+}
