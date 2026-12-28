@@ -178,6 +178,8 @@ pub(crate) trait ReadCatalog {
         ->error::Result<optimizer::physical_planner::partition::LeafGroups>{Ok(vec![])}
     fn aligned_leaves(&self,_tables:[&Self::Table;2],_keys:optimizer::physical_planner::partition::Keys<'_>,_bounds:std::ops::RangeInclusive<i64>)
         ->error::Result<Vec<optimizer::physical_planner::partition::Leaves>> {Ok(vec![])}
+    fn leaf_covering(&self,_table:&Self::Table,_position:usize,_keys:&[u64])
+        ->error::Result<Option<optimizer::physical_planner::scan::OrderedIndex>>{Ok(None)}
     fn leaf_bitmap(&self,_table:&Self::Table,_position:usize,_key:u64,_range:bool)
         ->error::Result<Option<catalog::Oid>>{Ok(None)}
     fn leaf_parameter(&self,_table:&Self::Table,_position:usize,_key:&Expr)
@@ -1194,6 +1196,11 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
         ->error::Result<Option<f32>>{
         self.catalog.leaf_fraction(self.ready(table)?,position,column,ranges)
     }
+    fn covering_scans_enabled(&self)->bool{self.catalog.covering_scans_enabled()}
+    fn leaf_covering(&self,table:&optimizer::ScanBinding<'_>,position:usize,keys:&[u64])
+        ->error::Result<Option<optimizer::physical_planner::scan::OrderedIndex>>{
+        self.catalog.leaf_covering(self.ready(table)?,position,keys)
+    }
     fn leaf_bitmap(&self,table:&optimizer::ScanBinding<'_>,position:usize,key:u64,range:bool)
         ->error::Result<Option<catalog::Oid>>{
         self.catalog.leaf_bitmap(self.ready(table)?,position,key,range)
@@ -1725,7 +1732,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         }
         Ok(probes)
     }
-    fn covering_scans_enabled(&self) -> bool { self.catalog.covering_scans_enabled() }
     fn stored_column(&self, table: &Self::Table, slot: usize) -> error::Result<Option<u64>> {
         self.catalog.stored_column(table, slot)
     }

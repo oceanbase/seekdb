@@ -1202,6 +1202,16 @@ impl ReadCatalog for &Access<'_> {
         ]})).collect()
     }
 
+    fn leaf_covering(&self,table:&BindingId,position:usize,keys:&[u64])
+        ->error::Result<Option<optimizer::physical_planner::scan::OrderedIndex>>{
+        let parent=self.resolve(table)?;
+        let leaf=parent.leaves().get(position).ok_or_else(sql_error::invalid_row)?;
+        let index=tuple::ordered_relation(self,leaf,keys,keys,tuple::IndexUse::Leaf,leaf.converts_partition_row())?;
+        Ok(index.map(|index|optimizer::physical_planner::scan::OrderedIndex{
+            index:index.storage,positions:index.positions,fetch_heap:index.fetch_heap,
+        }))
+    }
+
     fn leaf_bitmap(&self,table:&BindingId,position:usize,key:u64,range:bool)->error::Result<Option<Oid>>{
         if table.is_virtual() || self.settings.is_some_and(|(_,s)|!s.boolean(variables::Key::EnableBitmapscan)){
             return Ok(None);

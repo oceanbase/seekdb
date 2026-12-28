@@ -21,7 +21,7 @@ use physical_expr::InputSlot;
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
 };
-use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
+use query::{ColumnRef, Expr, JoinKind, Predicate};
 use sql_types::{ColumnDesc, RowLayout};
 
 pub(super) mod computed;
@@ -36,16 +36,6 @@ pub(super) mod ordered_key;
 pub(super) mod probe;
 pub(super) mod projected;
 pub(super) mod record;
-
-fn whole_row(e: &Expr) -> bool {
-    matches!(
-        e,
-        Expr::Call {
-            function: query::Function::WholeRow(..),
-            ..
-        }
-    ) || e.any_child(whole_row)
-}
 
 use optimizer::physical_planner::join::fractional::plain_scan;
 use optimizer::physical_planner::partition::Aligned;

@@ -206,9 +206,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     ) -> Result<Vec<(Self::Table, Self::Table, f32)>, Self::Error> {
         Ok(Vec::new())
     }
-    fn covering_scans_enabled(&self) -> bool {
-        false
-    }
     /// Resolve a physical scan slot before a lateral projection.
     fn stored_column(
         &self,

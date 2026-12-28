@@ -16,29 +16,9 @@
 //! every previous input. The next join must see keys from unmatched
 //! right rows as well as keys from the first table.
 use super::*;
-use physical_plan::{Projection, ProjectionItem as Item};
 use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
+use physical_plan::{Projection, ProjectionItem as Item};
 use std::sync::Arc;
-
-pub(in super::super) fn candidate(mut node: &LogicalOperator<'_>) -> bool {
-    let mut count = 0;
-    while let LogicalOperator::Join {
-        left,
-        right,
-        kind: JoinKind::Full,
-        conditions,
-        on_probes,
-        lock: None, ..
-    } = node
-    {
-        if plain_scan(right).is_none() || !on_probes.is_empty() || conditions.is_empty() {
-            return false;
-        }
-        count += 1;
-        node = left;
-    }
-    count >= 2 && plain_scan(node) == Some(0)
-}
 
 struct Level<'a, T> {
     right: &'a T,
@@ -142,7 +122,7 @@ fn levels<'a, T, I>(
     }
     let mut ids = vec![slots[0][paths[0][0]]];
     for (l, s) in levels.iter().zip(&slots[1..]) {
-        ids.push(s[l.keys[0].1 .0]);
+        ids.push(s[l.keys[0].1.0]);
     }
     Some((shape::full_scan(node)?, levels, ids))
 }
@@ -216,6 +196,7 @@ fn join<T, I>(
 
 pub(in super::super) fn apply<C: PlanCatalog>(
     catalog: &C,
+    path: &optimizer::physical_planner::partition::join::Full,
     mut root: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
     columns: &[ColumnDesc],
@@ -236,28 +217,31 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Some((first, levels, ids)) = levels(input, slots) else {
         return Ok(());
     };
+    if ids != path.keys || levels.len() != path.leaves.len() {
+        return Err(optimizer::Unsupported.into());
+    }
     let mut branches = Vec::new();
     for (i, l) in levels.iter().enumerate() {
-        let pairs = catalog.aligned_partitions(
-            [first, l.right],
-            [ids[0], ids[i + 1]],
-            i64::MIN..=i64::MAX,
-        )?;
-        if pairs.is_empty() || i > 0 && branches.len() != pairs.len() {
-            return Ok(());
-        }
+        let positions = &path.leaves[i];
         let fields = &columns[l.width..l.width + slots[i + 1].len()];
         if i == 0 {
-            branches = pairs
-                .into_iter()
-                .map(|[(a, _), (b, _)]| join(outer_node(Inner::Table(a)), b, l, fields))
-                .collect();
+            branches = positions
+                .iter()
+                .map(|&position| {
+                    Ok(join(
+                        outer_node(Inner::Table(catalog.bind_leaf(first, position)?)),
+                        catalog.bind_leaf(l.right, position)?,
+                        l,
+                        fields,
+                    ))
+                })
+                .collect::<Result<Vec<_>, C::Error>>()?;
         } else {
             branches = branches
                 .into_iter()
-                .zip(pairs)
-                .map(|(a, [_, (b, _)])| join(a, b, l, fields))
-                .collect();
+                .zip(positions)
+                .map(|(a, &i)| Ok(join(a, catalog.bind_leaf(l.right, i)?, l, fields)))
+                .collect::<Result<Vec<_>, C::Error>>()?;
         }
     }
     if !tests.is_empty() {

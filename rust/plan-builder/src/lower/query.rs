@@ -2536,16 +2536,8 @@ fn build_source<'sql, C: PlanCatalog>(
                     partition_pairs::probe::Input::Pair(..) => methods.hash || !methods.merge,
                 })
             } else { None };
-            let external = if methods.partitionwise && methods.hash && methods.nested_loop
-                && target.is_none() && parents.is_empty() && catalog.index_scans_enabled()
-                && catalog.covering_scans_enabled() {
-                partition_pairs::external::request(&node, &spec)
-            } else { None };
             let mut probe_columns = Vec::new();
             let mut full_columns = Vec::new();
-            let full_chain = methods.partitionwise && methods.hash && target.is_none()
-                && parents.is_empty() && spec.filter.iter().all(query::Predicate::is_immutable)
-                && partition_pairs::full_chain::candidate(&node);
             let ordered_key = methods.partitionwise && methods.hash && methods.merge && methods.nested_loop
                 && target.is_none() && parents.is_empty() && !catalog.seqscan_enabled()
                 && catalog.index_scans_enabled() && catalog.covering_scans_enabled()
@@ -2553,16 +2545,18 @@ fn build_source<'sql, C: PlanCatalog>(
                 && spec.projection.iter().all(|t| t.expression.is_immutable())
                 && partition_pairs::ordered_key::candidate(&node);
             use optimizer::physical_planner::join::projection::Reorder;
-            let (chain,reorder,lateral,aligned,expressions,levels,global,outer_join) = match &mut node {
+            let (chain,reorder,lateral,partition_paths) = match &mut node {
                 LogicalOperator::Join { strategy: Some(JoinPlan{projected:Some(projected),..}), .. } if target.is_none() => {
                     let chain = if matches!(projected.point,Some(point_join::Access::Chain(_))) {
                         let Some(point_join::Access::Chain(chain)) = projected.point.take() else {unreachable!()};
                         Some(chain)
                     } else {None};
-                    (chain,projected.reorder.take(),projected.lateral.take(),projected.partitions.take(),projected.computed.take(),projected.levels.take(),projected.global.take(),projected.outer.take())
+                    (chain,projected.reorder.take(),projected.lateral.take(),projected.partitions.take())
                 }
-                _ => (None,None,None,None,None,None,None,None),
+                _ => (None,None,None,None),
             };
+            use optimizer::physical_planner::partition::join::{Grouped,JoinPaths};
+            let JoinPaths{outer:outer_join,global,levels,computed:expressions,aligned,full,external,grouped}=partition_paths.map(|p|*p).unwrap_or_default();
             let repeated=lateral.as_ref().is_some_and(|plan|plan.repeated);
             let (independent,append_key)=if let Some(plan)=lateral{
                 let key=if let Some(key)=plan.append{
@@ -2577,15 +2571,6 @@ fn build_source<'sql, C: PlanCatalog>(
             let mut group_columns = Vec::new();
             let mut group_join=expressions.as_ref().and_then(|p|p.grouped.clone())
                 .map(partition_pairs::computed::chain::group::Request::new);
-            let reduced_group = methods.partitionwise && methods.hash && target.is_none() && parents.is_empty()
-                && catalog.hash_aggregation_enabled() && partition_pairs::grouped::reduced::candidate(&node,&spec);
-            let record_merge = methods.partitionwise && methods.merge && !methods.hash && !methods.nested_loop
-                && catalog.sort_enabled() && target.is_none() && parents.is_empty() && spec.group_keys.is_empty()
-                && partition_pairs::record::candidate(&node,&spec);
-            let partition_group = methods.partitionwise && methods.merge && !methods.hash
-                && target.is_none() && parents.is_empty() && !spec.group_keys.is_empty()
-                && spec.filter.iter().all(query::Predicate::is_immutable)
-                && catalog.partition_aggregation_enabled();
             let (root, slots, origins) = if let Some(Reorder::SmallLoops(mut quals)) = reorder {
                 spec.filter = std::mem::take(&mut quals.joins);
                 if quals.reverse {
@@ -2688,8 +2673,8 @@ fn build_source<'sql, C: PlanCatalog>(
                     .or_else(|| expression_pairs.as_mut().map(|p| &mut p.columns))
                     .or_else(|| expression_chain.as_mut().map(|p| &mut p.columns))
                     .or_else(|| group_join.as_mut().map(|p| &mut p.columns))
-                    .or_else(|| full_chain.then_some(&mut full_columns))
-                    .or_else(|| (record_merge || partition_group || reduced_group).then_some(&mut group_columns))
+                    .or_else(|| full.is_some().then_some(&mut full_columns))
+                    .or_else(|| grouped.is_some().then_some(&mut group_columns))
                     .or_else(|| (external.is_some() || ordered_key || matches!(partition_probe,Some(partition_pairs::probe::Input::Pair(..))))
                         .then_some(&mut probe_columns));
                 let request = JoinRequest {
@@ -2791,7 +2776,7 @@ fn build_source<'sql, C: PlanCatalog>(
                 lateral_join::partitions::count(catalog, &mut plan.plan.root, &slots)?;
             }
             if let Some(ids) = external {
-                partition_pairs::external::apply(catalog, &mut plan.plan.root, &slots, &probe_columns, ids)?;
+                partition_pairs::external::apply(catalog, &mut plan.plan.root, &slots, &probe_columns, &ids)?;
             }
             if ordered_key {
                 partition_pairs::ordered_key::apply(catalog, &mut plan.plan.root, &slots, &probe_columns)?;
@@ -2806,15 +2791,15 @@ fn build_source<'sql, C: PlanCatalog>(
             if let Some(request)=group_join {
                 request.apply(catalog,&mut plan.plan.root,&slots)?;
             }
-            if !full_columns.is_empty() {
-                partition_pairs::full_chain::apply(catalog, &mut plan.plan.root, &slots, &full_columns)?;
+            if let Some(path)=full.filter(|_|!full_columns.is_empty()){
+                partition_pairs::full_chain::apply(catalog,&path,&mut plan.plan.root,&slots,&full_columns)?;
             }
-            if reduced_group && !group_columns.is_empty() {
-                partition_pairs::grouped::reduced::apply(catalog,&mut plan.plan,&slots,&group_columns)?;
-            } else if record_merge && !group_columns.is_empty() {
-                partition_pairs::record::apply(catalog,&mut plan.plan.root,&slots,&group_columns)?;
-            } else if !group_columns.is_empty() {
-                partition_pairs::grouped::apply(catalog, &mut plan.plan.root, &slots, &group_columns)?;
+            if let Some(path)=grouped.filter(|_|!group_columns.is_empty()){
+                match path.as_ref(){
+                    Grouped::Reduced(leaves)=>partition_pairs::grouped::reduced::apply(catalog,leaves,&mut plan.plan,&slots,&group_columns)?,
+                    Grouped::Record(leaves)=>partition_pairs::record::apply(catalog,leaves,&mut plan.plan.root,&slots,&group_columns)?,
+                    Grouped::Merge(leaves)=>partition_pairs::grouped::apply(catalog,leaves,&mut plan.plan.root,&slots,&group_columns)?,
+                }
             }
             if let Some(widths) = local_widths {
                 lateral_join::independent::apply(catalog, &mut plan.plan.root, &slots, widths)?;

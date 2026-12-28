@@ -42,11 +42,7 @@ pub use lookup::LookupOrder;
 /// than a single binary join in the left-deep input.
 #[derive(Clone)]
 pub struct Projected {
-    pub outer:Option<std::sync::Arc<crate::physical_planner::partition::projected::Projected>>,
-    pub global:Option<std::sync::Arc<crate::physical_planner::partition::global::Global>>,
-    pub levels:Option<std::sync::Arc<crate::physical_planner::partition::levels::Plan>>,
-    pub computed:Option<std::sync::Arc<crate::physical_planner::partition::computed::Computed>>,
-    pub partitions:Option<std::sync::Arc<crate::physical_planner::partition::Aligned>>,
+    pub partitions: Option<Box<crate::physical_planner::partition::join::JoinPaths>>,
     pub lateral: Option<Lateral>,
     pub point: Option<Access>,
     pub reorder: Option<Reorder>,
@@ -66,16 +62,16 @@ pub enum Reorder {
     Foreign(ForeignJoin),
 }
 
-pub(super) struct Requirements<'a> {
-    pub(super) projection: &'a [query::TargetEntry<'a>],
-    pub(super) filter: &'a [Predicate],
-    pub(super) group_keys: &'a [query::SortKey],
-    pub(super) group_sets: &'a [Vec<usize>],
-    pub(super) having: &'a [Predicate],
-    pub(super) order: &'a [query::SortKey],
-    pub(super) distinct: bool,
-    pub(super) fixed_distinct: bool,
-    pub(super) nested_key: Option<(u64, i64)>,
+pub(in crate::physical_planner) struct Requirements<'a> {
+    pub(in crate::physical_planner) projection: &'a [query::TargetEntry<'a>],
+    pub(in crate::physical_planner) filter: &'a [Predicate],
+    pub(in crate::physical_planner) group_keys: &'a [query::SortKey],
+    pub(in crate::physical_planner) group_sets: &'a [Vec<usize>],
+    pub(in crate::physical_planner) having: &'a [Predicate],
+    pub(in crate::physical_planner) order: &'a [query::SortKey],
+    pub(in crate::physical_planner) distinct: bool,
+    pub(in crate::physical_planner) fixed_distinct: bool,
+    pub(in crate::physical_planner) nested_key: Option<(u64, i64)>,
 }
 
 pub(in crate::physical_planner) fn select<C: crate::Statistics>(
@@ -194,27 +190,18 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
         None
     };
     let lateral = lateral::select(catalog, join, spec.filter.len(), independent)?;
-    let partitions=if independent && methods.partitionwise && methods.hash && !startup {
-        crate::physical_planner::partition::Aligned::select(catalog,join,filter,!spec.group_keys.is_empty(),columns)?
-    }else{None};
-    let outer=if independent && methods.partitionwise{
-        crate::physical_planner::partition::projected::select(catalog,join,filter,!spec.group_keys.is_empty())?
-    }else{None};
-    let global=if independent && methods.partitionwise && !startup{
-        crate::physical_planner::partition::global::select(catalog,join,filter,columns)?
-    }else{None};
-    let levels=if independent && methods.partitionwise && methods.hash && !startup{
-        crate::physical_planner::partition::levels::select(catalog,join,filter,columns)?
-    }else{None};
-    let computed=if independent && methods.partitionwise{
-        crate::physical_planner::partition::computed::Computed::select(catalog,join,filter,!spec.group_keys.is_empty() && spec.group_sets.is_empty(),startup,partitions.is_some())?
-    }else{None};
+    let partitions = if independent {
+        crate::physical_planner::partition::join::select(catalog, join, &spec, startup)?
+    } else {
+        None
+    };
     Ok(
-        (point.is_some() || reorder.is_some() || lateral.is_some() || partitions.is_some() || computed.is_some() || levels.is_some() || global.is_some() || outer.is_some()).then_some(Projected {
-            outer,global,levels,computed,partitions,
-            point,
-            reorder,
-            lateral,
-        }),
+        (point.is_some() || reorder.is_some() || lateral.is_some() || partitions.is_some())
+            .then_some(Projected {
+                partitions,
+                point,
+                reorder,
+                lateral,
+            }),
     )
 }

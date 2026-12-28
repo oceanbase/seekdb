@@ -15,16 +15,9 @@
 //! Merge on a partition key and a text representation of a whole row.
 //! Compute the record above the append, retaining the parent row type.
 use super::*;
-use physical_plan::{Projection, ProjectionItem as Item, SortKey};
 use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
+use physical_plan::{Projection, ProjectionItem as Item, SortKey};
 use std::sync::Arc;
-
-pub(in super::super) fn candidate(node: &LogicalOperator<'_>, spec: &ProjectionSpec<'_>) -> bool {
-    matches!(node,LogicalOperator::Join {left,right,kind:JoinKind::Inner,conditions,on_probes,lock:None, .. }
-        if plain_scan(left)==Some(0)&&plain_scan(right)==Some(1)&&on_probes.is_empty()&&conditions.is_empty())
-        && spec.filter.len() == 2
-        && spec.filter.iter().any(|p| p.any_child(whole_row))
-}
 
 type Test = Arc<PhysicalExpr>;
 fn text(e: &Test, width: usize, offset: usize) -> Option<Test> {
@@ -105,6 +98,7 @@ fn side<T, I>(
 
 pub(in super::super) fn apply<C: PlanCatalog>(
     catalog: &C,
+    leaves: &[usize],
     root: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
     columns: &[ColumnDesc],
@@ -198,14 +192,11 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     else {
         return Ok(());
     };
-    let pairs = catalog.aligned_partitions([left, right], [l[i.0], r[j.0]], i64::MIN..=i64::MAX)?;
-    if pairs.is_empty() {
-        return Ok(());
+    let (mut a, mut b) = (vec![], vec![]);
+    for &i in leaves {
+        a.push(outer_node(Inner::Table(catalog.bind_leaf(left, i)?)));
+        b.push(outer_node(Inner::Table(catalog.bind_leaf(right, i)?)));
     }
-    let (a, b) = pairs
-        .into_iter()
-        .map(|[(a, _), (b, _)]| (outer_node(Inner::Table(a)), outer_node(Inner::Table(b))))
-        .unzip();
     let (outer, _) = side(a, &columns[..x], *i, ls);
     let (inner, output) = side(b, &columns[x..], *j, rs);
     let join = Node::Join {

@@ -17,46 +17,6 @@
 use super::*;
 use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
 
-pub(in super::super::super) fn candidate(
-    node: &LogicalOperator<'_>,
-    spec: &ProjectionSpec<'_>,
-) -> bool {
-    let LogicalOperator::Join {
-        left,
-        right,
-        kind: JoinKind::Right,
-        conditions,
-        on_probes,
-        lock: None, ..
-    } = node
-    else {
-        return false;
-    };
-    let [Predicate::Compare {
-        operator,
-        left: a,
-        right: b,
-        ..
-    }] = conditions.as_slice()
-    else {
-        return false;
-    };
-    let text = |e: &Expr| {
-        matches!(e,Expr::Column(ColumnRef::Column(v)) if v.column_type.sql_type.oid()==sql_types::Oid::TEXT
-        && v.column_type.sql_type.text_collation()==Some(charset::TextCollation::C))
-    };
-    plain_scan(left) == Some(0)
-        && plain_scan(right) == Some(1)
-        && on_probes.is_empty()
-        && access::key_comparison(*operator) == Some(query::Comparison::Eq)
-        && text(a)
-        && text(b)
-        && spec.group_keys.len() == 2
-        && spec.group_sets.is_empty()
-        && spec.filter.len() == 1
-        && spec.filter[0].is_immutable()
-}
-
 // Some(true) proves both locality and rejection. A constant can be
 // part of a strict expression but alone proves no dependence on the row.
 fn strict_local(e: &PhysicalExpr, width: usize) -> Option<bool> {
@@ -77,6 +37,7 @@ fn strict_local(e: &PhysicalExpr, width: usize) -> Option<bool> {
 
 pub(in super::super::super) fn apply<C: PlanCatalog>(
     catalog: &C,
+    leaves: &[(usize, bool)],
     plan: &mut PhysicalPlan<C::Table, C::Index>,
     slots: &[Vec<u64>],
     columns: &[ColumnDesc],
@@ -181,14 +142,19 @@ pub(in super::super::super) fn apply<C: PlanCatalog>(
     else {
         return Ok(());
     };
-    let leaves =
-        catalog.aligned_partitions([left, right], [l[i.0], r[j.0]], i64::MIN..=i64::MAX)?;
-    if leaves.is_empty() {
-        return Ok(());
-    }
-    let children = leaves
+    let bound = leaves
+        .iter()
+        .map(|&(position, build_left)| {
+            Ok((
+                catalog.bind_leaf(left, position)?,
+                catalog.bind_leaf(right, position)?,
+                build_left,
+            ))
+        })
+        .collect::<Result<Vec<_>, C::Error>>()?;
+    let children = bound
         .into_iter()
-        .map(|[(t, n), (u, m)]| Node::Join {
+        .map(|(t, u, build_left)| Node::Join {
             outer: Box::new(Node::Filter {
                 input: Box::new(outer_node(Inner::Table(t))),
                 predicates: predicates.clone(),
@@ -200,7 +166,7 @@ pub(in super::super::super) fn apply<C: PlanCatalog>(
             method: JoinMethod::HashPairs {
                 keys: vec![(*i, *j)],
                 widths: (x, r.len()),
-                build_left: n / 3. < m,
+                build_left,
             },
             condition: JoinCondition {
                 output: JoinOutput::Matches,

@@ -18,52 +18,6 @@ use super::super::lateral_join::remap;
 use super::*;
 use physical_plan::{IndexSearch, Projection, ProjectionItem as Item, ScanAccess};
 
-fn edge<'a, 'sql>(
-    n: &'a LogicalOperator<'sql>,
-    side: usize,
-) -> Option<(&'a LogicalOperator<'sql>, &'a [Predicate])> {
-    let LogicalOperator::Join {
-        kind: JoinKind::Inner,
-        left,
-        right,
-        conditions,
-        lock: None,
-        on_probes, ..
-    } = n
-    else {
-        return None;
-    };
-    if plain_scan(right) != Some(side) || !on_probes.is_empty() {
-        return None;
-    }
-    Some((left, conditions))
-}
-
-pub(in super::super) fn request(
-    n: &LogicalOperator<'_>,
-    spec: &ProjectionSpec<'_>,
-) -> Option<([u64; 3], usize)> {
-    let (abc, tests) = edge(n, 3)?;
-    if !tests.is_empty() || !spec.filter.iter().all(Predicate::is_immutable) {
-        return None;
-    }
-    let (ab, [bc]) = edge(abc, 2)? else {
-        return None;
-    };
-    let (a, [ab]) = edge(ab, 1)? else { return None };
-    let (left, mid) = access::join_equality(ab, RelationIndex(1))?;
-    let (link, right) = access::join_equality(bc, RelationIndex(2))?;
-    if plain_scan(a) != Some(0)
-        || left.relation.0 != 0
-        || link.relation.0 != 1
-        || link.catalog_id()?.0 != mid
-        || !left.column_type.sql_type.is_signed_integer()
-    {
-        return None;
-    }
-    Some(([left.catalog_id()?.0, mid, right], spec.filter.len()))
-}
-
 fn split<T, I>(node: &Node<T, I>) -> Option<(&Node<T, I>, &T)> {
     let Node::Join {
         outer,
@@ -102,8 +56,9 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     root: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
     columns: &[ColumnDesc],
-    ([a, b, c], filter_count): ([u64; 3], usize),
+    path: &optimizer::physical_planner::partition::join::External,
 ) -> Result<(), C::Error> {
+    let ([a, b, c], filter_count) = (path.ids, path.filter_count);
     let [l, m, r, d] = slots else { return Ok(()) };
     let (x, y, z) = (l.len(), m.len(), r.len());
     let end = x + y + z + d.len();
@@ -201,24 +156,14 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         };
         targets.push(Item::Forward(InputSlot(slot)));
     }
-    let pairs = catalog.aligned_partitions([left, right], [a, c], i64::MIN..=i64::MAX)?;
-    if pairs.is_empty() {
-        return Ok(());
-    }
-    let second = catalog.aligned_partitions([left, middle], [a, b], i64::MIN..=i64::MAX)?;
-    if pairs.len() != second.len() {
-        return Ok(());
-    }
     let mut prefix = vec![];
     let mut probes = vec![];
     let layout = RowLayout::new(columns[x + y..x + y + z].to_vec());
-    for ([(left, _), (right, _)], [_, (middle, _)]) in pairs.into_iter().zip(second) {
-        let Some(idx) = catalog.leaf_covering_index(&middle, &[b])? else {
-            return Ok(());
-        };
-        if idx.fetch_heap || idx.positions != [0] {
-            return Ok(());
-        }
+    for &(position, probe, index) in &path.leaves {
+        let left = catalog.bind_leaf(left, position)?;
+        let right = catalog.bind_leaf(right, position)?;
+        let middle = catalog.bind_leaf(middle, probe)?;
+        let index = catalog.bind_index(&middle, index)?;
         let filtered = Node::Filter {
             input: Box::new(outer_node(Inner::Table(right))),
             predicates: physical_expr::ExpressionGroup::predicates(local.clone()),
@@ -239,7 +184,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         probes.push(Node::Scan {
             table: middle,
             access: ScanAccess::Secondary {
-                index: idx.storage,
+                index,
                 key: IndexSearch::Outer {
                     slot: InputSlot(i),
                     position: 0,

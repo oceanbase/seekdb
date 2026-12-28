@@ -15,14 +15,12 @@
 //! Partial grouping above aligned FULL USING joins. NULL extension
 //! makes the grouping expressions distinct from either input's keys.
 use super::*;
-use physical_plan::{
-    AggregateExpr, Projection, ProjectionItem, SortKey,
-};
 use physical_expr::PhysicalExprKind;
+use physical_plan::{AggregateExpr, Projection, ProjectionItem, SortKey};
 use std::sync::Arc;
 
-pub(in super::super) mod reduced;
 pub(in super::super) mod local;
+pub(in super::super) mod reduced;
 
 fn sorted<T, I>(table: T, layout: &Arc<RowLayout>, keys: Vec<SortKey>) -> Node<T, I> {
     Node::Sort {
@@ -36,6 +34,7 @@ fn sorted<T, I>(table: T, layout: &Arc<RowLayout>, keys: Vec<SortKey>) -> Node<T
 
 pub(in super::super) fn apply<C: PlanCatalog>(
     catalog: &C,
+    leaves: &[usize],
     root: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
     columns: &[ColumnDesc],
@@ -121,7 +120,6 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Some(left) = shape::full_scan(outer) else {
         return Ok(());
     };
-    let mut leaves = Vec::new();
     for (item, (a, b)) in items.iter().zip(pairs) {
         let ProjectionItem::Compute { expr, .. } = item else {
             return Ok(());
@@ -139,10 +137,6 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         {
             return Ok(());
         }
-        if leaves.is_empty() {
-            leaves =
-                catalog.aligned_partitions([left, right], [l[a.0], r[b.0]], i64::MIN..=i64::MAX)?;
-        }
     }
     if leaves.len() < 2 {
         return Ok(());
@@ -150,7 +144,9 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let left_layout = Arc::new(RowLayout::new(columns[..l.len()].to_vec()));
     let right_layout = Arc::new(RowLayout::new(columns[l.len()..].to_vec()));
     let mut children = Vec::new();
-    for [(left, _), (right, _)] in leaves {
+    for &position in leaves {
+        let left = catalog.bind_leaf(left, position)?;
+        let right = catalog.bind_leaf(right, position)?;
         let order = |left: bool| {
             pairs
                 .iter()
