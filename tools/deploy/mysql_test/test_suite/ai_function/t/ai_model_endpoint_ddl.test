@@ -136,6 +136,14 @@ call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT (
     "ai_model_name" : "my_model3"
   }');
 
+# Only Ollama accepts an empty key. Changing the provider must validate it again.
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT(
+  'my_model_endpoint1', '{"provider":"OlLaMa","access_key":""}');
+--error 11114
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT(
+  'my_model_endpoint1', '{"provider":"openai"}');
+select provider from oceanbase.DBA_OB_AI_MODEL_ENDPOINTS where endpoint_name = 'my_model_endpoint1';
+
 call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('my_model_endpoint1');
 
 ### test cdb view

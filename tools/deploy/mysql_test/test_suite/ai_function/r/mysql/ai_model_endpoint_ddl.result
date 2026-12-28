@@ -126,6 +126,14 @@ call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT (
     "ai_model_name" : "my_model3"
   }');
 ERROR HY000: This AI model endpoint 'my_model_endpoint4' was not found
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT(
+'my_model_endpoint1', '{"provider":"OlLaMa","access_key":""}');
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT(
+'my_model_endpoint1', '{"provider":"openai"}');
+ERROR HY000: The param 'access_key' is empty or null
+select provider from oceanbase.DBA_OB_AI_MODEL_ENDPOINTS where endpoint_name = 'my_model_endpoint1';
+provider
+OlLaMa
 call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('my_model_endpoint1');
 call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('my_model_endpoint4');
 call DBMS_AI_SERVICE.CREATE_AI_MODEL_ENDPOINT (
