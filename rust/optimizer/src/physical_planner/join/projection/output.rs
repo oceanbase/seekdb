@@ -14,12 +14,13 @@
 
 //! Final join requirements derived from the logical consumer, including
 //! an ordering reused after expanding a set-returning projection.
-use super::Requirements;
+use super::{super::Side, Requirements};
 use crate::{LogicalOperator, Statistics, physical_planner::scan::choose::Demand};
 use query::{ColumnRef, Expr, JoinKind};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Output {
+    pub placement: Option<Placement>,
     pub ordered_set: Option<u64>,
     pub local_group: Option<LocalGroup>,
     pub group: Option<Group>,
@@ -39,6 +40,64 @@ pub enum LocalGroup {
 pub enum Group {
     Forward,
     Hash,
+}
+
+/// The filtered side of a hash join supplies the probe stream. Its
+/// original range index is retained until the scan layout is bound.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    HashProbe(Side),
+    Function,
+    LateralKey,
+}
+
+fn placement(join: &LogicalOperator<'_>, filters: &[query::Predicate]) -> Option<Placement> {
+    use LogicalOperator::*;
+    use query::Predicate;
+    let Join {
+        left, right, kind, ..
+    } = join
+    else {
+        return None;
+    };
+    match (*kind, left.as_ref(), right.as_ref()) {
+        (JoinKind::Inner, Scan { .. }, Scan { .. }) => {
+            let [
+                test @ Predicate::Truth(Expr::Call {
+                    function: query::Function::ArrayComparison { .. },
+                    operands,
+                    ..
+                }),
+            ] = filters
+            else {
+                return None;
+            };
+            let [Expr::Column(ColumnRef::Column(key)), Expr::Literal(_)] = operands.as_ref() else {
+                return None;
+            };
+            let probe = match key.relation.0 {
+                0 => Side::Left,
+                1 => Side::Right,
+                _ => return None,
+            };
+            test.is_immutable().then_some(Placement::HashProbe(probe))
+        }
+        (JoinKind::Inner, _, FunctionScan { .. }) => {
+            let [
+                test @ Predicate::Compare {
+                    left: Expr::Column(ColumnRef::Column(a)),
+                    right: Expr::Column(ColumnRef::Column(b)),
+                    ..
+                },
+            ] = filters
+            else {
+                return None;
+            };
+            (a.relation != b.relation && test.is_immutable()).then_some(Placement::Function)
+        }
+        (JoinKind::Left, Scan { .. }, Inline { lateral: true, .. }) => Some(Placement::LateralKey),
+        _ => None,
+    }
 }
 
 fn ordered_set(spec: &Requirements<'_>) -> Option<u64> {
@@ -117,6 +176,7 @@ pub(super) fn select<C: Statistics>(
         None
     };
     Output {
+        placement: placement(join, spec.filter),
         ordered_set,
         local_group,
         group,

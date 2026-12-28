@@ -20,7 +20,7 @@ use physical_plan::{
     AggregateExpr, IndexNestedLoopJoin, IndexProbe, Inner, InnerReuse, JoinCondition, JoinOutput,
     Operator as Node, Projection, ProjectionItem, SortKey, SubqueryTest,
 };
-use query::{ColumnRef, Expr};
+use optimizer::physical_planner::join::Side;
 use std::sync::Arc;
 
 // Keep the catalog comparisons, including the residual columns of a
@@ -253,6 +253,7 @@ pub(super) fn direct<C: PlanCatalog>(
 /// the right input, use it as the streaming probe side so the rejected
 /// rows never enter a hash bucket. Restore FROM order for the caller.
 pub(super) fn filter_probe<T, I>(
+    side: Side,
     root: &mut Node<T, I>,
     slots: &[Vec<u64>],
     filters: &mut Vec<query::Predicate>,
@@ -283,29 +284,14 @@ pub(super) fn filter_probe<T, I>(
     let [filter] = filters.as_slice() else {
         return Ok(());
     };
-    if !filter.is_immutable() {
-        return Ok(());
-    }
-    let mut local = filter.clone();
-    let query::Predicate::Truth(Expr::Call {
-        function: query::Function::ArrayComparison { .. },
-        operands,
-        ..
-    }) = &mut local
-    else {
-        return Ok(());
+    // Bind the original range without assigning any slots to the
+    // build side. Both probe layouts start at slot zero.
+    let layout: Vec<&[u64]> = match side {
+        Side::Left => vec![left],
+        Side::Right => vec![&[], right],
     };
-    let [Expr::Column(ColumnRef::Column(v)), Expr::Literal(_)] = operands.as_mut() else {
-        return Ok(());
-    };
-    let side = v.relation.0;
-    if side > 1 {
-        return Ok(());
-    }
-    v.relation.0 = 0;
-    let predicate =
-        super::PhysicalExprBuilder::join(vec![slots[side].as_slice()]).predicate(&local)?;
-    if side == 0 {
+    let predicate = super::PhysicalExprBuilder::join(layout).predicate(filter)?;
+    if side == Side::Left {
         let scan = std::mem::replace(outer.as_mut(), Node::OneRow);
         **outer = Node::Filter {
             input: Box::new(scan),

@@ -608,13 +608,7 @@ fn join_tree<C: PlanCatalog>(
         }
         let buffer_scan=policy.buffer_scan && !lateral
             && matches!(&root,Operator::Projection{input,..} if matches!(input.as_ref(),Operator::IndexNestedLoopJoin(_)));
-        // A simple immutable projection can share the same scan buffer
-        // as a base table. Keep volatile and parameterized inputs local.
-        let projected_scan = matches!(&right, LogicalOperator::Inline {input,lateral:false,..}
-            if matches!(&**input,LogicalOperator::Project{input,columns,..}
-                if matches!(&**input, LogicalOperator::Scan{lock:None,..})
-                    && columns.iter().all(|p|p.expression.is_immutable()
-                        && !p.expression.contains_set_returning_call())));
+        let projected_scan = policy.edge.projected_scan;
         let group_scan = if single_group_driver && projected_scan {
             grouping::scan_width(&right, catalog)
         } else { None };
@@ -1326,9 +1320,7 @@ fn join_tree<C: PlanCatalog>(
         if let Some(tail)=tail.filter(|_| prefix==input_count) {
             probe_chain::bind(tail,catalog, &mut root, &slots, prefix, &conditions, &inner.columns)?;
         }
-        if binary && joined_input && kind == query::JoinKind::Left && parents.is_empty()
-            && conditions.iter().all(query::Predicate::is_immutable)
-        {
+        if policy.edge.restrict_preserved && joined_input {
             full_keys::restrict_group(&mut root);
             full_keys::restrict_preserved(&mut root, &slots);
         }
@@ -2486,7 +2478,7 @@ fn build_source<'sql, C: PlanCatalog>(
         LogicalOperator::Join { .. } | LogicalOperator::FunctionScan { .. } | LogicalOperator::Sample { .. } => {
             if access::match_predicate(&spec.filter).is_some() {return Err(Unsupported.into());}
             let mut parameters = Default::default();
-            use optimizer::physical_planner::join::projection::output::{Group,LocalGroup};
+            use optimizer::physical_planner::join::projection::output::{Group, LocalGroup, Placement};
             let output=match &node{
                 LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_ref().map(|plan|plan.output).unwrap_or_default(),
                 _=>Default::default(),
@@ -2715,10 +2707,19 @@ fn build_source<'sql, C: PlanCatalog>(
                 if output.forward_cache {
                     memoize::forwarded_group(&mut root, &slots);
                 }
-                lateral_join::scan_equality(&mut root,&slots);
-                lateral_join::function_filter(&mut root, &slots, &mut spec.filter,
-                    |old, new| catalog.rebind_function(old, new));
-                values_join::filter_probe(&mut root, &slots, &mut spec.filter)?;
+                match output.placement {
+                    Some(Placement::LateralKey) => {
+                        lateral_join::scan_equality(&mut root, &slots);
+                    }
+                    Some(Placement::Function) => {
+                        lateral_join::function_filter(&mut root, &slots, &mut spec.filter,
+                            |old, new| catalog.rebind_function(old, new));
+                    }
+                    Some(Placement::HashProbe(side)) => {
+                        values_join::filter_probe(side, &mut root, &slots, &mut spec.filter)?;
+                    }
+                    None => {}
+                }
                 if let Some(path)=counted {
                     multiplicity::compact(catalog,&mut root,&slots,&mut spec,path)?;
                 }

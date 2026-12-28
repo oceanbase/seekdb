@@ -143,6 +143,8 @@ pub struct Edge {
     pub build: Option<Build>,
     pub outer: Option<Outer>,
     pub ordered: bool,
+    pub projected_scan: bool,
+    pub restrict_preserved: bool,
     pub tiny_loop: bool,
     pub forward_cache: bool,
     pub cache_missing: bool,
@@ -233,6 +235,18 @@ impl Inputs<'_, '_> {
                 && self.simple
                 && !matches!(self.kind, JoinKind::Full | JoinKind::Right | JoinKind::Anti)
                 && matches!(self.right, Inline { .. }),
+            // A simple immutable projection shares the buffering policy
+            // of a base scan. Keep volatile and parameterized inputs local.
+            projected_scan: matches!(self.right, Inline {input,lateral:false,..}
+                if matches!(&**input,Project{input,columns,..}
+                    if matches!(&**input, Scan{lock:None,..})
+                        && columns.iter().all(|p|p.expression.is_immutable()
+                            && !p.expression.contains_set_returning_call()))),
+            restrict_preserved: self.binary
+                && !demand.correlated
+                && self.kind == JoinKind::Left
+                && matches!(self.right, Join { .. })
+                && self.conditions.iter().all(Predicate::is_immutable),
             tiny_loop: self.base > 0
                 && self.small
                 && methods.nested_loop
