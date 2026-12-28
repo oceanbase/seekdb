@@ -155,6 +155,14 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError>> {
     /// Report the completed block after all its subplans.
     fn observe_root(&mut self, _replaced_aggregate: bool) {}
 
+    /// Associate saved statement labels with this exact gate, after all
+    /// initialization plans and child gates have been bound.
+    fn observe_rejection(
+        &mut self,
+        gate: &std::sync::Arc<physical_expr::PhysicalExpr>,
+        input: &Operator<Self::Table, Self::Index>,
+    );
+
     /// A false gate can replace an entire physical join, leaving only its layout.
     fn observe_empty_join(
         &mut self,

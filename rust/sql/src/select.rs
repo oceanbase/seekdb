@@ -805,8 +805,8 @@ pub(crate) trait PlanOrigins<T, I> {
     fn rebind_function(&mut self, old: &std::sync::Arc<physical_expr::PhysicalExpr>,
         new: &std::sync::Arc<physical_expr::PhysicalExpr>);
     fn root(&mut self, replaced_aggregate: bool);
-    fn rejected(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>, query: &query::Query<'_>,
-        resolver: catalog::Resolver<'_, '_>);
+    fn rejected(&mut self, query: &query::Query<'_>, resolver: catalog::Resolver<'_, '_>);
+    fn bind_rejection(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>);
     fn empty_join(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>, input: &physical_plan::Operator<T, I>,
         lateral: Option<&physical_plan::Projection>);
     fn expanded(&mut self, query: &query::Query<'_>, resolver: catalog::Resolver<'_, '_>) -> error::Result<()>;
@@ -915,10 +915,10 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     };
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
-    let reject = blocks::rejects_all(&bound).then(plan_builder::false_gate);
-    if let Some(gate) = reject.as_ref().and_then(|predicates| predicates.first()) {
+    let reject = blocks::rejects_all(&bound);
+    if reject {
         if let Some(observer) = &mut origins_observer {
-            observer.rejected(gate, &bound, resolver);
+            observer.rejected(&bound, resolver);
         }
     }
     let scalar_safety = scalar_function_safety(&bound);
@@ -958,12 +958,13 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     let plan = optimizer::logical_plan::build(bound)?;
     let plan = optimizer::optimize(plan, &storage, rules)?;
     let scan_cost = plan.scan_cost();
-    let mut built = plan_builder::build_query(plan, &mut storage, parallel)?;
+    let options = plan_builder::QueryOptions {
+        parallel,
+        reject,
+        worker_allowed: !locks_rows && !requires_transaction && init_plans.is_none(),
+    };
+    let built = plan_builder::build_query(plan, &mut storage, options)?;
     if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
-    plan_builder::finish_statement(
-        &mut built.plan, &mut storage, reject,
-        !locks_rows && !requires_transaction && init_plans.is_none(),
-    )?;
     let mut plan = make_plan(built);
     plan.retained_ctes = init_plans;
     plan.scalar_safety = scalar_safety;
@@ -1134,6 +1135,14 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     fn rebind_function(&mut self, old: &std::sync::Arc<physical_expr::PhysicalExpr>,
         new: &std::sync::Arc<physical_expr::PhysicalExpr>) {
         if let Some(observer) = &mut self.origins_observer { observer.rebind_function(old, new); }
+    }
+
+    fn observe_rejection(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>,
+        input: &physical_plan::Operator<Self::Table, Self::Index>) {
+        if let Some(observer) = &mut self.origins_observer {
+            observer.bind_rejection(gate);
+            observer.empty_join(gate, input, None);
+        }
     }
 
     fn observe_empty_join(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>,

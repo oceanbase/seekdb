@@ -50,7 +50,7 @@ pub(crate) fn build<'sql, C: PlanCatalog>(
 
 /// EXPLAIN identifies an eliminated input by the gate's Arc. Bind the
 /// expression before publishing it to any observer.
-pub fn false_gate() -> physical_expr::ExpressionGroup {
+fn false_gate() -> physical_expr::ExpressionGroup {
     let gate = physical_expr::PhysicalExpr::constant(
         values::ScalarValue::boolean(false),
         sql_types::Oid::BOOL.sql_type(),
@@ -60,16 +60,16 @@ pub fn false_gate() -> physical_expr::ExpressionGroup {
 
 /// Apply statement-only decisions after planning the root. Initialization
 /// plans must not acquire the main statement's gate or debug worker.
-pub fn finish_statement<C: PlanCatalog>(
+pub(super) fn finish_statement<C: PlanCatalog>(
     plan: &mut physical_plan::PhysicalPlan<C::Table, C::Index>,
     catalog: &mut C,
-    reject: Option<physical_expr::ExpressionGroup>,
-    worker_allowed: bool,
+    options: crate::QueryOptions,
 ) -> Result<(), C::Error> {
     use physical_plan::{GatherMode, Operator};
-    if let Some(predicates) = reject {
+    if options.reject {
+        let predicates = false_gate();
         let [gate] = predicates.as_slice() else { return Err(optimizer::Unsupported.into()) };
-        catalog.observe_empty_join(gate, &plan.root, None);
+        catalog.observe_rejection(gate, &plan.root);
         plan.root = Operator::Filter {
             input: Box::new(Operator::OneRow),
             predicates,
@@ -78,7 +78,7 @@ pub fn finish_statement<C: PlanCatalog>(
     if catalog.index_scans_enabled() && catalog.join_methods().nested_loop {
         catalog_paths::restrict(catalog, &mut plan.root)?;
     }
-    if worker_allowed && catalog.debug_worker(&plan.root) {
+    if options.worker_allowed && catalog.debug_worker(&plan.root) {
         let child = std::mem::replace(&mut plan.root, Operator::OneRow);
         plan.root = Operator::Gather {
             input: Box::new(child),

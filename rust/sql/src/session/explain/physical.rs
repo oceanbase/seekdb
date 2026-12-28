@@ -480,7 +480,6 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
 
     fn rejected(
         &mut self,
-        gate: &std::sync::Arc<physical_expr::PhysicalExpr>,
         query: &query::Query<'_>,
         resolver: catalog::Resolver<'_, '_>,
     ) {
@@ -520,10 +519,16 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
             })
             .collect();
         self.rejected = Some(Rejected {
-            gate: std::sync::Arc::downgrade(gate),
+            gate: std::sync::Weak::new(),
             ranges,
             slots,
         });
+    }
+
+    fn bind_rejection(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>) {
+        if let Some(root) = &mut self.rejected {
+            root.gate = std::sync::Arc::downgrade(gate);
+        }
     }
 
     fn empty_join(

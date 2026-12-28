@@ -48,12 +48,20 @@ pub fn build_init<C: PlanCatalog>(
     Ok(built.plan)
 }
 
+/// Only the statement root can acquire a rejection gate or a debug worker.
+/// Initialization plans have a separate entry point and cannot inherit these.
+pub struct QueryOptions {
+    pub parallel: bool,
+    pub reject: bool,
+    pub worker_allowed: bool,
+}
+
 pub fn build_query<C: PlanCatalog>(
     plan: LogicalPlan<'_>,
     catalog: &mut C,
-    parallel: bool,
+    options: QueryOptions,
 ) -> Result<BuiltQuery<C::Table, C::Index>, C::Error> {
-    let (built, origins) = lower::build(plan, catalog, parallel)?;
+    let (mut built, origins) = lower::build(plan, catalog, options.parallel)?;
     let output = &built.plan.output;
     let columns = built.output_columns
         .into_iter()
@@ -84,6 +92,7 @@ pub fn build_query<C: PlanCatalog>(
             })
         })
         .collect::<Result<_, PlanBuildError>>()?;
+    lower::finish_statement(&mut built.plan, catalog, options)?;
     Ok(BuiltQuery {
         plan: built.plan,
         parameter_types: built.parameter_types,
