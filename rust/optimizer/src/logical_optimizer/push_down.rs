@@ -62,7 +62,7 @@ impl PlanRule for PredicatePushDown {
         let n = match join_scope {
             // The two-input comma planner compares both orientations,
             // including point lookups that need the complete WHERE list.
-            JoinScope::Fixed | JoinScope::Comma(2) => return Ok(()),
+            JoinScope::Fixed | JoinScope::Ordered(_) | JoinScope::Comma(2) => return Ok(()),
             JoinScope::Explicit(n) | JoinScope::Comma(n) => *n,
         };
         let LogicalOperator::Filter {

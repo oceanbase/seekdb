@@ -66,6 +66,15 @@ impl<'sql> Block<'sql> {
             distinct = Some(strategy.ok_or(Unsupported)?);
             node = *input;
         }
+        if let LogicalOperator::Project {
+            join_scope: optimizer::JoinScope::Ordered(order),
+            input,
+            columns,
+            ..
+        } = &mut node
+        {
+            bind_ranges(order, input, columns)?;
+        }
         let mut aggregate = Default::default();
         let (input, projection, final_outputs, group_keys, group_sets, having) = match node {
             LogicalOperator::Aggregate {
@@ -116,4 +125,83 @@ impl<'sql> Block<'sql> {
         };
         Ok(block)
     }
+}
+
+/// Join enumeration leaves range numbers in declaration order. Translate
+/// them exactly once, as this block is consumed by the slot binder. Inline
+/// inputs own a separate name space, including view-local filters.
+fn bind_ranges(
+    order: &[query::RelationIndex],
+    input: &mut LogicalOperator<'_>,
+    columns: &mut [TargetEntry<'_>],
+) -> Result<(), Unsupported> {
+    use query::{ColumnRef, Expr, RelationIndex, Var};
+    let mut positions = vec![None; order.len()];
+    for (position, range) in order.iter().enumerate() {
+        if positions
+            .get_mut(range.0)
+            .ok_or(Unsupported)?
+            .replace(RelationIndex(position))
+            .is_some()
+        {
+            return Err(Unsupported);
+        }
+    }
+    let mut valid = true;
+    let mut bind = |mut var: Var, levels: usize| {
+        if levels != 0 {
+            return None;
+        }
+        let Some(Some(range)) = positions.get(var.relation.0) else {
+            valid = false;
+            return None;
+        };
+        var.relation = *range;
+        Some(Expr::Column(ColumnRef::Column(var)))
+    };
+    for target in columns {
+        target.expression.substitute_columns(&mut bind);
+    }
+    fn bind_input(
+        node: &mut LogicalOperator<'_>,
+        order: &[RelationIndex],
+        position: &mut usize,
+        bind: &mut dyn FnMut(Var, usize) -> Option<Expr>,
+    ) -> Result<(), Unsupported> {
+        use LogicalOperator::*;
+        match node {
+            Filter { predicates, input } => {
+                for term in predicates {
+                    term.substitute_columns(bind);
+                }
+                bind_input(input, order, position, bind)?;
+            }
+            Join {
+                left,
+                right,
+                conditions,
+                lock: None,
+                on_probes,
+                ..
+            } if on_probes.is_empty() => {
+                bind_input(left, order, position, bind)?;
+                bind_input(right, order, position, bind)?;
+                for term in conditions {
+                    term.substitute_columns(bind);
+                }
+            }
+            Scan { relation, .. } if order.get(*position) == Some(relation) => {
+                *relation = RelationIndex(*position);
+                *position += 1;
+            }
+            Inline { lateral: false, .. } => *position += 1,
+            _ => return Err(Unsupported),
+        }
+        Ok(())
+    }
+    let mut count = 0;
+    bind_input(input, order, &mut count, &mut bind)?;
+    (valid && count == order.len())
+        .then_some(())
+        .ok_or(Unsupported)
 }

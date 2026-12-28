@@ -66,8 +66,10 @@ pub struct RecursiveAnchor<'sql> {
 
 /// Source boundaries that disappear when a FROM list becomes a join tree.
 /// Only plain, unhinted lists and explicit joins can change order.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum JoinScope {
+    /// Original range identities in the chosen input order of this block.
+    Ordered(Box<[RelationIndex]>),
     Fixed,
     Comma(usize),
     Explicit(usize),

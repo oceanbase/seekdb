@@ -214,7 +214,7 @@ pub(super) fn reorder<'sql, C: Statistics>(
     right: &mut LogicalOperator<'sql>,
     projection: &mut [TargetEntry<'sql>],
     filters: &mut Vec<Predicate>,
-) -> Result<(), C::Error> {
+) -> Result<bool, C::Error> {
     let mut equality = None;
     for term in filters.iter() {
         match term {
@@ -233,26 +233,26 @@ pub(super) fn reorder<'sql, C: Statistics>(
                 equality = Some(if a.relation.0 == 0 { (a, b) } else { (b, a) });
             }
             _ if restriction(resolver, term).is_some() => {}
-            _ => return Ok(()),
+            _ => return Ok(false),
         }
     }
     let Some((a, b)) = equality else {
-        return Ok(());
+        return Ok(false);
     };
     if filters.len() == 1 && !matches!(left, LogicalOperator::Inline { view: Some(_), .. }) {
-        return Ok(());
+        return Ok(false);
     }
     let Some(mut outer) = estimate(resolver, left, a.clone(), filters)? else {
-        return Ok(());
+        return Ok(false);
     };
     let Some(mut inner) = estimate(resolver, right, b.clone(), filters)? else {
-        return Ok(());
+        return Ok(false);
     };
     if outer.barrier != inner.barrier
         || outer.view != inner.view
         || outer.filters.is_empty() && inner.filters.is_empty()
     {
-        return Ok(());
+        return Ok(false);
     }
     let indexed = |input: &Input| -> Result<bool, C::Error> {
         let Expr::Column(ColumnRef::Column(var)) = &input.key else {
@@ -268,24 +268,11 @@ pub(super) fn reorder<'sql, C: Statistics>(
     if swapped {
         std::mem::swap(&mut outer, &mut inner);
         std::mem::swap(left, right);
-        if let LogicalOperator::Scan { relation, .. } = left {
-            relation.0 = 0;
-        }
-        if let LogicalOperator::Scan { relation, .. } = right {
-            relation.0 = 1;
-        }
-        let mut flip = |var: Var, _| {
-            let slot = 1 - var.relation.0;
-            column(var, None, slot)
-        };
-        for target in projection.iter_mut() {
-            target.expression.substitute_columns(&mut flip);
-        }
-        for p in filters.iter_mut() {
-            p.substitute_columns(&mut flip);
-        }
     }
     if inner.view && !inner.barrier {
+        // Pulling up a view changes the column identity, swapping the
+        // driver alone does not. Keep the original outer range number.
+        let range = usize::from(!swapped);
         let (outer_input, _) = view_input(left);
         if let LogicalOperator::Filter { predicates, .. } = outer_input {
             *predicates = outer.filters;
@@ -297,8 +284,8 @@ pub(super) fn reorder<'sql, C: Statistics>(
         }
         let (inner_input, columns) = view_input(right);
         let mut pull_up = |var: Var, _| {
-            (var.relation.0 == 1)
-                .then(|| column(var, Some(columns), 1))
+            (var.relation.0 == range)
+                .then(|| column(var, Some(columns), range))
                 .flatten()
         };
         for target in projection.iter_mut() {
@@ -309,7 +296,7 @@ pub(super) fn reorder<'sql, C: Statistics>(
             p.substitute_columns(&mut pull_up);
         }
         filters.extend(inner.filters.into_iter().map(|mut p| {
-            p.substitute_columns(&mut |var, _| column(var, None, 1));
+            p.substitute_columns(&mut |var, _| column(var, None, range));
             p
         }));
         let scan = match inner_input {
@@ -319,10 +306,10 @@ pub(super) fn reorder<'sql, C: Statistics>(
         let LogicalOperator::Scan { relation, .. } = scan else {
             unreachable!()
         };
-        relation.0 = 1;
+        relation.0 = range;
         *right = std::mem::replace(scan, LogicalOperator::OneRow);
     }
-    Ok(())
+    Ok(swapped)
 }
 
 /// Only called for simple, non-barrier views verified by base().

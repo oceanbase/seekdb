@@ -183,10 +183,9 @@ pub(crate) fn reorder<C: Statistics>(catalog: &C, node: &mut LogicalOperator<'_>
     let LogicalOperator::Project { input, columns, join_scope, .. } = node else {
         return Ok(());
     };
-    let scope = *join_scope;
-    let n = match scope {
-        JoinScope::Fixed => return Ok(()),
-        JoinScope::Comma(n) | JoinScope::Explicit(n) => n,
+    let n = match join_scope {
+        JoinScope::Fixed | JoinScope::Ordered(_) => return Ok(()),
+        JoinScope::Comma(n) | JoinScope::Explicit(n) => *n,
     };
     let Some(search) = catalog.join_search() else {
         return Ok(());
@@ -199,7 +198,7 @@ pub(crate) fn reorder<C: Statistics>(catalog: &C, node: &mut LogicalOperator<'_>
         LogicalOperator::Filter { input, predicates } => (input.as_mut(), predicates),
         input => (input, &mut empty),
     };
-    if scope == JoinScope::Comma(2) && search.collapse_limit >= 2 && !filters.is_empty()
+    if *join_scope == JoinScope::Comma(2) && search.collapse_limit >= 2 && !filters.is_empty()
     {
         if let LogicalOperator::Join {
             left,
@@ -211,7 +210,10 @@ pub(crate) fn reorder<C: Statistics>(catalog: &C, node: &mut LogicalOperator<'_>
         } = node
         {
             if conditions.is_empty() && on_probes.is_empty() {
-                pair::reorder(catalog, left, right, columns, filters)?;
+                if pair::reorder(catalog, left, right, columns, filters)? {
+                    *join_scope = JoinScope::Ordered(Box::new([query::RelationIndex(1), query::RelationIndex(0)]));
+                    return Ok(());
+                }
             }
         }
     }
@@ -219,7 +221,7 @@ pub(crate) fn reorder<C: Statistics>(catalog: &C, node: &mut LogicalOperator<'_>
     // GEQO may search a comma list even when explicit joins cannot be flattened.
     if (!genetic && !(3..=DP_LIMIT).contains(&n))
         || (n > search.collapse_limit
-            && (!genetic || matches!(scope, JoinScope::Explicit(_))))
+            && (!genetic || matches!(join_scope, JoinScope::Explicit(_))))
     {
         return Ok(());
     }
@@ -235,7 +237,8 @@ pub(crate) fn reorder<C: Statistics>(catalog: &C, node: &mut LogicalOperator<'_>
         graph.dynamic()
     };
     if let Some(order) = order {
-        spine.apply(&order, columns, filters);
+        spine.apply(&order);
+        *join_scope = JoinScope::Ordered(order.into_iter().map(query::RelationIndex).collect());
     }
     Ok(())
 }
@@ -321,12 +324,7 @@ impl Spine<'_, '_> {
         Ok(Some(graph))
     }
 
-    fn apply(
-        self,
-        order: &[usize],
-        columns: &mut [query::TargetEntry<'_>],
-        filters: &mut [Predicate],
-    ) {
+    fn apply(self, order: &[usize]) {
         let Self {
             mut tables,
             mut joins,
@@ -336,23 +334,12 @@ impl Spine<'_, '_> {
         for (i, &id) in order.iter().enumerate() {
             positions[id] = i;
         }
-        let mut remap = |mut v: query::Var, _: usize| {
-            v.relation.0 = positions[v.relation.0];
-            Some(Expr::Column(ColumnRef::Column(v)))
-        };
-        for target in columns {
-            target.expression.substitute_columns(&mut remap);
-        }
-        for test in filters {
-            test.substitute_columns(&mut remap);
-        }
         // Install each ON term on the first prefix containing both inputs.
         let mut moved = Vec::new();
         for conditions in &mut joins {
             moved.append(conditions);
         }
-        for mut test in moved {
-            test.substitute_columns(&mut remap);
+        for test in moved {
             let Predicate::Compare {
                 left: Expr::Column(ColumnRef::Column(a)),
                 right: Expr::Column(ColumnRef::Column(b)),
@@ -361,23 +348,7 @@ impl Spine<'_, '_> {
             else {
                 unreachable!()
             };
-            joins[a.relation.0.max(b.relation.0) - 1].push(test);
-        }
-        // Each leaf carries its own filters through the permutation.
-        for node in &mut tables {
-            let scan = match &mut **node {
-                LogicalOperator::Filter { input, predicates } => {
-                    for predicate in predicates {
-                        predicate.substitute_columns(&mut remap);
-                    }
-                    input.as_mut()
-                }
-                scan => scan,
-            };
-            let LogicalOperator::Scan { relation, .. } = scan else {
-                unreachable!()
-            };
-            relation.0 = positions[relation.0];
+            joins[positions[a.relation.0].max(positions[b.relation.0]) - 1].push(test);
         }
         // Slots stay fixed. Move the authorized table references and aliases
         // by permutation cycles, without cloning a scan or an expression tree.
