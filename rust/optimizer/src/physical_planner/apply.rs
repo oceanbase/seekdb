@@ -28,8 +28,20 @@ pub mod pair;
 pub struct ApplyPlan {
     pub pair: Option<Box<pair::PairProbe>>,
     pub semi_build: Option<bool>,
-    pub computed_hash: Option<bool>,
+    pub computed: Option<Computed>,
+    pub membership: Option<Membership>,
+    pub nested: bool,
     pub existence: Option<Existence>,
+}
+
+pub struct Computed {
+    pub hash: bool,
+    /// Stable scalar probe identity and the index chosen for a CASE test.
+    pub tests: Vec<(usize, Oid)>,
+}
+pub enum Membership {
+    Indexed,
+    Values,
 }
 
 pub enum Existence {
@@ -80,19 +92,53 @@ pub(crate) fn select<C: Statistics>(
     let ScalarApply { outer, probes, .. } = input.as_ref() else {
         return Ok(None);
     };
-    if demand.correlated {
-        return Ok(Some(ApplyPlan::default()));
-    }
     let (outer, filters) = match outer.as_ref() {
         Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
         outer => (outer, &[][..]),
     };
+    let methods = catalog.join_methods();
+    if demand.correlated {
+        let membership = if matches!(filters, [Predicate::Truth(Expr::Subquery { .. })])
+            && columns
+                .iter()
+                .all(|t| matches!(t.expression, Expr::Column(_)))
+        {
+            match probes.as_slice() {
+                [(_, ScalarProbe::RowTest { input, .. })] => {
+                    let mut node = input.as_ref();
+                    while let Project { input, .. } | Filter { input, .. } | Inline { input, .. } =
+                        node
+                    {
+                        node = input
+                    }
+                    match node {
+                        Set { values: true, .. } | Values { .. } if methods.hash => {
+                            Some(Membership::Values)
+                        }
+                        _ if methods.nested_loop => Some(Membership::Indexed),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        return Ok(Some(ApplyPlan {
+            membership,
+            ..Default::default()
+        }));
+    }
+    let nested = methods.nested_loop
+        && matches!(outer, Scan { lock: None, .. })
+        && matches!(filters, [Predicate::Exists { negated: false, .. }])
+        && matches!(probes.as_slice(),[(_,ScalarProbe::Rows(row))] if !row.independent);
     let semi_build = if !demand.startup && catalog.join_methods().hash && probes.len() == 1 {
         build_left(catalog, outer)?
     } else {
         None
     };
-    let computed_hash = if probes.len() > 1
+    let computed = if probes.len() > 1
         && matches!(
             filters,
             [Predicate::Truth(Expr::Call {
@@ -104,7 +150,7 @@ pub(crate) fn select<C: Statistics>(
             .iter()
             .all(|target| matches!(target.expression, Expr::Column(_)))
     {
-        compute(outer, probes, catalog)?
+        compute(outer, probes, catalog, filters)?
     } else {
         None
     };
@@ -118,7 +164,9 @@ pub(crate) fn select<C: Statistics>(
     Ok(Some(ApplyPlan {
         pair,
         semi_build,
-        computed_hash,
+        computed,
+        nested,
+        membership: None,
         existence,
     }))
 }
@@ -348,8 +396,9 @@ fn build_left<C: Statistics>(
 fn compute<C: Statistics>(
     outer: &LogicalOperator<'_>,
     probes: &[(usize, ScalarProbe<'_>)],
-    catalog: &C,
-) -> Result<Option<bool>, C::Error> {
+    catalog: &mut C,
+    filters: &[Predicate],
+) -> Result<Option<Computed>, C::Error> {
     let LogicalOperator::Scan {
         lock: None, table, ..
     } = outer
@@ -376,5 +425,76 @@ fn compute<C: Statistics>(
     // For repeated keys a semi join stops after the first matching row.
     // Estimate sqrt(N) probes before a hit without column statistics.
     let hash = methods.hash && (!methods.nested_loop || left * right.sqrt() >= right);
-    Ok(Some(hash))
+    let mut tests = vec![];
+    if let [Predicate::Truth(Expr::Call { operands, .. })] = filters {
+        if let [Expr::Subquery { index, .. }, key @ Expr::Case(case)] = operands.as_ref() {
+            if *index == probes.last().unwrap().0 && case.operand.is_none() {
+                for [when, _] in &case.arms {
+                    let Some(id) = membership(when) else { continue };
+                    if occurrences(key, id) != 1 {
+                        continue;
+                    }
+                    let Some((_, ScalarProbe::Rows(probe))) = probes.iter().find(|(i, _)| *i == id)
+                    else {
+                        continue;
+                    };
+                    if !probe.independent
+                        || !probe.predicates.is_empty()
+                        || !probe.order.is_empty()
+                        || probe.limit.count.is_some()
+                        || probe.limit.offset != 0
+                        || probe.distinct
+                        || !probe.children.is_empty()
+                    {
+                        continue;
+                    }
+                    let LogicalOperator::Scan {
+                        table, lock: None, ..
+                    } = &probe.input
+                    else {
+                        continue;
+                    };
+                    let Expr::Column(ColumnRef::Column(v)) = &probe.target.expression else {
+                        continue;
+                    };
+                    let Some(column) = v.catalog_id() else {
+                        continue;
+                    };
+                    // CASE WHEN treats FALSE and UNKNOWN identically here.
+                    catalog.prepare_access(table, &[])?;
+                    if let Some(index) = catalog.positive_access(table, column.0)? {
+                        tests.push((id, index));
+                    }
+                }
+            }
+        }
+    }
+    Ok(Some(Computed { hash, tests }))
+}
+
+fn membership(condition: &Expr) -> Option<usize> {
+    let expr = match condition {
+        Expr::Predicate(p) => match p.as_ref() {
+            Predicate::Truth(value) => value,
+            _ => return None,
+        },
+        expr => expr,
+    };
+    let Expr::Call {
+        function: query::Function::ArrayMember,
+        operands,
+        ..
+    } = expr
+    else {
+        return None;
+    };
+    let [Expr::Subquery { index, .. }, _] = operands.as_ref() else {
+        return None;
+    };
+    Some(*index)
+}
+fn occurrences(key: &Expr, id: usize) -> usize {
+    let mut count = usize::from(matches!(key,Expr::Subquery{index,..} if *index==id));
+    key.for_each_child(|child| count += occurrences(child, id));
+    count
 }

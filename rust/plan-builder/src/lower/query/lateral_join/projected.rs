@@ -60,6 +60,7 @@ pub(in super::super) fn replace(
 }
 
 pub(in super::super) fn reduce<C: PlanCatalog>(
+    choice: optimizer::physical_planner::join::projection::driver::Projection,
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
@@ -136,13 +137,14 @@ pub(in super::super) fn reduce<C: PlanCatalog>(
         // A forwarded single key needs no heap columns. Preserve the
         // parent projection, including the null mask on unmatched rows.
         Some(Item::Forward(_))
-            if columns.len() == 1
-                && matches!(driver.as_ref(), Node::Values { .. })
-                && catalog.index_scans_enabled() =>
+            if columns.len() == 1 && matches!(driver.as_ref(), Node::Values { .. }) =>
         {
-            let Some(index) = catalog.positive_key_index(table, physical.0)? else {
+            let optimizer::physical_planner::join::projection::driver::Projection::Forward(index) =
+                choice
+            else {
                 return Ok(());
             };
+            let index = catalog.bind_index(table, index)?;
             *path = ScanAccess::Secondary {
                 index,
                 key: IndexSearch::Outer {
@@ -158,7 +160,10 @@ pub(in super::super) fn reduce<C: PlanCatalog>(
         // A constant projected below the lower join is valid for every
         // real row of its preserved input, never for a miss of the top join.
         Some(Item::Constant(value))
-            if matches!(driver.as_ref(), Node::Scan { .. })
+            if matches!(
+                choice,
+                optimizer::physical_planner::join::projection::driver::Projection::Constant
+            ) && matches!(driver.as_ref(), Node::Scan { .. })
                 && columns.iter().all(|v| matches!(v, Item::Forward(_))) =>
         {
             let Some(test) = replace(&condition.predicates[0], x, value, width + y.0, *physical)

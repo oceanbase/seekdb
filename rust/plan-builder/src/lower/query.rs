@@ -75,7 +75,7 @@ use super::access::{self, AccessStrategy};
 use super::builder::{self, LockInput, PlannedBlock, PhysicalExprBuilder, PlanBuildError, ProjectionSpec};
 
 use super::catalog::{
-    ColumnOrigin, ColumnOrigins, JoinMethods, JoinPartition, OrderedIndex,
+    ColumnOrigin, ColumnOrigins, JoinPartition, OrderedIndex,
     ParallelScan, PlanCatalog, ScanTable,
 };
 
@@ -1313,9 +1313,8 @@ fn join_tree<C: PlanCatalog>(
                 method: method.unwrap_or(JoinMethod::NestedLoop { probe }),
             },
         };
-        if binary && parents.is_empty() && kind == query::JoinKind::Inner && methods.hash
-            && !first_row && !lateral && !grouped && catalog.index_scans_enabled() {
-            lateral_join::probe_hash::apply(catalog, &mut root, &slots, &inner.columns, filters)?;
+        if let Some(choice)=policy.endpoint.filter(|_|!lateral){
+            lateral_join::probe_hash::apply(choice,catalog, &mut root, &slots, &inner.columns, filters)?;
         }
         if let Some(right) = group_scan.filter(|_| unconditional_left) {
             grouping::lift_optional(&mut root, width, right);
@@ -1870,7 +1869,14 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
                 Some(AccessMethod::Multiplicity(index))=>(None,Some(*index)),
                 _=>(None,None),
             };
-            let (mut source, slots, origins) = if let Some(keys) = lateral_membership::right_keys(&node, &spec, catalog) {
+            let membership=match &mut node{
+                LogicalOperator::SubqueryFilter{strategy:Some(plan),..}=>match plan.as_mut(){
+                    optimizer::physical_planner::subquery::SubqueryStrategy::Probe(probe)=>probe.lateral.take(),
+                    _=>None,
+                },
+                _=>None,
+            };
+            let (mut source, slots, origins) = if let Some(keys) = membership {
                 lateral_membership::build_right(node,keys,parents,&mut spec.filter,catalog,&mut parameters)?
             } else {
                 join_inputs(node, parents, &mut Vec::new(), catalog, &mut parameters)?
@@ -1989,7 +1995,7 @@ fn build_source<'sql, C: PlanCatalog>(
             Ok((result, ColumnOrigins::SingleTable(input.origin)))
         }
         LogicalOperator::ScalarApply { outer, probes, strategy } => {
-            let optimizer::physical_planner::apply::ApplyPlan { pair, semi_build, computed_hash, existence } =
+            let optimizer::physical_planner::apply::ApplyPlan { pair, semi_build, computed, existence, nested:allow_nested, membership } =
                 *strategy.ok_or(Unsupported)?;
             let (mut outer, mut filters) = match *outer {
                 LogicalOperator::Filter { input, predicates } => (*input, predicates),
@@ -2050,6 +2056,9 @@ fn build_source<'sql, C: PlanCatalog>(
             }
             let post = post_plans;
             let (ids, probes): (Vec<_>, Vec<_>) = pre.into_iter().unzip();
+            let tests=computed.as_ref().map(|plan|plan.tests.iter()
+                .map(|(id,index)|ids.iter().position(|i|i==id).map(|pos|(pos,*index)).ok_or(Unsupported))
+                .collect::<Result<Vec<_>,_>>()).transpose()?.unwrap_or_default();
             let semi = filters.iter().find_map(|p| {
                 let query::Predicate::Exists { query: query::Expr::Subquery { index, .. }, negated: false } = p else { return None };
                 ids.iter().position(|id| id == index)
@@ -2100,7 +2109,7 @@ fn build_source<'sql, C: PlanCatalog>(
                 }
                 let apply = |input, probes| Operator::ScalarApply { outer: Box::new(input), probes };
                 let nested = if parents.is_empty() && semi == Some(0) && filters.len() == 1 && unlocked
-                    && matches!(root, Operator::Scan { .. }) && catalog.join_methods().nested_loop
+                    && matches!(root, Operator::Scan { .. }) && allow_nested
                 {
                     computed_semi::nested(&mut plans)
                 } else { None };
@@ -2109,7 +2118,7 @@ fn build_source<'sql, C: PlanCatalog>(
                     && spec.projection.iter().all(|t| matches!(t.expression, query::Expr::Column(_)))
                 {
                     let prefix = parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum();
-                    lateral_membership::take(&filters, &mut plans, prefix, slots[0].len(), catalog.join_methods())
+                    membership.and_then(|choice|lateral_membership::take(&filters, &mut plans, prefix, slots[0].len(),choice))
                 } else { None };
                 root = if let Some(path) = membership {
                     filters.clear();
@@ -2120,10 +2129,10 @@ fn build_source<'sql, C: PlanCatalog>(
                         outer: Box::new(root), inner: Inner::Table(inner), condition,
                         method: physical_plan::JoinMethod::NestedLoop { probe: None },
                     }
-                } else if let (Some(cost), [filter], [columns]) = (computed_hash, filters.as_slice(), slots.as_slice()) {
+                } else if let (Some(cost), [filter], [columns]) = (computed, filters.as_slice(), slots.as_slice()) {
                     let predicate = bindings.predicate(filter)?;
                     filters.clear();
-                    match computed_semi::prepare(catalog, cost, columns.len(), &mut plans, &predicate)? {
+                    match computed_semi::prepare(catalog, cost, &tests, columns.len(), &mut plans, &predicate)? {
                         Some(join) => join.apply(root, plans),
                         None => Operator::Filter {
                             input: Box::new(apply(root, plans)), predicates: physical_expr::ExpressionGroup::predicates(vec![predicate]),
@@ -2157,8 +2166,8 @@ fn build_source<'sql, C: PlanCatalog>(
         }
         LogicalOperator::SubqueryFilter { outer,inner,predicates,test,negated,strategy } => {
             use optimizer::physical_planner::subquery::{Probe,SubqueryStrategy};
-            let Probe {partitions,joined,member_leaves,pairs:chosen_pairs,semi,parallel,expansion,restrict_driver,merge_inner:merge,
-                       anti,right_anti,point_anti,merge_anti,merge_outer,member,comparison,values,branch,unique_probe,filtered} = match *strategy.ok_or(super::InvalidPlan::MissingStrategy("subquery filter"))? {
+            let Probe {partitions,joined,member_leaves,pairs:chosen_pairs,semi,parallel,expansion,restrict_driver,projected,lateral:_,
+                       anti,right_anti,point_anti,merge_anti,restrict_preserved,member,comparison,values,branch,unique_probe,filtered} = match *strategy.ok_or(super::InvalidPlan::MissingStrategy("subquery filter"))? {
                 SubqueryStrategy::Common(choice) => {
                     let mut parameters=Default::default();
                     let left=input(*outer,&[],&[],&[],catalog,&mut parameters)?;
@@ -2275,8 +2284,8 @@ fn build_source<'sql, C: PlanCatalog>(
                 return Ok((plan,ColumnOrigins::Relations(origins)));
             }
             let mut anti = anti.map(|path| anti::bind(path, &slots[0], &inner.slots, &mut test)).transpose()?;
-            let computed = if anti.is_none() && !negated && predicates.is_empty() {
-                anti::projected(catalog, &columns, &slots, &mut outer, &mut inner, &test, &mut bindings, merge)?
+            let computed = if let Some(choice)=projected{
+                anti::projected::<C>(choice, &columns, &slots, &mut outer, &mut inner, &test, &mut bindings)?
             } else { None };
             let (mut predicates, mut physical) = crate::lower::builder::subquery(&mut bindings, &inner.slots, &predicates, &test)?;
             if let Some((driver, index)) = unique_probe {
@@ -2478,8 +2487,8 @@ fn build_source<'sql, C: PlanCatalog>(
                 let filter = Operator::SubqueryFilter {
                     outer: Box::new(outer), inner: inner.source, predicates: physical_expr::ExpressionGroup::predicates(predicates), test,
                 };
-                if merge_outer {
-                    joined_membership::restrict_preserved(catalog, filter, &slots, &logical)?
+                if restrict_preserved {
+                    joined_membership::restrict_preserved(filter, &slots, &logical)?
                 } else { filter }
             };
             let mut plan = builder::project_query(spec, bindings, root, limit)?;
@@ -2520,6 +2529,10 @@ fn build_source<'sql, C: PlanCatalog>(
             if access::match_predicate(&spec.filter).is_some() {return Err(Unsupported.into());}
             let mut parameters = Default::default();
             let methods = catalog.join_methods();
+            let (values_path,nested_path)=match &node{
+                LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_ref().map(|p|(p.values,p.nested)).unwrap_or_default(),
+                _=>(None,None)
+            };
             let (counted,runs)=match &mut node{
                 LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_mut()
                     .and_then(|p|p.group.as_mut()).map(|p|(p.counted.take(),p.runs.take())).unwrap_or_default(),
@@ -2730,8 +2743,8 @@ fn build_source<'sql, C: PlanCatalog>(
                 if catalog.join_methods().hash && spec.filter.is_empty() {
                     lateral_join::reduce(&mut root, &slots, repeated,
                         |old, new| catalog.rebind_function(old, new))?;
-                    if catalog.join_methods().nested_loop {
-                        lateral_join::projected::reduce(catalog, &mut root, &slots)?;
+                    if let Some(path)=nested_path {
+                        lateral_join::projected::reduce(path,catalog, &mut root, &slots)?;
                     }
                 }
                 if catalog.join_methods().nested_loop && spec.filter.is_empty() && !first_row && limit.count.is_none() {
@@ -2830,7 +2843,9 @@ fn build_source<'sql, C: PlanCatalog>(
                 if let Some(keys) = filtered {
                     lateral_join::filtered::apply(&mut plan.plan.root, &slots, keys, catalog)?;
                 }
-                lateral_join::value_probe::apply(&mut plan.plan.root, &slots, catalog)?;
+                if let Some(path)=values_path{
+                    lateral_join::value_probe::apply(path,&mut plan.plan.root, &slots, catalog)?;
+                }
                 lateral_join::group_forward(&mut plan.plan.root, &slots, catalog.join_methods().hash);
             }
             memoize::reject_missing(&mut plan.plan.root, &slots, catalog.memoize_enabled());

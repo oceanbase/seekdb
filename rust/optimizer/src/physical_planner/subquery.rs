@@ -18,6 +18,7 @@ pub mod anti;
 mod branch;
 mod keys;
 mod parallel;
+pub mod projection;
 pub mod semi;
 pub use branch::BranchPlan;
 pub use keys::{ComparisonProbe, Member};
@@ -50,8 +51,9 @@ pub struct Probe {
     pub parallel: Option<ParallelSemi>,
     pub expansion: Option<bool>,
     pub restrict_driver: bool,
-    pub merge_inner: bool,
-    pub merge_outer: bool,
+    pub projected:Option<projection::Projected>,
+    pub restrict_preserved:bool,
+    pub lateral:Option<(u64,Expr)>,
     pub anti: Option<anti::AntiJoin>,
     pub right_anti: Option<anti::RightAnti>,
     pub point_anti: Option<anti::PointAnti>,
@@ -286,12 +288,13 @@ pub(crate) fn select<C: Statistics>(
         },
         expansion,
         restrict_driver,
-        merge_inner: prefer_merge(catalog, inner)?,
+        projected:if methods.hash&&simple&&direct&&anti.is_none(){projection::projected(catalog,inner,test)?}else{None},
+        lateral:if methods.hash&&demand.correlated{projection::right_keys(input,filters)}else{None},
         anti,
         point_anti,
         right_anti,
         merge_anti,
-        merge_outer,
+        restrict_preserved:merge_outer&&methods.hash&&projection::restrict(catalog,outer,inner,test)?,
         member,
         comparison,
     })))

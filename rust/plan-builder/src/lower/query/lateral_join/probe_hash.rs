@@ -34,7 +34,10 @@ fn endpoint<T, I>(n: &mut Node<T, I>) -> Option<(&mut InputSlot, sql_types::SqlT
         } if matches!(items.as_slice(), [Item::Forward(InputSlot(0))]) => (),
         _ => return None,
     }
-    let Node::ScalarSubquery { input, result_type, .. } = input.as_mut() else {
+    let Node::ScalarSubquery {
+        input, result_type, ..
+    } = input.as_mut()
+    else {
         return None;
     };
     let Node::Limit {
@@ -60,27 +63,15 @@ fn endpoint<T, I>(n: &mut Node<T, I>) -> Option<(&mut InputSlot, sql_types::SqlT
     Some((slot, result_type.clone()))
 }
 
-fn range(test: &PhysicalExpr, slots: &[u64]) -> Option<(u64, TupleSearch)> {
-    let (comparison, key, value) = product::operands(test)?;
-    if !matches!(
-        comparison,
-        Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge
-    ) {
-        return None;
+use optimizer::physical_planner::join::sequence::bitmap::Range;
+
+fn range(choice: Range) -> TupleSearch {
+    TupleSearch {
+        heap: None,
+        bitmap: true,
+        comparison: choice.comparison,
+        bound: vec![ScalarValue::bigint(choice.value)],
     }
-    let Kind::Constant(v) = value.kind() else {
-        return None;
-    };
-    let value = v.as_i64().ok()??;
-    Some((
-        *slots.get(key.input_slot()?.0)?,
-        TupleSearch {
-            heap: None,
-            bitmap: true,
-            comparison,
-            bound: vec![ScalarValue::bigint(value)],
-        },
-    ))
 }
 
 fn keys<T, I>(c: &JoinCondition<T, I>, left: usize, right: usize) -> Option<Vec<Keys>> {
@@ -108,6 +99,7 @@ fn keys<T, I>(c: &JoinCondition<T, I>, left: usize, right: usize) -> Option<Vec<
 }
 
 pub(in super::super) fn apply<C: PlanCatalog>(
+    [left, right]: [Range; 2],
     catalog: &C,
     node: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
@@ -151,33 +143,19 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     if shape::full_scan(input).is_none() {
         return Ok(());
     }
-    let ([test], Node::Scan { table: lhs, access }) = (predicates.as_slice(), input.as_mut())
-    else {
+    let ([_], Node::Scan { table: lhs, access }) = (predicates.as_slice(), input.as_mut()) else {
         return Ok(());
     };
-    let Some((l, lk)) = range(test, a) else {
-        return Ok(());
-    };
-    if !matches!(filter, Predicate::Compare {
-        left: query::Expr::Column(query::ColumnRef::Column(v)),
-        right: query::Expr::SignedInteger { .. }, ..
-    } if v.relation.0 == 1)
-    {
-        return Ok(());
-    }
     let filter = PhysicalExprBuilder::join(vec![a, b]).predicate(filter)?;
     let Some(local) = remap(&filter, &|slot| slot.checked_sub(a.len())) else {
         return Ok(());
     };
-    let Some((r, rk)) = range(&local, b) else {
-        return Ok(());
-    };
-    let (Some(li), Some(ri)) = (
-        catalog.bitmap_key(lhs, l, true)?,
-        catalog.bitmap_key(rhs, r, true)?,
-    ) else {
-        return Ok(());
-    };
+    if !a.contains(&left.column) || !b.contains(&right.column) {
+        return Err(Unsupported.into());
+    }
+    let li = catalog.bind_index(lhs, left.index)?;
+    let ri = catalog.bind_index(rhs, right.index)?;
+    let (lk, rk) = (range(left), range(right));
     let mut output = Vec::new();
     for id in b {
         output.push(
@@ -224,7 +202,10 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     };
     plan.root = Node::Projection {
         input: Box::new(applied),
-        expressions: Projection::from_items((0..=b.len()).map(|i| Item::Forward(InputSlot(i))).collect(), 0),
+        expressions: Projection::from_items(
+            (0..=b.len()).map(|i| Item::Forward(InputSlot(i))).collect(),
+            0,
+        ),
     };
     *method = JoinMethod::HashPairs {
         keys,

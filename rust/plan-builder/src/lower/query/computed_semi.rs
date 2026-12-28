@@ -16,8 +16,8 @@
 //! scalar probes. Project the subject once per outer row, so rescanning
 //! the inner table never repeats its evaluation.
 use super::*;
-use physical_plan::{Projection, ProjectionItem, ScalarProbe, SubqueryTest};
 use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
+use physical_plan::{Projection, ProjectionItem, ScalarProbe, SubqueryTest};
 use sql_types::Oid;
 use std::sync::Arc;
 
@@ -66,7 +66,8 @@ fn direct_column<T, I>(node: &Node<T, I>, width: usize) -> Option<(&T, usize)> {
 
 pub(super) fn prepare<C: PlanCatalog>(
     catalog: &C,
-    hash: bool,
+    choice: optimizer::physical_planner::apply::Computed,
+    tests: &[(usize, sql_types::Oid)],
     width: usize,
     plans: &mut Vec<ScalarProbe<C::Table, C::Index>>,
     predicate: &PhysicalExpr,
@@ -105,65 +106,30 @@ pub(super) fn prepare<C: PlanCatalog>(
     if !safe {
         return Ok(None);
     }
-    if let Kind::Case {
-        selector: None,
-        arms,
-        ..
-    } = key.kind()
-    {
-        for (condition, _) in arms {
-            let Kind::Truth(test) = condition.kind() else {
-                continue;
-            };
-            let Kind::ArrayAccess {
-                array,
-                membership: true,
-                ..
-            } = test.kind()
-            else {
-                continue;
-            };
-            let Some(slot) = array.input_slot() else {
-                continue;
-            };
-            let Some(i) = slot.0.checked_sub(width) else {
-                continue;
-            };
-            let Some(probe) = plans.get_mut(i) else {
-                continue;
-            };
-            let mut uses = 0;
-            key.visit_inputs(&mut |s| uses += usize::from(s == slot));
-            if uses != 1 || !probe.fixed_for_scan() {
-                continue;
-            }
-            let Some((table, column)) = direct_column(&probe.input, width) else {
-                continue;
-            };
-            let Some(index) = catalog.positive_key_index(table, column)? else {
-                continue;
-            };
-            // CASE WHEN takes the same arm for FALSE and UNKNOWN. A
-            // compact unique index may therefore omit its NULL entries.
-            let Node::Projection { input, .. } = &mut probe.input else {
-                continue;
-            };
-            let Node::BindOuter { input } = input.as_mut() else {
-                continue;
-            };
-            let Node::Scan { access, .. } = input.as_mut() else {
-                continue;
-            };
-            *access = ScanAccess::Secondary {
-                index,
-                key: physical_plan::IndexSearch::Tuple(physical_plan::TupleSearch {
-                    heap: None,
-                    comparison: sql_types::postgres::Comparison::Eq,
-                    bound: Vec::new(),
-                    bitmap: false,
-                }),
-            };
-        }
+    for &(position, index) in tests {
+        let probe = plans.get_mut(position).ok_or(Unsupported)?;
+        let Some((table, _)) = direct_column(&probe.input, width) else {
+            return Err(Unsupported.into());
+        };
+        let index = catalog.bind_index(table, index)?;
+        let Node::Projection { input, .. } = &mut probe.input else {
+            return Err(Unsupported.into());
+        };
+        let Node::BindOuter { input } = input.as_mut() else {
+            return Err(Unsupported.into());
+        };
+        let Node::Scan { access, .. } = input.as_mut() else {
+            return Err(Unsupported.into());
+        };
+        *access = ScanAccess::Secondary {
+            index,
+            key: physical_plan::IndexSearch::Tuple(physical_plan::TupleSearch {
+                heap: None,
+                comparison: sql_types::postgres::Comparison::Eq,
+                bound: vec![],
+                bitmap: false,
+            }),
+        };
     }
     let mut items: Vec<_> = (0..width)
         .map(|i| ProjectionItem::Forward(InputSlot(i)))
@@ -182,7 +148,7 @@ pub(super) fn prepare<C: PlanCatalog>(
         Oid::BOOL.sql_type(),
     )
     .map_err(|_| Unsupported)?;
-    let membership = hash.then_some((InputSlot(width), InputSlot(inner)));
+    let membership = choice.hash.then_some((InputSlot(width), InputSlot(inner)));
     let test = SubqueryTest::Quantified {
         comparison,
         any: true,
@@ -214,24 +180,73 @@ pub(super) fn nested<T, I>(
     plans: &mut Vec<ScalarProbe<T, I>>,
 ) -> Option<(T, physical_plan::JoinCondition<T, I>)> {
     use physical_plan::{InnerReuse, JoinCondition, JoinOutput, ProbeKind};
-    let [ScalarProbe { input, kind: ProbeKind::Exists(_), scope: physical_plan::ProbeScope::Row }] = &mut plans[..]
-        else { return None };
-    let Node::Projection { input, expressions: Projection::Expressions { items, .. } } = input
-        else { return None };
-    if !matches!(items.as_slice(), [ProjectionItem::Constant(_)]) { return None; }
-    let Node::Filter { input, predicates } = input.as_mut() else { return None };
-    let [test] = predicates.as_slice() else { return None };
-    let Kind::Truth(test) = test.kind() else { return None };
-    let Kind::ArrayAccess { membership: true, array, .. } = test.kind() else { return None };
+    let [
+        ScalarProbe {
+            input,
+            kind: ProbeKind::Exists(_),
+            scope: physical_plan::ProbeScope::Row,
+        },
+    ] = &mut plans[..]
+    else {
+        return None;
+    };
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = input
+    else {
+        return None;
+    };
+    if !matches!(items.as_slice(), [ProjectionItem::Constant(_)]) {
+        return None;
+    }
+    let Node::Filter { input, predicates } = input.as_mut() else {
+        return None;
+    };
+    let [test] = predicates.as_slice() else {
+        return None;
+    };
+    let Kind::Truth(test) = test.kind() else {
+        return None;
+    };
+    let Kind::ArrayAccess {
+        membership: true,
+        array,
+        ..
+    } = test.kind()
+    else {
+        return None;
+    };
     array.input_slot()?;
-    let Node::ScalarApply { outer, probes } = input.as_mut() else { return None };
-    if !matches!(probes.as_slice(), [ScalarProbe { kind: ProbeKind::Array(_), .. }]) { return None; }
-    let Node::BindOuter { input } = outer.as_mut() else { return None };
+    let Node::ScalarApply { outer, probes } = input.as_mut() else {
+        return None;
+    };
+    if !matches!(
+        probes.as_slice(),
+        [ScalarProbe {
+            kind: ProbeKind::Array(_),
+            ..
+        }]
+    ) {
+        return None;
+    }
+    let Node::BindOuter { input } = outer.as_mut() else {
+        return None;
+    };
     super::shape::full_scan(input)?;
-    let Node::Scan { table, .. } = std::mem::replace(input.as_mut(), Node::OneRow) else { unreachable!() };
-    Some((table, JoinCondition {
-        reuse: InnerReuse::Materialize, on_probes: std::mem::take(probes),
-        lateral: false, parent_width: 0, predicates: std::mem::take(predicates),
-        output: JoinOutput::Semi, left_nulls: None,
-    }))
+    let Node::Scan { table, .. } = std::mem::replace(input.as_mut(), Node::OneRow) else {
+        unreachable!()
+    };
+    Some((
+        table,
+        JoinCondition {
+            reuse: InnerReuse::Materialize,
+            on_probes: std::mem::take(probes),
+            lateral: false,
+            parent_width: 0,
+            predicates: std::mem::take(predicates),
+            output: JoinOutput::Semi,
+            left_nulls: None,
+        },
+    ))
 }

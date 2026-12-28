@@ -158,3 +158,70 @@ pub(super) fn select<C: Statistics>(
             direct: false,
         }))
 }
+
+#[derive(Clone, Copy)]
+pub struct Range {
+    pub column: u64,
+    pub index: Oid,
+    pub comparison: Comparison,
+    pub value: i64,
+}
+
+/// Two restricted inputs with a correlated endpoint in the build key.
+pub(in crate::physical_planner::join) fn endpoint<C: Statistics>(
+    catalog: &mut C,
+    left: &LogicalOperator<'_>,
+    right: &LogicalOperator<'_>,
+    early: &[Predicate],
+    filters: &[Predicate],
+) -> Result<Option<[Range; 2]>, C::Error> {
+    let (LogicalOperator::Scan { table: a, .. }, LogicalOperator::Scan { table: b, .. }) =
+        (left, right)
+    else {
+        return Ok(None);
+    };
+    if filters.len() != 1 || early.len() != 1 {
+        return Ok(None);
+    }
+    let mut indexed = [None, None];
+    for test in early.iter().chain(filters) {
+        let Predicate::Compare {
+            operator,
+            left: Expr::Column(ColumnRef::Column(key)),
+            right: Expr::SignedInteger { value, .. },
+            ..
+        } = test
+        else {
+            return Ok(None);
+        };
+        let Some(column) = key.catalog_id() else {
+            return Ok(None);
+        };
+        let Some(comparison) = access::key_comparison(*operator) else {
+            return Ok(None);
+        };
+        if !matches!(
+            comparison,
+            Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge
+        ) {
+            return Ok(None);
+        }
+        let Some(source) = [a, b].get(key.relation.0).copied() else {
+            return Ok(None);
+        };
+        catalog.prepare_access(source, &[])?;
+        let Some(index) = catalog.bitmap_path(source, column.0, true)? else {
+            return Ok(None);
+        };
+        indexed[key.relation.0] = Some(Range {
+            column: column.0,
+            index,
+            comparison,
+            value: *value,
+        });
+    }
+    Ok(match indexed {
+        [Some(l), Some(r)] => Some([l, r]),
+        _ => None,
+    })
+}

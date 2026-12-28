@@ -193,10 +193,11 @@ fn coalesced(expr: &physical_expr::PhysicalExpr) -> bool {
 /// A simple grouping key keeps its input nullability. Grouping sets,
 /// expressions and outer joins need separate proofs. Membership has no
 /// use for the ordering of a single grouping column.
-fn grouped_key<C: super::PlanCatalog>(
-    catalog: &C,
-    root: &mut physical_plan::Operator<C::Table, C::Index>,
-) -> Result<bool, C::Error> {
+use optimizer::physical_planner::subquery::projection::Projected;
+fn grouped_key<T, I>(
+    required: bool,
+    root: &mut physical_plan::Operator<T, I>,
+) -> Result<bool, optimizer::Unsupported> {
     use physical_plan::{AggregateExpr, Operator as Node, Projection, ProjectionItem};
     let Node::Aggregate {
         hashed,
@@ -233,16 +234,12 @@ fn grouped_key<C: super::PlanCatalog>(
     else {
         return Ok(false);
     };
-    let Some(ProjectionItem::Forward(slot)) = items.get(output.0) else {
+    let Some(ProjectionItem::Forward(_)) = items.get(output.0) else {
         return Ok(false);
     };
-    let Node::Scan { table, .. } = &**scan else {
+    let Node::Scan { .. } = &**scan else {
         return Ok(false);
     };
-    if !catalog.hash_aggregation_enabled() {
-        return Ok(false);
-    }
-    let required = catalog.required_input(table, slot.0)?;
     *hashed = true;
     *input = std::mem::replace(source, Box::new(Node::OneRow));
     Ok(required)
@@ -251,14 +248,13 @@ fn grouped_key<C: super::PlanCatalog>(
 /// When a nullable column has a non-null COALESCE fallback, hash the
 /// computed key, retaining all original slots for the outer projection.
 pub(super) fn projected<C: super::PlanCatalog>(
-    catalog: &C,
+    choice: Projected,
     columns: &[Column],
     slots: &[Vec<u64>],
     outer: &mut physical_plan::Operator<C::Table, C::Index>,
     inner: &mut Input<C::Table, C::Index>,
     test: &SubqueryTest,
     bindings: &mut super::PhysicalExprBuilder<'_>,
-    merge: bool,
 ) -> Result<Option<(JoinMethod, std::sync::Arc<physical_expr::PhysicalExpr>)>, C::Error> {
     use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
     use physical_plan::{Operator as Node, Projection, ProjectionItem};
@@ -272,8 +268,7 @@ pub(super) fn projected<C: super::PlanCatalog>(
         return Ok(None);
     };
     let [layout] = slots else { return Ok(None) };
-    if !catalog.join_methods().hash
-        || access::key_comparison(*operator) != Some(Comparison::Ne)
+    if access::key_comparison(*operator) != Some(Comparison::Ne)
         || columns.is_empty()
         || !matches!(outer, Node::Scan { .. })
     {
@@ -300,14 +295,21 @@ pub(super) fn projected<C: super::PlanCatalog>(
                     input,
                 } => match items.as_slice() {
                     [ProjectionItem::Compute { expr, .. }] => coalesced(expr),
-                    [ProjectionItem::Forward(slot)] if merge => {
-                        let proof = super::joined_membership::required(catalog, input, *slot)?;
+                    [ProjectionItem::Forward(slot)] => {
+                        let Projected::Merge { preserved_required } = choice else {
+                            return Ok(None);
+                        };
+                        let proof =
+                            super::joined_membership::required(preserved_required, input, *slot)?;
                         ordered = proof.ordered;
                         proof.required
                     }
                     _ => false,
                 },
-                root => grouped_key(catalog, root)?,
+                root => match choice {
+                    Projected::Group { required } => grouped_key(required, root)?,
+                    _ => false,
+                },
             };
             if !required
                 || !matches!(right,Expr::Column(ColumnRef::Column(v)) if v.identity==query::ColumnIdentity::Output(query::OutputOrdinal(0)))

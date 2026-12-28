@@ -15,7 +15,7 @@
 //! Restrictions spanning several consecutive joins. Proofs use the
 //! original join kinds and predicates, before null extension or binding.
 use crate::{LogicalOperator, Statistics, physical_planner::scan::choose::Demand};
-mod bitmap;
+pub mod bitmap;
 pub use bitmap::Bitmap;
 mod coalesced;
 mod full;

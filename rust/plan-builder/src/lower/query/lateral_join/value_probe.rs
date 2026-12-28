@@ -15,7 +15,7 @@
 //! Avoid forming a complete product when a lateral VALUES list uses only
 //! the first scan and is joined to the second on a single integer key.
 //! A zero-width aggregate input observes multiplicities only.
-use super::super::{merge_group, PlanCatalog};
+use super::super::{OrderedIndex, PlanCatalog, merge_group};
 use super::*;
 use physical_plan::{IndexSearch, ScanAccess};
 
@@ -53,7 +53,8 @@ fn inspect<T, I>(node: &Node<T, I>, slots: &[Vec<u64>]) -> Option<Keys> {
     else {
         return None;
     };
-    if shape::full_scan(outer).is_none() || cross.lateral
+    if shape::full_scan(outer).is_none()
+        || cross.lateral
         || cross.left_nulls.is_some()
         || !matches!(cross.output, JoinOutput::Matches)
         || !cross.on_probes.is_empty()
@@ -105,13 +106,11 @@ fn inspect<T, I>(node: &Node<T, I>, slots: &[Vec<u64>]) -> Option<Keys> {
 }
 
 pub(in super::super) fn apply<C: PlanCatalog>(
+    choice: optimizer::physical_planner::join::projection::driver::ValuesPath,
     root: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
     catalog: &C,
 ) -> Result<(), C::Error> {
-    if !catalog.index_scans_enabled() {
-        return Ok(());
-    }
     let Node::Aggregate { input, .. } = root else {
         return Ok(());
     };
@@ -125,8 +124,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Some(keys) = inspect(input, slots) else {
         return Ok(());
     };
-    let methods = catalog.join_methods();
-    if keys.single && !methods.merge || !keys.single && !methods.nested_loop {
+    if keys.single != choice.single {
         return Ok(());
     }
     let Node::Join { outer, .. } = input.as_ref() else {
@@ -145,17 +143,18 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     };
     let l = slots[0][keys.driver.0];
     let r = slots[1][keys.lookup.0];
-    let Some(lhs) = catalog
-        .covering_index(left, &[l], &[l])?
-        .filter(|p| !p.fetch_heap && p.positions == [0])
-    else {
-        return Ok(());
+    if choice.columns != [l, r] {
+        return Err(Unsupported.into());
+    }
+    let lhs = OrderedIndex {
+        storage: catalog.bind_index(left, choice.indexes[0])?,
+        positions: vec![0],
+        fetch_heap: false,
     };
-    let Some(rhs) = catalog
-        .covering_index(right, &[r], &[r])?
-        .filter(|p| !p.fetch_heap && p.positions == [0])
-    else {
-        return Ok(());
+    let rhs = OrderedIndex {
+        storage: catalog.bind_index(right, choice.indexes[1])?,
+        positions: vec![0],
+        fetch_heap: false,
     };
     let Node::Join {
         outer,
@@ -208,7 +207,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
             },
         };
         cross.lateral = true;
-        if catalog.memoize_enabled() {
+        if choice.memoize {
             cross.reuse = InnerReuse::Memoize { slot, column: r }
         }
         (outer, path, JoinMethod::NestedLoop { probe: None }, cross)

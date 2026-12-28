@@ -14,13 +14,13 @@
 
 //! Reuse an integer membership input for one LATERAL invocation when
 //! it reads only the enclosing row or literals.
+use physical_expr::{InputSlot, PhysicalExprKind};
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
     ProbeKind, Projection, ProjectionItem, ScalarProbe, SubqueryTest,
 };
 use query::{Expr, Predicate};
-use physical_expr::{InputSlot, PhysicalExprKind};
-use sql_types::{postgres::builtins::procedure, ColumnDesc, RowLayout};
+use sql_types::{ColumnDesc, RowLayout, postgres::builtins::procedure};
 
 fn fixed<T, I>(node: &Node<T, I>, prefix: usize) -> bool {
     let Node::Projection {
@@ -71,7 +71,7 @@ pub(super) fn take<T, I>(
     probes: &mut Vec<ScalarProbe<T, I>>,
     prefix: usize,
     width: usize,
-    methods: super::JoinMethods,
+    choice: optimizer::physical_planner::apply::Membership,
 ) -> Option<Membership<T, I>> {
     let [Predicate::Truth(Expr::Subquery { .. })] = filters else {
         return None;
@@ -109,7 +109,11 @@ pub(super) fn take<T, I>(
         return None;
     }
     let output = RowLayout::new(vec![ColumnDesc::new(value.result_type().clone(), true)]);
-    if methods.nested_loop && indexed(&mut probe.input, prefix, width).is_some() {
+    if matches!(
+        choice,
+        optimizer::physical_planner::apply::Membership::Indexed
+    ) && indexed(&mut probe.input, prefix, width).is_some()
+    {
         let condition = JoinCondition {
             reuse: InnerReuse::Materialize,
             lateral: false,
@@ -128,7 +132,11 @@ pub(super) fn take<T, I>(
     let Node::ValueRows { children } = &probe.input else {
         return None;
     };
-    if !methods.hash || !children.iter().all(|node| fixed(node, prefix)) {
+    if !matches!(
+        choice,
+        optimizer::physical_planner::apply::Membership::Values
+    ) || !children.iter().all(|node| fixed(node, prefix))
+    {
         return None;
     }
     let test = SubqueryTest::Quantified {
@@ -150,11 +158,13 @@ pub(super) fn take<T, I>(
 /// array is constant across the scan. Both equal integer keys can use it
 /// directly, without building a second copy of the subplan.
 pub(super) fn constrain_equal_keys<T, I>(filters: &mut [Predicate], probes: &[ScalarProbe<T, I>]) {
-    let [ScalarProbe {
-        kind: ProbeKind::Array(_),
-        scope: physical_plan::ProbeScope::Statement | physical_plan::ProbeScope::Scan,
-        ..
-    }] = probes
+    let [
+        ScalarProbe {
+            kind: ProbeKind::Array(_),
+            scope: physical_plan::ProbeScope::Statement | physical_plan::ProbeScope::Scan,
+            ..
+        },
+    ] = probes
     else {
         return;
     };
@@ -190,12 +200,15 @@ pub(super) fn constrain_equal_keys<T, I>(filters: &mut [Predicate], probes: &[Sc
             _ => false,
         }
     }
-    let [Predicate::Compare {
-        left: a,
-        right: b,
-        operator,
-        ..
-    }, restriction @ Predicate::Compare { .. }] = filters
+    let [
+        Predicate::Compare {
+            left: a,
+            right: b,
+            operator,
+            ..
+        },
+        restriction @ Predicate::Compare { .. },
+    ] = filters
     else {
         return;
     };
@@ -215,7 +228,8 @@ pub(super) fn constrain_equal_keys<T, I>(filters: &mut [Predicate], probes: &[Sc
     else {
         return;
     };
-    if optimizer::access::key_comparison(*operator) != Some(query::Comparison::Eq) || !fixed(right) {
+    if optimizer::access::key_comparison(*operator) != Some(query::Comparison::Eq) || !fixed(right)
+    {
         return;
     }
     let peer = if left == a {
@@ -230,71 +244,6 @@ pub(super) fn constrain_equal_keys<T, I>(filters: &mut [Predicate], probes: &[Sc
         *left = peer;
     }
     filters[0] = std::mem::replace(&mut filters[1], implied);
-}
-
-/// The projected membership key may read ancestors of the candidate,
-/// but must not depend on the candidate itself. Removing that scope
-/// reduces every reference to an ancestor by exactly one level.
-pub(super) fn right_keys<C: super::PlanCatalog>(
-    plan: &super::LogicalOperator<'_>,
-    spec: &super::ProjectionSpec<'_>,
-    catalog: &C,
-) -> Option<(u64, Expr)> {
-    use super::LogicalOperator;
-    use query::ColumnRef;
-    let LogicalOperator::SubqueryFilter {
-        outer,
-        inner,
-        predicates,
-        test,
-        negated: false, ..
-    } = plan
-    else {
-        return None;
-    };
-    if !catalog.join_methods().hash
-        || !predicates.is_empty()
-        || ![outer, inner]
-            .iter()
-            .all(|p| matches!(p.as_ref(), LogicalOperator::Scan { lock: None, .. }))
-        || spec.filter.is_empty()
-        || spec
-            .filter
-            .iter()
-            .any(|p| !p.is_immutable() || p.any_child(Expr::references_outer))
-    {
-        return None;
-    }
-    let optimizer::SubqueryTest::Quantified {
-        left: Expr::Column(ColumnRef::Column(subject)),
-        operator,
-        right,
-        any: true,
-    } = test.as_ref()
-    else {
-        return None;
-    };
-    if super::access::key_comparison(*operator) != Some(query::Comparison::Eq)
-        || !subject.column_type.sql_type.is_signed_integer()
-        || !right.sql_type()?.is_signed_integer()
-        || !right.is_immutable()
-    {
-        return None;
-    }
-    let mut independent = true;
-    let mut key = right.clone();
-    key.substitute_columns(&mut |v, levels| match levels {
-        0 => None,
-        1 => {
-            independent = false;
-            None
-        }
-        _ => Some(Expr::OuterColumn {
-            levels: levels - 1,
-            value: ColumnRef::Column(v),
-        }),
-    });
-    independent.then_some((subject.catalog_id()?.0, key))
 }
 
 pub(super) fn build_right<C: super::PlanCatalog>(
@@ -312,7 +261,7 @@ pub(super) fn build_right<C: super::PlanCatalog>(
     ),
     C::Error,
 > {
-    use super::{input, outer_node, PhysicalExprBuilder, Unsupported};
+    use super::{PhysicalExprBuilder, Unsupported, input, outer_node};
     use physical_plan::{InnerReuse, JoinCondition, JoinMethod, JoinOutput};
     let super::LogicalOperator::SubqueryFilter { outer, inner, .. } = node else {
         return Err(Unsupported.into());

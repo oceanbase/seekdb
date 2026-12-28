@@ -165,24 +165,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     fn scan_layout(&self, _: &RelationRef<'_>) -> Option<Vec<sql_types::ColumnDesc>> {
         None
     }
-    fn required_input(&self, _table: &Self::Table, _slot: usize) -> Result<bool, Self::Error> {
-        Ok(false)
-    }
-    fn positive_key_index(
-        &self,
-        _table: &Self::Table,
-        _slot: usize,
-    ) -> Result<Option<Self::Index>, Self::Error> {
-        Ok(None)
-    }
-    fn covering_index(
-        &self,
-        table: &Self::Table,
-        keys: &[u64],
-        required: &[u64],
-    ) -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
-        self.distinct_index(table, keys, required)
-    }
     /// Recover the parent only for a complete ordered set of leaf scans.
     fn complete_parent(
         &self,
@@ -198,29 +180,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     fn observe_write_partitions(&mut self, parent:&Self::Table, leaves:&[Self::Table]) -> Result<(), Self::Error>;
     fn bind_probe(&self,table:&Self::Table)->Result<Self::Table,Self::Error>;
     fn bind_leaf(&self,table:&Self::Table,position:usize)->Result<Self::Table,Self::Error>;
-    fn parameter_index(
-        &self,
-        _table: &Self::Table,
-        _key: &query::Expr,
-    ) -> Result<Option<(Self::Index, usize)>, Self::Error> {
-        Ok(None)
-    }
-    fn distinct_index(
-        &self,
-        _table: &Self::Table,
-        _keys: &[u64],
-        _required: &[u64],
-    ) -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
-        Ok(None)
-    }
-    fn bitmap_key(
-        &self,
-        _: &Self::Table,
-        _: u64,
-        _range: bool,
-    ) -> Result<Option<Self::Index>, Self::Error> {
-        Ok(None)
-    }
     type Table;
     type Index;
     fn install_bindings(&mut self,bindings:Self::Bindings)->Result<(),Self::Error>;
@@ -242,17 +201,4 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     ) -> Result<ScanTable<Self::Table>, Self::Error>;
     fn bind_index(&self, table: &Self::Table, oid: sql_types::Oid) -> Result<Self::Index, Self::Error>;
     fn require_base(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
-    fn tuple_index(
-        &mut self,
-        table: &Self::Table,
-        filter: &[query::Predicate],
-        order: &[u64],
-        bounded: bool,
-    ) -> Result<Option<(Self::Index, physical_plan::TupleSearch)>, Self::Error>;
-    fn index<V>(
-        &mut self,
-        table: &Self::Table,
-        allowed: impl Fn(&[u8]) -> bool,
-        key: impl FnMut(u64, bool) -> Option<V>,
-    ) -> Result<Option<(Self::Index, V)>, Self::Error>;
 }

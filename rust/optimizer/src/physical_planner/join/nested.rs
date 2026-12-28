@@ -22,6 +22,7 @@ use query::{Expr, JoinKind, Predicate};
 #[derive(Clone, Copy, Default)]
 pub struct Probe {
     pub cache: super::Cache,
+    pub endpoint:Option<[super::sequence::bitmap::Range;2]>,
     pub coalesced: Option<sql_types::Oid>,
     pub retained: Option<super::extension::Retained>,
     pub buffer_left: bool,
@@ -368,6 +369,10 @@ pub(crate) fn chain<C: Statistics>(
             split: width,
             probe: Probe {
                 cache,
+                endpoint:if binary&&independent&&kind==JoinKind::Inner&&methods.hash&&!first_row&&!simple
+                    && !demand.grouped&&catalog.index_scans_enabled(){
+                    super::sequence::bitmap::endpoint(catalog,first,right,&early,&filters)?
+                }else{None},
                 coalesced:if independent && simple && kind==JoinKind::Inner && methods.nested_loop && catalog.index_scans_enabled(){
                     super::extension::coalesced(catalog,right,conditions,width)?
                 }else{None},

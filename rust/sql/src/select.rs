@@ -805,7 +805,6 @@ pub(crate) trait PlanOrigins<T, I> {
         columns: &[query::TargetEntry<'_>], aliases: &[std::borrow::Cow<'_, [u8]>]);
 }
 
-
 pub(crate) fn plan_with_origins<'sql, C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
     analyzed: AnalyzedSelect<'sql, C>,
@@ -1588,7 +1587,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         if let Some(observer) = &mut self.origins_observer { observer.inline(origin, input, columns, aliases); }
     }
 
-
     fn user_aggregate(
         &self, oid: sql_types::Oid, inputs: &[sql_types::SqlType], moving: bool,
     ) -> error::Result<std::sync::Arc<physical_plan::Transition>> {
@@ -1676,10 +1674,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(std::sync::Arc::new(transition))
     }
 
-
-
-
-
     fn scan_slot(&self, source: &RelationRef<'_>, column: u64) -> Option<usize> {
         self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)?
             .slots.iter().position(|&id| id == column)
@@ -1690,17 +1684,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         t.slots.iter().map(|id| Some(t.columns.columns.iter().find(|c| c.id == *id)?.column_type.clone())).collect()
     }
 
-    fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
-        -> error::Result<Option<plan_builder::OrderedIndex<Self::Index>>> {
-        self.catalog.covering_index(table, keys, required)
-    }
-    fn required_input(&self, table: &Self::Table, slot: usize) -> error::Result<bool> {
-        self.catalog.required_input(table, slot)
-    }
-    fn positive_key_index(&self, table: &Self::Table, slot: usize)
-        -> error::Result<Option<Self::Index>> {
-        self.catalog.positive_key_index(table, slot)
-    }
 
     fn complete_parent(&self, leaves: &[&Self::Table]) -> error::Result<Option<Self::Table>> {
         let table = self.catalog.complete_parent(leaves)?;
@@ -1737,20 +1720,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(leaf)
     }
 
-    fn parameter_index(&self, table: &Self::Table, key: &query::Expr)
-        -> error::Result<Option<(Self::Index, usize)>> {
-        self.catalog.parameter_index(table, key)
-    }
-
-    fn distinct_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
-        -> error::Result<Option<plan_builder::OrderedIndex<Self::Index>>> {
-        self.catalog.distinct_index(table, keys, required)
-    }
-
-
-    fn bitmap_key(&self, table: &Self::Table, key: u64, range: bool) -> error::Result<Option<Self::Index>> {
-        self.catalog.bitmap_key(table, key, range)
-    }
     fn has_binding(&self,source:&optimizer::ScanBinding<'_>)->bool{
         self.tables.get(source).is_ok_and(|table|table.columns.id==source.id && table.columns.version==source.version)
     }
@@ -1790,18 +1759,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         self.catalog.require_base_storage(table)
     }
 
-
-    fn tuple_index(
-        &mut self, table: &C::Table, filter: &[query::Predicate], order: &[u64], bounded: bool,
-    ) -> error::Result<Option<(C::Index, physical_plan::TupleSearch)>> {
-        self.catalog.tuple_index(table, filter, order, bounded)
-    }
-
-    fn index<V>(&mut self, table: &C::Table, allowed: impl Fn(&[u8]) -> bool,
-        key: impl FnMut(u64, bool) -> Option<V>) -> error::Result<Option<(C::Index, V)>> {
-        if !self.index_scan { return Ok(None); }
-        self.catalog.find_index(table, allowed, key)
-    }
 }
 
 fn make_plan<T, I>(built: plan_builder::BuiltQuery<T, I>) -> CompiledQuery<T, I> {

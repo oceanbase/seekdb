@@ -69,11 +69,11 @@ fn merge_keys<T, I>(node: &mut Node<T, I>) -> Option<(InputSlot, InputSlot)> {
     Some((left, *b))
 }
 
-pub(super) fn required<C: PlanCatalog>(
-    catalog: &C,
-    input: &mut Box<Node<C::Table, C::Index>>,
+pub(super) fn required<T, I>(
+    preserved_required: bool,
+    input: &mut Box<Node<T, I>>,
     selected: InputSlot,
-) -> Result<Proof, C::Error> {
+) -> Result<Proof, Unsupported> {
     let mut node = input;
     let mut expanded = false;
     if matches!(&**node,Node::Join{outer,condition,method:JoinMethod::NestedLoop{probe:None},inner:Inner::Table(_)}
@@ -130,7 +130,7 @@ pub(super) fn required<C: PlanCatalog>(
         }
         other => (other, false),
     };
-    let Node::Scan { table, .. } = scan else {
+    let Node::Scan { .. } = scan else {
         return Ok(Proof::default());
     };
     let required = if rejected {
@@ -142,7 +142,7 @@ pub(super) fn required<C: PlanCatalog>(
         true
     } else {
         condition.output == JoinOutput::Matches
-            || (selected == lhs && (filtered || catalog.required_input(table, lhs.0)?))
+            || (selected == lhs && (filtered || preserved_required))
     };
     if rejected {
         let Node::Filter { input, predicates } = std::mem::replace(&mut **node, Node::OneRow)
@@ -170,18 +170,17 @@ pub(super) fn required<C: PlanCatalog>(
 /// A WHERE probe on the preserved input can run before a left join.
 /// A key from the other input must see the null-extended rows, even
 /// when both underlying columns have NOT NULL constraints.
-pub(super) fn restrict_preserved<C: PlanCatalog>(
-    catalog: &C,
-    mut root: Node<C::Table, C::Index>,
+pub(super) fn restrict_preserved<T, I>(
+    mut root: Node<T, I>,
     slots: &[Vec<u64>],
     logical: &optimizer::SubqueryTest,
-) -> Result<Node<C::Table, C::Index>, C::Error> {
-    use physical_plan::{JoinCondition, SubqueryTest};
+) -> Result<Node<T, I>, Unsupported> {
     use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
+    use physical_plan::{JoinCondition, SubqueryTest};
     let [first, _] = slots else { return Ok(root) };
     let Node::SubqueryFilter {
         outer,
-        inner: Inner::Table(table),
+        inner: Inner::Table(_),
         test:
             SubqueryTest::Quantified {
                 membership: Some((left, right)),
@@ -193,7 +192,7 @@ pub(super) fn restrict_preserved<C: PlanCatalog>(
     else {
         return Ok(root);
     };
-    if merge_keys(outer).is_none() || !catalog.join_methods().hash || left.0 >= first.len() {
+    if merge_keys(outer).is_none() || left.0 >= first.len() {
         return Ok(root);
     }
     let Node::Join {
@@ -204,13 +203,10 @@ pub(super) fn restrict_preserved<C: PlanCatalog>(
     else {
         unreachable!()
     };
-    let Node::Scan { table: base, .. } = &**scan else {
+    let Node::Scan { .. } = &**scan else {
         return Ok(root);
     };
-    if !matches!(condition.output, JoinOutput::PreserveLeft { .. })
-        || !catalog.required_input(base, left.0)?
-        || !catalog.required_input(table, right.0)?
-    {
+    if !matches!(condition.output, JoinOutput::PreserveLeft { .. }) {
         return Ok(root);
     }
     let optimizer::SubqueryTest::Quantified {
@@ -271,8 +267,8 @@ pub(super) fn repeated_key<T, I>(
     test: &mut physical_plan::SubqueryTest,
     hash: bool,
 ) -> Result<Option<physical_plan::JoinCondition<T, I>>, Unsupported> {
-    use physical_plan::SubqueryTest;
     use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
+    use physical_plan::SubqueryTest;
     let SubqueryTest::Quantified {
         comparison,
         any: true,
