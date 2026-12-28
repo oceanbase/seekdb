@@ -3349,8 +3349,10 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
             } else { None };
             let direct = values_join::Direct::candidate(catalog, &node, &spec.filter)?;
             let target = take_lock(&mut node);
-            let ordered_series = target.is_none() && parents.is_empty() && methods.nested_loop
-                && series_order::eligible(&node, &spec);
+            let ordered_series = if target.is_none() && parents.is_empty() && methods.nested_loop {
+                let budget = if methods.materialize { catalog.work_mem_bytes() } else { None };
+                series_order::strategy(&node, &spec, budget)
+            } else { None };
             let local_widths = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty() {
                 lateral_join::independent::widths(catalog, &node)
             } else { None };
@@ -3782,8 +3784,8 @@ fn build_join_or_set<'sql, C: PlanCatalog>(
                 lateral_join::group_forward(&mut plan.plan.root, &slots, catalog.join_methods().hash);
             }
             memoize::reject_missing(&mut plan.plan.root, &slots, catalog.memoize_enabled());
-            if ordered_series {
-                series_order::apply(&mut plan.plan.root, &slots);
+            if let Some(strategy) = ordered_series {
+                series_order::apply(&mut plan.plan.root, &slots, strategy);
             }
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))

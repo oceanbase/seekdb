@@ -13,8 +13,8 @@
 // limitations under the License.
 
 //! A LATERAL projection of outer columns over an independent series
-//! changes multiplicity only. Evaluate and order the outer targets before
-//! the nested loop, retaining DISTINCT above the complete ordered stream.
+//! changes multiplicity only. Immutable keys may be sorted first. Other
+//! keys must be evaluated on every row of the expanded stream.
 use super::{lateral_join, product, LogicalPlan, ProjectionSpec};
 use physical_expr::InputSlot;
 use physical_plan::{
@@ -23,21 +23,24 @@ use physical_plan::{
 };
 use sql_types::{ColumnDesc, RowLayout};
 
-pub(super) fn eligible(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> bool {
+pub(super) enum Strategy {
+    SortOuter,
+    ReplaySeries,
+}
+
+pub(super) fn strategy(
+    node: &LogicalPlan<'_>,
+    spec: &ProjectionSpec<'_>,
+    materialize_budget: Option<usize>,
+) -> Option<Strategy> {
     if (!spec.distinct && spec.order.is_empty())
         || !spec.filter.is_empty()
         || !spec.final_outputs.is_empty()
-        || !spec
-            .projection
-            .iter()
-            .map(|item| &item.expression)
-            .chain(spec.order.iter().map(|key| &key.expression))
-            .all(query::Expr::is_immutable)
     {
-        return false;
+        return None;
     }
     let LogicalPlan::Join { right, .. } = node else {
-        return false;
+        return None;
     };
     let LogicalPlan::Inline {
         input,
@@ -45,17 +48,43 @@ pub(super) fn eligible(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> boo
         ..
     } = &**right
     else {
-        return false;
+        return None;
     };
     let LogicalPlan::Project { input, .. } = &**input else {
-        return false;
+        return None;
     };
+    let LogicalPlan::FunctionScan {
+        argument,
+        probes,
+        ordinality: false,
+        ..
+    } = &**input
+    else {
+        return None;
+    };
+    let rows = product::series_size(argument)?;
     // A zero-row probe must suppress evaluation of possibly failing targets.
-    matches!(&**input, LogicalPlan::FunctionScan { argument, probes, ordinality: false, .. }
-        if probes.is_empty() && product::series_size(argument).is_some_and(|rows| rows > 1))
+    if !probes.is_empty() || rows <= 1 {
+        return None;
+    }
+    if spec
+        .projection
+        .iter()
+        .map(|item| &item.expression)
+        .chain(spec.order.iter().map(|key| &key.expression))
+        .all(query::Expr::is_immutable)
+    {
+        return Some(Strategy::SortOuter);
+    }
+    super::scan_cost::fits_buffer(rows as f32, 8, 1, materialize_budget?)
+        .then_some(Strategy::ReplaySeries)
 }
 
-pub(super) fn apply<T, I>(root: &mut Operator<T, I>, slots: &[Vec<u64>]) -> Option<()> {
+pub(super) fn apply<T, I>(
+    root: &mut Operator<T, I>,
+    slots: &[Vec<u64>],
+    strategy: Strategy,
+) -> Option<()> {
     let [left, _] = slots else { return None };
     let sort = match &mut *root {
         Operator::Distinct { input, .. } => &mut **input,
@@ -172,7 +201,19 @@ pub(super) fn apply<T, I>(root: &mut Operator<T, I>, slots: &[Vec<u64>]) -> Opti
         root: std::mem::replace(scan.as_mut(), Operator::OneRow),
     });
     *expressions = Projection::from_items(targets, 0);
-    *join = std::mem::replace(outer, Box::new(Operator::OneRow));
-    *root = product::expand_sorted(std::mem::replace(root, Operator::OneRow), width, series);
+    match strategy {
+        Strategy::SortOuter => {
+            *join = std::mem::replace(outer, Box::new(Operator::OneRow));
+            *root =
+                product::expand_sorted(std::mem::replace(root, Operator::OneRow), width, series);
+        }
+        Strategy::ReplaySeries => {
+            // Only the independent integer series is shared. The parent
+            // projection still sees every match, in the original order.
+            *inner = series;
+            condition.lateral = false;
+            condition.reuse = InnerReuse::Materialize;
+        }
+    }
     Some(())
 }

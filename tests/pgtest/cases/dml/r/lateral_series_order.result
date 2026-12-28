@@ -79,12 +79,24 @@ k	n
 NULL	11
 NULL	12
 QUERY PLAN
-Sort
-  Sort Key: (t.k), (text(t.label) || (random())::text)
-  ->  Result
-        ->  Nested Loop
-              ->  Seq Scan on series_keys t
-              ->  Function Scan on generate_series
+Sort (actual rows=18.00 loops=1)
+  Sort Key: t.k, (text(t.label) || (random())::text)
+  Sort Method: heapsort  Memory: NkB
+  ->  Result (actual rows=18.00 loops=1)
+        ->  Nested Loop (actual rows=18.00 loops=1)
+              ->  Seq Scan on series_keys t (actual rows=6.00 loops=1)
+              ->  Materialize (actual rows=3.00 loops=6)
+                    ->  Function Scan on generate_series (actual rows=3.00 loops=1)
+QUERY PLAN
+Sort (actual rows=18.00 loops=1)
+  Sort Key: (t.k), nextval('series_calls'::regclass)
+  Sort Method: heapsort  Memory: NkB
+  ->  Result (actual rows=18.00 loops=1)
+        ->  Nested Loop (actual rows=18.00 loops=1)
+              ->  Seq Scan on series_keys t (actual rows=6.00 loops=1)
+              ->  Function Scan on generate_series (actual rows=3.00 loops=6)
+calls
+30
 k	?column?
 k	i
 1	1

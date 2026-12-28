@@ -23,7 +23,18 @@ SELECT s.k, md5(label) FROM series_keys t, LATERAL (SELECT t.k FROM generate_ser
 -- A volatile key has a separate value on every match.
 CREATE SEQUENCE series_calls;
 SELECT DISTINCT s.k, nextval('series_calls') AS n FROM series_keys t, LATERAL (SELECT t.k FROM generate_series(1,2)) s ORDER BY 2;
-EXPLAIN (COSTS OFF) SELECT s.k, label || random()::text FROM series_keys t, LATERAL (SELECT t.k FROM generate_series(1,3)) s ORDER BY 1,2;
+-- Only the independent series is materialized. The projection sees all 18 matches.
+--replace_regex /Memory: [0-9]+kB/Memory: NkB/
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+SELECT s.k, label || random()::text FROM series_keys t, LATERAL (SELECT t.k FROM generate_series(1,3)) s ORDER BY 1,2;
+
+-- Rescanning the series still adds 18 calls to the 12 above.
+SET LOCAL enable_material = off;
+--replace_regex /Memory: [0-9]+kB/Memory: NkB/
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+SELECT s.k, nextval('series_calls') FROM series_keys t, LATERAL (SELECT t.k FROM generate_series(1,3)) s ORDER BY 1,2;
+SELECT currval('series_calls') AS calls;
+SET LOCAL enable_material = on;
 
 -- An empty probe must suppress evaluation. An inner column cannot be
 -- discarded, and a failed outer join must still null-extend its output.
