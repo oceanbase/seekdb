@@ -25,3 +25,9 @@ ordered_items	flattened
 [3, 1, 1, 2.00]	[1, 2, 3]
 strings	clipped
 ["x,y]", "中文"]	[2, 3, 1]
+first_hit	nested_hit
+t	[true]
+slices	object_ids
+[2, 3, 1, 2, 3]	[36, 12, 36]
+nested_items	completed_prefix
+[1, 2]	[1]

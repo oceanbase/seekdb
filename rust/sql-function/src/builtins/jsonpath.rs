@@ -26,6 +26,8 @@ use std::cell::Cell;
 use values::{Decimal, ScalarValue};
 
 mod array;
+mod items;
+use items::{Charge, Item, Items, Text};
 mod datetime;
 mod query;
 pub use query::sql_path_item;
@@ -43,77 +45,6 @@ type Result<T> = std::result::Result<T, Error>;
 // position of an object inside a base document (a 32-bit offset).
 const OBJECT_ID_STRIDE: u64 = 10_000_000_000;
 
-#[derive(Clone)]
-struct Item {
-    raw: String,
-    datetime: Option<datetime::Value>,
-    id: u64,
-}
-
-impl From<String> for Item {
-    fn from(raw: String) -> Self {
-        Self {
-            raw,
-            datetime: None,
-            id: 0,
-        }
-    }
-}
-
-impl std::ops::Deref for Item {
-    type Target = str;
-    fn deref(&self) -> &str {
-        &self.raw
-    }
-}
-
-#[derive(Default)]
-struct Items {
-    values: Vec<Item>,
-    bytes: usize,
-    // Only terminal EXISTS and MATCH can discard excess matches.
-    limit: Option<usize>,
-}
-
-impl Items {
-    fn full(&self) -> bool {
-        self.limit.is_some_and(|limit| self.len() >= limit)
-    }
-}
-
-impl std::ops::Deref for Items {
-    type Target = [Item];
-    fn deref(&self) -> &[Item] {
-        &self.values
-    }
-}
-
-impl Item {
-    fn members(&self, with_ids: bool) -> Result<Vec<(Option<String>, Item)>> {
-        if with_ids {
-            return Ok(pg::binary_children(self, self.id)
-                .map_err(|_| Error::InvalidText)?
-                .into_iter()
-                .map(|(key, raw, id)| {
-                    (
-                        key,
-                        Item {
-                            raw: raw.into(),
-                            id,
-                            datetime: None,
-                        },
-                    )
-                })
-                .collect());
-        }
-        pg::object_entries(self, pg::ObjectOutput::Jsonb)
-            .map_err(|_| Error::InvalidText)?
-            .into_iter()
-            .map(|(key, raw)| Ok((Some(key), raw.ok_or(Error::InvalidText)?.into())))
-            .collect()
-    }
-}
-
 fn report(code: SqlState, message: impl Into<String>) -> Error {
     Error::Function(Box::new(Diagnostic::error(code, message.into())))
 }
@@ -128,7 +59,7 @@ fn array(items: Vec<Item>) -> String {
         if result.len() > 1 {
             result.push_str(", ");
         }
-        result.push_str(&item.raw);
+        result.push_str(&item);
     }
     result.push(']');
     result
@@ -158,10 +89,6 @@ fn unquote(raw: &str) -> Result<String> {
 
 fn quote(s: &str) -> String {
     serde_json::to_string(s).expect("JSON string")
-}
-
-fn member(raw: &str, name: &str) -> Result<Option<String>> {
-    pg::extract(raw, pg::Subscript::Field(name), false, true).map_err(|_| Error::InvalidText)
 }
 
 fn numeric(raw: &str) -> Option<Decimal> {
@@ -198,16 +125,17 @@ struct Context<'a> {
     mode: Mode,
     silent: bool,
     ticks: Cell<usize>,
+    retained: std::rc::Rc<Cell<usize>>,
     method_cache: scalar::MethodCache,
 }
 
 #[derive(Clone, Copy, Default)]
-struct Scope<'a> {
-    current: Option<&'a Item>,
+struct Scope<'a,'d> {
+    current: Option<&'a Item<'d>>,
     last: Option<i64>,
 }
 
-impl Context<'_> {
+impl<'d> Context<'d> {
     fn poll(&self) -> Result<()> {
         let n = self.ticks.get();
         self.ticks.set(n.wrapping_add(1));
@@ -224,39 +152,21 @@ impl Context<'_> {
         Ok(())
     }
 
-    fn push(&self, dest: &mut Items, item: impl Into<Item>) -> Result<()> {
-        self.poll()?;
-        if dest.full() {
-            return Ok(());
-        }
-        let item = item.into();
-        dest.bytes = dest
-            .bytes
-            .saturating_add(std::mem::size_of::<Item>())
-            .saturating_add(item.raw.capacity());
-        self.check_budget(dest.bytes)?;
-        dest.values.push(item);
-        Ok(())
-    }
-
-    fn values(&self, expr: &Expr, scope: Scope<'_>, unwrap: bool) -> Result<Items> {
+    fn values(&self, expr: &Expr, scope: Scope<'_,'d>, unwrap: bool) -> Result<Items<'d>> {
         self.evaluate(expr, scope, unwrap, false)
     }
 
     fn evaluate(
         &self,
         expr: &Expr,
-        scope: Scope<'_>,
+        scope: Scope<'_,'d>,
         unwrap: bool,
         terminal: bool,
-    ) -> Result<Items> {
+    ) -> Result<Items<'d>> {
         self.poll()?;
         let result: Item = match expr {
-            Expr::Root => {
-                self.check_budget(self.root.len().saturating_add(std::mem::size_of::<Item>()))?;
-                self.root.to_owned().into()
-            }
-            Expr::Variable(name) => self.vars.lookup(name, self.with_ids)?,
+            Expr::Root => Item::input(self.root),
+            Expr::Variable(name) => self.vars.lookup(name, self)?,
             Expr::Current => scope.current.ok_or(Error::InvalidProgram)?.to_owned(),
             Expr::Last => scope.last.ok_or(Error::InvalidProgram)?.to_string().into(),
             Expr::Null => "null".to_owned().into(),
@@ -290,7 +200,7 @@ impl Context<'_> {
                 methods::arithmetic(op, &a, &b)?.into()
             }
             Expr::Unary(op @ ("+" | "-"), arg) => {
-                let mut items = Items::default();
+                let mut items = Items { materialize: terminal, ..Items::default() };
                 for value in self.values(arg, scope, true)?.values {
                     let Some(n) = numeric(&value) else {
                         if terminal && self.mode == Mode::Exists && self.lax {
@@ -311,7 +221,7 @@ impl Context<'_> {
                         if *op == "-" {
                             n.negated().to_sql_text()
                         } else {
-                            value.raw
+                            value.to_string()
                         },
                     )?;
                 }
@@ -322,7 +232,7 @@ impl Context<'_> {
                 .map_or_else(|| "null".to_owned(), |b| b.to_string())
                 .into(),
         };
-        let mut items = Items::default();
+        let mut items = Items { materialize: terminal, ..Items::default() };
         if unwrap && self.lax {
             self.expand(result, &mut items)?;
         } else {
@@ -331,15 +241,19 @@ impl Context<'_> {
         Ok(items)
     }
 
-    fn expand(&self, value: Item, items: &mut Items) -> Result<()> {
+    fn expand(&self, value: Item<'d>, items: &mut Items<'d>) -> Result<()> {
         if value.starts_with('[') {
-            self.elements(&value, items)
+            let mut children = array::Children::new(self,value)?;
+            while let Some((_, child)) = children.next(self)? {
+                self.push(items, child)?;
+            }
+            Ok(())
         } else {
             self.push(items, value)
         }
     }
 
-    fn index(&self, expr: &Expr, scope: Scope<'_>) -> Result<i64> {
+    fn index(&self, expr: &Expr, scope: Scope<'_,'d>) -> Result<i64> {
         let seq = self.values(expr, scope, true)?;
         let Some(n) = (match &seq[..] {
             [v] => numeric(v),
@@ -415,14 +329,14 @@ impl<'a> PathInput<'a> {
     }
 }
 
-fn execute(
-    args: PathInput<'_>,
+fn execute<'d>(
+    args: PathInput<'d>,
     tz: bool,
-    control: &dyn ExecutionControl,
-    services: &dyn crate::ExecutionServices,
-    warn: &dyn Fn(String),
+    control: &'d dyn ExecutionControl,
+    services: &'d dyn crate::ExecutionServices,
+    warn: &'d dyn Fn(String),
     mode: Mode,
-) -> Result<Option<Items>> {
+) -> Result<Option<Items<'d>>> {
     let PathInput {
         doc,
         path,
@@ -443,6 +357,7 @@ fn execute(
         silent,
         with_ids: path.uses_keyvalue,
         ticks: Cell::new(0),
+        retained: Default::default(),
         method_cache: scalar::MethodCache::default(),
     };
     let result = cx.evaluate(&path.expr, Scope::default(), false, true);
@@ -544,8 +459,8 @@ pub(crate) fn jsonb_path(call: &FunctionCall<'_>) -> Result<ScalarValue> {
             .map_or(Ok(ScalarValue::NULL), |v| output(v)),
         JSONB_PATH_MATCH_OPR | JSONB_PATH_MATCH | JSONB_PATH_MATCH_TZ => {
             if let Some([v]) = seq.as_deref() {
-                match v.raw.as_str() {
-                    "true" | "false" => return Ok(ScalarValue::boolean(v.raw == "true")),
+                match &**v {
+                    "true" | "false" => return Ok(ScalarValue::boolean(&**v == "true")),
                     "null" => return Ok(ScalarValue::NULL),
                     _ => {}
                 }

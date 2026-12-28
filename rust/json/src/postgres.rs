@@ -15,8 +15,7 @@
 //! PostgreSQL jsonb text input and canonical output.
 //! Raw tokens retain numeric precision even for values beyond f64 and u64.
 
-mod array_cursor;
-pub use array_cursor::ArrayCursor;
+pub mod container;
 mod assignment;
 pub use assignment::{assign, AssignmentError};
 mod containment;
@@ -431,56 +430,7 @@ fn write_number(raw: &str, out: &mut String) -> Result<(), Error> {
 pub fn binary_size(input: &str) -> Result<usize, Error> {
     let raw: &RawValue = serde_json::from_str(input)?;
     let start = if matches!(raw.get().as_bytes()[0], b'{' | b'[') { 4 } else { 12 };
-    end_offset(raw, start, 0)
-}
-
-/// The keyvalue() method exposes container identities relative to the
-/// start of the root JsonbContainer, excluding the varlena header.
-pub fn binary_children(input: &str, base: u64) -> Result<Vec<(Option<String>, &str, u64)>, Error> {
-    let (mut offset,fields) = if input.starts_with('{') {
-        let members = serde_json::Deserializer::from_str(input).deserialize_map(ObjectFields)?;
-        let header = 4 + 8 * members.len() + members.iter().map(|(k,_)| k.len()).sum::<usize>();
-        (header, members.into_iter().map(|(k,v)| (Some(k),v)).collect::<Vec<_>>())
-    } else {
-        let array: Vec<&RawValue> = serde_json::from_str(input)?;
-        (4 + 4 * array.len(), array.into_iter().map(|v| (None,v)).collect())
-    };
-    let mut elements = Vec::with_capacity(fields.len());
-    for (key,child) in fields {
-        let id = base + offset.next_multiple_of(4) as u64;
-        elements.push((key,child.get(),id));
-        offset = end_offset(child,offset,1)?;
-    }
-    Ok(elements)
-}
-
-fn end_offset(value: &RawValue, offset: usize, depth: u32) -> Result<usize, Error> {
-    if depth > super::DEFAULT_MAX_DEPTH {
-        return Err(Error::Depth);
-    }
-    let raw = value.get();
-    match raw.as_bytes()[0] {
-        b'{' => {
-            let fields = serde_json::Deserializer::from_str(raw).deserialize_map(ObjectFields)?;
-            let mut end = offset.next_multiple_of(4) + 4 + fields.len() * 8;
-            end += fields.iter().map(|(key, _)| key.len()).sum::<usize>();
-            for (_, child) in fields {
-                end = end_offset(child, end, depth + 1)?;
-            }
-            Ok(end)
-        }
-        b'[' => {
-            let items: Vec<&RawValue> = serde_json::from_str(raw)?;
-            let mut end = offset.next_multiple_of(4) + 4 + items.len() * 4;
-            for child in items {
-                end = end_offset(child, end, depth + 1)?;
-            }
-            Ok(end)
-        }
-        b'"' => Ok(offset + serde_json::from_str::<String>(raw)?.len()),
-        b't' | b'f' | b'n' => Ok(offset),
-        _ => Ok(offset.next_multiple_of(4) + numeric_size(raw)),
-    }
+    container::end_offset(raw.get(), start, &mut |_| Ok(()))
 }
 
 // Numeric groups four decimal digits per base-10000 digit. Leading and

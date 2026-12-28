@@ -33,7 +33,7 @@ pub(super) fn regex_flags(flags: &str) -> String {
 }
 
 fn pair(cx: &Context<'_>, op: &str, a: &Item, b: &Item) -> Result<Option<bool>> {
-    let (left, right) = (a.raw.as_str(), b.raw.as_str());
+    let (left, right) = (&**a, &**b);
     if op == "starts with" && (!left.starts_with('"') || !right.starts_with('"')) {
         return Ok(None);
     }
@@ -73,18 +73,18 @@ fn pair(cx: &Context<'_>, op: &str, a: &Item, b: &Item) -> Result<Option<bool>> 
     }))
 }
 
-impl Context<'_> {
-    pub(super) fn test(&self, expr: &Expr, scope: Scope<'_>) -> Result<Option<bool>> {
+impl<'d> Context<'d> {
+    pub(super) fn test(&self, expr: &Expr, scope: Scope<'_,'d>) -> Result<Option<bool>> {
         match self.predicate(expr, scope) {
             Err(e) if soft(&e) => Ok(None),
             v => v,
         }
     }
 
-    fn predicate(&self, expr: &Expr, scope: Scope<'_>) -> Result<Option<bool>> {
+    fn predicate(&self, expr: &Expr, scope: Scope<'_,'d>) -> Result<Option<bool>> {
         self.poll()?;
         match expr {
-            Expr::Unary("exists", arg) => Ok(Some(!self.values(arg, scope, false)?.is_empty())),
+            Expr::Unary("exists", arg) => self.exists(arg, scope).map(Some),
             Expr::Unary("!", arg) => Ok(self.test(arg, scope)?.map(|v| !v)),
             Expr::Unary("is unknown", arg) => Ok(Some(self.test(arg, scope)?.is_none())),
             Expr::Binary(op @ ("&&" | "||"), l, r) => {

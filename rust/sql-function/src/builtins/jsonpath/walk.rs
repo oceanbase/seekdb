@@ -12,58 +12,104 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Visit each match through the rest of its path before taking a sibling.
-//! Keep continuations off the Rust call stack for long accessor chains.
+//! Follow each result through the remaining path before asking for a
+//! sibling. Keep continuations off the Rust call stack for long paths.
 use super::*;
+use array::{Children, Selection};
+use items::Stack;
 
-struct Branch {
+struct Branch<'s, 'd> {
     step: usize,
-    items: Pending,
+    items: Pending<'s, 'd>,
     error: Option<Error>,
 }
 
-enum Pending {
-    Values(std::vec::IntoIter<Item>),
-    Array(pg::ArrayCursor<String>),
+enum Pending<'s, 'd> {
+    Values {
+        iter: std::vec::IntoIter<Item<'d>>,
+        _charge: Charge,
+    },
+    Array(Selection<'s, 'd>),
+    Unwrap(Children<'d>),
 }
 
-impl Pending {
-    fn next(&mut self, cx: &Context<'_>) -> Result<Option<Item>> {
-        match self {
-            Self::Values(values) => Ok(values.next()),
-            Self::Array(cursor) => {
-                cx.poll()?;
-                array::read(cursor)?
-                    .map(|(raw, id)| cx.array_item(raw, id, 0))
-                    .transpose()
+impl<'s, 'd> Branch<'s, 'd> {
+    fn values(step: usize, list: Items<'d>, error: Option<Error>) -> Self {
+        Self {
+            step,
+            items: Pending::Values {
+                iter: list.values.into_iter(),
+                _charge: list.charge,
+            },
+            error,
+        }
+    }
+
+    fn next(&mut self, cx: &Context<'d>, scope: Scope<'_, 'd>) -> Result<Option<Item<'d>>> {
+        let item = match &mut self.items {
+            Pending::Values { iter: values, .. } => values.next(),
+            Pending::Array(items) => items.next(cx, scope)?,
+            Pending::Unwrap(items) => items.next(cx)?.map(|(_, item)| item),
+        };
+        if item.is_none() {
+            if let Some(error) = self.error.take() {
+                return Err(error);
             }
         }
+        Ok(item)
+    }
+
+    fn done(&self) -> bool {
+        self.error.is_none()
+            && match &self.items {
+                Pending::Values { iter: values, .. } => values.len() == 0,
+                Pending::Array(items) => items.done(),
+                Pending::Unwrap(items) => items.done(),
+            }
     }
 }
 
-impl Context<'_> {
+fn unwraps(step: &Step) -> bool {
+    match step {
+        Step::Key(_) | Step::Members | Step::Filter(_) => true,
+        Step::Method(name, _) => !matches!(name.as_str(), "type" | "size"),
+        _ => false,
+    }
+}
+
+impl<'d> Context<'d> {
     pub(super) fn keep_prefix(&self) -> bool {
         self.silent && matches!(self.mode, Mode::Query | Mode::Match)
     }
 
-    // Only terminal lists have a limit. Strict EXISTS must visit the rest
-    // of the sequence to detect errors even when it has a match.
     pub(super) fn complete(&self, out: &Items) -> bool {
         out.full()
-            && match self.mode {
-                Mode::Exists => self.lax,
-                Mode::Match => self.silent,
-                Mode::Query | Mode::Table => false,
+            && match out.limit {
+                Some(1) => self.lax,    // EXISTS (including a nested predicate)
+                Some(2) => self.silent, // MATCH
+                _ => false,
             }
+    }
+
+    pub(super) fn exists(&self, expr: &Expr, scope: Scope<'_, 'd>) -> Result<bool> {
+        let Expr::Access(base, steps) = expr else {
+            return Ok(!self.values(expr, scope, false)?.is_empty());
+        };
+        let mut out = Items {
+            limit: Some(1),
+            ..Items::default()
+        };
+        self.visit(self.values(base, scope, false)?, steps, scope, &mut out)?;
+        Ok(!out.is_empty())
     }
 
     pub(super) fn walk(
         &self,
-        roots: Items,
+        roots: Items<'d>,
         steps: &[Step],
-        scope: Scope<'_>,
+        scope: Scope<'_, 'd>,
         terminal: bool,
-    ) -> Result<Items> {
+    ) -> Result<Items<'d>> {
         let limit = match (terminal, self.mode) {
             (true, Mode::Exists) => Some(1),
             (true, Mode::Match) => Some(2),
@@ -71,90 +117,105 @@ impl Context<'_> {
         };
         let mut out = Items {
             limit,
+            materialize: terminal && self.mode != Mode::Exists,
             ..Items::default()
         };
-        let result = self.visit(roots, steps, scope, &mut out);
-        match result {
+        match self.visit(roots, steps, scope, &mut out) {
             Err(e) if terminal && self.keep_prefix() && soft(&e) => Ok(out),
             other => other.map(|()| out),
         }
     }
 
-    fn visit(&self, roots: Items, steps: &[Step], scope: Scope<'_>, out: &mut Items) -> Result<()> {
-        let mut branches = vec![Branch {
-            step: 0,
-            items: Pending::Values(roots.values.into_iter()),
-            error: None,
-        }];
-        while let Some(branch) = branches.last_mut() {
-            let Some(mut item) = branch.items.next(self)? else {
-                if let Some(error) = branch.error.take() {
-                    return Err(error);
-                }
-                branches.pop();
+    fn visit(
+        &self,
+        roots: Items<'d>,
+        steps: &[Step],
+        scope: Scope<'_, 'd>,
+        out: &mut Items<'d>,
+    ) -> Result<()> {
+        let mut branches = Stack::default();
+        branches.push(self, Branch::values(0, roots, None))?;
+        while let Some(branch) = branches.values.last_mut() {
+            if self.complete(out) {
+                break;
+            }
+            self.poll()?;
+            let Some(mut item) = branch.next(self, scope)? else {
+                branches.values.pop();
                 continue;
             };
             let pos = branch.step;
-            // A keyvalue() result becomes a base object when visited, so
-            // descendants receive IDs before the next sibling object.
-            if pos > 0 && matches!(&steps[pos - 1], Step::Method(name, _) if name == "keyvalue") {
+            let unwrapped = matches!(branch.items, Pending::Unwrap(_));
+            // Tail positions need no continuation, even for deep arrays.
+            if branch.done() {
+                branches.values.pop();
+            }
+            let Some(step) = steps.get(pos) else {
+                self.push(out, item)?;
+                continue;
+            };
+            if !unwrapped
+                && pos > 0
+                && matches!(&steps[pos-1],Step::Method(name,_) if name=="keyvalue")
+            {
                 item.id = self.generated.get() * OBJECT_ID_STRIDE;
                 self.generated.set(self.generated.get() + 1);
             }
-            if pos + 1 == steps.len() {
-                self.apply(&steps[pos], &item, scope, out)?;
-                if self.complete(out) {
-                    break;
+            let next = match step {
+                Step::Elements | Step::Index(_) => {
+                    let ranges = match step {
+                        Step::Index(r) => Some(r.as_slice()),
+                        _ => None,
+                    };
+                    Branch {
+                        step: pos + 1,
+                        items: Pending::Array(Selection::new(self, item, ranges)?),
+                        error: None,
+                    }
                 }
-            } else if matches!(steps[pos], Step::Elements) && item.starts_with('[') {
-                branches.push(Branch {
-                    step: pos + 1,
-                    items: Pending::Array(self.cursor(item.raw, item.id)?),
+                _ if !unwrapped && self.lax && unwraps(step) && item.starts_with('[') => Branch {
+                    step: pos,
+                    items: Pending::Unwrap(Children::new(self, item)?),
                     error: None,
-                });
-            } else {
-                let mut next = Items::default();
-                // A step can yield several items before failing. Complete
-                // their descendants before propagating the pending error.
-                let error = match self.apply(&steps[pos], &item, scope, &mut next) {
-                    Ok(()) => None,
-                    Err(e) if soft(&e) => Some(e),
-                    Err(e) => return Err(e),
-                };
-                branches.push(Branch {
-                    step: pos + 1,
-                    items: Pending::Values(next.values.into_iter()),
-                    error,
-                });
-            }
+                },
+                _ if pos + 1 == steps.len() => {
+                    self.one(step, &item, scope, out)?;
+                    continue;
+                }
+                _ => {
+                    let mut values = Items::default();
+                    // Complete successful descendants before propagating a
+                    // structural error from a later sibling in silent mode.
+                    let error = match self.one(step, &item, scope, &mut values) {
+                        Ok(()) => None,
+                        Err(e) if soft(&e) => Some(e),
+                        Err(e) => return Err(e),
+                    };
+                    Branch::values(pos + 1, values, error)
+                }
+            };
+            branches.push(self, next)?;
         }
         Ok(())
     }
 
-    fn apply(&self, step: &Step, value: &Item, scope: Scope<'_>, dest: &mut Items) -> Result<()> {
-        self.poll()?;
-        let unwrap = match step {
-            Step::Key(_) | Step::Members | Step::Filter(_) => true,
-            Step::Method(name, _) => !matches!(name.as_str(), "type" | "size"),
-            _ => false,
-        };
-        if self.lax && unwrap && value.starts_with('[') {
-            let mut cursor = self.cursor(value.raw.as_str(), value.id)?;
-            while let Some((raw, id)) = array::read(&mut cursor)? {
-                self.poll()?;
-                let v = self.array_item(raw, id, 0)?;
-                self.one(step, &v, scope, dest)?;
-                if self.complete(dest) {
-                    break;
-                }
+    pub(super) fn field(&self, value: &Item<'d>, name: &str) -> Result<Option<Item<'d>>> {
+        let mut fields = Children::new(self, value.clone())?;
+        while let Some((key, item)) = fields.next(self)? {
+            if key.as_deref() == Some(name) {
+                return Ok(Some(item));
             }
-            Ok(())
-        } else {
-            self.one(step, value, scope, dest)
         }
+        Ok(None)
     }
 
-    fn one(&self, step: &Step, value: &Item, scope: Scope<'_>, dest: &mut Items) -> Result<()> {
+    fn one(
+        &self,
+        step: &Step,
+        value: &Item<'d>,
+        scope: Scope<'_, 'd>,
+        dest: &mut Items<'d>,
+    ) -> Result<()> {
         match step {
             Step::Key(_) | Step::Members if !value.starts_with('{') => {
                 if !self.lax {
@@ -172,17 +233,8 @@ impl Context<'_> {
                 }
             }
             Step::Key(key) => {
-                let field = if self.with_ids {
-                    value
-                        .members(true)?
-                        .into_iter()
-                        .find(|(k, _)| k.as_ref() == Some(key))
-                        .map(|(_, v)| v)
-                } else {
-                    member(value, key)?.map(Item::from)
-                };
-                if let Some(v) = field {
-                    self.push(dest, v)?;
+                if let Some(field) = self.field(value, key)? {
+                    self.push(dest, field)?;
                 } else if !self.lax {
                     return Err(report(
                         SqlState::SQL_JSON_MEMBER_NOT_FOUND,
@@ -191,8 +243,12 @@ impl Context<'_> {
                 }
             }
             Step::Members => {
-                for (_, v) in value.members(self.with_ids)? {
-                    self.push(dest, v)?;
+                let mut fields = Children::new(self, value.clone())?;
+                while !self.complete(dest) {
+                    let Some((_, field)) = fields.next(self)? else {
+                        break;
+                    };
+                    self.push(dest, field)?;
                 }
             }
             Step::Filter(expr) => {
@@ -204,58 +260,36 @@ impl Context<'_> {
                     },
                 )? == Some(true)
                 {
-                    self.push(dest, value.to_owned())?;
-                }
-            }
-            Step::Elements | Step::Index(_) => {
-                let scalar = !value.starts_with('[');
-                if scalar && !self.lax {
-                    let prefix = if matches!(step, Step::Elements) {
-                        "wildcard "
-                    } else {
-                        ""
-                    };
-                    return Err(report(
-                        SqlState::SQL_JSON_ARRAY_NOT_FOUND,
-                        format!("jsonpath {prefix}array accessor can only be applied to an array"),
-                    ));
-                }
-                if let Step::Index(ranges) = step {
-                    self.subscripts(value, ranges, scope, dest)?;
-                } else if scalar {
                     self.push(dest, value.clone())?;
-                } else {
-                    self.elements(value, dest)?;
                 }
             }
+            Step::Elements | Step::Index(_) => return Err(Error::InvalidProgram),
             Step::Descend(bounds) => {
                 let (lo, hi) = bounds.unwrap_or((0, u32::MAX));
-                let mut stack = vec![Pending::Values(vec![value.clone()].into_iter())];
-                while !stack.is_empty() && !self.complete(dest) {
+                let mut stack = Stack::<Children>::default();
+                let mut item = value.clone();
+                loop {
                     self.poll()?;
-                    let depth = (stack.len() - 1) as u32;
-                    let Some(item) = stack.last_mut().ok_or(Error::InvalidProgram)?.next(self)?
-                    else {
-                        stack.pop();
-                        continue;
-                    };
+                    let depth = stack.values.len() as u32;
                     let scalar = !item.starts_with(['{', '[']);
                     if depth >= lo || (lo == u32::MAX && scalar) {
                         self.push(dest, item.clone())?;
                     }
-                    if depth < hi && !scalar && !self.complete(dest) {
-                        stack.push(if item.starts_with('[') {
-                            Pending::Array(self.cursor(item.raw, item.id)?)
-                        } else {
-                            let fields = item.members(self.with_ids)?;
-                            Pending::Values(
-                                fields
-                                    .into_iter()
-                                    .map(|(_, v)| v)
-                                    .collect::<Vec<_>>()
-                                    .into_iter(),
-                            )
-                        });
+                    if self.complete(dest) {
+                        break;
+                    }
+                    if depth < hi && !scalar {
+                        stack.push(self, Children::new(self, item)?)?;
+                    }
+                    loop {
+                        let Some(parent) = stack.values.last_mut() else {
+                            return Ok(());
+                        };
+                        if let Some((_, child)) = parent.next(self)? {
+                            item = child;
+                            break;
+                        }
+                        stack.values.pop();
                     }
                 }
             }

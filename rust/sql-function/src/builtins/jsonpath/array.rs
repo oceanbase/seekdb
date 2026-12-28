@@ -12,133 +12,214 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Scan one element at a time. Only last, strict slice bounds and keyvalue()
-//! offsets need the cardinality before results can be emitted.
+//! A subscript is evaluated only when its predecessor and all downstream
+//! steps have finished. This is PG's executeNextItem order, including LAST.
 use super::*;
+use pg::container::{self, ContainerCursor, Entry};
 
-pub(super) fn read<T: AsRef<str>>(cursor: &mut pg::ArrayCursor<T>) -> Result<Option<(&str, u64)>> {
-    cursor.read().map_err(|_| Error::InvalidText)
+struct ScanError(Error);
+
+impl From<pg::Error> for ScanError {
+    fn from(_: pg::Error) -> Self {
+        Self(Error::InvalidText)
+    }
 }
 
 impl Context<'_> {
-    pub(super) fn array_len(&self, raw: &str) -> Result<usize> {
-        let mut cursor = pg::ArrayCursor::new(raw).map_err(|_| Error::InvalidText)?;
-        let mut n = 0;
-        while read(&mut cursor)?.is_some() {
-            self.poll()?;
-            n += 1;
+    fn tick(&self, work: usize) -> std::result::Result<(), ScanError> {
+        // Small values share the normal instruction counter. A long token
+        // must yield even if the container has only one element.
+        if work > 1 {
+            self.control.check()
+        } else {
+            self.poll()
         }
-        Ok(n)
+        .map_err(ScanError)
     }
 
-    pub(super) fn cursor<T: AsRef<str>>(&self, raw: T, id: u64) -> Result<pg::ArrayCursor<T>> {
-        let count = self
-            .with_ids
-            .then(|| self.array_len(raw.as_ref()))
-            .transpose()?;
-        let cursor = pg::ArrayCursor::new(raw).map_err(|_| Error::InvalidText)?;
-        Ok(match count {
-            Some(n) => cursor.with_offsets(id, n),
-            None => cursor,
+    fn header(&self, raw: &str) -> Result<usize> {
+        container::container_header(raw, &mut |work| self.tick(work)).map_err(|e| e.0)
+    }
+
+    pub(super) fn array_len(&self, raw: &str) -> Result<usize> {
+        Ok((self.header(raw)? - 4) / 4)
+    }
+
+    pub(super) fn read(&self, cursor: &mut ContainerCursor, raw: &str) -> Result<Option<Entry>> {
+        cursor
+            .read(raw, &mut |work| self.tick(work))
+            .map_err(|e| e.0)
+    }
+}
+
+/// Binary offsets are needed only for keyvalue(). Rewinding the input
+/// resets the JEntry offset as well as the text position.
+pub(super) struct Children<'d> {
+    pub(super) parent: Item<'d>,
+    cursor: ContainerCursor,
+    header: usize,
+    offset: usize,
+}
+
+impl<'d> Children<'d> {
+    pub(super) fn new(cx: &Context<'_>, parent: Item<'d>) -> Result<Self> {
+        let header = if cx.with_ids && parent.starts_with(['[', '{']) {
+            cx.header(&parent)?
+        } else {
+            0
+        };
+        Ok(Self {
+            parent,
+            cursor: ContainerCursor::default(),
+            header,
+            offset: header,
         })
     }
 
-    pub(super) fn array_item(&self, raw: &str, id: u64, retained: usize) -> Result<Item> {
-        self.check_budget(
-            retained
-                .saturating_add(std::mem::size_of::<Item>())
-                .saturating_add(raw.len()),
-        )?;
-        Ok(Item {
-            raw: raw.to_owned(),
-            datetime: None,
-            id,
-        })
+    pub(super) fn done(&self) -> bool {
+        self.cursor.done(&self.parent)
     }
 
-    pub(super) fn elements(&self, value: &Item, dest: &mut Items) -> Result<()> {
-        let mut cursor = self.cursor(value.raw.as_str(), value.id)?;
-        while !self.complete(dest) {
-            let Some((raw, id)) = read(&mut cursor)? else {
-                break;
-            };
-            self.poll()?;
-            if !dest.full() {
-                self.push(dest, self.array_item(raw, id, dest.bytes)?)?;
+    pub(super) fn next(&mut self, cx: &Context<'_>) -> Result<Option<(Option<String>, Item<'d>)>> {
+        let Some(entry) = cx.read(&mut self.cursor, &self.parent)? else {
+            return Ok(None);
+        };
+        let mut id = 0;
+        if self.header != 0 {
+            id = self.parent.id + self.offset.next_multiple_of(4) as u64;
+            if !self.done() {
+                self.offset = container::end_offset(
+                    &self.parent[entry.value.clone()],
+                    self.offset,
+                    &mut |work| cx.tick(work),
+                )
+                .map_err(|e| e.0)?;
             }
         }
-        Ok(())
+        Ok(Some((entry.key, self.parent.child(entry.value, id))))
     }
+}
 
-    pub(super) fn subscripts(
-        &self,
-        value: &Item,
-        ranges: &[(Expr, Option<Expr>)],
-        scope: Scope<'_>,
-        dest: &mut Items,
-    ) -> Result<()> {
-        let invalid = || {
-            report(
-                SqlState::INVALID_SQL_JSON_SUBSCRIPT,
-                "jsonpath array subscript is out of bounds",
-            )
-        };
+type Subscript = (Expr, Option<Expr>);
+
+pub(super) struct Selection<'s, 'd> {
+    source: Children<'d>,
+    remaining: &'s [Subscript],
+    position: i64,
+    lo: i64,
+    hi: i64,
+    last: Option<i64>,
+}
+
+fn invalid() -> Error {
+    report(
+        SqlState::INVALID_SQL_JSON_SUBSCRIPT,
+        "jsonpath array subscript is out of bounds",
+    )
+}
+
+impl<'s, 'd> Selection<'s, 'd> {
+    pub(super) fn new(
+        cx: &Context<'d>,
+        value: Item<'d>,
+        indices: Option<&'s [Subscript]>,
+    ) -> Result<Self> {
         let scalar = !value.starts_with('[');
+        if scalar && !cx.lax {
+            let prefix = if indices.is_none() { "wildcard " } else { "" };
+            return Err(report(
+                SqlState::SQL_JSON_ARRAY_NOT_FOUND,
+                format!("jsonpath {prefix}array accessor can only be applied to an array"),
+            ));
+        }
+        let source = Children::new(cx, value)?;
         let last = if scalar {
             Some(0)
-        } else if ranges
-            .iter()
-            .all(|(start, end)| matches!(start, Expr::Number(_)) && end.is_none())
-        {
-            None
+        } else if source.header != 0 {
+            Some(((source.header - 4) / 4) as i64 - 1)
         } else {
-            Some(self.array_len(value)? as i64 - 1)
+            None
         };
-        let scope = Scope { last, ..scope };
-        let mut cursor = None;
-        let mut position = 0;
-        for (a, b) in ranges {
-            if self.complete(dest) {
-                break;
-            }
-            let lo = self.index(a, scope)?;
-            let hi = match b {
-                Some(b) => self.index(b, scope)?,
-                None => lo,
-            };
-            if !self.lax && (lo < 0 || lo > hi || last.is_some_and(|n| hi > n)) {
-                return Err(invalid());
-            }
-            let lo = lo.max(0);
-            let hi = hi.min(last.unwrap_or(i64::MAX));
-            if hi < lo {
-                continue;
-            }
-            if scalar {
-                self.push(dest, value.clone())?;
-                continue;
-            }
-            // Adjacent slices share a cursor. A repeated or earlier subscript
-            // must see the original value again, in the caller's order.
-            if position > lo || cursor.is_none() {
-                cursor = Some(self.cursor(value.raw.as_str(), value.id)?);
-                position = 0;
-            }
-            let source = cursor.as_mut().ok_or(Error::InvalidProgram)?;
-            while position <= hi && !self.complete(dest) {
-                self.poll()?;
-                let Some((raw, id)) = read(source)? else {
-                    if self.lax {
-                        break;
-                    }
-                    return Err(invalid());
-                };
-                if position >= lo && !dest.full() {
-                    self.push(dest, self.array_item(raw, id, dest.bytes)?)?;
-                }
-                position += 1;
-            }
+        // An unrestricted wildcard consumes the input directly.
+        let hi = if indices.is_some() { -1 } else { i64::MAX };
+        Ok(Self {
+            source,
+            remaining: indices.unwrap_or_default(),
+            position: 0,
+            lo: 0,
+            hi,
+            last,
+        })
+    }
+
+    pub(super) fn done(&self) -> bool {
+        self.remaining.is_empty()
+            && (self.position > self.hi
+                || self.source.done()
+                || !self.source.parent.starts_with('['))
+    }
+
+    fn bounds(&mut self, cx: &Context<'d>, scope: Scope<'_, 'd>, range: &Subscript) -> Result<()> {
+        let (a, b) = range;
+        // Numeric lax bounds can stop at EOF. A strict slice must validate
+        // both endpoints before emitting even its first item.
+        if self.last.is_none()
+            && (!matches!(a, Expr::Number(_))
+                || b.as_ref()
+                    .is_some_and(|v| !cx.lax || !matches!(v, Expr::Number(_))))
+        {
+            self.last = Some(cx.array_len(&self.source.parent)? as i64 - 1);
+        }
+        let scope = Scope {
+            last: self.last,
+            ..scope
+        };
+        let lo = cx.index(a, scope)?;
+        let hi = match b {
+            Some(end) => cx.index(end, scope)?,
+            None => lo,
+        };
+        if !cx.lax && (lo < 0 || lo > hi || self.last.is_some_and(|last| hi > last)) {
+            return Err(invalid());
+        }
+        self.lo = lo.max(0);
+        self.hi = hi.min(self.last.unwrap_or(i64::MAX));
+        if self.position > self.lo {
+            self.position = 0;
+            self.source.cursor = ContainerCursor::default();
+            self.source.offset = self.source.header;
         }
         Ok(())
+    }
+
+    pub(super) fn next(
+        &mut self,
+        cx: &Context<'d>,
+        scope: Scope<'_, 'd>,
+    ) -> Result<Option<Item<'d>>> {
+        loop {
+            while self.position <= self.hi && self.lo <= self.hi {
+                if !self.source.parent.starts_with('[') {
+                    self.position = 1;
+                    self.hi = 0;
+                    return Ok(Some(self.source.parent.clone()));
+                }
+                let Some((_, child)) = self.source.next(cx)? else {
+                    if !cx.lax && self.hi != i64::MAX {
+                        return Err(invalid());
+                    }
+                    break;
+                };
+                self.position += 1;
+                if self.position > self.lo {
+                    return Ok(Some(child));
+                }
+            }
+            let Some((range, tail)) = self.remaining.split_first() else {
+                return Ok(None);
+            };
+            self.remaining = tail;
+            self.bounds(cx, scope, range)?;
+        }
     }
 }

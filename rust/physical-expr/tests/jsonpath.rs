@@ -110,3 +110,75 @@ fn jsonpath_scans_observe_the_current_execution_budget_and_cancel_signal() {
         Ok(postgres_input("[2.00]".into(), Oid::JSONB, -1).unwrap())
     );
 }
+
+#[test]
+fn jsonpath_subscripts_follow_the_match_before_advancing() {
+    let exists = expression(procedure::JSONB_PATH_EXISTS);
+    let array = expression(procedure::JSONB_PATH_QUERY_ARRAY);
+    let budget = ExecControl::default().with_memory_budget_bytes(16 * 1024);
+    let doc = format!("[{}]", vec!["1"; 4096].join(","));
+    for path in ["$[0 to last] ? (@ == 1)", "$[0,$missing] ? (@ == 1)"] {
+        assert_eq!(
+            run(&exists, &doc, path, budget),
+            Ok(ScalarValue::boolean(true))
+        );
+    }
+    for path in [
+        "strict $[0,$missing] ? (@ == 1)",
+        "$[0,$missing] ? (@ == 2)",
+    ] {
+        assert!(matches!(run(&exists, &doc, path, budget),
+            Err(Error::Function(d)) if d.state == sql_error::SqlState::UNDEFINED_OBJECT));
+    }
+    let expected = postgres_input("[true]".into(), Oid::JSONB, -1).unwrap();
+    assert_eq!(
+        run(&array, &doc, "exists ($[0,$missing] ? (@ == 1))", budget),
+        Ok(expected)
+    );
+    assert!(matches!(run(&array, &doc, "$[0 to last]", budget),
+        Err(Error::Function(d)) if d.state == sql_error::SqlState::OUT_OF_MEMORY));
+}
+
+#[test]
+fn jsonpath_nested_views_and_keyvalue_share_execution_control() {
+    let exists = expression(procedure::JSONB_PATH_EXISTS);
+    let array = expression(procedure::JSONB_PATH_QUERY_ARRAY);
+    let budget = ExecControl::default().with_memory_budget_bytes(16 * 1024);
+    // Input storage belongs to the caller. Only the selected scalar and
+    // traversal state need space in the path evaluator.
+    let values = vec!["1"; 8192].join(",");
+    let deep = format!("{}{}{}", "[".repeat(51), values, "]".repeat(51));
+    let path = format!("${} ? (@ == 1)", "[*]".repeat(51));
+    assert_eq!(
+        run(&exists, &deep, &path, budget),
+        Ok(ScalarValue::boolean(true))
+    );
+
+    let objects = format!(r#"[{{"a":[{}]}},{{"b":2}}]"#, values);
+    let checks = AtomicUsize::new(0);
+    let cancel = |_| checks.fetch_add(1, Ordering::Relaxed) >= 4;
+    assert_eq!(
+        run(
+            &array,
+            &objects,
+            "$[1].keyvalue().id",
+            budget.with_cancellation_probe(&cancel)
+        ),
+        Err(Error::Interrupted(ExecutionInterruption::Cancelled))
+    );
+    // Querying the second object still requires computing the first one's
+    // binary size. A previous interruption must not affect the next call.
+    assert_eq!(
+        run(&array, &objects, "$[1].keyvalue().key", budget),
+        Ok(postgres_input(r#"["b"]"#.into(), Oid::JSONB, -1).unwrap())
+    );
+    assert_eq!(
+        run(
+            &array,
+            r#"[{"a":1},{"b":2}]"#,
+            "$[1,0,1].keyvalue().id",
+            budget
+        ),
+        Ok(postgres_input("[36,12,36]".into(), Oid::JSONB, -1).unwrap())
+    );
+}

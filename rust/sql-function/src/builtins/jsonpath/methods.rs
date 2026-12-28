@@ -121,8 +121,8 @@ fn decimal(name: &str, raw: &str, args: &[Expr]) -> Result<String> {
     Ok(n.to_sql_text())
 }
 
-impl Context<'_> {
-    pub(super) fn method(&self, value: &Item, step: &Step, dest: &mut Items) -> Result<()> {
+impl<'d> Context<'d> {
+    pub(super) fn method(&self, value: &Item<'d>, step: &Step, dest: &mut Items<'d>) -> Result<()> {
         let Step::Method(name, args) = step else {
             return Err(Error::InvalidProgram);
         };
@@ -166,18 +166,17 @@ impl Context<'_> {
                 if ty != "object" {
                     return Err(invalid("an object"));
                 }
-                for (key, v) in
-                    pg::object_entries(value, pg::ObjectOutput::Jsonb).map_err(|_| Error::InvalidText)?
-                {
-                    let v = v.ok_or(Error::InvalidText)?;
-                    self.push(
-                        dest,
-                        Item {
-                            raw: format!(r#"{{"id": {}, "key": {}, "value": {v}}}"#, value.id, quote(&key)),
-                            id: 0,
-                            datetime: None,
-                        },
-                    )?;
+                let mut cursor = pg::container::ContainerCursor::default();
+                while !self.complete(dest) {
+                    let Some(entry) = self.read(&mut cursor, value)? else { break };
+                    let key = quote(&entry.key.ok_or(Error::InvalidText)?);
+                    let v = &value[entry.value];
+                    let mut prefix = format!(r#"{{"id": {}, "key": {key}, "value": "#, value.id);
+                    self.check_budget(self.retained.get().saturating_add(prefix.len()+v.len()+1))?;
+                    prefix.reserve_exact(v.len()+1);
+                    prefix.push_str(v);
+                    prefix.push('}');
+                    self.push(dest,prefix)?;
                 }
                 return Ok(());
             }
@@ -201,7 +200,7 @@ impl Context<'_> {
                             .ok_or_else(|| argument(name, name, &s))?
                     }
                     "number" => value.parse::<i32>().map_err(|_| argument(name, name, value))? != 0,
-                    "boolean" => return self.push(dest, value.raw.clone()),
+                    "boolean" => return self.push(dest, value.clone()),
                     _ => return Err(invalid("a boolean, string, or numeric value")),
                 };
                 truth.to_string()
@@ -223,7 +222,7 @@ impl Context<'_> {
                 return self.push(
                     dest,
                     Item {
-                        raw: quote(&dt.text()),
+                        raw: quote(&dt.text()).into(),
                         datetime: Some(dt),
                         id: 0,
                     },

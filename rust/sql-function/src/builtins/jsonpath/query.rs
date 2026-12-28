@@ -22,8 +22,8 @@ use sql_types::{
     SqlType,
 };
 
-impl Variables<'_> {
-    pub(super) fn lookup(&self, name: &str, with_ids: bool) -> Result<Item> {
+impl<'d> Variables<'d> {
+    pub(super) fn lookup(&self, name: &str, cx: &Context<'d>) -> Result<Item<'d>> {
         let missing = || {
             report(
                 SqlState::UNDEFINED_OBJECT,
@@ -31,20 +31,11 @@ impl Variables<'_> {
             )
         };
         let pairs = match self {
-            Self::Jsonb(vars) if with_ids => {
-                let item = Item {
-                    raw: (*vars).into(),
-                    datetime: None,
-                    id: OBJECT_ID_STRIDE,
-                };
-                return item
-                    .members(true)?
-                    .into_iter()
-                    .find(|(k, _)| k.as_deref() == Some(name))
-                    .map(|(_, value)| value)
-                    .ok_or_else(missing);
+            Self::Jsonb(vars) => {
+                let mut root = Item::input(vars);
+                root.id = OBJECT_ID_STRIDE;
+                return cx.field(&root,name)?.ok_or_else(missing);
             }
-            Self::Jsonb(vars) => return member(vars, name)?.map(Item::from).ok_or_else(missing),
             Self::Passing(pairs) => pairs,
         };
         for (i, pair) in pairs.chunks_exact(2).enumerate() {
@@ -63,13 +54,13 @@ impl Variables<'_> {
                 }
                 let dt = datetime::Value::utc(micros)?;
                 return Ok(Item {
-                    raw: quote(&dt.text()),
+                    raw: quote(&dt.text()).into(),
                     datetime: Some(dt),
                     id,
                 });
             }
             return Ok(Item {
-                raw: input(v)?.to_owned(),
+                raw: Text::Input(input(v)?),
                 datetime: None,
                 id,
             });
@@ -156,7 +147,7 @@ pub fn sql_path_item(
         d.hint = Some("Use the WITH WRAPPER clause to wrap SQL/JSON items into an array.".into());
         return Err(Error::Function(Box::new(d)));
     }
-    Ok(items.pop().map(|i| i.raw))
+    Ok(items.pop().map(|i| i.to_string()))
 }
 
 /// CHECK constraints and immutable index expressions may run without

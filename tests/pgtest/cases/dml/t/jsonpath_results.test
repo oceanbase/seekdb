@@ -49,3 +49,13 @@ SELECT jsonb_path_query_array('[{"a":"x,y]"},{"a":"中文"}]', '$[*].a') AS stri
        jsonb_path_query_array('[1,2,3]', '$[1 to 9,0]') AS clipped;
 --error 22033
 SELECT jsonb_path_query_array('[1,2]', 'strict $[0 to 2]');
+SELECT jsonb_path_exists('[1,2]', '$[0,$missing] ? (@ == 1)', '{}', true) AS first_hit,
+       jsonb_path_query_array('[1,2]', 'exists ($[0,$missing] ? (@ == 1))') AS nested_hit;
+--error 42704
+SELECT jsonb_path_exists('[1,2]', '$[0,$missing] ? (@ == 2)', '{}', true);
+--error 42704
+SELECT jsonb_path_exists('[1,2]', 'strict $[0,$missing] ? (@ == 1)', '{}', true);
+SELECT jsonb_path_query_array('[1,2,3]', '$[1 to last,0,1 to 2]') AS slices,
+       jsonb_path_query_array('[{"a":1},{"b":2}]', '$[1,0,1].keyvalue().id') AS object_ids;
+SELECT jsonb_path_query_array('[[{"a":1}],[],[{"a":2}]]', '$[*][0 to last].a') AS nested_items,
+       jsonb_path_query_array('[1,2]', 'strict $[0,2]', '{}', true) AS completed_prefix;
