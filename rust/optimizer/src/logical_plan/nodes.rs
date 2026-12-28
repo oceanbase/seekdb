@@ -61,6 +61,7 @@ pub struct WorkTable<'sql> {
 }
 
 pub struct RecursiveAnchor<'sql> {
+    pub strategy: Option<crate::physical_planner::recursive::Strategy>,
     pub input: LogicalOperator<'sql>,
     pub work: WorkTable<'sql>,
 }

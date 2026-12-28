@@ -165,6 +165,7 @@ pub(super) fn build_block(mut query: Scope<'_>, lateral: bool) -> Result<Logical
                 return Ok(LogicalOperator::Recursive {
                     traversal: traversal.map(|spec| (spec, query.output.columns)),
                     anchor: Box::new(RecursiveAnchor {
+                        strategy: None,
                         input: build_block(anchor, lateral)?,
                         work: WorkTable { name, alias, columns: Vec::new() },
                     }),

@@ -31,12 +31,14 @@ pub struct Probe {
     pub single_group_driver: bool,
     pub split: Option<super::super::subquery::semi::Split>,
     pub unmatched: Option<super::preserve::Unmatched>,
-    pub repeated: bool,
+    pub(crate) repeated: bool,
+    pub product:Option<super::inputs::Product>,
+    pub edge:super::inputs::Edge,
     pub push_right: bool,
     pub restricted_driver: bool,
     pub right_rows: Option<f32>,
     pub rescan: bool,
-    pub small: bool,
+    pub(crate) small: bool,
     pub prefer_merge: bool,
     pub ordered_extension: bool,
     pub ordered_scan:Option<(usize,sql_types::Oid)>,
@@ -173,6 +175,7 @@ pub(crate) fn chain<C: Statistics>(
     if let (true, Scan { table, .. }) = (restricted_driver, first) {
         estimates.driver_statistics(catalog, table, &filters)?;
     }
+    let product=if base==0{super::inputs::product(catalog,first,&operands,&filters,demand)}else{None};
     let mut width = base + 1;
     let mut result = Vec::with_capacity(operands.len());
     for (right, kind, conditions, simple) in operands.into_iter().rev() {
@@ -388,6 +391,8 @@ pub(crate) fn chain<C: Statistics>(
                 unmatched: None,
                 push_right,
                 repeated,
+                product,
+                edge:super::inputs::Inputs{first,right,kind,conditions,width,base,binary,small,simple,pushed:push_right}.select(catalog,demand),
                 restricted_driver,
                 right_rows,
                 rescan,

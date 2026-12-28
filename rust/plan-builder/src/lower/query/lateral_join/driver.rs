@@ -25,7 +25,7 @@ pub(in super::super) struct Request {
     width: usize,
 }
 
-pub(in super::super) fn request<C: PlanCatalog>(
+pub(in super::super) fn bind<C: PlanCatalog>(
     catalog: &C,
     outer: &Inner<C::Table, C::Index>,
     right: &LogicalOperator<'_>,

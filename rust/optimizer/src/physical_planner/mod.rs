@@ -25,6 +25,7 @@ pub mod partition_exists;
 pub mod write;
 
 pub mod order;
+pub mod recursive;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum OrderStrategy {

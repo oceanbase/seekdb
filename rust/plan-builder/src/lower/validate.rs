@@ -100,6 +100,9 @@ pub(super) fn check<C: PlanCatalog>(
                 ScalarApply { strategy: None, .. } => return Err(InvalidPlan::MissingStrategy("scalar apply")),
                 SubqueryFilter { strategy: None, .. } => return Err(InvalidPlan::MissingStrategy("subquery filter")),
                 Window { strategy: None, .. } => return Err(InvalidPlan::MissingStrategy("window")),
+                Recursive { anchor, .. } if anchor.strategy.is_none() => {
+                    return Err(InvalidPlan::MissingStrategy("recursive term"));
+                }
                 Join { strategy: None, .. } => return Err(InvalidPlan::MissingStrategy("join")),
                 Scan { strategy: None, .. } => return Err(InvalidPlan::MissingStrategy("scan")),
                 Aggregate { strategy: None, .. } => {

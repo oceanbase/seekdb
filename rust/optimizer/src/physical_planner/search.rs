@@ -33,6 +33,7 @@ pub(crate) enum Step {
     Apply(Box<super::apply::ApplyPlan>),
     Membership(super::cte::Membership),
     Order(super::OrderStrategy),
+    Recursive(super::recursive::Strategy),
     Scan(Box<ScanStrategy>),
     Distinct(super::distinct::DistinctStrategy),
     Join(join::JoinPlan),
@@ -179,6 +180,11 @@ impl<C: Statistics> Search<'_, C> {
                 strategy.order.output_prefix=super::aggregate::input::output_prefix(node,order,&strategy.dependent_keys);
             }
             selected = Some(Alternatives::rule(Step::Aggregate(strategy)));
+        }
+        if let Recursive{joined,filter,projection,..}=node{
+            let position=joined.as_ref().map(|(position,_)|*position).filter(|_|self.catalog.join_methods().merge);
+            let strategy=super::recursive::select(position,filter,projection.len());
+            selected=Some(Alternatives::rule(Step::Recursive(strategy)));
         }
         if matches!(node,Window{..}) {
             let mut plan = super::window::select(node,order);
@@ -518,6 +524,9 @@ impl<C: Statistics> Search<'_, C> {
                 super::aggregate::input::extract(node,&mut method);
                 let LogicalOperator::Aggregate{strategy,..}=node else {unreachable!()};
                 *strategy = Some(method)
+            }
+            (LogicalOperator::Recursive{anchor,..},Step::Recursive(choice))=>{
+                anchor.strategy=Some(choice);
             }
             (LogicalOperator::Set { strategy, .. }, Step::Set(selected)) => {
                 *strategy = Some(selected);

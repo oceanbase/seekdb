@@ -29,6 +29,7 @@ pub use preserve::Unmatched;
 pub mod hash;
 pub mod equality;
 pub mod extension;
+pub mod inputs;
 pub mod catalog;
 pub mod fractional;
 pub(crate) mod parameterized;
