@@ -11,3 +11,11 @@ SELECT k,rn,v FROM (SELECT k,row_number() OVER (PARTITION BY k ORDER BY id) rn,1
 -- A direct column order still permits a whole partition to move.
 EXPLAIN (COSTS OFF) SELECT k,rn FROM (SELECT k,row_number() OVER (PARTITION BY k ORDER BY id) rn FROM x) d WHERE k IS NULL;
 SELECT k,rn FROM (SELECT k,row_number() OVER (PARTITION BY k ORDER BY id) rn FROM x) d WHERE k IS NULL;
+-- A later partition test must not change how often an earlier term runs.
+CREATE TEMP SEQUENCE s;
+SELECT k,rn FROM (SELECT k,row_number() OVER (PARTITION BY k ORDER BY id) rn FROM x) d
+WHERE nextval('s') > 0 AND k IS NULL;
+SELECT nextval('s') AS after_window;
+--error 22012
+SELECT k,rn FROM (SELECT k,row_number() OVER (PARTITION BY k ORDER BY id) rn FROM x) d
+WHERE 1/(k-1)>0 AND k IS NULL;

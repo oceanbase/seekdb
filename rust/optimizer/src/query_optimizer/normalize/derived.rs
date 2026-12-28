@@ -133,8 +133,11 @@ pub(super) fn push_filters(q: &mut Query<'_>) {
         .projection
         .iter()
         .any(|t| t.expression.contains_window());
+    // A pushed partition test can skip earlier outer conjuncts.
+    // Check them together before moving any of them.
     if windowed
-        && (child.grouping.is_some()
+        && (!q.filter.iter().all(super::super::simple::restriction)
+            || child.grouping.is_some()
             || child.order.iter().any(|k| !matches!(k.expression, Expr::Column(_) | Expr::OutputRef { .. }))
             || !child.projection.iter().all(|t| safe_window_target(&t.expression)))
     {
