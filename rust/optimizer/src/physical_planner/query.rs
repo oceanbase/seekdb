@@ -3732,6 +3732,11 @@ fn scan<C: PlanCatalog>(
     }
     catalog.require_base(&input.handle)?;
     if hint.is_none() && !parallel && spec.lock.is_none() && catalog.index_scans_enabled() {
+        if limit.count.is_none() && limit.offset == 0 {
+            if let Some(path) = or_join::scan(catalog, source, &input.handle, &spec.filter)? {
+                return Ok(path);
+            }
+        }
         if let Some(path) = point_join::covered_lookup(catalog, input, spec)? {
             return Ok(path);
         }
