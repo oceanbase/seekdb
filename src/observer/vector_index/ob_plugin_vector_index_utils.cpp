@@ -17,6 +17,7 @@
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
 #include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
+#include "observer/vector_index/delta_checkpoint.h"
 #include "observer/vector_index/delta_checkpoint_store.h"
 #include "observer/vector_index/heap_vector_reader.h"
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
@@ -929,6 +930,8 @@ int ObPluginVectorIndexUtils::refresh_adp_from_table(
     schema::ObIndexType delta_type = adapter->is_hybrid_index()? INDEX_TYPE_HYBRID_INDEX_LOG_LOCAL: INDEX_TYPE_VEC_DELTA_BUFFER_LOCAL;
     if (OB_FAIL(try_sync_snapshot_memdata(
             adapter, create_new_adapter, target_scn, allocator, lob_read_options))) {
+    } else if (DeltaCheckpoint::supports_flat_tail(*adapter)) {
+      // Heap async queries read Index ID at their own SCN and complete the graph in the background.
     } else if (OB_FAIL(read_local_tablet(adapter,
                                   target_scn,
                                   delta_type,

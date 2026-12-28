@@ -163,7 +163,8 @@ int scan_checkpoint_view(ObPluginVectorIndexAdaptor &adapter, SCN scn,
 }
 
 int fill_missing_vectors(ObPluginVectorIndexAdaptor &adapter, SCN scn,
-                         ObVectorIndexRoaringBitMap &visible, int64_t &missing_count)
+                         ObVectorIndexRoaringBitMap &visible, int64_t &missing_count,
+                         uint64_t *cursor = nullptr)
 {
   int ret = OB_SUCCESS;
   ObArenaAllocator arena("VecCkptFill");
@@ -181,12 +182,22 @@ int fill_missing_vectors(ObPluginVectorIndexAdaptor &adapter, SCN scn,
       ret = adapter.prepare_delta_mem_data(live, no_extra_ids, &replay);
     }
   }
-  if (OB_SUCC(ret) && (missing_count = replay.get_count()) > 0) {
+  uint64_t next_cursor = 0;
+  if (OB_SUCC(ret) && cursor != nullptr) {
+    // Bound graph construction on the shared scheduler and the duration of
+    // each graph write lock. Reconcile a fresh view at the next tick.
+    constexpr int64_t REBUILD_BATCH_SIZE = 64;
+    next_cursor = replay.select_tail_batch(*cursor, REBUILD_BATCH_SIZE);
+  }
+  if (OB_SUCC(ret) && (missing_count = replay.get_count() - replay.get_curr_idx()) > 0) {
     int64_t null_vector_count = 0;
     ret = ObPluginVectorIndexUtils::read_vector_info(&adapter, arena, scn, replay, &null_vector_count);
     if (OB_SUCC(ret)) {
       missing_count -= null_vector_count;
     }
+  }
+  if (OB_SUCC(ret) && cursor != nullptr) {
+    *cursor = next_cursor;
   }
   return ret;
 }
@@ -361,7 +372,8 @@ int decode_graph(ObVectorIndexMemData &data, const DeltaCheckpointKey &key, SCN 
 }
 } // namespace
 
-int DeltaCheckpoint::capture(ObPluginVectorIndexMgr &manager, ObPluginVectorIndexAdaptor &adapter)
+int DeltaCheckpoint::capture(ObPluginVectorIndexMgr &manager, ObPluginVectorIndexAdaptor &adapter,
+                             bool rebuild_only)
 {
   int ret = OB_SUCCESS;
   ObArenaAllocator arena("VecCkptView");
@@ -377,20 +389,27 @@ int DeltaCheckpoint::capture(ObPluginVectorIndexMgr &manager, ObPluginVectorInde
   int64_t missing_count = 0;
   uint64_t changes = 0;
   const uint64_t observed = ATOMIC_LOAD(&data->checkpoint_changes_);
+  uint64_t *cursor = supports_flat_tail(adapter) ? &data->tail_rebuild_cursor_ : nullptr;
   int64_t nodes = 0;
   if (OB_ISNULL(txs)) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(adapter.get_inc_index_row_cnt(nodes))) {
-  } else if (exceeds_vector_budget(nodes, *static_cast<ObVectorIndexParam *>(adapter.get_algo_data()))) {
+  } else if (!rebuild_only && exceeds_vector_budget(nodes, *static_cast<ObVectorIndexParam *>(adapter.get_algo_data()))) {
     // Skip the two auxiliary scans and buffer allocation for a known oversize
     // graph. Preserve the previous generation and its saved change counter.
     data->checkpoint_oversized_changes_ = observed;
     ret = OB_SIZE_OVERFLOW;
   } else if (OB_FAIL(txs->get_read_snapshot_version(
                  ObTimeUtility::current_time() + config::internal_sql_execute_timeout(), scn))) {
-  } else if (OB_FAIL(read_checkpoint_key(adapter, scn, key))) {
+  } else if (!rebuild_only && OB_FAIL(read_checkpoint_key(adapter, scn, key))) {
   } else if (OB_FAIL(scan_checkpoint_view(adapter, scn, view))) {
-  } else if (OB_FAIL(fill_missing_vectors(adapter, scn, *view.get_bitmaps(), missing_count))) {
+  } else if (OB_FAIL(fill_missing_vectors(adapter, scn, *view.get_bitmaps(), missing_count, cursor))) {
+  } else if (cursor != nullptr && *cursor != 0) {
+    // A regular checkpoint may also discover an unindexed tail. Do not
+    // publish an intermediate graph or spend another batch in this tick.
+    ATOMIC_STORE(&data->tail_rebuild_requested_, true);
+  } else if (rebuild_only) {
+    LOG_INFO("HNSW background tail rebuilt", K(scn), K(missing_count));
   } else {
     header.fingerprint_ = key.fingerprint_;
     header.observed_scn_ = scn.get_val_for_inner_table_field();
@@ -505,6 +524,22 @@ void DeltaCheckpoint::run(ObPluginVectorIndexMgr &manager)
         || !supports(adapter)) {
       continue;
     }
+    // Rebuild even if no new DML has arrived or the graph exceeds the
+    // checkpoint budget. Use a new committed snapshot, never a reader's IDs.
+    if (ATOMIC_LOAD(&data->tail_rebuild_requested_) && supports_flat_tail(adapter)) {
+      // has_doing_vector_index_task() reserves the task slot on success.
+      // Release it after every batch, including failures, preserving OPTIMIZE.
+      if (!adapter.has_doing_vector_index_task()) {
+        ATOMIC_STORE(&data->tail_rebuild_requested_, false);
+        ret = capture(manager, adapter, true /* rebuild_only */);
+        adapter.vector_index_task_finish(false /* clear_optimize_request */);
+        if (OB_FAIL(ret)) {
+          ATOMIC_STORE(&data->tail_rebuild_requested_, true);
+          LOG_WARN("HNSW background tail rebuild deferred", K(ret), K(tablet));
+        }
+      }
+      continue;
+    }
     const int64_t since = ATOMIC_LOAD(&data->checkpoint_dirty_since_);
     const uint64_t changes = ATOMIC_LOAD(&data->checkpoint_changes_);
     if (changes == data->checkpoint_oversized_changes_) {
@@ -527,6 +562,13 @@ bool DeltaCheckpoint::supports(ObPluginVectorIndexAdaptor &adapter)
       && param->extra_info_actual_size_ == 0 && !adapter.is_hybrid_index()
       && adapter.is_inc_tablet_valid() && adapter.is_vbitmap_tablet_valid()
       && adapter.is_data_tablet_valid() && adapter.is_snap_tablet_valid();
+}
+
+bool DeltaCheckpoint::supports_flat_tail(ObPluginVectorIndexAdaptor &adapter)
+{
+  const auto *param = static_cast<const ObVectorIndexParam *>(adapter.get_algo_data());
+  return supports(adapter) && !adapter.get_is_need_vid()
+      && param->sync_mode_async_ && param->dist_algorithm_ == VIDA_L2;
 }
 
 bool DeltaCheckpoint::needs_replay(ObPluginVectorIndexAdaptor &adapter)
@@ -588,6 +630,24 @@ int DeltaCheckpoint::acquire_for_read(ObPluginVectorIndexMgr &manager, ObPluginV
 void DeltaCheckpoint::restore_on_merge(ObPluginVectorIndexMgr &manager, ObPluginVectorIndexAdaptor &merged,
                                        ObPluginVectorIndexAdaptor &partial)
 {
+  // A cold query can assemble the three partial adapters before schema
+  // maintenance. Their default VID mapping is incorrect for heap tables.
+  // Resolve the two tables needed for lookups before publishing this adapter.
+  if (merged.get_create_type() == CreateTypeFullPartial && supports(merged)
+      && static_cast<ObVectorIndexParam *>(merged.get_algo_data())->sync_mode_async_) {
+    ObPluginVectorIndexAdaptor metadata(merged.get_allocator(), merged.parent_mem_ctx_);
+    int ret = OB_SUCCESS;
+    if (OB_FAIL(resolve_checkpoint_identity(merged, metadata))) {
+      LOG_WARN("cannot identify cold HNSW heap table", K(ret));
+    } else if (supports_flat_tail(metadata)) {
+      if (OB_FAIL(merged.set_table_id(VIRT_INC, metadata.get_inc_table_id()))) {
+      } else if (OB_FAIL(merged.set_table_id(VIRT_DATA, metadata.get_data_table_id()))) {
+      } else {
+        merged.set_is_need_vid(false);
+      }
+    }
+    return;
+  }
   // A write before the first query initializes an insert-only adapter. It
   // knows only the Delta tablet, so it cannot look up the checkpoint itself.
   if (partial.get_create_type() != CreateTypeInc
@@ -676,6 +736,9 @@ bool DeltaCheckpoint::restore(ObPluginVectorIndexAdaptor &adapter,
     ObVectorQueryAdaptorResultContext merged_view(0, &arena, &arena);
     auto &view = query != nullptr ? *query : merged_view;
     if (OB_FAIL(ret)) {
+    } else if (query != nullptr && supports_flat_tail(adapter)) {
+      // The query reconciles its own Index ID view against the installed graph.
+      final_nodes = nodes;
     } else if (query == nullptr && OB_FAIL(scan_checkpoint_view(candidate, read_scn, view))) {
     } else if (OB_FAIL(fill_missing_vectors(candidate, read_scn, *view.get_bitmaps(), missing_count))) {
     } else if (OB_FAIL(candidate.get_inc_index_row_cnt(final_nodes))) {
@@ -683,6 +746,8 @@ bool DeltaCheckpoint::restore(ObPluginVectorIndexAdaptor &adapter,
       // Explicit SQL NULLs have been excluded. A missing row or skipped
       // non-NULL vector must still prevent installing an incomplete graph.
       ret = OB_INVALID_DATA;
+    }
+    if (OB_FAIL(ret)) {
     } else if (query == nullptr) {
       // Only change the unpublished adapter's reference. Writers keep their
       // original graph. The first query still reconciles its own snapshot,

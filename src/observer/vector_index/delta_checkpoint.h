@@ -29,6 +29,7 @@ public:
                       ObPluginVectorIndexAdaptor &replacement, SCN base_scn);
   static void run(ObPluginVectorIndexMgr &manager);
   static bool supports(ObPluginVectorIndexAdaptor &adapter);
+  static bool supports_flat_tail(ObPluginVectorIndexAdaptor &adapter);
   static bool needs_replay(ObPluginVectorIndexAdaptor &adapter);
   // Called only on a newly assembled adapter, before publishing it in the map.
   static void restore_on_merge(ObPluginVectorIndexMgr &manager, ObPluginVectorIndexAdaptor &merged,
@@ -42,7 +43,8 @@ public:
 private:
   static bool restore(ObPluginVectorIndexAdaptor &adapter,
                       ObVectorQueryAdaptorResultContext *query, SCN read_scn);
-  static int capture(ObPluginVectorIndexMgr &manager, ObPluginVectorIndexAdaptor &adapter);
+  static int capture(ObPluginVectorIndexMgr &manager, ObPluginVectorIndexAdaptor &adapter,
+                     bool rebuild_only = false);
 };
 
 } // namespace share

@@ -113,6 +113,13 @@ struct ObVectorIndexRoaringBitMap
   roaring::api::roaring64_bitmap_t *delete_bitmap_;
 };
 
+// A query owns its visibility bitmaps and the exact snapshot that produced
+// them. The Base scan is optional and cannot supply the row lookup SCN.
+struct VectorQueryBitmapView final : ObVectorIndexRoaringBitMap
+{
+  SCN read_scn_{};
+};
+
 enum PluginVectorQueryResStatus
 {
   PVQ_START,
@@ -280,7 +287,7 @@ public:
       is_sparse_vector_(false) {};
   ~ObVectorQueryAdaptorResultContext();
   int init_bitmaps();
-  ObVectorIndexRoaringBitMap *get_bitmaps() const { return bitmaps_; }
+  VectorQueryBitmapView *get_bitmaps() const { return bitmaps_; }
   int init_prefilter(const int64_t &min, const int64_t &max);
   int init_prefilter(void *adaptor, double selectivity, const ObIArray<const ObNewRange *> &range,
                      const sql::ExprFixedArray &rowkey_exprs, const ObIArray<int64_t> &extra_in_rowkey_idxs);
@@ -296,6 +303,7 @@ public:
   int64_t get_dim() { return vec_data_.dim_; }
   int64_t get_extra_column_count() { return extra_column_count_; }
   int64_t get_count() { return vec_data_.count_; }
+  uint64_t select_tail_batch(uint64_t after_vid, int64_t limit);
   bool if_next_batch() { return vec_data_.count_ > vec_data_.curr_idx_; }
   bool is_query_end() { return get_curr_idx() + get_vec_cnt() >= get_count();}
   PluginVectorQueryResStatus get_status() { return status_; }
@@ -329,7 +337,7 @@ private:
   int64_t extra_column_count_;
   void *incr_iter_ctx_;
   void *snap_iter_ctx_;
-  ObVectorIndexRoaringBitMap *bitmaps_;
+  VectorQueryBitmapView *bitmaps_;
   bool bitmap_view_ready_; // Query-local index-id view; do not merge newer shared state.
   ObHnswBitmapFilter *pre_filter_;  // pre filter only
   ObVectorParamData vec_data_;
@@ -490,6 +498,8 @@ public:
   lib::ObMutex checkpoint_restore_lock_;
   bool checkpoint_probed_ = false;
   bool checkpoint_restored_ = false;
+  // Set by readers after an exact tail scan, consumed by the index scheduler.
+  bool tail_rebuild_requested_ = false;
   TCRWLock mem_data_rwlock_;
   TCRWLock bitmap_rwlock_;
   SCN scn_;
@@ -503,6 +513,8 @@ public:
   SCN last_dml_scn_;
   SCN last_read_scn_;
   ObCanSkip3rdAnd4thVecIndex can_skip_;
+  // Owned only by the serial vector index scheduler.
+  uint64_t tail_rebuild_cursor_ = 0;
 };
 
 struct ObVectorIndexFollowerSyncStatic
