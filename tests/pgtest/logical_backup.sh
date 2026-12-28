@@ -34,6 +34,16 @@ COMMENT ON SCHEMA biz IS 'application data';
 CREATE DOMAIN biz.positive AS integer CHECK (VALUE > 0);
 CREATE TYPE biz.state AS ENUM ('pending', 'done');
 CREATE FUNCTION biz.bump(x integer) RETURNS integer LANGUAGE SQL RETURN x + 1;
+CREATE FUNCTION biz.bump_value() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.v := NEW.v + 1;
+    RETURN NEW;
+END;
+$$;
+CREATE TABLE biz.examples(v integer);
+CREATE TRIGGER bump BEFORE INSERT ON biz.examples
+    FOR EACH ROW EXECUTE FUNCTION biz.bump_value();
+INSERT INTO biz.examples VALUES (40);
 CREATE TABLE biz.account (
     id bigint GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME biz.account_ids) PRIMARY KEY,
     label text UNIQUE NOT NULL
@@ -71,6 +81,8 @@ SELECT polname, relrowsecurity, relacl IS NOT NULL
 FROM pg_policy JOIN pg_class ON polrelid = pg_class.oid WHERE polrelid = 'biz.task'::regclass;
 SELECT count(*) FROM pg_constraint WHERE conrelid = 'biz.task'::regclass AND contype = 'f';
 SELECT 'biz.task_idx'::regclass;
+SELECT v FROM biz.examples;
+INSERT INTO biz.examples VALUES (41) RETURNING v;
 INSERT INTO biz.account(label) VALUES ('two') RETURNING id;
 INSERT INTO biz.task(ref, qty) VALUES (2, 5) RETURNING id;
 SQL
@@ -86,6 +98,8 @@ biz.account_ids
 see|t|t
 1
 biz.task_idx
+41
+42
 2
 3
 EXPECTED
