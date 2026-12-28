@@ -1,0 +1,32 @@
+QUERY PLAN
+Seq Scan on nullable_keys
+  Filter: (k IS NOT NULL)
+k
+1
+2
+QUERY PLAN
+Seq Scan on nullable_keys
+  Filter: (k > 0)
+k
+1
+2
+QUERY PLAN
+Sort
+  Sort Key: k
+  ->  Seq Scan on nullable_keys
+        Filter: (k IS NOT NULL)
+k
+1
+2
+QUERY PLAN
+Unique
+  ->  Sort
+        Sort Key: k
+        ->  Seq Scan on nullable_keys
+              Filter: (v > 0)
+k
+1
+2
+NULL
+k
+NULL

@@ -1,0 +1,39 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE uq(id int PRIMARY KEY, k int, v int UNIQUE);
+INSERT INTO uq VALUES (3,1,NULL),(2,1,NULL),(1,2,7),(4,NULL,9);
+ANALYZE uq;
+-- A primary key covers the projected tuple and breaks every ORDER BY tie.
+EXPLAIN (COSTS OFF) SELECT DISTINCT id,k FROM uq;
+EXPLAIN (COSTS OFF) SELECT id,k FROM uq ORDER BY id,k DESC LIMIT 2;
+SELECT id,k FROM uq ORDER BY id,k DESC LIMIT 2;
+EXPLAIN (COSTS OFF) SELECT id,k FROM uq GROUP BY id,k;
+SELECT id,k FROM uq GROUP BY id,k ORDER BY id;
+-- Group keys, including NULL, appear at most once.
+EXPLAIN (COSTS OFF) SELECT DISTINCT k FROM uq GROUP BY k;
+SELECT DISTINCT k,count(*) FROM uq GROUP BY k ORDER BY k;
+-- A nullable unique column admits two NULL rows. Keep deduplication
+-- and the second order key, which determines the first NULL row.
+SELECT DISTINCT v FROM uq ORDER BY v;
+SELECT v,id FROM uq ORDER BY v NULLS FIRST,id LIMIT 1;
+SELECT DISTINCT k FROM uq GROUP BY id,k ORDER BY k;
+SELECT DISTINCT ON (k) k,id FROM uq ORDER BY k,id DESC;
+-- Neither half of a composite key proves uniqueness alone.
+CREATE TEMP TABLE pair (a int,b int,c int,PRIMARY KEY(a,b));
+INSERT INTO pair VALUES (1,1,8),(1,2,5),(2,1,4);
+SELECT DISTINCT a FROM pair ORDER BY a;
+EXPLAIN (COSTS OFF) SELECT DISTINCT b,a,c FROM pair;
+SELECT a,b,c FROM pair ORDER BY a,c,b;
+ROLLBACK;
+
+-- Preserve DISTINCT validation before a hidden ORDER BY can run.
+CREATE TEMP TABLE ordered_keys(id int PRIMARY KEY, k int);
+INSERT INTO ordered_keys VALUES (1,3),(2,1),(3,2);
+CREATE TEMP SEQUENCE sort_seq START 10;
+--error 0A000
+SELECT DISTINCT id FROM ordered_keys ORDER BY nextval('sort_seq');
+--error 0A000
+SELECT DISTINCT id FROM ordered_keys GROUP BY id ORDER BY k;
+SELECT nextval('sort_seq') AS untouched;
+SELECT DISTINCT id AS key_id FROM ordered_keys ORDER BY key_id DESC;
+SELECT DISTINCT id FROM ordered_keys GROUP BY id ORDER BY 1;

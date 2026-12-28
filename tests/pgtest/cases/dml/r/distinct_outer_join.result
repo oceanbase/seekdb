@@ -1,0 +1,33 @@
+QUERY PLAN
+Seq Scan on l a
+id
+1
+2
+3
+4
+QUERY PLAN
+Unique
+  ->  Sort
+        Sort Key: a.k
+        ->  Seq Scan on l a
+k
+1
+3
+NULL
+id
+1
+1
+2
+2
+3
+4
+id
+3
+4
+id	id
+1	11
+1	12
+2	11
+2	12
+3	NULL
+4	NULL

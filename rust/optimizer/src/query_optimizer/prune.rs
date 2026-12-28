@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Drop unused, at-most-one LEFT JOIN inputs before join reassociation.
+//! Drop unused LEFT JOIN inputs whose multiplicity cannot affect the result.
 //! Work from the root down so the removed ON clause no longer makes a
 //! column of its predecessor live. Renumber remaining variables after interior removal.
 use super::Catalog;
@@ -94,6 +94,25 @@ fn discard<'s>(q: Query<'s>, discarded: &mut Vec<RelationRef<'s>>) {
         for child in inputs {
             discard(child.query, discarded);
         }
+    }
+}
+
+// Uniqueness and duplicate insensitivity say nothing about whether
+// skipping the scan would suppress row policy evaluation.
+fn can_discard<C: Catalog>(resolver: C, entry: &RangeTableEntry<'_>) -> Result<bool, C::Error> {
+    match entry {
+        RangeTableEntry::Table(t) => resolver.repeatable_scan(t.id, t.only),
+        RangeTableEntry::Derived { query, .. } => {
+            let mut sources = Vec::new();
+            query.relation_sources(&mut sources);
+            for (id, only) in sources {
+                if !resolver.repeatable_scan(id, only)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
     }
 }
 
@@ -199,7 +218,7 @@ fn unique<C: Catalog>(
                 })
                 .collect::<Vec<_>>();
             *end = i.0;
-            if keys.is_empty() {
+            if keys.is_empty() || !can_discard(resolver, &q.relations[i.0])? {
                 return Ok(false);
             }
             match &q.relations[i.0] {
@@ -261,10 +280,19 @@ pub(super) fn suffix<'s, C: Catalog>(
         RangeTableEntry::Derived {query, lateral:false, snapshot:None, joined:false, hybrid_search:false,..}
             if simple(query))
     };
-    if !(2..=128).contains(&q.relations.len())
-        || q.sources.roots.is_empty()
-        || q.locks_rows()
-        || q.grouping.is_some()
+    if !(2..=128).contains(&q.relations.len()) || q.sources.roots.is_empty() {
+        return Ok(());
+    }
+    let set_semantics = !has_write_target && super::keys::ignores_duplicates(q)
+        && q.subqueries.is_empty() && q.hints.items.is_empty()
+        && q.filter.iter().all(Predicate::is_immutable)
+        && q.order.iter().all(|k| matches!(k.expression, Expr::Column(_) | Expr::OutputRef { .. }))
+        && q.relations.iter().all(|r| matches!(r, RangeTableEntry::Table(t)
+            if t.snapshot.is_none() && t.partitions.is_none() && !t.returning_image));
+    if q.locks_rows()
+        // Interior removal must also renumber group keys. Restrict grouped
+        // pruning to a single trailing input, with no sibling references.
+        || (q.grouping.is_some() && (!set_semantics || q.relations.len() != 2))
         || !q.having.is_empty()
         || !q.common_tables.is_empty()
         || !q.named_window_columns.is_empty()
@@ -290,7 +318,7 @@ pub(super) fn suffix<'s, C: Catalog>(
             require(&p.expression, &mut needed);
         }
     }
-    for key in &q.order {
+    for key in q.order.iter().chain(q.grouping.iter().flat_map(|g| &g.keys)) {
         require(&key.expression, &mut needed);
     }
     for p in &q.filter {
@@ -309,7 +337,18 @@ pub(super) fn suffix<'s, C: Catalog>(
     {
         let mut end = q.relations.len();
         let mut removed = vec![q.sources.roots[last]];
-        if !unique(resolver, q, *right, conditions, &mut removed, &mut end)? || needed > end {
+        if needed >= end {
+            break;
+        }
+        if set_semantics && matches!(q.sources.get(*right), Some(Source::Table(i)) if i.0 + 1 == end)
+            && conditions.iter().all(crate::logical_optimizer::join_key)
+        {
+            if !can_discard(resolver, &q.relations[end - 1])? {
+                break;
+            }
+            removed.push(*right);
+            end -= 1;
+        } else if !unique(resolver, q, *right, conditions, &mut removed, &mut end)? || needed > end {
             break;
         }
         q.sources.roots[last] = *left;
