@@ -129,9 +129,7 @@ fn convert_generation(
         let source = if storage.virtual_only { CastSource::Virtual } else { CastSource::Stored };
         cast_error(&column.name, target, source)
     })?;
-    let (bytes, _) = query::codec::encode_expressions(owner, vec![assigned], &resolver)
-        .map_err(|_| sql_error::unsupported())?;
-    Ok(bytes)
+    resolver.encode_generation_expression(owner, assigned).map_err(|_| sql_error::unsupported())
 }
 
 fn convert_default(
@@ -145,10 +143,9 @@ fn convert_default(
     if !binding::can_assign(&lookup, source, dest)? {
         return Err(cast_error(&old.name, target, CastSource::Default));
     }
-    let value = query::codec::decode_default(&old.storage.current_default, &resolver)
-        .map_err(|_| catalog::Error::InvalidCatalog)?;
+    let value = resolver.decode_default(&old.storage.current_default)?;
     let assigned = binding::assignment_expression(&lookup, value, target)?;
-    query::codec::encode_default(assigned, &resolver).map_err(|_| sql_error::unsupported())
+    resolver.encode_default(assigned).map_err(|_| sql_error::unsupported())
 }
 
 enum CastSource {

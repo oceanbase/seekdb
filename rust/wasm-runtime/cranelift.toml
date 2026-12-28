@@ -1,6 +1,6 @@
 # Favor a smaller compiler while keeping Wasmtime and the server at opt-level 3.
 [profile.release.package.cranelift-codegen]
-opt-level = "s"
+opt-level = "z"
 
 [profile.release.package.cranelift-frontend]
 opt-level = "s"
@@ -9,4 +9,4 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.wasmtime-internal-cranelift]
-opt-level = "s"
+opt-level = "z"

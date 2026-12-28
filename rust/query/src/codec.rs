@@ -115,8 +115,7 @@ pub fn encode_atomic_select<C: Catalog>(
     context.parameters = slots.iter().map(|&slot| args.get(slot).cloned()
         .ok_or(Error::InvalidDefinition)).collect::<Result<_, _>>()?;
     context.query(&mut query)?;
-    let mut bytes = FORMAT.to_vec();
-    format::write(&mut bytes, &query).map_err(Error::InvalidEncoding)?;
+    let bytes = format::write_query(FORMAT, &query).map_err(Error::InvalidEncoding)?;
     let query = String::from_utf8(bytes).map_err(|_| Error::InvalidDefinition)?;
     Ok(crate::AtomicSelect {
         query,
@@ -130,7 +129,7 @@ pub fn decode_atomic_select<C: Catalog>(
     select: &crate::AtomicSelect, args: &[SqlType], catalog: &C,
 ) -> Result<(Query<'static>, References), Error<C::Error>> {
     let data = select.query.as_bytes().strip_prefix(FORMAT).ok_or(Error::UnknownFormat)?;
-    let mut query = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
+    let mut query = format::read_query(data).map_err(Error::InvalidEncoding)?;
     let mut context = Context::new(catalog, Direction::Load);
     context.parameters = select.slots.iter().map(|&slot| args.get(slot).cloned()
         .ok_or(Error::InvalidDefinition)).collect::<Result<_, _>>()?;
@@ -148,8 +147,7 @@ pub fn encode_definition<C: Catalog>(
 ) -> Result<(Vec<u8>, References), Error<C::Error>> {
     let mut context = Context::new(catalog, Direction::Store);
     context.query(&mut query)?;
-    let mut bytes = FORMAT.to_vec();
-    format::write(&mut bytes, &query).map_err(Error::InvalidEncoding)?;
+    let bytes = format::write_query(FORMAT, &query).map_err(Error::InvalidEncoding)?;
     Ok((bytes, context.references))
 }
 
@@ -166,7 +164,7 @@ pub fn decode_definition<C: Catalog>(
     catalog: &C,
 ) -> Result<(Query<'static>, References), Error<C::Error>> {
     let data = data.strip_prefix(FORMAT).ok_or(Error::UnknownFormat)?;
-    let mut query = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
+    let mut query = format::read_query(data).map_err(Error::InvalidEncoding)?;
     let mut context = Context::new(catalog, Direction::Load);
     context.query(&mut query)?;
     Ok((query, context.references))
@@ -449,8 +447,7 @@ pub fn encode_default_definition<C: Catalog>(
     let mut context = Context::new(catalog, Direction::Store);
     context.row_expression = true;
     context.expr(&mut value)?;
-    let mut bytes = EXPRESSIONS.to_vec();
-    format::write(&mut bytes, &value).map_err(Error::InvalidEncoding)?;
+    let bytes = format::write_expression(EXPRESSIONS, &value).map_err(Error::InvalidEncoding)?;
     Ok((bytes, context.references))
 }
 
@@ -464,7 +461,7 @@ pub fn decode_default_definition<C: Catalog>(
     data: &[u8], catalog: &C,
 ) -> Result<(Expr, References), Error<C::Error>> {
     let data = data.strip_prefix(EXPRESSIONS).ok_or(Error::UnknownFormat)?;
-    let mut value: Expr = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
+    let mut value = format::read_expression(data).map_err(Error::InvalidEncoding)?;
     let mut context = Context::new(catalog, Direction::Load);
     context.row_expression = true;
     context.expr(&mut value)?;
@@ -484,9 +481,7 @@ pub fn encode_domain_check<C: Catalog>(
 }
 
 fn domain_bytes(value: &Expr) -> serde_json::Result<Vec<u8>> {
-    let mut bytes = DOMAIN_CHECK.to_vec();
-    format::write(&mut bytes, value)?;
-    Ok(bytes)
+    format::write_expression(DOMAIN_CHECK, value)
 }
 
 /// During bootstrap the catalog snapshot predates pg_operator. Resolve the
@@ -520,7 +515,7 @@ pub fn decode_domain_check<C: Catalog>(
     catalog: &C,
 ) -> Result<(Expr, References), Error<C::Error>> {
     let data = data.strip_prefix(DOMAIN_CHECK).ok_or(Error::UnknownFormat)?;
-    let mut value: Expr = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
+    let mut value = format::read_expression(data).map_err(Error::InvalidEncoding)?;
     let refs = Context::new(catalog, Direction::Load).domain_predicate(&mut value, base)?;
     Ok((value, refs))
 }
@@ -562,8 +557,8 @@ pub fn builtin_default(value: ::sql_types::postgres::routines::ArgumentDefault) 
 
 pub fn encode_builtin_defaults(defaults: &[::sql_types::postgres::routines::ArgumentDefault]) -> String {
     let values = defaults.iter().copied().map(builtin_default).collect::<Vec<_>>();
-    let mut bytes = ARGUMENT_DEFAULTS.to_vec();
-    format::write(&mut bytes, &values).expect("literal defaults have bounded depth");
+    let bytes = format::write_expressions(ARGUMENT_DEFAULTS, &values)
+        .expect("literal defaults have bounded depth");
     String::from_utf8(bytes).expect("JSON and the argument-defaults header are UTF-8")
 }
 
@@ -571,8 +566,7 @@ pub fn encode_argument_defaults<C: Catalog>(
     mut values: Vec<Expr>, catalog: &C,
 ) -> Result<(Vec<u8>, References), Error<C::Error>> {
     let refs = argument_defaults(&mut values, catalog, Direction::Store)?;
-    let mut bytes = ARGUMENT_DEFAULTS.to_vec();
-    format::write(&mut bytes, &values).map_err(Error::InvalidEncoding)?;
+    let bytes = format::write_expressions(ARGUMENT_DEFAULTS, &values).map_err(Error::InvalidEncoding)?;
     Ok((bytes, refs))
 }
 
@@ -580,7 +574,7 @@ pub fn decode_argument_defaults<C: Catalog>(
     data: &[u8], catalog: &C,
 ) -> Result<(Vec<Expr>, References), Error<C::Error>> {
     let data = data.strip_prefix(ARGUMENT_DEFAULTS).ok_or(Error::UnknownFormat)?;
-    let mut values: Vec<Expr> = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
+    let mut values = format::read_expressions(data).map_err(Error::InvalidEncoding)?;
     let references = argument_defaults(&mut values, catalog, Direction::Load)?;
     Ok((values, references))
 }
@@ -623,8 +617,7 @@ pub fn encode_body<C: Catalog>(
     catalog: &C,
 ) -> Result<(Vec<u8>, References), Error<C::Error>> {
     let refs = value.references(args, catalog, Direction::Store)?;
-    let mut bytes = BODY.to_vec();
-    format::write(&mut bytes, &value).map_err(Error::InvalidEncoding)?;
+    let bytes = format::write_body(BODY, &value).map_err(Error::InvalidEncoding)?;
     Ok((bytes, refs))
 }
 
@@ -634,7 +627,7 @@ pub fn decode_body<C: Catalog>(
     catalog: &C,
 ) -> Result<(RoutineBody, References), Error<C::Error>> {
     let data = data.strip_prefix(BODY).ok_or(Error::UnknownFormat)?;
-    let mut value: RoutineBody = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
+    let mut value = format::read_body(data).map_err(Error::InvalidEncoding)?;
     for notice in &value.notices {
         if notice.parts.len() != notice.arguments.len() + 1 || notice.arguments.iter().any(|arg| {
             use sql_types::postgres::NoticeArgument;
@@ -658,8 +651,7 @@ pub fn encode_trigger<C: Catalog>(
     owner: Oid, mut condition: Expr, catalog: &C,
 ) -> Result<(Vec<u8>, References), Error<C::Error>> {
     let references = Context::new(catalog, Direction::Store).trigger(owner, &mut condition)?;
-    let mut bytes = TRIGGER.to_vec();
-    format::write(&mut bytes, &condition).map_err(Error::InvalidEncoding)?;
+    let bytes = format::write_expression(TRIGGER, &condition).map_err(Error::InvalidEncoding)?;
     Ok((bytes, references))
 }
 
@@ -670,7 +662,7 @@ pub fn decode_trigger<C: Catalog>(
     owner: Oid, data: &[u8], catalog: &C,
 ) -> Result<(Expr, References), Error<C::Error>> {
     let data = data.strip_prefix(TRIGGER).ok_or(Error::UnknownFormat)?;
-    let mut condition: Expr = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
+    let mut condition = format::read_expression(data).map_err(Error::InvalidEncoding)?;
     let references = Context::new(catalog, Direction::Load).trigger(owner, &mut condition)?;
     Ok((condition, references))
 }
@@ -681,8 +673,7 @@ pub fn encode_expressions<C: Catalog>(
     catalog: &C,
 ) -> Result<(Vec<u8>, References), Error<C::Error>> {
     let references = Context::new(catalog, Direction::Store).row(owner, &mut values)?;
-    let mut bytes = EXPRESSIONS.to_vec();
-    format::write(&mut bytes, &values).map_err(Error::InvalidEncoding)?;
+    let bytes = format::write_expressions(EXPRESSIONS, &values).map_err(Error::InvalidEncoding)?;
     Ok((bytes, references))
 }
 
@@ -692,7 +683,7 @@ pub fn decode_expressions<C: Catalog>(
     catalog: &C,
 ) -> Result<(Vec<Expr>, References), Error<C::Error>> {
     let data = data.strip_prefix(EXPRESSIONS).ok_or(Error::UnknownFormat)?;
-    let mut values: Vec<Expr> = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
+    let mut values = format::read_expressions(data).map_err(Error::InvalidEncoding)?;
     let references = Context::new(catalog, Direction::Load).row(owner, &mut values)?;
     Ok((values, references))
 }

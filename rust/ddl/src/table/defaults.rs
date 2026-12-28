@@ -157,5 +157,5 @@ fn backfill<'a>(
 }
 
 fn encode(resolver: Resolver<'_, '_>, assigned: query::Expr) -> error::Result<Vec<u8>> {
-    query::codec::encode_default(assigned, &resolver).map_err(|_| sql_error::unsupported())
+    resolver.encode_default(assigned).map_err(|_| sql_error::unsupported())
 }
