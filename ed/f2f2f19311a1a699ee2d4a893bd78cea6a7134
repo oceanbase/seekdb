@@ -1,0 +1,29 @@
+tests/pg_regress/upstream_ci.list
+  h_d52e93c5978515 1-2
+tests/pg_regress/README.md
+  h_d52e93c5978515 17-19,22,90-113
+  h_d52e93c5978515 114
+tests/pg_regress/UPSTREAM_VERSION
+  h_d52e93c5978515 7
+tests/pg_regress/sync_from_pg.py
+  h_d52e93c5978515 17,154-167,233,242,266
+.github/script/seekdb/postgres_tests.sh
+  h_d52e93c5978515 14-96,105,110-126,139-140,146,152-161
+  h_d52e93c5978515 97,106,127,141,147,162
+tests/pg_regress/run.py
+  h_d52e93c5978515 32-33,352-353,369-373,375,380,382,385,387-388,390-391,395,399,403-405,410,412,414-494,594-597,609-611,628-631,646,695,698-700,721,880,885-890,949-952
+  h_d52e93c5978515 495,598,612,620,622,633-636,647-651,701-705,719,725-726,729,738,748,751,765-772,786,891-901,953-961
+.github/workflows/seekdb.yml
+  h_d52e93c5978515 110
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "edf2f2f19311a1a699ee2d4a893bd78cea6a7134",
+  "prompts": {},
+  "humans": {
+    "h_d52e93c5978515": {
+      "author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  }
+}
