@@ -22,6 +22,7 @@ use sql_types::Oid;
 pub enum Membership {
     Driver {
         merge: bool,
+        leaves: Vec<(usize, Option<Oid>)>,
     },
     Overlap {
         routes: Vec<[u64; 2]>,
@@ -33,7 +34,7 @@ pub enum Membership {
         merge: bool,
     },
     Columns(Vec<Leaf>),
-    Bitmap,
+    Bitmap(Bitmap),
 }
 
 pub struct Leaf {
@@ -139,11 +140,14 @@ pub(crate) fn select<C: Statistics>(
         return Ok(None);
     };
     let LogicalOperator::Scan { table: right, .. } = inner else {
-        return Ok((order.len() == 1
-            && conditions.is_empty()
-            && catalog.sort_enabled()
-            && (merge || methods.nested_loop && methods.merge && catalog.index_scans_enabled()))
-        .then_some(Membership::Driver { merge }));
+        if order.len() != 1
+            || !conditions.is_empty()
+            || !catalog.sort_enabled()
+            || !(merge || methods.nested_loop && methods.merge && catalog.index_scans_enabled())
+        {
+            return Ok(None);
+        }
+        return driver(catalog, left, inner, test, merge);
     };
     if !filters.iter().all(|p| local_filter(p) == Some(0)) {
         return Ok(None);
@@ -224,7 +228,7 @@ pub(crate) fn select<C: Statistics>(
                     .chain(filters)
                     .all(Predicate::is_immutable)
             {
-                return Ok(Some(Membership::Bitmap));
+                return bitmap(catalog, tables, conditions, filters);
             }
             let [condition] = conditions else {
                 return Ok(None);
@@ -248,4 +252,235 @@ pub(crate) fn select<C: Statistics>(
         });
     }
     Ok((!leaves.is_empty()).then_some(Membership::Columns(leaves)))
+}
+
+pub struct Bitmap {
+    pub route: usize,
+    pub intersection: bool,
+    pub leaves: Vec<(usize, Vec<Oid>)>,
+}
+
+fn bitmap_column(test: &Predicate) -> Option<u64> {
+    let Predicate::Compare {
+        operator,
+        left,
+        right,
+        ..
+    } = test
+    else {
+        return None;
+    };
+    if operator.operation() != Some(query::Comparison::Eq)
+        || left.sql_type() != right.sql_type()
+        || !left.sql_type()?.is_signed_integer()
+    {
+        return None;
+    }
+    let (column, other) = match (left, right) {
+        (Expr::Column(ColumnRef::Column(v)), other)
+        | (other, Expr::Column(ColumnRef::Column(v))) => (v, other),
+        _ => return None,
+    };
+    if other.depends_on_row() && !other.references_outer() {
+        return None;
+    }
+    Some(column.catalog_id()?.0)
+}
+
+fn bitmap<C: Statistics>(
+    catalog: &C,
+    tables: [&ScanBinding<'_>; 2],
+    tests: &[Predicate],
+    filters: &[Predicate],
+) -> Result<Option<Membership>, C::Error> {
+    for (route, test) in tests.iter().enumerate() {
+        let Some(keys) = integer_pair(test) else {
+            continue;
+        };
+        let bounds = match access::index_search_key(&access::search_keys(filters), keys[0], true) {
+            Some(crate::physical_planner::scan::IndexKey::SignedRange { lower, upper }) => {
+                lower..=upper
+            }
+            _ => i64::MIN..=i64::MAX,
+        };
+        let pairs = catalog.aligned_leaves(tables, Keys::Columns(keys), bounds)?;
+        if pairs.is_empty() {
+            continue;
+        }
+        let terms = tests
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| (i != route).then_some(p))
+            .collect::<Vec<_>>();
+        let (intersection, columns) = match terms.as_slice() {
+            [Predicate::Logical { operator, operands }] => (
+                *operator == query::LogicalOperator::And,
+                operands
+                    .iter()
+                    .map(|expr| match expr {
+                        Expr::Predicate(p) => bitmap_column(p),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>(),
+            ),
+            _ => (true, terms.iter().map(|p| bitmap_column(p)).collect()),
+        };
+        let Some(columns) = columns.filter(|c| c.len() >= 2) else {
+            return Ok(None);
+        };
+        let mut leaves = Vec::with_capacity(pairs.len());
+        for pair in pairs {
+            let mut indexes = Vec::new();
+            for &column in &columns {
+                let Some(index) = catalog.leaf_bitmap(tables[1], pair.position, column, false)?
+                else {
+                    return Ok(None);
+                };
+                indexes.push(index);
+            }
+            leaves.push((pair.position, indexes));
+        }
+        return Ok(Some(Membership::Bitmap(Bitmap {
+            route,
+            intersection,
+            leaves,
+        })));
+    }
+    Ok(None)
+}
+
+fn output<'a, 's>(
+    mut node: &'a LogicalOperator<'s>,
+    key: &Expr,
+) -> Option<(&'a ScanBinding<'s>, u64)> {
+    use LogicalOperator::*;
+    let mut field = 0;
+    let mut id = None;
+    if let Expr::Column(ColumnRef::Column(v)) = key {
+        id = v.catalog_id().map(|c| c.0);
+        if let query::ColumnIdentity::Output(slot) = v.identity {
+            field = slot.0;
+        }
+    } else if let Expr::OutputRef { index, .. } = key {
+        field = index.0;
+    } else {
+        return None;
+    }
+    loop {
+        match node {
+            Scan { table, .. } => return Some((table, id?)),
+            Inline {
+                input,
+                lateral: false,
+                ..
+            }
+            | Filter { input, .. } => node = input,
+            Project { columns, input, .. } => {
+                let key = &columns.get(field)?.expression;
+                let Expr::Column(ColumnRef::Column(v)) = key else {
+                    return None;
+                };
+                if v.relation.0 != 0 {
+                    return None;
+                }
+                id = v.catalog_id().map(|c| c.0);
+                if let query::ColumnIdentity::Output(slot) = v.identity {
+                    field = slot.0;
+                }
+                node = input;
+            }
+            SubqueryFilter { outer, .. } => node = outer,
+            Join { left, .. } => node = left,
+            _ => return None,
+        }
+    }
+}
+
+fn driver<C: Statistics>(
+    catalog: &mut C,
+    left: &ScanBinding<'_>,
+    inner: &LogicalOperator<'_>,
+    test: &SubqueryTest,
+    merge: bool,
+) -> Result<Option<Membership>, C::Error> {
+    let SubqueryTest::Quantified {
+        any: true,
+        left: Expr::Column(ColumnRef::Column(column)),
+        right,
+        ..
+    } = test
+    else {
+        return Ok(None);
+    };
+    let (Some(a), Some((table, b))) = (column.catalog_id(), output(inner, right)) else {
+        return Ok(None);
+    };
+    catalog.prepare_access(left, &[])?;
+    catalog.prepare_access(table, &[])?;
+    let pairs =
+        catalog.aligned_leaves([left, table], Keys::Columns([a.0, b]), i64::MIN..=i64::MAX)?;
+    let mut leaves = Vec::new();
+    for pair in pairs {
+        let index = if merge {
+            None
+        } else {
+            let Some(index) = catalog.leaf_statistics(left, pair.position, a.0)?.1 else {
+                return Ok(None);
+            };
+            Some(index)
+        };
+        leaves.push((pair.position, index));
+    }
+    Ok((!leaves.is_empty()).then_some(Membership::Driver { merge, leaves }))
+}
+
+pub(crate) fn joined<C: Statistics>(
+    catalog: &mut C,
+    outer: &LogicalOperator<'_>,
+    inner: &LogicalOperator<'_>,
+    test: &SubqueryTest,
+    path: &super::Aligned,
+) -> Result<Vec<usize>, C::Error> {
+    let SubqueryTest::Quantified {
+        any: true,
+        left: Expr::Column(ColumnRef::Column(column)),
+        right,
+        ..
+    } = test
+    else {
+        return Ok(vec![]);
+    };
+    let LogicalOperator::Join {
+        left,
+        right: second,
+        ..
+    } = outer
+    else {
+        return Ok(vec![]);
+    };
+    let source = match column.relation.0 {
+        0 => left,
+        1 => second,
+        _ => return Ok(vec![]),
+    };
+    let LogicalOperator::Scan { table, .. } = source.as_ref() else {
+        return Ok(vec![]);
+    };
+    let (Some(a), Some((member, b))) = (column.catalog_id(), output(inner, right)) else {
+        return Ok(vec![]);
+    };
+    catalog.prepare_access(member, &[])?;
+    let pairs = catalog.aligned_leaves(
+        [table, member],
+        Keys::Columns([a.0, b]),
+        i64::MIN..=i64::MAX,
+    )?;
+    if !pairs
+        .iter()
+        .map(|p| p.position)
+        .eq(path.leaves.iter().map(|p| p.position))
+    {
+        return Ok(vec![]);
+    }
+    Ok(pairs.into_iter().map(|p| p.position).collect())
 }

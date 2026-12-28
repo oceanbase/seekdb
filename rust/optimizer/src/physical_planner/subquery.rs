@@ -39,6 +39,7 @@ pub enum SubqueryStrategy {
 
 pub struct Probe {
     pub partitions:Option<super::partition::membership::Membership>,
+    pub member_leaves:Vec<usize>,
     pub joined: Option<std::sync::Arc<super::partition::Aligned>>,
     pub branch: Option<BranchPlan>,
     pub unique_probe: Option<(u64, sql_types::Oid)>,
@@ -259,6 +260,10 @@ pub(crate) fn select<C: Statistics>(
         super::partition::membership::select(catalog,outer,inner,test,predicates,filters,demand.order)?
     }else{None};
     Ok(Some(SubqueryStrategy::Probe(Probe {
+        member_leaves:match &joined{
+            Some(path)=>super::partition::membership::joined(catalog,outer,inner,test,path)?,
+            None=>vec![],
+        },
         partitions,joined,
         branch,
         unique_probe,

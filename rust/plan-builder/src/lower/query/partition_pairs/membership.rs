@@ -93,9 +93,10 @@ pub(in super::super) fn build<C: PlanCatalog>(
                 filters,
             );
         }
-        Membership::Bitmap => {
+        Membership::Bitmap(bitmap) => {
             return bitmap::build(
                 catalog,
+                bitmap,
                 [left, right],
                 slots,
                 inner,
@@ -205,6 +206,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
 
 pub(in super::super) fn extend<C: PlanCatalog>(
     catalog: &C,
+    positions: Vec<usize>,
     outer: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
     inner: &Input<C::Table, C::Index>,
@@ -232,12 +234,9 @@ pub(in super::super) fn extend<C: PlanCatalog>(
         return Ok(false);
     };
     let first = probe.0 < left.len();
-    let id = if first {
-        left[probe.0]
-    } else {
-        right[probe.0 - left.len()]
-    };
-    let mut leaves = Vec::new();
+    if positions.len() != children.len() || positions.is_empty() {
+        return Ok(false);
+    }
     for child in children.iter() {
         let Node::Join {
             outer,
@@ -251,29 +250,21 @@ pub(in super::super) fn extend<C: PlanCatalog>(
         if *widths != (left.len(), right.len()) || condition.output != JoinOutput::Matches {
             return Ok(false);
         }
-        let Some(table) = shape::full_scan(if first { outer.as_ref() } else { &input.root }) else {
+        if shape::full_scan(if first { outer.as_ref() } else { &input.root }).is_none() {
             return Ok(false);
-        };
-        leaves.push(table);
+        }
     }
-    let Some(parent) = catalog.complete_parent(&leaves)? else {
-        return Ok(false);
-    };
-    let pairs = catalog.aligned_partitions(
-        [&parent, member],
-        [id, inner.slots[build.0]],
-        i64::MIN..=i64::MAX,
-    )?;
-    if pairs.is_empty() || pairs.len() != children.len() {
-        return Ok(false);
-    }
+    let pairs = positions
+        .into_iter()
+        .map(|i| catalog.bind_leaf(member, i))
+        .collect::<Result<Vec<_>, C::Error>>()?;
     let mut columns = vec![];
     inner.append_columns(&mut columns)?;
     let output = RowLayout::new(columns);
     *children = std::mem::take(children)
         .into_iter()
         .zip(pairs)
-        .map(|(outer, [_, (table, _)])| Node::Join {
+        .map(|(outer, table)| Node::Join {
             outer: Box::new(outer),
             inner: Inner::Query(Box::new(PhysicalPlan {
                 root: filtered(table, &[]),

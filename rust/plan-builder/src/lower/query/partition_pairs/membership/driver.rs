@@ -16,9 +16,7 @@
 //! Deduplicate before looking up the outer rows, never afterwards.
 use super::super::super::{lateral_join, ordered_union};
 use super::*;
-use physical_plan::{
-    IndexNestedLoopJoin, IndexProbe, Projection, ProjectionItem as Item, SortKey,
-};
+use physical_plan::{IndexNestedLoopJoin, IndexProbe, Projection, ProjectionItem as Item, SortKey};
 
 fn scan<T, I>(node: &Node<T, I>) -> Option<&T> {
     let base = match node {
@@ -28,15 +26,14 @@ fn scan<T, I>(node: &Node<T, I>) -> Option<&T> {
     shape::full_scan(base)
 }
 
-struct Driver<'a, T> {
-    table: &'a T,
+struct Driver {
     column: InputSlot,
     equivalent: Option<InputSlot>,
 }
 
 // Verify that the projected membership value is the partition key of
 // the driving relation. A join can additionally expose its equal RHS.
-fn driver<T, I>(node: &Node<T, I>, slot: InputSlot) -> Option<Driver<'_, T>> {
+fn driver<T, I>(node: &Node<T, I>, slot: InputSlot) -> Option<Driver> {
     if let Node::Join {
         outer,
         method: JoinMethod::Merge { keys },
@@ -50,8 +47,8 @@ fn driver<T, I>(node: &Node<T, I>, slot: InputSlot) -> Option<Driver<'_, T>> {
         if condition.output != JoinOutput::Semi || !matches!(keys.as_slice(),[(l,_)] if *l==slot) {
             return None;
         }
+        scan(input)?;
         return Some(Driver {
-            table: scan(input)?,
             column: slot,
             equivalent: None,
         });
@@ -66,8 +63,8 @@ fn driver<T, I>(node: &Node<T, I>, slot: InputSlot) -> Option<Driver<'_, T>> {
         if condition.output != JoinOutput::Semi || keys.as_slice() != [slot] {
             return None;
         }
+        scan(outer)?;
         return Some(Driver {
-            table: scan(outer)?,
             column: slot,
             equivalent: None,
         });
@@ -121,8 +118,8 @@ fn driver<T, I>(node: &Node<T, I>, slot: InputSlot) -> Option<Driver<'_, T>> {
     {
         return None;
     }
+    scan(base)?;
     Some(Driver {
-        table: scan(base)?,
         column: *col,
         equivalent: Some(equivalent),
     })
@@ -146,7 +143,8 @@ fn project<T, I>(node: Node<T, I>, slots: impl IntoIterator<Item = InputSlot>) -
 
 pub(in super::super::super) fn build<C: PlanCatalog>(
     catalog: &C,
-    merge:bool,
+    merge: bool,
+    leaves: Vec<(usize, Option<sql_types::Oid>)>,
     outer: &Node<C::Table, C::Index>,
     slots: &[u64],
     columns: &[catalog_types::Column],
@@ -253,19 +251,13 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
     {
         return Ok(None);
     }
-    let Some(parent) =
-        catalog.complete_parent(&sources.iter().map(|d| d.table).collect::<Vec<_>>())?
-    else {
-        return Ok(None);
-    };
-    let Some(id) = catalog.stored_column(&parent, first.column.0)? else {
-        return Ok(None);
-    };
-    let pairs =
-        catalog.aligned_partitions([left, &parent], [slots[a.0], id], i64::MIN..=i64::MAX)?;
-    if pairs.len() != children.len() {
+    if leaves.len() != children.len() {
         return Ok(None);
     }
+    let pairs = leaves
+        .into_iter()
+        .map(|(position, index)| Ok((catalog.bind_leaf(left, position)?, index)))
+        .collect::<Result<Vec<_>, C::Error>>()?;
     let Some(output) = computed::merge::fields(slots, columns) else {
         return Ok(None);
     };
@@ -290,7 +282,7 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
         let parts = children
             .drain(..)
             .zip(pairs)
-            .map(|(branch, [(t, _), _])| {
+            .map(|(branch, (t, _))| {
                 let left = computed::merge::sort(outer_node(Inner::Table(t)), &output, a);
                 let right = project(branch, [*slot]);
                 computed::merge::join(
@@ -309,10 +301,8 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
         )));
     }
     let mut probes = Vec::new();
-    for [(table, _), _] in pairs {
-        let Some(index) = catalog.leaf_key(&table, slots[a.0])?.1 else {
-            return Ok(None);
-        };
+    for (table, index) in pairs {
+        let index = catalog.bind_index(&table, index.ok_or(optimizer::Unsupported)?)?;
         probes.push(IndexProbe { table, index });
     }
     let column = first.column;
@@ -328,7 +318,8 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
         predicates.push(eq);
     }
     for filter in &spec.filter {
-        let Some(p) = lateral_join::remap(&bindings.predicate(filter)?, &|i| Some(count + i)) else {
+        let Some(p) = lateral_join::remap(&bindings.predicate(filter)?, &|i| Some(count + i))
+        else {
             return Ok(None);
         };
         predicates.push(p);

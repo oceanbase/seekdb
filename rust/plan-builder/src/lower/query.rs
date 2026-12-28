@@ -2153,7 +2153,7 @@ fn build_source<'sql, C: PlanCatalog>(
         }
         LogicalOperator::SubqueryFilter { outer,inner,predicates,test,negated,strategy } => {
             use optimizer::physical_planner::subquery::{Probe,SubqueryStrategy};
-            let Probe {partitions,joined,pairs:chosen_pairs,semi,parallel,expansion,restrict_driver,merge_inner:merge,
+            let Probe {partitions,joined,member_leaves,pairs:chosen_pairs,semi,parallel,expansion,restrict_driver,merge_inner:merge,
                        anti,right_anti,point_anti,merge_anti,merge_outer,member,comparison,values,branch,unique_probe,filtered} = match *strategy.ok_or(super::InvalidPlan::MissingStrategy("subquery filter"))? {
                 SubqueryStrategy::Common(choice) => {
                     let mut parameters=Default::default();
@@ -2212,7 +2212,7 @@ fn build_source<'sql, C: PlanCatalog>(
             let mut test = *test;
             if let Some(path) = partition_member {
                 path.apply(catalog, &mut outer, &slots, &mut spec)?;
-                if partition_pairs::membership::extend(catalog, &mut outer, &slots, &inner, &test)? {
+                if partition_pairs::membership::extend(catalog,member_leaves,&mut outer, &slots, &inner, &test)? {
                     let mut plan = builder::project_query(spec, bindings, outer, limit)?;
                     plan.parameter_types.extend(parameters);
                     return Ok((plan, ColumnOrigins::Relations(origins)));
@@ -2223,8 +2223,8 @@ fn build_source<'sql, C: PlanCatalog>(
                 let [layout]=slots.as_slice() else{return Err(Unsupported.into())};
                 let driver=matches!(path,Membership::Driver{..});
                 let root=match path {
-                    Membership::Driver{merge}=>partition_pairs::membership::driver::build(
-                        catalog, merge, &outer, layout, &columns, &mut inner, &test, &spec)?,
+                    Membership::Driver{merge,leaves}=>partition_pairs::membership::driver::build(
+                        catalog, merge,leaves, &outer, layout, &columns, &mut inner, &test, &spec)?,
                     path=>partition_pairs::membership::build(catalog, path, &outer,layout,
                         &columns, &inner, &predicates, &test, &spec.filter)?,
                 };

@@ -65,6 +65,7 @@ fn probe(expr: &PhysicalExpr, width: usize) -> Option<(usize, &Arc<PhysicalExpr>
 
 pub(super) fn build<C: PlanCatalog>(
     catalog: &C,
+    path: optimizer::physical_planner::partition::membership::Bitmap,
     tables: [&C::Table; 2],
     slots: &[u64],
     inner: &Input<C::Table, C::Index>,
@@ -73,28 +74,10 @@ pub(super) fn build<C: PlanCatalog>(
     filters: &[Predicate],
 ) -> Result<Option<Node<C::Table, C::Index>>, C::Error> {
     let mut bindings = PhysicalExprBuilder::join(vec![slots]);
-    let (mut quals, _) = crate::lower::builder::subquery(&mut bindings, &inner.slots, conditions, test)?;
-    let mut pairs = vec![];
-    for (i, qual) in quals.iter().enumerate() {
-        let Some((r, key)) = probe(qual, slots.len()) else {
-            continue;
-        };
-        let Some(l) = key.input_slot() else { continue };
-        let id = slots[l.0];
-        let bounds = match access::index_search_key(&access::search_keys(filters), id, true) {
-            Some(physical_plan::IndexSearch::SignedRange { lower, upper }) => lower..=upper,
-            _ => i64::MIN..=i64::MAX,
-        };
-        pairs = catalog.aligned_partitions(tables, [id, inner.slots[r]], bounds)?;
-        if !pairs.is_empty() {
-            let route = quals.remove(i);
-            quals.insert(0, route);
-            break;
-        }
-    }
-    if pairs.is_empty() {
-        return Ok(None);
-    }
+    let (mut quals, _) =
+        crate::lower::builder::subquery(&mut bindings, &inner.slots, conditions, test)?;
+    let route = quals.remove(path.route);
+    quals.insert(0, route);
     let (intersection, terms) = match &quals[1..] {
         [q] => match q.kind() {
             Kind::Or(args) => (false, &args[..]),
@@ -121,12 +104,18 @@ pub(super) fn build<C: PlanCatalog>(
         .map(|p| bindings.predicate(p))
         .collect::<Result<Vec<_>, _>>()?;
     let mut children = vec![];
-    for [(left, _), (right, _)] in pairs {
+    if path.intersection != intersection {
+        return Err(optimizer::Unsupported.into());
+    }
+    for (position, indexes) in path.leaves {
+        let left = catalog.bind_leaf(tables[0], position)?;
+        let right = catalog.bind_leaf(tables[1], position)?;
+        if indexes.len() != keys.len() {
+            return Err(optimizer::Unsupported.into());
+        }
         let mut paths = vec![];
-        for &(slot, key) in &keys {
-            let Some(index) = catalog.bitmap_key(&right, inner.slots[slot], false)? else {
-                return Ok(None);
-            };
+        for ((_, key), index) in keys.iter().copied().zip(indexes) {
+            let index = catalog.bind_index(&right, index)?;
             paths.push((index, key.clone()));
         }
         children.push(Node::Join {
