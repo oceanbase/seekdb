@@ -48,16 +48,8 @@ struct Entry {
     referenced: AtomicBool,
 }
 
-pub(crate) struct CachePin(Arc<[u8]>);
-
-impl CachePin {
-    pub(crate) fn bytes(&self) -> &[u8] {
-        &self.0
-    }
-}
-
 pub(crate) enum Lookup {
-    Hit(CachePin),
+    Hit(Arc<[u8]>),
     Admit,
     Bypass,
 }
@@ -88,7 +80,7 @@ impl SpanCache {
             if !entry.referenced.load(Ordering::Relaxed) {
                 entry.referenced.store(true, Ordering::Relaxed);
             }
-            return Lookup::Hit(CachePin(entry.bytes.clone()));
+            return Lookup::Hit(entry.bytes.clone());
         }
         // Only the second observation is eligible for admission. A collision
         // or a race can change this hint, never the identity of a cached span.

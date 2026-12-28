@@ -20,7 +20,7 @@ use storage_row::{Encoder, Fields, Layout};
 use micro_block::Error::InvalidData;
 use storage_row::{FrozenRowVersion, FrozenTabletData};
 
-use super::codec::{Expanded, Reader, Scratch, Selection};
+use super::codec::{Reader, Scratch, Selection};
 use super::{Result, Sstable, Writer, append_index, index_writer};
 use crate::sstable::{PhysicalRow, decode_key, key::append_decoded_key, row_namespace, row_prefix};
 
@@ -509,7 +509,7 @@ impl Sstable {
                 Read::Children(spans) => {
                     let mut scratch = Scratch::default();
                     let mut buffer = Vec::new();
-                    let micro = Expanded::from_span(spans.checked(0), &mut buffer, &mut scratch)?.open()?;
+                    let micro = Reader::open(spans.get(0), &mut buffer, &mut scratch)?;
                     return select(&micro, &mut scratch);
                 }
                 Read::Whole => {}
@@ -662,11 +662,11 @@ impl ReadPlan {
                 block.reader(position, &mut batch.buffer, &mut batch.scratch)?
             }
             Children::Partial(spans) => {
-                Expanded::from_span(
-                    spans.checked(position),
+                Reader::open(
+                    spans.get(position),
                     &mut batch.buffer,
                     &mut batch.scratch,
-                )?.open()?
+                )?
             }
         };
         batch.position = position;

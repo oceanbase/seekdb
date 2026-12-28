@@ -15,7 +15,7 @@
 use super::format::{
     is_string_type, normalize_integer, string_diff_width, FixedColumn, EXTEND_NOP, EXTEND_NULL,
     checked_slice, integer_store_size, is_signed_store_type, parse_column_header,
-    read_record_header, read_uint, u16_at, u32_at, validate_pax_header, ColumnHeader, ExpandedSource, Header,
+    read_record_header, read_uint, u16_at, u32_at, validate_pax_header, ColumnHeader, Header,
     COLUMN_EQUAL, COLUMN_EQUAL_META_HEADER_SIZE, COLUMN_HEADER_SIZE, COLUMN_SUBSTR,
     COLUMN_SUBSTR_META_HEADER_SIZE, CONST, DICT, DICT_FIX_LENGTH, DICT_META_HEADER_SIZE,
     EXCEPTION_META_HEADER_SIZE, HEX_META_HEADER_SIZE, HEX_PACKING, INTEGER_BASE_DIFF, RAW, RLE,
@@ -225,15 +225,8 @@ impl<'a> Block<'a> {
     }
 
     pub fn new(bytes: &'a [u8]) -> Result<Self> {
-        Self::open_expanded(bytes, ExpandedSource::Unchecked)
-    }
-
-    pub(in crate::sstable) fn open_expanded(
-        bytes: &'a [u8],
-        source: ExpandedSource<'_>,
-    ) -> Result<Self> {
         let header = validate_pax_header(bytes, read_record_header(bytes)?)?;
-        source.check_integrity(bytes, header)?;
+        header.check_expanded_record(bytes)?;
         let column_headers_len = header
             .column_count
             .checked_mul(COLUMN_HEADER_SIZE)

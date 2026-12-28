@@ -60,22 +60,13 @@ fn crc32c_table_driven(state: u64, bytes: &[u8]) -> u64 {
     u64::from(crc)
 }
 
-/// Raw checksum of a suffix from the checksum of the complete byte sequence.
-/// With a zero initial state and no final xor, the prefix contributes its
-/// checksum advanced through exactly suffix_len zero bytes.
-pub fn crc32c_suffix(whole: u32, prefix: &[u8], suffix_len: usize) -> u64 {
-    let mut crc = crc32c(0, prefix);
-    for _ in 0..suffix_len / LANE {
-        crc = shift_lane(crc);
-    }
-    crc32c(crc, &[0; LANE][..suffix_len % LANE]) ^ u64::from(whole)
-}
-
 // Three independent chains hide the dependency latency of CRC32 on large
 // records. A combined prefix must advance by one lane before adding the
 // following lane, whose initial state was zero.
+#[cfg(target_arch = "x86_64")]
 const LANE: usize = 256;
 
+#[cfg(target_arch = "x86_64")]
 const fn lane_shift_table() -> [[u32; 256]; 4] {
     let mut table = [[0; 256]; 4];
     let mut byte = 0;
@@ -100,6 +91,7 @@ const fn lane_shift_table() -> [[u32; 256]; 4] {
     table
 }
 
+#[cfg(target_arch = "x86_64")]
 fn shift_lane(crc: u64) -> u64 {
     static TABLE: [[u32; 256]; 4] = lane_shift_table();
     let [a, b, c, d] = (crc as u32).to_le_bytes();

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Optional cache of a macroblock's independently checked on-disk directory.
-use super::codec::{Expanded, Reader, Scratch};
+use super::codec::{Reader, Scratch};
 use crate::io::{IndexCharge, SpanReader, VerifiedSpan};
 use crate::sstable::{index::Entry, macro_block, Result};
 
@@ -137,18 +137,16 @@ fn visit_point(
 
     let id = reader.object.reference().first;
     let cache = reader.cache();
-    let spans = std::iter::once(span);
+    let mut buffer = Vec::new();
+    let mut scratch = Scratch::default();
     match cache.lookup(id, span) {
-        // Admission opens and checks the exact expanded bytes before
-        // publishing them. A hit pins that immutable allocation.
-        Lookup::Hit(bytes) => visit(&Expanded::cached(&bytes).open()?),
+        Lookup::Hit(bytes) => visit(&Reader::open(&bytes, &mut buffer, &mut scratch)?),
         miss => {
-            let batch = reader.read_spans(spans)?;
-            let mut buffer = Vec::new();
-            let plain = Expanded::from_span(batch.checked(0), &mut buffer, &mut Scratch::default())?;
-            visit(&plain.open()?)?;
+            let batch = reader.read_spans(std::iter::once(span))?;
+            let (block, plain) = Reader::open_with_bytes(batch.get(0), &mut buffer, &mut scratch)?;
+            visit(&block)?;
             if matches!(miss, Lookup::Admit) {
-                cache.insert(id, span, plain.bytes());
+                cache.insert(id, span, plain);
             }
             Ok(())
         }

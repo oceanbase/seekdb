@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::format::{
-    checked_slice, read_record_header, ExpandedSource, u16_at, u32_at, u64_at, validate_flat_header,
+    checked_slice, read_record_header, u16_at, u32_at, u64_at, validate_flat_header,
 };
 use super::hash_index;
 use super::read::ProjectionCell;
@@ -117,15 +117,8 @@ impl<'a> FlatBlock<'a> {
     }
 
     pub fn new(bytes: &'a [u8]) -> Result<Self> {
-        Self::open_expanded(bytes, ExpandedSource::Unchecked)
-    }
-
-    pub(in crate::sstable) fn open_expanded(
-        bytes: &'a [u8],
-        source: ExpandedSource<'_>,
-    ) -> Result<Self> {
         let header = validate_flat_header(bytes, read_record_header(bytes)?)?;
-        source.check_integrity(bytes, header)?;
+        header.check_expanded_record(bytes)?;
         let layout = FlatLayout {
             header_size: header.header_size,
             row_data_offset: header.row_data_offset,

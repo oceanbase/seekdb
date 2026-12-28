@@ -17,7 +17,7 @@
 use compression::{zlib, zstd};
 pub use crate::sstable::micro_block::RowStoreType;
 use crate::sstable::micro_block::{
-    Block, BlockWriter, BorrowedDatum, Cell, ColumnSpec, Error, ExpandedSource, FlatBlock, FlatRow,
+    Block, BlockWriter, BorrowedDatum, Cell, ColumnSpec, Error, FlatBlock, FlatRow,
     Projection, Result, RowRange, RowRef, WriterConfig,
 };
 use std::{borrow::Cow, ops::Bound};
@@ -241,61 +241,34 @@ fn expand<'a>(
     }
 }
 
-/// Expanded bytes and their integrity evidence must stay together until open.
-pub(super) struct Expanded<'a> {
-    bytes: &'a [u8],
-    source: ExpandedSource<'a>,
-}
-
-impl<'a> Expanded<'a> {
-    pub(super) fn from_span(
-        span: crate::io::CheckedSpan<'a>,
-        buffer: &'a mut Vec<u8>,
-        scratch: &mut Scratch,
-    ) -> Result<Self> {
-        let (stored, checksum) = span.parts();
-        let bytes = expand(stored, buffer, &mut scratch.decoder)?;
-        // Only unchanged input has the verified span's checksum.
-        let source = if std::ptr::eq(stored, bytes) {
-            ExpandedSource::Span { stored, checksum }
-        } else {
-            ExpandedSource::Unchecked
-        };
-        Ok(Self { bytes, source })
-    }
-
-    pub(super) fn cached(pin: &'a crate::io::span_cache::CachePin) -> Self {
-        Self { bytes: pin.bytes(), source: ExpandedSource::Cached }
-    }
-
-    pub(super) fn bytes(&self) -> &'a [u8] {
-        self.bytes
-    }
-
-    pub(super) fn open(&self) -> Result<Reader<'a>> {
-        Reader::expanded(self.bytes, self.source)
-    }
-}
-
 impl<'a> Reader<'a> {
     pub(super) fn open(
         bytes: &'a [u8],
         buffer: &'a mut Vec<u8>,
         scratch: &mut Scratch,
     ) -> Result<Self> {
-        let bytes = expand(bytes, buffer, &mut scratch.decoder)?;
-        Self::expanded(bytes, ExpandedSource::Unchecked)
+        Self::open_with_bytes(bytes, buffer, scratch).map(|(reader, _)| reader)
     }
 
-    fn expanded(bytes: &'a [u8], source: ExpandedSource<'_>) -> Result<Self> {
+    /// The point cache retains the expanded envelope, independent of the projection.
+    pub(super) fn open_with_bytes(
+        bytes: &'a [u8],
+        buffer: &'a mut Vec<u8>,
+        scratch: &mut Scratch,
+    ) -> Result<(Self, &'a [u8])> {
+        let bytes = expand(bytes, buffer, &mut scratch.decoder)?;
+        Ok((Self::expanded(bytes)?, bytes))
+    }
+
+    fn expanded(bytes: &'a [u8]) -> Result<Self> {
         if !bytes.starts_with(MAGIC) {
-            return FlatBlock::open_expanded(bytes, source).map(Self::Flat);
+            return FlatBlock::new(bytes).map(Self::Flat);
         }
         let raw = bytes.get(HEADER..).ok_or(Error::InvalidData)?;
         if bytes[4] == 0 {
-            return FlatBlock::open_expanded(raw, source).map(Self::Flat);
+            return FlatBlock::new(raw).map(Self::Flat);
         }
-        let block = Block::open_expanded(raw, source)?.with_decode_limit(MAX_BYTES * 2);
+        let block = Block::new(raw)?.with_decode_limit(MAX_BYTES * 2);
         let width = block.column_count();
         if !(3..=128).contains(&width) || block.row_count().saturating_mul(width) > MAX_CELLS {
             return Err(Error::InvalidData);
