@@ -42,6 +42,11 @@ pub trait Statistics {
     fn count_star_equivalent(&self) -> Result<bool, Self::Error>;
     fn analyzed_rows(&self, table: &RelationRef<'_>) -> Result<Option<f32>, Self::Error>;
     fn base_scan(&self, source: &RelationRef<'_>) -> Option<super::scan::BaseScan>;
+    fn sample_parameters(&self) -> bool { false }
+    fn equality_sample(
+        &self, _: &RelationRef<'_>, _: &super::scan::prepared::Equality,
+        _: &std::collections::BTreeSet<u64>,
+    ) -> Result<Option<super::scan::prepared::Estimate>, Self::Error> { Ok(None) }
     fn join_search(&self) -> Option<join::Search>;
     fn security_barrier(&self, view: sql_types::Oid) -> Result<bool, Self::Error>;
     fn has_probe_index(

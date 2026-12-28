@@ -43,11 +43,17 @@ use builder::{build_block, simple_exists_projection, simple_subquery};
 /// Own the relational tree and the authorized inputs that became unused
 /// during CTE localization. The latter must still be accounted for once.
 pub struct LogicalPlan<'sql> {
-    pub root: LogicalOperator<'sql>,
+    pub(crate) scan_cost: Option<f64>,
+    pub(crate) root: LogicalOperator<'sql>,
     pub(crate) discarded: Vec<query::RelationRef<'sql>>,
 }
 
 impl<'sql> LogicalPlan<'sql> {
+    /// Estimated cost for the prepared statement cache, when sampled.
+    pub fn scan_cost(&self) -> Option<f64> {
+        self.scan_cost
+    }
+
     /// Consume the plan once, accounting for references removed during planning.
     pub fn into_parts(self) -> (LogicalOperator<'sql>, Vec<query::RelationRef<'sql>>) {
         (self.root, self.discarded)

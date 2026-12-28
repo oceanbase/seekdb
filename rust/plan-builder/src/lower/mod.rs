@@ -34,7 +34,6 @@ pub use catalog::{
 
 pub mod membership;
 pub mod partition_exists;
-pub mod prepared;
 
 /// Use the same recursive builder for statements and retained CTE definitions.
 pub(crate) fn build<'sql, C: PlanCatalog>(

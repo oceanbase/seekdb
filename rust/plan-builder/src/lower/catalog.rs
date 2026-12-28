@@ -473,6 +473,7 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError>> {
         source: &RelationRef<'_>,
         filter: &[query::Predicate],
     ) -> Result<ScanTable<Self::Table>, Self::Error>;
+    fn bind_index(&self, table: &Self::Table, oid: sql_types::Oid) -> Result<Self::Index, Self::Error>;
     fn require_base(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
     fn fulltext(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error>;
     fn tuple_index(

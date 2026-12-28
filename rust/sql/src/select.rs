@@ -14,7 +14,7 @@
 
 mod query_catalog;
 use query_catalog::QueryCatalog;
-use optimizer::physical_planner::join;
+use optimizer::physical_planner::{join, scan::prepared};
 use optimizer::Statistics;
 mod presence;
 use catalog_types::Table;
@@ -129,6 +129,9 @@ pub(crate) trait ReadCatalog {
     fn prepare_scan(&mut self, metadata: Self::Metadata, instance: usize, only: bool,
         filters: &[query::Predicate], virtuals: query::VirtualColumns, parameters: ScanParameters<'_>) -> error::Result<Self::Table>;
     fn partition_lock_columns(&self, _: &Self::Table) -> error::Result<Option<Vec<u64>>> { Ok(None) }
+    fn bind_index(&self, _: &Self::Table, _: catalog::Oid) -> error::Result<Self::Index> {
+        Err(sql_error::unsupported())
+    }
     fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
     fn full_bitmap_index(&self, _: &Self::Table) -> error::Result<Option<Self::Index>> { Ok(None) }
@@ -815,9 +818,25 @@ pub(crate) fn plan_with_origins<'sql, C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
     analyzed: AnalyzedSelect<'sql, C>,
     scans: ScanParameters<'_>,
-    mut origins_observer: Option<&mut dyn PlanOrigins<C::Table, C::Index>>,
+    origins_observer: Option<&mut dyn PlanOrigins<C::Table, C::Index>>,
     observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
+    plan_with_sample(resolver, analyzed, scans, origins_observer, observe, None)
+        .map(|(plan, _)| plan)
+}
+
+type ScanSampler<'a, M> = dyn Fn(
+    &M, &prepared::Equality, &std::collections::BTreeSet<u64>,
+) -> error::Result<Option<prepared::Estimate>> + 'a;
+
+pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
+    resolver: ::catalog::Resolver<'_, '_>,
+    analyzed: AnalyzedSelect<'sql, C>,
+    scans: ScanParameters<'_>,
+    mut origins_observer: Option<&mut dyn PlanOrigins<C::Table, C::Index>>,
+    observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
+    sampler: Option<&ScanSampler<'_, C::Metadata>>,
+) -> error::Result<(CompiledQuery<C::Table, C::Index>, Option<f64>)> {
     let AnalyzedSelect {
         query: mut bound,
         write_input,
@@ -901,7 +920,7 @@ pub(crate) fn plan_with_origins<'sql, C: ReadCatalog>(
     let search = (!has_write_target).then_some(join::Search {
         collapse_limit: collapse.join, geqo_threshold: collapse.geqo_threshold,
     });
-    let mut storage = StorageCatalog { parallel, search, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
+    let mut storage = StorageCatalog { sampler: None, parallel, search, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
     let mut init_plans = None;
     if let Some(indices) = retained {
         let [query::RangeTableEntry::Derived { query, .. }] = bound.relations.as_mut_slice() else {
@@ -927,8 +946,11 @@ pub(crate) fn plan_with_origins<'sql, C: ReadCatalog>(
         storage.take_handle(&source)?;
     }
     let rules = if has_write_target { &WRITE_OPTIMIZER } else { &OPTIMIZER };
+    // A retained definition must never consume a main-query sample.
+    storage.sampler = sampler;
     let plan = optimizer::logical_plan::build(bound)?;
     let plan = optimizer::optimize(plan, &storage, rules)?;
+    let scan_cost = plan.scan_cost();
     let mut built = plan_builder::build_query(plan, &mut storage, parallel)?;
     if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
     plan_builder::finish_statement(
@@ -943,10 +965,11 @@ pub(crate) fn plan_with_origins<'sql, C: ReadCatalog>(
     plan.locks_rows = locks_rows;
     plan.expanded = expanded;
     plan.timeout_hint_us = timeout_hint_us;
-    Ok(plan)
+    Ok((plan, scan_cost))
 }
 
 struct StorageCatalog<'a, 'b, C: ReadCatalog> {
+    sampler: Option<&'a ScanSampler<'a, C::Metadata>>,
     parallel: bool,
     search: Option<join::Search>,
     locks_rows: bool,
@@ -969,6 +992,23 @@ impl<C: ReadCatalog> StorageCatalog<'_, '_, C> {
 
 impl<C: ReadCatalog> Statistics for StorageCatalog<'_, '_, C> {
     type Error = error::Error;
+
+    fn sample_parameters(&self) -> bool {
+        self.sampler.is_some() && !self.parallel && !self.locks_rows
+    }
+
+    fn equality_sample(
+        &self, source: &RelationRef<'_>, key: &prepared::Equality,
+        columns: &std::collections::BTreeSet<u64>,
+    ) -> error::Result<Option<prepared::Estimate>> {
+        let (Some(sample), [table]) = (self.sampler, self.tables.as_slice()) else { return Ok(None) };
+        if table.columns.id != source.id || table.columns.version != source.version
+            || self.index_scan && table.row_key.contains(&key.column)
+        {
+            return Ok(None);
+        }
+        sample(&table.handle, key, columns)
+    }
 
     fn base_scan(&self, source: &RelationRef<'_>) -> Option<optimizer::physical_planner::scan::BaseScan> {
         let [input] = self.tables.as_slice() else { return None };
@@ -1508,6 +1548,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         };
         if let Some(observer) = &mut self.origins_observer { observer.scan(&scan, source.column_labels.as_deref()); }
         Ok(scan)
+    }
+
+    fn bind_index(&self, table: &C::Table, oid: catalog::Oid) -> error::Result<C::Index> {
+        self.catalog.bind_index(table, oid)
     }
 
     fn require_base(&mut self, table: &C::Table) -> error::Result<()> {

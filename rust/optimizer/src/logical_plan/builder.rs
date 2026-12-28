@@ -20,7 +20,7 @@ use sql_types::query::SetOperator;
 pub fn build(mut query: query::BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
     let discarded = cte::localize(&mut query)?;
     let root = build_block(query, false)?;
-    Ok(LogicalPlan { root, discarded })
+    Ok(LogicalPlan { root, discarded, scan_cost: None })
 }
 
 pub(super) fn build_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalOperator<'_>, Unsupported> {

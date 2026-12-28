@@ -18,8 +18,8 @@
 use super::PreparedMetadata;
 use crate::session::explain::Origins;
 use crate::{rows::Access, select, session::ReadPlan, QuerySource};
-use plan_builder::prepared::{
-    sequential_cost, Equality, Estimate, PROBE_LIMIT,
+use optimizer::physical_planner::scan::prepared::{
+    sequential_cost, Estimate, PROBE_LIMIT,
 };
 use std::sync::atomic::Ordering;
 use values::ScalarValue;
@@ -78,59 +78,48 @@ pub(in crate::session) fn plan(
         }
     }
     let mut origins = explain.then(|| Box::new(Origins::new(&analyzed.query)));
-    let mut equality = None;
-    let mut planned = select::plan_with_origins(
+    let generic_plan = std::cell::Cell::new(generic);
+    let (plan, estimate) = select::plan_with_sample(
         resolver,
         analyzed,
         select::ScanParameters::Execute(values),
-        origins
-            .as_deref_mut()
-            .map(|o| o as &mut dyn select::PlanOrigins<_, _>),
-        |q| {
-            equality = Equality::capture(q);
-            Ok(())
-        },
+        origins.as_deref_mut().map(|o| o as &mut dyn select::PlanOrigins<_, _>),
+        |_| Ok(()),
+        Some(&|source, key, columns| {
+            let crate::rows::Source::Stored(source, ..) = source else {
+                return Ok(None);
+            };
+            let Some(relation) = source.sample_relation(resolver)? else {
+                return Ok(None);
+            };
+            if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned() {
+                return Ok(None);
+            }
+            let value = values.get(key.parameter).ok_or_else(sql_error::invalid_row)?;
+            let rows = f64::from(resolver.estimated_rows(relation.oid())?.unwrap_or_default());
+            if !rows.is_finite() || rows <= 0.0 {
+                return Ok(None);
+            }
+            if generic || mode == "auto" && usage.prefer_generic(sequential_cost(rows)) {
+                generic_plan.set(true);
+                return Ok(None);
+            }
+            let covered = columns.iter().all(|id|
+                relation.codec().columns().iter().any(|column| column.id == *id));
+            let probe = if covered
+                && !value.is_null()
+                && settings.boolean(Key::EnableIndexscan)
+                && settings.boolean(Key::EnableIndexonlyscan)
+            {
+                sample_index(access, &relation, key.column, value)?
+            } else {
+                None
+            };
+            Ok(Some(Estimate { rows, probe }))
+        }),
     )?;
-    if let Some(predicate) = equality {
-        let estimate = predicate.choose(
-            planned.root_mut(),
-            |table, column, parameter, slots| -> error::Result<_> {
-                if table.is_virtual() {
-                    return Ok(None);
-                }
-                let relation = access.resolve(table)?;
-                if relation.has_row_security()
-                    || relation.has_descendants()
-                    || relation.is_partitioned()
-                {
-                    return Ok(None);
-                }
-                let value = values.get(parameter).ok_or_else(sql_error::invalid_row)?;
-                let rows = f64::from(resolver.estimated_rows(relation.oid())?.unwrap_or_default());
-                if !rows.is_finite() || rows <= 0.0 {
-                    return Ok(None);
-                }
-                generic |= mode == "auto" && usage.prefer_generic(sequential_cost(rows));
-                if generic {
-                    return Ok(None);
-                }
-                let covered = slots
-                    .is_some_and(|ids| ids.iter().all(|i| *i < relation.codec().columns().len()));
-                let probe = if covered
-                    && !value.is_null()
-                    && settings.boolean(Key::EnableIndexscan)
-                    && settings.boolean(Key::EnableIndexonlyscan)
-                {
-                    sample_index(access, &relation, column, value)?
-                } else {
-                    None
-                };
-                Ok(Some(Estimate { rows, probe }))
-            },
-        )?;
-        sample = estimate.or(sample);
-    }
-    let plan = planned;
+    generic = generic_plan.get();
+    sample = estimate.or(sample);
     metadata.validate_result(plan.columns())?;
     Ok((
         plan,

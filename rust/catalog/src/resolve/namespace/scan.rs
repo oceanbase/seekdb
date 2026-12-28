@@ -194,6 +194,36 @@ impl ScanSource {
         matches!(&self.root, Root::Columns(data) if data.0.relkind == "p")
     }
 
+    fn check_snapshot(&self, resolver: Resolver<'_, '_>) -> Result<()> {
+        let reader = resolver.reader;
+        if self.db != reader.db || self.version != reader.snapshot.version() {
+            return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
+        }
+        Ok(())
+    }
+
+    /// Borrow metadata for a bounded index sample without preparing an
+    /// execution scan. Partition pruning must wait for the actual parameters.
+    pub fn sample_relation(&self, resolver: Resolver<'_, '_>) -> Result<Option<Relation>> {
+        self.check_snapshot(resolver)?;
+        if self.descendants {
+            return Ok(None);
+        }
+        let reader = resolver.reader;
+        match &self.root {
+            Root::Cached(table) => Ok(Some(table.clone())),
+            Root::Columns(data) => {
+                let (class, schema, namespace) = data.as_ref();
+                if class.relkind != "r" {
+                    return Ok(None);
+                }
+                Ok(Some(reader
+                    .cached_relation(class, || reader.open_with_columns(class, schema.clone()))?
+                    .in_schema(namespace)))
+            }
+        }
+    }
+
     pub fn open(
         self,
         resolver: Resolver<'_, '_>,
@@ -201,10 +231,8 @@ impl ScanSource {
         equal: &[(&query::Expr, crate::partition::Datum)],
         virtuals: query::VirtualColumns,
     ) -> Result<Relation> {
+        self.check_snapshot(resolver)?;
         let reader = resolver.reader;
-        if self.db != reader.db || self.version != reader.snapshot.version() {
-            return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
-        }
         let root = match self.root {
             Root::Cached(table) => table,
             Root::Columns(data) => {

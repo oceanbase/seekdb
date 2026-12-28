@@ -15,11 +15,18 @@
 //! Choose a scan and its output layout from the query block's requirements.
 
 pub mod access;
+pub mod prepared;
 mod covering;
 pub use covering::{covering_point, CoveringPoint};
 
 use crate::{LogicalOperator, Statistics};
 use values::PrimaryKeySelection;
+
+/// Store only a catalog identity and typed key, never an open index handle.
+pub enum ScanStrategy {
+    Primary(PrimaryKeySelection),
+    Index { index: sql_types::Oid, value: values::ScalarValue },
+}
 
 /// A serial table with no competing secondary index or partition binding.
 pub struct BaseScan {
@@ -29,7 +36,19 @@ pub struct BaseScan {
 
 /// Resolve ordinary key probes and full scans on the root input. More
 /// complex scans require a catalog-specific descriptor for each index.
-pub(crate) fn select<C: Statistics>(catalog: &C, root: &mut LogicalOperator<'_>) {
+pub(crate) fn select<C: Statistics>(
+    catalog: &C, root: &mut LogicalOperator<'_>,
+) -> Result<Option<f64>, C::Error> {
+    if catalog.sample_parameters() {
+        if let Some(cost) = prepared::select(catalog, root)? {
+            return Ok(Some(cost));
+        }
+    }
+    base(catalog, root);
+    Ok(None)
+}
+
+fn base<C: Statistics>(catalog: &C, root: &mut LogicalOperator<'_>) {
     use LogicalOperator::*;
     let Project { input, columns, .. } = root else {
         return;
@@ -55,7 +74,7 @@ pub(crate) fn select<C: Statistics>(catalog: &C, root: &mut LogicalOperator<'_>)
     let Scan {
         table,
         lock: None,
-        primary,
+        strategy,
         ..
     } = source
     else {
@@ -67,9 +86,9 @@ pub(crate) fn select<C: Statistics>(catalog: &C, root: &mut LogicalOperator<'_>)
     let Some(path) = catalog.base_scan(table) else {
         return;
     };
-    *primary = Some(if path.allow_lookup && !filters.is_empty() {
+    *strategy = Some(ScanStrategy::Primary(if path.allow_lookup && !filters.is_empty() {
         access::primary_access(&access::search_keys(filters), path.key)
     } else {
         PrimaryKeySelection::Full
-    });
+    }));
 }

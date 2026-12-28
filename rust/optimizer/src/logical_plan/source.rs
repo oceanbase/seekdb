@@ -222,7 +222,7 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
         let query::SampleClause::Table { block, percent, seed } = sampling else {return Err(Unsupported)};
         return Ok(LogicalOperator::Sample { table, block, percent: *percent, seed: seed.map(|s| *s) });
     }
-    Ok(LogicalOperator::Scan { relation: id, table, lock: None, primary: None })
+    Ok(LogicalOperator::Scan { relation: id, table, lock: None, strategy: None })
 }
 
 /// Visit each expression root with its parameter-frame depth. Only

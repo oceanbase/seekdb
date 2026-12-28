@@ -38,6 +38,6 @@ pub fn optimize<'sql, C: Statistics>(
         physical_planner::join::reorder(catalog, node)?;
         physical_planner::join::select(catalog, node)
     })?;
-    physical_planner::scan::select(catalog, &mut plan.root);
+    plan.scan_cost = physical_planner::scan::select(catalog, &mut plan.root)?;
     Ok(plan)
 }

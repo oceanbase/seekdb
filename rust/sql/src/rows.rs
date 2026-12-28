@@ -883,6 +883,14 @@ impl ReadCatalog for &Access<'_> {
         Ok(Some(columns))
     }
 
+    fn bind_index(&self, table: &BindingId, oid: Oid) -> error::Result<Oid> {
+        let relation = self.resolve(table)?;
+        // Resolve the chosen identity on the authorized binding. Never
+        // substitute another index when its descriptor is unavailable.
+        relation.index_target(oid)?;
+        Ok(oid)
+    }
+
     fn require_base_storage(&mut self, _: &BindingId) -> error::Result<()> {
         Ok(())
     }

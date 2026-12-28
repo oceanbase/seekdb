@@ -2432,7 +2432,7 @@ fn build_source<'sql, C: PlanCatalog>(
     let catalog = &mut *builder.catalog;
     let parallel = builder.parallel;
     match node {
-        LogicalOperator::Scan { relation, table, lock, primary } => {
+        LogicalOperator::Scan { relation, table, lock, strategy } => {
             let mut input = catalog.take_table(&table, &spec.filter)?;
             if let Some(policy) = lock {
                 if parallel || !input.ordinary { return Err(Unsupported.into()); }
@@ -2454,11 +2454,19 @@ fn build_source<'sql, C: PlanCatalog>(
                     return Ok((plan, ColumnOrigins::SingleTable(input.origin)));
                 }
             }
-            let mut access = if let Some(primary) = primary {
-                catalog.require_base(&input.handle)?;
-                AccessStrategy::Base(primary)
-            } else {
-                scan(&mut spec, relation, &table, &mut input, catalog, parallel, limit)?
+            use optimizer::physical_planner::scan::ScanStrategy;
+            let mut access = match strategy {
+                Some(ScanStrategy::Primary(primary)) => {
+                    catalog.require_base(&input.handle)?;
+                    AccessStrategy::Base(primary)
+                }
+                Some(ScanStrategy::Index { index, value }) => AccessStrategy::Index {
+                    storage: catalog.bind_index(&input.handle, index)?,
+                    value: physical_plan::IndexSearch::Tuple(physical_plan::TupleSearch {
+                        heap: None, comparison: query::Comparison::Eq, bound: vec![value], bitmap: false,
+                    }),
+                },
+                None => scan(&mut spec, relation, &table, &mut input, catalog, parallel, limit)?,
             };
             if spec.lock.is_some() && matches!(access, AccessStrategy::Fulltext { .. }) {
                 return Err(Unsupported.into());
