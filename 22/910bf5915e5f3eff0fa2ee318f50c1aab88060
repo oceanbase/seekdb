@@ -1,0 +1,33 @@
+rust/json/src/postgres/array_cursor.rs
+  s_6e573b2ada4587::t_bbf7fe9069f7f7 2,15-17,19-23,25-36,38-42,44-48,50-61,63
+rust/physical-expr/tests/jsonpath.rs
+  s_6e573b2ada4587::t_1120d04c468aba 15-26,28-55,58-70,74-80,82-83,85-86,88-97,99-101,104-111
+rust/sql-function/src/builtins/jsonpath/array.rs
+  s_6e573b2ada4587::t_398a3e351a0903 15-16,19-21,23-29,31,34-43,46-67,70,73,75-142
+rust/sql-function/src/builtins/jsonpath/walk.rs
+  s_6e573b2ada4587::t_1e03aec223a549 21,25-43,51,86,90,109-114,126,142-145,177,194,211-212,222,224-226,228,233-234,236-241,244-258
+tests/pgtest/cases/concurrency/r/heap_key_share.result
+  s_6e573b2ada4587::t_c377aa49bd3618 3-4
+tests/pgtest/cases/concurrency/t/heap_key_share.test
+  s_6e573b2ada4587::t_0ae6a348d70993 11-13,32-36,57
+tests/pgtest/cases/dml/r/jsonpath_results.result
+  s_6e573b2ada4587::t_367a7594e39f8c 24-27
+tests/pgtest/cases/dml/t/jsonpath_results.test
+  s_6e573b2ada4587::t_af789238f600f0 46-51
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "22910bf5915e5f3eff0fa2ee318f50c1aab88060",
+  "prompts": {},
+  "sessions": {
+    "s_6e573b2ada4587": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "dc01c18d-bfb4-4a34-adf5-f47be0b65237",
+        "model": "gemini-4-carbon-medium"
+      },
+      "human_author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  }
+}
