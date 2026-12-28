@@ -55,6 +55,24 @@ LOCAL_FUNCTIONS = {
     "innerloop": ("i", "DECLARE x int := v-4; BEGIN FOR i IN 1..5 LOOP x := x+1; END LOOP; RETURN x; END"),
 }
 
+# Vary one part of a typed local at a time. The last column is the change
+# per non-NULL result, in hundredths for numeric and characters for text.
+DECLARED_FUNCTIONS = {
+    "numarg": ("numeric", 1000, "BEGIN RETURN v; END", 0),
+    "numdecl": ("numeric", 1000, "DECLARE x numeric(8,2); BEGIN RETURN v; END", 0),
+    "numplain": ("numeric", 1000, "DECLARE x numeric; BEGIN x := v; RETURN x; END", 0),
+    "numcopy": ("numeric", 1000, "DECLARE x numeric(8,2); BEGIN x := v; RETURN x; END", 0),
+    "numadd": ("numeric", 1000, "DECLARE x numeric; BEGIN x := v+0.25; RETURN x; END", 25),
+    "numtyped": ("numeric", 1000, "DECLARE x numeric(8,2); BEGIN x := v+0.25; RETURN x; END", 25),
+    "textarg": ("text", 4000, "BEGIN RETURN v; END", 0),
+    "transfer": ("text", 4000, "DECLARE x text; BEGIN x := v; RETURN x; END", 0),
+    "concat": ("text", 4000, "DECLARE x text; BEGIN x := v||'!'; RETURN x; END", 1),
+    "arrdecl": ("text", 120, "DECLARE a text[]; BEGIN RETURN v; END", 0),
+    "arrinit": ("text", 120, "DECLARE a text[] := ARRAY['pre']; BEGIN RETURN v; END", 0),
+    "arrset": ("text", 120, "DECLARE a text[] := ARRAY['pre']; BEGIN a[1] := v; RETURN v; END", 0),
+    "element": ("text", 120, "DECLARE a text[] := ARRAY['pre']; BEGIN a[1] := v; RETURN a[1]; END", 0),
+}
+
 # Separate the number of distinct scalar bindings from the size of the
 # routine body. Every inner function still returns v+1 for every input.
 CAPACITY_FUNCTIONS = {
@@ -197,6 +215,10 @@ BEGIN RETURN v+1; END $$;
     if "sqlfn" in functions:
         run(f"CREATE FUNCTION {prefix}_sql_inc(int) RETURNS int LANGUAGE sql IMMUTABLE AS $$ SELECT $1+1 $$;")
     for name in functions:
+        if name in DECLARED_FUNCTIONS:
+            ty, _, body, _ = DECLARED_FUNCTIONS[name]
+            run(f"CREATE FUNCTION {prefix}_{name}(v {ty}) RETURNS {ty} LANGUAGE plpgsql AS $$ {body} $$;")
+            continue
         if name in INNER_FUNCTIONS:
             body = INNER_FUNCTIONS[name][1]
             run(f"CREATE FUNCTION {prefix}_{name}_inner(v int) RETURNS int LANGUAGE plpgsql AS $$ {body} $$;")
@@ -212,7 +234,8 @@ BEGIN RETURN v+1; END $$;
 
 def cleanup(run, prefix, functions):
     for name in functions:
-        run(f"DROP FUNCTION {prefix}_{name}(int);")
+        ty = DECLARED_FUNCTIONS[name][0] if name in DECLARED_FUNCTIONS else "int"
+        run(f"DROP FUNCTION {prefix}_{name}({ty});")
         if name in INNER_FUNCTIONS:
             run(f"DROP FUNCTION {prefix}_{name}_inner(int);")
     if "sqlfn" in functions:
@@ -239,6 +262,19 @@ def measure(run, prefix, case):
     elif kind == "scan":
         sql = f"EXECUTE {prefix}_scan({n // 2});"
         expected = input_sum(n // 2 + 1, n)
+    elif kind in DECLARED_FUNCTIONS:
+        ty, _, _, delta = DECLARED_FUNCTIONS[kind]
+        rows = range(1, n + 1)
+        if ty == "numeric":
+            arg = "(i%997)::numeric"
+            values = ((i % 997) * 100 + delta if i % 7 else -1 for i in rows)
+        else:
+            arg = "repeat('x', 16 + i%64) || i::text"
+            values = (16 + i % 64 + len(str(i)) + delta if i % 7 else -1 for i in rows)
+        expr = f"{prefix}_{kind}(CASE WHEN i%7=0 THEN NULL ELSE {arg} END)"
+        term = f"({expr}*100)::int" if ty == "numeric" else f"length({expr})"
+        sql = f"SELECT sum(coalesce({term},-1)) FROM generate_series(1,{n}) AS g(i);"
+        expected = sum(values)
     elif kind in NESTED_STEPS:
         sql = f"SELECT {prefix}_{kind}({n});"
         expected = n * (n + 3) // 2
@@ -279,7 +315,7 @@ def fixtures(clients, cases):
         names.add("rowlocal")
     if "steps" in names:
         names.add("rowsteps")
-    functions = sorted(names & (LOOPS.keys() | ROW_FUNCTIONS.keys() | NESTED_STEPS.keys()))
+    functions = sorted(names & (LOOPS.keys() | ROW_FUNCTIONS.keys() | NESTED_STEPS.keys() | DECLARED_FUNCTIONS.keys()))
     with ExitStack() as stack:
         for run in clients.values():
             prepare(run, prefix, functions)
@@ -352,6 +388,8 @@ def hot_cases(args, parser):
     if args.profile == "locals":
         kinds = ("nested", "local", "steps", "rowlocal", *LOCAL_FUNCTIONS)
         return [(kind, 10000) for kind in kinds]
+    if args.profile == "declarations":
+        return [(name, n) for name, (_, n, _, _) in DECLARED_FUNCTIONS.items()]
     if args.profile == "capacity":
         return [(kind, 150) for kind in CAPACITY_FUNCTIONS]
     if args.profile == "loopwork":
@@ -391,8 +429,8 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, default=11)
     parser.add_argument("--seed", type=int, default=703)
     parser.add_argument("--profile",
-                        choices=("core", "first", "scale", "nested", "frames", "locals", "capacity", "loopwork"),
-                        help="compare hot execution, first use, scaling, nested calls, frames, locals, "
+                        choices=("core", "first", "scale", "nested", "frames", "locals", "declarations", "capacity", "loopwork"),
+                        help="compare hot execution, first use, scaling, nested calls, frames, locals, typed declarations, "
                              "plan capacity or the same loop work split across different numbers of calls")
     parser.add_argument("--loops", type=int, nargs="+")
     parser.add_argument("--controls", action="store_true", help="include copy, row calls and plain SQL")
