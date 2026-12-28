@@ -301,7 +301,7 @@ impl<'a> Calls<'a> {
         parameters: &[ScalarValue],
         control: ExecContext<'_>,
         mode: super::parallel::Mode,
-        mut deliver: impl FnMut(Vec<Vec<ScalarValue>>) -> error::Result<()>,
+        mut deliver: Option<impl FnMut(Vec<Vec<ScalarValue>>) -> error::Result<()>>,
     ) -> error::Result<bool> {
         use super::parallel::Mode;
 
@@ -310,13 +310,16 @@ impl<'a> Calls<'a> {
             if let Some(batch) =
                 self.session.gather(self.access, plan, parameters, control)?
             {
-                deliver(batch)?;
+                if let Some(deliver) = &mut deliver { deliver(batch)?; }
                 return Ok(true);
             }
         }
         let _leader = (mode != Mode::Serial).then(|| self.session.parallel_leader());
         self.evaluate(|eval| {
             plan.execute(parameters, self.access, control, eval, |mut batches| {
+                let Some(deliver) = &mut deliver else {
+                    return batches.drain(limit);
+                };
                 while let Some(batch) = batches.next_batch(limit)? {
                     deliver(batch)?;
                 }

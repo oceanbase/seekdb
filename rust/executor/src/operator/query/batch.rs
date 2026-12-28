@@ -15,7 +15,7 @@
 //! The consumer owns the demand and the buffer. A large demand does not
 //! reserve memory until rows arrive, including for a point lookup that misses.
 
-use super::{ExecContext, Pull, ReadInterruption, Row};
+use super::{product, ExecContext, Pull, ReadInterruption, Row};
 use sql_types::RowLayout;
 use std::num::NonZeroUsize;
 
@@ -68,10 +68,15 @@ impl RowBatch {
     }
 }
 
+enum Source<'a, E> {
+    Rows(&'a mut Pull<'a, E>),
+    Product(&'a mut product::Stream<'a, E>),
+}
+
 pub struct QueryBatches<'a, E> {
     ordered: bool,
     layout: &'a RowLayout,
-    root: Option<&'a mut Pull<'a, E>>,
+    root: Option<Source<'a, E>>,
     control: ExecContext<'a>,
 }
 
@@ -84,10 +89,38 @@ impl<'a, E: From<ReadInterruption>> QueryBatches<'a, E> {
     ) -> Self {
         Self {
             layout,
-            root: Some(root),
+            root: Some(Source::Rows(root)),
             control,
             ordered,
         }
+    }
+
+    pub(super) fn product(
+        layout: &'a RowLayout,
+        root: &'a mut product::Stream<'a, E>,
+        control: ExecContext<'a>,
+        ordered: bool,
+    ) -> Self {
+        Self {
+            layout,
+            root: Some(Source::Product(root)),
+            control,
+            ordered,
+        }
+    }
+
+    /// Consume the remaining rows without retaining their values. Sources
+    /// with expressions still evaluate every row through the normal path.
+    pub fn drain(mut self, max_rows: NonZeroUsize) -> Result<(), E>
+    where
+        E: From<physical_expr::Error>,
+    {
+        if let Some(Source::Product(source)) = &mut self.root {
+            product::drain(source)?;
+        } else {
+            while self.next_batch(max_rows)?.is_some() {}
+        }
+        Ok(())
     }
 
     pub fn layout(&self) -> &RowLayout {
@@ -111,7 +144,13 @@ impl<'a, E: From<ReadInterruption>> QueryBatches<'a, E> {
         let result = (|| {
             self.control.check()?;
             loop {
-                let rows = root(request)?;
+                let rows = match root {
+                    Source::Rows(pull) => pull(request)?,
+                    Source::Product(pull) => {
+                        let mut rows = Vec::new();
+                        pull(request, Some(&mut rows))?.map(|_| rows)
+                    }
+                };
                 self.control.check()?;
                 let Some(rows) = rows.filter(|rows| !rows.is_empty()) else {
                     return Ok(true);

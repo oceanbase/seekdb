@@ -1639,11 +1639,11 @@ impl Session {
             let (plan, parameters) = execution.parts();
             let columns = plan.columns();
             let mode = parallel::Mode::for_plan(access, plan);
-            functions.run_read(plan, parameters, control, mode, |batch| {
+            functions.run_read(plan, parameters, control, mode, Some(|batch: Vec<Vec<ScalarValue>>| {
                 records.validate_live(access)?;
                 let output = functions.output_columns(columns, &batch)?;
                 emit(&output, batch, ObjectNames::new(Some(Labels::Live(session, access))))
-            })?;
+            }))?;
             Ok::<_, error::Error>((columns.to_vec(), settings.take()))
         };
         // Even a single read can observe one side of a serialization

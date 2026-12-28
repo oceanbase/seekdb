@@ -206,7 +206,8 @@ impl<'a> Analysis<'a> {
         let execution = Summary::start(&self.summary);
         let start = BufferReads::snapshot();
         let mut receiver = if materialize { None } else { serialization::Receiver::new(self.display.options) };
-        let worker_launched = functions.run_read(plan, self.values, control, mode, |batch| {
+        let needs_rows = materialize || receiver.is_some() || mode == Mode::SingleCopy;
+        let deliver = needs_rows.then_some(|batch: Vec<Vec<ScalarValue>>| {
             delivered += batch.len() as u64;
             if materialize {
                 control.account_rows(&mut retained, &batch)?;
@@ -215,7 +216,8 @@ impl<'a> Analysis<'a> {
                 receiver.batch(self.session, access, &functions, plan.columns(), &batch)?;
             }
             Ok(())
-        })?;
+        });
+        let worker_launched = functions.run_read(plan, self.values, control, mode, deliver)?;
         if let (Some(summary), Some(receiver)) = (&mut self.summary, receiver) {
             summary.serialization = receiver.metrics;
         }

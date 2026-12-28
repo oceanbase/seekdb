@@ -240,6 +240,7 @@ pub(super) fn send_rows<E>(
 }
 
 mod batch;
+mod product;
 pub use batch::{QueryBatches, RowBatch};
 
 pub fn execute<R: StatementReader>(
@@ -258,9 +259,16 @@ pub fn execute<R: StatementReader>(
     let eval = eval.with_control(&execution);
     let ordered = crate::operator::projection::needs_row_order(&plan.root);
     let slots = crate::operator::projection::scan_slots(&plan.root);
+    let inputs = Inputs { parameters, worker: None, scan_slots: slots.as_deref(), constants: &apply::Constants::default() };
+    if let Some(product) = product::Product::bind(&plan.root) {
+        let ctx = Context { inputs, reader, control, eval, memory: &memory };
+        return product.open(ctx, &mut |source| {
+            consume(QueryBatches::product(&plan.output, source, control, ordered))
+        });
+    }
     instantiate(
         &plan.root,
-        Inputs { parameters, worker: None, scan_slots: slots.as_deref(), constants: &apply::Constants::default() },
+        inputs,
         reader,
         control,
         eval,
@@ -298,6 +306,13 @@ fn instantiate_scoped<R: StatementReader>(
     memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
+    if let Some(product) = product::Product::bind(node) {
+        let ctx = Context { inputs, reader, control, eval, memory };
+        return product.open(ctx, &mut |source| run(&mut |max| {
+            let mut rows = Vec::new();
+            Ok(source(max, Some(&mut rows))?.map(|_| rows))
+        }));
+    }
     let Some(metrics) = control.metrics else {
         return instantiate_node(node, inputs, reader, control, eval, memory, run);
     };
@@ -387,6 +402,25 @@ fn instantiate_node<R: StatementReader>(
     };
     let params = inputs.parameters;
     let check = || control.check().map_err(R::Error::from);
+    if let Operator::Aggregate { input, keys, sets, expressions, hashed: false, .. } = node {
+        let count_rows = match expressions.as_slice() {
+            [physical_plan::AggregateExpr::CountAll] => true,
+            [physical_plan::AggregateExpr::Call(call)] => call.is_row_count() && !call.is_partial(),
+            _ => false,
+        };
+        if keys.is_empty() && sets.is_empty() && count_rows {
+            if let Some(product) = product::Product::bind(input) {
+                let ctx = Context { inputs, reader, control, eval, memory };
+                return product.open(ctx, &mut |source| {
+                    let mut pending = true;
+                    run(&mut |_| {
+                        if !std::mem::take(&mut pending) { return Ok(None); }
+                        Ok(Some(vec![vec![ScalarValue::bigint(product::drain(source)?)]]))
+                    })
+                });
+            }
+        }
+    }
     // Do not read beyond a directly enclosing LIMIT. Filters, ordering and
     // DISTINCT between the nodes must see the complete input.
     let (append, mut remaining, mut skip) = match node {
