@@ -105,6 +105,7 @@ impl Optimizer {
         }
         plan.root.walk(Traversal::TopDown, &mut |node| {
             outer_join::reduce(node);
+            remove_redundant_null_test(node, catalog)?;
             scalar_source::fold(node);
             values_array::simplify(node);
             fields::project_inputs(node);
@@ -139,4 +140,26 @@ impl PlanRule for Pipeline {
         }
         Ok(())
     }
+}
+
+// A local NOT NULL check can be redundant even if the quantified value
+// belongs to the parent. Only use the inner table's read constraints.
+fn remove_redundant_null_test<C: crate::Statistics>(
+    node: &mut LogicalOperator<'_>, catalog: &C,
+) -> Result<(), C::Error> {
+    use query::{Expr, ColumnRef, Predicate};
+    let LogicalOperator::SubqueryFilter { inner, test, predicates, .. } = node else { return Ok(()) };
+    if !matches!(test.as_ref(), crate::SubqueryTest::Quantified {right:Expr::OuterColumn {..},..}) {
+        return Ok(());
+    }
+    let LogicalOperator::Scan { table, .. } = inner.as_ref() else { return Ok(()) };
+    let columns = catalog.scan_metadata(table)?.columns;
+    predicates.retain(|predicate| {
+        let Predicate::NullTest { row_width: None, operand: Expr::Column(ColumnRef::Column(var)), negated: true } = predicate
+            else { return true };
+        var.relation.0 != 0 || !columns.iter().any(|c| {
+            c.not_null_for_read && var.catalog_id().is_some_and(|id| id.0 == c.id)
+        })
+    });
+    Ok(())
 }

@@ -40,12 +40,13 @@ pub enum SubqueryStrategy {
 pub struct Probe {
     pub branch: Option<BranchPlan>,
     pub unique_probe: Option<(u64, sql_types::Oid)>,
-    pub filtered: Option<bool>,
+    pub filtered: Option<FilteredKey>,
     pub values: Option<ValuesProbe>,
     pub pairs: Option<Box<UniquePairs>>,
     pub semi: Option<semi::SemiJoin>,
     pub parallel: Option<ParallelSemi>,
-    pub hash_expansion: bool,
+    pub expansion: Option<bool>,
+    pub restrict_driver: bool,
     pub merge_inner: bool,
     pub merge_outer: bool,
     pub anti: Option<anti::AntiJoin>,
@@ -109,7 +110,9 @@ pub(crate) fn select<C: Statistics>(
             projection.and_then(|columns| required(outer, inner, predicates, test, columns))
         {
             let index = match outer.as_ref() {
-                Join { left, .. } if covered => super::scan::choose::covering::key(catalog, left, key[0])?,
+                Join { left, .. } if covered => {
+                    super::scan::choose::covering::key(catalog, left, key[0])?
+                }
                 _ => None,
             };
             return Ok(Some(SubqueryStrategy::Required(Required { key, index })));
@@ -224,7 +227,22 @@ pub(crate) fn select<C: Statistics>(
         && !predicates.is_empty()
         && !matches!(outer.as_ref(), Join { .. } | Scan { lock: Some(_), .. })
     {
-        Some(prefer_groups(catalog, inner, test)?)
+        filtered_key(catalog, inner, test, predicates)?
+    } else {
+        None
+    };
+    let merge_outer = simple
+        && matches!(test.as_ref(), SubqueryTest::Quantified { any: false, .. })
+        && prefer_merge(catalog, outer)?;
+    let restrict_driver = positive
+        && !merge_outer
+        && !demand.correlated
+        && direct
+        && matches!(inner.as_ref(), Scan { .. })
+        && quantified_driver_filter(test, predicates, filters);
+    let expansion = if simple && anti.is_none() && repeated_output(test, inner) {
+        let hash = hash_expansion(catalog, outer, inner)?;
+        (hash || methods.nested_loop).then_some(hash)
     } else {
         None
     };
@@ -248,15 +266,14 @@ pub(crate) fn select<C: Statistics>(
         } else {
             None
         },
-        hash_expansion: simple && hash_expansion(catalog, outer, inner)?,
+        expansion,
+        restrict_driver,
         merge_inner: prefer_merge(catalog, inner)?,
         anti,
         point_anti,
         right_anti,
         merge_anti,
-        merge_outer: simple
-            && matches!(test.as_ref(), SubqueryTest::Quantified { any: false, .. })
-            && prefer_merge(catalog, outer)?,
+        merge_outer,
         member,
         comparison,
     })))
@@ -677,6 +694,62 @@ fn unique_probe<C: Statistics>(
 
 // If grouping removes enough repeated candidates, pay the one-time
 // hash build instead of repeatedly comparing the same inner keys.
+pub struct FilteredKey {
+    pub column: u64,
+    pub group: bool,
+}
+
+fn filtered_key<C: Statistics>(
+    catalog: &C,
+    inner: &LogicalOperator<'_>,
+    test: &SubqueryTest,
+    predicates: &[Predicate],
+) -> Result<Option<FilteredKey>, C::Error> {
+    let SubqueryTest::Quantified {
+        left: Expr::Column(ColumnRef::Column(a)),
+        right: Expr::Column(ColumnRef::Column(b)),
+        operator,
+        any: true,
+    } = test
+    else {
+        return Ok(None);
+    };
+    if !matches!(inner,LogicalOperator::Scan{..}) || !a.column_type.sql_type.is_signed_integer()
+        || !b.column_type.sql_type.is_signed_integer() || access::key_comparison(*operator)!=Some(query::Comparison::Eq)
+        || !predicates.iter().all(|p|matches!(p,Predicate::NullTest{row_width:None,negated:true,operand:Expr::Column(ColumnRef::Column(v))} if v.relation.0==0)){
+        return Ok(None)
+    }
+    let Some(column) = b.catalog_id() else {
+        return Ok(None);
+    };
+    Ok(Some(FilteredKey {
+        column: column.0,
+        group: prefer_groups(catalog, inner, test)?,
+    }))
+}
+
+fn repeated_output(test: &SubqueryTest, inner: &LogicalOperator<'_>) -> bool {
+    let SubqueryTest::Quantified {
+        left: Expr::Row(left),
+        right: Expr::Row(right),
+        operator,
+        any: true,
+    } = test
+    else {
+        return false;
+    };
+    let ([x, y], [a, b]) = (left.as_slice(), right.as_slice()) else {
+        return false;
+    };
+    matches!(inner, LogicalOperator::Inline { .. })
+        && x == y
+        && a != b
+        && access::key_comparison(*operator) == Some(query::Comparison::Eq)
+        && [x, a, b]
+            .iter()
+            .all(|expr| expr.sql_type().is_some_and(|t| t.is_signed_integer()))
+}
+
 fn prefer_groups<C: Statistics>(
     catalog: &C,
     inner: &LogicalOperator<'_>,
@@ -703,4 +776,44 @@ fn prefer_groups<C: Statistics>(
         matches!((catalog.estimated_groups(table,id.0)?,catalog.estimated_rows(table)?),
             (Some(groups),Some(rows)) if groups*2.0<=rows),
     )
+}
+
+// A quantified WHERE test may scan the inner relation for every driver
+// row. Evaluate cheap, non-throwing local restrictions first. Keep the
+// original evaluation order if either side can have visible side effects.
+fn quantified_driver_filter(
+    test: &crate::SubqueryTest,
+    inner: &[query::Predicate],
+    filters: &[query::Predicate],
+) -> bool {
+    use query::{ColumnRef, Expr, Predicate};
+    let crate::SubqueryTest::Quantified {
+        left,
+        right,
+        operator,
+        ..
+    } = test
+    else {
+        return false;
+    };
+    let atom = |e: &Expr| match e {
+        Expr::Column(ColumnRef::Column(v)) => {
+            v.relation.0 == 0
+                && !v.generated
+                && v.catalog_id().is_some()
+                && v.column_type.sql_type.is_signed_integer()
+        }
+        Expr::SignedInteger { .. } => true,
+        _ => false,
+    };
+    !filters.is_empty()
+        && operator.is_immutable()
+        && left.is_immutable()
+        && right.is_immutable()
+        && inner.iter().all(Predicate::is_immutable)
+        && filters.iter().all(|p| {
+            matches!(p,
+            Predicate::Compare { operator, left, right, .. }
+                if access::key_comparison(*operator).is_some() && atom(left) && atom(right))
+        })
 }

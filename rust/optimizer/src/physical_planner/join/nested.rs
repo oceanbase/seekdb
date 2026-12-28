@@ -21,6 +21,8 @@ use query::{Expr, JoinKind, Predicate};
 
 #[derive(Clone, Copy, Default)]
 pub struct Probe {
+    pub cache: super::Cache,
+    pub single_group_driver: bool,
     pub split: Option<super::super::subquery::semi::Split>,
     pub unmatched: Option<super::preserve::Unmatched>,
     pub repeated: bool,
@@ -102,6 +104,15 @@ pub(crate) fn chain<C: Statistics>(
             _=>None
         }
     }else{None};
+    let cache = if independent && operands.len()==1 {
+        super::memoize::select(catalog,node,first,base,&filters,first_row)?
+    } else {super::Cache::None};
+    let single_group_driver = if binary && independent && demand.grouped {
+        match first {
+            Scan {table,..} => catalog.estimated_rows(table)?.is_some_and(|n| n<=1.),
+            _=>false,
+        }
+    }else{false};
     let repeated = !first_row && independent && !binary;
     let restricted_driver=base==0 && independent && !demand.grouped && !filters.is_empty()
         && filters.iter().all(|p|matches!(p,Predicate::NullTest{row_width:None,negated:true,operand:Expr::Column(query::ColumnRef::Column(v))}
@@ -340,6 +351,8 @@ pub(crate) fn chain<C: Statistics>(
             base,
             split: width,
             probe: Probe {
+                cache,
+                single_group_driver,
                 split,
                 unmatched: None,
                 push_right,

@@ -36,6 +36,8 @@ pub use bounded::{JoinStrategy,Side,Rescan};
 pub(crate) use bounded::select;
 mod pair;
 pub mod placement;
+mod memoize;
+pub use memoize::Cache;
 
 use super::Statistics;
 use crate::path::{Cost, Estimate, Inputs, Path, Paths, Properties, Request, ResultId};

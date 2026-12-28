@@ -15,14 +15,14 @@
 //! Positive IN used as a filter only needs TRUE matches. Grouping the
 //! correlation columns with the selected key removes multiplicity before
 //! joining, without changing NULL semantics of projected or negated IN.
-use super::{Input, InputSlot, PlanCatalog, Unsupported, access, outer_node};
+use super::{Input, InputSlot, PlanCatalog, Unsupported, outer_node};
 use optimizer::{ScalarProbe, SubqueryTest};
 use physical_expr::{PhysicalExpr, PhysicalExprKind};
 use physical_plan::{
     AggregateExpr, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, Projection, SortKey,
 };
-use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex};
+use query::{Comparison, Predicate, RelationIndex};
 use sql_types::{Oid, RowLayout};
 use std::collections::BTreeMap;
 
@@ -429,63 +429,38 @@ pub(super) struct FilteredKey {
 }
 
 impl FilteredKey {
-    pub(super) fn choose(
+    pub(super) fn bind(
         width: usize,
-        test: &SubqueryTest,
+        slots: &[u64],
+        column: u64,
         physical: &physical_plan::SubqueryTest,
         filters: &[std::sync::Arc<PhysicalExpr>],
-    ) -> Option<Self> {
-        let SubqueryTest::Quantified {
-            operator,
-            left,
-            right,
-            any: true,
-        } = test
-        else {
-            return None;
-        };
-        if filters.is_empty()
-            || access::key_comparison(*operator) != Some(Comparison::Eq)
-            || ![left, right]
-                .iter()
-                .all(|e| e.sql_type().is_some_and(|t| t.is_signed_integer()))
-        {
-            return None;
-        }
+    ) -> Result<Self, crate::lower::InvalidPlan> {
+        use crate::lower::InvalidPlan;
         let physical_plan::SubqueryTest::Quantified { comparison, .. } = physical else {
-            return None;
+            return Err(InvalidPlan::UnboundColumn);
         };
-        let mut column = None;
-        comparison.visit_inputs(&mut |i| {
-            if i.0 >= width {
-                column = Some(i)
-            }
-        });
-        let column = column?;
-        if !matches!(left, Expr::Column(ColumnRef::Column(_)))
-            || !matches!(right, Expr::Column(ColumnRef::Column(_)))
-        {
-            return None;
-        }
+        let column = slots
+            .iter()
+            .position(|id| *id == column)
+            .ok_or(InvalidPlan::UnboundColumn)?;
         let tests = filters
             .iter()
             .map(|p| {
-                let PhysicalExprKind::IsNotNull(x) = p.kind() else {
-                    return None;
-                };
-                x.input_slot()?;
                 super::lateral_join::remap(p, &|i| i.checked_sub(width))
+                    .ok_or(InvalidPlan::UnboundColumn)
             })
-            .collect::<Option<Vec<_>>>()?;
+            .collect::<Result<_, _>>()?;
         let equality = super::lateral_join::remap(comparison, &|i| {
             if i < width {
                 Some(i)
             } else {
-                (i == column.0).then_some(width)
+                (i == width + column).then_some(width)
             }
-        })?;
-        Some(Self {
-            column: InputSlot(column.0 - width),
+        })
+        .ok_or(InvalidPlan::UnboundColumn)?;
+        Ok(Self {
+            column: InputSlot(column),
             tests,
             equality,
         })

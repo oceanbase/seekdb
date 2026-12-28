@@ -65,7 +65,7 @@ mod grouping;
 mod merge_group;
 mod sorted_inputs;
 
-use query::{RelationRef, RelationIndex};
+use query::RelationIndex;
 use optimizer::{LogicalOperator, Unsupported};
 use optimizer::physical_planner::join::{JoinPlan,JoinStrategy,Side,Rescan,equality};
 use physical_plan::{
@@ -463,35 +463,15 @@ fn join_tree<C: PlanCatalog>(
         && inputs.iter().all(|(_,kind,_,probes)| *kind == query::JoinKind::Left && probes.is_empty())
         && probe_chain::candidate(&node, &inputs[0].0, filters, &inputs[0].2);
     let split = policy.split;
-    let series_key = match (&node, inputs.as_slice()) {
-        (LogicalOperator::Scan { table, .. }, [(LogicalOperator::FunctionScan { argument, probes, .. },
-            query::JoinKind::Inner, on, tests)])
-            if base == 0 && parents.is_empty() && filters.is_empty() && catalog.memoize_enabled()
-                && !first_row && probes.is_empty() && tests.is_empty() && on.is_empty() =>
-                memoize::series_key(argument, table, catalog)?,
-        _ => None,
-    };
-    let sample_cache = match (&node, inputs.as_slice()) {
-        (LogicalOperator::Scan { table, .. }, [(LogicalOperator::Inline { lateral: true, input, .. }, query::JoinKind::Inner, on, _)])
-            if base == 0 && parents.is_empty() && catalog.memoize_enabled() && !first_row =>
-                memoize::sample_repeats(input, table, on, catalog)?,
-        _ => false,
-    };
-    let filtered_projection = match (&node, inputs.as_slice()) {
-        (LogicalOperator::Scan { table, lock: None, .. },
-         [(LogicalOperator::Inline { lateral: true, input, row_presence: false, .. },
-            query::JoinKind::Left, on, probes)])
-            if base == 0 && parents.is_empty() && probes.is_empty() && !filters.is_empty()
-                && table.sampling.is_none() && catalog.memoize_enabled() =>
-            memoize::filtered_projection(input, table, on, filters, catalog)?,
-        _ => None,
-    };
-    let cache_key = match (&node, inputs.as_slice()) {
-        _ if filtered_projection.is_some() => filtered_projection.as_ref().map(|(id, _)| *id),
-        (LogicalOperator::Scan { table, .. }, [(LogicalOperator::Inline { lateral: true, input, .. }, _, _, _)])
-            if parents.is_empty() && catalog.memoize_enabled() =>
-                memoize::choose(input, table, base, catalog)?,
-        _ => None,
+    use optimizer::physical_planner::join::Cache;
+    let (series_key, cache_key, sample_cache, filtered_projection) = match policy.cache {
+        Cache::None => (None, None, false, None),
+        Cache::Sample => (None, None, true, None),
+        Cache::Series(column) => (Some(column), None, false, None),
+        Cache::Lateral {column,filter} => {
+            let test = filter.map(|position| filters.get(position).cloned().ok_or(Unsupported)).transpose()?;
+            (None, Some(column), false, test)
+        }
     };
     let bounded = match inputs.as_slice() {
         [(_, _, _, probes)] if base == 0 && parents.is_empty() && !first_row
@@ -512,11 +492,7 @@ fn join_tree<C: PlanCatalog>(
             },
         _ => false,
     };
-    let single_group_driver = match &node {
-        LogicalOperator::Scan { table, .. } if grouped && base == 0 && parents.is_empty() && inputs.len() == 1 =>
-            catalog.estimated_rows(table)?.is_some_and(|n| n <= 1.0),
-        _ => false,
-    };
+    let single_group_driver = policy.single_group_driver;
     let composite = match (&node, access_path) {
         (LogicalOperator::Scan { table, .. }, Some(point_join::Access::Composite(key)))
             if base == 0 && parents.is_empty() && catalog.index_scans_enabled()
@@ -788,7 +764,7 @@ fn join_tree<C: PlanCatalog>(
             if let Inner::Query(plan) = &mut inner.source {
                 let local = if kind == query::JoinKind::Inner && conditions.is_empty() {
                     prefix.take_lateral_filters(filters, relation.0)
-                } else if let Some((_, test)) = &filtered_projection {
+                } else if let Some(test) = &filtered_projection {
                     vec![test.clone()]
                 } else {
                     Vec::new()
@@ -1480,34 +1456,6 @@ fn probe_kind(kind: query::SubqueryKind, output: sql_types::RowLayout, describe:
         query::SubqueryKind::Array => ProbeKind::Array(output.column(0).ok_or(Unsupported)?.sql_type.oid()),
         query::SubqueryKind::Set => ProbeKind::Exists(describe.then_some(output)),
     })
-}
-
-// ScalarApply owns its constants for one invocation. References two or
-// more levels up are fixed for that invocation, even though they must be
-// rebound on the next rescan of the enclosing LATERAL query.
-// A quantified WHERE test may scan the inner relation for every driver
-// row. Evaluate cheap, non-throwing local restrictions first. Keep the
-// original evaluation order if either side can have visible side effects.
-fn quantified_driver_filter(
-    test: &optimizer::SubqueryTest,
-    inner: &[query::Predicate],
-    filters: &[query::Predicate],
-) -> bool {
-    use query::{ColumnRef, Expr, Predicate};
-    let optimizer::SubqueryTest::Quantified { left, right, operator, .. } = test else {
-        return false;
-    };
-    let atom = |e: &Expr| match e {
-        Expr::Column(ColumnRef::Column(v)) => v.relation.0 == 0
-            && !v.generated && v.catalog_id().is_some() && v.column_type.sql_type.is_signed_integer(),
-        Expr::SignedInteger { .. } => true,
-        _ => false,
-    };
-    !filters.is_empty() && operator.is_immutable() && left.is_immutable() && right.is_immutable()
-        && inner.iter().all(Predicate::is_immutable)
-        && filters.iter().all(|p| matches!(p,
-            Predicate::Compare { operator, left, right, .. }
-                if access::key_comparison(*operator).is_some() && atom(left) && atom(right)))
 }
 
 fn build_probes<C: PlanCatalog>(
@@ -2236,7 +2184,7 @@ fn build_source<'sql, C: PlanCatalog>(
         }
         LogicalOperator::SubqueryFilter { outer,inner,predicates,test,negated,strategy } => {
             use optimizer::physical_planner::subquery::{Probe,SubqueryStrategy};
-            let Probe {pairs:chosen_pairs,semi,parallel,hash_expansion,merge_inner:merge,
+            let Probe {pairs:chosen_pairs,semi,parallel,expansion,restrict_driver,merge_inner:merge,
                        anti,right_anti,point_anti,merge_anti,merge_outer,member,comparison,values,branch,unique_probe,filtered} = match *strategy.ok_or(super::InvalidPlan::MissingStrategy("subquery filter"))? {
                 SubqueryStrategy::Common(choice) => {
                     let mut parameters=Default::default();
@@ -2296,25 +2244,11 @@ fn build_source<'sql, C: PlanCatalog>(
             bind_lock(&mut spec, target, &origins, &slots)?;
             let mut outer = outer;
             let methods = catalog.join_methods();
-            let filter_inner=filtered.is_some();
-            let group_inner=filtered.unwrap_or(false);
             let mut inner = if let Some(path)=branch {
                 branch_membership::build(path,*inner,catalog,&mut parameters)?
             } else {input(*inner, &[], &[], &[], catalog, &mut parameters)?};
             let mut bindings = PhysicalExprBuilder::join(slots.iter().map(Vec::as_slice).collect());
             let mut test = *test;
-            let mut predicates = predicates;
-            if matches!(&test, optimizer::SubqueryTest::Quantified { right: query::Expr::OuterColumn { .. }, .. })
-                && matches!(inner.source, Inner::Table(_)) {
-                // A proven local NOT NULL restriction is redundant, but says
-                // nothing about a projected column of the parent query.
-                predicates.retain(|p| {
-                    let query::Predicate::NullTest { row_width: None, operand: query::Expr::Column(query::ColumnRef::Column(v)), negated: true } = p else { return true };
-                    v.relation.0 != 0 || !inner.columns.iter().any(|c| {
-                        c.not_null_for_read && v.catalog_id().is_some_and(|id| id.0 == c.id)
-                    })
-                });
-            }
             if let Some(path) = partition_member {
                 path.apply(catalog, &mut outer, &slots, &mut spec)?;
                 if partition_pairs::membership::extend(catalog, &mut outer, &slots, &inner, &test)? {
@@ -2384,10 +2318,6 @@ fn build_source<'sql, C: PlanCatalog>(
             let computed = if anti.is_none() && !negated && predicates.is_empty() {
                 anti::projected(catalog, &columns, &slots, &mut outer, &mut inner, &test, &mut bindings, merge)?
             } else { None };
-            let restrict_driver = unlocked && !negated && !merge_outer && parents.is_empty()
-                && slots.len() == 1 && matches!(outer, Operator::Scan { .. })
-                && matches!(inner.source, Inner::Table(_))
-                && quantified_driver_filter(&test, &predicates, &spec.filter);
             let (mut predicates, mut physical) = crate::lower::builder::subquery(&mut bindings, &inner.slots, &predicates, &test)?;
             if let Some((driver, index)) = unique_probe {
                 use physical_plan::{InnerReuse, JoinCondition, JoinOutput, Projection};
@@ -2489,8 +2419,7 @@ fn build_source<'sql, C: PlanCatalog>(
                 ).map_err(|_| Unsupported)?;
                 *any = !*any;
             }
-            if !negated && anti.is_none() && predicates.is_empty()
-                && (hash_expansion || catalog.join_methods().nested_loop) {
+            if let Some(hash_expansion) = expansion {
                 if let Some(condition) = joined_membership::repeated_key(&mut inner.source, &mut physical, hash_expansion)? {
                     let root = Operator::Join {
                         outer: Box::new(outer), inner: inner.source, condition,
@@ -2562,14 +2491,11 @@ fn build_source<'sql, C: PlanCatalog>(
             }
             let logical = test;
             let test = physical;
-            let filtered_key = if filter_inner && matches!(inner.source, Inner::Table(_))
-            {
-                correlated_semi::FilteredKey::choose(slots[0].len(), &logical, &test, &predicates)
-            } else { None };
-            let root = if let Some(key) = filtered_key {
+            let root = if let Some(path) = filtered {
+                let key = correlated_semi::FilteredKey::bind(slots[0].len(), &inner.slots, path.column, &test, &predicates)?;
                 let mut layout = Vec::new();
                 inner.append_columns(&mut layout)?;
-                key.join(outer, inner.source, layout, group_inner, slots[0].len())?
+                key.join(outer, inner.source, layout, path.group, slots[0].len())?
             } else if let Some(method) = anti {
                 let physical_plan::SubqueryTest::Quantified {comparison,..}=test else {return Err(Unsupported.into())};
                 predicates.push(comparison);

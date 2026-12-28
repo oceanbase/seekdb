@@ -1359,6 +1359,10 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
         constant_integer(expression)
     }
 
+    fn estimated_join_keys(&self, source:&RelationRef<'_>,column:u64) -> error::Result<Option<f32>> {
+        Ok(self.resolver.estimated_join_keys(source.id,column)?)
+    }
+
     fn estimated_groups(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
         Ok(self.resolver.estimated_groups(source.id, column)?)
     }
@@ -1609,10 +1613,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     fn scan_slot(&self, source: &RelationRef<'_>, column: u64) -> Option<usize> {
         self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)?
             .slots.iter().position(|&id| id == column)
-    }
-
-    fn estimated_join_keys(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
-        Ok(self.resolver.estimated_join_keys(source.id, column)?)
     }
 
     fn scan_layout(&self, source: &RelationRef<'_>) -> Option<Vec<sql_types::ColumnDesc>> {
