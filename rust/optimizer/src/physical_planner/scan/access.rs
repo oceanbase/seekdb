@@ -155,7 +155,7 @@ pub fn point_arguments<'a>(
                     Some(KeyArgument::Parameter(*index)),
                 _ if !value.depends_on_row() && !value.uses_parameter()
                     && !value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) =>
-                    crate::query_optimizer::constant_value(value).map(KeyArgument::Value),
+                    crate::logical_optimizer::constant_value(value).map(KeyArgument::Value),
                 _ => None,
             }
         })

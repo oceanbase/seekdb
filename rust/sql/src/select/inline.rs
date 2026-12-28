@@ -23,7 +23,7 @@ pub(super) fn expand<'a>(
     settings: crate::CompileSettings,
     entry: &Entry<'a>,
 ) -> Option<Entry<'a>> {
-    let candidate = optimizer::query_optimizer::Inline::candidate(entry)?;
+    let candidate = optimizer::logical_optimizer::blocks::Inline::candidate(entry)?;
     let def = candidate.function;
     let (source, names, _) = resolver.inline_sql_function(def.oid).ok()??;
     let mut parsed = crate::session::parse(source.as_bytes(), settings).ok()?;

@@ -19,7 +19,7 @@ use catalog::Oid;
 #[derive(Clone, Copy)]
 pub(super) struct QueryCatalog<'a, 'b>(pub(super) catalog::Resolver<'a, 'b>);
 
-impl optimizer::query_optimizer::Catalog for QueryCatalog<'_, '_> {
+impl optimizer::logical_optimizer::blocks::Catalog for QueryCatalog<'_, '_> {
     type Error = error::Error;
     fn security_barrier(self, view: Oid) -> error::Result<bool> {
         Ok(self.0.security_barrier(view)?)

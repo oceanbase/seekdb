@@ -16,33 +16,13 @@
 //! Work from the root down so the removed ON clause no longer makes a
 //! column of its predecessor live. Renumber remaining variables after interior removal.
 use super::Catalog;
+use crate::logical_optimizer::eliminate::{equality_keys, require};
 use query::{
     ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate, Query, RangeTableEntry, RelationRef,
     Source, SourceId,
 };
 
 mod forward;
-
-fn require(e: &Expr, needed: &mut usize) {
-    match e {
-        Expr::Column(ColumnRef::Column(v)) => *needed = (*needed).max(v.relation.0 + 1),
-        // Outer variables do not make any local suffix live.
-        Expr::OuterColumn {
-            levels: 1..,
-            value: ColumnRef::Column(_),
-        } => (),
-        Expr::Call {
-            function: query::Function::WholeRow(..),
-            ..
-        }
-        | Expr::Column(_)
-        | Expr::OuterColumn { .. }
-        | Expr::Subquery { .. }
-        | Expr::MatchAgainst { .. }
-        | Expr::ElasticMatch { .. } => *needed = usize::MAX,
-        _ => e.for_each_child(|c| require(c, needed)),
-    }
-}
 
 fn plain_table(e: &RangeTableEntry<'_>) -> bool {
     matches!(e, RangeTableEntry::Table(t) if t.sampling.is_none() && t.index_hints.is_none())
@@ -159,45 +139,7 @@ fn unique<C: Catalog>(
     removed.push(id);
     match q.sources.get(id) {
         Some(Source::Table(i)) if i.0 + 1 == *end => {
-            let keys = on
-                .iter()
-                .filter_map(|p| {
-                    let Predicate::Compare {
-                        operator,
-                        left,
-                        right,
-                        comparison_type,
-                    } = p
-                    else {
-                        return None;
-                    };
-                    if crate::access::key_comparison(*operator) != Some(query::Comparison::Eq) {
-                        return None;
-                    }
-                    let (v, other) = match (left, right) {
-                        (Expr::Column(ColumnRef::Column(v)), e) if v.relation == *i => (v, e),
-                        (e, Expr::Column(ColumnRef::Column(v))) if v.relation == *i => (v, e),
-                        _ => return None,
-                    };
-                    match other {
-                        Expr::Column(ColumnRef::Column(o)) if o.relation.0 < i.0 => (),
-                        e if !e.depends_on_row() && !e.references_outer() && e.is_immutable() => (),
-                        _ => return None,
-                    }
-                    let a = &v.column_type.sql_type;
-                    let b = other.sql_type()?;
-                    let same_text = a.oid() == sql_types::Oid::TEXT
-                        && matches!(b.oid(), sql_types::Oid::TEXT | sql_types::Oid::NAME)
-                        && a.collation() == b.collation()
-                        && comparison_type
-                            .collation()
-                            .is_none_or(|c| Some(c) == a.collation());
-                    if !same_text && !(a.is_signed_integer() && b.is_signed_integer()) {
-                        return None;
-                    }
-                    Some(v.identity)
-                })
-                .collect::<Vec<_>>();
+            let keys = equality_keys(on, i);
             *end = i.0;
             if keys.is_empty() {
                 return Ok(false);
@@ -234,14 +176,15 @@ pub(super) fn suffix<'s, C: Catalog>(
     q: &mut Query<'s>,
     discarded: &mut Vec<RelationRef<'s>>,
     has_write_target: bool,
+    root: bool,
 ) -> Result<(), C::Error> {
     for sub in &mut q.subqueries {
-        suffix(resolver, sub, discarded, false)?;
+        suffix(resolver, sub, discarded, false, false)?;
     }
     for entry in &mut q.relations {
         if let RangeTableEntry::Derived { query, lateral, .. } = entry {
             if !*lateral || query.relations.iter().all(plain_table) {
-                suffix(resolver, query, discarded, false)?;
+                suffix(resolver, query, discarded, false, false)?;
             }
         }
     }
@@ -283,6 +226,13 @@ pub(super) fn suffix<'s, C: Catalog>(
     orient_empty_join(q);
     if q.relations.len() > 2 && q.relations.iter().all(plain_table) {
         interior(resolver, q, discarded)?;
+    }
+    // A standalone base pair retains both scan identities until the
+    // operator pass, including when its parent is a COUNT aggregate.
+    if root && q.relations.len() == 2 && q.subqueries.is_empty()
+        && q.relations.iter().all(plain_table)
+    {
+        return Ok(());
     }
     let mut needed = scalar.unwrap_or(0);
     if scalar.is_none() {

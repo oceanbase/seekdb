@@ -981,7 +981,7 @@ fn redundant_exists_limit(q: &Query<'_>) -> bool {
     let Some(limit) = &q.limit else { return true };
     if limit.offset.is_some() { return false; }
     let Some(count) = &limit.count else { return true };
-    count.expression.is_immutable() && crate::query_optimizer::constant_value(&count.expression)
+    count.expression.is_immutable() && crate::logical_optimizer::constant_value(&count.expression)
         .is_some_and(|v| v.is_null() || matches!(v.as_i64(), Ok(Some(1..))))
 }
 

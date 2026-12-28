@@ -18,7 +18,6 @@ pub mod logical_optimizer;
 pub mod logical_plan;
 mod path;
 pub mod physical_planner;
-pub mod query_optimizer;
 
 pub use logical_optimizer::Optimizer;
 pub use logical_plan::{

@@ -34,8 +34,8 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use crate::{QuerySource, TableReference};
 
-pub(crate) use optimizer::query_optimizer::constant_value;
-use optimizer::query_optimizer::{self, constant_integer};
+pub(crate) use optimizer::logical_optimizer::constant_value;
+use optimizer::logical_optimizer::{blocks, constant_integer};
 
 static OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> = std::sync::LazyLock::new(|| {
     optimizer::Optimizer::new(&optimizer::logical_optimizer::FoldIntegerKeys(constant_integer))
@@ -650,7 +650,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     }
     checks.enforce(&bound)?;
     if matches!(purpose, SelectPurpose::Execute(_) | SelectPurpose::Explain(_)) {
-        query_optimizer::fold_sources(&mut bound);
+        blocks::fold_sources(&mut bound);
         if let [source] = &mut bound.relations[..] {
             if let Some(derived) = inline::expand(resolver, settings, source) {
                 *source = derived;
@@ -859,7 +859,7 @@ pub(crate) fn plan_with_origins<'sql, C: ReadCatalog>(
             },
         )?;
         checks.enforce(&bound)?;
-        query_optimizer::order_view_filters(QueryCatalog(resolver), &mut bound)?;
+        blocks::order_view_filters(QueryCatalog(resolver), &mut bound)?;
         if let Some(observer) = &mut origins_observer { observer.expanded(&bound, resolver)?; }
     }
     authorize_row_locks(resolver, &mut bound, stored_owner)?;
@@ -883,12 +883,12 @@ pub(crate) fn plan_with_origins<'sql, C: ReadCatalog>(
     }));
     let records = record_references(&bound);
     rewrite::normalize(&mut bound);
-    let query_optimizer::Prepared { retained, discarded } = query_optimizer::prepare(
+    let blocks::Prepared { retained, discarded } = blocks::rewrite(
         QueryCatalog(resolver), &mut bound, collapse.from, collapse.join, has_write_target,
     )?;
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
-    let reject = query_optimizer::rejects_all(&bound).then(plan_builder::false_gate);
+    let reject = blocks::rejects_all(&bound).then(plan_builder::false_gate);
     if let Some(gate) = reject.as_ref().and_then(|predicates| predicates.first()) {
         if let Some(observer) = &mut origins_observer {
             observer.rejected(gate, &bound, resolver);

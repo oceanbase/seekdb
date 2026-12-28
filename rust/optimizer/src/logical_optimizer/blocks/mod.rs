@@ -12,11 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Optimize authorized query blocks while range tables and source boundaries
-//! are available. Logical rules operate on the resulting relational tree.
+//! Scope-sensitive rewrites that still require range-table entries, CTE
+//! definitions and outer references. Do not put operator rules here.
 
 mod associate;
-mod constant;
 mod full;
 mod fields;
 mod inline;
@@ -31,7 +30,7 @@ mod view;
 use query::{ColumnRef, Expr, Query, RelationRef};
 use sql_types::Oid;
 
-pub use constant::{constant_integer, constant_value};
+use super::constant_value;
 pub use full::UnsupportedFullJoin;
 pub use inline::Inline;
 pub use values_array::fold as fold_values;
@@ -67,7 +66,7 @@ pub struct Prepared<'sql> {
     pub discarded: Vec<RelationRef<'sql>>,
 }
 
-pub fn prepare<'sql, C: Catalog>(
+pub fn rewrite<'sql, C: Catalog>(
     catalog: C,
     query: &mut Query<'sql>,
     from_limit: usize,
@@ -82,7 +81,7 @@ pub fn prepare<'sql, C: Catalog>(
     let mut discarded = Vec::new();
     let retained = crate::prune_scalar_outputs(query, &mut discarded);
     crate::collapse_from(query, from_limit);
-    prune::suffix(catalog, query, &mut discarded, write_target)?;
+    prune::suffix(catalog, query, &mut discarded, write_target, true)?;
     if query.relations.len() <= join_limit {
         associate::left_inputs(query);
     }

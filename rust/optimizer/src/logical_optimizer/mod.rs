@@ -14,9 +14,13 @@
 
 //! Structural and predicate rewrites over bound plans.
 
+pub mod blocks;
+mod eliminate;
 mod aggregate;
 mod derived;
 mod scalar_projection;
+mod constant;
+pub use constant::{constant_integer, constant_value};
 mod conditions;
 pub use conditions::{contradiction, order_scan_filters};
 mod predicate;
@@ -58,6 +62,7 @@ impl Optimizer {
     pub fn rewrite<C: crate::Statistics>(
         &self, plan: &mut crate::LogicalPlan<'_>, catalog: &C,
     ) -> Result<(), C::Error> {
+        eliminate::left_join(plan, catalog)?;
         let mut count_star = None;
         plan.root.walk(Traversal::BottomUp, &mut |node| {
             derived::push_filters(node);
