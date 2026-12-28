@@ -45,6 +45,7 @@ fn group_count<C: PlanCatalog>(
             keys,
             sets,
             having,
+            ..
         } if keys.len() == 1 && sets.is_empty() && having.is_empty() => (input, columns),
         _ => return Ok(None),
     };

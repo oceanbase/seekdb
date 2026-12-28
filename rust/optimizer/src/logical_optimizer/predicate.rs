@@ -146,7 +146,7 @@ pub(super) fn restriction(test: &Predicate) -> Option<usize> {
     Some(comparison(test)?.column.0)
 }
 
-pub(super) fn join_key(test: &Predicate) -> bool {
+pub(crate) fn join_key(test: &Predicate) -> bool {
     matches!(test, Predicate::Compare { left, right, operator, .. }
         if column(left).zip(column(right)).is_some_and(|(a, b)| a.0 != b.0)
             && crate::access::key_comparison(*operator) == Some(query::Comparison::Eq) && test.is_immutable())

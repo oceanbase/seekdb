@@ -23,17 +23,14 @@ pub struct PredicatePushDown;
 
 impl PlanRule for PredicatePushDown {
     fn rewrite(&self, node: &mut LogicalPlan<'_>) -> Result<(), Unsupported> {
-        let LogicalPlan::Project {
-            join_scope, input, ..
-        } = node
-        else {
+        let Some((join_scope, input)) = node.join_input() else {
             return Ok(());
         };
         let n = match join_scope {
             // The two-input comma planner compares both orientations,
             // including point lookups that need the complete WHERE list.
             JoinScope::Fixed | JoinScope::Comma(2) => return Ok(()),
-            JoinScope::Explicit(n) | JoinScope::Comma(n) => *n,
+            JoinScope::Explicit(n) | JoinScope::Comma(n) => n,
         };
         let mut empty = Vec::new();
         let (tree, predicates, filtered) = match input.as_mut() {

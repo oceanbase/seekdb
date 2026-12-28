@@ -83,15 +83,10 @@ fn requirements(tests: &[Predicate]) -> Option<u64> {
 
 impl PlanRule for ReduceOuterJoins {
     fn rewrite(&self, node: &mut LogicalPlan<'_>) -> Result<(), Unsupported> {
-        let LogicalPlan::Project {
-            join_scope: JoinScope::Explicit(n),
-            input,
-            ..
-        } = node
-        else {
+        let Some((JoinScope::Explicit(n), input)) = node.join_input() else {
             return Ok(());
         };
-        if !(2..=64).contains(n) {
+        if !(2..=64).contains(&n) {
             return Ok(());
         }
         let (tree, required) = match input.as_mut() {
@@ -103,7 +98,7 @@ impl PlanRule for ReduceOuterJoins {
             }
             tree => (tree, 0),
         };
-        reduce(tree, *n, required);
+        reduce(tree, n, required);
         Ok(())
     }
 }

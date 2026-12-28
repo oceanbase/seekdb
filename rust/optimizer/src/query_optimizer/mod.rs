@@ -128,7 +128,8 @@ pub fn constant_gate(query: &Query<'_>) -> Option<physical_expr::ExpressionGroup
 
 /// A non-null constant or a local NOT NULL column contributes exactly
 /// one row. Don't discard computations, outer references, join-nullable
-/// columns, DISTINCT inputs or ordering requirements.
+/// columns or ordering requirements. COUNT ignores NULLs, so even a
+/// nullable unique key needs no per-aggregate duplicate elimination.
 fn simplify_count<C: Catalog>(resolver: C, bound: &mut query::Query<'_>) -> Result<(), C::Error> {
     use query::Expr;
     use sql_types::postgres::builtins::procedure as proc;
@@ -145,12 +146,24 @@ fn simplify_count<C: Catalog>(resolver: C, bound: &mut query::Query<'_>) -> Resu
         let Some(function) = &mut call.function else {
             continue;
         };
-        if function.oid != proc::COUNT_ANY || call.distinct || !call.order.is_empty() {
+        if function.oid != proc::COUNT_ANY || call.ordered_alias.is_some() || !call.order.is_empty() {
             continue;
         }
         let [arg] = call.arguments.as_slice() else {
             continue;
         };
+        if call.distinct {
+            let ([query::RangeTableEntry::Table(t)], Expr::Column(ColumnRef::Column(v))) =
+                (bound.relations.as_slice(), arg) else { continue };
+            let Some(id) = v.catalog_id() else { continue };
+            if v.relation.0 != 0 || t.sampling.is_some() || t.snapshot.is_some()
+                || !matches!(v.column_type.sql_type.builtin(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8))
+                || !resolver.strict_join_key(t.id, t.only, &[id.0])?
+            {
+                continue;
+            }
+            call.distinct = false;
+        }
         if !matches!(
             arg,
             Expr::Literal(_)
