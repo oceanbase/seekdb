@@ -111,6 +111,10 @@ pub trait Statistics: super::scan::AccessCatalog<AccessError=Self::Error> {
         Ok(sql_types::Oid::INVALID)
     }
 
+    fn presorted_aggregate_enabled(&self) -> bool {
+        true
+    }
+
     fn join_methods(&self) -> JoinMethods {
         JoinMethods::default()
     }

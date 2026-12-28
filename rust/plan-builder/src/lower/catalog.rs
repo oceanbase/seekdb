@@ -377,9 +377,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     ) -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
         Ok(None)
     }
-    fn presorted_aggregate_enabled(&self) -> bool {
-        true
-    }
     fn incremental_sort_enabled(&self) -> bool {
         true
     }

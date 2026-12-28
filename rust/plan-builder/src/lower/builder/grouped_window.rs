@@ -108,7 +108,7 @@ pub(super) fn project<'sql, T, I>(
         group_keys: keys,
         group_sets: std::mem::take(&mut spec.group_sets),
         hash_group: spec.hash_group,
-        presort_aggregates: spec.presort_aggregates,
+        aggregate_order: std::mem::take(&mut spec.aggregate_order),
         ..Default::default()
     };
     let child = project_with_probes(

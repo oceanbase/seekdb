@@ -1376,6 +1376,10 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
         Ok(self.resolver.routine_support(oid)?)
     }
 
+    fn presorted_aggregate_enabled(&self) -> bool {
+        self.catalog.presorted_aggregate_enabled()
+    }
+
     fn join_methods(&self) -> plan_builder::JoinMethods {
         self.joins
     }
@@ -1767,9 +1771,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
 
 
 
-    fn presorted_aggregate_enabled(&self) -> bool {
-        self.catalog.presorted_aggregate_enabled()
-    }
     fn incremental_sort_enabled(&self) -> bool { self.catalog.incremental_sort_enabled() }
     fn eager_aggregate_enabled(&self) -> bool { self.catalog.eager_aggregate_enabled() }
 

@@ -79,7 +79,7 @@ pub(super) struct ProjectionSpec<'sql> {
     pub window_presorted: bool,
     pub windows:optimizer::physical_planner::window::WindowStrategy,
     pub target_observer: Option<super::TargetObserver>,
-    pub presort_aggregates: bool,
+    pub aggregate_order: optimizer::physical_planner::aggregate::AggregateOrder,
     pub lock: Option<(Vec<LockInput>, physical_plan::LockPolicy)>,
 }
 
@@ -87,7 +87,6 @@ impl<'sql> ProjectionSpec<'sql> {
     // Resolve GROUP BY ordinals before deciding which subqueries form
     // grouping keys. Those probes must still see each individual input row.
     pub(super) fn resolve_aggregates<C: super::PlanCatalog>(&mut self, catalog: &C) -> Result<(), C::Error> {
-        self.presort_aggregates = catalog.presorted_aggregate_enabled();
         self.target_observer = catalog.target_observer();
         let targets = self.group_parameters.iter().chain(self.projection.iter().map(|t| &t.expression))
             .chain(self.order.iter().map(|key| &key.expression));
@@ -472,12 +471,8 @@ pub(super) fn project_with_probes<'sql, T, I>(
         None => query.projection.iter().map(|t| &t.expression).collect(),
     };
     let target_count = targets.len();
-    let retained = slot_expressions[..group_keys.len()].iter().enumerate()
-        .filter_map(|(i,e)| (!query.dependent_keys.contains(&i)).then_some(*e)).collect::<Vec<_>>();
-    let chosen = if query.presort_aggregates && query.group_sets.is_empty() {
-        aggregate_order::choose(&targets, &retained)
-    } else { Vec::new() };
-    let mut aggregate_order = chosen.as_slice();
+    let chosen = query.aggregate_order.keys.as_slice();
+    let mut aggregate_order = chosen;
     // A shared sort key is needed if any consumer accepts the row. One
     // unfiltered consumer makes the key unconditional.
     let mut order_filters = Some(Vec::new());
@@ -620,9 +615,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                             }
                         }
                     }
-                    let presorted = query.presort_aggregates && query.group_sets.is_empty()
-                        && aggregate_order::request(aggregate, &retained)
-                            .is_some_and(|order| chosen.starts_with(&order));
+                    let presorted = query.aggregate_order.presorted(aggregate);
                     if presorted && !aggregate.distinct {
                         order.clear();
                     }
@@ -657,12 +650,10 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 } else { None };
                 // A single presorted count can stream. Other builtins
                 // deduplicate complete tuples before their ordinary call.
-                let presorted_count = kind == AggregateFunction::Count && query.presort_aggregates && chosen.is_empty()
+                let presorted_count = kind == AggregateFunction::Count && query.aggregate_order.enabled && chosen.is_empty()
                     && distinct_order.is_none() && aggregate.order.iter()
                         .all(|key| key.comparison == sql_types::query::SortComparison::Default);
-                let presorted = query.presort_aggregates && query.group_sets.is_empty()
-                    && aggregate_order::request(aggregate, &retained)
-                        .is_some_and(|order| chosen.starts_with(&order));
+                let presorted = query.aggregate_order.presorted(aggregate);
                 if (aggregate.distinct || (!aggregate.order.is_empty() && !presorted))
                     && !presorted_count && !matches!(kind,
                     AggregateFunction::ArrayAgg | AggregateFunction::JsonAgg | AggregateFunction::JsonObjectAgg)
@@ -731,7 +722,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 // A second independent ordering needs its own sort. Image
                 // comparisons also need their operator during deduplication.
                 let local_distinct = aggregate.distinct && kind == AggregateFunction::ArrayAgg
-                    && (!query.presort_aggregates || !chosen.is_empty() || distinct_order.is_some() ||
+                    && (!query.aggregate_order.enabled || !chosen.is_empty() || distinct_order.is_some() ||
                         aggregate.order.iter().any(|key| key.comparison != sql_types::query::SortComparison::Default));
                 if aggregate.distinct && !local_distinct && matches!(kind, AggregateFunction::ArrayAgg | AggregateFunction::JsonAgg
                     | AggregateFunction::JsonObjectAgg | AggregateFunction::Count) {

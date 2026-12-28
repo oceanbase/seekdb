@@ -1922,6 +1922,7 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
             requested_order: block.requested_order, distinct_on: block.distinct_on,
             projection: block.projection, final_outputs: block.final_outputs,
             windows:block.aggregate.windows,
+            aggregate_order: block.aggregate.order,
             group_sets: block.group_sets, group_keys: block.group_keys, having: block.having,
             ..Default::default()
         };

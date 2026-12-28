@@ -152,6 +152,9 @@ impl<C: Statistics> Search<'_, C> {
         if matches!(node, Aggregate { .. }) {
             let mut strategy = super::aggregate::select(self.catalog, node, order)?;
             strategy.windows=super::window::select(node,order);
+            strategy.order=super::aggregate::order::select(
+                node,order,self.catalog.presorted_aggregate_enabled(),&strategy.dependent_keys,
+            );
             selected = Some(Alternatives::rule(Step::Aggregate(strategy)));
         }
         if matches!(node,Window{..}) {
