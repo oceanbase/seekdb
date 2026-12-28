@@ -60,35 +60,34 @@ fn false_gate() -> physical_expr::ExpressionGroup {
     physical_expr::ExpressionGroup::predicates(vec![gate])
 }
 
-/// Apply statement-only decisions after planning the root. Initialization
-/// plans must not acquire the main statement's gate or debug worker.
-pub(super) fn finish_statement<C: PlanCatalog>(
-    plan: &mut physical_plan::PhysicalPlan<C::Table, C::Index>,
+/// Bind the statement result while preserving the original output layout.
+pub(super) fn statement_root<C: PlanCatalog>(
+    mut root: physical_plan::Operator<C::Table, C::Index>,
     catalog: &mut C,
-    options: crate::QueryOptions,
-) -> Result<(), C::Error> {
+    empty: bool,
+    worker_allowed: bool,
+) -> Result<physical_plan::Operator<C::Table, C::Index>, C::Error> {
     use physical_plan::{GatherMode, Operator};
-    if options.reject {
+    if empty {
         let predicates = false_gate();
         let [gate] = predicates.as_slice() else { return Err(optimizer::Unsupported.into()) };
-        catalog.observe_rejection(gate, &plan.root);
-        plan.root = Operator::Filter {
+        catalog.observe_rejection(gate, &root);
+        return Ok(Operator::Filter {
             input: Box::new(Operator::OneRow),
             predicates,
-        };
+        });
     }
     if catalog.index_scans_enabled() && catalog.join_methods().nested_loop {
-        catalog_paths::restrict(catalog, &mut plan.root)?;
+        catalog_paths::restrict(catalog, &mut root)?;
     }
-    if options.worker_allowed && catalog.debug_worker(&plan.root) {
-        let child = std::mem::replace(&mut plan.root, Operator::OneRow);
-        plan.root = Operator::Gather {
-            input: Box::new(child),
+    if worker_allowed && catalog.debug_worker(&root) {
+        root = Operator::Gather {
+            input: Box::new(root),
             mode: GatherMode::SingleCopy,
             splits: vec![],
             leader_end: None,
             keys: vec![],
         };
     }
-    Ok(())
+    Ok(root)
 }

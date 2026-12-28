@@ -478,7 +478,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
         }
     }
 
-    fn rejected(
+    fn rejection_labels(
         &mut self,
         query: &query::Query<'_>,
         resolver: catalog::Resolver<'_, '_>,

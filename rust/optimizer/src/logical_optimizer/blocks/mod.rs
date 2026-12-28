@@ -97,7 +97,3 @@ pub fn prepare_scopes<'sql, C: Catalog>(
         discarded,
     })
 }
-
-pub fn rejects_all(query: &Query<'_>) -> bool {
-    prune::empty_filter(query)
-}

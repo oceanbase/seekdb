@@ -403,48 +403,6 @@ fn forward_alias<'s, C: Catalog>(
     Ok(())
 }
 
-pub(crate) fn empty_filter(q: &Query<'_>) -> bool {
-    let bounded = matches!(q.relations.as_slice(),[RangeTableEntry::Derived {
-        query:child, lateral:false, snapshot:None, hybrid_search:false, ..
-    }] if child.limit.is_some() && child.common_tables.is_empty());
-    // A restriction on the preserved input can empty the join. A
-    // contradiction on the nullable side only produces null extensions.
-    fn rejects(q: &Query<'_>, id: SourceId) -> bool {
-        if let Some(Source::Table(i)) = q.sources.get(id) {
-            return matches!(q.relations.get(i.0), Some(RangeTableEntry::Derived {
-                query: child, lateral: false, snapshot: None, hybrid_search: false, ..
-            }) if child.relations.iter().all(plain_table) && empty_filter(child));
-        }
-        let Some(Source::Join { kind, left, right, conditions, .. }) = q.sources.get(id) else {
-            return false;
-        };
-        match kind {
-            JoinKind::Inner => crate::logical_optimizer::contradiction(conditions) || rejects(q, *left) || rejects(q, *right),
-            JoinKind::Left => rejects(q, *left),
-            JoinKind::Right => rejects(q, *right),
-            JoinKind::Full => rejects(q, *left) && rejects(q, *right),
-            _ => false,
-        }
-    }
-    let join = q.relations.len() >= 2;
-    let filter = bounded || join && q.filter.iter().any(|p| matches!(p, Predicate::Truth(_)))
-        || q.filter.len() >= 2 && !q.relations.is_empty() && q.relations.iter().all(plain_table);
-    (filter && crate::logical_optimizer::contradiction(&q.filter)
-        || join && q.sources.roots.iter().any(|id| rejects(q, *id)))
-        && q.grouping.is_none()
-        && q.having.is_empty()
-        && !q.locks_rows()
-        && q.set.is_none()
-        && q.limit.is_none()
-        && q.order.is_empty()
-        && !q.options.distinct
-        && q.subqueries.is_empty()
-        && q.common_tables.is_empty()
-        && q.projection
-            .iter()
-            .all(|p| !p.expression.contains_aggregate() && !p.expression.contains_window())
-}
-
 // Only direct comparison operands may reference the parent here. This
 // keeps the liveness check and renumbering in interior in the same scope.
 fn tracked_exists(q: &Query<'_>) -> bool {

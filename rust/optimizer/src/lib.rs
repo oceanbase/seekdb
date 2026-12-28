@@ -27,13 +27,23 @@ pub use logical_plan::{
 };
 pub use physical_planner::{scan::access, Statistics};
 
+/// The consumer determines which statement-level transformations are legal.
+/// Initialization plans inherit neither a write guard nor a statement gate.
+#[derive(Clone, Copy)]
+pub enum Purpose {
+    Read,
+    WriteSource { guard: bool },
+    Init,
+}
+
 /// Apply logical rules without binding physical input slots.
 pub fn optimize<'sql, C: Statistics>(
     mut plan: LogicalPlan<'sql>,
     catalog: &C,
     optimizer: &Optimizer,
+    purpose: Purpose,
 ) -> Result<LogicalPlan<'sql>, C::Error> {
-    optimizer.rewrite(&mut plan, catalog)?;
+    optimizer.rewrite(&mut plan, catalog, purpose)?;
     plan.root.walk(logical_optimizer::Traversal::BottomUp, &mut |node| {
         physical_planner::set::select(catalog, node)?;
         physical_planner::join::reorder(catalog, node)?;

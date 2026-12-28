@@ -807,7 +807,7 @@ pub(crate) trait PlanOrigins<T, I> {
     fn rebind_function(&mut self, old: &std::sync::Arc<physical_expr::PhysicalExpr>,
         new: &std::sync::Arc<physical_expr::PhysicalExpr>);
     fn root(&mut self, replaced_aggregate: bool);
-    fn rejected(&mut self, query: &query::Query<'_>, resolver: catalog::Resolver<'_, '_>);
+    fn rejection_labels(&mut self, query: &query::Query<'_>, resolver: catalog::Resolver<'_, '_>);
     fn bind_rejection(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>);
     fn empty_join(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>, input: &physical_plan::Operator<T, I>,
         lateral: Option<&physical_plan::Projection>);
@@ -918,10 +918,11 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     };
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
-    let reject = blocks::rejects_all(&bound);
-    if reject {
-        if let Some(observer) = &mut origins_observer {
-            observer.rejected(&bound, resolver);
+    // Resolve names while EXPLAIN can still see the original scope. The
+    // observer associates them with a gate only for a proven empty plan.
+    if let Some(observer) = &mut origins_observer {
+        if !bound.filter.is_empty() || bound.relations.len() > 1 {
+            observer.rejection_labels(&bound, resolver);
         }
     }
     let scalar_safety = scalar_function_safety(&bound);
@@ -930,7 +931,7 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     let search = (!has_write_target).then_some(join::Search {
         collapse_limit: collapse.join, geqo_threshold: collapse.geqo_threshold,
     });
-    let mut storage = StorageCatalog { guard_write: false, sampler: None, parallel, search, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
+    let mut storage = StorageCatalog { sampler: None, parallel, search, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
     let mut init_plans = None;
     if let Some(indices) = retained {
         let [query::RangeTableEntry::Derived { query, .. }] = bound.relations.as_mut_slice() else {
@@ -945,7 +946,7 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
         for &i in indices.iter().rev() {
             let definition = query.common_tables.remove(i);
             let plan = optimizer::logical_plan::build(definition.query)?;
-            let plan = optimizer::optimize(plan, &storage, &OPTIMIZER)?;
+            let plan = optimizer::optimize(plan, &storage, &OPTIMIZER, optimizer::Purpose::Init)?;
             let init = plan_builder::build_init(plan, &mut storage, parallel)?;
             plans.push((i, init));
         }
@@ -955,16 +956,18 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     for source in discarded {
         storage.take_handle(&source)?;
     }
-    let rules = if has_write_target { &WRITE_OPTIMIZER } else { &OPTIMIZER };
+    let (rules, purpose) = if has_write_target {
+        (&*WRITE_OPTIMIZER, optimizer::Purpose::WriteSource { guard: guard_write })
+    } else {
+        (&*OPTIMIZER, optimizer::Purpose::Read)
+    };
     // A retained definition must never consume a main-query sample.
-    storage.guard_write = guard_write;
     storage.sampler = sampler;
     let plan = optimizer::logical_plan::build(bound)?;
-    let plan = optimizer::optimize(plan, &storage, rules)?;
+    let plan = optimizer::optimize(plan, &storage, rules, purpose)?;
     let scan_cost = plan.scan_cost();
     let options = plan_builder::QueryOptions {
         parallel,
-        reject,
         worker_allowed: !locks_rows && !requires_transaction && init_plans.is_none(),
     };
     let built = plan_builder::build_query(plan, &mut storage, options)?;
@@ -981,7 +984,6 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
 }
 
 struct StorageCatalog<'a, 'b, C: ReadCatalog> {
-    guard_write: bool,
     sampler: Option<&'a ScanSampler<'a, C::Metadata>>,
     parallel: bool,
     search: Option<join::Search>,
@@ -1004,7 +1006,6 @@ impl<C: ReadCatalog> StorageCatalog<'_, '_, C> {
 }
 
 impl<C: ReadCatalog> Statistics for StorageCatalog<'_, '_, C> {
-    fn guard_write(&self) -> bool { self.guard_write }
     type Error = error::Error;
 
     fn sample_parameters(&self) -> bool {

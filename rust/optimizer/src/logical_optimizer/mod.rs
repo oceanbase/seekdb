@@ -20,6 +20,7 @@ mod constant;
 mod derived;
 mod distinct;
 mod eliminate;
+mod empty;
 mod fields;
 mod scalar_projection;
 mod startup;
@@ -66,9 +67,13 @@ impl Optimizer {
         &self,
         plan: &mut crate::LogicalPlan<'_>,
         catalog: &C,
+        purpose: crate::Purpose,
     ) -> Result<(), C::Error> {
-        if catalog.guard_write() {
+        if matches!(purpose, crate::Purpose::WriteSource { guard: true }) {
             startup::extract(plan);
+        }
+        if !matches!(purpose, crate::Purpose::Init) {
+            plan.empty = empty::proven(&plan.root);
         }
         plan.root.walk(Traversal::TopDown, &mut |node| {
             fields::project_inputs(node);
