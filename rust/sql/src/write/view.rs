@@ -242,7 +242,7 @@ impl WriteView {
         } else {
             ViewFilter::Apply {
                 barrier: resolver.security_barrier(self.oid)?,
-                inexpensive: optimizer::logical_optimizer::blocks::inexpensive_filter,
+                inexpensive: optimizer::logical_optimizer::inexpensive_filter,
             }
         };
         let calls = self.projection.project(write, checks, mode, |id| {

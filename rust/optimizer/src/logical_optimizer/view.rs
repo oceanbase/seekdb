@@ -63,67 +63,50 @@ pub fn inexpensive_filter(predicate: &query::Predicate, barrier: bool) -> bool {
             .all(|arg| matches!(arg, Expr::Column(ColumnRef::Column(_))))
 }
 
-pub fn order_view_filters<C: super::Catalog>(
-    resolver: C,
-    query: &mut query::Query<'_>,
+/// Preserve the view's security boundary and the order of any residual
+/// predicates. The column IDs on the outside name catalog attributes,
+/// while the inside uses the projected expressions.
+pub(super) fn push_filters<C: crate::Statistics>(
+    node: &mut crate::LogicalOperator<'_>,
+    catalog: &C,
 ) -> Result<(), C::Error> {
-    let [query::RangeTableEntry::View {
-        table,
-        query: child,
-    }] = &mut query.relations[..]
-    else {
+    use crate::LogicalOperator::*;
+    let Filter { input, predicates } = node else { return Ok(()) };
+    let Inline { input: child, view: Some(view), .. } = input.as_mut() else {
         return Ok(());
     };
-    if query.filter.is_empty()
-        || query.lock.is_some()
-        || child.lock.is_some()
-        || child.limit.is_some()
-        || child.grouping.is_some()
-        || child.set.is_some()
-        || child.options.distinct
-        || child.relations.len() != 1
-    {
-        return Ok(());
-    }
-    let barrier = resolver.security_barrier(table.id)?;
-    let unfiltered = child.filter.is_empty();
+    let (child, ordered) = match child.as_mut() {
+        Order { input, .. } => (input.as_mut(), true),
+        child => (child, false),
+    };
+    let Project { input: source, columns, .. } = child else { return Ok(()) };
+    let (source, probes) = match source.as_mut() {
+        ScalarApply { outer, .. } => (outer.as_mut(), true),
+        source => (source, false),
+    };
+    let unfiltered = match source {
+        Filter { input, .. } if matches!(input.as_ref(), Scan { lock: None, .. } | Inline { .. }) => false,
+        Scan { lock: None, .. } if !ordered && !probes => true,
+        _ => return Ok(()),
+    };
+    let barrier = catalog.security_barrier(*view)?;
     if unfiltered {
-        // Move a comparison through a plain projection only if it cannot
-        // change a row count, cross a barrier or suppress volatile effects.
-        if barrier
-            || query.filter.len() != 1
-            || !query.subqueries.is_empty()
-            || !child.having.is_empty()
-            || !child.order.is_empty()
-            || !child.subqueries.is_empty()
-            || !matches!(
-                child.relations.as_slice(),
-                [query::RangeTableEntry::Table(_)]
-            )
-            || child.projection.iter().any(|e| {
-                let expr = &e.expression;
-                !expr.is_immutable()
-                    || expr.contains_window()
-                    || expr.contains_aggregate()
-                    || expr.contains_set_returning_call()
-            })
-        {
+        if barrier || predicates.len() != 1 || columns.iter().any(|column| {
+            let expr = &column.expression;
+            !expr.is_immutable() || expr.contains_window() || expr.contains_aggregate()
+                || expr.contains_set_returning_call()
+        }) {
             return Ok(());
         }
-    } else if !child.projection.iter().all(|e| {
-        matches!(
-            e.expression,
-            Expr::Column(_)
-                | Expr::Subquery {
-                    kind: query::SubqueryKind::Scalar,
-                    ..
-                }
-        )
+    } else if !columns.iter().all(|column| {
+        matches!(column.expression, Expr::Column(_) | Expr::Subquery {
+            kind: query::SubqueryKind::Scalar, ..
+        })
     }) {
         return Ok(());
     }
     let mut early = Vec::new();
-    query.filter.retain(|predicate| {
+    predicates.retain(|predicate| {
         if unfiltered {
             if !matches!(predicate, query::Predicate::Compare { .. }) || !predicate.is_immutable() {
                 return true;
@@ -137,7 +120,7 @@ pub fn order_view_filters<C: super::Catalog>(
             let field = var
                 .catalog_id()
                 .and_then(|id| id.0.checked_sub(1))
-                .and_then(|slot| child.projection.get(slot as usize))
+                .and_then(|slot| columns.get(slot as usize))
                 .filter(|entry| matches!(entry.expression, Expr::Column(_)));
             invalid |= level != 0 || var.relation.0 != 0 || field.is_none();
             Some(field?.expression.clone())
@@ -148,6 +131,19 @@ pub fn order_view_filters<C: super::Catalog>(
         early.push(pushed);
         false
     });
-    child.filter.splice(..0, early);
+    if early.is_empty() {
+        return Ok(());
+    }
+    if let Filter { predicates, .. } = source {
+        predicates.splice(..0, early);
+    } else {
+        *source = Filter {
+            input: Box::new(std::mem::replace(source, OneRow)),
+            predicates: early,
+        };
+    }
+    if predicates.is_empty() {
+        *node = std::mem::replace(input.as_mut(), OneRow);
+    }
     Ok(())
 }

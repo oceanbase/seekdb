@@ -884,7 +884,6 @@ pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
             },
         )?;
         checks.enforce(&bound)?;
-        blocks::order_view_filters(QueryCatalog(resolver), &mut bound)?;
         if let Some(observer) = &mut origins_observer { observer.expanded(&bound, resolver)?; }
     }
     authorize_row_locks(resolver, &mut bound, stored_owner)?;

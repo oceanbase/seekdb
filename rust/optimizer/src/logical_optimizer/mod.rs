@@ -28,6 +28,8 @@ mod scalar_projection;
 mod scalar_source;
 mod startup;
 mod values_array;
+mod view;
+pub use view::inexpensive_filter;
 pub use values_array::Parameters;
 pub use constant::{constant_integer, constant_value};
 mod conditions;
@@ -91,6 +93,7 @@ impl Optimizer {
             values_array::simplify(node);
             fields::project_inputs(node);
             // A parent restriction may fix a DISTINCT ON key in its child.
+            view::push_filters(node, catalog)?;
             derived::push_filters(node);
             distinct::simplify(node);
             Ok::<_, C::Error>(())

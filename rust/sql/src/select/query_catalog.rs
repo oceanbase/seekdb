@@ -21,9 +21,6 @@ pub(super) struct QueryCatalog<'a, 'b>(pub(super) catalog::Resolver<'a, 'b>);
 
 impl optimizer::logical_optimizer::blocks::Catalog for QueryCatalog<'_, '_> {
     type Error = error::Error;
-    fn security_barrier(self, view: Oid) -> error::Result<bool> {
-        Ok(self.0.security_barrier(view)?)
-    }
     fn strict_join_key(self, table: Oid, only: bool, columns: &[u64]) -> error::Result<bool> {
         Ok(self.0.strict_join_key(table, only, columns)?)
     }
