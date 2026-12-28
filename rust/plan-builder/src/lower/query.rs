@@ -1631,13 +1631,9 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
     /// Root-only rewrites run after the block and all correlated inputs are bound.
     pub(super) fn build_tree<'sql>(
         &mut self,
-        node: LogicalOperator<'sql>,
+        mut node: LogicalOperator<'sql>,
     ) -> Result<PlannedQuery<'sql, C::Table, C::Index>, C::Error> {
-        let grouping = if !self.parallel && self.catalog.partition_aggregation_enabled() {
-            partition::grouping::Request::capture(&node, self.catalog)?
-        } else {
-            None
-        };
+        let grouping = partition::grouping::Request::take(&mut node);
         let mut result = self.build_block(node, &[])?;
         if let Some(grouping) = grouping {
             grouping.apply(&mut result.0.plan.root, self.catalog)?;

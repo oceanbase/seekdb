@@ -12,123 +12,46 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Group independently inside a partition only when its boundary can
-//! be determined from the grouping expressions. Otherwise combine states.
 mod workers;
 use super::*;
-use physical_plan::{Projection, SortKey};
-use optimizer::LogicalOperator;
-use query::{Expr, Predicate};
+use optimizer::{LogicalOperator, physical_planner::aggregate::partition::Grouping};
 use physical_expr::PhysicalExpr;
+use physical_plan::{Projection, SortKey};
 use std::sync::Arc;
 
 pub(in super::super) struct Request {
-    keys: Vec<Expr>,
-    ordered: bool,
-    ordered_call: bool,
-    groups: f32,
+    plan: Box<Grouping>,
     output: Arc<RowLayout>,
-    impossible: bool,
 }
-
 impl Request {
-    pub(in super::super) fn capture<C: PlanCatalog>(
-        node: &LogicalOperator<'_>,
-        catalog: &C,
-    ) -> Result<Option<Self>, C::Error> {
-        let Some((mut request, table)) = Self::read(node) else {
-            return Ok(None);
-        };
-        for key in &request.keys {
-            let distinct = match key {
-                Expr::Column(query::ColumnRef::Column(var)) => match var.catalog_id() {
-                    Some(id) => catalog.estimated_groups(table, id.0)?,
-                    None => None,
-                },
-                _ => None,
-            };
-            request.groups *= distinct.unwrap_or(200.).max(1.);
-        }
-        Ok(Some(request))
-    }
-
-    fn read<'a, 's>(mut node: &'a LogicalOperator<'s>) -> Option<(Self, &'a query::RelationRef<'s>)> {
-        let mut ordered = false;
-        loop {
-            match node {
-                LogicalOperator::Order { input, .. } => {
-                    ordered = true;
-                    node = input
-                }
-                LogicalOperator::Limit { input, .. } => node = input,
-                _ => break,
-            }
+    pub(in super::super) fn take(mut node: &mut LogicalOperator<'_>) -> Option<Self> {
+        while let LogicalOperator::Order { input, .. } | LogicalOperator::Limit { input, .. } = node
+        {
+            node = input;
         }
         let LogicalOperator::Aggregate {
-            keys,
+            strategy: Some(strategy),
             columns,
-            having,
-            input,
             ..
         } = node
         else {
             return None;
         };
-        if keys.is_empty()
-            || !columns.iter().all(|c| c.expression.is_immutable())
-            || !having.iter().all(Predicate::is_immutable)
-        {
-            return None;
-        }
-        let keys = keys
-            .iter()
-            .map(|k| {
-                Some(match &k.expression {
-                    Expr::OutputRef { index, .. } => columns.get(index.0)?.expression.clone(),
-                    e => e.clone(),
-                })
-            })
-            .collect::<Option<Vec<_>>>()?;
-        let (source, conditions) = match input.as_ref() {
-            LogicalOperator::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
-            n => (n, &[][..]),
-        };
-        let LogicalOperator::Scan {
-            table, lock: None, ..
-        } = source
-        else {
-            return None;
-        };
-        if !keys.iter().all(Expr::is_immutable) || !conditions.iter().all(Predicate::is_immutable) {
-            return None;
-        }
-        let impossible=super::super::contradiction(conditions)||conditions.iter().any(|p|matches!(p,
-            Predicate::Compare{left:Expr::SignedInteger{value:a,..},right:Expr::SignedInteger{value:b,..},operator,..}
-            if a!=b && super::super::access::key_comparison(*operator)==Some(query::Comparison::Eq)));
+        let plan = strategy.partition.take()?;
         let fields = columns
             .iter()
             .map(|c| crate::lower::builder::output_column(&c.expression).ok())
             .collect::<Option<Vec<_>>>()?;
-        let ordered_call = columns.iter().any(
-            |c| matches!(&c.expression,Expr::Aggregate(a) if !a.order.is_empty() || a.distinct),
-        );
-        Some((
-            Self {
-                keys,
-                ordered,
-                ordered_call,
-                impossible,
-                groups: 1.,
-                output: RowLayout::new(fields).into(),
-            },
-            table,
-        ))
+        Some(Self {
+            plan,
+            output: RowLayout::new(fields).into(),
+        })
     }
 
     pub(in super::super) fn apply<C: PlanCatalog>(
         mut self,
         mut root: &mut Node<C::Table, C::Index>,
-        catalog: &C,
+        catalog: &mut C,
     ) -> Result<(), C::Error> {
         while let Node::Projection {
             input,
@@ -145,7 +68,7 @@ impl Request {
             ..
         } = root
         {
-            if !catalog.hash_aggregation_enabled() && keys.len() == 1 {
+            if self.plan.order_from_group && keys.len() == 1 {
                 let key = keys[0];
                 let mut inner = input.as_ref();
                 while let Node::Projection {
@@ -183,7 +106,7 @@ impl Request {
     fn rewrite<C: PlanCatalog>(
         self,
         mut root: &mut Node<C::Table, C::Index>,
-        catalog: &C,
+        catalog: &mut C,
     ) -> Result<(), C::Error> {
         let mut outer_sort = false;
         loop {
@@ -229,20 +152,11 @@ impl Request {
         let Some(table) = super::super::shape::full_scan(scan) else {
             return Ok(());
         };
-        let Some(groups) = catalog.grouping_partitions(table, &self.keys)? else {
-            return Ok(());
-        };
-        let sortable = keys.iter().all(|k| {
-            k.comparison == Default::default()
-                && input_layout
-                    .column(k.slot.0)
-                    .is_some_and(|c| physical_plan::hashable_group_column(&c.sql_type))
-        });
-        let ordered_input = self.ordered_call || order.len() > keys.len();
+        let groups = catalog.bind_groups(table, self.plan.instance)?;
+        let ordered_input = self.plan.ordered_call || order.len() > keys.len();
         let hashed = !ordered_input
-            && catalog.hash_aggregation_enabled()
-            && sortable
-            && (!self.ordered || outer_sort)
+            && self.plan.hash
+            && (!self.plan.ordered || outer_sort)
             && expressions
                 .iter()
                 .all(|e| matches!(e, Agg::GroupKey(_) | Agg::Call(_) | Agg::Extremum { .. }));
@@ -274,7 +188,7 @@ impl Request {
         if keys.is_empty() || (!hashed && order.len() < keys.len()) {
             return Ok(());
         }
-        if groups.is_empty() || self.impossible {
+        if groups.is_empty() || self.plan.impossible {
             let mut n = &mut *root;
             if let Node::Filter { input, .. } = n {
                 n = input
@@ -285,7 +199,7 @@ impl Request {
                 ..
             } = n
             {
-                *use_hash = self.impossible && hashed;
+                *use_hash = self.plan.impossible && hashed;
                 **input = Node::Values { rows: vec![] };
             }
             return Ok(());
@@ -304,29 +218,23 @@ impl Request {
             hashed,
             having,
         };
-        if (!self.ordered || outer_sort) && tests.is_empty() {
-            if let Some(settings) = catalog.partition_parallelism(table, &groups)? {
-                if let Some(path) = workers::choose(
-                    &settings,
-                    &groups,
-                    &local,
-                    expressions,
-                    partial.as_ref(),
-                    self.groups,
-                ) {
-                    *root = path.build(groups, &local, expressions);
+        if (!self.plan.ordered || outer_sort) && tests.is_empty() {
+            if let Some(settings) = &self.plan.workers {
+                if let Some(path) = workers::bind(settings, &local, expressions, partial.as_ref()) {
+                    *root = path.build(groups, &local, expressions)?;
                     return Ok(());
                 }
             }
         }
-        let nested = groups.len() > 1;
+        if groups.len() != self.plan.sort_final.len() {
+            return Err(optimizer::Unsupported.into());
+        }
         let mut plans = vec![];
-        for group in groups {
+        for (group, sort_final) in groups.into_iter().zip(self.plan.sort_final) {
             let count = group.len();
             if count == 0 {
                 return Ok(());
             }
-            let rows = group.iter().map(|(_, n)| n).sum::<f32>();
             let scans = group
                 .into_iter()
                 .map(|(t, _)| scan_leaf(t, tests))
@@ -337,13 +245,7 @@ impl Request {
                     .into_iter()
                     .map(|scan| local.group(scan, &phase.local))
                     .collect();
-                // Within the planner's 1% cost tolerance, prefer an
-                // ordered final path. Charge two comparisons per sort
-                // step against scan and transition work on the leaves.
-                let states = (self.groups * count as f32).min(rows).max(1.);
-                let sort_cost = 0.005 * states * states.log2();
-                let input_cost = rows * (0.01 + 0.0025 * expressions.len() as f32);
-                let sorted = !hashed || nested || sort_cost <= input_cost * 0.01;
+                let sorted = !hashed || sort_final;
                 let stream = if !hashed {
                     let [key] = phase.keys.as_slice() else {
                         return Ok(());
@@ -377,7 +279,7 @@ impl Request {
         }
         *root = if plans.len() == 1 {
             plans.pop().unwrap()
-        } else if self.ordered && !outer_sort {
+        } else if self.plan.ordered && !outer_sort {
             let [key] = keys.as_slice() else {
                 return Ok(());
             };

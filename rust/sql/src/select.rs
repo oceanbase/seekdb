@@ -994,7 +994,7 @@ fn prepare_read<'sql,'a,'b, C: ReadCatalog>(
 }
 
 impl<C:ReadCatalog> ReadContext<'_, '_, C>{
-    fn generate(self,mut plan:optimizer::LogicalPlan<'_,AuthorizedInputs<InputHandle<C::Metadata,C::Table>>>)->error::Result<SampledQuery<C::Table,C::Index>>{
+    fn generate(self,mut plan:optimizer::LogicalPlan<'_,AuthorizedInputs<C::Metadata,C::Table>>)->error::Result<SampledQuery<C::Table,C::Index>>{
         let Self{mut storage,records,requires_transaction,scalar_safety,expanded,timeout_hint_us}=self;
         let parallel=storage.parallel;
         let locks_rows=storage.locks_rows;
@@ -1032,12 +1032,14 @@ impl<C:ReadCatalog> ReadContext<'_, '_, C>{
 
 /// Match the snapshot's original handles before any join or CTE rewrite.
 /// The selected and discarded scans share this single-use registry.
-struct AuthorizedInputs<T> {
-    entries: Vec<Option<ReadTable<T>>>,
+struct AuthorizedInputs<M,T> {
+    entries: Vec<Option<ReadTable<InputHandle<M,T>>>>,
+    // Leaf handles are bound to the same authorized scan as their parent.
+    groups: std::collections::BTreeMap<usize,Vec<Vec<(T,f32)>>>,
     remaining: usize,
 }
 
-impl<M,T> AuthorizedInputs<InputHandle<M,T>> {
+impl<M,T> AuthorizedInputs<M,T> {
     fn bind(mut tables: Vec<ReadTable<M>>, sources: &[optimizer::SourceIdentity]) -> error::Result<Self> {
         if tables.len() != sources.len() { return Err(sql_error::invalid_row()); }
         for (slot, source) in sources.iter().enumerate() {
@@ -1046,7 +1048,7 @@ impl<M,T> AuthorizedInputs<InputHandle<M,T>> {
             }).ok_or_else(sql_error::invalid_row)?;
             tables[slot..=slot+index].rotate_right(1);
         }
-        Ok(Self { remaining: tables.len(), entries: tables.into_iter().map(|table| table.map_handle(|handle| Ok(InputHandle::Source(handle))).map(Some))
+        Ok(Self { groups:Default::default(), remaining: tables.len(), entries: tables.into_iter().map(|table| table.map_handle(|handle| Ok(InputHandle::Source(handle))).map(Some))
             .collect::<error::Result<Vec<_>>>()? })
     }
 
@@ -1085,7 +1087,7 @@ struct StorageCatalog<'a, 'b, C: ReadCatalog> {
     index_scan: bool,
     joins: plan_builder::JoinMethods,
     catalog: C,
-    tables: AuthorizedInputs<InputHandle<C::Metadata,C::Table>>,
+    tables: AuthorizedInputs<C::Metadata,C::Table>,
 }
 
 enum InputHandle<M, T> {
@@ -1260,11 +1262,11 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
 impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
     type Error = error::Error;
     type ScopeCatalog = QueryCatalog<'a, 'a>;
-    type Bindings=AuthorizedInputs<InputHandle<C::Metadata,C::Table>>;
+    type Bindings=AuthorizedInputs<C::Metadata,C::Table>;
 
     fn take_bindings(&mut self,instances:Option<&[usize]>)->error::Result<Self::Bindings>{
         let Some(instances)=instances else{
-            return Ok(std::mem::replace(&mut self.tables,AuthorizedInputs{entries:Vec::new(),remaining:0}));
+            return Ok(std::mem::replace(&mut self.tables,AuthorizedInputs{groups:Default::default(),entries:Vec::new(),remaining:0}));
         };
         let mut entries=Vec::new();
         for &instance in instances{
@@ -1274,7 +1276,8 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
             if entries.len()<=instance {entries.resize_with(instance+1,||None);}
             entries[instance]=Some(table);
         }
-        Ok(AuthorizedInputs{entries,remaining:instances.len()})
+        let groups=instances.iter().filter_map(|&instance| self.tables.groups.remove(&instance).map(|groups|(instance,groups))).collect();
+        Ok(AuthorizedInputs{groups,entries,remaining:instances.len()})
     }
 
     fn aggregate(
@@ -1297,6 +1300,17 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
         Ok(self.resolver.composite_fields(oid)?.iter().all(|(_, ty)|
             physical_plan::hashable_group_column(ty) && ty.oid().array_element().is_none()))
     }
+    fn partition_aggregation_enabled(&self)->bool {self.catalog.partition_aggregation_enabled()}
+    fn partition_groups(&mut self,source:&optimizer::ScanBinding<'_>,keys:&[query::Expr])
+        ->error::Result<Option<optimizer::physical_planner::aggregate::partition::Groups>>{
+        let table=self.ready(source)?;
+        let Some(groups)=self.catalog.grouping_partitions(table,keys)? else{return Ok(None)};
+        let parallel=self.catalog.partition_parallelism(table,&groups)?;
+        let rows=groups.iter().map(|group|group.iter().map(|(_,rows)|*rows).collect()).collect();
+        self.tables.groups.insert(source.instance(),groups);
+        Ok(Some(optimizer::physical_planner::aggregate::partition::Groups{rows,parallel}))
+    }
+
     fn hash_aggregation_enabled(&self) -> bool {
         self.catalog.hash_aggregation_enabled()
     }
@@ -1723,17 +1737,11 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         }
         Ok(pairs)
     }
-    fn partition_aggregation_enabled(&self) -> bool { self.catalog.partition_aggregation_enabled() }
-    fn partition_parallelism(&self, table: &Self::Table, groups: &[Vec<(Self::Table,f32)>])
-        -> error::Result<Option<plan_builder::PartitionParallelism>> {
-        self.catalog.partition_parallelism(table, groups)
-    }
-    fn grouping_partitions(&self, table: &Self::Table, keys: &[query::Expr])
-        -> error::Result<Option<Vec<Vec<(Self::Table, f32)>>>> {
-        let groups = self.catalog.grouping_partitions(table, keys)?;
-        if let (Some(observer), Some(groups)) = (&self.origins_observer, &groups) {
-            for (leaf, _) in groups.iter().flatten() {
-                observer.partition(table, leaf);
+    fn bind_groups(&mut self,table:&Self::Table,instance:usize)->error::Result<Vec<Vec<(Self::Table,f32)>>>{
+        let groups=self.tables.groups.remove(&instance).ok_or_else(sql_error::invalid_row)?;
+        if let Some(observer)=&self.origins_observer{
+            for (leaf,_) in groups.iter().flatten(){
+                observer.partition(table,leaf);
             }
         }
         Ok(groups)

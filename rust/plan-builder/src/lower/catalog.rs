@@ -73,12 +73,7 @@ pub struct JoinPartition<T, I> {
     pub rows: f32,
 }
 
-pub struct PartitionParallelism {
-    pub workers: usize,
-    pub setup: f32,
-    pub transfer: f32,
-    pub scan_workers: Vec<usize>,
-}
+pub use optimizer::physical_planner::aggregate::partition::PartitionParallelism;
 
 pub use optimizer::physical_planner::scan::ParallelScan;
 
@@ -301,23 +296,8 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     ) -> Result<Vec<[(Self::Table, f32); 2]>, Self::Error> {
         Ok(Vec::new())
     }
-    fn partition_aggregation_enabled(&self) -> bool {
-        false
-    }
-    fn partition_parallelism(
-        &self,
-        _: &Self::Table,
-        _: &[Vec<(Self::Table, f32)>],
-    ) -> Result<Option<PartitionParallelism>, Self::Error> {
-        Ok(None)
-    }
-    fn grouping_partitions(
-        &self,
-        _: &Self::Table,
-        _: &[query::Expr],
-    ) -> Result<Option<Vec<Vec<(Self::Table, f32)>>>, Self::Error> {
-        Ok(None)
-    }
+    fn bind_groups(&mut self,table:&Self::Table,instance:usize)
+        ->Result<Vec<Vec<(Self::Table,f32)>>,Self::Error>;
     fn aggregation_partitions(
         &self,
         _table: &Self::Table,

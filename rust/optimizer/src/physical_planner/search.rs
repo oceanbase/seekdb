@@ -63,6 +63,7 @@ impl Alternatives {
 }
 
 struct Search<'a, C> {
+    grouping:Option<Box<super::aggregate::partition::Grouping>>,
     catalog: &'a mut C,
     paths: Paths<Step>,
     results: usize,
@@ -158,6 +159,7 @@ impl<C: Statistics> Search<'_, C> {
         }
         if matches!(node, Aggregate { .. }) {
             let mut strategy = super::aggregate::select(self.catalog, node, order)?;
+            strategy.partition=self.grouping.take();
             strategy.windows=super::window::select(node,order);
             if child.is_none() {
                 if let Some(merge)=super::aggregate::input::select(self.catalog,node,demand.distinct.is_some(),&mut strategy)? {
@@ -579,7 +581,11 @@ pub(crate) fn select<C: Statistics>(
     }
     scan::choose::prepare(catalog, root)?;
     let parallel = catalog.forced_parallel();
+    let grouping=if !parallel&&catalog.partition_aggregation_enabled(){
+        super::aggregate::partition::select(catalog,root)?.map(Box::new)
+    }else{None};
     let mut search = Search {
+        grouping,
         catalog,
         paths: Paths::new(4),
         results: 0,

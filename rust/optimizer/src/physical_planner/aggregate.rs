@@ -16,6 +16,7 @@
 //! Dependent keys are ordinals in the GROUP BY list, independent of layout.
 
 pub(crate) mod input;
+pub mod partition;
 pub use input::GroupMerge;
 pub(crate) mod order;
 pub use order::AggregateOrder;
@@ -25,6 +26,7 @@ use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, SortKey, TargetEnt
 
 #[derive(Default)]
 pub struct AggregateStrategy {
+    pub partition:Option<Box<partition::Grouping>>,
     pub windows:super::window::WindowStrategy,
     pub order: AggregateOrder,
     pub group_path: Vec<Expr>,

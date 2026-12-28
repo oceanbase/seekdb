@@ -16,7 +16,10 @@
 //! can move between workers as whole branches. Partial states can also
 //! split individual heaps and meet in an ordered final aggregate.
 use super::*;
-use crate::lower::PartitionParallelism;
+use optimizer::{
+    Unsupported,
+    physical_planner::aggregate::partition::{Schedule, Workers},
+};
 use physical_plan::{GatherMode, ProjectionItem};
 
 fn standalone(expr: &PhysicalExpr) -> bool {
@@ -48,22 +51,19 @@ fn standalone(expr: &PhysicalExpr) -> bool {
 }
 
 pub(super) enum Path<'a> {
-    Whole(usize),
+    Whole(usize, &'a Schedule),
     Partial {
         phase: &'a Phases,
         workers: usize,
-        scans: &'a [usize],
-        separate: bool,
+        branches: &'a [Schedule],
     },
 }
 
-pub(super) fn choose<'a, T>(
-    config: &'a PartitionParallelism,
-    groups: &[Vec<(T, f32)>],
+pub(super) fn bind<'a>(
+    config: &'a Workers,
     local: &Local<'_>,
     exprs: &[Agg],
     phase: Option<&'a Phases>,
-    distinct: f32,
 ) -> Option<Path<'a>> {
     let Projection::Expressions { items, .. } = local.project else {
         return None;
@@ -83,33 +83,29 @@ pub(super) fn choose<'a, T>(
     {
         return None;
     }
-    let rows = groups.iter().flatten().map(|(_, n)| *n).sum::<f32>();
-    let workers = config.workers.min(config.scan_workers.len());
-    if workers < 2 || config.scan_workers.len() != groups.iter().map(Vec::len).sum::<usize>() {
+
+    if let (Some(phase), Some(branches)) = (phase.filter(|_| local.hashed), &config.partial) {
+        return Some(Path::Partial {
+            phase,
+            workers: config.workers,
+            branches,
+        });
+    }
+    let schedule = config.whole.as_ref()?;
+    if !local.having.iter().all(|e| standalone(e)) {
         return None;
     }
-    let saving = rows * (0.01 + 0.0025 * exprs.len() as f32) * (1. - 1. / workers as f32);
-    let transfer = distinct.min(rows) * config.transfer;
-    if config.setup + transfer >= saving {
-        return None;
-    }
-    if let Some(phase) = phase.filter(|_| local.hashed) {
-        let all_shared = config.scan_workers.iter().all(|n| *n >= workers);
-        // Duplicating a large set of groups across all participants
-        // costs more than assigning each complete group to one worker.
-        if groups.len() == 1 || transfer * workers as f32 + config.setup < saving {
-            return Some(Path::Partial {
-                phase,
-                workers,
-                scans: &config.scan_workers,
-                separate: config.setup == 0. && groups.len() > 1 && all_shared,
-            });
-        }
-    }
-    if groups.len() < 2 || !local.having.iter().all(|e| standalone(e)) {
-        return None;
-    }
-    Some(Path::Whole(workers.min(groups.len())))
+    Some(Path::Whole(
+        config.workers.min(schedule.order.len()),
+        schedule,
+    ))
+}
+
+fn take<T>(groups: &mut [Option<T>], position: usize) -> Result<T, Unsupported> {
+    groups
+        .get_mut(position)
+        .and_then(Option::take)
+        .ok_or(Unsupported)
 }
 
 impl Path<'_> {
@@ -118,54 +114,39 @@ impl Path<'_> {
         groups: Vec<Vec<(T, f32)>>,
         local: &Local<'_>,
         exprs: &[Agg],
-    ) -> Node<T, I> {
-        match self {
-            Self::Whole(workers) => {
-                // Sort groups by decreasing row count before building their physical plans.
-                let mut groups: Vec<_> = groups.into_iter().map(|group| {
-                    let rows = group.iter().map(|(_, r)| r).sum::<f32>();
-                    (rows, group)
-                }).collect();
-                groups.sort_by(|a, b| b.0.total_cmp(&a.0));
-                let mut load = vec![0.; workers];
+    ) -> Result<Node<T, I>, Unsupported> {
+        Ok(match self {
+            Self::Whole(workers, schedule) => {
+                let mut groups = groups.into_iter().map(Some).collect::<Vec<_>>();
                 let mut plans = Vec::with_capacity(groups.len());
-                let mut owners = Vec::with_capacity(groups.len());
-                for (rows, group) in groups {
-                    let input = append(group.into_iter().map(|(t, _)| scan_leaf(t, &[])).collect());
+                for &position in &schedule.order {
+                    let group = take(&mut groups, position)?;
+                    let input = append(
+                        group
+                            .into_iter()
+                            .map(|(table, _)| scan_leaf(table, &[]))
+                            .collect(),
+                    );
                     plans.push(local.filter(local.group(input, exprs)));
-                    owners.push(Some(assign(&mut load, rows)));
                 }
-                gather(append(plans), workers, owners, &[])
+                gather(append(plans), workers, schedule.owners.clone(), &[])
             }
             Self::Partial {
                 phase,
                 workers,
-                scans,
-                separate,
+                branches,
             } => {
-                let mut scan = scans.iter();
-                let branches = if separate {
-                    groups
-                } else {
-                    vec![groups.into_iter().flatten().collect()]
-                };
-                let mut plans = vec![];
-                for group in branches {
-                    let mut leaves = group
-                        .into_iter()
-                        .map(|(table, n)| (table, n, *scan.next().unwrap() >= workers))
-                        .collect::<Vec<_>>();
-                    leaves.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| b.1.total_cmp(&a.1)));
-                    let shared = leaves.iter().all(|l| l.2);
-                    let mut load = vec![0.; workers];
-                    let mut owners = Vec::with_capacity(leaves.len());
-                    let mut children = Vec::with_capacity(leaves.len());
-                    for (table, n, split) in leaves {
-                        let input = if split {
-                            owners.push(None);
+                let mut leaves = groups.into_iter().flatten().map(Some).collect::<Vec<_>>();
+                let mut plans = Vec::with_capacity(branches.len());
+                for schedule in branches {
+                    let shared = schedule.owners.iter().all(Option::is_none);
+                    let mut children = Vec::with_capacity(schedule.order.len());
+                    let owners = schedule.owners.clone();
+                    for (&position, owner) in schedule.order.iter().zip(&owners) {
+                        let (table, n) = take(&mut leaves, position)?;
+                        let input = if owner.is_none() {
                             split_scan(table, n, workers)
                         } else {
-                            owners.push(Some(assign(&mut load, n)));
                             scan_leaf(table, &[])
                         };
                         children.push(if shared {
@@ -193,18 +174,8 @@ impl Path<'_> {
                 }
                 append(plans)
             }
-        }
+        })
     }
-}
-
-fn assign(load: &mut [f32], rows: f32) -> usize {
-    let (id, n) = load
-        .iter_mut()
-        .enumerate()
-        .min_by(|a, b| a.1.total_cmp(b.1))
-        .unwrap();
-    *n += rows;
-    id
 }
 
 fn append<T, I>(mut children: Vec<Node<T, I>>) -> Node<T, I> {
