@@ -110,3 +110,71 @@ fn batch_pin_keeps_unaligned_reads_valid_after_releasing_the_writer() -> Result<
     assert!(view.read_at(11999, &mut [0; 2]).is_err());
     Ok(())
 }
+
+#[test]
+fn a_valid_directory_does_not_mask_corrupt_child_data() {
+    use storage::sstable::{macro_block, micro_block::*};
+
+    let mut child = FlatWriter::new(FlatWriterConfig {
+        column_count: 2,
+        rowkey_column_count: 1,
+        micro_block_size_limit: 4096,
+        block_size_upper_bound: 4096,
+        need_column_checksums: false,
+        build_hash_index: false,
+    })
+    .unwrap();
+    let value = [0xab; 1024];
+    child
+        .append_row(
+            &[FlatDatum::RawBytes(b"key"), FlatDatum::RawBytes(&value)],
+            FlatRowInfo {
+                row_flag: 0,
+                multi_version_flag: 0,
+                rowkey_column_count: 1,
+                column_count: 2,
+                trans_id: 0,
+            },
+            FlatAppendOptions {
+                block_size_upper_bound: 4096,
+                skip_hash_index: true,
+                ends_rowkey: true,
+            },
+            || unreachable!(),
+        )
+        .unwrap();
+    let child = child
+        .finish(
+            FlatFinishOptions {
+                single_version_rows: true,
+                contain_uncommitted_rows: false,
+                is_last_row_last_flag: true,
+                has_string_out_row: false,
+                all_lob_in_row: true,
+                has_min_merged_trans_version: false,
+                min_merged_trans_version: 0,
+                max_merged_trans_version: 0,
+            },
+            &[],
+        )
+        .unwrap();
+    let mut writer = macro_block::Writer::new(16384).unwrap();
+    assert!(writer.append(&child).unwrap());
+    let mut bytes = writer.finish().unwrap().unwrap();
+    let mut scratch = Vec::new();
+    let block = macro_block::Block::open(&bytes).unwrap();
+    let row = block.microblock(0, &mut scratch).unwrap();
+    assert_eq!(row.cell(0, 1).unwrap().bytes().unwrap(), value);
+
+    let payload = bytes
+        .windows(value.len())
+        .position(|part| part == value)
+        .unwrap();
+    bytes[payload] ^= 1;
+    let block = macro_block::Block::open(&bytes).unwrap();
+    assert_eq!(block.lower_bound(b"key").unwrap(), Some(0));
+    assert!(matches!(
+        block.microblock(0, &mut scratch),
+        Err(Error::ChecksumMismatch)
+    ));
+}
