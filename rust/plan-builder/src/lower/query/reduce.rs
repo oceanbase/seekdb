@@ -21,21 +21,18 @@ use query::{Expr, JoinKind, Predicate};
 /// Only the equality key is read for an existence test. Keep the original
 /// slot numbers so a residual comparison can still run on a hash miss or
 /// after abandoning a hash table under memory pressure.
-pub(super) fn cover_key<C: PlanCatalog>(
+pub(super) fn bind_key<C: PlanCatalog>(
     catalog: &C,
     source: &mut physical_plan::Inner<C::Table, C::Index>,
     slots: &[u64],
     columns: &[catalog_types::Column],
-    slot: physical_expr::InputSlot,
-) -> Result<bool, C::Error> {
-    use physical_plan::Inner;
-    let Inner::Table(table) = &*source else { return Ok(false) };
-    if !catalog.index_scans_enabled() { return Ok(false); }
-    let key = *slots.get(slot.0).ok_or(super::Unsupported)?;
-    let Some(index) = catalog.covering_index(table, &[key], &[key])?
-        .filter(|p| !p.fetch_heap && p.positions == [0])
-    else { return Ok(false) };
-    install_cover::<C>(source, slots, columns, index)
+    index: sql_types::Oid,
+) -> Result<(), C::Error> {
+    let physical_plan::Inner::Table(table) = &*source else { return Err(super::Unsupported.into()) };
+    let storage=catalog.bind_index(table,index)?;
+    let index=super::OrderedIndex{storage,fetch_heap:false,positions:vec![0]};
+    if !install_cover::<C>(source,slots,columns,index)? {return Err(super::Unsupported.into())}
+    Ok(())
 }
 
 pub(super) fn install_cover<C: PlanCatalog>(

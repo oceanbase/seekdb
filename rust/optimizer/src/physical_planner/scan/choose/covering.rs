@@ -126,3 +126,21 @@ pub(super) fn set_input<C: Statistics>(
         value: IndexKey::Tuple(key),
     }))
 }
+
+pub(in crate::physical_planner) fn key<C: Statistics>(
+    catalog: &mut C,
+    source: &crate::LogicalOperator<'_>,
+    key: u64,
+) -> Result<Option<sql_types::Oid>, C::Error> {
+    let crate::LogicalOperator::Scan { table, .. } = source else {
+        return Ok(None);
+    };
+    if !catalog.index_scans_enabled() {
+        return Ok(None);
+    }
+    catalog.prepare_access(table, &[])?;
+    Ok(catalog
+        .ordered_access(table, &[key], &[key], true)?
+        .filter(|index| !index.fetch_heap && index.positions == [0])
+        .map(|index| index.index))
+}

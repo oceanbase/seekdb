@@ -16,9 +16,11 @@
 //! comparison expressions are available. A child can use one strategy.
 pub mod anti;
 mod branch;
+mod keys;
 mod parallel;
 pub mod semi;
 pub use branch::BranchPlan;
+pub use keys::{ComparisonProbe, Member};
 pub use parallel::ParallelSemi;
 pub(crate) mod values;
 use super::{cte, join::equality, membership::UniquePairs};
@@ -50,7 +52,8 @@ pub struct Probe {
     pub right_anti: Option<anti::RightAnti>,
     pub point_anti: Option<anti::PointAnti>,
     pub merge_anti: bool,
-    pub unique_member: bool,
+    pub member: Option<Member>,
+    pub comparison: Option<ComparisonProbe>,
 }
 
 fn scan_at(node: &LogicalOperator<'_>, index: usize) -> bool {
@@ -102,10 +105,14 @@ pub(crate) fn select<C: Statistics>(
     let independent = positive && !demand.correlated && !filtered;
     let exists = matches!(test.as_ref(), SubqueryTest::Exists { negated: false });
     if independent && !demand.startup && methods.hash && demand.order.is_empty() {
-        if let Some(required) =
+        if let Some((key, covered)) =
             projection.and_then(|columns| required(outer, inner, predicates, test, columns))
         {
-            return Ok(Some(SubqueryStrategy::Required(required)));
+            let index = match outer.as_ref() {
+                Join { left, .. } if covered => super::scan::choose::covering::key(catalog, left, key[0])?,
+                _ => None,
+            };
+            return Ok(Some(SubqueryStrategy::Required(Required { key, index })));
         }
     }
     if independent && exists {
@@ -174,6 +181,41 @@ pub(crate) fn select<C: Statistics>(
         && matches!(outer.as_ref(), Scan { lock: None, .. })
         && matches!(inner.as_ref(), Inline { .. })
         && matches!(test.as_ref(), SubqueryTest::Exists { negated: true });
+    let member = if direct
+        && !filtered
+        && !demand.startup
+        && methods.hash
+        && anti.is_none()
+        && right_anti.is_none()
+        && point_anti.is_none()
+        && values.is_none()
+        && unique_probe.is_none()
+    {
+        let only_constants = demand.order.is_empty()
+            && projection.is_some_and(|targets| {
+                targets
+                    .iter()
+                    .all(|p| matches!(p.expression, Expr::SignedInteger { .. }))
+            });
+        keys::member(
+            catalog,
+            outer,
+            inner,
+            predicates,
+            test,
+            *negated,
+            unique_member,
+            branch.is_some(),
+            only_constants,
+        )?
+    } else {
+        None
+    };
+    let comparison = if predicates.is_empty() {
+        keys::comparison(catalog, inner, test, positive)?
+    } else {
+        None
+    };
     let filtered = if independent
         && !demand.startup
         && methods.nested_loop
@@ -215,13 +257,14 @@ pub(crate) fn select<C: Statistics>(
         merge_outer: simple
             && matches!(test.as_ref(), SubqueryTest::Quantified { any: false, .. })
             && prefer_merge(catalog, outer)?,
-        unique_member,
+        member,
+        comparison,
     })))
 }
 
 pub struct Required {
     pub key: [u64; 2],
-    pub covered: bool,
+    pub index: Option<sql_types::Oid>,
 }
 
 fn local(e: &Expr, child: bool) -> bool {
@@ -242,7 +285,7 @@ fn required(
     predicates: &[Predicate],
     test: &SubqueryTest,
     columns: &[query::TargetEntry<'_>],
-) -> Option<Required> {
+) -> Option<([u64; 2], bool)> {
     let LogicalOperator::Join {
         left,
         right,
@@ -286,7 +329,7 @@ fn required(
         return None;
     }
     let covered=columns.iter().all(|p|matches!(&p.expression,Expr::Column(ColumnRef::Column(v)) if v.relation.0==1 || v.catalog_id().is_some_and(|id|id.0==key[0])));
-    Some(Required { key, covered })
+    Some((key, covered))
 }
 
 fn fixed(

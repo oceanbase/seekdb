@@ -50,8 +50,8 @@ pub(super) fn build<'s, C: PlanCatalog>(
         slot(&a.slots, choice.key[0])?,
         slot(&b.slots, choice.key[1])?,
     );
-    if choice.covered {
-        reduce::cover_key(catalog, &mut a.source, &a.slots, &a.columns, keys.0)?;
+    if let Some(index)=choice.index {
+        reduce::bind_key(catalog, &mut a.source, &a.slots, &a.columns, index)?;
     }
     let mut cols = vec![];
     b.append_columns(&mut cols)?;

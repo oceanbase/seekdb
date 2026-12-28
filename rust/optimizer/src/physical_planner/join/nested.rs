@@ -22,7 +22,7 @@ use query::{Expr, JoinKind, Predicate};
 #[derive(Clone, Copy, Default)]
 pub struct Probe {
     pub split: Option<super::super::subquery::semi::Split>,
-    pub unmatched: Option<u64>,
+    pub unmatched: Option<super::preserve::Unmatched>,
     pub repeated: bool,
     pub push_right: bool,
     pub nested_key: Option<(u64, i64)>,

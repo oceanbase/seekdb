@@ -163,12 +163,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
         _aliases: &[std::borrow::Cow<'_, [u8]>],
     ) {
     }
-    fn comparison_function(
-        &self,
-        _oid: sql_types::Oid,
-    ) -> Result<Option<std::sync::Arc<query::SqlFunction>>, Self::Error> {
-        Ok(None)
-    }
     fn parallel_aggregate_index(
         &self,
         _table: &Self::Table,

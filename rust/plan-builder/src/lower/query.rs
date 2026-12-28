@@ -1003,10 +1003,12 @@ fn join_tree<C: PlanCatalog>(
             unmatched = Some(inner.slots.len());
         }
         if matches!(method, Some(JoinMethod::Hash { .. } | JoinMethod::HashPairs { build_left: true, .. })) {
-            if let Some(key) = unmatched_key {
-                if subtree.is_none() {
-                    let slot = inner.slots.iter().position(|id| *id == key).ok_or(Unsupported)?;
-                    reduce::cover_key(catalog, &mut inner.source, &inner.slots, &inner.columns, InputSlot(slot))?;
+            if let Some(path) = unmatched_key {
+                if subtree.is_none() && !inner.slots.contains(&path.key) {
+                    return Err(super::InvalidPlan::UnboundColumn.into());
+                }
+                if let Some(index)=path.index {
+                    reduce::bind_key(catalog, &mut inner.source, &inner.slots, &inner.columns, index)?;
                 }
                 unmatched = Some(subtree.as_ref().map_or(inner.slots.len(), |(s,_)| s.iter().map(Vec::len).sum()));
                 filters.clear();
@@ -2235,7 +2237,7 @@ fn build_source<'sql, C: PlanCatalog>(
         LogicalOperator::SubqueryFilter { outer,inner,predicates,test,negated,strategy } => {
             use optimizer::physical_planner::subquery::{Probe,SubqueryStrategy};
             let Probe {pairs:chosen_pairs,semi,parallel,hash_expansion,merge_inner:merge,
-                       anti,right_anti,point_anti,merge_anti,merge_outer,unique_member,values,branch,unique_probe,filtered} = match *strategy.ok_or(super::InvalidPlan::MissingStrategy("subquery filter"))? {
+                       anti,right_anti,point_anti,merge_anti,merge_outer,member,comparison,values,branch,unique_probe,filtered} = match *strategy.ok_or(super::InvalidPlan::MissingStrategy("subquery filter"))? {
                 SubqueryStrategy::Common(choice) => {
                     let mut parameters=Default::default();
                     let left=input(*outer,&[],&[],&[],catalog,&mut parameters)?;
@@ -2296,7 +2298,6 @@ fn build_source<'sql, C: PlanCatalog>(
             let methods = catalog.join_methods();
             let filter_inner=filtered.is_some();
             let group_inner=filtered.unwrap_or(false);
-            let streaming=branch.is_some();
             let mut inner = if let Some(path)=branch {
                 branch_membership::build(path,*inner,catalog,&mut parameters)?
             } else {input(*inner, &[], &[], &[], catalog, &mut parameters)?};
@@ -2453,21 +2454,22 @@ fn build_source<'sql, C: PlanCatalog>(
                 plan.parameter_types.extend(parameters);
                 return Ok((plan,ColumnOrigins::Relations(origins)));
             }
-            if catalog.join_methods().hash && !negated && predicates.is_empty() {
-                if let (optimizer::SubqueryTest::Quantified { left, operator, right, any: true },
-                    physical_plan::SubqueryTest::Quantified { floating, .. }, Inner::Query(plan))
-                    = (&test, &mut physical, &inner.source)
-                {
-                    let floating_type = |e: &query::Expr| matches!(e.sql_type().and_then(|t| t.builtin()),
-                        Some(sql_types::Oid::FLOAT4 | sql_types::Oid::FLOAT8));
-                    if access::key_comparison(*operator) == Some(query::Comparison::Eq)
-                        && floating_type(left) && floating_type(right)
-                        && !left.is_volatile() && !left.references_outer()
-                        && matches!(right, query::Expr::Column(query::ColumnRef::Column(v))
-                            if v.identity == query::ColumnIdentity::Output(query::OutputOrdinal(0)))
-                        && plan.output.len() == 1
-                    {
+            if let Some(probe) = comparison {
+                use optimizer::physical_planner::subquery::ComparisonProbe;
+                let physical_plan::SubqueryTest::Quantified { floating, text, .. } = &mut physical
+                    else { return Err(Unsupported.into()) };
+                match probe {
+                    ComparisonProbe::Floating => {
+                        let optimizer::SubqueryTest::Quantified { left, .. } = &test
+                            else { return Err(Unsupported.into()) };
                         *floating = Some((bindings.expression(left)?, physical_expr::InputSlot(0)));
+                    }
+                    ComparisonProbe::Text { inner: column, keys } => {
+                        let slot = inner.slots.iter().position(|id| *id == column)
+                            .ok_or(super::InvalidPlan::UnboundColumn)?;
+                        let keys = keys.iter().map(|(expr, reversed)| Ok((bindings.expression(expr)?, *reversed)))
+                            .collect::<Result<Vec<_>, PlanBuildError>>()?;
+                        *text = Some(physical_plan::TextProbe { inner: physical_expr::InputSlot(slot), keys });
                     }
                 }
             }
@@ -2476,22 +2478,6 @@ fn build_source<'sql, C: PlanCatalog>(
                 physical = physical_plan::SubqueryTest::Quantified {
                     comparison: equality, any: true, text: None, floating: None, pair: None, membership: None,
                 };
-            }
-            if let (optimizer::SubqueryTest::Quantified {
-                left, right, operator: query::ComparisonOperator::UserComparison(oid), any: true,
-            }, physical_plan::SubqueryTest::Quantified { text, .. }) = (&test, &mut physical) {
-                if predicates.is_empty() {
-                    if let Some(def) = catalog.comparison_function(*oid)? {
-                        if let (Some(keys), query::Expr::Column(query::ColumnRef::Column(var))) =
-                            (def.text_probe_keys(left, right), right) {
-                            if let Some(slot) = inner.slots.iter().position(|&id| Some(query::CatalogColumnId(id)) == var.catalog_id()) {
-                                let keys = keys.iter().map(|(e, reversed)| Ok((bindings.expression(e)?, *reversed)))
-                                    .collect::<Result<Vec<_>, PlanBuildError>>()?;
-                                *text = Some(physical_plan::TextProbe { inner: physical_expr::InputSlot(slot), keys });
-                            }
-                        }
-                    }
-                }
             }
             if negated && anti.is_none() {
                 // NOT (x op ANY S) is (NOT (x op y)) ALL S. Negate
@@ -2527,55 +2513,51 @@ fn build_source<'sql, C: PlanCatalog>(
                     if negated { *pair = None; }
                 }
             }
-            if unlocked && slots.len() == 1 && spec.filter.is_empty() && !first_row
-                && catalog.join_methods().hash && matches!(outer, Operator::Scan { .. })
-            {
+            if let Some(member) = member {
+                use optimizer::physical_planner::subquery::Member;
                 use physical_plan::{SubqueryTest, JoinCondition, JoinOutput, JoinMethod, InnerReuse};
-                match &physical {
-                    SubqueryTest::Exists { membership: Some((_, key)), .. } => {
-                        reduce::cover_key(catalog, &mut inner.source, &inner.slots, &inner.columns, *key)?;
+                match member {
+                    Member::Covered(index) => {
+                        reduce::bind_key(catalog, &mut inner.source, &inner.slots, &inner.columns, index)?;
                     }
-                    SubqueryTest::Quantified { membership: Some((probe, key)), comparison, any, .. }
-                        if anti.is_none() && predicates.is_empty() => {
-                        if streaming && *any && !negated && key.0==0 {
-                            let layout=slots[0].iter().map(|id|columns.iter().find(|c|c.id==*id)
-                                .map(|c|c.column_type.clone()).ok_or(Unsupported)).collect::<Result<Vec<_>,_>>()?;
-                            if spec.order.is_empty() && spec.group_keys.is_empty() && spec.having.is_empty()
-                                && spec.projection.iter().all(|p|matches!(p.expression,query::Expr::SignedInteger{..})) {
-                                let Operator::Scan{table,..}=outer else{return Err(Unsupported.into())};
-                                let mut source=Inner::Table(table);
-                                reduce::cover_key(catalog,&mut source,&slots[0],&columns,*probe)?;
-                                outer=outer_node(source);
-                            }
-                            let root=branch_membership::semi(inner.source,outer,*probe,layout)?;
-                            let mut plan=builder::project_query(spec,bindings,root,limit)?;
-                            plan.parameter_types.extend(parameters);
-                            return Ok((plan,ColumnOrigins::Relations(origins)));
+                    Member::Stream { index } => {
+                        let SubqueryTest::Quantified { membership: Some((probe, InputSlot(0))), .. } = &physical
+                            else { return Err(Unsupported.into()) };
+                        let layout = slots[0].iter().map(|id| columns.iter().find(|c| c.id == *id)
+                            .map(|c| c.column_type.clone()).ok_or(Unsupported)).collect::<Result<Vec<_>,_>>()?;
+                        if let Some(index) = index {
+                            let Operator::Scan { table, .. } = outer else { return Err(Unsupported.into()) };
+                            let mut source = Inner::Table(table);
+                            reduce::bind_key(catalog, &mut source, &slots[0], &columns, index)?;
+                            outer = outer_node(source);
                         }
-                        // A negative membership test still consumes only
-                        // the key. Keep its three-valued subquery test even
-                        // when the scan can be covered.
-                        let covered = unique_member || reduce::cover_key(catalog, &mut inner.source,
-                            &inner.slots, &inner.columns, *key)?;
-                        if *any && !negated && covered {
-                            let root = Operator::Join {
-                                outer: Box::new(outer), inner: inner.source,
-                                method: JoinMethod::Hash { outer: vec![*probe], inner: *key },
-                                condition: JoinCondition {
-                                    reuse: InnerReuse::Scan, on_probes: Vec::new(), lateral: false,
-                                    parent_width: 0, predicates: physical_expr::ExpressionGroup::predicates(vec![comparison.clone()]),
-                                    output: if unique_member {JoinOutput::Matches} else {JoinOutput::Semi}, left_nulls: None,
-                                },
-                            };
-                            let root=if unique_member {
-                                Operator::Projection{input:Box::new(root),expressions:physical_plan::Projection::Prefix(slots[0].len())}
-                            }else{root};
-                            let mut plan = builder::project_query(spec, bindings, root, limit)?;
-                            plan.parameter_types.extend(parameters);
-                            return Ok((plan, ColumnOrigins::Relations(origins)));
-                        }
+                        let root = branch_membership::semi(inner.source, outer, *probe, layout)?;
+                        let mut plan = builder::project_query(spec, bindings, root, limit)?;
+                        plan.parameter_types.extend(parameters);
+                        return Ok((plan, ColumnOrigins::Relations(origins)));
                     }
-                    _ => {}
+                    Member::Hash { index, unique } => {
+                        let SubqueryTest::Quantified { membership: Some((probe, key)), comparison, .. } = &physical
+                            else { return Err(Unsupported.into()) };
+                        if let Some(index) = index {
+                            reduce::bind_key(catalog, &mut inner.source, &inner.slots, &inner.columns, index)?;
+                        }
+                        let root = Operator::Join {
+                            outer: Box::new(outer), inner: inner.source,
+                            method: JoinMethod::Hash { outer: vec![*probe], inner: *key },
+                            condition: JoinCondition {
+                                reuse: InnerReuse::Scan, on_probes: Vec::new(), lateral: false,
+                                parent_width: 0, predicates: physical_expr::ExpressionGroup::predicates(vec![comparison.clone()]),
+                                output: if unique { JoinOutput::Matches } else { JoinOutput::Semi }, left_nulls: None,
+                            },
+                        };
+                        let root = if unique {
+                            Operator::Projection { input: Box::new(root), expressions: physical_plan::Projection::Prefix(slots[0].len()) }
+                        } else { root };
+                        let mut plan = builder::project_query(spec, bindings, root, limit)?;
+                        plan.parameter_types.extend(parameters);
+                        return Ok((plan, ColumnOrigins::Relations(origins)));
+                    }
                 }
             }
             let logical = test;

@@ -1291,6 +1291,10 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
     }
     fn sort_enabled(&self) -> bool { self.catalog.sort_enabled() }
 
+    fn comparison_function(&self, oid: sql_types::Oid) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>> {
+        Ok(Some(self.resolver.comparison_function(oid)?))
+    }
+
     fn function_source(&self, function: &query::SqlFunction)
         -> Option<optimizer::logical_optimizer::FunctionSource>
     {
@@ -1785,12 +1789,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         -> error::Result<Option<plan_builder::ParallelScan>> {
         self.catalog.parallel_scan(table, index, first, branches)
     }
-
-    fn comparison_function(&self, oid: sql_types::Oid) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>> {
-        Ok(Some(self.resolver.comparison_function(oid)?))
-    }
-
-
 
 
     fn incremental_sort_enabled(&self) -> bool { self.catalog.incremental_sort_enabled() }

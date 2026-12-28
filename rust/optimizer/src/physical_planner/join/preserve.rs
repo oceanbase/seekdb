@@ -229,12 +229,17 @@ pub fn merge_keys(conditions: &[Predicate], base: usize, split: usize) -> Option
 
 /// A strict comparison rejects null keys. Another column can witness a
 /// match only if it is required on reads and has not been null-extended.
+#[derive(Clone,Copy)]
+pub struct Unmatched {
+    pub key:u64,
+    pub index:Option<sql_types::Oid>,
+}
 pub(in crate::physical_planner) fn unmatched<C: Statistics>(
     catalog: &mut C,
     node: &LogicalOperator<'_>,
     demand: Demand<'_>,
     candidate: Candidate,
-) -> Result<Option<u64>, C::Error> {
+) -> Result<Option<Unmatched>, C::Error> {
     use LogicalOperator::*;
     let Join {
         right,
@@ -293,14 +298,13 @@ pub(in crate::physical_planner) fn unmatched<C: Statistics>(
     let Some(witness) = var.catalog_id() else {
         return Ok(None);
     };
-    if witness.0 == key {
-        return Ok(Some(key));
+    if witness.0 != key {
+        if nullable {return Ok(None)}
+        catalog.prepare_access(table,&[])?;
+        if !catalog.required_column(table,witness.0)? {return Ok(None)}
     }
-    if nullable {
-        return Ok(None);
-    }
-    catalog.prepare_access(table, &[])?;
-    Ok(catalog.required_column(table, witness.0)?.then_some(key))
+    let index=super::super::scan::choose::covering::key(catalog,right,key)?;
+    Ok(Some(Unmatched{key,index}))
 }
 
 pub struct Field {

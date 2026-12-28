@@ -66,6 +66,12 @@ pub trait Statistics: super::scan::AccessCatalog<AccessError=Self::Error> {
         true
     }
 
+    fn comparison_function(
+        &self,
+        _oid: sql_types::Oid,
+    ) -> Result<Option<std::sync::Arc<query::SqlFunction>>, Self::Error> {
+        Ok(None)
+    }
     fn function_source(&self, _: &query::SqlFunction) -> Option<crate::logical_optimizer::FunctionSource> {
         None
     }
