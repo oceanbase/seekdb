@@ -196,7 +196,7 @@ impl Time {
                 };
             zone = zone[2..].trim();
         }
-        if hour > 24 || minute > 59 || second > 60 {
+        if hour > 24 || minute > 59 || second > 60 || (second == 60 && micros > 0) {
             return Err(TimeError::Range);
         }
         let micros = ((hour * 60 + minute) * 60 + second) * 1_000_000 + micros;

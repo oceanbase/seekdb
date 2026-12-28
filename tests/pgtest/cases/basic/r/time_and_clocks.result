@@ -105,8 +105,8 @@ ms	sec	midnight	part
 3120.000	3.120000	86400.000000	3.12
 leap_day	midnight	earlier
 2024-02-29	24:00:00	t
-leap_second
-00:01:00.5
+t
+12:35:00
 local_zone	relative_date	same_start
 1	2	t
 local_now	zoned_now

@@ -117,7 +117,23 @@ SELECT TIMETZ '01:30:00-02 UTC';
 SELECT TIME '12:01:23-02 UTC';
 --error 22007
 SELECT TIMETZ '2020-01-01 12:00:00+01 UTC';
-SELECT TIME '00:00:60.5' AS leap_second;
+--error 22008
+SELECT TIME '12:34:60.5';
+--error 22008
+SELECT TIME '23:59:60.5';
+--error 22008
+SELECT TIMETZ '12:34:60.5+08';
+--error 22008
+SELECT TIMESTAMP '2024-01-02 12:34:60.5';
+--error 22008
+SELECT TIMESTAMPTZ '2024-01-02 12:34:60.5+08';
+# Whole seconds still carry. A failed cast must leave neither row of the INSERT.
+CREATE TABLE clock_guard(t time);
+INSERT INTO clock_guard VALUES (TIME '12:34:60');
+--error 22008
+INSERT INTO clock_guard VALUES (TIME '01:02:03'), ('12:34:60.5'::text::time);
+SELECT t FROM clock_guard ORDER BY t;
+DROP TABLE clock_guard;
 BEGIN;
 SET LOCAL TIME ZONE 'Asia/Shanghai';
 SELECT CASE WHEN TIMETZ '10:00'=TIMETZ '10:00+08' THEN 1 ELSE 1/0 END AS local_zone,
