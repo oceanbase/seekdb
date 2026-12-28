@@ -34,6 +34,7 @@ pub enum Rescan {
 }
 
 pub enum JoinStrategy {
+    Record {outer:super::Field,inner:super::Field},
     Merge(super::MergeKeys),
     ConstantFull(bool),
     Equality(Box<super::equality::Equality>),

@@ -1211,6 +1211,11 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
     fn fulltext_access(&self, source: &optimizer::ScanBinding<'_>) -> error::Result<Vec<FulltextIndex>> {
         self.catalog.fulltext_indexes(self.ready(source)?)
     }
+    fn required_column(&self,source:&optimizer::ScanBinding<'_>,column:u64)->error::Result<bool>{
+        let table=self.tables.get(source)?;
+        let slot=table.slots.iter().position(|id|*id==column).ok_or_else(sql_error::invalid_row)?;
+        self.catalog.required_input(self.ready(source)?,slot)
+    }
     fn working_table(&self,source:&optimizer::ScanBinding<'_>)->error::Result<bool>{
         Ok(self.catalog.is_working_table(self.ready(source)?))
     }

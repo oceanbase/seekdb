@@ -44,7 +44,6 @@ pub(crate) struct Demand<'a> {
     pub chain: &'a [crate::physical_planner::join::nested::Candidate],
     pub nullable: bool,
     pub correlated: bool,
-    pub merge_prefix: bool,
     pub ranges: &'a [query::RelationIndex],
     pub filters: &'a [Predicate],
     pub parallel: bool,

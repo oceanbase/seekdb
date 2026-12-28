@@ -15,7 +15,7 @@
 //! Exact lookup, hash and merge candidates for a comparison with a scan.
 //! Keep the declared range identities until the consuming block binds its slots.
 use super::JoinStrategy;
-use crate::physical_planner::{cost, scan::choose::Demand};
+use crate::physical_planner::scan::choose::Demand;
 use crate::{LogicalOperator, Statistics, access};
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex, Var};
 use sql_types::Oid;
@@ -92,6 +92,7 @@ pub(in crate::physical_planner) fn select<C: Statistics>(
     catalog: &mut C,
     node: &LogicalOperator<'_>,
     demand: Demand<'_>,
+    policy: super::Probe,
 ) -> Result<Option<JoinStrategy>, C::Error> {
     use LogicalOperator::*;
     let Join {
@@ -133,28 +134,10 @@ pub(in crate::physical_planner) fn select<C: Statistics>(
         Scan { table, .. } => Some(table),
         _ => None,
     };
-    let small_self = direct
-        && *kind == JoinKind::Inner
-        && !methods.merge
-        && !methods.hash
-        && methods.nested_loop
-        && catalog.seqscan_enabled()
-        && local.is_empty()
-        && table.sampling.is_none()
-        && table.index_hints.is_none()
-        && source.is_some_and(|left| left.id == table.id && left.sampling.is_none());
-    let small = local.is_empty()
-        && (small_self || *kind == JoinKind::Left)
-        && catalog
-            .estimated_rows(table)?
-            .is_some_and(cost::cheap_rescan);
+    let small = policy.small;
     let signed = outer[0].column_type.sql_type.is_signed_integer();
     let single = outer.len() == 1;
-    let unmatched = *kind == JoinKind::Left
-        && direct
-        && methods.hash
-        && matches!(demand.filters,[Predicate::NullTest{operand:Expr::Column(ColumnRef::Column(var)),negated:false,row_width:None}]
-            if var.relation==*relation && var.catalog_id().is_some_and(|id| id.0==column));
+    let unmatched = policy.unmatched.is_some();
     let want_loop = !unmatched
         && !widen
         && (methods.nested_loop || !signed || !(methods.hash || methods.merge && single));
@@ -199,10 +182,7 @@ pub(in crate::physical_planner) fn select<C: Statistics>(
             }
         }
     }
-    let repeated = !demand.correlated && !demand.startup
-        && (demand.prefix
-            || matches!(&**left, Join { .. })
-            || relation.0 > 1 && demand.ranges.is_empty());
+    let repeated = policy.repeated;
     if method.is_none()
         && signed
         && (!want_loop || !small || repeated || !demand.filters.is_empty())
@@ -219,12 +199,7 @@ pub(in crate::physical_planner) fn select<C: Statistics>(
             false
         };
         let spool = input.is_some_and(|left| left.id == Oid::INVALID);
-        let prefer_merge = demand.merge_prefix
-            || direct
-                && !demand.correlated
-                && outer.len() == 1
-                && demand.ranges.is_empty()
-                && outer_merge(node, demand.filters, catalog, demand.startup)?;
+        let prefer_merge = policy.prefer_merge;
         method =
             if work && spool && methods.hash && outer[0].column_type.sql_type.oid() == Oid::INT4 {
                 Some(Method::HashLeft)
@@ -390,7 +365,7 @@ pub(in crate::physical_planner) fn prefix_merge<C: Statistics>(
 ) -> Result<bool, C::Error> {
     use LogicalOperator::*;
     if demand.prefix {
-        return Ok(demand.merge_prefix);
+        return Ok(false);
     }
     if demand.correlated || !catalog.join_methods().merge {
         return Ok(false);

@@ -21,6 +21,7 @@ use query::{Expr, JoinKind, Predicate};
 
 #[derive(Clone, Copy, Default)]
 pub struct Probe {
+    pub unmatched: Option<u64>,
     pub repeated: bool,
     pub restricted_driver: bool,
     pub first_rows: Option<f32>,
@@ -321,6 +322,7 @@ pub(crate) fn chain<C: Statistics>(
             base,
             split: width,
             probe: Probe {
+                unmatched: None,
                 repeated,
                 restricted_driver,
                 first_rows,

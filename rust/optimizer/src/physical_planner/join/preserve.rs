@@ -226,3 +226,154 @@ pub fn merge_keys(conditions: &[Predicate], base: usize, split: usize) -> Option
     }
     (!keys.is_empty()).then_some(MergeKeys::Pairs(keys))
 }
+
+/// A strict comparison rejects null keys. Another column can witness a
+/// match only if it is required on reads and has not been null-extended.
+pub(in crate::physical_planner) fn unmatched<C: Statistics>(
+    catalog: &mut C,
+    node: &LogicalOperator<'_>,
+    demand: Demand<'_>,
+    candidate: Candidate,
+) -> Result<Option<u64>, C::Error> {
+    use LogicalOperator::*;
+    let Join {
+        right,
+        kind: JoinKind::Left,
+        conditions,
+        on_probes,
+        ..
+    } = node
+    else {
+        return Ok(None);
+    };
+    if candidate.base != 0
+        || candidate.split != 1
+        || demand.prefix
+        || demand.startup
+        || demand.correlated
+        || !catalog.join_methods().hash
+        || !on_probes.is_empty()
+    {
+        return Ok(None);
+    }
+    let [
+        Predicate::NullTest {
+            row_width: None,
+            operand: Expr::Column(ColumnRef::Column(var)),
+            negated: false,
+        },
+    ] = demand.filters
+    else {
+        return Ok(None);
+    };
+    let [test] = conditions.as_slice() else {
+        return Ok(None);
+    };
+    let mut first = right.as_ref();
+    let mut nullable = false;
+    while let Join { left, kind, .. } = first {
+        nullable |= matches!(kind, JoinKind::Right | JoinKind::Full);
+        first = left;
+    }
+    let Scan {
+        table, relation, ..
+    } = first
+    else {
+        return Ok(None);
+    };
+    if var.relation != *relation {
+        return Ok(None);
+    }
+    let Some((outer, key)) = access::hash_equality(test, *relation) else {
+        return Ok(None);
+    };
+    if !outer.column_type.sql_type.is_signed_integer() {
+        return Ok(None);
+    }
+    let Some(witness) = var.catalog_id() else {
+        return Ok(None);
+    };
+    if witness.0 == key {
+        return Ok(Some(key));
+    }
+    if nullable {
+        return Ok(None);
+    }
+    catalog.prepare_access(table, &[])?;
+    Ok(catalog.required_column(table, witness.0)?.then_some(key))
+}
+
+pub struct Field {
+    pub relation: query::RelationIndex,
+    pub column: query::OutputOrdinal,
+    pub field: usize,
+    pub data_type: sql_types::Oid,
+}
+
+/// Only direct integer fields in a record result can use record hashing.
+pub(in crate::physical_planner) fn record<C: Statistics>(
+    catalog: &C,
+    node: &LogicalOperator<'_>,
+    candidate: Candidate,
+) -> Option<JoinStrategy> {
+    use LogicalOperator::*;
+    let Join {
+        right,
+        kind: JoinKind::Inner | JoinKind::Left | JoinKind::Anti,
+        conditions,
+        ..
+    } = node
+    else {
+        return None;
+    };
+    if !catalog.join_methods().hash || !matches!(right.as_ref(), Inline { lateral: false, .. }) {
+        return None;
+    }
+    let Predicate::Compare {
+        operator,
+        left,
+        right,
+        ..
+    } = conditions.first()?
+    else {
+        return None;
+    };
+    if access::key_comparison(*operator) != Some(query::Comparison::Eq) {
+        return None;
+    }
+    let field = |expr: &Expr| {
+        let Expr::Call {
+            function: query::Function::Field(index),
+            operands,
+            return_type,
+            ..
+        } = expr
+        else {
+            return None;
+        };
+        let [Expr::Column(ColumnRef::Column(var))] = operands.as_ref() else {
+            return None;
+        };
+        let query::ColumnIdentity::Output(column) = var.identity else {
+            return None;
+        };
+        let (_, data_type) = var.column_type.sql_type.record_fields()?.get(*index)?;
+        if data_type != return_type || !data_type.is_signed_integer() {
+            return None;
+        }
+        Some(Field {
+            relation: var.relation,
+            column,
+            field: *index,
+            data_type: data_type.oid(),
+        })
+    };
+    let (mut outer, mut inner) = (field(left)?, field(right)?);
+    if outer.relation.0 == candidate.split {
+        std::mem::swap(&mut outer, &mut inner);
+    }
+    (inner.relation.0 == candidate.split
+        && outer.relation.0 >= candidate.base
+        && outer.relation.0 < candidate.split)
+        .then_some(JoinStrategy::Record { outer, inner })
+}

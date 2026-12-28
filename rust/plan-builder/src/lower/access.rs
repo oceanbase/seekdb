@@ -21,7 +21,6 @@ pub(super) use optimizer::physical_planner::scan::match_predicate;
 use catalog_types::FulltextIndex;
 use physical_plan::IndexSearch;
 use physical_plan::PrimaryKeySelection;
-use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex};
 
 pub(super) enum AccessStrategy<I> {
     Base(PrimaryKeySelection),
@@ -53,29 +52,5 @@ pub(super) fn index_search_key(
 }
 
 pub(super) use optimizer::physical_planner::join::placement::{prefix_filter, selective_outer, JoinPrefix};
-
-/// An integer attribute of an anonymous result row can use the same
-/// equality semantics as a signed table key. Keep the full ON test too.
-pub(super) fn record_keys(
-    condition: &Predicate, inner: RelationIndex, slots: &[Vec<u64>],
-) -> Option<(physical_plan::RecordKey, physical_plan::RecordKey)> {
-    let Predicate::Compare { operator, left, right, .. } = condition else { return None };
-    if key_comparison(*operator) != Some(Comparison::Eq) { return None; }
-    let field = |expr: &Expr| {
-        let Expr::Call { function: query::Function::Field(index), operands, return_type, .. } = expr else { return None };
-        let [Expr::Column(ColumnRef::Column(var))] = operands.as_ref() else { return None };
-        let query::ColumnIdentity::Output(column) = var.identity else { return None };
-        let (_, ty) = var.column_type.sql_type.record_fields()?.get(*index)?;
-        if ty != return_type || !ty.is_signed_integer() { return None; }
-        Some((var.relation, physical_plan::RecordKey {
-            input: physical_expr::InputSlot(column.0), field: *index, ty: ty.oid(),
-        }))
-    };
-    let (a,b) = (field(left)?, field(right)?);
-    let ((rel, mut lhs), (rhs_rel, rhs)) = if a.0 == inner { (b, a) } else { (a, b) };
-    if rhs_rel != inner || rel.0 >= inner.0 || lhs.input.0 >= slots.get(rel.0)?.len() { return None; }
-    lhs.input.0 += slots[..rel.0].iter().map(Vec::len).sum::<usize>();
-    Some((lhs, rhs))
-}
 
 pub(super) use optimizer::access::{hash_equality, join_equality, join_keys};

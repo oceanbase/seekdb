@@ -163,13 +163,17 @@ impl<C: Statistics> Search<'_, C> {
             owned=join::nested::chain(self.catalog,node,demand)?;
             owned.as_slice()
         } else {demand.chain};
-        let candidate=chain.last().copied();
+        let mut candidate=chain.last().copied();
+        if let Some(probe)=&mut candidate{
+            probe.probe.unmatched=join::preserve::unmatched(self.catalog,node,demand,*probe)?;
+        }
         if matches!(node, Join { .. }) && selected.is_none(){
             let hash=if demand.ranges.is_empty(){join::hash::select(self.catalog,node,demand)?}else{None};
             let candidate=candidate.ok_or(Unsupported)?;
-            let method=match hash.or_else(||join::preserve::select(self.catalog,node,demand,candidate)) {
+            let method=match hash.or_else(||join::preserve::select(self.catalog,node,demand,candidate))
+                .or_else(||join::preserve::record(self.catalog,node,candidate)) {
                 Some(strategy)=>Some(strategy),
-                None=>join::equality::select(self.catalog,node,demand)?,
+                None=>join::equality::select(self.catalog,node,demand,candidate.probe)?,
             };
             selected=Some(Alternatives::rule(Step::join(method.unwrap_or(JoinStrategy::Loop{
                 driver:candidate.driver,inner:candidate.inner,
@@ -211,13 +215,12 @@ impl<C: Statistics> Search<'_, C> {
         } else if let Project{input,join_scope:crate::JoinScope::Ordered(ranges),..}=node {
             inputs.push(self.enumerate(input,child,Demand{ranges,..demand})?);
         } else if matches!(node,Join{..}) {
-            let merge_prefix=join::equality::prefix_merge(self.catalog,node,demand)?;
             let Join{left,kind,..}=node else {unreachable!()};
             let nullable=demand.nullable || matches!(kind,query::JoinKind::Full|query::JoinKind::Right);
             let prefix=matches!(left.as_ref(),Join{..});
             let mut ordinal=0;
             node.visit_scoped_inputs(&mut |input,depth|{
-                let next=if ordinal==0&&prefix{Demand{prefix:true,nullable,merge_prefix,chain:&chain[..chain.len()-1],..demand}}else{Demand{correlated:demand.correlated||depth>0,..Default::default()}};
+                let next=if ordinal==0&&prefix{Demand{prefix:true,nullable,chain:&chain[..chain.len()-1],..demand}}else{Demand{correlated:demand.correlated||depth>0,..Default::default()}};
                 ordinal+=1;
                 inputs.push(self.enumerate(input,None,next)?);
                 Ok::<_, C::Error>(())

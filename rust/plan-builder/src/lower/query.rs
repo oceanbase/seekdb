@@ -924,12 +924,7 @@ fn join_tree<C: PlanCatalog>(
         let mut probe = None;
         let mut index_probe = None;
         use physical_plan::JoinMethod;
-        let unmatched_key = if binary && kind == query::JoinKind::Left
-            && !lateral && on_probes.is_empty() && parents.is_empty() && !first_row
-            && methods.hash && (subtree.is_some() || matches!(inner.source, Inner::Table(_))) {
-            let ids = subtree.as_ref().map_or(&inner.slots, |(s, _)| &s[0]);
-            reduce::unmatched_key(catalog, filters, &conditions, relation, &inner.source, ids)?
-        } else { None };
+        let unmatched_key=policy.unmatched;
         let mut method = if let Some(JoinStrategy::Hash {build,keys}) = &bounded {
             let bind=|ids:&[u64],id:u64|ids.iter().position(|&column|column==id)
                 .map(InputSlot).ok_or(super::InvalidPlan::UnboundColumn);
@@ -1040,10 +1035,17 @@ fn join_tree<C: PlanCatalog>(
         } else {
             physical_plan::JoinOutput::Matches
         };
-        if method.is_none() && subtree.is_none() && methods.hash && matches!(inner.source, Inner::Query(_)) && left_nulls.is_none() && !lateral {
-            method = conditions.first().and_then(|p| access::record_keys(p, relation, &slots))
-                .filter(|(_, rhs)| rhs.input.0 < inner.slots.len())
-                .map(|(outer, inner)| JoinMethod::RecordHash { outer, inner });
+        if let Some(JoinStrategy::Record{outer,inner:key})=strategy {
+            let bind=|field:&optimizer::physical_planner::join::Field,offset:usize,fields:&[u64]|{
+                if field.column.0>=fields.len(){return Err(super::InvalidPlan::UnboundColumn);}
+                Ok(physical_plan::RecordKey{input:InputSlot(offset+field.column.0),field:field.field,ty:field.data_type})
+            };
+            let position=outer.relation.0;
+            let fields=slots.get(position).ok_or(super::InvalidPlan::UnboundColumn)?;
+            method=Some(JoinMethod::RecordHash{
+                outer:bind(outer,slots[..position].iter().map(Vec::len).sum(),fields)?,
+                inner:bind(key,0,&inner.slots)?,
+            });
         }
         if methods.nested_loop && catalog.index_scans_enabled() && parents.is_empty()
             && kind == query::JoinKind::Inner && !lateral && on_probes.is_empty() && subtree.is_none()

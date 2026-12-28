@@ -15,7 +15,7 @@
 //! Strict equalities on both sides of a binary join reject the NULL
 //! extension. Move them to the join before choosing an access path.
 
-use super::{access, LogicalOperator, PlanCatalog, RelationIndex};
+use super::{access, LogicalOperator, PlanCatalog};
 use query::{Expr, JoinKind, Predicate};
 
 /// Only the equality key is read for an existence test. Keep the original
@@ -93,43 +93,6 @@ pub(super) fn unused_extension(node: &LogicalOperator<'_>, filters: &[Predicate]
         rejects_match |= v.relation == *b && v.catalog_id().is_some_and(|id| id.0 == key);
     }
     rejects_match
-}
-
-/// A strict ON equality rejects NULL in its right key. A different
-/// column is a witness only when its base constraint is valid for reads
-/// and no intervening join can have null-extended its row.
-pub(super) fn unmatched_key<C: PlanCatalog>(
-    catalog: &C,
-    filters: &[Predicate],
-    on: &[Predicate],
-    right: RelationIndex,
-    source: &physical_plan::Inner<C::Table,C::Index>,
-    slots: &[u64],
-) -> Result<Option<u64>, C::Error> {
-    use physical_plan::{Inner, Operator as Node};
-    let [Predicate::NullTest { row_width: None, operand: Expr::Column(query::ColumnRef::Column(v)), negated: false }] = filters
-        else { return Ok(None) };
-    let [equality] = on else { return Ok(None) };
-    let Some((outer, key)) = access::hash_equality(equality, right) else { return Ok(None) };
-    let Some(id) = v.catalog_id() else { return Ok(None) };
-    if v.relation != right || !outer.column_type.sql_type.is_signed_integer() {
-        return Ok(None);
-    }
-    if id.0 == key { return Ok(Some(key)); }
-    let Some(slot) = slots.iter().position(|n| *n == id.0) else { return Ok(None) };
-    let table = match source {
-        Inner::Table(table) => table,
-        Inner::Query(plan) => {
-            let mut node = &plan.root;
-            while let Node::Join { outer, condition, .. } = node {
-                if condition.left_nulls.is_some() { return Ok(None); }
-                node = outer;
-            }
-            let Node::Scan {table,..} = node else { return Ok(None) };
-            table
-        }
-    };
-    Ok(catalog.required_input(table,slot)?.then_some(key))
 }
 
 pub(super) fn null_extend(left: usize, right: usize) -> physical_plan::Projection {
