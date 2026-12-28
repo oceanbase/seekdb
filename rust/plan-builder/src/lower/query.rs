@@ -386,10 +386,10 @@ fn join_tree<C: PlanCatalog>(
     } = request;
     let base = preceding.len();
     let point = match &mut node {
-        LogicalOperator::Join { strategy: Some(plan), .. } => plan.point.take(),
+        LogicalOperator::Join { strategy: Some(plan), .. } => plan.projected.take().and_then(|plan|plan.point),
         _ => None,
     };
-    let access_path = point.as_deref();
+    let access_path = point.as_ref();
     let movable = (base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
         && catalog.index_scans_enabled()).then(|| movable::request(&node, filters)).flatten();
     if matches!(node, LogicalOperator::OneRow) {
@@ -2588,14 +2588,16 @@ fn build_source<'sql, C: PlanCatalog>(
                 && parents.is_empty() && partition_full.is_none() && spec.filter.is_empty() {
                 partition_pairs::projected::multi::Request::choose(&node)
             } else { None };
-            let chain = match &mut node {
-                LogicalOperator::Join { strategy: Some(plan), .. }
-                    if matches!(plan.point.as_deref(), Some(point_join::Access::Chain(_))) => {
-                        let Some(point) = plan.point.take() else {return Err(Unsupported.into())};
-                        let point_join::Access::Chain(chain) = *point else {return Err(Unsupported.into())};
+            use optimizer::physical_planner::join::point::Reorder;
+            let (chain,reorder) = match &mut node {
+                LogicalOperator::Join { strategy: Some(JoinPlan{projected:Some(projected),..}), .. } if target.is_none() => {
+                    let chain = if matches!(projected.point,Some(point_join::Access::Chain(_))) {
+                        let Some(point_join::Access::Chain(chain)) = projected.point.take() else {unreachable!()};
                         Some(chain)
-                    }
-                _ => None,
+                    } else {None};
+                    (chain,projected.reorder.take())
+                }
+                _ => (None,None),
             };
             let propagated = if target.is_none() && parents.is_empty() && direct.is_none()
                 && methods.hash && methods.nested_loop && catalog.index_scans_enabled() {
@@ -2686,17 +2688,15 @@ fn build_source<'sql, C: PlanCatalog>(
                 let ordered = matches!(&node, LogicalOperator::Join {
                     strategy: Some(JoinPlan { method: JoinStrategy::GroupMerge(_), .. }), ..
                 });
-                let mut lookups = if target.is_none() && !startup && window.is_none() && !ordered {
-                    lookup_order::request(catalog, &node, &spec)?
-                } else { None };
+                let (lookups,foreign) = match reorder {
+                    Some(Reorder::Lookup(path)) if window.is_none()&&!ordered => (Some(*path),None),
+                    Some(Reorder::Foreign(path)) if window.is_none()&&!ordered => (None,Some(path)),
+                    _ => (None,None),
+                };
                 let regroup = methods.nested_loop && target.is_none() && !startup && !ordered
                     && window.is_none() && spec.filter.len()==1 && spec.group_keys.is_empty()
                     && matches!(&node,LogicalOperator::Join {right,..}
                         if matches!(&**right,LogicalOperator::Inline { lateral:true,.. }));
-                let mut foreign = if target.is_none() && !startup && parents.is_empty()
-                    && window.is_none() && !ordered && lookups.is_none() && methods.hash {
-                    foreign_join::estimate(catalog, &node, &spec)?
-                } else { None };
                 let mut indexed = if target.is_none() && parents.is_empty() && !startup
                     && window.is_none() && lookups.is_none() && methods.nested_loop
                     && !catalog.seqscan_enabled() && catalog.index_scans_enabled() && !methods.hash && !methods.merge {
@@ -2745,8 +2745,8 @@ fn build_source<'sql, C: PlanCatalog>(
                     && target.is_none() && parents.is_empty() && !startup && window.is_none() && !ordered {
                     partition_pairs::computed::chain::Request::choose(&node, &spec)
                 } else { None };
-                let columns = lookups.as_mut().map(|p| &mut p.columns)
-                    .or_else(|| foreign.as_mut().map(|p| &mut p.columns))
+                let mut reordered_columns=Vec::new();
+                let columns = (lookups.is_some()||foreign.is_some()).then_some(&mut reordered_columns)
                     .or_else(|| indexed.as_mut().map(|p| &mut p.columns))
                     .or_else(|| paired.as_mut().map(|p| &mut p.columns))
                     .or_else(|| regroup.then_some(&mut lateral_columns))
@@ -2774,7 +2774,7 @@ fn build_source<'sql, C: PlanCatalog>(
                     range.apply(catalog, &mut result.0, &result.1)?;
                 }
                 if let Some(lookups) = lookups {
-                    lookups.apply(catalog, &mut result.0, &result.1)?;
+                    lookup_order::apply(lookups, std::mem::take(&mut reordered_columns), catalog, &mut result.0, &result.1)?;
                 }
                 if let Some(path) = paired {
                     path.apply(catalog, &mut result.0, &result.1)?;
@@ -2783,7 +2783,7 @@ fn build_source<'sql, C: PlanCatalog>(
                     path.apply(catalog, &mut result.0, &result.1, &mut spec.filter)?;
                 }
                 if let Some(path) = foreign {
-                    path.apply(&mut result.0, &result.1);
+                    foreign_join::apply(path, reordered_columns, &mut result.0, &result.1);
                 }
                 if !aggregate_columns.is_empty() {
                     lateral_join::aggregate_lookup::apply(catalog, &mut result.0, &result.1, aggregate_columns, &mut spec)?;

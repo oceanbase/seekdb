@@ -20,6 +20,23 @@ use query::{
     RelationIndex,
 };
 use sql_types::Oid;
+mod foreign;
+mod lookup;
+pub use foreign::ForeignJoin;
+pub use lookup::LookupOrder;
+
+/// Decisions that depend on the consumer of the complete join, rather
+/// than a single binary join in the left-deep input.
+#[derive(Clone)]
+pub struct Projected {
+    pub point: Option<Access>,
+    pub reorder: Option<Reorder>,
+}
+#[derive(Clone)]
+pub enum Reorder {
+    Lookup(Box<LookupOrder>),
+    Foreign(ForeignJoin),
+}
 mod chain;
 pub use chain::Chain;
 
@@ -40,7 +57,7 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
     node: &LogicalOperator<'_>,
     demand: Demand<'_>,
     nested_key: Option<(u64, i64)>,
-) -> Result<Option<Access>, C::Error> {
+) -> Result<Option<Projected>, C::Error> {
     use LogicalOperator::*;
     let (input, columns) = match node {
         Project { input, columns, .. }
@@ -74,11 +91,28 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
         spec.group_sets = sets;
         spec.having = having;
     }
-    if let Some(path) = Chain::choose(catalog, join, &spec)? {
-        return Ok(Some(Access::Chain(path)));
-    }
-    Ok(access_path(&spec, join))
+    let point = if let Some(path) = Chain::choose(catalog, join, &spec)? {
+        Some(Access::Chain(path))
+    } else {
+        access_path(&spec, join)
+    };
+    let startup = (demand.startup || demand.limit.count == Some(1) && demand.limit.offset == 0)
+        && spec.order.is_empty()
+        && !spec.distinct
+        && spec.group_keys.is_empty()
+        && filter.is_empty();
+    let reorder = if startup || matches!(point, Some(Access::Chain(_))) {
+        None
+    } else if let Some(path) = lookup::request(catalog, join, &spec)? {
+        Some(Reorder::Lookup(Box::new(path)))
+    } else if !demand.correlated && catalog.join_methods().hash {
+        foreign::estimate(catalog, join, &spec)?.map(Reorder::Foreign)
+    } else {
+        None
+    };
+    Ok((point.is_some() || reorder.is_some()).then_some(Projected { point, reorder }))
 }
+
 fn key(expr: &Expr) -> Option<(usize, u64)> {
     let Expr::Column(ColumnRef::Column(v)) = expr else {
         return None;
@@ -990,7 +1024,7 @@ pub(in crate::physical_planner) fn resolve<C: crate::Statistics>(
     candidate: super::nested::Candidate,
 ) -> Result<Option<Access>, C::Error> {
     use LogicalOperator::*;
-    let Some(mut request) = demand.point.cloned() else {
+    let Some(mut request) = demand.projected.and_then(|plan| plan.point.clone()) else {
         return Ok(None);
     };
     if demand.prefix {

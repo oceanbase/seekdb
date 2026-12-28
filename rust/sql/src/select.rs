@@ -1370,6 +1370,11 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
         constant_integer(expression)
     }
 
+    fn foreign_join(&self, child: &RelationRef<'_>, parent: &RelationRef<'_>, pairs: &[(u64,u64)])
+        -> error::Result<bool> {
+        Ok(self.resolver.foreign_join(child.id, parent.id, pairs)?)
+    }
+
     fn estimated_join_keys(&self, source:&RelationRef<'_>,column:u64) -> error::Result<Option<f32>> {
         Ok(self.resolver.estimated_join_keys(source.id,column)?)
     }
@@ -1616,10 +1621,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
 
 
 
-    fn foreign_join(&self, child: &RelationRef<'_>, parent: &RelationRef<'_>, pairs: &[(u64,u64)])
-        -> error::Result<bool> {
-        Ok(self.resolver.foreign_join(child.id, parent.id, pairs)?)
-    }
 
     fn scan_slot(&self, source: &RelationRef<'_>, column: u64) -> Option<usize> {
         self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)?

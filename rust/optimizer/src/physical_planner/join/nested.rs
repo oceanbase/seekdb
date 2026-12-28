@@ -36,7 +36,7 @@ pub struct Probe {
 }
 
 pub struct JoinPlan {
-    pub point:Option<Box<super::point::Access>>,
+    pub projected:Option<Box<super::point::Projected>>,
     pub method: JoinStrategy,
     pub probe: Probe,
 }
@@ -345,7 +345,7 @@ pub(crate) fn chain<C: Statistics>(
         let push_right = kind == JoinKind::Left
             && independent
             && simple
-            && !matches!(demand.point,Some(super::point::Access::NestedKey{..}))
+            && !matches!(demand.projected.and_then(|plan|plan.point.as_ref()),Some(super::point::Access::NestedKey{..}))
             && super::restriction::push_filters(right, conditions, width, methods.hash);
         result.push(Candidate {
             first_rows,

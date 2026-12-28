@@ -180,14 +180,6 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     ) -> Result<Option<ParallelScan>, Self::Error> {
         Ok(None)
     }
-    fn foreign_join(
-        &self,
-        _: &RelationRef<'_>,
-        _: &RelationRef<'_>,
-        _: &[(u64, u64)],
-    ) -> Result<bool, Self::Error> {
-        Ok(false)
-    }
     fn scan_slot(&self, _: &RelationRef<'_>, _: u64) -> Option<usize> {
         None
     }

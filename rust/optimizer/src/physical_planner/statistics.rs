@@ -110,6 +110,15 @@ pub trait Statistics: super::scan::AccessCatalog<AccessError=Self::Error> {
     fn nonnull_fraction(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> {
         Ok(None)
     }
+    fn foreign_join(
+        &self,
+        _: &RelationRef<'_>,
+        _: &RelationRef<'_>,
+        _: &[(u64, u64)],
+    ) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+
     fn estimated_join_keys(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> {
         Ok(None)
     }

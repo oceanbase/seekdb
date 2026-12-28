@@ -35,7 +35,7 @@ pub(crate) enum Step {
     Order(super::OrderStrategy),
     Scan(Box<ScanStrategy>),
     Distinct(super::distinct::DistinctStrategy),
-    Join(JoinStrategy,join::Probe,Option<Box<join::point::Access>>),
+    Join(JoinStrategy,join::Probe,Option<Box<join::point::Projected>>),
     Aggregate(super::aggregate::AggregateStrategy),
     Window(super::window::WindowStrategy),
     Set(Box<super::set::SetStrategy>),
@@ -192,8 +192,12 @@ impl<C: Statistics> Search<'_, C> {
             owned.as_slice()
         } else {demand.chain};
         let mut candidate=chain.last().copied();
-        let point=match candidate {
-            Some(info) if demand.point.is_some() => join::point::resolve(self.catalog,node,demand,info)?.map(Box::new),
+        let projected=match (candidate,demand.projected) {
+            (Some(info),Some(plan)) if !demand.prefix => {
+                let point=join::point::resolve(self.catalog,node,demand,info)?;
+                let reorder=plan.reorder.clone();
+                (point.is_some()||reorder.is_some()).then(||Box::new(join::point::Projected{point,reorder}))
+            }
             _=>None
         };
         if let Some(probe)=&mut candidate{
@@ -319,7 +323,7 @@ impl<C: Statistics> Search<'_, C> {
             });
             request.order = Some(id);
         } else {
-            let point;
+            let projected;
             let next = match node {
                 Inline { input, lateral, .. } => Demand {
                     correlated: demand.correlated || *lateral,
@@ -362,11 +366,11 @@ impl<C: Statistics> Search<'_, C> {
                 Project { input, .. } | Window { input, .. } | Aggregate { input, .. }
                     if matches!(input.as_ref(), Scan { .. } | Filter { .. } | Join { .. }) =>
                 {
-                    point = join::point::select(self.catalog,node,demand,if demand.order.is_empty() {
+                    projected = join::point::select(self.catalog,node,demand,if demand.order.is_empty() {
                         join::restriction::nested_key(node)
                     } else { None })?;
                     Demand {
-                        point: point.as_ref(),
+                        projected: projected.as_ref(),
                         correlated:demand.correlated,
                         root_projection:result==ResultId(0)&&matches!(node,Project{..}),
                         grouped:matches!(node,Aggregate{keys,..} if !keys.is_empty()),
@@ -401,7 +405,7 @@ impl<C: Statistics> Search<'_, C> {
                 if let Step::Scan(scan)=&mut strategy{scan.specialize(self.catalog);}
             }
             if let Step::Join(_,probe,access)=&mut strategy {
-                *access=point.clone();
+                *access=projected.clone();
                 *probe=candidate.ok_or(Unsupported)?.probe;
             }
             if let Step::Join(JoinStrategy::Loop {
@@ -473,8 +477,8 @@ impl<C: Statistics> Search<'_, C> {
             (LogicalOperator::Distinct { strategy, .. }, Step::Distinct(method)) => {
                 *strategy = Some(method)
             }
-            (LogicalOperator::Join { strategy, .. }, Step::Join(method,probe,point)) => {
-                *strategy = Some(join::JoinPlan{method,probe,point})
+            (LogicalOperator::Join { strategy, .. }, Step::Join(method,probe,projected)) => {
+                *strategy = Some(join::JoinPlan{method,probe,projected})
             }
             (LogicalOperator::Window{strategy,..},Step::Window(plan))=> *strategy=Some(plan),
             (node @ LogicalOperator::Aggregate { .. }, Step::Aggregate(mut method)) => {
