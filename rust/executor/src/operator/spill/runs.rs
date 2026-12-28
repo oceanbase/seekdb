@@ -12,9 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Stable external sort for the fixed-width signed row representation.
-//! Each run starts with a row count. A merge pass can therefore open just
+//! Stable external sort for signed and mixed scalar rows.
+//! Each run starts with its encoded byte length. A merge pass opens just
 //! its current input runs, even when a small work_mem produces thousands.
+
+mod scalars;
 
 use super::signed::{decode, SignedBlock, FIELD_BYTES};
 use super::{BoundSortKey, Error, RowData, SortRow, Spill, SpillBudget};
@@ -24,9 +26,12 @@ use crate::{MemoryLimit, Reservation};
 const MAX_FAN_IN: usize = 256;
 const BLOCK_BYTES: usize = 8192;
 
-pub(crate) struct SignedRuns {
+pub(crate) struct SortRuns {
     file: Spill,
     count: usize,
+    // Fixed-width runs keep their compact signed representation. Mixed
+    // runs use the largest retained row to budget one head per reader.
+    scalar_head: Option<usize>,
     readers: Vec<Reader>,
     heads: Vec<SortRow>,
 }
@@ -39,21 +44,32 @@ struct Reader {
 }
 
 impl Reader {
-    fn next(
-        &mut self,
-        file: &mut Spill,
-        width: usize,
-        ordinal: usize,
-    ) -> Result<Option<SortRow>, Error> {
+    fn fill(&mut self, file: &mut Spill) -> Result<bool, Error> {
         if self.position == self.block.len() {
             if self.offset == self.end {
-                return Ok(None);
+                return Ok(false);
             }
             let length = (self.end - self.offset).min(self.block.len() as u64) as usize;
             self.block.truncate(length);
             file.read_into(self.offset, &mut self.block)?;
             self.offset += length as u64;
             self.position = 0;
+        }
+        Ok(true)
+    }
+
+    fn next(
+        &mut self,
+        file: &mut Spill,
+        width: usize,
+        ordinal: usize,
+        scalar_head: Option<usize>,
+    ) -> Result<Option<SortRow>, Error> {
+        if !self.fill(file)? {
+            return Ok(None);
+        }
+        if let Some(head) = scalar_head {
+            return self.read_scalars(file, width, ordinal, head).map(Some);
         }
         let end = self.position + width * FIELD_BYTES;
         let bytes = self
@@ -74,11 +90,12 @@ impl Reader {
     }
 }
 
-impl SignedRuns {
+impl SortRuns {
     pub(crate) fn new(budget: &SpillBudget) -> Result<Self, Error> {
         Ok(Self {
             file: Spill::create(budget)?,
             count: 0,
+            scalar_head: None,
             readers: Vec::new(),
             heads: Vec::new(),
         })
@@ -86,22 +103,56 @@ impl SignedRuns {
 
     pub(crate) fn write<E: From<Error>>(
         &mut self,
-        count: usize,
+        rows: Vec<SortRow>,
+        check: &dyn Fn() -> Result<(), E>,
+    ) -> Result<(), E> {
+        let length = match &rows.first().ok_or(Error::InvalidRow)?.data {
+            RowData::Signed(values) => rows
+                .len()
+                .checked_mul(values.len())
+                .and_then(|n| n.checked_mul(FIELD_BYTES))
+                .ok_or(Error::SpillLimit)? as u64,
+            RowData::Scalars { .. } => {
+                let (length, head) = scalars::measure(&rows, check)?;
+                self.scalar_head = Some(head.max(self.scalar_head.unwrap_or_default()));
+                length
+            }
+        };
+        let mut rows = rows.into_iter();
+        self.write_run(length, check, || Ok(rows.next()))
+    }
+
+    fn write_run<E: From<Error>>(
+        &mut self,
+        length: u64,
         check: &dyn Fn() -> Result<(), E>,
         mut next: impl FnMut() -> Result<Option<SortRow>, E>,
     ) -> Result<(), E> {
-        self.file.append(&(count as u64).to_ne_bytes())?;
-        let mut block = SignedBlock::new();
-        while let Some(row) = next()? {
-            check()?;
-            let RowData::Signed(values) = row.data else {
-                return Err(Error::InvalidRow.into());
-            };
-            for value in values.iter() {
-                block.push(&mut self.file, *value)?;
+        self.file.append(&length.to_ne_bytes())?;
+        let start = self.file.length;
+        if self.scalar_head.is_some() {
+            let mut block = scalars::Block::new();
+            while let Some(row) = next()? {
+                check()?;
+                block.push(&mut self.file, &row)?;
             }
+            block.flush(&mut self.file)?;
+        } else {
+            let mut block = SignedBlock::new();
+            while let Some(row) = next()? {
+                check()?;
+                let RowData::Signed(values) = row.data else {
+                    return Err(Error::InvalidRow.into());
+                };
+                for value in values.iter() {
+                    block.push(&mut self.file, *value)?;
+                }
+            }
+            block.flush(&mut self.file)?;
         }
-        block.flush(&mut self.file)?;
+        if self.file.length - start != length {
+            return Err(Error::InvalidRow.into());
+        }
         self.count += 1;
         Ok(())
     }
@@ -114,15 +165,36 @@ impl SignedRuns {
         keys: &[BoundSortKey<'_>],
         check: &dyn Fn() -> Result<(), E>,
     ) -> Result<(), E> {
-        let row_bytes = width * FIELD_BYTES;
-        let head = size_of::<Reader>() + size_of::<SortRow>() + width * size_of::<Option<i64>>();
-        // Budget a whole number of rows per reader and cap the number of
-        // simultaneous readers. A two-way merge is the minimum for progress.
-        let fan_in = (peak / (head + row_bytes.max(1024))).clamp(2, MAX_FAN_IN);
-        let block = (peak / fan_in).saturating_sub(head).min(BLOCK_BYTES);
-        let block = (block / row_bytes).max(1) * row_bytes;
+        if width == 0 {
+            return Err(Error::InvalidRow.into());
+        }
+        let stride = match self.scalar_head {
+            Some(_) => 1,
+            None => width.checked_mul(FIELD_BYTES).ok_or(MemoryLimit)?,
+        };
+        let retained = self
+            .scalar_head
+            .unwrap_or_else(|| width.saturating_mul(size_of::<Option<i64>>()));
+        let head = retained.saturating_add(size_of::<Reader>() + size_of::<SortRow>());
+        // A variable-sized replacement may coexist with the winning head
+        // and a scratch copy of a field straddling two input blocks.
+        let scratch = self.scalar_head.unwrap_or_default().saturating_mul(2);
+        // A value wider than work_mem still needs two readers to make
+        // progress. Reserve real blocks even when the soft target is spent.
+        let minimum = head.saturating_add(1024).saturating_mul(2);
+        let available = peak
+            .saturating_sub(scratch)
+            .max(minimum)
+            .min(memory.remaining_bytes().saturating_sub(scratch));
+        let fan_in = (available / head.saturating_add(stride.max(1024))).clamp(2, MAX_FAN_IN);
+        let block = (available / fan_in).saturating_sub(head).min(BLOCK_BYTES);
+        let block = (block / stride).max(1) * stride;
         let capacity = self.count.min(fan_in);
-        memory.grow(capacity.saturating_mul(head + block))?;
+        memory.grow(
+            capacity
+                .saturating_mul(head.saturating_add(block))
+                .saturating_add(scratch),
+        )?;
         self.readers
             .try_reserve_exact(capacity)
             .map_err(|_| MemoryLimit)?;
@@ -131,12 +203,13 @@ impl SignedRuns {
             .map_err(|_| MemoryLimit)?;
         while self.count > fan_in {
             let mut output = Self::new(&self.file.budget)?;
+            output.scalar_head = self.scalar_head;
             let mut offset = 0;
             for start in (0..self.count).step_by(fan_in) {
                 check()?;
                 let runs = (self.count - start).min(fan_in);
-                let rows = self.open(&mut offset, runs, width, block, keys)?;
-                output.write(rows, check, || self.next(keys).map_err(E::from))?;
+                let length = self.open(&mut offset, runs, width, block, keys)?;
+                output.write_run(length, check, || self.next(keys).map_err(E::from))?;
             }
             self.file = output.file;
             self.count = output.count;
@@ -152,18 +225,23 @@ impl SignedRuns {
         width: usize,
         block: usize,
         keys: &[BoundSortKey<'_>],
-    ) -> Result<usize, Error> {
+    ) -> Result<u64, Error> {
         self.readers.clear();
-        let mut total = 0;
+        let mut total = 0u64;
         for ordinal in 0..count {
             let mut header = [0; size_of::<u64>()];
             self.file.read_into(*offset, &mut header)?;
-            *offset += header.len() as u64;
-            let rows = u64::from_ne_bytes(header);
-            total += rows as usize;
+            *offset = offset
+                .checked_add(header.len() as u64)
+                .ok_or(Error::InvalidRow)?;
+            let length = u64::from_ne_bytes(header);
+            total = total.checked_add(length).ok_or(Error::InvalidRow)?;
             let mut reader = Reader {
                 offset: *offset,
-                end: *offset + rows * (width * FIELD_BYTES) as u64,
+                end: offset
+                    .checked_add(length)
+                    .filter(|&end| end <= self.file.length)
+                    .ok_or(Error::InvalidRow)?,
                 block: Vec::new(),
                 position: block,
             };
@@ -175,7 +253,7 @@ impl SignedRuns {
             *offset = reader.end;
             self.heads.push(
                 reader
-                    .next(&mut self.file, width, ordinal)?
+                    .next(&mut self.file, width, ordinal, self.scalar_head)?
                     .ok_or(Error::InvalidRow)?,
             );
             self.readers.push(reader);
@@ -192,18 +270,30 @@ impl SignedRuns {
         self.heads.is_empty()
     }
 
+    pub(crate) fn head_bytes(&self) -> usize {
+        self.heads.first().map_or(0, |head| match &head.data {
+            RowData::Signed(values) => values
+                .len()
+                .saturating_mul(size_of::<values::ScalarValue>())
+                .saturating_add(size_of::<Vec<values::ScalarValue>>()),
+            RowData::Scalars { .. } => head.restored_bytes(),
+        })
+    }
+
     pub(crate) fn next(&mut self, keys: &[BoundSortKey<'_>]) -> Result<Option<SortRow>, Error> {
         let Some(first) = self.heads.first_mut() else {
             return Ok(None);
         };
         let ordinal = first.ordinal;
-        let RowData::Signed(values) = &first.data else {
-            return Err(Error::InvalidRow);
+        let width = match &first.data {
+            RowData::Signed(values) => values.len(),
+            RowData::Scalars { values, .. } => values.len(),
         };
-        let row = match self.readers[ordinal].next(&mut self.file, values.len(), ordinal)? {
-            Some(next) => std::mem::replace(first, next),
-            None => self.heads.swap_remove(0),
-        };
+        let row =
+            match self.readers[ordinal].next(&mut self.file, width, ordinal, self.scalar_head)? {
+                Some(next) => std::mem::replace(first, next),
+                None => self.heads.swap_remove(0),
+            };
         // Long stretches of peers often come from one run. Avoid walking the
         // whole heap when that run remains the first.
         if self.heads.len() > 1

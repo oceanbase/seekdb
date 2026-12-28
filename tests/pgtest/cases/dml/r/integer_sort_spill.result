@@ -11,3 +11,23 @@ k	count	sum
 3	1200	600
 4	1200	1800
 NULL	1200	3000
+QUERY PLAN
+Unique (actual rows=8.00 loops=1)
+  ->  Sort (actual rows=128.00 loops=1)
+        Sort Key: k, label DESC NULLS LAST, tag NULLS FIRST
+        Sort Method: heapsort  Memory: measured (spilled)
+        ->  Seq Scan on mixed_sort (actual rows=128.00 loops=1)
+k	bytes	suffix	tag
+-1	9001	b	NULL
+-1	9001	b	a
+-1	9001	b	z
+-1	9001	a	z
+-1	0		z
+-1	NULL	NULL	z
+NULL	9001	b	z
+NULL	NULL	NULL	z
+id
+116
+124
+6
+14

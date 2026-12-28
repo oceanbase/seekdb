@@ -18,10 +18,10 @@ use std::vec::IntoIter;
 
 use physical_plan::{BoundSortKey, SortKey};
 use physical_expr::Error;
-use sql_types::RowLayout;
+use sql_types::{Oid, RowLayout};
 use values::{NullOrder, ScalarValue};
 
-use crate::operator::spill::{SignedRuns, SortRow, Spill, SpillBudget};
+use crate::operator::spill::{SortRow, SortRuns, Spill, SpillBudget};
 use crate::operator::{
     query::Pull,
     memory::{MemoryBudget, Reservation},
@@ -208,12 +208,13 @@ pub(super) struct Sort<'a, E> {
     keys: Vec<BoundSortKey<'a>>,
     layout: &'a RowLayout,
     signed: bool,
+    run_layout: bool,
     check: Check<'a, E>,
     sorted: IntoIter<SortRow>,
     memory: Reservation,
     spill_budget: Option<&'a SpillBudget>,
     spill: Option<Spill>,
-    runs: Option<SignedRuns>,
+    runs: Option<SortRuns>,
 }
 
 impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
@@ -223,6 +224,15 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         check: Check<'a, E>,
         memory: &'a MemoryBudget,
     ) -> Result<Self, Error> {
+        let keys = SortKey::bind_all(keys, layout)?;
+        let signed = layout.columns().iter().all(|column| column.sql_type.is_signed_integer());
+        // Keep payload-only spilling for wide non-key columns. Text keys
+        // must stay available to comparisons throughout the merge.
+        let is_text = |declaration: &sql_types::SqlType| matches!(declaration.builtin(), Some(Oid::TEXT | Oid::VARCHAR));
+        let run_layout = signed || (keys.iter().any(|key| is_text(key.declaration))
+            && layout.columns().iter().all(|column| {
+                column.sql_type.is_signed_integer() || is_text(&column.sql_type)
+            }));
         Ok(Self {
             loaded: false,
             prefix: 0,
@@ -230,9 +240,10 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             bound: None,
             stats: crate::operator::SortStats { bounded: false, bytes: 0, spilled: false },
             pending: None,
-            keys: SortKey::bind_all(keys, layout)?,
+            keys,
             layout,
-            signed: layout.columns().iter().all(|column| column.sql_type.is_signed_integer()),
+            signed,
+            run_layout,
             check,
             sorted: Vec::new().into_iter(),
             memory: memory.reserve(),
@@ -253,19 +264,16 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         self.stats.spilled = true;
         sort(rows, &self.keys, self.check)?;
         if self.runs.is_none() {
-            self.runs = Some(SignedRuns::new(self.spill_budget.ok_or(MemoryLimit)?)?);
+            self.runs = Some(SortRuns::new(self.spill_budget.ok_or(MemoryLimit)?)?);
         }
-        let mut sorted = std::mem::take(rows).into_iter();
-        self.runs.as_mut().ok_or(Error::InvalidProgram)?.write(
-            sorted.len(), self.check, || Ok(sorted.next()),
-        )?;
-        drop(sorted);
+        self.runs.as_mut().ok_or(Error::InvalidProgram)?.write(std::mem::take(rows), self.check)?;
         self.memory.resize(0)?;
         Ok(())
     }
 
     fn can_merge_runs(&self) -> bool {
-        self.signed && !self.layout.is_empty() && !self.window_order && self.spill_budget.is_some()
+        self.run_layout && !self.layout.is_empty() && !self.window_order
+            && self.spill_budget.is_some() && self.spill.is_none()
     }
 
     fn extra_slots(len: usize, capacity: usize) -> usize {
@@ -287,9 +295,10 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         let additional = added_slots.saturating_add(row.retained_bytes());
         // Runs never cross a prefix boundary. Window peer permutations
         // and top-N heaps have separate ordering rules.
-        let can_flush = !heap && self.can_merge_runs() && !rows.is_empty();
+        let can_merge = !heap && self.can_merge_runs();
+        let can_flush = can_merge && !rows.is_empty();
         let start_spill = self.spill.is_none() && self.memory.exceeds_sort_target(additional)
-            && (can_flush || row.can_spill(&self.keys));
+            && if can_merge { can_flush } else { row.can_spill(&self.keys) };
         if start_spill || self.memory.grow(additional).is_err() {
             if can_flush {
                 self.flush_run(rows)?;
@@ -297,7 +306,7 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             }
             let budget = self
                 .spill_budget
-                .filter(|_| self.spill.is_none())
+                .filter(|_| self.spill.is_none() && self.runs.is_none())
                 .ok_or(MemoryLimit)?;
             if !row.can_spill(&self.keys) && !rows.iter().any(|row| row.can_spill(&self.keys)) {
                 return Err(MemoryLimit.into());
@@ -442,8 +451,15 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         (self.check)()?;
         if let Some(runs) = &mut self.runs {
             let mut out = Vec::new();
+            let mut remaining = self.memory.remaining_bytes().saturating_add(self.memory.bytes()) / 2;
             while out.len() < max_rows.get() {
                 (self.check)()?;
+                // Do not decode a whole batch of arbitrarily large text keys.
+                if !self.signed {
+                    let bytes = runs.head_bytes();
+                    if !out.is_empty() && bytes > remaining { break; }
+                    remaining = remaining.saturating_sub(bytes);
+                }
                 let Some(row) = runs.next(&self.keys)? else { break };
                 out.push(row.into_values(None, self.layout)?);
             }

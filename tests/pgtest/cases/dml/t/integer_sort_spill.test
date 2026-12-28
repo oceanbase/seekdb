@@ -8,4 +8,27 @@ INSERT INTO sort_inputs SELECT NULLIF(i%5, 0), i-3000 FROM generate_series(1, 60
 EXPLAIN (ANALYZE, TIMING OFF, COSTS OFF, SUMMARY OFF, BUFFERS OFF)
 SELECT k, sum(v) FROM sort_inputs GROUP BY k ORDER BY k;
 SELECT k, count(*), sum(v) FROM sort_inputs GROUP BY k ORDER BY k;
+
+-- Repeat each key in separate runs. The long keys differ only after 9000 bytes.
+CREATE TEMP TABLE mixed_sort(k int, label text, tag varchar(4), id int);
+INSERT INTO mixed_sort
+SELECT CASE WHEN i%8 BETWEEN 1 AND 6 THEN -1 END,
+       CASE WHEN i%8 = 1 THEN ''
+            WHEN i%8 = 3 THEN repeat('x', 9000) || 'a'
+            WHEN i%8 >= 4 THEN repeat('x', 9000) || 'b' END,
+       CASE i%8 WHEN 4 THEN NULL WHEN 6 THEN 'a' ELSE 'z' END, i
+FROM generate_series(1, 128) i;
+--replace_regex /Memory: [0-9]+kB/Memory: measured/
+EXPLAIN (ANALYZE, TIMING OFF, COSTS OFF, SUMMARY OFF, BUFFERS OFF)
+SELECT DISTINCT k, label, tag FROM mixed_sort
+ORDER BY k, label DESC NULLS LAST, tag NULLS FIRST;
+SELECT k, length(label) AS bytes, right(label, 1) AS suffix, tag
+FROM (
+    SELECT DISTINCT k, label, tag FROM mixed_sort
+    ORDER BY k, label DESC NULLS LAST, tag NULLS FIRST
+) s;
+
+-- Check input order at the end of one peer group and the start of the next.
+SELECT id FROM mixed_sort
+ORDER BY k, label DESC NULLS LAST, tag NULLS FIRST LIMIT 4 OFFSET 14;
 ROLLBACK;
