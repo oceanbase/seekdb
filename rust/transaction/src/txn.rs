@@ -4584,9 +4584,8 @@ impl Engine {
             let chains = match state.rows.try_reserve_batch(tablet, &mut plan) {
                 Ok(chains) => chains,
                 Err(index) => {
-                    let can_split = state.rows.can_split(tablet);
                     drop(state);
-                    if let Some(request) = index.wait_for_admission(tx.id.0).filter(|_| can_split) {
+                    if let Some(request) = index.wait_for_admission(tx.id.0) {
                         self.reader.state.write().unwrap().rows.split_active(tablet, request);
                     }
                     self.check_deadline_locked(tx)?;

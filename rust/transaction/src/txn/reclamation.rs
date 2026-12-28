@@ -457,7 +457,6 @@ impl Engine {
         }
         let index;
         let retired;
-        let mut tablet_rows;
         let (mut result, more) = {
             let mut state = self.reader.state.write().unwrap();
             state.running()?;
@@ -531,9 +530,8 @@ impl Engine {
             } else {
                 None
             };
-            tablet_rows = index.as_ref().map(|index| index.reclaim());
-            let mut result = if let Some(tablet_rows) = tablet_rows.as_mut() {
-                rows.reclaim_versions(tablet_rows, installed, through, budget, transactions, false)
+            let mut result = if let Some(index) = &index {
+                rows.reclaim_versions(index, installed, through, budget, transactions, false)
             } else {
                 // The entire interval is still protected; leave the index untouched.
                 crate::mvcc::CommittedReclaim {
@@ -569,9 +567,7 @@ impl Engine {
         };
         // The tablet latch still excludes new reservations on these slots.
         // The coverage and visibility changes above are already published.
-        let empty = tablet_rows.as_mut().is_some_and(|rows| rows.unlink(&result.empty_slots, &mut result.empty_chains));
-        drop(tablet_rows);
-        drop(index);
+        let empty = result.batch.take().is_some_and(memtable::ReclaimBatch::finish);
         if empty {
             self.reader.state.write().unwrap().rows.forget_empty_tablet(installed.tablet);
         }

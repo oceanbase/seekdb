@@ -446,3 +446,43 @@ fn competing_reservations_after_a_read_share_one_slot_and_pin_the_generation() {
     drop(reservations);
     assert!(tablet.freeze(None).unwrap().is_some());
 }
+
+#[test]
+fn suspended_reclamation_protects_the_layout_until_the_last_batch() {
+    let mut tablet = Tablet::<usize>::default();
+    for i in 0..4096u16 {
+        tablet
+            .write_active()
+            .reserve_prepared(i.to_be_bytes().into(), i as usize);
+    }
+    let index = tablet.sources().next().unwrap().clone();
+    let request = index.wait_for_admission(1).unwrap();
+    let mut cursor = tablet.reclaim_cursor().unwrap();
+    tablet.split_active(request);
+    assert!(index.wait_for_admission(2).is_none());
+    let mut seen = vec![false; 4096];
+    while let Some(source) = cursor.current().cloned() {
+        let batch = cursor.visit(&source, 31.try_into().unwrap(), |key, value| {
+            assert_eq!(key, (*value as u16).to_be_bytes());
+            assert!(!std::mem::replace(&mut seen[*value], true));
+            (1, *value % 3 == 0)
+        });
+        assert!(!batch.finish());
+    }
+    assert!(seen.iter().all(|v| *v));
+    let cancelled = tablet.reclaim_cursor().unwrap();
+    assert!(index.wait_for_admission(3).is_none());
+    drop(cancelled);
+    tablet.split_active(index.wait_for_admission(4).unwrap());
+    let low = tablet.read_key(&[0, 1]);
+    assert!(tablet.try_reserve_one(&[15, 254]).is_ok());
+    drop(low);
+    for i in 0..4096u16 {
+        let key = i.to_be_bytes();
+        let rows = tablet.read_key(&key);
+        assert_eq!(
+            rows.lookup(&key).next().copied(),
+            (i % 3 != 0).then_some(i as usize)
+        );
+    }
+}

@@ -466,8 +466,7 @@ impl RetiredTables {
 
 struct ReclaimCursor {
     root: crate::TabletPublication,
-    sources: Vec<Arc<TabletIndex>>,
-    end: Option<usize>,
+    cursor: memtable::ReclaimCursor<VersionChain>,
 }
 
 struct ReclaimPass {
@@ -589,17 +588,16 @@ impl TabletRowsExport {
 }
 
 #[derive(Default)]
-pub(crate) struct CommittedReclaim {
-    pub(crate) empty_slots: Vec<usize>,
+pub(crate) struct CommittedReclaim<'a> {
+    pub(crate) batch: Option<memtable::ReclaimBatch<'a, VersionChain>>,
     pub images: Vec<ResidentImage>,
     pub(crate) detached_versions: usize,
     pub decisions: Vec<Box<crate::txn::TxEntry>>,
-    pub empty_chains: Vec<(Arc<[u8]>, VersionChain)>,
     pub discarded_through: u64,
     pub protected_through: u64,
 }
 
-impl CommittedReclaim {
+impl CommittedReclaim<'_> {
     pub(crate) fn removed_versions(&self) -> usize {
         self.images.len() + self.detached_versions
     }
@@ -873,17 +871,9 @@ impl Rows {
         Ok(None)
     }
 
-    // A suspended reclaim pass resumes by physical slot number. Check before
-    // queuing for exclusive state and again after acquiring it.
-    pub(crate) fn can_split(&self, tablet: TabletId) -> bool {
-        !self.committed_reclaim_remaining.contains_key(&tablet)
-    }
-
     pub(crate) fn split_active(&mut self, tablet: TabletId, request: memtable::SplitRequest<'_, VersionChain>) {
-        if self.can_split(tablet) {
-            if let Some(table) = self.tablets.get_mut(&tablet) {
-                table.split_active(request);
-            }
+        if let Some(table) = self.tablets.get_mut(&tablet) {
+            table.split_active(request);
         }
     }
 
@@ -1192,12 +1182,10 @@ impl Rows {
         let tablet = root.tablet;
         if !self.has_pending_committed_reclaim(root) {
             self.committed_reclaim_remaining.remove(&tablet);
-            let sources = self.tablets.get(&tablet)?.sources().rev()
-                .filter(|m| !m.read().unwrap().slots().is_empty()).cloned().collect::<Vec<_>>();
-            if sources.is_empty() { return None; }
-            self.committed_reclaim_remaining.insert(tablet, ReclaimCursor { root, sources, end: None });
+            let cursor = self.tablets.get(&tablet)?.reclaim_cursor()?;
+            self.committed_reclaim_remaining.insert(tablet, ReclaimCursor { root, cursor });
         }
-        self.committed_reclaim_remaining[&tablet].sources.last().cloned()
+        self.committed_reclaim_remaining[&tablet].cursor.current().cloned()
     }
 
     pub(crate) fn forget_empty_tablet(&mut self, tablet: TabletId) {
@@ -1205,23 +1193,15 @@ impl Rows {
         if tablets.get_mut(&tablet).is_some_and(Tablet::prune) { tablets.remove(&tablet); }
     }
 
-    pub(crate) fn reclaim_versions(
-        &mut self, rows: &mut TabletRows, installed: crate::TabletPublication, through: u64,
+    pub(crate) fn reclaim_versions<'a>(
+        &mut self, index: &'a Arc<TabletIndex>, installed: crate::TabletPublication, through: u64,
         version_budget: NonZeroUsize, transactions: &mut TransactionDirectory, no_pending_sstables: bool,
-    ) -> CommittedReclaim {
+    ) -> CommittedReclaim<'a> {
         let tablet = installed.tablet;
         let mut result = CommittedReclaim::default();
         let pass = self.committed_reclaim_remaining.get_mut(&tablet).unwrap();
-        let remaining_slots = pass.end.take();
-        // Descending slots bound this pass to the keys present at its start.
-        // swap_remove fills a hole from the already visited suffix. Appended
-        // versions cannot belong to the installed interval.
-        let mut end = remaining_slots.unwrap_or(rows.slots().len()).min(rows.slots().len());
-        let mut remaining = version_budget.get();
         let mut released_bytes = 0;
-        while end > 0 && remaining > 0 {
-            end -= 1;
-            let (key, chain) = rows.slot_mut(end);
+        result.batch = Some(pass.cursor.visit(index, version_budget, |key, chain| {
             let CommittedReclaim { protected_through, discarded_through, decisions, images, .. } = &mut result;
             let mut remove = |row: &Version| {
                 if let Some(version) =
@@ -1246,28 +1226,24 @@ impl Rows {
             // after releasing the tablet latch.
             if let Some(versions) = Arc::get_mut(chain) {
                 if let Versions::Inline(Some(row)) = versions.get_mut().unwrap() {
-                    remaining -= 1;
                     if remove(row) {
                         released_bytes += resident_key_bytes(key) + version_bytes(&row.data);
-                        result.empty_slots.push(end);
                         result.detached_versions += 1;
+                        return (1, true);
                     }
-                    continue;
+                    return (1, false);
                 }
             }
             let mut chain = chain.lock().unwrap();
-            remaining = remaining.saturating_sub(chain.len().max(1));
+            let work = chain.len();
             chain.reclaim(images, remove);
             if chain.is_empty() {
                 released_bytes += resident_key_bytes(key);
-                result.empty_slots.push(end);
             }
-        }
-        if end > 0 {
-            pass.end = Some(end);
-        } else {
-            pass.sources.pop();
-            if pass.sources.is_empty() { self.committed_reclaim_remaining.remove(&tablet); }
+            (work, chain.is_empty())
+        }));
+        if pass.cursor.current().is_none() {
+            self.committed_reclaim_remaining.remove(&tablet);
         }
         released_bytes += result.images.iter().map(version_bytes).sum::<usize>();
         self.retained_bytes.fetch_sub(released_bytes, Ordering::Relaxed);

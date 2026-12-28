@@ -32,6 +32,7 @@ pub struct MemTable<C> {
     rows: RwLock<Rows<C>>,
     writers: AtomicUsize,
     exports: AtomicUsize,
+    reclaimers: AtomicUsize,
     decided_through: OnceLock<u64>,
     drains: AtomicUsize,
     changed: Condvar,
@@ -151,6 +152,10 @@ impl<C> MemTable<C> {
         self.drains.load(Ordering::Acquire) != 0
     }
 
+    fn layout_pinned(&self) -> bool {
+        self.exports.load(Ordering::Acquire) != 0 || self.reclaimers.load(Ordering::Acquire) != 0
+    }
+
     fn notify(&self) {
         let _guard = self.wait.lock().unwrap();
         self.changed.notify_all();
@@ -191,7 +196,7 @@ impl<C> MemTable<C> {
             if !self.draining() {
                 let n = self.rows.write().unwrap().slots.len();
                 if n < MIN_SPLIT_SLOTS
-                    || self.exports.load(Ordering::Acquire) != 0
+                    || self.layout_pinned()
                     || self.split_requested.swap(true, Ordering::Relaxed)
                 {
                     return None;
@@ -494,6 +499,21 @@ impl<C> Tablet<C> {
         Read::new(self.sources())
     }
 
+    /// Capture nonempty sources under the owner's exclusive latch. A pass
+    /// may pause between batches while writers continue appending rows.
+    pub fn reclaim_cursor(&self) -> Option<ReclaimCursor<C>> {
+        let sources: Vec<_> = self
+            .sources()
+            .rev()
+            .filter(|m| !m.read().unwrap().slots.is_empty())
+            .map(|m| {
+                m.reclaimers.fetch_add(1, Ordering::Relaxed);
+                ReclaimSource(m.clone())
+            })
+            .collect();
+        (!sources.is_empty()).then_some(ReclaimCursor { sources, end: None })
+    }
+
     pub fn pin(&self) -> Option<Cursor<C>> {
         Cursor::new(self.sources())
     }
@@ -508,7 +528,7 @@ impl<C: Default> Tablet<C> {
         if !Arc::ptr_eq(&self.active.first, index)
             || !self.active.extra.is_empty()
             || self.draining()
-            || index.exports.load(Ordering::Acquire) != 0
+            || index.layout_pinned()
         {
             return;
         }
@@ -775,6 +795,83 @@ impl<'a, C> Read<'a, C> {
     }
 }
 
+// Only an export excludes reclamation. Both exports and unfinished
+// reclamation exclude repartitioning the index they are walking.
+struct ReclaimSource<C>(Arc<MemTable<C>>);
+
+impl<C> Drop for ReclaimSource<C> {
+    fn drop(&mut self) {
+        self.0.reclaimers.fetch_sub(1, Ordering::Release);
+    }
+}
+
+pub struct ReclaimCursor<C> {
+    sources: Vec<ReclaimSource<C>>,
+    end: Option<usize>,
+}
+
+impl<C> ReclaimCursor<C> {
+    pub fn current(&self) -> Option<&Arc<MemTable<C>>> {
+        self.sources.last().map(|m| &m.0)
+    }
+
+    /// The visitor returns work charged and whether to detach the entry.
+    /// Traverse backwards so swap_remove only moves already processed rows
+    /// or new appends. Neither belongs to the remaining prefix.
+    pub fn visit<'a>(
+        &mut self,
+        index: &'a Arc<MemTable<C>>,
+        budget: std::num::NonZeroUsize,
+        mut visit: impl FnMut(&[u8], &mut C) -> (usize, bool),
+    ) -> ReclaimBatch<'a, C> {
+        assert!(self.current().is_some_and(|m| Arc::ptr_eq(m, index)));
+        let mut rows = index.reclaim();
+        let mut empty = Vec::new();
+        let mut remaining = budget.get();
+        let len = rows.slots.len();
+        let mut end = self.end.unwrap_or(len).min(len);
+        while end > 0 && remaining > 0 {
+            end -= 1;
+            let (key, chain) = &mut rows.slots[end];
+            let (work, remove) = visit(key, chain);
+            remaining = remaining.saturating_sub(work.max(1));
+            if remove {
+                empty.push(end);
+            }
+        }
+        if end == 0 {
+            self.sources.pop();
+            self.end = None;
+        } else {
+            self.end = Some(end);
+        }
+        ReclaimBatch { rows, empty }
+    }
+}
+
+/// Keep the same index locked until the owner has published visibility.
+#[must_use]
+pub struct ReclaimBatch<'a, C> {
+    rows: RwLockWriteGuard<'a, Rows<C>>,
+    empty: Vec<usize>,
+}
+
+impl<C> ReclaimBatch<'_, C> {
+    /// Detach in descending order and release the latch before destructors run.
+    pub fn finish(self) -> bool {
+        let Self { mut rows, empty } = self;
+        let mut detached = Vec::with_capacity(empty.len());
+        for slot in empty {
+            let removed = rows.remove_slot(slot);
+            rows.by_key.remove(removed.0.as_ref());
+            detached.push(removed);
+        }
+        let empty = rows.slots.is_empty();
+        drop(rows);
+        empty
+    }
+}
+
 pub struct Cursor<C> {
     sources: Vec<Arc<MemTable<C>>>,
     last: Arc<[u8]>,
@@ -879,10 +976,6 @@ impl<C> Rows<C> {
     pub fn slots(&self) -> &[Slot<C>] {
         &self.slots
     }
-    pub fn slot_mut(&mut self, n: usize) -> (&Arc<[u8]>, &mut C) {
-        let (key, chain) = &mut self.slots[n];
-        (key, chain)
-    }
     pub fn take_activity(&self) -> bool {
         self.writes_since_sample.swap(false, Ordering::Relaxed)
     }
@@ -960,18 +1053,6 @@ impl<C> Rows<C> {
             self.slots.shrink_to_fit();
         }
         removed
-    }
-
-    /// Detach in descending order. Destructors can run outside the latch.
-    pub fn unlink(&mut self, slots: &[usize], detached: &mut Vec<Slot<C>>) -> bool {
-        debug_assert!(slots.windows(2).all(|pair| pair[0] > pair[1]));
-        detached.reserve(slots.len());
-        for &slot in slots {
-            let removed = self.remove_slot(slot);
-            self.by_key.remove(removed.0.as_ref());
-            detached.push(removed);
-        }
-        self.slots.is_empty()
     }
 
     pub fn range<R: RangeBounds<[u8]>>(
