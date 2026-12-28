@@ -311,18 +311,6 @@ impl Access<'_> {
         Ok(self.resolver()?.aligned_leaf_slots(sides, keys)?)
     }
 
-    fn aligned_scans<'a>(&self, tables: [&BindingId; 2], keys: std::ops::RangeInclusive<i64>,
-        key: impl Fn(usize, &Relation) -> Option<Vec<catalog::partition::PartitionJoinKey<'a>>>)
-        -> error::Result<Vec<[(BindingId, f32); 2]>> {
-        let selected = self.aligned_slots(tables, keys, key)?;
-        if selected.is_empty() {
-            return Ok(Vec::new());
-        }
-        let left = self.leaf_scans(tables[0])?;
-        let right = self.leaf_scans(tables[1])?;
-        Ok(selected.into_iter().map(|i| [left[i], right[i]]).collect())
-    }
-
     fn leaf_estimates(&self, table: &BindingId) -> error::Result<Vec<(usize, f32)>> {
         let relation = self.resolve(table)?;
         if !relation.is_partitioned() || relation.has_row_security() {
@@ -1088,11 +1076,6 @@ impl ReadCatalog for &Access<'_> {
         self.settings.is_some_and(|(_, s)| s.boolean(variables::Key::EnableIndexonlyscan))
     }
 
-    fn stored_column(&self, table: &BindingId, slot: usize) -> error::Result<Option<u64>> {
-        if table.is_virtual() { return Ok(None); }
-        Ok(self.resolve(table)?.codec().columns().get(slot).map(|column| column.id))
-    }
-
     fn complete_parent(&self, leaves: &[&BindingId]) -> error::Result<Option<BindingId>> {
         let Some(first) = leaves.first() else { return Ok(None) };
         if leaves.iter().any(|leaf| leaf.is_virtual() || leaf.version != first.version) {
@@ -1107,22 +1090,6 @@ impl ReadCatalog for &Access<'_> {
             }
         }
         Ok(Some(self.bind(table)))
-    }
-
-    fn leaf_covering_index(&self, table: &BindingId, keys: &[u64])
-        -> error::Result<Option<plan_builder::OrderedIndex<Oid>>> {
-        tuple::ordered_index(self, table, keys, keys, tuple::IndexUse::Leaf)
-    }
-
-    fn leaf_key(&self, table: &BindingId, column: u64)
-        -> error::Result<(Option<f32>, Option<Oid>)> {
-        let binding = self.binding(table)?;
-        let mut leaves = binding.leaves();
-        let Some((_, leaf)) = leaves.next() else { return Ok((None, None)) };
-        if leaves.next().is_some() || !binding.table.codec().columns().iter().any(|c| c.id == column) {
-            return Ok((None, None));
-        }
-        self.leaf_statistics(leaf, column)
     }
 
     fn leaf_fraction(&self, table: &BindingId, position:usize, column: u64, ranges: &[(i64,i64)])
@@ -1165,15 +1132,6 @@ impl ReadCatalog for &Access<'_> {
         let scans = [self.leaf_estimates(tables[0])?,self.leaf_estimates(tables[1])?];
         Ok(groups.into_iter().map(|pair| std::array::from_fn(|i|
             pair[i].iter().map(|&j| scans[i][j]).collect())).collect())
-    }
-
-    fn join_subtrees(&self, tables: [&BindingId; 2], keys: &[[u64; 2]],
-        filters: [&[query::Predicate]; 2], bounds: Option<query::PartitionJoinBounds>) -> error::Result<Vec<[Vec<(BindingId, f32)>; 2]>> {
-        let groups=self.join_groups(tables,keys,filters,bounds)?;
-        if groups.is_empty(){return Ok(vec![]);}
-        let scans = [self.leaf_scans(tables[0])?,self.leaf_scans(tables[1])?];
-        Ok(groups.into_iter().map(|pair| std::array::from_fn(|i|
-            pair[i].iter().map(|&(j,_)| scans[i][j]).collect())).collect())
     }
 
     fn aligned_leaves(&self,tables:[&BindingId;2],keys:optimizer::physical_planner::partition::Keys<'_>,bounds:std::ops::RangeInclusive<i64>)
@@ -1274,29 +1232,6 @@ impl ReadCatalog for &Access<'_> {
             } else {None};
             Ok(Leaf{position,rows:[estimate(left)?,estimate(right)?],distinct,indexes})
         }).collect()
-    }
-
-    fn aligned_partitions(&self, tables: [&BindingId; 2], columns: [u64; 2],
-        keys: std::ops::RangeInclusive<i64>)
-        -> error::Result<Vec<[(BindingId, f32); 2]>> {
-        self.aligned_scans(tables, keys, |i, relation| {
-            relation.codec().columns().iter().position(|c| c.id == columns[i])
-                .map(|s| vec![catalog::partition::PartitionJoinKey::Slot(s)])
-        })
-    }
-
-    fn expression_partitions(&self, tables: [&BindingId; 2], expressions: &[[&query::Expr; 2]])
-        -> error::Result<Vec<[(BindingId, f32); 2]>> {
-        use catalog::partition::PartitionJoinKey;
-        self.aligned_scans(tables, i64::MIN..=i64::MAX, |i, relation| {
-            expressions.iter().map(|pair| match pair[i] {
-                query::Expr::Column(query::ColumnRef::Column(var)) => {
-                    let id = var.catalog_id()?.0;
-                    relation.codec().columns().iter().position(|c| c.id == id).map(PartitionJoinKey::Slot)
-                }
-                expr => Some(PartitionJoinKey::Expression(expr)),
-            }).collect()
-        })
     }
 
     fn pair_indexes(&self, tables: [&BindingId; 3], columns: [u64; 3])
@@ -1412,14 +1347,6 @@ impl ReadCatalog for &Access<'_> {
 
     fn bind_probe(&self, probe:&BindingId) -> error::Result<BindingId> {
         Ok(*probe)
-    }
-
-    fn probe_partitions(&self, table: &BindingId, probe: &BindingId)
-        -> error::Result<Vec<(BindingId, BindingId, f32)>> {
-        if table.is_virtual() || probe.is_virtual() {
-            return Ok(Vec::new());
-        }
-        Ok(self.leaf_scans(table)?.into_iter().map(|(leaf, rows)| (leaf, *probe, rows)).collect())
     }
 
     fn null_partitions(&self, table: &BindingId, column: &query::Expr) -> error::Result<Vec<usize>> {

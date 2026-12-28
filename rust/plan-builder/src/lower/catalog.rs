@@ -199,67 +199,12 @@ pub trait PlanCatalog: optimizer::Statistics<Error: From<PlanBuildError> + From<
     ) -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
         self.covering_index(table, &[key], &[key])
     }
-    fn probe_partitions(
-        &self,
-        _: &Self::Table,
-        _: &Self::Table,
-    ) -> Result<Vec<(Self::Table, Self::Table, f32)>, Self::Error> {
-        Ok(Vec::new())
-    }
-    /// Resolve a physical scan slot before a lateral projection.
-    fn stored_column(
-        &self,
-        _table: &Self::Table,
-        _slot: usize,
-    ) -> Result<Option<u64>, Self::Error> {
-        Ok(None)
-    }
     /// Recover the parent only for a complete ordered set of leaf scans.
     fn complete_parent(
         &self,
         _leaves: &[&Self::Table],
     ) -> Result<Option<Self::Table>, Self::Error> {
         Ok(None)
-    }
-    fn leaf_covering_index(
-        &self,
-        _table: &Self::Table,
-        _keys: &[u64],
-    ) -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
-        Ok(None)
-    }
-    /// Non-null distinct values and a point index of one selected leaf.
-    fn leaf_key(
-        &self,
-        _table: &Self::Table,
-        _column: u64,
-    ) -> Result<(Option<f32>, Option<Self::Index>), Self::Error> {
-        Ok((None, None))
-    }
-    /// Corresponding leaf scans with matching key types and bounds.
-    fn expression_partitions(
-        &self,
-        _tables: [&Self::Table; 2],
-        _expressions: &[[&query::Expr; 2]],
-    ) -> Result<Vec<[(Self::Table, f32); 2]>, Self::Error> {
-        Ok(Vec::new())
-    }
-    fn join_subtrees(
-        &self,
-        _tables: [&Self::Table; 2],
-        _keys: &[[u64; 2]],
-        _filters: [&[query::Predicate]; 2],
-        _bounds: Option<query::PartitionJoinBounds>,
-    ) -> Result<Vec<[Vec<(Self::Table, f32)>; 2]>, Self::Error> {
-        Ok(Vec::new())
-    }
-    fn aligned_partitions(
-        &self,
-        _tables: [&Self::Table; 2],
-        _columns: [u64; 2],
-        _keys: std::ops::RangeInclusive<i64>,
-    ) -> Result<Vec<[(Self::Table, f32); 2]>, Self::Error> {
-        Ok(Vec::new())
     }
     fn bind_groups(&mut self,table:&Self::Table,instance:usize)
         ->Result<Vec<Vec<(Self::Table,f32)>>,Self::Error>;

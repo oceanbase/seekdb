@@ -158,22 +158,10 @@ pub(crate) trait ReadCatalog {
     fn probe_leaves(&self, _: &Self::Table, _: &Self::Table)
         -> error::Result<Vec<(usize,f32)>> { Ok(Vec::new()) }
     fn bind_probe(&self, _: &Self::Table) -> error::Result<Self::Table> { Err(sql_error::invalid_row()) }
-    fn probe_partitions(&self, _: &Self::Table, _: &Self::Table)
-        -> error::Result<Vec<(Self::Table, Self::Table, f32)>> { Ok(Vec::new()) }
     fn covering_scans_enabled(&self) -> bool { false }
-    fn stored_column(&self, _table: &Self::Table, _slot: usize)
-        -> error::Result<Option<u64>> { Ok(None) }
     fn complete_parent(&self, _leaves: &[&Self::Table]) -> error::Result<Option<Self::Table>> { Ok(None) }
-    fn leaf_covering_index(&self, _table: &Self::Table, _keys: &[u64])
-        -> error::Result<Option<plan_builder::OrderedIndex<Self::Index>>> { Ok(None) }
-    fn leaf_key(&self, _table: &Self::Table, _column: u64)
-        -> error::Result<(Option<f32>, Option<Self::Index>)> { Ok((None, None)) }
-    fn expression_partitions(&self, _tables: [&Self::Table; 2], _expressions: &[[&query::Expr; 2]])
-        -> error::Result<Vec<[(Self::Table, f32); 2]>> { Ok(Vec::new()) }
     fn leaf_fraction(&self, _: &Self::Table, _: usize, _: u64, _: &[(i64,i64)])
         -> error::Result<Option<f32>> { Ok(None) }
-    fn join_subtrees(&self, _tables: [&Self::Table; 2], _keys: &[[u64; 2]],
-        _filters: [&[query::Predicate]; 2], _bounds: Option<query::PartitionJoinBounds>) -> error::Result<Vec<[Vec<(Self::Table, f32)>; 2]>> { Ok(Vec::new()) }
     fn join_groups(&self,_tables:[&Self::Table;2],_keys:&[[u64;2]],_filters:[&[query::Predicate];2],_bounds:Option<query::PartitionJoinBounds>)
         ->error::Result<optimizer::physical_planner::partition::LeafGroups>{Ok(vec![])}
     fn aligned_leaves(&self,_tables:[&Self::Table;2],_keys:optimizer::physical_planner::partition::Keys<'_>,_bounds:std::ops::RangeInclusive<i64>)
@@ -190,9 +178,6 @@ pub(crate) trait ReadCatalog {
         ->error::Result<Vec<(i64,f32)>>{Ok(vec![])}
     fn join_leaves(&self, _tables:[&Self::Table;2], _keys:[u64;2], _inner:&Expr, _ordered:bool)
         ->error::Result<Vec<optimizer::physical_planner::join::fractional::Leaf>>{Ok(Vec::new())}
-    fn aligned_partitions(&self, _tables: [&Self::Table; 2], _columns: [u64; 2],
-        _keys: std::ops::RangeInclusive<i64>)
-        -> error::Result<Vec<[(Self::Table, f32); 2]>> { Ok(Vec::new()) }
     fn pair_indexes(&self,_tables:[&Self::Table;3],_columns:[u64;3])
         ->error::Result<Vec<optimizer::physical_planner::membership::PartitionIndex>>{Ok(Vec::new())}
     fn partition_aggregation_enabled(&self) -> bool { false }
@@ -803,13 +788,6 @@ pub(crate) trait PlanOrigins<T, I> {
     fn partition(&self, parent: &T, leaf: &T);
     fn write_partitions(&mut self, parent: &T, leaves: &[T]) -> error::Result<()>;
     fn complete_parent(&self, leaves: &[&T], parent: &T);
-    fn partition_pairs(&self, parents: [&T; 2], pairs: &[[(T, f32); 2]]) {
-        for pair in pairs {
-            for (parent, (leaf, _)) in parents.into_iter().zip(pair) {
-                self.partition(parent, leaf);
-            }
-        }
-    }
     fn work_table(&mut self, key: &std::sync::Arc<physical_expr::PhysicalExpr>,
         work: &optimizer::WorkTable<'_>, columns: &[query::TargetEntry<'_>]);
     fn function(&mut self, function: &std::sync::Arc<physical_expr::PhysicalExpr>, argument: &query::Expr,
@@ -1722,64 +1700,12 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         self.catalog.positive_key_index(table, slot)
     }
 
-    fn probe_partitions(&self, table: &Self::Table, probe: &Self::Table)
-        -> error::Result<Vec<(Self::Table, Self::Table, f32)>> {
-        let probes = self.catalog.probe_partitions(table, probe)?;
-        if let Some(observer) = &self.origins_observer {
-            for (leaf, _, _) in &probes {
-                observer.partition(table, leaf);
-            }
-        }
-        Ok(probes)
-    }
-    fn stored_column(&self, table: &Self::Table, slot: usize) -> error::Result<Option<u64>> {
-        self.catalog.stored_column(table, slot)
-    }
     fn complete_parent(&self, leaves: &[&Self::Table]) -> error::Result<Option<Self::Table>> {
         let table = self.catalog.complete_parent(leaves)?;
         if let (Some(observer), Some(parent)) = (&self.origins_observer, &table) {
             observer.complete_parent(leaves, parent);
         }
         Ok(table)
-    }
-    fn leaf_covering_index(&self, table: &Self::Table, keys: &[u64])
-        -> error::Result<Option<plan_builder::OrderedIndex<Self::Index>>> {
-        self.catalog.leaf_covering_index(table, keys)
-    }
-    fn leaf_key(&self, table: &Self::Table, column: u64)
-        -> error::Result<(Option<f32>, Option<Self::Index>)> {
-        self.catalog.leaf_key(table, column)
-    }
-    fn expression_partitions(&self, tables: [&Self::Table; 2], expressions: &[[&query::Expr; 2]])
-        -> error::Result<Vec<[(Self::Table, f32); 2]>> {
-        let pairs = self.catalog.expression_partitions(tables, expressions)?;
-        if let Some(observer) = &self.origins_observer {
-            observer.partition_pairs(tables, &pairs);
-        }
-        Ok(pairs)
-    }
-    fn join_subtrees(&self, tables: [&Self::Table; 2], keys: &[[u64; 2]],
-        filters: [&[query::Predicate]; 2], bounds: Option<query::PartitionJoinBounds>) -> error::Result<Vec<[Vec<(Self::Table, f32)>; 2]>> {
-        let groups = self.catalog.join_subtrees(tables, keys, filters, bounds)?;
-        if let Some(observer) = &self.origins_observer {
-            for pair in &groups {
-                for (parent, members) in tables.into_iter().zip(pair) {
-                    for (leaf, _) in members {
-                        observer.partition(parent, leaf);
-                    }
-                }
-            }
-        }
-        Ok(groups)
-    }
-    fn aligned_partitions(&self, tables: [&Self::Table; 2], columns: [u64; 2],
-        keys: std::ops::RangeInclusive<i64>)
-        -> error::Result<Vec<[(Self::Table, f32); 2]>> {
-        let pairs = self.catalog.aligned_partitions(tables, columns, keys)?;
-        if let Some(observer) = &self.origins_observer {
-            observer.partition_pairs(tables, &pairs);
-        }
-        Ok(pairs)
     }
     fn bind_groups(&mut self,table:&Self::Table,instance:usize)->error::Result<Vec<Vec<(Self::Table,f32)>>>{
         let groups=self.tables.groups.remove(&instance).ok_or_else(sql_error::invalid_row)?;

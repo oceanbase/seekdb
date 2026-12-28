@@ -15,27 +15,8 @@
 //! A lateral subquery may become independent after removing unused
 //! target expressions. Join its local partitions first and retain the
 //! parent's text equality and post-join filter at the outer level.
-use super::super::{outer_node, LogicalOperator, PlanCatalog};
+use super::super::{PlanCatalog, outer_node};
 use super::*;
-
-pub(in super::super) fn widths<C: PlanCatalog>(
-    catalog: &C,
-    node: &LogicalOperator<'_>,
-) -> Option<(usize, usize)> {
-    let LogicalOperator::Join {
-        left,
-        right,
-        kind: query::JoinKind::Left,
-        ..
-    } = node
-    else {
-        return None;
-    };
-    if !matches!(left.as_ref(), LogicalOperator::Scan { lock: None, .. }) {
-        return None;
-    }
-    qualify::partition_widths(right, catalog)
-}
 
 pub(super) fn text_slot(e: &PhysicalExpr) -> Option<InputSlot> {
     let ty = e.result_type();
@@ -56,8 +37,9 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
-    widths: (usize, usize),
+    path: &optimizer::physical_planner::partition::lateral::Pair,
 ) -> Result<(), C::Error> {
+    let widths = path.widths;
     let [driver, _] = slots else { return Ok(()) };
     let width = driver.len();
     let node = match root {
@@ -180,29 +162,31 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         };
         local_items.push(Item::Forward(InputSlot(slot)));
     }
-    let (Some(x), Some(y)) = (
-        catalog.stored_column(left, a.0)?,
-        catalog.stored_column(right, b.0)?,
-    ) else {
-        return Ok(());
-    };
-    let pairs = catalog.aligned_partitions([left, right], [x, y], i64::MIN..=i64::MAX)?;
-    if pairs.is_empty() {
-        return Ok(());
-    }
-    let drivers = catalog.probe_partitions(base, left)?;
-    if drivers.is_empty() {
-        return Ok(());
-    }
+    let drivers = path
+        .drivers
+        .iter()
+        .map(|&i| catalog.bind_leaf(base, i))
+        .collect::<Result<Vec<_>, C::Error>>()?;
+    let pairs = path
+        .local
+        .iter()
+        .map(|&(i, build_left)| {
+            Ok((
+                catalog.bind_leaf(left, i)?,
+                catalog.bind_leaf(right, i)?,
+                build_left,
+            ))
+        })
+        .collect::<Result<Vec<_>, C::Error>>()?;
     let children = pairs
         .into_iter()
-        .map(|[(left, n), (right, m)]| Node::Join {
+        .map(|(left, right, build_left)| Node::Join {
             outer: Box::new(outer_node(Inner::Table(left))),
             inner: Inner::Table(right),
             method: JoinMethod::HashPairs {
                 keys: vec![(a, b)],
                 widths,
-                build_left: n < m,
+                build_left,
             },
             condition: JoinCondition {
                 reuse: InnerReuse::Scan,
@@ -223,7 +207,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let driver = Node::Append {
         children: drivers
             .into_iter()
-            .map(|(t, _, _)| outer_node(Inner::Table(t)))
+            .map(|t| outer_node(Inner::Table(t)))
             .collect(),
     };
     *node = Node::Join {

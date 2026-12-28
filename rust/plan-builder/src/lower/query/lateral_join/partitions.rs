@@ -14,20 +14,29 @@
 
 //! Correlated scans on matching partition keys. Keep the rate, seed
 //! and scan restrictions bound to the current driver row.
-use super::super::{outer_node, PlanCatalog};
+use super::super::{PlanCatalog, outer_node};
 use super::*;
 use physical_plan::ScanAccess;
 
 mod levels;
 pub(in super::super) use levels::Groups;
+use optimizer::physical_planner::partition::lateral::{Pair, Scan as Route};
 
 pub(in super::super) fn apply<C: PlanCatalog>(
     catalog: &C,
+    path: &Route,
     root: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
 ) -> Result<(), C::Error> {
     let [driver, _] = slots else { return Ok(()) };
-    if levels::probes(catalog,root,driver)? { return Ok(()) }
+    let positions = match path {
+        Route::Groups(groups) => {
+            levels::probes(catalog, root, driver, groups)?;
+            return Ok(());
+        }
+        Route::Sample(positions) => positions,
+        Route::Count { .. } => return Ok(()),
+    };
     let Node::Join {
         outer,
         inner: Inner::Query(q),
@@ -44,7 +53,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         return Ok(());
     }
     let width = driver.len();
-    let Some((probe, key)) = equality(condition, width) else {
+    let Some((_, key)) = equality(condition, width) else {
         return Ok(());
     };
     let Node::Projection { input, expressions } = &q.root else {
@@ -59,7 +68,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Some(Item::Forward(slot)) = items.get(key.0) else {
+    let Some(Item::Forward(_)) = items.get(key.0) else {
         return Ok(());
     };
     let Node::BindOuter { input } = &**input else {
@@ -77,21 +86,17 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let (Some(left), Some(right)) = (shape::full_scan(outer), shape::full_scan(input)) else {
         return Ok(());
     };
-    let Some(id) = catalog.stored_column(right, slot.0 - width)? else {
-        return Ok(());
-    };
-    let pairs =
-        catalog.aligned_partitions([left, right], [driver[probe.0], id], i64::MIN..=i64::MAX)?;
-    if pairs.is_empty() {
-        return Ok(());
-    }
+    let pairs = positions
+        .iter()
+        .map(|&i| Ok((catalog.bind_leaf(left, i)?, catalog.bind_leaf(right, i)?)))
+        .collect::<Result<Vec<_>, C::Error>>()?;
     let slots = ProjectionSlots { width, items };
     let Some(test) = slots.on(&condition.predicates[0]) else {
         return Ok(());
     };
     let children = pairs
         .into_iter()
-        .map(|[(l, _), (r, _)]| {
+        .map(|(l, r)| {
             let sample = Node::Sample {
                 input: Box::new(outer_node(Inner::Table(r))),
                 block: *block,
@@ -162,6 +167,7 @@ fn sides(test: &PhysicalExpr, width: usize) -> Option<Keys> {
 /// equality above the nullable projection rejects every unmatched row.
 pub(in super::super) fn count<C: PlanCatalog>(
     catalog: &C,
+    path: &Route,
     root: &mut Node<C::Table, C::Index>,
     slots: &[Vec<u64>],
 ) -> Result<(), C::Error> {
@@ -177,7 +183,14 @@ pub(in super::super) fn count<C: PlanCatalog>(
     else {
         return Ok(());
     };
-    if levels::probes(catalog,rows,driver)? { return Ok(()) }
+    let (leaves, covering) = match path {
+        Route::Groups(groups) => {
+            levels::probes(catalog, rows, driver, groups)?;
+            return Ok(());
+        }
+        Route::Count { leaves, covering } => (leaves, *covering),
+        Route::Sample(_) => return Ok(()),
+    };
     let Node::Filter { input, predicates } = rows.as_ref() else {
         return Ok(());
     };
@@ -208,8 +221,12 @@ pub(in super::super) fn count<C: PlanCatalog>(
     // copy of the strict WHERE equality to its output before caching.
     // Keep this plan intact until the entire partition path is proven.
     let (projection, copied) = match &q.root {
-        Node::Filter { input, predicates } if matches!(condition.reuse, InnerReuse::Memoize { .. }) => {
-            let [copy] = predicates.as_slice() else { return Ok(()) };
+        Node::Filter { input, predicates }
+            if matches!(condition.reuse, InnerReuse::Memoize { .. }) =>
+        {
+            let [copy] = predicates.as_slice() else {
+                return Ok(());
+            };
             (input.as_ref(), Some(copy))
         }
         other if qualify::unconditional(condition) => (other, None),
@@ -238,17 +255,29 @@ pub(in super::super) fn count<C: PlanCatalog>(
         if remap(copy, &|slot| slots.forwarded(slot)).and_then(|p| sides(&p, width)) != Some(keys) {
             return Ok(());
         }
-        let [on] = condition.predicates.as_slice() else { return Ok(()) };
-        let Some((probe, field)) = sides(on, width) else { return Ok(()) };
-        let Some(Item::Forward(key)) = items.get(field.0 - width) else { return Ok(()) };
+        let [on] = condition.predicates.as_slice() else {
+            return Ok(());
+        };
+        let Some((probe, field)) = sides(on, width) else {
+            return Ok(());
+        };
+        let Some(Item::Forward(key)) = items.get(field.0 - width) else {
+            return Ok(());
+        };
         if key.0 < width {
             return Ok(());
         }
         (input.as_ref(), probe, *key)
     } else {
-        let Node::Filter { input, predicates } = input.as_ref() else { return Ok(()) };
-        let [on] = predicates.as_slice() else { return Ok(()) };
-        let Some((probe, key)) = sides(on, width) else { return Ok(()) };
+        let Node::Filter { input, predicates } = input.as_ref() else {
+            return Ok(());
+        };
+        let [on] = predicates.as_slice() else {
+            return Ok(());
+        };
+        let Some((probe, key)) = sides(on, width) else {
+            return Ok(());
+        };
         (input.as_ref(), probe, key)
     };
     let Node::BindOuter { input } = input else {
@@ -257,19 +286,11 @@ pub(in super::super) fn count<C: PlanCatalog>(
     let (Some(left), Some(right)) = (shape::full_scan(outer), shape::full_scan(input)) else {
         return Ok(());
     };
-    let Some(id) = catalog.stored_column(right, key.0 - width)? else {
-        return Ok(());
-    };
-    let pairs =
-        catalog.aligned_partitions([left, right], [driver[probe.0], id], i64::MIN..=i64::MAX)?;
-    if pairs.is_empty() {
-        return Ok(());
-    }
     let mut children = Vec::new();
-    for [(l, _), (r, _)] in pairs {
-        let Some(index) = catalog.leaf_key(&r, id)?.1 else {
-            return Ok(());
-        };
+    for &(position, index) in leaves {
+        let l = catalog.bind_leaf(left, position)?;
+        let r = catalog.bind_leaf(right, position)?;
+        let index = catalog.bind_index(&r, index)?;
         let lookup = Node::Scan {
             table: r,
             access: ScanAccess::Secondary {
@@ -277,11 +298,17 @@ pub(in super::super) fn count<C: PlanCatalog>(
                 key: IndexSearch::Outer {
                     slot: probe,
                     position: 0,
-                    covered: key == check && catalog.covering_scans_enabled(),
+                    covered: key == check && covering,
                 },
             },
         };
-        children.push(leaf_join(l, lookup, vec![filter.clone()], expressions, &q.output));
+        children.push(leaf_join(
+            l,
+            lookup,
+            vec![filter.clone()],
+            expressions,
+            &q.output,
+        ));
     }
     **rows = Node::Append { children };
     Ok(())
@@ -294,7 +321,7 @@ pub(in super::super) fn chain<C: PlanCatalog>(
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,
     driver: &[u64],
-    widths: (usize, usize),
+    path: &Pair,
 ) -> Result<(), C::Error> {
     use physical_plan::{IndexNestedLoopJoin, IndexProbe, IndexSearch};
     let Node::Join {
@@ -352,7 +379,7 @@ pub(in super::super) fn chain<C: PlanCatalog>(
     }
     // The local hash slots exclude the enclosing row. The ON predicate
     // retains that row in its input when rechecked by the index join.
-    let (a, b) = match method {
+    let (a, _) = match method {
         JoinMethod::Hash { outer, inner } if outer.len() == 1 => (outer[0], *inner),
         JoinMethod::HashPairs { keys, .. } if keys.len() == 1 => keys[0],
         _ => return Ok(()),
@@ -360,39 +387,14 @@ pub(in super::super) fn chain<C: PlanCatalog>(
     if !matches!(items.get(output.0),Some(Item::Forward(i)) if i.0==width+a.0) {
         return Ok(());
     }
-    let (Some(x), Some(y)) = (
-        catalog.stored_column(left, a.0)?,
-        catalog.stored_column(right, b.0)?,
-    ) else {
-        return Ok(());
-    };
-    let pairs =
-        catalog.aligned_partitions([base, left], [driver[probe.0], x], i64::MIN..=i64::MAX)?;
-    if pairs.is_empty() {
-        return Ok(());
-    }
-    let others = catalog.aligned_partitions([left, right], [x, y], i64::MIN..=i64::MAX)?;
-    if others.len() != pairs.len() {
-        return Ok(());
-    }
-    let mut covered = catalog.covering_scans_enabled();
-    let mut check = |slot: InputSlot| {
-        if (width..width + widths.0).contains(&slot.0) && slot.0 != width + a.0 {
-            covered = false
-        }
-    };
-    for item in items {
-        match item {
-            Item::Forward(i) => check(*i),
-            Item::Compute { expr, .. } => expr.visit_inputs(&mut check),
-            Item::Constant(_) => {}
-        }
-    }
-    let mut children = vec![];
-    for ([(d, _), (l, _)], [_, (r, _)]) in pairs.into_iter().zip(others) {
-        let (Some(li), Some(ri)) = (catalog.leaf_key(&l, x)?.1, catalog.leaf_key(&r, y)?.1) else {
-            return Ok(());
-        };
+    let covered = path.covered;
+    let mut children = Vec::new();
+    for &(position, other, li, ri) in &path.probes {
+        let d = catalog.bind_leaf(base, position)?;
+        let l = catalog.bind_leaf(left, position)?;
+        let r = catalog.bind_leaf(right, other)?;
+        let li = catalog.bind_index(&l, li)?;
+        let ri = catalog.bind_index(&r, ri)?;
         let mut outer = outer_node(Inner::Table(d));
         if !filters.is_empty() {
             outer = Node::Filter {

@@ -39,6 +39,7 @@ pub mod computed;
 pub mod global;
 pub mod projected;
 pub mod derived;
+pub mod lateral;
 pub mod join;
 pub mod levels;
 pub mod membership;

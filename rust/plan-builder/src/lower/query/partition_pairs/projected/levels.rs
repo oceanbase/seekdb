@@ -16,10 +16,6 @@
 //! permit. Each input of a local hash join can itself be an append.
 use super::*;
 
-pub(in super::super::super) use optimizer::physical_planner::join::fractional::{
-    equality,
-};
-
 pub(in super::super::super) struct Request<'a> {
     path: &'a optimizer::physical_planner::partition::levels::Join,
     pub(in super::super::super) columns: Vec<ColumnDesc>,

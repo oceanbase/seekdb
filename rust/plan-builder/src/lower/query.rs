@@ -384,6 +384,11 @@ fn join_tree<C: PlanCatalog>(
     } = request;
     let base = preceding.len();
     use optimizer::physical_planner::join::point::lookup::Inner as Lookup;
+    use optimizer::physical_planner::partition::lateral::Lateral as PartitionLateral;
+    let partition_lateral=match &node{
+        LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_deref().and_then(|p|p.partition_lateral.clone()),
+        _=>None,
+    };
     let (point,mut lookups)=match &mut node{
         LogicalOperator::Join{strategy:Some(plan),..}=>(plan.projected.take().and_then(|plan|plan.point),plan.lookups.take()),
         _=>(None,None),
@@ -623,15 +628,9 @@ fn join_tree<C: PlanCatalog>(
         let group_scan = if single_group_driver && projected_scan {
             grouping::scan_width(&right, catalog)
         } else { None };
-        let lateral_groups = if binary && kind == query::JoinKind::Left && lateral
-            && parents.is_empty() && catalog.join_methods().hash && catalog.join_methods().partitionwise
-            && catalog.join_methods().nested_loop && !first_row {
-            lateral_join::partitions::Groups::choose(&right, catalog)
-        } else { None };
-        let partition_widths = if binary && kind == query::JoinKind::Left && lateral
-            && parents.is_empty() && catalog.join_methods().hash {
-            lateral_join::qualify::partition_widths(&right, catalog)
-        } else { None };
+        let lateral_groups=if let Some(PartitionLateral::Groups(paths))=partition_lateral.as_deref(){
+            Some(lateral_join::partitions::Groups::bind(&right,catalog,paths).ok_or(Unsupported)?)
+        }else{None};
         let driver_keys = if binary && kind == query::JoinKind::Left && lateral && parents.is_empty() {
             lateral_join::qualify::driver_keys(&right)
         } else { None };
@@ -1322,13 +1321,11 @@ fn join_tree<C: PlanCatalog>(
             root = product::gate_parameter(root);
         } else if binary && lateral && kind == query::JoinKind::Left && !first_row {
             if let Some(groups) = lateral_groups {
-                groups.apply(catalog, &mut root, &slots[0], &early)?;
+                groups.apply(catalog,&mut root,&slots[0])?;
             }
-            if let Some(widths) = partition_widths {
-                if methods.partitionwise && methods.nested_loop && catalog.index_scans_enabled() {
-                    lateral_join::partitions::chain(catalog, &mut root, &slots[0], widths)?;
-                }
-                lateral_join::qualify::partition_filter(catalog, &mut root, width, widths)?;
+            if let Some(PartitionLateral::Pair(path))=partition_lateral.as_deref(){
+                if !path.probes.is_empty(){lateral_join::partitions::chain(catalog,&mut root,&slots[0],path)?;}
+                if path.filtered.len()>=2{lateral_join::qualify::partition_filter(catalog,&mut root,width,path.widths,&path.filtered)?;}
             }
             if let Some(keys) = driver_keys {
                 lateral_join::qualify::driver_filter(&mut root,width,&keys);
@@ -2524,9 +2521,11 @@ fn build_source<'sql, C: PlanCatalog>(
                 _=>None,
             };
             let target = take_lock(&mut node);
-            let local_widths = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty() {
-                lateral_join::independent::widths(catalog, &node)
-            } else { None };
+            use optimizer::physical_planner::partition::lateral::Lateral as PartitionLateral;
+            let partition_lateral=match &node{
+                LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_deref().and_then(|p|p.partition_lateral.clone()),
+                _=>None,
+            };
             let mut probe_columns = Vec::new();
             let mut full_columns = Vec::new();
             use optimizer::physical_planner::partition::derived::Probe as DerivedProbe;
@@ -2747,8 +2746,8 @@ fn build_source<'sql, C: PlanCatalog>(
                     single_row::discard_unit(&mut root, &spec.filter);
                 }
             }
-            if methods.partitionwise && methods.nested_loop && target.is_none() && parents.is_empty() {
-                lateral_join::partitions::apply(catalog, &mut root, &slots)?;
+            if let Some(PartitionLateral::Scan(path))=partition_lateral.as_deref(){
+                lateral_join::partitions::apply(catalog,path,&mut root,&slots)?;
             }
             if target.is_none() && catalog.join_methods().merge && catalog.sort_enabled() {
                 merge_group::ordered_sets(&mut root, &slots, &mut spec);
@@ -2757,9 +2756,8 @@ fn build_source<'sql, C: PlanCatalog>(
             bind_lock(&mut spec, target, &origins, &slots)?;
             let bindings = PhysicalExprBuilder::join(slots.iter().map(Vec::as_slice).collect());
             let mut plan = builder::project_query(spec, bindings, root, limit)?;
-            if unlocked && parents.is_empty() && methods.partitionwise && methods.nested_loop
-                && catalog.index_scans_enabled() {
-                lateral_join::partitions::count(catalog, &mut plan.plan.root, &slots)?;
+            if let Some(PartitionLateral::Scan(path))=partition_lateral.as_deref(){
+                lateral_join::partitions::count(catalog,path,&mut plan.plan.root,&slots)?;
             }
             if let Some(ids) = external {
                 partition_pairs::external::apply(catalog, &mut plan.plan.root, &slots, &probe_columns, &ids)?;
@@ -2783,8 +2781,10 @@ fn build_source<'sql, C: PlanCatalog>(
                     Grouped::Merge(leaves)=>partition_pairs::grouped::apply(catalog,leaves,&mut plan.plan.root,&slots,&group_columns)?,
                 }
             }
-            if let Some(widths) = local_widths {
-                lateral_join::independent::apply(catalog, &mut plan.plan.root, &slots, widths)?;
+            if let Some(PartitionLateral::Pair(path))=partition_lateral.as_deref(){
+                if !path.local.is_empty(){
+                    lateral_join::independent::apply(catalog,&mut plan.plan.root,&slots,path)?;
+                }
             }
             use optimizer::physical_planner::partition::projected::Projected as OuterJoin;
             match outer_join.as_deref(){

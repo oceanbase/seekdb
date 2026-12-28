@@ -45,6 +45,7 @@ pub(super) fn probes<C: PlanCatalog>(
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,
     driver: &[u64],
+    groups: &[[usize; 2]],
 ) -> Result<bool, C::Error> {
     let (join, post) = match &*root {
         Node::Filter { input, predicates } if predicates.len() == 1 => {
@@ -107,15 +108,8 @@ pub(super) fn probes<C: PlanCatalog>(
     let Some(mut tests) = slots.on_predicates(&c.predicates) else {
         return Ok(false);
     };
-    let mut keys = vec![];
-    for test in &tests {
-        let Some((l, r)) = key(test, width) else {
-            return Ok(false);
-        };
-        let Some(id) = catalog.stored_column(right, r.0 - width)? else {
-            return Ok(false);
-        };
-        keys.push([driver[l.0], id]);
+    if !tests.iter().all(|t| key(t, width).is_some()) {
+        return Ok(false);
     }
     if let Some(test) = post {
         // The WHERE test must reject a null-extended projection. Moving
@@ -141,13 +135,9 @@ pub(super) fn probes<C: PlanCatalog>(
         };
         tests.insert(0, test);
     }
-    let groups = catalog.join_subtrees([left, right], &keys, [&[], &[]], None)?;
-    if groups.is_empty() || groups.iter().flatten().any(|s| s.len() != 1) {
-        return Ok(false);
-    }
     let mut children = Vec::new();
-    for [mut a, mut b] in groups {
-        let mut scan = outer_node(Inner::Table(b.pop().unwrap().0));
+    for &[a, b] in groups {
+        let mut scan = outer_node(Inner::Table(catalog.bind_leaf(right, b)?));
         if let Some((block, percent, seed)) = sample {
             scan = Node::Sample {
                 input: Box::new(scan),
@@ -157,7 +147,7 @@ pub(super) fn probes<C: PlanCatalog>(
             }
         }
         children.push(leaf_join(
-            a.pop().unwrap().0,
+            catalog.bind_leaf(left, a)?,
             scan,
             tests.clone(),
             expressions,
@@ -168,100 +158,50 @@ pub(super) fn probes<C: PlanCatalog>(
     Ok(true)
 }
 
-use super::super::super::{partition_pairs, LogicalOperator};
-use query::{JoinKind, Predicate};
+use super::super::super::LogicalOperator;
+use optimizer::physical_planner::partition::lateral::Groups as Routes;
 
-pub(in super::super::super) struct Groups {
+pub(in super::super::super) struct Groups<'a> {
     left_width: usize,
     right_layout: Vec<sql_types::ColumnDesc>,
     keys: Vec<Keys>,
-    columns: Vec<[u64; 2]>,
+    routes: &'a Routes,
 }
 
-impl Groups {
-    pub(in super::super::super) fn choose<C: PlanCatalog>(
+impl<'a> Groups<'a> {
+    pub(in super::super::super) fn bind<C: PlanCatalog>(
         right: &LogicalOperator<'_>,
         catalog: &C,
+        routes: &'a Routes,
     ) -> Option<Self> {
-        let LogicalOperator::Inline {
-            input,
-            lateral: true,
-            row_presence: false,
-            ..
-        } = right
-        else {
+        use LogicalOperator::*;
+        let Inline { input, .. } = right else {
             return None;
         };
-        let LogicalOperator::Project {
-            input,
-            columns: targets,
-            final_outputs,
-            ..
-        } = input.as_ref()
-        else {
+        let Project { input, .. } = input.as_ref() else {
             return None;
         };
-        if !final_outputs.is_empty()
-            || targets
-                .iter()
-                .any(|t| t.expression.is_volatile() || t.expression.contains_set_returning_call())
-        {
-            return None;
-        }
-        let LogicalOperator::Join {
-            left,
-            right,
-            conditions,
-            kind: JoinKind::Inner,
-            on_probes,
-            lock: None, ..
-        } = input.as_ref()
-        else {
+        let Join { left, right, .. } = input.as_ref() else {
             return None;
         };
-        if !on_probes.is_empty() || conditions.len() < 2 {
-            return None;
-        }
-        let (
-            LogicalOperator::Scan {
-                table: l,
-                lock: None,
-                ..
-            },
-            LogicalOperator::Scan {
-                table: r,
-                lock: None,
-                ..
-            },
-        ) = (left.as_ref(), right.as_ref())
-        else {
+        let (Scan { table: l, .. }, Scan { table: r, .. }) = (left.as_ref(), right.as_ref()) else {
             return None;
         };
-        for table in [l, r] {
-            if table.index_hints.is_some()
-                || table.sampling.is_some()
-                || table.snapshot.is_some()
-                || table.partitions.is_some()
-            {
-                return None;
-            }
-        }
-        let mut keys = vec![];
-        let mut columns = vec![];
-        for test in conditions {
-            let [a, b] = partition_pairs::projected::levels::equality(test)?;
-            let (x, y) = (a.catalog_id()?.0, b.catalog_id()?.0);
-            columns.push([x, y]);
-            keys.push((
-                InputSlot(catalog.scan_slot(l, x)?),
-                InputSlot(catalog.scan_slot(r, y)?),
-            ));
-        }
+        let keys = routes
+            .keys
+            .iter()
+            .map(|&[x, y]| {
+                Some((
+                    InputSlot(catalog.scan_slot(l, x)?),
+                    InputSlot(catalog.scan_slot(r, y)?),
+                ))
+            })
+            .collect::<Option<Vec<_>>>()?;
         Some(Self {
+            keys,
             left_width: catalog.scan_width(l)?,
             right_layout: catalog.scan_layout(r)?,
-            keys,
-            columns,
+            routes,
         })
     }
 
@@ -270,7 +210,6 @@ impl Groups {
         catalog: &C,
         root: &mut Node<C::Table, C::Index>,
         driver: &[u64],
-        early: &[Predicate],
     ) -> Result<(), C::Error> {
         let Node::Join {
             outer,
@@ -331,31 +270,9 @@ impl Groups {
         let Some(tests) = slots.on_predicates(&c.predicates) else {
             return Ok(());
         };
-        let mut keys = vec![];
-        for test in &tests {
-            let Some((x, y)) = key(test, w) else {
-                return Ok(());
-            };
-            if y.0 >= w + self.left_width {
-                return Ok(());
-            }
-            let Some(id) = catalog.stored_column(left, y.0 - w)? else {
-                return Ok(());
-            };
-            keys.push([driver[x.0], id]);
-        }
-        let probes = catalog.join_subtrees([base, left], &keys, [early, &[]], None)?;
-        if probes.is_empty() {
-            return Ok(());
-        }
-        let pairs = catalog.join_subtrees([left, right], &self.columns, [&[], &[]], None)?;
-        // Both traversals cover all unfiltered leaves of the middle
-        // table in catalog order. Only zip identical group boundaries.
-        if probes.len() != pairs.len()
-            || probes
-                .iter()
-                .zip(&pairs)
-                .any(|([_, a], [b, _])| a.len() != b.len())
+        if !tests
+            .iter()
+            .all(|test| key(test, w).is_some_and(|(_, y)| y.0 < w + self.left_width))
         {
             return Ok(());
         }
@@ -367,18 +284,29 @@ impl Groups {
             }
         };
         let mut children = vec![];
-        for ([sources, _], [build, probe]) in probes.into_iter().zip(pairs) {
+        for [sources, build, probe] in &self.routes.leaves {
+            let bind = |parent, indices: &[usize]| {
+                indices
+                    .iter()
+                    .map(|&i| catalog.bind_leaf(parent, i))
+                    .collect::<Result<Vec<_>, C::Error>>()
+            };
+            let sources = bind(base, sources)?;
+            let build = bind(left, build)?;
+            let probe = bind(right, probe)?;
             let driver = append(
                 sources
                     .into_iter()
-                    .map(|(t, _)| {
+                    .map(|t| {
                         let scan = outer_node(Inner::Table(t));
                         if filters.is_empty() {
                             scan
                         } else {
                             Node::Filter {
                                 input: Box::new(scan),
-                                predicates: physical_expr::ExpressionGroup::predicates(filters.to_vec()),
+                                predicates: physical_expr::ExpressionGroup::predicates(
+                                    filters.to_vec(),
+                                ),
                             }
                         }
                     })
@@ -389,7 +317,7 @@ impl Groups {
             let build = append(
                 build
                     .into_iter()
-                    .map(|(t, _)| Node::Projection {
+                    .map(|t| Node::Projection {
                         input: Box::new(Node::Filter {
                             input: Box::new(Node::BindOuter {
                                 input: Box::new(outer_node(Inner::Table(t))),
@@ -408,7 +336,7 @@ impl Groups {
             let probe = append(
                 probe
                     .into_iter()
-                    .map(|(t, _)| outer_node(Inner::Table(t)))
+                    .map(|t| outer_node(Inner::Table(t)))
                     .collect(),
             );
             let pair = Node::Join {

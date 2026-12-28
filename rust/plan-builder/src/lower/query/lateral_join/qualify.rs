@@ -372,58 +372,6 @@ pub(in super::super) fn empty<T, I>(root: &mut Node<T, I>,
 
 /// Retain the physical widths of both local inputs before binding the
 /// parameterized projection. Hidden columns count toward these offsets.
-pub(in super::super) fn partition_widths<C: super::super::PlanCatalog>(
-    right: &LogicalOperator<'_>,
-    catalog: &C,
-) -> Option<(usize, usize)> {
-    let LogicalOperator::Inline {
-        input,
-        lateral: true,
-        ..
-    } = right
-    else {
-        return None;
-    };
-    let LogicalOperator::Project { input, columns, .. } = &**input else {
-        return None;
-    };
-    let LogicalOperator::Join {
-        left,
-        right,
-        kind: query::JoinKind::Inner,
-        conditions,
-        on_probes,
-        lock: None, ..
-    } = &**input
-    else {
-        return None;
-    };
-    if !on_probes.is_empty()
-        || conditions.len() != 1
-        || columns
-            .iter()
-            .any(|p| p.expression.is_volatile() || p.expression.contains_set_returning_call())
-    {
-        return None;
-    }
-    let (
-        LogicalOperator::Scan {
-            table: l,
-            lock: None,
-            ..
-        },
-        LogicalOperator::Scan {
-            table: r,
-            lock: None,
-            ..
-        },
-    ) = (&**left, &**right)
-    else {
-        return None;
-    };
-    Some((catalog.scan_width(l)?, catalog.scan_width(r)?))
-}
-
 /// A strict equality against a forwarded partition column can run at
 /// each leaf. Build the local hash from the restricted rows and leave
 /// the lateral result expressions below the enclosing LEFT JOIN.
@@ -432,6 +380,7 @@ pub(in super::super) fn partition_filter<C: super::super::PlanCatalog>(
     root: &mut Node<C::Table, C::Index>,
     width: usize,
     widths: (usize, usize),
+    positions:&[usize],
 ) -> Result<(), C::Error> {
     use physical_plan::{PrimaryKeySelection, PrimaryScan, ScanAccess};
     let Node::Join {
@@ -472,7 +421,7 @@ pub(in super::super) fn partition_filter<C: super::super::PlanCatalog>(
     };
     let Node::Join {
         outer,
-        inner: Inner::Table(r),
+        inner: Inner::Table(_),
         method,
         condition,
         ..
@@ -501,13 +450,13 @@ pub(in super::super) fn partition_filter<C: super::super::PlanCatalog>(
     }) else {
         return Ok(());
     };
-    let leaves = catalog.probe_partitions(table, r)?;
+    let leaves=positions.iter().map(|&i|catalog.bind_leaf(table,i)).collect::<Result<Vec<_>,C::Error>>()?;
     if leaves.len() < 2 {
         return Ok(());
     }
     let children = leaves
         .into_iter()
-        .map(|(leaf, _, _)| {
+        .map(|leaf| {
             let scan = Node::Scan {
                 table: leaf,
                 access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
