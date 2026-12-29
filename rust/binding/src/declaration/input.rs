@@ -132,8 +132,8 @@ fn builtin_declaration(builtin: Oid, name: &str, sizes: &[i32]) -> error::Result
         (ty, [n]) if ty.accepts_time_precision() => SqlType::from_catalog(ty, *n, Oid::INVALID),
         (Oid::BPCHAR, []) if name == "char" => builtin.declared(1),
         (_, []) => Some(builtin.sql_type()),
-        (Oid::BIT | Oid::VARBIT, [n]) => {
-            return length_declaration(builtin, builtin.name(), *n, SqlType::MAX_BITS)
+        (Oid::BIT | Oid::VARBIT | Oid::BIT_ARRAY | Oid::VARBIT_ARRAY, [n]) => {
+            return length_declaration(builtin, builtin.array_element().unwrap_or(builtin).name(), *n, SqlType::MAX_BITS)
         }
         (Oid::BPCHAR | Oid::BPCHAR_ARRAY, [n]) => {
             return length_declaration(builtin, "char", *n, SqlType::MAX_CHARACTERS)

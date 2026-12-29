@@ -681,7 +681,7 @@ impl PhysicalExpr {
                         (None, Some(text)) if record => postgres::text(text),
                         (None, Some(text)) => match element_type.ok_or(Error::InvalidProgram)? {
                             Oid::TEXT => postgres::text(text),
-                            ty => postgres::input(text, ty, -1)?,
+                            ty => postgres::array_element(&text, ty)?,
                         },
                         (Some(ty), Some(id)) => ScalarValue::named_enum(ty,
                             Oid(id.parse().map_err(|_| Error::InvalidText)?))?,
@@ -839,11 +839,6 @@ impl PhysicalExpr {
                     }
                     return Ok(postgres::text(Array { dimensions, elements }.to_string()));
                 }
-                // Object identity arrays store OIDs. Resolve display names only at output.
-                let stored = match *element {
-                    Oid::REGTYPE | Oid::REGCLASS => Oid::OID,
-                    ty => ty,
-                };
                 let elements = inputs.iter().map(|expr| {
                     let value = child(expr).map_err(|error| {
                         let base = expr.result_type().base_type();
@@ -857,7 +852,7 @@ impl PhysicalExpr {
                         }
                         error
                     })?;
-                    (!value.is_null()).then(|| postgres::type_output(&value, stored)).transpose()
+                    (!value.is_null()).then(|| postgres::array_item_text(&value, *element)).transpose()
                 }).collect::<Result<Vec<_>, _>>()?;
                 let target = self.result_type().oid();
                 if matches!(target, Oid::INT2_VECTOR | Oid::OID_VECTOR) {

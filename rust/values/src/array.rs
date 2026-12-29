@@ -20,6 +20,20 @@ use sql_types::{
 };
 use std::cmp::Ordering;
 
+pub fn signed_value(value: &str, element: Oid) -> Option<crate::ScalarValue> {
+    match element {
+        Oid::INT2 => value.parse().ok().map(crate::ScalarValue::smallint),
+        Oid::INT4 => value.parse().ok().map(crate::ScalarValue::integer),
+        Oid::INT8 => value.parse().ok().map(crate::ScalarValue::bigint),
+        _ => None,
+    }
+}
+
+pub fn storage_text(value: &crate::ScalarValue, element: Oid) -> Result<String, crate::text_output::OutputError> {
+    let stored = if element.is_reg_type() { Oid::OID } else { element };
+    crate::text_output::type_output(value, stored)
+}
+
 pub fn supports_builtin(oid: Oid) -> bool {
     Array::supports_order(oid)
         || matches!(

@@ -320,7 +320,7 @@ impl ToSql for Object {
     }
 
     fn accepts(ty: &Type) -> bool {
-        ty.oid() == sql_types::Oid::REGDATABASE.0 || matches!(*ty, Type::REGCLASS | Type::REGOPER | Type::REGCOLLATION | Type::REGDICTIONARY | Type::REGPROC | Type::REGPROCEDURE | Type::REGOPERATOR | Type::REGROLE | Type::REGCONFIG | Type::REGNAMESPACE | Type::REGTYPE)
+        sql_types::Oid(ty.oid()).is_reg_type()
     }
     to_sql_checked!();
 }

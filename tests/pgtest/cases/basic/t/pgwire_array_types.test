@@ -1,0 +1,20 @@
+--disable_query_log
+SELECT t.oid, t.typelem, e.typarray FROM pg_type t JOIN pg_type e ON e.oid=t.typelem WHERE t.oid IN (1008,1270,2207,2208,2209,3735,3770,3905,4090,4097,4192,6491) ORDER BY t.oid;
+SELECT '{12:34:56+05:45,NULL}'::timetz[] AS clocks, '{"(1,4]",empty,"(,3]","[7,)"}'::int4range[] AS spans;
+SELECT array_agg('now'::regproc) AS funcs, ARRAY['simple'::regconfig] AS configs;
+CREATE TABLE wire_reg (schemas regnamespace[], types regtype[]);
+INSERT INTO wire_reg VALUES ('{pg_catalog,11}', '{integer,25,NULL}') RETURNING schemas, types;
+SELECT '{1,10110}'::bit(3)[] AS fixed, '{101101,1}'::varbit(5)[] AS varying;
+CREATE TABLE wire_bits (fixed bit(3)[], varying varbit(5)[]);
+INSERT INTO wire_bits VALUES ('{101,NULL}', '{1,10011}');
+--kill
+--start
+SELECT schemas, types FROM wire_reg;
+DROP TABLE wire_reg;
+SELECT fixed, varying FROM wire_bits;
+SELECT attname, atttypmod FROM pg_attribute WHERE attrelid='wire_bits'::regclass AND attnum>0 ORDER BY attnum;
+--error 22026
+INSERT INTO wire_bits(fixed) VALUES ('{1}');
+--error 22001
+INSERT INTO wire_bits(varying) VALUES ('{111111}');
+DROP TABLE wire_bits;

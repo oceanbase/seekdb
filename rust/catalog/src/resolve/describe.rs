@@ -248,6 +248,9 @@ impl Resolver<'_, '_> {
     }
 
     pub fn object_name(self, kind: Oid, oid: Oid) -> Result<String> {
+        if oid == Oid::INVALID && matches!(kind, Oid::REGOPER | Oid::REGOPERATOR) {
+            return Ok("0".into());
+        }
         if oid == Oid::INVALID { return Ok("-".into()); }
         match kind {
             Oid::REGPROC => self.procedure_label(oid),

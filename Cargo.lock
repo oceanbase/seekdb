@@ -1943,7 +1943,6 @@ dependencies = [
  "bytes",
  "charset",
  "error",
- "fallible-iterator",
  "file-io",
  "futures-channel",
  "futures-util",

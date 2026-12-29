@@ -20,45 +20,76 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Int4Range(Option<(i64, i64)>);
 
+#[derive(Clone, Copy, Debug)]
+pub enum Int4RangeError {
+    Syntax,
+    Reversed,
+    Overflow,
+}
+
 impl Int4Range {
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         Self::parse(std::str::from_utf8(bytes).ok()?)
     }
 
+    pub const EMPTY: Self = Self(None);
+
     pub fn parse(input: &str) -> Option<Self> {
-        let input = input.trim();
+        Self::try_parse(input).ok()
+    }
+
+    pub fn try_parse(input: &str) -> Result<Self, Int4RangeError> {
+        use Int4RangeError::{Overflow, Syntax};
+        let input = input.trim_ascii();
         if input.eq_ignore_ascii_case("empty") {
-            return Some(Self(None));
+            return Ok(Self::EMPTY);
         }
         let mut chars = input.chars();
-        let left = chars.next()?;
-        let right = chars.next_back()?;
+        let left = chars.next().ok_or(Syntax)?;
+        let right = chars.next_back().ok_or(Syntax)?;
         if !matches!(left, '(' | '[') || !matches!(right, ')' | ']') {
-            return None;
+            return Err(Syntax);
         }
-        let (lo, hi) = chars.as_str().split_once(',')?;
-        let bound = |s: &str, infinite| {
+        let (lo, hi) = chars.as_str().split_once(',').ok_or(Syntax)?;
+        let bound = |s: &str| {
             if s.is_empty() {
-                return Some(infinite);
+                return Ok(None);
             }
             let s = s.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(s);
-            Some(i64::from(s.trim().parse::<i32>().ok()?))
+            let n = super::integer::signed(s).map_err(|e| match e {
+                super::integer::IntegerError::Range => Overflow,
+                super::integer::IntegerError::Syntax => Syntax,
+            })?;
+            i32::try_from(n).map(Some).map_err(|_| Overflow)
         };
-        let mut lo = bound(lo, i64::MIN)?;
-        let mut hi = bound(hi, i64::MAX)?;
+        Self::from_bounds(bound(lo)?, bound(hi)?, left == '[', right == ']')
+    }
+
+    pub fn from_bounds(
+        lo: Option<i32>, hi: Option<i32>, lower_inclusive: bool, upper_inclusive: bool,
+    ) -> Result<Self, Int4RangeError> {
+        let mut lo = lo.map_or(i64::MIN, i64::from);
+        let mut hi = hi.map_or(i64::MAX, i64::from);
         if lo > hi {
-            return None;
+            return Err(Int4RangeError::Reversed);
         }
-        if lo == hi && (left == '(' || right == ')') {
-            return Some(Self(None));
+        if lo == hi && (!lower_inclusive || !upper_inclusive) {
+            return Ok(Self::EMPTY);
         }
-        if left == '(' && lo != i64::MIN {
-            lo = i64::from(i32::try_from(lo).ok()?.checked_add(1)?);
+        let next = |n: i64| {
+            i32::try_from(n + 1).map(i64::from).map_err(|_| Int4RangeError::Overflow)
+        };
+        if !lower_inclusive && lo != i64::MIN {
+            lo = next(lo)?;
         }
-        if right == ']' && hi != i64::MAX {
-            hi = i64::from(i32::try_from(hi).ok()?.checked_add(1)?);
+        if upper_inclusive && hi != i64::MAX {
+            hi = next(hi)?;
         }
-        Some(Self((lo < hi).then_some((lo, hi))))
+        Ok(Self((lo < hi).then_some((lo, hi))))
+    }
+
+    pub fn bounds(self) -> Option<(Option<i32>, Option<i32>)> {
+        self.0.map(|(lo, hi)| (i32::try_from(lo).ok(), i32::try_from(hi).ok()))
     }
 
     pub fn overlaps(self, other: Self) -> bool {

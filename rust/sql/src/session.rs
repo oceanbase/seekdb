@@ -1013,9 +1013,7 @@ impl Session {
             }
             for (value, declaration) in values.iter().zip(&metadata.parameters) {
                 if let Some(declaration) = declaration {
-                    // Bare regclass text is a name until relation_names::bind
-                    // acquires the executing statement's catalog snapshot.
-                    if declaration.builtin() == Some(Oid::REGCLASS) && matches!(value.as_bytes(), Ok(Some(_))) {
+                    if declaration.builtin().is_some_and(Oid::is_reg_type) && matches!(value.as_bytes(), Ok(Some(_))) {
                         continue;
                     }
                     value.view(declaration).map_err(|_| sql_error::invalid_parameters())?;

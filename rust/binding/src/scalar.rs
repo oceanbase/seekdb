@@ -159,10 +159,8 @@ impl<'sql> OperandInput<'sql> {
                 return Some(Self::ArrayComparison(op, all, pos, Box::new([read(value)?, read(array)?])));
             }
             if let Some([value, array]) = node.array_membership_operands() {
-                return Some(Self::Array(
-                    query::Function::ArrayMember, crate::boolean::offset(node),
-                    Box::new([read(array)?, read(value)?]),
-                ));
+                return Some(Self::ArrayComparison("=", false, crate::boolean::offset(node),
+                    Box::new([read(value)?, read(array)?])));
             }
             if let Some((name, args)) = node.unqualified_function() {
                 if name.eq_ignore_ascii_case("element_at") && args.len() >= 2 {
@@ -901,25 +899,11 @@ impl<'sql> OperandInput<'sql> {
                         return crate::subscript::read(catalog, base, axes, values).map(Some);
                     }
                     Self::Array(function, _, _) => {
-                        if let Some(element) = values[0].sql_type().and_then(|ty| ty.enum_element().cloned()) {
-                            if matches!(function, query::Function::ArrayMember) {
-                                values.swap(0, 1);
-                                return crate::overload::array_comparison(catalog, "=", false, values).map(Some);
-                            }
-                            return crate::overload::call(*function, values, element).map(Some);
-                        }
-                        if matches!(function, query::Function::ArrayMember) {
-                            let (array, left) = values.split_at_mut(1);
-                            crate::overload::infer_array_member(catalog, &mut array[0], &mut left[0])?;
-                        }
-                        let element = values[0].sql_type().and_then(|ty| ty.oid().array_element())
+                        let ty = values[0].sql_type().ok_or_else(sql_error::unsupported)?;
+                        let element = ty.enum_element().cloned()
+                            .or_else(|| ty.oid().array_element().map(sql_types::Oid::sql_type))
                             .ok_or_else(sql_error::unsupported)?;
-                        let result = if matches!(function, query::Function::ArrayMember) {
-                            sql_types::Oid::BOOL
-                        } else {
-                            element
-                        };
-                        return crate::overload::call(*function, values, result.sql_type()).map(Some);
+                        return crate::overload::call(*function, values, element).map(Some);
                     }
                     _ => {}
                 }

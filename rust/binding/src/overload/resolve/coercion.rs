@@ -54,7 +54,7 @@ pub(in crate::overload) fn conversion_path<C: FunctionCatalog + ?Sized>(
     // Vector types have a distinct external representation.
     let array = (from.is_calendar_array() && (to.is_calendar_array() || to == Oid::TIME_ARRAY))
         || (to == Oid::REGTYPE_ARRAY && matches!(from, Oid::OID_VECTOR | Oid::OID_ARRAY | Oid::INT4_ARRAY | Oid::TEXT_ARRAY))
-        || (from == Oid::REGTYPE_ARRAY && to == Oid::OID_ARRAY)
+        || (from.array_element().is_some_and(Oid::is_reg_type) && to == Oid::OID_ARRAY)
         || (matches!(to, Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::NUMERIC_ARRAY)
             && matches!(from, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::NUMERIC_ARRAY | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY))
         || (from == Oid::TEXT_ARRAY && matches!(to, Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::DATE_ARRAY | Oid::TIME_ARRAY | Oid::XID_ARRAY | Oid::INT2_VECTOR_ARRAY | Oid::OID_VECTOR_ARRAY))
