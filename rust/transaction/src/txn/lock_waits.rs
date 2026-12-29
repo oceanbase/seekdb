@@ -557,9 +557,8 @@ impl Engine {
             holders
         };
         for holder in holders {
-            while let Some(watch) = self.watch_row_blocker(tx, |state| {
-                state.running()?;
-                let held = state.live.transient_object_locks.get(&holder)
+            self.wait_for_holder(tx, start, holder, |state| {
+                state.live.transient_object_locks.get(&holder)
                     .is_some_and(|locks| locks.iter().any(conflicts))
                     || source.is_some_and(|tablet| state.transactions.get(&holder).is_some_and(|entry| {
                         entry.outcome() == Outcome::Active &&
@@ -568,14 +567,23 @@ impl Engine {
                     || wait_for_readers && state.transactions.get(&holder).is_some_and(|entry| {
                         entry.outcome() == Outcome::Active
                             && entry.workspace().first_relation.load(Ordering::Acquire) == relation.get()
-                    });
-                Ok(held.then_some(holder))
-            })? {
-                let (timeout, expired) = tx.wait_limit(start);
-                let remaining = timeout.saturating_sub(start.elapsed());
-                if remaining.is_zero() || !tx.wait_interruptible(remaining, |duration| watch.wait(duration))? {
-                    return Err(expired);
-                }
+                    })
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn wait_for_holder(
+        &self, tx: &Transaction, start: Instant, holder: TxId, held: impl Fn(&State) -> bool,
+    ) -> Result<()> {
+        while let Some(watch) = self.watch_row_blocker(tx, |state| {
+            state.running()?;
+            Ok(held(state).then_some(holder))
+        })? {
+            let (timeout, expired) = tx.wait_limit(start);
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if remaining.is_zero() || !tx.wait_interruptible(remaining, |duration| watch.wait(duration))? {
+                return Err(expired);
             }
         }
         Ok(())

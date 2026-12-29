@@ -343,6 +343,29 @@ impl storage_row::StatementWrite for StatementWrites<'_> {
             })
     }
 
+    fn write_projection(
+        &self, tablet: TabletId, unique: bool, mutation: Mutation<'_>,
+    ) -> Result<(), storage_row::WriteFailure> {
+        use storage_row::WriteFailure;
+        let result = self.storage.write_projection(self.tx, self.statement, tablet, unique, mutation);
+        match result {
+            Ok(()) => Ok(()),
+            Err(TabletError::Transaction(TransactionError::Outcome(TxFailure::DuplicateKey { .. }))) =>
+                Err(WriteFailure::DuplicateKey),
+            Err(TabletError::Transaction(TransactionError::Outcome(TxFailure::Conflict))) => {
+                let release = self.storage.engine.watch_statement_write_blocker(
+                    &self.tx.0, &self.statement.0, tablet, &[mutation.key()],
+                ).map_err(|err| WriteFailure::Storage(TransactionError::classify(err).into()))?;
+                Err(WriteFailure::Storage(RowConflict(release.map(LockRelease)).into()))
+            }
+            Err(error) => Err(WriteFailure::Storage(error.into())),
+        }
+    }
+
+    fn defer_projection_error(&self, tablet: TabletId) -> error::Result<bool> {
+        self.storage.defer_projection_error(self.tx, tablet)
+    }
+
     fn check_index(
         &self, tablet: TabletId, conflict: &mut dyn FnMut(&[u8]) -> error::Result<bool>,
     ) -> Result<(), storage_row::WriteFailure> {
@@ -727,11 +750,9 @@ impl StorageEngine {
         mutation: Mutation<'_>,
     ) -> Result<(), TabletError> {
         if mutation.is_insert() {
-            self.tablets
-                .insert_batch(&self.engine, &tx.0, &statement.0, target, &[mutation])
+            self.tablets.insert_batch(&self.engine, &tx.0, &statement.0, target, &[mutation])
         } else {
-            self.engine
-                .write_statement_batch(&tx.0, &statement.0, target, &[mutation])
+            self.engine.write_statement_batch(&tx.0, &statement.0, target, &[mutation])
                 .map_err(TabletError::transaction)
         }
     }
@@ -790,14 +811,13 @@ impl StorageEngine {
         target: WriteTarget,
         mutation: Mutation<'_>,
     ) -> Result<(), WriteError> {
+        let watch = |target: WriteTarget, key: &[u8]| {
+            let release = self.engine.watch_statement_write_blocker(&tx.0, &statement.0, target, &[key])
+                .map_err(|e| WriteError::Tablet(TabletError::transaction(e)))?;
+            Err(WriteError::Conflict(release.map(LockRelease)))
+        };
         match self.write_in_statement(tx, statement, target, mutation) {
-            Err(TabletError::Transaction(TransactionError::Outcome(TxFailure::Conflict))) => {
-                let release = self
-                    .engine
-                    .watch_statement_write_blocker(&tx.0, &statement.0, target, &[mutation.key()])
-                    .map_err(|e| WriteError::Tablet(TabletError::transaction(e)))?;
-                Err(WriteError::Conflict(release.map(LockRelease)))
-            }
+            Err(TabletError::Transaction(TransactionError::Outcome(TxFailure::Conflict))) => watch(target, mutation.key()),
             result => result.map_err(WriteError::Tablet),
         }
     }

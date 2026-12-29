@@ -54,6 +54,7 @@ pub(super) struct ConflictTerms<'a> {
 }
 
 pub(super) struct WritePlan {
+    target_version: catalog::RelationVersion,
     pub(super) merging: bool,
     startup: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
     pub(super) target: crate::CompiledWrite<crate::rows::BindingId>,
@@ -639,17 +640,17 @@ impl WritePlan {
     }
 
     pub(super) fn target_version(&self) -> catalog::RelationVersion {
-        Self::version(&self.target.table)
+        self.target_version
     }
 
-    fn version(target: &ModifyTarget<crate::rows::BindingId>) -> catalog::RelationVersion {
-        match target {
-            ModifyTarget::Table(id) => id.version,
+    fn version(access: &Access<'_>, target: &ModifyTarget<crate::rows::BindingId>) -> error::Result<catalog::RelationVersion> {
+        Ok(match target {
+            ModifyTarget::Table(id) => access.binding(id)?.table.prepared_write_version(),
             ModifyTarget::View(view) => catalog::RelationVersion {
                 oid: view.metadata.id,
                 revision: view.metadata.version,
             },
-        }
+        })
     }
 
     // Check the freshly bound target under its statement locks before
@@ -806,7 +807,8 @@ impl WritePlan {
             // Bind against each physical layout before writing anything. Child
             // columns need not share the parent's IDs, order, or primary key.
             let children = Self::compile_children(access, &root, family, write, types, false)?;
-            return Ok(Self { merging: false, startup: Vec::new(), target: root, conflict: None, returning: None, actions: Vec::new(), matched: None, pair: None, key_width: 0, source: None, children });
+            let target_version = Self::version(access, &root.table)?;
+            return Ok(Self { target_version, merging: false, startup: Vec::new(), target: root, conflict: None, returning: None, actions: Vec::new(), matched: None, pair: None, key_width: 0, source: None, children });
         }
         Self::insert_query(access, write, types, None, capture)
     }
@@ -1058,7 +1060,8 @@ impl WritePlan {
             let terms = target.terms.as_mut().ok_or_else(sql_error::invalid_row)?;
             terms.source = Some(Box::new(super::WriteSourcePlan::new(origins, options, access, &startup, source.action_filter)?));
         }
-        Ok(Self { merging: false, startup, target, conflict: None, returning, actions: Vec::new(), matched: None, pair: None, key_width, source: Some(source), children: Vec::new()})
+        let target_version = Self::version(access, &target.table)?;
+        Ok(Self { target_version, merging: false, startup, target, conflict: None, returning, actions: Vec::new(), matched: None, pair: None, key_width, source: Some(source), children: Vec::new()})
     }
 
     pub(super) fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {

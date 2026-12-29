@@ -43,7 +43,10 @@ impl IndexEncoding {
 /// The base write and every maintained index for a single physical leaf.
 pub struct LeafStorage {
     pub base: storage_row::WriteTarget,
+    /// Only valid indexes may answer reads or serve as conflict arbiters.
     pub indexes: Vec<IndexTarget>,
+    /// Catalog-owned indexes under construction or left by a failed build.
+    pub write_only: Vec<IndexTarget>,
     pub codec: RowCodec,
 }
 

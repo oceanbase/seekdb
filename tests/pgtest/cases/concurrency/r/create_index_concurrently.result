@@ -1,5 +1,5 @@
-missing
-0
+indisready	indisvalid
+t	f
 QUERY PLAN
 Bitmap Heap Scan on posting
   Recheck Cond: (lower(v) ~~ '%alpha%'::text)
@@ -14,8 +14,47 @@ id
 3
 id
 1
-failed_index
-0
+indisready	indisvalid
+t	f
+indisready	indisvalid
+t	f
+indisready	indisvalid
+t	t
+k
+20
+k
+20
+k
+11
+id	k
+1	12
+2	21
+id	k
+1	13
+3	30
+4	40
+QUERY PLAN
+Sort
+  Sort Key: k
+  ->  Index Scan using crossing_late on crossing
+        Index Cond: (k >= 30)
+id	k
+3	30
+4	40
+id	k
+3	31
+4	40
+5	50
+k
+50
+id	k
+4	31
+3	40
+id	k
+k
+77
+id	k
+1	10
 id
 1
 3

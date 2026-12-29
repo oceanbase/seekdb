@@ -14,50 +14,73 @@
 
 use super::*;
 
-/// Collect distinct keys while an unpublished index scans a stable snapshot.
-/// The guard also removes the observer on cancellation or a failed build.
-pub struct IndexChanges<'a> {
-    engine: &'a Engine,
-    tablet: TabletId,
-}
-
 impl Engine {
-    pub fn track_index_changes(
+    pub fn wait_for_index_writers(
         &self,
         tx: &Transaction,
         tablet: TabletId,
         relation: NonZeroU64,
-    ) -> Result<IndexChanges<'_>> {
-        self.reader.check_owner(&tx.owner)?;
-        {
-            let mut state = self.reader.state.write().unwrap();
-            state.running()?;
-            state.check_write_target(tx.id, tablet)?;
-            let Entry::Vacant(slot) = state.live.index_builds.entry(tablet) else {
-                return Err(TxFailure::Conflict.into());
-            };
-            slot.insert(Mutex::default());
+    ) -> Result<()> {
+        self.wait_for_holders(tx, relation, ObjectLockMode::Share, Some(tablet))
+    }
+
+    /// A failed expression may have been rolled back. Only the owners of
+    /// those projections must decide before the builder rechecks their rows.
+    pub fn wait_for_failed_projections(&self, tx: &Transaction, writers: BTreeSet<TxId>) -> Result<()> {
+        let start = Instant::now();
+        for holder in writers {
+            self.wait_for_holder(tx, start, holder, |state| {
+                state.transactions.get(&holder).is_some_and(|entry| entry.outcome() == Outcome::Active)
+            })?;
         }
-        let guard = IndexChanges { engine: self, tablet };
-        self.wait_for_holders(tx, relation, ObjectLockMode::Share, Some(tablet))?;
-        Ok(guard)
+        Ok(())
     }
-}
 
-impl IndexChanges<'_> {
-    /// The caller has fenced new writes and drained prior writers.
-    pub fn finish(self) -> BTreeSet<Vec<u8>> {
-        let state = self.engine.reader.state.read().unwrap();
-        let mut keys = state.live.index_builds[&self.tablet].lock().unwrap();
-        std::mem::take(&mut *keys)
+    /// The caller must first admit the source mutation in the same statement.
+    pub fn write_index_projection(
+        &self,
+        tx: &Transaction,
+        statement: &Statement,
+        tablet: TabletId,
+        mutation: Mutation<'_>,
+        base: Option<InsertBase<'_>>,
+    ) -> Result<()> {
+        if base.is_some_and(|b| b.rows.len() != 1 || mutation.data().value().is_none()) {
+            return Err(Error::InvalidBatch);
+        }
+        self.apply_batch(
+            tx,
+            tablet.into(),
+            &[mutation],
+            statement,
+            WriteMode::IndexProjection(base),
+            None,
+            None,
+        )
+        .map(|_| ())
     }
-}
 
-impl Drop for IndexChanges<'_> {
-    fn drop(&mut self) {
-        let mut state = self.engine.reader.state.write().unwrap();
-        let removed = state.live.index_builds.remove(&self.tablet);
-        drop(state);
-        drop(removed);
+    /// Never queue a Share request behind a writer. A queued request would
+    /// also stop later RowExclusive requests, even for unrelated keys.
+    pub fn reserve_index_publication(
+        &self,
+        tx: &Transaction,
+        tablet: TabletId,
+        revision: NonZeroU64,
+    ) -> Result<()> {
+        let mut payload = [0; 16];
+        payload[..8].copy_from_slice(&revision.get().to_be_bytes());
+        payload[8..].copy_from_slice(&tablet.0.to_le_bytes());
+        let effect = StorageEffect {
+            kind: log::EffectKind::WriteSchema,
+            payload: &payload[..],
+        };
+        // Fence new stale admissions without queueing a table lock. At
+        // registration the builder waits out prior writers before taking
+        // its snapshot. At validation they already maintain this index.
+        self.reader.check_owner(&tx.owner)?;
+        let _operation = self.lock_active_operation(tx)?;
+        let mut state = self.reader.state.write().unwrap();
+        self.stage_effect_with_writers(&mut state, tx.id, effect, true)
     }
 }

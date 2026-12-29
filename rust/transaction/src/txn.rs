@@ -31,7 +31,6 @@ pub use export::SnapshotImport;
 pub use xid::{TransactionIds, TransactionStatus};
 pub(crate) use directory::TransactionDirectory;
 mod index_changes;
-pub use index_changes::IndexChanges;
 mod lock_waits;
 
 use lock_waits::{LockWaits, WaitEnd};
@@ -265,6 +264,7 @@ pub enum TabletWriteBarrier {
 
 enum WriteMode<'a> {
     Write,
+    IndexProjection(Option<InsertBase<'a>>),
     Insert(InsertBase<'a>),
 }
 
@@ -1729,7 +1729,6 @@ pub(crate) struct State {
 #[derive(Default)]
 struct LiveState {
     serializable: Arc<Mutex<serializable::History>>,
-    index_builds: BTreeMap<TabletId, Mutex<BTreeSet<Vec<u8>>>>,
     generations: BTreeMap<u16, u64>,
     last_invalidation: u64,
     statement_readers: [Mutex<Vec<NonZeroU64>>; SNAPSHOT_SHARDS],
@@ -1954,6 +1953,7 @@ impl State {
         owner: TxId,
         tablet: TabletId,
         advancing_write_schema: bool,
+        dual_writers: bool,
     ) -> Result<()> {
         self.check_write_target(owner, tablet)?;
         let lock_mode = if advancing_write_schema {
@@ -1967,9 +1967,9 @@ impl State {
         let blocks = |writer| writer != owner;
         if (!advancing_write_schema && self.held_write_reservations.contains_key(&tablet))
             || reservation.is_some_and(|r| r.owner != owner)
-            || self.transactions.active_entries().any(|(&writer, e)|
+            || (!dual_writers && (self.transactions.active_entries().any(|(&writer, e)|
                 blocks(writer) && e.workspace().writer.lock().unwrap().tablets.contains_key(&tablet))
-            || self.live.row_locks.get(&tablet).is_some_and(|locks| locks.values().flat_map(RowOwners::holders).any(blocks))
+                || self.live.row_locks.get(&tablet).is_some_and(|locks| locks.values().flat_map(RowOwners::holders).any(blocks))))
             || self.tablet_object_lock_conflicts(owner, tablet, lock_mode)
         {
             return Err(TxFailure::Conflict.into());
@@ -4599,8 +4599,14 @@ impl Engine {
                 let read = entry.read_state();
                 (read.version(), read.view_clock())
             };
-            if let WriteMode::Insert(base) = mode {
-                let base_limit = reserved_version.unwrap_or(state.latest_version);
+            let projection = matches!(mode, WriteMode::IndexProjection(_));
+            let base = match mode {
+                WriteMode::Insert(base) => Some(base),
+                WriteMode::IndexProjection(base) => base,
+                WriteMode::Write => None,
+            };
+            if let Some(base) = base {
+                let base_limit = if projection { state.latest_version } else { reserved_version.unwrap_or(state.latest_version) };
                 let discarded = state.discarded_through(tablet)?;
                 if state.required_root(tablet)?.is_some_and(|required| {
                     // Publishing pending images can advance the root beyond the
@@ -4621,10 +4627,14 @@ impl Engine {
             }
             let visibility = Arc::clone(&entry.visibility);
             let serial = entry.workspace().serial.clone();
-            let read_version = statement_version.or(match tx.isolation {
+            let read_version = if projection {
+                // The base row already passed the isolation check. A private
+                // unique key arbitrates against the current committed view.
+                None
+            } else { statement_version.or(match tx.isolation {
                 Isolation::RepeatableRead | Isolation::Serializable => reserved_version,
                 Isolation::ReadCommitted => None,
-            });
+            }) };
             let view = ReadView {
                 version: state.latest_version,
                 transaction: Some(OwnWrites { tx: tx.id, sequence: entry.current_sequence(), view_clock }),
@@ -4658,16 +4668,6 @@ impl Engine {
                     continue;
                 }
             };
-            // Registration and writer publication use the same state lock.
-            // Even an aborted write is safe to revisit using the two snapshots.
-            if let Some(changes) = state.live.index_builds.get(&tablet) {
-                let mut keys = changes.lock().unwrap();
-                for row in mutations {
-                    if !keys.contains(row.key()) {
-                        keys.insert(row.key().to_vec());
-                    }
-                }
-            }
             let mut writer = entry.workspace().writer.lock().unwrap();
             let previous = writer.tablets.get(&tablet).copied();
             let write = writer.tablets.entry(tablet).or_insert(ActiveTabletWrite {
@@ -4693,7 +4693,6 @@ impl Engine {
             drop(writer);
             drop(state);
 
-            let base = match mode { WriteMode::Insert(base) => Some(base), WriteMode::Write => None };
             let stage = guards.stage(&chains.frozen, first, mutations, view, read_version, base, affected_rows.is_some(), &visibility, retained.as_ref());
             drop(guards);
             drop(chains.active);
@@ -4929,6 +4928,12 @@ impl Engine {
     }
 
     fn stage_effect(&self, state: &mut State, id: TxId, effect: StorageEffect<&[u8]>) -> Result<()> {
+        self.stage_effect_with_writers(state, id, effect, false)
+    }
+
+    fn stage_effect_with_writers(
+        &self, state: &mut State, id: TxId, effect: StorageEffect<&[u8]>, dual_writers: bool,
+    ) -> Result<()> {
         state.running()?;
         if effect.kind == log::EffectKind::ObjectLocks && !effect.kind.accepts(effect.payload) {
             return Err(Error::InvalidBatch);
@@ -4939,7 +4944,7 @@ impl Engine {
         }
         if let Some(tablets) = effect.reserved_tablets() {
             for tablet in tablets {
-                state.check_tablet_write_reservable(id, tablet, effect.kind == log::EffectKind::WriteSchema)?;
+                state.check_tablet_write_reservable(id, tablet, effect.kind == log::EffectKind::WriteSchema, dual_writers)?;
             }
         }
         let snapshot_hold = if let Some(log::SnapshotRetention::HoldAt(_, version)) = effect.snapshot_retention() {
@@ -5083,7 +5088,7 @@ impl Engine {
         }
         self.wal.check_local_append_enabled().map_err(Error::Wal)?;
         for &tablet in tablets {
-            state.check_tablet_write_reservable(tx.id, tablet, false)?;
+            state.check_tablet_write_reservable(tx.id, tablet, false, false)?;
         }
         for &tablet in tablets {
             state.live.tablet_write_reservations.insert(tablet, TabletWriteReservation {

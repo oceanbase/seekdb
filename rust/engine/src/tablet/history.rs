@@ -99,7 +99,6 @@ fn compatible(current: &Arc<super::TabletView>, input: &Arc<super::TabletView>) 
             && current.major_baseline == input.major_baseline
             && current.history_floor == input.history_floor
             && current.backfill == input.backfill
-            && current.attempt == input.attempt
             && current.tables.len() >= input.tables.len()
             && current.tables.iter().zip(&input.tables).all(|(a, b)| a.same_root(b)))
 }
@@ -120,9 +119,15 @@ impl TabletStore {
             Err(Error::UnregisteredTablet(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
+        let oldest = engine.reader().oldest_readable_version().map_err(Error::transaction)?;
+        // The builder pins its source snapshot until the last run. Once
+        // that version is no longer readable, an interrupted build must
+        // not prevent compaction of subsequent write-only changes.
+        if matches!(view.backfill, Some(super::Backfill::Pending(v)) if oldest <= v.get()) {
+            return Ok(None);
+        }
         let boundary = engine.decision_boundary().map_err(Error::transaction)?;
-        let advance = engine.reader().oldest_readable_version().map_err(Error::transaction)?
-            .min(view.flushed_through()) > view.history_floor;
+        let advance = oldest.min(view.flushed_through()) > view.history_floor;
         let Some(inputs) = select_inputs(&view, boundary, advance, sweep)? else { return Ok(None) };
         Ok(Some(HistoryPlan { view, inputs, boundary }))
     }
@@ -205,7 +210,7 @@ impl TabletStore {
                         continue 'tablet;
                     }
                 }
-                for key in [Key::HistoryFloor, Key::Retired, Key::BackfillAttempt, Key::InitialBound, Key::MajorBaseline] {
+                for key in [Key::HistoryFloor, Key::Retired, Key::InitialBound, Key::MajorBaseline] {
                     keys.push(key.for_tablet(id).to_vec());
                 }
             }

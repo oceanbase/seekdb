@@ -23,6 +23,15 @@ pub trait StatementWrite {
     /// Stage a base row or an index entry in the same statement.
     fn write(&self, target: WriteTarget, mutation: Mutation<'_>) -> Result<(), WriteFailure>;
 
+    /// Apply a projection after its base row passed write admission. An
+    /// incomplete unique index arbitrates ownership against the latest view.
+    fn write_projection(
+        &self, tablet: TabletId, unique: bool, mutation: Mutation<'_>,
+    ) -> Result<(), WriteFailure>;
+
+    /// A write-only expression may be uncomputable until validation.
+    fn defer_projection_error(&self, tablet: TabletId) -> error::Result<bool>;
+
     /// Serialize writers and check committed and transaction-local index
     /// entries before staging a constraint that can conflict across keys.
     fn check_index(
@@ -55,6 +64,16 @@ impl<W: StatementWrite + ?Sized> StatementWrite for &W {
 
     fn write(&self, target: WriteTarget, mutation: Mutation<'_>) -> Result<(), WriteFailure> {
         (**self).write(target, mutation)
+    }
+
+    fn write_projection(
+        &self, tablet: TabletId, unique: bool, mutation: Mutation<'_>,
+    ) -> Result<(), WriteFailure> {
+        (**self).write_projection(tablet, unique, mutation)
+    }
+
+    fn defer_projection_error(&self, tablet: TabletId) -> error::Result<bool> {
+        (**self).defer_projection_error(tablet)
     }
 
     fn check_index(

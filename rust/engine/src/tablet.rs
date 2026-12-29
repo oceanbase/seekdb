@@ -14,10 +14,10 @@
 
 //! Durable committed tablet versions and their publication boundary.
 
-mod backfill_log;
+pub(crate) mod backfill_log;
+pub(crate) mod index;
 pub(crate) mod effects;
 mod flush;
-use backfill_log::BackfillAttempt;
 mod history;
 pub(crate) use history::HistoryPlan;
 mod space;
@@ -232,7 +232,6 @@ pub(crate) struct TabletView {
     coverage: Option<TabletPublication>,
     history_floor: u64,
     backfill: Option<Backfill>,
-    attempt: Option<BackfillAttempt>,
     major_baseline: Option<u64>,
 }
 
@@ -378,7 +377,9 @@ impl TabletRead {
         key: &[u8],
         change: Option<PointChange>,
     ) -> Result<Option<VisibleRow>, Error> {
-        let Some(change) = change else {
+        let Some(change) = change.filter(|change| {
+            !matches!(change.version, VisibleVersion::Committed { version } if version < self.physical.index_baseline())
+        }) else {
             return Ok(self
                 .physical_row(key, self.version)?
                 .and_then(visible_row));
@@ -424,8 +425,8 @@ impl TabletRead {
 
     fn scan_window(&self, scope: ScanScope) -> Result<ScanWindow, Error> {
         let mut window = ScanWindow {
-            after: 0,
-            through: if self.physical.coverage.is_some() { self.version } else { 0 },
+            after: self.physical.index_baseline().saturating_sub(1),
+            through: self.version,
             base_only: false,
         };
         match scope {
@@ -434,7 +435,7 @@ impl TabletRead {
                 window.base_only = true;
                 window.through = window.through.min(self.physical.major_baseline()?.unwrap_or(0));
             }
-            ScanScope::Incremental => window.after = self.physical.major_baseline()?.unwrap_or(0),
+            ScanScope::Incremental => window.after = window.after.max(self.physical.major_baseline()?.unwrap_or(0)),
         }
         Ok(window)
     }
@@ -617,17 +618,18 @@ impl TabletRead {
     fn physical_row_projection(&self, key: &[u8], upper_version: u64, include_values: bool) -> Result<Option<PhysicalRow>, Error> {
         let upper = upper_version.min(self.version);
         self.physical.check_history(upper)?;
-        if self.physical.coverage.is_none() {
+        let baseline = self.physical.index_baseline();
+        if upper < baseline || self.physical.tables.is_empty() {
             return Ok(None);
         }
         if !self.physical.tables.iter().any(|table| table.has_pending()) {
             if upper == 0 { return Ok(None); }
             return self.physical.project_disk_rows(point_range(self.physical.tablet, key, upper), false, None, None, include_values, self.columns.clone())
-                .next().transpose();
+                .next().transpose().map(|row| row.filter(|row| row.version >= baseline));
         }
         let range = self.physical.key_range(Bound::Included(key), Bound::Included(key));
         self.physical.project_disk_rows(range, false, Some(&self.overlay), None, include_values, self.columns.clone()).find(|row| {
-            row.as_ref().map_or(true, |row| row.version <= upper || (upper == self.version && row.version == u64::MAX))
+            row.as_ref().map_or(true, |row| (baseline <= row.version && row.version <= upper) || (upper == self.version && row.version == u64::MAX))
         }).transpose()
     }
 }
@@ -852,7 +854,7 @@ impl TabletStore {
         summary: &mut file_io::DirectorySyncSummary,
     ) -> Result<Self, Error> {
         // Row storage shares this backend with other users of the instance.
-        let store = store.restrict_families(Key::Decision as u8);
+        let store = store.restrict_families(Key::PrivateIndex as u8);
         let tables = sstable_manifest::Store::open(
             store.clone(),
             &directory.join("sstables"),
@@ -1047,6 +1049,7 @@ impl TabletStore {
             .physical
             .coverage
             .map_or(0, |root| root.through)
+            .max(read.physical.index_baseline())
             .min(snapshot.version());
         Ok(insert(transaction::InsertBase {
             upper_version: 0,
@@ -1070,7 +1073,7 @@ impl TabletStore {
                 // The only rows so far are in the creating transaction's overlay.
                 Ok(Some(Arc::new(TabletView {
                     tablet, tables: Vec::new(), coverage: None, history_floor: 0,
-                    backfill: None, attempt: None, major_baseline: None,
+                    backfill: None, major_baseline: None,
                 })))
             })?;
             Ok((physical, ()))
@@ -1153,7 +1156,7 @@ impl TabletStore {
 impl TabletView {
     fn initial(tablet: TabletId, backfill: Option<Backfill>) -> Self {
         Self { tablet, tables: Vec::new(), coverage: None, history_floor: 0,
-               backfill, attempt: None, major_baseline: None }
+               backfill, major_baseline: None }
     }
 
     fn load(
@@ -1166,22 +1169,11 @@ impl TabletView {
         };
         let TabletRoot { coverage, backfill } = TabletRoot::decode(tablet, &root)?;
         let history_floor = history::decode_floor(get(Key::HistoryFloor)?)?;
-        let attempt = if let Some(Backfill::Pending(_)) = backfill {
-            get(Key::BackfillAttempt)?.map(|bytes| {
-                let (attempt, rest) = BackfillAttempt::decode(&bytes)?;
-                if !rest.is_empty() {
-                    return Err(Error::Corrupt);
-                }
-                Ok(attempt)
-            }).transpose()?
-        } else {
-            None
-        };
         let major_baseline = get(Key::MajorBaseline)?.map(|value| -> Result<_, Error> {
             let bytes = value.as_slice().try_into().map_err(|_| Error::Corrupt)?;
             Ok(u64::from_be_bytes(bytes))
         }).transpose()?;
-        let view = Self { tables, tablet, coverage, history_floor, backfill, attempt, major_baseline };
+        let view = Self { tables, tablet, coverage, history_floor, backfill, major_baseline };
         view.validate()?;
         Ok(Some(view))
     }
@@ -1192,12 +1184,9 @@ impl TabletView {
             || self.coverage.is_some_and(|root| {
                 root.tablet != self.tablet || root.from_exclusive != 0 || root.through == 0 || root.replay_lsn == 0
             })
-            || self.history_floor > through
+            || self.history_floor > through.max(self.index_baseline())
             || self.major_baseline.is_some_and(|version| version == 0 || version > through)
-            || self.backfill.is_some_and(|state| !state.matches_root(self.coverage, self.history_floor))
-            || self.attempt.is_some_and(|attempt| {
-                attempt.tablet != self.tablet || self.backfill != Some(Backfill::Pending(attempt.source))
-            })
+            || matches!(self.backfill, Some(Backfill::Published(v)) if self.history_floor < v.get())
         {
             return Err(Error::Corrupt);
         }
@@ -1211,7 +1200,6 @@ impl TabletView {
             coverage: self.coverage,
             history_floor: self.history_floor,
             backfill: self.backfill,
-            attempt: self.attempt,
             major_baseline: self.major_baseline,
         }
     }
@@ -1234,6 +1222,10 @@ impl TabletView {
         snapshot
             .pin_physical(self.tablet, self.coverage)
             .map_err(Error::transaction)
+    }
+
+    fn index_baseline(&self) -> u64 {
+        self.backfill.and_then(Backfill::baseline).map_or(0, |v| v.get())
     }
 
     /// Durable redo coverage. A resolved row can commit later than its flush.
