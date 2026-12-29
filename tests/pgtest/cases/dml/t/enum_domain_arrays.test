@@ -5,6 +5,7 @@ CREATE DOMAIN required AS stage NOT NULL;
 CREATE DOMAIN allowed AS mood CHECK (VALUE <> 'a'::mood);
 CREATE TABLE tasks (id int PRIMARY KEY, p mood, hit int);
 INSERT INTO tasks VALUES (1,'z',0),(2,NULL,0);
+SELECT (ROW(ARRAY['z'::stage,NULL],1)).f1 AS extracted;
 SELECT pg_typeof(ARRAY['z'::stage]) AS arr,pg_typeof((ARRAY['z'::stage])[1]) AS item,
        ARRAY['z'::stage,NULL] AS mixed,ARRAY['z'::stage] < ARRAY['a'::stage] AS earlier;
 SELECT '{z,NULL}'::stage[] AS literal,ARRAY['z','a']::stage[] AS labels,
