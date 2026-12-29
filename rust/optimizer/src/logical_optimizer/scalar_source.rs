@@ -132,7 +132,7 @@ fn comparison(node: &LogicalOperator<'_>) -> Option<Predicate> {
 // outer join must still null-extend the singleton on a non-matching row.
 fn remove(
     node: &mut LogicalOperator<'_>,
-    order: &[query::SortKey],
+    block: super::block::Block<'_>,
     evaluator: &dyn ExpressionEvaluator,
 ) -> Option<()> {
     use LogicalOperator::*;
@@ -151,11 +151,7 @@ fn remove(
         _ => return None,
     };
     // A hidden sort key still binds against the original FROM layout.
-    let mut needed = 0;
-    for key in order {
-        super::eliminate::require(&key.expression, &mut needed);
-    }
-    if needed > index {
+    if block.required_inputs() > index {
         return None;
     }
     if !columns.iter().all(|p| {
@@ -240,11 +236,11 @@ fn remove(
 
 pub(super) fn fold(
     node: &mut LogicalOperator<'_>,
-    order: &[query::SortKey],
+    block: super::block::Block<'_>,
     evaluator: &dyn ExpressionEvaluator,
 ) {
     match node {
-        LogicalOperator::Project { .. } => { remove(node, order, evaluator); }
+        LogicalOperator::Project { .. } => { remove(node, block, evaluator); }
         LogicalOperator::FunctionScan { .. } => {
             if let Some(value) = evaluate(node, evaluator) {
                 single(node, value);

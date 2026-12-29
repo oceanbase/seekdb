@@ -17,7 +17,7 @@
 //! column of its predecessor live. Renumber remaining variables after interior removal.
 use crate::logical_plan::scope::{Operand, Scope, SetInput};
 use super::Catalog;
-use crate::logical_optimizer::eliminate::{equality_keys, require};
+use crate::logical_optimizer::{block::require, eliminate::equality_keys};
 use query::{ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate, Source, SourceId};
 
 mod forward;

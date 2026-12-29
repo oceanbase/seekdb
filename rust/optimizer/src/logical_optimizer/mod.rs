@@ -15,6 +15,7 @@
 //! Structural and predicate rewrites over bound plans.
 
 mod aggregate;
+mod block;
 pub mod scopes;
 mod derived;
 mod distinct;
@@ -107,8 +108,12 @@ impl Optimizer {
         if !matches!(purpose, crate::Purpose::Init) {
             plan.empty = empty::proven(&plan.root);
         }
-        simplify_inputs(&mut plan.root, catalog, &[])?;
-        eliminate::left_join(plan, catalog)?;
+        simplify_inputs(
+            &mut plan.root,
+            catalog,
+            block::Block { root: true, ..Default::default() },
+            &mut plan.discarded,
+        )?;
         let mut count_star = None;
         plan.root.walk(Traversal::BottomUp, &mut |node| {
             set_inputs::prune(node, evaluator);
@@ -131,29 +136,28 @@ impl Optimizer {
     }
 }
 
-fn simplify_inputs<C: crate::Statistics>(
-    node: &mut LogicalOperator<'_>,
+fn simplify_inputs<'sql, C: crate::Statistics>(
+    node: &mut LogicalOperator<'sql>,
     catalog: &C,
-    order: &[query::SortKey],
+    block: block::Block<'_>,
+    discarded: &mut Vec<crate::ScanBinding<'sql>>,
 ) -> Result<(), C::Error> {
     let evaluator = catalog.evaluator();
     outer_join::reduce(node);
     remove_redundant_null_test(node, catalog)?;
-    scalar_source::fold(node, order, evaluator);
-    values_array::simplify(node, evaluator);
+    scalar_source::fold(node, block, evaluator);
+    values_array::simplify(node, catalog)?;
     fields::project_inputs(node);
     // A parent restriction may fix a DISTINCT ON key in its child.
     set_inputs::push_filters(node, evaluator);
     derived::push_filters(node);
     distinct::simplify(node);
 
-    // ORDER BY can read unprojected columns through DISTINCT ON. Stop at
-    // the projection so nested query blocks use their own input namespace.
-    match node {
-        LogicalOperator::Order { input, keys, .. } => simplify_inputs(input, catalog, keys),
-        LogicalOperator::Distinct { input, .. } => simplify_inputs(input, catalog, order),
-        _ => node.visit_inputs(&mut |input| simplify_inputs(input, catalog, &[])),
+    block.visit_inputs(node, |input, child| simplify_inputs(input, catalog, child, discarded))?;
+    if block.root {
+        eliminate::left_join(node, block, discarded, catalog)?;
     }
+    Ok(())
 }
 
 // A local NOT NULL check can be redundant even if the quantified value

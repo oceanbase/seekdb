@@ -118,34 +118,26 @@ pub(super) fn specialize<C: Statistics>(
     {
         node = input;
     }
-    let SubqueryFilter { outer, inner, .. } = node else { return Ok(None) };
-    let Scan { table, .. } = outer.as_ref() else { return Ok(None) };
-    let Some(items) = cells(inner) else { return Ok(None) };
-    let rows = catalog.analyzed_rows(table)?.unwrap_or(1000.);
-    let cost = crate::physical_planner::scan::prepared::sequential_cost(f64::from(rows));
-    if (parameters.prefer_generic)(cost) {
-        return Ok(None);
-    }
-    Ok(fold(node, items, parameters.values, catalog.evaluator()).map(|()| cost))
+    fold(node, Some(parameters), catalog)
 }
 
-pub(super) fn simplify(node: &mut LogicalOperator<'_>, evaluator: &dyn ExpressionEvaluator) {
+pub(super) fn simplify<C: Statistics>(
+    node: &mut LogicalOperator<'_>,
+    catalog: &C,
+) -> Result<(), C::Error> {
     use LogicalOperator::*;
-    let probes = match node {
+    match node {
         // A test with siblings can only fold while its original WHERE
         // position is known. Here the test must be the only restriction.
         Project { input, .. } | Aggregate { input, .. } | Window { input, .. } => {
-            let SubqueryFilter { inner, .. } = input.as_ref() else { return };
-            if let Some(items) = cells(inner) {
-                fold(input, items, &[], evaluator);
-            }
-            return;
+            fold(input, None, catalog)?;
         }
-        ScalarApply { probes, .. } | FunctionScan { probes, .. } => probes,
-        Join { on_probes, .. } => on_probes,
-        _ => return,
-    };
-    simplify_probes(probes, evaluator);
+        ScalarApply { probes, .. } | FunctionScan { probes, .. } | Join { on_probes: probes, .. } => {
+            simplify_probes(probes, catalog.evaluator());
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn simplify_probes(
@@ -202,26 +194,44 @@ fn fold_probe(rows: &mut RowProbe<'_>, evaluator: &dyn ExpressionEvaluator) -> O
     Some(())
 }
 
-fn fold(
+fn fold<C: Statistics>(
     node: &mut LogicalOperator<'_>,
-    items: Vec<Expr>,
-    params: &[ScalarValue],
-    evaluator: &dyn ExpressionEvaluator,
-) -> Option<()> {
+    parameters: Option<Parameters<'_>>,
+    catalog: &C,
+) -> Result<Option<f64>, C::Error> {
     use LogicalOperator::*;
-    let SubqueryFilter { test, outer, negated: false, predicates, .. } = node else {
-        return None;
+    let SubqueryFilter { test, outer, inner, negated, predicates, .. } = node else {
+        return Ok(None);
     };
-    if !predicates.is_empty() {
-        return None;
+    let sample = match (parameters, outer.as_ref()) {
+        (Some(parameters), Scan { table, .. }) => Some((parameters, table)),
+        (Some(_), _) => return Ok(None),
+        (None, _) => None,
+    };
+    let Some(items) = cells(inner) else { return Ok(None) };
+    // The cache records this choice even if the comparison cannot fold.
+    let (cost, values) = if let Some((parameters, table)) = sample {
+        let rows = catalog.analyzed_rows(table)?.unwrap_or(1000.);
+        let estimate = crate::physical_planner::scan::prepared::sequential_cost(f64::from(rows));
+        if (parameters.prefer_generic)(estimate) {
+            return Ok(None);
+        }
+        (Some(estimate), parameters.values)
+    } else {
+        (None, &[][..])
+    };
+    if *negated || !predicates.is_empty() {
+        return Ok(None);
     }
-    let condition = comparison(test, items, params, evaluator)?;
+    let Some(condition) = comparison(test, items, values, catalog.evaluator()) else {
+        return Ok(None);
+    };
     let input = std::mem::replace(outer.as_mut(), OneRow);
     *node = match condition {
         Expr::Boolean(true) => input,
         expr => Filter { input: Box::new(input), predicates: vec![Predicate::Truth(expr)] },
     };
-    Some(())
+    Ok(cost)
 }
 
 pub(super) fn sibling_condition(

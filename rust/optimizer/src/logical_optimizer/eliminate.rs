@@ -15,29 +15,9 @@
 //! Eliminate an unused right scan only when the ON keys prove at most one match.
 //! Keep removed bindings in the plan so authorization is finalized exactly once.
 
-use crate::{LogicalOperator, LogicalPlan, Statistics};
+use super::block::{Block, require};
+use crate::{LogicalOperator, ScanBinding, Statistics};
 use query::{ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
-
-pub(super) fn require(e: &Expr, needed: &mut usize) {
-    match e {
-        Expr::Column(ColumnRef::Column(v)) => *needed = (*needed).max(v.relation.0 + 1),
-        // Outer variables do not make any local suffix live.
-        Expr::OuterColumn {
-            levels: 1..,
-            value: ColumnRef::Column(_),
-        } => (),
-        Expr::Call {
-            function: query::Function::WholeRow(..),
-            ..
-        }
-        | Expr::Column(_)
-        | Expr::OuterColumn { .. }
-        | Expr::Subquery { .. }
-        | Expr::MatchAgainst { .. }
-        | Expr::ElasticMatch { .. } => *needed = usize::MAX,
-        _ => e.for_each_child(|c| require(c, needed)),
-    }
-}
 
 pub(super) fn equality_keys(on: &[Predicate], i: &RelationIndex) -> Vec<ColumnIdentity> {
     on.iter()
@@ -80,25 +60,13 @@ pub(super) fn equality_keys(on: &[Predicate], i: &RelationIndex) -> Vec<ColumnId
         .collect()
 }
 
-pub(super) fn left_join<C: Statistics>(
-    plan: &mut LogicalPlan<'_>,
+pub(super) fn left_join<'sql, C: Statistics>(
+    node: &mut LogicalOperator<'sql>,
+    block: Block<'_>,
+    discarded: &mut Vec<ScanBinding<'sql>>,
     catalog: &C,
 ) -> Result<(), C::Error> {
     use LogicalOperator::*;
-    let mut node = &mut plan.root;
-    let mut needed = 0;
-    loop {
-        match node {
-            Limit { input, .. } | Page { input, .. } | Distinct { input, .. } => node = input,
-            Order { input, keys, .. } => {
-                for key in keys {
-                    require(&key.expression, &mut needed);
-                }
-                node = input;
-            }
-            _ => break,
-        }
-    }
     let (input, columns, scope) = match node {
         Project {
             input,
@@ -117,6 +85,7 @@ pub(super) fn left_join<C: Statistics>(
         Window { input, columns, .. } => (input, columns, None),
         _ => return Ok(()),
     };
+    let mut needed = block.required_inputs();
     for column in columns {
         require(&column.expression, &mut needed);
     }
@@ -162,7 +131,7 @@ pub(super) fn left_join<C: Statistics>(
         let Scan { table, .. } = std::mem::replace(right.as_mut(), OneRow) else {
             unreachable!()
         };
-        plan.discarded.push(table);
+        discarded.push(table);
         *join = std::mem::replace(left.as_mut(), OneRow);
         if let Some(scope) = scope {
             *scope = crate::JoinScope::Fixed;
