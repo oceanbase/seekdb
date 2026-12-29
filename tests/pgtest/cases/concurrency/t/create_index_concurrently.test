@@ -17,8 +17,14 @@ UPDATE posting SET v='Alpha' WHERE id=1;
 SET lock_timeout='150ms';
 --error 55P03
 CREATE INDEX CONCURRENTLY posting_search ON posting USING gin (lower(v) gin_trgm_ops);
-SELECT count(*) AS missing FROM pg_class WHERE relname='posting_search';
+SELECT indisready,indisvalid FROM pg_index WHERE indexrelid='posting_search'::regclass;
 SET lock_timeout='8s';
+--switch default
+ROLLBACK;
+DROP INDEX posting_search;
+BEGIN;
+UPDATE posting SET v='Alpha' WHERE id=1;
+--switch waiter
 --send
 CREATE INDEX CONCURRENTLY posting_search ON posting USING gin (lower(v) gin_trgm_ops);
 --source include/wait_for_ddl_lock.inc
@@ -50,8 +56,9 @@ ROLLBACK;
 --switch default
 SELECT id FROM posting WHERE v='Alpha updated';
 SELECT id FROM posting WHERE v='Alpha';
--- A writer starting after the first wait remains open past the scan.
--- The second wait lets us commit a duplicate after the initial snapshot.
+-- The observer claims a historical key before the baseline is loaded.
+-- Its later commit invalidates the build. Meanwhile a different key
+-- already in the baseline is enforced even though this DDL will fail.
 BEGIN;
 UPDATE posting SET v='Alpha' WHERE id=1;
 --switch waiter
@@ -59,34 +66,200 @@ UPDATE posting SET v='Alpha' WHERE id=1;
 CREATE UNIQUE INDEX CONCURRENTLY posting_unique ON posting(v);
 --source include/wait_for_ddl_lock.inc
 --switch observer
+SELECT indisready,indisvalid FROM pg_index WHERE indexrelid='posting_unique'::regclass;
 BEGIN;
-INSERT INTO posting VALUES (4,'temporary');
+INSERT INTO posting VALUES (4,'Alpha');
 --switch default
 COMMIT;
---let $polls = 1000
---let $blocked = f
-while ($blocked != t) {
-  --let $blocked = `SELECT pg_catalog.pg_isolation_test_session_is_blocked($waiter_pid,'{$observer_pid}')`
-  if ($blocked != t) {
-    --dec $polls
-    if ($polls == 0) {
-      --die expected the index builder to wait for the concurrent writer
-    }
-    --sleep 0.005
-  }
-}
+--source include/wait_for_index_writer.inc
+--error 23505
+INSERT INTO posting VALUES (5,'Alpha updated') ON CONFLICT (id) DO NOTHING;
 --switch observer
-UPDATE posting SET v='Alpha' WHERE id=4;
 COMMIT;
 --switch waiter
 --error 23505
 --reap
 --switch default
-SELECT count(*) AS failed_index FROM pg_class WHERE relname='posting_unique';
-DELETE FROM posting WHERE id=4;
+SELECT indisready,indisvalid FROM pg_index WHERE indexrelid='posting_unique'::regclass;
+--error 42P07
 CREATE UNIQUE INDEX CONCURRENTLY posting_unique ON posting(v);
 --error 23505
+INSERT INTO posting VALUES (5,'Alpha updated');
+DELETE FROM posting WHERE id=4;
+REINDEX INDEX posting_unique;
+SELECT indisready,indisvalid FROM pg_index WHERE indexrelid='posting_unique'::regclass;
+--error 23505
 INSERT INTO posting VALUES (5,'Alpha');
+-- A new index must not invalidate the original row snapshot. The writer
+-- sees the old value of id=2 but maintains both indexes for id=1.
+CREATE TABLE crossing(id int PRIMARY KEY, k int);
+INSERT INTO crossing VALUES (1,10),(2,20);
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT k FROM crossing WHERE id=2;
+--switch waiter
+CREATE INDEX crossing_k ON crossing(k);
+UPDATE crossing SET k=21 WHERE id=2;
+--switch default
+UPDATE crossing SET k=11 WHERE id=1;
+SELECT k FROM crossing WHERE id=2;
+COMMIT;
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SELECT k FROM crossing WHERE id=1;
+--switch waiter
+CREATE INDEX CONCURRENTLY crossing_both ON crossing(k,id);
+--switch default
+UPDATE crossing SET k=12 WHERE id=1;
+COMMIT;
+SELECT id,k FROM crossing WHERE k BETWEEN 10 AND 21 ORDER BY k;
+-- The observer saw an incomplete index. A later writer sees all keys,
+-- including the observer's committed result after the wait. Publication
+-- must finish while that later writer still holds its table lock.
+BEGIN;
+UPDATE crossing SET k=13 WHERE id=1;
+--switch waiter
+--send
+CREATE UNIQUE INDEX CONCURRENTLY crossing_unique ON crossing(k);
+--source include/wait_for_ddl_lock.inc
+--switch observer
+BEGIN;
+INSERT INTO crossing VALUES (3,30);
+--switch default
+COMMIT;
+--source include/wait_for_index_writer.inc
+SET lock_timeout='1500ms';
+BEGIN;
+INSERT INTO crossing VALUES (4,40);
+SAVEPOINT check_key;
+--error 23505
+INSERT INTO crossing VALUES (6,21);
+ROLLBACK TO check_key;
+--switch observer
+SAVEPOINT check_key;
+--error 23505
+UPDATE crossing SET k=13 WHERE id=3;
+ROLLBACK TO check_key;
+COMMIT;
+--switch waiter
+--reap
+--switch default
+COMMIT;
+--error 23505
+INSERT INTO crossing VALUES (6,40);
+SELECT id,k FROM crossing WHERE k IN (13,30,40) ORDER BY id;
+DROP INDEX crossing_unique;
+-- A writer admitted after registration can commit after a non-unique
+-- index becomes visible. Its index entries must follow the base row.
+DROP INDEX crossing_k, crossing_both;
+BEGIN;
+UPDATE crossing SET k=14 WHERE id=1;
+--switch waiter
+SET lock_timeout='2500ms';
+--send
+CREATE INDEX CONCURRENTLY crossing_late ON crossing(k);
+--source include/wait_for_ddl_lock.inc
+--switch observer
+BEGIN;
+UPDATE crossing SET k=31 WHERE id=3;
+INSERT INTO crossing VALUES (5,50);
+SAVEPOINT undo;
+UPDATE crossing SET k=99 WHERE id=5;
+ROLLBACK TO undo;
+--switch default
+COMMIT;
+--switch waiter
+--reap
+--switch default
+EXPLAIN (COSTS OFF) SELECT id,k FROM crossing WHERE k>=30 ORDER BY k;
+SELECT id,k FROM crossing WHERE k>=30 ORDER BY k;
+--switch observer
+COMMIT;
+--switch default
+SELECT id,k FROM crossing WHERE k>=30 ORDER BY k;
+-- A real change to the same base row still invalidates a stale write.
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT k FROM crossing WHERE id=5;
+--switch observer
+UPDATE crossing SET k=51 WHERE id=5;
+--switch default
+--error 40001
+UPDATE crossing SET k=52 WHERE id=5;
+ROLLBACK;
+-- A transaction exchanging two historical keys must retain both new
+-- owners. The transaction also sees its own uncommitted unique keys.
+BEGIN;
+UPDATE crossing SET k=15 WHERE id=1;
+--switch waiter
+SET lock_timeout='8s';
+--send
+CREATE UNIQUE INDEX CONCURRENTLY crossing_swap ON crossing(k);
+--source include/wait_for_ddl_lock.inc
+--switch observer
+BEGIN;
+UPDATE crossing SET k=40 WHERE id=3;
+UPDATE crossing SET k=31 WHERE id=4;
+SAVEPOINT undo;
+--error 23505
+INSERT INTO crossing VALUES (6,31);
+ROLLBACK TO undo;
+--switch default
+COMMIT;
+--source include/wait_for_index_writer.inc
+--switch observer
+COMMIT;
+--switch waiter
+--reap
+--switch default
+--error 23505
+INSERT INTO crossing VALUES (6,31);
+SELECT id,k FROM crossing WHERE k IN (31,40) ORDER BY k;
+SELECT id,k FROM crossing WHERE k=99;
+-- The builder owns failures from an unvalidated expression. The base
+-- transaction remains usable, including the row that cannot be indexed.
+BEGIN;
+UPDATE crossing SET k=16 WHERE id=1;
+--switch waiter
+--send
+CREATE INDEX CONCURRENTLY crossing_expr ON crossing ((1/(k-77)));
+--source include/wait_for_ddl_lock.inc
+--switch observer
+BEGIN;
+INSERT INTO crossing VALUES (6,76);
+--switch default
+COMMIT;
+--source include/wait_for_index_writer.inc
+--switch observer
+UPDATE crossing SET k=77 WHERE id=6;
+COMMIT;
+--switch waiter
+--error 22012
+--reap
+--switch default
+SELECT k FROM crossing WHERE id=6;
+UPDATE crossing SET k=78 WHERE id=6;
+REINDEX INDEX crossing_expr;
+--error 22012
+UPDATE crossing SET k=77 WHERE id=6;
+DROP TABLE crossing;
+-- Rebind a prepared write to each new set of indexes. A later index
+-- must not hide an intervening change to the table's columns.
+CREATE TABLE bound_target(id int PRIMARY KEY, k int);
+PREPARE add_row(int,int) AS INSERT INTO bound_target(id,k) VALUES ($1,$2);
+--switch waiter
+CREATE INDEX bound_pair ON bound_target(k,id);
+CREATE UNIQUE INDEX CONCURRENTLY bound_unique ON bound_target(k);
+--switch default
+EXECUTE add_row(1,10);
+--error 23505
+EXECUTE add_row(2,10);
+--switch waiter
+ALTER TABLE bound_target ADD COLUMN extra int;
+CREATE INDEX CONCURRENTLY bound_extra ON bound_target(extra);
+--switch default
+--error 0A000
+EXECUTE add_row(3,30);
+SELECT id,k FROM bound_target WHERE k>=10 ORDER BY k;
+DEALLOCATE add_row;
+DROP TABLE bound_target;
 --disconnect observer
 --disconnect waiter
 --kill

@@ -130,8 +130,8 @@ impl Session {
         }
         let (reply, build) = result.map_err(|error| parsed.locate(error))?;
         if let Some(build) = build {
-            // The registered expression index is now visible but unready.
-            // A failed scan leaves that definition available for REINDEX.
+            // Writers now maintain the registered index. A failed scan
+            // leaves the same root and name available for REINDEX or DROP.
             self.active = Some(self.begin_transaction(false)?);
             let built = self.active.as_ref().ok_or_else(sql_error::invalid_row)
                 .and_then(|tx| self.with_ddl_context(tx, |ddl| build.finish(ddl)));

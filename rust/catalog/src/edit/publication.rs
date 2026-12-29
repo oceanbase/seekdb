@@ -136,6 +136,7 @@ impl CatalogEdit<'_> {
         }
         class.relfilenode = w.read.db.local_tablet(table.tablet)?;
         class._revision = table.revision.get().try_into()?;
+        class._index_revisions = table.index_revisions.try_into()?;
         class._generation = table.schema.generation.into();
         class.relnatts = table
             .schema

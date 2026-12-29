@@ -214,13 +214,13 @@ impl CatalogEdit<'_> {
         }).collect()
     }
 
-    pub fn lock_index_table(&self, id: Oid, concurrent: bool) -> Result<TableEdit, Error> {
+    pub fn lock_index_table(&self, id: Oid) -> Result<TableEdit, Error> {
         use catalog_storage::ObjectLockMode;
         let r = self.writer().read;
         let entry = r.get::<IndexEntry>(id)?.ok_or(Error::IndexNotFound)?;
         let table = r.require::<Class>(entry.indrelid)?;
         let schema = r.require::<Namespace>(table.relnamespace)?;
-        let mode = if concurrent { ObjectLockMode::ShareUpdateExclusive } else { ObjectLockMode::AccessExclusive };
+        let mode = ObjectLockMode::ShareUpdateExclusive;
         let edit = self.lock_table(TableName { schema: &schema.nspname, table: &table.relname }, mode)?;
         if edit.table.oid != table.oid
             || (!edit.table.indexes.iter().any(|index| index.oid == id) && !r.clustered_index(id)?)
@@ -233,7 +233,7 @@ impl CatalogEdit<'_> {
     pub fn publish_rebuilt_index(&self, id: Oid) -> Result<(), Error> {
         let w = self.writer();
         let before = w.read.require::<IndexEntry>(id)?;
-        if before.indisready == 0 {
+        if before.indisvalid == 0 {
             let mut next = before.clone();
             next.indisready = 1;
             next.indisvalid = 1;

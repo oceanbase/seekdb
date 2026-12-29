@@ -66,11 +66,11 @@ impl TableEdit {
         if ids.is_empty() || ids.len() != roots.len() {
             return Err(Error::InvalidCatalog);
         }
-        self.advance_revision()?;
+        self.advance_index_revision()?;
         ids.iter().zip(roots).map(|(&oid, &root)| {
             let index = self.table.indexes.iter_mut().find(|index| index.oid == oid)
                 .ok_or(Error::IndexNotFound)?;
-            index.ready = true;
+            index.valid = true;
             Ok(std::mem::replace(&mut index.tablet, root))
         }).collect()
     }
@@ -124,6 +124,14 @@ impl TableEdit {
             }
         }
         self.table.indexes.push(index);
+        Ok(())
+    }
+
+    /// Index additions and secondary root replacements require a fresh
+    /// write descriptor, but preserve the prepared statement's target.
+    pub fn advance_index_revision(&mut self) -> Result<(), Error> {
+        self.advance_revision()?;
+        self.table.index_revisions += 1;
         Ok(())
     }
 

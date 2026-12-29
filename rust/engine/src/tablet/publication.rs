@@ -18,12 +18,12 @@ use std::num::NonZeroU64;
 use std::sync::{Arc, MutexGuard};
 
 use transaction::{
-    FrozenRowVersion, FrozenTablet, FrozenTabletData, FrozenTabletRow, SnapshotId,
+    FrozenRowVersion, FrozenTablet, FrozenTabletData, FrozenTabletRow,
     TabletFreezeBoundary, TabletId, TabletPublication,
 };
 
 use super::{
-    PinnedTable, BackfillAttempt, Error, InstalledFlush, PhysicalRow, PhysicalTablet, TabletStore, sstable_manifest::Change,
+    PinnedTable, Error, InstalledFlush, PhysicalRow, PhysicalTablet, TabletStore, sstable_manifest::Change,
     backfill_log,
 };
 
@@ -80,62 +80,91 @@ impl StagedFlush {
     }
 }
 
-/// Build identity and the source version installed in the initial root.
+/// Redo coverage advances independently in every state. Only a complete
+/// baseline supersedes projections committed before the source snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Backfill {
     Reserved,
-    Pending(SnapshotId),
-    Published { source: SnapshotId, version: NonZeroU64 },
+    Registered,
+    Pending(NonZeroU64),
+    Ready(NonZeroU64),
+    Published(NonZeroU64),
 }
 
 impl Backfill {
-    pub(crate) fn matches_root(self, coverage: Option<TabletPublication>, history_floor: u64) -> bool {
-        match self {
-            Self::Published { version, .. } => coverage.is_some() && version.get() <= history_floor,
-            Self::Reserved | Self::Pending(_) => coverage.is_none(),
-        }
-    }
-
-    pub(crate) fn source(self) -> Option<SnapshotId> {
-        match self {
-            Self::Reserved => None,
-            Self::Pending(source) | Self::Published { source, .. } => Some(source),
-        }
-    }
-
     pub(crate) fn is_pending(self) -> bool {
-        !matches!(self, Self::Published { .. })
+        !matches!(self, Self::Published(_))
+    }
+
+    fn version(self) -> Option<NonZeroU64> {
+        match self {
+            Self::Reserved | Self::Registered => None,
+            Self::Pending(v) | Self::Ready(v) | Self::Published(v) => Some(v),
+        }
+    }
+
+    pub(super) fn baseline(self) -> Option<NonZeroU64> {
+        match self {
+            Self::Ready(v) | Self::Published(v) => Some(v),
+            _ => None,
+        }
     }
 
     pub(crate) fn encode(self) -> [u8; 16] {
-        let (source, version) = match self {
-            // A zero source and nonzero flag reserves a root before DDL
-            // allocates the snapshot hold. All zeroes mean no backfill.
-            Self::Reserved => (0, 1),
-            Self::Pending(source) => (source.0.get(), 0),
-            Self::Published { source, version } => (source.0.get(), version.get()),
-        };
         let mut bytes = [0; 16];
-        bytes[..8].copy_from_slice(&source.to_be_bytes());
-        bytes[8..].copy_from_slice(&version.to_be_bytes());
+        bytes[0] = match self {
+            Self::Reserved => 1,
+            Self::Registered => 5,
+            Self::Pending(_) => 2,
+            Self::Ready(_) => 3,
+            Self::Published(_) => 4,
+        };
+        if let Some(version) = self.version() {
+            bytes[8..].copy_from_slice(&version.get().to_be_bytes());
+        }
         bytes
     }
 
     pub(crate) fn decode(bytes: &[u8; 16]) -> Result<Option<Self>, Error> {
-        let (id, version) = bytes.split_at(8);
-        let source = NonZeroU64::new(u64::from_be_bytes(id.try_into().unwrap())).map(SnapshotId);
-        let version = u64::from_be_bytes(version.try_into().unwrap());
-        match (source, version) {
-            (None, 0) => Ok(None),
-            (None, 1) => Ok(Some(Self::Reserved)),
-            (None, _) => Err(Error::Corrupt),
-            (Some(source), 0) => Ok(Some(Self::Pending(source))),
-            (Some(source), version) => Ok(Some(Self::Published { source, version: NonZeroU64::new(version).unwrap() })),
+        if bytes[1..8] != [0; 7] {
+            return Err(Error::Corrupt);
         }
+        let version = NonZeroU64::new(u64::from_be_bytes(bytes[8..].try_into().unwrap()));
+        Ok(match (bytes[0], version) {
+            (0, None) => None,
+            (1, None) => Some(Self::Reserved),
+            (5, None) => Some(Self::Registered),
+            (2, Some(v)) => Some(Self::Pending(v)),
+            (3, Some(v)) => Some(Self::Ready(v)),
+            (4, Some(v)) => Some(Self::Published(v)),
+            _ => return Err(Error::Corrupt),
+        })
     }
 }
 
 impl super::TabletView {
+    /// Check only the exact baseline SCN. During replay pending transactions
+    /// in other runs have not yet been bound to the recovered reader.
+    pub(super) fn baseline_value(&self, key: &[u8], version: NonZeroU64) -> Result<Option<Arc<[u8]>>, Error> {
+        let mut encoded = super::row_prefix(self.tablet, key);
+        encoded.extend_from_slice(&(!version.get()).to_be_bytes());
+        let range = crate::kv::Range {
+            start: std::ops::Bound::Included(encoded.clone()),
+            end: std::ops::Bound::Included(encoded),
+        };
+        for table in &self.tables {
+            if let Some(row) = table.version_rows(range.clone(), false).next() {
+                let row = row.map_err(Error::sstable)?;
+                if let FrozenTabletData::Value(value) = row.data {
+                    return Ok(Some(value));
+                }
+                return Err(Error::Corrupt);
+            }
+        }
+        Ok(None)
+    }
+
+
     fn pending_delta_base(
         &self,
         key: &[u8],
@@ -203,9 +232,6 @@ impl TabletStore {
         tablet: TabletId,
     ) -> Result<Option<StagedFlush>, Error> {
         let physical = self.pin(tablet)?;
-        if physical.backfill.is_some_and(Backfill::is_pending) {
-            return Ok(None);
-        }
         let lower = physical.flushed_through();
         let (boundary, rows) = engine.freeze_for_publication(tablet, lower).map_err(Error::transaction)?;
         self.stage_frozen(engine, physical, transaction::FrozenMemtable { boundary, rows })
@@ -219,7 +245,6 @@ impl TabletStore {
         let tablet = boundary.tablet_id();
         let lower = boundary.lower_exclusive();
         if physical.tablet != tablet || physical.flushed_through() != lower
-            || physical.backfill.is_some_and(Backfill::is_pending)
         {
             return Err(Error::StaleRoot);
         }
@@ -261,144 +286,96 @@ impl TabletStore {
         let tablet = frozen.tablet_id();
         let _guard = self.lock_publisher(tablet)?;
         let physical = self.pin(tablet)?;
-        if physical.backfill.is_some_and(Backfill::is_pending) {
-            return Err(Error::StaleRoot);
-        }
         let staged = self.stage_rows(frozen.boundary, frozen.rows.map(Ok), physical, None, None)?;
         self.install_one_locked(staged)
     }
 
-    /// Apply one durable backfill effect. Pending versions stay hidden behind
-    /// the reserved root. A newer attempt replaces an interrupted attempt.
-    pub(super) fn apply_backfill_record(&self, payload: &[u8], commit_version: u64) -> Result<(), Error> {
-        let (attempt, payload) = BackfillAttempt::decode(payload)?;
-        if attempt.base_version.get() >= commit_version {
-            return Err(Error::InvalidExport);
-        }
-        let rows = backfill_log::decode_rows(payload)?;
-        let tablet = attempt.tablet;
+    pub(crate) fn baseline_complete(&self, tablet: TabletId) -> Result<bool, Error> {
+        Ok(self.pin(tablet)?.backfill.and_then(Backfill::baseline).is_some())
+    }
+
+    pub(super) fn start_backfill(&self, tablet: TabletId, commit: u64) -> Result<(), Error> {
+        let version = NonZeroU64::new(commit).ok_or(Error::InvalidExport)?;
         let _guard = self.lock_publisher(tablet)?;
         let old = self.pin(tablet)?;
-        let backfill = old.backfill.ok_or(Error::StaleRoot)?;
-        if backfill.source().is_some_and(|source| source != attempt.source) {
-            return Err(Error::StaleRoot);
-        }
-        if let Backfill::Published { version, .. } = backfill {
-            return if version == attempt.base_version { Ok(()) } else { Err(Error::StaleRoot) };
-        }
-
-        let current = old.attempt;
-        if let Some(current) = current {
-            if current.base_version != attempt.base_version {
-                return Err(Error::StaleRoot);
-            }
-            if current.attempt > attempt.attempt || (current == attempt && rows.is_empty()) {
-                return Ok(());
-            }
-        }
-        if rows.is_empty() {
-            // Replacing the attempt and retiring its provisional tables must
-            // take effect together. WAL can replay either selected generation.
-            let mut next = old.with_tables(Vec::new());
-            next.backfill = Some(Backfill::Pending(attempt.source));
-            next.attempt = Some(attempt);
-            self.tables.publish(Change::Replace(old.view, next))?;
-        } else {
-            if current != Some(attempt) {
-                return Err(Error::StaleRoot);
-            }
-            let version = attempt.base_version.get();
-            let mut writer = self.row_writer(tablet)?;
-            for (key, value) in rows {
-                if let Some(previous) = old.read_version_at(key, version)? {
-                    if previous.version != version
-                        || !matches!(previous.data, FrozenTabletData::Value(bytes) if bytes.as_ref() == value)
-                    {
-                        return Err(Error::Corrupt);
-                    }
-                    continue;
-                }
-                writer.append(&PhysicalRow {
-                    key: key.to_vec(),
-                    version,
-                    data: FrozenTabletData::Value(Arc::from(value)),
-                }).map_err(Error::sstable)?;
-            }
-            if let Some(table) = writer.finish().map_err(Error::sstable)?.map(PinnedTable::new) {
-                let mut tables = old.tables.clone();
-                tables.push(table);
-                let next = old.with_tables(tables);
-                self.tables.publish(Change::Replace(old.view, next))?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Publish the staged tablets at one WAL cutoff and in one KV commit.
-    pub(super) fn apply_backfill_finish(
-        &self,
-        payload: &[u8],
-        commit_version: u64,
-        commit_lsn: u64,
-        mut source_rows: impl FnMut(TabletId, u64, u64) -> transaction::Result<transaction::FrozenRows>,
-    ) -> Result<(), Error> {
-        let group = backfill_log::decode_finish(payload, commit_version, commit_lsn)?;
-        let _guards = self.lock_publishers(group.iter().map(|(attempt, _)| attempt.tablet))?;
-        let mut updates = Vec::with_capacity(group.len());
-        for (attempt, coverage) in group {
-            if let Some(staged) = self.stage_backfill_root(attempt, coverage, &mut source_rows)? {
-                updates.push(staged);
-            }
-        }
-        if updates.is_empty() {
+        if old.backfill.and_then(Backfill::version) == Some(version) {
             return Ok(());
         }
-        self.tables.publish_group(updates)?;
+        // Never let a stale request install a baseline on an ordinary
+        // table or an index that has already started a scan.
+        if !matches!(old.backfill, Some(Backfill::Reserved | Backfill::Registered)) {
+            return Err(Error::StaleRoot);
+        }
+        let mut next = old.with_tables(old.tables.clone());
+        next.backfill = Some(Backfill::Pending(version));
+        self.tables.publish(Change::Replace(old.view, next))?;
         Ok(())
     }
 
-    fn stage_backfill_root(
-        &self,
-        attempt: BackfillAttempt,
-        coverage: TabletPublication,
-        source_rows: impl FnOnce(TabletId, u64, u64) -> transaction::Result<transaction::FrozenRows>,
-    ) -> Result<Option<Change>, Error> {
-        let old = self.pin(attempt.tablet)?;
-        let backfill = old.backfill.ok_or(Error::StaleRoot)?;
-        if backfill.source() != Some(attempt.source)
-            || matches!(backfill, Backfill::Published { version, .. } if version != attempt.base_version)
-        {
+    /// Serialize the manifest append with ordinary flushes. Their pending
+    /// rows and WAL coverage belong to the incremental stream, even when
+    /// the redo precedes the snapshot and the commit follows it.
+    pub(super) fn apply_backfill_record(
+        &self, payload: &[u8], commit: u64, last: bool,
+    ) -> Result<(), Error> {
+        let (base, payload) = backfill_log::Baseline::decode(payload, commit)?;
+        let rows = backfill_log::decode_rows(payload)?;
+        let _guard = self.lock_publisher(base.tablet)?;
+        let old = self.pin(base.tablet)?;
+        if old.backfill.and_then(Backfill::baseline) == Some(base.version) {
+            return Ok(());
+        }
+        if old.backfill != Some(Backfill::Pending(base.version)) {
             return Err(Error::StaleRoot);
         }
-        if let Some(root) = old.coverage {
-            if (root.through, root.replay_lsn) == (coverage.through, coverage.replay_lsn)
-                || (root.through > coverage.through && root.replay_lsn > coverage.replay_lsn)
-            {
-                return Ok(None);
+        let mut writer = self.row_writer(base.tablet)?;
+        for (key, value) in rows {
+            if let Some(previous) = old.baseline_value(key, base.version)? {
+                if previous.as_ref() != value {
+                    return Err(Error::Corrupt);
+                }
+                continue;
             }
-            if root.through >= coverage.through || root.replay_lsn >= coverage.replay_lsn {
-                return Err(Error::StaleRoot);
-            }
-        } else if old.attempt != Some(attempt) {
-            return Err(Error::StaleRoot);
-        }
-        let lower = old.flushed_through().max(attempt.base_version.get());
-        let changes = source_rows(attempt.tablet, lower, coverage.through)
-            .map_err(Error::transaction)?;
-        let mut writer = self.row_writer(attempt.tablet)?;
-        for row in changes {
-            writer.append(&prepare_row(&old, row.map_err(Error::transaction)?, lower, coverage.through)?).map_err(Error::sstable)?;
+            writer.append(&PhysicalRow {
+                key: key.to_vec(),
+                version: base.version.get(),
+                data: FrozenTabletData::Value(Arc::from(value)),
+            }).map_err(Error::sstable)?;
         }
         let mut tables = old.tables.clone();
-        if let Some(table) = writer.finish().map_err(Error::sstable)?.map(PinnedTable::new) {
-            tables.push(table);
+        if let Some(table) = writer.finish().map_err(Error::sstable)? {
+            tables.push(PinnedTable::new(table));
+        } else if !last {
+            return Ok(());
         }
         let mut next = old.with_tables(tables);
-        next.history_floor = old.history_floor.max(attempt.base_version.get());
-        next.attempt = None;
-        next.coverage = Some(coverage);
-        next.backfill = Some(Backfill::Published { source: attempt.source, version: attempt.base_version });
-        Ok(Some(Change::Replace(old.view, next)))
+        if last {
+            next.backfill = Some(Backfill::Ready(base.version));
+        }
+        self.tables.publish(Change::Replace(old.view, next))?;
+        Ok(())
+    }
+
+    /// The owner decision changes metadata only. Unflushed projections
+    /// remain in the ordinary transaction log and MemTable.
+    pub(super) fn apply_backfill_finish(&self, payload: &[u8], commit: u64) -> Result<(), Error> {
+        let (base, rest) = backfill_log::Baseline::decode(payload, commit)?;
+        if !rest.is_empty() {
+            return Err(Error::InvalidExport);
+        }
+        let _guard = self.lock_publisher(base.tablet)?;
+        let old = self.pin(base.tablet)?;
+        if old.backfill == Some(Backfill::Published(base.version)) {
+            return Ok(());
+        }
+        if old.backfill != Some(Backfill::Ready(base.version)) {
+            return Err(Error::StaleRoot);
+        }
+        let mut next = old.with_tables(old.tables.clone());
+        next.history_floor = old.history_floor.max(base.version.get());
+        next.backfill = Some(Backfill::Published(base.version));
+        self.tables.publish(Change::Replace(old.view, next))?;
+        Ok(())
     }
 
     pub(crate) fn lock_publisher(&self, tablet: TabletId) -> Result<MutexGuard<'_, ()>, Error> {

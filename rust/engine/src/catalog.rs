@@ -352,7 +352,24 @@ impl SchemaChange for CatalogTransaction<'_> {
     }
 
     fn stage_index(&self, tablet: TabletId) -> error::Result<impl NewIndex + '_> {
-        Ok(self.engine.stage_root(self.tx, tablet)?)
+        self.engine.reserve_index(self.tx, tablet)?;
+        Ok(StagedTablet { storage: self.engine, tx: self.tx, id: tablet })
+    }
+
+    fn register_index(&self, tablet: TabletId) -> error::Result<()> {
+        self.engine.register_index(self.tx, tablet)?;
+        Ok(())
+    }
+
+    fn registered_index(&self, tablet: TabletId) -> error::Result<impl NewIndex + '_> {
+        Ok(StagedTablet { storage: self.engine, tx: self.tx, id: tablet })
+    }
+
+    fn stage_index_revision(&self, tablet: TabletId, revision: NonZeroU64) -> error::Result<()> {
+        self.engine.engine.reserve_index_publication(&self.tx.0, tablet, revision)
+            .map_err(crate::TransactionError::classify)?;
+        crate::catalog_step("revision");
+        Ok(())
     }
 
     fn retire(&self, tablets: &[TabletId]) -> error::Result<()> {
@@ -366,25 +383,6 @@ impl SchemaChange for CatalogTransaction<'_> {
     }
 }
 
-fn visit_index_keys(
-    source: &crate::TabletRead,
-    keys: &BTreeSet<Vec<u8>>,
-    mut visit: impl FnMut(&[u8], &[u8]) -> error::Result<()>,
-) -> error::Result<()> {
-    let mut remaining = keys.iter().map(Vec::as_slice);
-    loop {
-        let batch: Vec<_> = remaining.by_ref().take(128).collect();
-        if batch.is_empty() {
-            return Ok(());
-        }
-        for (key, row) in batch.iter().zip(source.get_many(&batch)?) {
-            if let Some(row) = row {
-                visit(key, &row.value)?;
-            }
-        }
-    }
-}
-
 impl NewIndex for StagedTablet<'_> {
     fn backfill(
         self,
@@ -394,27 +392,42 @@ impl NewIndex for StagedTablet<'_> {
         mut project: impl FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows>,
         duplicate: impl Fn(TabletId, &[u8], &[u8], error::Error) -> error::Result<()>,
     ) -> error::Result<()> {
-        let catalog_storage::IndexSource { tablet, revision, concurrent_lock } = source;
+        let catalog_storage::IndexSource { tablet, revision, online } = source;
         let storage = self.storage;
         let tx = self.tx;
-        let tracking = if let Some(lock) = concurrent_lock {
-            let changes = storage.engine.track_index_changes(&tx.0, tablet, lock.id)
+        if let Some(build) = &online {
+            storage.engine.wait_for_index_writers(&tx.0, tablet, build.lock.id)
                 .map_err(crate::TransactionError::classify)?;
-            Some((lock, changes))
         } else {
             storage.stage_tablet_write_revision(tx, tablet, revision)?;
-            None
-        };
+        }
 
-        let insert = |statement: &crate::Statement, primary: &[u8], row: &[u8], entries: storage_row::IndexRows| {
+        // Retain history across the marker commit. A concurrent scan uses
+        // exactly that SCN, even if a writer commits before we open the scan.
+        // A locked build also includes the owner's earlier SQL commands.
+        let pin = storage.catalog_snapshot(tx)?;
+        let mut runs = crate::tablet::index::IndexRuns::start(storage, tx, self.id())?;
+        let snapshot = if online.is_some() {
+            let mut snapshot = storage.snapshot(None)?;
+            snapshot.view = snapshot.view.committed_at(runs.version()).map_err(crate::TransactionError::classify)?;
+            snapshot
+        } else {
+            pin.clone()
+        };
+        drop(pin);
+        let initial = storage.read(tablet, &snapshot, None)?;
+        let rows = initial.scan(ScanRange {
+            lower: Unbounded,
+            upper: Unbounded,
+            reverse: false,
+            limit: usize::MAX,
+        })?;
+
+        // Parallel preparation changes only how the initial keys are
+        // produced. Both paths append in scan order to the same index runs.
+        let mut append = |primary: &[u8], row: &[u8], entries: storage_row::IndexRows| {
             for entry in entries {
-                let value = entry.value_or(primary);
-                let mutation = if unique {
-                    Mutation::insert(&entry.key, value)
-                } else {
-                    Mutation::put(&entry.key, value)
-                };
-                if let Err(error) = self.write(statement, mutation) {
+                if let Err(error) = runs.append(&entry.key, entry.value_or(primary), unique) {
                     let error = error::Error::from(error);
                     if matches!(crate::transaction_failure(&error), Some(error::transaction::Failure::DuplicateKey { .. })) {
                         return duplicate(self.id(), primary, row, error);
@@ -425,56 +438,55 @@ impl NewIndex for StagedTablet<'_> {
             }
             Ok(())
         };
-
-        let snapshot = storage.catalog_snapshot(tx)?;
-        let initial = storage.read(tablet, &snapshot, None)?;
-        let rows = initial.scan(ScanRange {
-            lower: Unbounded,
-            upper: Unbounded,
-            reverse: false,
-            limit: usize::MAX,
-        })?;
-
-        run_statement(storage, tx, |statement| {
-            if let Some(scan) = scan {
-                let rows = rows.map(|row| {
-                    let (key, row) = row?;
-                    Ok((key, row.value))
-                });
-                return scan.scan(rows, |primary, row, entries| insert(statement, primary, row, entries));
-            }
+        if let Some(scan) = scan {
+            scan.scan(rows.map(|row| {
+                let (key, row) = row?;
+                Ok((key, row.value))
+            }), append)?;
+        } else {
             for row in rows {
                 let (primary, row) = row?;
-                insert(statement, &primary, &row.value, project(&primary, &row.value)?)?;
+                append(&primary, &row.value, project(&primary, &row.value)?)?;
+            }
+        }
+        drop(initial);
+        let Some(online) = online else { return runs.finish() };
+        let finish = || {
+            runs.finish()?;
+            drop(snapshot);
+            Ok(())
+        };
+        storage.validate_index(tx, tablet, self.id(), online, unique, finish, || {
+            // Both sides must see the same decisions. A concurrent transaction
+            // changes the base row and all its entries in a single commit.
+            let view = storage.snapshot(None)?;
+            let source = storage.read(tablet, &view, None)?;
+            let index = storage.read(self.id(), &view, None)?;
+            let all = || ScanRange {
+                lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
+            };
+            let mut expected = 0usize;
+            for row in source.scan(all())? {
+                let (primary, row) = row?;
+                for entry in project(&primary, &row.value)? {
+                    let found = index.get_many(&[&entry.key])?.pop().flatten().ok_or(TabletError::InvalidExport)?;
+                    if found.value.as_ref() != entry.value_or(&primary) {
+                        if unique {
+                            let conflict = crate::TransactionError::Outcome(error::transaction::Failure::DuplicateKey { row: 0 });
+                            return duplicate(self.id(), &primary, &row.value, conflict.into());
+                        }
+                        return Err(TabletError::InvalidExport.into());
+                    }
+                    expected += 1;
+                }
+            }
+            // Matching every locator proves inclusion. Equal cardinality
+            // rules out orphaned entries, including stale predicate matches.
+            let actual = index.scan_keys(all())?.try_fold(0usize, |n, key| key.map(|_| n + 1))?;
+            if actual != expected {
+                return Err(TabletError::InvalidExport.into());
             }
             Ok(())
-        })?;
-
-        let Some((lock, changes)) = tracking else { return Ok(()) };
-        // Keep the index private until the final lock drains writers. The
-        // revision fence excludes stale write plans after publication.
-        storage.lock_object(tx, lock, ObjectLockMode::Share, false)?;
-        storage.stage_tablet_write_revision(tx, tablet, revision)?;
-        let keys = changes.finish();
-        if keys.is_empty() {
-            return Ok(());
-        }
-        // Remove all old entries before inserting any new ones. Two rows
-        // can exchange unique values while the initial scan is running.
-        run_statement(storage, tx, |statement| {
-            visit_index_keys(&initial, &keys, |primary, row| {
-                for entry in project(primary, row)? {
-                    self.write(statement, Mutation::delete(&entry.key))?;
-                }
-                Ok(())
-            })
-        })?;
-        let latest = storage.catalog_snapshot(tx)?;
-        let current = storage.read(tablet, &latest, None)?;
-        run_statement(storage, tx, |statement| {
-            visit_index_keys(&current, &keys, |primary, row| {
-                insert(statement, primary, row, project(primary, row)?)
-            })
         })
     }
 }
