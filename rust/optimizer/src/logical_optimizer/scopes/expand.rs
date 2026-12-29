@@ -232,7 +232,7 @@ pub(super) fn build_block<'sql>(
                 LogicalOperator::ScalarApply { strategy: None, outer: Box::new(outer), probes }
             }
         } else {
-            subquery_filter(&mut query, correlation, evaluator)?
+            subquery_filter(&mut query, correlation, lateral, evaluator)?
         }
     } else if query.apply.is_empty() {
         source(&mut query, evaluator)?
@@ -907,6 +907,7 @@ pub(super) fn simple_subquery(child: &Scope<'_>) -> bool {
 fn subquery_filter<'sql>(
     query: &mut Scope<'sql>,
     correlation: Option<Predicate>,
+    lateral: bool,
     evaluator: &dyn ExpressionEvaluator,
 ) -> Result<LogicalOperator<'sql>, Unsupported> {
     use query::Predicate;
@@ -1008,9 +1009,10 @@ fn subquery_filter<'sql>(
     } else {
         source(&mut child, evaluator)?
     };
-    // Keep a folded comparison at its original position in the one WHERE
-    // list. A second Filter would hide the scan from lateral planning.
-    if !query.predicates.is_empty() && !negated && predicates.is_empty() {
+    // LATERAL needs the scan and one local filter to bind the outer row.
+    // Elsewhere the subquery runs before the residual predicates, which
+    // can raise errors or have side effects even on rows it rejects.
+    if lateral && !query.predicates.is_empty() && !negated && predicates.is_empty() {
         if let Some(condition) = super::super::values_array::sibling_condition(&test, &inner, evaluator) {
             if !matches!(condition, Expr::Boolean(true)) {
                 query.predicates.insert(position, Predicate::Truth(condition));
