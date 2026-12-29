@@ -74,7 +74,7 @@ pub(super) fn row_serializer(
 ) -> error::Result<sql::RowSerializer> {
     let format = if binary { Format::UnifiedBinary } else { Format::UnifiedText };
     let fields = output_fields(columns, &format, format_options(session))?;
-    let mut encoder = types::RowEncoder::new(columns, fields);
+    let mut encoder = types::RowEncoder::new(columns, fields)?;
     let zone = session.statement_clock();
     Ok(Box::new(move |columns, values, names| {
         let row = encoder.encode(columns, values, names, &zone)?;
@@ -186,7 +186,7 @@ impl<'a> Rows<'a> {
                     fields.iter().map(Into::into).collect(),
                 ))?;
             }
-            self.encoder = Some(types::RowEncoder::new(columns, fields));
+            self.encoder = Some(types::RowEncoder::new(columns, fields)?);
         }
         for row in batch {
             let row = self.encoder.as_mut().unwrap().encode(columns, &row, names, &self.zone)?;

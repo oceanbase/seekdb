@@ -20,6 +20,20 @@ use sql_types::{
 };
 use std::cmp::Ordering;
 
+pub fn signed_value(value: &str, element: Oid) -> Option<crate::ScalarValue> {
+    match element {
+        Oid::INT2 => value.parse().ok().map(crate::ScalarValue::smallint),
+        Oid::INT4 => value.parse().ok().map(crate::ScalarValue::integer),
+        Oid::INT8 => value.parse().ok().map(crate::ScalarValue::bigint),
+        _ => None,
+    }
+}
+
+pub fn storage_text(value: &crate::ScalarValue, element: Oid) -> Result<String, crate::text_output::OutputError> {
+    let stored = if element.is_reg_type() { Oid::OID } else { element };
+    crate::text_output::type_output(value, stored)
+}
+
 pub fn supports_builtin(oid: Oid) -> bool {
     Array::supports_order(oid)
         || matches!(
@@ -49,8 +63,7 @@ pub fn compare(ty: &SqlType, left: &[u8], right: &[u8]) -> Option<Ordering> {
     let oid = ty.builtin().or_else(|| ty.domain_array_storage()).unwrap_or(Oid::TEXT_ARRAY);
     let parse = |bytes: &[u8]| Array::parse(std::str::from_utf8(bytes).ok()?, oid);
     let (a, b) = (parse(left)?, parse(right)?);
-    if let Some(element) = ty.enum_element() {
-        let members = element.enum_members()?;
+    if let Some(members) = ty.enum_array_members() {
         let rank = |s: &str| members.rank(Oid(s.parse().ok()?));
         return a.compare_by(&b, |x, y| Some(rank(x)?.cmp(&rank(y)?)));
     }

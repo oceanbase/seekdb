@@ -143,7 +143,19 @@ pub(super) fn temporal_fields(input: &str) -> &str {
         || (c.is_ascii_punctuation() && !matches!(c, '+' | '-' | '.')))
 }
 
-fn array_input_error(raw: &str, error: sql_types::postgres::ArrayInputError) -> FunctionError {
+pub fn int4_range_error(error: sql_types::postgres::Int4RangeError) -> FunctionError {
+    use sql_types::postgres::Int4RangeError;
+    match error {
+        Int4RangeError::Syntax => FunctionError::InvalidText,
+        Int4RangeError::Overflow => range_error("integer"),
+        Int4RangeError::Reversed => FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::DATA_EXCEPTION,
+            "range lower bound must be less than or equal to range upper bound",
+        ))),
+    }
+}
+
+pub fn array_input_error(raw: &str, error: sql_types::postgres::ArrayInputError) -> FunctionError {
     use sql_error::{Diagnostic, SqlState};
     use sql_types::postgres::ArrayInputError::*;
     let report = match error {
@@ -354,7 +366,12 @@ fn render(
     }
     if let (Some(ctx), ScalarValueView::Text { bytes, declaration, .. }) = (context, value) {
         let ty = declaration.base_type();
-        if ty.record_fields().is_some() || ty.is_composite() || ty.record_element().is_some() {
+        if ty.enum_element().is_some() {
+            let raw = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
+            return ty.enum_array_text(raw).ok_or(FunctionError::InvalidText);
+        }
+        if ty.record_fields().is_some() || ty.is_composite()
+            || (ty.record_element().is_some() && ty.domain_array_storage().is_none()) {
             let fields = if let Some(fields) = ty.record_fields() {
                 fields.iter().map(|(_, ty)| ty.base_type().oid()).collect::<Vec<_>>()
             } else {
@@ -399,7 +416,7 @@ pub(super) fn append_output(
         }
         ScalarValueView::Text { declaration, .. } if source.is_calendar_array()
             || declaration.record_fields().is_some() || declaration.is_composite()
-            || declaration.record_element().is_some() => {
+            || declaration.record_element().is_some() || declaration.base_type().enum_element().is_some() => {
             result.push_str(&render(Some(context), value, source)?);
         }
         ScalarValueView::Text {
@@ -498,6 +515,15 @@ pub fn convert_value(
     if value.is_null() {
         return Ok(ScalarValue::NULL);
     }
+    // A checked domain has the same value representation as its base.
+    // Array elements have already run their constraints in the constructor.
+    if (source_type.is_domain() && source_type.base_type() == result)
+        || source_type.domain_array_storage() == Some(result.oid())
+        || source_type.enum_element().is_some_and(|ty| ty.is_domain()
+            && Some(ty.base_type()) == result.enum_element())
+    {
+        return Ok(value);
+    }
     let source = source_type.base_type().oid();
     let target = result.oid();
     if target == Oid::REGCLASS && value.as_bytes().is_ok() {
@@ -511,9 +537,7 @@ pub fn convert_value(
             .call(SessionFunction::ObjectId(target), &[value]);
     }
     if target == Oid::TEXT_ARRAY && source_type.enum_element().is_some() {
-        let raw = charset::decode_utf8(value.as_bytes()?.ok_or(FunctionError::InvalidText)?)
-            .map_err(|_| FunctionError::InvalidText)?;
-        return Ok(text(source_type.enum_array_text(raw).ok_or(FunctionError::InvalidText)?));
+        return Ok(text(render(Some(context), value.view(source_type)?, source)?));
     }
     if target == Oid::REGTYPE_ARRAY && source == Oid::TEXT_ARRAY {
         let raw = charset::decode_utf8(value.as_bytes()?.ok_or(FunctionError::InvalidText)?)
@@ -526,7 +550,7 @@ pub fn convert_value(
         return Ok(text(array.to_string()));
     }
     if matches!(target, Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::TEXT_ARRAY) {
-        if matches!(source, Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY) {
+        if source.array_element().is_some_and(Oid::is_reg_type) {
             let raw = render(Some(context), value.view(source_type)?, source)?;
             let mut array = Array::parse(&raw, source).ok_or(FunctionError::InvalidText)?;
             let element = source.array_element().ok_or(FunctionError::InvalidProgram)?;
@@ -731,8 +755,8 @@ fn convert_representation(
             Ok(ScalarValue::from_bytes(result, id.as_bytes())?)
         }
         Oid::INT4_RANGE => {
-            let range = sql_types::postgres::Int4Range::parse(&render(context, view, source)?)
-                .ok_or(FunctionError::InvalidText)?;
+            let range = sql_types::postgres::Int4Range::try_parse(&render(context, view, source)?)
+                .map_err(int4_range_error)?;
             Ok(text(range.to_string()))
         }
         Oid::INET | Oid::CIDR => {
@@ -863,35 +887,7 @@ fn convert_representation(
             integer::vector(&input, element).map(text)
                 .map_err(|(why, suffix)| input_failure(element, suffix, why))
         }
-        Oid::BIT_ARRAY
-        | Oid::VARBIT_ARRAY
-        | Oid::INET_ARRAY
-        | Oid::CIDR_ARRAY
-        | Oid::FLOAT4_ARRAY
-        | Oid::FLOAT8_ARRAY
-        | Oid::INT4_ARRAY
-        | Oid::INT8_ARRAY
-        | Oid::UUID_ARRAY
-        | Oid::BYTEA_ARRAY
-        | Oid::TID_ARRAY
-        | Oid::CHAR_ARRAY
-        | Oid::INT2_VECTOR_ARRAY
-        | Oid::XID_ARRAY
-        | Oid::OID_VECTOR_ARRAY
-        | Oid::TIMESTAMPTZ_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::DATE_ARRAY | Oid::TIME_ARRAY
-        | Oid::INT2_ARRAY
-        | Oid::OID_ARRAY
-        | Oid::REGCLASS_ARRAY
-        | Oid::REGTYPE_ARRAY
-        | Oid::POINT_ARRAY
-        | Oid::NUMERIC_ARRAY
-        | Oid::BOOL_ARRAY
-        | Oid::ACLITEM_ARRAY
-        | Oid::NAME_ARRAY
-        | Oid::VARCHAR_ARRAY
-        | Oid::BPCHAR_ARRAY
-        | Oid::JSON_ARRAY | Oid::JSONB_ARRAY | Oid::JSONPATH_ARRAY
-        | Oid::TEXT_ARRAY => {
+        oid if oid.is_true_array() && oid.supports_value() && !oid.pseudo() => {
             let input = render(context, view, source)?;
             let ty = if matches!((source, target), (Oid::INT2_VECTOR, Oid::INT2_ARRAY)
                 | (Oid::OID_VECTOR, Oid::REGTYPE_ARRAY)) {
@@ -899,20 +895,32 @@ fn convert_representation(
             } else {
                 target
             };
-            let mut array = if matches!(ty, Oid::BYTEA_ARRAY | Oid::JSON_ARRAY | Oid::JSONPATH_ARRAY | Oid::JSONB_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::DATE_ARRAY | Oid::TIME_ARRAY | Oid::XID_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY) {
-                let element = ty.array_element().ok_or(FunctionError::InvalidProgram)?;
+            let element = ty.array_element().ok_or(FunctionError::InvalidProgram)?;
+            let mut array = if matches!(element,
+                Oid::BIT | Oid::VARBIT | Oid::INT4_RANGE | Oid::TIME_WITH_TIME_ZONE
+                | Oid::BYTEA | Oid::JSON | Oid::JSONPATH | Oid::JSONB | Oid::INTERVAL
+                | Oid::TIMESTAMPTZ | Oid::TIMESTAMP | Oid::DATE | Oid::TIME | Oid::XID
+                | Oid::INT2 | Oid::INT4 | Oid::INT8
+            ) && ty.is_true_array() {
                 let element_type = SqlType::from_catalog(element, result.typmod(), element.default_collation())
                     .ok_or(FunctionError::InvalidProgram)?;
                 let mut items = Vec::new();
-                let mut failure = None;
-                let dimensions = Array::try_visit(&input, ty, |item| {
-                    match item.map(|raw| input_value(context, raw.to_owned(), &element_type)
-                        .and_then(|number| postgres_text(&number, element))).transpose()
-                    {
-                        Ok(value) => { items.push(value); Some(()) }
-                        Err(error) => { failure = Some(error); None }
-                    }
-                }).map_err(|e| failure.unwrap_or_else(|| array_input_error(&input, e)))?;
+                use sql_types::postgres::VisitError;
+                let dimensions = Array::visit_with(&input, element.typdelim(), |item| {
+                    let value = item.map(|raw| {
+                        let value = if matches!(element, Oid::BIT | Oid::VARBIT) {
+                            super::bits::input(raw, &element_type, source != Oid::UNKNOWN)?
+                        } else {
+                            input_value(context, raw.to_owned(), &element_type)?
+                        };
+                        postgres_text(&value, element)
+                    }).transpose()?;
+                    items.push(value);
+                    Ok(())
+                }).map_err(|e| match e {
+                    VisitError::Syntax(error) => array_input_error(&input, error),
+                    VisitError::Item { source, .. } => source,
+                })?;
                 Array { dimensions, elements: items }
             } else {
                 Array::try_parse(&input, ty).map_err(|e| array_input_error(&input, e))?

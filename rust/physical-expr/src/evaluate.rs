@@ -671,9 +671,9 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::ArrayComparison { input, array, function, all } => {
                 let mut arguments = [child(input)?, ScalarValue::NULL];
-                let enum_type = array.result_type().enum_element();
-                let record = array.result_type().record_element().is_some();
-                let element_type = array.result_type().base_type().oid().array_element();
+                let enum_type = array.result_type().enum_element().map(SqlType::base_type);
+                let element_type = array.result_type().array_storage_element();
+                let record = element_type.is_none() && array.result_type().record_element().is_some();
                 let array = child(array)?;
                 let Some(bytes) = array.as_bytes()? else { return Ok(ScalarValue::NULL) };
                 let literal = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
@@ -686,7 +686,7 @@ impl PhysicalExpr {
                         (None, Some(text)) if record => postgres::text(text),
                         (None, Some(text)) => match element_type.ok_or(Error::InvalidProgram)? {
                             Oid::TEXT => postgres::text(text),
-                            ty => postgres::input(text, ty, -1)?,
+                            ty => postgres::array_element(&text, ty)?,
                         },
                         (Some(ty), Some(id)) => ScalarValue::named_enum(ty,
                             Oid(id.parse().map_err(|_| Error::InvalidText)?))?,
@@ -753,7 +753,7 @@ impl PhysicalExpr {
             PhysicalExprKind::ArrayAccess { array, key, ty, membership } => {
                 let value = child(array)?;
                 let item = child(key)?;
-                if let Some(element) = array.result_type().enum_element() {
+                if let Some(element) = array.result_type().base_type().enum_element() {
                     let (Some(raw), Some(n)) = (value.as_bytes()?, item.as_i64()?) else {
                         return Ok(ScalarValue::NULL);
                     };
@@ -765,7 +765,7 @@ impl PhysicalExpr {
                         .and_then(|offset| usize::try_from(offset).ok())
                         .and_then(|i| parsed.elements.get(i)).and_then(Option::as_ref)
                     else { return Ok(ScalarValue::NULL) };
-                    return Ok(ScalarValue::named_enum(element, Oid(id.parse().map_err(|_| Error::InvalidText)?))?);
+                    return Ok(ScalarValue::named_enum(element.base_type(), Oid(id.parse().map_err(|_| Error::InvalidText)?))?);
                 }
                 match (*membership, array.kind()) {
                     (true, PhysicalExprKind::Parameter { slot }) =>
@@ -844,11 +844,6 @@ impl PhysicalExpr {
                     }
                     return Ok(postgres::text(Array { dimensions, elements }.to_string()));
                 }
-                // Object identity arrays store OIDs. Resolve display names only at output.
-                let stored = match *element {
-                    Oid::REGTYPE | Oid::REGCLASS => Oid::OID,
-                    ty => ty,
-                };
                 let elements = inputs.iter().map(|expr| {
                     let value = child(expr).map_err(|error| {
                         let base = expr.result_type().base_type();
@@ -862,7 +857,14 @@ impl PhysicalExpr {
                         }
                         error
                     })?;
-                    (!value.is_null()).then(|| postgres::type_output(&value, stored)).transpose()
+                    if value.is_null() {
+                        return Ok(None);
+                    }
+                    if *element == Oid::ANYENUM {
+                        // Enum arrays carry stable member OIDs through storage and comparison.
+                        return Ok(Some(value.enum_member().ok_or(Error::TypeMismatch)?.0.to_string()));
+                    }
+                    postgres::array_item_text(&value, *element).map(Some)
                 }).collect::<Result<Vec<_>, _>>()?;
                 let target = self.result_type().oid();
                 if matches!(target, Oid::INT2_VECTOR | Oid::OID_VECTOR) {

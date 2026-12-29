@@ -40,8 +40,23 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         SessionFunction::EnumEndpoint { last, .. } => SessionFunction::EnumEndpoint {
             ty: call.argument_type(0)?.base_type().oid(), last,
         },
-        SessionFunction::ArrayPositions(_) => SessionFunction::ArrayPositions(call.argument_type(0)?.base_type().oid()),
-        SessionFunction::ArrayPosition(_) => SessionFunction::ArrayPosition(call.argument_type(0)?.base_type().oid()),
+        SessionFunction::ArrayPositions(_) | SessionFunction::ArrayPosition(_) => {
+            let array = call.argument_type(0)?.base_type();
+            let search = |oid| match function {
+                SessionFunction::ArrayPositions(_) => SessionFunction::ArrayPositions(oid),
+                _ => SessionFunction::ArrayPosition(oid),
+            };
+            if array.enum_element().is_some() {
+                // The session search kernel consumes canonical element text.
+                // Enum elements are stored as member IDs, including after a rename.
+                let mut args = call.arguments().to_vec();
+                if let Some(id) = args[1].enum_member() {
+                    args[1] = text(id.0.to_string());
+                }
+                return call.context().services.call(search(Oid::TEXT_ARRAY), &args);
+            }
+            search(array.domain_array_storage().unwrap_or(array.oid()))
+        }
         SessionFunction::HashPartition { .. } => {
             // Preserve the type of each key, including typed NULLs, across
             // the untyped session service interface.
@@ -269,6 +284,11 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
             Some(call.text(2)?)
         } else { None };
         let mut array = array;
+        let declaration = call.argument_type(0)?.base_type();
+        if let Some(members) = declaration.enum_array_members() {
+            members.render_array(&mut array).ok_or(Error::InvalidText)?;
+        }
+        let ty = declaration.domain_array_storage().unwrap_or(ty);
         if ty.is_calendar_array() {
             let services = call.context().services;
             values::array::format_calendar_elements(&mut array, ty, services.date_style(),
@@ -285,14 +305,17 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     ) {
         (ArrayPredicate(predicate), _, Some(_)) => {
             use sql_types::postgres::routines::ArrayPredicate::*;
-            let rhs = call.text(1)?;
-            let other = Array::parse(&rhs, ty).ok_or(Error::InvalidText)?.elements;
+            let other = super::arrays::read(call, 1)?.elements;
             let (haystack, needles) = match predicate {
                 ContainedBy => (other, values),
                 Contains | Overlap => (values, other),
             };
             // NULL never compares equal, including to another NULL.
-            let element = ty.array_element().ok_or(Error::InvalidProgram)?;
+            let element = if call.argument_type(0)?.enum_element().is_some() {
+                Oid::TEXT
+            } else {
+                ty.array_element().ok_or(Error::InvalidProgram)?
+            };
             let set: std::collections::HashSet<_> = haystack.iter().flatten()
                 .map(|s| Array::element_key(element, s)).collect();
             let matches = |item: &Option<String>| item.as_ref()

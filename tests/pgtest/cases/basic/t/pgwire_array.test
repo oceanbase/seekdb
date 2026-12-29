@@ -1,0 +1,18 @@
+--disable_query_log
+PREPARE path_any AS SELECT '/pricing'::varchar(500) = ANY($1) AS matched;
+PREPARE path_all AS SELECT coalesce('/pricing'::varchar(500),'') != ALL($1) AS excluded;
+PREPARE code_any AS SELECT 'A'::char(2) = ANY($1) AS padded;
+PREPARE paths AS SELECT $1::varchar[] AS paths;
+PREPARE codes AS SELECT $1::char(2)[] AS codes;
+SELECT name, parameter_types FROM pg_prepared_statements WHERE name IN ('path_any','path_all','code_any','paths','codes') ORDER BY name;
+EXECUTE path_any('{/pricing,NULL}');
+EXECUTE path_all('{/pricing}');
+EXECUTE path_all('{}');
+EXECUTE path_any('{other,NULL}');
+EXECUTE code_any('{A}');
+EXECUTE codes('{A,中}');
+EXECUTE paths('[0:2]={"a,b","a\"b","c\\d"}');
+DEALLOCATE ALL;
+SELECT 1::int4 < ALL(ARRAY[2,3]::int8[]) AS wider, '{"null",NULL}'::jsonb[] AS items;
+--error 42809
+SELECT 1 = ANY(1);

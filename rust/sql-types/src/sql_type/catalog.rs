@@ -73,7 +73,7 @@ impl Oid {
         }
         if self.accepts_time_precision() && size <= 6 {
             SqlType::from_catalog(self, size as i32, Oid::INVALID)
-        } else if matches!(self, Self::BIT | Self::VARBIT) {
+        } else if matches!(self, Self::BIT | Self::VARBIT | Self::BIT_ARRAY | Self::VARBIT_ARRAY) {
             SqlType::from_catalog(self, size.try_into().ok()?, Oid::INVALID)
         } else if matches!(self, Self::VARCHAR | Self::BPCHAR | Self::VARCHAR_ARRAY | Self::BPCHAR_ARRAY) {
             let typmod = i32::try_from(size).ok()?.checked_add(VAR_HEADER)?;
@@ -98,7 +98,7 @@ impl SqlType {
         let valid = match oid {
             Oid::INTERVAL => crate::postgres::interval::Range::decode(typmod).is_some(),
             _ if oid.accepts_time_precision() => (-1..=6).contains(&typmod),
-            Oid::BIT | Oid::VARBIT => typmod == -1 || (1..=Self::MAX_BITS).contains(&typmod),
+            Oid::BIT | Oid::VARBIT | Oid::BIT_ARRAY | Oid::VARBIT_ARRAY => typmod == -1 || (1..=Self::MAX_BITS).contains(&typmod),
             Oid::NUMERIC | Oid::NUMERIC_ARRAY => typmod == -1 || NumericSpec::from_typmod(typmod).is_some(),
             Oid::VARCHAR | Oid::BPCHAR | Oid::VARCHAR_ARRAY | Oid::BPCHAR_ARRAY => {
                 typmod == -1 || (VAR_HEADER + 1..=VAR_HEADER + Self::MAX_CHARACTERS).contains(&typmod)

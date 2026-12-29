@@ -147,6 +147,15 @@ impl EnumMembers {
                 .sum::<usize>()
     }
 
+    /// Convert an array of member identities to its current labels, preserving
+    /// dimensions and distinguishing SQL NULL from the label "NULL".
+    pub fn render_array(&self, array: &mut crate::postgres::Array) -> Option<()> {
+        for item in array.elements.iter_mut().flatten() {
+            *item = self.label(Oid(item.parse().ok()?))?.to_owned();
+        }
+        Some(())
+    }
+
     pub fn entries(&self) -> &[(Oid, Box<str>)] {
         &self.entries
     }
@@ -286,7 +295,8 @@ impl SqlType {
     }
 
     pub fn enum_array(oid: Oid, element: SqlType) -> Option<Self> {
-        (user_defined(oid) && element.is_named_enum() && oid != element.oid())
+        (user_defined(oid) && element.base_type().is_named_enum()
+            && oid != element.oid() && oid != element.base_type().oid())
             .then(|| Self::shared(TypeInfo::EnumArray { oid, element }))
     }
 
@@ -297,13 +307,17 @@ impl SqlType {
         }
     }
 
+    /// Keep the declared element for type resolution and its underlying
+    /// enum for member IDs, ordering and output.
+    pub fn enum_array_members(&self) -> Option<&EnumMembers> {
+        self.enum_element()?.base_type().enum_members()
+    }
+
     /// An enum array stores member identities, independent of label changes.
     pub fn enum_array_text(&self, stored: &str) -> Option<String> {
-        let members = self.enum_element()?.enum_members()?;
+        let members = self.enum_array_members()?;
         let mut array = crate::postgres::Array::parse(stored, Oid::TEXT_ARRAY)?;
-        for item in array.elements.iter_mut().flatten() {
-            *item = members.label(Oid(item.parse().ok()?))?.to_owned();
-        }
+        members.render_array(&mut array)?;
         Some(array.to_string())
     }
 
@@ -325,6 +339,20 @@ impl SqlType {
             Some(TypeInfo::RecordArray { domain_array, .. }) => *domain_array,
             _ => None,
         }
+    }
+
+    /// Builtin element type used by scalar comparisons, including arrays of domains.
+    pub fn array_storage_element(&self) -> Option<Oid> {
+        let base = self.base_type();
+        base.domain_array_storage().unwrap_or(base.oid()).array_element()
+    }
+
+    /// The SQL element identity, independent of the array's physical storage.
+    /// OID vectors also expose an element, but are not multidimensional arrays.
+    pub fn array_element_oid(&self) -> Option<Oid> {
+        self.oid().array_element()
+            .or_else(|| self.record_element())
+            .or_else(|| self.enum_element().map(Self::oid))
     }
 
     pub fn record_element(&self) -> Option<Oid> {
@@ -355,6 +383,11 @@ impl SqlType {
             Some(TypeInfo::Domain { base, .. }) => base,
             _ => self,
         }
+    }
+
+    /// The declaration is known, but there is no local value codec.
+    pub fn is_opaque(&self) -> bool {
+        matches!(self.type_info(), Some(TypeInfo::Opaque { .. }))
     }
 
     pub fn opaque(oid: Oid, typmod: i32, collation: Oid) -> Option<Self> {

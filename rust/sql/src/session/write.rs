@@ -157,15 +157,14 @@ pub(super) fn returning_labels(
         }
         let Some(kind) = column.descriptor.sql_type.builtin() else { continue };
         match kind {
-            Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC
-            | Oid::REGPROCEDURE | Oid::REGOPERATOR => {
+            oid if oid.is_reg_type() && oid != Oid::REGCONFIG => {
                 for row in rows {
                     if let Some(id) = row[slot].as_i64().map_err(physical_expr::Error::from)? {
                         save(kind, id.try_into().map_err(|_| sql_error::invalid_row())?)?;
                     }
                 }
             }
-            Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY => {
+            oid if oid.array_element().is_some_and(|ty| ty.is_reg_type() && ty != Oid::REGCONFIG) => {
                 for row in rows {
                     if let Some(bytes) = row[slot].as_bytes().map_err(physical_expr::Error::from)? {
                         let array = sql_types::postgres::Array::parse(std::str::from_utf8(bytes)?, kind)

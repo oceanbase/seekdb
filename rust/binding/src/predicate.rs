@@ -101,6 +101,13 @@ impl BindPredicate for Predicate {
         operand: Expr, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>,
         sql_auto_is_null: bool, catalog: &dyn crate::BindingCatalog,
     ) -> error::Result<Self> {
+        // IS NULL supplies no type, even if a later occurrence of the same
+        // parameter acquires one from a comparison.
+        if let (Some(types), Expr::Parameter(query::BoundParameter::Prepare { index, sql_type: None })) =
+            (catalog.builtins(), &operand)
+        {
+            types.parameter_inference().record_untyped(*index);
+        }
         let column = match &operand {
             Expr::Column(ColumnRef::Column(reference)) if location == ColumnScope::Where && !negated => {
                 let table = &scope.tables[reference.relation.0];
@@ -325,7 +332,9 @@ impl<'sql> PredicateInput<'sql> {
                 QuantifiedOperator::Comparison(comparison), OperandInput::read_membership_operand(left, context, depth + 1)?,
                 query, any, Some(offset),
             ))
-        } else if left.scalar_query().is_some() || right.scalar_query().is_some() {
+        } else if comparison != Comparison::NullSafeEq
+            && (left.scalar_query().is_some() || right.scalar_query().is_some())
+        {
             let operand = |node| OperandInput::read_membership_operand(node, context, depth + 1);
             Some(Self::Compare(comparison, [operand(left)?, operand(right)?], node.binary_operator_offset()))
         } else {
@@ -490,8 +499,8 @@ impl<'sql> PredicateInput<'sql> {
                             // Keep a common catalog procedure when possible.
                             // For mixed builtins the row executor compares each
                             // field in its own domain. Ordered rows still require
-                            // signed keys for the lexicographic comparison.
-                            let Expr::Row(fields) = &left else { unreachable!() };
+                            // orderable fields for lexicographic comparison.
+                            let Expr::Row(fields) = &mut left else { unreachable!() };
                             let Expr::Subquery { index, .. } = &query else { return Ok(None) };
                             let Some(frame) = scope.query else { return Ok(None) };
                             let children = frame.state.subqueries.borrow();
@@ -499,7 +508,16 @@ impl<'sql> PredicateInput<'sql> {
                             let mut common = None;
                             let mut uniform = true;
                             let mut native = true;
-                            for (field, target) in fields.iter().zip(output) {
+                            let mut needs_declaration = false;
+                            for (field, target) in fields.iter_mut().zip(output) {
+                                let declared = target.sql_type.as_ref().filter(|ty| !ty.base_type().oid().is_builtin());
+                                if let Some(ty) = declared {
+                                    needs_declaration = true;
+                                    if crate::operand::input(field).is_none() {
+                                        *field = crate::overload::coerce(catalog, std::mem::replace(field, Expr::Null),
+                                            ty.clone(), sql_types::postgres::routines::Coercion::Implicit)?;
+                                    }
+                                }
                                 let pair = [field.sql_type(), target.sql_type.clone()].map(|t| t.map(|t| t.oid()));
                                 let selected = crate::overload::comparison_routine(catalog, *op, pair)?;
                                 let procedure = query::ProcedureRef::from(selected);
@@ -507,12 +525,14 @@ impl<'sql> PredicateInput<'sql> {
                                     Some(sql_types::Oid::INT2 | sql_types::Oid::INT4 | sql_types::Oid::INT8)));
                                 let booleans = matches!(op, Comparison::Eq | Comparison::Ne)
                                     && pair == [Some(sql_types::Oid::BOOL); 2];
-                                native &= (integers || booleans)
+                                native &= (integers || booleans || (declared.is_some() && pair[0] == pair[1]))
                                     && procedure.operator.and_then(sql_types::postgres::builtins::operator)
                                         .is_some_and(|o| o.procedure.oid == procedure.oid && o.procedure.comparison == Some(*op));
                                 uniform &= common.replace(procedure).is_none_or(|prev| prev == procedure);
                             }
-                            if uniform {
+                            // A polymorphic procedure alone does not identify the
+                            // concrete type needed to compare each field.
+                            if uniform && !needs_declaration {
                                 query::ComparisonOperator::Catalog(common.ok_or_else(sql_error::unsupported)?)
                             } else if native {
                                 query::ComparisonOperator::Native(*op)
@@ -605,13 +625,8 @@ impl<'sql> PredicateInput<'sql> {
                         return catalog_comparison(catalog, *operator, left, right)
                             .map_err(|err| crate::diagnostic::locate_comparison(err, *offset)).map(Some);
                     }
-                    // DISTINCT uses equality's enum conversions and keeps its own NULL semantics.
-                    if [&left, &right].into_iter().any(|expr| {
-                        expr.try_return_type().is_some_and(|ty| ty.base_type().is_named_enum())
-                    }) {
-                        crate::overload::comparison(catalog, Comparison::Eq, &mut left, &mut right)
-                            .map_err(|err| crate::diagnostic::locate(err, *offset))?;
-                    }
+                    crate::overload::distinct_operands(catalog, &mut left, &mut right)
+                        .map_err(|err| crate::diagnostic::locate(err, *offset))?;
                 }
                 crate::type_rules::explicit_collation([&left, &right])?;
                 let Some(comparison_type) = bind_comparison(&mut left, &mut right) else { return Ok(None) };
@@ -756,9 +771,10 @@ impl<'sql> PredicateInput<'sql> {
                             operands: vec![pair(lower.clone(), upper.clone())?, pair(upper, lower)?],
                         }));
                     }
-                    // Bare literals have no type until placed in a comparison.
-                    // Each occurrence receives the type chosen for its bound.
-                    if matches!(subject, Expr::Null)
+                    // Row bounds need field-wise resolution, just like a pair
+                    // of ordinary row comparisons. Each occurrence of an
+                    // unknown literal can acquire a different target type.
+                    if matches!(subject, Expr::Null | Expr::Call { function: query::Function::Record, .. })
                         || matches!(&subject, Expr::Literal(literal) if literal.form == query::LiteralForm::Text)
                     {
                         let left = catalog_comparison(catalog, first, subject.clone(), lower)?;

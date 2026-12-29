@@ -426,7 +426,20 @@ fn missing(name: &str) -> error::Error {
 
 impl Session {
     /// A bound portal owns typed parameters until CLOSE or transaction end.
-    pub fn bind_portal(&mut self, name: &str, sql: &[u8], parameters: Vec<ScalarValue>) -> error::Result<()> {
+    pub fn bind_portal(
+        &mut self,
+        name: &str,
+        statement: Option<&super::PreparedStatement>,
+        mut parameters: Vec<ScalarValue>,
+    ) -> error::Result<()> {
+        let sql = statement.map_or(&[][..], |stmt| stmt.sql.as_bytes());
+        if let Some(stmt) = statement {
+            let types = stmt.metadata.binding_parameters();
+            if crate::relation_names::has_names(types, &parameters) {
+                let access = self.read_access()?;
+                parameters = crate::relation_names::bind(&access, types, &parameters)?.into_owned();
+            }
+        }
         if name.is_empty() { self.forget_portal(name); }
         let portals = self.activity.cursors.get_mut();
         portals.begin(name, sql)?;

@@ -12,13 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Input and output of relation references share the executing statement's
-//! snapshot and search path. Names never enter the reusable query plan.
 use crate::rows::Access;
-use binding::catalog::{regclass_input as input, lookup_regclass as lookup};
-use sql_types::{Oid, SqlType};
+use binding::catalog::lookup_regclass as lookup;
+use sql_types::Oid;
 use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, sync::Arc};
 use values::ScalarValue;
+
+fn object_parameters<'a>(
+    types: binding::state::Parameters<'a>,
+    values: &'a [ScalarValue],
+) -> impl Iterator<Item = (usize, Oid, Oid, &'a [u8])> + 'a {
+    types.types().unwrap_or_default().iter().zip(values).enumerate().filter_map(|(slot, (ty, value))| {
+        let kind = ty.as_ref()?.builtin()?;
+        let element = kind.array_element().unwrap_or(kind);
+        if !element.is_reg_type() {
+            return None;
+        }
+        Some((slot, kind, element, value.as_bytes().ok()??))
+    })
+}
+
+pub(super) fn has_names(types: binding::state::Parameters<'_>, values: &[ScalarValue]) -> bool {
+    object_parameters(types, values).next().is_some()
+}
 
 pub(super) fn bind<'a>(
     access: &Access<'_>,
@@ -26,25 +42,21 @@ pub(super) fn bind<'a>(
     values: &'a [ScalarValue],
 ) -> error::Result<Cow<'a, [ScalarValue]>> {
     let mut bound = Cow::Borrowed(values);
-    if let Some(types) = types.types() {
-        for (slot, (ty, value)) in types.iter().zip(values).enumerate() {
-            let Some(kind @ (Oid::REGCLASS | Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY)) = ty.as_ref().and_then(SqlType::builtin) else {
-                continue;
-            };
-            let Ok(Some(bytes)) = value.as_bytes() else { continue };
-            let text = std::str::from_utf8(bytes).map_err(|_| physical_expr::Error::InvalidText)?;
-            let resolver = access.resolver()?;
-            bound.to_mut()[slot] = if kind == Oid::REGCLASS {
-                ScalarValue::bigint(input(resolver, text)?.into())
-            } else {
-                let ids = binding::catalog::object_array_input(text, |s| {
-                    if kind == Oid::REGTYPE_ARRAY {
-                        binding::regtype_input(&binding::state::Binder::simple(resolver), s)
-                    } else { input(resolver, s) }
-                })?;
-                ScalarValue::binary(ids.into_bytes().into())
-            };
+    for (slot, kind, element, bytes) in object_parameters(types, values) {
+        let text = std::str::from_utf8(bytes).map_err(|_| physical_expr::Error::InvalidText)?;
+        if kind != element && sql_types::postgres::Array::visit(text, kind, |item| {
+            item.is_none_or(|s| s.parse::<u32>().is_ok()).then_some(())
+        }).is_some() {
+            continue;
         }
+        let binder = binding::state::Binder::simple(access.resolver()?);
+        let resolve = |s: &str| binding::reg_input(&binder, element, s);
+        bound.to_mut()[slot] = if kind == element {
+            ScalarValue::bigint(resolve(text)?.into())
+        } else {
+            let ids = binding::catalog::object_array_input(text, resolve)?;
+            ScalarValue::binary(ids.into_bytes().into())
+        };
     }
     Ok(bound)
 }

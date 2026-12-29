@@ -1793,6 +1793,13 @@ pub(super) fn project_with_probes<'sql, T, I>(
 // Rewrites can change the expression tree. The bound target still defines
 // its output, including a typed NULL or a result with no rows.
 fn check_result_type(ty: &SqlType, expression: &Expr) -> Result<(), PlanBuildError> {
+    // A literal NULL carries its catalog type without decoding a value.
+    // Keep the normal execution check for every other opaque expression.
+    if ty.is_opaque() && matches!(expression, Expr::Call {
+        function: query::Function::Cast, operands, ..
+    } if matches!(operands.as_ref(), [Expr::Null])) {
+        return Ok(());
+    }
     if ty.oid() == Oid::RECORD && matches!(expression, Expr::Column(_) | Expr::OuterColumn { .. }) {
         return Ok(());
     }

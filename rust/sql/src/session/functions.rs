@@ -699,11 +699,14 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                     })?,
                 };
                 let element = ty.array_element().ok_or_else(sql_error::invalid_row)?;
-                let needle = (!value.is_null()).then(|| physical_expr::postgres_text(value, element)).transpose()?;
+                // Search with the array storage codec, including t/f and object OIDs.
+                let needle = (!value.is_null()).then(|| physical_expr::array_item_text(value, element)).transpose()?;
+                let key = |item| sql_types::postgres::Array::element_key(element, item);
+                let needle = needle.as_deref().map(key);
                 let skip = (start - lower).max(0) as usize;
                 // Canonical array elements preserve NULL separately from the string "NULL".
                 let mut positions = array.elements.iter().enumerate().skip(skip)
-                    .filter(|(_, item)| **item == needle).map(|(i, _)| lower + i as i64);
+                    .filter(|(_, item)| item.as_deref().map(key) == needle).map(|(i, _)| lower + i as i64);
                 if matches!(op, ArrayPositions(_)) {
                     Ok(physical_expr::text_array(positions.map(|i| Some(i.to_string())).collect()))
                 } else {

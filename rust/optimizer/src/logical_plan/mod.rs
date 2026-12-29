@@ -918,7 +918,8 @@ fn take_row_test(
         Some(query::Comparison::Eq | query::Comparison::Ne) => true,
         Some(_) => parameterized,
         None => matches!(operator, query::ComparisonOperator::NamedComparison { .. }),
-    };
+    } || left.try_return_type().is_some_and(|ty| ty.is_named_enum())
+        || matches!((&*left, &*operator), (Expr::Row(_), query::ComparisonOperator::Native(_)));
     if width != left.value_width() || !supported
         || !(left.is_immutable()
             || parameterized && !left.contains_window() && !left.contains_set_returning_call() && !left.contains_subquery())

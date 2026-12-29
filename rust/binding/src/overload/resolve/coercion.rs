@@ -54,7 +54,7 @@ pub(in crate::overload) fn conversion_path<C: FunctionCatalog + ?Sized>(
     // Vector types have a distinct external representation.
     let array = (from.is_calendar_array() && (to.is_calendar_array() || to == Oid::TIME_ARRAY))
         || (to == Oid::REGTYPE_ARRAY && matches!(from, Oid::OID_VECTOR | Oid::OID_ARRAY | Oid::INT4_ARRAY | Oid::TEXT_ARRAY))
-        || (from == Oid::REGTYPE_ARRAY && to == Oid::OID_ARRAY)
+        || (from.array_element().is_some_and(Oid::is_reg_type) && to == Oid::OID_ARRAY)
         || (matches!(to, Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::NUMERIC_ARRAY)
             && matches!(from, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::NUMERIC_ARRAY | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY))
         || (from == Oid::TEXT_ARRAY && matches!(to, Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::DATE_ARRAY | Oid::TIME_ARRAY | Oid::XID_ARRAY | Oid::INT2_VECTOR_ARRAY | Oid::OID_VECTOR_ARRAY))
@@ -101,52 +101,41 @@ pub(in crate::overload) fn compatible_array<C: FunctionCatalog + ?Sized>(
     args: &[Oid],
     inputs: &[Option<Oid>],
 ) -> Result<Option<Oid>, C::Error> {
-    // A named composite array has no built-in reverse mapping. Keep
-    // its catalog identity when every known argument already agrees.
-    for (&declared, &actual) in args.iter().zip(inputs) {
-        let Some(array) = actual.filter(|oid| !oid.is_builtin()) else { continue };
-        if declared != Oid::ANYCOMPATIBLEARRAY { continue; }
-        let Some(item) = catalog.named_array_element(array)? else { return Ok(None) };
-        let agrees = args.iter().zip(inputs).all(|(&kind, &input)| match kind {
-            Oid::ANYCOMPATIBLEARRAY => input.is_none_or(|ty| ty == array),
-            Oid::ANYCOMPATIBLE => input.is_none_or(|ty| ty == item),
-            _ => true,
-        });
-        return Ok(agrees.then_some(array));
-    }
+    // Preserve a domain when every known input agrees. Once two types
+    // differ, select a common type using their bases, as for scalar inputs.
     let mut element = None;
     for (&declared, &actual) in args.iter().zip(inputs) {
         let Some(actual) = actual else { continue };
         let next = match declared {
             Oid::ANYCOMPATIBLEARRAY => {
-                let Some(ty) = actual.array_element() else {
-                    return Ok(None);
-                };
+                let Some(ty) = catalog.element_oid(actual)? else { return Ok(None) };
                 ty
             }
             Oid::ANYCOMPATIBLE => actual,
             _ => continue,
         };
         element = match element {
-            Some(current) => common_candidate(catalog, current, next)?,
-            None => Some(next),
+            Some(current) if current != next => common_candidate(
+                catalog, catalog.base_type_oid(current)?, catalog.base_type_oid(next)?,
+            )?,
+            _ => Some(next),
         };
-        if element.is_none() {
-            return Ok(None);
-        }
+        if element.is_none() { return Ok(None); }
     }
     let element = element.unwrap_or(Oid::TEXT);
-    let Some(array) = element.array_type() else {
-        return Ok(None);
-    };
+    let Some(array) = catalog.array_type_oid(element)? else { return Ok(None) };
     for (&declared, &actual) in args.iter().zip(inputs) {
         let Some(actual) = actual else { continue };
-        let target = match declared {
-            Oid::ANYCOMPATIBLEARRAY => array,
-            Oid::ANYCOMPATIBLE => element,
+        let (source, target) = match declared {
+            Oid::ANYCOMPATIBLEARRAY if actual != array => {
+                let Some(item) = catalog.element_oid(actual)? else { return Ok(None) };
+                let Some(base) = catalog.array_type_oid(catalog.base_type_oid(item)?)? else { return Ok(None) };
+                (base, array)
+            }
+            Oid::ANYCOMPATIBLE if actual != element => (catalog.base_type_oid(actual)?, element),
             _ => continue,
         };
-        if conversion_path(catalog, actual, target, Coercion::Implicit)?.is_none() {
+        if conversion_path(catalog, source, target, Coercion::Implicit)?.is_none() {
             return Ok(None);
         }
     }

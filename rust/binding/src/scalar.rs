@@ -159,10 +159,8 @@ impl<'sql> OperandInput<'sql> {
                 return Some(Self::ArrayComparison(op, all, pos, Box::new([read(value)?, read(array)?])));
             }
             if let Some([value, array]) = node.array_membership_operands() {
-                return Some(Self::Array(
-                    query::Function::ArrayMember, crate::boolean::offset(node),
-                    Box::new([read(array)?, read(value)?]),
-                ));
+                return Some(Self::ArrayComparison("=", false, crate::boolean::offset(node),
+                    Box::new([read(value)?, read(array)?])));
             }
             if let Some((name, args)) = node.unqualified_function() {
                 if name.eq_ignore_ascii_case("element_at") && args.len() >= 2 {
@@ -461,23 +459,18 @@ impl<'sql> OperandInput<'sql> {
             return self.bind(scope, context, location, parameters);
         };
         let Some(catalog) = parameters.builtins() else { return Ok(None) };
-        let element = if let Some(oid) = target.record_element() {
-            catalog.declaration(oid)?
-        } else {
-            let oid = target.oid().array_element().ok_or_else(sql_error::unsupported)?;
-            sql_types::SqlType::from_catalog(oid, target.typmod(), oid.default_collation())
-                .ok_or_else(sql_error::unsupported)?
-        };
+        let element = catalog.element_type(target)?.ok_or_else(sql_error::unsupported)?;
         let mut operands = Vec::with_capacity(items.len());
         for item in items.iter() {
             let Some(expr) = item.bind_array_input(scope, context, location, parameters, target)? else {
                 return Ok(None);
             };
-            let nested = expr.try_return_type().is_some_and(|ty| {
-                ty.oid().is_true_array() || ty.record_element().is_some()
-            });
+            let nested = match expr.try_return_type() {
+                Some(ty) => catalog.is_array(ty.oid())?,
+                None => false,
+            };
             let destination = if nested { target } else { &element };
-            operands.push(crate::overload::coerce(
+            operands.push(crate::overload::coerce_array_element(
                 catalog, expr, destination.clone(), sql_types::postgres::routines::Coercion::Explicit,
             )?);
         }
@@ -774,12 +767,15 @@ impl<'sql> OperandInput<'sql> {
             Self::ArraySubquery(input) => {
                 let Some(mut expr) = input.bind(scope, context, location, parameters)? else { return Ok(None) };
                 let Expr::Subquery { kind, return_type, .. } = &mut expr else { return Err(sql_error::unsupported()) };
-                let element = return_type.as_ref().ok_or_else(sql_error::unsupported)?.oid();
-                let array = element.is_true_array().then_some(element).or_else(|| element.array_type())
-                    .or_else(|| (element.category() == "S").then_some(sql_types::Oid::TEXT_ARRAY))
-                    .ok_or_else(sql_error::unsupported)?;
+                let ty = return_type.as_ref().ok_or_else(sql_error::unsupported)?;
+                let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
+                let array = if ty.oid().is_builtin() && ty.oid().category() == "S" && ty.oid().array_type().is_none() {
+                    sql_types::Oid::TEXT_ARRAY.sql_type()
+                } else {
+                    catalog.array_constructor_type(ty)?
+                };
                 *kind = query::SubqueryKind::Array;
-                *return_type = Some(array.sql_type());
+                *return_type = Some(array);
                 return Ok(Some(expr));
             }
             Self::Record(values) => {
@@ -812,8 +808,14 @@ impl<'sql> OperandInput<'sql> {
                 let early_target = if matches!(&**value, Self::Array(query::Function::ArrayConstructor, _, _)) {
                     let target = resolve()?;
                     if let Some(array) = target.array_input(catalog)? {
-                        return value.bind_array_input(scope, context, location, parameters, &array)
-                            .map_err(at_cast);
+                        let bound = value.bind_array_input(scope, context, location, parameters, array.base_type())
+                            .map_err(at_cast)?;
+                        // The base supplies the element type for empty and NULL
+                        // inputs. The outer domain still needs its own checks.
+                        if !array.is_domain() { return Ok(bound); }
+                        let Some(bound) = bound else { return Ok(None) };
+                        return crate::overload::explicit(catalog, bound, target, *offset, *type_offset, context.temporal_converter)
+                            .map_err(at_cast).map(Some);
                     }
                     Some(target)
                 } else {
@@ -901,33 +903,9 @@ impl<'sql> OperandInput<'sql> {
                         return crate::subscript::read(catalog, base, axes, values).map(Some);
                     }
                     Self::Array(function, _, _) => {
-                        if let Some(array) = values[0].sql_type() {
-                            if matches!(function, query::Function::ArrayMember) {
-                                // Mixed calendar types need the scalar operator to compare days
-                                // with timestamps and apply the session time zone at execution.
-                                let mixed_calendar = array.oid().is_calendar_array()
-                                    && crate::operand::input(&values[1]).is_some_and(|member|
-                                        Some(member) != array.oid().array_element());
-                                if array.enum_element().is_some() || mixed_calendar {
-                                    values.swap(0, 1);
-                                    return crate::overload::array_comparison(catalog, "=", false, values).map(Some);
-                                }
-                            } else if let Some(element) = array.enum_element() {
-                                return crate::overload::call(*function, values, element.clone()).map(Some);
-                            }
-                        }
-                        if matches!(function, query::Function::ArrayMember) {
-                            let (array, left) = values.split_at_mut(1);
-                            crate::overload::infer_array_member(catalog, &mut array[0], &mut left[0])?;
-                        }
-                        let element = values[0].sql_type().and_then(|ty| ty.oid().array_element())
-                            .ok_or_else(sql_error::unsupported)?;
-                        let result = if matches!(function, query::Function::ArrayMember) {
-                            sql_types::Oid::BOOL
-                        } else {
-                            element
-                        };
-                        return crate::overload::call(*function, values, result.sql_type()).map(Some);
+                        let array = values[0].sql_type().ok_or_else(sql_error::unsupported)?;
+                        let element = catalog.element_type(array.base_type())?.ok_or_else(sql_error::unsupported)?;
+                        return crate::overload::call(*function, values, element).map(Some);
                     }
                     _ => {}
                 }

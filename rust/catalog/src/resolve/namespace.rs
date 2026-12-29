@@ -122,13 +122,41 @@ impl<'s, 'p> Resolver<'s, 'p> {
     }
 
     pub fn array_type_oid(self, element: Oid) -> Result<Option<Oid>> {
+        if element.is_builtin() {
+            return Ok(element.array_type());
+        }
         let array = self.reader.require::<TypeDefinition>(element)?.typarray;
         Ok((array != Oid::INVALID).then_some(array))
     }
 
+    /// Read the declared element without loading a value codec or enum labels.
+    /// A type supporting subscripts need not be its element's array type.
+    pub fn array_element_oid(self, oid: Oid) -> Result<Option<Oid>> {
+        if oid == Oid::INVALID || oid.is_builtin() {
+            return Ok(oid.array_element());
+        }
+        let element = self.reader.require::<TypeDefinition>(oid)?.typelem;
+        if element == Oid::INVALID || self.array_type_oid(element)? != Some(oid) {
+            return Ok(None);
+        }
+        Ok(Some(element))
+    }
+
     pub fn array_type(self, oid: Oid) -> Result<Option<sql_types::SqlType>> {
+        if self.array_element_oid(oid)?.is_none() {
+            return Ok(None);
+        }
         let row = self.reader.require::<TypeDefinition>(oid)?;
-        (row.typelem != Oid::INVALID).then(|| self.resolve_type(oid, -1, row.typcollation)).transpose()
+        self.resolve_type(oid, -1, row.typcollation).map(Some)
+    }
+
+    /// Strip domains only when a signature calls for their underlying type.
+    pub fn base_type_oid(self, oid: Oid) -> Result<Oid> {
+        if oid.is_builtin() { return Ok(oid); }
+        let row = self.reader.require::<TypeDefinition>(oid)?;
+        if row.typtype != "d" { return Ok(oid); }
+        let chain = self.reader.domain_chain(row)?;
+        Ok(chain.last().ok_or(Error::InvalidCatalog)?.typbasetype)
     }
 
     /// Domain defaults are inherited when the column has no pg_attrdef.

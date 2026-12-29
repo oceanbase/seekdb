@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 mod array;
+mod scalar;
 mod catalog_value;
 mod copy;
 mod errors;
@@ -785,13 +786,13 @@ impl ExtendedQueryHandler for QueryHandler {
                 let mut session = self.session.lock();
                 let values = types::parameters(&portal, |text, ty|
                     session.parse_temporal_parameter(text, ty).map_err(errors::diagnostic))?;
-                session.bind_portal(portal_name(&portal.name), portal.statement.statement.sql.as_bytes(), values)
+                session.bind_portal(portal_name(&portal.name), Some(&portal.statement.statement), values)
                     .map_err(errors::query_error)?;
                 portal.parameters = Vec::new();
                 store.put_portal(Arc::new(portal));
             }
             Entry::Empty => {
-                self.session.lock().bind_portal(message.portal_name.as_deref().unwrap_or(""), &[], Vec::new())
+                self.session.lock().bind_portal(message.portal_name.as_deref().unwrap_or(""), None, Vec::new())
                     .map_err(errors::query_error)?;
                 store.put_empty_portal(message.portal_name.as_deref().unwrap_or(DEFAULT_NAME));
             }
