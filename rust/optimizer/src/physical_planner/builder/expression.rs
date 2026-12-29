@@ -747,7 +747,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                 } else if let Some(element) = declaration.record_element() {
                     sql_types::SqlType::composite(element).ok_or(PlanBuildError::Unsupported)?
                 } else if let Some(element) = declaration.enum_element() {
-                    element.clone()
+                    element.base_type().clone()
                 } else if let Some(element) = declaration.base_type().oid().array_element() {
                     element.sql_type()
                 } else {

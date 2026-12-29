@@ -370,7 +370,8 @@ fn render(
             let raw = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
             return ty.enum_array_text(raw).ok_or(FunctionError::InvalidText);
         }
-        if ty.record_fields().is_some() || ty.is_composite() || ty.record_element().is_some() {
+        if ty.record_fields().is_some() || ty.is_composite()
+            || (ty.record_element().is_some() && ty.domain_array_storage().is_none()) {
             let fields = if let Some(fields) = ty.record_fields() {
                 fields.iter().map(|(_, ty)| ty.base_type().oid()).collect::<Vec<_>>()
             } else {
@@ -513,6 +514,9 @@ pub fn convert_value(
 ) -> Result<ScalarValue, FunctionError> {
     if value.is_null() {
         return Ok(ScalarValue::NULL);
+    }
+    if source_type.is_domain() && source_type.base_type() == result {
+        return Ok(value);
     }
     let source = source_type.base_type().oid();
     let target = result.oid();

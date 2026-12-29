@@ -22,7 +22,7 @@ impl<C: Catalog> Context<'_, C> {
     fn refresh_enum_result(&self, ty: &mut SqlType) -> Result<(), Error<C::Error>> {
         if self.direction != Direction::Load { return Ok(()); }
         if let Some(fields) = ty.record_fields() {
-            if fields.iter().any(|(_, field)| field.is_named_enum() || field.enum_element().is_some()) {
+            if fields.iter().any(|(_, field)| field.base_type().is_named_enum() || field.enum_element().is_some()) {
                 let mut updated = fields.to_vec();
                 for (_, field) in &mut updated {
                     self.refresh_enum_type(field)?;
@@ -35,9 +35,12 @@ impl<C: Catalog> Context<'_, C> {
     }
 
     fn refresh_enum_type(&self, ty: &mut SqlType) -> Result<(), Error<C::Error>> {
-        if ty.is_named_enum() {
+        if ty.base_type().is_named_enum() {
             let current = self.catalog.enum_type(ty.oid()).map_err(Error::Catalog)?;
-            if !current.is_named_enum() || current.oid() != ty.oid() { return Err(Error::InvalidDefinition); }
+            if !current.base_type().is_named_enum() || current.oid() != ty.oid()
+                || current.base_type().oid() != ty.base_type().oid() {
+                return Err(Error::InvalidDefinition);
+            }
             *ty = current;
         } else if let Some(element) = ty.enum_element() {
             if self.catalog.record_array_oid(element.oid()).map_err(Error::Catalog)? != Some(ty.oid()) {
@@ -1030,11 +1033,13 @@ impl<C: Catalog> Context<'_, C> {
             }
             Function::DomainCast(oid, _) => {
                 let [input] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
-                if self.catalog.domain_type(oid).map_err(Error::Catalog)?.as_ref() != Some(result)
-                    || input.sql_type().as_ref() != Some(result.base_type())
-                {
+                if self.catalog.domain_type(oid).map_err(Error::Catalog)?.as_ref() != Some(result) {
                     return Err(Error::InvalidDefinition);
                 }
+                // The child is visited after the parent. Its stored enum labels
+                // may still predate a rename even when the base OID agrees.
+                let mut source = input.sql_type().ok_or(Error::InvalidDefinition)?;
+                self.column_type(&mut source, result.base_type())?;
                 self.references.row_types.insert(oid);
             }
             Function::EnumCast(oid) => {

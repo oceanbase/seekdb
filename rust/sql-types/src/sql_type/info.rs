@@ -260,7 +260,8 @@ impl SqlType {
     }
 
     pub fn enum_array(oid: Oid, element: SqlType) -> Option<Self> {
-        (user_defined(oid) && element.is_named_enum() && oid != element.oid())
+        (user_defined(oid) && element.base_type().is_named_enum()
+            && oid != element.oid() && oid != element.base_type().oid())
             .then(|| Self::shared(TypeInfo::EnumArray { oid, element }))
     }
 
@@ -271,9 +272,15 @@ impl SqlType {
         }
     }
 
+    /// Keep the declared element for type resolution and its underlying
+    /// enum for member IDs, ordering and output.
+    pub fn enum_array_members(&self) -> Option<&EnumMembers> {
+        self.enum_element()?.base_type().enum_members()
+    }
+
     /// An enum array stores member identities, independent of label changes.
     pub fn enum_array_text(&self, stored: &str) -> Option<String> {
-        let members = self.enum_element()?.enum_members()?;
+        let members = self.enum_array_members()?;
         let mut array = crate::postgres::Array::parse(stored, Oid::TEXT_ARRAY)?;
         for item in array.elements.iter_mut().flatten() {
             *item = members.label(Oid(item.parse().ok()?))?.to_owned();

@@ -262,7 +262,8 @@ impl<'a, C: Catalog> Context<'a, C> {
     // identity of the column or type. Keep the exact check for other types.
     fn column_type(&self, stored: &mut SqlType, expected: &SqlType) -> Result<(), Error<C::Error>> {
         if self.direction == Direction::Load && stored.oid() == expected.oid()
-            && ((stored.is_named_enum() && expected.is_named_enum())
+            && ((stored.base_type().is_named_enum() && expected.base_type().is_named_enum()
+                    && stored.base_type().oid() == expected.base_type().oid())
                 || (stored.enum_element().is_some() && stored.enum_element().map(SqlType::oid)
                     == expected.enum_element().map(SqlType::oid)))
         {

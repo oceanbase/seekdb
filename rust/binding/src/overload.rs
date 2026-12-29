@@ -651,12 +651,19 @@ pub(crate) fn coerce(
         }
     }
     if let Some(element) = target.enum_element() {
+        if element.is_domain() {
+            let oid = element.oid();
+            return record::array(catalog, value, target, oid, context);
+        }
         return enum_array_input(catalog, value, &target, element);
     }
     if let Some(element) = target.record_element() {
         return record::array(catalog, value, target, element, context);
     }
     if target.is_named_enum() {
+        if value.try_return_type().is_some_and(|ty| ty.is_domain() && ty.base_type() == &target) {
+            return call(Function::Cast, vec![value], target);
+        }
         // A typed NULL needs no label lookup and stays immutable in row probes.
         if matches!(value, Expr::Null) {
             return call(Function::Cast, vec![value], target);

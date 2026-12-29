@@ -1,0 +1,11 @@
+arr	item	mixed	earlier
+stage[]	stage	{z,NULL}	t
+literal	labels	rendered
+{z,NULL}	{z,a}	{z,NULL}
+id	hit	direct	collected	item
+1	0	{z}	{z,NULL}	z
+2	0	{NULL}	{z,NULL}	NULL
+id	hit	direct	collected	item
+1	0	{first}	{first,NULL,early}	first
+2	0	{NULL}	{first,NULL,early}	NULL
+3	0	{early}	{first,NULL,early}	early

@@ -666,7 +666,7 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::ArrayComparison { input, array, function, all } => {
                 let mut arguments = [child(input)?, ScalarValue::NULL];
-                let enum_type = array.result_type().enum_element();
+                let enum_type = array.result_type().enum_element().map(SqlType::base_type);
                 let storage = array.result_type().domain_array_storage();
                 let record = storage.is_none() && array.result_type().record_element().is_some();
                 let element_type = storage.unwrap_or(array.result_type().base_type().oid()).array_element();
@@ -761,7 +761,7 @@ impl PhysicalExpr {
                         .and_then(|offset| usize::try_from(offset).ok())
                         .and_then(|i| parsed.elements.get(i)).and_then(Option::as_ref)
                     else { return Ok(ScalarValue::NULL) };
-                    return Ok(ScalarValue::named_enum(element, Oid(id.parse().map_err(|_| Error::InvalidText)?))?);
+                    return Ok(ScalarValue::named_enum(element.base_type(), Oid(id.parse().map_err(|_| Error::InvalidText)?))?);
                 }
                 match (*membership, array.kind()) {
                     (true, PhysicalExprKind::Parameter { slot }) =>

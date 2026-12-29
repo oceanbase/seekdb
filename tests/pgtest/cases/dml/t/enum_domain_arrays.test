@@ -1,0 +1,37 @@
+--disable_query_log
+CREATE TYPE mood AS ENUM ('z','a');
+CREATE DOMAIN stage AS mood;
+CREATE DOMAIN required AS stage NOT NULL;
+CREATE DOMAIN allowed AS mood CHECK (VALUE <> 'a'::mood);
+CREATE TABLE tasks (id int PRIMARY KEY, p mood, hit int);
+INSERT INTO tasks VALUES (1,'z',0),(2,NULL,0);
+SELECT pg_typeof(ARRAY['z'::stage]) AS arr,pg_typeof((ARRAY['z'::stage])[1]) AS item,
+       ARRAY['z'::stage,NULL] AS mixed,ARRAY['z'::stage] < ARRAY['a'::stage] AS earlier;
+SELECT '{z,NULL}'::stage[] AS literal,ARRAY['z','a']::stage[] AS labels,
+       ARRAY(SELECT p::stage FROM tasks ORDER BY id)::text AS rendered;
+--error 23502
+SELECT ARRAY[NULL]::required[];
+--error 23514
+SELECT ARRAY['a']::allowed[];
+--error 23514
+SELECT '{a}'::allowed[];
+--error 42883
+UPDATE tasks SET hit=1 WHERE p = ANY(ARRAY['z'::stage]);
+--error 42883
+SELECT 'z'::stage <> ALL(ARRAY['a'::mood]);
+CREATE VIEW stage_view AS SELECT id,hit,ARRAY[p::stage] AS direct,
+       ARRAY(SELECT p::stage FROM tasks ORDER BY id) AS collected,
+       (ARRAY[p::stage])[1] AS item FROM tasks;
+SELECT * FROM stage_view ORDER BY id;
+ALTER TYPE mood RENAME VALUE 'z' TO 'first';
+ALTER TYPE mood ADD VALUE 'early' BEFORE 'first';
+INSERT INTO tasks VALUES (3,'early',0);
+--kill
+--start
+SELECT * FROM stage_view ORDER BY id;
+DROP VIEW stage_view;
+DROP TABLE tasks;
+DROP DOMAIN allowed;
+DROP DOMAIN required;
+DROP DOMAIN stage;
+DROP TYPE mood;
