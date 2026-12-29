@@ -30,14 +30,14 @@ id
 id
 QUERY PLAN
 Seq Scan on labels_pair labels
-  Filter: (s = ANY ('{ab,null}'::character varying[]))
+  Filter: ((s)::text = ANY ('{ab,null}'::text[]))
 QUERY PLAN
 Result
   Replaces: Scan on labels
   One-Time Filter: false
 QUERY PLAN
 Seq Scan on labels_pair labels
-  Filter: ((s)::text = ALL (('{ab}'::character varying[])::text[]))
+  Filter: ((s)::text = ALL ('{ab}'::text[]))
 QUERY PLAN
 Result
   Replaces: Scan on labels
