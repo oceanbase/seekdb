@@ -1706,7 +1706,16 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
             use physical_plan::RowBound;
             use query::{BoundParameter, Expr};
             let order = match input.as_ref() {
-                LogicalOperator::Order { keys, .. } if limit.with_ties => Some(keys.clone()),
+                LogicalOperator::Order { input, keys, .. } if limit.with_ties => {
+                    // DISTINCT may append keys to make equal groups adjacent.
+                    // Only the ORDER BY written in the query defines peers.
+                    let peers = match input.as_ref() {
+                        LogicalOperator::Distinct { requested_order, .. } if *requested_order > 0 =>
+                            keys.get(..*requested_order).ok_or(Unsupported)?,
+                        _ => keys.as_slice(),
+                    };
+                    Some(peers.to_vec())
+                }
                 _ => None,
             };
             let (mut plan, origins) = PhysicalPlanBuilder { catalog, parallel, with_ties: limit.with_ties }
