@@ -182,8 +182,8 @@ impl Parameters for Locals<'_, '_> {
             Datum::Row(..) | Datum::Named(..) if field.is_none() => {
                 frame.composite_parameter(slot)?
             }
-            Datum::Named(..) | Datum::Row(..) => {
-                value.clone().return_value(self.host.types(), ty.oid())?
+            Datum::Named(..) | Datum::Row(..) | Datum::Container(Oid::RECORD, ..) => {
+                value.parameter_value(self.host.types(), ty.oid())?
             }
             Datum::Container(_, scalar, layouts) => {
                 layouts.validate(|oid| self.host.types().composite_slots(oid))?;

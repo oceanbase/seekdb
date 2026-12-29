@@ -96,8 +96,13 @@ impl PreparedComparison {
                     });
                 }
                 let ordering = if let Some(fields) = left_type.record_fields() {
-                    record::anonymous_order(left.as_bytes()?.ok_or(Error::TypeMismatch)?,
-                        right.as_bytes()?.ok_or(Error::TypeMismatch)?, fields)?
+                    record::anonymous_order(
+                        left.as_bytes()?.ok_or(Error::TypeMismatch)?,
+                        right.as_bytes()?.ok_or(Error::TypeMismatch)?,
+                        fields,
+                        left.nested_records(),
+                        right.nested_records(),
+                    )?
                 } else if left_type.is_composite() && right_type.is_composite() {
                     let types = context.functions.services.composite_types(left_type.oid())?;
                     if left_type.oid() != right_type.oid() {
@@ -361,6 +366,23 @@ impl EvalValue<'_> {
             Self::Shared(value, declaration) => value.view(declaration)?,
             Self::Owned(value, declaration) => value.view(declaration)?,
         })
+    }
+
+    pub(super) fn nested_records(&self) -> &[values::record::FieldDescriptor] {
+        match self {
+            Self::Borrowed(_) => &[],
+            Self::Shared(value, _) => value.nested_records(),
+            Self::Owned(value, _) => value.nested_records(),
+        }
+    }
+
+    pub(super) fn check_record_output(&self) -> Result<(), Error> {
+        match self {
+            Self::Borrowed(_) => {}
+            Self::Shared(value, _) => value.check_record_output()?,
+            Self::Owned(value, _) => value.check_record_output()?,
+        }
+        Ok(())
     }
 
     fn record_array_key(&self) -> Result<(&ScalarValue, &[SqlType]), Error> {

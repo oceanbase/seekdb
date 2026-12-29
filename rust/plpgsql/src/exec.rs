@@ -111,13 +111,7 @@ impl<'p> Frame<'p> {
     }
 
     pub(super) fn composite_parameter(&self, slot: usize) -> error::Result<ScalarValue> {
-        let mut types = Vec::new();
-        let mut values = Vec::new();
-        for (_, ty, value) in self.slots[slot].fields(self.resolver)? {
-            values.push(value.clone().return_value(self.resolver, ty.oid())?);
-            types.push(ty);
-        }
-        Ok(self.resolver.record(values, &types)?)
+        self.slots[slot].composite_parameter(self.resolver)
     }
 
     fn set_found(&mut self, found: bool) {
@@ -312,7 +306,7 @@ impl Execution<'_> {
                         value: self.frame.slots[slot].clone(),
                     })
                     .collect();
-                Ok(Some(Datum::Row(Oid::RECORD, fields)))
+                Ok(Some(Datum::Row(Default::default(), fields)))
             }
             Flow::Next => Ok(None),
             Flow::Return(value) => Ok(Some(value)),
@@ -694,7 +688,7 @@ impl Execution<'_> {
         } else {
             None
         };
-        let Datum::Row(_, fields) = row else {
+        let Datum::Row(missing, fields) = row else {
             return Err(sql_error::invalid_row());
         };
         let width = named.as_ref().map_or(slots.len(), |(_, _, layout)| {
@@ -706,7 +700,7 @@ impl Execution<'_> {
             }
         }
         if let Some((slot, _, _)) = named {
-            return self.assign(slot, Datum::Row(Oid::RECORD, fields));
+            return self.assign(slot, Datum::Row(missing, fields));
         }
         let mut values = fields.into_iter().map(|field| field.value);
         for dest in slots {

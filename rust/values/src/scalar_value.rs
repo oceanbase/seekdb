@@ -58,11 +58,38 @@ enum Repr {
 #[derive(Clone, Debug, PartialEq)]
 enum ValueLayout {
     Record(SqlType),
+    // Keep deferred descriptors off the ordinary scalar and record paths.
+    ForwardedRecord(Box<ForwardedRecord>),
     NamedRecord(crate::record::Descriptor),
     PriorLayout(crate::record::LayoutChange),
     Array(Oid),
     EmptyVector,
     RecordArray(Vec<SqlType>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ForwardedRecord {
+    ty: Option<SqlType>,
+    nested: Box<[crate::record::FieldDescriptor]>,
+}
+
+impl ForwardedRecord {
+    fn retained_bytes(&self) -> usize {
+        let mut bytes = size_of::<Self>()
+            .saturating_add(self.ty.as_ref().map_or(0, SqlType::record_heap_bytes))
+            .saturating_add(size_of_val(&*self.nested));
+        for field in &self.nested {
+            bytes = bytes.saturating_add(field.path.capacity().saturating_mul(size_of::<usize>()));
+            let descriptor = &field.descriptor;
+            bytes = bytes.saturating_add(2 * size_of::<usize>())
+                .saturating_add(size_of_val(&*descriptor.slots));
+            for (name, ty) in descriptor.slots.iter().flatten() {
+                bytes = bytes.saturating_add(name.capacity())
+                    .saturating_add(ty.record_heap_bytes());
+            }
+        }
+        bytes
+    }
 }
 
 impl ScalarValue {
@@ -231,6 +258,13 @@ impl ScalarValue {
         if self.is_null() || ty.record_fields().is_none_or(|fields| fields.is_empty()) {
             return Ok(self);
         }
+        // A polymorphic expression (for example CASE with different row
+        // shapes) supplies a concrete outer type. Its selected value still
+        // owns the original descriptors of any nested records.
+        if !self.nested_records().is_empty() {
+            let nested = self.nested_records().into();
+            return self.forwarded_record(Some(ty.clone()), nested);
+        }
         Ok(Self::record(self.into_bytes()?, ty.clone()))
     }
 
@@ -275,10 +309,54 @@ impl ScalarValue {
         }
     }
 
+    /// A direct parameter projection can forward a row without reading
+    /// any field. Carry the original named descriptors to its consumer.
+    pub fn with_nested_records(
+        self,
+        nested: Box<[crate::record::FieldDescriptor]>,
+    ) -> Result<Self, Error> {
+        // An enclosing ROW can get its own descriptor from the output column.
+        let ty = self.record_type().cloned();
+        self.forwarded_record(ty, nested)
+    }
+
+    fn forwarded_record(
+        self,
+        ty: Option<SqlType>,
+        nested: Box<[crate::record::FieldDescriptor]>,
+    ) -> Result<Self, Error> {
+        let layout = ValueLayout::ForwardedRecord(Box::new(ForwardedRecord { ty, nested }));
+        Ok(Self(Repr::TypedBytes(Arc::new((layout, self.into_bytes()?)))))
+    }
+
+    /// Output and comparison consume row contents. Plain forwarding,
+    /// NULL tests and type inspection only need the unexpanded value.
+    pub fn output_view<'a>(&'a self, declaration: &'a SqlType) -> Result<ScalarValueView<'a>, Error> {
+        self.check_record_output()?;
+        self.view(declaration)
+    }
+
+    pub fn check_record_output(&self) -> Result<(), Error> {
+        if self.nested_records().iter().any(|field| field.version_mismatch) {
+            return Err(Error::DatumVersionMismatch);
+        }
+        Ok(())
+    }
+
+    pub fn nested_records(&self) -> &[crate::record::FieldDescriptor] {
+        if let Repr::TypedBytes(row) = &self.0 {
+            if let ValueLayout::ForwardedRecord(record) = &row.0 {
+                return &record.nested;
+            }
+        }
+        &[]
+    }
+
     pub fn record_type(&self) -> Option<&SqlType> {
         match &self.0 {
             Repr::TypedBytes(row) => match &row.0 {
                 ValueLayout::Record(ty) => Some(ty),
+                ValueLayout::ForwardedRecord(record) => record.ty.as_ref(),
                 _ => None,
             },
             _ => None,
@@ -335,6 +413,7 @@ impl ScalarValue {
             Repr::TypedBytes(row) => {
                 let extra = match &row.0 {
                     ValueLayout::Record(ty) => ty.record_heap_bytes(),
+                    ValueLayout::ForwardedRecord(record) => record.retained_bytes(),
                     ValueLayout::RecordArray(types) => types.capacity().saturating_mul(size_of::<SqlType>()),
                     _ => 0,
                 };
