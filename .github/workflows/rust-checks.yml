@@ -39,22 +39,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  clippy-and-audit:
+  release-and-recovery:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Configure Rust cache directories
+      - &configure-rust
+        name: Configure Rust cache directories
         run: |
           echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" >> "$GITHUB_ENV"
           echo "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" >> "$GITHUB_ENV"
           echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
 
-      - name: Cache Cargo registry and tools
-        uses: actions/cache@v4
-        with:
+      - name: Restore Cargo registry and tools
+        uses: actions/cache/restore@v4
+        with: &cargo-cache
           path: |
             ${{ env.CARGO_HOME }}/registry/index
             ${{ env.CARGO_HOME }}/registry/cache
@@ -64,22 +65,39 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'tools/arch/Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: cargo-${{ runner.os }}-
 
-      - name: Initialize build dependencies
+      - &init
+        name: Initialize build dependencies
         run: ./build.py init
 
       - name: Build the Rust service and check architecture boundaries
         run: ./build.py build --release
+
+      - name: Exercise PostgreSQL clients and restart recovery
+        run: |
+          python -m pip install -r tests/recovery/requirements.txt
+          python tests/recovery/native_server.py target/release/seekdb
+
+  workspace-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - *configure-rust
+
+      # Only this job installs cargo-audit, so it owns the shared cache write.
+      - name: Cache Cargo registry and tools
+        uses: actions/cache@v4
+        with: *cargo-cache
+
+      - *init
 
       - name: Clippy
         run: cargo clippy --locked --workspace
 
       - name: Run Rust integration suites
         run: cargo test --locked --workspace --test '*'
-
-      - name: Exercise PostgreSQL clients and restart recovery
-        run: |
-          python -m pip install -r tests/recovery/requirements.txt
-          python tests/recovery/native_server.py target/release/seekdb
 
       - name: Check public API examples
         run: cargo test --locked --workspace --doc
@@ -96,3 +114,14 @@ jobs:
         run: |
           command -v cargo-audit >/dev/null 2>&1 || cargo install cargo-audit --locked
           cargo audit
+
+  # Keep the existing check name and require both jobs to succeed.
+  clippy-and-audit:
+    needs: [release-and-recovery, workspace-checks]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify Rust checks
+        run: |
+          test "${{ needs.release-and-recovery.result }}" = success
+          test "${{ needs.workspace-checks.result }}" = success
