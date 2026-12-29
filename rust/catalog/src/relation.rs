@@ -255,16 +255,6 @@ impl Table {
         if self.oid < Oid(crate::FIRST) {
             codec.bind_catalog_acls();
         }
-        if let Some(reader) = reader.filter(|_| self.oid >= Oid(crate::FIRST)) {
-            let class = reader.require::<Class>(self.oid)?;
-            if let Some(options) = class.reloptions {
-                if let Some(target) = options.trim_matches(['{', '}']).split(',')
-                    .find_map(|option| option.strip_prefix("toast_tuple_target="))
-                {
-                    codec.set_toast_target(target.parse().map_err(|_| Error::InvalidCatalog)?);
-                }
-            }
-        }
         let mut checks = Vec::new();
         let mut records = Vec::new();
         if let Some(reader) = reader.filter(|_| self.oid >= Oid(crate::FIRST)) {

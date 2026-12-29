@@ -624,6 +624,7 @@ pub struct DatabaseCatalog<'a> {
 
 pub const DEFAULT_DATABASE: &str = "test";
 const PG_CATALOG: Oid = Oid(11);
+const PG_TOAST: Oid = Oid(99);
 
 pub use catalog_types::change::TableName;
 

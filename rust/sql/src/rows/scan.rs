@@ -150,10 +150,6 @@ impl Access<'_> {
                 let role = Oid(settings.current_role());
                 let resolver = self.resolver()?;
                 match source {
-                    VirtualSource::Toast => {
-                        resolver.check_toast_access(oid, role)?;
-                        return Err(sql_error::unsupported());
-                    }
                     VirtualSource::Sequence => vec![resolver.sequence_row(oid, role, tx)?],
                     VirtualSource::System(view) => resolver.metadata(view, role, tx)?,
                 }
@@ -171,11 +167,6 @@ impl Access<'_> {
             });
         }
         if let ScanSource::Virtual(source) = version.source {
-            // A join can prepare its inner table without ever probing it.
-            // Reject TOAST here, checking privileges before reporting unsupported.
-            if source == VirtualSource::Toast {
-                self.virtual_rows(source, version.version.oid)?;
-            }
             return Ok(BaseRead::Virtual {
                 layout: crate::system_view::layout(source.fields()),
                 source, oid: version.version.oid, replay: CatalogReplay::default(),

@@ -5,6 +5,6 @@ NULL
 item	empty	known
 4	t	f
 relname	toast
-base_stock	t
-branch_stock	t
-local_stock	t
+base_stock	f
+branch_stock	f
+local_stock	f

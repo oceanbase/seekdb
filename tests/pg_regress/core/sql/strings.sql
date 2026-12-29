@@ -600,14 +600,6 @@ INSERT INTO toasttest values (repeat('1234567890',300));
 INSERT INTO toasttest values (repeat('1234567890',300));
 SELECT count(*) = 4 AND bool_and(f1 = repeat('1234567890',300)) AS is_valid FROM toasttest;
 
-TRUNCATE TABLE toasttest;
-ALTER TABLE toasttest set (toast_tuple_target = 4080);
-INSERT INTO toasttest values (repeat('1234567890',300));
-INSERT INTO toasttest values (repeat('1234567890',300));
-INSERT INTO toasttest values (repeat('1234567890',300));
-INSERT INTO toasttest values (repeat('1234567890',300));
-SELECT count(*) = 4 AND bool_and(f1 = repeat('1234567890',300)) AS is_valid FROM toasttest;
-
 DROP TABLE toasttest;
 
 --
@@ -658,7 +650,6 @@ DROP TABLE toasttest;
 
 -- Check full values, substrings and lengths under each storage policy.
 CREATE TABLE toasttest (f1 text, f2 text);
-ALTER TABLE toasttest SET (toast_tuple_target = 128);
 ALTER TABLE toasttest ALTER COLUMN f1 SET STORAGE EXTERNAL;
 ALTER TABLE toasttest ALTER COLUMN f2 SET STORAGE EXTERNAL;
 INSERT INTO toasttest values(repeat('1234', 1000), repeat('5678', 30));

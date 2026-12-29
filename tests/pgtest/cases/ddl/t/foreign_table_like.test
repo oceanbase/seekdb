@@ -1,5 +1,5 @@
 --disable_query_log
-CREATE TABLE source1(a int PRIMARY KEY, b varchar COMPRESSION pglz, c int GENERATED ALWAYS AS (a * 2) STORED, d bigint GENERATED ALWAYS AS IDENTITY, e int DEFAULT 1, CONSTRAINT foo CHECK (b = 'text'));
+CREATE TABLE source1(a int PRIMARY KEY, b varchar, c int GENERATED ALWAYS AS (a * 2) STORED, d bigint GENERATED ALWAYS AS IDENTITY, e int DEFAULT 1, CONSTRAINT foo CHECK (b = 'text'));
 COMMENT ON COLUMN source1.b IS 'Column b';
 CREATE STATISTICS source_stat ON a,b FROM source1;
 ALTER TABLE source1 ALTER COLUMN b SET STORAGE MAIN;

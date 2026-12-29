@@ -17,7 +17,7 @@
 
 use super::Alteration;
 use catalog_types::column_history::{
-    ColumnDefinition, CompressionMethod, Identity, SequenceChanges, StorageStrategy,
+    ColumnDefinition, Identity, SequenceChanges, StorageStrategy,
 };
 use catalog_types::native_table::{ColumnLifetime, VersionedColumn};
 
@@ -45,7 +45,6 @@ fn apply_type(column: &mut VersionedColumn, next: ColumnDefinition, preserve: bo
     }
     old.identity = next.identity;
     old.storage_strategy = None;
-    old.compression = None;
     old.data_type = next.data_type;
     old.sql_type = next.sql_type;
     old.size = next.size;
@@ -250,7 +249,6 @@ pub(crate) enum AttributeChange {
     Generation {
         replace: bool,
     },
-    Compression(Option<CompressionMethod>),
     Storage(Option<StorageStrategy>),
     NotNull(bool),
 }
@@ -260,7 +258,6 @@ impl Alteration<'_> {
         use AttributeChange::*;
         let column = &mut self.live_column(id)?.definition;
         match change {
-            Compression(method) => column.compression = method,
             Storage(strategy) => column.storage_strategy = strategy,
             NotNull(enabled) => {
                 if !enabled && (column.identity.is_some() || column.key_position != 0) {

@@ -9,7 +9,14 @@ id	text_bytes	chars	prefix
 id	text_bytes	chars	prefix
 1	4096	4096	\xff00ff00ff00ff
 2	40960	40960	\xff544f000301ff
-toast_size
-0
+id	c
+1	\xff544f000301ff
+2	\xff544f000301ff
+id	text_bytes
+1	4096
 empty_size
+0
+bytes	intact	b
+9000000	t	short
+remaining
 0

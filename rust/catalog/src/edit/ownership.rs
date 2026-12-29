@@ -52,7 +52,7 @@ impl OwnedRecord for Class {
     }
 
     fn owner(&self) -> Option<Oid> {
-        (!matches!(self.relkind.as_str(), "i" | "I" | "t")).then_some(self.relowner)
+        (!matches!(self.relkind.as_str(), "i" | "I")).then_some(self.relowner)
     }
 }
 

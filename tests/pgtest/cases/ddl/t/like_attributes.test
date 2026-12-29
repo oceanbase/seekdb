@@ -1,5 +1,5 @@
 --disable_query_log
-CREATE TABLE base (k text STORAGE MAIN CONSTRAINT base_nn NOT NULL, payload text COMPRESSION pglz, CHECK (length(k)>0));
+CREATE TABLE base (k text STORAGE MAIN CONSTRAINT base_nn NOT NULL, payload text COMPRESSION DEFAULT, CHECK (length(k)>0));
 CREATE UNIQUE INDEX original ON base(payload);
 COMMENT ON COLUMN base.k IS 'key column';
 COMMENT ON CONSTRAINT base_nn ON base IS 'required';
@@ -15,7 +15,7 @@ ORDER BY attrelid::regclass::text;
 SELECT conrelid::regclass AS tbl,conname,obj_description(oid,'pg_constraint') AS label
 FROM pg_constraint WHERE conrelid IN ('doc'::regclass,'full_copy'::regclass) ORDER BY conrelid::regclass::text,conname;
 SELECT relname,obj_description(oid,'pg_class') AS label FROM pg_class WHERE relname='full_copy_payload_idx';
-SELECT attrelid::regclass AS tbl,attcompression='p' AS pglz FROM pg_attribute
+SELECT attrelid::regclass AS tbl,attcompression='' AS default_method FROM pg_attribute
 WHERE attname='payload' AND attrelid IN ('bare'::regclass,'doc'::regclass,'full_copy'::regclass,'subset'::regclass)
 ORDER BY attrelid::regclass::text;
 DROP TABLE base;

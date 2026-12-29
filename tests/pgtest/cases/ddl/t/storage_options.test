@@ -1,16 +1,20 @@
 --disable_query_log
+--error 0A000
 CREATE TABLE opts(i int) WITH (toast_tuple_target=512,parallel_workers=0);
+CREATE TABLE opts(i int) WITH (parallel_workers=0);
 INSERT INTO opts VALUES(10);
 SELECT reloptions FROM pg_class WHERE relname='opts';
 BEGIN;
-ALTER TABLE opts SET (toast_tuple_target=256);
+ALTER TABLE opts SET (parallel_workers=1);
 SELECT reloptions FROM pg_class WHERE relname='opts';
 ROLLBACK;
 SELECT reloptions FROM pg_class WHERE relname='opts';
+--error 0A000
+ALTER TABLE opts SET (parallel_workers=2,toast_tuple_target=256);
+--error 0A000
+ALTER TABLE opts RESET (toast_tuple_target);
 --error 22023
-ALTER TABLE opts SET (toast_tuple_target=256,parallel_workers=-1);
---error 22023
-CREATE TABLE bad(i int) WITH (toast_tuple_target=127);
+ALTER TABLE opts SET (parallel_workers=-1);
 --error 22023
 CREATE TABLE bad(i int) WITH (parallel_workers=1,parallel_workers=2);
 --error 0A000
@@ -21,7 +25,6 @@ ALTER TABLE opts SET (autovacuum_enabled=false);
 ALTER TABLE opts RESET (toast.autovacuum_enabled);
 --error 0A000
 CREATE TABLE bad WITH (user_catalog_table=true) AS SELECT 1 AS i;
-ALTER TABLE opts RESET (parallel_workers);
 ALTER TABLE opts ADD COLUMN j int;
 CREATE TABLE copied WITH (parallel_workers=1) AS SELECT i FROM opts;
 CREATE TABLE root_opts(i int) PARTITION BY LIST(i);
@@ -30,6 +33,6 @@ CREATE TABLE leaf_opts PARTITION OF root_opts FOR VALUES IN (1) WITH (parallel_w
 --start
 SELECT relname,reloptions FROM pg_class WHERE relname IN ('opts','copied','root_opts','leaf_opts') ORDER BY relname;
 SELECT i FROM copied;
-ALTER TABLE opts RESET (toast_tuple_target);
+ALTER TABLE opts RESET (parallel_workers);
 SELECT reloptions IS NULL AS cleared FROM pg_class WHERE relname='opts';
 DROP TABLE opts,copied,root_opts;

@@ -406,8 +406,8 @@ UPDATE pg_catalog.pg_class SET relname = '123'; -- fail
 ERROR:  permission denied for table pg_class
 DELETE FROM pg_catalog.pg_class; -- fail
 ERROR:  permission denied for table pg_class
-UPDATE pg_toast.pg_toast_1213 SET chunk_id = 1; -- fail
-ERROR:  permission denied for table pg_toast_1213
+UPDATE pg_catalog.pg_tablespace SET spcname = '123' WHERE false; -- fail
+ERROR:  permission denied for table pg_tablespace
 SET SESSION AUTHORIZATION regress_priv_user3;
 SELECT session_user, current_user;
     session_user    |    current_user    

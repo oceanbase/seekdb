@@ -273,7 +273,7 @@ DELETE FROM atest2; -- ok
 -- Make sure we are not able to modify system catalogs
 UPDATE pg_catalog.pg_class SET relname = '123'; -- fail
 DELETE FROM pg_catalog.pg_class; -- fail
-UPDATE pg_toast.pg_toast_1213 SET chunk_id = 1; -- fail
+UPDATE pg_catalog.pg_tablespace SET spcname = '123' WHERE false; -- fail
 
 SET SESSION AUTHORIZATION regress_priv_user3;
 SELECT session_user, current_user;

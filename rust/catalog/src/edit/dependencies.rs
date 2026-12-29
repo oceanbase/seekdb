@@ -1105,7 +1105,7 @@ impl DependencyClosure<'_> {
                         let ns = read.require::<Namespace>(relation.relnamespace)?;
                         tables.push((ns.nspname, relation.relname, relation.oid));
                     }
-                    "S" | "v" | "c" | "p" | "I" | "t" | "f" => {}
+                    "S" | "v" | "c" | "p" | "I" | "f" => {}
                     "i" => {
                         // Standalone secondary indexes must have a locked owner.
                         // A schema cascade also covers the owner in this plan.

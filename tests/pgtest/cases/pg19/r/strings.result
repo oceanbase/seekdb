@@ -667,8 +667,6 @@ substr
 567890
 is_valid
 t
-is_valid
-t
 substr
 123
 123

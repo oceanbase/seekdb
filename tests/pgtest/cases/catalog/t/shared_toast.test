@@ -1,36 +1,26 @@
 --disable_query_log
---error 0A000
-SELECT chunk_id FROM pg_toast.pg_toast_1213 LIMIT 0;
-CREATE TABLE empty_driver(id bigint PRIMARY KEY);
---error 0A000
-SELECT id, chunk_id FROM empty_driver LEFT JOIN pg_toast.pg_toast_1213 ON true;
---error 0A000
-SELECT id, chunk_id FROM empty_driver CROSS JOIN pg_toast.pg_toast_1213;
---error 0A000
-SELECT id FROM empty_driver WHERE EXISTS (SELECT 1 FROM pg_toast.pg_toast_1213);
---error 0A000
-SELECT id FROM empty_driver CROSS JOIN pg_toast.pg_toast_1213 UNION ALL SELECT 1;
-SELECT 1 AS first_arm UNION ALL
-SELECT id FROM empty_driver CROSS JOIN pg_toast.pg_toast_1213 LIMIT 1;
+SELECT nspname FROM pg_namespace WHERE nspname='pg_toast';
+SELECT count(*) AS auxiliary_relations FROM pg_class WHERE relnamespace='pg_toast'::regnamespace;
+SELECT count(*) AS shared_links FROM pg_class WHERE relisshared AND reltoastrelid<>0;
+--error 42P01
+SELECT * FROM pg_toast.pg_toast_1213 LIMIT 0;
+
+CREATE TABLE writer_data(id int PRIMARY KEY, payload text);
+INSERT INTO writer_data VALUES (1, 'before');
 CREATE ROLE catalog_writer;
-GRANT SELECT ON empty_driver TO catalog_writer;
+GRANT SELECT ON writer_data TO catalog_writer;
 GRANT pg_write_all_data TO catalog_writer;
 SET ROLE catalog_writer;
-SELECT t.relname, t.relisshared, i.indisprimary FROM pg_class c
-JOIN pg_class t ON c.reltoastrelid=t.oid JOIN pg_index i ON t.oid=i.indrelid
-WHERE c.relname='pg_tablespace';
---error 42501
-SELECT chunk_id FROM pg_toast.pg_toast_1213 LIMIT 0;
---error 42501
-SELECT id, chunk_id FROM empty_driver LEFT JOIN pg_toast.pg_toast_1213 ON true;
---error 42501
-UPDATE pg_toast.pg_toast_1213 SET chunk_id = 1;
+SELECT relname, relisshared, reltoastrelid FROM pg_class WHERE relname='pg_tablespace';
+SELECT has_table_privilege('pg_tablespace', 'UPDATE') AS catalog_update;
+UPDATE writer_data SET payload='after' WHERE id=1;
 RESET ROLE;
 REVOKE pg_write_all_data FROM catalog_writer;
 SELECT pg_has_role('catalog_writer','pg_write_all_data','MEMBER') AS still_member;
 SET ROLE catalog_writer;
 --error 42501
-UPDATE pg_toast.pg_toast_1213 SET chunk_id=2;
+UPDATE writer_data SET payload='denied' WHERE id=1;
+SELECT payload FROM writer_data WHERE id=1;
 RESET ROLE;
-DROP TABLE empty_driver;
+DROP TABLE writer_data;
 DROP ROLE catalog_writer;

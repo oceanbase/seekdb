@@ -2086,8 +2086,9 @@ peg::parser! {
         rule like_option() -> u64
             = kw("defaults") { 1 } / kw("constraints") { 2 } / kw("indexes") { 4 }
             / kw("generated") { 8 } / kw("identity") { 16 } / kw("comments") { 32 }
-            / kw("statistics") { 64 } / kw("storage") { 128 } / kw("compression") { 256 }
-            / kw("all") { 511 }
+            / kw("statistics") { 64 } / kw("storage") { 128 }
+            // All columns use DEFAULT, so there is no compression override to copy.
+            / kw("compression") { 0 } / kw("all") { 255 }
         rule like_clause() -> Node
             = kw("like") name:relation_name()
                 options:(include:(kw("including") { true } / kw("excluding") { false })

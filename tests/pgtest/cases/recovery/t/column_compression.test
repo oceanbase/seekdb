@@ -3,20 +3,33 @@
 CREATE TABLE invalid (i int COMPRESSION pglz);
 --error 22023
 CREATE TABLE invalid (s text COMPRESSION bogus);
+--error 0A000
 CREATE TABLE t (x text COMPRESSION pglz);
+--error 0A000
+CREATE TABLE t (x text COMPRESSION lz4);
+CREATE TABLE t (x text STORAGE MAIN COMPRESSION DEFAULT);
 CREATE TABLE child () INHERITS (t);
-ALTER TABLE ONLY t ALTER COLUMN x SET COMPRESSION DEFAULT;
-CREATE TABLE clone (LIKE child INCLUDING COMPRESSION);
+ALTER TABLE ONLY t ALTER COLUMN x SET COMPRESSION DEFAULT, ALTER COLUMN x SET STORAGE PLAIN;
+CREATE TABLE clone (LIKE child INCLUDING STORAGE INCLUDING COMPRESSION);
 BEGIN;
-ALTER TABLE child ALTER COLUMN x SET COMPRESSION DEFAULT;
+ALTER TABLE child ALTER COLUMN x SET COMPRESSION DEFAULT, ALTER COLUMN x SET STORAGE EXTERNAL;
 ROLLBACK;
+--error 0A000
+ALTER TABLE clone ADD COLUMN y text COMPRESSION pglz;
+--error 0A000
+ALTER TABLE t ADD COLUMN y text, ALTER COLUMN x SET COMPRESSION pglz;
 --kill
 --start
-SELECT attrelid::regclass AS tbl,attcompression='p' AS pglz FROM pg_attribute
-WHERE attname='x' AND attrelid IN ('t'::regclass,'child'::regclass,'clone'::regclass) ORDER BY attrelid::regclass::text;
+SELECT attrelid::regclass AS tbl,attname,attstorage,attcompression='' AS default_method FROM pg_attribute
+WHERE attnum>0 AND attrelid IN ('t'::regclass,'child'::regclass,'clone'::regclass) ORDER BY attrelid::regclass::text,attnum;
 ALTER TABLE t ALTER COLUMN x SET COMPRESSION DEFAULT;
 ALTER TABLE clone ALTER COLUMN x SET COMPRESSION DEFAULT;
-ALTER TABLE t ALTER COLUMN x SET COMPRESSION pglz;
-SELECT attrelid::regclass AS tbl,attcompression='p' AS pglz FROM pg_attribute
+--error 22023
+ALTER TABLE t ALTER COLUMN x SET COMPRESSION bogus;
+--error 0A000
+ALTER TABLE t ALTER COLUMN x SET COMPRESSION lz4;
+--error 42703
+ALTER TABLE t ALTER COLUMN missing SET COMPRESSION DEFAULT;
+SELECT attrelid::regclass AS tbl,attstorage,attcompression='' AS default_method FROM pg_attribute
 WHERE attname='x' AND attrelid IN ('t'::regclass,'child'::regclass,'clone'::regclass) ORDER BY attrelid::regclass::text;
 DROP TABLE child,t,clone;

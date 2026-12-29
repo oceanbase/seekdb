@@ -28,7 +28,7 @@ pub(crate) mod aggregate;
 mod cardinal;
 mod index;
 
-const FORMAT: &[u8] = b"pg-catalog-v37";
+const FORMAT: &[u8] = b"pg-catalog-v38";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 const MAINTENANCE_DB: DatabaseId = DatabaseId(6);
@@ -389,7 +389,7 @@ const METHODS: &[(u32, &str, AccessMethodKind, u32)] = &[
 
 const NAMESPACES: &[(Oid, &str)] = &[
     (PG_CATALOG, "pg_catalog"),
-    (edit::toast::NAMESPACE, "pg_toast"),
+    (PG_TOAST, "pg_toast"),
     (Oid(2200), "public"),
     (Oid(13207), "information_schema"),
 ];
@@ -623,15 +623,6 @@ trait Seed: Copy {
             class.relreplident = "n".into();
             class.relisshared = d.shared.into();
             class.relhasindex = (!d.indexes.is_empty()).into();
-            if let Some(toast) = edit::toast::Toast::shared(&mut class) {
-                for relation in [&toast.table, &toast.index] {
-                    self.accept(relation)?;
-                    for attr in relation.system_attributes().chain(edit::toast::Toast::fields(relation)) {
-                        self.accept(&attr)?;
-                    }
-                }
-                self.accept(&toast.entry)?;
-            }
             self.accept(&class)?;
             self.accept(&class.row_type())?;
             for attr in class.system_attributes() {

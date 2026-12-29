@@ -30,8 +30,7 @@ fn parameter(name: &str) -> error::Result<Parameter> {
     use Parameter::*;
     Ok(match name {
         "parallel_workers" => Integer(0, 1024),
-        "toast_tuple_target" => Integer(128, 8160),
-        "oids" | "fillfactor" | "log_autoanalyze_min_duration" | "log_autovacuum_min_duration"
+        "toast_tuple_target" | "oids" | "fillfactor" | "log_autoanalyze_min_duration" | "log_autovacuum_min_duration"
         | "user_catalog_table" => return Err(sql_error::unsupported()),
         _ if name.starts_with("autovacuum_") || name.starts_with("vacuum_") || name.starts_with("toast.") => {
             return Err(sql_error::unsupported());
