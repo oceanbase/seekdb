@@ -1583,11 +1583,12 @@ fn lock_policy(policy: query::QueryLock) -> Result<LockPolicy, Unsupported> {
 pub(super) struct PhysicalPlanBuilder<'a, C> {
     catalog: &'a mut C,
     parallel: bool,
+    with_ties: bool,
 }
 
 impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
     pub(super) fn new(catalog: &'a mut C, parallel: bool) -> Self {
-        Self { catalog, parallel }
+        Self { catalog, parallel, with_ties: false }
     }
 
     /// Root-only rewrites run after the block and all correlated inputs are bound.
@@ -1708,7 +1709,8 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
                 LogicalOperator::Order { keys, .. } if limit.with_ties => Some(keys.clone()),
                 _ => None,
             };
-            let (mut plan, origins) = PhysicalPlanBuilder::new(catalog, parallel).build_block(*input, parents)?;
+            let (mut plan, origins) = PhysicalPlanBuilder { catalog, parallel, with_ties: limit.with_ties }
+                .build_block(*input, parents)?;
             let mut lower_bound = |value: query::LimitValue| -> Result<RowBound, C::Error> {
                 let (slot, ty) = match value.expression {
                     Expr::SignedInteger { value, .. } if value >= 0 =>
@@ -1777,6 +1779,7 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
         let limit = block.limit;
         node = block.input;
         let mut spec = ProjectionSpec {
+            with_ties: self.with_ties,
             input_order: block.input_order, order: block.order, distinct: block.distinct.is_some(), hash_distinct: block.distinct.as_ref().is_some_and(|strategy| strategy.hash),
             requested_order: block.requested_order, distinct_on: block.distinct_on,
             projection: block.projection, final_outputs: block.final_outputs,
@@ -1895,8 +1898,14 @@ fn build_source<'sql, C: PlanCatalog>(
                 return Err(Unsupported.into());
             }
             if chosen.consume_order {
-                spec.order.clear();
-                spec.requested_order = 0;
+                // Ordered grouping eliminates the sort, but Page still needs
+                // the group key values to recognize the end of a peer group.
+                if spec.with_ties {
+                    spec.group_supplies_order = true;
+                } else {
+                    spec.order.clear();
+                    spec.requested_order = 0;
+                }
             }
             if chosen.consume_filter { spec.filter.clear(); }
             if !matches!(chosen.access, AccessMethod::Fulltext { .. }) {

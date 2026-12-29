@@ -401,9 +401,6 @@ fn choose<C: Statistics>(
             for item in spec.projection {
                 item.expression.read_columns(&mut required);
             }
-            for key in spec.order {
-                key.expression.read_columns(&mut required);
-            }
             spec.projection
                 .iter()
                 .all(|item| covering::supported(&item.expression))
@@ -432,9 +429,16 @@ fn choose<C: Statistics>(
                 }
             })
             .collect::<Option<Vec<_>>>();
-        if let (Some(keys), Some(projected)) = (keys, projected) {
+        if let (Some(keys), Some(mut required)) = (keys, projected) {
+            // An index may supply only a prefix. The remaining keys still
+            // have to be read for the incremental sort, even if hidden.
+            for &key in &keys {
+                if !required.contains(&key) {
+                    required.push(key);
+                }
+            }
             if let Some(path) = catalog
-                .ordered_access(source, &keys, &projected, false)?
+                .ordered_access(source, &keys, &required, false)?
                 .filter(|path| {
                     spec.distinct || path.positions.iter().copied().eq(0..path.positions.len())
                 })

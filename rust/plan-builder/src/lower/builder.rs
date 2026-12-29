@@ -72,6 +72,8 @@ pub(super) struct ProjectionSpec<'sql> {
     pub hash_record: bool,
     pub group_sets: Vec<Vec<usize>>,
     pub order: Vec<SortKey>,
+    pub with_ties: bool,
+    pub group_supplies_order: bool,
     pub distinct: bool,
     pub hash_distinct: bool,
     /// A projected equality constrained to a single value by the input.
@@ -938,6 +940,9 @@ pub(super) fn project_with_probes<'sql, T, I>(
         }
         ordering = Some(keys);
     }
+    // Window evaluation appends scratch slots after the visible and
+    // hidden ordering columns. Paging only needs that original prefix.
+    let ordered_width = columns.len();
     let mut windows=Vec::with_capacity(query.windows.groups.len());
     let mut consumed=0;
     let bind_bound = |condition: &optimizer::physical_planner::window::Bound| {
@@ -1282,7 +1287,13 @@ pub(super) fn project_with_probes<'sql, T, I>(
         });
     let deferred = if !query.final_outputs.is_empty() && grouped.is_none() && lock.is_none()
         && (!expand || late_set) {
-        let layout = if window_plans.is_empty() { columns.clone() } else { output.clone() };
+        let layout = if window_plans.is_empty() {
+            columns.clone()
+        } else if query.with_ties && !project_windows {
+            columns[..ordered_width].to_vec()
+        } else {
+            output.clone()
+        };
         let targets = projection::defer_outputs(&mut slots, &mut columns, &layout, query.final_outputs)?;
         Some((targets, layout))
     } else { None };
@@ -1342,6 +1353,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             {
                 remove_dependent_keys(&mut aggregates, &mut group_keys, &query.dependent_keys);
             }
+            let mut group_supplies_order = query.group_supplies_order;
             let mut presorted = group_presorted;
             if !hashed && !ordered_groups && sets.is_empty() && !query.distinct && post_group.is_none()
                 && !expand && window_plans.is_empty() && group_order.len() == group_keys.len()
@@ -1358,9 +1370,15 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         // final physical path.
                         if !aggregates.iter().any(|a| matches!(a, AggregateExpr::ArrayAgg { .. }
                             | AggregateExpr::StringAgg { .. } | AggregateExpr::User { .. })) {
-                            ordering = None;
+                            group_supplies_order = true;
                         }
                     }
+                }
+            }
+            if !hashed && group_supplies_order {
+                let keys = ordering.take();
+                if query.with_ties && has_hidden_columns {
+                    hidden_order = keys.map(|keys| (Arc::new(output.clone()), keys));
                 }
             }
             if !hashed && sets.is_empty() && !group_order.is_empty() && !ordered_groups {
@@ -1496,7 +1514,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             if let Some(keys) = distinct_keys.filter(|_| !hash) {
                 root = Operator::Distinct { input: Box::new(root), input_layout: input_layout.clone(), keys };
             }
-            if has_hidden_columns && !query.order.is_empty() {
+            if query.with_ties && has_hidden_columns && !query.order.is_empty() {
                 hidden_order = Some((input_layout.clone(), keys));
             }
             if restore {
