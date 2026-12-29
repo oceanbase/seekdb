@@ -1,0 +1,41 @@
+--disable_query_log
+CREATE TEMP TABLE t(k int PRIMARY KEY);
+INSERT INTO t SELECT i FROM generate_series(1, 10000) AS i;
+VACUUM ANALYZE t;
+CREATE TEMP TABLE siblings(id int, k int);
+INSERT INTO siblings VALUES (1,9876),(2,1);
+-- Only the preceding sibling is visible to the first parameterized lookup.
+SELECT a.id AS a,b.id AS b,s.k FROM siblings a
+  CROSS JOIN LATERAL (SELECT k FROM t WHERE t.k=a.k LIMIT 1) s
+  CROSS JOIN siblings b ORDER BY 1,2;
+SELECT a.id AS a,b.id AS b,s.k FROM siblings a CROSS JOIN siblings b
+  CROSS JOIN LATERAL (SELECT k FROM t WHERE t.k=b.k LIMIT 1) s ORDER BY 1,2;
+-- The nearer table has the same columns, but a.k is two levels up.
+SELECT a.id,(SELECT (SELECT k FROM t WHERE k=a.k LIMIT 1)
+  FROM siblings b WHERE b.id=1 LIMIT 1) AS picked FROM siblings a ORDER BY 1;
+-- Pruning the unused output must preserve the identity of the following one.
+SELECT s.id,(SELECT k FROM t WHERE k=s.v LIMIT 1) AS picked
+  FROM (SELECT id,id*10 AS unused,k+1 AS v FROM siblings) s ORDER BY s.id;
+SELECT s.v,s.i,(SELECT k FROM t WHERE k=s.i::int LIMIT 1) AS picked
+  FROM generate_series(9,11) WITH ORDINALITY AS s(v,i) ORDER BY 1;
+CREATE TEMP TABLE out_rows(id int,k int);
+INSERT INTO out_rows WITH x AS (SELECT id,k FROM siblings)
+  SELECT x.id,(SELECT k FROM t WHERE k=x.k LIMIT 1) FROM x;
+SELECT * FROM out_rows ORDER BY 1;
+DROP TABLE out_rows, siblings, t;
+-- The recursive term has one column, but the CTE also exposes SEARCH and CYCLE outputs.
+SELECT * FROM (
+  WITH RECURSIVE changes(x) AS (SELECT 1 UNION ALL SELECT x FROM changes)
+  SEARCH BREADTH FIRST BY x SET seq CYCLE x SET repeated USING trail
+  SELECT (SELECT c.repeated) AS seen FROM changes c
+) AS q ORDER BY 1;
+-- A zero-column relation still occupies the first range-table position.
+SELECT g.i FROM (SELECT FROM generate_series(1,1) LIMIT 1) e
+  LEFT JOIN (SELECT 42 AS i LIMIT 1) g ON (SELECT g.i)=42;
+SELECT g.i FROM (SELECT FROM generate_series(1,1) LIMIT 1) e
+  LEFT JOIN generate_series(3,4) AS g(i) ON (SELECT g.i)=4;
+-- References bound before view expansion retain catalog identities.
+CREATE TEMP VIEW outer_view AS SELECT 42 AS k, 123 AS n;
+SELECT (SELECT outer_view.k+outer_view.n) AS sum_keys FROM outer_view;
+SELECT v.k,s.n FROM outer_view v CROSS JOIN LATERAL (SELECT v.n LIMIT 1) s;
+DROP VIEW outer_view;

@@ -14,8 +14,8 @@
 
 //! Cost and reorder independent, filtered inputs only after authorization.
 //! A security barrier always keeps its own projection and filter scope.
-use super::PlanCatalog;
-use crate::LogicalPlan;
+use super::Statistics;
+use crate::LogicalOperator;
 use query::{ColumnRef, Expr, Function, Predicate, RelationIndex, RelationRef, TargetEntry, Var};
 use sql_types::postgres::{routines::Volatility, Comparison};
 use sql_types::Oid;
@@ -37,23 +37,23 @@ struct Base<'a, 'sql> {
     filters: &'a [Predicate],
 }
 
-fn base<'a, 'sql>(node: &'a LogicalPlan<'sql>, slot: usize) -> Option<Base<'a, 'sql>> {
+fn base<'a, 'sql>(node: &'a LogicalOperator<'sql>, slot: usize) -> Option<Base<'a, 'sql>> {
     let (node, view, columns, filters, slot) = match node {
-        LogicalPlan::Inline {
+        LogicalOperator::Inline {
             view: Some(oid),
             lateral: false,
             row_presence: false,
             input,
             ..
         } => {
-            let LogicalPlan::Project { input, columns, .. } = input.as_ref() else {
+            let LogicalOperator::Project { input, columns, .. } = input.as_ref() else {
                 return None;
             };
             if !super::plain_projection(columns, 1) {
                 return None;
             }
             let (node, filters) = match input.as_ref() {
-                LogicalPlan::Filter { input, predicates } => {
+                LogicalOperator::Filter { input, predicates } => {
                     (input.as_ref(), predicates.as_slice())
                 }
                 node => (node, &[][..]),
@@ -62,10 +62,10 @@ fn base<'a, 'sql>(node: &'a LogicalPlan<'sql>, slot: usize) -> Option<Base<'a, '
         }
         _ => (node, None, None, &[][..], slot),
     };
-    let LogicalPlan::Scan {
+    let LogicalOperator::Scan {
         table,
         relation,
-        lock: None,
+        lock: None, ..
     } = node
     else {
         return None;
@@ -96,7 +96,7 @@ fn column(mut var: Var, view: Option<&[TargetEntry<'_>]>, relation: usize) -> Op
     Some(Expr::Column(ColumnRef::Column(var)))
 }
 
-fn restriction<'a>(resolver: &impl PlanCatalog, p: &'a Predicate) -> Option<(Oid, &'a Expr, i64)> {
+fn restriction<'a>(resolver: &impl Statistics, p: &'a Predicate) -> Option<(Oid, &'a Expr, i64)> {
     let Predicate::Truth(Expr::Call {
         function: Function::Sql {
             operator: Some(op), ..
@@ -118,12 +118,12 @@ fn restriction<'a>(resolver: &impl PlanCatalog, p: &'a Predicate) -> Option<(Oid
             return None;
         }
     }
-    Some((*op, expression, resolver.constant_integer(bound)?))
+    Some((*op, expression, resolver.evaluator().constant_integer(bound)?))
 }
 
-fn estimate<C: PlanCatalog>(
+fn estimate<C: Statistics>(
     resolver: &C,
-    entry: &LogicalPlan<'_>,
+    entry: &LogicalOperator<'_>,
     key: Var,
     filters: &[Predicate],
 ) -> Result<Option<Input>, C::Error> {
@@ -208,13 +208,13 @@ fn estimate<C: PlanCatalog>(
     }))
 }
 
-pub(super) fn reorder<'sql, C: PlanCatalog>(
+pub(super) fn reorder<'sql, C: Statistics>(
     resolver: &C,
-    left: &mut LogicalPlan<'sql>,
-    right: &mut LogicalPlan<'sql>,
+    left: &mut LogicalOperator<'sql>,
+    right: &mut LogicalOperator<'sql>,
     projection: &mut [TargetEntry<'sql>],
     filters: &mut Vec<Predicate>,
-) -> Result<(), C::Error> {
+) -> Result<bool, C::Error> {
     let mut equality = None;
     for term in filters.iter() {
         match term {
@@ -233,26 +233,26 @@ pub(super) fn reorder<'sql, C: PlanCatalog>(
                 equality = Some(if a.relation.0 == 0 { (a, b) } else { (b, a) });
             }
             _ if restriction(resolver, term).is_some() => {}
-            _ => return Ok(()),
+            _ => return Ok(false),
         }
     }
     let Some((a, b)) = equality else {
-        return Ok(());
+        return Ok(false);
     };
-    if filters.len() == 1 && !matches!(left, LogicalPlan::Inline { view: Some(_), .. }) {
-        return Ok(());
+    if filters.len() == 1 && !matches!(left, LogicalOperator::Inline { view: Some(_), .. }) {
+        return Ok(false);
     }
     let Some(mut outer) = estimate(resolver, left, a.clone(), filters)? else {
-        return Ok(());
+        return Ok(false);
     };
     let Some(mut inner) = estimate(resolver, right, b.clone(), filters)? else {
-        return Ok(());
+        return Ok(false);
     };
     if outer.barrier != inner.barrier
         || outer.view != inner.view
         || outer.filters.is_empty() && inner.filters.is_empty()
     {
-        return Ok(());
+        return Ok(false);
     }
     let indexed = |input: &Input| -> Result<bool, C::Error> {
         let Expr::Column(ColumnRef::Column(var)) = &input.key else {
@@ -268,37 +268,24 @@ pub(super) fn reorder<'sql, C: PlanCatalog>(
     if swapped {
         std::mem::swap(&mut outer, &mut inner);
         std::mem::swap(left, right);
-        if let LogicalPlan::Scan { relation, .. } = left {
-            relation.0 = 0;
-        }
-        if let LogicalPlan::Scan { relation, .. } = right {
-            relation.0 = 1;
-        }
-        let mut flip = |var: Var, _| {
-            let slot = 1 - var.relation.0;
-            column(var, None, slot)
-        };
-        for target in projection.iter_mut() {
-            target.expression.substitute_columns(&mut flip);
-        }
-        for p in filters.iter_mut() {
-            p.substitute_columns(&mut flip);
-        }
     }
     if inner.view && !inner.barrier {
+        // Pulling up a view changes the column identity, swapping the
+        // driver alone does not. Keep the original outer range number.
+        let range = usize::from(!swapped);
         let (outer_input, _) = view_input(left);
-        if let LogicalPlan::Filter { predicates, .. } = outer_input {
+        if let LogicalOperator::Filter { predicates, .. } = outer_input {
             *predicates = outer.filters;
         } else if !outer.filters.is_empty() {
-            *outer_input = LogicalPlan::Filter {
-                input: Box::new(std::mem::replace(outer_input, LogicalPlan::OneRow)),
+            *outer_input = LogicalOperator::Filter {
+                input: Box::new(std::mem::replace(outer_input, LogicalOperator::OneRow)),
                 predicates: outer.filters,
             };
         }
         let (inner_input, columns) = view_input(right);
         let mut pull_up = |var: Var, _| {
-            (var.relation.0 == 1)
-                .then(|| column(var, Some(columns), 1))
+            (var.relation.0 == range)
+                .then(|| column(var, Some(columns), range))
                 .flatten()
         };
         for target in projection.iter_mut() {
@@ -309,30 +296,30 @@ pub(super) fn reorder<'sql, C: PlanCatalog>(
             p.substitute_columns(&mut pull_up);
         }
         filters.extend(inner.filters.into_iter().map(|mut p| {
-            p.substitute_columns(&mut |var, _| column(var, None, 1));
+            p.substitute_columns(&mut |var, _| column(var, None, range));
             p
         }));
         let scan = match inner_input {
-            LogicalPlan::Filter { input, .. } => input.as_mut(),
+            LogicalOperator::Filter { input, .. } => input.as_mut(),
             node => node,
         };
-        let LogicalPlan::Scan { relation, .. } = scan else {
+        let LogicalOperator::Scan { relation, .. } = scan else {
             unreachable!()
         };
-        relation.0 = 1;
-        *right = std::mem::replace(scan, LogicalPlan::OneRow);
+        relation.0 = range;
+        *right = std::mem::replace(scan, LogicalOperator::OneRow);
     }
-    Ok(())
+    Ok(swapped)
 }
 
 /// Only called for simple, non-barrier views verified by base().
 fn view_input<'a, 'sql>(
-    view: &'a mut LogicalPlan<'sql>,
-) -> (&'a mut LogicalPlan<'sql>, &'a [TargetEntry<'sql>]) {
-    let LogicalPlan::Inline { input, .. } = view else {
+    view: &'a mut LogicalOperator<'sql>,
+) -> (&'a mut LogicalOperator<'sql>, &'a [TargetEntry<'sql>]) {
+    let LogicalOperator::Inline { input, .. } = view else {
         unreachable!()
     };
-    let LogicalPlan::Project { input, columns, .. } = input.as_mut() else {
+    let LogicalOperator::Project { input, columns, .. } = input.as_mut() else {
         unreachable!()
     };
     (input, columns)

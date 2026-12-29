@@ -16,17 +16,15 @@
 //! empty grouping set can emit a row even when there are no input tuples.
 
 use super::{
+    block::Block,
     predicate::{column, join_key, restriction},
-    PlanRule,
 };
-use crate::{logical_plan::join::plain_scan, LogicalPlan, Unsupported};
+use crate::{LogicalOperator, logical_plan::join::plain_scan};
 use query::{Expr, JoinKind, Predicate};
 use sql_types::postgres::builtins::procedure::*;
 
-pub struct PushDownHaving;
-
 // Avoid suppressing evaluation of arbitrary aggregate arguments or calls.
-pub(super) fn safe(expr: &Expr) -> bool {
+fn safe(expr: &Expr) -> bool {
     match expr {
         Expr::Column(_) | Expr::SignedInteger { .. } => true,
         Expr::Aggregate(a) => {
@@ -76,16 +74,17 @@ fn simple(p: &Predicate) -> bool {
 
 // A moved group key may reach a scan before any ON condition runs.
 // Validate the whole join chain, including joins below the root.
-fn safe_input(mut node: &LogicalPlan<'_>, scope: crate::JoinScope) -> bool {
+fn safe_input(mut node: &LogicalOperator<'_>, scope: &crate::JoinScope) -> bool {
     if let crate::JoinScope::Explicit(n) = scope {
-        for slot in (1..n).rev() {
-            let LogicalPlan::Join {
+        for slot in (1..*n).rev() {
+            let LogicalOperator::Join {
                 kind: JoinKind::Inner | JoinKind::Left | JoinKind::Right | JoinKind::Full,
                 left,
                 right,
                 conditions,
                 on_probes,
                 lock: None,
+                ..
             } = node
             else {
                 return false;
@@ -104,68 +103,66 @@ fn safe_input(mut node: &LogicalPlan<'_>, scope: crate::JoinScope) -> bool {
     plain_scan(node, 0)
 }
 
-impl PlanRule for PushDownHaving {
-    fn rewrite(&self, node: &mut LogicalPlan<'_>) -> Result<(), Unsupported> {
-        let LogicalPlan::Aggregate {
-            semantics,
-            input,
-            sets,
-            having,
-            keys,
-            columns,
-        } = node
-        else {
-            return Ok(());
-        };
-        if having.is_empty()
-            || !semantics.safe_hidden_targets
-            || keys.is_empty()
-            || !sets.is_empty()
-            || !having.iter().all(simple)
-            || !columns.iter().all(|p| safe(&p.expression))
-        {
-            return Ok(());
+pub(super) fn push_down(node: &mut LogicalOperator<'_>, block: Block<'_>) {
+    let LogicalOperator::Aggregate {
+        join_scope,
+        input,
+        sets,
+        having,
+        keys,
+        columns,
+        ..
+    } = node
+    else {
+        return;
+    };
+    if having.is_empty()
+        || !super::hidden_targets(columns, block.order).all(safe)
+        || keys.is_empty()
+        || !sets.is_empty()
+        || !having.iter().all(simple)
+        || !columns.iter().all(|p| safe(&p.expression))
+    {
+        return;
+    }
+    let scan = match input.as_ref() {
+        LogicalOperator::Filter { input, predicates } if predicates.iter().all(simple) => {
+            input.as_ref()
         }
-        let scan = match input.as_ref() {
-            LogicalPlan::Filter { input, predicates } if predicates.iter().all(simple) => {
-                input.as_ref()
-            }
-            n => n,
-        };
-        if !safe_input(scan, semantics.joins) {
-            return Ok(());
-        }
-        let Some(group) = keys
-            .iter()
-            .map(|k| {
-                column(match &k.expression {
-                    Expr::OutputRef { index, .. } => &columns.get(index.0)?.expression,
-                    expr => expr,
-                })
+        n => n,
+    };
+    if !safe_input(scan, join_scope) {
+        return;
+    }
+    let Some(group) = keys
+        .iter()
+        .map(|k| {
+            column(match &k.expression {
+                Expr::OutputRef { index, .. } => &columns.get(index.0)?.expression,
+                expr => expr,
             })
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Ok(());
-        };
-        // Every operand must be fixed within the group. In particular,
-        // retain aggregate tests and predicates on non-key columns.
-        let movable = |expr: &Expr| {
-            matches!(expr, Expr::SignedInteger { .. })
-                || column(expr).is_some_and(|id| group.contains(&id))
-        };
-        let moved: Vec<_> = having
-            .extract_if(.., |p| !p.any_child(|e| !movable(e)))
-            .collect();
-        if !moved.is_empty() {
-            if let LogicalPlan::Filter { predicates, .. } = input.as_mut() {
-                predicates.extend(moved);
-            } else {
-                **input = LogicalPlan::Filter {
-                    input: Box::new(std::mem::replace(&mut **input, LogicalPlan::OneRow)),
-                    predicates: moved,
-                };
-            }
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
+    // Every operand must be fixed within the group. In particular,
+    // retain aggregate tests and predicates on non-key columns.
+    let movable = |expr: &Expr| {
+        matches!(expr, Expr::SignedInteger { .. })
+            || column(expr).is_some_and(|id| group.contains(&id))
+    };
+    let moved: Vec<_> = having
+        .extract_if(.., |p| !p.any_child(|e| !movable(e)))
+        .collect();
+    if !moved.is_empty() {
+        if let LogicalOperator::Filter { predicates, .. } = input.as_mut() {
+            predicates.extend(moved);
+        } else {
+            **input = LogicalOperator::Filter {
+                input: Box::new(std::mem::replace(&mut **input, LogicalOperator::OneRow)),
+                predicates: moved,
+            };
         }
-        Ok(())
     }
 }

@@ -212,37 +212,36 @@ pub(crate) struct CompiledWrite<T> {
     parameter_types: std::collections::BTreeMap<usize, SqlType>,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct PrimaryKeyLookup {
-    pub column: u64,
-    pub value: i64,
-}
-
-impl PrimaryKeyLookup {
-    fn bind(write: &query::BoundWrite) -> Option<Self> {
-        let query::BoundWrite::Delete(query::DeleteRows { filter }) = write else { return None };
-        // The executor rechecks all qualifications, including view
-        // security conditions. Only propagate an equality to the probe.
-        filter.iter().find_map(|predicate| {
-            let query::Predicate::Compare {
-                left: query::Expr::Column(query::ColumnRef::Column(var)),
-                right: query::Expr::SignedInteger { value, .. }, operator, ..
-            } = predicate else { return None };
-            if optimizer::access::key_comparison(*operator) != Some(query::Comparison::Eq)
-                || !var.column_type.sql_type.is_signed_integer() { return None; }
-            Some(Self { column: var.catalog_id()?.0, value: *value })
-        })
-    }
-}
+pub(crate) use optimizer::physical_planner::write::PrimaryKeyLookup;
 
 pub(crate) fn plan_write(
-    write: query::BoundWrite,
+    mut write: query::BoundWrite,
     columns: &[WriteColumn],
+    joined: Option<&crate::rows::JoinedView>,
 ) -> Result<plan_builder::BuiltWrite, plan_builder::PlanBuildError> {
-    let keys = columns.iter().filter_map(|column| {
-        Some((column.key_position?, column.id, &column.sql_type))
-    });
-    plan_builder::build_write(optimizer::access::optimize_write(write, keys), columns)
+    let keys = columns
+        .iter()
+        .filter_map(|column| Some((column.key_position?, column.id, &column.sql_type)));
+    rewrite::normalize_write(&mut write);
+    let mut plan = optimizer::logical_plan::build_write(write);
+    let driver_columns = if let Some(view) = joined {
+        let driver = view.left.codec().columns();
+        optimizer::logical_optimizer::push_view_filter(&mut plan, crate::select::EVALUATOR, |id| {
+            let &(0, position) = view
+                .columns
+                .get(usize::try_from(id).ok()?.checked_sub(1)?)?
+            else {
+                return None;
+            };
+            driver.get(position).map(|c| c.id)
+        });
+        driver.iter().map(|c| c.id).collect::<Vec<_>>()
+    } else {
+        vec![]
+    };
+    let plan = optimizer::physical_planner::write::select(plan, keys, crate::select::EVALUATOR)
+        .map_err(|_| plan_builder::PlanBuildError::Unsupported)?;
+    plan_builder::build_write(plan, columns, &driver_columns)
 }
 
 pub fn prepare_write<T>(
@@ -373,13 +372,21 @@ pub(crate) fn lower_action<T>(
             }
         }
     }
-    if let (ModifyTarget::View(view), query::BoundWrite::Update(query::UpdateRows { filter, .. })) = (&mut table.handle, &bound) {
-        if let Some(join) = std::sync::Arc::get_mut(view).and_then(|v| v.join.as_deref_mut()) {
-            join.push_filter(filter)?;
+    let joined = match &mut table.handle {
+        ModifyTarget::View(view) if matches!(bound, query::BoundWrite::Update(_)) => {
+            std::sync::Arc::get_mut(view).and_then(|view| view.join.as_deref_mut())
         }
+        _ => None,
+    };
+    let plan_builder::BuiltWrite {
+        operation,
+        parameter_types,
+        delete_key,
+        driver_filter,
+    } = plan_write(bound, &table.columns, joined.as_deref())?;
+    if let Some(view) = joined {
+        view.filter = driver_filter;
     }
-    let delete_key = PrimaryKeyLookup::bind(&bound);
-    let plan_builder::BuiltWrite { operation, parameter_types } = plan_write(bound, &table.columns)?;
     check_default_privileges(resolver, &table.columns)?;
     Ok(CompiledWrite {
         terms,

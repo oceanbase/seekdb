@@ -42,12 +42,12 @@ const CRATES: &[Crate] = &[
     member("parser").used_by(&["plpgsql", "sql"]).used_and_exposed_by(&["binding", "ddl"]),
     member("sql").used_by(&["server"])
         .private(&[
-            member("sql_session").used_by(&["binding", "executor", "plan_builder", "optimizer", "physical_expr", "physical_plan"]).used_and_exposed_by(&["sql_function"]),
+            member("sql_session").used_by(&["binding", "executor", "plan_builder", "physical_expr", "physical_plan"]).used_and_exposed_by(&["sql_function"]),
             // Executor re-exports the same interruption reason as ReadInterruption.
-            member("sql_function").used_by(&["binding", "plan_builder", "optimizer"]).used_and_exposed_by(&["physical_expr", "physical_plan", "executor"]),
+            member("sql_function").used_by(&["binding", "plan_builder"]).used_and_exposed_by(&["physical_expr", "physical_plan", "executor"]),
             member("plan_builder"),
-            member("physical_expr").used_and_exposed_by(&["physical_plan", "plan_builder", "executor", "optimizer"]),
-            member("physical_plan").used_and_exposed_by(&["plan_builder", "executor", "optimizer"]),
+            member("physical_expr").used_and_exposed_by(&["physical_plan", "plan_builder", "executor"]),
+            member("physical_plan").used_and_exposed_by(&["plan_builder", "executor"]),
             member("executor"),
             member("optimizer").used_and_exposed_by(&["plan_builder"]),
             member("rewrite"),

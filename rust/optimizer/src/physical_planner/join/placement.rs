@@ -58,17 +58,18 @@ impl JoinPrefix {
         filters: &mut Vec<Predicate>,
         slot: usize,
     ) -> Vec<Predicate> {
-        if self.kind != JoinKind::Inner || self.nullable {
-            return Vec::new();
-        }
         filters
-            .extract_if(.., |p| {
-                p.is_immutable()
-                    && prefix_filter(p, slot + 1)
-                    && !prefix_filter(p, slot)
-                    && !p.any_child(|e| references_prefix(e, slot))
-            })
+            .extract_if(.., |p| self.lateral_filter(p, slot))
             .collect()
+    }
+
+    pub(super) fn lateral_filter(&self, p: &Predicate, slot: usize) -> bool {
+        self.kind == JoinKind::Inner
+            && !self.nullable
+            && p.is_immutable()
+            && prefix_filter(p, slot + 1)
+            && !prefix_filter(p, slot)
+            && !p.any_child(|e| references_prefix(e, slot))
     }
 }
 
@@ -178,4 +179,14 @@ pub fn prefix_filter(predicate: &Predicate, width: usize) -> bool {
     (width == 1 && local_operator(predicate, 0))
         || matches!(predicate, Predicate::Compare { left, right, .. }
         if available(left, width) && available(right, width))
+}
+
+// A disjunction already attached to the driver is local. It cannot be
+// reclassified as a residual condition of the completed join.
+pub fn driver_filters(filters: &mut Vec<Predicate>, mut local: Vec<Predicate>) -> Vec<Predicate> {
+    let disjunctions = local
+        .extract_if(.., |p| matches!(p, Predicate::Logical { .. }))
+        .collect();
+    filters.extend(local);
+    disjunctions
 }

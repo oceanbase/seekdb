@@ -12,15 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Build write plans and row expressions, and describe optimized queries for SQL.
+//! Bind optimized logical plans and row expressions to executable operators.
 
+mod lower;
 mod expression;
 mod projection;
 mod query;
 mod write;
 
-pub use expression::{build_default_assignment, build_row_assignment, build_session_expression};
-pub use optimizer::physical_planner::{build_row_expression, PlanBuildError};
+pub use expression::{
+    build_default_assignment, build_row_assignment, build_row_expression, build_session_expression,
+    PlanBuildError, ScalarEvaluator,
+};
+pub use lower::{
+    ColumnOrigin, ColumnOrigins,
+    InvalidPlan, JoinPartition, OrderedIndex, ParallelScan, PartitionParallelism,
+    PlanCatalog, ScanTable, TargetObserver, TargetOrigin,
+};
 pub use projection::{build_row_projection, RowProjection};
-pub use query::{build_init, build_query, BuiltQuery, OutputColumn};
+pub use query::{build_init, build_query, BuiltQuery, OutputColumn, QueryOptions};
 pub use write::{build_write, BuiltWrite, ColumnDefault, WriteColumn};

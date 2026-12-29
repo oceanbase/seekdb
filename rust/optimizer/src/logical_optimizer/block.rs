@@ -12,26 +12,74 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Facts that cannot be recovered by looking at a join or aggregate alone.
+//! Borrow the consumers above a projection until we cross its input boundary.
+use crate::{JoinScope, LogicalOperator};
+use query::{ColumnRef, Expr, SortKey, TargetEntry};
 
-use crate::{JoinScope, LogicalPlan};
-use query::{Expr, SortKey, TargetEntry};
-
-#[derive(Clone, Copy)]
-pub struct BlockSemantics {
-    pub joins: JoinScope,
-    // Visible expressions remain on the node and are checked at rewrite time.
-    pub(super) safe_hidden_targets: bool,
+#[derive(Clone, Copy, Default)]
+pub(super) struct Block<'a> {
+    pub order: &'a [SortKey],
+    pub root: bool,
+    pub read: bool,
 }
 
-impl BlockSemantics {
-    pub(crate) fn new(joins: JoinScope, query: &query::Query<'_>) -> Self {
-        let safe_hidden_targets = !query.having.is_empty()
-            && hidden_targets(&query.projection, &query.order).all(super::having::safe);
-        Self {
-            joins,
-            safe_hidden_targets,
+impl Block<'_> {
+    pub fn visit_inputs<'sql, E>(
+        self,
+        node: &mut LogicalOperator<'sql>,
+        mut visit: impl FnMut(&mut LogicalOperator<'sql>, Block<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        use LogicalOperator::*;
+        match node {
+            Order { input, keys, .. } => visit(
+                input,
+                Block {
+                    order: keys,
+                    ..self
+                },
+            ),
+            Distinct { input, .. } | Limit { input, .. } | Page { input, .. } => visit(input, self),
+            _ => node.visit_inputs(&mut |child| {
+                visit(
+                    child,
+                    Block {
+                        read: self.read,
+                        ..Block::default()
+                    },
+                )
+            }),
         }
+    }
+
+    // OutputRef reads a projected slot. Its producer is checked or replaced
+    // by the consuming rule; a direct expression still reads the FROM layout.
+    pub fn required_inputs(self) -> usize {
+        let mut needed = 0;
+        for key in self.order {
+            require(&key.expression, &mut needed);
+        }
+        needed
+    }
+}
+
+pub(super) fn require(e: &Expr, needed: &mut usize) {
+    match e {
+        Expr::Column(ColumnRef::Column(v)) => *needed = (*needed).max(v.relation.0 + 1),
+        // Outer variables do not make any local suffix live.
+        Expr::OuterColumn {
+            levels: 1..,
+            value: ColumnRef::Column(_),
+        } => (),
+        Expr::Call {
+            function: query::Function::WholeRow(..),
+            ..
+        }
+        | Expr::Column(_)
+        | Expr::OuterColumn { .. }
+        | Expr::Subquery { .. }
+        | Expr::MatchAgainst { .. }
+        | Expr::ElasticMatch { .. } => *needed = usize::MAX,
+        _ => e.for_each_child(|c| require(c, needed)),
     }
 }
 
@@ -45,17 +93,15 @@ pub(crate) fn hidden_targets<'a>(
         .filter(|expr| crate::key_output(columns, expr).is_none())
 }
 
-impl<'sql> LogicalPlan<'sql> {
-    /// Physical join search has its own projection and slot requirements.
-    /// Logical placement also works below groups, before output binding.
-    pub(super) fn join_input(&mut self) -> Option<(JoinScope, &mut Box<Self>)> {
+impl LogicalOperator<'_> {
+    pub(super) fn join_input(&mut self) -> Option<(&JoinScope, &mut Box<Self>)> {
         match self {
             Self::Project {
-                semantics, input, ..
+                join_scope, input, ..
             }
             | Self::Aggregate {
-                semantics, input, ..
-            } => Some((semantics.joins, input)),
+                join_scope, input, ..
+            } => Some((join_scope, input)),
             _ => None,
         }
     }

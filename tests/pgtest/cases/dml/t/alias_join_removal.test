@@ -8,3 +8,8 @@ SELECT * FROM (SELECT j.k,(SELECT j.k) FROM (first_side f LEFT JOIN last_side l 
 SELECT * FROM (SELECT j.kk,(SELECT j.ii) FROM (first_side f LEFT JOIN last_side l ON f.k=l.id) j(ii,kk,jj,ll)) v ORDER BY 2;
 SELECT * FROM (SELECT j.i,(SELECT j.label) FROM (first_side f LEFT JOIN last_side l ON f.k=l.id) j) v ORDER BY 1;
 SELECT * FROM (SELECT j.label,(SELECT j.i) FROM (first_side f LEFT JOIN last_side l ON f.k=l.id) j) v ORDER BY 2;
+-- Pagination still needs an unprojected column of the nullable side.
+SELECT f.i FROM first_side f LEFT JOIN last_side l ON f.k=l.id
+ORDER BY l.label NULLS FIRST, f.i LIMIT 1;
+SELECT f.i FROM first_side f LEFT JOIN last_side l ON f.k=l.id
+ORDER BY l.label NULLS FIRST, f.i OFFSET 2 ROWS FETCH FIRST 1 ROW WITH TIES;

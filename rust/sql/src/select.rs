@@ -14,14 +14,14 @@
 
 mod query_catalog;
 use query_catalog::QueryCatalog;
-use optimizer::physical_planner::join;
-mod presence;
+use optimizer::physical_planner::{join, scan::prepared};
+use optimizer::Statistics;
 use catalog_types::Table;
 use executor::{ExecContext, StatementReader};
 pub use executor::QueryBatches;
 use query::{Expr, RelationRef, CatalogColumnId};
 use catalog_types::FulltextIndex;
-use optimizer::physical_planner::{ColumnOrigin, PlanCatalog, ScanTable};
+use plan_builder::{ColumnOrigin, PlanCatalog, ScanTable};
 use physical_plan::{PrimaryKeySelection, Operator, PhysicalPlan, PrimaryScan, ScanAccess};
 use sql_types::{ColumnDesc, SqlType};
 use values::ScalarValue;
@@ -33,16 +33,17 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use crate::{QuerySource, TableReference};
 
-pub(crate) use optimizer::query_optimizer::constant_value;
-use optimizer::query_optimizer::{self, constant_integer};
+pub(crate) const EVALUATOR: &dyn optimizer::ExpressionEvaluator = &plan_builder::ScalarEvaluator;
 
-static OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> = std::sync::LazyLock::new(|| {
-    optimizer::Optimizer::new(&optimizer::logical_optimizer::FoldIntegerKeys(constant_integer))
-});
+pub(crate) fn constant_value(expression: &Expr) -> Option<values::ScalarValue> {
+    EVALUATOR.constant_value(expression)
+}
 
-static WRITE_OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> = std::sync::LazyLock::new(|| {
-    optimizer::Optimizer::for_write(&optimizer::logical_optimizer::FoldIntegerKeys(constant_integer))
-});
+static OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> =
+    std::sync::LazyLock::new(optimizer::Optimizer::for_read);
+
+static WRITE_OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> =
+    std::sync::LazyLock::new(optimizer::Optimizer::for_write);
 
 pub(crate) enum ReadSource<T, V = Table> {
     Base(ReadTable<T>),
@@ -99,6 +100,7 @@ impl ColumnChecks {
 pub(crate) enum ScanParameters<'a> {
     Describe,
     Execute(&'a [ScalarValue]),
+    Custom(&'a [ScalarValue]),
 }
 
 /// Schema lookup and explicit authorization against one statement catalog.
@@ -108,7 +110,7 @@ pub(crate) trait ReadCatalog {
     fn languages(&self) -> crate::LanguageRegistry { Default::default() }
     type Metadata;
     type Table;
-    type Index;
+    type Index: Into<catalog::Oid>;
 
     fn lookup_source(&mut self, source: TableReference<'_>, checks: &mut ColumnChecks)
         -> error::Result<Option<ReadSource<Self::Metadata>>>;
@@ -123,21 +125,25 @@ pub(crate) trait ReadCatalog {
     fn catalog_index(&self, _table: &Self::Table, _encoding: row_store::IndexEncoding, _slots: &[usize])
         -> error::Result<Option<Self::Index>> { Ok(None) }
     fn authorize_select(&mut self, _metadata: &Self::Metadata) -> error::Result<()> { Ok(()) }
+    fn common_input(&self, _: &Self::Metadata, _:usize)->bool {false}
     fn is_working_table(&self, _: &Self::Table) -> bool { false }
 
     fn prepare_scan(&mut self, metadata: Self::Metadata, instance: usize, only: bool,
         filters: &[query::Predicate], virtuals: query::VirtualColumns, parameters: ScanParameters<'_>) -> error::Result<Self::Table>;
     fn partition_lock_columns(&self, _: &Self::Table) -> error::Result<Option<Vec<u64>>> { Ok(None) }
+    fn bind_index(&self, _: &Self::Table, _: catalog::Oid) -> error::Result<Self::Index> {
+        Err(sql_error::unsupported())
+    }
     fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
-    fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
+    fn fulltext_indexes(&self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
     fn full_bitmap_index(&self, _: &Self::Table) -> error::Result<Option<Self::Index>> { Ok(None) }
     fn bitmap_key(&self, _: &Self::Table, _: u64, _range: bool) -> error::Result<Option<Self::Index>> { Ok(None) }
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
-        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> {
+        -> error::Result<Option<plan_builder::OrderedIndex<Self::Index>>> {
         self.distinct_index(table, keys, required)
     }
     fn strict_point_index(&self, table: &Self::Table, key: u64)
-        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> {
+        -> error::Result<Option<plan_builder::OrderedIndex<Self::Index>>> {
         self.covering_index(table, &[key], &[key])
     }
     fn required_input(&self, _table: &Self::Table, _slot: usize) -> error::Result<bool> {
@@ -146,66 +152,69 @@ pub(crate) trait ReadCatalog {
     fn record_equality_index(&self, _table: &Self::Table, _slot: usize)
         -> error::Result<Option<(Self::Index, Vec<sql_types::SqlType>)>> { Ok(None) }
     fn partial_join_index(&self, _table: &Self::Table, _key: u64, _filters: &[query::Predicate])
-        -> error::Result<Option<(Self::Index, physical_plan::IndexSearch)>> { Ok(None) }
+        -> error::Result<Option<(Self::Index, optimizer::physical_planner::join::projection::group::Bound)>> { Ok(None) }
     fn positive_key_index(&self, _table: &Self::Table, _slot: usize)
         -> error::Result<Option<Self::Index>> { Ok(None) }
-    fn probe_partitions(&self, _: &Self::Table, _: &Self::Table)
-        -> error::Result<Vec<(Self::Table, Self::Table, f32)>> { Ok(Vec::new()) }
+    fn probe_leaves(&self, _: &Self::Table, _: &Self::Table)
+        -> error::Result<Vec<(usize,f32)>> { Ok(Vec::new()) }
+    fn bind_probe(&self, _: &Self::Table) -> error::Result<Self::Table> { Err(sql_error::invalid_row()) }
     fn covering_scans_enabled(&self) -> bool { false }
-    fn stored_column(&self, _table: &Self::Table, _slot: usize)
-        -> error::Result<Option<u64>> { Ok(None) }
     fn complete_parent(&self, _leaves: &[&Self::Table]) -> error::Result<Option<Self::Table>> { Ok(None) }
-    fn leaf_covering_index(&self, _table: &Self::Table, _keys: &[u64])
-        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> { Ok(None) }
-    fn leaf_key(&self, _table: &Self::Table, _column: u64)
-        -> error::Result<(Option<f32>, Option<Self::Index>)> { Ok((None, None)) }
-    fn expression_partitions(&self, _tables: [&Self::Table; 2], _expressions: &[[&query::Expr; 2]])
-        -> error::Result<Vec<[(Self::Table, f32); 2]>> { Ok(Vec::new()) }
-    fn leaf_frequencies(&self, _: &Self::Table, _: u64)
-        -> error::Result<Vec<(i64, f32)>> { Ok(vec![]) }
-    fn leaf_fraction(&self, _: &Self::Table, _: u64, _: &[(i64,i64)])
+    fn leaf_fraction(&self, _: &Self::Table, _: usize, _: u64, _: &[(i64,i64)])
         -> error::Result<Option<f32>> { Ok(None) }
-    fn partition_slot(&self, _: &Self::Table) -> error::Result<Option<usize>> { Ok(None) }
-    fn join_subtrees(&self, _tables: [&Self::Table; 2], _keys: &[[u64; 2]],
-        _filters: [&[query::Predicate]; 2], _bounds: Option<query::PartitionJoinBounds>) -> error::Result<Vec<[Vec<(Self::Table, f32)>; 2]>> { Ok(Vec::new()) }
-    fn aligned_partitions(&self, _tables: [&Self::Table; 2], _columns: [u64; 2],
-        _keys: std::ops::RangeInclusive<i64>)
-        -> error::Result<Vec<[(Self::Table, f32); 2]>> { Ok(Vec::new()) }
-    fn join_partitions(&self, _tables: [&Self::Table; 3], _columns: [u64; 3], _separate: bool)
-        -> error::Result<Vec<optimizer::physical_planner::JoinPartition<Self::Table, Self::Index>>> { Ok(Vec::new()) }
+    fn join_groups(&self,_tables:[&Self::Table;2],_keys:&[[u64;2]],_filters:[&[query::Predicate];2],_bounds:Option<query::PartitionJoinBounds>)
+        ->error::Result<optimizer::physical_planner::partition::LeafGroups>{Ok(vec![])}
+    fn aligned_leaves(&self,_tables:[&Self::Table;2],_keys:optimizer::physical_planner::partition::Keys<'_>,_bounds:std::ops::RangeInclusive<i64>)
+        ->error::Result<Vec<optimizer::physical_planner::partition::Leaves>> {Ok(vec![])}
+    fn leaf_covering(&self,_table:&Self::Table,_position:usize,_keys:&[u64])
+        ->error::Result<Option<optimizer::physical_planner::scan::OrderedIndex>>{Ok(None)}
+    fn leaf_bitmap(&self,_table:&Self::Table,_position:usize,_key:u64,_range:bool)
+        ->error::Result<Option<catalog::Oid>>{Ok(None)}
+    fn leaf_parameter(&self,_table:&Self::Table,_position:usize,_key:&Expr)
+        ->error::Result<Option<catalog::Oid>>{Ok(None)}
+    fn leaf_statistics_at(&self,_table:&Self::Table,_position:usize,_column:u64)
+        ->error::Result<(Option<f32>,Option<catalog::Oid>)>{Ok((None,None))}
+    fn leaf_frequencies(&self,_table:&Self::Table,_position:usize,_column:u64)
+        ->error::Result<Vec<(i64,f32)>>{Ok(vec![])}
+    fn join_leaves(&self, _tables:[&Self::Table;2], _keys:[u64;2], _inner:&Expr, _ordered:bool)
+        ->error::Result<Vec<optimizer::physical_planner::join::fractional::Leaf>>{Ok(Vec::new())}
+    fn pair_indexes(&self,_tables:[&Self::Table;3],_columns:[u64;3])
+        ->error::Result<Vec<optimizer::physical_planner::membership::PartitionIndex>>{Ok(Vec::new())}
     fn partition_aggregation_enabled(&self) -> bool { false }
     fn partition_parallelism(&self, _: &Self::Table, _: &[Vec<(Self::Table,f32)>])
-        -> error::Result<Option<optimizer::physical_planner::PartitionParallelism>> { Ok(None) }
+        -> error::Result<Option<plan_builder::PartitionParallelism>> { Ok(None) }
     fn grouping_partitions(&self, _: &Self::Table, _: &[query::Expr])
         -> error::Result<Option<Vec<Vec<(Self::Table, f32)>>>> { Ok(None) }
-    fn aggregation_partitions(&self, _table: &Self::Table)
-        -> error::Result<Vec<(Self::Table, f32)>> { Ok(Vec::new()) }
+    fn aggregate_leaves(&self,_:&Self::Table)->error::Result<Vec<(usize,f32)>> {Ok(Vec::new())}
     fn extremum_leaves(&self, _table: &Self::Table, _column: u64)
-        -> error::Result<Vec<optimizer::physical_planner::ExtremumPath<Self::Table, Self::Index>>> { Ok(Vec::new()) }
+        -> error::Result<Vec<optimizer::physical_planner::scan::LeafIndex>> { Ok(Vec::new()) }
+    fn null_partitions(&self,_table:&Self::Table, _column:&Expr) -> error::Result<Vec<usize>> {Ok(vec![])}
+    fn bind_leaf(&self,_table:&Self::Table,_position:usize)->error::Result<Self::Table>{Err(sql_error::invalid_row())}
     fn ordered_leaves(&self, _table: &Self::Table, _key: &query::Expr)
-        -> error::Result<Vec<(Self::Table, Option<Self::Index>)>> { Ok(Vec::new()) }
+        -> error::Result<Vec<(usize, Option<catalog::Oid>)>> { Ok(Vec::new()) }
     fn parameter_index(&self, _table: &Self::Table, _key: &query::Expr)
         -> error::Result<Option<(Self::Index, usize)>> { Ok(None) }
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
-        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> { Ok(None) }
-    fn parallel_aggregate_index(&self, _table: &Self::Table, _slot: usize, _scan: &mut optimizer::physical_planner::ParallelScan)
+        -> error::Result<Option<plan_builder::OrderedIndex<Self::Index>>> { Ok(None) }
+    fn parallel_aggregate_index(&self, _table: &Self::Table, _slot: usize, _scan: &mut plan_builder::ParallelScan)
         -> error::Result<Option<Self::Index>> { Ok(None) }
     fn parallel_scan(&self, _table: &Self::Table, _index: bool, _first: bool, _branches: usize)
-        -> error::Result<Option<optimizer::physical_planner::ParallelScan>> { Ok(None) }
+        -> error::Result<Option<plan_builder::ParallelScan>> { Ok(None) }
     fn sort_enabled(&self) -> bool { true }
     fn seqscan_enabled(&self) -> bool { true }
     fn memoize_enabled(&self) -> bool { true }
     fn work_mem_bytes(&self) -> Option<usize> { None }
-    fn debug_worker(&self, _root: &Operator<Self::Table, Self::Index>) -> bool { false }
+    fn debug_worker(&self) -> bool { false }
+    fn worker_source(&self, _table:&Self::Table)->bool { false }
     fn presorted_aggregate_enabled(&self) -> bool { true }
     fn incremental_sort_enabled(&self) -> bool { true }
     fn eager_aggregate_enabled(&self) -> bool { true }
     fn hash_aggregation_enabled(&self) -> bool { true }
     fn tuple_index(
-        &mut self, _table: &Self::Table, _filter: &[query::Predicate], _order: &[u64], _bounded: bool,
+        &self, _table: &Self::Table, _filter: &[query::Predicate], _order: &[u64], _bounded: bool,
     ) -> error::Result<Option<(Self::Index, physical_plan::TupleSearch)>> { Ok(None) }
     fn find_index<V>(
-        &mut self, table: &Self::Table,
+        &self, table: &Self::Table,
         allowed: impl Fn(&[u8]) -> bool,
         match_column: impl FnMut(u64, bool) -> Option<V>,
     ) -> error::Result<Option<(Self::Index, V)>>;
@@ -220,6 +229,7 @@ pub(crate) struct ReadTable<T> {
     pub slots: Vec<u64>,
     pub primary_key: Option<u64>,
     pub row_key: Vec<u64>,
+    pub base_only: bool,
     pub ordinary_columns: bool,
     pub fulltext_columns: bool,
 }
@@ -245,6 +255,8 @@ impl SelectColumn {
 }
 
 pub(crate) struct CompiledQuery<T, I> {
+    pub(crate) action_filter: bool,
+    pub(crate) startup: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
     pub(crate) records: Vec<RecordReference>,
     pub(crate) scalar_safety: Option<query::ParallelSafety>,
     pub(crate) requires_transaction: bool,
@@ -285,7 +297,7 @@ impl<T, I> CompiledQuery<T, I> {
         let output = sql_types::RowLayout::new(columns.iter().map(|c| c.descriptor.clone()).collect());
         Ok(Self {
             plan: PhysicalPlan { root: Operator::Values { rows }, output },
-            columns, records: Vec::new(), scalar_safety: None, requires_transaction: false, expanded: false, locks_rows: false, retained_ctes: None,
+            columns, action_filter: false, startup: Vec::new(), records: Vec::new(), scalar_safety: None, requires_transaction: false, expanded: false, locks_rows: false, retained_ctes: None,
             parameter_types: BTreeMap::new(), timeout_hint_us: None,
         })
     }
@@ -322,34 +334,6 @@ impl<T, I> CompiledQuery<T, I> {
 
     pub(crate) fn streaming_scan(&self) -> Option<&T> {
         self.plan.streaming_scan()
-    }
-
-    /// Specialize a fresh plan only. A NULL key must retain the executor's
-    /// empty-scan semantics, and the residual filter still sees the parameter.
-    pub(crate) fn specialize_primary_key(&mut self, values: &[ScalarValue]) {
-        use physical_plan::PrimaryKeyOperand;
-        let mut node = &mut self.plan.root;
-        while let Operator::Projection { input, .. } | Operator::Filter { input, .. } = node {
-            node = input;
-        }
-        let Operator::Scan { access: ScanAccess::Table(PrimaryScan::Serial(selection)), .. } = node else { return };
-        let specialize = |operand: &mut PrimaryKeyOperand| {
-            if let PrimaryKeyOperand::Parameter(index) = *operand {
-                if let Some(value) = values.get(index).and_then(|v| v.as_i64().ok().flatten()) {
-                    *operand = PrimaryKeyOperand::Signed(value);
-                }
-            }
-        };
-        match selection {
-            PrimaryKeySelection::Point(key) => specialize(key),
-            PrimaryKeySelection::Range { lower, upper } => {
-                use std::ops::Bound::{Excluded, Included};
-                for bound in [lower, upper] {
-                    if let Included(key) | Excluded(key) = bound { specialize(key); }
-                }
-            }
-            PrimaryKeySelection::Full => {}
-        }
     }
 
     pub fn primary_point_table(&self) -> Option<&T> {
@@ -444,6 +428,9 @@ enum StoredAccess {
 pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     pub(crate) query: query::Query<'sql>,
     pub(crate) write_input: Option<crate::write::WriteInput>,
+    pub(crate) guard_write: bool,
+    pub(crate) write_action: Option<optimizer::logical_plan::SourceAction>,
+    function_settings: Option<crate::CompileSettings>,
     stored_access: Option<StoredAccess>,
     views: std::collections::BTreeSet<catalog_types::Oid>,
     catalog: C,
@@ -456,6 +443,28 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
 }
 
 impl AnalyzedSelect<'_, &crate::rows::Access<'_>> {
+    /// A direct column has a complete descriptor at bind time. The CTE
+    /// visitor can expose it to its single consumer without building a scan.
+    pub(crate) fn direct_column(&self) -> Option<SelectColumn> {
+        let [table]=self.tables.as_slice() else{return None};
+        let [target]=self.query.projection.as_slice() else{return None};
+        let [query::RangeTableEntry::Table(source)]=self.query.relations.as_slice() else{return None};
+        let Expr::Column(query::ColumnRef::Column(var))=&target.expression else{return None};
+        let id=var.catalog_id()?.0;
+        let column=table.columns.columns.iter().find(|c|c.id==id)?;
+        if var.generated || !matches!(table.handle,crate::rows::Source::Stored(..))
+            || self.query.set.is_some() || self.query.grouping.is_some() || !self.views.is_empty()
+            || self.query.lock.is_some() || self.query.options.distinct || !self.query.filter.is_empty()
+            || self.query.limit.is_some() || !self.query.subqueries.is_empty() || !self.query.common_tables.is_empty()
+        {return None}
+        Some(SelectColumn{
+            procedure_labels:None,descriptor:column.column_type.clone(),display_length:None,computed:false,
+            primary_key:table.row_key.contains(&id)&&table.row_key.first()!=Some(&catalog::TABLE_OID_COLUMN),
+            schema:table.columns.schema.clone(),table:source.alias.as_deref().unwrap_or(&source.name).to_vec(),
+            original_table:table.name.clone(),name:target.display_name.to_vec(),
+            original_name:target.original_name.as_deref().unwrap_or_default().to_vec(),
+        })
+    }
     pub(crate) fn cursor_locator(&mut self) -> error::Result<Option<::catalog::RelationVersion>> {
         let [table] = self.tables.as_slice() else { return Ok(None) };
         let query = &mut self.query;
@@ -633,7 +642,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     for table in &tables {
         catalog.authorize_select(&table.handle)?;
     }
-    let mut bound = bound?.ok_or_else(sql_error::unsupported)?;
+    let bound = bound?.ok_or_else(sql_error::unsupported)?;
     let clause = if matches!(purpose, SelectPurpose::Returning { .. }) {
         Some("RETURNING")
     } else if query.values_list() && !matches!(purpose, SelectPurpose::WriteSource(_)) {
@@ -648,17 +657,11 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         }
     }
     checks.enforce(&bound)?;
-    if matches!(purpose, SelectPurpose::Execute(_) | SelectPurpose::Explain(_)) {
-        query_optimizer::fold_sources(&mut bound);
-        if let [source] = &mut bound.relations[..] {
-            if let Some(derived) = inline::expand(resolver, settings, source) {
-                *source = derived;
-            }
-        }
-    }
     Ok(AnalyzedSelect {
+        function_settings: matches!(purpose, SelectPurpose::Execute(_) | SelectPurpose::Explain(_))
+            .then_some(settings),
         query: bound,
-        write_input: None,
+        write_input: None, guard_write: false, write_action: None,
         stored_access: None,
         views,
         catalog,
@@ -718,7 +721,7 @@ fn plan_definition<'q, C: ReadCatalog>(
         resolver.require_execute(oid)?;
     }
     Ok(AnalyzedSelect {
-        query, catalog, write_input: None, stored_access: Some(access), views: Default::default(), tables: Vec::new(),
+        query, catalog, write_input: None, guard_write: false, write_action: None, function_settings: None, stored_access: Some(access), views: Default::default(), tables: Vec::new(),
         parallel: false, index_scan: true, joins: optimizer::physical_planner::JoinMethods::default(), collapse: Default::default(), timeout_hint_us: None,
     })
 }
@@ -780,17 +783,11 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
 
 /// Only EXPLAIN observes the input boundaries erased by lowering.
 pub(crate) trait PlanOrigins<T, I> {
-    fn target_observer(&self) -> optimizer::physical_planner::TargetObserver;
-    fn retained_definitions(&mut self, owner: &query::Query<'_>);
+    fn target_observer(&self) -> plan_builder::TargetObserver;
+    fn retained_definitions(&mut self, names: Vec<String>);
     fn partition(&self, parent: &T, leaf: &T);
+    fn write_partitions(&mut self, parent: &T, leaves: &[T]) -> error::Result<()>;
     fn complete_parent(&self, leaves: &[&T], parent: &T);
-    fn partition_pairs(&self, parents: [&T; 2], pairs: &[[(T, f32); 2]]) {
-        for pair in pairs {
-            for (parent, (leaf, _)) in parents.into_iter().zip(pair) {
-                self.partition(parent, leaf);
-            }
-        }
-    }
     fn work_table(&mut self, key: &std::sync::Arc<physical_expr::PhysicalExpr>,
         work: &optimizer::WorkTable<'_>, columns: &[query::TargetEntry<'_>]);
     fn function(&mut self, function: &std::sync::Arc<physical_expr::PhysicalExpr>, argument: &query::Expr,
@@ -798,8 +795,13 @@ pub(crate) trait PlanOrigins<T, I> {
     fn rebind_function(&mut self, old: &std::sync::Arc<physical_expr::PhysicalExpr>,
         new: &std::sync::Arc<physical_expr::PhysicalExpr>);
     fn root(&mut self, replaced_aggregate: bool);
-    fn rejected(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>, query: &query::Query<'_>,
-        resolver: catalog::Resolver<'_, '_>);
+    fn rejection_labels(
+        &mut self,
+        query: &query::Query<'_>,
+        resolver: catalog::Resolver<'_, '_>,
+        column_name: &dyn Fn(&query::RelationRef<'_>, u64) -> Option<String>,
+    );
+    fn bind_rejection(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>);
     fn empty_join(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>, input: &physical_plan::Operator<T, I>,
         lateral: Option<&physical_plan::Projection>);
     fn expanded(&mut self, query: &query::Query<'_>, resolver: catalog::Resolver<'_, '_>) -> error::Result<()>;
@@ -808,54 +810,88 @@ pub(crate) trait PlanOrigins<T, I> {
         columns: &[query::TargetEntry<'_>], aliases: &[std::borrow::Cow<'_, [u8]>]);
 }
 
-pub(crate) fn plan_with_origins<C: ReadCatalog>(
+pub(crate) fn plan_with_origins<'sql, C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
-    analyzed: AnalyzedSelect<'_, C>,
+    analyzed: AnalyzedSelect<'sql, C>,
     scans: ScanParameters<'_>,
     origins_observer: Option<&mut dyn PlanOrigins<C::Table, C::Index>>,
     observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
-    optimize_with_origins(resolver, analyzed, scans, origins_observer, observe)?.generate()
+    plan_with_sample(resolver, analyzed, scans, origins_observer, observe, None)
+        .map(|(plan, _)| plan)
 }
 
-/// Still owns the optimizer tree. Statement-specific paths must be
-/// selected before consuming this value to bind the result columns.
-pub(crate) struct PlannedRead<'sql, T, I> {
-    pub(crate) optimized: optimizer::OptimizedPlan<'sql, T, I>,
-    init_plans: Option<Vec<(usize, optimizer::OptimizedPlan<'sql, T, I>)>>,
-    records: Vec<RecordReference>,
-    scalar_safety: Option<query::ParallelSafety>,
-    requires_transaction: bool,
-    locks_rows: bool,
-    expanded: bool,
-    timeout_hint_us: Option<u64>,
+type SampledQuery<T, I> = (CompiledQuery<T, I>, Option<f64>);
+type ScanSampler<'a, M> = dyn Fn(
+    &M, &prepared::Equality, &std::collections::BTreeSet<u64>,
+) -> error::Result<Option<prepared::Estimate>> + 'a;
+
+pub(crate) struct PreparedScan<'a, M> {
+    pub parameters: optimizer::logical_optimizer::Parameters<'a>,
+    pub equality: &'a ScanSampler<'a, M>,
 }
 
-impl<T, I> PlannedRead<'_, T, I> {
-    pub(crate) fn generate(self) -> error::Result<CompiledQuery<T, I>> {
-        let mut plan = make_plan(plan_builder::build_query(self.optimized)?);
-        plan.retained_ctes = self.init_plans.map(|plans| plans.into_iter()
-            .map(|(slot, init)| (slot, plan_builder::build_init(init))).collect());
-        plan.scalar_safety = self.scalar_safety;
-        plan.records = self.records;
-        plan.requires_transaction = self.requires_transaction;
-        plan.locks_rows = self.locks_rows;
-        plan.expanded = self.expanded;
-        plan.timeout_hint_us = self.timeout_hint_us;
-        Ok(plan)
-    }
-}
-
-pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
+pub(crate) fn plan_with_sample<'sql, C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
     analyzed: AnalyzedSelect<'sql, C>,
     scans: ScanParameters<'_>,
-    mut origins_observer: Option<&mut dyn PlanOrigins<C::Table, C::Index>>,
+    origins_observer: Option<&mut dyn PlanOrigins<C::Table, C::Index>>,
     observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
-) -> error::Result<PlannedRead<'sql, C::Table, C::Index>> {
+    prepared: Option<PreparedScan<'_, C::Metadata>>,
+) -> error::Result<SampledQuery<C::Table, C::Index>> {
+    let input=prepare_read(resolver,analyzed,scans,origins_observer,observe,prepared)?;
+    let ReadInput {plan,rules,purpose, mut context}=input;
+    let plan=optimizer::optimize(plan,&mut context.storage,rules,purpose)?;
+    context.generate(plan)
+}
+
+/// A statement owns its authorized inputs until the entire logical plan
+/// has been selected. A materialized CTE and its consumer can therefore
+/// be planned together while keeping independent authorization scopes.
+pub(crate) struct ReadInput<'sql,'a,'b,C:ReadCatalog>{
+    plan: optimizer::LogicalPlan<'sql>,
+    rules:&'static optimizer::Optimizer,
+    purpose:optimizer::Purpose<'a>,
+    context:ReadContext<'a,'b,C>,
+}
+
+impl<'sql,'a,'b,C:ReadCatalog> ReadInput<'sql,'a,'b,C> {
+    pub(crate) fn command(resolver: ::catalog::Resolver<'a,'a>, analyzed:AnalyzedSelect<'sql,C>,
+        observer:Option<&'b mut dyn PlanOrigins<C::Table,C::Index>>) ->error::Result<Self>{
+        prepare_read(resolver,analyzed,ScanParameters::Execute(&[]),observer, |_|Ok(()),None)
+    }
+    pub(crate) fn membership<P:ReadCatalog<Table=C::Table,Index=C::Index>>(mut self,source:Option<ReadInput<'_,'_,'_,P>>)->error::Result<(Option<CompiledQuery<C::Table,C::Index>>,CompiledQuery<C::Table,C::Index>)>{
+        let (source,mut context)=source.map(|input|((input.plan,input.purpose),input.context)).unzip();
+        let producer=source.zip(context.as_mut())
+            .map(|((plan,purpose),context)|(plan,&mut context.storage,purpose));
+        let (first,main)=optimizer::optimize_membership(producer,(self.plan,&mut self.context.storage,self.purpose),self.rules)?;
+        let first=first.zip(context).map(|(plan,context)|context.generate(plan).map(|(plan,_)|plan)).transpose()?;
+        Ok((first,self.context.generate(main)?.0))
+    }
+}
+
+struct ReadContext<'a,'b,C:ReadCatalog>{
+    storage:StorageCatalog<'a,'b,C>,
+    records:Vec<RecordReference>,
+    requires_transaction:bool,
+    scalar_safety:Option<query::ParallelSafety>,
+    expanded:bool,
+    timeout_hint_us:Option<u64>,
+}
+
+fn prepare_read<'sql,'a,'b, C: ReadCatalog>(
+    resolver: ::catalog::Resolver<'a,'a>,
+    analyzed: AnalyzedSelect<'sql, C>,
+    scans: ScanParameters<'a>,
+    mut origins_observer: Option<&'b mut dyn PlanOrigins<C::Table, C::Index>>,
+    observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
+    prepared: Option<PreparedScan<'a, C::Metadata>>,
+) -> error::Result<ReadInput<'sql,'a,'b,C>> {
     let AnalyzedSelect {
         query: mut bound,
         write_input,
+        guard_write, write_action,
+        function_settings,
         stored_access,
         views,
         mut catalog,
@@ -895,7 +931,6 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
             },
         )?;
         checks.enforce(&bound)?;
-        query_optimizer::order_view_filters(QueryCatalog(resolver), &mut bound)?;
         if let Some(observer) = &mut origins_observer { observer.expanded(&bound, resolver)?; }
     }
     authorize_row_locks(resolver, &mut bound, stored_owner)?;
@@ -918,15 +953,24 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
         (table.columns.id, (&table.virtuals, presence))
     }));
     let records = record_references(&bound);
-    let query_optimizer::Prepared { retained, discarded } = query_optimizer::prepare(
-        QueryCatalog(resolver), &mut bound, collapse.from, collapse.join, has_write_target,
-    )?;
+    rewrite::normalize(&mut bound);
     observe(&bound)?;
-    presence::guard(&mut bound, &tables);
-    let reject = query_optimizer::constant_gate(QueryCatalog(resolver), &bound)?;
-    if let Some(gate) = reject.as_ref().and_then(|predicates| predicates.first()) {
-        if let Some(observer) = &mut origins_observer {
-            observer.rejected(gate, &bound, resolver);
+    // Resolve names while EXPLAIN can still see the original scope. The
+    // observer associates them with a gate only for a proven empty plan.
+    if let Some(observer) = &mut origins_observer {
+        if !bound.filter.is_empty() || bound.relations.len() > 1 {
+            // The scan metadata already contains the visible names for
+            // this snapshot. Formatting a possible rejection gate should
+            // not reopen the catalog for every ordinary projected column.
+            observer.rejection_labels(&bound, resolver, &|source, id| {
+                let table = tables.iter().find(|table| {
+                    table.columns.id == source.id && table.columns.version == source.version
+                })?;
+                let column = table.columns.columns.iter().find(|column| {
+                    column.id == id && column.visibility != catalog_types::ColumnVisibility::Hidden
+                })?;
+                String::from_utf8(column.name.clone()).ok()
+            });
         }
     }
     let scalar_safety = scalar_function_safety(&bound);
@@ -935,66 +979,467 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
     let search = (!has_write_target).then_some(join::Search {
         collapse_limit: collapse.join, geqo_threshold: collapse.geqo_threshold,
     });
-    let mut storage = StorageCatalog { search, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
-    let mut init_plans = None;
-    if let Some(indices) = retained {
-        let [query::RangeTableEntry::Derived { query, .. }] = bound.relations.as_mut_slice() else {
-            return Err(sql_error::invalid_row());
+    let (rules, purpose) = if has_write_target {
+        (&*WRITE_OPTIMIZER, optimizer::Purpose::WriteSource { guard: guard_write })
+    } else {
+        (&*OPTIMIZER, optimizer::Purpose::Read {
+            parameters: prepared.as_ref().map(|request| request.parameters),
+            allow_worker: !locks_rows && !requires_transaction,
+        })
+    };
+    let plan = optimizer::logical_plan::build(bound)?.for_action(write_action);
+    let tables = AuthorizedInputs::bind(tables, plan.sources())?;
+    let storage = StorageCatalog { function_settings, sampler: prepared.as_ref().map(|request| request.equality), parallel, search, collapse, resolver, scans, locks_rows, origins_observer, catalog, tables, index_scan, joins };
+    Ok(ReadInput{plan,rules,purpose,context:ReadContext{
+        storage,records,requires_transaction,scalar_safety,expanded,timeout_hint_us,
+    }})
+}
+
+impl<C:ReadCatalog> ReadContext<'_, '_, C>{
+    fn generate(self,mut plan:optimizer::LogicalPlan<'_,AuthorizedInputs<C::Metadata,C::Table>>)->error::Result<SampledQuery<C::Table,C::Index>>{
+        let Self{mut storage,records,requires_transaction,scalar_safety,expanded,timeout_hint_us}=self;
+        let parallel=storage.parallel;
+        let locks_rows=storage.locks_rows;
+        let mut init_plans = None;
+        if let Some(retained) = plan.take_initializers() {
+            if let Some(observer) = &mut storage.origins_observer {
+                observer.retained_definitions(retained.names);
+            }
+            let mut plans = Vec::new();
+            for (i, plan) in retained.definitions {
+                let init = plan_builder::build_init(plan, &mut storage, parallel)?;
+                plans.push((i, init));
+            }
+            plans.reverse();
+            init_plans = Some(plans);
+        }
+        let scan_cost = plan.scan_cost();
+        let action_filter = plan.action_filter();
+        let options = plan_builder::QueryOptions {
+            parallel,
         };
-        if let Some(observer) = &mut storage.origins_observer {
-            observer.retained_definitions(query);
-        }
-        let mut plans = Vec::new();
-        // Pull-based definitions have no remaining readers. Compile them
-        // normally for EXPLAIN, without opening a scan at execution.
-        for &i in indices.iter().rev() {
-            let definition = query.common_tables.remove(i);
-            let optimized = optimizer::optimize(definition.query, &mut storage, parallel, &OPTIMIZER)?;
-            plans.push((i, optimized));
-        }
-        plans.reverse();
-        init_plans = Some(plans);
+        let built = plan_builder::build_query(plan, &mut storage, options)?;
+        let mut plan = make_plan(built);
+        plan.retained_ctes = init_plans;
+        plan.action_filter = action_filter;
+        plan.scalar_safety = scalar_safety;
+        plan.records = records;
+        plan.requires_transaction = requires_transaction;
+        plan.locks_rows = locks_rows;
+        plan.expanded = expanded;
+        plan.timeout_hint_us = timeout_hint_us;
+        Ok((plan, scan_cost))
     }
-    for source in discarded {
-        storage.take_handle(&source)?;
+}
+
+/// Match the snapshot's original handles before any join or CTE rewrite.
+/// The selected and discarded scans share this single-use registry.
+struct AuthorizedInputs<M,T> {
+    entries: Vec<Option<ReadTable<InputHandle<M,T>>>>,
+    // Main inputs use the statement instance directly. A retained CTE owns
+    // just its sorted instance IDs and one entry per ID, in the same order.
+    instances: Option<Vec<usize>>,
+    // Leaf handles are bound to the same authorized scan as their parent.
+    groups: std::collections::BTreeMap<usize,Vec<Vec<(T,f32)>>>,
+    remaining: usize,
+}
+
+impl<M,T> AuthorizedInputs<M,T> {
+    fn bind(mut tables: Vec<ReadTable<M>>, sources: &[optimizer::SourceIdentity]) -> error::Result<Self> {
+        if tables.len() != sources.len() { return Err(sql_error::invalid_row()); }
+        for (slot, source) in sources.iter().enumerate() {
+            let index = tables[slot..].iter().position(|table| {
+                table.columns.id == source.table && table.columns.version == source.version
+            }).ok_or_else(sql_error::invalid_row)?;
+            tables[slot..=slot+index].rotate_right(1);
+        }
+        Ok(Self { instances: None, groups:Default::default(), remaining: tables.len(), entries: tables.into_iter().map(|table| table.map_handle(|handle| Ok(InputHandle::Source(handle))).map(Some))
+            .collect::<error::Result<Vec<_>>>()? })
     }
-    let rules = if has_write_target { &WRITE_OPTIMIZER } else { &OPTIMIZER };
-    let mut optimized = optimizer::optimize(bound, &mut storage, parallel, rules)?;
-    if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
-    optimizer::physical_planner::finish_statement(
-        &mut optimized, &mut storage, reject,
-        !locks_rows && !requires_transaction && init_plans.is_none(),
-    )?;
-    Ok(PlannedRead {
-        optimized, init_plans, records, scalar_safety, requires_transaction, locks_rows, expanded, timeout_hint_us,
-    })
+
+    fn slot(&self, instance: usize) -> error::Result<usize> {
+        match &self.instances {
+            None => Ok(instance),
+            Some(ids) => ids.binary_search(&instance).map_err(|_| sql_error::invalid_row()),
+        }
+    }
+
+    fn entry_mut(&mut self, instance: usize) -> error::Result<&mut Option<ReadTable<InputHandle<M,T>>>> {
+        let slot = self.slot(instance)?;
+        self.entries.get_mut(slot).ok_or_else(sql_error::invalid_row)
+    }
+
+    fn take(&mut self, source: &optimizer::ScanBinding<'_>) -> error::Result<ReadTable<InputHandle<M,T>>> {
+        let entry = self.entry_mut(source.instance())?;
+        if !entry.as_ref().is_some_and(|table| table.columns.id == source.id && table.columns.version == source.version) {
+            return Err(sql_error::invalid_row());
+        }
+        let table = entry.take().ok_or_else(sql_error::invalid_row)?;
+        self.remaining -= 1;
+        Ok(table)
+    }
+
+    fn get(&self, source: &optimizer::ScanBinding<'_>) -> error::Result<&ReadTable<InputHandle<M,T>>> {
+        let slot = self.slot(source.instance())?;
+        self.entries.get(slot).and_then(Option::as_ref).ok_or_else(sql_error::invalid_row)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &ReadTable<InputHandle<M,T>>> {
+        self.entries.iter().flatten()
+    }
+
+    fn single(&self) -> Option<&ReadTable<InputHandle<M,T>>> {
+        if self.remaining == 1 { self.iter().next() } else { None }
+    }
 }
 
 struct StorageCatalog<'a, 'b, C: ReadCatalog> {
+    function_settings: Option<crate::CompileSettings>,
+    sampler: Option<&'a ScanSampler<'a, C::Metadata>>,
+    parallel: bool,
     search: Option<join::Search>,
+    collapse: crate::settings::CollapseLimits,
     locks_rows: bool,
     origins_observer: Option<&'b mut dyn PlanOrigins<C::Table, C::Index>>,
     scans: ScanParameters<'a>,
     resolver: ::catalog::Resolver<'a, 'a>,
     index_scan: bool,
     joins: optimizer::physical_planner::JoinMethods,
-    catalog: &'a mut C,
-    tables: Vec<ReadTable<C::Metadata>>,
+    catalog: C,
+    tables: AuthorizedInputs<C::Metadata,C::Table>,
 }
 
-impl<C: ReadCatalog> StorageCatalog<'_, '_, C> {
-    fn take_handle(&mut self, source: &RelationRef<'_>) -> error::Result<ReadTable<C::Metadata>> {
-        let index = self.tables.iter().position(|t| t.columns.id == source.id && t.columns.version == source.version)
-            .ok_or_else(sql_error::unsupported)?;
-        Ok(self.tables.remove(index))
+enum InputHandle<M, T> {
+    Source(M),
+    Ready(T),
+}
+
+impl<T> ReadTable<T> {
+    fn map_handle<U>(self, map: impl FnOnce(T) -> error::Result<U>) -> error::Result<ReadTable<U>> {
+        let Self { handle, virtuals, name, columns, slots, primary_key, row_key,
+            base_only, ordinary_columns, fulltext_columns } = self;
+        Ok(ReadTable { handle: map(handle)?, virtuals, name, columns, slots, primary_key,
+            row_key, base_only, ordinary_columns, fulltext_columns })
     }
 }
 
-impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
-    fn function_type(&self, oid: sql_types::Oid) -> error::Result<SqlType> { Ok(self.resolver.function_type(oid)?) }
-    type Table = C::Table;
-    type Index = C::Index;
+impl<C: ReadCatalog> StorageCatalog<'_, '_, C> {
+    fn ready(&self, source: &optimizer::ScanBinding<'_>) -> error::Result<&C::Table> {
+        match &self.tables.get(source)?.handle {
+            InputHandle::Ready(handle) => Ok(handle),
+            _ => Err(sql_error::invalid_row()),
+        }
+    }
+}
+
+impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for StorageCatalog<'_, '_, C> {
+    type AccessError = error::Error;
+
+    fn prepare_access(&mut self, source: &optimizer::ScanBinding<'_>, predicates: &[query::Predicate]) -> error::Result<()> {
+        let entry = self.tables.entry_mut(source.instance())?;
+        // Several access methods can share the same unrestricted instance.
+        if predicates.is_empty() && matches!(entry.as_ref().map(|table| &table.handle), Some(InputHandle::Ready(_))) {
+            return Ok(());
+        }
+        let mut table = entry.take().ok_or_else(sql_error::invalid_row)?;
+        let virtuals = std::mem::take(&mut table.virtuals);
+        *entry = Some(table.map_handle(|handle| {
+            let InputHandle::Source(metadata) = handle else { return Err(sql_error::invalid_row()) };
+            let handle = self.catalog.prepare_scan(metadata, source.instance(), source.only, predicates, virtuals, self.scans)?;
+            Ok(InputHandle::Ready(handle))
+        })?);
+        Ok(())
+    }
+
+    fn scan_metadata(&self, source: &optimizer::ScanBinding<'_>) -> error::Result<optimizer::physical_planner::scan::ScanMetadata<'_>> {
+        let table = self.tables.get(source)?;
+        Ok(optimizer::physical_planner::scan::ScanMetadata {
+            primary: table.primary_key, row_key: &table.row_key,
+            columns: &table.columns.columns, column_ids: &table.slots, ordinary: table.ordinary_columns, fulltext: table.fulltext_columns,
+        })
+    }
+
+    fn probe_leaves(&self,outer:&optimizer::ScanBinding<'_>,inner:&optimizer::ScanBinding<'_>)
+        -> error::Result<Vec<(usize, f32)>> {
+        self.catalog.probe_leaves(self.ready(outer)?, self.ready(inner)?)
+    }
+    fn parallel_safe(&self, oid: sql_types::Oid) -> error::Result<bool> {
+        Ok(self.resolver.routine_parallel_safe(oid)?)
+    }
+    fn parallel_aggregate_access(&self,source:&optimizer::ScanBinding<'_>,column:u64,scan:&mut plan_builder::ParallelScan)
+        ->error::Result<Option<sql_types::Oid>>{
+        let slot=self.tables.get(source)?.slots.iter().position(|id|*id==column).ok_or_else(sql_error::invalid_row)?;
+        Ok(self.catalog.parallel_aggregate_index(self.ready(source)?,slot,scan)?.map(Into::into))
+    }
+    fn parallel_access(&self, source:&optimizer::ScanBinding<'_>, index:bool, first:bool, branches:usize) -> error::Result<Option<plan_builder::ParallelScan>> {
+        self.catalog.parallel_scan(self.ready(source)?, index, first, branches)
+    }
+    fn common_input(&self,source:&optimizer::ScanBinding<'_>,ordinal:usize)->error::Result<bool> {
+        Ok(matches!(&self.tables.get(source)?.handle, InputHandle::Source(meta) if self.catalog.common_input(meta,ordinal)))
+    }
+    fn debug_worker(&self)->bool { self.catalog.debug_worker() }
+    fn worker_source(&self, source:&optimizer::ScanBinding<'_>)->bool {
+        self.ready(source).is_ok_and(|table| self.catalog.worker_source(table))
+    }
+    fn catalog_access(&self, source:&optimizer::ScanBinding<'_>, key:optimizer::physical_planner::join::catalog::CatalogKey, columns:&[u64])
+        ->error::Result<Option<sql_types::Oid>>{
+        use optimizer::physical_planner::join::catalog::CatalogKey;
+        let metadata = self.tables.get(source)?;
+        let slots=columns.iter().map(|id|metadata.slots.iter().position(|item|item==id)
+            .ok_or_else(sql_error::invalid_row)).collect::<error::Result<Vec<_>>>()?;
+        let encoding=match key {
+            CatalogKey::NamePrefix=>row_store::IndexEncoding::NamePrefix,
+            CatalogKey::PackedColumn=>row_store::IndexEncoding::PackedColumn,
+        };
+        Ok(self.catalog.catalog_index(self.ready(source)?,encoding,&slots)?.map(Into::into))
+    }
+    fn join_groups(&self,tables:[&optimizer::ScanBinding<'_>;2],keys:&[[u64;2]],filters:[&[query::Predicate];2],bounds:Option<query::PartitionJoinBounds>)
+        ->error::Result<optimizer::physical_planner::partition::LeafGroups>{
+        self.catalog.join_groups([self.ready(tables[0])?,self.ready(tables[1])?],keys,filters,bounds)
+    }
+    fn aligned_leaves(&self,tables:[&optimizer::ScanBinding<'_>;2],keys:optimizer::physical_planner::partition::Keys<'_>,bounds:std::ops::RangeInclusive<i64>)
+        ->error::Result<Vec<optimizer::physical_planner::partition::Leaves>> {
+        self.catalog.aligned_leaves([self.ready(tables[0])?,self.ready(tables[1])?],keys,bounds)
+    }
+    fn leaf_fraction(&self,table:&optimizer::ScanBinding<'_>,position:usize,column:u64,ranges:&[(i64,i64)])
+        ->error::Result<Option<f32>>{
+        self.catalog.leaf_fraction(self.ready(table)?,position,column,ranges)
+    }
+    fn covering_scans_enabled(&self)->bool{self.catalog.covering_scans_enabled()}
+    fn leaf_covering(&self,table:&optimizer::ScanBinding<'_>,position:usize,keys:&[u64])
+        ->error::Result<Option<optimizer::physical_planner::scan::OrderedIndex>>{
+        self.catalog.leaf_covering(self.ready(table)?,position,keys)
+    }
+    fn ordered_leaves(&self,table:&optimizer::ScanBinding<'_>,key:&Expr)->error::Result<Vec<(usize,Option<catalog::Oid>)>>{
+        self.catalog.ordered_leaves(self.ready(table)?,key)
+    }
+    fn leaf_bitmap(&self,table:&optimizer::ScanBinding<'_>,position:usize,key:u64,range:bool)
+        ->error::Result<Option<catalog::Oid>>{
+        self.catalog.leaf_bitmap(self.ready(table)?,position,key,range)
+    }
+    fn leaf_parameter(&self,table:&optimizer::ScanBinding<'_>,position:usize,key:&Expr)->error::Result<Option<catalog::Oid>>{
+        self.catalog.leaf_parameter(self.ready(table)?,position,key)
+    }
+    fn leaf_statistics(&self,table:&optimizer::ScanBinding<'_>,position:usize,column:u64)->error::Result<(Option<f32>,Option<catalog::Oid>)>{
+        self.catalog.leaf_statistics_at(self.ready(table)?,position,column)
+    }
+    fn leaf_frequencies(&self,table:&optimizer::ScanBinding<'_>,position:usize,column:u64)->error::Result<Vec<(i64,f32)>>{
+        self.catalog.leaf_frequencies(self.ready(table)?,position,column)
+    }
+    fn join_leaves(&self, tables:[&optimizer::ScanBinding<'_>;2], keys:[u64;2], inner:&Expr, ordered:bool)
+        ->error::Result<Vec<optimizer::physical_planner::join::fractional::Leaf>>{
+        self.catalog.join_leaves([self.ready(tables[0])?,self.ready(tables[1])?],keys,inner,ordered)
+    }
+    fn null_partitions(&self, source:&optimizer::ScanBinding<'_>, column:&Expr) -> error::Result<Vec<usize>> {
+        self.catalog.null_partitions(self.ready(source)?,column)
+    }
+    fn record_access(&self,source:&optimizer::ScanBinding<'_>,column:u64)
+        ->error::Result<Option<(sql_types::Oid,Vec<sql_types::SqlType>)>>{
+        let slot=self.tables.get(source)?.slots.iter().position(|id|*id==column).ok_or_else(sql_error::invalid_row)?;
+        Ok(self.catalog.record_equality_index(self.ready(source)?,slot)?
+            .map(|(index,fields)|(index.into(),fields)))
+    }
+    fn strict_lookup(&self,source:&optimizer::ScanBinding<'_>,column:u64)
+        ->error::Result<Option<sql_types::Oid>>{
+        Ok(self.catalog.strict_point_index(self.ready(source)?,column)?
+            .filter(|path|path.positions==[0]).map(|path|path.storage.into()))
+    }
+    fn strict_point_access(&self,source:&optimizer::ScanBinding<'_>,column:u64)
+        -> error::Result<Option<sql_types::Oid>> {
+        Ok(self.catalog.strict_point_index(self.ready(source)?,column)?
+            .filter(|path| !path.fetch_heap && path.positions == [0])
+            .map(|path|path.storage.into()))
+    }
+    fn partial_access(&self,source:&optimizer::ScanBinding<'_>,column:u64,filters:&[query::Predicate])
+        ->error::Result<Option<(catalog::Oid,optimizer::physical_planner::join::projection::group::Bound)>>{
+        Ok(self.catalog.partial_join_index(self.ready(source)?,column,filters)?.map(|(index,key)|(index.into(),key)))
+    }
+    fn positive_access(&self, source:&optimizer::ScanBinding<'_>, column:u64)
+        -> error::Result<Option<sql_types::Oid>> {
+        let slots = &self.tables.get(source)?.slots;
+        let position = slots.iter().position(|&id| id == column).ok_or_else(sql_error::invalid_row)?;
+        Ok(self.catalog.positive_key_index(self.ready(source)?,position)?.map(Into::into))
+    }
+    fn parameter_access(&self, source: &optimizer::ScanBinding<'_>, key: &query::Expr)
+        -> error::Result<Option<(sql_types::Oid, usize)>> {
+        Ok(self.catalog.parameter_index(self.ready(source)?, key)?.map(|(index, position)| (index.into(), position)))
+    }
+    fn pair_indexes(&self,sources:[&optimizer::ScanBinding<'_>;3],columns:[u64;3])
+        ->error::Result<Vec<optimizer::physical_planner::membership::PartitionIndex>>{
+        let [keys,left,right]=sources;
+        self.catalog.pair_indexes([self.ready(keys)?,self.ready(left)?,self.ready(right)?],columns)
+    }
+    fn full_bitmap(&self,table:&optimizer::ScanBinding<'_>)->error::Result<Option<catalog::Oid>>{
+        Ok(self.catalog.full_bitmap_index(self.ready(table)?)?.map(Into::into))
+    }
+    fn bitmap_path(&self,source:&optimizer::ScanBinding<'_>,column:u64,range:bool)->error::Result<Option<sql_types::Oid>>{
+        Ok(self.catalog.bitmap_key(self.ready(source)?,column,range)?.map(Into::into))
+    }
+    fn endpoint_indexes(&self,source:&optimizer::ScanBinding<'_>,column:u64)->error::Result<Vec<optimizer::physical_planner::scan::LeafIndex>>{
+        self.catalog.extremum_leaves(self.ready(source)?,column)
+    }
+    fn fulltext_access(&self, source: &optimizer::ScanBinding<'_>) -> error::Result<Vec<FulltextIndex>> {
+        self.catalog.fulltext_indexes(self.ready(source)?)
+    }
+    fn required_column(&self,source:&optimizer::ScanBinding<'_>,column:u64)->error::Result<bool>{
+        let table=self.tables.get(source)?;
+        let slot=table.slots.iter().position(|id|*id==column).ok_or_else(sql_error::invalid_row)?;
+        self.catalog.required_input(self.ready(source)?,slot)
+    }
+    fn working_table(&self,source:&optimizer::ScanBinding<'_>)->error::Result<bool>{
+        Ok(self.catalog.is_working_table(self.ready(source)?))
+    }
+    fn forced_parallel(&self) -> bool { self.parallel }
+    fn index_scans_enabled(&self) -> bool { self.index_scan }
+    fn seqscan_enabled(&self) -> bool { self.catalog.seqscan_enabled() }
+
+    fn ordered_access(
+        &self, source: &optimizer::ScanBinding<'_>, keys: &[u64], columns: &[u64], covering: bool,
+    ) -> error::Result<Option<optimizer::physical_planner::scan::OrderedIndex>> {
+        let table = self.ready(source)?;
+        let index = if covering {
+            self.catalog.covering_index(table, keys, columns)?
+        } else {
+            self.catalog.distinct_index(table, keys, columns)?
+        };
+        Ok(index.map(|path| optimizer::physical_planner::scan::OrderedIndex {
+            index: path.storage.into(), positions: path.positions, fetch_heap: path.fetch_heap,
+        }))
+    }
+
+    fn tuple_access(
+        &self, source: &optimizer::ScanBinding<'_>, predicates: &[query::Predicate], order: &[u64], bounded: bool,
+    ) -> error::Result<Option<(catalog::Oid, values::TupleSearch)>> {
+        Ok(self.catalog.tuple_index(self.ready(source)?, predicates, order, bounded)?
+            .map(|(id, key)| (id.into(), key)))
+    }
+
+    fn index_access<V>(
+        &self, source: &optimizer::ScanBinding<'_>, allowed: impl Fn(&[u8]) -> bool, key: impl FnMut(u64, bool) -> Option<V>,
+    ) -> error::Result<Option<(catalog::Oid, V)>> {
+        if !self.index_scan { return Ok(None); }
+        Ok(self.catalog.find_index(self.ready(source)?, allowed, key)?
+            .map(|(id, key)| (id.into(), key)))
+    }
+}
+
+impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
     type Error = error::Error;
+    type ScopeCatalog = QueryCatalog<'a, 'a>;
+    type Bindings=AuthorizedInputs<C::Metadata,C::Table>;
+
+    fn take_bindings(&mut self, instances: Option<Vec<usize>>) -> error::Result<Self::Bindings> {
+        let Some(mut instances) = instances else {
+            return Ok(std::mem::replace(&mut self.tables, AuthorizedInputs {
+                entries: Vec::new(), instances: None, groups: BTreeMap::new(), remaining: 0,
+            }));
+        };
+        instances.sort_unstable();
+        let mut entries = Vec::with_capacity(instances.len());
+        let mut groups = BTreeMap::new();
+        for &instance in &instances {
+            let table = self.tables.entry_mut(instance)?.take().ok_or_else(sql_error::invalid_row)?;
+            self.tables.remaining -= 1;
+            entries.push(Some(table));
+            if let Some(leaves) = self.tables.groups.remove(&instance) {
+                groups.insert(instance, leaves);
+            }
+        }
+        Ok(AuthorizedInputs { remaining: entries.len(), entries, instances: Some(instances), groups })
+    }
+
+    fn aggregate(
+        &self,
+        function: query::ProcedureRef,
+    ) -> error::Result<sql_types::postgres::routines::AggregateDefinition> {
+        if function.operator.is_some() {
+            return Err(sql_error::unsupported());
+        }
+        Ok(self.resolver.aggregate(function.oid)?)
+    }
+    fn eager_aggregate_enabled(&self) -> bool { self.catalog.eager_aggregate_enabled() }
+    fn memoize_enabled(&self) -> bool { self.catalog.memoize_enabled() }
+    fn scope_catalog(&self) -> Self::ScopeCatalog { QueryCatalog(self.resolver) }
+    fn collapse_limits(&self) -> (usize, usize) { (self.collapse.from, self.collapse.join) }
+
+    fn hashable_group_column(&self, column: &sql_types::SqlType) -> bool {
+        physical_plan::hashable_group_column(column)
+    }
+    fn hashable_record(&self, oid: sql_types::Oid) -> error::Result<bool> {
+        Ok(self.resolver.composite_fields(oid)?.iter().all(|(_, ty)|
+            physical_plan::hashable_group_column(ty) && ty.oid().array_element().is_none()))
+    }
+    fn incremental_sort_enabled(&self) -> bool { self.catalog.incremental_sort_enabled() }
+    fn partition_aggregation_enabled(&self)->bool {self.catalog.partition_aggregation_enabled()}
+    fn aggregate_leaves(&self,source:&optimizer::ScanBinding<'_>)->error::Result<Vec<(usize,f32)>>{
+        self.catalog.aggregate_leaves(self.ready(source)?)
+    }
+    fn partition_combine(&self,function:query::ProcedureRef,arity:usize)->error::Result<bool>{
+        if function.oid.0 >= sql_types::Oid::FIRST_USER.0 {return Ok(false);}
+        let definition=self.aggregate(function)?;
+        Ok(sql_function::FunctionManager::prepare_aggregate_inputs(definition,arity)
+            .and_then(|info|info.split_moments(arity==2)).is_some())
+    }
+    fn partition_groups(&mut self,source:&optimizer::ScanBinding<'_>,keys:&[query::Expr])
+        ->error::Result<Option<optimizer::physical_planner::aggregate::partition::Groups>>{
+        let table=self.ready(source)?;
+        let Some(groups)=self.catalog.grouping_partitions(table,keys)? else{return Ok(None)};
+        let parallel=self.catalog.partition_parallelism(table,&groups)?;
+        let rows=groups.iter().map(|group|group.iter().map(|(_,rows)|*rows).collect()).collect();
+        self.tables.groups.insert(source.instance(),groups);
+        Ok(Some(optimizer::physical_planner::aggregate::partition::Groups{rows,parallel}))
+    }
+
+    fn hash_aggregation_enabled(&self) -> bool {
+        self.catalog.hash_aggregation_enabled()
+    }
+    fn sort_enabled(&self) -> bool { self.catalog.sort_enabled() }
+
+    fn comparison_function(&self, oid: sql_types::Oid) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>> {
+        Ok(Some(self.resolver.comparison_function(oid)?))
+    }
+
+    fn function_source(&self, function: &query::SqlFunction)
+        -> Option<optimizer::logical_optimizer::FunctionSource>
+    {
+        inline::bind(self.resolver, self.function_settings?, function)
+    }
+
+    fn custom_integer(&self,index:usize)->Option<i64>{
+        let ScanParameters::Custom(parameters)=self.scans else{return None};
+        parameters.get(index)?.as_i64().ok().flatten()
+    }
+    fn sample_parameters(&self) -> bool {
+        self.sampler.is_some() && !self.parallel && !self.locks_rows
+    }
+
+    fn equality_sample(
+        &self, source: &RelationRef<'_>, key: &prepared::Equality,
+        columns: &std::collections::BTreeSet<u64>,
+    ) -> error::Result<Option<prepared::Estimate>> {
+        let (Some(sample), Some(table)) = (self.sampler, self.tables.single()) else { return Ok(None) };
+        if table.columns.id != source.id || table.columns.version != source.version
+            || self.index_scan && table.row_key.contains(&key.column)
+        {
+            return Ok(None);
+        }
+        let InputHandle::Source(metadata) = &table.handle else { return Ok(None) };
+        sample(metadata, key, columns)
+    }
+
+    fn base_scan(&self, source: &RelationRef<'_>) -> Option<optimizer::physical_planner::scan::BaseScan> {
+        let input = self.tables.single()?;
+        if self.parallel || self.locks_rows || !input.base_only
+            || input.columns.id != source.id || input.columns.version != source.version
+            || !input.ordinary_columns || input.primary_key.is_none() && !input.row_key.is_empty()
+        {
+            return None;
+        }
+        Some(optimizer::physical_planner::scan::BaseScan {
+            key: input.primary_key,
+            allow_lookup: self.index_scan,
+        })
+    }
 
     fn join_search(&self) -> Option<join::Search> { self.search }
 
@@ -1014,10 +1459,134 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(self.resolver.scalar_selectivity(table, via, operator, expression, limit)?)
     }
 
-    fn constant_integer(&self, expression: &Expr) -> Option<i64> {
-        constant_integer(expression)
+    fn evaluator(&self) -> &dyn optimizer::ExpressionEvaluator {
+        EVALUATOR
     }
 
+    fn foreign_join(&self, child: &RelationRef<'_>, parent: &RelationRef<'_>, pairs: &[(u64,u64)])
+        -> error::Result<bool> {
+        Ok(self.resolver.foreign_join(child.id, parent.id, pairs)?)
+    }
+
+    fn estimated_join_keys(&self, source:&RelationRef<'_>,column:u64) -> error::Result<Option<f32>> {
+        Ok(self.resolver.estimated_join_keys(source.id,column)?)
+    }
+
+    fn estimated_groups(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
+        Ok(self.resolver.estimated_groups(source.id, column)?)
+    }
+
+    fn product_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
+        if let Some(rows) = self.estimated_rows(source)? { return Ok(Some(rows)); }
+        // A product needs a relative size even when a heap has variable
+        // length columns. Estimate 32 bytes per unmeasured varlena.
+        let Some(table) = self.tables.iter().find(|t| t.columns.id == source.id) else {
+            return Ok(None);
+        };
+        let mut bytes = 28;
+        for column in &table.columns.columns {
+            if column.visibility == catalog_types::ColumnVisibility::Hidden { continue; }
+            let width = column.column_type.sql_type.oid().len_bytes();
+            bytes += if width > 0 { i32::from(width) } else { 32 };
+        }
+        Ok(Some((10 * ((8192 - 24) / bytes).max(1)) as f32))
+    }
+
+    fn analyzed_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
+        Ok(self.resolver.estimated_rows(source.id)?)
+    }
+
+    fn routine_support(&self, oid: sql_types::Oid) -> error::Result<sql_types::Oid> {
+        Ok(self.resolver.routine_support(oid)?)
+    }
+
+    fn presorted_aggregate_enabled(&self) -> bool {
+        self.catalog.presorted_aggregate_enabled()
+    }
+
+    fn join_methods(&self) -> optimizer::physical_planner::JoinMethods {
+        self.joins
+    }
+    fn strict_join_columns(&self, source: &RelationRef<'_>, columns: &[u64]) -> error::Result<bool> {
+        Ok(self.resolver.strict_join_key(source.id, source.only, columns)?)
+    }
+    fn strict_join_key(&self, source: &RelationRef<'_>, column: u64) -> error::Result<bool> {
+        self.strict_join_columns(source, &[column])
+    }
+    fn grouping_key(&self, source: &RelationRef<'_>, columns: &[u64]) -> error::Result<Option<Vec<u64>>> {
+        Ok(self.resolver.grouping_key(source.id, source.only, columns)?)
+    }
+    fn estimated_payload(&self, source: &RelationRef<'_>) -> error::Result<i64> {
+        Ok(self.resolver.estimated_payload(source.id)?)
+    }
+    fn row_witness(
+        &self,
+        source: &optimizer::ScanBinding<'_>,
+    ) -> error::Result<Option<(u64, sql_types::SqlType)>> {
+        let table = self.tables.get(source)?;
+        let columns = &table.columns.columns;
+        Ok(columns
+            .iter()
+            .find(|c| Some(c.id) == table.primary_key)
+            .or_else(|| columns.iter().find(|c| c.id == catalog::TABLE_OID_COLUMN))
+            .map(|c| (c.id, c.column_type.sql_type.clone())))
+    }
+    fn scan_width(&self, source: &RelationRef<'_>) -> Option<usize> {
+        self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)
+            .map(|table| table.slots.len())
+    }
+    fn nonnull_fraction(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
+        Ok(self.resolver.nonnull_fraction(source.id, column)?)
+    }
+
+    fn estimated_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
+        if let Some(rows) = self.analyzed_rows(source)? {
+            return Ok(Some(rows));
+        }
+        // Without ANALYZE, estimate heap density over ten initial pages.
+        // Leave variable-length layouts to the default join order.
+        let Some(table) = self.tables.iter().find(|t| t.columns.id == source.id) else {
+            return Ok(None);
+        };
+        let mut bytes = 24 + 4; // aligned heap tuple header and item pointer
+        for column in &table.columns.columns {
+            if column.visibility == catalog_types::ColumnVisibility::Hidden { continue; }
+            let width = column.column_type.sql_type.oid().len_bytes();
+            if width <= 0 { return Ok(None); }
+            bytes += i32::from(width);
+        }
+        Ok(Some((10 * ((8192 - 24) / bytes).max(1)) as f32))
+    }
+    fn work_mem_bytes(&self) -> Option<usize> { self.catalog.work_mem_bytes() }
+
+    fn join_buffer_bytes(&self) -> usize {
+        physical_plan::InnerReuse::buffer_limit(sql_function::DEFAULT_MEMORY_BUDGET_BYTES)
+    }
+}
+
+impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
+    type Error=error::Error;
+    type Bindings=AuthorizedInputs<C::Metadata,C::Table>;
+    fn aggregate_definition(&self,function:query::ProcedureRef)
+        ->error::Result<sql_types::postgres::routines::AggregateDefinition>{
+        Statistics::aggregate(self,function)
+    }
+    fn input_width(&self,source:&RelationRef<'_>)->Option<usize>{
+        self.tables.iter().find(|table|table.columns.id==source.id&&table.columns.version==source.version)
+            .map(|table|table.slots.len())
+    }
+    fn function_type(&self, oid: sql_types::Oid) -> error::Result<SqlType> { Ok(self.resolver.function_type(oid)?) }
+    type Table = C::Table;
+    fn install_bindings(&mut self,bindings:Self::Bindings)->error::Result<()>{
+        self.finish_bindings()?;
+        self.tables=bindings;
+        Ok(())
+    }
+    fn finish_bindings(&self)->error::Result<()>{
+        if self.tables.remaining!=0{return Err(sql_error::invalid_row())}
+        Ok(())
+    }
+    type Index = C::Index;
     fn observe_work_table(&mut self, key: &std::sync::Arc<physical_expr::PhysicalExpr>,
         work: &optimizer::WorkTable<'_>, columns: &[query::TargetEntry<'_>]) {
         if let Some(observer) = &mut self.origins_observer { observer.work_table(key, work, columns); }
@@ -1033,6 +1602,14 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         if let Some(observer) = &mut self.origins_observer { observer.rebind_function(old, new); }
     }
 
+    fn observe_rejection(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>,
+        input: &physical_plan::Operator<Self::Table, Self::Index>) {
+        if let Some(observer) = &mut self.origins_observer {
+            observer.bind_rejection(gate);
+            observer.empty_join(gate, input, None);
+        }
+    }
+
     fn observe_empty_join(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>,
         input: &physical_plan::Operator<Self::Table, Self::Index>,
         lateral: Option<&physical_plan::Projection>) {
@@ -1043,7 +1620,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         self.origins_observer.is_some()
     }
 
-    fn target_observer(&self) -> Option<optimizer::physical_planner::TargetObserver> {
+    fn target_observer(&self) -> Option<plan_builder::TargetObserver> {
         self.origins_observer.as_ref().map(|observer| observer.target_observer())
     }
 
@@ -1054,10 +1631,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     fn observe_inline(&mut self, origin: &ColumnOrigin, input: &physical_plan::Inner<Self::Table, Self::Index>,
         columns: &[query::TargetEntry<'_>], aliases: &[std::borrow::Cow<'_, [u8]>]) {
         if let Some(observer) = &mut self.origins_observer { observer.inline(origin, input, columns, aliases); }
-    }
-
-    fn routine_support(&self, oid: sql_types::Oid) -> error::Result<sql_types::Oid> {
-        Ok(self.resolver.routine_support(oid)?)
     }
 
     fn user_aggregate(
@@ -1147,73 +1720,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(std::sync::Arc::new(transition))
     }
 
-    fn aggregate(
-        &self,
-        function: query::ProcedureRef,
-    ) -> error::Result<sql_types::postgres::routines::AggregateDefinition> {
-        if function.operator.is_some() {
-            return Err(sql_error::unsupported());
-        }
-        Ok(self.resolver.aggregate(function.oid)?)
-    }
-
-    fn hashable_record(&self, oid: sql_types::Oid) -> error::Result<bool> {
-        Ok(self.resolver.composite_fields(oid)?.iter().all(|(_, ty)|
-            physical_plan::hashable_group_column(ty) && ty.oid().array_element().is_none()))
-    }
-
-    fn foreign_join(&self, child: &RelationRef<'_>, parent: &RelationRef<'_>, pairs: &[(u64,u64)])
-        -> error::Result<bool> {
-        Ok(self.resolver.foreign_join(child.id, parent.id, pairs)?)
-    }
-
-    fn strict_join_columns(&self, source: &RelationRef<'_>, columns: &[u64]) -> error::Result<bool> {
-        Ok(self.resolver.strict_join_key(source.id, source.only, columns)?)
-    }
-
     fn scan_slot(&self, source: &RelationRef<'_>, column: u64) -> Option<usize> {
         self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)?
             .slots.iter().position(|&id| id == column)
-    }
-
-    fn strict_join_key(&self, source: &RelationRef<'_>, column: u64) -> error::Result<bool> {
-        self.strict_join_columns(source, &[column])
-    }
-
-    fn grouping_key(&self, source: &RelationRef<'_>, columns: &[u64]) -> error::Result<Option<Vec<u64>>> {
-        Ok(self.resolver.grouping_key(source.id, source.only, columns)?)
-    }
-
-    fn estimated_payload(&self, source: &RelationRef<'_>) -> error::Result<i64> {
-        Ok(self.resolver.estimated_payload(source.id)?)
-    }
-
-    fn estimated_join_keys(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
-        Ok(self.resolver.estimated_join_keys(source.id, column)?)
-    }
-
-    fn nonnull_fraction(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
-        Ok(self.resolver.nonnull_fraction(source.id, column)?)
-    }
-
-    fn estimated_groups(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
-        Ok(self.resolver.estimated_groups(source.id, column)?)
-    }
-
-    fn product_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
-        if let Some(rows) = self.estimated_rows(source)? { return Ok(Some(rows)); }
-        // A product needs a relative size even when a heap has variable
-        // length columns. Estimate 32 bytes per unmeasured varlena.
-        let Some(table) = self.tables.iter().find(|t| t.columns.id == source.id) else {
-            return Ok(None);
-        };
-        let mut bytes = 28;
-        for column in &table.columns.columns {
-            if column.visibility == catalog_types::ColumnVisibility::Hidden { continue; }
-            let width = column.column_type.sql_type.oid().len_bytes();
-            bytes += if width > 0 { i32::from(width) } else { 32 };
-        }
-        Ok(Some((10 * ((8192 - 24) / bytes).max(1)) as f32))
     }
 
     fn scan_layout(&self, source: &RelationRef<'_>) -> Option<Vec<sql_types::ColumnDesc>> {
@@ -1221,73 +1730,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         t.slots.iter().map(|id| Some(t.columns.columns.iter().find(|c| c.id == *id)?.column_type.clone())).collect()
     }
 
-    fn scan_width(&self, source: &RelationRef<'_>) -> Option<usize> {
-        self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)
-            .map(|table| table.slots.len())
-    }
 
-    fn analyzed_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
-        Ok(self.resolver.estimated_rows(source.id)?)
-    }
-
-    fn estimated_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
-        if let Some(rows) = self.analyzed_rows(source)? {
-            return Ok(Some(rows));
-        }
-        // Without ANALYZE, estimate heap density over ten initial pages.
-        // Leave variable-length layouts to the default join order.
-        let Some(table) = self.tables.iter().find(|t| t.columns.id == source.id) else {
-            return Ok(None);
-        };
-        let mut bytes = 24 + 4; // aligned heap tuple header and item pointer
-        for column in &table.columns.columns {
-            if column.visibility == catalog_types::ColumnVisibility::Hidden { continue; }
-            let width = column.column_type.sql_type.oid().len_bytes();
-            if width <= 0 { return Ok(None); }
-            bytes += i32::from(width);
-        }
-        Ok(Some((10 * ((8192 - 24) / bytes).max(1)) as f32))
-    }
-
-    fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
-        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> {
-        self.catalog.covering_index(table, keys, required)
-    }
-    fn strict_point_index(&self, table: &Self::Table, key: u64)
-        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> {
-        self.catalog.strict_point_index(table, key)
-    }
-    fn required_input(&self, table: &Self::Table, slot: usize) -> error::Result<bool> {
-        self.catalog.required_input(table, slot)
-    }
-    fn record_equality_index(&self, table: &Self::Table, slot: usize)
-        -> error::Result<Option<(Self::Index, Vec<sql_types::SqlType>)>> {
-        self.catalog.record_equality_index(table, slot)
-    }
-    fn partial_join_index(&self, table: &Self::Table, key: u64, filters: &[query::Predicate])
-        -> error::Result<Option<(Self::Index, physical_plan::IndexSearch)>> {
-        self.catalog.partial_join_index(table, key, filters)
-    }
-
-    fn positive_key_index(&self, table: &Self::Table, slot: usize)
-        -> error::Result<Option<Self::Index>> {
-        self.catalog.positive_key_index(table, slot)
-    }
-
-    fn probe_partitions(&self, table: &Self::Table, probe: &Self::Table)
-        -> error::Result<Vec<(Self::Table, Self::Table, f32)>> {
-        let probes = self.catalog.probe_partitions(table, probe)?;
-        if let Some(observer) = &self.origins_observer {
-            for (leaf, _, _) in &probes {
-                observer.partition(table, leaf);
-            }
-        }
-        Ok(probes)
-    }
-    fn covering_scans_enabled(&self) -> bool { self.catalog.covering_scans_enabled() }
-    fn stored_column(&self, table: &Self::Table, slot: usize) -> error::Result<Option<u64>> {
-        self.catalog.stored_column(table, slot)
-    }
     fn complete_parent(&self, leaves: &[&Self::Table]) -> error::Result<Option<Self::Table>> {
         let table = self.catalog.complete_parent(leaves)?;
         if let (Some(observer), Some(parent)) = (&self.origins_observer, &table) {
@@ -1295,200 +1738,48 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         }
         Ok(table)
     }
-    fn leaf_covering_index(&self, table: &Self::Table, keys: &[u64])
-        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> {
-        self.catalog.leaf_covering_index(table, keys)
-    }
-    fn leaf_key(&self, table: &Self::Table, column: u64)
-        -> error::Result<(Option<f32>, Option<Self::Index>)> {
-        self.catalog.leaf_key(table, column)
-    }
-    fn expression_partitions(&self, tables: [&Self::Table; 2], expressions: &[[&query::Expr; 2]])
-        -> error::Result<Vec<[(Self::Table, f32); 2]>> {
-        let pairs = self.catalog.expression_partitions(tables, expressions)?;
-        if let Some(observer) = &self.origins_observer {
-            observer.partition_pairs(tables, &pairs);
-        }
-        Ok(pairs)
-    }
-    fn leaf_frequencies(&self, table: &Self::Table, column: u64) -> error::Result<Vec<(i64, f32)>> {
-        self.catalog.leaf_frequencies(table, column)
-    }
-    fn leaf_fraction(&self, table: &Self::Table, key: u64, ranges: &[(i64,i64)])
-        -> error::Result<Option<f32>> {
-        self.catalog.leaf_fraction(table, key, ranges)
-    }
-    fn partition_slot(&self, table: &Self::Table) -> error::Result<Option<usize>> {
-        self.catalog.partition_slot(table)
-    }
-    fn join_subtrees(&self, tables: [&Self::Table; 2], keys: &[[u64; 2]],
-        filters: [&[query::Predicate]; 2], bounds: Option<query::PartitionJoinBounds>) -> error::Result<Vec<[Vec<(Self::Table, f32)>; 2]>> {
-        let groups = self.catalog.join_subtrees(tables, keys, filters, bounds)?;
-        if let Some(observer) = &self.origins_observer {
-            for pair in &groups {
-                for (parent, members) in tables.into_iter().zip(pair) {
-                    for (leaf, _) in members {
-                        observer.partition(parent, leaf);
-                    }
-                }
+    fn bind_groups(&mut self,table:&Self::Table,instance:usize)->error::Result<Vec<Vec<(Self::Table,f32)>>>{
+        let groups=self.tables.groups.remove(&instance).ok_or_else(sql_error::invalid_row)?;
+        if let Some(observer)=&self.origins_observer{
+            for (leaf,_) in groups.iter().flatten(){
+                observer.partition(table,leaf);
             }
         }
         Ok(groups)
     }
-    fn aligned_partitions(&self, tables: [&Self::Table; 2], columns: [u64; 2],
-        keys: std::ops::RangeInclusive<i64>)
-        -> error::Result<Vec<[(Self::Table, f32); 2]>> {
-        let pairs = self.catalog.aligned_partitions(tables, columns, keys)?;
-        if let Some(observer) = &self.origins_observer {
-            observer.partition_pairs(tables, &pairs);
+
+    fn observe_leaf(&self, parent:&Self::Table, leaf:&Self::Table) {
+        if let Some(observer)=self.origins_observer.as_deref(){observer.partition(parent,leaf);}
+    }
+    fn observe_write_partitions(&mut self, parent:&Self::Table, leaves:&[Self::Table]) -> error::Result<()> {
+        if let Some(observer)=self.origins_observer.as_deref_mut() {
+            observer.write_partitions(parent,leaves)?;
         }
-        Ok(pairs)
+        Ok(())
     }
-    fn join_partitions(&self, tables: [&Self::Table; 3], columns: [u64; 3])
-        -> error::Result<Vec<optimizer::physical_planner::JoinPartition<Self::Table, Self::Index>>> {
-        let groups = self.catalog.join_partitions(tables, columns, self.origins_observer.is_some())?;
-        if let Some(observer) = &self.origins_observer {
-            for group in &groups {
-                for (parent, leaf) in tables.into_iter().zip([&group.keys, &group.left, &group.right]) {
-                    observer.partition(parent, leaf);
-                }
-            }
-        }
-        Ok(groups)
+    fn bind_probe(&self, table:&Self::Table)->error::Result<Self::Table>{
+        self.catalog.bind_probe(table)
     }
-    fn partition_aggregation_enabled(&self) -> bool { self.catalog.partition_aggregation_enabled() }
-    fn partition_parallelism(&self, table: &Self::Table, groups: &[Vec<(Self::Table,f32)>])
-        -> error::Result<Option<optimizer::physical_planner::PartitionParallelism>> {
-        self.catalog.partition_parallelism(table, groups)
-    }
-    fn grouping_partitions(&self, table: &Self::Table, keys: &[query::Expr])
-        -> error::Result<Option<Vec<Vec<(Self::Table, f32)>>>> {
-        let groups = self.catalog.grouping_partitions(table, keys)?;
-        if let (Some(observer), Some(groups)) = (&self.origins_observer, &groups) {
-            for (leaf, _) in groups.iter().flatten() {
-                observer.partition(table, leaf);
-            }
-        }
-        Ok(groups)
-    }
-    fn aggregation_partitions(&self, table: &Self::Table)
-        -> error::Result<Vec<(Self::Table, f32)>> {
-        let leaves = self.catalog.aggregation_partitions(table)?;
-        if let Some(observer) = &self.origins_observer {
-            for (leaf, _) in &leaves {
-                observer.partition(table, leaf);
-            }
-        }
-        Ok(leaves)
+    fn bind_leaf(&self,table:&Self::Table,position:usize)->error::Result<Self::Table>{
+        let leaf=self.catalog.bind_leaf(table,position)?;
+        if let Some(observer)=&self.origins_observer {observer.partition(table,&leaf);}
+        Ok(leaf)
     }
 
-    fn extremum_leaves(&self, table: &Self::Table, column: u64)
-        -> error::Result<Vec<optimizer::physical_planner::ExtremumPath<Self::Table, Self::Index>>> {
-        let leaves = self.catalog.extremum_leaves(table, column)?;
-        if let Some(observer) = &self.origins_observer {
-            for leaf in &leaves {
-                observer.partition(table, &leaf.table);
-            }
-        }
-        Ok(leaves)
+    fn has_binding(&self,source:&optimizer::ScanBinding<'_>)->bool{
+        self.tables.get(source).is_ok_and(|table|table.columns.id==source.id && table.columns.version==source.version)
     }
-
-    fn ordered_leaves(&self, table: &Self::Table, key: &query::Expr)
-        -> error::Result<Vec<(Self::Table, Option<Self::Index>)>> {
-        let paths = self.catalog.ordered_leaves(table, key)?;
-        if let Some(observer) = &self.origins_observer {
-            for (leaf, _) in &paths {
-                observer.partition(table, leaf);
-            }
-        }
-        Ok(paths)
-    }
-
-    fn parameter_index(&self, table: &Self::Table, key: &query::Expr)
-        -> error::Result<Option<(Self::Index, usize)>> {
-        self.catalog.parameter_index(table, key)
-    }
-
-    fn distinct_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
-        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> {
-        self.catalog.distinct_index(table, keys, required)
-    }
-
-    fn parallel_aggregate_index(&self, table: &Self::Table, slot: usize, scan: &mut optimizer::physical_planner::ParallelScan)
-        -> error::Result<Option<Self::Index>> {
-        self.catalog.parallel_aggregate_index(table, slot, scan)
-    }
-
-    fn parallel_scan(&self, table: &Self::Table, index: bool, first: bool, branches: usize)
-        -> error::Result<Option<optimizer::physical_planner::ParallelScan>> {
-        self.catalog.parallel_scan(table, index, first, branches)
-    }
-
-    fn comparison_function(&self, oid: sql_types::Oid) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>> {
-        Ok(Some(self.resolver.comparison_function(oid)?))
-    }
-
-    fn parallel_safe(&self, oid: sql_types::Oid) -> error::Result<bool> {
-        Ok(self.resolver.routine_parallel_safe(oid)?)
-    }
-
-    fn sort_enabled(&self) -> bool { self.catalog.sort_enabled() }
-    fn seqscan_enabled(&self) -> bool { self.catalog.seqscan_enabled() }
-
-    fn memoize_enabled(&self) -> bool { self.catalog.memoize_enabled() }
-    fn work_mem_bytes(&self) -> Option<usize> { self.catalog.work_mem_bytes() }
-    fn presorted_aggregate_enabled(&self) -> bool {
-        self.catalog.presorted_aggregate_enabled()
-    }
-    fn incremental_sort_enabled(&self) -> bool { self.catalog.incremental_sort_enabled() }
-    fn eager_aggregate_enabled(&self) -> bool { self.catalog.eager_aggregate_enabled() }
-    fn hash_aggregation_enabled(&self) -> bool {
-        self.catalog.hash_aggregation_enabled()
-    }
-
-    fn full_bitmap_index(&self, table: &Self::Table) -> error::Result<Option<Self::Index>> {
-        self.catalog.full_bitmap_index(table)
-    }
-
-    fn bitmap_key(&self, table: &Self::Table, key: u64, range: bool) -> error::Result<Option<Self::Index>> {
-        self.catalog.bitmap_key(table, key, range)
-    }
-    fn discard(&mut self, source: &RelationRef<'_>) -> error::Result<()> {
-        self.take_handle(source)?;
+    fn discard(&mut self, source: &optimizer::ScanBinding<'_>) -> error::Result<()> {
+        self.tables.take(source)?;
         Ok(())
     }
 
-    fn catalog_index(&self, table: &Self::Table, key: optimizer::physical_planner::CatalogKey, slots: &[usize])
-        -> error::Result<Option<Self::Index>> {
-        use optimizer::physical_planner::CatalogKey;
-        let encoding = match key {
-            CatalogKey::NamePrefix => row_store::IndexEncoding::NamePrefix,
-            CatalogKey::PackedColumn => row_store::IndexEncoding::PackedColumn,
+    fn take_table(&mut self, source: &optimizer::ScanBinding<'_>, filters: &[query::Predicate]) -> error::Result<ScanTable<C::Table>> {
+        let table = self.tables.take(source)?;
+        let handle = match table.handle {
+            InputHandle::Source(metadata) => self.catalog.prepare_scan(metadata, source.instance(), source.only, filters, table.virtuals, self.scans)?,
+            InputHandle::Ready(handle) => handle,
         };
-        self.catalog.catalog_index(table, encoding, slots)
-    }
-
-    fn debug_worker(&self, root: &Operator<Self::Table, Self::Index>) -> bool {
-        self.catalog.debug_worker(root)
-    }
-
-    fn index_scans_enabled(&self) -> bool {
-        self.index_scan
-    }
-
-    fn is_working_table(&self, table: &Self::Table) -> bool {
-        self.catalog.is_working_table(table)
-    }
-
-    fn join_methods(&self) -> optimizer::physical_planner::JoinMethods {
-        self.joins
-    }
-
-    fn take_table(&mut self, source: &RelationRef<'_>, filters: &[query::Predicate]) -> error::Result<ScanTable<C::Table>> {
-        let table = self.take_handle(source)?;
-        // take_handle consumes one entry per range. The remaining count
-        // identifies this instance even for two references to the same CTE.
-        let handle = self.catalog.prepare_scan(table.handle, self.tables.len(), source.only, filters, table.virtuals, self.scans)?;
         let partition_key = if self.locks_rows { self.catalog.partition_lock_columns(&handle)? } else { None };
         let row_key = partition_key.unwrap_or(table.row_key).into_iter().map(|id| {
             let column = table.columns.columns.iter().find(|c| c.id == id).ok_or_else(sql_error::invalid_row)?;
@@ -1497,7 +1788,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         let scan = ScanTable {
             handle, slots: table.slots, ordinary: table.ordinary_columns,
             columns: table.columns.columns,
-            fulltext: table.fulltext_columns,
             origin: ColumnOrigin {
                 schema: table.columns.schema, table: table.name, primary_key: table.primary_key, row_key,
                 alias: source.alias.as_deref().unwrap_or(&source.name).to_vec(),
@@ -1507,29 +1797,18 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(scan)
     }
 
+    fn bind_index(&self, table: &C::Table, oid: catalog::Oid) -> error::Result<C::Index> {
+        self.catalog.bind_index(table, oid)
+    }
+
     fn require_base(&mut self, table: &C::Table) -> error::Result<()> {
         self.catalog.require_base_storage(table)
     }
 
-    fn fulltext(&mut self, table: &C::Table) -> error::Result<Vec<FulltextIndex>> {
-        self.catalog.fulltext_indexes(table)
-    }
-
-    fn tuple_index(
-        &mut self, table: &C::Table, filter: &[query::Predicate], order: &[u64], bounded: bool,
-    ) -> error::Result<Option<(C::Index, physical_plan::TupleSearch)>> {
-        self.catalog.tuple_index(table, filter, order, bounded)
-    }
-
-    fn index<V>(&mut self, table: &C::Table, allowed: impl Fn(&[u8]) -> bool,
-        key: impl FnMut(u64, bool) -> Option<V>) -> error::Result<Option<(C::Index, V)>> {
-        if !self.index_scan { return Ok(None); }
-        self.catalog.find_index(table, allowed, key)
-    }
 }
 
 fn make_plan<T, I>(built: plan_builder::BuiltQuery<T, I>) -> CompiledQuery<T, I> {
-    let plan_builder::BuiltQuery { plan, parameter_types, columns, origins } = built;
+    let plan_builder::BuiltQuery { plan, startup, parameter_types, columns, origins } = built;
     let columns = columns.into_iter().map(|column| {
         let empty = ColumnOrigin::default();
         let ColumnOrigin { schema, alias, table, row_key, .. } =
@@ -1548,7 +1827,7 @@ fn make_plan<T, I>(built: plan_builder::BuiltQuery<T, I>) -> CompiledQuery<T, I>
             original_name: column.original_name,
         }
     }).collect();
-    CompiledQuery { records: Vec::new(), scalar_safety: None, requires_transaction: false, locks_rows: false, expanded: false, retained_ctes: None, plan, parameter_types, columns, timeout_hint_us: None }
+    CompiledQuery { startup, action_filter:false, records: Vec::new(), scalar_safety: None, requires_transaction: false, locks_rows: false, expanded: false, retained_ctes: None, plan, parameter_types, columns, timeout_hint_us: None }
 }
 
 // Only a single, uncorrelated routine projection can use the debug worker.

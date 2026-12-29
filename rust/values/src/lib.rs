@@ -24,6 +24,8 @@ pub use temporal::{
     TemporalInputs, TimestampTimeZone,
 };
 
+mod key;
+pub use key::{IndexEndpoint,HeapFetch, TupleSearch, KeyArgument, PrimaryKeyOperand, PrimaryKeySelection};
 mod row;
 mod scalar_value;
 mod scalar_value_view;

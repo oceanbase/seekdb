@@ -1,0 +1,332 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Prove when a join feeding a membership test cannot emit NULL for
+//! the projected key. Only reason about direct, strict equalities.
+use super::*;
+use physical_plan::{InnerReuse, JoinMethod, JoinOutput, Operator as Node};
+
+#[derive(Default)]
+pub(super) struct Proof {
+    pub required: bool,
+    pub ordered: bool,
+}
+
+/// The physical comparison addresses both inputs, while a merge key
+/// is local to its own input. Recover the global right-hand slot from
+/// the validated equality, including any hidden system columns.
+fn merge_keys<T, I>(node: &mut Node<T, I>) -> Option<(InputSlot, InputSlot)> {
+    let Node::Join {
+        method,
+        condition,
+        inner: Inner::Table(_),
+        ..
+    } = node
+    else {
+        return None;
+    };
+    if !matches!(
+        condition.output,
+        JoinOutput::Matches | JoinOutput::PreserveLeft { .. }
+    ) || condition.lateral
+        || !condition.on_probes.is_empty()
+        || condition.left_nulls.is_some()
+        || condition.parent_width != 0
+    {
+        return None;
+    }
+    let [equality] = condition.predicates.as_slice() else {
+        return None;
+    };
+    let (left, right) = match method {
+        JoinMethod::Hash { outer, inner } if outer.len() == 1 => (outer[0], *inner),
+        JoinMethod::Merge { keys } if keys.len() == 1 => keys[0],
+        _ => return None,
+    };
+    let mut inputs = Vec::new();
+    equality.visit_inputs(&mut |s| inputs.push(s));
+    inputs.sort_by_key(|s| s.0);
+    let [a, b] = inputs.as_slice() else {
+        return None;
+    };
+    if *a != left || b.0 <= a.0 || b.0 < right.0 {
+        return None;
+    }
+    *method = JoinMethod::Merge {
+        keys: vec![(left, right)],
+    };
+    Some((left, *b))
+}
+
+pub(super) fn required<T, I>(
+    preserved_required: bool,
+    input: &mut Box<Node<T, I>>,
+    selected: InputSlot,
+) -> Result<Proof, Unsupported> {
+    let mut node = input;
+    let mut expanded = false;
+    if matches!(&**node,Node::Join{outer,condition,method:JoinMethod::NestedLoop{probe:None},inner:Inner::Table(_)}
+        if matches!(&**outer,Node::Join{..}) && !condition.lateral && matches!(condition.output,JoinOutput::PreserveLeft{..})
+            && condition.on_probes.is_empty() && condition.left_nulls.is_none())
+    {
+        let Node::Join {
+            outer, condition, ..
+        } = &mut **node
+        else {
+            unreachable!()
+        };
+        condition.reuse = InnerReuse::Materialize;
+        expanded = true;
+        node = outer;
+    }
+    let mut rejected = false;
+    let join = match &mut **node {
+        Node::Filter { input, predicates } => {
+            let [predicate] = predicates.as_slice() else {
+                return Ok(Proof::default());
+            };
+            let physical_expr::PhysicalExprKind::IsNotNull(value) = predicate.kind() else {
+                return Ok(Proof::default());
+            };
+            if value.input_slot() != Some(selected) {
+                return Ok(Proof::default());
+            }
+            rejected = true;
+            input
+        }
+        _ => &mut *node,
+    };
+    let Some((lhs, rhs)) = merge_keys(join) else {
+        return Ok(Proof::default());
+    };
+    if selected != lhs && selected != rhs {
+        return Ok(Proof::default());
+    }
+    let Node::Join {
+        outer, condition, ..
+    } = &mut **join
+    else {
+        unreachable!()
+    };
+    // A restriction on the preserved input can already have moved
+    // below the join. It proves only that side's selected slot non-null,
+    // never the opposite key, which may still be null-extended.
+    let (scan, filtered) = match &**outer {
+        Node::Filter { input, predicates } => {
+            let filtered = predicates.iter().any(|test| matches!(test.kind(),
+                physical_expr::PhysicalExprKind::IsNotNull(value) if value.input_slot() == Some(lhs)));
+            (&**input, filtered)
+        }
+        other => (other, false),
+    };
+    let Node::Scan { .. } = scan else {
+        return Ok(Proof::default());
+    };
+    let required = if rejected {
+        if selected == rhs {
+            // The equality already rejects NULLs; the upper filter also
+            // removes the rows produced by null extension.
+            condition.output = JoinOutput::Matches;
+        }
+        true
+    } else {
+        condition.output == JoinOutput::Matches
+            || (selected == lhs && (filtered || preserved_required))
+    };
+    if rejected {
+        let Node::Filter { input, predicates } = std::mem::replace(&mut **node, Node::OneRow)
+        else {
+            unreachable!()
+        };
+        **node = *input;
+        if selected == lhs {
+            let Node::Join { outer, .. } = &mut **node else {
+                unreachable!()
+            };
+            let scan = std::mem::replace(outer, Box::new(Node::OneRow));
+            *outer = Box::new(Node::Filter {
+                input: scan,
+                predicates,
+            });
+        }
+    }
+    Ok(Proof {
+        required,
+        ordered: expanded && selected == lhs,
+    })
+}
+
+/// A WHERE probe on the preserved input can run before a left join.
+/// A key from the other input must see the null-extended rows, even
+/// when both underlying columns have NOT NULL constraints.
+pub(super) fn restrict_preserved<T, I>(
+    mut root: Node<T, I>,
+    slots: &[Vec<u64>],
+    logical: &optimizer::SubqueryTest,
+) -> Result<Node<T, I>, Unsupported> {
+    use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
+    use physical_plan::{JoinCondition, SubqueryTest};
+    let [first, _] = slots else { return Ok(root) };
+    let Node::SubqueryFilter {
+        outer,
+        inner: Inner::Table(_),
+        test:
+            SubqueryTest::Quantified {
+                membership: Some((left, right)),
+                any: false,
+                ..
+            },
+        ..
+    } = &mut root
+    else {
+        return Ok(root);
+    };
+    if merge_keys(outer).is_none() || left.0 >= first.len() {
+        return Ok(root);
+    }
+    let Node::Join {
+        outer: scan,
+        condition,
+        ..
+    } = &**outer
+    else {
+        unreachable!()
+    };
+    let Node::Scan { .. } = &**scan else {
+        return Ok(root);
+    };
+    if !matches!(condition.output, JoinOutput::PreserveLeft { .. }) {
+        return Ok(root);
+    }
+    let optimizer::SubqueryTest::Quantified {
+        left: l, right: r, ..
+    } = logical
+    else {
+        return Ok(root);
+    };
+    let (Some(lhs), Some(rhs)) = (l.sql_type(), r.sql_type()) else {
+        return Ok(root);
+    };
+    let equality = PhysicalExpr::try_new(
+        Kind::NativeCompare(
+            sql_types::postgres::Comparison::Eq,
+            None,
+            PhysicalExpr::input(*left, lhs),
+            PhysicalExpr::input(InputSlot(first.len() + right.0), rhs),
+        ),
+        sql_types::Oid::BOOL.sql_type(),
+    )
+    .map_err(|_| Unsupported)?;
+    let method = JoinMethod::Hash {
+        outer: vec![*left],
+        inner: *right,
+    };
+    let Node::SubqueryFilter {
+        mut outer, inner, ..
+    } = root
+    else {
+        unreachable!()
+    };
+    let Node::Join { outer: scan, .. } = &mut *outer else {
+        unreachable!()
+    };
+    let source = std::mem::replace(scan, Box::new(Node::OneRow));
+    **scan = Node::Join {
+        outer: source,
+        inner,
+        method,
+        condition: JoinCondition {
+            reuse: InnerReuse::Scan,
+            on_probes: vec![],
+            lateral: false,
+            parent_width: 0,
+            predicates: physical_expr::ExpressionGroup::predicates(vec![equality]),
+            output: JoinOutput::Anti,
+            left_nulls: None,
+        },
+    };
+    Ok(*outer)
+}
+
+/// In a positive semijoin (x,x) = (a,b) can only succeed when a=b.
+/// Restrict the fully projected inner rows before materialization. In
+/// particular a set-returning expression must run before this restriction.
+pub(super) fn repeated_key<T, I>(
+    source: &mut Inner<T, I>,
+    test: &mut physical_plan::SubqueryTest,
+    hash: bool,
+) -> Result<Option<physical_plan::JoinCondition<T, I>>, Unsupported> {
+    use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
+    use physical_plan::SubqueryTest;
+    let SubqueryTest::Quantified {
+        comparison,
+        any: true,
+        pair: Some([(x, a), (y, b)]),
+        ..
+    } = test
+    else {
+        return Ok(None);
+    };
+    if x != y || a == b {
+        return Ok(None);
+    }
+    let Inner::Query(plan) = source else {
+        return Ok(None);
+    };
+    let Kind::And(terms) = comparison.kind() else {
+        return Ok(None);
+    };
+    let [join, _] = terms.as_slice() else {
+        return Ok(None);
+    };
+    let key = |slot: physical_expr::InputSlot| {
+        let ty = plan
+            .output
+            .column(slot.0)
+            .ok_or(Unsupported)?
+            .sql_type
+            .clone();
+        Ok::<_, Unsupported>(PhysicalExpr::input(slot, ty))
+    };
+    let equality = PhysicalExpr::try_new(
+        Kind::NativeCompare(query::Comparison::Eq, None, key(*a)?, key(*b)?),
+        sql_types::Oid::BOOL.sql_type(),
+    )
+    .map_err(|_| Unsupported)?;
+    let input = Box::new(std::mem::replace(&mut plan.root, Node::OneRow));
+    plan.root = Node::Filter {
+        input,
+        predicates: physical_expr::ExpressionGroup::predicates(vec![equality]),
+    };
+    if hash {
+        *test = SubqueryTest::Quantified {
+            comparison: join.clone(),
+            any: true,
+            text: None,
+            floating: None,
+            pair: None,
+            membership: Some((*x, *a)),
+        };
+        return Ok(None);
+    }
+    Ok(Some(physical_plan::JoinCondition {
+        reuse: InnerReuse::Materialize,
+        on_probes: Vec::new(),
+        lateral: false,
+        parent_width: 0,
+        predicates: physical_expr::ExpressionGroup::predicates(vec![join.clone()]),
+        output: JoinOutput::Semi,
+        left_nulls: None,
+    }))
+}

@@ -14,4 +14,8 @@ SELECT k, x FROM items RIGHT JOIN label_key(1001) x ON k=x;
 SELECT k, x FROM items RIGHT JOIN label_key(18) x ON k=x;
 SELECT count(*),count(x) FROM items FULL JOIN label_key(19) x ON k=x;
 SELECT k, x FROM items, LATERAL label_key(k) x WHERE k=5;
+-- A hidden sort expression can be the only remaining user of the function.
+SELECT 1 AS marker FROM label_key(7) x ORDER BY x;
+SELECT k FROM items, label_key(7) x WHERE k<=3 ORDER BY k+x DESC;
+SELECT DISTINCT ON (x) 1 AS marker FROM label_key(7) x ORDER BY x;
 DROP FUNCTION label_key(int);

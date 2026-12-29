@@ -14,9 +14,9 @@
 
 //! Simplify restrictions after WHERE and ON meet at the same scan.
 
-use super::predicate::{column, comparison};
 use super::PlanRule;
-use crate::{LogicalPlan, Unsupported};
+use super::predicate::{column, comparison};
+use crate::{LogicalOperator, Unsupported};
 use query::{Comparison, Predicate};
 
 pub struct SimplifyConjunctions;
@@ -65,8 +65,8 @@ impl Constraint {
 }
 
 impl PlanRule for SimplifyConjunctions {
-    fn rewrite(&self, node: &mut LogicalPlan<'_>) -> Result<(), Unsupported> {
-        let LogicalPlan::Filter { predicates, .. } = node else {
+    fn rewrite(&self, node: &mut LogicalOperator<'_>) -> Result<(), Unsupported> {
+        let LogicalOperator::Filter { predicates, .. } = node else {
             return Ok(());
         };
         // Bound pairwise implication checks and never skip an observable term.

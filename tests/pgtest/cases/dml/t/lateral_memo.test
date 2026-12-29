@@ -11,7 +11,22 @@ order by i.id;
 select i.id, p.k, s.x, s.y from lm_items i left join lm_pad p on p.k = 99,
 lateral (select i.k, p.k, i.v from lm_pad t limit 1) s(x,z,y)
 order by i.id;
+-- The two keys are in different ranges. Equal first keys may have different text or NULL.
+explain (costs off)
+select i.id, p.k, s.x, s.y from lm_items i left join lm_pad p on p.k<>i.id,
+lateral (select p.k, i.v from lm_pad t limit 1) s(x,y)
+order by i.id,p.k;
+select i.id, p.k, s.x, s.y from lm_items i left join lm_pad p on p.k<>i.id,
+lateral (select p.k, i.v from lm_pad t limit 1) s(x,y)
+order by i.id,p.k;
+-- A third independent parameter cannot fit in a binary cache key.
+explain (costs off)
+select i.id, p.k, s.x, s.y, s.z from lm_items i left join lm_pad p on p.k<>i.id,
+lateral (select p.k, i.v, i.k from lm_pad t limit 1) s(x,y,z);
 set enable_memoize = off;
+select i.id, p.k, s.x, s.y from lm_items i left join lm_pad p on p.k<>i.id,
+lateral (select p.k, i.v from lm_pad t limit 1) s(x,y)
+order by i.id,p.k;
 select i.id, p.k, s.x, s.y from lm_items i left join lm_pad p on p.k = 1,
 lateral (select i.k, i.v from lm_pad t limit 1) s(x,y)
 order by i.id;
@@ -21,3 +36,15 @@ select * from lm_items i left join lm_pad p on p.k = 1,
 lateral (select p.k, t.v from lm_items t limit 1) s,
 lateral (select s.* from lm_items u limit 1) z
 where i.v = z.v;
+-- The right subtree begins with a derived range. Its left sibling
+-- and the row before the whole subtree belong to different input layouts.
+select i.id,b.k as bk,p.k as pk,s.x,s.y from lm_items i
+left join ((select k from lm_pad offset 0) b left join lm_pad p on true
+left join lateral (select i.id,b.k from lm_pad t limit 1) s(x,y) on true) on true
+where i.id<=2 order by 1,2,3;
+set enable_memoize=off;
+select i.id,b.k as bk,p.k as pk,s.x,s.y from lm_items i
+left join ((select k from lm_pad offset 0) b left join lm_pad p on true
+left join lateral (select i.id,b.k from lm_pad t limit 1) s(x,y) on true) on true
+where i.id<=2 order by 1,2,3;
+reset enable_memoize;

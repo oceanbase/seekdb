@@ -29,3 +29,15 @@ ROLLBACK TO probe_error;
 --error 21000
 SELECT a.k FROM lhs a JOIN rhs b ON a.k=(SELECT k FROM lookup);
 ROLLBACK;
+-- Plan each scalar ON probe without retaining candidate-building
+-- temporaries for the entire left-deep join.
+CREATE TEMP TABLE depth_t(k int);
+INSERT INTO depth_t VALUES(2);
+--let $chain = depth_t a0
+--let $i = 1
+while ($i < 48) {
+  --let $chain = $chain LEFT JOIN depth_t a$i ON (SELECT a$i.k)=a0.k
+  --inc $i
+}
+--eval SELECT a47.k AS leaf FROM $chain
+DROP TABLE depth_t;

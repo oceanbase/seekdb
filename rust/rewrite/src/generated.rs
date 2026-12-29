@@ -24,7 +24,6 @@ type Definition<'a> = (&'a VirtualColumns, Option<query::Var>);
 /// Track relation slots, including separate slots for self joins. Ordinary
 /// queries without null extension need no flag allocation.
 pub fn nullable_inputs(q: &Query<'_>) -> impl Fn(usize) -> bool {
-    use query::JoinKind::{Left, Right, Full};
     let mut inputs = Vec::new();
     let mut mark = |slot: usize| {
         if inputs.is_empty() {
@@ -41,20 +40,7 @@ pub fn nullable_inputs(q: &Query<'_>) -> impl Fn(usize) -> bool {
             mark(slot);
         }
     }
-    let mut pending = Vec::new();
-    for (_, source) in &q.sources.nodes {
-        if let Source::Join { left, right, kind, .. } = source {
-            if matches!(kind, Right | Full) { pending.push(*left); }
-            if matches!(kind, Left | Full) { pending.push(*right); }
-        }
-    }
-    while let Some(id) = pending.pop() {
-        match q.sources.get(id) {
-            Some(Source::Table(table)) => mark(table.0),
-            Some(Source::Join { left, right, .. }) => pending.extend([*left, *right]),
-            None => {}
-        }
-    }
+    q.sources.visit_null_extended(mark);
     move |slot| inputs.get(slot).copied().unwrap_or(false)
 }
 

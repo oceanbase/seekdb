@@ -15,57 +15,18 @@
 //! Derive storage bounds without discarding residual filters.
 
 use query::{
-    BoundParameter, BoundWrite, ColumnRef, Comparison, ComparisonOperator, Expr, Predicate, Var,
+    BoundParameter, ColumnRef, Comparison, Expr, Predicate, RelationIndex, Var,
 };
 
-pub use physical_plan::{PrimaryKeyOperand, PrimaryKeySelection};
+mod intervals;
+pub use intervals::integer_intervals;
+pub use query::{key_comparison, signed_key_pair};
+pub use values::{PrimaryKeyOperand, PrimaryKeySelection};
 
 pub struct SearchKey<'a> {
     column: &'a Var,
     strategy: Comparison,
     value: &'a Expr,
-}
-
-// Dates count days, timestamps count microseconds and crossing the time
-// zone boundary requires the session zone. A residual SQL comparison
-// cannot recover a matching pair discarded by a raw hash or range probe.
-fn needs_calendar_conversion(a: sql_types::Oid, b: sql_types::Oid) -> bool {
-    use sql_types::Oid;
-    let calendar = |ty| matches!(ty, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ);
-    a != b && (calendar(a) || calendar(b))
-}
-
-pub fn signed_key_pair(a: &sql_types::SqlType, b: &sql_types::SqlType) -> bool {
-    a.is_signed_integer() && b.is_signed_integer() && !needs_calendar_conversion(a.oid(), b.oid())
-}
-
-/// Native key probes rely on the comparison's original ordering. A remapped
-/// operator must still execute as a filter, even if its SQL spelling is unchanged.
-pub fn key_comparison(operator: ComparisonOperator) -> Option<Comparison> {
-    match operator {
-        ComparisonOperator::UserComparison(_)
-        | ComparisonOperator::NamedComparison { .. }
-        | ComparisonOperator::HashedMembership { .. } => None,
-        ComparisonOperator::Native(_) | ComparisonOperator::BooleanTest => operator.operation(),
-        ComparisonOperator::Catalog(procedure) => {
-            use sql_types::postgres::builtins::{operator, OperatorName};
-            let original = operator(procedure.operator?)?;
-            let OperatorName::Comparison(operation) = original.name else {
-                return None;
-            };
-            if matches!(original.procedure.args(), [a, b] if needs_calendar_conversion(*a, *b)) {
-                return None;
-            }
-            // Enum equality keys use stable member identities, which need
-            // not follow the declared order after ALTER TYPE ADD VALUE.
-            if original.procedure.args().contains(&sql_types::Oid::ANYENUM)
-                && operation != Comparison::Eq
-            {
-                return None;
-            }
-            (original.procedure.oid == procedure.oid).then_some(operation)
-        }
-    }
 }
 
 /// Keep the original predicates on the plan for rechecking.
@@ -153,7 +114,7 @@ fn key_operand(expression: &Expr) -> Option<PrimaryKeyOperand> {
     }
 }
 
-fn primary_access(keys: &[SearchKey<'_>], key_id: Option<u64>) -> PrimaryKeySelection {
+pub(crate) fn primary_access(keys: &[SearchKey<'_>], key_id: Option<u64>) -> PrimaryKeySelection {
     use std::ops::Bound::{Excluded, Included, Unbounded};
     let Some(id) = key_id else {
         return PrimaryKeySelection::Full;
@@ -179,42 +140,28 @@ fn primary_access(keys: &[SearchKey<'_>], key_id: Option<u64>) -> PrimaryKeySele
     }
 }
 
-/// Writes retain their parameterized bounds. Read-only range tightening
-/// must not change which rows a mutating statement will visit.
-pub struct OptimizedWrite {
-    pub statement: BoundWrite,
-    pub selection: PrimaryKeySelection,
-    pub point: Option<Vec<physical_plan::KeyArgument>>,
-}
-
-pub fn optimize_write<'a>(
-    statement: BoundWrite,
-    keys: impl Iterator<Item = (usize, u64, &'a sql_types::SqlType)>,
-) -> OptimizedWrite {
-    let mut selection = PrimaryKeySelection::Full;
-    let mut point = None;
-    if let Some(filter) = statement.filter() {
-        if !filter.is_empty() {
-            let mut parts: Vec<_> = keys.collect();
-            let primary = match parts.as_slice() {
-                [(_, id, ty)] if ty.base_type().is_signed_integer() => Some(*id),
-                _ => None,
-            };
-            selection = primary_access(&search_keys(filter), primary);
-            if matches!(selection, PrimaryKeySelection::Full) {
-                parts.sort_unstable_by_key(|part| part.0);
-                point = crate::physical_planner::access::point_arguments(
-                    filter,
-                    parts.into_iter().map(|(_, id, ty)| (id, ty)),
-                );
+/// Bind a complete equality key once per execution. The original clauses
+/// still run against the fetched row. Never evaluate volatile or row-dependent
+/// expressions while planning, even for missing keys.
+pub fn point_arguments<'a>(
+    filter: &[Predicate],
+    columns: impl IntoIterator<Item = (u64, &'a sql_types::SqlType)>,
+    evaluator: &dyn crate::ExpressionEvaluator,
+) -> Option<Vec<values::KeyArgument>> {
+    use values::KeyArgument;
+    let keys = search_keys(filter);
+    let args = columns.into_iter().map(|(id, ty)| {
+        matching_keys(&keys, id, Comparison::Eq).find_map(|(_, value)| {
+            let other = value.sql_type()?;
+            if other.oid() != ty.oid() && !signed_key_pair(ty, &other) { return None; }
+            match value {
+                Expr::Parameter(BoundParameter::Prepare { index, .. } | BoundParameter::Value { index, .. }) =>
+                    Some(KeyArgument::Parameter(*index)),
+                _ => evaluator.constant_value(value).map(KeyArgument::Value),
             }
-        }
-    }
-    OptimizedWrite {
-        statement,
-        selection,
-        point,
-    }
+        })
+    }).collect::<Option<Vec<_>>>()?;
+    (!args.is_empty()).then_some(args)
 }
 
 /// The catalog owns the concrete index handle and its search argument.
@@ -288,4 +235,113 @@ pub fn signed_range(filter: &[SearchKey<'_>], column_id: u64) -> Option<(i64, i6
     // The executor rechecks the predicates, including strict bounds at
     // either end of the signed key space.
     found.then_some((lower, upper))
+}
+
+pub fn join_keys(condition: &Predicate, inner: RelationIndex) -> Option<(Vec<Var>, u64)> {
+    // Every branch must probe the same attribute. Bound the number of ranges
+    // merged per outer row; wider disjunctions keep their normal scan.
+    fn collect(condition: &Predicate, inner: RelationIndex, keys: &mut Vec<Var>) -> Option<u64> {
+        if let Predicate::Logical { operator: query::LogicalOperator::Or, operands } = condition {
+            let mut column = None;
+            for operand in operands {
+                let Expr::Predicate(branch) = operand else { return None };
+                let id = collect(branch, inner, keys)?;
+                if column.replace(id).is_some_and(|prior| prior != id) {
+                    return None;
+                }
+            }
+            return column;
+        }
+        if keys.len() >= 16 {
+            return None;
+        }
+        let (outer, id) = join_equality(condition, inner)?;
+        keys.push(outer);
+        Some(id)
+    }
+    let mut keys = Vec::new();
+    let id = collect(condition, inner, &mut keys)?;
+    Some((keys, id))
+}
+
+pub fn join_equality(condition: &Predicate, inner: RelationIndex) -> Option<(Var, u64)> {
+    equality_keys(condition, inner, false)
+}
+
+// Hash keys are normalized to signed i64 on both sides. An index probe
+// would instead have to check the storage type's bounds before narrowing.
+pub fn hash_equality(condition: &Predicate, inner: RelationIndex) -> Option<(Var, u64)> {
+    equality_keys(condition, inner, true)
+}
+
+fn equality_keys(condition: &Predicate, inner: RelationIndex, widen: bool) -> Option<(Var, u64)> {
+    let Predicate::Compare {
+        operator,
+        left: Expr::Column(ColumnRef::Column(left)),
+        right: Expr::Column(ColumnRef::Column(right)),
+        ..
+    } = condition
+    else {
+        return None;
+    };
+    let (outer_key, inner_key) = if left.relation != inner {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    // PostgreSQL resolves regproc and related identifiers through OID
+    // equality. Their physical key is the same integer. Keep the bound
+    // predicate as a residual check, as for same-type lookups.
+    let oid_key = |var: &Var| {
+        use sql_types::Oid;
+        matches!(var.column_type.sql_type.builtin(),
+            Some(Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR
+                | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY))
+    };
+    if outer_key.relation.0 >= inner.0
+        || inner_key.relation != inner
+        || (outer_key.column_type.sql_type != inner_key.column_type.sql_type
+            && !(widen && signed_key_pair(&outer_key.column_type.sql_type, &inner_key.column_type.sql_type))
+            && !(oid_key(outer_key) && oid_key(inner_key)))
+    {
+        return None;
+    }
+    let inner_column = inner_key.catalog_id()?;
+    // Only the resolved equality operation permits an exact key probe.
+    (key_comparison(*operator) == Some(Comparison::Eq)).then_some((outer_key.clone(), inner_column.0))
+}
+
+use super::IndexKey;
+use values::ScalarValue;
+pub fn index_search_key(
+    filter: &[SearchKey<'_>],
+    column_id: u64,
+    use_range: bool,
+) -> Option<IndexKey> {
+    if let Some(value) = equality_key(filter, column_id) {
+        return Some(IndexKey::Point(value));
+    }
+    if !use_range {
+        return None;
+    }
+    let (lower, upper) = signed_range(filter, column_id)?;
+    Some(IndexKey::SignedRange { lower, upper })
+}
+
+pub(crate) fn equality_key(filter: &[SearchKey<'_>], column_id: u64) -> Option<ScalarValue> {
+    matching_keys(filter, column_id, Comparison::Eq).find_map(|(column, expression)| match expression {
+        Expr::SignedInteger { value, .. }
+            if column.column_type.sql_type.is_signed_integer() => {
+            let value = ScalarValue::bigint(*value);
+            value.validate_type(&column.column_type.sql_type).ok()?;
+            Some(value)
+        }
+        Expr::Literal(literal)
+            if column.column_type.sql_type.oid() == sql_types::Oid::NAME
+                && matches!(literal.form, query::LiteralForm::Text) =>
+        {
+            ScalarValue::from_bytes(&column.column_type.sql_type, &literal.bytes).ok()
+        }
+        _ => None,
+    })
 }

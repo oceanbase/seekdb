@@ -160,7 +160,6 @@ pub(crate) fn bind_set<'sql>(
             branches.push(SetBranch {
                 query: branch,
                 pull_up,
-                execution: Default::default(),
             });
         }
     }
@@ -437,7 +436,7 @@ fn group_prefixes<'sql>(
                     }
                 }).collect();
             let set = SetOperation { operator: SetOperator::UnionAll, input: SetInput::Compound(group) };
-            group = vec![SetBranch { query: set_query(set, projection), pull_up: false, execution: Default::default() }];
+            group = vec![SetBranch { query: set_query(set, projection), pull_up: false }];
         }
         group.push(branch);
     }

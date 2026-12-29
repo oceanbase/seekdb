@@ -26,4 +26,12 @@ SELECT price FROM (
   SELECT c.k, (SELECT n FROM prices WHERE prices.k=c.k) AS price
   FROM costs c
 ) d;
+-- Keep both scan instances of the self-join separate from the other initializer and main input.
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF)
+SELECT k FROM (
+  WITH prices AS MATERIALIZED (SELECT a.k,b.n FROM costs a JOIN costs b ON a.k=b.k),
+       tax AS MATERIALIZED (SELECT k,1/(k-1) AS amount FROM costs t)
+  SELECT c.k, (SELECT n FROM prices WHERE prices.k=c.k) AS price,
+         (SELECT amount FROM tax WHERE tax.k=c.k) AS amount FROM costs c
+) d;
 DROP TABLE costs;

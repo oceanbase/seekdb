@@ -14,10 +14,12 @@
 
 //! Reduce null extensions before predicate placement and join search.
 
-use super::predicate::column;
 use super::PlanRule;
-use crate::{logical_plan::join::plain_scan, JoinScope, LogicalPlan, Unsupported};
-use query::{Comparison, ComparisonType, Expr, JoinKind, LogicalOperator, Predicate};
+use super::predicate::column;
+use crate::{JoinScope, LogicalOperator, Unsupported, logical_plan::join::plain_scan};
+use query::{
+    Comparison, ComparisonType, Expr, JoinKind, LogicalOperator as BooleanOperator, Predicate,
+};
 
 pub struct ReduceOuterJoins;
 
@@ -55,16 +57,16 @@ fn required(test: &Predicate) -> Option<u64> {
         }
         Predicate::Logical { operator, operands } if !operands.is_empty() => {
             let initial = match operator {
-                LogicalOperator::And => 0,
-                LogicalOperator::Or => u64::MAX,
-                LogicalOperator::Xor => return None,
+                BooleanOperator::And => 0,
+                BooleanOperator::Or => u64::MAX,
+                BooleanOperator::Xor => return None,
             };
             operands.iter().try_fold(initial, |mask, term| {
                 let Expr::Predicate(p) = term else {
                     return None;
                 };
                 let bits = required(p)?;
-                Some(if *operator == LogicalOperator::And {
+                Some(if *operator == BooleanOperator::And {
                     mask | bits
                 } else {
                     mask & bits
@@ -82,15 +84,15 @@ fn requirements(tests: &[Predicate]) -> Option<u64> {
 }
 
 impl PlanRule for ReduceOuterJoins {
-    fn rewrite(&self, node: &mut LogicalPlan<'_>) -> Result<(), Unsupported> {
+    fn rewrite(&self, node: &mut LogicalOperator<'_>) -> Result<(), Unsupported> {
         let Some((JoinScope::Explicit(n), input)) = node.join_input() else {
             return Ok(());
         };
-        if !(2..=64).contains(&n) {
+        if !(2..=64).contains(n) {
             return Ok(());
         }
         let (tree, required) = match input.as_mut() {
-            LogicalPlan::Filter { input, predicates } => {
+            LogicalOperator::Filter { input, predicates } => {
                 let Some(mask) = requirements(predicates) else {
                     return Ok(());
                 };
@@ -98,25 +100,26 @@ impl PlanRule for ReduceOuterJoins {
             }
             tree => (tree, 0),
         };
-        reduce(tree, n, required);
+        reduce(tree, *n, required);
         Ok(())
     }
 }
 
 // For a left-deep chain, [0, n-1) is the left input and n-1 is the right.
 // Validate all scans and conditions before committing changes on the way up.
-fn reduce(tree: &mut LogicalPlan<'_>, n: usize, required: u64) -> bool {
+fn reduce(tree: &mut LogicalOperator<'_>, n: usize, required: u64) -> bool {
     use JoinKind::*;
     if n == 1 {
         return plain_scan(tree, 0);
     }
-    let LogicalPlan::Join {
+    let LogicalOperator::Join {
         left,
         right,
         kind,
         conditions,
         on_probes,
         lock: None,
+        ..
     } = tree
     else {
         return false;

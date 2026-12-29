@@ -19,11 +19,8 @@ use catalog::Oid;
 #[derive(Clone, Copy)]
 pub(super) struct QueryCatalog<'a, 'b>(pub(super) catalog::Resolver<'a, 'b>);
 
-impl optimizer::query_optimizer::Catalog for QueryCatalog<'_, '_> {
+impl optimizer::logical_optimizer::scopes::Catalog for QueryCatalog<'_, '_> {
     type Error = error::Error;
-    fn security_barrier(self, view: Oid) -> error::Result<bool> {
-        Ok(self.0.security_barrier(view)?)
-    }
     fn count_star_equivalent(self) -> error::Result<bool> {
         use sql_types::postgres::builtins::procedure as proc;
         let input = self.0.aggregate(proc::COUNT_ANY)?;
@@ -62,8 +59,5 @@ impl optimizer::query_optimizer::Catalog for QueryCatalog<'_, '_> {
     }
     fn estimated_rows(self, table: Oid) -> error::Result<Option<f32>> {
         Ok(self.0.estimated_rows(table)?)
-    }
-    fn estimated_groups(self, table: Oid, column: u64) -> error::Result<Option<f32>> {
-        Ok(self.0.estimated_groups(table, column)?)
     }
 }

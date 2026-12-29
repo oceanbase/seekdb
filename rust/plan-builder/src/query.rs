@@ -15,7 +15,8 @@
 //! Bind the output of the selected tree. No catalog access or path search.
 
 use crate::PlanBuildError;
-use optimizer::{physical_planner::ColumnOrigins, OptimizedPlan};
+use crate::{lower, ColumnOrigins, PlanCatalog};
+use optimizer::LogicalPlan;
 use physical_plan::PhysicalPlan;
 use query::{CatalogColumnId, ColumnRef, Expr, RelationIndex};
 use sql_types::{ColumnDesc, SqlType};
@@ -33,29 +34,43 @@ pub struct OutputColumn {
 
 pub struct BuiltQuery<T, I> {
     pub plan: PhysicalPlan<T, I>,
+    pub startup: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
     pub parameter_types: BTreeMap<usize, SqlType>,
     pub columns: Vec<OutputColumn>,
     pub origins: ColumnOrigins,
 }
 
-pub fn build_init<T, I>(plan: OptimizedPlan<'_, T, I>) -> PhysicalPlan<T, I> {
-    PhysicalPlan {
-        root: plan.root,
-        output: plan.output,
-    }
+pub fn build_init<C: PlanCatalog>(
+    plan: LogicalPlan<'_,C::Bindings>,
+    catalog: &mut C,
+    parallel: bool,
+) -> Result<PhysicalPlan<C::Table, C::Index>, C::Error> {
+    let (built, _) = lower::build(plan, catalog, parallel)?;
+    Ok(built.plan)
 }
 
-pub fn build_query<T, I>(
-    plan: OptimizedPlan<'_, T, I>,
-) -> Result<BuiltQuery<T, I>, PlanBuildError> {
-    let OptimizedPlan {
-        root,
-        output,
-        parameters,
-        targets,
-        origins,
-    } = plan;
-    let columns = targets
+/// Only the statement root can acquire a rejection gate or a debug worker.
+/// Initialization plans have a separate entry point and cannot inherit these.
+pub struct QueryOptions {
+    pub parallel: bool,
+}
+
+pub fn build_query<C: PlanCatalog>(
+    mut plan: LogicalPlan<'_,C::Bindings>,
+    catalog: &mut C,
+    options: QueryOptions,
+) -> Result<BuiltQuery<C::Table, C::Index>, C::Error> {
+    let mut parameter_types = plan.take_parameters();
+    let statement = plan.statement();
+    let startup = plan
+        .startup()
+        .iter()
+        .map(|expression| crate::build_row_expression(expression, &[]))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (mut built, origins) = lower::build(plan, catalog, options.parallel)?;
+    parameter_types.extend(built.parameter_types);
+    let output = &built.plan.output;
+    let columns = built.output_columns
         .into_iter()
         .enumerate()
         .map(|(slot, item)| {
@@ -84,9 +99,11 @@ pub fn build_query<T, I>(
             })
         })
         .collect::<Result<_, PlanBuildError>>()?;
+    built.plan.root = lower::statement_root(built.plan.root, catalog, statement)?;
     Ok(BuiltQuery {
-        plan: PhysicalPlan { root, output },
-        parameter_types: parameters,
+        plan: built.plan,
+        startup,
+        parameter_types,
         columns,
         origins,
     })

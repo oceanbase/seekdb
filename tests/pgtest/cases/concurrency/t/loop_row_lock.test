@@ -1,0 +1,41 @@
+--disable_query_log
+-- Identical primary keys make a wrong lock target visible from a second session.
+CREATE TABLE ca(id int PRIMARY KEY,k int,alt int);
+CREATE TABLE cb(id int PRIMARY KEY,k int);
+CREATE INDEX cb_k ON cb(k);
+CREATE TABLE cc(id int PRIMARY KEY);
+INSERT INTO ca VALUES(1,1,NULL),(2,NULL,2);
+INSERT INTO cb VALUES(1,1),(2,2),(3,3);
+INSERT INTO cc VALUES(1);
+ANALYZE ca;
+ANALYZE cb;
+ANALYZE cc;
+--connect peer
+--switch default
+BEGIN;
+SELECT a.id FROM ca a JOIN cb b ON a.id+b.id=2 JOIN cc c ON c.id=b.id FOR UPDATE OF a;
+--switch peer
+--error 55P03
+SELECT id FROM ca WHERE id=1 FOR UPDATE NOWAIT;
+SELECT id FROM cb WHERE id=1 FOR UPDATE NOWAIT;
+--switch default
+ROLLBACK;
+BEGIN;
+SELECT a.id FROM ca a JOIN cb b ON coalesce(a.k,a.alt)=b.k JOIN cc c ON c.id=b.id FOR UPDATE OF b;
+--switch peer
+SELECT id FROM ca WHERE id=1 FOR UPDATE NOWAIT;
+--error 55P03
+SELECT id FROM cb WHERE id=1 FOR UPDATE NOWAIT;
+--switch default
+ROLLBACK;
+BEGIN;
+SELECT a.id FROM ca a JOIN cb b ON a.id+b.id=2 JOIN cc c ON c.id=b.id FOR UPDATE OF c;
+--switch peer
+SELECT id FROM ca WHERE id=1 FOR UPDATE NOWAIT;
+SELECT id FROM cb WHERE id=1 FOR UPDATE NOWAIT;
+--error 55P03
+SELECT id FROM cc WHERE id=1 FOR UPDATE NOWAIT;
+--switch default
+ROLLBACK;
+--disconnect peer
+DROP TABLE ca, cb, cc;

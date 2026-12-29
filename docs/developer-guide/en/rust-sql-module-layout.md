@@ -6,10 +6,12 @@ The session owns the transaction, provides a statement snapshot and returns
 result batches to the adapter.
 
 The [workspace manifest](../../../Cargo.toml) maps Cargo package names to their
-source directories. The optimizer, plan builder and executor each depend
-directly on [physical-plan](../../../rust/physical-plan/Cargo.toml) and
-[physical-expr](../../../rust/physical-expr/Cargo.toml). The optimizer and
-plan builder can construct plans without depending on the executor.
+source directories. The optimizer works on logical operators. It asks the
+[ExpressionEvaluator](../../../rust/optimizer/src/evaluation.rs) supplied by SQL
+for scalar values during planning. The plan builder and executor share the
+executable types in
+[physical-plan](../../../rust/physical-plan/Cargo.toml). Only the executor owns
+runtime operator state.
 For the earlier layout, see the [SQL pipeline history](rust-sql-pipeline.md).
 
 ## How a query becomes a physical plan
@@ -18,31 +20,82 @@ For the earlier layout, see the [SQL pipeline history](rust-sql-pipeline.md).
    [binding](../../../rust/binding/src/lib.rs) resolves names, types and operands
    into the [query](../../../rust/query/src/lib.rs) model, including `Query`,
    `BoundWrite` and the logical expression type [query::Expr](../../../rust/query/src/expression.rs).
-2. [rewrite](../../../rust/rewrite/src/lib.rs) expands stored definitions and
-   virtual columns. The [SQL read path](../../../rust/sql/src/select.rs) prepares
-   the bound query and supplies the optimizer with authorized catalog and storage
-   access.
-3. [optimizer](../../../rust/optimizer/src/lib.rs) builds and rewrites a logical
-   plan. Its [PhysicalPlanBuilder](../../../rust/optimizer/src/physical_planner/query.rs)
-   chooses scans, join methods and physical operators for each query block.
-   [PhysicalExprBuilder](../../../rust/optimizer/src/physical_planner/builder/expression.rs)
-   turns `query::Expr` into `physical_expr::PhysicalExpr` by binding column
-   references to input slots and resolving function calls. The resulting
-   [OptimizedPlan](../../../rust/optimizer/src/plan.rs)
-   carries the operator tree, output layout, parameter types, targets and column
-   origins.
-4. [plan-builder](../../../rust/plan-builder/src/query.rs) exposes `build_query`
-   and `build_init`. The first packages the tree and layout as a `PhysicalPlan`
-   and returns it with SQL result metadata in `BuiltQuery`. The second builds a
-   `PhysicalPlan` for an initialization query.
+2. The [SQL read path](../../../rust/sql/src/select.rs) checks permissions
+   and expands stored definitions and virtual columns.
+   [rewrite::normalize](../../../rust/rewrite/src/normalize.rs) canonicalizes
+   expressions and conditions recursively, preserving the relation graph.
+3. [logical_plan::build](../../../rust/optimizer/src/logical_plan/mod.rs)
+   consumes the bound query and constructs a `LogicalPlan`. Its initial
+   [Scope](../../../rust/optimizer/src/logical_plan/scope.rs) operator owns
+   the joins, projections, subqueries and CTE definitions of a query block.
+   Each occurrence of a table has its own scan identity, even in a self join.
+4. [optimizer::optimize](../../../rust/optimizer/src/lib.rs) rewrites the
+   logical plan, selects implementations and attaches the authorized bindings.
+   It returns a `LogicalPlan`. Both ordinary reads and retained CTE definitions
+   use the same [logical operators](../../../rust/optimizer/src/logical_plan/nodes.rs).
+5. [plan-builder](../../../rust/plan-builder/src/query.rs) consumes the plan.
+   [PhysicalPlanBuilder](../../../rust/plan-builder/src/lower/query.rs) binds
+   the chosen scans, maps columns to input slots and constructs executable
+   operators. Its [PhysicalExprBuilder](../../../rust/plan-builder/src/expression/compiler.rs)
+   maps logical expressions to executable programs.
 
-For writes, [sql/src/write.rs](../../../rust/sql/src/write.rs) passes the result
-of `optimize_write` to [build_write](../../../rust/plan-builder/src/write.rs).
-The resulting `BuiltWrite` contains parameter types and a write operation with
-bound assignments and selection criteria. The [plan-builder API](../../../rust/plan-builder/src/lib.rs)
-also provides `build_row_expression`, `build_row_assignment`,
-`build_session_expression` and `build_row_projection` for callers that supply
-their own input rows.
+### Evaluating constants during optimization
+
+The [SQL layer](../../../rust/sql/src/select.rs) supplies
+[ScalarEvaluator](../../../rust/plan-builder/src/expression.rs) through the
+statement catalog for queries and directly for writes and function bodies.
+The optimizer decides when a logical expression is safe to evaluate. To fold a
+constant in a reusable plan, it requires an immutable expression independent
+of both input rows and statement parameters.
+Only a custom plan may use the current parameter values to specialize a
+[VALUES membership test](../../../rust/optimizer/src/logical_optimizer/values_array.rs).
+
+The plan builder compiles each eligible expression with the same routine
+resolution as its execution site, evaluates it using
+[physical-expr](../../../rust/physical-expr/src/evaluate.rs) and drops the
+temporary program. A successful SQL NULL is a scalar value. If compilation
+or evaluation fails, the rule leaves the expression in place so execution
+can apply the original short-circuit and error semantics.
+
+### Where to add rules and implementation choices
+
+[Scope rules](../../../rust/optimizer/src/logical_optimizer/scopes/mod.rs)
+can use outer references, range identities and CTE ownership to prove a
+transformation safe. Expansion makes the joins, filters, projections and
+subqueries explicit. [Tree rules](../../../rust/optimizer/src/logical_optimizer/mod.rs)
+then operate on those nodes. Keep relation removal, predicate movement and
+decisions about constant evaluation here so that normalization preserves the
+input graph.
+
+[Path search](../../../rust/optimizer/src/physical_planner/search.rs) reads
+[statistics](../../../rust/optimizer/src/physical_planner/statistics.rs)
+and records alternatives in a temporary [path table](../../../rust/optimizer/src/path.rs).
+A path describes one way to produce a logical result. It records costs,
+properties and the specific child paths used to compute them. For example,
+an ordered index can satisfy a requested ordering, while another scan needs a
+sort. Extraction follows the chosen child IDs and writes the corresponding
+strategies to the logical tree. The path table and its IDs expire here.
+
+The [binding catalog](../../../rust/plan-builder/src/lower/catalog.rs) supplies
+handles, layouts, function metadata and observers. The builder adapts
+projections and expression slots to the actual layout. Keep access choices,
+join ordering and method settings in the optimizer. Both `build_query` and
+`build_init` [validate](../../../rust/plan-builder/src/lower/validate.rs)
+required strategies and account for each scan binding once, including
+discarded scans. The first returns `BuiltQuery` with result metadata. The
+second builds a retained definition without the main statement's gate or
+debug worker.
+
+### Writes
+
+[SQL write preparation](../../../rust/sql/src/write.rs) normalizes a
+`BoundWrite` and calls `logical_plan::build_write`. A logical `Modify` node
+retains assignments and row predicates. The [write planner](../../../rust/optimizer/src/physical_planner/write.rs)
+chooses row access before [build_write](../../../rust/plan-builder/src/write.rs)
+binds expressions and returns a `BuiltWrite`. Reads feeding a write use
+`Purpose::WriteSource`. The optimizer can then extract startup predicates and
+plan a partitioned delete. For a materialized CTE and its membership test,
+`optimize_membership` plans both inputs before either executable tree is built.
 
 ## Plans and execution state
 
@@ -114,12 +167,12 @@ active holds come from the engine's current state.
 
 ## Where to make a change
 
-Change syntax in `parser`, name resolution in `binding` and stored definition
-expansion in `rewrite`. Put access path selection and join planning in
-`optimizer`. Change result metadata and write plan construction in
-`plan-builder`. Use `physical-plan` for operator and write plan types,
-`physical-expr` for physical expressions and their evaluation, and `executor`
-for operator state and row processing.
+Change syntax in `parser`, name resolution in `binding` and expression
+normalization in `rewrite`. Put relational rewrites, access path selection
+and join planning in `optimizer`. Change expression compilation, result metadata
+and write plan construction in `plan-builder`. Use `physical-plan` for operator
+and write plan types, `physical-expr` for physical expressions and their
+evaluation, and `executor` for operator state and row processing.
 
 ## Split parallel changes at a crate interface
 

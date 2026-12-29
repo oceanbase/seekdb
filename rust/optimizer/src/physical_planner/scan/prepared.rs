@@ -12,31 +12,31 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Parameter-sensitive equality scans. The session owns cache policy
-//! and snapshot access. Only the optimizer selects and installs a path.
-
-use physical_plan::{
-    IndexSearch, Operator, PrimaryKeySelection, PrimaryScan, ScanAccess, TupleSearch,
-};
+//! Estimate a parameterized equality scan on the authorized statement
+//! snapshot. Compare the bounded probe with a full scan before binding.
+use super::super::search::{Alternatives, Step};
+use super::ScanStrategy;
+use crate::path::{self, Cost};
+use crate::{LogicalOperator, Statistics};
 use query::{BoundParameter, ColumnRef, Comparison, Expr, Predicate};
+use std::collections::BTreeSet;
 use values::ScalarValue;
 
 pub struct Equality {
-    column: u64,
-    parameter: usize,
+    pub column: u64,
+    pub parameter: usize,
 }
 
 impl Equality {
-    pub fn capture(q: &query::Query<'_>) -> Option<Self> {
-        let [query::RangeTableEntry::Table(_)] = q.relations.as_slice() else {
-            return None;
-        };
-        let [Predicate::Compare {
-            left,
-            right,
-            operator,
-            ..
-        }] = q.filter.as_slice()
+    fn capture(filters: &[Predicate]) -> Option<Self> {
+        let [
+            Predicate::Compare {
+                left,
+                right,
+                operator,
+                ..
+            },
+        ] = filters
         else {
             return None;
         };
@@ -62,25 +62,6 @@ impl Equality {
     }
 }
 
-fn simple_scan<T, I>(
-    node: &mut Operator<T, I>,
-    aggregate: bool,
-) -> Option<(&T, &mut ScanAccess<I>)> {
-    match node {
-        Operator::Aggregate { input, keys, .. } if keys.is_empty() && !aggregate => {
-            simple_scan(input, true)
-        }
-        Operator::Projection { input, .. } | Operator::Filter { input, .. } => {
-            simple_scan(input, aggregate)
-        }
-        Operator::Scan {
-            table,
-            access: path @ ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        } => Some((table, path)),
-        _ => None,
-    }
-}
-
 // Model 128 narrow tuples per page plus per-row CPU and one equality test.
 pub fn sequential_cost(rows: f64) -> f64 {
     (rows / 128.0).ceil() + rows * 0.0125
@@ -89,42 +70,97 @@ pub fn sequential_cost(rows: f64) -> f64 {
 /// Stop reading once a frequent key can no longer justify a custom scan.
 pub const PROBE_LIMIT: usize = 128;
 
-pub struct Estimate<I> {
+pub struct Estimate {
     pub rows: f64,
-    pub probe: Option<(I, usize, ScalarValue)>,
+    pub probe: Option<(sql_types::Oid, usize, ScalarValue)>,
 }
 
-impl Equality {
-    /// The callback may decline when cache policy prefers a generic plan
-    /// or the relation cannot be sampled on the statement snapshot.
-    pub fn choose<T, I, E>(
-        self,
-        plan: &mut crate::OptimizedPlan<'_, T, I>,
-        estimate: impl FnOnce(&T, u64, usize, Option<&[usize]>) -> Result<Option<Estimate<I>>, E>,
-    ) -> Result<Option<f64>, E> {
-        let slots = plan.root.scan_slots();
-        let Some((table, path)) = simple_scan(&mut plan.root, false) else {
-            return Ok(None);
+impl Estimate {
+    fn alternatives(self) -> Alternatives {
+        // Once the bounded sample stops early, the true selectivity is
+        // unknown. In that case we keep the full scan as the only path.
+        let rows = self
+            .probe
+            .as_ref()
+            .filter(|(_, hits, _)| *hits < PROBE_LIMIT)
+            .map_or(self.rows, |(_, hits, _)| *hits as f64);
+        let sequential = (
+            Step::Scan(Box::new(ScanStrategy::primary(
+                values::PrimaryKeySelection::Full,
+            ))),
+            Cost::Estimated {
+                startup: 0.,
+                total: path::Estimate {
+                    rows,
+                    cost: sequential_cost(self.rows),
+                },
+            },
+        );
+        let Some((index, _, value)) = self.probe.filter(|(_, hits, _)| *hits < PROBE_LIMIT) else {
+            return Alternatives::One(sequential);
         };
-        let Some(sample) = estimate(table, self.column, self.parameter, slots.as_deref())? else {
-            return Ok(None);
-        };
-        let sequential = sequential_cost(sample.rows);
-        if let Some((index, hits, value)) = sample.probe {
-            let probe = 4.0 + hits as f64 * 0.025;
-            if hits < PROBE_LIMIT && probe < sequential {
-                *path = ScanAccess::Secondary {
-                    index,
-                    key: IndexSearch::Tuple(TupleSearch {
-                        heap: None,
-                        comparison: Comparison::Eq,
-                        bound: vec![value],
-                        bitmap: false,
-                    }),
-                };
-                return Ok(Some(probe));
-            }
+        Alternatives::Pair {
+            first: sequential,
+            second: (
+                Step::Scan(Box::new(ScanStrategy::index_only(index, value))),
+                Cost::Estimated {
+                    startup: 4.,
+                    total: path::Estimate {
+                        rows,
+                        cost: 4.0 + rows * 0.025,
+                    },
+                },
+            ),
+            tolerance: 1.,
         }
-        Ok(Some(sequential))
     }
+}
+
+pub(super) fn select<C: Statistics>(
+    catalog: &C,
+    root: &LogicalOperator<'_>,
+) -> Result<Option<Alternatives>, C::Error> {
+    use LogicalOperator::*;
+    let (input, columns) = match root {
+        Project { input, columns, .. } => (input, columns),
+        Aggregate {
+            input,
+            columns,
+            keys,
+            sets,
+            having,
+            ..
+        } if keys.is_empty() && sets.is_empty() && having.is_empty() => (input, columns),
+        _ => return Ok(None),
+    };
+    let Filter { input, predicates } = input.as_ref() else {
+        return Ok(None);
+    };
+    let Some(key) = Equality::capture(predicates) else {
+        return Ok(None);
+    };
+    let Scan {
+        table, lock: None, ..
+    } = input.as_ref()
+    else {
+        return Ok(None);
+    };
+    if table.sampling.is_some()
+        || table.index_hints.is_some()
+        || table.snapshot.is_some()
+        || table.partitions.is_some()
+    {
+        return Ok(None);
+    }
+
+    // Preserve the logical column IDs. A system column such as xmin can
+    // require a heap read even for an otherwise covering equality index.
+    let mut columns_read = BTreeSet::from([key.column]);
+    for item in columns {
+        item.expression.read_columns(&mut columns_read);
+    }
+    let Some(estimate) = catalog.equality_sample(table, &key, &columns_read)? else {
+        return Ok(None);
+    };
+    Ok(Some(estimate.alternatives()))
 }

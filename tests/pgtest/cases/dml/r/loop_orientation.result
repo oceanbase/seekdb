@@ -1,0 +1,198 @@
+QUERY PLAN
+Limit (actual rows=2.00 loops=1)
+  ->  Nested Loop Left Join (actual rows=2.00 loops=1)
+        ->  Result (actual rows=1.00 loops=1)
+              ->  Result (actual rows=1.00 loops=1)
+        ->  Seq Scan on many m (actual rows=2.00 loops=1)
+QUERY PLAN
+Limit (actual rows=2.00 loops=1)
+  ->  Nested Loop Left Join (actual rows=2.00 loops=1)
+        ->  Result (actual rows=1.00 loops=1)
+        ->  Seq Scan on many m (actual rows=2.00 loops=1)
+QUERY PLAN
+Limit (actual rows=2.00 loops=1)
+  ->  Nested Loop Left Join (actual rows=2.00 loops=1)
+        ->  Result (actual rows=1.00 loops=1)
+        ->  Seq Scan on many m (actual rows=2.00 loops=1)
+QUERY PLAN
+Limit (actual rows=2.00 loops=1)
+  ->  Nested Loop (actual rows=2.00 loops=1)
+        ->  Result (actual rows=1.00 loops=1)
+        ->  Seq Scan on many m (actual rows=2.00 loops=1)
+QUERY PLAN
+Nested Loop
+  Join Filter: ((a.k + b.k) < 5)
+  ->  Seq Scan on one b
+  ->  Seq Scan on many a
+ak	av	bk	bv
+1	x	2	first
+2	y	2	first
+2	z	2	first
+QUERY PLAN
+Nested Loop
+  Filter: (a.k <> b.k)
+  ->  Seq Scan on many b
+  ->  Materialize
+        ->  Seq Scan on few a
+note	label
+a	q
+a	w
+a	y
+a	z
+b	q
+b	w
+b	x
+note	label
+a	NULL
+b	first
+c	NULL
+note	label
+a	y
+a	z
+note	label
+a	q
+a	w
+QUERY PLAN
+Aggregate
+  ->  Result
+        Filter: (b.k > 0)
+        ->  Result
+              Filter: (ANY (a.k = one.k))
+              ->  Nested Loop
+                    Filter: (a.k <> b.k)
+                    ->  Seq Scan on many b
+                    ->  Materialize
+                          ->  Seq Scan on few a
+              SubPlan any_1
+                ->  Hash
+                      ->  Seq Scan on one
+QUERY PLAN
+Nested Loop
+  Join Filter: (COALESCE(a.k, a.alt) = b.k)
+  ->  Seq Scan on ca a
+  ->  Index Scan using cb_k on cb b
+        Index Cond: (k = COALESCE(a.k, a.alt))
+ak	bk
+1	1
+NULL	3
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Nested Loop (actual rows=10.00 loops=1)
+        Filter: ((x.k = y.k) OR (x.v = y.v))
+        Rows Removed by Filter: 990
+        ->  Seq Scan on y (actual rows=100.00 loops=1)
+        ->  Materialize (actual rows=10.00 loops=100)
+              ->  Seq Scan on x (actual rows=10.00 loops=1)
+QUERY PLAN
+Nested Loop Left Join (actual rows=2.00 loops=1)
+  Join Filter: (c.k = COALESCE(b.v, a.v))
+  ->  Nested Loop Left Join (actual rows=2.00 loops=1)
+        Join Filter: (b.k = a.k)
+        Filter: (COALESCE(b.v, a.v) = 2)
+        Rows Removed by Filter: 4
+        ->  Index Scan using sm_k on sm a (actual rows=6.00 loops=1)
+              Index Cond: (k <= 9)
+        ->  Bitmap Heap Scan on sm b (actual rows=1.00 loops=6)
+              Recheck Cond: (k = a.k)
+              ->  Bitmap Index Scan on sm_k (actual rows=1.00 loops=6)
+                    Index Cond: (k = a.k)
+  ->  Materialize (actual rows=1.00 loops=2)
+        ->  Index Scan using sm_k on sm c (actual rows=1.00 loops=1)
+              Index Cond: (k = 2)
+ak	bk	ck
+1	1	2
+2	2	2
+QUERY PLAN
+Nested Loop Left Join (actual rows=91.00 loops=1)
+  Join Filter: (a.k < b.k)
+  Rows Removed by Join Filter: 126
+  ->  Seq Scan on sm a (actual rows=6.00 loops=1)
+  ->  Materialize (actual rows=36.00 loops=6)
+        ->  Nested Loop (actual rows=36.00 loops=1)
+              ->  Seq Scan on sm b (actual rows=6.00 loops=1)
+              ->  Materialize (actual rows=6.00 loops=6)
+                    ->  Seq Scan on other_sm c (actual rows=6.00 loops=1)
+QUERY PLAN
+Nested Loop Left Join (actual rows=1.00 loops=1)
+  ->  Index Scan using da_pkey on da a (actual rows=1.00 loops=1)
+        Index Cond: (k = 1)
+  ->  Index Scan using db_pkey on db b (actual rows=1.00 loops=1)
+        Index Cond: ((k = a.k) AND (v = a.v))
+ak	bk	v
+1	1	2
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Nested Loop (actual rows=4.00 loops=1)
+        ->  Seq Scan on ax (actual rows=3.00 loops=1)
+        ->  Index Scan using byy_pkey on byy (actual rows=1.33 loops=3)
+              Index Cond: (k = ANY (ARRAY[ax.k, ax.v]))
+count
+4
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Nested Loop (actual rows=4.00 loops=1)
+        ->  Seq Scan on ax (actual rows=3.00 loops=1)
+        ->  Index Only Scan using byy_k on byy (actual rows=1.33 loops=3)
+              Index Cond: (k = ANY (ARRAY[ax.k, ax.v]))
+count
+4
+x	q	n
+3	NULL	NULL
+4	NULL	NULL
+nextval
+2
+QUERY PLAN
+Nested Loop (actual rows=768.00 loops=1)
+  ->  Nested Loop (actual rows=128.00 loops=1)
+        ->  Seq Scan on a (actual rows=128.00 loops=1)
+        ->  Index Scan using b_v on b (actual rows=1.00 loops=128)
+              Index Cond: (v = a.k)
+  ->  Materialize (actual rows=6.00 loops=128)
+        ->  Seq Scan on c (actual rows=6.00 loops=1)
+QUERY PLAN
+Nested Loop (actual rows=594.00 loops=1)
+  ->  Nested Loop (actual rows=99.00 loops=1)
+        ->  Seq Scan on a (actual rows=99.00 loops=1)
+              Filter: (k < 100)
+              Rows Removed by Filter: 29
+        ->  Index Scan using b_pkey on b (actual rows=1.00 loops=99)
+              Index Cond: (k = a.k)
+  ->  Materialize (actual rows=6.00 loops=99)
+        ->  Seq Scan on c (actual rows=6.00 loops=1)
+QUERY PLAN
+Nested Loop (actual rows=1.00 loops=1)
+  ->  Limit (actual rows=1.00 loops=1)
+        ->  Result (actual rows=1.00 loops=1)
+  ->  Materialize (actual rows=1.00 loops=1)
+        ->  Nested Loop (actual rows=1.00 loops=1)
+              Filter: ((b.k + c.k) = 2)
+              Rows Removed by Filter: 9999
+              ->  Seq Scan on f1 b (actual rows=100.00 loops=1)
+              ->  Materialize (actual rows=100.00 loops=100)
+                    ->  Seq Scan on f2 c (actual rows=100.00 loops=1)
+QUERY PLAN
+Nested Loop Left Join (actual rows=9900.00 loops=1)
+  Join Filter: (1 < b.k)
+  Rows Removed by Join Filter: 100
+  ->  Limit (actual rows=1.00 loops=1)
+        ->  Result (actual rows=1.00 loops=1)
+  ->  Materialize (actual rows=10000.00 loops=1)
+        ->  Nested Loop (actual rows=10000.00 loops=1)
+              ->  Seq Scan on f1 b (actual rows=100.00 loops=1)
+              ->  Materialize (actual rows=100.00 loops=100)
+                    ->  Seq Scan on f2 c (actual rows=100.00 loops=1)
+x	k	k
+1	1	0
+x	k	k
+1	1	0
+1	1	0
+x	y	k	k
+1	2	1	0
+1	2	1	0
+x	k	k
+1	1	0
+1	1	0
+x	k	k
+x	k	k
+1	1	0
+1	1	0

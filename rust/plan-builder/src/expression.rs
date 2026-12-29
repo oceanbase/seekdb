@@ -12,14 +12,41 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Bind standalone expressions for SQL and table rewrites.
+//! Compile expressions for planning, executable operators and SQL callers.
 
-use crate::PlanBuildError;
-use optimizer::physical_planner::PhysicalExprBuilder;
+mod compiler;
+
+pub use compiler::{build_row_expression, PlanBuildError};
+pub(crate) use compiler::{
+    check_projection, output_column, resolved_type, target_column, visit_group_inputs,
+    PhysicalExprBuilder,
+};
 use physical_expr::PhysicalExpr;
 use query::Expr;
 use sql_types::SqlType;
 use std::sync::Arc;
+use values::ScalarValue;
+
+/// Compile a temporary expression for one optimization-time evaluation.
+/// The returned value owns its data. No evaluation state escapes the call.
+pub struct ScalarEvaluator;
+
+impl optimizer::ExpressionEvaluator for ScalarEvaluator {
+    fn try_evaluate(&self, expression: &Expr, parameters: &[ScalarValue]) -> Option<ScalarValue> {
+        let program = build_row_expression(expression, &[]).ok()?;
+        physical_expr::with_standalone_context(|context| {
+            program.evaluate_with_values(&[], parameters, context)
+        })
+        .ok()
+    }
+
+    fn try_evaluate_aggregate_argument(&self, expression: &Expr) -> Option<ScalarValue> {
+        build_session_expression(expression, &[])
+            .ok()?
+            .evaluate(&[])
+            .ok()
+    }
+}
 
 /// Compile an expression whose caller supplies session services, including
 /// RETURNING projections and user-defined aggregate callbacks.

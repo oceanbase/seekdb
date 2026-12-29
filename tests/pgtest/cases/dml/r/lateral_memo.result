@@ -16,6 +16,59 @@ id	k	x	y
 6	NULL	7	NULL
 7	NULL	8	shared
 8	NULL	7	longer than an inline value
+QUERY PLAN
+Sort
+  Sort Key: i.id, p.k
+  ->  Nested Loop
+        ->  Nested Loop Left Join
+              Join Filter: (p.k <> i.id)
+              ->  Seq Scan on lm_items i
+              ->  Materialize
+                    ->  Seq Scan on lm_pad p
+        ->  Memoize
+              Cache Key: p.k, i.v
+              Cache Mode: binary
+              ->  Limit
+                    ->  Seq Scan on lm_pad t
+id	k	x	y
+1	2	2	shared
+2	1	1	different
+3	1	1	shared
+3	2	2	shared
+4	1	1	shared
+4	2	2	shared
+5	1	1	NULL
+5	2	2	NULL
+6	1	1	NULL
+6	2	2	NULL
+7	1	1	shared
+7	2	2	shared
+8	1	1	longer than an inline value
+8	2	2	longer than an inline value
+QUERY PLAN
+Nested Loop
+  ->  Nested Loop Left Join
+        Join Filter: (p.k <> i.id)
+        ->  Seq Scan on lm_items i
+        ->  Materialize
+              ->  Seq Scan on lm_pad p
+  ->  Limit
+        ->  Seq Scan on lm_pad t
+id	k	x	y
+1	2	2	shared
+2	1	1	different
+3	1	1	shared
+3	2	2	shared
+4	1	1	shared
+4	2	2	shared
+5	1	1	NULL
+5	2	2	NULL
+6	1	1	NULL
+6	2	2	NULL
+7	1	1	shared
+7	2	2	shared
+8	1	1	longer than an inline value
+8	2	2	longer than an inline value
 id	k	x	y
 1	1	7	shared
 2	1	7	different
@@ -56,3 +109,21 @@ Nested Loop
               Output: ((p.k)), (t.v)
               ->  Seq Scan on pg_temp.lm_items u
                     Output: (p.k), t.v
+id	bk	pk	x	y
+1	1	1	1	1
+1	1	2	1	1
+1	2	1	1	2
+1	2	2	1	2
+2	1	1	2	1
+2	1	2	2	1
+2	2	1	2	2
+2	2	2	2	2
+id	bk	pk	x	y
+1	1	1	1	1
+1	1	2	1	1
+1	2	1	1	2
+1	2	2	1	2
+2	1	1	2	1
+2	1	2	2	1
+2	2	1	2	2
+2	2	2	2	2

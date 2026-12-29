@@ -116,10 +116,10 @@ impl Session {
             // Lifting a WITH definition into a command would eagerly execute
             // a materialized input whose only consumers are dead sublinks.
             let access = self.read_access()?;
-            if let Ok(mut analyzed) = analyze_select(access.resolver()?, b"", query,
+            if let Ok(analyzed) = analyze_select(access.resolver()?, b"", query,
                 SelectPurpose::Execute(types), || Ok(&access))
             {
-                if optimizer::prune_scalar_outputs(&mut analyzed.query, &mut Vec::new()).is_some() {
+                if optimizer::logical_optimizer::scopes::has_unread_ctes(optimizer::logical_plan::build(analyzed.query)?) {
                     return Ok(None);
                 }
             }

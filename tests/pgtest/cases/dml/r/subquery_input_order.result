@@ -1,0 +1,128 @@
+QUERY PLAN
+Result
+  InitPlan expr_1
+    ->  Limit
+          ->  Index Scan using t_pkey on t
+first
+1
+QUERY PLAN
+Result
+  Filter: (ANY (p.id = t.k))
+  ->  Seq Scan on p
+  SubPlan any_1
+    ->  Hash
+          ->  Materialize
+                ->  Limit
+                      ->  Index Scan using t_pkey on t
+id
+1
+id	k
+1	1
+9876	1
+id	matches
+1	t
+9876	f
+id	k
+1	1
+9876	9876
+id	k
+1	1
+9876	9876
+id	id	pick
+1	1	1
+1	9876	9876
+9876	1	1
+9876	9876	9876
+id	k
+1	1
+9876	9876
+id	k	v
+1	1	1
+9876	9876	1
+QUERY PLAN
+Sort
+  Sort Key: p.id
+  ->  Result
+        ->  Seq Scan on p
+        SubPlan any_1
+          ->  Limit
+                ->  Index Scan using t_pkey on t
+id	matches
+1	t
+9876	f
+id	matches
+1	t
+9876	t
+QUERY PLAN
+Sort
+  Sort Key: p.id
+  ->  Result
+        InitPlan expr_1
+          ->  Limit
+                With Ties: t.k
+                ->  Index Scan using t_pkey on t
+        ->  Seq Scan on p
+id	first
+1	1
+9876	1
+id	first
+1	1
+9876	9876
+QUERY PLAN
+Result
+  InitPlan expr_1
+    ->  Limit
+          With Ties: id
+          ->  Index Scan using tied_pkey on tied
+v
+0
+QUERY PLAN
+Result
+  InitPlan expr_1
+    ->  Limit
+          With Ties: id
+          ->  Result
+                ->  Sort
+                      Sort Key: id
+                      ->  Seq Scan on tied
+v
+1
+n
+2
+first
+2
+first
+2
+x
+2
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+  InitPlan expr_1
+    ->  Limit (actual rows=1.00 loops=1)
+          ->  Merge Append (actual rows=1.00 loops=1)
+                Sort Key: ua.k
+                ->  Index Scan using ua_pkey on ua (actual rows=1.00 loops=1)
+                ->  Index Scan using ub_pkey on ub (actual rows=1.00 loops=1)
+first
+1
+first
+1
+first
+-1
+n
+2
+n
+2
+rn	n
+1	5
+rn	n
+1	5
+2	9
+first
+t
+peer
+t
+peer
+t
+peer
+f

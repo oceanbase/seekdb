@@ -14,9 +14,8 @@
 
 //! Relational operations over bound expressions and logical column identities.
 
-use query::{
-    Expr, SortKey, Predicate, RelationRef, TargetEntry, RelationIndex,
-};
+use crate::logical_plan::scope::Scope;
+use query::{Expr, SortKey, Predicate, TargetEntry, RelationIndex};
 
 pub enum SubqueryTest {
     Exists { negated: bool },
@@ -36,15 +35,16 @@ pub struct RowLimit {
 
 pub enum ScalarProbe<'sql> {
     Rows(Box<RowProbe<'sql>>),
-    RowTest { input: Box<LogicalPlan<'sql>>, test: Box<SubqueryTest>, correlated:bool },
-    Query { kind: query::SubqueryKind, input: Box<LogicalPlan<'sql>>, independent: bool },
+    RowTest { input: Box<LogicalOperator<'sql>>, test: Box<SubqueryTest>, correlated:bool },
+    Query { kind: query::SubqueryKind, input: Box<LogicalOperator<'sql>>, independent: bool },
 }
 
 pub struct RowProbe<'sql> {
+    pub strategy:Option<Box<crate::physical_planner::probe::ProbeStrategy>>,
     pub distinct: bool,
     pub independent: bool,
     pub limit: RowLimit,
-    pub input: LogicalPlan<'sql>,
+    pub input: LogicalOperator<'sql>,
     pub predicates: Vec<Predicate>,
     pub kind: query::SubqueryKind,
     pub children: Vec<(usize, ScalarProbe<'sql>)>,
@@ -61,42 +61,62 @@ pub struct WorkTable<'sql> {
 }
 
 pub struct RecursiveAnchor<'sql> {
-    pub input: LogicalPlan<'sql>,
+    pub strategy: Option<crate::physical_planner::recursive::Strategy>,
+    pub input: LogicalOperator<'sql>,
     pub work: WorkTable<'sql>,
 }
 
 /// Source boundaries that disappear when a FROM list becomes a join tree.
 /// Only plain, unhinted lists and explicit joins can change order.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum JoinScope {
+    /// Original range identities in the chosen input order of this block.
+    Ordered(Box<[RelationIndex]>),
     Fixed,
     Comma(usize),
     Explicit(usize),
 }
 
 impl JoinScope {
-    pub(crate) fn from_query(q: &query::Query<'_>) -> Self {
-        if q.relations.len() < 2 || q.lock.is_some() || !q.subqueries.is_empty()
-            || !q.common_tables.is_empty() || !q.hints.items.is_empty()
-            || !q.named_window_columns.is_empty() || q.limit.is_some()
-            || !q.order.is_empty() || q.options.distinct || q.set.is_some()
+    pub(crate) fn from_scope(q: &Scope<'_>) -> Self {
+        if q.input.operands.len() < 2 || q.input.lock.is_some() || !q.apply.is_empty()
+            || !q.definitions.is_empty() || q.input.hinted
+            || !q.output.window_columns.is_empty() || q.limit.is_some()
+            || !q.order.is_empty() || q.output.distinct || q.input.set.is_some()
         {
             return Self::Fixed;
         }
-        if q.sources.roots.len() == q.relations.len() {
-            return Self::Comma(q.relations.len());
+        if q.input.joins.roots.len() == q.input.operands.len() {
+            return Self::Comma(q.input.operands.len());
         }
-        if q.sources.roots.len() == 1 && q.sources.nodes.iter().all(|(_, source)| match source {
+        if q.input.joins.roots.len() == 1 && q.input.joins.nodes.iter().all(|(_, source)| match source {
             query::Source::Table(_) => true,
             query::Source::Join { keys, using_alias, .. } => keys.is_empty() && using_alias.is_none(),
         }) {
-            return Self::Explicit(q.relations.len());
+            return Self::Explicit(q.input.operands.len());
         }
         Self::Fixed
     }
 }
 
-pub enum LogicalPlan<'sql> {
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum SetBranchExecution {
+    #[default]
+    Read,
+    /// Retain the typed input to a binary operator without scanning it.
+    Empty,
+    /// Remove the input and simplify the parent operation.
+    Pruned,
+}
+
+pub enum LogicalOperator<'sql> {
+    Modify {
+        command: Box<super::Modification>,
+        strategy: Option<Box<crate::physical_planner::write::WriteStrategy>>,
+    },
+    /// A projection over a graph of lexical bindings, before lowering
+    /// scoped references into explicit joins and scalar probes.
+    Scope(Box<Scope<'sql>>),
     OneRow,
     Recursive {
         traversal: Option<(Box<query::TraversalSpec>, Vec<TargetEntry<'sql>>)>,
@@ -104,12 +124,13 @@ pub enum LogicalPlan<'sql> {
         // not enlarge the enum for every plan in an ordinary query.
         anchor: Box<RecursiveAnchor<'sql>>,
         /// Optional inner-joined base relation and its original range index.
-        joined: Option<(usize, RelationRef<'sql>)>,
+        joined: Option<(usize, crate::ScanBinding<'sql>)>,
         distinct: bool,
         filter: Vec<Predicate>,
         projection: Vec<TargetEntry<'sql>>,
     },
     FunctionScan {
+        cast: bool,
         alias: std::borrow::Cow<'sql, [u8]>,
         columns: Vec<Vec<u8>>,
         argument: Expr,
@@ -117,21 +138,24 @@ pub enum LogicalPlan<'sql> {
         probes: Vec<(usize, ScalarProbe<'sql>)>,
     },
     Sample {
-        table: RelationRef<'sql>,
+        table: crate::ScanBinding<'sql>,
         block: bool,
         percent: Expr,
         seed: Option<Expr>,
     },
     Scan {
+        strategy: Option<Box<crate::physical_planner::scan::ScanStrategy>>,
         lock: Option<query::QueryLock>,
         relation: RelationIndex,
-        table: RelationRef<'sql>,
+        table: crate::ScanBinding<'sql>,
     },
-    Set { values: bool, branches: Vec<(Self, query::SetBranchExecution)>, operator: sql_types::query::SetOperator },
+    Set { strategy: Option<Box<crate::physical_planner::set::SetStrategy>>, values: bool, branches: Vec<(Self, SetBranchExecution)>, operator: sql_types::query::SetOperator },
     Values {
         cells: Vec<Expr>,
     },
     Inline {
+        /// CTE readers preserve their own evaluation and visibility boundary.
+        common_table: bool,
         view: Option<sql_types::Oid>,
         column_aliases: Vec<std::borrow::Cow<'sql, [u8]>>,
         row_presence: bool,
@@ -145,10 +169,12 @@ pub enum LogicalPlan<'sql> {
         input: Box<Self>,
     },
     ScalarApply {
+        strategy: Option<Box<crate::physical_planner::apply::ApplyPlan>>,
         outer: Box<Self>,
         probes: Vec<(usize, ScalarProbe<'sql>)>,
     },
     SubqueryFilter {
+        strategy: Option<Box<crate::physical_planner::subquery::SubqueryStrategy>>,
         negated: bool,
         outer: Box<Self>,
         inner: Box<Self>,
@@ -156,6 +182,7 @@ pub enum LogicalPlan<'sql> {
         test: Box<SubqueryTest>,
     },
     Join {
+        strategy: Option<crate::physical_planner::join::JoinPlan>,
         lock: Option<(Vec<RelationIndex>, query::QueryLock)>,
         left: Box<Self>,
         right: Box<Self>,
@@ -168,31 +195,39 @@ pub enum LogicalPlan<'sql> {
         predicates: Vec<Predicate>,
     },
     Project {
-        semantics: crate::logical_optimizer::BlockSemantics,
+        join_scope: JoinScope,
         final_outputs: Vec<usize>,
         input: Box<Self>,
         columns: Vec<TargetEntry<'sql>>,
     },
     Aggregate {
+        join_scope: JoinScope,
+        strategy: Option<crate::physical_planner::aggregate::AggregateStrategy>,
+        /// An explicit grouping clause, even GROUP BY (), has its own semantics.
+        implicit_group: bool,
+        /// ORDER BY may contain an aggregate absent from the target list.
+        order_uses_input: bool,
         input: Box<Self>,
-        semantics: crate::logical_optimizer::BlockSemantics,
         sets: Vec<Vec<usize>>,
         having: Vec<Predicate>,
         keys: Vec<SortKey>,
         columns: Vec<TargetEntry<'sql>>,
     },
     Window {
+        strategy:Option<crate::physical_planner::window::WindowStrategy>,
         final_outputs: Vec<usize>,
         input: Box<Self>,
         columns: Vec<TargetEntry<'sql>>,
     },
     Distinct {
+        strategy: Option<crate::physical_planner::distinct::DistinctStrategy>,
         input: Box<Self>,
         prefix: usize,
         requested_order: usize,
         unordered_consumer: bool,
     },
     Order {
+        strategy: Option<crate::physical_planner::OrderStrategy>,
         input: Box<Self>,
         keys: Vec<SortKey>,
     },

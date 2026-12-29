@@ -1,0 +1,370 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Strict equalities on both sides of a binary join reject the NULL
+//! extension. Move them to the join before choosing an access path.
+
+use super::{access, LogicalOperator, PlanCatalog};
+use query::{Expr, JoinKind, Predicate};
+
+/// Only the equality key is read for an existence test. Keep the original
+/// slot numbers so a residual comparison can still run on a hash miss or
+/// after abandoning a hash table under memory pressure.
+pub(super) fn bind_key<C: PlanCatalog>(
+    catalog: &C,
+    source: &mut physical_plan::Inner<C::Table, C::Index>,
+    slots: &[u64],
+    columns: &[catalog_types::Column],
+    index: sql_types::Oid,
+) -> Result<(), C::Error> {
+    let physical_plan::Inner::Table(table) = &*source else { return Err(super::Unsupported.into()) };
+    let storage=catalog.bind_index(table,index)?;
+    let index=super::OrderedIndex{storage,fetch_heap:false,positions:vec![0]};
+    if !install_cover::<C>(source,slots,columns,index)? {return Err(super::Unsupported.into())}
+    Ok(())
+}
+
+pub(super) fn install_cover<C: PlanCatalog>(
+    source: &mut physical_plan::Inner<C::Table, C::Index>,
+    slots: &[u64],
+    columns: &[catalog_types::Column],
+    index: super::OrderedIndex<C::Index>,
+) -> Result<bool, C::Error> {
+    install_scan::<C>(source, slots, columns, super::merge_group::scan(index))
+}
+
+pub(super) fn install_scan<C: PlanCatalog>(
+    source: &mut physical_plan::Inner<C::Table, C::Index>,
+    slots: &[u64],
+    columns: &[catalog_types::Column],
+    access: physical_plan::ScanAccess<C::Index>,
+) -> Result<bool, C::Error> {
+    use physical_plan::{Inner, Operator, PhysicalPlan};
+    let columns = slots.iter().map(|id| {
+        columns.iter().find(|c| c.id == *id).map(|c| c.column_type.clone()).ok_or(super::Unsupported)
+    }).collect::<Result<_, _>>()?;
+    let plan = PhysicalPlan { root: Operator::OneRow, output: sql_types::RowLayout::new(columns) };
+    let Inner::Table(table) = std::mem::replace(source, Inner::Query(Box::new(plan)))
+        else { unreachable!() };
+    let Inner::Query(plan) = source else { unreachable!() };
+    plan.root = Operator::Scan { table, access };
+    Ok(true)
+}
+
+pub(super) fn null_extend(left: usize, right: usize) -> physical_plan::Projection {
+    use physical_plan::{Projection, ProjectionItem};
+    let items = (0..left).map(|i| ProjectionItem::Forward(physical_expr::InputSlot(i)))
+        .chain((0..right).map(|_| ProjectionItem::Constant(values::ScalarValue::NULL)))
+        .collect();
+    Projection::from_items(items, 0)
+}
+
+/// Find ordered keys without discarding residual ON qualifications.
+pub(super) fn preserving_merge(
+    conditions: &[Predicate],
+    width: usize,
+    bindings: &mut super::PhysicalExprBuilder<'_>,
+) -> Option<physical_plan::JoinMethod> {
+    use physical_plan::JoinMethod;
+    use physical_expr::InputSlot;
+    fn slots(expr: &Expr, bindings: &mut super::PhysicalExprBuilder<'_>, out: &mut Vec<InputSlot>) -> Option<()> {
+        match expr {
+            Expr::Coalesce { operands, .. } => {
+                for operand in operands {
+                    slots(operand, bindings, out)?;
+                }
+            }
+            Expr::Column(_) => out.push(bindings.expression(expr).ok()?.input_slot()?),
+            _ => return None,
+        }
+        Some(())
+    }
+    let mut keys = Vec::new();
+    for predicate in conditions {
+        let Predicate::Compare {
+            left,
+            right,
+            operator,
+            ..
+        } = predicate
+        else {
+            continue;
+        };
+        if access::key_comparison(*operator) != Some(query::Comparison::Eq) {
+            continue;
+        }
+        let a = left.sql_type()?;
+        let b = right.sql_type()?;
+        if !(a.is_signed_integer() && b.is_signed_integer()
+            || a == b && matches!(a.oid(), sql_types::Oid::TEXT | sql_types::Oid::VARCHAR))
+        {
+            continue;
+        }
+        let mut x = Vec::new();
+        let mut y = Vec::new();
+        if slots(left, bindings, &mut x).is_none()
+            || slots(right, bindings, &mut y).is_none()
+            || x.is_empty()
+            || y.is_empty()
+        {
+            continue;
+        }
+        if x[0].0 >= width {
+            std::mem::swap(&mut x, &mut y);
+        }
+        if x.iter().any(|i| i.0 >= width) || y.iter().any(|i| i.0 < width) {
+            continue;
+        }
+        for slot in &mut y {
+            slot.0 -= width;
+        }
+        if x.len() > 1 || y.len() > 1 {
+            return Some(JoinMethod::MergeUsing { left: x, right: y });
+        }
+        keys.push((x[0], y[0]));
+    }
+    (!keys.is_empty()).then_some(JoinMethod::Merge { keys })
+}
+
+/// Replace a cross product with a constant, exactly-one-row input by a
+/// projection. Keep the literal slots below any null-extending parent.
+pub(super) fn append_constants<T, I>(
+    source: &physical_plan::Inner<T, I>,
+    width: usize,
+) -> Option<physical_plan::Projection> {
+    use physical_plan::{Inner, Operator, Projection, ProjectionItem};
+    let Inner::Query(plan) = source else {
+        return None;
+    };
+    let Operator::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = &plan.root
+    else {
+        return None;
+    };
+    if !matches!(input.as_ref(), Operator::OneRow)
+        || !items
+            .iter()
+            .all(|i| matches!(i, ProjectionItem::Constant(_)))
+    {
+        return None;
+    }
+    let items = (0..width)
+        .map(|i| ProjectionItem::Forward(physical_expr::InputSlot(i)))
+        .chain(items.iter().cloned())
+        .collect();
+    Some(Projection::from_items(items, 0))
+}
+
+/// Materialized subtrees expose one row layout for all their relations.
+/// Resolve hash keys in the concatenated layout before making them local.
+pub(super) fn subtree_key(
+    conditions: &[Predicate],
+    width: usize,
+    bindings: &mut super::PhysicalExprBuilder<'_>,
+) -> Option<(physical_expr::InputSlot, physical_expr::InputSlot)> {
+    conditions.iter().find_map(|p| {
+        let Predicate::Compare {
+            left,
+            right,
+            operator,
+            ..
+        } = p
+        else {
+            return None;
+        };
+        if access::key_comparison(*operator) != Some(query::Comparison::Eq)
+            || !left.sql_type()?.is_signed_integer()
+            || !right.sql_type()?.is_signed_integer()
+            || !matches!((left, right), (Expr::Column(_), Expr::Column(_)))
+        {
+            return None;
+        }
+        let mut a = bindings.expression(left).ok()?.input_slot()?;
+        let mut b = bindings.expression(right).ok()?.input_slot()?;
+        if a.0 >= width {
+            std::mem::swap(&mut a, &mut b);
+        }
+        if a.0 >= width || b.0 < width {
+            return None;
+        }
+        b.0 -= width;
+        Some((a, b))
+    })
+}
+
+/// A forwarded key remains hashable when the projection also supplies
+/// constants. Build from projected rows so null extension covers them too.
+pub(super) fn literal_projection<T, I>(node: &physical_plan::Operator<T, I>) -> bool {
+    use physical_plan::{Operator as Node, Projection, ProjectionItem};
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = node else { return false };
+    matches!(**input, Node::Scan { .. })
+        && items.iter().all(|item| matches!(item, ProjectionItem::Constant(_) | ProjectionItem::Forward(_)))
+        && items.iter().any(|item| matches!(item, ProjectionItem::Constant(_)))
+}
+
+/// Projection preserves zero rows, even across a second SELECT with a
+/// different target list. Stop at every operator that can add rows.
+pub(super) fn empty_result<T, I>(mut node: &physical_plan::Operator<T, I>) -> bool {
+    use physical_plan::Operator as Node;
+    use physical_expr::PhysicalExprKind as Kind;
+    while let Node::Projection { input, .. } = node {
+        node = input;
+    }
+    let Node::Filter { input, predicates } = node else {
+        return false;
+    };
+    let [test] = predicates.as_slice() else {
+        return false;
+    };
+    if !matches!(&**input, Node::OneRow) {
+        return false;
+    }
+    let test = match test.kind() {
+        Kind::Truth(e) => e,
+        _ => test,
+    };
+    matches!(test.kind(), Kind::Constant(v) if matches!(v.truth(), Ok(values::Truth::False | values::Truth::Unknown)))
+}
+
+/// If both sides are constant singleton rows, leave the nullable input
+/// as a real row source for subsequent LATERAL references. Output the
+/// left constants and forward the right columns in their original slots.
+pub(super) fn singleton_prefix<T, I>(
+    outer: &physical_plan::Operator<T, I>,
+    inner: &physical_plan::Inner<T, I>,
+) -> Option<physical_plan::Projection> {
+    use physical_plan::{Inner, Operator as Node, Projection, ProjectionItem as Item};
+    let Inner::Query(plan) = inner else {
+        return None;
+    };
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items: right, .. },
+    } = &plan.root
+    else {
+        return None;
+    };
+    if !matches!(&**input, Node::OneRow) || !right.iter().all(|i| matches!(i, Item::Constant(_))) {
+        return None;
+    }
+    prepend_constants(outer,right.len())
+}
+
+/// An inner join with a leading singleton can project that row onto
+/// each tuple of its other input, including an empty scan.
+pub(super) fn prepend_constants<T,I>(
+    outer:&physical_plan::Operator<T,I>,width:usize,
+)->Option<physical_plan::Projection>{
+    use physical_plan::{Operator as Node, Projection, ProjectionItem as Item};
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = outer else {return None};
+    if !matches!(&**input, Node::OneRow) || !items.iter().all(|i| matches!(i, Item::Constant(_))) {
+        return None;
+    }
+    let items = items
+        .iter()
+        .cloned()
+        .chain((0..width).map(|i| Item::Forward(physical_expr::InputSlot(i))))
+        .collect();
+    Some(Projection::from_items(items, 0))
+}
+
+/// When an inner join cannot match, a single false gate replaces the
+/// whole input. A filter or projection above it cannot introduce a row.
+/// Stop at null extension, anti joins, aggregation and set operations.
+pub(super) fn discard_empty_join<T, I>(
+    root: &mut physical_plan::Operator<T, I>,
+    observe: impl FnOnce(&std::sync::Arc<physical_expr::PhysicalExpr>, &physical_plan::Operator<T, I>),
+) {
+    use physical_plan::{Inner, JoinOutput, Operator as Node};
+    use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
+    use std::sync::Arc;
+
+    fn rejects(test: &PhysicalExpr) -> bool {
+        let expr = match test.kind() {
+            Kind::Truth(e) => e.as_ref(),
+            _ => test,
+        };
+        matches!(expr.kind(), Kind::Constant(v) if matches!(v.truth(), Ok(values::Truth::False)))
+    }
+
+    fn proof<T, I>(node: &Node<T, I>) -> Option<&Arc<PhysicalExpr>> {
+        match node {
+            // A constant false qualification rejects every row, even
+            // when the child still contains scans or preserving joins.
+            Node::Filter { input, predicates } => predicates.iter().find(|test| rejects(test))
+                .or_else(|| proof(input)),
+            Node::Projection { input, .. } => proof(input),
+            Node::Join { outer, inner, condition, .. }
+                if condition.left_nulls.is_none() && matches!(condition.output, JoinOutput::Matches) => {
+                condition.predicates.iter().find(|test| rejects(test)).or_else(|| proof(outer)).or_else(|| match inner {
+                    Inner::Table(_) => None,
+                    Inner::Query(q) => proof(&q.root),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    if matches!(root, Node::Join { .. }) {
+        if let Some(test) = proof(root) {
+            let predicates = physical_expr::ExpressionGroup::predicates(vec![test.clone()]);
+            observe(&predicates[0], root);
+            *root = Node::Filter {
+                input: Box::new(Node::OneRow),
+                predicates,
+            };
+        }
+    }
+}
+
+pub use optimizer::logical_optimizer::contradiction;
+
+/// A contradiction empties an inner join. A left join propagates that
+/// proof only from its preserved input. Keep the proof local to scans
+/// and joins, without crossing aggregates, subqueries, or row locks.
+pub(super) fn impossible_branch(node: &LogicalOperator<'_>) -> bool {
+    fn empty(node: &LogicalOperator<'_>) -> Option<bool> {
+        match node {
+            LogicalOperator::Scan { lock: None, .. } => Some(false),
+            LogicalOperator::Join {
+                left,
+                right,
+                kind,
+                conditions,
+                on_probes,
+                lock: None, ..
+            } if on_probes.is_empty() && conditions.iter().all(Predicate::is_immutable) => {
+                let a = empty(left)?;
+                let b = empty(right)?;
+                match kind {
+                    JoinKind::Inner => Some(a || b || contradiction(conditions)),
+                    JoinKind::Left => Some(a),
+                    JoinKind::Right => Some(b),
+                    JoinKind::Full => Some(a && b),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+    empty(node) == Some(true)
+}

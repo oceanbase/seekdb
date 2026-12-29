@@ -31,7 +31,6 @@ mod view;
 pub(super) use view::ViewRows;
 pub(crate) use view::JoinMetrics as ViewJoinMetrics;
 mod conflict;
-use optimizer::physical_planner::join::partition_exists;
 pub(super) mod exists;
 pub(super) mod cte;
 pub(super) mod commands;
@@ -1045,35 +1044,20 @@ impl WritePlan {
                 capture.arm = merge::Arm::bind(access, &analyzed.query, &target, missing_source, key_width, capture.joined.take(), &mut capture.aliases);
             }
         }
-        if matches!(target.kind, crate::WriteKind::Update) && !analyzed.query.common_tables.is_empty() {
-            pull_read_source(&mut analyzed.query);
-        }
-        let action_filter = matches!(target.kind, crate::WriteKind::Insert)
-            && target.views.is_empty() && merge::inline_values(&mut analyzed.query).is_some();
-        let startup = if key_width > 0 {
-            optimizer::query_optimizer::write_startup(&mut analyzed.query)
-        } else { Vec::new() };
-        let partition_probe = if key_width > 0 && matches!(target.kind, crate::WriteKind::Delete)
-            && target.views.is_empty() && input.settings.joins.nested_loop {
-            partition_exists::Request::choose(&analyzed.query, analyzed.range_slots(0))
-        } else { None };
+        analyzed.guard_write = key_width > 0;
+        use optimizer::logical_plan::SourceAction;
+        analyzed.write_action = match target.kind {
+            crate::WriteKind::Insert if target.views.is_empty()=>Some(SourceAction::Insert),
+            crate::WriteKind::Update=>Some(SourceAction::Update),
+            crate::WriteKind::Delete if key_width>0 && target.views.is_empty()=>Some(SourceAction::Delete),
+            _=>None,
+        };
         let describe = input.settings.explain_write;
-        let (mut planned, mut origins) = super::explain::Origins::optimize_nested(resolver, analyzed, describe.is_some())?;
-        if let Some(probe) = partition_probe {
-            probe.apply(&mut planned.optimized, |table| !table.is_virtual(), |target, column| -> error::Result<_> {
-                let scans = access.null_scans(&target, column)?;
-                if !scans.is_empty() {
-                    if let Some(observer) = origins.as_deref_mut() {
-                        observer.write_partitions(target, &scans)?;
-                    }
-                }
-                Ok(scans)
-            })?;
-        }
-        let source = planned.generate()?;
+        let (mut source, origins) = super::explain::Origins::nested(resolver, analyzed, describe.is_some())?;
+        let startup = std::mem::take(&mut source.startup);
         if let (Some(options), Some(origins)) = (describe, origins) {
             let terms = target.terms.as_mut().ok_or_else(sql_error::invalid_row)?;
-            terms.source = Some(Box::new(super::WriteSourcePlan::new(origins, options, access, &startup, action_filter)?));
+            terms.source = Some(Box::new(super::WriteSourcePlan::new(origins, options, access, &startup, source.action_filter)?));
         }
         let target_version = Self::version(access, &target.table)?;
         Ok(Self { target_version, merging: false, startup, target, conflict: None, returning, actions: Vec::new(), matched: None, pair: None, key_width, source: Some(source), children: Vec::new()})
@@ -2208,103 +2192,4 @@ impl Session {
         }
         Ok(earliest)
     }
-}
-
-/// After binding RETURNING against the user's namespace, a simple CTE
-/// projection can expose the underlying table and its access paths.
-fn pull_read_source(q: &mut query::Query<'_>) -> Option<()> {
-    use query::{ColumnIdentity, ColumnRef, Expr, RangeTableEntry as Entry};
-    let [Entry::Table(target), entry] = q.relations.as_mut_slice() else {
-        return None;
-    };
-    let Entry::CommonTable { reference, .. } = entry else {
-        return None;
-    };
-    let [def] = q.common_tables.as_mut_slice() else {
-        return None;
-    };
-    if reference.levels != 0 || reference.index != 0 || def.materialized {
-        return None;
-    }
-    let source = &mut def.query;
-    if !q.subqueries.is_empty()
-        || !source.filter.is_empty()
-        || source.set.is_some()
-        || !source.order.is_empty()
-        || source.limit.is_some()
-        || source.grouping.is_some()
-        || source.options.distinct
-        || source.lock.is_some()
-        || !source.having.is_empty()
-        || !source.subqueries.is_empty()
-        || !source.common_tables.is_empty()
-    {
-        return None;
-    }
-    let [Entry::Table(table)] = source.relations.as_slice() else {
-        return None;
-    };
-    if table.sampling.is_some() || table.snapshot.is_some() || table.id == catalog::Oid::INVALID {
-        return None;
-    }
-
-    let columns = source
-        .projection
-        .iter()
-        .map(|p| {
-            let Expr::Column(ColumnRef::Column(v)) = &p.expression else {
-                return None;
-            };
-            let mut v = v.clone();
-            v.relation = query::RelationIndex(1);
-            Some(Expr::Column(ColumnRef::Column(v)))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let mut valid = true;
-    let mut map = |v: query::Var, levels: usize| {
-        if levels != 0 || v.relation.0 != 1 {
-            return None;
-        }
-        if let ColumnIdentity::Output(i) = v.identity {
-            if let Some(field) = columns.get(i.0) {
-                return Some(field.clone());
-            }
-        }
-        valid = false;
-        None
-    };
-    let mut expressions = q
-        .projection
-        .iter()
-        .map(|p| p.expression.clone())
-        .collect::<Vec<_>>();
-    let mut filters = q.filter.clone();
-    for e in &mut expressions {
-        e.substitute_columns(&mut map);
-    }
-    for filter in &mut filters {
-        filter.substitute_columns(&mut map);
-    }
-    if !valid
-        || q.sources.nodes.iter().any(
-            |(_, node)| matches!(node,query::Source::Join{conditions,..} if !conditions.is_empty()),
-        )
-    {
-        return None;
-    }
-    let Entry::Table(mut table) = source.relations.pop()? else {
-        unreachable!()
-    };
-    if table.name == target.alias.as_deref().unwrap_or(&target.name) && table.alias.is_none() {
-        table.alias = Some(std::borrow::Cow::Owned(
-            [table.name.as_slice(), b"_1"].concat(),
-        ));
-    }
-    for (p, e) in q.projection.iter_mut().zip(expressions) {
-        p.expression = e;
-    }
-    q.filter = filters;
-    q.relations[1] = Entry::Table(table);
-    q.common_tables.clear();
-    Some(())
 }

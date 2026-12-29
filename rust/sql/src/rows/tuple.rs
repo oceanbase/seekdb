@@ -69,10 +69,8 @@ pub(super) enum IndexUse {
 /// applied after removing duplicates.
 pub(super) fn ordered_index(
     access: &Access<'_>, table: &BindingId, keys: &[u64], required: &[u64], usage: IndexUse,
-) -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Oid>>> {
+) -> error::Result<Option<plan_builder::OrderedIndex<Oid>>> {
     if table.is_virtual() { return Ok(None); }
-    let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));
-    let prefer_index = !enabled(variables::Key::EnableSeqscan);
     let mut relation = access.resolve(table)?;
     let mut convert_leaf = false;
     if matches!(usage, IndexUse::Leaf) {
@@ -88,6 +86,13 @@ pub(super) fn ordered_index(
         convert_leaf = leaf.converts_partition_row();
         relation = leaf.clone();
     }
+    ordered_relation(access, &relation, keys, required, usage, convert_leaf)
+}
+
+pub(super) fn ordered_relation(access:&Access<'_>, relation:&catalog::Relation, keys:&[u64], required:&[u64], usage:IndexUse, convert_leaf:bool)
+    ->error::Result<Option<plan_builder::OrderedIndex<Oid>>>{
+    let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));
+    let prefer_index = !enabled(variables::Key::EnableSeqscan);
     if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned() {
         return Ok(None);
     }
@@ -104,13 +109,13 @@ pub(super) fn ordered_index(
                 candidate = Some(candidate.map_or(index.oid, |oid: Oid| oid.max(index.oid)));
             }
         }
-        return Ok(candidate.map(|storage| optimizer::physical_planner::OrderedIndex {
+        return Ok(candidate.map(|storage| plan_builder::OrderedIndex {
             storage, positions: Vec::new(), fetch_heap: false,
         }));
     }
     // Prefer the longest usable prefix, then coverage. On a tie keep
     // the requested key order instead of paying for a permutation.
-    let rank = |path: &optimizer::physical_planner::OrderedIndex<Oid>| (
+    let rank = |path: &plan_builder::OrderedIndex<Oid>| (
         path.positions.len(),
         !path.fetch_heap,
         path.positions.iter().copied().eq(0..path.positions.len()),
@@ -132,7 +137,7 @@ pub(super) fn ordered_index(
         }
         let covered = required.iter().all(|id| primary.iter().any(|&slot| columns[slot].id == *id));
         if covered && positions.len() == keys.len() {
-            return Ok(Some(optimizer::physical_planner::OrderedIndex { storage, positions, fetch_heap: false }));
+            return Ok(Some(plan_builder::OrderedIndex { storage, positions, fetch_heap: false }));
         }
     }
     if convert_leaf { return Ok(None); }
@@ -141,7 +146,7 @@ pub(super) fn ordered_index(
         if prefer_index && !target.unique && target.encoding == row_store::IndexEncoding::Signed
             && keys.first() == Some(&target.column)
         {
-            let path = optimizer::physical_planner::OrderedIndex {
+            let path = plan_builder::OrderedIndex {
                 storage: index.oid, positions: vec![0], fetch_heap: true,
             };
             if partial.as_ref().is_none_or(|prev| rank(prev) < rank(&path)) {
@@ -157,7 +162,7 @@ pub(super) fn ordered_index(
             // A strict comparison never needs a missing NULL entry.
             if matches!(usage, IndexUse::StrictPoint) || !target.unique
                 || codec.columns().iter().any(|c| c.id == target.column && c.not_null_for_read) {
-                return Ok(Some(optimizer::physical_planner::OrderedIndex {
+                return Ok(Some(plan_builder::OrderedIndex {
                     storage: index.oid, positions: vec![0], fetch_heap: false,
                 }));
             }
@@ -176,7 +181,7 @@ pub(super) fn ordered_index(
             if permutation.contains(&pos) { break; }
             permutation.push(pos);
         }
-        let path = optimizer::physical_planner::OrderedIndex { storage: index.oid, positions: permutation, fetch_heap };
+        let path = plan_builder::OrderedIndex { storage: index.oid, positions: permutation, fetch_heap };
         if !fetch_heap && path.positions.len() == keys.len() { return Ok(Some(path)); }
         if prefer_index && !path.positions.is_empty() && partial.as_ref()
             .is_none_or(|prev| rank(prev) < rank(&path))
@@ -248,7 +253,7 @@ pub(crate) fn text_equality(predicate: &Predicate) -> Option<(&Expr, ScalarValue
 /// covers the aggregate even though it cannot cover a general scan.
 pub(super) fn extremum_leaves(
     access: &Access<'_>, table: &BindingId, column: u64,
-) -> error::Result<Vec<optimizer::physical_planner::ExtremumPath<BindingId, Oid>>> {
+) -> error::Result<Vec<optimizer::physical_planner::scan::LeafIndex>> {
     use row_store::{IndexEncoding, KeyOrder, KeyPart};
     if table.is_virtual() || access.settings.is_some_and(|(_, s)|
         !s.boolean(variables::Key::EnableIndexscan) || !s.boolean(variables::Key::EnableIndexonlyscan)) {
@@ -283,21 +288,18 @@ pub(super) fn extremum_leaves(
             break;
         }
         let Some((index, order)) = best else { return Ok(Vec::new()) };
-        paths.push((slot, index, order));
+        paths.push(optimizer::physical_planner::scan::LeafIndex{
+            position:slot,index,descending:order.descending,nulls_first:order.nulls_first,
+        });
     }
-    let mut bindings = access.bindings.borrow_mut();
-    Ok(paths.into_iter().map(|(slot, index, order)| {
-        let id = BindingId { version: table.version, source: super::ScanSource::Stored(bindings.len()) };
-        bindings.push(super::Binding { table: relation.clone(), selected: Some(vec![slot]), partition_locks: None });
-        optimizer::physical_planner::ExtremumPath { table: id, index, descending: order.descending, nulls_first: order.nulls_first }
-    }).collect())
+    Ok(paths)
 }
 
 /// Keep the parent row shape for the executor, but compare index
 /// expressions in each leaf's own column namespace.
 pub(super) fn ordered_leaves(
     access: &Access<'_>, table: &BindingId, expr: &Expr,
-) -> error::Result<Vec<(BindingId, Option<Oid>)>> {
+) -> error::Result<Vec<(usize, Option<Oid>)>> {
     if table.is_virtual() || access.settings.is_some_and(|(_, s)| !s.boolean(variables::Key::EnableIndexscan)) {
         return Ok(Vec::new());
     }
@@ -350,12 +352,7 @@ pub(super) fn ordered_leaves(
         }
         paths.push((slot, path));
     }
-    let mut bindings = access.bindings.borrow_mut();
-    Ok(paths.into_iter().map(|(slot, path)| {
-        let id = BindingId { version: table.version, source: super::ScanSource::Stored(bindings.len()) };
-        bindings.push(super::Binding { table: relation.clone(), selected: Some(vec![slot]), partition_locks: None });
-        (id, path)
-    }).collect())
+    Ok(paths)
 }
 
 pub(crate) fn signed_bound(predicate: &Predicate) -> Option<(u64, Comparison, i64)> {
@@ -1127,8 +1124,8 @@ pub(super) fn partial_join(
     table: &BindingId,
     key: u64,
     filters: &[Predicate],
-) -> error::Result<Option<(Oid, physical_plan::IndexSearch)>> {
-    use physical_plan::{HeapFetch, IndexSearch};
+) -> error::Result<Option<(Oid, optimizer::physical_planner::join::projection::group::Bound)>> {
+    use optimizer::physical_planner::join::projection::group::Bound;
     use row_store::{IndexEncoding, KeyPart};
     if table.is_virtual() || filters.is_empty() || filters.len() > 2 {
         return Ok(None);
@@ -1164,12 +1161,7 @@ pub(super) fn partial_join(
         let Some(pos) = filters.iter().position(|p| p == &*required) else {
             continue;
         };
-        let mut search = TupleSearch {
-            bound: Vec::new(),
-            heap: Some(HeapFetch::Ordered),
-            comparison: Comparison::Eq,
-            bitmap: false,
-        };
+        let mut search = Bound::All;
         if filters.len() == 2 {
             let Some((column, op, values)) = array_range(&filters[1 - pos]) else {
                 continue;
@@ -1183,26 +1175,9 @@ pub(super) fn partial_join(
                 Comparison::Le => *values.iter().max().unwrap(),
                 _ => continue,
             };
-            let value = ScalarValue::bigint(extreme);
-            if signed {
-                let key = match op {
-                    Comparison::Eq => IndexSearch::Point(value),
-                    Comparison::Ge => IndexSearch::SignedRange {
-                        lower: extreme,
-                        upper: i64::MAX,
-                    },
-                    Comparison::Le => IndexSearch::SignedRange {
-                        lower: i64::MIN,
-                        upper: extreme,
-                    },
-                    _ => unreachable!(),
-                };
-                return Ok(Some((index.oid, key)));
-            }
-            search.bound.push(value);
-            search.comparison = op;
+            search=if signed{Bound::Signed(op,extreme)}else{Bound::Tuple(op,extreme)};
         }
-        return Ok(Some((index.oid, IndexSearch::Tuple(search))));
+        return Ok(Some((index.oid,search)));
     }
     Ok(None)
 }

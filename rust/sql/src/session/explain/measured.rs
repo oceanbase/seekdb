@@ -372,15 +372,6 @@ impl physical::Origins {
         analyzed: select::AnalyzedSelect<'_, &Access<'_>>,
         explain: bool,
     ) -> error::Result<(crate::session::ReadPlan, Option<Box<Self>>)> {
-        let (planned, origins) = Self::optimize_nested(resolver, analyzed, explain)?;
-        Ok((planned.generate()?, origins))
-    }
-
-    pub(in crate::session) fn optimize_nested<'sql>(
-        resolver: catalog::Resolver<'_, '_>,
-        analyzed: select::AnalyzedSelect<'sql, &Access<'_>>,
-        explain: bool,
-    ) -> error::Result<(select::PlannedRead<'sql, crate::rows::BindingId, catalog::Oid>, Option<Box<Self>>)> {
         let mut origins = explain.then(|| Box::new(Self::new(&analyzed.query)));
         if let Some(observer) = &mut origins {
             if matches!(
@@ -398,7 +389,7 @@ impl physical::Origins {
                 ));
             }
         }
-        let plan = select::optimize_with_origins(
+        let plan = select::plan_with_origins(
             resolver,
             analyzed,
             select::ScanParameters::Execute(&[]),

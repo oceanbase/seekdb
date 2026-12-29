@@ -994,8 +994,10 @@ impl Resolver<'_, '_> {
     /// Read the base constraint after an outer join that previously
     /// made its output nullable has been reduced.
     pub fn required_attributes(self, table: Oid) -> Result<Vec<u64>> {
+        let pending = self.reader.unvalidated_not_null(table)?;
         self.reader.attributes(table)?.iter()
-            .filter(|a| a.attnum > 0 && a.attisdropped == 0 && a.attnotnull != 0)
+            .filter(|a| a.attnum > 0 && a.attisdropped == 0 && a.attnotnull != 0
+                && !pending.contains(&a._id))
             .map(|a| Ok(u64::try_from(a._id)?)).collect()
     }
 
@@ -1050,6 +1052,7 @@ impl Resolver<'_, '_> {
             return Ok(None);
         }
         let mut best: Option<Vec<u64>> = None;
+        let mut unvalidated = None;
         'index: for index in self.reader.index_entries(table)? {
             let count = usize::try_from(index.indnkeyatts)?;
             if count == 0 || count > available.len() || best.as_ref().is_some_and(|key| count >= key.len())
@@ -1077,6 +1080,16 @@ impl Resolver<'_, '_> {
                 key.push(id);
             }
             if key.len() == count {
+                // Strict equality ignores NULLs. Grouping treats them as equal,
+                // including old rows predating an unvalidated NOT NULL constraint.
+                if nulls_match && index.indnullsnotdistinct == 0 {
+                    if unvalidated.is_none() {
+                        unvalidated = Some(self.reader.unvalidated_not_null(table)?);
+                    }
+                    if unvalidated.as_ref().is_some_and(|ids| ids.iter().any(|id| key.contains(&(*id as u64)))) {
+                        continue;
+                    }
+                }
                 best = Some(key);
             }
         }

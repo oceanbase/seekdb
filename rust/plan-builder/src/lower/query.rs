@@ -1,0 +1,2915 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Build a physical tree with the statement's authorized storage handles.
+
+use super::shape;
+mod product;
+mod dimensions;
+use optimizer::physical_planner::join::projection::LoopQuals;
+mod point_join;
+mod probe_chain;
+mod single_row;
+mod derived_probe;
+mod or_join;
+mod movable;
+mod lookup_order;
+mod foreign_join;
+mod partition_pairs;
+mod indexed_branch;
+mod multiplicity;
+mod reduce;
+mod retained_group;
+mod merge_prefix;
+mod ordered_union;
+mod record_join;
+mod coalesced;
+mod full_keys;
+mod full_constant;
+mod window_join;
+mod extrema;
+mod probe;
+mod exists;
+mod anti;
+mod right_anti;
+mod joined_membership;
+mod nullable_any;
+mod branch_membership;
+mod lateral_join;
+mod unique_pairs;
+mod bounded_join;
+mod bitmap_join;
+mod values_join;
+mod lateral_membership;
+mod computed_semi;
+mod fixed_exists;
+mod correlated_semi;
+mod parameterized;
+mod memoize;
+mod parallel;
+mod partition;
+mod grouping;
+mod merge_group;
+mod sorted_inputs;
+
+use query::RelationIndex;
+use optimizer::{LogicalOperator, Unsupported};
+use optimizer::physical_planner::join::{JoinPlan,JoinStrategy,Side,Rescan,equality};
+use physical_plan::{
+    LockPolicy, LockSource, Inner, IndexNestedLoopJoin, IndexProbe, Operator, PrimaryKeySelection, PrimaryScan, ScanAccess,
+};
+use physical_expr::InputSlot;
+
+use super::access::{self, AccessStrategy};
+use super::builder::{self, LockInput, PlannedBlock, PhysicalExprBuilder, PlanBuildError, ProjectionSpec};
+
+use super::catalog::{
+    ColumnOrigin, ColumnOrigins, JoinPartition, OrderedIndex,
+    ParallelScan, PlanCatalog, ScanTable,
+};
+
+// Move the existing subtree under the filter. Neither the input nor its
+// predicates need to be cloned when a rewrite inserts a new parent.
+fn wrap_filter<T, I>(
+    node: &mut Operator<T, I>,
+    predicates: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
+) {
+    let input = Box::new(std::mem::replace(node, Operator::OneRow));
+    *node = Operator::Filter { input, predicates: physical_expr::ExpressionGroup::predicates(predicates)};
+}
+
+type PlannedQuery<'sql, T, I> = (PlannedBlock<'sql, T, I>, ColumnOrigins);
+struct Input<T, I> {
+    columns: Vec<catalog_types::Column>,
+    source: Inner<T, I>,
+    slots: Vec<u64>,
+    origin: ColumnOrigin,
+}
+
+impl<T, I> Input<T, I> {
+    fn append_columns(&self, output: &mut Vec<sql_types::ColumnDesc>) -> Result<(), Unsupported> {
+        match &self.source {
+            Inner::Table(_) => {
+                for id in &self.slots {
+                    let column = self.columns.iter().find(|c| c.id == *id).ok_or(Unsupported)?;
+                    output.push(column.column_type.clone());
+                }
+            }
+            Inner::Query(plan) => output.extend_from_slice(plan.output.columns()),
+        }
+        Ok(())
+    }
+}
+
+fn outer_node<T, I>(source: Inner<T, I>) -> Operator<T, I> {
+    match source {
+        Inner::Table(table) => Operator::Scan {
+            table, access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+        },
+        Inner::Query(plan) => plan.root,
+    }
+}
+
+// Keep each argument intact in the projection. ScalarApply supplies lazy
+// slots so CASE and COALESCE still choose which subqueries to evaluate.
+fn project_arguments<T, I>(
+    functions: &mut [physical_plan::RangeFunction],
+    outer: Operator<T, I>,
+    probes: Vec<physical_plan::ScalarProbe<T, I>>,
+) -> Result<Operator<T, I>, PlanBuildError> {
+    let mut arguments = Vec::new();
+    for member in functions {
+        project_function(&mut member.expression, &mut arguments)?;
+    }
+    let columns: Vec<_> = arguments
+        .iter()
+        .map(|arg| sql_types::ColumnDesc {
+            sql_type: arg.result_type().clone(),
+            nullable: true,
+        })
+        .collect();
+    let expressions = physical_plan::Projection::bind(arguments, &columns, 0)?;
+    let input = Operator::ScalarApply {
+        outer: Box::new(outer),
+        probes,
+    };
+    Ok(Operator::Projection {
+        input: Box::new(input),
+        expressions,
+    })
+}
+
+fn project_function(
+    function: &mut std::sync::Arc<physical_expr::PhysicalExpr>,
+    slots: &mut Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
+) -> Result<(), PlanBuildError> {
+    use physical_expr::{PhysicalExpr, PhysicalExprKind};
+    let (arguments, call) = match function.kind() {
+        PhysicalExprKind::Call { function, arguments, .. }
+            if function.row_function().is_some_and(|f| f.returns_set() || !f.output_fields().is_empty()) =>
+                (arguments.to_vec(), function.row_function()),
+        PhysicalExprKind::SessionCall { function, arguments, .. }
+            if function.returns_set() || !function.output_fields().is_empty()
+                || matches!(function, sql_types::postgres::routines::SessionFunction::JsonPopulate { scan: true, .. }) =>
+                (arguments.clone(), Some(*function)),
+        _ => (vec![function.clone()], None),
+    };
+    let start = slots.len();
+    slots.extend(arguments);
+    let slot = |i: usize| PhysicalExprKind::Input(InputSlot(start + i));
+    let kind = if let Some(call) = call {
+        let arguments = slots[start..]
+            .iter()
+            .enumerate()
+            .map(|(i, field)| PhysicalExpr::try_new(slot(i), field.result_type().clone()))
+            .collect::<Result<_, _>>()?;
+        let fields = match function.kind() {
+            PhysicalExprKind::SessionCall { fields, .. } => fields.clone(),
+            _ => Box::default(),
+        };
+        PhysicalExprKind::SessionCall { function: call, arguments, fields }
+    } else {
+        slot(0)
+    };
+    *function = PhysicalExpr::try_new(kind, function.result_type().clone())?;
+    Ok(())
+}
+
+// Both sides of a join may be an authorized table or an independent
+// query block. Only tables expose physical keys and index probes.
+fn input<C: PlanCatalog>(
+    node: LogicalOperator<'_>,
+    restrictions: &[query::Predicate],
+    previous: &[Vec<u64>],
+    parents: &[&[Vec<u64>]],
+    catalog: &mut C,
+    parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
+) -> Result<Input<C::Table, C::Index>, C::Error> {
+    match node {
+        LogicalOperator::Sample { table, block, percent, seed } => {
+            let mut bindings = PhysicalExprBuilder::correlated(parents, &[]);
+            let percent = bindings.expression(&percent)?;
+            let seed = seed.as_ref().map(|e| bindings.expression(e)).transpose()?;
+            parameters.extend(bindings.parameter_types());
+            // Sample the complete relation before applying WHERE or LIMIT.
+            let table = catalog.take_table(&table, &[])?;
+            if !table.ordinary { return Err(Unsupported.into()); }
+            catalog.require_base(&table.handle)?;
+            let output = table.slots.iter().map(|id| table.columns.iter().find(|c| c.id == *id)
+                .map(|c|c.column_type.clone()).ok_or(Unsupported)).collect::<Result<Vec<_>,_>>()?;
+            let root = Operator::Sample {
+                input: Box::new(outer_node(Inner::Table(table.handle))), block, percent, seed,
+            };
+            Ok(Input { columns: table.columns, slots: table.slots, origin: table.origin,
+                source: Inner::Query(Box::new(physical_plan::PhysicalPlan {
+                    root, output: sql_types::RowLayout::new(output),
+                })),
+            })
+        }
+        LogicalOperator::Scan { table, .. } if table.index_hints.is_none() => {
+            let table = catalog.take_table(&table, restrictions)?;
+            if !table.ordinary { return Err(Unsupported.into()); }
+            catalog.require_base(&table.handle)?;
+            Ok(Input { columns: table.columns, source: Inner::Table(table.handle), slots: table.slots, origin: table.origin })
+        }
+        // A quantified SELECT without FROM has a single candidate with
+        // no input columns. Its predicate and comparison run on that row.
+        LogicalOperator::OneRow => Ok(Input {
+            columns: Vec::new(),
+            source: Inner::Query(Box::new(physical_plan::PhysicalPlan {
+                root: Operator::OneRow,
+                output: sql_types::RowLayout::new(Vec::new()),
+            })),
+            slots: Vec::new(),
+            origin: ColumnOrigin::default(),
+        }),
+        LogicalOperator::FunctionScan { argument, ordinality, probes, alias, columns, .. } => {
+            let (ids, probes): (Vec<_>, Vec<_>) = probes.into_iter().unzip();
+            let mut bindings = PhysicalExprBuilder::correlated(parents, previous).with_scalar_ids(ids);
+            let arguments = match &argument {
+                query::Expr::Row(members) => members.as_slice(),
+                value => std::slice::from_ref(value),
+            };
+            let mut functions = Vec::with_capacity(arguments.len());
+            let mut output = Vec::new();
+            for argument in arguments {
+                let expression = bindings.function_scan(argument)?;
+                let start = output.len();
+                let fields = argument.output_fields();
+                if fields.is_empty() {
+                    output.push(builder::output_column(argument)?);
+                } else if let Some(columns) = argument.scan_record_fields() {
+                    output.extend(columns.iter().map(|(_, ty)| sql_types::ColumnDesc {
+                        sql_type: ty.clone(),
+                        nullable: true,
+                    }));
+                } else {
+                    for (_, ty) in fields {
+                        output.push(sql_types::ColumnDesc {
+                            sql_type: catalog.function_type(ty)?,
+                            nullable: true,
+                        });
+                    }
+                }
+                functions.push(physical_plan::RangeFunction {
+                    expression,
+                    width: output.len() - start,
+                });
+            }
+            if functions.len() > 1 {
+                for column in &mut output {
+                    column.nullable = true;
+                }
+            }
+            let input = if probes.is_empty() {
+                None
+            } else {
+                let mut scopes = parents.to_vec();
+                scopes.push(previous);
+                let plans = build_probes(probes, &scopes, false, catalog, parameters)?;
+                let mut row = Operator::OneRow;
+                if !parents.is_empty() || !previous.is_empty() {
+                    row = Operator::BindOuter { input: Box::new(row) };
+                }
+                Some(Box::new(project_arguments(&mut functions, row, plans)?))
+            };
+            parameters.extend(bindings.parameter_types());
+            if let [member] = functions.as_slice() {
+                catalog.observe_function(&member.expression, &argument, &alias, &columns);
+            }
+            if ordinality {
+                output.push(sql_types::ColumnDesc {
+                    sql_type: sql_types::postgres::Oid::INT8.sql_type(),
+                    nullable: false,
+                });
+            }
+            Ok(Input {
+                columns: Vec::new(),
+                slots: (0..output.len() as u64).collect(),
+                source: Inner::Query(Box::new(physical_plan::PhysicalPlan {
+                    root: Operator::FunctionScan {
+                        input,
+                        functions,
+                        ordinality,
+                    },
+                    output: sql_types::RowLayout::new(output),
+                })),
+                origin: ColumnOrigin::default(),
+            })
+        }
+        LogicalOperator::Inline { input, schema, alias, name, lateral, row_presence, column_aliases, .. } => {
+            // Even an empty LATERAL prefix counts as a query level when
+            // resolving references to a more distant enclosing row.
+            let mut child = if lateral && (!previous.is_empty() || !parents.is_empty()) {
+                let mut scopes = parents.to_vec();
+                scopes.push(previous);
+                PhysicalPlanBuilder::new(catalog, false).build_block(*input, &scopes)?.0
+            } else {
+                // A derived table without LATERAL cannot see its siblings,
+                // but still inherits the enclosing query's outer scopes.
+                PhysicalPlanBuilder::new(catalog, false).build_block(*input, parents)?.0
+            };
+            parameters.extend(child.parameter_types);
+            if row_presence {
+                // Mark the final tuple after set operations, grouping and
+                // projection, without changing any logical column ordinal.
+                use physical_plan::{Projection, ProjectionItem};
+                let mut columns = child.plan.output.columns().to_vec();
+                let mut items: Vec<_> = (0..columns.len())
+                    .map(|i| ProjectionItem::Forward(physical_expr::InputSlot(i))).collect();
+                items.push(ProjectionItem::Constant(values::ScalarValue::boolean(true)));
+                columns.push(sql_types::ColumnDesc::new(sql_types::Oid::BOOL.sql_type(), false));
+                child.plan.root = Operator::Projection {
+                    input: Box::new(child.plan.root), expressions: Projection::from_items(items, 0),
+                };
+                child.plan.output = sql_types::RowLayout::new(columns);
+            }
+            let result = Input {
+                columns: Vec::new(),
+                slots: (1..=child.plan.output.len() as u64).collect(),
+                source: Inner::Query(Box::new(child.plan)),
+                origin: ColumnOrigin { schema, alias, table: name, ..Default::default() },
+            };
+            catalog.observe_inline(&result.origin, &result.source, &child.output_columns, &column_aliases);
+            Ok(result)
+        }
+        _ => Err(Unsupported.into()),
+    }
+}
+
+type PlannedJoin<Table, Index> = (Operator<Table, Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>);
+
+fn join_inputs<C: PlanCatalog>(
+    node: LogicalOperator<'_>,
+    parents: &[&[Vec<u64>]],
+    filters: &mut Vec<query::Predicate>,
+    catalog: &mut C,
+    parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
+) -> Result<PlannedJoin<C::Table, C::Index>, C::Error> {
+    join_tree(node, parents, filters, catalog, parameters, JoinRequest::default())
+}
+
+/// Requirements supplied by the parent operator. A plain join has no
+/// required order and need not build a second copy of its output layout.
+#[derive(Default)]
+struct JoinRequest<'a> {
+    preceding: &'a [Vec<u64>],
+    output_columns: Option<&'a mut Vec<sql_types::ColumnDesc>>,
+    first_row: bool,
+    grouped: bool,
+}
+
+fn bind_anti_extension<C: PlanCatalog>(
+    node: LogicalOperator<'_>,
+    parents: &[&[Vec<u64>]],
+    filters: &mut Vec<query::Predicate>,
+    catalog: &mut C,
+    parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
+    request: JoinRequest<'_>,
+) -> Result<PlannedJoin<C::Table, C::Index>, C::Error> {
+    let base = request.preceding.len();
+    let LogicalOperator::Join { left, right, conditions, .. } = node else { return Err(Unsupported.into()) };
+    let LogicalOperator::Join { left: build, right: unused, .. } = *right else { return Err(Unsupported.into()) };
+    let left = input(*left, &[], &[], parents, catalog, parameters)?;
+    let build = input(*build, &[], &[], parents, catalog, parameters)?;
+    // Bind the omitted input for permissions, metadata and all original
+    // range slots. Only the two inputs of the anti join are executed.
+    let unused = input(*unused, &[], &[], parents, catalog, parameters)?;
+    if let Some(columns) = request.output_columns {
+        left.append_columns(columns)?;
+        let start = columns.len();
+        build.append_columns(columns)?;
+        unused.append_columns(columns)?;
+        for c in &mut columns[start..] { c.nullable = true; }
+    }
+    let width = left.slots.len();
+    let nulls = build.slots.len() + unused.slots.len();
+    let mut slots = vec![Vec::new(); base];
+    slots.extend([left.slots, build.slots, unused.slots]);
+    let mut bindings = PhysicalExprBuilder::correlated(parents, &slots);
+    let (probe, key) = reduce::subtree_key(&conditions, width, &mut bindings).ok_or(Unsupported)?;
+    let join = Operator::Join {
+        outer: Box::new(outer_node(left.source)), inner: build.source,
+        method: physical_plan::JoinMethod::Hash { outer: vec![probe], inner: key },
+        condition: physical_plan::JoinCondition {
+            predicates: physical_expr::ExpressionGroup::predicates(vec![bindings.predicate(&conditions[0])?]), output: physical_plan::JoinOutput::Anti,
+            on_probes: Vec::new(), lateral: false, left_nulls: None, parent_width: 0,
+            reuse: physical_plan::InnerReuse::Scan,
+        },
+    };
+    let root = Operator::Projection { input: Box::new(join), expressions: reduce::null_extend(width, nulls) };
+    slots.drain(..base);
+    filters.clear();
+    Ok((root, slots, vec![left.origin, build.origin, unused.origin]))
+}
+
+// A subtree keeps the range table's absolute relation indices. Empty
+// leading slot lists consume no physical columns and prevent accidental
+// references to relations outside this side of the join.
+fn join_tree<C: PlanCatalog>(
+    mut node: LogicalOperator<'_>,
+    parents: &[&[Vec<u64>]],
+    filters: &mut Vec<query::Predicate>,
+    catalog: &mut C,
+    parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
+    request: JoinRequest<'_>,
+) -> Result<PlannedJoin<C::Table, C::Index>, C::Error> {
+    // Bind the specialized anti join without retaining its temporary
+    // operators on each recursive descent through ordinary joins.
+    if matches!(&node, LogicalOperator::Join {
+        strategy: Some(JoinPlan { method: JoinStrategy::AntiExtension, .. }), ..
+    }) {
+        return bind_anti_extension(node, parents, filters, catalog, parameters, request);
+    }
+    let JoinRequest {
+        preceding, mut output_columns, first_row, grouped,
+    } = request;
+    let base = preceding.len();
+    use optimizer::physical_planner::join::point::lookup::Inner as Lookup;
+    use optimizer::physical_planner::partition::lateral::Lateral as PartitionLateral;
+    let partition_lateral=match &node{
+        LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_deref().and_then(|p|p.partition_lateral.clone()),
+        _=>None,
+    };
+    let partial=match &node {
+        LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_ref().and_then(|p|p.group.as_ref()?.partial),
+        _=>None,
+    };
+    let prefix_limit = match &node {
+        LogicalOperator::Join { strategy: Some(plan), .. } =>
+            plan.projected.as_ref().and_then(|projected| projected.prefix),
+        _ => None,
+    };
+    let (point,mut lookups)=match &mut node{
+        LogicalOperator::Join{strategy:Some(plan),..}=>(plan.projected.take().and_then(|plan|plan.point),plan.lookups.take()),
+        _=>(None,None),
+    };
+    let mut driver_lookup=lookups.as_mut().and_then(|plan|plan.driver.take());
+    let inner_lookup=lookups.and_then(|plan|plan.inner);
+    let access_path = point.as_ref();
+    use optimizer::physical_planner::join::sequence::Sequence;
+    let sequence=match &mut node{
+        LogicalOperator::Join{strategy:Some(plan),..}=>plan.sequence.take().map(|path|*path),
+        _=>None,
+    };
+    use optimizer::physical_planner::join::sequence::Bitmap;
+    let (sequence,bitmap)=match sequence{
+        Some(Sequence::Bitmap(path))=>(None,Some(path)),
+        path=>(path,None),
+    };
+    let (mut fixed_keys,movable,inherited,tail)=match sequence{
+        Some(Sequence::Constant(steps))=>(Some(steps),None,None,None),
+        Some(Sequence::Movable(path))=>(None,Some(path),None,None),
+        Some(Sequence::Inherited(path))=>(None,None,Some(path),None),
+        Some(Sequence::Probe(path))=>(None,None,None,Some(path)),
+        None|Some(Sequence::Bitmap(_))=>(None,None,None,None)
+    };
+    if matches!(node, LogicalOperator::OneRow) {
+        return Ok((Operator::OneRow, Vec::new(), Vec::new()));
+    }
+    if fixed_keys.is_some() { filters.clear(); }
+    let mut inputs = Vec::new();
+    let mut strategies = Vec::new();
+    let mut probes = Vec::new();
+    let mut request=None;
+    while let LogicalOperator::Join { left, right, kind, conditions, on_probes, lock, strategy: choice } = node {
+        let JoinPlan{method,probe,..}=choice.ok_or(super::InvalidPlan::MissingStrategy("join"))?;
+        probes.push(probe);
+        match method {
+            JoinStrategy::Parameterized(path) if inputs.is_empty()=>{request=Some(path);strategies.push(None);}
+            method=>strategies.push(Some(method)),
+        }
+        // A lock must be lifted above the completed join before planning its inputs.
+        if lock.is_some() { return Err(Unsupported.into()); }
+        inputs.push((*right, kind, conditions, on_probes));
+        node = *left;
+    }
+    // Restore driver restrictions to the first prefix so its point and
+    // covering paths see the same tests as the logical scan.
+    let mut driver_filters = if let LogicalOperator::Filter { input, predicates } = node {
+        node = *input;
+        optimizer::physical_planner::join::placement::driver_filters(filters, predicates)
+    } else {
+        Vec::new()
+    };
+    let policy=probes.first().copied().unwrap_or_default();
+    let ordered_extension=policy.ordered_extension;
+    let prefer_merge=policy.prefer_merge;
+    let input_count = inputs.len();
+    let split = policy.split;
+    use optimizer::physical_planner::join::Cache;
+    let bounded = match inputs.as_slice() {
+        [(_, _, _, probes)] if base == 0 && parents.is_empty() && !first_row
+            && !grouped && probes.is_empty() && access_path.is_none()
+            && fixed_keys.is_none() =>
+            strategies[0].as_ref().filter(|plan|matches!(plan,JoinStrategy::Hash{..}|JoinStrategy::Loop{..})),
+        _ => None,
+    };
+    use optimizer::physical_planner::join::inputs::{Build,Product,Outer};
+    let single_group_driver = policy.single_group_driver;
+    let restricted_driver=policy.restricted_driver;
+    let mut slots = vec![Vec::new(); base];
+    // A LATERAL first operand binds the preceding row supplied by the
+    // caller. It is not a local input to the join, even on a FULL miss.
+    let parameterized = base > 0 && matches!(node, LogicalOperator::Inline { lateral:true, .. });
+    let single = match access_path {
+        Some(point_join::Access::Single(request)) => Some(*request),
+        _ => None,
+    };
+    let outer = input(node, &[], if parameterized { preceding } else { &slots }, parents, catalog, parameters)?;
+    if let Some(columns) = output_columns.as_deref_mut() { outer.append_columns(columns)?; }
+    let mut gated_columns = Vec::new();
+    if fixed_keys.as_ref().is_some_and(|steps| steps.iter().flatten().any(|s| s.gate.is_some())) {
+        outer.append_columns(&mut gated_columns)?;
+    }
+    let mut projected = Vec::new();
+    let merge_group = matches!(strategies.as_slice(), [Some(JoinStrategy::GroupMerge(_))]);
+    let ordered_full = base == 0 && matches!(inputs.as_slice(),
+        [(LogicalOperator::Inline{lateral:false,..},query::JoinKind::Full,_,_)])
+        && matches!(outer.source, Inner::Table(_));
+    let function_right = matches!(policy.product,Some(Product::FunctionRight))
+        && matches!(&outer.source, Inner::Query(q) if matches!(q.root, Operator::FunctionScan { .. }));
+    let mut startup_product = if matches!(policy.product,Some(Product::Startup)){
+        product::startup(filters)
+    } else { None };
+    let reverse = match access_path {
+        Some(point_join::Access::Reverse(path)) => Some(*path),
+        _ => None,
+    };
+    if request.is_some() || merge_group || ordered_full || function_right || single.is_some()
+        || startup_product.is_some() || reverse.is_some() {
+        outer.append_columns(&mut projected)?;
+    }
+    let driver = if matches!(policy.product,Some(Product::LateralDriver)){
+        let [(right,..)]=inputs.as_slice()else{return Err(Unsupported.into())};
+        lateral_join::driver::bind(catalog,&outer.source,right)
+    }else{None};
+    let mut root = outer_node(outer.source);
+    if let Some(prefix) = prefix_limit {
+        root = merge_group::limit_driver(catalog, root, prefix)?;
+    }
+    slots.push(outer.slots);
+    let mut origins = vec![outer.origin];
+    let preserve_right = |kind| matches!(kind, query::JoinKind::Full | query::JoinKind::Right);
+    let nullable_prefix = inputs.iter().any(|(_, kind, _, _)| preserve_right(*kind));
+    let derived = match access_path {
+        Some(point_join::Access::Derived(req)) => Some(*req),
+        _ => None,
+    };
+    let projected_key = matches!(access_path, Some(point_join::Access::ProjectedKey));
+    let fixed_group = matches!(access_path, Some(point_join::Access::FixedGroup));
+    if let Some(point_join::Access::Cover(index)) = access_path {
+        point_join::cover_driver(catalog, &mut root, *index)?;
+    }
+    let inject=matches!(policy.product,Some(Product::Inject));
+    let buffered=matches!(policy.product,Some(Product::Buffer));
+    let keep_units=matches!(policy.product,Some(Product::PreserveUnits))&&lateral_join::unit::constant(&root);
+    let mut middle_columns=Vec::new();
+    let binary = base == 0 && inputs.len() == 1;
+    for (((right, kind, mut conditions, mut on_probes),strategy),policy) in inputs.into_iter().zip(strategies.iter()).zip(probes).rev() {
+        let mode = match strategy {
+            Some(JoinStrategy::Loop { inner, .. }) => *inner,
+            _ => Rescan::Scan,
+        };
+        let filtered_projection = match mode {
+            Rescan::Memoize(Cache::Logical { filter: Some(position), .. }) =>
+                Some(filters.get(position).cloned().ok_or(super::InvalidPlan::InvalidLoop)?),
+            _ => None,
+        };
+        let anti = kind == query::JoinKind::Anti;
+        let preserve_left = matches!(kind, query::JoinKind::Left | query::JoinKind::Full);
+        let left_nulls = preserve_right(kind).then(|| slots.iter().map(Vec::len).sum());
+        // A comparison on the completed prefix can run before opening the
+        // next probe. Never move WHERE into the nullable side's ON clause.
+        let trailing_product = kind == query::JoinKind::Inner && slots.len() > 1
+            && conditions.is_empty() && on_probes.is_empty() && matches!(right, LogicalOperator::Scan { .. });
+        let prefix = access::JoinPrefix { width: slots.len(), kind, nullable: nullable_prefix };
+        let mut early = prefix.take_filters(filters, trailing_product, restricted_driver);
+        early.append(&mut driver_filters);
+        if !early.is_empty() {
+            if slots.len()==1{
+                if let Some(driver)=driver_lookup.take(){
+                    point_join::seek(catalog,&mut root,driver)?;
+                }
+            }
+            let mut bindings = PhysicalExprBuilder::join(slots.iter().map(Vec::as_slice).collect());
+            let predicates = early.iter().map(|p| bindings.predicate(p)).collect::<Result<_, _>>()?;
+            parameters.extend(bindings.parameter_types());
+            root = Operator::Filter { input: Box::new(root), predicates: physical_expr::ExpressionGroup::predicates(predicates)};
+            // A prefix filter on a projected marker can reject its
+            // null extension before a later join hides that boundary.
+            if base == 0 && parents.is_empty() {
+                memoize::reject_missing(&mut root, &slots, policy.edge.cache_missing);
+            }
+        }
+        let relation = RelationIndex(slots.len());
+        let mut first = &right;
+        while let LogicalOperator::Join { left, .. } = first {
+            first = left;
+        }
+        // A preserved LATERAL input cannot depend on this join's left
+        // side. Its parameters belong to the enclosing join, so open it
+        // once per enclosing row, even when the local left side is empty.
+        let preserved_inline = preserve_right(kind)
+            && matches!(right, LogicalOperator::Inline { lateral: true, .. });
+        let external = !preserved_inline && base > 0 && optimizer::physical_planner::join::reads_prefix(&right, base);
+        let mut lateral = !preserved_inline && matches!(first, LogicalOperator::Inline { lateral: true, .. })
+            || matches!(&right, LogicalOperator::FunctionScan { probes, .. } if !probes.is_empty())
+            || matches!(&right,LogicalOperator::Join{..}) && optimizer::physical_planner::join::reads_prefix(&right,slots.len());
+        if left_nulls.is_some()
+            && (lateral
+                || matches!(&right, LogicalOperator::FunctionScan { argument, .. } if argument.depends_on_row()))
+        {
+            return Err(Unsupported.into());
+        }
+        let projected_scan = policy.edge.projected_scan;
+        let group_scan = if single_group_driver && projected_scan {
+            grouping::scan_width(&right, catalog)
+        } else { None };
+        let lateral_groups=if let Some(PartitionLateral::Groups(paths))=partition_lateral.as_deref(){
+            Some(lateral_join::partitions::Groups::bind(&right,catalog,paths).ok_or(Unsupported)?)
+        }else{None};
+        let driver_keys = if binary && kind == query::JoinKind::Left && lateral && parents.is_empty() {
+            lateral_join::qualify::driver_keys(&right)
+        } else { None };
+        let mut subtree = None;
+        let singleton_left = kind == query::JoinKind::Left
+            && (full_keys::singleton(&root) || matches!(&root, Operator::Values { rows } if rows.len() == 1));
+        // Keep the table available for index probes and hash key binding.
+        // Wrapping it in a subplan here would hide both access paths.
+        let (right, local_filters) = match right {
+            LogicalOperator::Filter { input, predicates } => (*input, predicates),
+            input => (input, Vec::new()),
+        };
+        let mut scan_only = false;
+        let mut inner = if matches!(right, LogicalOperator::Join { .. }) {
+            let mut columns = Vec::new();
+            let impossible = reduce::impossible_branch(&right);
+            let mut right_filters = if policy.push_right {
+                std::mem::take(&mut conditions)
+            } else { Vec::new() };
+            let (root, child_slots, child_origins) = join_tree(
+                right, parents, &mut right_filters, catalog, parameters,
+                JoinRequest { preceding: &slots, output_columns: Some(&mut columns), ..Default::default() },
+            )?;
+            if !right_filters.is_empty() { return Err(Unsupported.into()); }
+            // Bind first to keep the original null-extension widths, range
+            // slots, and table-handle consumption even when no row can pass.
+            let root = if impossible {
+                let predicates = super::false_gate();
+                catalog.observe_empty_join(&predicates[0], &root, None);
+                Operator::Filter {
+                    input: Box::new(Operator::OneRow),
+                    predicates,
+                }
+            } else { root };
+            subtree = Some((child_slots, child_origins));
+            Input {
+                columns: Vec::new(),
+                slots: Vec::new(),
+                origin: ColumnOrigin::default(),
+                source: Inner::Query(Box::new(physical_plan::PhysicalPlan {
+                    root, output: sql_types::RowLayout::new(columns),
+                })),
+            }
+        } else {
+            // Only inner-local, immutable restrictions can prune the
+            // nullable probe side. Keep the original ON tests for recheck.
+            let mut restrictions = Vec::new();
+            if (anti || singleton_left) && matches!(right, LogicalOperator::Scan { .. }) {
+                for p in &conditions {
+                    if let query::Predicate::Compare {
+                        left: query::Expr::Column(query::ColumnRef::Column(var)),
+                        right, ..
+                    } = p {
+                        if var.relation == relation && p.is_immutable() && !right.depends_on_row()
+                            && !right.references_outer() && !right.uses_parameter()
+                            && right.try_return_type() == Some(&var.column_type.sql_type)
+                        {
+                            restrictions.push(p.clone());
+                        }
+                    }
+                }
+            }
+            scan_only = singleton_left && !conditions.is_empty() && restrictions.len() == conditions.len();
+            let restrictions = if local_filters.is_empty() { &restrictions } else { &local_filters };
+            if preserved_inline {
+                input(right, restrictions, preceding, parents, catalog, parameters)?
+            } else if external {
+                // The sibling rows are in the same SQL scope, even when
+                // a binary join lives inside another join's right subtree.
+                let mut visible=slots.clone();
+                visible[..base].clone_from_slice(preceding);
+                input(right, restrictions, &visible, parents, catalog, parameters)?
+            } else {
+                input(right, restrictions, &slots, parents, catalog, parameters)?
+            }
+        };
+        if (inject || buffered) && slots.len()==1 {
+            inner.append_columns(&mut middle_columns)?;
+        }
+        // Test right-only restrictions after the lateral projection (and
+        // its LIMIT/OFFSET), before copying results into the join buffer.
+        // A nullable right side must still be tested after null extension.
+        if lateral && !nullable_prefix && on_probes.is_empty() && parents.is_empty() {
+            if let Inner::Query(plan) = &mut inner.source {
+                let local = if kind == query::JoinKind::Inner && conditions.is_empty() {
+                    prefix.take_lateral_filters(filters, relation.0)
+                } else if let Some(test) = &filtered_projection {
+                    vec![test.clone()]
+                } else {
+                    Vec::new()
+                };
+                if !local.is_empty() {
+                    let mut layout = vec![&[][..]; relation.0];
+                    layout.push(inner.slots.as_slice());
+                    let mut bindings = PhysicalExprBuilder::join(layout);
+                    let predicates = local.iter().map(|p| bindings.predicate(p)).collect::<Result<_, _>>()?;
+                    parameters.extend(bindings.parameter_types());
+                    let child = std::mem::replace(&mut plan.root, Operator::OneRow);
+                    plan.root = Operator::Filter { input: Box::new(child), predicates: physical_expr::ExpressionGroup::predicates(predicates)};
+                }
+            }
+        }
+        // Local predicates on an optional table must be tested before
+        // null extension. For independent products they can likewise
+        // run at the scan, without materializing a joined tuple.
+        let scan_tests = if !lateral && parents.is_empty() && on_probes.is_empty()
+            && matches!(inner.source, Inner::Table(_)) && left_nulls.is_none()
+        {
+            if scan_only || projected_key && slots.len()==1 && kind==query::JoinKind::Left {
+                Some(&mut conditions)
+            } else if binary && kind==query::JoinKind::Inner && conditions.is_empty()
+                && matches!(&root,Operator::Projection {input,..}
+                    if matches!(input.as_ref(),Operator::Filter{..})) {
+                Some(&mut *filters)
+            } else { None }
+        } else { None };
+        let mut filtered_scan = false;
+        if let Some(tests) = scan_tests.filter(|tests| !tests.is_empty()
+            && (scan_only || tests.iter().all(|p|product::local_filter(p)==Some(relation.0)))) {
+            inner = product::filtered_scan::<C>(inner, relation.0, tests, parameters)?;
+            tests.clear();
+            filtered_scan = true;
+        }
+        if let Some(split) = &split {
+            let Some((_, optimizer::ScalarProbe::Rows(probe))) = on_probes.pop() else { return Err(Unsupported.into()) };
+            let keys = input(probe.input, &[], &[], &[], catalog, parameters)?;
+            let root = correlated_semi::split(split,root, &slots[0], inner.source, &inner.slots, keys)?;
+            slots.push(inner.slots);
+            origins.push(inner.origin);
+            return Ok((root, slots, origins));
+        }
+        if !lateral && subtree.is_none() && on_probes.is_empty() {
+            let multiple = match &inner_lookup {
+                Some(Lookup::Tuples(lookups))=>lookups.get(slots.len()-1).ok_or(Unsupported)?
+                    .as_ref().map(|(index,columns)|(*index,columns,true)),
+                Some(Lookup::Any(index,columns))=>Some((*index,columns,false)),
+                _=>None,
+            };
+            if let Some((index,columns,tuple))=multiple{
+                if point_join::multiple(catalog,&mut inner,&slots[0],index,columns,tuple)?{
+                    conditions.clear();
+                    // A disjunction covers the entire filter. A composite
+                    // probe only covers the ON clause of the current join.
+                    if !tuple {filters.clear();}
+                    lateral=true;
+                }
+            }
+        }
+        let (bitmap_anti,bitmap_probes)=match bitmap.as_ref().filter(|_|binary&&!lateral&&subtree.is_none()){
+            Some(Bitmap::Exclude{index,value,direct}) if on_probes.is_empty() =>
+                (bitmap_join::exclusion(catalog,&mut inner,*index,*value,*direct)?,None),
+            Some(Bitmap::Probes{outer,inner:choice,queries}) if !on_probes.is_empty()=>{
+                bitmap_join::full(*outer,catalog,&mut root)?;
+                bitmap_join::full_inner(*choice,catalog,&mut inner)?;
+                (false,Some(queries))
+            }
+            _=>(false,None),
+        };
+        let mut pushed = false;
+        if kind == query::JoinKind::Left && !lateral && subtree.is_none() {
+            (inner, pushed) = correlated_semi::restrict_right(inner, relation, &mut conditions,
+                &mut on_probes, catalog, parameters)?;
+            if !pushed {
+                (inner, pushed) = anti::restrict_right(inner, relation, &mut conditions, &mut on_probes,
+                    catalog, parameters)?;
+            }
+        }
+        if let Some(output_columns) = output_columns.as_deref_mut().filter(|_| !anti) {
+            if preserve_right(kind) {
+                for column in output_columns.iter_mut() { column.nullable = true; }
+            }
+            let start = output_columns.len();
+            inner.append_columns(output_columns)?;
+            if preserve_left {
+                for column in &mut output_columns[start..] { column.nullable = true; }
+            }
+        }
+        if let Some(JoinStrategy::Loop { driver: Side::Right, inner: mode }) = strategy {
+            if kind != query::JoinKind::Inner || lateral || !on_probes.is_empty() || !parents.is_empty() {
+                return Err(super::InvalidPlan::InvalidLoop.into());
+            }
+            slots.push(inner.slots);
+            origins.push(inner.origin);
+            root = bounded_join::drive_right::<C>(root, inner.source, &slots, conditions, *mode, parameters)?;
+            continue;
+        }
+        if let Some(step) = fixed_keys.as_mut().and_then(Vec::pop).flatten() {
+            let gate = if let Some(test) = &step.gate {
+                let (ids, probes) = on_probes.into_iter().unzip();
+                let probes = build_probes(probes, &[], false, catalog, parameters)?;
+                let predicate = PhysicalExprBuilder::join(Vec::new()).with_scalar_ids(ids).predicate(test)?;
+                Some(full_constant::Gate { probes, predicate })
+            } else { None };
+            let (joined, fields, origin) = full_constant::build::<C>(step,catalog, root, &slots, inner, gate, std::mem::take(&mut gated_columns), prefer_merge)?;
+            root = joined;
+            slots.push(fields);
+            origins.push(origin);
+            continue;
+        }
+        if let Some(request) = &request {
+            parameterized::bind(request, &mut root, &inner, catalog)?;
+            let mut bindings = PhysicalExprBuilder::join(vec![&[], &inner.slots]);
+            let predicates = request.filters.iter().map(|p| bindings.predicate(p)).collect::<Result<Vec<_>, _>>()?;
+            parameters.extend(bindings.parameter_types());
+            let joined = parameterized::reverse(root, inner.source, projected, inner.slots.len(), predicates);
+            slots.push(inner.slots);
+            origins.push(inner.origin);
+            return Ok((joined, slots, origins));
+        }
+        if let Some(path) = &inherited {
+            lateral |= coalesced::apply(path,catalog, &slots, &mut inner)?;
+        }
+        let ordered = if let Some(choice)=partial.filter(|_|binary && !lateral && early.is_empty() && !filters.is_empty()){
+            merge_group::partial(catalog, &mut root, &slots[0], &mut inner, choice, filters)?
+        } else { None };
+        let mut probe = None;
+        let mut index_probe = None;
+        use physical_plan::JoinMethod;
+        let unmatched_key=policy.unmatched;
+        let mut method = if let Some(JoinStrategy::Hash {build,keys}) = &bounded {
+            let bind=|ids:&[u64],id:u64|ids.iter().position(|&column|column==id)
+                .map(InputSlot).ok_or(super::InvalidPlan::UnboundColumn);
+            let pairs=keys.iter().map(|&(left,right)|
+                Ok((bind(&slots[base],left)?,bind(&inner.slots,right)?))
+            ).collect::<Result<Vec<_>,super::InvalidPlan>>()?;
+            Some(JoinMethod::HashPairs {
+                keys:pairs,build_left:*build==Side::Left,widths:(slots[base].len(),inner.slots.len()),
+            })
+        } else {
+            ordered
+        };
+        if let Some(JoinStrategy::HashOn {build,keys})=strategy {
+            let mut inputs=slots.clone();
+            if let Some((child,_))=&subtree {inputs.extend_from_slice(child);}else{inputs.push(inner.slots.clone());}
+            let split=slots.len();
+            let slot=|var:&query::Var,start:usize,end:usize|->Result<InputSlot,super::InvalidPlan>{
+                let relation=var.relation.0;
+                if relation<start || relation>=end{return Err(super::InvalidPlan::UnboundColumn)}
+                let offset=inputs[start..relation].iter().map(Vec::len).sum::<usize>();
+                let fields=&inputs[relation];
+                let position=match var.identity {
+                    query::ColumnIdentity::Catalog(id)=>fields.iter().position(|&column|column==id.0),
+                    query::ColumnIdentity::Output(index) if index.0<fields.len()=>Some(index.0),
+                    _=>None,
+                }.ok_or(super::InvalidPlan::UnboundColumn)?;
+                Ok(InputSlot(offset+position))
+            };
+            let pairs=keys.iter().map(|(a,b)|Ok((slot(a,base,split)?,slot(b,split,inputs.len())?)))
+                .collect::<Result<Vec<_>,super::InvalidPlan>>()?;
+            method=Some(JoinMethod::HashPairs{keys:pairs,build_left:*build==Side::Left,
+                widths:(inputs[base..split].iter().map(Vec::len).sum(),inputs[split..].iter().map(Vec::len).sum())});
+        }
+        if unmatched_key.is_some() && subtree.is_some() && method.is_none() {
+            let mut inputs = slots.clone();
+            if let Some((child,_))=&subtree {inputs.extend_from_slice(child);}
+            let mut bindings = PhysicalExprBuilder::correlated(parents, &inputs);
+            if let Some((probe,key))=reduce::subtree_key(&conditions,slots[0].len(),&mut bindings){
+                method=Some(JoinMethod::Hash{outer:vec![probe],inner:key});
+            }
+        }
+        if let (Inner::Table(handle), Some(JoinStrategy::Equality(selected))) = (&inner.source, strategy) {
+            if method.is_none() {
+            let outer_keys=&selected.outer;
+            let outer_slots = outer_keys.iter().map(|outer_key| {
+                let pos = outer_key.relation.0;
+                let offset = slots[..pos].iter().map(Vec::len).sum::<usize>();
+                let index = match outer_key.identity {
+                    query::ColumnIdentity::Catalog(id) => slots[pos].iter().position(|n| *n == id.0),
+                    query::ColumnIdentity::Output(query::OutputOrdinal(i)) if i < slots[pos].len() => Some(i),
+                    _ => None,
+                }.ok_or(Unsupported)?;
+                Ok(InputSlot(offset + index))
+            }).collect::<Result<Vec<_>, Unsupported>>()?;
+            let inner_key=inner.slots.iter().position(|id|*id==selected.column)
+                .map(InputSlot).ok_or(super::InvalidPlan::UnboundColumn)?;
+            let first=*outer_slots.first().ok_or(super::InvalidPlan::UnboundColumn)?;
+            method=match selected.method {
+                equality::Method::Lookup{primary,index}=>{
+                    probe=primary.then_some(first);
+                    index_probe=index.map(|id|catalog.bind_index(handle,id).map(|index|(index,first))).transpose()?;
+                    None
+                }
+                equality::Method::Hash=>Some(JoinMethod::Hash{outer:outer_slots,inner:inner_key}),
+                equality::Method::HashLeft=>Some(JoinMethod::HashPairs{
+                    keys:vec![(first,inner_key)],build_left:true,widths:(slots[0].len(),inner.slots.len()),
+                }),
+                equality::Method::Merge=>Some(JoinMethod::Merge{keys:vec![(first,inner_key)]}),
+            };
+            }
+        }
+        if !local_filters.is_empty() {
+            if probe.is_some() || index_probe.is_some() {
+                // Probe the physical table directly and recheck on matches.
+                conditions.extend(local_filters);
+            } else {
+                inner = product::filtered_scan::<C>(inner, relation.0, &local_filters, parameters)?;
+            }
+        }
+        // With a filtered driver, a null-only extension adds no probes.
+        // A tiny next input can be scanned once per surviving row.
+        if policy.edge.tiny_loop
+            && matches!(method, Some(JoinMethod::Hash { .. })) && matches!(&root,
+                Operator::Join { outer, condition, .. } if condition.reuse == physical_plan::InnerReuse::Empty
+                    && matches!(outer.as_ref(), Operator::Filter { .. })) {
+            method = Some(JoinMethod::NestedLoop { probe: None });
+        }
+        let mut unmatched = None;
+        if bitmap_anti {
+            filters.clear();
+            unmatched = Some(inner.slots.len());
+        }
+        if matches!(method, Some(JoinMethod::Hash { .. } | JoinMethod::HashPairs { build_left: true, .. })) {
+            if let Some(path) = unmatched_key {
+                if subtree.is_none() && !inner.slots.contains(&path.key) {
+                    return Err(super::InvalidPlan::UnboundColumn.into());
+                }
+                if let Some(index)=path.index {
+                    reduce::bind_key(catalog, &mut inner.source, &inner.slots, &inner.columns, index)?;
+                }
+                unmatched = Some(subtree.as_ref().map_or(inner.slots.len(), |(s,_)| s.iter().map(Vec::len).sum()));
+                filters.clear();
+            }
+        }
+        let output = if anti || unmatched.is_some() {
+            physical_plan::JoinOutput::Anti
+        } else if preserve_left {
+            let null_width = subtree.as_ref().map_or(inner.slots.len(), |(slots, _)| slots.iter().map(Vec::len).sum());
+            physical_plan::JoinOutput::PreserveLeft { null_width }
+        } else {
+            physical_plan::JoinOutput::Matches
+        };
+        if let Some(JoinStrategy::Record{outer,inner:key})=strategy {
+            let bind=|field:&optimizer::physical_planner::join::Field,offset:usize,fields:&[u64]|{
+                if field.column.0>=fields.len(){return Err(super::InvalidPlan::UnboundColumn);}
+                Ok(physical_plan::RecordKey{input:InputSlot(offset+field.column.0),field:field.field,ty:field.data_type})
+            };
+            let position=outer.relation.0;
+            let fields=slots.get(position).ok_or(super::InvalidPlan::UnboundColumn)?;
+            method=Some(JoinMethod::RecordHash{
+                outer:bind(outer,slots[..position].iter().map(Vec::len).sum(),fields)?,
+                inner:bind(key,0,&inner.slots)?,
+            });
+        }
+        if let Some(index)=policy.coalesced.filter(|_| !lateral && subtree.is_none()
+            && method.is_none() && index_probe.is_none() && probe.is_none()) {
+            if coalesced::probe(index,catalog, &slots, &mut inner, &conditions)? {
+                method = Some(JoinMethod::NestedLoop { probe: None });
+                lateral = true;
+            }
+        }
+        if binary && kind == query::JoinKind::Left && parents.is_empty() && index_probe.is_some()
+            && !lateral && on_probes.is_empty() && subtree.is_none() && probe.is_none()
+        {
+            if let Some(search) = coalesced::constant(&early, &conditions) {
+                let (index, _) = index_probe.take().unwrap();
+                coalesced::indexed::<C>(&mut inner, index, search)?;
+                method = Some(JoinMethod::NestedLoop { probe: None });
+            }
+        }
+        if let Some(Lookup::Cover(index))=inner_lookup.as_ref().filter(|_|slots.len()==input_count){
+            if let Some((_, slot)) = &index_probe {
+                if point_join::probe(catalog, &mut inner, *slot, *index)? {
+                    index_probe = None;
+                    method = Some(JoinMethod::NestedLoop { probe: None });
+                    lateral = true;
+                }
+            }
+        }
+        if let Some(point_join::Access::Record(request)) = access_path.filter(|_| binary && kind == query::JoinKind::Inner
+            && conditions.is_empty() && on_probes.is_empty() && !lateral && subtree.is_none()) {
+            if let Some((chosen, correlated)) = record_join::bind(request,catalog, &mut root, &slots[0], &mut inner)? {
+                conditions.append(filters);
+                method = Some(chosen);
+                index_probe = None;
+                lateral = correlated;
+            }
+        }
+        if let Some(JoinStrategy::GroupMerge(plan))=strategy {
+            method=Some(merge_group::bind(plan,catalog,&mut root,&slots[0],&projected,&mut inner)?);
+            index_probe=None;
+        }
+        if let Some(JoinStrategy::Window(request))=strategy {
+            let (chosen,correlated)=window_join::bind(request,catalog,&mut root,&slots[0],&mut inner,filters)?;
+            method=Some(chosen);
+            index_probe=None;
+            lateral=correlated;
+        }
+        let prefix = slots.len();
+        let joined_input = subtree.is_some();
+        let mut build_columns = Vec::new();
+        if binary && !parents.is_empty() && !lateral && kind == query::JoinKind::Left
+            && matches!(method, Some(JoinMethod::Hash{..})) && conditions.len() == 2
+            && matches!(inner.source, Inner::Table(_))
+        {
+            inner.append_columns(&mut build_columns)?;
+        }
+        if let Some((child_slots, child_origins)) = subtree {
+            slots.extend(child_slots);
+            if !anti { origins.extend(child_origins); }
+        } else {
+            slots.push(inner.slots);
+            if !anti { origins.push(inner.origin); }
+        }
+        let (ids, probes): (Vec<_>, Vec<_>) = on_probes.into_iter().unzip();
+        let bitmap_indexes=bitmap_probes.map(|paths|ids.iter().map(|id|paths.iter()
+            .find(|(probe,_)|probe==id).map(|(_,index)|*index)).collect::<Vec<_>>());
+        // qualify() prefixes the same preceding tuple that the lateral
+        // input sees. Keep local column positions after that prefix.
+        let qualified = external.then(|| {
+            let mut visible=slots.clone();
+            visible[..base].clone_from_slice(preceding);
+            visible
+        });
+        let qualification=qualified.as_deref().unwrap_or(&slots);
+        let mut bindings = PhysicalExprBuilder::correlated(parents, qualification).with_scalar_ids(ids);
+        let predicates = conditions.iter().map(|p| bindings.predicate(p)).collect::<Result<Vec<_>, _>>()?;
+        if matches!(policy.edge.build,Some(Build::Literal)) && !lateral
+            && method.is_none() && probes.is_empty() && parents.is_empty() && slots.len() == 2
+            && matches!(&inner.source, Inner::Query(p) if reduce::literal_projection(&p.root)
+                || matches!(&p.root, Operator::ProjectSet { input, .. }
+                    if matches!(**input, Operator::Distinct { .. })))
+        {
+            if let Some((probe, key)) = reduce::subtree_key(&conditions, slots[0].len(), &mut bindings) {
+                method = Some(JoinMethod::Hash { outer: vec![probe], inner: key });
+            }
+        }
+        if kind == query::JoinKind::Left && !lateral && !first_row && !grouped
+            && method.is_none() && probes.is_empty() && parents.is_empty() && slots.len() == 2
+            && conditions.len() == 1 && matches!(&inner.source, Inner::Query(_))
+        {
+            if let Some(pair) = reduce::subtree_key(&conditions, slots[0].len(), &mut bindings) {
+                if let Some(choice)=policy.retained{
+                    method=retained_group::bind(catalog,&mut inner.source,choice,pair)?;
+                }
+            }
+        }
+        // A projected scan reused below a lateral consumer has no
+        // useful ordering. Build the independent right relation once.
+        if let Some(Build::Projection{left:build_left})=policy.edge.build.filter(|_|prefix==1&&!lateral&&method.is_none()
+            && probes.is_empty()&&matches!(&inner.source,Inner::Query(p)
+                if matches!(&p.root,Operator::Projection{input,..}
+                    if matches!(**input, Operator::Scan{..}|Operator::ScalarApply{..})))) {
+            if let Some((probe,key))=reduce::subtree_key(&conditions,slots[0].len(),&mut bindings){
+                method=Some(JoinMethod::HashPairs{keys:vec![(probe,key)],build_left,
+                    widths:(slots[0].len(),slots[1].len())});
+            }
+        }
+        if let Some(JoinStrategy::ConstantFull(matches))=strategy {
+            method=Some(JoinMethod::ConstantFull{matches:*matches});
+        }
+        if let Some(JoinStrategy::Merge(merge))=strategy {
+            use optimizer::physical_planner::join::MergeKeys;
+            let width=left_nulls.ok_or(Unsupported)?;
+            let mut bind=|var:&query::Var,left:bool|->Result<InputSlot,super::InvalidPlan>{
+                let slot=bindings.expression(&query::Expr::Column(query::ColumnRef::Column(var.clone())))
+                    .ok().and_then(|expr|expr.input_slot()).ok_or(super::InvalidPlan::UnboundColumn)?;
+                if left && slot.0<width {return Ok(slot);}
+                if !left && slot.0>=width{return Ok(InputSlot(slot.0-width));}
+                Err(super::InvalidPlan::UnboundColumn)
+            };
+            let mut chosen=match merge {
+                MergeKeys::Pairs(pairs)=>JoinMethod::Merge{
+                    keys:pairs.iter().map(|(a,b)|Ok((bind(a,true)?,bind(b,false)?)))
+                        .collect::<Result<Vec<_>,super::InvalidPlan>>()?,
+                },
+                MergeKeys::Using{left,right}=>JoinMethod::MergeUsing{
+                    left:left.iter().map(|v|bind(v,true)).collect::<Result<Vec<_>,_>>()?,
+                    right:right.iter().map(|v|bind(v,false)).collect::<Result<Vec<_>,_>>()?,
+                },
+            };
+            if ordered_full {sorted_inputs::ordered_full(&mut root,&inner.source,&projected,&mut chosen,conditions.len());}
+            method=Some(chosen);
+        }
+        let width = slots[..prefix].iter().map(Vec::len).sum();
+        if fixed_group && kind == query::JoinKind::Inner && !joined_input && !lateral && !anti {
+            if let Some(JoinMethod::Hash { outer, inner }) = &method {
+                if let [key] = outer.as_slice() {
+                    method = Some(JoinMethod::HashPairs {
+                        keys: vec![(*key, *inner)], build_left: true,
+                        widths: (width, slots[prefix].len()),
+                    });
+                }
+            }
+        }
+        if policy.edge.ordered && !lateral && probes.is_empty() && method.is_none()
+            && parents.is_empty() && left_nulls.is_none() && !anti
+        {
+            method = if ordered_extension && prefix == input_count && kind == query::JoinKind::Left {
+                sorted_inputs::merge_extension(&inner.source, &conditions, width, &mut bindings)
+            } else {
+                sorted_inputs::common(&root, &inner.source, &conditions, width, &mut bindings)
+            };
+            if let Some(scan) = policy.ordered_scan.filter(|_| method.is_some()) {
+                sorted_inputs::order_scan(catalog, &mut inner.source, scan)?;
+            }
+        }
+        if (joined_input || pushed) && matches!(policy.edge.build,Some(Build::Subtree)) && !lateral && probes.is_empty()
+            && left_nulls.is_none() && method.is_none() && parents.is_empty()
+        {
+            method = reduce::subtree_key(&conditions, width, &mut bindings)
+                .map(|(outer, inner)| JoinMethod::Hash { outer: vec![outer], inner });
+        }
+        parameters.extend(bindings.parameter_types());
+        let unconditional_left = kind == query::JoinKind::Left && !lateral && probes.is_empty()
+            && matches!(conditions.as_slice(), [query::Predicate::Truth(query::Expr::Boolean(true))]);
+        if projected_key && lateral && parents.is_empty() && probes.is_empty()
+            && kind == query::JoinKind::Left && !joined_input
+            && matches!(conditions.as_slice(), [query::Predicate::Truth(query::Expr::Boolean(true))])
+        {
+            if let Some(expressions) = product::lateral_row(&inner.source,width) {
+                root=Operator::Projection {input:Box::new(root),expressions};
+                continue;
+            }
+        }
+        if unconditional_left {
+            if let Some(expressions) = reduce::singleton_prefix(&root, &inner.source) {
+                root = Operator::Projection { input: Box::new(outer_node(inner.source)), expressions };
+                continue;
+            }
+            if reduce::empty_result(&root) {
+                if let Some(expressions) = reduce::append_constants(&inner.source, width) {
+                    root = Operator::Projection { input: Box::new(root), expressions };
+                    continue;
+                }
+            }
+        }
+        if kind == query::JoinKind::Inner && !lateral && probes.is_empty() {
+            let trailing = if keep_units { None } else { reduce::append_constants(&inner.source, width) };
+            let leading = if binary && matches!(inner.source, Inner::Table(_))
+                && index_probe.is_none() && probe.is_none() {
+                reduce::prepend_constants(&root,slots[prefix].len())
+            } else {None};
+            if let Some(expressions) = trailing.or(leading) {
+                if matches!(inner.source, Inner::Table(_)) { root=outer_node(inner.source); }
+                root = Operator::Projection { input: Box::new(root), expressions };
+                if !predicates.is_empty() {
+                    root = Operator::Filter { input: Box::new(root), predicates: physical_expr::ExpressionGroup::predicates(predicates)};
+                }
+                continue;
+            }
+        }
+        let mut on_probes = if probes.is_empty() {
+            Vec::new()
+        } else {
+            let mut scopes = parents.to_vec();
+            scopes.push(qualification);
+            build_probes(probes, &scopes, false, catalog, parameters)?
+        };
+        if let Some(indexes)=bitmap_indexes{
+            for (probe,choice) in on_probes.iter_mut().zip(indexes){
+                bitmap_join::full(choice,catalog,&mut probe.input)?;
+            }
+        }
+        let reuse = match mode {
+            Rescan::Empty => {
+                if matches!(inner.source, Inner::Query(_)) { lateral = false; }
+                physical_plan::InnerReuse::Empty
+            }
+            Rescan::Memoize(cache) => {
+                lateral = true;
+                memoize::bind(cache, &slots[..prefix])?
+            }
+            // The specialized access methods own their inner storage.
+            _ if bitmap_anti || pushed && method.is_none() => physical_plan::InnerReuse::Materialize,
+            _ if method.is_some() || probe.is_some() || index_probe.is_some() || filtered_scan =>
+                physical_plan::InnerReuse::Scan,
+            Rescan::Scan => physical_plan::InnerReuse::Scan,
+            Rescan::Filtered if !lateral && matches!(inner.source, Inner::Table(_)) =>
+                physical_plan::InnerReuse::Filtered { outer_width: width },
+            Rescan::Materialize if !lateral => physical_plan::InnerReuse::Materialize,
+            _ => return Err(super::InvalidPlan::InvalidLoop.into()),
+        };
+        let predicates = if unconditional_left && matches!(inner.source, Inner::Table(_)) {
+            Vec::new()
+        } else { predicates };
+        // A joined input includes its null extension. Filter complete rows
+        // before buffering, except when the bound prefix has collapsed to
+        // one row. Moving a fallible ON test there can defeat a parent LIMIT.
+        let predicates = if kind == query::JoinKind::Inner && joined_input
+            && method.is_none() && !lateral && on_probes.is_empty() && parents.is_empty()
+            && reuse == physical_plan::InnerReuse::Materialize && !full_keys::singleton(&root)
+            && !predicates.is_empty() && conditions.iter().all(query::Predicate::is_immutable)
+        {
+            product::filter_buffer(&mut inner.source, width, predicates)
+        } else { predicates };
+        if reuse == physical_plan::InnerReuse::Empty && joined_input {
+            if let Inner::Query(plan) = &mut inner.source {
+                // Keep the bound layout for null extension but discard both
+                // branches of a subtree that the loop cannot enter.
+                let predicates = super::false_gate();
+                catalog.observe_empty_join(&predicates[0], &plan.root, None);
+                plan.root = Operator::Filter {
+                    input: Box::new(Operator::OneRow),
+                    predicates,
+                };
+            }
+        }
+        let condition = physical_plan::JoinCondition {
+            reuse,
+            on_probes, predicates: physical_expr::ExpressionGroup::predicates(predicates), output, left_nulls, lateral,
+            parent_width: parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum::<usize>()
+                + if external { preceding.iter().map(Vec::len).sum() } else {0},
+        };
+        root = match (inner.source, index_probe) {
+            (Inner::Table(table), Some((index, outer_slot))) =>
+                Operator::IndexNestedLoopJoin(IndexNestedLoopJoin {
+                    outer: Box::new(root), inner: IndexProbe { table, index }, outer_slot, condition, suffix: None,
+                }),
+            (inner, _) => Operator::Join {
+                outer: Box::new(root), inner, condition,
+                method: method.unwrap_or(JoinMethod::NestedLoop { probe }),
+            },
+        };
+        if let Some(choice)=policy.endpoint.filter(|_|!lateral){
+            lateral_join::probe_hash::apply(choice,catalog, &mut root, &slots, &inner.columns, filters)?;
+        }
+        if let Some(right) = group_scan.filter(|_| unconditional_left) {
+            grouping::lift_optional(&mut root, width, right);
+        }
+        if !parents.is_empty() {
+            if !build_columns.is_empty() {
+                lateral_join::qualify::build_filter(&mut root,width,build_columns);
+            }
+            root = product::gate_parameter(root);
+        } else if binary && lateral && kind == query::JoinKind::Left && !first_row {
+            if let Some(groups) = lateral_groups {
+                groups.apply(catalog,&mut root,&slots[0])?;
+            }
+            if let Some(PartitionLateral::Pair(path))=partition_lateral.as_deref(){
+                if !path.probes.is_empty(){lateral_join::partitions::chain(catalog,&mut root,&slots[0],path)?;}
+                if path.filtered.len()>=2{lateral_join::qualify::partition_filter(catalog,&mut root,width,path.widths,&path.filtered)?;}
+            }
+            if let Some(keys) = driver_keys {
+                lateral_join::qualify::driver_filter(&mut root,width,&keys);
+            } else if matches!(policy.edge.outer,Some(Outer::PullKey)) {
+                lateral_join::qualify::pull_key(&mut root,width);
+            }
+        }
+        if binary && lateral && parents.is_empty() && kind == query::JoinKind::Inner {
+            lateral_join::sample(&mut root, &slots, policy.sample_cache);
+        }
+        match policy.edge.outer{
+            Some(Outer::FullHash)=>full_keys::hash(&mut root,width,slots[prefix].len()),
+            Some(Outer::RightMerge)=>full_keys::merge_right(&mut root,width,&slots[prefix],&inner.columns),
+            _=>{}
+        }
+        if let Some(test) = startup_product.take() {
+            root = product::gate_right(root, &mut projected, slots[prefix].len(), test, filters);
+        }
+        if let Some(tail)=tail.filter(|_| prefix==input_count) {
+            probe_chain::bind(tail,catalog, &mut root, &slots, prefix, &conditions, &inner.columns)?;
+        }
+        if policy.edge.restrict_preserved && joined_input {
+            full_keys::restrict_group(&mut root);
+            full_keys::restrict_preserved(&mut root, &slots);
+        }
+        if let Some(request) = derived.filter(|_| binary) {
+            derived_probe::apply(request,catalog, &mut root, &slots[0])?;
+        }
+        if let Some(Lookup::Nested(index,value))=&inner_lookup{
+            point_join::restrict_nested(catalog, &mut root, *index, *value)?;
+        }
+        if let Some(path) = reverse.filter(|_| binary && early.len() == 1) {
+            derived_probe::apply_reverse(path,catalog, &mut root, &slots, std::mem::take(&mut projected), filters)?;
+        }
+        if let Some(request) = single.filter(|_| binary) {
+            single_row::apply(request,catalog, &mut root, std::mem::take(&mut projected), filters)?;
+        }
+        if function_right && prefix == 1 {
+            root = values_join::preserve_constant(root, std::mem::take(&mut projected));
+        }
+        if let Some(rhs) = unmatched {
+            root = Operator::Projection {
+                input: Box::new(root), expressions: reduce::null_extend(width, rhs),
+            };
+        }
+        if anti {
+            slots.truncate(prefix);
+        }
+    }
+    if let Some(driver) = driver {
+        driver.apply(&mut root);
+    } else if inject {
+        lateral_join::inject(&mut root, &slots, middle_columns);
+    } else if buffered {
+        lateral_join::append::buffer(&mut root, &slots, middle_columns);
+    } else if base > 0 && !first_row {
+        lateral_join::append::nested(&mut root, &slots[base..]);
+    }
+    if let Some(request) = movable {
+        movable::apply(request,catalog, &mut root, &slots)?;
+    }
+    slots.drain(..base);
+    Ok((root, slots, origins))
+}
+
+fn probe_kind(kind: query::SubqueryKind, output: sql_types::RowLayout, describe: bool) -> Result<physical_plan::ProbeKind, Unsupported> {
+    use physical_plan::ProbeKind;
+    Ok(match kind {
+        query::SubqueryKind::Scalar if output.len() > 1 =>
+            ProbeKind::Row(output.columns().iter().map(|c| c.sql_type.clone()).collect()),
+        query::SubqueryKind::Scalar => {
+            use physical_plan::ScalarOutput;
+            ProbeKind::Scalar(if describe { ScalarOutput::Layout(output) } else { ScalarOutput::Unspecified })
+        }
+        query::SubqueryKind::Array => ProbeKind::Array(output.column(0).ok_or(Unsupported)?.sql_type.clone()),
+        query::SubqueryKind::Set => ProbeKind::Exists(describe.then_some(output)),
+    })
+}
+
+fn build_probes<C: PlanCatalog>(
+    probes: Vec<optimizer::ScalarProbe<'_>>,
+    parents: &[&[Vec<u64>]],
+    cached_probes: bool,
+    catalog: &mut C,
+    parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
+) -> Result<Vec<physical_plan::ScalarProbe<C::Table, C::Index>>, C::Error> {
+    use physical_plan::{ProbeKind, ProbeScope};
+    let width: usize = parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum();
+    let mut plans = Vec::with_capacity(probes.len());
+    for probe in probes {
+        let mut probe = match probe {
+            optimizer::ScalarProbe::Rows(row) => *row,
+            optimizer::ScalarProbe::RowTest{input,test,correlated}=>{
+                let (plan,_) = PhysicalPlanBuilder::new(catalog, false)
+                    .build_block(*input, if correlated { parents } else { &[] })?;
+                parameters.extend(plan.parameter_types);
+                let output=vec![0;plan.plan.output.len()];
+                let (local,ancestors)=parents.split_last().ok_or(Unsupported)?;
+                let mut bindings=PhysicalExprBuilder::correlated(ancestors,local);
+                let (_,physical_plan::SubqueryTest::Quantified{comparison,any,..})=
+                    crate::lower::builder::subquery(&mut bindings, &output,&[],&test)? else {return Err(Unsupported.into())};
+                parameters.extend(bindings.parameter_types());
+                // A direct scan projection can be read ahead without
+                // running volatile expressions. Always evaluate the
+                // comparison itself against the current outer row.
+                let materialize = !correlated && match &plan.plan.root {
+                    Operator::Projection { input, .. } if matches!(&**input, Operator::OneRow) => true,
+                    Operator::Projection { input, expressions: physical_plan::Projection::Expressions { items, .. } }
+                        if matches!(&**input, Operator::Scan { .. }) =>
+                            items.iter().all(|p| matches!(p, physical_plan::ProjectionItem::Forward(_))),
+                    _ => false,
+                };
+                let kind = ProbeKind::RowTest {
+                    comparison, any, materialize,
+                    output: catalog.retain_probe_layouts().then(|| Box::new(plan.plan.output)),
+                };
+                plans.push(physical_plan::ScalarProbe { input: plan.plan.root, kind, scope: ProbeScope::Row });
+                continue;
+            }
+            optimizer::ScalarProbe::Query { kind, input, independent } => {
+                let scopes = if independent { &[][..] } else { parents };
+                let (plan, _) = PhysicalPlanBuilder::new(catalog, false).build_block(*input, scopes)?;
+                parameters.extend(plan.parameter_types);
+                let kind = probe_kind(kind, plan.plan.output, catalog.retain_probe_layouts())?;
+                let scope = if independent { ProbeScope::Statement } else { ProbeScope::Row };
+                plans.push(physical_plan::ScalarProbe { input: plan.plan.root, kind, scope });
+                continue;
+            }
+        };
+        use optimizer::physical_planner::probe::ProbeMethod;
+        let strategy=probe.strategy.ok_or(Unsupported)?;
+        let scope = if probe.independent {
+            ProbeScope::Statement
+        } else if cached_probes && parents.len() > 1 && strategy.fixed_for_scan {
+            ProbeScope::Scan
+        } else {
+            ProbeScope::Row
+        };
+        let policy = match &mut probe.input {
+            LogicalOperator::Scan { lock, .. } => lock.take(),
+            _ => None,
+        };
+        let (mut input, slots, origins) = join_inputs(probe.input, parents, &mut Vec::new(), catalog, parameters)?;
+        if strategy.first_match && !parents.is_empty() {
+            product::first_match(&mut input);
+        }
+        let lock = if let Some(policy) = policy {
+            // BindOuter prefixes the candidate's physical key with the parent row.
+            Some(scan_lock(policy, &origins[0], &slots[0], width)?)
+        } else {
+            None
+        };
+        let (ids, children): (Vec<_>, Vec<_>) = probe.children.into_iter().unzip();
+        let mut child = PhysicalExprBuilder::correlated(parents, &slots).with_scalar_ids(ids);
+        // Only ScalarApply has the indexed lookup cache. ON, functions
+        // and post-aggregate probes evaluate their full input directly.
+        if cached_probes {
+            let kind=match &strategy.method {
+                ProbeMethod::Lookup { key, column, first_only } =>
+                    Some(probe::lookup(&mut child,key,column,&probe.target.expression,width,*first_only)?),
+                ProbeMethod::Exists => {
+                    let (outer,inner)=child.integer_correlation(&probe.predicates,width).ok_or(Unsupported)?;
+                    Some(ProbeKind::IntegerExists {outer,inner,strategy:physical_plan::ExistsStrategy::HashInner})
+                }
+                _=>None,
+            };
+            if let Some(kind)=kind {
+                parameters.extend(child.parameter_types());
+                plans.push(physical_plan::ScalarProbe{input,kind,scope:ProbeScope::Row});
+                continue;
+            }
+        }
+        let mut root = if parents.is_empty() {
+            input
+        } else {
+            Operator::BindOuter { input: Box::new(input) }
+        };
+        if !children.is_empty() {
+            let mut scopes = parents.to_vec();
+            scopes.push(&slots);
+            let nested = build_probes(children, &scopes, true, catalog, parameters)?;
+            lateral_membership::constrain_equal_keys(&mut probe.predicates, &nested);
+            root = Operator::ScalarApply { outer: Box::new(root), probes: nested };
+        }
+        let mut projection = ProjectionSpec {
+            projection: vec![probe.target], filter: probe.predicates, order: probe.order, lock,
+            distinct: probe.distinct,
+            ..Default::default()
+        };
+        projection.resolve_aggregates(catalog)?;
+        let plan = match strategy.method {
+            ProbeMethod::Extremum { access, hash } => probe::extremum(catalog,projection,root,&mut child,width,*access,hash)?,
+            ProbeMethod::Array {index,outer} => {
+                probe::array(catalog,&mut root,&mut child,width,index,outer)?;
+                builder::project_query(projection,child,root,probe.limit)?
+            }
+            _=>builder::project_query(projection,child,root,probe.limit)?,
+        };
+        parameters.extend(plan.parameter_types);
+        let kind = probe_kind(probe.kind, plan.plan.output, catalog.retain_probe_layouts())?;
+        plans.push(physical_plan::ScalarProbe { input: plan.plan.root, kind, scope });
+    }
+    Ok(plans)
+}
+
+fn take_lock(node: &mut LogicalOperator<'_>) -> Option<(Vec<RelationIndex>, query::QueryLock)> {
+    match node {
+        LogicalOperator::Scan { lock, .. } => lock.take().map(|policy| (vec![RelationIndex(0)], policy)),
+        LogicalOperator::Join { lock, .. } => lock.take(),
+        _ => None,
+    }
+}
+
+fn bind_lock(
+    spec: &mut ProjectionSpec<'_>,
+    target: Option<(Vec<RelationIndex>, query::QueryLock)>,
+    origins: &[ColumnOrigin],
+    slots: &[Vec<u64>],
+) -> Result<(), Unsupported> {
+    let Some((targets, policy)) = target else { return Ok(()) };
+    let mut marks = Vec::with_capacity(targets.len());
+    for RelationIndex(index) in targets {
+        let origin = origins.get(index).ok_or(Unsupported)?;
+        let base = slots[..index].iter().map(Vec::len).sum::<usize>();
+        let source = if index == 0 {
+            LockSource::Base
+        } else {
+            LockSource::Inner(slots.len() - 1 - index)
+        };
+        marks.push(lock_input(source, origin, slots.get(index).ok_or(Unsupported)?, base)?);
+    }
+    spec.lock = Some((marks, lock_policy(policy)?));
+    Ok(())
+}
+
+fn scan_lock(policy: query::QueryLock, origin: &ColumnOrigin, slots: &[u64], prefix: usize)
+    -> Result<(Vec<LockInput>, LockPolicy), Unsupported>
+{
+    let key = lock_input(LockSource::Base, origin, slots, prefix)?;
+    Ok((vec![key], lock_policy(policy)?))
+}
+
+fn lock_input(
+    source: LockSource, origin: &ColumnOrigin, slots: &[u64], prefix: usize,
+) -> Result<LockInput, Unsupported> {
+    if origin.row_key.is_empty() { return Err(Unsupported); }
+    let components = origin.row_key.iter().map(|(id, ty)| {
+        let slot = slots.iter().position(|candidate| candidate == id).ok_or(Unsupported)?;
+        Ok((prefix + slot, ty.clone()))
+    }).collect::<Result<_, Unsupported>>()?;
+    Ok(LockInput { source, components })
+}
+
+fn lock_policy(policy: query::QueryLock) -> Result<LockPolicy, Unsupported> {
+    use query::QueryLock;
+    Ok(match policy {
+        QueryLock::Share => LockPolicy::Share,
+        QueryLock::ShareNoWait => LockPolicy::ShareNoWait,
+        QueryLock::ShareSkipLocked => LockPolicy::ShareSkipLocked,
+        QueryLock::NoKeyUpdate => LockPolicy::NoKeyUpdate,
+        QueryLock::NoKeyUpdateNoWait => LockPolicy::NoKeyUpdateNoWait,
+        QueryLock::NoKeyUpdateSkipLocked => LockPolicy::NoKeyUpdateSkipLocked,
+        QueryLock::KeyShare => LockPolicy::KeyShare,
+        QueryLock::KeyShareNoWait => LockPolicy::KeyShareNoWait,
+        QueryLock::KeyShareSkipLocked => LockPolicy::KeyShareSkipLocked,
+        QueryLock::DefaultWait => LockPolicy::Wait,
+        QueryLock::WaitMicros(0) => LockPolicy::NoWait,
+        QueryLock::SkipLocked => LockPolicy::SkipLocked,
+        _ => return Err(Unsupported),
+    })
+}
+
+/// Build an executable tree while choosing access paths against the authorized
+/// catalog. Each nested input supplies its own enclosing row layouts.
+pub(super) struct PhysicalPlanBuilder<'a, C> {
+    catalog: &'a mut C,
+    parallel: bool,
+    with_ties: bool,
+}
+
+impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
+    pub(super) fn new(catalog: &'a mut C, parallel: bool) -> Self {
+        Self { catalog, parallel, with_ties: false }
+    }
+
+    /// Root-only rewrites run after the block and all correlated inputs are bound.
+    pub(super) fn build_tree<'sql>(
+        &mut self,
+        mut node: LogicalOperator<'sql>,
+    ) -> Result<PlannedQuery<'sql, C::Table, C::Index>, C::Error> {
+        let mut collection=parallel::collection_plan(&mut node);
+        let scalar=match &mut node{
+            LogicalOperator::Aggregate{strategy:Some(plan),..}=>plan.scalar.take(),
+            _=>None,
+        };
+        let grouping = partition::grouping::Request::take(&mut node);
+        let mut result = self.build_block(node, &[])?;
+        if let Some(grouping) = grouping {
+            grouping.apply(&mut result.0.plan.root, self.catalog)?;
+        }
+        let replaced_aggregate = retained_group::replace_empty(&mut result.0.plan);
+        if !self.parallel {
+            if let Some(path)=scalar{
+                partition::bind(*path,&mut result.0.plan.root,self.catalog)?;
+            }
+            parallel::collections(&mut result.0.plan.root, self.catalog,&mut collection)?;
+        }
+        self.catalog.observe_root(replaced_aggregate);
+        Ok(result)
+    }
+
+    fn build_block<'sql>(
+        &mut self,
+        node: LogicalOperator<'sql>,
+        parents: &[&[Vec<u64>]],
+    ) -> Result<PlannedQuery<'sql, C::Table, C::Index>, C::Error> {
+        self.build_input(node, parents, false)
+    }
+
+    fn build_input<'sql>(
+        &mut self,
+        mut node: LogicalOperator<'sql>,
+        parents: &[&[Vec<u64>]],
+        first_row: bool,
+    ) -> Result<PlannedQuery<'sql, C::Table, C::Index>, C::Error> {
+        let catalog = &mut *self.catalog;
+        let parallel = self.parallel;
+        if let LogicalOperator::Recursive { anchor, joined, distinct, filter, projection, traversal } = node {
+            let optimizer::RecursiveAnchor { input, work, strategy } = *anchor;
+            let (mut seed, origins) = PhysicalPlanBuilder::new(catalog, false).build_block(input, parents)?;
+            let mut local = vec![(1..=projection.len() as u64).collect()];
+            let joined = if let Some((position, relation)) = joined {
+                let table = catalog.take_table(&relation, &[])?;
+                if !table.ordinary { return Err(Unsupported.into()); }
+                catalog.require_base(&table.handle)?;
+                local.insert(position, table.slots);
+                Some((position, table.handle))
+            } else { None };
+            use optimizer::physical_planner::recursive::Strategy;
+            let lookup=match strategy.ok_or(super::InvalidPlan::MissingStrategy("recursive term"))?{
+                Strategy::Scan=>None,
+                Strategy::Lookup{column,output}=>{
+                    let (position,_)=joined.as_ref().ok_or(Unsupported)?;
+                    let slot=local[*position].iter().position(|id|*id==column).ok_or(super::InvalidPlan::UnboundColumn)?;
+                    if output>=projection.len(){return Err(super::InvalidPlan::UnboundColumn.into());}
+                    Some((slot,output))
+                }
+            };
+            let mut bindings = PhysicalExprBuilder::correlated(parents, &local);
+            let predicates = filter.iter().map(|p| bindings.predicate(p)).collect::<Result<_, _>>()?;
+            let expressions: Vec<_> = projection.iter().map(|p| bindings.expression(&p.expression))
+                .collect::<Result<_, _>>()?;
+            seed.parameter_types.extend(bindings.parameter_types());
+            let traversal = if let Some((spec, targets)) = traversal {
+                use physical_expr::traversal::{Traversal, TraversalKey, Cycle};
+                let mut state = Traversal::default();
+                let width = projection.len();
+                let key = |slots: Vec<usize>, breadth| -> Result<_, Unsupported> {
+                    let fields = slots.iter().map(|&i| {
+                        let t = targets.get(i).ok_or(Unsupported)?;
+                        Ok((String::from_utf8_lossy(&t.display_name).into_owned(), t.sql_type.clone().ok_or(Unsupported)?))
+                    }).collect::<Result<Vec<_>, Unsupported>>()?;
+                    TraversalKey::new(slots, fields, breadth).ok_or(Unsupported)
+                };
+                if let Some((slots, breadth)) = spec.search {
+                    state.search = Some((key(slots, breadth)?, breadth));
+                }
+                if let Some((slots, [on, off])) = spec.cycle {
+                    let flag = |e: &query::Expr| -> Result<_, Unsupported> {
+                        let expr = PhysicalExprBuilder::new(&[]).expression(e).map_err(|_| Unsupported)?;
+                        physical_expr::with_standalone_context(|ctx| expr.evaluate_with_values(&[], &[], ctx))
+                            .map_err(|_| Unsupported)
+                    };
+                    state.cycle = Some(Cycle { key: key(slots, false)?, marked: flag(&on)?, unmarked: flag(&off)? });
+                }
+                let mut columns = seed.plan.output.columns().to_vec();
+                for column in targets.into_iter().skip(width) {
+                    columns.push(sql_types::ColumnDesc::new(column.sql_type.clone().ok_or(Unsupported)?, true));
+                    seed.output_columns.push(column);
+                }
+                seed.plan.output = sql_types::RowLayout::new(columns);
+                Some(Box::new(state))
+            } else { None };
+            if let Some(key) = expressions.first() {
+                catalog.observe_work_table(key, &work, &seed.output_columns);
+            }
+            seed.plan.root = Operator::Recursive {
+                lookup,
+                traversal,
+                joined,
+                input: Box::new(seed.plan.root),
+                parent_width: parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum(),
+                distinct, predicates, expressions,
+            };
+            return Ok((seed, origins));
+        }
+        if let LogicalOperator::Page { input, limit } = node {
+            use physical_plan::RowBound;
+            use query::{BoundParameter, Expr};
+            let order = match input.as_ref() {
+                LogicalOperator::Order { input, keys, .. } if limit.with_ties => {
+                    // DISTINCT may append keys to make equal groups adjacent.
+                    // Only the ORDER BY written in the query defines peers.
+                    let peers = match input.as_ref() {
+                        LogicalOperator::Distinct { requested_order, .. } if *requested_order > 0 =>
+                            keys.get(..*requested_order).ok_or(Unsupported)?,
+                        _ => keys.as_slice(),
+                    };
+                    Some(peers.to_vec())
+                }
+                _ => None,
+            };
+            let (mut plan, origins) = PhysicalPlanBuilder { catalog, parallel, with_ties: limit.with_ties }
+                .build_block(*input, parents)?;
+            let mut lower_bound = |value: query::LimitValue| -> Result<RowBound, C::Error> {
+                let (slot, ty) = match value.expression {
+                    Expr::SignedInteger { value, .. } if value >= 0 =>
+                        return Ok(RowBound::Constant(value as u64)),
+                    Expr::UnsignedInteger { value, .. } => return Ok(RowBound::Constant(value)),
+                    Expr::Parameter(BoundParameter::Prepare { index, sql_type }) =>
+                        (index, sql_type.unwrap_or_else(|| sql_types::Oid::INT8.sql_type())),
+                    Expr::Parameter(BoundParameter::Value { index, parameter_type }) => (index, parameter_type),
+                    expr => {
+                        let mut bindings = PhysicalExprBuilder::correlated(parents, &[]);
+                        let bound = bindings.expression(&expr)?;
+                        for (index, ty) in bindings.parameter_types() {
+                            if plan.parameter_types.insert(index, ty.clone()).is_some_and(|prev| prev != ty) {
+                                return Err(Unsupported.into());
+                            }
+                        }
+                        return Ok(RowBound::Expression(bound));
+                    }
+                };
+                if !ty.is_signed_integer()
+                    || plan.parameter_types.insert(slot, ty.clone()).is_some_and(|prev| prev != ty)
+                {
+                    return Err(Unsupported.into());
+                }
+                Ok(RowBound::Parameter(slot))
+            };
+            let count = limit.count.map(&mut lower_bound).transpose()?.unwrap_or(RowBound::Constant(u64::MAX));
+            let offset = limit.offset.map(lower_bound).transpose()?;
+            let mut target = &mut plan.plan.root;
+            let ties = if let Some(order) = order {
+                if let Some((layout, mut keys)) = plan.hidden_order.take() {
+                    // Only the final hidden-column projection moves above
+                    // Page. A normal prefix projection defines its input.
+                    let Operator::Projection { input, expressions: physical_plan::Projection::Prefix(_) } = target
+                        else { return Err(Unsupported.into()) };
+                    target = input;
+                    if keys.len() < order.len() { return Err(Unsupported.into()) }
+                    keys.truncate(order.len());
+                    Some((layout, keys))
+                } else {
+                    let ordered = match &*target {
+                        Operator::LockRows { input, .. } => &**input,
+                        Operator::ProjectSet { input, .. } | Operator::Projection { input, .. }
+                            if matches!(**input, Operator::Sort { .. }) => &**input,
+                        node => node,
+                    };
+                    if let Operator::Sort { keys, input_layout, .. } = ordered {
+                        Some((input_layout.clone(), keys.get(..order.len()).ok_or(Unsupported)?.to_vec()))
+                    } else {
+                        let keys = order.iter().map(|key| {
+                            let slot = optimizer::key_output(&plan.output_columns, &key.expression).ok_or(Unsupported)?;
+                            Ok::<_, Unsupported>(physical_plan::SortKey {
+                                comparison: sql_types::query::SortComparison::Default,
+                                slot: InputSlot(slot), descending: key.descending, nulls_first: key.nulls_first,
+                            })
+                        }).collect::<Result<_, _>>()?;
+                        Some((std::sync::Arc::new(plan.plan.output.clone()), keys))
+                    }
+                }
+            } else { None };
+            let input = Box::new(std::mem::replace(target, Operator::OneRow));
+            *target = Operator::Page { input, count, offset, ties };
+            return Ok((plan, origins));
+        }
+        let block = super::Block::split(node)?;
+        let limit = block.limit;
+        node = block.input;
+        let mut spec = ProjectionSpec {
+            with_ties: self.with_ties,
+            input_order: block.input_order, order: block.order, distinct: block.distinct.is_some(), hash_distinct: block.distinct.as_ref().is_some_and(|strategy| strategy.hash),
+            requested_order: block.requested_order, distinct_on: block.distinct_on,
+            projection: block.projection, final_outputs: block.final_outputs,
+            windows:block.aggregate.windows,
+            aggregate_order: block.aggregate.order,
+            group_path: block.aggregate.group_path,
+            group_sequence: block.aggregate.sequence,
+            group_sets: block.group_sets, group_keys: block.group_keys, having: block.having,
+            ..Default::default()
+        };
+        let mut group_width = None;
+        if let LogicalOperator::ScalarApply { probes, .. } = &mut node {
+            group_width = spec.bind_group_parameters(probes)?;
+        }
+        spec.resolve_aggregates(catalog)?;
+        use optimizer::physical_planner::aggregate::AggregateMethod;
+        spec.hash_group = block.aggregate.method == AggregateMethod::Hash;
+        spec.dependent_keys = block.aggregate.dependent_keys;
+        spec.hash_record = block.aggregate.hash_record;
+        spec.fixed_group = block.aggregate.fixed_group;
+        if let Some(strategy) = block.distinct {
+            if let Some(hash_record) = strategy.hash_record {
+                spec.hash_record = hash_record;
+            }
+            if !strategy.input_order.is_empty() { spec.input_order = strategy.input_order; }
+            spec.fixed_distinct = strategy.fixed;
+        }
+        if let LogicalOperator::Filter { input, predicates } = node {
+            spec.filter = predicates;
+            node = *input;
+        }
+        if spec.fixed_group {
+            spec.filter.append(&mut spec.having);
+        }
+        // A literal VALUES relation can sit inside a correlated probe.
+        // Only its enclosing predicate consumes the parent row.
+        let local_values = matches!(&node, LogicalOperator::Values { cells } if !cells.iter().any(query::Expr::references_outer));
+        if !parents.is_empty() && !local_values && !matches!(node, LogicalOperator::ScalarApply { .. } | LogicalOperator::Set { .. }) {
+            // The child receives the completed FROM prefix, just like a scalar
+            // subquery. Bind it before evaluating local filters and aggregates.
+            let mut parameters = Default::default();
+            use optimizer::physical_planner::scan::AccessMethod;
+            let (key,count_only)=match parameterized::lateral(&node){
+                Some(AccessMethod::Outer(lookup))=>(Some(lookup.index),None),
+                Some(AccessMethod::Multiplicity(index))=>(None,Some(*index)),
+                _=>(None,None),
+            };
+            let membership=match &mut node{
+                LogicalOperator::SubqueryFilter{strategy:Some(plan),..}=>match plan.as_mut(){
+                    optimizer::physical_planner::subquery::SubqueryStrategy::Probe(probe)=>probe.lateral.take(),
+                    _=>None,
+                },
+                _=>None,
+            };
+            let (mut source, slots, origins) = if let Some(keys) = membership {
+                lateral_membership::build_right(node,keys,parents,&mut spec.filter,catalog,&mut parameters)?
+            } else {
+                join_inputs(node, parents, &mut Vec::new(), catalog, &mut parameters)?
+            };
+            if let Some(id) = key {
+                parameterized::bind_lateral(catalog, id, &mut source, parents, &slots, &spec.filter)?;
+            }
+            // A lateral projection of only outer values needs the multiplicity
+            // of the inner relation, including NULLs and duplicate keys.
+            if let Some(index)=count_only {
+                let Operator::Scan { table, access } = &mut source else{return Err(Unsupported.into())};
+                *access = ScanAccess::Secondary {
+                    index: catalog.bind_index(table,index)?,
+                    key: physical_plan::IndexSearch::Tuple(physical_plan::TupleSearch {
+                        heap: None, comparison: query::Comparison::Eq, bound: Vec::new(), bitmap: false,
+                    }),
+                };
+                source = Operator::Projection {
+                    input: Box::new(source), expressions: physical_plan::Projection::Prefix(0),
+                };
+            }
+            let bindings = PhysicalExprBuilder::correlated(parents, &slots);
+            let root = Operator::BindOuter { input: Box::new(source) };
+            let mut plan = builder::project_query(spec, bindings, root, limit)?;
+            plan.parameter_types.extend(parameters);
+            return Ok((plan, ColumnOrigins::Relations(origins)));
+        }
+        if parallel && !matches!(node, LogicalOperator::Scan { .. }) {
+            return Err(Unsupported.into());
+        }
+        build_source(self, node, parents, first_row, spec, limit, group_width, block.union_order)
+    }
+}
+
+// The block has supplied the target layout and expression requirements. Choose
+// its physical source and attach the projections to the selected access path.
+fn build_source<'sql, C: PlanCatalog>(
+    builder: &mut PhysicalPlanBuilder<'_, C>,
+    mut node: LogicalOperator<'sql>,
+    parents: &[&[Vec<u64>]],
+    first_row: bool,
+    mut spec: ProjectionSpec<'sql>,
+    limit: optimizer::RowLimit,
+    group_width: Option<usize>,
+    union_order: Option<Box<optimizer::physical_planner::order::Merge>>,
+) -> Result<PlannedQuery<'sql, C::Table, C::Index>, C::Error> {
+    let catalog = &mut *builder.catalog;
+    let parallel = builder.parallel;
+    match node {
+        LogicalOperator::Scan { table, lock, strategy, .. } => {
+            let input = catalog.take_table(&table, &spec.filter)?;
+            if let Some(policy) = lock {
+                if parallel || !input.ordinary { return Err(Unsupported.into()); }
+                spec.lock = Some(scan_lock(policy, &input.origin, &input.slots, 0)?);
+            }
+            use optimizer::physical_planner::scan::AccessMethod;
+            let chosen = strategy.ok_or(Unsupported)?;
+            if spec.input_order.is_empty() {
+                spec.input_order = chosen.input_order;
+            } else if spec.input_order != chosen.input_order {
+                return Err(Unsupported.into());
+            }
+            if chosen.consume_order {
+                // Ordered grouping eliminates the sort, but Page still needs
+                // the group key values to recognize the end of a peer group.
+                if spec.with_ties {
+                    spec.group_supplies_order = true;
+                } else {
+                    spec.order.clear();
+                    spec.requested_order = 0;
+                }
+            }
+            if chosen.consume_filter { spec.filter.clear(); }
+            if !matches!(chosen.access, AccessMethod::Fulltext { .. }) {
+                catalog.require_base(&input.handle)?;
+            }
+            let access = match chosen.access {
+                AccessMethod::Extremum(endpoint) => {
+                    use optimizer::physical_planner::scan::Extremum;
+                    let plan=match *endpoint {
+                        Extremum::Constant(value)=>extrema::first_row(spec,input.handle,value)?,
+                        Extremum::Merge(paths)=>extrema::inherited(&mut spec,&input,catalog,paths)?,
+                        Extremum::Endpoint{index,bounds,hash}=>{
+                            let index=catalog.bind_index(&input.handle,index)?;
+                            let key=physical_plan::IndexSearch::Endpoint(bounds.bind(|_|Err(Unsupported))?);
+                            let access=physical_plan::ScanAccess::Secondary{index,key};
+                            extrema::project(spec,Operator::Scan{table:input.handle,access},hash)?
+                        }
+                    };
+                    return Ok((plan,ColumnOrigins::SingleTable(input.origin)));
+                }
+                AccessMethod::Outer(_)|AccessMethod::Multiplicity(_)=>return Err(Unsupported.into()),
+                AccessMethod::Base(primary) => AccessStrategy::Base(primary),
+                AccessMethod::BitmapOr(keys) =>
+                    AccessStrategy::BitmapOr(or_join::bind_bitmap(catalog, &input.handle, keys)?),
+                AccessMethod::Point(args) => AccessStrategy::Point(args),
+                AccessMethod::ParallelScan => AccessStrategy::ParallelScan,
+                AccessMethod::Index { storage, value } => AccessStrategy::Index {
+                    storage: catalog.bind_index(&input.handle, storage)?,
+                    value: access::bind_key(value),
+                },
+                AccessMethod::Fulltext { index, matched, output } => AccessStrategy::Fulltext { index, matched, output },
+            };
+            if spec.lock.is_some() && matches!(access, AccessStrategy::Fulltext { .. }) {
+                return Err(Unsupported.into());
+            }
+            let lookup_column;
+            let ids = match &access {
+                AccessStrategy::Fulltext { output, .. } => {
+                    lookup_column = [*output];
+                    &lookup_column[..]
+                }
+                _ => &input.slots[..],
+            };
+            let bindings = PhysicalExprBuilder::new(ids);
+            let root = Operator::Scan {
+                table: input.handle,
+                access: builder::scan_access(access),
+            };
+            let mut result = builder::project_query(spec, bindings, root, limit)?;
+            if let Some(gather) = chosen.gather {
+                parallel::apply(gather,&mut result.plan.root);
+            }
+            Ok((result, ColumnOrigins::SingleTable(input.origin)))
+        }
+        LogicalOperator::ScalarApply { outer, probes, strategy } => {
+            let optimizer::physical_planner::apply::ApplyPlan { pair, semi_build, computed, existence, nested:allow_nested, membership } =
+                *strategy.ok_or(Unsupported)?;
+            let (mut outer, mut filters) = match *outer {
+                LogicalOperator::Filter { input, predicates } => (*input, predicates),
+                node => (node, Vec::new()),
+            };
+            if let [(.., optimizer::ScalarProbe::Rows(row))] = probes.as_slice() {
+                if let Some(optimizer::physical_planner::probe::ProbeMethod::PartitionedDelete(choice)) =
+                    row.strategy.as_ref().map(|strategy| &strategy.method) {
+                    let LogicalOperator::Scan {table,..} = outer else {return Err(Unsupported.into())};
+                    let target=catalog.take_table(&table,&[])?;
+                    let root=super::partition_exists::bind(catalog,choice,&target.handle,&target.slots,&row.input)?;
+                    let bindings=PhysicalExprBuilder::join(vec![&target.slots]);
+                    let plan=builder::project_query(spec,bindings,root,limit)?;
+                    return Ok((plan,ColumnOrigins::Relations(vec![target.origin])));
+                }
+            }
+            let mut parameters = Default::default();
+            let pair_probe = pair.map(|path| unique_pairs::existence::bind(catalog, *path, &probes)).transpose()?;
+            let key = if parents.is_empty() { None } else {
+                match parameterized::lateral(&outer){
+                    Some(optimizer::physical_planner::scan::AccessMethod::Outer(lookup))=>Some(lookup.index),
+                    _=>None,
+                }
+            };
+            let target = take_lock(&mut outer);
+            if !parents.is_empty() && target.is_some() { return Err(Unsupported.into()); }
+            let mut scopes = parents.to_vec();
+            let (mut root, slots, origins) = join_inputs(outer, &scopes, &mut filters, catalog, &mut parameters)?;
+            let unlocked = target.is_none();
+            if let Some(id) = key {
+                parameterized::bind_lateral(catalog, id, &mut root, parents, &slots, &filters)?;
+            }
+            bind_lock(&mut spec, target, &origins, &slots)?;
+            if !parents.is_empty() {
+                root = Operator::BindOuter { input: Box::new(root) };
+            }
+            let after = spec.group_probe_ids()?;
+            let (post, pre): (Vec<_>, Vec<_>) = probes.into_iter()
+                .partition(|(id, _)| after.contains(id));
+            let (post_ids, post): (Vec<_>, Vec<_>) = post.into_iter().unzip();
+            if post.iter().any(|probe| match probe {
+                optimizer::ScalarProbe::Rows(row) => !row.independent && group_width.is_none(),
+                optimizer::ScalarProbe::RowTest{..} => true,
+                optimizer::ScalarProbe::Query { independent, .. } => !independent,
+            }) {
+                return Err(Unsupported.into());
+            }
+            let mut group_layout = Vec::new();
+            if let Some(width) = group_width {
+                group_layout.push(vec![0; width]);
+            }
+            let mut post_plans = Vec::with_capacity(post.len());
+            for probe in post {
+                let correlated = matches!(&probe, optimizer::ScalarProbe::Rows(row) if !row.independent);
+                let parent = [group_layout.as_slice()];
+                let scopes = if correlated { &parent[..] } else { &[] };
+                post_plans.extend(build_probes(vec![probe], scopes, false, catalog, &mut parameters)?);
+            }
+            let post = post_plans;
+            let (ids, probes): (Vec<_>, Vec<_>) = pre.into_iter().unzip();
+            let tests=computed.as_ref().map(|plan|plan.tests.iter()
+                .map(|(id,index)|ids.iter().position(|i|i==id).map(|pos|(pos,*index)).ok_or(Unsupported))
+                .collect::<Result<Vec<_>,_>>()).transpose()?.unwrap_or_default();
+            let semi = filters.iter().find_map(|p| {
+                let query::Predicate::Exists { query: query::Expr::Subquery { index, .. }, negated: false } = p else { return None };
+                ids.iter().position(|id| id == index)
+            });
+            let mut bindings = PhysicalExprBuilder::correlated(&scopes, &slots).with_scalar_ids(ids);
+            scopes.push(&slots);
+            if !probes.is_empty() {
+                let mut plans = build_probes(probes, &scopes, true, catalog, &mut parameters)?;
+                if let Some(path) = pair_probe {
+                    if let Some(keys) = path.apply(catalog, &mut root, &slots, &mut plans)? {
+                        let bindings = PhysicalExprBuilder::join(keys.iter().map(std::slice::from_ref).collect());
+                        let mut plan = builder::project_query(spec, bindings, root, limit)?;
+                        plan.parameter_types.extend(parameters);
+                        return Ok((plan, ColumnOrigins::Relations(origins)));
+                    }
+                }
+                if !parents.is_empty() {
+                    lateral_membership::constrain_equal_keys(&mut filters, &plans);
+                }
+                if let Some(choice) = &existence {
+                    exists::bind(choice, catalog, &mut root, &mut plans)?;
+                }
+                // A restriction on the correlation key bounds both inputs.
+                // A selective equality on another attribute bounds only the
+                // outer side, so try building a small hash table there.
+                if let Some(physical_plan::ProbeKind::IntegerExists { outer, strategy, .. }) =
+                    semi.and_then(|i| plans.get_mut(i)).map(|p| &mut p.kind)
+                {
+                    if parents.is_empty() && unlocked && matches!(root, Operator::Scan { .. })
+                        && access::selective_outer(&filters, &slots[0], outer.0)
+                    {
+                        let local = filters.extract_if(.., |p| matches!(p, query::Predicate::Compare { .. }));
+                        let predicates = local.map(|p| bindings.predicate(&p)).collect::<Result<_, _>>()?;
+                        root = Operator::Filter { input: Box::new(root), predicates: physical_expr::ExpressionGroup::predicates(predicates)};
+                        *strategy = physical_plan::ExistsStrategy::HashOuter;
+                    }
+                }
+                // A rejected driver key must not invoke a scalar sublink.
+                if parents.is_empty() && unlocked && slots.len() == 1
+                    && matches!(root, Operator::Scan { .. })
+                    && matches!(plans.as_slice(), [p] if matches!(p.kind,physical_plan::ProbeKind::Scalar(_)) && !p.fixed_for_scan())
+                    && !filters.is_empty() && filters.iter().all(|p| matches!(p,query::Predicate::NullTest { row_width: None,
+                        operand: query::Expr::Column(query::ColumnRef::Column(v)), negated: true
+                    } if v.relation.0 == 0))
+                {
+                    let predicates = filters.drain(..).map(|p| bindings.predicate(&p)).collect::<Result<_, _>>()?;
+                    root = Operator::Filter { input: Box::new(root), predicates: physical_expr::ExpressionGroup::predicates(predicates)};
+                }
+                let apply = |input, probes| Operator::ScalarApply { outer: Box::new(input), probes };
+                let nested = if parents.is_empty() && semi == Some(0) && filters.len() == 1 && unlocked
+                    && matches!(root, Operator::Scan { .. }) && allow_nested
+                {
+                    computed_semi::nested(&mut plans)
+                } else { None };
+                let membership = if !parents.is_empty() && unlocked && slots.len() == 1
+                    && matches!(root, Operator::BindOuter { .. })
+                    && spec.projection.iter().all(|t| matches!(t.expression, query::Expr::Column(_)))
+                {
+                    let prefix = parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum();
+                    membership.and_then(|choice|lateral_membership::take(&filters, &mut plans, prefix, slots[0].len(),choice))
+                } else { None };
+                root = if let Some(path) = membership {
+                    filters.clear();
+                    path.apply(root)
+                } else if let Some((inner, condition)) = nested {
+                    filters.clear();
+                    Operator::Join {
+                        outer: Box::new(root), inner: Inner::Table(inner), condition,
+                        method: physical_plan::JoinMethod::NestedLoop { probe: None },
+                    }
+                } else if let (Some(cost), [filter], [columns]) = (computed, filters.as_slice(), slots.as_slice()) {
+                    let predicate = bindings.predicate(filter)?;
+                    filters.clear();
+                    match computed_semi::prepare(catalog, cost, &tests, columns.len(), &mut plans, &predicate)? {
+                        Some(join) => join.apply(root, plans),
+                        None => Operator::Filter {
+                            input: Box::new(apply(root, plans)), predicates: physical_expr::ExpressionGroup::predicates(vec![predicate]),
+                        },
+                    }
+                } else {
+                    apply(root, plans)
+                };
+            }
+            if !filters.is_empty() {
+                let mut predicates = filters.iter().map(|p| bindings.predicate(p)).collect::<Result<Vec<_>, _>>()?;
+                if !parents.is_empty() && unlocked {
+                    let prefix = parents.iter().flat_map(|p|p.iter()).map(Vec::len).sum();
+                    lateral_join::gates::startup(&mut root, prefix, &slots, &mut predicates);
+                }
+                if !predicates.is_empty() {
+                    root = Operator::Filter { input: Box::new(root), predicates: physical_expr::ExpressionGroup::predicates(predicates)};
+                }
+            }
+            if let Some(optimizer::physical_planner::apply::Existence::Partitioned(leaves)) = existence {
+                exists::partition(leaves, catalog, &mut root)?;
+            }
+            let mut plan = builder::project_with_probes(
+                spec, bindings, root, limit, post_ids.into_iter().zip(post).collect(),
+            )?;
+            if let Some(build_left) = semi_build.filter(|_| unlocked) {
+                lateral_join::semi_filter::apply(&mut plan.plan.root, &slots, build_left);
+            }
+            plan.parameter_types.extend(parameters);
+            Ok((plan, ColumnOrigins::Relations(origins)))
+        }
+        LogicalOperator::SubqueryFilter { outer,inner,predicates,test,negated,strategy } => {
+            use optimizer::physical_planner::subquery::{Probe,SubqueryStrategy};
+            let Probe {partitions,joined,member_leaves,pairs:chosen_pairs,semi,parallel,expansion,restrict_driver,projected,lateral:_,
+                       anti,right_anti,point_anti,merge_anti,restrict_preserved,member,comparison,values,branch,unique_probe,filtered} = match *strategy.ok_or(super::InvalidPlan::MissingStrategy("subquery filter"))? {
+                SubqueryStrategy::Common(choice) => {
+                    let mut parameters=Default::default();
+                    let left=input(*outer,&[],&[],&[],catalog,&mut parameters)?;
+                    let right=input(*inner,&[],&[],&[],catalog,&mut parameters)?;
+                    let mut columns=Vec::new();
+                    left.append_columns(&mut columns)?;
+                    let mut fields=Vec::new();
+                    right.append_columns(&mut fields)?;
+                    let [column]=fields.as_slice() else{return Err(Unsupported.into())};
+                    let mut bindings=PhysicalExprBuilder::join(vec![&left.slots]);
+                    let (_,test)=builder::subquery(&mut bindings,&right.slots,&[],&test)?;
+                    let (Inner::Table(base),Inner::Table(table))=(left.source,right.source) else{return Err(Unsupported.into())};
+                    let root=super::membership::bind(catalog,choice,base,table,sql_types::RowLayout::new(columns),column.clone(),test)?;
+                    let mut plan=builder::project_query(spec,bindings,root,limit)?;
+                    plan.parameter_types.extend(parameters);
+                    return Ok((plan,ColumnOrigins::Relations(vec![left.origin])));
+                }
+                SubqueryStrategy::Required(required) => {
+                    return nullable_any::build(required,*outer,*inner,&predicates,&test,spec,limit,catalog);
+                }
+                SubqueryStrategy::Fixed(keys) => {
+                    return fixed_exists::build(*outer,*inner,keys,spec,limit,catalog);
+                }
+                SubqueryStrategy::Probe(probe) => probe,
+            };
+            let pairs=chosen_pairs.is_some();
+            let mut pair_columns = Vec::new();
+            let mut partition_member = joined.map(partition_pairs::Path::new);
+            let mut parameters = Default::default();
+            let mut outer = *outer;
+            let target = take_lock(&mut outer);
+            let mut columns = Vec::new();
+            let (outer, slots, origins) = if matches!(outer, LogicalOperator::Scan { .. }) {
+                let scan = input(outer, &[], &[], &[], catalog, &mut parameters)?;
+                columns = scan.columns;
+                (outer_node(scan.source),vec![scan.slots],vec![scan.origin])
+            } else if let Some(path) = partition_member.as_mut() {
+                join_tree(outer, &[], &mut spec.filter, catalog, &mut parameters,
+                    JoinRequest { output_columns: Some(&mut path.columns), ..Default::default() })?
+            } else if pairs {
+                join_tree(outer, &[], &mut spec.filter, catalog, &mut parameters,
+                    JoinRequest { output_columns: Some(&mut pair_columns), ..Default::default() })?
+            } else {
+                join_inputs(outer, &[], &mut spec.filter, catalog, &mut parameters)?
+            };
+            bind_lock(&mut spec, target, &origins, &slots)?;
+            let mut outer = outer;
+            let mut inner = if let Some(path)=branch {
+                branch_membership::build(path,*inner,catalog,&mut parameters)?
+            } else {input(*inner, &[], &[], &[], catalog, &mut parameters)?};
+            let mut bindings = PhysicalExprBuilder::join(slots.iter().map(Vec::as_slice).collect());
+            let mut test = *test;
+            if let Some(path) = partition_member {
+                path.apply(catalog, &mut outer, &slots, &mut spec)?;
+                if partition_pairs::membership::extend(catalog,member_leaves,&mut outer, &slots, &inner, &test)? {
+                    let mut plan = builder::project_query(spec, bindings, outer, limit)?;
+                    plan.parameter_types.extend(parameters);
+                    return Ok((plan, ColumnOrigins::Relations(origins)));
+                }
+            }
+            if let Some(path)=partitions {
+                use optimizer::physical_planner::partition::membership::Membership;
+                let [layout]=slots.as_slice() else{return Err(Unsupported.into())};
+                let driver=matches!(path,Membership::Driver{..});
+                let root=match path {
+                    Membership::Driver{merge,leaves}=>partition_pairs::membership::driver::build(
+                        catalog, merge,leaves, &outer, layout, &columns, &mut inner, &test, &spec)?,
+                    path=>partition_pairs::membership::build(catalog, path, &outer,layout,
+                        &columns, &inner, &predicates, &test, &spec.filter)?,
+                };
+                if let Some(root)=root {
+                    spec.filter.clear();
+                    if driver{spec.order.clear();}
+                    let mut plan=builder::project_query(spec,bindings,root,limit)?;
+                    plan.parameter_types.extend(parameters);
+                    return Ok((plan,ColumnOrigins::Relations(origins)));
+                }
+            }
+            if let Some(path) = parallel {
+                let slot = |layout: &[u64], column| layout.iter().position(|id| *id == column)
+                    .map(physical_expr::InputSlot).ok_or(super::InvalidPlan::UnboundColumn);
+                let probe = slot(&slots[0], path.outer)?;
+                let key = slot(&inner.slots, path.inner)?;
+                let scan = path.scan;
+                use physical_plan::{Projection,JoinMethod,JoinOutput,InnerReuse,JoinCondition};
+                let predicates=spec.filter.drain(..).map(|p|bindings.predicate(&p)).collect::<Result<_,_>>()?;
+                let filtered=Operator::Filter{input:Box::new(outer),predicates: physical_expr::ExpressionGroup::predicates(predicates)};
+                let probe_input=Operator::Projection{input:Box::new(filtered),expressions:Projection::Prefix(slots[0].len())};
+                let join=Operator::Join{
+                    outer:Box::new(probe_input),inner:inner.source,
+                    method:JoinMethod::Hash{outer:vec![probe],inner:key},
+                    condition:JoinCondition{reuse:InnerReuse::Scan,on_probes:Vec::new(),lateral:false,parent_width:0,
+                        predicates: Default::default(),output:JoinOutput::Semi,left_nulls:None},
+                };
+                let root=Operator::Gather{mode: physical_plan::GatherMode::Ranges,input:Box::new(join),splits:scan.splits,leader_end:scan.leader_end,keys:Vec::new()};
+                let mut plan=builder::project_query(spec,bindings,root,limit)?;
+                plan.parameter_types.extend(parameters);
+                return Ok((plan,ColumnOrigins::Relations(origins)));
+            }
+            if let Some(path) = semi {
+                let root = correlated_semi::bind(path, outer, &slots[0], inner)?;
+                let mut plan = builder::project_query(spec, bindings, root, limit)?;
+                plan.parameter_types.extend(parameters);
+                return Ok((plan, ColumnOrigins::Relations(origins)));
+            }
+            if let Some(path) = right_anti {
+                let path = right_anti::bind(catalog, path, &outer, &inner, &slots[0])?;
+                let root=path.build(outer,inner.source,&columns,&slots[0],&mut bindings,&mut spec.filter)?;
+                let mut plan=builder::project_query(spec,bindings,root,limit)?;
+                plan.parameter_types.extend(parameters);
+                return Ok((plan,ColumnOrigins::Relations(origins)));
+            }
+            let mut anti = anti.map(|path| anti::bind(path, &slots[0], &inner.slots, &mut test)).transpose()?;
+            let computed = if let Some(choice)=projected{
+                anti::projected::<C>(choice, &columns, &slots, &mut outer, &mut inner, &test, &mut bindings)?
+            } else { None };
+            let (mut predicates, mut physical) = crate::lower::builder::subquery(&mut bindings, &inner.slots, &predicates, &test)?;
+            if let Some((driver, index)) = unique_probe {
+                use physical_plan::{InnerReuse, JoinCondition, JoinOutput, Projection};
+                let outer_slot = InputSlot(slots[0].iter().position(|id| *id == driver).ok_or(Unsupported)?);
+                let Inner::Table(table) = inner.source else { return Err(Unsupported.into()) };
+                let index = catalog.bind_index(&table, index)?;
+                let probe = Operator::IndexNestedLoopJoin(IndexNestedLoopJoin {
+                    outer: Box::new(outer), inner: IndexProbe { table, index },
+                    outer_slot, suffix: None,
+                    condition: JoinCondition {
+                        reuse: InnerReuse::Scan, on_probes: Vec::new(), lateral: false,
+                        parent_width: 0, predicates: physical_expr::ExpressionGroup::predicates(predicates), output: JoinOutput::Matches, left_nulls: None,
+                    },
+                });
+                let root = Operator::Projection {
+                    input: Box::new(probe), expressions: Projection::Prefix(slots[0].len()),
+                };
+                let mut plan = builder::project_query(spec, bindings, root, limit)?;
+                plan.parameter_types.extend(parameters);
+                return Ok((plan, ColumnOrigins::Relations(origins)));
+            }
+            if let Some(point) = point_anti {
+                if !anti::point(point, catalog, &mut inner.source, &inner.slots, &inner.columns,
+                    &physical, anti.as_ref(), &test)? {return Err(Unsupported.into())}
+                use physical_plan::{InnerReuse, JoinCondition, JoinMethod, JoinOutput};
+                let root = Operator::Join {
+                    outer: Box::new(outer), inner: inner.source,
+                    method: JoinMethod::NestedLoop { probe: None },
+                    condition: JoinCondition {
+                        reuse: InnerReuse::Scan, on_probes: Vec::new(), lateral: true,
+                        parent_width: 0, predicates: physical_expr::ExpressionGroup::predicates(predicates), output: JoinOutput::Anti, left_nulls: None,
+                    },
+                };
+                let mut plan = builder::project_query(spec, bindings, root, limit)?;
+                plan.parameter_types.extend(parameters);
+                return Ok((plan, ColumnOrigins::Relations(origins)));
+            }
+            if merge_anti {
+                if let physical_plan::SubqueryTest::Exists { negated:true, membership:Some(keys),.. } = &physical {
+                    let root = Operator::Join {
+                        outer:Box::new(outer),inner:inner.source,
+                        method:physical_plan::JoinMethod::Merge{keys:vec![*keys]},
+                        condition:physical_plan::JoinCondition{
+                            predicates: physical_expr::ExpressionGroup::predicates(predicates), output:physical_plan::JoinOutput::Anti, left_nulls:None,
+                            on_probes:Vec::new(),lateral:false,parent_width:0,reuse:physical_plan::InnerReuse::Scan,
+                        },
+                    };
+                    let mut plan=builder::project_query(spec,bindings,root,limit)?;
+                    plan.parameter_types.extend(parameters);
+                    return Ok((plan,ColumnOrigins::Relations(origins)));
+                }
+            }
+            if let Some(chosen)=chosen_pairs {
+                let bound=unique_pairs::bind(catalog,*chosen,&outer,&slots,&inner,&physical)?;
+                let root=bound.apply(outer,inner.source,&slots,pair_columns,&mut spec)?;
+                let mut plan=builder::project_query(spec,bindings,root,limit)?;
+                plan.parameter_types.extend(parameters);
+                return Ok((plan,ColumnOrigins::Relations(origins)));
+            }
+            if let Some(selected) = values {
+                let bound=values_join::bind(selected,catalog,&outer,&inner,&physical,&slots[0])?;
+                let root=bound.apply(outer,inner.source,&mut spec)?;
+                let mut plan=builder::project_query(spec,bindings,root,limit)?;
+                plan.parameter_types.extend(parameters);
+                return Ok((plan,ColumnOrigins::Relations(origins)));
+            }
+            if let Some(probe) = comparison {
+                use optimizer::physical_planner::subquery::ComparisonProbe;
+                let physical_plan::SubqueryTest::Quantified { floating, text, .. } = &mut physical
+                    else { return Err(Unsupported.into()) };
+                match probe {
+                    ComparisonProbe::Floating => {
+                        let optimizer::SubqueryTest::Quantified { left, .. } = &test
+                            else { return Err(Unsupported.into()) };
+                        *floating = Some((bindings.expression(left)?, physical_expr::InputSlot(0)));
+                    }
+                    ComparisonProbe::Text { inner: column, keys } => {
+                        let slot = inner.slots.iter().position(|id| *id == column)
+                            .ok_or(super::InvalidPlan::UnboundColumn)?;
+                        let keys = keys.iter().map(|(expr, reversed)| Ok((bindings.expression(expr)?, *reversed)))
+                            .collect::<Result<Vec<_>, PlanBuildError>>()?;
+                        *text = Some(physical_plan::TextProbe { inner: physical_expr::InputSlot(slot), keys });
+                    }
+                }
+            }
+            if let Some((method, equality)) = computed {
+                anti = Some(method);
+                physical = physical_plan::SubqueryTest::Quantified {
+                    comparison: equality, any: true, text: None, floating: None, pair: None, membership: None,
+                };
+            }
+            if negated && anti.is_none() {
+                // NOT (x op ANY S) is (NOT (x op y)) ALL S. Negate
+                // each comparison, preserving UNKNOWN for nullable keys.
+                let physical_plan::SubqueryTest::Quantified { comparison, any, .. } = &mut physical
+                    else { return Err(Unsupported.into()) };
+                *comparison = physical_expr::PhysicalExpr::try_new(
+                    physical_expr::PhysicalExprKind::Not(comparison.clone()), sql_types::Oid::BOOL.sql_type(),
+                ).map_err(|_| Unsupported)?;
+                *any = !*any;
+            }
+            if let Some(hash_expansion) = expansion {
+                if let Some(condition) = joined_membership::repeated_key(&mut inner.source, &mut physical, hash_expansion)? {
+                    let root = Operator::Join {
+                        outer: Box::new(outer), inner: inner.source, condition,
+                        method: physical_plan::JoinMethod::NestedLoop { probe: None },
+                    };
+                    let mut plan = builder::project_query(spec, bindings, root, limit)?;
+                    plan.parameter_types.extend(parameters);
+                    return Ok((plan, ColumnOrigins::Relations(origins)));
+                }
+            }
+            if let physical_plan::SubqueryTest::Quantified { pair, .. } = &mut physical {
+                if pair.is_some() {
+                    product::reuse_cross_input(&mut outer);
+                    // An independent child plan has already materialized its rows.
+                    // Avoid a second, potentially much larger index on its product.
+                    if let Inner::Query(plan) = &mut inner.source {
+                        product::reuse_cross_input(&mut plan.root);
+                        *pair = None;
+                    }
+                    if negated { *pair = None; }
+                }
+            }
+            if let Some(member) = member {
+                use optimizer::physical_planner::subquery::Member;
+                use physical_plan::{SubqueryTest, JoinCondition, JoinOutput, JoinMethod, InnerReuse};
+                match member {
+                    Member::Covered(index) => {
+                        reduce::bind_key(catalog, &mut inner.source, &inner.slots, &inner.columns, index)?;
+                    }
+                    Member::Stream { index } => {
+                        let SubqueryTest::Quantified { membership: Some((probe, InputSlot(0))), .. } = &physical
+                            else { return Err(Unsupported.into()) };
+                        let layout = slots[0].iter().map(|id| columns.iter().find(|c| c.id == *id)
+                            .map(|c| c.column_type.clone()).ok_or(Unsupported)).collect::<Result<Vec<_>,_>>()?;
+                        if let Some(index) = index {
+                            let Operator::Scan { table, .. } = outer else { return Err(Unsupported.into()) };
+                            let mut source = Inner::Table(table);
+                            reduce::bind_key(catalog, &mut source, &slots[0], &columns, index)?;
+                            outer = outer_node(source);
+                        }
+                        let root = branch_membership::semi(inner.source, outer, *probe, layout)?;
+                        let mut plan = builder::project_query(spec, bindings, root, limit)?;
+                        plan.parameter_types.extend(parameters);
+                        return Ok((plan, ColumnOrigins::Relations(origins)));
+                    }
+                    Member::Hash { index, unique } => {
+                        let SubqueryTest::Quantified { membership: Some((probe, key)), comparison, .. } = &physical
+                            else { return Err(Unsupported.into()) };
+                        if let Some(index) = index {
+                            reduce::bind_key(catalog, &mut inner.source, &inner.slots, &inner.columns, index)?;
+                        }
+                        let root = Operator::Join {
+                            outer: Box::new(outer), inner: inner.source,
+                            method: JoinMethod::Hash { outer: vec![*probe], inner: *key },
+                            condition: JoinCondition {
+                                reuse: InnerReuse::Scan, on_probes: Vec::new(), lateral: false,
+                                parent_width: 0, predicates: physical_expr::ExpressionGroup::predicates(vec![comparison.clone()]),
+                                output: if unique { JoinOutput::Matches } else { JoinOutput::Semi }, left_nulls: None,
+                            },
+                        };
+                        let root = if unique {
+                            Operator::Projection { input: Box::new(root), expressions: physical_plan::Projection::Prefix(slots[0].len()) }
+                        } else { root };
+                        let mut plan = builder::project_query(spec, bindings, root, limit)?;
+                        plan.parameter_types.extend(parameters);
+                        return Ok((plan, ColumnOrigins::Relations(origins)));
+                    }
+                }
+            }
+            let logical = test;
+            let test = physical;
+            let root = if let Some(path) = filtered {
+                let key = correlated_semi::FilteredKey::bind(slots[0].len(), &inner.slots, path.column, &test, &predicates)?;
+                let mut layout = Vec::new();
+                inner.append_columns(&mut layout)?;
+                key.join(outer, inner.source, layout, path.group, slots[0].len())?
+            } else if let Some(method) = anti {
+                let physical_plan::SubqueryTest::Quantified {comparison,..}=test else {return Err(Unsupported.into())};
+                predicates.push(comparison);
+                let reuse = if matches!(method, physical_plan::JoinMethod::NestedLoop { .. }) {
+                    physical_plan::InnerReuse::Materialize
+                } else { physical_plan::InnerReuse::Scan };
+                Operator::Join {
+                    outer: Box::new(outer), inner:inner.source, method,
+                    condition: physical_plan::JoinCondition {
+                        reuse,on_probes:Vec::new(),lateral:false,parent_width:0,
+                        predicates: physical_expr::ExpressionGroup::predicates(predicates),output:physical_plan::JoinOutput::Anti,left_nulls:None,
+                    },
+                }
+            } else {
+                if restrict_driver {
+                    let local = spec.filter.drain(..)
+                        .map(|p| bindings.predicate(&p)).collect::<Result<_, _>>()?;
+                    outer = Operator::Filter { input: Box::new(outer), predicates: physical_expr::ExpressionGroup::predicates(local)};
+                }
+                let filter = Operator::SubqueryFilter {
+                    outer: Box::new(outer), inner: inner.source, predicates: physical_expr::ExpressionGroup::predicates(predicates), test,
+                };
+                if restrict_preserved {
+                    joined_membership::restrict_preserved(filter, &slots, &logical)?
+                } else { filter }
+            };
+            let mut plan = builder::project_query(spec, bindings, root, limit)?;
+            plan.parameter_types.extend(parameters);
+            Ok((plan, ColumnOrigins::Relations(origins)))
+        }
+        LogicalOperator::Join {left,right,conditions,strategy: Some(JoinPlan{method:JoinStrategy::Catalog(choice),..}),..} => {
+            let mut parameters=Default::default();
+            let left=input(*left,&[],&[],&[],catalog,&mut parameters)?;
+            let right=input(*right,&[],&[],&[],catalog,&mut parameters)?;
+            let Inner::Table(table)=right.source else{return Err(Unsupported.into())};
+            let slots=[left.slots.as_slice(),right.slots.as_slice()];
+            let root=super::catalog_paths::bind(catalog,*choice,outer_node(left.source),table,slots,&conditions)?;
+            let mut plan=builder::project_query(spec,PhysicalExprBuilder::join(slots.to_vec()),root,limit)?;
+            plan.parameter_types.extend(parameters);
+            Ok((plan,ColumnOrigins::Relations(vec![left.origin,right.origin])))
+        }
+        LogicalOperator::Join { left, right, strategy: Some(JoinPlan{method:JoinStrategy::Partitioned(join),..}), .. } => {
+            let mut parameters=Default::default();
+            let left=input(*left,&[],&[],&[],catalog,&mut parameters)?;
+            let right=input(*right,&[],&[],&[],catalog,&mut parameters)?;
+            let mut columns=Vec::new();
+            left.append_columns(&mut columns)?;
+            right.append_columns(&mut columns)?;
+            if join.kind==query::JoinKind::Left {
+                for column in &mut columns[left.slots.len()..] { column.nullable=true; }
+            }
+            let (Inner::Table(a),Inner::Table(b))=(&left.source,&right.source) else {return Err(Unsupported.into())};
+            let root=partition_pairs::fractional::bind(catalog,*join,[a,b],[&left.slots,&right.slots],&columns)?;
+            spec.filter.clear();
+            spec.order.clear();
+            spec.input_order.clear();
+            let bindings=PhysicalExprBuilder::join(vec![&left.slots,&right.slots]);
+            let plan=builder::project_query(spec,bindings,root,limit)?;
+            Ok((plan,ColumnOrigins::Relations(vec![left.origin,right.origin])))
+        }
+        LogicalOperator::Join { .. } | LogicalOperator::FunctionScan { .. } | LogicalOperator::Sample { .. } => {
+            if access::match_predicate(&spec.filter).is_some() {return Err(Unsupported.into());}
+            let mut parameters = Default::default();
+            use optimizer::physical_planner::join::projection::output::{Group, LocalGroup, Placement};
+            let output=match &node{
+                LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_ref().map(|plan|plan.output).unwrap_or_default(),
+                _=>Default::default(),
+            };
+            let (values_path,nested_path)=match &node{
+                LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_ref().map(|p|(p.values,p.nested)).unwrap_or_default(),
+                _=>(None,None)
+            };
+            let (counted,runs)=match &mut node{
+                LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_mut()
+                    .and_then(|p|p.group.as_mut()).map(|p|(p.counted.take(),p.runs.take())).unwrap_or_default(),
+                _=>(None,None)
+            };
+            let (filtered,inner_plan)=match &mut node{
+                LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_mut().map(|p|(p.filtered.take(),p.inner.take())).unwrap_or_default(),
+                _=> (None,None),
+            };
+            let direct = match &node {
+                LogicalOperator::Join{strategy:Some(JoinPlan{method:JoinStrategy::Values(index),..}),..}=>Some(*index),
+                _=>None,
+            };
+            let target = take_lock(&mut node);
+            use optimizer::physical_planner::partition::lateral::Lateral as PartitionLateral;
+            let partition_lateral=match &node{
+                LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_deref().and_then(|p|p.partition_lateral.clone()),
+                _=>None,
+            };
+            let branches=match &mut node{
+                LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_mut().and_then(|p|p.branches.take()),
+                _=>None
+            };
+            let mut probe_columns = Vec::new();
+            let mut full_columns = Vec::new();
+            use optimizer::physical_planner::partition::derived::Probe as DerivedProbe;
+            use optimizer::physical_planner::join::projection::Reorder;
+            let (chain,reorder,lateral,partition_paths) = match &mut node {
+                LogicalOperator::Join { strategy: Some(JoinPlan{projected:Some(projected),..}), .. } if target.is_none() => {
+                    let chain = if matches!(projected.point,Some(point_join::Access::Chain(_))) {
+                        let Some(point_join::Access::Chain(chain)) = projected.point.take() else {unreachable!()};
+                        Some(chain)
+                    } else {None};
+                    (chain,projected.reorder.take(),projected.lateral.take(),projected.partitions.take())
+                }
+                _ => (None,None,None,None),
+            };
+            use optimizer::physical_planner::partition::join::{Grouped,JoinPaths};
+            let JoinPaths{outer:outer_join,global,levels,computed:expressions,aligned,full,external,grouped,derived}=partition_paths.map(|p|*p).unwrap_or_default();
+            let repeated=lateral.as_ref().is_some_and(|plan|plan.repeated);
+            let (independent,append_key)=if let Some(plan)=lateral{
+                let key=if let Some(key)=plan.append{
+                    let (table,column)=optimizer::physical_planner::join::projection::append_source(&node).ok_or(Unsupported)?;
+                    if column!=key.column{return Err(Unsupported.into());}
+                    let slot=catalog.scan_slot(table,column).ok_or(Unsupported)?;
+                    Some((slot,key))
+                }else{None};
+                (plan.restriction,key)
+            }else{(None,None)};
+            let mut lateral_columns = vec![];
+            let mut group_columns = Vec::new();
+            let mut group_join=expressions.as_ref().and_then(|p|p.grouped.clone())
+                .map(partition_pairs::computed::chain::group::Request::new);
+            let (root, slots, origins) = if let Some(Reorder::SmallLoops(mut quals)) = reorder {
+                spec.filter = std::mem::take(&mut quals.joins);
+                if quals.reverse {
+                    product::build_reversed(node, &mut spec, catalog, &mut parameters, Some(&quals))?
+                } else {
+                    dimensions::build_fixed(node, &mut spec, catalog, &mut parameters, Some(quals),None)?
+                }
+            } else if let Some(Reorder::Seek(path)) = reorder {
+                lateral_join::seek::build(*path,node,catalog,&mut parameters)?
+            } else if let Some(Reorder::Disjunction(path)) = reorder {
+                or_join::build(*path,node, &mut spec, catalog, &mut parameters)?
+            } else if let Some(Reorder::Pulled(path))=reorder {
+                spec.filter.clear();
+                dimensions::projected::build(*path,node,catalog,&mut parameters)?
+            } else if matches!(&node, LogicalOperator::Join{strategy:Some(JoinPlan{method:JoinStrategy::Singleton(_),..}),..}) {
+                dimensions::preserved::build(node, catalog, &mut parameters)?
+            } else if let Some(chain) = chain {
+                point_join::build(chain, node, &mut spec, catalog, &mut parameters)?
+            } else if let Some(Reorder::Propagated(path)) = reorder {
+                dimensions::propagate::build(path,node, &mut spec, catalog, &mut parameters)?
+            } else if let Some(Reorder::Dimensions(path)) = reorder {
+                dimensions::build(*path,node, &mut spec, catalog, &mut parameters)?
+            } else if let Some(Reorder::Optional)=reorder {
+                dimensions::optional::build(node, catalog, &mut parameters)?
+            } else if let Some(Reorder::Fixed(fixed))=reorder {
+                dimensions::build_fixed(node, &mut spec, catalog, &mut parameters, None,Some(fixed))?
+            } else if let Some(Reorder::FilteredProduct) = reorder {
+                product::build_reversed(node, &mut spec, catalog, &mut parameters, None)?
+            } else if let Some(Reorder::Product(path)) = reorder {
+                let (root, width) = product::build(path,node, &mut spec, catalog, &mut parameters)?;
+                spec.filter.clear();
+                (root, vec![vec![0]; width], vec![ColumnOrigin::default(); width])
+            } else {
+                let startup = (first_row || limit.count == Some(1) && limit.offset == 0)
+                    && spec.order.is_empty() && !spec.distinct && spec.group_keys.is_empty()
+                    && spec.filter.is_empty() && target.is_none();
+                let window = match &node {
+                    LogicalOperator::Join{strategy:Some(JoinPlan{method:JoinStrategy::Window(path),..}),..}=>Some(path.ordered()),
+                    _=>None,
+                };
+                let ordered = matches!(&node, LogicalOperator::Join {
+                    strategy: Some(JoinPlan { method: JoinStrategy::GroupMerge(_), .. }), ..
+                });
+                let (lookups,foreign) = match reorder {
+                    Some(Reorder::Lookup(path)) if window.is_none()&&!ordered => (Some(*path),None),
+                    Some(Reorder::Foreign(path)) if window.is_none()&&!ordered => (None,Some(path)),
+                    _ => (None,None),
+                };
+                use optimizer::physical_planner::join::projection::inner::Inner as InnerPlan;
+                let (regroup,aggregate,compute)=match inner_plan.filter(|_|window.is_none()){
+                    Some(InnerPlan::Regroup) if !ordered => (true,None,None),
+                    Some(InnerPlan::Aggregate{columns,index,positions}) => (false,Some((columns,index,positions)),None),
+                    Some(InnerPlan::Computed{column,index}) if !ordered => (false,None,Some((column,index))),
+                    _=>(false,None,None),
+                };
+                use optimizer::physical_planner::join::projection::branches::Branches;
+                let (mut indexed,mut paired,mut range)=match branches.filter(|_|window.is_none()){
+                    Some(Branches::Indexed{keys,indexes}) => (Some(indexed_branch::Path{keys,indexes,columns:vec![]}),None,None),
+                    Some(Branches::Qualified(path)) => (None,Some(unique_pairs::paired::bind(catalog,&node,*path)?),None),
+                    Some(Branches::Range(path)) if !ordered => (None,None,Some(derived_probe::RangeProbe{path,columns:vec![]})),
+                    _=>(None,None,None),
+                };
+                let mut aggregate_columns = Vec::new();
+                let aggregate_lookup=aggregate.is_some();
+                let mut computed_columns = Vec::new();
+                let computed=compute.is_some();
+                let global=global.as_deref().filter(|_|window.is_none()&&!ordered&&!regroup&&!aggregate_lookup)
+                    .and_then(|path|partition_pairs::global::Request::bind(path,catalog,&node));
+                use optimizer::physical_planner::partition::levels::Plan as PartitionPlan;
+                let (mut empty_side,mut levels)=match levels.as_deref().filter(|_|window.is_none()&&!ordered){
+                    Some(PartitionPlan::Empty(path))=>(Some(partition_pairs::projected::empty::Request::new(path)),None),
+                    Some(PartitionPlan::Join(path)) if !aggregate_lookup&&!regroup=>(None,Some(partition_pairs::projected::levels::Request::new(path))),
+                    _=>(None,None),
+                };
+                let mut partitions = aligned.filter(|_|window.is_none()&&!ordered&&!aggregate_lookup&&!regroup)
+                    .map(partition_pairs::Path::new);
+                let expressions=expressions.filter(|_|window.is_none()&&!ordered);
+                let mut expression_pairs=expressions.as_ref().and_then(|p|p.pair.clone()).map(partition_pairs::computed::Request::new);
+                let mut expression_chain=expressions.as_ref().and_then(|p|p.chain.clone()).map(partition_pairs::computed::chain::Request::new);
+                let mut reordered_columns=Vec::new();
+                let columns = (lookups.is_some()||foreign.is_some()).then_some(&mut reordered_columns)
+                    .or_else(|| indexed.as_mut().map(|p| &mut p.columns))
+                    .or_else(|| paired.as_mut().map(|p| &mut p.columns))
+                    .or_else(|| regroup.then_some(&mut lateral_columns))
+                    .or_else(|| computed.then_some(&mut computed_columns))
+                    .or_else(|| range.as_mut().map(|p| &mut p.columns))
+                    .or_else(|| aggregate_lookup.then_some(&mut aggregate_columns))
+                    .or_else(|| empty_side.as_mut().map(|p| &mut p.columns))
+                    .or_else(|| partitions.as_mut().map(|p| &mut p.columns))
+                    .or_else(|| levels.as_mut().map(|p| &mut p.columns))
+                    .or_else(|| expression_pairs.as_mut().map(|p| &mut p.columns))
+                    .or_else(|| expression_chain.as_mut().map(|p| &mut p.columns))
+                    .or_else(|| group_join.as_mut().map(|p| &mut p.columns))
+                    .or_else(|| full.is_some().then_some(&mut full_columns))
+                    .or_else(|| grouped.is_some().then_some(&mut group_columns))
+                    .or_else(|| (external.is_some() || matches!(derived.as_deref(),Some(DerivedProbe::Pair{..}|DerivedProbe::Ordered(_))))
+                        .then_some(&mut probe_columns));
+                let request = JoinRequest {
+                    preceding: &[],
+                    output_columns: columns,
+                    first_row: startup,
+                    grouped: !spec.group_keys.is_empty(),
+                };
+                let mut result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, request)?;
+                if let Some(range) = range {
+                    range.apply(catalog, &mut result.0, &result.1)?;
+                }
+                if let Some(lookups) = lookups {
+                    lookup_order::apply(lookups, std::mem::take(&mut reordered_columns), catalog, &mut result.0, &result.1)?;
+                }
+                if let Some(path) = paired {
+                    path.apply(catalog, &mut result.0, &result.1)?;
+                }
+                if let Some(path) = indexed {
+                    path.apply(catalog, &mut result.0, &result.1, &mut spec.filter)?;
+                }
+                if let Some(path) = foreign {
+                    foreign_join::apply(path, reordered_columns, &mut result.0, &result.1);
+                }
+                if let Some(path)=aggregate.filter(|_|!aggregate_columns.is_empty()){
+                    lateral_join::aggregate_lookup::apply(catalog, &mut result.0, &result.1, aggregate_columns, path, &mut spec)?;
+                }
+                if let Some(path)=compute.filter(|_|!computed_columns.is_empty() && spec.filter.is_empty()){
+                    lateral_join::computed::apply(catalog, &mut result.0, &result.1, computed_columns, path)?;
+                }
+                if let Some(path) = empty_side {
+                    path.apply(catalog, &mut result.0, &result.1, &mut spec)?;
+                }
+                if let Some(mut path) = levels {
+                    let columns = std::mem::take(&mut path.columns);
+                    let layout = partitions.as_ref().map(|p| &p.columns).unwrap_or(&columns);
+                    if path.apply(catalog, &mut result.0, &result.1, layout, &mut spec)? {
+                        partitions = None;
+                    }
+                }
+                if let Some(path) = partitions {
+                    path.apply(catalog, &mut result.0, &result.1, &mut spec)?;
+                }
+                if let Some(path) = expression_pairs {
+                    path.apply(catalog, &mut result.0, &result.1, &mut spec)?;
+                }
+                if let Some(path) = expression_chain {
+                    path.apply(catalog, &mut result.0, &result.1, &mut spec)?;
+                }
+                if let Some(request) = global {
+                    request.apply(catalog, &mut result.0, &result.1, &mut spec)?;
+                }
+                spec.window_presorted = window.unwrap_or(false);
+                result
+            };
+            let mut root = if let Some(index) = direct {
+                values_join::direct(index,catalog,root,&slots)?
+            } else { root };
+            if target.is_none() && !spec.window_presorted {
+                if output.reduce_lateral && spec.filter.is_empty() {
+                    lateral_join::reduce(&mut root, &slots, repeated,
+                        |old, new| catalog.rebind_function(old, new))?;
+                    if let Some(path)=nested_path {
+                        lateral_join::projected::reduce(path,catalog, &mut root, &slots)?;
+                    }
+                }
+                if output.flatten && spec.filter.is_empty() {
+                    lateral_join::gates::flatten(&mut root,&slots);
+                }
+                if output.forward_cache {
+                    memoize::forwarded_group(&mut root, &slots);
+                }
+                match output.placement {
+                    Some(Placement::LateralKey) => {
+                        lateral_join::scan_equality(&mut root, &slots);
+                    }
+                    Some(Placement::Function) => {
+                        lateral_join::function_filter(&mut root, &slots, &mut spec.filter,
+                            |old, new| catalog.rebind_function(old, new));
+                    }
+                    Some(Placement::HashProbe(side)) => {
+                        values_join::filter_probe(side, &mut root, &slots, &mut spec.filter)?;
+                    }
+                    None => {}
+                }
+                if let Some(path)=counted {
+                    multiplicity::compact(catalog,&mut root,&slots,&mut spec,path)?;
+                }
+                lateral_join::unit::postpone(&mut root, &slots);
+                lateral_join::qualify::empty(&mut root, |gate, input, projection| {
+                    catalog.observe_empty_join(gate, input, Some(projection));
+                });
+                reduce::discard_empty_join(&mut root, |gate, input| catalog.observe_empty_join(gate, input, None));
+                if slots.len() == 2 && parents.is_empty() {
+                    single_row::discard_unit(&mut root, &spec.filter);
+                }
+            }
+            if let Some(PartitionLateral::Scan(path))=partition_lateral.as_deref(){
+                lateral_join::partitions::apply(catalog,path,&mut root,&slots)?;
+            }
+            if let Some(column)=output.ordered_set {
+                merge_group::ordered_sets(column,&mut root, &slots, &mut spec);
+            }
+            let unlocked = target.is_none();
+            bind_lock(&mut spec, target, &origins, &slots)?;
+            let bindings = PhysicalExprBuilder::join(slots.iter().map(Vec::as_slice).collect());
+            let mut plan = builder::project_query(spec, bindings, root, limit)?;
+            if let Some(PartitionLateral::Scan(path))=partition_lateral.as_deref(){
+                lateral_join::partitions::count(catalog,path,&mut plan.plan.root,&slots)?;
+            }
+            if let Some(ids) = external {
+                partition_pairs::external::apply(catalog, &mut plan.plan.root, &slots, &probe_columns, &ids)?;
+            }
+            match derived.as_deref(){
+                Some(DerivedProbe::Ordered(path))=>partition_pairs::ordered_key::apply(catalog,path,&mut plan.plan.root,&slots,&probe_columns)?,
+                Some(DerivedProbe::Single(leaves))=>partition_pairs::probe::apply(catalog,leaves,&mut plan.plan.root,&slots)?,
+                Some(DerivedProbe::Pair{widths,method})=>partition_pairs::nested::apply(catalog,&mut plan.plan.root,&slots,&probe_columns,*widths,method)?,
+                None=>{}
+            }
+            if let Some(request)=group_join {
+                request.apply(catalog,&mut plan.plan.root,&slots)?;
+            }
+            if let Some(path)=full.filter(|_|!full_columns.is_empty()){
+                partition_pairs::full_chain::apply(catalog,&path,&mut plan.plan.root,&slots,&full_columns)?;
+            }
+            if let Some(path)=grouped.filter(|_|!group_columns.is_empty()){
+                match path.as_ref(){
+                    Grouped::Reduced(leaves)=>partition_pairs::grouped::reduced::apply(catalog,leaves,&mut plan.plan,&slots,&group_columns)?,
+                    Grouped::Record(leaves)=>partition_pairs::record::apply(catalog,leaves,&mut plan.plan.root,&slots,&group_columns)?,
+                    Grouped::Merge(leaves)=>partition_pairs::grouped::apply(catalog,leaves,&mut plan.plan.root,&slots,&group_columns)?,
+                }
+            }
+            if let Some(PartitionLateral::Pair(path))=partition_lateral.as_deref(){
+                if !path.local.is_empty(){
+                    lateral_join::independent::apply(catalog,&mut plan.plan.root,&slots,path)?;
+                }
+            }
+            use optimizer::physical_planner::partition::projected::Projected as OuterJoin;
+            match outer_join.as_deref(){
+                Some(OuterJoin::Empty(fixed))=>partition_pairs::projected::pruned::empty(&mut plan.plan.root,fixed),
+                Some(OuterJoin::Pair(path))=>{
+                    let request=partition_pairs::projected::Request::new(path);
+                    if !request.grouped(catalog,&mut plan.plan)?{request.apply(catalog,&mut plan.plan.root)?;}
+                }
+                Some(OuterJoin::Multi(path))=>partition_pairs::projected::multi::apply(path,catalog,&mut plan.plan.root)?,
+                None=>{}
+            }
+            if let Some(path)=runs{
+                merge_group::count_runs(path,catalog, &mut plan.plan.root, &slots)?;
+            }
+            if let Some(group)=output.local_group{
+                partition_pairs::grouped::local::apply(&mut plan.plan.root, matches!(group,LocalGroup::Hash));
+            }
+            dimensions::nullable::apply(&mut plan.plan.root,&slots,&lateral_columns);
+            if unlocked {
+                if output.buffer_key {
+                    lateral_join::filtered::buffer_key(&mut plan.plan, &slots);
+                }
+                if let Some(path) = independent {
+                    lateral_join::restrict::apply(&mut plan.plan.root, path);
+                }
+                if let Some(key) = append_key {
+                    lateral_join::append_lookup::apply(&mut plan.plan.root, catalog, key)?;
+                }
+                lateral_join::unit::filter_driver(&mut plan.plan.root, &slots);
+                lateral_join::unit::reuse(&mut plan.plan.root, &slots, &lateral_columns);
+                lateral_join::parameter_gate::apply(&mut plan.plan.root, &slots, &lateral_columns);
+                lateral_join::append::filter(&mut plan.plan.root, &slots);
+                if let Some(keys) = filtered {
+                    lateral_join::filtered::apply(&mut plan.plan.root, &slots, keys, catalog)?;
+                }
+                if let Some(path)=values_path{
+                    lateral_join::value_probe::apply(path,&mut plan.plan.root, &slots, catalog)?;
+                }
+                if let Some(group)=output.group{
+                    lateral_join::group_forward(&mut plan.plan.root, &slots, matches!(group,Group::Hash));
+                }
+            }
+            memoize::reject_missing(&mut plan.plan.root, &slots, output.cache_marker);
+            plan.parameter_types.extend(parameters);
+            Ok((plan, ColumnOrigins::Relations(origins)))
+        }
+        LogicalOperator::Set { strategy, branches, operator, values } => {
+            let mut parameters = std::collections::BTreeMap::new();
+            let mut children = Vec::new();
+            let output =
+                spec.projection.iter().map(|t| builder::output_column(&t.expression)).collect::<Result<Vec<_>, _>>()?;
+            use sql_types::query::SetOperator;
+            let convert = operator == SetOperator::UnionAll && spec.projection.iter()
+                .any(|column| !matches!(column.expression, query::Expr::OutputRef { .. }));
+            use optimizer::physical_planner::set::{ArmOrder, SetMethod};
+            use optimizer::SetBranchExecution::{Read, Empty, Pruned};
+            let strategy = strategy.ok_or(Unsupported)?;
+            let live = strategy.live;
+            spec.hash_record |= strategy.hash_record;
+            if let Some(hash) = strategy.hash_distinct { spec.hash_distinct = hash; }
+            if live == 0 { spec.distinct = false; }
+            let merge_union = strategy.method == SetMethod::MergeAppend;
+            let hashable = strategy.method == SetMethod::Hash;
+            let keys = || (0..output.len()).map(|i| physical_plan::SortKey {
+                comparison: sql_types::query::SortComparison::Default,
+                slot: InputSlot(i), descending: false, nulls_first: false,
+            }).collect::<Vec<_>>();
+            if strategy.arms.len() != branches.len() { return Err(Unsupported.into()); }
+            for ((branch, state), order) in branches.into_iter().zip(strategy.arms) {
+                let (mut child, _) = PhysicalPlanBuilder::new(catalog, false)
+                    .build_input(branch, parents, strategy.startup)?;
+                if matches!(order, ArmOrder::SortOutput) {
+                    child.plan.root = Operator::Sort {
+                        input: Box::new(child.plan.root), presorted: 0, window_order: false, keys: keys(),
+                        input_layout: std::sync::Arc::new(child.plan.output.clone()),
+                    };
+                }
+                if child.output_columns.len() != spec.projection.len()
+                    || state == Read && child.output_columns.iter().zip(&spec.projection).enumerate()
+                        .any(|(slot, (a, b))| {
+                            // A cast above Append consumes the old type at
+                            // this slot. Validate every live branch against it.
+                            let required = if convert {
+                                let mut expr = &b.expression;
+                                while let query::Expr::Call { operands, .. } = expr {
+                                    let [input] = operands.as_ref() else { return true };
+                                    expr = input;
+                                }
+                                let query::Expr::OutputRef { index, return_type, .. } = expr else { return true };
+                                if index.0 != slot { return true; }
+                                return_type
+                            } else { &b.sql_type };
+                            !matches!(a.expression, query::Expr::Null) && &a.sql_type != required
+                        })
+                {
+                    return Err(Unsupported.into());
+                }
+                // Bind even discarded inputs so their parameters, privileges
+                // and catalog handles remain part of the statement.
+                parameters.extend(child.parameter_types);
+                match state {
+                    Read => children.push(child.plan.root),
+                    Empty => children.push(Operator::Values { rows: Vec::new() }),
+                    Pruned => {}
+                }
+            }
+            let input = match operator {
+                _ if live == 0 => Operator::Values { rows: Vec::new() },
+                _ if live == 1 => children.pop().ok_or(Unsupported)?,
+                SetOperator::Union if merge_union => Operator::MergeAppend {
+                    children: Box::new(children.try_into().map_err(|_| Unsupported)?),
+                    input_layout: std::sync::Arc::new(sql_types::RowLayout::new(output.clone())), keys: keys(),
+                },
+                SetOperator::UnionAll if values => Operator::ValueRows { children },
+                SetOperator::Union | SetOperator::UnionAll => Operator::Append { children },
+                _ => builder::set_groups(children, &output, operator, hashable)?,
+            };
+            let input = if convert {
+                builder::project_set_output(&spec, input, &output)?
+            } else { input };
+            Ok((
+                builder::finish_set(spec, input, output, limit, parameters)?,
+                ColumnOrigins::Relations(Vec::new()),
+            ))
+        }
+        LogicalOperator::OneRow => Ok((
+            builder::project_query(spec, PhysicalExprBuilder::new(&[]), Operator::OneRow, limit)?,
+            ColumnOrigins::Relations(vec![]),
+        )),
+        LogicalOperator::Values { cells } => Ok((
+            builder::build_set_values(spec, cells, limit)?,
+            ColumnOrigins::Relations(vec![]),
+        )),
+        LogicalOperator::Inline { .. } => {
+            let mut parameters = Default::default();
+            let mut child = input(node, &[], &[], &[], catalog, &mut parameters)?;
+            if let Some(order) = union_order {
+                ordered_union::apply(&mut spec, &mut child, *order, catalog)?;
+            }
+            merge_prefix::merge_ordered_prefix(&mut spec, &mut child);
+            catalog.observe_inline(&child.origin, &child.source, &[], &[]);
+            let mut plan = builder::project_query(spec, PhysicalExprBuilder::new(&child.slots), outer_node(child.source), limit)?;
+            plan.parameter_types.extend(parameters);
+            Ok((plan, ColumnOrigins::Relations(vec![child.origin])))
+        }
+        LogicalOperator::ScalarSubquery { input } => {
+            let (child, _) = PhysicalPlanBuilder::new(catalog, false).build_tree(*input)?;
+            Ok((
+                builder::build_scalar_subquery(spec, limit, child)?,
+                ColumnOrigins::Relations(vec![]),
+            ))
+        }
+        _ => Err(Unsupported.into()),
+    }
+}

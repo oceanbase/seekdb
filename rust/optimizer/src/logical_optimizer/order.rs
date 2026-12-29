@@ -14,9 +14,9 @@
 
 //! Remove ordering requirements that cannot break a tie.
 
-use super::predicate::{column, comparison};
 use super::PlanRule;
-use crate::{LogicalPlan, Unsupported};
+use super::predicate::{column, comparison};
+use crate::{LogicalOperator, Unsupported};
 use query::{Comparison, Expr};
 use sql_types::query::SortComparison;
 use std::collections::BTreeSet;
@@ -24,13 +24,13 @@ use std::collections::BTreeSet;
 pub struct SimplifyOrder;
 
 impl PlanRule for SimplifyOrder {
-    fn rewrite(&self, node: &mut LogicalPlan<'_>) -> Result<(), Unsupported> {
-        let LogicalPlan::Order { input, keys } = node else {
+    fn rewrite(&self, node: &mut LogicalOperator<'_>) -> Result<(), Unsupported> {
+        let LogicalOperator::Order { input, keys, .. } = node else {
             return Ok(());
         };
         // DISTINCT ON owns a key prefix. Windows and set operations can
         // also have their own ordering contracts.
-        let LogicalPlan::Project { input, columns, .. } = input.as_ref() else {
+        let LogicalOperator::Project { input, columns, .. } = input.as_ref() else {
             return Ok(());
         };
         if keys.len() < 2
@@ -41,9 +41,9 @@ impl PlanRule for SimplifyOrder {
             return Ok(());
         }
         let filters = match input.as_ref() {
-            LogicalPlan::Scan { .. } => &[][..],
-            LogicalPlan::Filter { input, predicates }
-                if matches!(**input, LogicalPlan::Scan { .. }) =>
+            LogicalOperator::Scan { .. } => &[][..],
+            LogicalOperator::Filter { input, predicates }
+                if matches!(**input, LogicalOperator::Scan { .. }) =>
             {
                 predicates
             }

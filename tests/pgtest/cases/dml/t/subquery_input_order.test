@@ -1,0 +1,106 @@
+--disable_query_log
+CREATE TEMP TABLE t(k int PRIMARY KEY);
+INSERT INTO t SELECT i FROM generate_series(1, 10000) AS i;
+VACUUM ANALYZE t;
+CREATE TEMP TABLE p(id int);
+INSERT INTO p VALUES (1),(9876);
+-- These subplans can stop after the first ordered index entry.
+EXPLAIN (COSTS OFF) SELECT (SELECT k FROM t ORDER BY k LIMIT 1) AS first;
+SELECT (SELECT k FROM t ORDER BY k LIMIT 1) AS first;
+EXPLAIN (COSTS OFF) SELECT p.id FROM p WHERE p.id IN (SELECT k FROM t ORDER BY k LIMIT 1);
+SELECT p.id FROM p WHERE p.id IN (SELECT k FROM t ORDER BY k LIMIT 1);
+SELECT id,(SELECT k FROM t ORDER BY k LIMIT 1) AS k FROM p ORDER BY id;
+SELECT id, id IN (SELECT k FROM t ORDER BY k LIMIT 1) AS matches FROM p ORDER BY id;
+-- These inputs must see the current row, including through a nested probe.
+SELECT id,(SELECT k FROM t WHERE t.k=p.id ORDER BY k LIMIT 1) AS k FROM p ORDER BY id;
+SELECT p.id,(SELECT (SELECT k FROM t WHERE t.k=p.id ORDER BY k LIMIT 1) FROM p q WHERE q.id=1 LIMIT 1) AS k FROM p ORDER BY 1;
+SELECT a.id,b.id,(SELECT k FROM t WHERE t.k=b.id ORDER BY k LIMIT 1) AS pick FROM p a CROSS JOIN p b ORDER BY 1,2;
+SELECT p.id,s.k FROM p CROSS JOIN LATERAL (SELECT k FROM t WHERE t.k=p.id ORDER BY k LIMIT 1) s ORDER BY 1;
+SELECT p.id,s.k,s.v FROM p CROSS JOIN LATERAL (SELECT k,(SELECT k FROM t ORDER BY k LIMIT 1) AS v FROM t WHERE t.k=p.id ORDER BY k LIMIT 1) s ORDER BY 1;
+-- A row comparison and a complete subquery bind only the parent rows they need.
+EXPLAIN (COSTS OFF) SELECT p.id, (p.id,p.id) IN (SELECT k,k FROM t ORDER BY k LIMIT 1) AS matches FROM p ORDER BY id;
+SELECT p.id, (p.id,p.id) IN (SELECT k,k FROM t ORDER BY k LIMIT 1) AS matches FROM p ORDER BY id;
+SELECT p.id,(p.id,p.id) IN (SELECT k,k FROM t WHERE k=p.id ORDER BY k LIMIT 1) AS matches FROM p ORDER BY id;
+EXPLAIN (COSTS OFF) SELECT p.id,(SELECT k FROM t ORDER BY k FETCH FIRST 1 ROW WITH TIES) AS first FROM p ORDER BY id;
+SELECT p.id,(SELECT k FROM t ORDER BY k FETCH FIRST 1 ROW WITH TIES) AS first FROM p ORDER BY id;
+SELECT p.id,(SELECT k FROM t WHERE t.k=p.id ORDER BY k FETCH FIRST 1 ROW WITH TIES) AS first FROM p ORDER BY id;
+DROP TABLE t, p;
+-- Keep the hidden key until the last peer, including when an index supplies the order.
+CREATE TEMP TABLE tied(id int PRIMARY KEY, v int);
+INSERT INTO tied SELECT i, i/3 FROM generate_series(1,32) i;
+VACUUM ANALYZE tied;
+EXPLAIN (COSTS OFF) SELECT (SELECT v FROM tied ORDER BY id FETCH FIRST 1 ROW WITH TIES) AS v;
+SELECT (SELECT v FROM tied ORDER BY id FETCH FIRST 1 ROW WITH TIES) AS v;
+EXPLAIN (COSTS OFF) SELECT (SELECT v+1 FROM tied ORDER BY id FETCH FIRST 1 ROW WITH TIES) AS v;
+SELECT (SELECT v+1 FROM tied ORDER BY id FETCH FIRST 1 ROW WITH TIES) AS v;
+SELECT count(*) AS n FROM (SELECT id FROM tied ORDER BY v FETCH FIRST 1 ROW WITH TIES) d;
+--error 21000
+SELECT (SELECT id FROM tied ORDER BY v FETCH FIRST 1 ROW WITH TIES) AS value;
+DROP TABLE tied;
+-- Only the first sort key is in this index. Fetch b before comparing peers.
+CREATE TEMP TABLE r(a int, b int, x int);
+INSERT INTO r VALUES (1,20,1),(1,10,2);
+CREATE INDEX r_ax ON r(a,x);
+ANALYZE r;
+SET enable_seqscan=off;
+SELECT (SELECT x FROM r ORDER BY a,b LIMIT 1) AS first;
+SELECT (SELECT x FROM r ORDER BY a,b FETCH FIRST 1 ROW WITH TIES) AS first;
+SELECT x FROM r ORDER BY a,b FETCH FIRST 1 ROW WITH TIES;
+DROP TABLE r;
+-- Ordered UNION ALL must stop after reading the first key in each arm.
+CREATE TEMP TABLE ua(k int PRIMARY KEY);
+CREATE TEMP TABLE ub(k int PRIMARY KEY);
+CREATE TEMP TABLE uc(k int);
+CREATE TEMP TABLE ud(k int,v int, PRIMARY KEY(k,v));
+INSERT INTO ua VALUES (3),(4);
+INSERT INTO ub VALUES (1),(2);
+INSERT INTO uc VALUES (7);
+INSERT INTO ud VALUES (5,0);
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+  SELECT (SELECT k FROM (SELECT k FROM ua UNION ALL SELECT k FROM ub) q ORDER BY k LIMIT 1);
+SELECT (SELECT k FROM (SELECT k FROM ua UNION ALL SELECT k FROM ub) q ORDER BY k LIMIT 1) AS first;
+SELECT (SELECT k FROM (SELECT k FROM uc UNION ALL SELECT k FROM ub) q ORDER BY k FETCH FIRST 1 ROW WITH TIES) AS first;
+-- Only a consumer of the second row reaches the division by zero.
+SELECT (SELECT v FROM (SELECT k,1/(k-4) AS v FROM ua UNION ALL SELECT k,v FROM ud) q ORDER BY k LIMIT 1) AS first;
+--error 22012
+SELECT (SELECT v FROM (SELECT k,1/(k-4) AS v FROM ua UNION ALL SELECT k,v FROM ud) q ORDER BY k LIMIT 1 OFFSET 1);
+INSERT INTO ua VALUES (1);
+--error 21000
+SELECT (SELECT k FROM (SELECT k FROM ua UNION ALL SELECT k FROM ub) q ORDER BY k FETCH FIRST 1 ROW WITH TIES);
+DROP TABLE ua, ub, uc, ud;
+-- Ordered grouping supplies the order, but the hidden group key still defines peers.
+CREATE TEMP TABLE g(a int, b int);
+INSERT INTO g VALUES (1,1),(1,1),(2,2);
+CREATE INDEX g_ab ON g(a,b);
+ANALYZE g;
+SET enable_hashagg=off;
+SELECT (SELECT count(*) FROM g GROUP BY a,b ORDER BY a FETCH FIRST 1 ROW WITH TIES) AS n;
+INSERT INTO g VALUES (1,3);
+--error 21000
+SELECT (SELECT count(*) FROM g GROUP BY a,b ORDER BY a FETCH FIRST 1 ROW WITH TIES) AS n;
+SELECT (SELECT count(*) FROM g GROUP BY a,b ORDER BY a,b FETCH FIRST 1 ROW WITH TIES) AS n;
+RESET enable_hashagg;
+RESET enable_seqscan;
+DROP TABLE g;
+-- A deferred expression must preserve the hidden sort column after a window.
+CREATE TEMP TABLE w(k int, v int);
+INSERT INTO w VALUES (1,4);
+SELECT row_number() OVER () AS rn, v+1 AS n FROM w ORDER BY k FETCH FIRST 10 ROWS WITH TIES;
+INSERT INTO w VALUES (1,8),(2,10),(3,20);
+SELECT rn,n FROM (SELECT row_number() OVER (ORDER BY v) AS rn, v+1 AS n
+  FROM w ORDER BY k FETCH FIRST 1 ROW WITH TIES) AS peers ORDER BY rn;
+DROP TABLE w;
+-- DISTINCT may add b to the sort. Only the user-specified ORDER BY defines peers.
+CREATE TEMP TABLE d(a int, b int);
+INSERT INTO d VALUES (1,10),(2,20);
+CREATE INDEX d_ba ON d(b,a);
+SET enable_hashagg=off;
+SELECT (1,10) IN (SELECT DISTINCT ON (a,b) a,b FROM d ORDER BY a FETCH FIRST 1 ROW WITH TIES) AS first;
+INSERT INTO d VALUES (1,11);
+SELECT (1,11) IN (SELECT DISTINCT ON (a,b) a,b FROM d ORDER BY a FETCH FIRST 1 ROW WITH TIES) AS peer;
+SELECT (1,11) IN (SELECT DISTINCT a,b FROM d ORDER BY a FETCH FIRST 1 ROW WITH TIES) AS peer;
+SELECT (1,11) IN (SELECT DISTINCT ON (a,b) a,b FROM d ORDER BY a,b FETCH FIRST 1 ROW WITH TIES) AS peer;
+--error 21000
+SELECT (SELECT DISTINCT ON (a,b) b FROM d ORDER BY a FETCH FIRST 1 ROW WITH TIES);
+RESET enable_hashagg;
+DROP TABLE d;

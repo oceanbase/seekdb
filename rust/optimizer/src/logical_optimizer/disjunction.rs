@@ -14,10 +14,10 @@
 
 //! Expose common scan restrictions without distributing AND over OR.
 
-use super::predicate::{comparison, join_key, restriction};
 use super::PlanRule;
-use crate::{LogicalPlan, Unsupported};
-use query::{Expr, LogicalOperator, Predicate};
+use super::predicate::{comparison, join_key, restriction};
+use crate::{LogicalOperator, Unsupported};
+use query::{Expr, LogicalOperator as BooleanOperator, Predicate};
 
 pub struct FactorDisjunctions;
 
@@ -27,7 +27,7 @@ const MAX_WIDTH: usize = 16;
 fn terms(arm: &Expr) -> &[Expr] {
     if let Expr::Predicate(test) = arm {
         if let Predicate::Logical {
-            operator: LogicalOperator::And,
+            operator: BooleanOperator::And,
             operands,
         } = test.as_ref()
         {
@@ -48,7 +48,7 @@ fn slot(term: &Expr) -> Option<usize> {
 // immutability alone would still admit division by zero.
 pub(super) fn safe(test: &Predicate, width: usize) -> bool {
     let Predicate::Logical {
-        operator: LogicalOperator::Or,
+        operator: BooleanOperator::Or,
         operands,
     } = test
     else {
@@ -62,8 +62,8 @@ pub(super) fn safe(test: &Predicate, width: usize) -> bool {
 }
 
 impl PlanRule for FactorDisjunctions {
-    fn rewrite(&self, node: &mut LogicalPlan<'_>) -> Result<(), Unsupported> {
-        let LogicalPlan::Filter { predicates, .. } = node else {
+    fn rewrite(&self, node: &mut LogicalOperator<'_>) -> Result<(), Unsupported> {
+        let LogicalOperator::Filter { predicates, .. } = node else {
             return Ok(());
         };
         if !predicates
@@ -185,7 +185,7 @@ pub(super) fn push(test: Predicate, mut emit: impl FnMut(usize, Predicate)) -> O
                     items.pop().unwrap()
                 } else {
                     Expr::Predicate(Box::new(Predicate::Logical {
-                        operator: LogicalOperator::And,
+                        operator: BooleanOperator::And,
                         operands: items,
                     }))
                 }
@@ -194,7 +194,7 @@ pub(super) fn push(test: Predicate, mut emit: impl FnMut(usize, Predicate)) -> O
         emit(
             input,
             Predicate::Logical {
-                operator: LogicalOperator::Or,
+                operator: BooleanOperator::Or,
                 operands,
             },
         );

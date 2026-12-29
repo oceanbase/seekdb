@@ -437,6 +437,9 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
         }
     }
 
+    fn write_partitions(&mut self, parent: &BindingId, leaves: &[BindingId]) -> error::Result<()> {
+        Origins::write_partitions(self, *parent, leaves)
+    }
     fn partition(&self, parent: &BindingId, leaf: &BindingId) {
         self.partitions.borrow_mut().push((*leaf, *parent));
     }
@@ -478,13 +481,14 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
         }
     }
 
-    fn rejected(
+    fn rejection_labels(
         &mut self,
-        gate: &std::sync::Arc<physical_expr::PhysicalExpr>,
         query: &query::Query<'_>,
         resolver: catalog::Resolver<'_, '_>,
+        column_name: &dyn Fn(&query::RelationRef<'_>, u64) -> Option<String>,
     ) {
         use query::{ColumnRef, Expr, RangeTableEntry};
+        use sql_types::postgres::identifier::quote;
         let mut ranges = Vec::new();
         for entry in &query.relations {
             if let RangeTableEntry::Table(table) = entry {
@@ -505,11 +509,16 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
             .iter()
             .map(|target| {
                 if let Expr::Column(ColumnRef::Column(col)) = &target.expression {
-                    if let RangeTableEntry::Table(table) = query.relations.get(col.relation.0)? {
+                    let entry = query.relations.get(col.relation.0)?;
+                    if let RangeTableEntry::Table(table) = entry {
                         if let Some(source) = catalog::SystemView::from_oid(table.id)
                             .and_then(|view| view.source_expression(col.catalog_id()?.0))
                         {
                             return Some(Label::Plain(source));
+                        }
+                        if let Some(column) = col.catalog_id().and_then(|id| column_name(table, id.0)) {
+                            let alias = quote(std::str::from_utf8(entry.visible_name()).ok()?.to_owned());
+                            return Some(Label::Plain(format!("{alias}.{}", quote(column))));
                         }
                     }
                 }
@@ -520,10 +529,16 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
             })
             .collect();
         self.rejected = Some(Rejected {
-            gate: std::sync::Arc::downgrade(gate),
+            gate: std::sync::Weak::new(),
             ranges,
             slots,
         });
+    }
+
+    fn bind_rejection(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>) {
+        if let Some(root) = &mut self.rejected {
+            root.gate = std::sync::Arc::downgrade(gate);
+        }
     }
 
     fn empty_join(
@@ -534,6 +549,15 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
     ) {
         if let Some((names, slots)) = self.join_inputs(input) {
             if names.len() < 2 && lateral.is_none() {
+                // The bound target labels are still valid after join removal,
+                // but the root gate can now replace a single surviving scan.
+                if names.len() == 1 {
+                    if let Some(root) = self.rejected.as_mut().filter(|root|
+                        root.gate.as_ptr() == std::sync::Arc::as_ptr(gate) && root.ranges.len() > 1)
+                    {
+                        root.ranges = names;
+                    }
+                }
                 return;
             }
             self.empty_joins.push(Eliminated {
@@ -545,19 +569,11 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
         }
     }
 
-    fn retained_definitions(&mut self, owner: &query::Query<'_>) {
-        // The optimizer removes definitions by ordinal. Keep their bound
-        // names before removal, without retaining any query expressions.
-        self.retained = Some(
-            owner
-                .common_tables
-                .iter()
-                .map(|def| String::from_utf8_lossy(&def.name).into_owned())
-                .collect(),
-        );
+    fn retained_definitions(&mut self, names: Vec<String>) {
+        self.retained = Some(names);
     }
 
-    fn target_observer(&self) -> optimizer::physical_planner::TargetObserver {
+    fn target_observer(&self) -> plan_builder::TargetObserver {
         self.targets.observer()
     }
 
@@ -648,7 +664,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
 
     fn scan(
         &mut self,
-        scan: &optimizer::physical_planner::ScanTable<BindingId>,
+        scan: &plan_builder::ScanTable<BindingId>,
         labels: Option<&query::ColumnLabels<'_>>,
     ) {
         if self.relation(&scan.handle).is_none() {
@@ -665,7 +681,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
 
     fn inline(
         &mut self,
-        origin: &optimizer::physical_planner::ColumnOrigin,
+        origin: &plan_builder::ColumnOrigin,
         input: &Inner<BindingId, catalog::Oid>,
         columns: &[query::TargetEntry<'_>],
         aliases: &[std::borrow::Cow<'_, [u8]>],

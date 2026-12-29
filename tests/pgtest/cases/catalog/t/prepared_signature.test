@@ -5,5 +5,10 @@ PREPARE find_row(int, double precision) AS SELECT label, $2 AS score FROM signed
 SELECT name,parameter_types,result_types FROM pg_prepared_statements WHERE name IN ('write_row','find_row') ORDER BY name;
 EXECUTE write_row(1,'bar');
 EXECUTE find_row(1,4.5);
+-- A discarded projection must still determine the prepared signature.
+PREPARE pruned AS SELECT id FROM (SELECT id, $1::integer AS unused FROM signed_input) s;
+SELECT name,parameter_types,result_types FROM pg_prepared_statements WHERE name='pruned';
+EXECUTE pruned(17);
+EXECUTE pruned(NULL);
 DEALLOCATE ALL;
 DROP TABLE signed_input;

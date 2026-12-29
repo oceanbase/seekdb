@@ -16,15 +16,13 @@
 
 use super::Binder;
 use binding::state::Parameters;
-use query::RangeTableEntry as Entry;
+use optimizer::logical_optimizer::FunctionSource;
 
-pub(super) fn expand<'a>(
+pub(super) fn bind(
     resolver: catalog::Resolver<'_, '_>,
     settings: crate::CompileSettings,
-    entry: &Entry<'a>,
-) -> Option<Entry<'a>> {
-    let candidate = optimizer::query_optimizer::Inline::candidate(entry)?;
-    let def = candidate.function;
+    def: &query::SqlFunction,
+) -> Option<FunctionSource> {
     let (source, names, _) = resolver.inline_sql_function(def.oid).ok()??;
     let mut parsed = crate::session::parse(source.as_bytes(), settings).ok()?;
     let count = parsed.parameter_count().ok()? as usize;
@@ -51,12 +49,16 @@ pub(super) fn expand<'a>(
         .map(|&slot| def.args.get(slot).cloned())
         .collect::<Vec<_>>();
     let binder = Binder::new(resolver, Parameters::Prepared(&params));
-    let tree = binding::bind_native_read(
+    let mut tree = binding::bind_native_read(
         query.node,
         query.source,
         settings.binding(b"", false),
         &binder,
     )
     .ok()??;
-    candidate.expand(tree, &slots)
+    if !tree.warnings.is_empty() || !tree.hints.items.is_empty() {
+        return None;
+    }
+    rewrite::normalize(&mut tree);
+    FunctionSource::capture(optimizer::logical_plan::build(tree).ok()?, slots, super::EVALUATOR)
 }

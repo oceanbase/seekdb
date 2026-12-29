@@ -12,14 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Positive membership against a single materialized key. Plan both sides
-//! before opening either scan. Only a declared order survives the CTE fence.
+//! Bind a materialized IN source and its consumer in separate scopes.
+//! Preserve definition order for diagnostics and for the write executor.
 use super::*;
-use crate::rows::BindingId;
-use crate::select::ReadCatalog;
-use optimizer::physical_planner::join::membership::{self, Methods, Path, Producer};
-use physical_expr::InputSlot;
-use sql_types::{Oid, RowLayout};
+use crate::select::{self, AnalyzedSelect, PlanOrigins, ReadInput};
+use crate::session::explain::Origins;
 
 pub(in crate::session::write) fn candidate(query: QuerySource<'_>) -> bool {
     let clause = query.node.with_clause();
@@ -51,111 +48,95 @@ pub(in crate::session::write) fn candidate(query: QuerySource<'_>) -> bool {
     matches!(sub.sources(),[entry] if entry.as_named_query_table().is_some_and(|t| t.name.as_text()==def.name.as_text()))
 }
 
-struct Catalog<'a, 'b, 'c> {
-    source: &'a Access<'b>,
-    scope: &'a Access<'c>,
-    definition: &'a parser::Node,
-    main: &'a parser::Node,
+pub(super) fn singleton_insert(
+    query: QuerySource<'_>,
+    commands: &[Command],
+    common: &[CommonRows],
+) -> bool {
+    let [
+        Command {
+            operation: Operation::Write { plan },
+            ..
+        },
+    ] = commands
+    else {
+        return false;
+    };
+    let [cte] = common else {
+        return false;
+    };
+    let Some(definition) = query.node.with_clause().definitions().next() else {
+        return false;
+    };
+    !plan.merging
+        && plan.target.views.is_empty()
+        && matches!(plan.target.table, ModifyTarget::Table(_))
+        && cte.columns.len() == 1
+        && definition
+            .query
+            .default_insert()
+            .and_then(|(_, expr)| expr)
+            .and_then(|expr| expr.column_path())
+            .is_some()
 }
 
-impl membership::Catalog<BindingId> for Catalog<'_, '_, '_> {
-    fn common(&self, table: &BindingId) -> bool {
-        table.common_slot() == Some(0)
-    }
-
-    fn layout(&self, table: &BindingId) -> Option<RowLayout> {
-        Some(self.scope.resolve(table).ok()?.codec().layout().clone())
-    }
-
-    fn covering(&self, producer: bool, table: &BindingId, slot: InputSlot) -> Option<Path> {
-        let (access, syntax) = if producer {
-            (self.source, self.definition)
-        } else {
-            (self.scope, self.main)
-        };
-        let rel = access.resolve(table).ok()?;
-        let column = rel.codec().columns().get(slot.0)?;
-        std::str::from_utf8(&column.name).ok()?;
-        let index = access
-            .covering_index(table, &[column.id], &[column.id])
-            .ok()??;
-        if index.fetch_heap || index.positions != [0] {
-            return None;
-        }
-        let info = rel.indexes().iter().find(|i| i.oid == index.storage)?;
-        std::str::from_utf8(&info.name).ok()?;
-        let [entry] = syntax.as_query()?.sources() else {
-            return None;
-        };
-        let table_name = entry.as_named_query_table()?;
-        if let Some(alias) = table_name.alias {
-            std::str::from_utf8(alias.as_text()).ok()?;
-        }
-        let rows = access
-            .resolver()
-            .ok()?
-            .estimated_rows(table.version.oid)
-            .ok()?
-            .unwrap_or(1000.0);
-        Some(Path {
-            index: index.storage,
-            rows,
-        })
-    }
-}
-
-fn build(
+pub(super) fn bind(
     source: &Access<'_>,
+    producer: Option<AnalyzedSelect<'_, &Access<'_>>>,
     scope: &Access<'_>,
     query: QuerySource<'_>,
-    common: &CommonRows,
-    producer: &mut Operation,
-    main: &mut optimizer::OptimizedPlan<'_, BindingId, Oid>,
-) -> Option<()> {
-    let def = query.node.with_clause().definitions().next()?;
-    std::str::from_utf8(&common.name).ok()?;
-    let [column] = common.columns.as_slice() else {
-        return None;
-    };
-    std::str::from_utf8(&column.name).ok()?;
-    let producer = match producer {
-        Operation::Read(read) => Producer::Read(read.root_mut()),
-        Operation::Write { plan } if !plan.merging => {
-            let expr = def.query.default_insert()?.1?;
-            expr.column_path()?;
-            if !matches!(plan.target.table, ModifyTarget::Table(_)) || !plan.target.views.is_empty() {
-                return None;
-            }
-            Producer::Insert
+    types: Parameters<'_>,
+    observation: Option<&mut Observation>,
+) -> error::Result<(Option<Command>, Command)> {
+    let resolver = scope.resolver()?;
+    let consumer = select::analyze_select(
+        resolver,
+        b"",
+        query,
+        select::SelectPurpose::Execute(types),
+        || Ok(scope),
+    )?;
+    let mut first = producer
+        .as_ref()
+        .filter(|_| observation.is_some())
+        .map(|input| Box::new(Origins::new(&input.query)));
+    let mut second = observation
+        .is_some()
+        .then(|| Box::new(Origins::new(&consumer.query)));
+    let producer = producer
+        .map(|bound| {
+            ReadInput::command(
+                source.resolver()?,
+                bound,
+                first
+                    .as_deref_mut()
+                    .map(|observer| observer as &mut dyn PlanOrigins<_, _>),
+            )
+        })
+        .transpose()?;
+    let consumer = ReadInput::command(
+        resolver,
+        consumer,
+        second
+            .as_deref_mut()
+            .map(|observer| observer as &mut dyn PlanOrigins<_, _>),
+    )?;
+    let (read, plan) = consumer.membership(producer)?;
+    if let Some(observer) = observation {
+        if let Some(first) = first {
+            observer.read(first);
         }
-        _ => return None,
+        observer.read(second.ok_or_else(sql_error::invalid_row)?);
+    }
+    let source = read.map(|read| Command {
+        inputs: Vec::new(),
+        operation: Operation::Read(Box::new(read)),
+        bindings: source.bindings.take(),
+    });
+    let main = Command {
+        inputs: vec![0],
+        operation: Operation::Read(Box::new(plan)),
+        bindings: scope.bindings.take(),
     };
-    let enabled = |key| scope.settings.is_none_or(|(_, s)| s.boolean(key));
-    let methods = Methods {
-        hash: enabled(variables::Key::EnableHashjoin),
-        merge: enabled(variables::Key::EnableMergejoin),
-        probe: enabled(variables::Key::EnableNestloop) && enabled(variables::Key::EnableHashagg),
-    };
-    let catalog = Catalog {
-        source,
-        scope,
-        definition: def.query,
-        main: query.node,
-    };
-    membership::plan(&catalog, methods, &column.descriptor, producer, main)
-}
-
-pub(super) fn optimize(
-    scope: &Access<'_>,
-    query: QuerySource<'_>,
-    commands: &mut [Command],
-    main: &mut optimizer::OptimizedPlan<'_, BindingId, Oid>,
-) -> Option<()> {
-    let [first] = commands else { return None };
-    let [cte] = scope.common else { return None };
-    let source = scope.with_common(&[]);
-    source.bindings.replace(mem::take(&mut first.bindings));
-    let result = build(&source, scope, query, cte, &mut first.operation, main);
-    first.bindings = source.bindings.take();
-    result
+    Ok((source, main))
 }

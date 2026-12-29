@@ -1348,11 +1348,8 @@ dependencies = [
  "catalog-types",
  "charset",
  "error",
- "physical-expr",
- "physical-plan",
  "query",
  "sql-error",
- "sql-function",
  "sql-types",
  "values",
 ]
@@ -1495,10 +1492,15 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 name = "plan-builder"
 version = "0.1.0"
 dependencies = [
+ "catalog-types",
+ "charset",
+ "error",
  "optimizer",
  "physical-expr",
  "physical-plan",
  "query",
+ "sql-error",
+ "sql-function",
  "sql-types",
  "values",
 ]

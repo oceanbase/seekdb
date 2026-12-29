@@ -14,7 +14,7 @@
 
 //! Integer constraints shared by statement pruning and predicate placement.
 
-use super::predicate::{column, comparison, join_key, IntegerComparison};
+use super::predicate::{IntegerComparison, column, comparison, join_key};
 use query::{Comparison, ComparisonType, Expr, Predicate};
 use sql_types::Oid;
 

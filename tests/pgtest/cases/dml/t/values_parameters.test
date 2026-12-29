@@ -21,3 +21,77 @@ execute ints(2,0);
 execute ints(3,1);
 reset plan_cache_mode;
 deallocate ints;
+
+-- Folding must preserve NULL and defer a failed evaluation to execution.
+-- Reuse the same statement after a division error and with a generic plan.
+set plan_cache_mode=force_custom_plan;
+prepare quotients(int) as select k from base where k in (values(6 / $1), (null::int)) order by k;
+execute quotients(3);
+execute quotients(null);
+--error 22012
+execute quotients(0);
+execute quotients(2);
+set plan_cache_mode=force_generic_plan;
+execute quotients(6);
+execute quotients(null);
+reset plan_cache_mode;
+deallocate quotients;
+
+-- A sibling predicate must survive VALUES folding in either order.
+SELECT k FROM base WHERE k IN (VALUES (1),(2)) AND u=2;
+SELECT k FROM base WHERE u=4 AND k IN (VALUES (1),(NULL::int));
+SELECT k FROM base WHERE k NOT IN (VALUES (1),(NULL::int)) AND u=2;
+
+-- Keep the lateral equality when an adjacent VALUES test folds to TRUE,
+-- FALSE, or a comparison that still depends on the current row.
+SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
+  (SELECT d.k FROM base d WHERE d.k=p.k AND 1 IN (VALUES (1),(2)) LIMIT 1) q ORDER BY 1;
+SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
+  (SELECT d.k FROM base d WHERE d.k=p.k AND 0 IN (VALUES (1),(2)) LIMIT 1) q ORDER BY 1;
+SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
+  (SELECT d.k FROM base d WHERE d.k IN (VALUES (1),(2)) AND d.k=p.k LIMIT 1) q ORDER BY 1;
+SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
+  (SELECT d.k FROM base d WHERE d.k=p.k AND p.k IN (VALUES (1),(NULL::int)) LIMIT 1) q ORDER BY 1;
+
+-- Only rows surviving membership reach a residual error or volatile call.
+SELECT k FROM base WHERE 1/k > 0 AND k IN (VALUES (1),(2)) ORDER BY k;
+CREATE TEMP SEQUENCE calls;
+SELECT k FROM base WHERE nextval('calls') > 0 AND k IN (VALUES (1),(2)) ORDER BY k;
+SELECT nextval('calls') AS next_call;
+
+-- A local lateral comparison must neither skip a preceding guard nor
+-- move past a following division on a row that it rejects.
+SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
+  (SELECT d.k FROM base d WHERE d.k=p.k AND d.k<>0
+   AND 6/d.k IN (VALUES (3),(6)) LIMIT 1) q ORDER BY 1;
+SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
+  (SELECT d.k FROM base d WHERE d.k=p.k AND d.k IN (VALUES (1),(2))
+   AND 6/d.k>0 LIMIT 1) q ORDER BY 1;
+
+-- The ordinary derived input inherits the ancestor row from LATERAL.
+SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
+  (SELECT s.k FROM
+     (SELECT d.k FROM base d WHERE d.k=p.k AND 1 IN (VALUES (1),(2)) LIMIT 1) s
+   LIMIT 1) q ORDER BY 1;
+SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
+  (SELECT s.k FROM
+     (SELECT d.k FROM base d WHERE d.k=p.k AND d.k IN (VALUES (1),(2)) LIMIT 1) s
+   LIMIT 1) q ORDER BY 1;
+
+-- With no preceding FROM item, LATERAL has no parent row to bind.
+SELECT * FROM LATERAL
+  (SELECT k FROM base WHERE 1/k > 0 AND k IN (VALUES (1),(2)) LIMIT 10) q ORDER BY k;
+CREATE TEMP SEQUENCE first_calls;
+SELECT * FROM LATERAL
+  (SELECT k FROM base WHERE nextval('first_calls') > 0 AND k IN (VALUES (1),(2)) LIMIT 10) q ORDER BY k;
+SELECT nextval('first_calls') AS next_call;
+
+-- The membership probe still uses its own query level. A leading
+-- LATERAL can have a correlated child, and a nested input can skip a level.
+SELECT * FROM LATERAL
+  (SELECT d.k FROM base d WHERE d.k IN
+     (SELECT e.k FROM base e WHERE e.k=d.k LIMIT 1) LIMIT 10) q ORDER BY k;
+SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
+  (SELECT s.k FROM
+     (SELECT d.k FROM base d WHERE d.k IN (SELECT p.k FROM base e) LIMIT 1) s
+   LIMIT 1) q ORDER BY 1;

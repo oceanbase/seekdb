@@ -16,25 +16,25 @@
 //! column identities in the enclosing join scope until physical slot binding.
 
 use super::predicate::{join_key, restriction};
-use super::{bounds, disjunction, PlanRule};
-use crate::{logical_plan::join::Spine, JoinScope, LogicalPlan, Unsupported};
+use super::{PlanRule, bounds, disjunction};
+use crate::{JoinScope, LogicalOperator, Unsupported, logical_plan::join::Spine};
 
 pub struct PredicatePushDown;
 
 impl PlanRule for PredicatePushDown {
-    fn rewrite(&self, node: &mut LogicalPlan<'_>) -> Result<(), Unsupported> {
+    fn rewrite(&self, node: &mut LogicalOperator<'_>) -> Result<(), Unsupported> {
         let Some((join_scope, input)) = node.join_input() else {
             return Ok(());
         };
         let n = match join_scope {
             // The two-input comma planner compares both orientations,
             // including point lookups that need the complete WHERE list.
-            JoinScope::Fixed | JoinScope::Comma(2) => return Ok(()),
-            JoinScope::Explicit(n) | JoinScope::Comma(n) => n,
+            JoinScope::Fixed | JoinScope::Ordered(_) | JoinScope::Comma(2) => return Ok(()),
+            JoinScope::Explicit(n) | JoinScope::Comma(n) => *n,
         };
         let mut empty = Vec::new();
         let (tree, predicates, filtered) = match input.as_mut() {
-            LogicalPlan::Filter { input, predicates } => (input.as_mut(), predicates, true),
+            LogicalOperator::Filter { input, predicates } => (input.as_mut(), predicates, true),
             tree => (tree, &mut empty, false),
         };
         // Never move a predicate past a volatile or potentially throwing
@@ -69,7 +69,7 @@ impl PlanRule for PredicatePushDown {
             || spine
                 .tables
                 .iter()
-                .any(|t| !matches!(t, LogicalPlan::Scan { .. }))
+                .any(|t| !matches!(t, LogicalOperator::Scan { .. }))
         {
             return Ok(());
         }
@@ -81,11 +81,11 @@ impl PlanRule for PredicatePushDown {
         );
         let mut push = |slot: usize, term| {
             let leaf = &mut *spine.tables[slot];
-            if let LogicalPlan::Filter { predicates, .. } = leaf {
+            if let LogicalOperator::Filter { predicates, .. } = leaf {
                 predicates.push(term);
             } else {
-                *leaf = LogicalPlan::Filter {
-                    input: Box::new(std::mem::replace(leaf, LogicalPlan::OneRow)),
+                *leaf = LogicalOperator::Filter {
+                    input: Box::new(std::mem::replace(leaf, LogicalOperator::OneRow)),
                     predicates: vec![term],
                 };
             }
@@ -106,7 +106,7 @@ impl PlanRule for PredicatePushDown {
             }
         }
         if filtered && predicates.is_empty() {
-            **input = std::mem::replace(tree, LogicalPlan::OneRow);
+            **input = std::mem::replace(tree, LogicalOperator::OneRow);
         }
         Ok(())
     }
