@@ -14,11 +14,10 @@
 
 //! SQL routines share the session's expression and read engines.
 //! Keep invocation state out of the catalog and the PL/pgSQL interpreter.
-use super::{Notices, Session};
+use super::{invocation::InvocationSettings, Notices, Session};
 use crate::rows::DeferredChecks;
 use crate::session::{functions, nested::NestedSql, parse, Access, Parameters};
 use catalog::Oid;
-use sql_error::{Diagnostic, SqlState};
 use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use values::ScalarValue;
@@ -73,79 +72,6 @@ impl Session {
         Ok(Some((columns, vec![row])))
     }
 
-    // proconfig stores names. A drop, rename, or membership change since
-    // CREATE FUNCTION must be visible to the invocation.
-    pub(super) fn function_role(
-        &self,
-        resolver: catalog::Resolver<'_, '_>,
-        name: &str,
-        definition: Option<&mut Notices>,
-    ) -> error::Result<Option<(u32, String, bool)>> {
-        if name == "none" {
-            return Ok(None);
-        }
-        let (role, superuser) = match resolver.role_identity(name) {
-            Ok(identity) => identity,
-            Err(catalog::Error::MissingMember("role", _)) => {
-                let message = format!(r#"role "{name}" does not exist"#);
-                if let Some(notices) = definition {
-                    notices.push((SqlState::UNDEFINED_OBJECT, message.clone()));
-                }
-                return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, message).into());
-            }
-            Err(error) => return Err(error.into()),
-        };
-        if !self.can_set_role(resolver, role)? {
-            if let Some(notices) = definition {
-                notices.push((SqlState::INSUFFICIENT_PRIVILEGE,
-                    format!(r#"permission will be denied to set role "{name}""#)));
-            }
-            return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
-                format!(r#"permission denied to set role "{name}""#)).into());
-        }
-        Ok(Some((role.0, name.to_owned(), superuser)))
-    }
-
-    pub(super) fn invocation_settings(
-        &self,
-        outer: &Access<'_>,
-        block: &catalog::BlockFunction,
-        caller: &variables::SessionSettings,
-    ) -> error::Result<variables::SessionSettings> {
-        let mut settings = caller.clone();
-        let mut role = None;
-        let mut options = Vec::with_capacity(block.config.len());
-        for item in &block.config {
-            let (name, raw) = item.split_once('=').ok_or(catalog::Error::InvalidCatalog)?;
-            if name == variables::Key::Role.name() {
-                role = Some(raw);
-                continue;
-            }
-            let key = Self::session_key(name.as_bytes())?;
-            let value = Self::parse_parameter(&settings, key, raw)?;
-            options.push((key, value));
-        }
-        settings.enter_function(options);
-        if let Some(name) = role {
-            if block.definer || self.security_definer.get() {
-                return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
-                    r#"cannot set parameter "role" within security-definer function"#).into());
-            }
-            self.check_restricted(r#"set parameter "role""#)?;
-            let identity = self.function_role(outer.resolver()?, name, None)?;
-            settings.set_identity(false, identity, false, true);
-        } else if block.definer {
-            let resolver = outer.resolver()?;
-            let user = resolver.user_name(block.role)?;
-            let (id, superuser) = resolver.role_identity(&user)?;
-            if id != block.role {
-                return Err(catalog::Error::RoleNotFound.into());
-            }
-            settings.set_identity(false, Some((id.0, user, superuser)), false, true);
-        }
-        Ok(settings)
-    }
-
     // EXECUTE is checked against the caller by block_function. Keep the
     // effective user confined to this invocation, including on errors.
     pub(super) fn run_sql_body(
@@ -159,16 +85,16 @@ impl Session {
     ) -> error::Result<ScalarValue> {
         let tx = outer.owner.ok_or_else(sql_error::unsupported)?;
         let caller = outer.settings.map_or(self.execution_settings(), |(_, settings)| settings);
-        let settings = self.invocation_settings(outer, block, parent.borrow().as_deref().unwrap_or(caller))?;
+        let settings = self.function_parameters(outer, block, parent.borrow().as_deref().unwrap_or(caller))?;
         let role = Oid(settings.current_role());
-        let local = RefCell::new(Some(Box::new(settings.clone())));
+        let frame = InvocationSettings::function(parent, settings.clone());
         let path = self.path_for(&settings);
         let access = Access {
             path,
             settings: Some((self.config.as_ref(), &settings)),
             reads: outer.reads,
             transaction_micros: Some(self.transaction_timestamp),
-            statement_settings: Some(&local),
+            statement_settings: Some(frame.changes()),
             ..self.access_for(Some(tx), None)?
         };
         let start = self.notices.borrow().len();
@@ -189,9 +115,7 @@ impl Session {
         } else {
             checks.validate(self, &self.instance, tx, access.path)?;
         }
-        let mut updated = local.into_inner().ok_or_else(sql_error::invalid_row)?;
-        updated.exit_function();
-        parent.replace(Some(updated));
+        frame.finish()?;
         Ok(value)
     }
 

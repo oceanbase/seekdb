@@ -20,7 +20,7 @@ mod transaction;
 mod trigger;
 mod types;
 
-use super::{Notices, Session};
+use super::{invocation::InvocationSettings, Notices, Session};
 use crate::rows::{DeferredChecks, CommonRows};
 use crate::session::{functions, parse, spi, Access, Parameters};
 pub(super) use host::setting;
@@ -90,18 +90,15 @@ impl Session {
             let owner = access.owner.ok_or_else(sql_error::unsupported)?;
             let current = settings.borrow().clone();
             let caller = access.settings.map_or(self.execution_settings(), |(_, settings)| settings);
-            let path = self.path_for(current.as_deref().unwrap_or(caller));
+            let caller = current.as_deref().unwrap_or(caller);
+            let path = self.path_for(caller);
             let resolver = access.resolver()?.with_search_path(path);
             let name = resolver.function_scan_name(oid, false)?;
             let block = resolver.block_function(oid)?;
-            let local;
-            let parent = settings;
-            let scoped = block.definer || !block.config.is_empty();
-            let settings = if scoped {
-                local = RefCell::new(Some(Box::new(self.invocation_settings(access, &block, current.as_deref().unwrap_or(caller))?)));
-                &local
+            let frame = if block.definer || !block.config.is_empty() {
+                InvocationSettings::function(settings, self.function_parameters(access, &block, caller)?)
             } else {
-                settings
+                InvocationSettings::Shared(settings)
             };
             let catalog::BlockFunction { source, names, definition: mut def, role, .. } = block;
             if def.language != language {
@@ -131,7 +128,7 @@ impl Session {
                 records: &self.routine_records,
                 run: spi::Run {
                     control: self.read_control(&probe, &self.instance.active_workers),
-                    settings,
+                    settings: frame.changes(),
                 },
                 pending: RefCell::new(pending),
                 notices: RefCell::new(&mut notices),
@@ -162,16 +159,11 @@ impl Session {
                 ),
             ));
             self.notices.borrow_mut().extend(notices.0);
-            let result = result?;
-            if scoped {
-                let mut updated = settings.take().ok_or_else(sql_error::invalid_row)?;
-                updated.exit_function();
-                parent.replace(Some(updated));
-            }
-            match result {
-                sql_spi::Returned::Value(value) => Ok(value),
-                sql_spi::Returned::Trigger(_) => Err(sql_error::invalid_row()),
-            }
+            let sql_spi::Returned::Value(value) = result? else {
+                return Err(sql_error::invalid_row());
+            };
+            frame.finish()?;
+            Ok(value)
         })
     }
 

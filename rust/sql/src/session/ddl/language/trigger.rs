@@ -27,23 +27,8 @@ impl Session {
         self.with_block_depth(|| {
             let action = call.trigger;
             let catalog::TriggerProgram::Block(source) = &action.program else { return Err(sql_error::invalid_row()) };
-            // A nested statement takes its access identity from its settings.
-            // Never replace a temporary role with the caller or publish it back.
-            let active = self.execution_settings();
-            let local;
-            let settings = match call.settings {
-                Some(shared) if !self.security_definer.get()
-                    && !self.security_restricted.get()
-                    && active.current_role() == self.settings.current_role() => shared,
-                _ => {
-                    let frame = call.settings
-                        .and_then(|shared| shared.borrow().as_deref()
-                            .map(|pending| pending.with_execution_identity(active)))
-                        .unwrap_or_else(|| active.clone());
-                    local = functions::AttemptSettings::new(Some(Box::new(frame)));
-                    &local
-                }
-            };
+            let frame = self.trigger_settings(call.settings);
+            let settings = frame.changes();
             let table = call.table;
             let snapshot = self.instance.engine().catalog_snapshot(tx)?;
             let current = settings.borrow().clone();
@@ -51,7 +36,7 @@ impl Session {
                 .instance
                 .catalog()?
                 .resolver(&snapshot)
-                .with_search_path(self.path_for(current.as_deref().unwrap_or(active)));
+                .with_search_path(self.path_for(current.as_deref().unwrap_or_else(|| self.execution_settings())));
             let row_oid = resolver
                 .type_oid(Some(table.schema()?), table.name())?
                 .ok_or(catalog::Error::InvalidCatalog)?;

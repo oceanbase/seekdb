@@ -43,6 +43,7 @@ mod runtime;
 mod schema;
 mod create_as;
 mod routine;
+mod invocation;
 mod sql_body;
 mod restricted;
 mod extension;
