@@ -11,6 +11,8 @@ CREATE INDEX range_bad ON range_scan USING spgist (m);
 --start
 SET enable_seqscan = off;
 EXPLAIN (COSTS OFF) SELECT r FROM range_scan WHERE r && '[2,3)'::int4range;
+EXPLAIN (COSTS OFF) SELECT r FROM range_scan WHERE r && int4range(1,2);
+SELECT r FROM range_scan WHERE r && int4range(1,2);
 EXPLAIN (COSTS OFF) SELECT id FROM range_scan WHERE m && '{[5,6)}'::int4multirange;
 SELECT id, r FROM range_scan WHERE r -|- '[4,8)'::int4range FOR KEY SHARE;
 SELECT id FROM range_scan WHERE m && '{[5,6)}'::int4multirange;

@@ -49,7 +49,6 @@ impl Folded {
 #[derive(Clone)]
 pub(super) enum Label {
     Plain(String),
-    Coercion(String),
     BoundOnly(String),
     ProbeRow(String, usize),
     Partial {
@@ -88,7 +87,6 @@ impl Label {
             | Self::Guarded { expression: s, .. }
             | Self::ProbeRow(s, _)
             | Self::BoundOnly(s)
-            | Self::Coercion(s)
             | Self::Plain(s)
             | Self::Parameter(s)
             | Self::Value(s, _)
@@ -131,7 +129,6 @@ impl Label {
             Self::Partial { output: s, .. }
             | Self::ProbeRow(s, _)
             | Self::BoundOnly(s)
-            | Self::Coercion(s)
             | Self::Plain(s)
             | Self::Parameter(s)
             | Self::Value(s, _)
@@ -379,8 +376,6 @@ pub(super) fn project(
                             {
                                 Label::Literal(label)
                             }
-                            Expr::Convert { input } | Expr::BinaryCast { input }
-                                if !matches!(input.kind(), Expr::Input(_) | Expr::OuterInput(_)) => Label::Coercion(label),
                             Expr::FirstNonNull { .. }
                             | Expr::SqlCall { .. }
                             | Expr::SessionCall { .. } => Label::Call(label),
@@ -658,6 +653,14 @@ pub(super) fn term(
         let (a, b) = (child(l)?, child(r)?);
         (a.len() + b.len() <= 8192).then(|| format!("({a} {op} {b})"))
     };
+    let render_call = |name: String, arguments: &[Arc<PhysicalExpr>]| {
+        let args = arguments
+            .iter()
+            .map(|v| child(v))
+            .collect::<Option<Vec<_>>>()?;
+        (args.iter().map(String::len).sum::<usize>() <= 8192)
+            .then(|| format!("{name}({})", args.join(", ")))
+    };
     match expr.kind() {
         Expr::OuterInput(slot) | Expr::Input(slot) => {
             let source = if matches!(expr.kind(), Expr::OuterInput(_)) {
@@ -790,7 +793,6 @@ pub(super) fn term(
             super::Parameters::Fields(names) if *slot < names.len() => Some(names[*slot].clone()),
             _ => Some(format!("${}", slot + 1)),
         },
-        Expr::StatementTimestamp { now_call: true, .. } => Some("now()".into()),
         Expr::StatementTimestamp { utc, precision, .. } => {
             let function = match (expr.result_type().oid(), utc) {
                 (sql_types::Oid::TIMESTAMPTZ, true) => "CURRENT_TIMESTAMP",
@@ -895,13 +897,11 @@ pub(super) fn term(
                         )
                         .and_then(|v| v.iso_text())
                         .map(|day| date_style(access).format(day)),
-                        sql_types::Oid::BYTEA => {
+                        sql_types::Oid::BYTEA | sql_types::Oid::UUID => {
                             let raw = std::str::from_utf8(value.as_bytes().ok()??).ok()?;
                             let input = physical_expr::postgres_input(raw.to_owned(), ty.oid(), -1).ok()?;
                             physical_expr::postgres_text(&input, ty.oid()).ok()
                         }
-                        sql_types::Oid::UUID => sql_types::postgres::parse_uuid(value.as_bytes().ok()??)
-                            .map(|id| id.to_string()),
                         sql_types::Oid::JSONPATH => json::postgres::jsonpath::normalize(
                             std::str::from_utf8(value.as_bytes().ok()??).ok()?,
                         )
@@ -1137,6 +1137,14 @@ pub(super) fn term(
             let symbol = access.resolver().ok()?.operator_symbol(*oid).ok()?;
             binary(left, &symbol, right)
         }
+        Expr::SessionCall {
+            function: SessionFunction::RangeConstructor(oid),
+            arguments,
+            ..
+        } => render_call(
+            access.resolver().ok()?.format_type(*oid, None).ok()?,
+            arguments,
+        ),
         Expr::SqlCall {
             function: oid,
             arguments,
@@ -1154,12 +1162,7 @@ pub(super) fn term(
             ..
         } => {
             let name = access.resolver().ok()?.function_label(*oid).ok()?;
-            let args = arguments
-                .iter()
-                .map(|v| child(v))
-                .collect::<Option<Vec<_>>>()?;
-            (args.iter().map(String::len).sum::<usize>() <= 8192)
-                .then(|| format!("{name}({})", args.join(", ")))
+            render_call(name, arguments)
         }
         Expr::SessionCall {
             function,

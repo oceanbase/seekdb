@@ -531,15 +531,56 @@ fn clustered_search(
     Some((oid, TupleSearch { heap: Some(heap), bound, comparison, bitmap: false }))
 }
 
+// Only normalize the index key. Containment in projections and filters must
+// still evaluate its element, even for an empty or unbounded range.
+fn range_bound(access: &Access<'_>, expr: &Expr, ty: Oid) -> Option<ScalarValue> {
+    use sql_types::postgres::builtins::procedure;
+
+    let constant = |arg: &Expr| {
+        let target = arg.try_return_type()?;
+        let calendar = target.oid().is_calendar_range()
+            || matches!(target.oid(), Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ);
+        if !calendar || matches!(arg, Expr::Literal(_) | Expr::Null) {
+            return crate::select::constant_value(arg);
+        }
+        // Interpret calendar text in the execution session. Leave computed
+        // dates and timestamps to the executor.
+        let Expr::Call { function: Function::Cast, operands, .. } = arg else { return None };
+        match &operands[..] {
+            [Expr::Null] => Some(ScalarValue::NULL),
+            [Expr::Literal(lit)] if matches!(lit.form, query::LiteralForm::Text) => {
+                let (_, settings) = access.settings?;
+                let text = std::str::from_utf8(&lit.bytes).ok()?;
+                crate::temporal::Input::new(settings, access.transaction_micros?)
+                    .parse(text, target).ok()
+            }
+            _ => None,
+        }
+    };
+    let value = match expr {
+        Expr::Call { function, operands, .. }
+            if matches!(function, Function::RangeConstructor(_))
+                || matches!(function, Function::Procedure(p)
+                    if procedure::signature(p.oid).is_some_and(|sig| sig.result.is_range())) =>
+        {
+            let args = operands.iter().map(constant).collect::<Option<Vec<_>>>()?;
+            sql_function::construct_range(ty, ty.range_family()?.subtype, &args).ok()?
+        }
+        _ => constant(expr)?,
+    };
+    (!value.is_null()).then_some(value)
+}
+
 fn range_search(
     access: &Access<'_>, table: &BindingId, filters: &[Predicate], covering: bool,
 ) -> error::Result<Option<(Oid, TupleSearch)>> {
     let [Predicate::Truth(Expr::Call {function:Function::Procedure(op), operands, ..})] = filters else {
         return Ok(None);
     };
-    let [expr, Expr::Literal(bound)] = &operands[..] else {return Ok(None)};
-    let ty = bound.return_type.oid();
-    if ty.range_family().is_none() || expr.return_type().oid() != ty || !sql_function::RangeProbe::supports(op.oid) {
+    let [expr, bound] = &operands[..] else {return Ok(None)};
+    if !sql_function::RangeProbe::supports(op.oid) { return Ok(None) }
+    let Some(ty) = bound.try_return_type().map(|t| t.oid()) else { return Ok(None) };
+    if ty.range_family().is_none() || expr.try_return_type().map(|t| t.oid()) != Some(ty) {
         return Ok(None);
     }
     let relation = access.resolve(table)?;
@@ -554,7 +595,7 @@ fn range_search(
         [row_store::KeyPart::Column(slot, _)] if covering => Some(*slot),
         _ => None,
     };
-    let value = ScalarValue::from_bytes(&bound.return_type, &bound.bytes).map_err(physical_expr::Error::from)?;
+    let Some(value) = range_bound(access, bound, ty) else { return Ok(None) };
     Ok(Some((index, TupleSearch {
         heap: Some(physical_plan::HeapFetch::Range {
             operator: op.oid, ty, predicate: 0, covered_slot,

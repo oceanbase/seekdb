@@ -102,7 +102,6 @@ settings! {
     DefaultTableAccessMethod => default_table_access_method: SessionDefault, Text(Cow::Borrowed("heap")), "default table access method";
     DefaultTablespace => default_tablespace: SessionDefault, Text(Cow::Borrowed("")), "default tablespace for new relations";
     DefaultTextSearchConfig => default_text_search_config: SessionDefault, Text(Cow::Borrowed("pg_catalog.english")), "default text search configuration";
-    DefaultToastCompression => default_toast_compression: SessionDefault, Text(Cow::Borrowed("pglz")), "compression method for new values";
     DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
     DefaultReadOnly => default_transaction_read_only: SessionDefault, Bool(false), "read-only default for new transactions", report = true;
     EnableBitmapscan => enable_bitmapscan: SessionDefault, Bool(true), "enable bitmap scan plans";
@@ -212,7 +211,7 @@ impl Key {
             ApplicationName => "Reporting and Logging / What to Log",
             IntegerDatetimes | MaxIndexKeys | ServerEncoding | ServerVersion | ServerVersionNum => "Preset Options",
             ByteaOutput | ClientMinMessages |
-                DefaultIsolation | DefaultReadOnly | DefaultToastCompression | IdleInTransactionSessionTimeout | LockTimeout | RowSecurity |
+                DefaultIsolation | DefaultReadOnly | IdleInTransactionSessionTimeout | LockTimeout | RowSecurity |
                 DefaultTableAccessMethod | DefaultTablespace | SynchronizeSeqscans | XmlOption |
                 RestrictNonsystemRelationKind | SearchPath | SessionReplicationRole |
                 StatementTimeout | TransactionIsolation |
@@ -303,7 +302,6 @@ impl Key {
 
     pub fn choices(self) -> Option<&'static [&'static str]> {
         match self {
-            Self::DefaultToastCompression => Some(&["pglz"]),
             Self::DefaultIsolation | Self::TransactionIsolation => Some(&["read committed", "repeatable read", "serializable"]),
             Self::PlpgsqlVariableConflict => Some(&["error", "use_variable", "use_column"]),
             Self::ClientMinMessages => Some(&["debug5","debug4","debug3","debug2","debug1","log","notice","warning","error"]),

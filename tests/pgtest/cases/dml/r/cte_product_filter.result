@@ -1,8 +1,8 @@
 QUERY PLAN
 Result
-  Output: gate_data.k, now(), gate_data_1.k, now()
+  Output: gate_data.k, CURRENT_TIMESTAMP(6), gate_data_1.k, CURRENT_TIMESTAMP(6)
   ->  Result
-        One-Time Filter: (now() = now())
+        One-Time Filter: (CURRENT_TIMESTAMP(6) = CURRENT_TIMESTAMP(6))
         ->  Nested Loop
               Output: gate_data.k, gate_data.v, gate_data_1.k
               ->  Seq Scan on pg_temp.gate_data

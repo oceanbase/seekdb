@@ -69,17 +69,19 @@ min	max
 5	18446744073709551615
 QUERY PLAN
 Sort
-  Sort Key: (((((i.i)::text || '000000000000'::text) || (j.j)::text))::oid8)
+  Sort Key: ((((i.i)::text || '000000000000'::text) || (j.j)::text))::oid8
   ->  HashAggregate
         Group Key: ((((i.i)::text || '000000000000'::text) || (j.j)::text))::oid8
-        ->  Nested Loop
-              ->  Function Scan on generate_series k
-              ->  Materialize
-                    ->  Nested Loop
-                          ->  Function Scan on generate_series j
-                                Filter: ((j > 0) AND (j <= 10))
-                          ->  Function Scan on generate_series i
-                                Filter: (i <= 10)
+        ->  Result
+              ->  Nested Loop
+                    ->  Function Scan on generate_series k
+                    ->  Materialize
+                          ->  Nested Loop
+                                ->  Function Scan on generate_series j
+                                      Filter: ((j > 0) AND (j <= 10))
+                                ->  Materialize
+                                      ->  Function Scan on generate_series i
+                                            Filter: (i <= 10)
 f
 10000000000001
 10000000000002

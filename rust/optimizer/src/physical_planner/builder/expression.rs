@@ -358,20 +358,7 @@ impl<'a> PhysicalExprBuilder<'a> {
         if matches!(operands, [Expr::Column(_) | Expr::OuterColumn { .. }]) {
             Arc::make_mut(&mut function).set_stored_input();
         }
-        // SIMILAR TO lowers to a regex comparison. Translate a literal
-        // pattern once, preserving the original call for run-time errors.
-        use sql_types::postgres::builtins::procedure::{SIMILAR_TO_ESCAPE_TEXT, SIMILAR_TO_ESCAPE_TEXT_TEXT};
-        let literal_pattern = matches!(procedure.oid, SIMILAR_TO_ESCAPE_TEXT | SIMILAR_TO_ESCAPE_TEXT_TEXT)
-            && arguments.iter().all(|arg| matches!(arg.kind(), PhysicalExprKind::Constant(_)));
-        let call = self.call(function, procedure.volatility, arguments);
-        if literal_pattern {
-            let expr = Self::build(call, result.clone())?;
-            return Ok(match expr.evaluate(&[]) {
-                Ok(value) => PhysicalExprKind::Constant(value),
-                Err(_) => expr.kind().clone(),
-            });
-        }
-        Ok(call)
+        Ok(self.call(function, procedure.volatility, arguments))
     }
 
     /// Build scalar operations above the aggregate, replacing each group
@@ -486,9 +473,9 @@ impl<'a> PhysicalExprBuilder<'a> {
         let node = match expression {
             Expr::OutputRef { index, .. } if index.0 < self.set_width =>
                 PhysicalExprKind::Input(physical_expr::InputSlot(index.0)),
-            Expr::StatementTimestamp { utc, with_zone, precision, keyword, .. } => {
+            Expr::StatementTimestamp { utc, with_zone, precision, .. } => {
                 // A timestamptz holds an instant. Only a local timestamp includes the session offset.
-                PhysicalExprKind::StatementTimestamp { utc: *utc || *with_zone, now_call: !keyword, precision: *precision }
+                PhysicalExprKind::StatementTimestamp { utc: *utc || *with_zone, precision: *precision }
             }
             Expr::Null => PhysicalExprKind::Constant(ScalarValue::NULL),
             Expr::Parameter(BoundParameter::Prepare { index, sql_type }) => {

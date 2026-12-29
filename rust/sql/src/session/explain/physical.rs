@@ -1228,7 +1228,6 @@ pub(in crate::session) struct Description<'a> {
     pending: std::collections::HashMap<usize, Vec<Label>>,
     aliases: Aliases,
     subplans: usize,
-    values_count: usize,
     windows: usize,
     verbose: bool,
 }
@@ -1472,13 +1471,10 @@ fn sort_keys(
     }
     keys.iter()
         .map(|k| {
-            let slot = slots.get(k.slot.0)?.as_ref()?;
-            // A cast is a non-variable ORDER BY expression. The group
-            // target below the sort still prints the cast itself.
-            let label = match slot {
-                Label::Coercion(s) => format!("({s})"),
-                _ => slot.key(&input_layout.column(k.slot.0)?.sql_type)?,
-            };
+            let label = slots
+                .get(k.slot.0)?
+                .as_ref()?
+                .key(&input_layout.column(k.slot.0)?.sql_type)?;
             sort_key(k, label)
         })
         .collect()
@@ -1817,7 +1813,6 @@ impl<'a> Description<'a> {
             pending: Default::default(),
             aliases: Default::default(),
             subplans: 0,
-            values_count: 0,
             windows: 0,
             verbose,
         };
@@ -1860,7 +1855,7 @@ impl<'a> Description<'a> {
                             plan,
                             images,
                             &mut todo,
-                            &mut result,
+                            &mut result.subplans,
                         )?;
                         continue;
                     }
@@ -2689,17 +2684,11 @@ impl<'a> Description<'a> {
         children: Vec<Id>,
         scope: Option<&Derived>,
     ) -> Input {
-        let (alias, slots) = self.value_columns(node, width, scope);
-        let input = self.push(Operator::Values(alias), Source::Node(node), children, slots);
-        if self.verbose {
-            self.describe_output(input.id, &input.slots);
-        }
-        input
-    }
-
-    fn value_columns(&mut self, node: &'a Node, width: usize, scope: Option<&Derived>) -> (String, Slots) {
-        let n = self.values_count;
-        self.values_count += 1;
+        let n = self
+            .steps
+            .iter()
+            .filter(|step| matches!(step.op, Operator::Values(_)))
+            .count();
         let alias = if let Some(scope) = scope {
             scope.alias.clone()
         } else if n == 0 {
@@ -2723,7 +2712,14 @@ impl<'a> Description<'a> {
                 })
             })
             .collect();
-        (alias, slots)
+        let input = self.push(Operator::Values(alias), Source::Node(node), children, slots);
+        if self.verbose {
+            self.steps[input.id.0].output = expressions::visible(&input.slots)
+                .filter_map(Label::text)
+                .map(str::to_owned)
+                .collect();
+        }
+        input
     }
 
     fn append(
@@ -2996,14 +2992,7 @@ impl<'a> Description<'a> {
                         vec![out.id],
                     );
                 } else if computed {
-                    // A join can project coerced keys in its own target list.
-                    // A separate Result remains necessary for other expressions.
-                    let join_casts = matches!(self.steps[out.id.0].op, Operator::Join { .. })
-                        && !out.slots.is_empty()
-                        && out.slots.iter().all(|s| matches!(s, Some(Label::Coercion(_))));
-                    if !join_casts {
-                        out.id = self.step(Operator::Result, Source::Node(node), vec![out.id]);
-                    }
+                    out.id = self.step(Operator::Result, Source::Node(node), vec![out.id]);
                 }
                 if verbose && !out.slots.is_empty() {
                     self.describe_output(out.id, &out.slots);

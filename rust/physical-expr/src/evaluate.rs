@@ -770,7 +770,7 @@ impl PhysicalExpr {
                     _ => postgres::array_access(*ty, &value, &item, *membership),
                 }
             }
-            PhysicalExprKind::StatementTimestamp { utc, precision, .. } => {
+            PhysicalExprKind::StatementTimestamp { utc, precision } => {
                 let timestamp = context.statement_timestamp.ok_or(Error::MissingInput)?;
                 let offset=if *utc {0} else {context.functions.services.time_zone().map(|zone|zone.offset_at_utc(timestamp.div_euclid(1_000_000))).transpose()?.unwrap_or(0)};
                 let micros=timestamp.checked_add(i64::from(offset)*1_000_000).ok_or(Error::TemporalFieldOverflow)?;

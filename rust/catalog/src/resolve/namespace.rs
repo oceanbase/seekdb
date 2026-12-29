@@ -630,10 +630,6 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(Some((oid, row.accepts(ty))))
     }
 
-    pub fn range_opclass(self, oid: Oid) -> Result<Option<Oid>> {
-        Ok(self.reader.get::<RangeDefinition>(oid)?.map(|r| r.rngsubopc))
-    }
-
     pub fn range_subtype(self, oid: Oid) -> Result<Option<Oid>> {
         if let Some(ty) = oid.as_builtin() {
             return Ok(ty.sql_type().range_subtype());

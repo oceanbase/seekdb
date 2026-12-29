@@ -152,3 +152,9 @@ select (1/0) <@ 'empty'::int4range;
 --disable_result_log ONCE
 --error 22012
 select '(,)'::int4range @> (1/0);
+
+-- A NULL predicate must not turn into an unconditional insert.
+create table range_dst(v int);
+insert into range_dst select 1 where null::int <@ int4range(null,null);
+select count(*) as inserted from range_dst;
+drop table range_dst;

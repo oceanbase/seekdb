@@ -563,46 +563,46 @@ l	u
 1	11
 QUERY PLAN
 Result
-  Output: false
+  Output: (CURRENT_DATE <@ 'empty'::daterange)
 QUERY PLAN
 Result
-  Output: true
+  Output: (CURRENT_DATE <@ daterange(NULL::date, NULL::date))
 QUERY PLAN
 Result
-  Output: (CURRENT_DATE >= '2000-01-01'::date)
+  Output: (CURRENT_DATE <@ daterange('2000-01-01'::date, NULL::date, '[)'::text))
 QUERY PLAN
 Result
-  Output: (CURRENT_DATE < '2000-01-02'::date)
+  Output: (CURRENT_DATE <@ daterange(NULL::date, '2000-01-01'::date, '(]'::text))
 QUERY PLAN
 Result
-  Output: ((CURRENT_DATE > '-infinity'::date) AND (CURRENT_DATE < '1997-04-10'::date))
+  Output: (CURRENT_DATE <@ '(-infinity,1997-04-10)'::daterange)
 QUERY PLAN
 Result
-  Output: ((CURRENT_DATE >= '-infinity'::date) AND (CURRENT_DATE < '1997-04-10'::date))
+  Output: (CURRENT_DATE <@ '[-infinity,1997-04-10)'::daterange)
 QUERY PLAN
 Result
-  Output: ((CURRENT_DATE >= '2002-09-25'::date) AND (CURRENT_DATE < 'infinity'::date))
+  Output: (CURRENT_DATE <@ '[2002-09-25,infinity)'::daterange)
 QUERY PLAN
 Result
-  Output: ((CURRENT_DATE >= '2002-09-25'::date) AND (CURRENT_DATE <= 'infinity'::date))
+  Output: (CURRENT_DATE <@ '[2002-09-25,infinity]'::daterange)
 QUERY PLAN
 Result
-  Output: ((CURRENT_DATE > '-infinity'::date) AND (CURRENT_DATE < '1997-04-10'::date))
+  Output: ('(-infinity,1997-04-10)'::daterange @> CURRENT_DATE)
 QUERY PLAN
 Result
-  Output: ((CURRENT_DATE >= '2002-09-25'::date) AND (CURRENT_DATE <= 'infinity'::date))
+  Output: ('[2002-09-25,infinity]'::daterange @> CURRENT_DATE)
 QUERY PLAN
 Result
-  Output: ((now() >= '2024-01-20 00:00:00+08'::timestamp with time zone) AND (now() < '2024-01-21 00:00:00+08'::timestamp with time zone))
+  Output: (CURRENT_TIMESTAMP(6) <@ '["2024-01-20 00:00:00+08","2024-01-21 00:00:00+08")'::tstzrange)
 QUERY PLAN
 Result
   Output: (clock_timestamp() <@ '["2024-01-20 00:00:00+08","2024-01-21 00:00:00+08")'::tstzrange)
 QUERY PLAN
 Result
-  Output: (clock_timestamp() >= '2024-01-20 00:00:00+08'::timestamp with time zone)
+  Output: (clock_timestamp() <@ tstzrange('2024-01-20 00:00:00+08'::timestamp with time zone, NULL::timestamp with time zone))
 QUERY PLAN
 Seq Scan on text_support_test
-  Filter: ((t ~>=~ 'a'::text) AND (t ~<~ 'd'::text))
+  Filter: (t <@ textrange_supp('a'::text, 'd'::text))
 t
 a
 c

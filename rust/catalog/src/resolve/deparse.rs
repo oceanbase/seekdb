@@ -1589,9 +1589,6 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
             }
         }
-        if parent == "||" && matches!(arg, Expr::Literal(l) if l.form == LiteralForm::Text) {
-            return Ok(format!("{text}::text"));
-        }
         if parent == "#" {
             if let Expr::Call { function: Function::CatalogCast { .. }, operands, return_type, .. } = arg {
                 if let [input] = operands.as_ref() {
@@ -1974,22 +1971,6 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     }
                     let ty = self.resolver.format_type(result.oid(), Some(result.typmod()))?;
                     let input = operands.first().ok_or(Error::InvalidCatalog)?;
-                    if result.oid() == Oid::BPCHAR {
-                        if let Expr::Collate { value, target } = input {
-                            if matches!(value.as_ref(), Expr::Literal(l) if l.form == LiteralForm::Text) {
-                                let collation = self.resolver.collation_name(target.collation_oid())?;
-                                return Ok(format!("({}::{ty} COLLATE {})", self.expr(value)?, super::identifier::quote(collation)));
-                            }
-                        }
-                    }
-                    if self.pretty && matches!(function,Function::DomainCast(..)) {
-                        if let Expr::Call { function: Function::Cast | Function::CatalogCast { .. },
-                            operands: args, return_type, .. } = input {
-                            if let [column @ Expr::Column(_)] = args.as_ref() {
-                                if return_type == result.base_type() { return Ok(format!("{}::{ty}", self.expr(column)?)); }
-                            }
-                        }
-                    }
                     if self.pretty && result.typmod() >= 0 {
                         if let Expr::Call { function: Function::Cast | Function::CatalogCast { .. },
                             operands, return_type, .. } = input {
