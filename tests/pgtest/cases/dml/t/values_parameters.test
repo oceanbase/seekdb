@@ -85,3 +85,13 @@ CREATE TEMP SEQUENCE first_calls;
 SELECT * FROM LATERAL
   (SELECT k FROM base WHERE nextval('first_calls') > 0 AND k IN (VALUES (1),(2)) LIMIT 10) q ORDER BY k;
 SELECT nextval('first_calls') AS next_call;
+
+-- The membership probe still uses its own query level. A leading
+-- LATERAL can have a correlated child, and a nested input can skip a level.
+SELECT * FROM LATERAL
+  (SELECT d.k FROM base d WHERE d.k IN
+     (SELECT e.k FROM base e WHERE e.k=d.k LIMIT 1) LIMIT 10) q ORDER BY k;
+SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
+  (SELECT s.k FROM
+     (SELECT d.k FROM base d WHERE d.k IN (SELECT p.k FROM base e) LIMIT 1) s
+   LIMIT 1) q ORDER BY 1;

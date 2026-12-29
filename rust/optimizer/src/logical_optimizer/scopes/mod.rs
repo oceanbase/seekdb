@@ -31,6 +31,20 @@ mod singleton;
 mod expand;
 use expand::{build_block, simple, simple_exists_projection, simple_subquery};
 
+// A leading LATERAL can require row probes without a preceding row.
+// Conversely a non-lateral derived table can inherit outer bindings.
+#[derive(Clone, Copy, Default)]
+struct InputScope {
+    lateral: bool,
+    has_parents: bool,
+}
+
+impl InputScope {
+    fn probe(correlated: bool) -> Self {
+        Self { lateral: correlated, has_parents: correlated }
+    }
+}
+
 impl LogicalPlan<'_> {
     pub(crate) fn expand(&mut self, evaluator: &dyn ExpressionEvaluator) -> Result<(), Unsupported> {
         let LogicalOperator::Scope(_) = &self.root else { return Ok(()) };
@@ -38,7 +52,7 @@ impl LogicalPlan<'_> {
         if !simple(&scope) {
             self.discarded.extend(cte::localize(&mut scope)?);
         }
-        self.root = build_block(*scope, false, evaluator)?;
+        self.root = build_block(*scope, InputScope::default(), evaluator)?;
         Ok(())
     }
 }

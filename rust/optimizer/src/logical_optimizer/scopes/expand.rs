@@ -26,7 +26,7 @@ pub(crate) fn simple(query: &Scope<'_>) -> bool {
 
 pub(super) fn build_block<'sql>(
     mut query: Scope<'sql>,
-    has_parents: bool,
+    scope: InputScope,
     evaluator: &dyn ExpressionEvaluator,
 ) -> Result<LogicalOperator<'sql>, Unsupported> {
     if query.output.calc_found_rows
@@ -52,7 +52,7 @@ pub(super) fn build_block<'sql>(
     // sibling subqueries need independent probes on the current row.
     let probes = query.apply.len() > 1
         || query.apply.iter().any(|child| !child.apply.is_empty())
-            && (has_parents || !independent_membership_chain(&query));
+            && (scope.lateral || !independent_membership_chain(&query));
     for predicate in &mut query.predicates {
         let cast = project_membership_cast(predicate, &mut query.apply);
         nested_membership(predicate, probes || cast);
@@ -91,7 +91,7 @@ pub(super) fn build_block<'sql>(
                     // A simple scalar key referencing only a more distant
                     // ancestor can be computed once per probe row. The
                     // immediate parent need not be part of the binding.
-                    let hashable = has_parents && !grouped && simple_subquery(child)
+                    let hashable = scope.lateral && !grouped && simple_subquery(child)
                         && child.predicates.is_empty() && !child.output.distinct
                         && matches!(child.input.operands.as_slice(), [Operand::Scan(_)])
                         && matches!(left, Expr::Column(query::ColumnRef::Column(v))
@@ -102,7 +102,7 @@ pub(super) fn build_block<'sql>(
                         matches!(relation, Operand::Function { argument, .. } if argument.references_outer())
                     });
                     let parameterized = !hashable
-                        && (has_parents || correlated_function || !independent_probe(child, 1));
+                        && (scope.lateral || correlated_function || !independent_probe(child, 1));
                     if (parameterized || child.output.values_list || grouped && matches!(left, Expr::Row(_)))
                         && !independent_probe(child, 0)
                     {
@@ -137,7 +137,7 @@ pub(super) fn build_block<'sql>(
                 branches: branches
                     .into_iter()
                     .map(|branch| {
-                        build_block(branch, has_parents, evaluator)
+                        build_block(branch, scope, evaluator)
                             .map(|plan| (plan, SetBranchExecution::Read))
                     })
                     .collect::<Result<_, _>>()?,
@@ -176,7 +176,7 @@ pub(super) fn build_block<'sql>(
                     traversal: traversal.map(|spec| (spec, query.output.columns)),
                     anchor: Box::new(RecursiveAnchor {
                         strategy: None,
-                        input: build_block(anchor, has_parents, evaluator)?,
+                        input: build_block(anchor, scope, evaluator)?,
                         work: WorkTable { name, alias, columns: Vec::new() },
                     }),
                     joined, distinct,
@@ -185,7 +185,7 @@ pub(super) fn build_block<'sql>(
                 });
             }
         }
-    } else if !query.apply.is_empty() && (has_parents || !query.input.joins.roots.is_empty() || !query.predicates.is_empty()
+    } else if !query.apply.is_empty() && (scope.lateral || !query.input.joins.roots.is_empty() || !query.predicates.is_empty()
         || query.apply.iter().any(|child| child.output.columns.len() > 1)
         || !row_tests.is_empty() || targets.len() > 1 || targets.contains(&Some(SubqueryKind::Set))
         || targets.contains(&Some(SubqueryKind::Array))
@@ -211,16 +211,16 @@ pub(super) fn build_block<'sql>(
                 child.limit = None;
             }
         }
-        let simple_exists = !has_parents && query.input.operands.len() == 1
+        let simple_exists = !scope.lateral && query.input.operands.len() == 1
             && query.apply.len() == 1 && query.apply[0].input.operands.len() == 1
             && simple_subquery(&query.apply[0])
             && simple_exists_projection(&query.apply[0])
             && !matches!(&query.apply[0].input.operands[0], Operand::Scan(t) if t.sampling.is_some())
             && query.predicates.iter().any(|p| matches!(p, Predicate::Exists { .. }));
-        let correlation = if has_parents { None } else { existence::pull_up(&mut query) };
-        let fixed = !has_parents && fixed_exists::prove(&query).is_some();
+        let correlation = if scope.lateral { None } else { existence::pull_up(&mut query) };
+        let fixed = !scope.lateral && fixed_exists::prove(&query).is_some();
         if targets.iter().all(Option::is_some) && !simple_exists && !fixed && correlation.is_none() {
-            let mut outer = source(&mut query, has_parents, evaluator)?;
+            let mut outer = source(&mut query, scope.has_parents, evaluator)?;
             let probes = plan_probes(&mut query, targets, row_tests, evaluator)?;
             let probes = attach_source_probes(&mut outer, probes)?;
             if probes.is_empty() {
@@ -232,16 +232,16 @@ pub(super) fn build_block<'sql>(
                 LogicalOperator::ScalarApply { strategy: None, outer: Box::new(outer), probes }
             }
         } else {
-            subquery_filter(&mut query, correlation, has_parents, evaluator)?
+            subquery_filter(&mut query, correlation, scope.has_parents, evaluator)?
         }
     } else if query.apply.is_empty() {
-        source(&mut query, has_parents, evaluator)?
+        source(&mut query, scope.has_parents, evaluator)?
     } else if let Some(child) = query.apply.pop() {
         if targets.as_slice() != [Some(SubqueryKind::Scalar)] || !query.predicates.is_empty()
             || !query.order.is_empty() || query.group.is_some() || distinct {
             return Err(Unsupported);
         }
-        LogicalOperator::ScalarSubquery { input: Box::new(build_block(child, false, evaluator)?) }
+        LogicalOperator::ScalarSubquery { input: Box::new(build_block(child, InputScope::default(), evaluator)?) }
     } else {
         return Err(Unsupported);
     };
@@ -739,7 +739,7 @@ fn plan_probes<'sql>(
                 })))
             }).collect::<Result<Vec<_>,Unsupported>>()?;
             let correlated=!independent_probe(&child,0);
-            let input = Box::new(build_block(child, correlated, evaluator)?);
+            let input = Box::new(build_block(child, InputScope::probe(correlated), evaluator)?);
             let right = if fields.len() == 1 {
                 fields.into_iter().next().ok_or(Unsupported)?
             } else {
@@ -800,7 +800,7 @@ fn plan_probes<'sql>(
                 return Err(Unsupported);
             }
             let independent = independent_probe(&child, 0);
-            let input = build_block(child, !independent, evaluator)?;
+            let input = build_block(child, InputScope::probe(!independent), evaluator)?;
             return Ok(ScalarProbe::Query { kind, input: Box::new(input), independent });
         }
         for predicate in &mut child.predicates {
@@ -1001,7 +1001,7 @@ fn subquery_filter<'sql>(
             column_aliases: Vec::new(),
             row_presence: false,
             lateral: false,
-            input: Box::new(build_block(child, false, evaluator)?),
+            input: Box::new(build_block(child, InputScope::default(), evaluator)?),
             schema: Vec::new(),
             name: Vec::new(),
             alias: Vec::new(),

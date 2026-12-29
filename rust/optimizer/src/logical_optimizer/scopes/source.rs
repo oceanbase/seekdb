@@ -15,7 +15,7 @@
 //! Build the FROM tree and resolve join keys within their original scopes.
 
 use crate::logical_plan::scope::{Operand, Scope, SetInput};
-use super::{build_block, LogicalOperator, Unsupported};
+use super::{build_block, InputScope, LogicalOperator, Unsupported};
 use query::{Expr, JoinKind, Predicate, RelationIndex, Source};
 
 // LATERAL in a parenthesized product can reference any preceding
@@ -175,7 +175,7 @@ fn scan<'sql>(
     let table = match relation {
         Operand::CommonTable { reference, name, alias } if reference.levels == 0 => {
             let (child, mut column_aliases) = definitions.get_mut(reference.index).and_then(Option::take).ok_or(Unsupported)?;
-            let mut input = build_block(child, has_parents, evaluator)?;
+            let mut input = build_block(child, InputScope { lateral: false, has_parents }, evaluator)?;
             if let LogicalOperator::Recursive { anchor, .. } = &mut input {
                 anchor.work.columns = std::mem::take(&mut column_aliases);
             }
@@ -195,15 +195,14 @@ fn scan<'sql>(
             return Ok(LogicalOperator::FunctionScan { argument, ordinality, alias, columns, cast, probes: Vec::new() }),
         Operand::Scan(table) => table,
         Operand::Derived { query, snapshot: None, hybrid_search: false, lateral, alias, column_aliases, .. } => {
+            let scope = InputScope { lateral, has_parents: has_parents || (lateral && id.0 != 0) };
             return Ok(LogicalOperator::Inline {
                 common_table: false,
                 view: None,
                 column_aliases,
                 row_presence: query.output.row_presence,
-                // A leading LATERAL has no preceding row. All derived
-                // inputs still inherit bindings from enclosing blocks.
                 lateral,
-                input: Box::new(build_block(*query, has_parents || (lateral && id.0 != 0), evaluator)?),
+                input: Box::new(build_block(*query, scope, evaluator)?),
                 schema: Vec::new(),
                 name: alias.to_vec(),
                 alias: alias.into_owned(),
@@ -217,7 +216,7 @@ fn scan<'sql>(
                 column_aliases: Vec::new(),
                 row_presence: query.output.row_presence,
                 lateral: false,
-                input: Box::new(build_block(*query, has_parents, evaluator)?),
+                input: Box::new(build_block(*query, InputScope { lateral: false, has_parents }, evaluator)?),
                 alias: table.alias.map_or_else(|| table.name.clone(), |name| name.into_owned()),
                 schema: table.schema,
                 name: table.name,
