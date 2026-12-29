@@ -547,10 +547,8 @@ impl Scalar {
             Oid::INT4_RANGE if format == FieldFormat::Binary => range::send(text, cx, out),
             oid if oid.is_calendar_range() => {
                 let style = sql_types::postgres::DateStyle::parse(&cx.options.date_style);
-                let formatted = values::text_output::calendar_range(text, oid, style, |seconds| {
-                    values::text_output::zone_at(cx.zone, seconds)
-                })
-                .ok_or_else(sql_error::invalid_row)?;
+                let formatted = values::text_output::calendar_text(text, oid, style, Some(cx.zone))
+                    .ok_or_else(sql_error::invalid_row)?;
                 out.extend_from_slice(formatted.as_bytes());
                 Ok(())
             }

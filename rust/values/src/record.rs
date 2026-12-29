@@ -21,7 +21,7 @@ use sql_types::{postgres::DateStyle, Oid};
 pub fn output<'a>(
     text: &'a str, types: &[Oid], array: bool, style: DateStyle, zone: Option<&dyn crate::TimestampTimeZone>,
 ) -> Result<std::borrow::Cow<'a, str>, Error> {
-    if !types.iter().any(|t| matches!(*t, Oid::TIMESTAMPTZ | Oid::TIMESTAMPTZ_ARRAY) ||
+    if !types.iter().any(|t| t.is_calendar_range_or_array() || matches!(*t, Oid::TIMESTAMPTZ | Oid::TIMESTAMPTZ_ARRAY) ||
         (!matches!(style, DateStyle::Iso) && matches!(*t, Oid::DATE | Oid::TIMESTAMP | Oid::DATE_ARRAY | Oid::TIMESTAMP_ARRAY))) {
         return Ok(text.into());
     }
@@ -47,25 +47,15 @@ fn format_record(
     for (i, (field, &oid)) in fields.into_iter().zip(types).enumerate() {
         if i > 0 { out.push(b','); }
         let Some(field) = field else { continue };
-        let formatted = match oid {
-            oid if oid.is_calendar_array() => {
-                crate::array::calendar_text(std::str::from_utf8(&field).map_err(|_| Error::InvalidRow)?, oid, style,
-                    |s| crate::text_output::zone_at(zone?, s)).ok_or(Error::InvalidRow)?
-            }
-            Oid::DATE => {
-                crate::array::date_value(std::str::from_utf8(&field).map_err(|_| Error::InvalidRow)?)
-                    .ok_or(Error::InvalidRow)?.text(style)
-            }
-            Oid::TIMESTAMP | Oid::TIMESTAMPTZ => {
-                let micros = crate::array::timestamp_micros(std::str::from_utf8(&field).map_err(|_| Error::InvalidRow)?).ok_or(Error::InvalidRow)?;
-                crate::text_output::timestamp_output(micros, oid == Oid::TIMESTAMPTZ, style,
-                    |s| crate::text_output::zone_at(zone?, s)).ok_or(Error::InvalidRow)?
-            }
-            _ => {
-                append(&mut out, &field);
-                continue;
-            }
-        };
+        if !matches!(oid, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ)
+            && !oid.is_calendar_array() && !oid.is_calendar_range_or_array()
+        {
+            append(&mut out, &field);
+            continue;
+        }
+        let raw = std::str::from_utf8(&field).map_err(|_| Error::InvalidRow)?;
+        let formatted = crate::text_output::calendar_text(raw, oid, style, zone)
+            .ok_or(Error::InvalidRow)?;
         append(&mut out, formatted.as_bytes());
     }
     out.push(b')');

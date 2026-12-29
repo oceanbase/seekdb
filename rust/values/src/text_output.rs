@@ -69,6 +69,22 @@ pub fn type_output(value: &ScalarValue, source: Oid) -> Result<String, OutputErr
 
 /// Stored calendar values use ISO dates and UTC instants. Apply the
 /// session settings only at the boundary, including nested range bounds.
+pub fn calendar_text(
+    raw: &str,
+    oid: Oid,
+    style: DateStyle,
+    zone: Option<&dyn TimestampTimeZone>,
+) -> Option<String> {
+    let at = |seconds| zone_at(zone?, seconds);
+    if oid.is_true_array() {
+        crate::array::calendar_text(raw, oid, style, at)
+    } else if oid.is_calendar_range() {
+        calendar_range(raw, oid, style, at)
+    } else {
+        calendar_item(raw, oid, style, &at)
+    }
+}
+
 pub(crate) fn calendar_item(
     raw: &str,
     oid: Oid,
@@ -87,7 +103,7 @@ pub(crate) fn calendar_item(
     }
 }
 
-pub fn calendar_range(
+pub(crate) fn calendar_range(
     raw: &str,
     oid: Oid,
     style: DateStyle,

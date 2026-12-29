@@ -127,6 +127,41 @@ fn timestamp_range_text_round_trips_in_the_session_zone() {
 }
 
 #[test]
+fn array_to_string_renders_each_range_bound_in_its_own_offset() {
+    use sql_function::with_input_context;
+    use sql_types::postgres::DateOrder;
+    use variables::{Key, TimeZone, Value};
+
+    let Value::TimeZone(TimeZone::Named { zone, .. }) = Key::TimeZone.parse("America/New_York").unwrap()
+    else {
+        panic!("expected a named time zone");
+    };
+    with_input_context(DateOrder::Ymd, &zone, None, |ctx| {
+        let array = Oid::TSTZ_RANGE_ARRAY.sql_type();
+        let text = Oid::TEXT.sql_type();
+        let join = FunctionManager::prepare(CallDescription {
+            function_oid: procedure::ARRAY_TO_STRING_NULL,
+            operator_oid: None,
+            variadic_array: false,
+            argument_types: Box::new([array.clone(), text.clone(), text.clone()]),
+            return_type: text.clone(),
+            input_collation: None,
+            null_behavior: NullBehavior::CalledOnNullInput,
+        }).unwrap();
+        let args = [
+            input_value(Some(&ctx), r#"{"[2024-03-10 06:30+00,2024-03-10 07:30+00)",NULL,empty}"#.into(), &array).unwrap(),
+            input_value(Some(&ctx), "|".into(), &text).unwrap(),
+            input_value(Some(&ctx), "missing".into(), &text).unwrap(),
+        ];
+        let output = join.invoke(&args, &ctx).unwrap();
+        assert_eq!(
+            output.as_bytes().unwrap().unwrap(),
+            br#"["2024-03-10 01:30:00-05","2024-03-10 03:30:00-04")|missing|empty"#,
+        );
+    });
+}
+
+#[test]
 fn variadic_range_array_preserves_null_members_and_utc_bounds() {
     let prepare = |function_oid, array: Oid, result: Oid| {
         FunctionManager::prepare(CallDescription {

@@ -269,7 +269,7 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
             Some(call.text(2)?)
         } else { None };
         let mut array = array;
-        if ty.is_calendar_array() {
+        if ty.is_calendar_array() || ty.is_calendar_range_or_array() {
             let services = call.context().services;
             values::array::format_calendar_elements(&mut array, ty, services.date_style(),
                 |s| values::text_output::zone_at(services.time_zone()?, s)).ok_or(Error::InvalidTemporal)?;

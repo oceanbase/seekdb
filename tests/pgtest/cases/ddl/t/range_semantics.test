@@ -72,6 +72,16 @@ select r::text as local_span, r = r::text::tstzrange as same_span,
        tstzmultirange(r) = tstzmultirange(r)::text::tstzmultirange as same_multi,
        array[r] = array[r]::text::tstzrange[] as same_array
 from meeting_ranges;
+select array_to_string(array[r], ',')::tstzrange = r as same_span,
+       array_to_string(array[tstzmultirange(r)], ',')::tstzmultirange = tstzmultirange(r) as same_multi,
+       array_to_string(array[null, r, 'empty'::tstzrange], '|', 'missing') as with_null
+from meeting_ranges;
+select row(r, tstzmultirange(r))::text as local_record,
+       row(array[r, null])::text as array_field
+from meeting_ranges;
+set time zone 'America/New_York';
+select array_to_string(array[r], ',') as dst_span, row(r) as dst_record
+from (values ('[2024-03-10 06:30+00,2024-03-10 07:30+00)'::tstzrange)) v(r);
 set time zone 'UTC';
 select lower(r) as utc_start, upper(r) as utc_end from meeting_ranges;
 drop table meeting_ranges;

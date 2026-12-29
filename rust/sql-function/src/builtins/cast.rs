@@ -335,9 +335,7 @@ pub fn postgres_text(value: &ScalarValue, source: Oid) -> Result<String, Functio
 }
 
 fn needs_calendar_output(oid: Oid) -> bool {
-    oid.is_calendar_array()
-        || oid.is_calendar_range()
-        || oid.array_element().is_some_and(Oid::is_calendar_range)
+    oid.is_calendar_array() || oid.is_calendar_range_or_array()
 }
 
 pub(super) fn render(
@@ -392,13 +390,9 @@ pub(super) fn render(
     let escape = source == Oid::BYTEA && context.is_some_and(|ctx| ctx.services.bytea_escape());
     let result = values::text_output::format(value, source, style, zone, escape)?;
     if let Some(ctx) = context.filter(|_| needs_calendar_output(source)) {
-        let style = ctx.services.date_style();
-        let zone = |seconds| values::text_output::zone_at(ctx.services.time_zone()?, seconds);
-        return if source.is_calendar_range() {
-            values::text_output::calendar_range(&result, source, style, zone)
-        } else {
-            values::array::calendar_text(&result, source, style, zone)
-        }.ok_or(FunctionError::InvalidTemporal);
+        return values::text_output::calendar_text(
+            &result, source, ctx.services.date_style(), ctx.services.time_zone(),
+        ).ok_or(FunctionError::InvalidTemporal);
     }
     if let (Some(ctx), Oid::INTERVAL, ScalarValueView::Text { .. }) = (context, source, value) {
         let span = super::extended::interval::parse(&result)?;

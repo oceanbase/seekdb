@@ -63,6 +63,10 @@ impl Oid {
         })
     }
 
+    pub fn is_calendar_range_or_array(self) -> bool {
+        self.array_element().unwrap_or(self).is_calendar_range()
+    }
+
     pub fn is_range(self) -> bool {
         self.range_family().is_some_and(|family| self == family.range)
     }
