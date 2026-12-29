@@ -21,7 +21,7 @@ use query::{Expr, JoinKind, Predicate};
 
 #[derive(Clone, Copy, Default)]
 pub struct Probe {
-    pub cache: super::Cache,
+    pub sample_cache: bool,
     pub endpoint:Option<[super::sequence::bitmap::Range;2]>,
     pub coalesced: Option<sql_types::Oid>,
     pub retained: Option<super::extension::Retained>,
@@ -96,6 +96,7 @@ pub(crate) fn chain<C: Statistics>(
     catalog: &mut C,
     node: &LogicalOperator<'_>,
     demand: Demand<'_>,
+    base: usize,
 ) -> Result<Vec<Candidate>, C::Error> {
     use LogicalOperator::*;
     // Row marks address inputs by their position on the whole left spine.
@@ -130,14 +131,8 @@ pub(crate) fn chain<C: Statistics>(
     } else {
         Vec::new()
     };
-    let base = if !demand.ranges.is_empty() {
-        0
-    } else {
-        match first {
-            Scan { relation, .. } => relation.0,
-            _ => 0,
-        }
-    };
+    // A derived or zero-column first input has no scan index from which
+    // to infer its position. The enclosing join supplies the actual prefix.
     let binary = base == 0 && operands.len() == 1;
     let buffer_left = binary && super::projection::product::prefer_left_buffer(node,demand.filters,catalog)?;
     let first_row = demand.startup;
@@ -155,7 +150,8 @@ pub(crate) fn chain<C: Statistics>(
     }else{None};
     let cache = if independent && operands.len()==1 {
         super::memoize::select(catalog,node,first,base,&filters,first_row)?
-    } else {super::Cache::None};
+    } else {None};
+    let mut previous_append = false;
     let single_group_driver = if binary && independent && demand.grouped {
         match first {
             Scan {table,..} => catalog.estimated_rows(table)?.is_some_and(|n| n<=1.),
@@ -341,7 +337,7 @@ pub(crate) fn chain<C: Statistics>(
             && independent
             && simple
             && cache_small;
-        let buffer_pair = match (first, right) {
+        let buffer_pair = matches!((first, right),
             (
                 Scan {
                     table: left,
@@ -364,19 +360,34 @@ pub(crate) fn chain<C: Statistics>(
                 && conditions.iter().all(|p| {
                     p.is_immutable() && access::join_keys(p, query::RelationIndex(1)).is_none()
                 })
-                && smaller_left(left, right, catalog)? =>
-            {
-                true
-            }
-            _ => false,
-        };
+                && smaller_left(left, right, catalog)?
+        );
         let driver = if buffer_pair && !demand.fixed_driver {
             Side::Right
         } else {
             Side::Left
         };
+        let append = kind == JoinKind::Left && !first_row && independent && rescan
+            && super::memoize::constant_append(right);
+        let memoize = cache.or_else(|| {
+            if width < 2 || !independent || !catalog.memoize_enabled()
+                || !matches!(kind, JoinKind::Left | JoinKind::Inner)
+                || simple && conditions.is_empty() && filters.iter().any(|p| prefix.lateral_filter(p, width)) {
+                return None;
+            }
+            super::memoize::projection(right, base, width, previous_append && early.is_empty(), rescan)
+        });
+        previous_append = append;
+        let sample_cache = match (first, right) {
+            (Scan { table, .. }, Inline { input, lateral: true, .. })
+                if binary && independent && !first_row && kind == JoinKind::Inner && catalog.memoize_enabled() =>
+                super::memoize::sample_repeats(input, table, conditions, catalog)?,
+            _ => false,
+        };
         let inner = if empty {
             Rescan::Empty
+        } else if let Some(key) = memoize {
+            Rescan::Memoize(key)
         } else if local {
             Rescan::Filtered
         } else if trailing
@@ -386,7 +397,7 @@ pub(crate) fn chain<C: Statistics>(
             )
         {
             Rescan::Scan
-        } else if buffer_pair
+        } else if buffer_pair || append
             || matches!(right, Scan { .. })
                 && (filtered
                     || cache_small && rescan
@@ -415,7 +426,7 @@ pub(crate) fn chain<C: Statistics>(
             base,
             split: width,
             probe: Probe {
-                cache,
+                sample_cache,
                 endpoint:if binary&&independent&&kind==JoinKind::Inner&&methods.hash&&!first_row&&!simple
                     && !demand.grouped&&catalog.index_scans_enabled(){
                     super::sequence::bitmap::endpoint(catalog,first,right,&early,&filters)?
@@ -439,7 +450,7 @@ pub(crate) fn chain<C: Statistics>(
                 push_right,
                 repeated,
                 product,
-                edge:super::inputs::Inputs{first,right,kind,conditions,width,base,binary,small,simple,pushed:push_right}.select(catalog,demand),
+                edge:super::inputs::Inputs{right,kind,conditions,width,base,binary,small,simple,pushed:push_right}.select(catalog,demand),
                 restricted_driver,
                 right_rows,
                 rescan,

@@ -29,6 +29,7 @@ pub enum Side {
 pub enum Rescan {
     Empty,
     Filtered,
+    Memoize(super::Cache),
     Scan,
     Materialize,
 }

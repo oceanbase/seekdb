@@ -32,3 +32,16 @@ select count(*) from boundary_a t1 left join boundary_a t2 on true,
 where s2.n > t1.k;
 
 reset from_collapse_limit;
+
+-- An indexed equality still takes precedence over the single-row hash build.
+create temp table lp(x int);
+create temp table lr(y int primary key);
+insert into lp values (1),(2),(5),(NULL),(2);
+insert into lr select i from generate_series(2,1000) i;
+analyze lp;
+analyze lr;
+explain (costs off)
+select p.x,s.z,r.y from lp p left join
+ (lateral (select p.x as z offset 0) s join lr r on s.z=r.y) on true;
+select p.x,s.z,r.y from lp p left join
+ (lateral (select p.x as z offset 0) s join lr r on s.z=r.y) on true order by 1;

@@ -134,7 +134,6 @@ pub enum Outer {
 pub enum Build {
     Literal,
     Projection { left: bool },
-    Parameter,
     Subtree,
 }
 
@@ -146,11 +145,9 @@ pub struct Edge {
     pub projected_scan: bool,
     pub restrict_preserved: bool,
     pub tiny_loop: bool,
-    pub forward_cache: bool,
     pub cache_missing: bool,
 }
 pub(super) struct Inputs<'a, 's> {
-    pub first: &'a LogicalOperator<'s>,
     pub right: &'a LogicalOperator<'s>,
     pub kind: JoinKind,
     pub conditions: &'a [Predicate],
@@ -194,12 +191,6 @@ impl Inputs<'_, '_> {
         };
         let build = if methods.hash && self.simple {
             match (self.kind, self.right) {
-                (JoinKind::Inner | JoinKind::Full, Scan { .. })
-                    if matches!(self.first, Inline { lateral: true, .. })
-                        && self.width == self.base + 1 =>
-                {
-                    Some(Build::Parameter)
-                }
                 (JoinKind::Left, Inline { input, .. })
                     if simple && local && !self.binary && self.conditions.len() == 1 =>
                 {
@@ -251,13 +242,6 @@ impl Inputs<'_, '_> {
                 && self.small
                 && methods.nested_loop
                 && self.kind == JoinKind::Left,
-            forward_cache: self.width >= 2
-                && !demand.correlated
-                && catalog.memoize_enabled()
-                && matches!(
-                    self.right,
-                    Inline { lateral: true, .. } | FunctionScan { .. }
-                ),
             cache_missing: !demand.correlated && catalog.memoize_enabled() && self.width >= 2,
         }
     }

@@ -492,15 +492,6 @@ fn join_tree<C: PlanCatalog>(
     let input_count = inputs.len();
     let split = policy.split;
     use optimizer::physical_planner::join::Cache;
-    let (series_key, cache_key, sample_cache, filtered_projection) = match policy.cache {
-        Cache::None => (None, None, false, None),
-        Cache::Sample => (None, None, true, None),
-        Cache::Series(column) => (Some(column), None, false, None),
-        Cache::Lateral {column,filter} => {
-            let test = filter.map(|position| filters.get(position).cloned().ok_or(Unsupported)).transpose()?;
-            (None, Some(column), false, test)
-        }
-    };
     let bounded = match inputs.as_slice() {
         [(_, _, _, probes)] if base == 0 && parents.is_empty() && !first_row
             && !grouped && probes.is_empty() && access_path.is_none()
@@ -571,6 +562,15 @@ fn join_tree<C: PlanCatalog>(
     let mut middle_columns=Vec::new();
     let binary = base == 0 && inputs.len() == 1;
     for (((right, kind, mut conditions, mut on_probes),strategy),policy) in inputs.into_iter().zip(strategies.iter()).zip(probes).rev() {
+        let cache = match strategy {
+            Some(JoinStrategy::Loop { inner: Rescan::Memoize(cache), .. }) => Some(*cache),
+            _ => None,
+        };
+        let filtered_projection = match cache {
+            Some(Cache::Logical { filter: Some(position), .. }) =>
+                Some(filters.get(position).cloned().ok_or(super::InvalidPlan::InvalidLoop)?),
+            _ => None,
+        };
         let anti = kind == query::JoinKind::Anti;
         let preserve_left = matches!(kind, query::JoinKind::Left | query::JoinKind::Full);
         let left_nulls = preserve_right(kind).then(|| slots.iter().map(Vec::len).sum());
@@ -1077,22 +1077,6 @@ fn join_tree<C: PlanCatalog>(
                     widths:(slots[0].len(),slots[1].len())});
             }
         }
-        // A projected outer parameter over OneRow has exactly one
-        // tuple per call. Build on that side of a parameterized hash
-        // join, including when unmatched rows from both sides survive.
-        if parameterized && matches!(policy.edge.build,Some(Build::Parameter)) && prefix == base + 1 && !lateral && probes.is_empty()
-            && matches!(kind, query::JoinKind::Inner | query::JoinKind::Full)
-            && probe.is_none() && index_probe.is_none() && matches!(inner.source, Inner::Table(_))
-            && matches!(&root, Operator::Projection { input, .. }
-                if matches!(input.as_ref(), Operator::BindOuter { input } if matches!(**input, Operator::OneRow)))
-        {
-            let width=slots[base].len();
-            if let Some(pair) = reduce::subtree_key(&conditions, width, &mut bindings) {
-                method = Some(JoinMethod::HashPairs {
-                    keys:vec![pair], build_left:true, widths:(width,slots[prefix].len()),
-                });
-            }
-        }
         if let Some(JoinStrategy::ConstantFull(matches))=strategy {
             method=Some(JoinMethod::ConstantFull{matches:*matches});
         }
@@ -1214,19 +1198,13 @@ fn join_tree<C: PlanCatalog>(
                 product::reuse_cross_input(&mut plan.root);
             }
         }
-        let repeat_append = preserve_left && memoize::constant_append(&inner.source);
-        let forwarded = if lateral && policy.edge.forward_cache
-            && method.is_none() && probe.is_none() && index_probe.is_none() && !empty {
-            memoize::forwarded(&root, &inner.source, width, &slots[prefix - 1])
-                .or_else(|| if rescan { memoize::limited(&inner.source, width) } else { None })
-        } else { None };
         // Reopening a small table for every result of a projected
         // index join costs more than buffering it once.
         let buffer_scan = buffer_scan && method.is_none() && probe.is_none()
             && index_probe.is_none() && matches!(inner.source, Inner::Table(_));
         let reusable = buffer_scan || (rescan || covered_driver) && !lateral && left_nulls.is_none() && !anti && !first_row
             && method.is_none() && probe.is_none() && index_probe.is_none() && parents.is_empty()
-            && (joined_input || repeat_append || (projected_join || unconditional_left && projected_scan)
+            && (joined_input || (projected_join || unconditional_left && projected_scan)
                 && (conditions.is_empty() || matches!(conditions.as_slice(),
                     [query::Predicate::Truth(query::Expr::Boolean(true))])));
         // A false ON clause produces only the null extension. Avoid
@@ -1234,19 +1212,9 @@ fn join_tree<C: PlanCatalog>(
         if empty && matches!(inner.source, Inner::Query(_)) { lateral = false; }
         let reuse = if empty {
             physical_plan::InnerReuse::Empty
-        } else if let Some(column) = series_key {
-            let slot = InputSlot(slots[0].iter().position(|&id| id == column).ok_or(Unsupported)?);
+        } else if let Some(cache) = cache {
             lateral = true;
-            physical_plan::InnerReuse::MemoizeBinary { first: slot, second: None }
-        } else if let Some(column) = cache_key.filter(|_| lateral && !external) {
-            let slot = InputSlot(slots[base].iter().position(|&id| id == column).ok_or(Unsupported)?);
-            if base > 0 {
-                physical_plan::InnerReuse::MemoizeBinary { first: slot, second: None }
-            } else {
-                physical_plan::InnerReuse::Memoize { slot, column }
-            }
-        } else if let Some(strategy) = forwarded {
-            strategy
+            memoize::bind(cache, &slots[..prefix])?
         } else if matches!(strategy,Some(JoinStrategy::Loop {inner:Rescan::Filtered,..}))
             && method.is_none() && !lateral && rescan && matches!(inner.source,Inner::Table(_)) {
             physical_plan::InnerReuse::Filtered { outer_width: width }
@@ -1327,7 +1295,7 @@ fn join_tree<C: PlanCatalog>(
             }
         }
         if binary && lateral && parents.is_empty() && kind == query::JoinKind::Inner {
-            lateral_join::sample(&mut root, &slots, sample_cache);
+            lateral_join::sample(&mut root, &slots, policy.sample_cache);
         }
         match policy.edge.outer{
             Some(Outer::FullHash)=>full_keys::hash(&mut root,width,slots[prefix].len()),

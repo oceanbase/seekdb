@@ -212,7 +212,7 @@ impl<C: Statistics> Search<'_, C> {
         }
         let owned;
         let chain=if matches!(node,Join{..}) && demand.chain.is_empty(){
-            owned=join::nested::chain(self.catalog,node,demand)?;
+            owned=join::nested::chain(self.catalog,node,demand,context.preceding_ranges())?;
             owned.as_slice()
         } else {demand.chain};
         let mut candidate=chain.last().copied();
@@ -261,6 +261,13 @@ impl<C: Statistics> Search<'_, C> {
                 .or_else(||join::preserve::record(self.catalog,node,candidate)) {
                 Some(strategy)=>Some(strategy),
                 None=>join::equality::select(self.catalog,node,demand,candidate.probe)?,
+            };
+            let method = match &method {
+                Some(JoinStrategy::Equality(keys))
+                    if matches!(keys.method, join::equality::Method::Lookup { .. }) => method,
+                _ if self.catalog.join_methods().hash =>
+                    join::preserve::parameter_hash(node, candidate).or(method),
+                _ => method,
             };
             selected=Some(Alternatives::rule(Step::join(method.unwrap_or(JoinStrategy::Loop{
                 driver:candidate.driver,inner:candidate.inner,
@@ -344,7 +351,7 @@ impl<C: Statistics> Search<'_, C> {
                 Demand { prefix: true, nullable, chain: &chain[..chain.len()-1], ..demand }
             };
             inputs.push(self.enumerate(left, None, inherited, driver)?);
-            let preceding = context.append(left);
+            let preceding = context.append(left, candidate.ok_or(Unsupported)?.split);
             let next = Demand { correlated: demand.correlated, filters: &pushed, ..Default::default() };
             inputs.push(self.enumerate(right, None, context.after(&preceding), next)?);
 

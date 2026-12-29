@@ -45,11 +45,16 @@ pub(in crate::physical_planner) struct Bindings {
 pub(in crate::physical_planner) struct Prefix<'a, 'sql> {
     parent: Context<'a, 'sql>,
     left: &'a LogicalOperator<'sql>,
+    ranges: usize,
 }
 
 impl<'a, 'sql> Context<'a, 'sql> {
-    pub fn append(self, left: &'a LogicalOperator<'sql>) -> Prefix<'a, 'sql> {
-        Prefix { parent: self, left }
+    pub fn preceding_ranges(self) -> usize {
+        self.prefix.map_or(0, |prefix| prefix.ranges)
+    }
+
+    pub fn append(self, left: &'a LogicalOperator<'sql>, ranges: usize) -> Prefix<'a, 'sql> {
+        Prefix { parent: self, left, ranges }
     }
 
     pub fn after(self, prefix: &'a Prefix<'a, 'sql>) -> Self {

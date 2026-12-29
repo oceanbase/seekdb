@@ -52,6 +52,38 @@ fn singleton(mut input: &LogicalOperator<'_>) -> bool {
     matches!(input, OneRow)
 }
 
+// OFFSET 0 keeps the subquery boundary but does not discard the
+// one projected row supplied by each invocation of the outer operand.
+fn parameter_row(input: &LogicalOperator<'_>) -> bool {
+    use LogicalOperator::*;
+    let Inline { input, lateral: true, .. } = input else { return false };
+    let row = match input.as_ref() {
+        Limit { limit, input } if limit.offset == 0 && limit.count.is_none() => input.as_ref(),
+        row => row,
+    };
+    matches!(row, Project { input, columns, .. }
+        if matches!(**input, OneRow)
+            && columns.iter().all(|field| !field.expression.contains_set_returning_call()))
+}
+
+/// Build on the single parameter row only when the join cannot
+/// already probe the other input through an index.
+pub(in crate::physical_planner) fn parameter_hash(
+    node: &LogicalOperator<'_>,
+    candidate: Candidate,
+) -> Option<JoinStrategy> {
+    use LogicalOperator::*;
+    let Candidate { base, split, .. } = candidate;
+    if base == 0 || split != base + 1 { return None; }
+    let Join { left, right, kind: JoinKind::Inner | JoinKind::Full, conditions, on_probes, .. } = node
+        else { return None };
+    if !on_probes.is_empty() || !matches!(right.as_ref(), Scan { .. }) || !parameter_row(left) {
+        return None;
+    }
+    let key = conditions.iter().find_map(|term| pair(term, base, split))?;
+    Some(JoinStrategy::HashOn { build: Side::Left, keys: vec![key] })
+}
+
 fn computed(input: &LogicalOperator<'_>) -> bool {
     use LogicalOperator::*;
     let Inline {

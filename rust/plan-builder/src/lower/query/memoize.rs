@@ -12,110 +12,39 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Prove complete parameter sets before reusing lateral scan results.
+//! Bind loop cache keys and handle null rejection in specialized projections.
 use super::*;
 
-/// A constant append contains a bounded set of keys that repeats for every
-/// row on its left. Only reuse a correlated scan when its entire result is
-/// a forwarded key, optionally falling back to a local scan column.
-pub(super) fn forwarded<T, I>(
-    outer: &Operator<T, I>,
-    inner: &physical_plan::Inner<T, I>,
-    width: usize,
-    previous: &[u64],
-) -> Option<physical_plan::InnerReuse> {
-    use physical_plan::{
-        Inner, InnerReuse, Operator as Node, Projection, ProjectionItem,
+/// Resolve the optimizer's logical key against the completed prefix.
+pub(super) fn bind(
+    cache: optimizer::physical_planner::join::Cache,
+    slots: &[Vec<u64>],
+) -> Result<physical_plan::InnerReuse, crate::lower::InvalidPlan> {
+    use crate::lower::InvalidPlan;
+    use optimizer::physical_planner::join::{Cache, CacheKey};
+    use physical_plan::InnerReuse;
+    use query::ColumnIdentity;
+    let bind = |key: CacheKey| {
+        let relation = key.relation.0;
+        let fields = slots.get(relation).ok_or(InvalidPlan::UnboundColumn)?;
+        let position = match key.column {
+            ColumnIdentity::Catalog(id) => fields.iter().position(|&column| column == id.0),
+            ColumnIdentity::Output(ordinal) if ordinal.0 < fields.len() => Some(ordinal.0),
+            _ => None,
+        }.ok_or(InvalidPlan::UnboundColumn)?;
+        let offset: usize = slots[..relation].iter().map(Vec::len).sum();
+        Ok::<_, InvalidPlan>((InputSlot(offset + position), fields[position]))
     };
-    let Node::Join {
-        inner: source,
-        condition,
-        ..
-    } = outer
-    else {
-        return None;
-    };
-    if !constant_append(source) || condition.lateral || condition.reuse != InnerReuse::Materialize {
-        return None;
-    }
-    let Inner::Query(plan) = inner else {
-        return None;
-    };
-    let [output] = plan.output.columns() else {
-        return None;
-    };
-    if !output.sql_type.is_signed_integer() {
-        return None;
-    }
-    let Node::Projection {
-        input,
-        expressions: Projection::Expressions { items, .. },
-    } = &plan.root
-    else {
-        return None;
-    };
-    let slot = match items.as_slice() {
-        [ProjectionItem::Forward(slot)] => *slot,
-        [ProjectionItem::Compute { expr, .. }] => {
-            // A local fallback can vary per inner row without adding an
-            // outer dependency. Check both physical slots before caching.
-            let physical_expr::PhysicalExprKind::FirstNonNull { inputs, .. } = expr.kind() else {
-                return None;
-            };
-            let [key, fallback] = inputs.as_slice() else {
-                return None;
-            };
-            if fallback.input_slot()?.0 < width || !key.result_type().is_signed_integer() {
-                return None;
-            }
-            key.input_slot()?
+    Ok(match cache {
+        Cache::Logical { key, .. } => {
+            let (slot, column) = bind(key)?;
+            InnerReuse::Memoize { slot, column }
         }
-        _ => return None,
-    };
-    let Node::BindOuter { input } = input.as_ref() else {
-        return None;
-    };
-    super::shape::full_scan(input)?;
-    let column = *previous.get(slot.0.checked_sub(width.checked_sub(previous.len())?)?)?;
-    Some(InnerReuse::Memoize { slot, column })
-}
-
-pub(super) fn constant_append<T, I>(input: &physical_plan::Inner<T, I>) -> bool {
-    use physical_plan::{Inner, Operator as Node, Projection, ProjectionItem};
-    use physical_expr::PhysicalExprKind as Kind;
-    let Inner::Query(plan) = input else {
-        return false;
-    };
-    let Node::Append { children } = &plan.root else {
-        return false;
-    };
-    children.iter().all(|arm| {
-        let Node::Projection { input, expressions:Projection::Expressions{items,..} } = arm else { return false; };
-        matches!(**input,Node::OneRow) && items.iter().all(|item|match item {
-            ProjectionItem::Constant(_) => true,
-            ProjectionItem::Compute{expr,..} => matches!(expr.kind(), Kind::Convert{input} if matches!(input.kind(),Kind::Constant(_))),
-            _ => false,
-        })
+        Cache::Binary { first, second } => InnerReuse::MemoizeBinary {
+            first: bind(first)?.0,
+            second: second.map(bind).transpose()?.map(|item| item.0),
+        },
     })
-}
-
-/// A bounded projection over a plain scan can depend on its caller only
-/// through the forwarded outer slots. Exclude computed expressions and
-/// restricted scans, which could have other parameters or side effects.
-pub(super) fn limited<T, I>(
-    inner: &physical_plan::Inner<T, I>,
-    width: usize,
-) -> Option<physical_plan::InnerReuse> {
-    let physical_plan::Inner::Query(plan) = inner else {
-        return None;
-    };
-    let Operator::Limit {
-        input, count: 1, ..
-    } = &plan.root
-    else {
-        return None;
-    };
-    scan_key(input, plan.output.columns(), width)
 }
 
 fn scan_key<T, I>(

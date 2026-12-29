@@ -13,19 +13,43 @@
 // limitations under the License.
 
 //! Prove complete parameter sets and expected reuse before selecting a cache.
-use crate::{LogicalOperator, Statistics, access};
-use query::{ColumnRef, Expr, RelationRef};
+use crate::{access, LogicalOperator, Statistics};
+use query::{ColumnIdentity, ColumnRef, Expr, RelationIndex, RelationRef};
 
-#[derive(Clone, Copy, Default)]
+/// Identity in the row supplied by the loop, before slots are assigned.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CacheKey {
+    pub relation: RelationIndex,
+    pub column: ColumnIdentity,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Cache {
-    #[default]
-    None,
-    Series(u64),
-    Sample,
-    Lateral {
-        column: u64,
+    Logical {
+        key: CacheKey,
         filter: Option<usize>,
     },
+    Binary {
+        first: CacheKey,
+        second: Option<CacheKey>,
+    },
+}
+
+impl Cache {
+    fn catalog(relation: usize, column: u64, filter: Option<usize>) -> Self {
+        let key = CacheKey {
+            relation: RelationIndex(relation),
+            column: ColumnIdentity::Catalog(query::CatalogColumnId(column)),
+        };
+        if relation == 0 {
+            Self::Logical { key, filter }
+        } else {
+            Self::Binary {
+                first: key,
+                second: None,
+            }
+        }
+    }
 }
 
 pub(super) fn select<C: Statistics>(
@@ -35,10 +59,10 @@ pub(super) fn select<C: Statistics>(
     base: usize,
     filters: &[query::Predicate],
     startup: bool,
-) -> Result<Cache, C::Error> {
+) -> Result<Option<Cache>, C::Error> {
     use LogicalOperator::*;
     let Scan { table, lock, .. } = first else {
-        return Ok(Cache::None);
+        return Ok(None);
     };
     let Join {
         right,
@@ -48,10 +72,10 @@ pub(super) fn select<C: Statistics>(
         ..
     } = node
     else {
-        return Ok(Cache::None);
+        return Ok(None);
     };
     if !catalog.memoize_enabled() {
-        return Ok(Cache::None);
+        return Ok(None);
     }
     if let FunctionScan {
         argument, probes, ..
@@ -65,7 +89,15 @@ pub(super) fn select<C: Statistics>(
             && probes.is_empty()
             && on_probes.is_empty()
         {
-            return Ok(series_key(argument, table, catalog)?.map_or(Cache::None, Cache::Series));
+            return Ok(
+                series_key(argument, table, catalog)?.map(|column| Cache::Binary {
+                    first: CacheKey {
+                        relation: RelationIndex(0),
+                        column: ColumnIdentity::Catalog(query::CatalogColumnId(column)),
+                    },
+                    second: None,
+                }),
+            );
         }
     }
     let Inline {
@@ -75,14 +107,10 @@ pub(super) fn select<C: Statistics>(
         ..
     } = right.as_ref()
     else {
-        return Ok(Cache::None);
+        return Ok(None);
     };
-    if base == 0
-        && *kind == query::JoinKind::Inner
-        && !startup
-        && sample_repeats(input, table, conditions, catalog)?
-    {
-        return Ok(Cache::Sample);
+    if matches!(kind, query::JoinKind::Right | query::JoinKind::Full) {
+        return Ok(None);
     }
     if base == 0
         && *kind == query::JoinKind::Left
@@ -95,18 +123,147 @@ pub(super) fn select<C: Statistics>(
         if let Some((column, filter)) =
             filtered_projection(input, table, conditions, filters, catalog)?
         {
-            return Ok(Cache::Lateral {
-                column,
-                filter: Some(filter),
-            });
+            return Ok(Some(Cache::catalog(0, column, Some(filter))));
         }
     }
-    Ok(
-        choose(input, table, base, catalog)?.map_or(Cache::None, |column| Cache::Lateral {
-            column,
-            filter: None,
-        }),
+    Ok(choose(input, table, base, catalog)?.map(|column| Cache::catalog(base, column, None)))
+}
+
+fn literal(expression: &Expr) -> bool {
+    matches!(
+        expression,
+        Expr::Null | Expr::SignedInteger { .. } | Expr::Boolean(_) | Expr::Literal(_)
     )
+}
+
+/// An append of literal rows repeats a bounded set of values, including
+/// the null-extended value produced by a LEFT join.
+pub(super) fn constant_append(right: &LogicalOperator<'_>) -> bool {
+    use LogicalOperator::*;
+    let Inline {
+        input,
+        lateral: false,
+        ..
+    } = right
+    else {
+        return false;
+    };
+    let Project { input, columns, .. } = input.as_ref() else {
+        return false;
+    };
+    if !columns.iter().enumerate().all(|(slot, field)|
+        matches!(&field.expression, Expr::OutputRef { index, .. } if index.0 == slot)) {
+        return false;
+    }
+    let Set {
+        operator: sql_types::query::SetOperator::UnionAll,
+        branches,
+        ..
+    } = input.as_ref()
+    else {
+        return false;
+    };
+    branches.iter().all(|(arm, _)| matches!(arm, Project { input, columns, .. }
+        if matches!(**input, OneRow) && columns.iter().all(|item| {
+            literal(&item.expression) || matches!(&item.expression, Expr::Call {
+                function: query::Function::Cast, operands, ..
+            } if matches!(operands.as_ref(), [arg] if literal(arg)) && item.expression.is_immutable())
+        })))
+}
+
+/// Account for every outer dependency of a forwarded projection. Plain
+/// inner columns and constants add no key. Computations, restrictions and
+/// probes can observe other inputs or have effects, so leave them uncached.
+pub(super) fn projection(
+    right: &LogicalOperator<'_>,
+    base: usize,
+    width: usize,
+    previous_append: bool,
+    rescan: bool,
+) -> Option<Cache> {
+    use LogicalOperator::*;
+    let Inline {
+        input,
+        lateral: true,
+        row_presence: false,
+        ..
+    } = right
+    else {
+        return None;
+    };
+    let (projection, limited) = match input.as_ref() {
+        Limit { input, limit } if rescan && limit.count == Some(1) => (input.as_ref(), true),
+        input if previous_append => (input, false),
+        _ => return None,
+    };
+    let Project { input, columns, .. } = projection else {
+        return None;
+    };
+    let Scan {
+        table, lock: None, ..
+    } = input.as_ref()
+    else {
+        return None;
+    };
+    if table.sampling.is_some() || table.snapshot.is_some() {
+        return None;
+    }
+    let key = |expression: &Expr| {
+        let Expr::OuterColumn {
+            levels: 1,
+            value: ColumnRef::Column(var),
+        } = expression
+        else {
+            return None;
+        };
+        if !(base..width).contains(&var.relation.0)
+            || !matches!(
+                var.identity,
+                ColumnIdentity::Catalog(_) | ColumnIdentity::Output(_)
+            )
+        {
+            return None;
+        }
+        let ty = &var.column_type.sql_type;
+        if !(ty.is_signed_integer() || limited && ty.builtin() == Some(sql_types::Oid::TEXT)) {
+            return None;
+        }
+        Some(CacheKey {
+            relation: var.relation,
+            column: var.identity,
+        })
+    };
+    if !limited {
+        let [field] = columns.as_slice() else {
+            return None;
+        };
+        let parameter = match &field.expression {
+            Expr::Coalesce { operands, .. } => {
+                let [first, Expr::Column(ColumnRef::Column(_))] = operands.as_ref() else {
+                    return None;
+                };
+                first
+            }
+            expression => expression,
+        };
+        let key = key(parameter)?;
+        return (key.relation.0 == width - 1).then_some(Cache::Logical { key, filter: None });
+    }
+    let mut keys = [None; 2];
+    for field in columns {
+        let expression = &field.expression;
+        if literal(expression) || matches!(expression, Expr::Column(ColumnRef::Column(_))) {
+            continue;
+        }
+        let parameter = key(expression)?;
+        if !keys.contains(&Some(parameter)) {
+            *keys.iter_mut().find(|item| item.is_none())? = Some(parameter);
+        }
+    }
+    Some(Cache::Binary {
+        first: keys[0]?,
+        second: keys[1],
+    })
 }
 
 #[derive(Default)]
@@ -307,7 +464,7 @@ fn filtered_projection<C: Statistics>(
 
 /// A sampled scan may carry an additional rate parameter. If the
 /// equality key is already distinct, no pair of parameters can repeat.
-fn sample_repeats<C: Statistics>(
+pub(super) fn sample_repeats<C: Statistics>(
     input: &LogicalOperator<'_>,
     table: &RelationRef<'_>,
     on: &[query::Predicate],

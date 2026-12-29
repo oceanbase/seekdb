@@ -32,3 +32,16 @@ Aggregate
         ->  Result
 count
 8
+QUERY PLAN
+Nested Loop Left Join
+  ->  Seq Scan on lp p
+  ->  Nested Loop
+        ->  Result
+        ->  Index Scan using lr_pkey on lr r
+              Index Cond: (y = (p.x))
+x	z	y
+1	NULL	NULL
+2	2	2
+2	2	2
+5	5	5
+NULL	NULL	NULL

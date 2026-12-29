@@ -42,7 +42,7 @@ pub mod point;
 pub mod sequence;
 pub mod projection;
 mod memoize;
-pub use memoize::Cache;
+pub use memoize::{Cache, CacheKey};
 
 use super::Statistics;
 use crate::path::{Cost, Estimate, Inputs, Path, Paths, Properties, Request, ResultId};
