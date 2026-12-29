@@ -37,8 +37,8 @@ int64_t ObCheckPointService::CHECK_CLOG_USAGE_INTERVAL = 2000 * 1000L;
 int64_t ObCheckPointService::CHECKPOINT_INTERVAL = 5000 * 1000L;
 int64_t ObCheckPointService::TRAVERSAL_FLUSH_INTERVAL = 5000 * 1000L;
 
-// Check if need flush all CLOG module each 1 minute
-int64_t ObCheckPointService::TRY_ADVANCE_CKPT_INTERVAL = 60LL * 1000LL * 1000LL;
+// Check the replay backlog on the same cadence as checkpoint publication.
+int64_t ObCheckPointService::TRY_ADVANCE_CKPT_INTERVAL = 5LL * 1000LL * 1000LL;
 
 int ObCheckPointService::server_module_init(ObCheckPointService* &m)
 {
@@ -91,6 +91,7 @@ int ObCheckPointService::stop()
   checkpoint_timer_.stop();
   traversal_flush_timer_.stop();
   check_clog_disk_usage_timer_.stop();
+  advance_ckpt_timer_.stop();
   return ret;
 }
 
@@ -99,6 +100,7 @@ void ObCheckPointService::wait()
   checkpoint_timer_.wait();
   traversal_flush_timer_.wait();
   check_clog_disk_usage_timer_.wait();
+  advance_ckpt_timer_.wait();
   freeze_thread_.wait();
 }
 
@@ -114,11 +116,12 @@ int ObCheckPointService::add_ls_freeze_task(
 
 void ObCheckPointService::destroy()
 {
-  freeze_thread_.destroy();
-  is_inited_ = false;
   checkpoint_timer_.destroy();
   traversal_flush_timer_.destroy();
   check_clog_disk_usage_timer_.destroy();
+  advance_ckpt_timer_.destroy();
+  freeze_thread_.destroy();
+  is_inited_ = false;
 }
 
 void ObCheckPointService::ObCheckpointTask::runTimerTask()
@@ -200,36 +203,51 @@ void ObCheckPointService::ObCheckClogDiskUsageTask::runTimerTask()
   }
 }
 
+static bool needs_replay_flush(ObLS &ls)
+{
+  constexpr int64_t REPLAY_THRESHOLD_BYTES = 32L << 20;
+  if (ls.is_offline() || ls.get_data_checkpoint()->is_flushing()) {
+    return false;
+  }
+
+  // Measure from the recovery checkpoint. A change stream can retain older
+  // WAL that is not needed for recovery and cannot be freed by a flush.
+  const LSN checkpoint = ls.get_clog_base_lsn();
+  LSN end;
+  return checkpoint.is_valid()
+      && OB_SUCCESS == ls.get_log_handler()->get_end_lsn(end)
+      && end.is_valid() && end > checkpoint && end - checkpoint >= REPLAY_THRESHOLD_BYTES;
+}
+
 void ObCheckPointService::ObAdvanceCkptTask::runTimerTask()
 {
+  constexpr int64_t MIN_REPLAY_FLUSH_INTERVAL_US = 10L * 1000 * 1000;
+  const int64_t interval = config::_advance_checkpoint_interval();
+  if (interval == 0) {
+    return;
+  }
+
+  auto *service = share::server_service<ObCheckPointService>();
+  const int64_t now = ObClockGenerator::getClock();
+  const int64_t elapsed = now - service->prev_advance_ckpt_task_ts();
+  const bool periodic = elapsed > interval;
+  if (!periodic && elapsed < MIN_REPLAY_FLUSH_INTERVAL_US) {
+    return;
+  }
+
   int ret = OB_SUCCESS;
-
-  // set 10 minutes as default value
-  int64_t advance_checkpoint_interval = 10LL * 60LL * 1000LL * 1000LL;
-
-  // use config value if config is valid
-  advance_checkpoint_interval = config::_advance_checkpoint_interval();
-
-
-  if (0 != advance_checkpoint_interval) {
-    STORAGE_LOG(INFO, "====== Advance Checkpoint Task ======");
-    const int64_t current_ts = ObClockGenerator::getClock();
-    const int64_t prev_advance_ckpt_task_ts = ::oceanbase::share::server_service<::oceanbase::storage::checkpoint::ObCheckPointService>()->prev_advance_ckpt_task_ts();
-    if (current_ts - prev_advance_ckpt_task_ts > advance_checkpoint_interval) {
-      ObLS *tenant_ls = nullptr;
-      if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObLSService>()->get_ls(tenant_ls))) {
-      } else if (OB_FAIL(tenant_ls->advance_checkpoint_by_flush(
-          SCN::max_scn(), INT64_MAX /*timeout*/, false /*is_global_freeze*/, ObFreezeSourceFlag::CLOG_CHECKPOINT))) {
-      }
-      if (OB_SUCC(ret)) {
-        ::oceanbase::share::server_service<::oceanbase::storage::checkpoint::ObCheckPointService>()->set_prev_advance_ckpt_task_ts(current_ts);
-      }
+  ObLS *ls = nullptr;
+  if (OB_FAIL(share::server_service<ObLSService>()->get_ls(ls))) {
+    STORAGE_LOG(WARN, "failed to get LS for checkpoint", KR(ret));
+  } else if (periodic || needs_replay_flush(*ls)) {
+    // Only request persistence. The normal checkpoint task publishes the
+    // minimum safe SCN after all outstanding writes have been accounted for.
+    if (OB_FAIL(ls->advance_checkpoint_by_flush(
+            SCN::max_scn(), INT64_MAX, false /* is_global_freeze */, ObFreezeSourceFlag::CLOG_CHECKPOINT))) {
+      STORAGE_LOG(WARN, "failed to request checkpoint flush", KR(ret), K(periodic));
     } else {
-      STORAGE_LOG(INFO,
-                  "skip advance checkpoint because interval is not reached",
-                  K(advance_checkpoint_interval),
-                  KTIME(current_ts),
-                  KTIME(prev_advance_ckpt_task_ts));
+      service->set_prev_advance_ckpt_task_ts(now);
+      STORAGE_LOG(INFO, "requested checkpoint flush", K(periodic), K(elapsed));
     }
   }
 }
