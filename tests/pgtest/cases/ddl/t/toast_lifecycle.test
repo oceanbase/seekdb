@@ -1,28 +1,29 @@
 --disable_query_log
 CREATE TABLE wide(a text, b text STORAGE PLAIN);
-INSERT INTO wide VALUES ('before','plain');
+INSERT INTO wide VALUES (repeat('before',2000),'plain');
 CREATE TABLE short_row(a varchar(25));
-SELECT relname,reltoastrelid<>0 AS auxiliary FROM pg_class WHERE relname IN ('wide','short_row') ORDER BY relname;
-SELECT t.relkind, i.indisunique, x.relkind AS index_kind, n.nspname
-FROM pg_class c JOIN pg_class t ON c.reltoastrelid=t.oid JOIN pg_index i ON i.indrelid=t.oid
-JOIN pg_class x ON x.oid=i.indexrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE c.relname='wide';
+SELECT relname,reltoastrelid FROM pg_class WHERE relname IN ('wide','short_row') ORDER BY relname;
+
 ALTER TABLE wide ALTER a SET STORAGE PLAIN;
 BEGIN;
 ALTER TABLE wide ADD c int DEFAULT random()::int;
-SELECT reltoastrelid<>0 AS auxiliary FROM pg_class WHERE relname='wide';
+SELECT relnatts,reltoastrelid FROM pg_class WHERE relname='wide';
 ROLLBACK;
-SELECT reltoastrelid<>0 AS auxiliary FROM pg_class WHERE relname='wide';
+SELECT relnatts,reltoastrelid FROM pg_class WHERE relname='wide';
 ALTER TABLE wide ADD c int DEFAULT random()::int;
-SELECT reltoastrelid<>0 AS auxiliary FROM pg_class WHERE relname='wide';
+SELECT relnatts,reltoastrelid FROM pg_class WHERE relname='wide';
+
 ALTER TABLE wide ALTER a SET STORAGE DEFAULT;
 ALTER TABLE wide SET UNLOGGED;
-SELECT c.relpersistence,t.relpersistence AS auxiliary,x.relpersistence AS auxiliary_index
-FROM pg_class c JOIN pg_class t ON c.reltoastrelid=t.oid JOIN pg_index i ON i.indrelid=t.oid
-JOIN pg_class x ON x.oid=i.indexrelid WHERE c.relname='wide';
+SELECT relpersistence,reltoastrelid FROM pg_class WHERE relname='wide';
 ALTER TABLE wide SET LOGGED;
+CREATE ROLE wide_owner;
+ALTER TABLE wide OWNER TO wide_owner;
 --kill
 --start
-SELECT a,b FROM wide;
-SELECT a.attname FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.reltoastrelid WHERE c.relname='wide' AND attnum>0 ORDER BY attnum;
+SELECT relpersistence,relowner::regrole AS owner_name,reltoastrelid FROM pg_class WHERE relname='wide';
+SELECT attname,attstorage FROM pg_attribute WHERE attrelid='wide'::regclass AND attnum>0 ORDER BY attnum;
+SELECT a=repeat('before',2000) AS intact,b,c IS NOT NULL AS filled FROM wide;
 DROP TABLE wide,short_row;
-SELECT count(*) AS leftover FROM pg_class WHERE relnamespace=99 AND NOT relisshared;
+DROP ROLE wide_owner;
+SELECT count(*) AS leftover FROM pg_class WHERE relnamespace='pg_toast'::regnamespace;

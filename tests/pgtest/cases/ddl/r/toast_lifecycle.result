@@ -1,21 +1,21 @@
-relname	auxiliary
-short_row	f
-wide	t
-relkind	indisunique	index_kind	nspname
-t	t	i	pg_toast
-auxiliary
-f
-auxiliary
-t
-auxiliary
-f
-relpersistence	auxiliary	auxiliary_index
-u	u	u
-a	b
-before	plain
-attname
-chunk_id
-chunk_seq
-chunk_data
+relname	reltoastrelid
+short_row	0
+wide	0
+relnatts	reltoastrelid
+3	0
+relnatts	reltoastrelid
+2	0
+relnatts	reltoastrelid
+3	0
+relpersistence	reltoastrelid
+u	0
+relpersistence	owner_name	reltoastrelid
+p	wide_owner	0
+attname	attstorage
+a	x
+b	p
+c	p
+intact	b	filled
+t	plain	t
 leftover
 0

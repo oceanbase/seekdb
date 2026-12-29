@@ -109,7 +109,7 @@ pub(crate) fn bind_column_type(
     let kind = declared.kind;
     let mut definition = ColumnDefinition::for_create(id, name.to_vec(), kind, declared.size, 0, true);
     definition.sql_type = declared.sql_type;
-    // Native LOBs do not opt into PostgreSQL tuple compression.
+    // Native LOBs default to PLAIN in pg_attribute.
     if matches!(kind, ColumnKind::Text(..) | ColumnKind::Blob(_))
         && (!case_sensitive || parser::expression::type_syntax(data_type).name != TypeName::Text)
     {
@@ -142,7 +142,6 @@ fn inherit_column(
     }
     local.nullable &= parent.nullable;
     local.storage_strategy = parent.storage_strategy.or(local.storage_strategy);
-    local.compression = parent.compression.or(local.compression);
     if !generated {
         local.storage.virtual_only = parent.storage.virtual_only;
     }

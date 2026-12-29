@@ -1,6 +1,14 @@
-first_arm
-1
-relname	relisshared	indisprimary
-pg_toast_1213	t	t
+nspname
+pg_toast
+auxiliary_relations
+0
+shared_links
+0
+relname	relisshared	reltoastrelid
+pg_tablespace	t	0
+catalog_update
+f
 still_member
 f
+payload
+after

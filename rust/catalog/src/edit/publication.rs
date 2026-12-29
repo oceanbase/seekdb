@@ -109,7 +109,6 @@ impl CatalogEdit<'_> {
         let mut class = before.clone();
         class._revision = before._revision.checked_add(1).ok_or(Error::IdExhausted)?;
         class.relpersistence = persistence.into();
-        w.sync_toast_owner(&class)?;
         w.change(Some(before), Some(&class))?;
         let revision =
             std::num::NonZeroU64::new(class._revision.try_into()?).ok_or(Error::InvalidCatalog)?;
@@ -225,10 +224,6 @@ impl CatalogEdit<'_> {
         class.relhasindex = (declared || !table.indexes.is_empty()).into();
         if table.indexes.iter().any(|i| i.timing != crate::ConstraintTiming::Immediate) {
             class.relhastriggers = 1;
-        }
-        let rewrite = class.relfilenode != before.relfilenode;
-        if rewrite || matches!(change, TableChange::Columns { .. }) {
-            w.reconcile_toast(&mut class, &table.schema, rewrite)?;
         }
         w.change(Some(&before), Some(&class))
     }

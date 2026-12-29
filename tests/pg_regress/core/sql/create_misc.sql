@@ -245,10 +245,10 @@ SELECT * FROM e_star*;
 
 ALTER TABLE a_star* ADD COLUMN a text;
 
--- That ALTER TABLE should have added TOAST tables.
-SELECT relname, reltoastrelid <> 0 AS has_toast_table
-   FROM pg_class
-   WHERE oid::regclass IN ('a_star', 'c_star')
+-- Check the new column's type on the parent and a child.
+SELECT attrelid::regclass::text AS relname, atttypid::regtype AS column_type
+   FROM pg_attribute
+   WHERE attrelid::regclass IN ('a_star', 'c_star') AND attname = 'a'
    ORDER BY 1;
 
 --UPDATE b_star*

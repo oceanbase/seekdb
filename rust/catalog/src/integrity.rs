@@ -382,19 +382,7 @@ impl Reader<'_> {
         let mut indexes = BTreeSet::new();
         let mut attributes = 0;
         let mut views = 0;
-        let mut toast = BTreeMap::new();
         let first = Oid(FIRST);
-        // Bootstrap verifies every seeded tuple. Limit the inventory exception
-        // to the exact built-in TOAST relations and their paired indexes.
-        let shared_toast: Vec<_> = TABLES.iter()
-            .filter_map(|d| edit::toast::Toast::shared_oids(d.oid)).collect();
-        for owner in classes.iter().filter(|class| class.reltoastrelid != Oid::INVALID) {
-            if owner.oid < first {
-                ensure(edit::toast::Toast::shared_oids(owner.oid).is_some_and(|(oid, _)| oid == owner.reltoastrelid))?;
-            } else {
-                ensure(owner.relkind == "r" && toast.insert(owner.reltoastrelid, owner).is_none())?;
-            }
-        }
         for c in &classes {
             attributes += usize::try_from(c.relnatts)?;
             for mut attr in c.system_attributes() {
@@ -408,10 +396,9 @@ impl Reader<'_> {
             }
             let has_rules = c.relkind == "v";
             ensure(c.relhasrules == i64::from(has_rules))?;
-            ensure(c.relispopulated == 1)?;
+            ensure(c.relispopulated == 1 && c.reltoastrelid == Oid::INVALID)?;
             if c.oid < first {
-                ensure(TABLES.iter().any(|d| d.includes(c.oid)) || SystemView::from_oid(c.oid).is_some()
-                    || shared_toast.iter().any(|&(table, index)| c.oid == table || c.oid == index))?;
+                ensure(TABLES.iter().any(|d| d.includes(c.oid)) || SystemView::from_oid(c.oid).is_some())?;
                 continue;
             }
             self.verify_acl(c)?;
@@ -421,12 +408,12 @@ impl Reader<'_> {
             ensure(
                 self.get::<Role>(c.relowner)?.is_some()
                     && c.relisshared == 0
-                    && (c.relnamespace == edit::toast::NAMESPACE
-                        || temporary_schema(&self.require::<Namespace>(c.relnamespace)?.nspname)
-                            == (c.relpersistence == "t"))
+                    && c.relnamespace != PG_TOAST
+                    && temporary_schema(&self.require::<Namespace>(c.relnamespace)?.nspname)
+                        == (c.relpersistence == "t")
                     && (c.relpersistence == "p"
                         || c.relpersistence == "t"
-                        || (c.relpersistence == "u" && matches!(c.relkind.as_str(), "r" | "i" | "S" | "t")))
+                        || (c.relpersistence == "u" && matches!(c.relkind.as_str(), "r" | "i" | "S")))
                     && (matches!(c.relkind.as_str(), "i" | "I")
                         || c.relispartition == i64::from(c.relpartbound.is_some())),
             )?;
@@ -438,23 +425,6 @@ impl Reader<'_> {
                 continue;
             }
             let relation = Address::relation(c.oid);
-            if c.relkind == "t" {
-                let owner = toast.remove(&c.oid).ok_or(Error::InvalidCatalog)?;
-                let entries = self.children::<IndexEntry>(Oid(2678), c.oid)?;
-                let [entry] = entries.as_slice() else { return Err(Error::InvalidCatalog) };
-                let expected = edit::toast::Toast::new(owner, entry.indexrelid);
-                ensure(*c == expected.table && *entry == expected.entry
-                    && find_class(entry.indexrelid) == Some(&expected.index))?;
-                for class in [&expected.table, &expected.index] {
-                    ensure(self.attributes(class.oid)? == edit::toast::Toast::fields(class))?;
-                }
-                ensure(edges.remove(&edge(relation, Address::relation(owner.oid), Internal)))?;
-                for n in 1..=2 {
-                    ensure(edges.remove(&edge(Address::relation(entry.indexrelid), Address::column(c.oid, n)?, DependencyKind::Auto)))?;
-                }
-                continue;
-            }
-            ensure(c.relnamespace != edit::toast::NAMESPACE)?;
             ensure(edges.remove(&edge(c.declared_address(), Address::namespace(c.relnamespace), Normal)))?;
             if c.relkind == "S" {
                 let sequence = self.require::<Sequence>(c.oid)?;
@@ -662,7 +632,7 @@ impl Reader<'_> {
                 == partition_links && inherited_columns.is_empty(),
         )?;
         let stored = self.all::<Attribute>()?;
-        ensure(toast.is_empty() && attributes == stored.len())?;
+        ensure(attributes == stored.len())?;
         for attr in stored {
             if let Some(target) = attr.attstattarget {
                 ensure((0..=10000).contains(&target) && attr.attnum > 0 && attr.attisdropped == 0)?;
@@ -1178,18 +1148,13 @@ impl Reader<'_> {
         for entry in self.all::<IndexEntry>()? {
             let id = entry.indexrelid;
             if id < first {
-                ensure(TABLES.iter().flat_map(|d| d.indexes).any(|i| i.oid == id)
-                    || shared_toast.contains(&(entry.indrelid, id)))?;
+                ensure(TABLES.iter().flat_map(|d| d.indexes).any(|i| i.oid == id))?;
                 continue;
             }
             ensure(indexes.remove(&id))?;
             let idx = find_class(id).ok_or(Error::InvalidCatalog)?;
             let rel = entry.indrelid;
             let base = find_class(rel).ok_or(Error::InvalidCatalog)?;
-            if base.relkind == "t" {
-                // Checked as a pair against the owning relation above.
-                continue;
-            }
             let mut attributes = self.attributes(id)?;
             // Older indexes copied grants at creation. Ignore that stale copy
             // when comparing the index layout, without changing table privileges.

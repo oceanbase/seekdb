@@ -25,7 +25,6 @@ pub struct LikeOptions {
     pub identity: bool,
     pub statistics: bool,
     pub storage: bool,
-    pub compression: bool,
     pub indexes: bool,
     pub constraints: bool,
     pub comments: bool,
@@ -96,9 +95,6 @@ impl CatalogEdit<'_> {
             let mut column = attr.definition_for_create(read, class)?;
             if !options.storage {
                 column.storage_strategy = None;
-            }
-            if !options.compression {
-                column.compression = None;
             }
             result
                 .source_ids

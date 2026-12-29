@@ -67,7 +67,6 @@ pub use keys::{decode_signed, key, scalar_hash, append as append_key, CoveringKe
 mod expression;
 pub use expression::{RowCall, RowExpression, RowTransform};
 mod codec;
-mod toast;
 
 pub use codec::{decode_default, set_missing_value, row_key, RowCodec};
 

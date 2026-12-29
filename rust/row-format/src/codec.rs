@@ -40,12 +40,10 @@ pub struct RowCodec {
     columns: Vec<Column>,
     defaults: Vec<Option<ScalarValue>>,
     physical: Layout,
-    toast: crate::toast::Policy,
 }
 
 impl RowCodec {
     pub fn new(schema: VersionedColumns) -> Result<Self, Error> {
-        let toast = crate::toast::Policy::new(&schema);
         let virtual_slots = schema.columns.iter()
             .filter(|c| c.lifetime.contains(schema.generation))
             .enumerate()
@@ -81,7 +79,6 @@ impl RowCodec {
             columns,
             defaults,
             physical,
-            toast,
         })
     }
 
@@ -107,10 +104,6 @@ impl RowCodec {
         Ok(KeyFormat::new(ty, order))
     }
 
-    pub fn set_toast_target(&mut self, target: usize) {
-        self.toast.target = target;
-    }
-
     pub fn is_virtual(&self, slot: usize) -> bool {
         !self.virtual_slots.is_empty() && self.virtual_slots.binary_search(&slot).is_ok()
     }
@@ -120,7 +113,7 @@ impl RowCodec {
     }
 
     pub fn heap_bytes(&self) -> usize {
-        self.layout.heap_bytes() + self.toast.heap_bytes()
+        self.layout.heap_bytes()
             + std::mem::size_of_val(&*self.primary_slots)
             + std::mem::size_of_val(&*self.record_types)
             + self.record_types.iter().map(|(_, fields)| std::mem::size_of_val(&**fields)).sum::<usize>()
@@ -475,7 +468,6 @@ impl RowCodec {
         {
             return Err(Error::InvalidRow);
         }
-        let packed = self.toast.pack(values, &self.layout)?;
         let mut encoded =
             Encoder::with_capacity(32 + assigned.map_or(values.len(), <[u64]>::len) * 16);
         let mut size = storage_row::IMAGE_HEADER_BYTES + storage_row::field_size(Some(&[0; 4]));
@@ -533,8 +525,7 @@ impl RowCodec {
                 continue;
             }
             let payload = value.encoded_bytes();
-            let bytes = packed.get(slot).and_then(Option::as_deref)
-                .or_else(|| payload.as_ref().map(AsRef::as_ref));
+            let bytes = payload.as_ref().map(AsRef::as_ref);
             size += storage_row::field_size(bytes);
             if size > storage_row::MAX_ROW_BYTES {
                 return Err(Error::RowTooLarge);
@@ -580,12 +571,12 @@ impl RowCodec {
                 crate::keys::complete(&column.sql_type, &mut values[slot], &mut residue).ok()?;
                 return residue.is_empty().then_some(());
             }
-            values[slot] = match bytes.filter(|_| self.toast.applies(slot)) {
-                Some(raw) => crate::toast::decode(column.sql_type.base_type(), raw)?,
-                // GRANT/REVOKE construct a one-dimensional ACL, even with no entries.
-                None if self.catalog_acls && column.sql_type.oid() == sql_types::Oid::ACLITEM_ARRAY
-                    && bytes == Some(b"{}") => ScalarValue::empty_vector(),
-                None => decode_value(bytes, column)?,
+            // GRANT/REVOKE construct a one-dimensional ACL, even with no entries.
+            values[slot] = if self.catalog_acls && column.sql_type.oid() == sql_types::Oid::ACLITEM_ARRAY
+                && bytes == Some(b"{}") {
+                ScalarValue::empty_vector()
+            } else {
+                decode_value(bytes, column)?
             };
             Some(())
         })
@@ -670,11 +661,6 @@ impl RowCodec {
                     )).to_le_bytes().to_vec(),
                     sql_type if sql_type.text_collation().is_some() => {
                         stored_text(sql_type, raw)?.to_vec()
-                    }
-                    _ if column.definition.storage_strategy.is_some()
-                        && descriptor.sql_type.base_type().oid() == sql_types::Oid::BYTEA =>
-                    {
-                        crate::toast::escape(raw).unwrap_or_else(|| raw.clone())
                     }
                     _ => raw.clone(),
                 })

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Apply type declarations, storage and compression attributes to table columns.
+//! Resolve column types and validate column attributes.
 use crate::table::columns;
 use parser::{Node, NodeKind};
 
@@ -52,7 +52,7 @@ pub(crate) fn resolve_column_declaration(
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
                 r#"syntax error at or near "compression""#).at_offset(duplicate.span().start).into());
         }
-        def.compression = column_compression(def, attr.as_text())?;
+        validate_column_compression(def, attr.as_text())?;
     }
     let Some(clause) = column_collation(attributes)? else {
         return Ok(());
@@ -61,11 +61,10 @@ pub(crate) fn resolve_column_declaration(
     binding::declaration::resolve_collation(resolver, clause, ty)
 }
 
-pub(crate) fn column_compression(
+pub(crate) fn validate_column_compression(
     def: &catalog_types::column_history::ColumnDefinition,
     method: &[u8],
-) -> error::Result<Option<catalog_types::column_history::CompressionMethod>> {
-    use catalog_types::column_history::CompressionMethod;
+) -> error::Result<()> {
     use sql_error::{Diagnostic, SqlState};
     let method = std::str::from_utf8(method)?;
     if let Some(ty) = def.sql_type.as_ref().and_then(|t| t.builtin()) {
@@ -74,15 +73,13 @@ pub(crate) fn column_compression(
                 format!("column data type {} does not support compression", ty.display_name())).into());
         }
     }
-    let value = match method {
-        "default" => None,
-        "pglz" => Some(CompressionMethod::Pglz),
-        "lz4" => return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
-            "compression method lz4 not supported").into()),
-        _ => return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+    match method {
+        "default" => Ok(()),
+        "pglz" | "lz4" => Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+            format!("compression method {method} not supported")).into()),
+        _ => Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
             format!(r#"invalid compression method "{method}""#)).into()),
-    };
-    Ok(value)
+    }
 }
 
 pub(crate) fn column_storage(

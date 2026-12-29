@@ -1,13 +1,13 @@
 reloptions
-{toast_tuple_target=512,parallel_workers=0}
+{parallel_workers=0}
 reloptions
-{parallel_workers=0,toast_tuple_target=256}
+{parallel_workers=1}
 reloptions
-{toast_tuple_target=512,parallel_workers=0}
+{parallel_workers=0}
 relname	reloptions
 copied	{parallel_workers=1}
 leaf_opts	{parallel_workers=2}
-opts	{toast_tuple_target=512}
+opts	{parallel_workers=0}
 root_opts	NULL
 i
 10
