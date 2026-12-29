@@ -157,6 +157,7 @@ impl Session {
         let store = self.instance.clone();
         let config = self.config.clone();
         let settings = self.settings.clone();
+        let system_user = self.system_user.clone();
         let memory = self.memory.clone();
         let state = self.state.worker_snapshot();
         let timestamp = self.transaction_timestamp;
@@ -173,6 +174,7 @@ impl Session {
                     session.memory = memory;
                     session.state = state;
                     session.settings = settings;
+                    session.system_user = system_user;
                     session.transaction_timestamp = timestamp;
                     session.worker = Some(context);
                     let metrics = control.worker_metrics(0);

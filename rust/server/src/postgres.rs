@@ -226,7 +226,7 @@ impl StartupHandler for Login {
                 if user == "root" && !role.has_password() {
                     auth::protocol_negotiation(client, startup).await?;
                     auth::save_startup_parameters_to_metadata(client, startup);
-                    self.admit(client, &role)?;
+                    self.admit(client, &role, None)?;
                     let (pid, secret) = self.backend_ids.generate(client);
                     client.set_pid_and_secret_key(pid, secret);
                     return auth::finish_authentication(client, &parameters::Provider).await;
@@ -237,7 +237,7 @@ impl StartupHandler for Login {
             && self.scram_challenge.swap(true, std::sync::atomic::Ordering::Relaxed)
         {
             let role = self.account.role.get().ok_or_else(|| PgWireError::InvalidPassword(String::new()))?;
-            self.admit(client, role)?;
+            self.admit(client, role, Some("scram-sha-256"))?;
         }
         self.handler.on_startup(client, message).await
     }

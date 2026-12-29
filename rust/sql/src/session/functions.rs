@@ -570,7 +570,7 @@ Ok(self.access.resolver()?.publishable(Oid(id as u32))?
             (Version, []) => Ok(text("PostgreSQL 19.0 (seekdb)")),
             (Database, []) => Ok(text(self.session.instance.connection.as_ref()
                 .ok_or_else(sql_error::invalid_row)?.name())),
-            (SystemUser, []) => Ok(ScalarValue::NULL),
+            (SystemUser, []) => Ok(self.session.system_user.clone()),
             (CurrentDate, []) | (CurrentTime(_), [] | [_]) => {
                 let offset = self.current_time_offset().map_err(physical_expr::Error::from)?;
                 let local = self.session.transaction_timestamp + i64::from(offset) * 1_000_000;

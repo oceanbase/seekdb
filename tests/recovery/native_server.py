@@ -197,6 +197,7 @@ def run_local_login(binary, work):
             check_parameter_status(port, "")
             with closing(connect(port, "")) as client:
                 assert client.execute("SELECT 1").fetchone() == (1,)
+                assert client.execute("SELECT system_user").fetchone() == (None,)
             try:
                 connect(port, "", "missing").close()
             except psycopg.OperationalError as error:
@@ -233,6 +234,7 @@ def run_role_login(binary, work):
     directory = work / "role-login"
     log = work / "role-login.log"
     bootstrap, root, first, second = (secrets.token_hex(16) for _ in range(4))
+    identities = "SELECT current_user, session_user, system_user"
 
     def fresh(port, password, user="app_login"):
         return psycopg.connect(host="127.0.0.1", port=port, user=user, password=password,
@@ -247,7 +249,7 @@ def run_role_login(binary, work):
             raise AssertionError(f"unexpected login as {user}")
 
     def check_identity(client):
-        assert client.execute("SELECT current_user, session_user").fetchone() == ("app_login", "app_login")
+        assert client.execute(identities).fetchone() == ("app_login", "app_login", "scram-sha-256:app_login")
         assert client.info.parameter_status("session_authorization") == "app_login"
 
     with server(binary, directory, bootstrap, log, stop=signal.SIGTERM) as port:
@@ -259,6 +261,13 @@ def run_role_login(binary, work):
             admin.execute("ROLLBACK")
             rejected(port, first)
             admin.execute(f"CREATE ROLE app_login LOGIN PASSWORD '{first}'")
+            admin.execute("SET ROLE app_login")
+            assert admin.execute(identities).fetchone() == ("app_login", "root", "scram-sha-256:root")
+            admin.execute("RESET ROLE")
+            admin.execute("SET SESSION AUTHORIZATION app_login")
+            assert admin.execute(identities).fetchone() == ("app_login", "app_login", "scram-sha-256:root")
+            admin.execute("RESET SESSION AUTHORIZATION")
+            assert admin.execute(identities).fetchone() == ("root", "root", "scram-sha-256:root")
             with closing(fresh(port, first)) as user:
                 check_identity(user)
                 for query in ("SET ROLE root", "SET SESSION AUTHORIZATION root", "SELECT rolpassword FROM pg_authid"):

@@ -324,6 +324,8 @@ pub struct Session {
     extended: bool,
     // A READ COMMITTED query need not leave an engine snapshot behind.
     mode_fixed: bool,
+    // SYSTEM_USER records the authentication exchange, independent of SQL role changes.
+    system_user: ScalarValue,
     settings: SessionSettings,
     next: TransactionOverrides,
     failed_mode: Option<TransactionOverrides>,
@@ -434,6 +436,7 @@ impl Session {
             implicit_deadline: None,
             extended: false,
             mode_fixed: false,
+            system_user: ScalarValue::NULL,
             settings: SessionSettings::inherit(snapshot),
             next: TransactionOverrides::default(),
             failed_mode: None,
@@ -525,10 +528,15 @@ impl Session {
     }
 
     pub fn start(&mut self, database: Option<&str>) -> error::Result<()> {
-        self.start_login(database, None)
+        self.start_login(database, None, None)
     }
 
-    pub fn start_login(&mut self, database: Option<&str>, login: Option<&LoginRole>) -> error::Result<()> {
+    pub fn start_login(
+        &mut self,
+        database: Option<&str>,
+        login: Option<&LoginRole>,
+        auth_method: Option<&str>,
+    ) -> error::Result<()> {
         if self.instance.connection.is_none() {
             let name = database.unwrap_or(catalog::DEFAULT_DATABASE);
             let connection = match self.instance.directory.connect(self.instance.engine().as_ref(), name) {
@@ -546,6 +554,9 @@ impl Session {
                         "login role changed during authentication").into());
                 }
                 self.settings.set_login(login.id, login.name.clone(), login.superuser);
+                self.system_user = auth_method.map_or(ScalarValue::NULL, |method| {
+                    system_view::text(format!("{method}:{}", login.name))
+                });
             }
             let defaults = connection.catalog().login_defaults(&snapshot, self.settings.session_user())?;
             for (source, values) in [
