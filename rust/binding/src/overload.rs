@@ -20,7 +20,7 @@ pub use procedure::bind_procedure;
 mod identity;
 mod polymorphic;
 mod resolve;
-pub use identity::{registered_object, procedure_input, procedure_name_input, regtype_input, type_input};
+pub use identity::{reg_input, registered_object, procedure_input, procedure_name_input, regtype_input, type_input};
 
 mod record;
 pub(crate) use record::{anonymous as anonymous_record, bind_json_rows, whole_row};
@@ -646,23 +646,18 @@ pub(crate) fn coerce(
     if !to.supports_value() {
         return Err(sql_error::unsupported());
     }
-    if matches!(to, Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY) {
+    if let Some(element) = to.array_element().filter(|oid| oid.is_reg_type()) {
         if let Expr::Literal(literal) = &mut value {
             if literal.form == LiteralForm::Text {
                 let raw = std::str::from_utf8(&literal.bytes).map_err(|_| sql_error::invalid_row())?;
-                let ids = crate::catalog::object_array_input(raw, |s| {
-                    if to == Oid::REGTYPE_ARRAY { identity::regtype_input(catalog, s) }
-                    else { catalog.regclass_input(s) }
-                })?;
+                let ids = crate::catalog::object_array_input(raw, |s| reg_input(catalog, element, s))?;
                 value = crate::scalar::text_literal(
                     ids.into_bytes().into(), literal.return_type.text_collation().ok_or_else(sql_error::invalid_row)?, LiteralForm::Text,
                 ).ok_or_else(sql_error::invalid_row)?;
             }
         }
     }
-    if matches!(to, Oid::REGTYPE | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGCLASS
-        | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGDATABASE | Oid::REGCOLLATION
-        | Oid::REGOPER | Oid::REGOPERATOR | Oid::REGDICTIONARY) {
+    if to.is_reg_type() && to != Oid::REGCONFIG {
         if let Some(oid) = identity::literal(catalog, &value, to)? {
             return object_literal(oid, target);
         }

@@ -335,6 +335,17 @@ types! {
     REGCLASS = 2205, "regclass", 4;
     REGTYPE = 2206, "regtype", 4;
     REGCLASS_ARRAY = 2210, "_regclass", -1;
+    REGPROC_ARRAY = 1008, "_regproc", -1;
+    REGPROCEDURE_ARRAY = 2207, "_regprocedure", -1;
+    REGOPER_ARRAY = 2208, "_regoper", -1;
+    REGOPERATOR_ARRAY = 2209, "_regoperator", -1;
+    REGNAMESPACE_ARRAY = 4090, "_regnamespace", -1;
+    REGROLE_ARRAY = 4097, "_regrole", -1;
+    REGCONFIG_ARRAY = 3735, "_regconfig", -1;
+    REGDICTIONARY_ARRAY = 3770, "_regdictionary", -1;
+    REGCOLLATION_ARRAY = 4192, "_regcollation", -1;
+    REGDATABASE_ARRAY = 6491, "_regdatabase", -1;
+    TIMETZ_ARRAY = 1270, "_timetz", -1;
     REGTYPE_ARRAY = 2211, "_regtype", -1;
     RECORD = 2249, "record", -1, catalog_only;
     CSTRING = 2275, "cstring", -2;
@@ -355,7 +366,7 @@ types! {
     NUM_MULTIRANGE_ARRAY = 6151, "_nummultirange", -1, catalog_only;
     INT4_RANGE = 3904, "int4range", -1;
     INT4_MULTIRANGE = 4451, "int4multirange", -1, catalog_only;
-    INT4_RANGE_ARRAY = 3905, "_int4range", -1, catalog_only;
+    INT4_RANGE_ARRAY = 3905, "_int4range", -1;
     INT4_MULTIRANGE_ARRAY = 6150, "_int4multirange", -1, catalog_only;
     ANY_RANGE = 3831, "anyrange", -1;
     REGNAMESPACE = 4089, "regnamespace", 4;
@@ -616,6 +627,18 @@ impl Oid {
             Self::VARBIT_ARRAY => "bit varying[]",
             Self::OID_ARRAY => "oid[]",
             Self::REGCLASS_ARRAY => "regclass[]",
+            Self::REGPROC_ARRAY => "regproc[]",
+            Self::REGPROCEDURE_ARRAY => "regprocedure[]",
+            Self::REGOPER_ARRAY => "regoper[]",
+            Self::REGOPERATOR_ARRAY => "regoperator[]",
+            Self::REGNAMESPACE_ARRAY => "regnamespace[]",
+            Self::REGROLE_ARRAY => "regrole[]",
+            Self::REGCONFIG_ARRAY => "regconfig[]",
+            Self::REGDICTIONARY_ARRAY => "regdictionary[]",
+            Self::REGCOLLATION_ARRAY => "regcollation[]",
+            Self::REGDATABASE_ARRAY => "regdatabase[]",
+            Self::TIMETZ_ARRAY => "time with time zone[]",
+            Self::INT4_RANGE_ARRAY => "int4range[]",
             Self::REGTYPE_ARRAY => "regtype[]",
             Self::CHAR_ARRAY => "\"char\"[]",
             Self::INT4_ARRAY => "integer[]",
@@ -687,7 +710,8 @@ impl Oid {
             | Self::XID_ARRAY
             | Self::OID_VECTOR_ARRAY
             | Self::TIMESTAMPTZ_ARRAY | Self::INTERVAL_ARRAY | Self::TIMESTAMP_ARRAY
-            | Self::DATE_ARRAY | Self::TIME_ARRAY
+            | Self::DATE_ARRAY | Self::TIME_ARRAY | Self::TIMETZ_ARRAY
+            | Self::REGPROC_ARRAY | Self::REGPROCEDURE_ARRAY | Self::REGOPER_ARRAY | Self::REGOPERATOR_ARRAY | Self::REGNAMESPACE_ARRAY | Self::REGROLE_ARRAY | Self::REGCONFIG_ARRAY | Self::REGDICTIONARY_ARRAY | Self::REGCOLLATION_ARRAY | Self::REGDATABASE_ARRAY
             | Self::INT2_ARRAY
             | Self::BOOL_ARRAY | Self::BYTEA_ARRAY | Self::NUMERIC_ARRAY | Self::OID_ARRAY | Self::REGCLASS_ARRAY | Self::REGTYPE_ARRAY
             | Self::POINT_ARRAY | Self::CHAR_ARRAY

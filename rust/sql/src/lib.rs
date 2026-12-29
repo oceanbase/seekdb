@@ -103,6 +103,16 @@ pub fn postgres_input(raw: String, ty: sql_types::Oid, modifier: i32) -> error::
     Ok(physical_expr::postgres_input(raw, ty, modifier)?)
 }
 
+pub use physical_expr::{array_element, array_item_text};
+
+pub fn int4_range_error(error: sql_types::postgres::Int4RangeError) -> error::Error {
+    physical_expr::Error::from(sql_function::conversion::int4_range_error(error)).into()
+}
+
+pub fn array_input_error(raw: &str, error: sql_types::postgres::ArrayInputError) -> error::Error {
+    physical_expr::Error::from(sql_function::conversion::array_input_error(raw, error)).into()
+}
+
 pub mod interval {
     use pg_interval::Interval;
 

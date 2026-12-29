@@ -34,6 +34,15 @@ pub fn array_element(value: &str, element: Oid) -> Result<ScalarValue, Error> {
         return values::array::calendar_value(value, element)
             .map(ScalarValue::bigint).ok_or(Error::InvalidText);
     }
+    if let Some(number) = values::array::signed_value(value, element) {
+        return Ok(number);
+    }
+    if element == Oid::CHAR {
+        return Ok(ScalarValue::binary([sql_types::postgres::parse_char(value.as_bytes())].into()));
+    }
+    if element.is_reg_type() {
+        return value.parse::<u32>().map(|id| ScalarValue::bigint(id.into())).map_err(|_| Error::InvalidText);
+    }
     input(value.to_owned(), element, -1)
 }
 
@@ -44,6 +53,10 @@ pub(super) fn text(value: String) -> ScalarValue {
 /// PostgreSQL output functions differ from explicit text casts for booleans.
 pub fn type_output(value: &ScalarValue, source: Oid) -> Result<String, Error> {
     Ok(values::text_output::type_output(value, source).map_err(sql_function::FunctionError::from)?)
+}
+
+pub fn array_item_text(value: &ScalarValue, element: Oid) -> Result<String, Error> {
+    Ok(values::array::storage_text(value, element).map_err(sql_function::FunctionError::from)?)
 }
 
 pub fn diagnostic_value(value: &ScalarValue, source: Oid) -> Result<String, Error> {
@@ -166,7 +179,7 @@ pub(super) fn assign_array_1d(
             upper = upper.max(index);
         }
         let text = (!value.is_null())
-            .then(|| render(&value, element))
+            .then(|| array_item_text(&value, element))
             .transpose()?;
         edits.push((index, text));
     }
@@ -341,20 +354,7 @@ pub(super) fn array_access(
         let Some(Some(value)) = values.get(offset) else {
             return Ok(ScalarValue::NULL);
         };
-        match ty.array_element() {
-            Some(Oid::FLOAT4) => Ok(ScalarValue::float(
-                value.parse().map_err(|_| Error::InvalidText)?,
-            )),
-            Some(Oid::FLOAT8) => Ok(ScalarValue::double(
-                value.parse().map_err(|_| Error::InvalidText)?,
-            )),
-            Some(oid @ (Oid::BOOL | Oid::NUMERIC | Oid::UUID | Oid::BYTEA | Oid::TID | Oid::DATE
-                | Oid::TIME | Oid::TIMESTAMP | Oid::TIMESTAMPTZ)) => array_element(value, oid),
-            Some(Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGCLASS | Oid::REGTYPE) => Ok(
-                ScalarValue::bigint(value.parse().map_err(|_| Error::InvalidText)?),
-            ),
-            _ => Ok(text(value.clone())),
-        }
+        array_element(value, ty.array_element().ok_or(Error::InvalidProgram)?)
     }
 }
 
