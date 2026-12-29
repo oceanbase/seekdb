@@ -49,3 +49,30 @@ insert into lhs values(5001,4),(5002,5);
 explain (analyze,costs off,buffers off,timing off,summary off)
 select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v));
 rollback;
+
+-- Both sets contain 256 rows. Each fits 64kB on its own, but they
+-- coexist while building the outer keys. Keep the correlated alternative
+-- below the combined cost and when either strategy is disabled.
+BEGIN;
+CREATE TEMP TABLE member_driver(k int);
+CREATE TEMP TABLE member_build(v int);
+CREATE TEMP TABLE member_lookup(k int,v int);
+INSERT INTO member_driver VALUES (256),(257),(NULL),(1),(1);
+INSERT INTO member_build SELECT n FROM generate_series(1,256) n;
+INSERT INTO member_lookup SELECT n,n FROM generate_series(1,256) n;
+ANALYZE member_build;
+ANALYZE member_lookup;
+SET LOCAL work_mem='64kB';
+EXPLAIN (COSTS OFF) SELECT a.k FROM member_driver a WHERE EXISTS (SELECT 1 FROM member_build b WHERE a.k IN (SELECT c.k FROM member_lookup c WHERE c.v=b.v));
+SELECT a.k FROM member_driver a WHERE EXISTS (SELECT 1 FROM member_build b WHERE a.k IN (SELECT c.k FROM member_lookup c WHERE c.v=b.v)) ORDER BY a.k;
+SET LOCAL work_mem='128kB';
+EXPLAIN (COSTS OFF) SELECT a.k FROM member_driver a WHERE EXISTS (SELECT 1 FROM member_build b WHERE a.k IN (SELECT c.k FROM member_lookup c WHERE c.v=b.v));
+SELECT a.k FROM member_driver a WHERE EXISTS (SELECT 1 FROM member_build b WHERE a.k IN (SELECT c.k FROM member_lookup c WHERE c.v=b.v)) ORDER BY a.k;
+SET LOCAL enable_hashjoin=off;
+SELECT a.k FROM member_driver a WHERE EXISTS (SELECT 1 FROM member_build b WHERE a.k IN (SELECT c.k FROM member_lookup c WHERE c.v=b.v)) ORDER BY a.k;
+SET LOCAL enable_hashjoin=on;
+SET LOCAL enable_material=off;
+SELECT a.k FROM member_driver a WHERE EXISTS (SELECT 1 FROM member_build b WHERE a.k IN (SELECT c.k FROM member_lookup c WHERE c.v=b.v)) ORDER BY a.k;
+SET LOCAL enable_hashjoin=off;
+SELECT a.k FROM member_driver a WHERE EXISTS (SELECT 1 FROM member_build b WHERE a.k IN (SELECT c.k FROM member_lookup c WHERE c.v=b.v)) ORDER BY a.k;
+ROLLBACK;

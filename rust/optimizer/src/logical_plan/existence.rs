@@ -189,14 +189,22 @@ fn integer_equality(operator: query::ComparisonOperator, left: &Var, right: &Var
         && left.column_type.sql_type == right.column_type.sql_type
 }
 
+/// Borrowed inputs of an equivalent two-stage membership test. The
+/// original blocks and both correlation keys stay in place until chosen.
+pub(crate) struct MembershipInputs<'a, 'sql> {
+    pub driver: &'a RelationRef<'sql>,
+    pub build: &'a RelationRef<'sql>,
+    pub lookup: &'a RelationRef<'sql>,
+}
+
 /// EXISTS (B WHERE A.x IN (SELECT C.x WHERE C.y = B.y)) needs a witness
 /// for both equalities on the same C row. In a positive filter, FALSE and
 /// UNKNOWN both reject the candidate, and duplicate witnesses are immaterial.
 /// Let the independent IN chain build B.y first, then the surviving C.x.
-pub(super) fn pull_up_membership<C: crate::PlanCatalog>(
+pub(super) fn pull_up_membership<E>(
     q: &mut Query<'_>,
-    catalog: &C,
-) -> Result<bool, C::Error> {
+    choose: impl FnOnce(MembershipInputs<'_, '_>) -> Result<bool, E>,
+) -> Result<bool, E> {
     let [Predicate::Exists {
         query:
             Expr::Subquery {
@@ -269,7 +277,6 @@ pub(super) fn pull_up_membership<C: crate::PlanCatalog>(
     else {
         return Ok(false);
     };
-    let methods = catalog.join_methods();
     if !matches!(
         set.as_ref(),
         Expr::Subquery {
@@ -290,29 +297,10 @@ pub(super) fn pull_up_membership<C: crate::PlanCatalog>(
             .map(|t| &t.expression)
             .chain(q.order.iter().map(|k| &k.expression))
             .any(|e| !e.is_immutable() || e.references_outer() || e.contains_set_returning_call())
-        || catalog.locks_rows()
-        || catalog.join_search().is_none()
-        || !methods.hash
-        || !methods.materialize
-        || [driver, build, lookup]
-            .into_iter()
-            .any(|t| !catalog.can_reorder_scan(t))
     {
         return Ok(false);
     }
-    // The projected C keys accumulate while the B set is live. Charge
-    // both as full single-key builds even when duplicate keys are likely.
-    let (Some(rows), Some(candidates), Some(budget)) = (
-        catalog.estimated_rows(build)?,
-        catalog.estimated_rows(lookup)?,
-        catalog.work_mem_bytes(),
-    ) else {
-        return Ok(false);
-    };
-    if catalog.single_key_build_bytes(rows.ceil() as usize)
-        + catalog.single_key_build_bytes(candidates.ceil() as usize)
-        > budget as f64
-    {
+    if !choose(MembershipInputs { driver, build, lookup })? {
         return Ok(false);
     }
 

@@ -38,6 +38,32 @@ pub use catalog::{
     TargetObserver, TargetOrigin,
 };
 
+/// Decide whether to stream the two key sets before lowering the root.
+/// Declining leaves the original correlated plan available.
+pub(super) fn prefer_membership_chain<C: PlanCatalog>(
+    catalog: &C,
+    inputs: crate::logical_plan::MembershipInputs<'_, '_>,
+) -> Result<bool, C::Error> {
+    let methods = catalog.join_methods();
+    if catalog.locks_rows() || catalog.join_search().is_none() || !methods.hash || !methods.materialize
+        || [inputs.driver, inputs.build, inputs.lookup].into_iter().any(|table| !catalog.can_reorder_scan(table))
+    {
+        return Ok(false);
+    }
+    // The lookup keys accumulate while the first set is live. Reserve
+    // space for both even if many keys are expected to be duplicates.
+    let (Some(build), Some(lookup), Some(budget)) = (
+        catalog.estimated_rows(inputs.build)?,
+        catalog.estimated_rows(inputs.lookup)?,
+        catalog.work_mem_bytes(),
+    ) else {
+        return Ok(false);
+    };
+    let bytes = catalog.single_key_build_bytes(build.ceil() as usize)
+        + catalog.single_key_build_bytes(lookup.ceil() as usize);
+    Ok(bytes <= budget as f64)
+}
+
 /// Choose physical operators and build the executable tree. Scalar binding
 /// uses the chosen input layout, including its hidden keys and probe slots.
 pub fn plan<'sql, C: PlanCatalog>(

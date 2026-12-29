@@ -24,6 +24,7 @@ pub(crate) mod cte;
 pub use cte::prune_scalar_outputs;
 mod grouping;
 mod existence;
+pub(super) use existence::MembershipInputs;
 pub mod fixed_exists;
 pub mod joined_exists;
 pub mod witness;
@@ -42,10 +43,11 @@ pub fn logical_plan(query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
     optimize_block(query, false)
 }
 
-pub(super) fn root<'sql, C: crate::PlanCatalog>(
-    mut query: Query<'sql>, catalog: &C,
-) -> Result<LogicalPlan<'sql>, C::Error> {
-    let stream_keys = existence::pull_up_membership(&mut query, catalog)?;
+pub(super) fn root<'sql, E: From<Unsupported>>(
+    mut query: Query<'sql>,
+    choose_membership: impl FnOnce(MembershipInputs<'_, '_>) -> Result<bool, E>,
+) -> Result<LogicalPlan<'sql>, E> {
+    let stream_keys = existence::pull_up_membership(&mut query, choose_membership)?;
     Ok(build_block(query, false, stream_keys)?)
 }
 

@@ -84,3 +84,44 @@ Result (actual rows=0.00 loops=1)
                 SubPlan any_1
                   ->  Hash (actual rows=1.00 loops=2)
                         ->  Seq Scan on rhs b (actual rows=3.00 loops=2)
+QUERY PLAN
+Nested Loop Semi Join
+  Join Filter: (a.k = ANY (ARRAY(SubPlan array_1)))
+  ->  Seq Scan on member_driver a
+  ->  Materialize
+        ->  Seq Scan on member_build b
+  SubPlan array_1
+    ->  Seq Scan on member_lookup c
+          Filter: (c.v = b.v)
+k
+1
+1
+256
+QUERY PLAN
+Result
+  Filter: (ANY (a.k = c.k))
+  ->  Seq Scan on member_driver a
+  SubPlan any_2
+    ->  Hash
+          ->  Result
+                Filter: (ANY (c.v = b.v))
+                ->  Seq Scan on member_lookup c
+                SubPlan any_1
+                  ->  Hash
+                        ->  Seq Scan on member_build b
+k
+1
+1
+256
+k
+1
+1
+256
+k
+1
+1
+256
+k
+1
+1
+256
