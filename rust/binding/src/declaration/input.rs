@@ -86,7 +86,7 @@ impl<'a> CastTarget<'a> {
         if self.oid.array_element().is_some() {
             self.builtin(None).map(Some)
         } else if !self.oid.is_builtin() && self.unmodified() {
-            catalog.array_declaration(self.oid)
+            catalog.executable_array(self.oid)
         } else {
             Ok(None)
         }

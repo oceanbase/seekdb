@@ -274,13 +274,13 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                 }
                 _ if target == Oid::ANYNONARRAY => {
                     if let Some(ty) = source {
-                        if catalog.element_oid(ty)?.is_some() { continue 'candidate; }
+                        if catalog.element_oid(catalog.base_type_oid(ty)?)?.is_some() { continue 'candidate; }
                     }
                     ArgumentConversion::Any
                 }
                 _ if matches!(target, Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) => {
                     if let Some(ty) = source {
-                        let Some(array_type) = catalog.array_declaration(ty)? else { continue 'candidate };
+                        let Some(array_type) = catalog.executable_array(ty)? else { continue 'candidate };
                         if !ty.is_builtin() {
                             // Execution supports different operations on scalar and
                             // structured arrays. Keep this separate from type lookup.

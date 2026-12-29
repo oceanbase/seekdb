@@ -467,9 +467,10 @@ impl<'sql> OperandInput<'sql> {
             let Some(expr) = item.bind_array_input(scope, context, location, parameters, target)? else {
                 return Ok(None);
             };
-            let nested = expr.try_return_type().is_some_and(|ty| {
-                ty.oid().is_true_array() || (!ty.oid().is_builtin() && ty.array_element_oid().is_some())
-            });
+            let nested = match expr.try_return_type() {
+                Some(ty) => catalog.is_array(ty.oid())?,
+                None => false,
+            };
             let destination = if nested { target } else { &element };
             operands.push(crate::overload::coerce(
                 catalog, expr, destination.clone(), sql_types::postgres::routines::Coercion::Explicit,

@@ -247,17 +247,22 @@ impl FunctionCatalog for Binder<'_> {
     }
 
     fn array_type_oid(&self, element: Oid) -> error::Result<Option<Oid>> {
-        if element.is_builtin() {
-            return Ok(element.array_type());
-        }
         Ok(self.resolver.array_type_oid(element)?)
     }
 
-    fn array_declaration(&self, oid: Oid) -> error::Result<Option<SqlType>> {
+    fn element_oid(&self, array: Oid) -> error::Result<Option<Oid>> {
+        Ok(self.resolver.array_element_oid(array)?)
+    }
+
+    fn base_type_oid(&self, oid: Oid) -> error::Result<Oid> {
+        Ok(self.resolver.base_type_oid(oid)?)
+    }
+
+    fn executable_array(&self, oid: Oid) -> error::Result<Option<SqlType>> {
         if oid == Oid::INVALID || oid.is_builtin() {
             return Ok(oid.array_element().map(|_| oid.sql_type()));
         }
-        Ok(self.resolver.array_type(oid)?.filter(|ty| ty.array_element_oid().is_some()))
+        Ok(self.resolver.array_type(oid)?.filter(SqlType::supports_value))
     }
 
     type Error = error::Error;

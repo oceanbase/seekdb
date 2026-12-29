@@ -40,6 +40,32 @@ SELECT array_append(ARRAY[2::score], '3') AS scores;
 SELECT ARRAY(SELECT ARRAY[2::score]) AS nested, ARRAY(SELECT NULL::point_pair) AS missing;
 --error 23514
 SELECT array_append(ARRAY[2::score], '-1');
+
+-- The catalog knows these arrays even before a value codec is available.
+CREATE TYPE metric_range AS RANGE (subtype = int4);
+CREATE DOMAIN nums AS int[];
+CREATE DOMAIN nested_nums AS nums;
+CREATE FUNCTION accepts_array(anyarray) RETURNS int LANGUAGE SQL AS $$ SELECT 1 $$;
+CREATE FUNCTION accepts_scalar(anynonarray) RETURNS int LANGUAGE SQL AS $$ SELECT 2 $$;
+SELECT pg_typeof(NULL::metric_range) AS scalar_type, pg_typeof(NULL::metric_range[]) AS array_type,
+       pg_typeof(NULL::metric_multirange[]) AS multi_array;
+SELECT pg_typeof((NULL::metric_range[])[1]) AS element_type;
+SELECT accepts_array(NULL::metric_range[]) AS ranges,
+       accepts_array(NULL::metric_multirange[]) AS multiranges;
+--error 42883
+SELECT accepts_scalar(NULL::metric_range[]);
+--error 42883
+SELECT accepts_array(NULL::point);
+SELECT pg_typeof(first_item(NULL::nested_nums)) AS through_domain,
+       pg_typeof(first_item(NULL::nested_nums[])) AS domain_element;
+--error 42883
+SELECT accepts_scalar(NULL::nested_nums);
+DROP FUNCTION accepts_scalar(anynonarray);
+DROP FUNCTION accepts_array(anyarray);
+DROP DOMAIN nested_nums;
+DROP DOMAIN nums;
+DROP TYPE metric_range;
+
 DROP FUNCTION keep_array(anyarray);
 DROP FUNCTION first_item(anyarray);
 DROP TYPE severity;
