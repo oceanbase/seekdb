@@ -173,11 +173,17 @@ pub(super) fn array(
     let Expr::Literal(literal) = value else { return Err(sql_error::unsupported()) };
     if literal.form != LiteralForm::Text { return Err(sql_error::unsupported()); }
     let input = std::str::from_utf8(&literal.bytes)?;
-    let array = sql_types::postgres::Array::parse(input, Oid::TEXT_ARRAY)
-        .ok_or_else(|| Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, "malformed array literal"))?;
-    if array.lower() != 1 || array.dimensions.len() > 1 { return Err(sql_error::unsupported()); }
-    let mut fields = Vec::with_capacity(array.elements.len());
-    for text in array.elements {
+    let delim = target.domain_array_storage().map_or(',', Oid::typdelim);
+    let mut elements = Vec::new();
+    let dimensions = sql_types::postgres::Array::visit_with(input, delim, |item| {
+        elements.push(item.map(str::to_owned));
+        Ok::<(), ()>(())
+    })
+    .map_err(|_| Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, "malformed array literal"))?;
+    let lower = dimensions.first().map_or(1, |d| d.lower);
+    if lower != 1 || dimensions.len() > 1 { return Err(sql_error::unsupported()); }
+    let mut fields = Vec::with_capacity(elements.len());
+    for text in elements {
         let expr = match text {
             None => Expr::Null,
             Some(value) => Expr::Literal(Box::new(query::Literal {

@@ -48,6 +48,10 @@ impl PortalDescription {
     }
 }
 
+fn portal_busy(name: &str) -> error::Error {
+    Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE, format!(r#"portal "{name}" cannot be run"#)).into()
+}
+
 impl super::Portal {
     fn fail(&mut self) {
         if let State::Ready(cursor) = &mut self.state {
@@ -162,9 +166,16 @@ impl Session {
         if let Some(description) = portals.entries.get(name).and_then(|p| p.wire.as_ref()) {
             return Ok(description.clone());
         }
-        let columns =
-            if self.portals.contains(name) { self.portals.columns(name)? } else { portals.columns(name)? };
-        Ok(PortalDescription { statement: None, formats: Vec::new(), cursor: Some(columns), relations: Vec::new() })
+        let (columns, formats) = if self.portals.contains(name) {
+            (self.portals.columns(name)?, Vec::new())
+        } else {
+            let portal = portals.entries.get(name).ok_or_else(|| {
+                Diagnostic::error(SqlState::INVALID_CURSOR_NAME, format!(r#"portal "{name}" does not exist"#))
+            })?;
+            let cursor = portal.cursor().ok_or_else(|| portal_busy(name))?;
+            (cursor.columns.clone(), if cursor.binary { vec![1] } else { Vec::new() })
+        };
+        Ok(PortalDescription { statement: None, formats, cursor: Some(columns), relations: Vec::new() })
     }
 }
 
@@ -336,11 +347,7 @@ impl Session {
         let portal = self.activity.cursors.get_mut().entries.get_mut(name).ok_or_else(|| missing(name))?;
         let statement = portal.wire.as_ref().and_then(|w| w.statement.clone()).ok_or_else(|| missing(name))?;
         if matches!(portal.state, State::Done | State::Failed | State::Running) {
-            return Err(Diagnostic::error(
-                SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
-                format!(r#"portal "{name}" cannot be run"#),
-            )
-            .into());
+            return Err(portal_busy(name));
         }
         let serial = portal.serial;
         let mut state = std::mem::replace(&mut portal.state, State::Running);

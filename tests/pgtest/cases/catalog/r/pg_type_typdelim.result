@@ -1,0 +1,45 @@
+oid	typname	typdelim	typarray	typelem
+16	bool	,	1000	0
+23	int4	,	1007	0
+25	text	,	1009	0
+600	point	,	1017	701
+603	box	;	1020	600
+1007	_int4	,	0	23
+1009	_text	,	0	25
+1017	_point	,	0	600
+1020	_box	;	0	603
+name	oid	array_oid	regtype	delimiter
+int4	23	1007	integer	,
+box	603	1020	box	;
+typname	typdelim	array_delim
+typdelim_box	;	;
+typdelim_enum	,	,
+typdelim_int	,	,
+typdelim_range	,	,
+typdelim_row	,	,
+mismatched
+0
+parsed_boxes	constructed_boxes	filled_boxes	concat_boxes	sliced_boxes	boxes_to_text	text_to_boxes	domain_boxes
+{(1,1),(0,0);(3,3),(2,2)}	{(1,1),(0,0);(3,3),(2,2)}	{(1,1),(0,0);(1,1),(0,0)}	{(1,1),(0,0);(3,3),(2,2)}	{(1,1),(0,0);(3,3),(2,2)}	{"(1,1),(0,0)","(3,3),(2,2)"}	{(1,1),(0,0);(3,3),(2,2)}	{(1,1),(0,0);(3,3),(2,2)}
+id	boxes	dom_boxes
+1	{(1,1),(0,0);(3,3),(2,2)}	{(2,2),(1,1);(4,4),(3,3)}
+2	{(6,6),(5,5)}	{(8,8),(7,7)}
+agg_boxes
+{(1,1),(0,0);(6,6),(5,5)}
+oid	typname	typdelim	typarray	typelem
+23	int4	,	1007	0
+603	box	;	1020	600
+1020	_box	;	0	603
+typname	typdelim	array_delim
+typdelim_box	;	;
+typdelim_enum	,	,
+typdelim_int	,	,
+typdelim_range	,	,
+typdelim_row	,	,
+id	boxes	dom_boxes
+1	{(1,1),(0,0);(3,3),(2,2)}	{(2,2),(1,1);(4,4),(3,3)}
+2	{(6,6),(5,5)}	{(8,8),(7,7)}
+second_box	dims
+(3,3),(2,2)	[1:2]
+mismatched
+0

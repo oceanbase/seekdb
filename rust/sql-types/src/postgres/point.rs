@@ -159,12 +159,10 @@ impl Geometry {
                 points.try_into().map_err(|_| PointError::Syntax)?,
             )),
             Oid::BOX => {
-                let [Point(x, y), Point(u, v)] = points.as_slice() else {
+                let &[Point(x, y), Point(u, v)] = points.as_slice() else {
                     return Err(PointError::Syntax);
                 };
-                let (x1, x2) = if x < u { (*u, *x) } else { (*x, *u) };
-                let (y1, y2) = if y < v { (*v, *y) } else { (*y, *v) };
-                Ok(Self::Rect([Point(x1, y1), Point(x2, y2)]))
+                Ok(Self::box_from_coords(x, y, u, v))
             }
             Oid::PATH => Ok(Self::Path {
                 closed: !open,
@@ -180,6 +178,19 @@ impl Geometry {
             Self::Segment(points) | Self::Rect(points) => points,
             Self::Polygon(points) | Self::Path { points, .. } => points,
         }
+    }
+
+    fn box_from_coords(x1: f64, y1: f64, x2: f64, y2: f64) -> Self {
+        // PostgreSQL float8_gt orders NaN above all non-NaN coordinates.
+        let (hi_x, lo_x) = if x2.is_nan() || x1 < x2 { (x2, x1) } else { (x1, x2) };
+        let (hi_y, lo_y) = if y2.is_nan() || y1 < y2 { (y2, y1) } else { (y1, y2) };
+        Self::Rect([Point(hi_x, hi_y), Point(lo_x, lo_y)])
+    }
+
+    pub fn from_box_binary(raw: &[u8]) -> Option<Self> {
+        let ([x1, y1, x2, y2], []) = raw.as_chunks::<8>() else { return None };
+        let [x1, y1, x2, y2] = [*x1, *y1, *x2, *y2].map(f64::from_be_bytes);
+        Some(Self::box_from_coords(x1, y1, x2, y2))
     }
 }
 

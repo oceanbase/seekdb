@@ -46,3 +46,13 @@
 --wire Sync
 --wire Q DECLARE p CURSOR FOR SELECT 1 AS i
 --wire Q ROLLBACK
+--wire Q BEGIN
+--wire Q DO $$ DECLARE rc refcursor := 'pr_cur'; BEGIN OPEN rc FOR SELECT generate_series(10,12) AS n; END $$
+--wire Describe P pr_cur
+--wire Execute pr_cur 1
+--wire Sync
+--wire Q FETCH 1 FROM pr_cur
+--wire Execute pr_cur 0
+--wire Close P pr_cur
+--wire Sync
+--wire Q ROLLBACK

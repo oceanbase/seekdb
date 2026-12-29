@@ -11,6 +11,11 @@ SELECT TRIM('  hi  ') AS t1, TRIM(FROM '  hi  ') AS t2, TRIM(BOTH FROM '  hi  ')
 SELECT 'abc' LIKE 'a%' AS lk1, 'abc' NOT LIKE 'b%' AS lk2, 'AbC' ILIKE 'a_c' AS ilk1, 'AbC' NOT ILIKE 'b%' AS ilk2, 'abc' ~~ 'a_c' AS op1, 'abc' !~~ 'b%' AS op2, 'AbC' ~~* 'a_c' AS op3, 'AbC' !~~* 'b%' AS op4, 'abc' OPERATOR(pg_catalog.~~) 'a_c' AS qual_op;
 SELECT 'abcbcd' LIKE '%b_d' AS backtrack_ok, 'abcbcx' LIKE '%b_d' AS backtrack_fail, '' LIKE '%' AS empty_pct, '' LIKE '_' AS empty_under;
 SELECT 'a_c%d' LIKE 'a#_c#%d' ESCAPE '#' AS esc_hash, 'a_b' LIKE 'a🔑_b' ESCAPE '🔑' AS esc_emoji, 'a\b' LIKE 'a\b' ESCAPE '' AS esc_disabled, 'a%b' LIKE 'a%b' ESCAPE '' AS esc_disabled_wild;
+SELECT 'pg_catalog' NOT LIKE 'pg/_'::varchar || '%' ESCAPE '/' AS cat_not_like, 'public' NOT LIKE 'pg/_'::varchar || '%' ESCAPE '/' AS pub_not_like, 'AbC_1' ILIKE 'a' || 'bc' || '/_' || '%' ESCAPE '' || '/' AS ilike_concat, ('abc' LIKE 'a' || '%') = true AS paren_eq, 'abc' LIKE 'a' || '%' = true AS like_prec_eq;
+--error 42601
+SELECT 'a' LIKE 'a' LIKE 't';
+--error 42601
+SELECT 'a' ILIKE 'a' ILIKE 't';
 --error 22025
 SELECT 'abc' LIKE E'abc\\';
 --error 22025
@@ -41,10 +46,12 @@ SELECT sum(CASE WHEN c4 = 'ok' THEN 1 ELSE 0 END) AS eq_ok_cnt FROM bpchar_expr;
 SELECT length(c4) AS trimmed_chars, c4, count(*) AS grp_cnt FROM bpchar_expr GROUP BY c4 ORDER BY c4;
 SELECT id FROM bpchar_expr WHERE c4 = 'ok      ' ORDER BY id;
 CREATE VIEW v_str_ops AS SELECT id, POSITION('ok' IN c4) AS pos, TRIM(BOTH 'o' FROM c4) AS tr, tag LIKE 'lock#_%' ESCAPE '#' AS is_locked FROM bpchar_expr;
+CREATE VIEW v_like_cat AS SELECT id, tag NOT LIKE 'lock/_'::varchar || '%' ESCAPE '/' AS not_locked FROM bpchar_expr;
 ALTER TABLE bpchar_expr ADD COLUMN c6 character(6) DEFAULT 'hi';
 --kill
 --start
 SELECT id, pos, tr, is_locked FROM v_str_ops ORDER BY id;
+SELECT id, not_locked FROM v_like_cat ORDER BY id;
 SELECT id, c6, octet_length(c6) AS oct6, character_length(c6) AS len6 FROM bpchar_expr ORDER BY id;
 SELECT pg_get_constraintdef(oid, true) AS excl_def FROM pg_constraint WHERE conname = 'tag_like_excl';
 PREPARE p_str AS SELECT POSITION($1 IN $2) AS pos, SUBSTRING($2 FROM $3::int4 FOR $4::int4) AS sub, $2 LIKE $5 ESCAPE $6 AS matched;
@@ -56,5 +63,9 @@ EXECUTE p_str('a', 'Thomas', 1, 2, 'T%', 'xy');
 EXECUTE p_str(NULL, 'Thomas', 1, 2, NULL, 'xy');
 EXECUTE p_str('om', 'Thomas', 2, 3, 'T_o%s', '#');
 DEALLOCATE PREPARE p_str;
+PREPARE p_like_cat(varchar) AS SELECT count(*) > 0 AS has_public FROM pg_catalog.pg_namespace WHERE nspname = 'public' AND nspname NOT LIKE $1::varchar || '%' ESCAPE '/';
+EXECUTE p_like_cat('pg/_');
+DEALLOCATE PREPARE p_like_cat;
+DROP VIEW v_like_cat;
 DROP VIEW v_str_ops;
 DROP TABLE bpchar_expr;

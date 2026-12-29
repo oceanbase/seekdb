@@ -943,8 +943,8 @@ def run_catalog_format(binary, work):
             client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY)")
     marker = directory / "store" / "2" / "catalog.format"
     version = marker.read_bytes()
-    assert version == b"pg-catalog-v36", version
-    for old_version in (b"pg-catalog-v35", b"pg-catalog-v34", b"pg-catalog-v33", b"pg-catalog-v32", b"pg-catalog-v31", b"pg-catalog-v30", b"pg-catalog-v29", b"pg-catalog-v28"):
+    assert version == b"pg-catalog-v37", version
+    for old_version in (b"pg-catalog-v36", b"pg-catalog-v35", b"pg-catalog-v34", b"pg-catalog-v33", b"pg-catalog-v32", b"pg-catalog-v31", b"pg-catalog-v30", b"pg-catalog-v29", b"pg-catalog-v28"):
         marker.write_bytes(old_version)
         result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
         assert result.returncode != 0 and "incompatible catalog format" in result.stderr, result
@@ -1295,6 +1295,45 @@ def check_portal_lifetime(sock, reader):
     expect([(b"C", b"ROLLBACK\0"), idle], rollback)
     expect([*one, idle], count_bind, run, sync)
 
+    # SQL DECLARE cursors and PL/pgSQL refcursors share the wire Portal namespace
+    # for Bind duplicate checks, Describe('P'), suspended Execute(max_rows), and Close('P').
+    suspended = (b"s", b"")
+    closed = (b"3", b"")
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([(b"C", b"DECLARE CURSOR\0"), active],
+           frame(b"Q", b"DECLARE sql_cur CURSOR FOR SELECT generate_series(1, 3) AS n\0"))
+    expect([(b"E", b"42P03"), failed], bind_frame(b"s", b"sql_cur"), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([(b"C", b"DECLARE CURSOR\0"), active],
+           frame(b"Q", b"DECLARE sql_cur CURSOR FOR SELECT generate_series(1, 3) AS n\0"))
+    expect([(b"D", wire_values([b"1"])), (b"D", wire_values([b"2"])), suspended, active],
+           execute_frame(b"sql_cur", 2), sync)
+    expect([(b"D", wire_values([b"3"])), (b"C", b"SELECT 1\0"), active],
+           execute_frame(b"sql_cur", 2), sync)
+    expect([closed, active], frame(b"C", b"Pno_such_portal\0"), sync)
+    expect([closed, active], frame(b"C", b"Psql_cur\0"), sync)
+    expect([missing, failed], execute_frame(b"sql_cur", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    open_proc = (
+        b"DO $$ DECLARE rc refcursor := 'proc_cur'; "
+        b"BEGIN OPEN rc FOR SELECT generate_series(10, 12) AS n; END $$\0"
+    )
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([(b"C", b"DO\0"), active], frame(b"Q", open_proc))
+    expect([(b"C", b"SAVEPOINT\0"), active], frame(b"Q", b"SAVEPOINT sp_dup\0"))
+    expect([(b"E", b"42P03"), failed], bind_frame(b"s", b"proc_cur"), sync)
+    expect([(b"C", b"ROLLBACK\0"), active], frame(b"Q", b"ROLLBACK TO SAVEPOINT sp_dup\0"))
+    expect([(b"D", wire_values([b"10"])), (b"D", wire_values([b"11"])), suspended, active],
+           execute_frame(b"proc_cur", 2), sync)
+    expect([(b"D", wire_values([b"12"])), (b"C", b"SELECT 1\0"), active],
+           execute_frame(b"proc_cur", 2), sync)
+    expect([closed, active], frame(b"C", b"Pproc_cur\0"), sync)
+    expect([missing, failed], frame(b"D", b"Pproc_cur\0"), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
 
 def check_suspended_portals(sock, reader):
     sync = frame(b"S")
@@ -1526,6 +1565,20 @@ def check_array_codecs(client):
                   array_binary(1043, b"", b"NULL", b"a", None, dims=[(2, -2), (2, 0)]))
     check_payload(pg, 3905, b'{empty,"(,4)","[7,)"}',
                   array_binary(3904, b"\1", struct.pack("!Bii", 8, 4, 4), struct.pack("!Bii", 18, 4, 7)))
+    box_bin = struct.pack("!dddd", 1.0, 1.0, 0.0, 0.0)
+    check_payload(pg, 603, b"(1,1),(0,0)", box_bin)
+    check_payload(pg, 1020, b"{(1,1),(0,0);NULL}", array_binary(603, box_bin, None))
+    nan_box = pg.exec_params(
+        b"SELECT $1::text, $2::text",
+        [
+            struct.pack("!dddd", 1.0, float("nan"), float("nan"), 0.0),
+            struct.pack("!dddd", float("nan"), 0.0, 1.0, float("nan")),
+        ],
+        param_types=[603, 603],
+        param_formats=[1, 1],
+    )
+    assert nan_box.status == ExecStatus.TUPLES_OK, nan_box.error_message
+    assert nan_box.get_value(0, 0) == nan_box.get_value(0, 1) == b"(NaN,NaN),(1,0)"
     client.execute("SET TIME ZONE 'America/New_York'")
     check_payload(pg, 1185, b'{"2024-11-03 01:30:00-04","2024-11-03 01:30:00-05"}',
                   array_binary(1184, *(struct.pack("!q", n) for n in (783927000000000, 783930600000000))))
@@ -1828,6 +1881,48 @@ def check_extended_protocol(client):
             check_copy_batch(sock, reader)
 
 
+def check_describe_declared_cursor_portal(client):
+    client.execute("BEGIN")
+    client.execute("DECLARE cur_text CURSOR FOR SELECT 1::int4 AS id, 'abc'::text AS label")
+    res = client.pgconn.describe_portal(b"cur_text")
+    assert res.status == ExecStatus.COMMAND_OK, res.error_message
+    assert res.nfields == 2
+    assert [(res.fname(i), res.ftype(i), res.fformat(i)) for i in range(2)] == [
+        (b"id", 23, 0),
+        (b"label", 25, 0),
+    ]
+    # Describe must not materialize away or advance cursor rows.
+    assert client.execute("FETCH 1 FROM cur_text").fetchall() == [(1, "abc")]
+
+    client.execute("DECLARE cur_bin BINARY CURSOR FOR SELECT 1::int4 AS id, 'abc'::text AS label")
+    res = client.pgconn.describe_portal(b"cur_bin")
+    assert res.status == ExecStatus.COMMAND_OK, res.error_message
+    assert res.nfields == 2
+    assert [(res.fname(i), res.ftype(i), res.fformat(i)) for i in range(2)] == [
+        (b"id", 23, 1),
+        (b"label", 25, 1),
+    ]
+
+    with client.cursor(name="srv_cur") as cur:
+        cur.execute("SELECT generate_series(1, 5) AS n")
+        collected = []
+        while batch := cur.fetchmany(2):
+            collected.extend(row[0] for row in batch)
+        assert collected == [1, 2, 3, 4, 5]
+
+    client.execute("CLOSE cur_text")
+    res = client.pgconn.describe_portal(b"cur_text")
+    assert res.status == ExecStatus.FATAL_ERROR
+    assert res.error_field(DiagnosticField.SQLSTATE) == b"34000"
+    assert client.pgconn.transaction_status == TransactionStatus.INERROR
+
+    client.execute("ROLLBACK")
+    res = client.pgconn.describe_portal(b"cur_bin")
+    assert res.status == ExecStatus.FATAL_ERROR
+    assert res.error_field(DiagnosticField.SQLSTATE) == b"34000"
+    assert client.pgconn.transaction_status == TransactionStatus.IDLE
+
+
 def run_extended_protocol(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "extended", password, work / "extended.log", stop=signal.SIGTERM) as port:
@@ -1835,6 +1930,8 @@ def run_extended_protocol(binary, work):
             check_extended_protocol(client)
         with closing(connect(port, password)) as client:
             check_statement_lifecycle(client)
+        with closing(connect(port, password)) as client:
+            check_describe_declared_cursor_portal(client)
         with closing(connect(port, password)) as client:
             check_copy_protocol(client)
         check_idle_in_transaction_timeout(port, password)

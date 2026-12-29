@@ -127,3 +127,31 @@ Z(E)
 > Q ROLLBACK
 C ROLLBACK
 Z(I)
+> Q BEGIN
+C BEGIN
+Z(T)
+> Q DO $$ DECLARE rc refcursor := 'pr_cur'; BEGIN OPEN rc FOR SELECT generate_series(10,12) AS n; END $$
+C DO
+Z(T)
+> Describe P pr_cur
+> Execute pr_cur 1
+> Sync
+T n:23/0
+D "10"
+s
+Z(T)
+> Q FETCH 1 FROM pr_cur
+T n:23/0
+D "11"
+C FETCH 1
+Z(T)
+> Execute pr_cur 0
+> Close P pr_cur
+> Sync
+D "12"
+C SELECT 1
+3
+Z(T)
+> Q ROLLBACK
+C ROLLBACK
+Z(I)
