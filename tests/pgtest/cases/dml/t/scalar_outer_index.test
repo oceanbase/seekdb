@@ -8,6 +8,12 @@ explain (analyze, costs off, buffers off, timing off, summary off)
 select d.n, (select d.n from lookup_keys i where i.k=d.k) as v from driver d;
 select d.n, (select d.n from lookup_keys i where d.k=i.k) as v
 from driver d order by 1;
+-- Both comparisons must retain the parameterized index path. The first
+-- comparison never matches, so the second probe runs for every driver row.
+explain (analyze, costs off, buffers off, timing off, summary off)
+select (select d.n from lookup_keys i where i.k=d.k) in (d.n+1,d.n) from driver d;
+select d.n, (select d.n from lookup_keys i where i.k=d.k) in (d.n+1,d.n) as found
+from driver d order by d.n;
 -- A second scope must preserve the original driver's binding.
 select d.n, (select (select d.n from lookup_keys i where i.k=d.k)
              from generate_series(1,1) x) as v from driver d order by 1;

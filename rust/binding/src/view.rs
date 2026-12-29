@@ -153,6 +153,8 @@ pub(crate) fn bind_view<'sql>(
         ancestor = parent.parent;
     }
     let table = RelationRef {
+        binding: None,
+        shared_binding: false,
         returning_image: false,
         only: source.only,
         id: view.id,

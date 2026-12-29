@@ -167,9 +167,10 @@ const MAX_NODES: usize = 65_536;
 pub(super) fn copy_probes(probes: &mut Vec<ScalarProbe<'_>>, copies: Vec<usize>) -> Result<(), Unsupported> {
     let mut budget = Budget(MAX_NODES);
     for index in copies {
-        let probe = probes.get(index).ok_or(Unsupported)?;
+        let probe = probes.get_mut(index).ok_or(Unsupported)?;
         budget.probe(probe)?;
-        probes.push(probe.clone());
+        let copy = probe.clone();
+        probes.push(copy);
     }
     Ok(())
 }
@@ -211,14 +212,14 @@ impl Budget {
         Ok(())
     }
 
-    fn probe(&mut self, probe: &ScalarProbe<'_>) -> Result<(), Unsupported> {
+    fn probe(&mut self, probe: &mut ScalarProbe<'_>) -> Result<(), Unsupported> {
         match probe {
             ScalarProbe::Rows(row) => {
                 self.predicates(&row.predicates)?;
                 self.expression(&row.target.expression)?;
                 self.keys(&row.order)?;
-                for (_, child) in &row.children { self.probe(child)?; }
-                self.plan(&row.input)
+                for (_, child) in &mut row.children { self.probe(child)?; }
+                self.plan(&mut row.input)
             }
             ScalarProbe::Query { input, .. } => self.plan(input),
             ScalarProbe::RowTest { input, test, .. } => {
@@ -228,12 +229,20 @@ impl Budget {
         }
     }
 
-    fn plan(&mut self, plan: &LogicalPlan<'_>) -> Result<(), Unsupported> {
+    // The extra slots need independent execution state (including volatile
+    // targets), but copying a plan does not introduce a new SQL range.
+    fn plan(&mut self, plan: &mut LogicalPlan<'_>) -> Result<(), Unsupported> {
         use LogicalPlan::*;
         self.charge(1)?;
         match plan {
-            OneRow | Scan { .. } => {}
-            Recursive { traversal, anchor, filter, projection, .. } => {
+            OneRow => {}
+            Scan { table, .. } => {
+                table.shared_binding = true;
+            }
+            Recursive { traversal, anchor, filter, projection, joined, .. } => {
+                if let Some((_, table)) = joined {
+                    table.shared_binding = true;
+                }
                 if let Some((spec, columns)) = traversal {
                     self.projection(columns)?;
                     if let Some((_, values)) = &spec.cycle {
@@ -242,13 +251,14 @@ impl Budget {
                 }
                 self.predicates(filter)?;
                 self.projection(projection)?;
-                self.plan(&anchor.input)?;
+                self.plan(&mut anchor.input)?;
             }
             FunctionScan { argument, probes, .. } => {
                 self.expression(argument)?;
                 for (_, child) in probes { self.probe(child)?; }
             }
-            Sample { percent, seed, .. } => {
+            Sample { table, percent, seed, .. } => {
+                table.shared_binding = true;
                 self.expression(percent)?;
                 if let Some(seed) = seed { self.expression(seed)?; }
             }

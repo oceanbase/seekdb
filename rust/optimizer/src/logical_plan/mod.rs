@@ -752,9 +752,15 @@ fn collect_expr(expr: &Expr, kinds: &mut [Option<SubqueryKind>]) {
 }
 
 fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
+    // Keep view boundaries for transformations that replace a quantified
+    // comparison with a different input or materialization strategy.
+    probe_scope_is_local(query, depth, false)
+}
+
+fn probe_scope_is_local(query: &Query<'_>, depth: usize, scalar_result: bool) -> bool {
     let outside = |expr: &Expr| expr.references_beyond(depth);
     query.set.as_ref().is_none_or(|set| match &set.input {
-        SetInput::Compound(branches) => branches.iter().all(|b| independent_probe(&b.query, depth)),
+        SetInput::Compound(branches) => branches.iter().all(|b| probe_scope_is_local(&b.query, depth, scalar_result)),
         SetInput::Values { rows, .. } => !rows.iter().any(outside),
         SetInput::Recursive(..) => false,
     }) && !query.projection.iter().any(|item| outside(&item.expression))
@@ -776,16 +782,21 @@ fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
                     && seed.as_deref().is_none_or(|expr| !outside(expr)),
                 _ => true,
             },
+            // A stored view cannot refer to the caller. Once the scalar
+            // plan is fixed it is safe to cache the result if the referencing
+            // query itself has no outer columns.
+            RangeTableEntry::View { table, .. } => scalar_result
+                && table.snapshot.is_none() && table.sampling.is_none(),
             RangeTableEntry::CommonTable { reference, .. } => query.common_tables.get(reference.index)
-                .is_some_and(|table| independent_probe(&table.query, depth)),
+                .is_some_and(|table| probe_scope_is_local(&table.query, depth, scalar_result)),
             RangeTableEntry::Generator { argument, .. } => !outside(argument),
             // Only LATERAL introduces a parent binding. Ordinary derived
             // tables and UNION branches inherit the enclosing parent.
             RangeTableEntry::Derived { query, lateral, snapshot: None, .. } =>
-                independent_probe(query, depth + usize::from(*lateral)),
+                probe_scope_is_local(query, depth + usize::from(*lateral), scalar_result),
             _ => false,
         })
-        && query.subqueries.iter().all(|child| independent_probe(child, depth + 1))
+        && query.subqueries.iter().all(|child| probe_scope_is_local(child, depth + 1, scalar_result))
 }
 
 // Use the same dense numbering as probe_kinds. Allocate the slots only
@@ -943,6 +954,8 @@ fn plan_probes<'sql>(
             let input = Box::new(optimize_block(child, correlated)?);
             return Ok(ScalarProbe::RowTest { input, test, correlated });
         }
+        let scalar_result = matches!(kind, SubqueryKind::Scalar | SubqueryKind::Array);
+        let local = |query: &Query<'_>| probe_scope_is_local(query, 0, scalar_result);
         if kind == SubqueryKind::Set {
             if plain_exists(&child) {
                 if redundant_exists_limit(&child) {
@@ -994,7 +1007,7 @@ fn plan_probes<'sql>(
             {
                 return Err(Unsupported);
             }
-            let independent = independent_probe(&child, 0);
+            let independent = local(&child);
             let input = optimize_block(child, !independent)?;
             return Ok(ScalarProbe::Query { kind, input: Box::new(input), independent });
         }
@@ -1008,10 +1021,9 @@ fn plan_probes<'sql>(
         }
         // An uncorrelated scalar or array of independent probes is a
         // single result for this execution, even with a volatile target.
-        let cache_nested = matches!(kind, SubqueryKind::Scalar | SubqueryKind::Array)
-            && child.subqueries.iter().all(|q| independent_probe(q, 0));
+        let cache_nested = scalar_result && child.subqueries.iter().all(local);
         let independent = (child.subqueries.is_empty() || policy.is_some() || cache_nested)
-            && independent_probe(&child, 0);
+            && local(&child);
         let (nested, copies) = probe_kinds(&mut child)?;
         // The source expands merged USING keys in all consumers. Keep
         // targets, sort keys and nested subqueries attached until then.

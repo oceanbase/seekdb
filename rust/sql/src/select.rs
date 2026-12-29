@@ -109,7 +109,7 @@ pub(crate) trait ReadCatalog {
     fn input_settings(&self) -> Option<&variables::SessionSettings> { None }
     fn languages(&self) -> crate::LanguageRegistry { Default::default() }
     type Metadata;
-    type Table;
+    type Table: Clone;
     type Index;
 
     fn lookup_source(&mut self, source: TableReference<'_>, checks: &mut ColumnChecks)
@@ -864,6 +864,33 @@ impl<T, I> PlannedRead<'_, T, I> {
     }
 }
 
+// All direct references have the caller's authorization. Assign each
+// occurrence its own slot before a view can introduce an identical OID
+// under a different role, or the optimizer can rearrange the ranges.
+fn bind_direct_ranges<T>(query: &mut query::Query<'_>, tables: &[ReadTable<T>]) {
+    type Slots = BTreeMap<(catalog_types::Oid, std::num::NonZeroU64), Vec<usize>>;
+    fn bind(query: &mut query::Query<'_>, slots: &mut Slots) {
+        for entry in &mut query.relations {
+            match entry {
+                query::RangeTableEntry::Table(table) => {
+                    table.binding = slots.get_mut(&(table.id, table.version)).and_then(Vec::pop);
+                }
+                query::RangeTableEntry::Derived { query, .. } => bind(query, slots),
+                _ => {}
+            }
+        }
+        for child in query.block_mut().nested_queries() {
+            bind(child, slots);
+        }
+    }
+    if tables.is_empty() { return; }
+    let mut slots = Slots::new();
+    for (index, table) in tables.iter().enumerate().rev() {
+        slots.entry((table.columns.id, table.columns.version)).or_default().push(index);
+    }
+    bind(query, &mut slots);
+}
+
 pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
     analyzed: AnalyzedSelect<'sql, C>,
@@ -886,6 +913,7 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
     } = analyzed;
     let stored_owner = match stored_access { Some(StoredAccess::Owner(oid)) => Some(oid), _ => None };
     let expanded = stored_access.is_some() || !views.is_empty();
+    bind_direct_ranges(&mut bound, &tables);
     if expanded {
         let mut checks = ColumnChecks::default();
         rewrite::expand_views::<error::Error>(
@@ -894,6 +922,7 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
             |reference, owner| match catalog.stored_source(reference, owner.or(stored_owner), &mut checks)? {
                 ReadSource::Base(table) => {
                     catalog.authorize_select(&table.handle)?;
+                    reference.binding = Some(tables.len());
                     tables.push(table);
                     Ok(None)
                 }
@@ -953,7 +982,10 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
     let search = (!has_write_target).then_some(join::Search {
         collapse_limit: collapse.join, geqo_threshold: collapse.geqo_threshold,
     });
-    let mut storage = StorageCatalog { search, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
+    let mut storage = StorageCatalog {
+        search, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog,
+        tables: tables.into_iter().map(Some).collect(), shared_scans: BTreeMap::new(), index_scan, joins,
+    };
     let mut init_plans = None;
     if let Some(indices) = retained {
         let [query::RangeTableEntry::Derived { query, .. }] = bound.relations.as_mut_slice() else {
@@ -978,7 +1010,7 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
     }
     let rules = if has_write_target { &WRITE_OPTIMIZER } else { &OPTIMIZER };
     let mut optimized = optimizer::optimize(bound, &mut storage, parallel, rules)?;
-    if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
+    if storage.tables.iter().any(Option::is_some) { return Err(sql_error::unsupported()); }
     optimizer::physical_planner::finish_statement(
         &mut optimized, &mut storage, reject,
         !locks_rows && !requires_transaction && init_plans.is_none(),
@@ -997,14 +1029,47 @@ struct StorageCatalog<'a, 'b, C: ReadCatalog> {
     index_scan: bool,
     joins: optimizer::physical_planner::JoinMethods,
     catalog: &'a mut C,
-    tables: Vec<ReadTable<C::Metadata>>,
+    tables: Vec<Option<ReadTable<C::Metadata>>>,
+    shared_scans: BTreeMap<usize, SharedScan<C::Table>>,
+}
+
+struct SharedScan<T> {
+    scan: ScanTable<T>,
+    reorderable: bool,
+}
+
+struct ScanMetadata<'a> {
+    slots: &'a [u64],
+    columns: &'a [catalog_types::Column],
+    reorderable: bool,
 }
 
 impl<C: ReadCatalog> StorageCatalog<'_, '_, C> {
+    fn shared_scan(&self, source: &RelationRef<'_>) -> Option<&SharedScan<C::Table>> {
+        if !source.shared_binding { return None; }
+        self.shared_scans.get(&source.binding?)
+    }
+
+    // Index selection and costing run before take_table. A second use has
+    // the same layout and eligibility even after the first took the handle.
+    fn scan_metadata(&self, source: &RelationRef<'_>) -> Option<ScanMetadata<'_>> {
+        if let Some(entry) = self.shared_scan(source) {
+            return Some(ScanMetadata {
+                slots: &entry.scan.slots, columns: &entry.scan.columns, reorderable: entry.reorderable,
+            });
+        }
+        let table = self.tables.get(source.binding?)?.as_ref()?;
+        Some(ScanMetadata {
+            slots: &table.slots, columns: &table.columns.columns,
+            reorderable: table.virtuals.is_empty() && self.catalog.can_reorder_scan(&table.handle),
+        })
+    }
+
     fn take_handle(&mut self, source: &RelationRef<'_>) -> error::Result<ReadTable<C::Metadata>> {
-        let index = self.tables.iter().position(|t| t.columns.id == source.id && t.columns.version == source.version)
-            .ok_or_else(sql_error::unsupported)?;
-        Ok(self.tables.remove(index))
+        let index = source.binding.ok_or_else(sql_error::unsupported)?;
+        self.tables.get_mut(index).and_then(Option::take)
+            .filter(|table| table.columns.id == source.id && table.columns.version == source.version)
+            .ok_or_else(sql_error::unsupported)
     }
 }
 
@@ -1201,8 +1266,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     }
 
     fn can_reorder_scan(&self, source: &RelationRef<'_>) -> bool {
-        self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)
-            .is_some_and(|t| t.virtuals.is_empty() && self.catalog.can_reorder_scan(&t.handle))
+        self.scan_metadata(source).is_some_and(|metadata| metadata.reorderable)
     }
 
     fn rows_at_most(&self, source: &RelationRef<'_>, limit: usize) -> bool {
@@ -1214,8 +1278,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     }
 
     fn scan_slot(&self, source: &RelationRef<'_>, column: u64) -> Option<usize> {
-        self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)?
-            .slots.iter().position(|&id| id == column)
+        self.scan_metadata(source)?.slots.iter().position(|&id| id == column)
     }
 
     fn strict_join_key(&self, source: &RelationRef<'_>, column: u64) -> error::Result<bool> {
@@ -1246,11 +1309,11 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         if let Some(rows) = self.estimated_rows(source)? { return Ok(Some(rows)); }
         // A product needs a relative size even when a heap has variable
         // length columns. Estimate 32 bytes per unmeasured varlena.
-        let Some(table) = self.tables.iter().find(|t| t.columns.id == source.id) else {
+        let Some(table) = self.scan_metadata(source) else {
             return Ok(None);
         };
         let mut bytes = 28;
-        for column in &table.columns.columns {
+        for column in table.columns {
             if column.visibility == catalog_types::ColumnVisibility::Hidden { continue; }
             let width = column.column_type.sql_type.oid().len_bytes();
             bytes += if width > 0 { i32::from(width) } else { 32 };
@@ -1259,13 +1322,12 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     }
 
     fn scan_layout(&self, source: &RelationRef<'_>) -> Option<Vec<sql_types::ColumnDesc>> {
-        let t = self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)?;
-        t.slots.iter().map(|id| Some(t.columns.columns.iter().find(|c| c.id == *id)?.column_type.clone())).collect()
+        let table = self.scan_metadata(source)?;
+        table.slots.iter().map(|id| Some(table.columns.iter().find(|c| c.id == *id)?.column_type.clone())).collect()
     }
 
     fn scan_width(&self, source: &RelationRef<'_>) -> Option<usize> {
-        self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)
-            .map(|table| table.slots.len())
+        Some(self.scan_metadata(source)?.slots.len())
     }
 
     fn analyzed_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
@@ -1278,11 +1340,11 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         }
         // Without ANALYZE, estimate heap density over ten initial pages.
         // Leave variable-length layouts to the default join order.
-        let Some(table) = self.tables.iter().find(|t| t.columns.id == source.id) else {
+        let Some(table) = self.scan_metadata(source) else {
             return Ok(None);
         };
         let mut payload = 0;
-        for column in &table.columns.columns {
+        for column in table.columns {
             if column.visibility == catalog_types::ColumnVisibility::Hidden {
                 continue;
             }
@@ -1567,10 +1629,16 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     }
 
     fn take_table(&mut self, source: &RelationRef<'_>, filters: &[query::Predicate]) -> error::Result<ScanTable<C::Table>> {
+        // Only explicit copies of a range reuse its prepared descriptor.
+        // Each physical scan still opens its own cursor at execution.
+        if let Some(entry) = self.shared_scan(source) {
+            return Ok(entry.scan.clone());
+        }
+        let index = source.binding.ok_or_else(sql_error::unsupported)?;
         let table = self.take_handle(source)?;
-        // take_handle consumes one entry per range. The remaining count
-        // identifies this instance even for two references to the same CTE.
-        let handle = self.catalog.prepare_scan(table.handle, self.tables.len(), source.only, filters, table.virtuals, self.scans)?;
+        let reorderable = source.shared_binding
+            && table.virtuals.is_empty() && self.catalog.can_reorder_scan(&table.handle);
+        let handle = self.catalog.prepare_scan(table.handle, index, source.only, filters, table.virtuals, self.scans)?;
         let partition_key = if self.locks_rows { self.catalog.partition_lock_columns(&handle)? } else { None };
         let row_key = partition_key.unwrap_or(table.row_key).into_iter().map(|id| {
             let column = table.columns.columns.iter().find(|c| c.id == id).ok_or_else(sql_error::invalid_row)?;
@@ -1586,6 +1654,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
             },
         };
         if let Some(observer) = &mut self.origins_observer { observer.scan(&scan, source.column_labels.as_deref()); }
+        if source.shared_binding {
+            self.shared_scans.insert(index, SharedScan { scan: scan.clone(), reorderable });
+        }
         Ok(scan)
     }
 

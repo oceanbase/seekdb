@@ -53,6 +53,7 @@ impl ColumnOrigins {
     }
 }
 
+#[derive(Clone)]
 pub struct ScanTable<T> {
     pub columns: Vec<catalog_types::Column>,
     pub handle: T,

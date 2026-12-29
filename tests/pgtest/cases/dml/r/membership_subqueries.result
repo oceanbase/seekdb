@@ -115,3 +115,31 @@ a
 2
 last_value
 1
+matched
+t
+a
+1
+missing
+f
+matched
+t
+last_value
+2
+matched
+t
+last_value
+3
+matched	absent
+t	NULL
+inherited	parent_only
+t	NULL
+matched
+t
+t
+last_value
+2
+matched
+t
+f
+last_value
+4

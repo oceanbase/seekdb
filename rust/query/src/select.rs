@@ -109,6 +109,13 @@ pub enum RangeTableEntry<'sql> {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct RelationRef<'sql> {
+    /// Statement-local authorized range. A stored view gets fresh bindings
+    /// on expansion, even when the caller references the same table.
+    #[serde(skip)]
+    pub binding: Option<usize>,
+    /// Independent evaluations of a duplicated probe reuse one binding.
+    #[serde(skip)]
+    pub shared_binding: bool,
     /// OLD and NEW have no physical row for one side of INSERT or DELETE.
     #[serde(skip)]
     pub returning_image: bool,

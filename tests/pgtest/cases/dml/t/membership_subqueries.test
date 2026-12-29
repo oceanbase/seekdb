@@ -116,3 +116,43 @@ SELECT a FROM early WHERE a NOT IN ((SELECT a-2),(SELECT nextval('q')::int+b),(S
 SELECT last_value FROM q;
 DROP SEQUENCE q;
 DROP TABLE early;
+
+-- Repeated comparisons of a scalar subquery share its authorized range,
+-- but evaluate each reached comparison in its own lazy slot.
+CREATE TABLE lhs(a int);
+INSERT INTO lhs VALUES (1);
+CREATE TABLE rhs(x int);
+INSERT INTO rhs VALUES (2);
+SELECT (SELECT x FROM rhs) IN (a,a+1) AS matched FROM lhs;
+SELECT a FROM lhs WHERE (SELECT x FROM rhs) IN (a,a+1);
+SELECT (SELECT x FROM rhs WHERE x=a+1) NOT IN (a,a+1) AS missing FROM lhs;
+CREATE SEQUENCE visits;
+SELECT (SELECT nextval('visits')::int FROM rhs) IN (a+5,a+1) AS matched FROM lhs;
+SELECT last_value FROM visits;
+SELECT (SELECT nextval('visits')::int FROM rhs) IN (a+2,a+3) AS matched FROM lhs;
+SELECT last_value FROM visits;
+DROP SEQUENCE visits;
+SELECT (SELECT x FROM rhs) IN (a,a+1) AS matched, (SELECT x FROM rhs WHERE x<0) AS absent FROM lhs;
+-- Two references to the same OID can have different scan scopes.
+CREATE TABLE rhs_child() INHERITS (rhs);
+INSERT INTO rhs_child VALUES (1);
+SELECT (SELECT x FROM rhs WHERE x=1) IN (a,a+5) AS inherited,
+       (SELECT x FROM ONLY rhs WHERE x=1) IN (a,a+1) AS parent_only FROM lhs;
+DROP TABLE rhs_child;
+-- A view does not itself make the probe correlated. Each of the two
+-- independent slots is reused across rows until an outer column is read.
+INSERT INTO lhs VALUES (1);
+CREATE VIEW rhs_view AS SELECT x FROM rhs;
+CREATE SEQUENCE visits;
+SELECT (SELECT nextval('visits')::int FROM rhs_view) IN (a+5,a+1) AS matched FROM lhs;
+SELECT last_value FROM visits;
+ALTER SEQUENCE visits RESTART WITH 1;
+SELECT (SELECT nextval('visits')::int FROM rhs_view WHERE x=a+1) IN (a+5,a+1) AS matched
+FROM lhs ORDER BY matched DESC;
+SELECT last_value FROM visits;
+DROP SEQUENCE visits;
+DROP VIEW rhs_view;
+INSERT INTO rhs VALUES (3);
+--error 21000
+SELECT (SELECT x FROM rhs) IN (a,a+1) FROM lhs;
+DROP TABLE rhs, lhs;
