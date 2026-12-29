@@ -581,7 +581,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         suffix.push_str(&format!(" USING {}", column(offset + 1)?));
                     }
                 }
-                if self.pretty && (recursive(cte) || (cte.query.options.values_list && !cte.materialized)) {
+                if self.pretty {
                     let mut label = display_name(&cte.name, true)?;
                     if !cte.column_aliases.is_empty() {
                         let names = cte.column_aliases.iter().map(|c| display_name(c, true)).collect::<Result<Vec<_>>>()?;
@@ -605,7 +605,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     self.select(&cte.query, None)?
                 ));
             }
-            let sep = if self.pretty && q.common_tables.iter().any(|c| c.materialized || recursive(c) || c.query.options.values_list) { "\n " } else { " " };
+            let sep = if self.pretty { "\n " } else { " " };
             sql.push_str(&format!("{keyword} {}{sep}", definitions.join(", ")));
         }
         if let Some(set) = &q.set {
