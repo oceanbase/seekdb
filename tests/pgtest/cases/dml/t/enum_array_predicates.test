@@ -20,6 +20,14 @@ SELECT id,ARRAY[p,'medium',NULL] AS labels,(ARRAY[p,'low'])[1] AS first_label,
        p < ALL(ARRAY['medium'::priority,'high']) AS before_both
 FROM jobs ORDER BY id;
 PREPARE match_any AS SELECT id FROM jobs WHERE p = ANY($1) ORDER BY id;
+PREPARE enum_all AS SELECT 'low'::priority <> ALL($1) AS excluded;
+PREPARE enum_item AS SELECT $1 = ANY(ARRAY['low'::priority]) AS found;
+SELECT name,parameter_types FROM pg_prepared_statements
+WHERE name IN ('enum_all','enum_item','match_any') ORDER BY name;
+EXECUTE enum_all('{high}');
+EXECUTE enum_item('low');
+DEALLOCATE enum_all;
+DEALLOCATE enum_item;
 EXECUTE match_any('{low,high}');
 EXECUTE match_any(NULL);
 --error 22P02

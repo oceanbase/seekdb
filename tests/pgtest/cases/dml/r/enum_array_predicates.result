@@ -10,6 +10,14 @@ id	labels	first_label	before_both
 2	{medium,medium,NULL}	medium	f
 3	{high,medium,NULL}	high	f
 4	{NULL,medium,NULL}	NULL	NULL
+name	parameter_types
+enum_all	{priority[]}
+enum_item	{priority}
+match_any	{priority[]}
+excluded
+t
+found
+t
 id
 1
 3

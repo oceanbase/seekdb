@@ -1254,20 +1254,14 @@ pub(crate) fn array_comparison(
         return call(Function::ArrayComparison { procedure: selected.routine.into(), all },
             vec![left, array], Oid::BOOL.sql_type());
     }
-    if let Some(element) = declaration.as_ref().map(SqlType::base_type).filter(|ty| ty.is_named_enum()) {
-        let selected = resolve_operator(catalog, symbol, &[input(&left), Some(element.oid())])?;
-        if selected.routine.args != [Oid::ANYENUM, Oid::ANYENUM] || selected.routine.comparison.is_none() {
-            return Err(sql_error::unsupported());
-        }
-        let left = apply_conversion(catalog, selected.conversions[0], left)?;
-        return call(Function::ArrayComparison { procedure: selected.routine.into(), all },
-            vec![left, array], Oid::BOOL.sql_type());
-    }
-    let element = declaration.as_ref().map(|ty| ty.base_type().oid());
+    let element = declaration.as_ref().map(|ty| {
+        let base = ty.base_type().oid();
+        if base.is_builtin() { base } else { ty.oid() }
+    });
     if symbol == "=" && !all && element == Some(Oid::RECORD) && input(&left) == Some(Oid::RECORD) {
         return call(Function::ArrayMember, vec![array, left], Oid::BOOL.sql_type());
     }
-    let selected = resolve_operator(catalog, symbol, &[input(&left), element])?;
+    let selected = resolve_operator(catalog, symbol, &[operator_input(&left), element])?;
     let routine = selected.routine;
     if routine.result != Oid::BOOL || routine.returns_set() {
         let message = if routine.returns_set() {
@@ -1280,8 +1274,8 @@ pub(crate) fn array_comparison(
     let target = match selected.conversions[1] {
         ArgumentConversion::Unknown(oid) | ArgumentConversion::Derived(oid) => oid,
         ArgumentConversion::Cast(cast) => cast.target,
-        ArgumentConversion::Any => element.ok_or_else(sql_error::unsupported)?,
-        ArgumentConversion::Exact => routine.args[1],
+        // An exact polymorphic match retains its concrete element identity.
+        ArgumentConversion::Any | ArgumentConversion::Exact => element.ok_or_else(sql_error::unsupported)?,
     };
     let left = apply_conversion(catalog, selected.conversions[0], left)?;
     if element != Some(target) {
