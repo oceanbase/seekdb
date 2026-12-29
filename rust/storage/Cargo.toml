@@ -12,3 +12,6 @@ file-io = { workspace = true }
 tokio = { workspace = true, features = ["rt"] }
 storage-row = { workspace = true }
 checksum = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

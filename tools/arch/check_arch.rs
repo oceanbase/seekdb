@@ -24,9 +24,9 @@ use cargo_metadata::{
 };
 use refpact::{all, any_of, rule, Detail, ItemKind, Kind, Scope, Visibility, Workspace, TAG_TEST};
 
-// Wasmtime 52 needs Rust 1.98. This nightly still emits rustdoc JSON v57
-// for cargo-check-external-types 0.5.0.
-const NIGHTLY: &str = "nightly-2026-06-18";
+// Keep rustdoc JSON at format 57 for cargo-check-external-types 0.5.0.
+// This nightly also supports slice::subslice_range in the storage crate.
+const NIGHTLY: &str = "nightly-2026-06-22";
 const MAX_API_WORKERS: usize = 8;
 
 type Name = &'static str;

@@ -72,11 +72,10 @@ impl Decisions {
         old.map(|(_, entry)| entry)
     }
 
-    fn remove_if(&mut self, id: TxId, removable: impl FnOnce(&TxEntry) -> bool) -> Option<Box<TxEntry>> {
+    fn remove(&mut self, id: TxId) -> Option<Box<TxEntry>> {
         let (number, slot) = Self::position(id);
         let std::collections::btree_map::Entry::Occupied(mut page) = self.0.entry(number) else { return None };
         let page_data = page.get_mut();
-        if !removable(&page_data.slots[slot].as_ref()?.1) { return None; }
         let (_, entry) = page_data.slots[slot].take()?;
         page_data.used -= 1;
         if page_data.used == 0 { page.remove(); }
@@ -175,15 +174,6 @@ impl TransactionDirectory {
         assert!(self.decided.insert(id, entry).is_none());
     }
 
-    // The last resident version was released under State, and storage
-    // certified that no installed pending row can request this decision.
-    pub(crate) fn take_unreferenced_decision(&mut self, id: TxId) -> Option<Box<TxEntry>> {
-        let removed = self.decided.remove_if(id, |entry| !entry.visibility.handle_live.load(Ordering::Acquire)
-            && entry.visibility.physical_refs.load(Ordering::Acquire) == 0);
-        if removed.as_ref().is_some_and(|entry| entry.part != 0) { self.records.mark(id); }
-        removed
-    }
-
     pub(super) fn admission_limit(&self) -> u64 {
         self.admissions.slots.last().map_or(0, |(id, _)| id.0)
     }
@@ -239,7 +229,7 @@ impl TransactionDirectory {
         let next = candidates.next().map(|(&id, _)| id);
         drop(candidates);
         let expired = ids.into_iter().map(|id| {
-            let entry = self.decided.remove_if(id, |_| true).unwrap();
+            let entry = self.decided.remove(id).unwrap();
             if entry.part != 0 { self.records.mark(id); }
             entry
         }).collect();

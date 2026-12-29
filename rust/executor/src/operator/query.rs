@@ -27,6 +27,8 @@ use crate::operator::memory::{row_bytes, MemoryBudget};
 use physical_plan::IndexSearch;
 use crate::operator::reader::{Invocation, LoopEnd};
 
+const INPUT_BATCH: NonZeroUsize = NonZeroUsize::new(64).unwrap();
+
 impl<'a> Inputs<'a> {
     fn subquery(self) -> Self {
         Self { scan_slots: None, worker: None, ..self }
@@ -420,7 +422,7 @@ fn instantiate_node<R: StatementReader>(
                     let request = if crate::operator::projection::needs_row_order(child) {
                         NonZeroUsize::MIN
                     } else {
-                        NonZeroUsize::new(64).unwrap()
+                        INPUT_BATCH
                     };
                     while let Some(batch) = page(source, &mut skip, &mut remaining, request)? {
                         check()?;
@@ -1049,6 +1051,13 @@ fn instantiate_node<R: StatementReader>(
                 let mut skipped = control.metrics.map(|_| 0u64);
                 run(&mut |max| loop {
                     let Some(batch) = child(max)? else { return Ok(None) };
+                    if batch.len() > 1 && matches!(policy, physical_plan::LockPolicy::Wait) {
+                        if let [(table, slots)] = targets.as_slice() {
+                            if reader.try_lock_group(table, &batch, (**slots).clone())? {
+                                return Ok(Some(batch));
+                            }
+                        }
+                    }
                     let mut locked = Vec::with_capacity(batch.len());
                     'candidate: for row in batch {
                         // SKIP LOCKED keeps locks already taken on this candidate.
@@ -1199,8 +1208,15 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::operator::MemoryLimit>>(
                 crate::operator::groups::distinct(child, keys, &layout, memory, run)
             })
         }
-        Operator::Aggregate { input_layout, keys, sets, expressions, hashed, .. } => {
-            open(&mut |child| {
+        Operator::Aggregate { input, input_layout, keys, sets, expressions, hashed, .. } => {
+            // One aggregate result consumes the complete input. A single
+            // output slot should not reduce all input batches to one row.
+            let consume_all = keys.is_empty() && sets.is_empty()
+                && !crate::operator::projection::needs_row_order(input);
+            open(&mut |source| {
+                let child = &mut |max: NonZeroUsize| {
+                    source(if consume_all { max.max(INPUT_BATCH) } else { max })
+                };
                 let layout = crate::operator::groups::comparison_layout(input_layout, keys, eval)?;
                 if *hashed {
                     crate::operator::groups::hash_aggregate(child, !sets.is_empty(), keys, &layout, expressions, params, eval, &check, memory, run)

@@ -536,7 +536,7 @@ seekdb 的混合检索 + 多模引擎同样适用于经典 AI 工作负载：
 
 ### 从源码构建
 
-构建之前，请先根据操作系统安装所需的工具链和依赖。详见[安装工具链](docs/developer-guide/en/toolchain.md)。
+构建之前，请先根据操作系统安装所需的工具链和依赖。
 
 ```bash
 git clone --branch seekrust https://github.com/oceanbase/seekdb.git

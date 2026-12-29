@@ -303,11 +303,6 @@ pub struct StatementWrites<'a> {
 }
 
 impl StatementWrites<'_> {
-    pub fn link_heap_version(&self, tablet: TabletId, old: &[u8], new: &[u8]) -> error::Result<()> {
-        self.storage.engine.link_heap_version(&self.tx.0, &self.statement.0, tablet, old, new)
-            .map_err(|e| TransactionError::classify(e).into())
-    }
-
     /// Reserve an arbiter or tuple key without staging a data mutation.
     /// The caller releases the statement snapshot before waiting and retrying.
     pub fn lock_key(&self, tablet: TabletId, key: &[u8]) -> error::Result<()> {
@@ -316,7 +311,9 @@ impl StatementWrites<'_> {
         match engine.lock_statement_batch(&self.tx.0, &self.statement.0, tablet, keys) {
             Ok(()) => Ok(()),
             Err(transaction::Error::Outcome(TxFailure::Conflict)) => {
-                let watch = engine.watch_statement_write_blocker(&self.tx.0, &self.statement.0, tablet, keys)
+                let watch = engine.watch_statement_lock(
+                    &self.tx.0, &self.statement.0, tablet.into(), key, transaction::RowLockMode::Update,
+                )
                     .map_err(TransactionError::classify)?;
                 Err(RowConflict(watch.map(LockRelease)).into())
             }
@@ -383,11 +380,11 @@ impl storage_row::StatementWrite for StatementWrites<'_> {
             // transactions whose locks we waited for, even at repeatable read.
             let snapshot = self.storage.catalog_snapshot(self.tx)?;
             let read = self.storage.read(tablet, &snapshot, None)?;
-            for row in read.scan(ScanRange {
+            for key in read.scan_keys(ScanRange {
                 lower: std::ops::Bound::Unbounded, upper: std::ops::Bound::Unbounded,
                 reverse: false, limit: usize::MAX,
             })? {
-                if conflict(&row?.0)? {
+                if conflict(&key?)? {
                     return Ok(true);
                 }
             }
@@ -450,10 +447,7 @@ impl StorageEngine {
         isolation: Isolation,
         read_only: bool,
     ) -> Result<Transaction, TransactionError> {
-        self.engine
-            .begin(isolation.policy(), read_only)
-            .map(|tx| Transaction(tx, Default::default()))
-            .map_err(TransactionError::classify)
+        self.begin_client_transaction(isolation, read_only, None, 0, true)
     }
 
     pub fn begin_client_transaction(
@@ -464,6 +458,9 @@ impl StorageEngine {
         client_id: u32,
         explicit: bool,
     ) -> Result<Transaction, TransactionError> {
+        if !read_only {
+            self.assist_before_write();
+        }
         self.engine.begin_for_client(isolation.policy(), read_only, deadline, client_id, explicit)
             .map(|tx| Transaction(tx, Default::default()))
             .map_err(TransactionError::classify)
@@ -776,6 +773,17 @@ impl StorageEngine {
         result
     }
 
+    /// A conflict leaves the batch untouched so the caller can wait in input order.
+    pub fn try_lock_group(
+        &self, tx: &Transaction, statement: &Statement, target: WriteTarget, keys: &[&[u8]],
+    ) -> error::Result<bool> {
+        match self.engine.lock_statement_batch(&tx.0, &statement.0, target, keys) {
+            Ok(()) => Ok(true),
+            Err(transaction::Error::Outcome(TxFailure::Conflict)) => Ok(false),
+            Err(error) => Err(TransactionError::classify(error).into()),
+        }
+    }
+
     /// Reserve one existing key. Nonblocking callers never register a wait
     /// edge. A watcher must retry with a fresh statement after release.
     pub fn lock_row(
@@ -816,13 +824,16 @@ impl StorageEngine {
         target: WriteTarget,
         mutation: Mutation<'_>,
     ) -> Result<(), WriteError> {
-        let watch = |target: WriteTarget, key: &[u8]| {
-            let release = self.engine.watch_statement_write_blocker(&tx.0, &statement.0, target, &[key])
-                .map_err(|e| WriteError::Tablet(TabletError::transaction(e)))?;
-            Err(WriteError::Conflict(release.map(LockRelease)))
-        };
         match self.write_in_statement(tx, statement, target, mutation) {
-            Err(TabletError::Transaction(TransactionError::Outcome(TxFailure::Conflict))) => watch(target, mutation.key()),
+            Err(TabletError::Transaction(TransactionError::Outcome(TxFailure::Conflict))) => {
+                let mode = transaction::RowLockMode::for_mutation(&mutation);
+                let release = if mode == transaction::RowLockMode::Update {
+                    self.engine.watch_statement_lock(&tx.0, &statement.0, target, mutation.key(), mode)
+                } else {
+                    self.engine.watch_statement_write_blocker(&tx.0, &statement.0, target, &[mutation.key()])
+                }.map_err(|e| WriteError::Tablet(TabletError::transaction(e)))?;
+                Err(WriteError::Conflict(release.map(LockRelease)))
+            }
             result => result.map_err(WriteError::Tablet),
         }
     }
@@ -885,6 +896,12 @@ impl Iterator for ScannedRows {
             let (key, row) = row?;
             Ok((key, row.value))
         })
+    }
+}
+
+impl storage_row::RowScan for ScannedRows {
+    fn next_with<T>(&mut self, mut visit: impl FnMut(&[u8], &[u8]) -> T) -> error::Result<Option<T>> {
+        Ok(self.0.next_with(|key, _, value| visit(key, value))?)
     }
 }
 
