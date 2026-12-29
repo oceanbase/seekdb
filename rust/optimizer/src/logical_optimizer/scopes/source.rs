@@ -50,6 +50,7 @@ fn join_operands<'sql>(
 
 pub(super) fn source<'sql>(
     query: &mut Scope<'sql>,
+    has_parents: bool,
     evaluator: &dyn crate::ExpressionEvaluator,
 ) -> Result<LogicalOperator<'sql>, Unsupported> {
     if query.input.joins.roots.is_empty() && query.input.operands.is_empty() {
@@ -59,7 +60,7 @@ pub(super) fn source<'sql>(
         .map(|table| Some((table.plan, table.column_aliases))).collect::<Vec<_>>();
     if let Some(Source::Table(id)) = query.input.joins.single_root() {
         let [relation] = std::mem::take(&mut query.input.operands).try_into().map_err(|_| Unsupported)?;
-        scan(*id, relation, &mut definitions, evaluator)
+        scan(*id, relation, &mut definitions, has_parents, evaluator)
     } else {
         // Preserve the two inputs of each explicit join. In particular,
         // null extension applies to the whole nullable subtree. Visit leaves
@@ -109,7 +110,7 @@ pub(super) fn source<'sql>(
                     Source::Table(id) => {
                         if id.0 != count - relations.len() { return Err(Unsupported); }
                         let relation = relations.next().ok_or(Unsupported)?;
-                        let input = scan(id, relation, &mut definitions, evaluator)?;
+                        let input = scan(id, relation, &mut definitions, has_parents, evaluator)?;
                         let input = if current == first && plan.is_some() {
                             LogicalOperator::Join {
                                 left: Box::new(plan.take().ok_or(Unsupported)?), right: Box::new(input),
@@ -168,12 +169,13 @@ fn scan<'sql>(
     id: RelationIndex,
     relation: Operand<'sql>,
     definitions: &mut [Option<Definition<'sql>>],
+    has_parents: bool,
     evaluator: &dyn crate::ExpressionEvaluator,
 ) -> Result<LogicalOperator<'sql>, Unsupported> {
     let table = match relation {
         Operand::CommonTable { reference, name, alias } if reference.levels == 0 => {
             let (child, mut column_aliases) = definitions.get_mut(reference.index).and_then(Option::take).ok_or(Unsupported)?;
-            let mut input = build_block(child, false, evaluator)?;
+            let mut input = build_block(child, has_parents, evaluator)?;
             if let LogicalOperator::Recursive { anchor, .. } = &mut input {
                 anchor.work.columns = std::mem::take(&mut column_aliases);
             }
@@ -198,8 +200,10 @@ fn scan<'sql>(
                 view: None,
                 column_aliases,
                 row_presence: query.output.row_presence,
+                // Only LATERAL introduces a frame. Ordinary derived inputs
+                // still inherit existing frames from their ancestors.
                 lateral,
-                input: Box::new(build_block(*query, lateral, evaluator)?),
+                input: Box::new(build_block(*query, has_parents || lateral, evaluator)?),
                 schema: Vec::new(),
                 name: alias.to_vec(),
                 alias: alias.into_owned(),
@@ -213,7 +217,7 @@ fn scan<'sql>(
                 column_aliases: Vec::new(),
                 row_presence: query.output.row_presence,
                 lateral: false,
-                input: Box::new(build_block(*query, false, evaluator)?),
+                input: Box::new(build_block(*query, has_parents, evaluator)?),
                 alias: table.alias.map_or_else(|| table.name.clone(), |name| name.into_owned()),
                 schema: table.schema,
                 name: table.name,

@@ -26,7 +26,7 @@ pub(crate) fn simple(query: &Scope<'_>) -> bool {
 
 pub(super) fn build_block<'sql>(
     mut query: Scope<'sql>,
-    lateral: bool,
+    has_parents: bool,
     evaluator: &dyn ExpressionEvaluator,
 ) -> Result<LogicalOperator<'sql>, Unsupported> {
     if query.output.calc_found_rows
@@ -52,7 +52,7 @@ pub(super) fn build_block<'sql>(
     // sibling subqueries need independent probes on the current row.
     let probes = query.apply.len() > 1
         || query.apply.iter().any(|child| !child.apply.is_empty())
-            && (lateral || !independent_membership_chain(&query));
+            && (has_parents || !independent_membership_chain(&query));
     for predicate in &mut query.predicates {
         let cast = project_membership_cast(predicate, &mut query.apply);
         nested_membership(predicate, probes || cast);
@@ -91,7 +91,7 @@ pub(super) fn build_block<'sql>(
                     // A simple scalar key referencing only a more distant
                     // ancestor can be computed once per probe row. The
                     // immediate parent need not be part of the binding.
-                    let hashable = lateral && !grouped && simple_subquery(child)
+                    let hashable = has_parents && !grouped && simple_subquery(child)
                         && child.predicates.is_empty() && !child.output.distinct
                         && matches!(child.input.operands.as_slice(), [Operand::Scan(_)])
                         && matches!(left, Expr::Column(query::ColumnRef::Column(v))
@@ -102,7 +102,7 @@ pub(super) fn build_block<'sql>(
                         matches!(relation, Operand::Function { argument, .. } if argument.references_outer())
                     });
                     let parameterized = !hashable
-                        && (lateral || correlated_function || !independent_probe(child, 1));
+                        && (has_parents || correlated_function || !independent_probe(child, 1));
                     if (parameterized || child.output.values_list || grouped && matches!(left, Expr::Row(_)))
                         && !independent_probe(child, 0)
                     {
@@ -137,7 +137,7 @@ pub(super) fn build_block<'sql>(
                 branches: branches
                     .into_iter()
                     .map(|branch| {
-                        build_block(branch, lateral, evaluator)
+                        build_block(branch, has_parents, evaluator)
                             .map(|plan| (plan, SetBranchExecution::Read))
                     })
                     .collect::<Result<_, _>>()?,
@@ -176,7 +176,7 @@ pub(super) fn build_block<'sql>(
                     traversal: traversal.map(|spec| (spec, query.output.columns)),
                     anchor: Box::new(RecursiveAnchor {
                         strategy: None,
-                        input: build_block(anchor, lateral, evaluator)?,
+                        input: build_block(anchor, has_parents, evaluator)?,
                         work: WorkTable { name, alias, columns: Vec::new() },
                     }),
                     joined, distinct,
@@ -185,7 +185,7 @@ pub(super) fn build_block<'sql>(
                 });
             }
         }
-    } else if !query.apply.is_empty() && (lateral || !query.input.joins.roots.is_empty() || !query.predicates.is_empty()
+    } else if !query.apply.is_empty() && (has_parents || !query.input.joins.roots.is_empty() || !query.predicates.is_empty()
         || query.apply.iter().any(|child| child.output.columns.len() > 1)
         || !row_tests.is_empty() || targets.len() > 1 || targets.contains(&Some(SubqueryKind::Set))
         || targets.contains(&Some(SubqueryKind::Array))
@@ -211,16 +211,16 @@ pub(super) fn build_block<'sql>(
                 child.limit = None;
             }
         }
-        let simple_exists = !lateral && query.input.operands.len() == 1
+        let simple_exists = !has_parents && query.input.operands.len() == 1
             && query.apply.len() == 1 && query.apply[0].input.operands.len() == 1
             && simple_subquery(&query.apply[0])
             && simple_exists_projection(&query.apply[0])
             && !matches!(&query.apply[0].input.operands[0], Operand::Scan(t) if t.sampling.is_some())
             && query.predicates.iter().any(|p| matches!(p, Predicate::Exists { .. }));
-        let correlation = if lateral { None } else { existence::pull_up(&mut query) };
-        let fixed = !lateral && fixed_exists::prove(&query).is_some();
+        let correlation = if has_parents { None } else { existence::pull_up(&mut query) };
+        let fixed = !has_parents && fixed_exists::prove(&query).is_some();
         if targets.iter().all(Option::is_some) && !simple_exists && !fixed && correlation.is_none() {
-            let mut outer = source(&mut query, evaluator)?;
+            let mut outer = source(&mut query, has_parents, evaluator)?;
             let probes = plan_probes(&mut query, targets, row_tests, evaluator)?;
             let probes = attach_source_probes(&mut outer, probes)?;
             if probes.is_empty() {
@@ -232,10 +232,10 @@ pub(super) fn build_block<'sql>(
                 LogicalOperator::ScalarApply { strategy: None, outer: Box::new(outer), probes }
             }
         } else {
-            subquery_filter(&mut query, correlation, lateral, evaluator)?
+            subquery_filter(&mut query, correlation, has_parents, evaluator)?
         }
     } else if query.apply.is_empty() {
-        source(&mut query, evaluator)?
+        source(&mut query, has_parents, evaluator)?
     } else if let Some(child) = query.apply.pop() {
         if targets.as_slice() != [Some(SubqueryKind::Scalar)] || !query.predicates.is_empty()
             || !query.order.is_empty() || query.group.is_some() || distinct {
@@ -820,7 +820,7 @@ fn plan_probes<'sql>(
         let nested = probe_kinds(&mut child);
         // The source expands merged USING keys in all consumers. Keep
         // targets, sort keys and nested subqueries attached until then.
-        let mut input = source(&mut child, evaluator)?;
+        let mut input = source(&mut child, !independent, evaluator)?;
         let tests = RowTests::new(nested.len());
         let children = plan_probes(&mut child, nested, tests, evaluator)?;
         let order = std::mem::take(&mut child.order);
@@ -907,7 +907,7 @@ pub(super) fn simple_subquery(child: &Scope<'_>) -> bool {
 fn subquery_filter<'sql>(
     query: &mut Scope<'sql>,
     correlation: Option<Predicate>,
-    lateral: bool,
+    has_parents: bool,
     evaluator: &dyn ExpressionEvaluator,
 ) -> Result<LogicalOperator<'sql>, Unsupported> {
     use query::Predicate;
@@ -1007,23 +1007,25 @@ fn subquery_filter<'sql>(
             alias: Vec::new(),
         }
     } else {
-        source(&mut child, evaluator)?
+        source(&mut child, false, evaluator)?
     };
-    // LATERAL needs the scan and one local filter to bind the outer row.
-    // Elsewhere the subquery runs before the residual predicates, which
-    // can raise errors or have side effects even on rows it rejects.
-    if lateral && !query.predicates.is_empty() && !negated && predicates.is_empty() {
-        if let Some(condition) = super::super::values_array::sibling_condition(&test, &inner, evaluator) {
-            if !matches!(condition, Expr::Boolean(true)) {
+    // An outer row requires the scan and a single local filter. Without
+    // parents, preserve the membership test before error-raising or volatile
+    // residuals. A constant TRUE can always be removed.
+    if !query.predicates.is_empty() && !negated && predicates.is_empty() {
+        match super::super::values_array::sibling_condition(&test, &inner, has_parents, evaluator) {
+            Some(Expr::Boolean(true)) => return source(query, has_parents, evaluator),
+            Some(condition) if has_parents => {
                 query.predicates.insert(position, Predicate::Truth(condition));
+                return source(query, has_parents, evaluator);
             }
-            return source(query, evaluator);
+            _ => {}
         }
     }
     Ok(LogicalOperator::SubqueryFilter {
         strategy: None,
         negated,
-        outer: Box::new(source(query, evaluator)?),
+        outer: Box::new(source(query, has_parents, evaluator)?),
         inner: Box::new(inner),
         predicates,
         test: Box::new(test),

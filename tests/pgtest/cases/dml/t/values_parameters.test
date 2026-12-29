@@ -67,3 +67,13 @@ SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
 SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
   (SELECT d.k FROM base d WHERE d.k=p.k AND d.k IN (VALUES (1),(2))
    AND 6/d.k>0 LIMIT 1) q ORDER BY 1;
+
+-- The ordinary derived input inherits the ancestor row from LATERAL.
+SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
+  (SELECT s.k FROM
+     (SELECT d.k FROM base d WHERE d.k=p.k AND 1 IN (VALUES (1),(2)) LIMIT 1) s
+   LIMIT 1) q ORDER BY 1;
+SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
+  (SELECT s.k FROM
+     (SELECT d.k FROM base d WHERE d.k=p.k AND d.k IN (VALUES (1),(2)) LIMIT 1) s
+   LIMIT 1) q ORDER BY 1;

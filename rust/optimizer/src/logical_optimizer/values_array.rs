@@ -227,8 +227,13 @@ fn fold(
 pub(super) fn sibling_condition(
     test: &SubqueryTest,
     inner: &LogicalOperator<'_>,
+    has_parents: bool,
     evaluator: &dyn ExpressionEvaluator,
 ) -> Option<Expr> {
+    let SubqueryTest::Quantified { left, .. } = test else { return None };
+    if !has_parents && left.depends_on_row() {
+        return None;
+    }
     comparison(test, cells(inner)?, &[], evaluator)
 }
 
