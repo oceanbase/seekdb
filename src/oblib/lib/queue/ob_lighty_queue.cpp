@@ -108,19 +108,24 @@ int ObLightyQueue::push(void* p)
 
 int ObLightyQueue::pop(void*& p, int64_t timeout)
 {
+  return pop(p, timeout, nullptr);
+}
+
+int ObLightyQueue::pop(void*& p, int64_t timeout, const std::atomic<bool> *stop)
+{
   int ret = OB_SUCCESS;
   if (OB_ISNULL(data_)) {
     ret = OB_NOT_INIT;
   } else {
     void* DUMMY = (void*)(~0ULL);
     uint64_t seq = ATOMIC_FAA(&pop_, 1);
-    uint64_t push_idx = ATOMIC_LOAD(&push_);
-    if (push_idx <= seq) {
-      int64_t abs_timeout = (timeout > 0 ? (get_us() + timeout) : 0);
-      while((push_idx = wait_push(seq, timeout)) <= seq && (timeout = abs_timeout - get_us()) > 0) {
-        PAUSE();
+    if (ATOMIC_LOAD(&push_) <= seq) {
+      if (timeout > 0) {
+        wait_push(seq, timeout, stop);
       }
-      while((push_idx = push_bounded(DUMMY, seq + 1)) < seq) {
+      // A timed out or interrupted consumer still owns its sequence number.
+      // Complete it with a dummy only if no producer reserved the slot.
+      while (push_bounded(DUMMY, seq + 1) < seq) {
         PAUSE();
       }
     }
@@ -154,14 +159,20 @@ uint64_t ObLightyQueue::inc_if_lt(uint64_t *addr, uint64_t *limit_addr, uint64_t
   return nv;
 }
 
-uint64_t ObLightyQueue::wait_push(uint64_t seq, int64_t timeout)
+void ObLightyQueue::wait_push(uint64_t seq, int64_t timeout, const std::atomic<bool> *stop)
 {
-  uint32_t wait_id = get_cond(seq).get_seq();
-  uint64_t push_idx = ATOMIC_LOAD(&push_);
-  if (push_idx <= seq) {
-    get_cond(seq).wait(wait_id, timeout);
-  }
-  return push_idx;
+  const int64_t deadline = get_us() + timeout;
+  Cond &cond = get_cond(seq);
+  do {
+    // Sample the futex sequence before checking stop so a concurrent
+    // wake_all() cannot be lost between the check and the wait.
+    const uint32_t wait_id = cond.get_seq();
+    if (ATOMIC_LOAD(&push_) > seq || (stop != nullptr && stop->load())) {
+      break;
+    }
+    cond.wait(wait_id, timeout);
+    timeout = deadline - get_us();
+  } while (timeout > 0);
 }
 
 int64_t ObLightyQueue::get_us()
