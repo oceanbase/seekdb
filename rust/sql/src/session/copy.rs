@@ -690,7 +690,7 @@ impl Session {
         let source = &copy.source;
         let settings = copy.settings;
         let notices = if node.kind() == parser::NodeKind::Select {
-            self.read(crate::QuerySource { node, source, settings }, None, None, &mut emit)?;
+            self.read(crate::QuerySource { node, source, settings }, None, &mut emit)?;
             self.notices.get_mut().len()
         } else {
             let (_, notices) = self.write(crate::WriteSource { node, source, settings }, None, None, &mut emit)?;

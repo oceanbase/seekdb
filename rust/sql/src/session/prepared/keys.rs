@@ -58,7 +58,7 @@ pub(in crate::session) fn initialize(
         ReadExecution::Ordinary(plan, params) | ReadExecution::Prepared(plan, params, _) => {
             (plan, params)
         }
-        ReadExecution::Point(..) => return Ok(()),
+        ReadExecution::Cached(..) => return Ok(()),
     };
     if params.is_empty() || !plan.requires_transaction {
         return Ok(());

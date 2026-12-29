@@ -198,7 +198,11 @@ impl Session {
     }
 
     pub fn close_statement(&mut self, name: &str) -> bool {
-        self.statements.remove(name).is_some()
+        let Some(statement) = self.statements.remove(name) else { return false };
+        if let Some(statement) = statement {
+            self.plan_cache.forget(&statement.metadata);
+        }
+        true
     }
 
     pub fn named_statement(&self, name: &str) -> Option<Arc<PreparedStatement>> {

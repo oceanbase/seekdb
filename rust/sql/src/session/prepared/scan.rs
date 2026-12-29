@@ -16,7 +16,7 @@
 //! A bounded index probe estimates equality fanout without reading the heap.
 
 use super::PreparedMetadata;
-use crate::session::explain::Origins;
+use crate::session::{cache, explain::Origins};
 use crate::{rows::Access, select, session::ReadPlan, QuerySource, ReadCatalog};
 use optimizer::physical_planner::scan::prepared::{
     sequential_cost, Equality, Estimate, PROBE_LIMIT,
@@ -34,6 +34,10 @@ pub(in crate::session) struct PlanChoice {
 }
 
 impl PlanChoice {
+    pub(in crate::session) fn generic(metadata: &PreparedMetadata) -> Self {
+        Self { usage: metadata.usage.clone(), generic: true, cost: None }
+    }
+
     pub(in crate::session) fn record(&self) {
         if let Some(cost) = self.cost {
             self.usage.record_cost(cost);
@@ -135,6 +139,13 @@ pub(in crate::session) fn plan(
     }
     let plan = planned.generate()?;
     metadata.validate_result(plan.columns())?;
+    // EXPLAIN and execution must agree even when the cache itself is bypassed.
+    // A parameter operand proves that this plan still reads the current key.
+    if !generic && usage.try_generic(access)
+        && cache::parameter(source, metadata).and_then(|ty| cache::cacheable(access, &plan, ty)).is_some()
+    {
+        return Ok((plan, origins, PlanChoice::generic(metadata)));
+    }
     Ok((
         plan,
         origins,
@@ -147,6 +158,14 @@ pub(in crate::session) fn plan(
 }
 
 impl super::PlanUsage {
+    // A complete primary-key equality has at most one match for every key.
+    // Give the first five custom executions precedence in auto mode.
+    pub(in crate::session) fn try_generic(&self, access: &Access<'_>) -> bool {
+        let Some((_, settings)) = access.settings else { return false };
+        matches!(settings.get(Key::PlanCacheMode), Some(Value::Text(mode))
+            if mode == "force_generic_plan" || (mode == "auto" && self.custom.load(Ordering::Relaxed) >= 5))
+    }
+
     fn prefer_generic(&self, cost: f64) -> bool {
         let samples = self.cost_samples.load(Ordering::Relaxed);
         let total = self.custom_cost.load(Ordering::Relaxed) as f64 / 1000.0;

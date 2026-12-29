@@ -16,7 +16,6 @@
 
 pub mod copy_files;
 mod diagnostic;
-mod point_read;
 
 mod rows;
 fn compile_row_expression(
@@ -147,7 +146,6 @@ pub use session::{CopyOutput, CopySummary, CopyRequest, Notice, ObjectNames, Pre
 
 use ddl::Command as DdlStatement;
 use parser::{TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope};
-use point_read::PointRead;
 use row_store::Error as RowStoreError;
 type RowCursor<'a> = row_store::RowCursor<'a, engine::ScannedRows>;
 use select::{prepare_select, CompiledQuery, ReadCatalog, ReadTable};

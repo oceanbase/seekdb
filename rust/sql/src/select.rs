@@ -368,12 +368,12 @@ impl<T, I> CompiledQuery<T, I> {
         }
     }
 
-    pub fn primary_point_table(&self) -> Option<&T> {
+    pub(crate) fn primary_parameter_table(&self) -> Option<&T> {
         if self.expanded {
             return None;
         }
         let (table, access) = self.scan()?;
-        matches!(access, ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Point(_))))
+        matches!(access, ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Point(physical_plan::PrimaryKeyOperand::Parameter(0)))))
             .then_some(table)
     }
 

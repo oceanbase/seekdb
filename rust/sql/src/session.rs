@@ -24,7 +24,7 @@ use std::{num::NonZeroUsize, sync::Arc};
 use catalog::ClusterCatalog;
 use binding::state::Parameters;
 use sql_types::{SqlType, Oid};
-use crate::{PointRead, RowStore};
+use crate::RowStore;
 use crate::{
     SavepointCommand, SessionCommand, Statement,
     TransactionAccess, TransactionCommand, TransactionIsolation, TransactionSetting,
@@ -38,7 +38,7 @@ mod ddl;
 pub(crate) use ddl::password::scram_verifier;
 pub use ddl::password::ScramVerifier;
 pub(crate) mod cursor;
-mod point_reads;
+mod cache;
 pub(crate) mod prepared;
 mod record;
 pub use prepared::PreparedStatement;
@@ -60,7 +60,7 @@ mod write;
 mod copy;
 pub use copy::{CopyOutput, CopyRequest, CopySummary};
 
-use point_reads::PointReads;
+use cache::PlanCache;
 
 /// Resolves symbolic PostgreSQL output using the statement's snapshot.
 #[derive(Clone, Copy)]
@@ -248,14 +248,14 @@ type ReadPlan = crate::CompiledQuery<crate::rows::BindingId, catalog::Oid>;
 enum ReadExecution {
     Ordinary(ReadPlan, Vec<ScalarValue>),
     Prepared(ReadPlan, Vec<ScalarValue>, prepared::PlanChoice),
-    Point(Arc<ReadPlan>, ScalarValue),
+    Cached(Arc<ReadPlan>, ScalarValue, Option<prepared::PlanChoice>),
 }
 
 impl ReadExecution {
     fn parts(&self) -> (&ReadPlan, &[ScalarValue]) {
         match self {
             Self::Ordinary(plan, values) | Self::Prepared(plan, values, _) => (plan, values),
-            Self::Point(plan, value) => (plan, std::slice::from_ref(value)),
+            Self::Cached(plan, value, _) => (plan, std::slice::from_ref(value)),
         }
     }
 }
@@ -333,7 +333,7 @@ pub struct Session {
     database_renames: Vec<catalog::AdmissionGuard>,
     savepoints: Vec<savepoint::Scope>,
     on_commit: Vec<::ddl::host::OnCommit>,
-    point_reads: PointReads,
+    plan_cache: PlanCache,
     statements: prepared::Statements,
     routine_records: RefCell<record::RoutineRecords>,
     notices: std::cell::RefCell<Vec<Notice>>,
@@ -442,7 +442,7 @@ impl Session {
             database_renames: Vec::new(),
             savepoints: Vec::new(),
             on_commit: Vec::new(),
-            point_reads: PointReads::default(),
+            plan_cache: PlanCache::default(),
             statements: Default::default(),
             routine_records: Default::default(),
             notices: Default::default(),
@@ -1043,11 +1043,12 @@ impl Session {
         }
         let settings = self.compile_settings();
         self.reset_wait_limits();
-        let point = (!failed_transaction && prepared.is_none()).then(|| PointRead::recognize(query)).flatten();
-        if let Some(point) = point.filter(|point| !identify && self.point_reads.contains(*point, settings)) {
-            return self.execute_read(&mut emit, |access, cache| {
-                cache.compile(access, point, None, settings)
-            });
+        if !failed_transaction && prepared.is_none() && !identify {
+            if let Some(literal) = self.plan_cache.known_literal(query, settings) {
+                return self.execute_read(&mut emit, |access, cache| {
+                    cache.retry_literal(access, query, settings, literal)
+                });
+            }
         }
         let parsed = parse(query, settings)?;
         for message in parsed.precision_warnings() {
@@ -1099,7 +1100,9 @@ impl Session {
         // Planning is deferred to execution. Count the selected mode once,
         // after validation, independent of retries or rows returned.
         if let Some((metadata, _)) = prepared {
-            metadata.usage.record(metadata.parameters.is_empty() || self.force_generic_plan());
+            if !matches!(&statement, Statement::Select { query, explain: None } if cache::parameter(*query, metadata).is_some()) {
+                metadata.usage.record(metadata.parameters.is_empty() || self.force_generic_plan());
+            }
         }
         match statement {
             Statement::Transaction(TransactionCommand::Chain { commit }) => {
@@ -1309,7 +1312,7 @@ impl Session {
                 Ok(Reply::Command("DISCARD SEQUENCES", None))
             }
             Statement::Session(SessionCommand::DeallocateAll) => {
-                self.point_reads = PointReads::default();
+                self.plan_cache = PlanCache::default();
                 Ok(Reply::DeallocateAll(std::mem::take(&mut self.statements).into_keys().collect()))
             }
             Statement::Session(SessionCommand::AlterSystem(changes)) => {
@@ -1388,7 +1391,7 @@ impl Session {
                 query,
                 explain: None,
             } => self
-                .read(query, prepared, point, &mut emit)
+                .read(query, prepared, &mut emit)
                 .map_err(|err| parsed.locate(err)),
             Statement::Write(write) => {
                 self.mode_fixed = true;
@@ -1423,7 +1426,6 @@ impl Session {
                     }
                     return self.materialized_query(query, prepared, emit);
                 }
-                let types = statement.metadata.binding_parameters();
                 if let Some(output) = explain {
                     let compile = |access: &Access<'_>| prepared::ExplainedRead::compile(
                         access, query, &statement.metadata, &values, output,
@@ -1442,10 +1444,8 @@ impl Session {
                     };
                     return self.emit_rows(rows, emit);
                 }
-                self.execute_read(emit, |access, _| {
-                    let (plan, _, choice) = prepared::plan(access, query, &statement.metadata, &values, false)?;
-                    let values = crate::relation_names::bind(access, types, &values)?.into_owned();
-                    Ok(ReadExecution::Prepared(plan, values, choice))
+                self.execute_read(emit, |access, cache| {
+                    cache.prepared(access, query, &statement.metadata, &values)
                 }).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
                     // The recompiled SQL belongs to PREPARE. Its offset
                     // cannot be applied to the current EXECUTE text.
@@ -1517,7 +1517,6 @@ impl Session {
         &mut self,
         query: crate::QuerySource<'_>,
         prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
-        point: Option<PointRead<'_>>,
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
             Vec<Vec<ScalarValue>>,
@@ -1532,26 +1531,15 @@ impl Session {
                 Ok(ReadExecution::Ordinary(plan, parameters))
             });
         }
-        let settings = self.compile_settings();
-        let Some(Setting::Text(mode)) = self.settings.get(Key::PlanCacheMode) else { unreachable!() };
-        let generic = mode == "force_generic_plan";
-        let custom = mode == "force_custom_plan";
+        let custom = matches!(self.settings.get(Key::PlanCacheMode), Some(Setting::Text(mode)) if mode == "force_custom_plan");
         self.execute_read(emit, |access, cache| {
-            if let Some((metadata, _)) = prepared {
-                metadata
-                    .records
-                    .validate(access.resolver()?, true)?;
-            }
-            if let Some(point) = point {
-                return cache.compile(access, point, Some(query), settings);
-            }
-            if let Some((metadata, [value])) = prepared {
-                if generic && matches!(metadata.parameters.as_slice(), [Some(ty)]
-                    if matches!(ty.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8))
-                    && PointRead::parameterized(query.source)
-                {
-                    return cache.generic(access, query, metadata, value);
+            if let Some((metadata, values)) = prepared {
+                if cache::parameter(query, metadata).is_some() {
+                    return cache.prepared(access, query, metadata, values);
                 }
+                metadata.records.validate(access.resolver()?, true)?;
+            } else if let Some(execution) = cache.simple(access, query)? {
+                return Ok(execution);
             }
             let mut plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;
             let parameters = crate::relation_names::bind(access, types, parameters)?.into_owned();
@@ -1571,12 +1559,12 @@ impl Session {
     fn locking_read(
         &mut self,
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
-        mut compile: impl FnMut(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
+        mut compile: impl FnMut(&Access<'_>, &mut PlanCache) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
         let implicit = self.active.is_none();
         let ((columns, rows), labels) = self.with_statement(implicit, |session, access, _, control, pending| {
-            let execution = compile(access, &mut PointReads::default())?;
+            let execution = compile(access, &mut PlanCache::default())?;
             let (plan, parameters) = execution.parts();
             let checks = RefCell::new(crate::rows::DeferredChecks::default());
             let functions = functions::Calls::new(session, access).with_checks(&checks);
@@ -1609,7 +1597,7 @@ impl Session {
     fn execute_read(
         &mut self,
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
-        compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
+        compile: impl Fn(&Access<'_>, &mut PlanCache) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
         let implicit = self.active.is_none();
@@ -1622,7 +1610,7 @@ impl Session {
         let settings = AttemptSettings::default();
         let mut run = |session: &Session, access: &Access<'_>, mut execution: ReadExecution| {
             let functions = functions::Calls::new(session, access).with_checks(&checks);
-            if let ReadExecution::Prepared(_, _, choice) = &execution {
+            if let ReadExecution::Prepared(_, _, choice) | ReadExecution::Cached(_, _, Some(choice)) = &execution {
                 choice.record();
             }
             let records =
@@ -1664,7 +1652,7 @@ impl Session {
                 reads: Some(&reads),
                 snapshot: self.instance.engine().snapshot(None)?,
             };
-            let execution = compile(&access, &mut self.point_reads);
+            let execution = compile(&access, &mut self.plan_cache);
             if execution.as_ref().is_ok_and(|plan| plan.parts().0.locks_rows) {
                 drop(access);
                 return self.locking_read(emit, compile);
@@ -1699,7 +1687,7 @@ impl Session {
 
     fn with_read_access<P, T>(
         &mut self,
-        compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<P>,
+        compile: impl Fn(&Access<'_>, &mut PlanCache) -> error::Result<P>,
         run: impl FnMut(&Session, &Access<'_>, P) -> error::Result<T>,
     ) -> error::Result<T> {
         self.read_with_checks(compile, run, None)
@@ -1707,7 +1695,7 @@ impl Session {
 
     fn read_with_checks<P, T>(
         &mut self,
-        compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<P>,
+        compile: impl Fn(&Access<'_>, &mut PlanCache) -> error::Result<P>,
         mut run: impl FnMut(&Session, &Access<'_>, P) -> error::Result<T>,
         attempt: Option<(&RefCell<crate::rows::DeferredChecks>, &AttemptSettings)>,
     ) -> error::Result<T> {
@@ -1735,7 +1723,7 @@ impl Session {
             };
             let refresh = access.owner.is_some_and(|tx| can_rebind_statement(tx.isolation(), temporary));
             let owner = if temporary { None } else { access.owner };
-            let mut execution = compile(&access, &mut self.point_reads);
+            let mut execution = compile(&access, &mut self.plan_cache);
             if refresh {
                 // A nested view may have changed while we waited for its lock.
                 // Rebuild the whole reference chain under the retained locks.
@@ -1751,7 +1739,7 @@ impl Session {
                     }
                     access.bindings.get_mut().clear();
                     access.snapshot = current;
-                    execution = compile(&access, &mut self.point_reads);
+                    execution = compile(&access, &mut self.plan_cache);
                 }
             }
             let execution = execution?;
