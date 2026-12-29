@@ -143,7 +143,19 @@ pub(super) fn temporal_fields(input: &str) -> &str {
         || (c.is_ascii_punctuation() && !matches!(c, '+' | '-' | '.')))
 }
 
-fn array_input_error(raw: &str, error: sql_types::postgres::ArrayInputError) -> FunctionError {
+pub fn int4_range_error(error: sql_types::postgres::Int4RangeError) -> FunctionError {
+    use sql_types::postgres::Int4RangeError;
+    match error {
+        Int4RangeError::Syntax => FunctionError::InvalidText,
+        Int4RangeError::Overflow => range_error("integer"),
+        Int4RangeError::Reversed => FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::DATA_EXCEPTION,
+            "range lower bound must be less than or equal to range upper bound",
+        ))),
+    }
+}
+
+pub fn array_input_error(raw: &str, error: sql_types::postgres::ArrayInputError) -> FunctionError {
     use sql_error::{Diagnostic, SqlState};
     use sql_types::postgres::ArrayInputError::*;
     let report = match error {
@@ -322,6 +334,12 @@ pub fn postgres_text(value: &ScalarValue, source: Oid) -> Result<String, Functio
     render(None, value.view(&source.sql_type())?, source)
 }
 
+fn needs_calendar_output(oid: Oid) -> bool {
+    oid.is_calendar_array()
+        || oid.is_calendar_range()
+        || oid.array_element().is_some_and(Oid::is_calendar_range)
+}
+
 pub(super) fn render(
     context: Option<&FunctionContext<'_>>,
     value: ScalarValueView<'_>,
@@ -373,9 +391,14 @@ pub(super) fn render(
     let zone = context.filter(|_| source == Oid::TIMESTAMPTZ).and_then(|ctx| ctx.services.time_zone());
     let escape = source == Oid::BYTEA && context.is_some_and(|ctx| ctx.services.bytea_escape());
     let result = values::text_output::format(value, source, style, zone, escape)?;
-    if let Some(ctx) = context.filter(|_| source.is_calendar_array()) {
-        return values::array::calendar_text(&result, source, ctx.services.date_style(),
-            |s| values::text_output::zone_at(ctx.services.time_zone()?, s)).ok_or(FunctionError::InvalidTemporal);
+    if let Some(ctx) = context.filter(|_| needs_calendar_output(source)) {
+        let style = ctx.services.date_style();
+        let zone = |seconds| values::text_output::zone_at(ctx.services.time_zone()?, seconds);
+        return if source.is_calendar_range() {
+            values::text_output::calendar_range(&result, source, style, zone)
+        } else {
+            values::array::calendar_text(&result, source, style, zone)
+        }.ok_or(FunctionError::InvalidTemporal);
     }
     if let (Some(ctx), Oid::INTERVAL, ScalarValueView::Text { .. }) = (context, source, value) {
         let span = super::extended::interval::parse(&result)?;
@@ -397,7 +420,7 @@ pub(super) fn append_output(
         ScalarValueView::Signed { value, .. } if source == Oid::BOOL => {
             result.push_str(sql_types::postgres::boolean_output(value != 0));
         }
-        ScalarValueView::Text { declaration, .. } if source.is_calendar_array()
+        ScalarValueView::Text { declaration, .. } if needs_calendar_output(source)
             || declaration.record_fields().is_some() || declaration.is_composite()
             || declaration.record_element().is_some() => {
             result.push_str(&render(Some(context), value, source)?);
@@ -526,7 +549,7 @@ pub fn convert_value(
         return Ok(text(array.to_string()));
     }
     if matches!(target, Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::TEXT_ARRAY) {
-        if matches!(source, Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY) {
+        if source.array_element().is_some_and(Oid::is_reg_type) {
             let raw = render(Some(context), value.view(source_type)?, source)?;
             let mut array = Array::parse(&raw, source).ok_or(FunctionError::InvalidText)?;
             let element = source.array_element().ok_or(FunctionError::InvalidProgram)?;
@@ -731,9 +754,10 @@ fn convert_representation(
             Ok(ScalarValue::from_bytes(result, id.as_bytes())?)
         }
         oid if oid.range_family().is_some() => {
-            let family=oid.range_family().ok_or(FunctionError::TypeMismatch)?;
-            let raw=render(context,view,source)?;
-            Ok(text(super::ranges::range_input(context, family.range,family.subtype,oid==family.multi,&raw)?))
+            let family = oid.range_family().ok_or(FunctionError::TypeMismatch)?;
+            let raw = render(context, view, source)?;
+            super::ranges::range_input(context, family.range, family.subtype, oid == family.multi, &raw)
+                .map(text)
         }
         Oid::INET | Oid::CIDR => {
             let network = sql_types::postgres::Network::parse(
@@ -863,7 +887,7 @@ fn convert_representation(
             integer::vector(&input, element).map(text)
                 .map_err(|(why, suffix)| input_failure(element, suffix, why))
         }
-        array if array.is_true_array() => {
+        oid if oid.is_true_array() && oid.supports_value() && !oid.pseudo() => {
             let input = render(context, view, source)?;
             let ty = if matches!((source, target), (Oid::INT2_VECTOR, Oid::INT2_ARRAY)
                 | (Oid::OID_VECTOR, Oid::REGTYPE_ARRAY)) {
@@ -871,21 +895,32 @@ fn convert_representation(
             } else {
                 target
             };
-            let mut array = if ty.array_element().is_some_and(|e| e.range_family().is_some())
-                || matches!(ty, Oid::BYTEA_ARRAY | Oid::JSON_ARRAY | Oid::JSONPATH_ARRAY | Oid::JSONB_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::DATE_ARRAY | Oid::TIME_ARRAY | Oid::XID_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY) {
-                let element = ty.array_element().ok_or(FunctionError::InvalidProgram)?;
+            let element = ty.array_element().ok_or(FunctionError::InvalidProgram)?;
+            let mut array = if ty.is_true_array() && (element.range_family().is_some() || matches!(element,
+                Oid::BIT | Oid::VARBIT | Oid::TIME_WITH_TIME_ZONE
+                | Oid::BYTEA | Oid::JSON | Oid::JSONPATH | Oid::JSONB | Oid::INTERVAL
+                | Oid::TIMESTAMPTZ | Oid::TIMESTAMP | Oid::DATE | Oid::TIME | Oid::XID
+                | Oid::INT2 | Oid::INT4 | Oid::INT8
+            )) {
                 let element_type = SqlType::from_catalog(element, result.typmod(), element.default_collation())
                     .ok_or(FunctionError::InvalidProgram)?;
                 let mut items = Vec::new();
-                let mut failure = None;
-                let dimensions = Array::try_visit(&input, ty, |item| {
-                    match item.map(|raw| input_value(context, raw.to_owned(), &element_type)
-                        .and_then(|number| postgres_text(&number, element))).transpose()
-                    {
-                        Ok(value) => { items.push(value); Some(()) }
-                        Err(error) => { failure = Some(error); None }
-                    }
-                }).map_err(|e| failure.unwrap_or_else(|| array_input_error(&input, e)))?;
+                use sql_types::postgres::VisitError;
+                let dimensions = Array::visit_with(&input, element.typdelim(), |item| {
+                    let value = item.map(|raw| {
+                        let value = if matches!(element, Oid::BIT | Oid::VARBIT) {
+                            super::bits::input(raw, &element_type, source != Oid::UNKNOWN)?
+                        } else {
+                            input_value(context, raw.to_owned(), &element_type)?
+                        };
+                        postgres_text(&value, element)
+                    }).transpose()?;
+                    items.push(value);
+                    Ok(())
+                }).map_err(|e| match e {
+                    VisitError::Syntax(error) => array_input_error(&input, error),
+                    VisitError::Item { source, .. } => source,
+                })?;
                 Array { dimensions, elements: items }
             } else {
                 Array::try_parse(&input, ty).map_err(|e| array_input_error(&input, e))?

@@ -75,6 +75,34 @@ fn range_index_keys_agree_with_sql_order_without_changing_display_scale() {
 }
 
 #[test]
+fn timestamp_range_text_round_trips_in_the_session_zone() {
+    use sql_function::{conversion::convert_value, with_input_context};
+    use sql_types::postgres::DateOrder;
+    use variables::{Key, TimeZone, Value};
+
+    let Value::TimeZone(TimeZone::Named { zone, .. }) = Key::TimeZone.parse("Asia/Shanghai").unwrap()
+    else {
+        panic!("expected a named time zone");
+    };
+    with_input_context(DateOrder::Ymd, &zone, None, |ctx| {
+        let text = Oid::TEXT.sql_type();
+        for (oid, raw) in [
+            (Oid::TSTZ_RANGE, "[2024-01-01 00:00+00,)"),
+            (Oid::TSTZ_MULTIRANGE, "{(,2024-01-01 00:00+00]}"),
+            (Oid::TSTZ_RANGE_ARRAY, r#"{"[2024-01-01 00:00+00,)",NULL}"#),
+        ] {
+            let ty = oid.sql_type();
+            let value = input_value(Some(&ctx), raw.to_owned(), &ty).unwrap();
+            let output = convert_value(&ctx, value.clone(), &ty, &text).unwrap();
+            let rendered = std::str::from_utf8(output.as_bytes().unwrap().unwrap()).unwrap();
+            assert!(rendered.contains("2024-01-01 08:00:00+08"), "{rendered}");
+            let restored = convert_value(&ctx, output, &text, &ty).unwrap();
+            assert_eq!(restored.as_bytes().unwrap(), value.as_bytes().unwrap());
+        }
+    });
+}
+
+#[test]
 fn variadic_range_array_preserves_null_members_and_utc_bounds() {
     let prepare = |function_oid, array: Oid, result: Oid| {
         FunctionManager::prepare(CallDescription {

@@ -15,11 +15,19 @@
 //! PostgreSQL arrays in row-major order. Rows store canonical text. Element
 //! nullability and the lower bound survive SQL evaluation and wire encoding.
 mod input;
-pub use input::ArrayInputError;
+pub use input::{ArrayInputError, VisitError};
 use super::Oid;
 use std::fmt::{self, Write};
 
+fn is_space(c: char) -> bool {
+    c.is_ascii_whitespace() || c == '\x0b'
+}
+
 impl Oid {
+    pub fn typdelim(self) -> char {
+        if self == Self::BOX { ';' } else { ',' }
+    }
+
     /// Fixed-width types such as point support subscripting without being
     /// arrays for polymorphic type resolution or storage.
     pub fn subscript_element(self) -> Option<Self> {
@@ -86,6 +94,17 @@ impl Oid {
             Self::FLOAT8_ARRAY => Self::FLOAT8,
             Self::OID_ARRAY | Self::OID_VECTOR => Self::OID,
             Self::REGCLASS_ARRAY => Self::REGCLASS,
+            Self::REGPROC_ARRAY => Self::REGPROC,
+            Self::REGPROCEDURE_ARRAY => Self::REGPROCEDURE,
+            Self::REGOPER_ARRAY => Self::REGOPER,
+            Self::REGOPERATOR_ARRAY => Self::REGOPERATOR,
+            Self::REGNAMESPACE_ARRAY => Self::REGNAMESPACE,
+            Self::REGROLE_ARRAY => Self::REGROLE,
+            Self::REGCONFIG_ARRAY => Self::REGCONFIG,
+            Self::REGDICTIONARY_ARRAY => Self::REGDICTIONARY,
+            Self::REGCOLLATION_ARRAY => Self::REGCOLLATION,
+            Self::REGDATABASE_ARRAY => Self::REGDATABASE,
+            Self::TIMETZ_ARRAY => Self::TIME_WITH_TIME_ZONE,
             Self::REGTYPE_ARRAY => Self::REGTYPE,
             Self::POINT_ARRAY => Self::POINT,
             Self::CHAR_ARRAY => Self::CHAR,
@@ -247,14 +266,18 @@ impl Array {
 
     /// Write one element using the same quoting rules as the stored array.
     pub fn write_element(f: &mut impl Write, value: Option<&str>) -> fmt::Result {
+        Self::write_delimited_element(f, value, ',')
+    }
+
+    fn write_delimited_element(f: &mut impl Write, value: Option<&str>, delimiter: char) -> fmt::Result {
         let Some(s) = value else {
             f.write_str("NULL")?;
             return Ok(());
         };
         if s.is_empty()
             || s.eq_ignore_ascii_case("NULL")
-            || s.contains([',', '{', '}', '"', '\\'])
-            || s.contains(char::is_whitespace)
+            || s.contains([delimiter, '{', '}', '"', '\\'])
+            || s.contains(is_space)
         {
             f.write_char('"')?;
             for c in s.chars() {
@@ -287,34 +310,44 @@ fn normalize(s: &str, element: Oid) -> Option<String> {
         Oid::OID | Oid::REGCLASS | Oid::REGTYPE => super::integer::oid(s).ok()?.to_string(),
         Oid::NAME => s[..s.floor_char_boundary(63)].to_owned(),
         Oid::POINT => super::Point::parse(s).ok()?.to_string(),
-        Oid::CHAR if s.len() > 1 => return None,
+        Oid::CHAR => {
+            let mut text = String::new();
+            super::write_char(&mut text, super::parse_char(s.as_bytes())).ok()?;
+            text
+        }
         _ => s.to_owned(),
     })
 }
 
 impl fmt::Display for Array {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_with(',', f)
+    }
+}
+
+impl Array {
+    pub fn write_with(&self, delimiter: char, f: &mut impl Write) -> fmt::Result {
         if self.dimensions.iter().any(|dim| dim.lower != 1) {
             for dim in &self.dimensions {
                 write!(f, "[{}:{}]", dim.lower, i64::from(dim.lower) + i64::from(dim.len) - 1)?;
             }
             f.write_char('=')?;
         }
-        fn level(f: &mut fmt::Formatter<'_>, dims: &[ArrayDimension], items: &mut std::slice::Iter<'_, Option<String>>) -> fmt::Result {
+        fn level(f: &mut impl Write, delimiter: char, dims: &[ArrayDimension], items: &mut std::slice::Iter<'_, Option<String>>) -> fmt::Result {
             f.write_char('{')?;
             if let Some((dim, rest)) = dims.split_first() {
                 for i in 0..dim.len {
-                    if i != 0 { f.write_char(',')?; }
+                    if i != 0 { f.write_char(delimiter)?; }
                     if rest.is_empty() {
-                        Array::write_element(f, items.next().ok_or(fmt::Error)?.as_deref())?;
+                        Array::write_delimited_element(f, items.next().ok_or(fmt::Error)?.as_deref(), delimiter)?;
                     } else {
-                        level(f, rest, items)?;
+                        level(f, delimiter, rest, items)?;
                     }
                 }
             }
             f.write_char('}')
         }
-        level(f, &self.dimensions, &mut self.elements.iter())
+        level(f, delimiter, &self.dimensions, &mut self.elements.iter())
     }
 }
 

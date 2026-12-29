@@ -26,7 +26,6 @@ futures-channel = "0.3"
 pgwire = { version = "=0.42.2", default-features = false, features = ["server-api-ring"] }
 postgres-types = "0.2"
 postgres-protocol = "0.6"
-fallible-iterator = "0.2"
 socket2 = "0.6"
 tokio = { workspace = true, features = ["default", "net", "rt", "time"] }
 sql = { workspace = true }

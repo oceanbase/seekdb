@@ -68,6 +68,10 @@ select lower(r) as local_start, upper(r) as local_end,
 from meeting_ranges;
 select lower(tstzmultirange(tstzrange('2024-01-01 08:00','2024-01-01 10:00'),
                             tstzrange('2024-01-01 10:00','2024-01-01 12:00'))) as merged_start;
+select r::text as local_span, r = r::text::tstzrange as same_span,
+       tstzmultirange(r) = tstzmultirange(r)::text::tstzmultirange as same_multi,
+       array[r] = array[r]::text::tstzrange[] as same_array
+from meeting_ranges;
 set time zone 'UTC';
 select lower(r) as utc_start, upper(r) as utc_end from meeting_ranges;
 drop table meeting_ranges;

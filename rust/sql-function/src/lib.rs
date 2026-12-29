@@ -49,7 +49,7 @@ pub mod conversion {
     pub use crate::builtins::timestamp_input::{timestamp_constant, timestamp_literal, validate_timestamp};
     pub use crate::builtins::encoding::{decode_bytes, encode_text};
     pub use crate::builtins::bits::check_bit_length;
-    pub use crate::builtins::cast::{cast_integer, convert_value, input_value, postgres_input, postgres_text, validate_array_syntax, validate_date};
+    pub use crate::builtins::cast::{cast_integer, convert_value, input_value, postgres_input, postgres_text, int4_range_error, array_input_error, validate_array_syntax, validate_date};
 }
 
 pub type SetRows = Box<dyn Iterator<Item = Result<Vec<values::ScalarValue>, FunctionError>> + Send>;

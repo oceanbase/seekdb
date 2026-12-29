@@ -23,27 +23,31 @@ pub(super) fn literal(catalog: &dyn Builtins, expr: &Expr, to: Oid) -> error::Re
         return Ok(None);
     }
     let raw = std::str::from_utf8(&literal.bytes).map_err(|_| sql_error::invalid_row())?;
-    if matches!(to, Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGCOLLATION | Oid::REGDATABASE
-        | Oid::REGOPER | Oid::REGOPERATOR | Oid::REGDICTIONARY) {
-        return catalog.registered_object(to, raw).map(Some);
-    }
-    if to == Oid::REGCLASS {
-        return catalog.regclass_input(raw).map(Some);
-    }
-    let name = raw.trim().to_ascii_lowercase();
-    if name == "-" {
-        return Ok(Some(Oid::INVALID));
-    }
-    if name.parse::<i64>().is_ok() {
+    if matches!(to, Oid::REGTYPE | Oid::REGPROC | Oid::REGPROCEDURE) && raw.trim().parse::<i64>().is_ok() {
         return Ok(None);
     }
-    if to == Oid::REGPROC {
-        return procedure_name_input(catalog, raw).map(Some);
+    reg_input(catalog, to, raw).map(Some)
+}
+
+pub fn reg_input(catalog: &dyn Builtins, ty: Oid, raw: &str) -> error::Result<Oid> {
+    let raw = raw.trim();
+    if let Ok(id) = raw.parse::<u32>() {
+        return Ok(Oid(id));
     }
-    if to == Oid::REGPROCEDURE {
-        return procedure_input(catalog, raw).map(Some);
+    let unknown = if matches!(ty, Oid::REGOPER | Oid::REGOPERATOR) { "0" } else { "-" };
+    if raw == unknown {
+        return Ok(Oid::INVALID);
     }
-    type_input(catalog, raw).map(Some)
+    match ty {
+        Oid::REGCLASS => catalog.regclass_input(raw),
+        Oid::REGTYPE => regtype_input(catalog, raw),
+        Oid::REGPROC => procedure_name_input(catalog, raw),
+        Oid::REGPROCEDURE => procedure_input(catalog, raw),
+        Oid::REGCONFIG => sql_types::postgres::SearchConfig::parse_oid(raw).map(Oid)
+            .ok_or_else(|| Diagnostic::error(SqlState::UNDEFINED_OBJECT,
+                format!(r#"text search configuration "{raw}" does not exist"#)).into()),
+        _ => catalog.registered_object(ty, raw),
+    }
 }
 
 fn function_lookup<T>(result: error::Result<T>, raw: &str) -> error::Result<T> {

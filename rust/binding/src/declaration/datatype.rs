@@ -427,7 +427,7 @@ pub fn resolve_named_type(
         let mut resolved = DeclaredType::new(kind, width);
         if ty.accepts_time_precision() || matches!(
             ty,
-            Oid::VARCHAR_ARRAY | Oid::BPCHAR_ARRAY | Oid::NUMERIC_ARRAY
+            Oid::VARCHAR_ARRAY | Oid::BPCHAR_ARRAY | Oid::NUMERIC_ARRAY | Oid::BIT_ARRAY | Oid::VARBIT_ARRAY
         ) {
             if let Some(array) = array_modifier(ty, target)? {
                 resolved.sql_type = Some(array);

@@ -45,6 +45,8 @@ local_start	local_end	inside	outside
 2024-01-01 08:00:00+08	2024-01-02 08:00:00+08	t	f
 merged_start
 2024-01-01 08:00:00+08
+local_span	same_span	same_multi	same_array
+["2024-01-01 08:00:00+08","2024-01-02 08:00:00+08")	t	t	t
 utc_start	utc_end
 2024-01-01 00:00:00+00	2024-01-02 00:00:00+00
 single_null	null_array

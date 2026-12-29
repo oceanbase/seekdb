@@ -1,0 +1,28 @@
+oid	typelem	typarray
+1008	24	1008
+1270	1266	1270
+2207	2202	2207
+2208	2203	2208
+2209	2204	2209
+3735	3734	3735
+3770	3769	3770
+3905	3904	3905
+4090	4089	4090
+4097	4096	4097
+4192	4191	4192
+6491	6490	6491
+clocks	spans
+{12:34:56+05:45,NULL}	{"[2,5)",empty,"(,4)","[7,)"}
+funcs	configs
+{now}	{simple}
+schemas	types
+{pg_catalog,pg_catalog}	{integer,text,NULL}
+fixed	varying
+{100,101}	{10110,1}
+schemas	types
+{pg_catalog,pg_catalog}	{integer,text,NULL}
+fixed	varying
+{101,NULL}	{1,10011}
+attname	atttypmod
+fixed	3
+varying	5

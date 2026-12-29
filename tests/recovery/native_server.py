@@ -943,8 +943,8 @@ def run_catalog_format(binary, work):
             client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY)")
     marker = directory / "store" / "2" / "catalog.format"
     version = marker.read_bytes()
-    assert version == b"pg-catalog-v35", version
-    for old_version in (b"pg-catalog-v34", b"pg-catalog-v33", b"pg-catalog-v32", b"pg-catalog-v31", b"pg-catalog-v30", b"pg-catalog-v29", b"pg-catalog-v28"):
+    assert version == b"pg-catalog-v36", version
+    for old_version in (b"pg-catalog-v35", b"pg-catalog-v34", b"pg-catalog-v33", b"pg-catalog-v32", b"pg-catalog-v31", b"pg-catalog-v30", b"pg-catalog-v29", b"pg-catalog-v28"):
         marker.write_bytes(old_version)
         result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
         assert result.returncode != 0 and "incompatible catalog format" in result.stderr, result
@@ -1361,7 +1361,6 @@ def check_mixed_formats(sock, reader):
 
 
 def check_clock_parameters(pg):
-    # A typed NULL needs no scalar decoder. Only a non-null Bind is unsupported.
     for oid, text, binary in (
         (1083, b"12:34:56", struct.pack("!q", 45_296_000_000)),
         (1266, b"12:34:56+02", struct.pack("!qi", 45_296_000_000, -7200)),
@@ -1376,9 +1375,180 @@ def check_clock_parameters(pg):
             result = pg.exec_prepared(name, [None], param_formats=[fmt])
             assert result.status == ExecStatus.TUPLES_OK, result.error_message
             assert result.ntuples == 1 and result.ftype(0) == oid and result.get_value(0, 0) is None
-            result = pg.exec_prepared(name, [value], param_formats=[fmt])
-            assert result.status == ExecStatus.FATAL_ERROR, result.error_message
-            assert result.error_field(DiagnosticField.SQLSTATE) == b"0A000", result.error_message
+        check_payload(pg, oid, text, binary)
+
+
+def check_array_inference(pg):
+    for expr, hints, expected in (
+        ("'/pricing'::varchar(500) = ANY($1)", [], [1009]),
+        ("coalesce('/pricing'::varchar(500),'') != ALL($1)", [0], [1009]),
+        ("'A'::char(2) = ANY($1)", [], [1014]),
+        ("'a'::varchar LIKE ANY($1)", [], [1009]),
+        ("'a'::varchar = SOME($1)", [1015], [1015]),
+        ("'a'::text = ANY($1) OR 'b'::text = ANY($1)", [], [1009]),
+        ("1 = ANY($1)", [], [1007]),
+        ("$1 = ANY(ARRAY[1])", [], [23]),
+        ("1::int4 < ALL($1::int8[])", [], [1016]),
+        ("$1 = ANY($2)", [], [25, 1009]),
+    ):
+        result = pg.prepare(b"", ("SELECT " + expr).encode(), hints)
+        assert result.status == ExecStatus.COMMAND_OK, (expr, result.error_message)
+        desc = pg.describe_prepared(b"")
+        assert [desc.param_type(i) for i in range(desc.nparams)] == expected, expr
+        assert desc.ftype(0) == 16
+    for typ, oid, modifier in (("varchar[]", 1015, -1), ("char(2)[]", 1014, 6), ("bit(3)[]", 1561, 3)):
+        result = pg.prepare(b"", f"SELECT $1::{typ}".encode())
+        assert result.status == ExecStatus.COMMAND_OK, result.error_message
+        desc = pg.describe_prepared(b"")
+        assert desc.param_type(0) == desc.ftype(0) == oid and desc.fmod(0) == modifier, typ
+    for expr, state in (
+        (b"1 = ANY(1)", b"42809"), (b"1 + ANY(ARRAY[1])", b"42809"),
+        (b"$1::int = ANY($1)", b"42809"), (b"$1 = ANY($1)", b"42P08"),
+        (b"1 = ANY($1) OR 'a'::text = ANY($1)", b"42883"),
+    ):
+        result = pg.prepare(b"", b"SELECT " + expr)
+        assert result.error_field(DiagnosticField.SQLSTATE) == state, (expr, result.error_message)
+
+
+def array_binary(element, *values, dims=None):
+    if dims is None:
+        dims = [(len(values), 1)] if values else []
+    header = struct.pack("!iii", len(dims), int(None in values), element)
+    return header + b"".join(struct.pack("!ii", *dim) for dim in dims) + wire_values(values)[2:]
+
+
+def check_payload(pg, oid, text, binary):
+    for fmt, data in enumerate((text, binary)):
+        for output, expected in enumerate((text, binary)):
+            result = pg.exec_params(b"SELECT $1", [data], param_types=[oid],
+                                    param_formats=[fmt], result_format=output)
+            assert result.status == ExecStatus.TUPLES_OK, (oid, fmt, output, result.error_message)
+            assert result.ftype(0) == oid and result.fformat(0) == output and result.fmod(0) == -1
+            actual = result.get_value(0, 0)
+            assert actual == expected, (oid, fmt, output, actual, expected)
+
+
+def check_array_item(pg, array, oid, text, binary):
+    check_payload(pg, oid, text, binary)
+    if any(c in text for c in b',{}"\\ '):
+        text = b'"' + text.replace(b'\\', b'\\\\').replace(b'"', b'\\"') + b'"'
+    check_payload(pg, array, b"{" + text + b",NULL}", array_binary(oid, binary, None))
+
+
+def check_array_codecs(client):
+    pg = client.pgconn
+    client.execute("SET TIME ZONE 'UTC'; SET IntervalStyle TO postgres")
+    for array, oid, text, binary in (
+        (1015, 1043, b'a,{"b\\c}', b'a,{"b\\c}'),
+        (1014, 1042, "中 ".encode(), "中 ".encode()),
+        (199, 114, b'{ "k":1,"k":2 }', b'{ "k":1,"k":2 }'),
+        (3807, 3802, b'{"k": 2}', b'\x01{"k": 2}'),
+        (1187, 1186, b"1 mon -2 days +03:00:00", struct.pack("!qii", 10800000000, -2, 1)),
+        (1185, 1184, b"2000-01-01 00:00:00+00", struct.pack("!q", 0)),
+        (1183, 1083, b"24:00:00", struct.pack("!q", 86400000000)),
+        (1270, 1266, b"12:34:56+05:45", struct.pack("!qi", 45296000000, -20700)),
+        (1270, 1266, b"23:59:59-03:30:15", struct.pack("!qi", 86399000000, 12615)),
+        (1041, 869, b"2001:db8::1/64", bytes.fromhex("0340001020010db8000000000000000000000001")),
+        (651, 650, b"192.0.2.0/24", bytes.fromhex("02180104c0000200")),
+        (1561, 1560, b"10101", bytes.fromhex("00000005a8")),
+        (1563, 1562, b"100000001", bytes.fromhex("000000098080")),
+        (3905, 3904, b"[2,5)", struct.pack("!Biiii", 2, 4, 2, 4, 5)),
+    ):
+        check_array_item(pg, array, oid, text, binary)
+    for array, oid in (
+        (1008, 24), (2207, 2202), (2208, 2203), (2209, 2204), (2210, 2205), (2211, 2206),
+        (3735, 3734), (3770, 3769), (4090, 4089), (4097, 4096), (4192, 4191), (6491, 6490),
+    ):
+        check_array_item(pg, array, oid, b"4294967294", struct.pack("!I", 4294967294))
+    for array, oid, name, ident in (
+        (1008, 24, b"now", 1299), (2207, 2202, b"abs(integer)", 1397),
+        (2209, 2204, b"=(integer,integer)", 96), (4192, 4191, b'"C"', 950),
+        (3770, 3769, b"simple", 3765), (2210, 2205, b"pg_type", 1247), (2211, 2206, b"integer", 23),
+        (4090, 4089, b"pg_catalog", 11), (3735, 3734, b"simple", 3748),
+    ):
+        check_array_item(pg, array, oid, name, struct.pack("!I", ident))
+    client.execute("SET IntervalStyle TO iso_8601")
+    result = pg.exec_params(b"SELECT '{1 day}'::interval[], $1", [b'{"1 day"}'], param_types=[1187])
+    assert result.status == ExecStatus.TUPLES_OK, result.error_message
+    assert result.get_value(0, 0) == result.get_value(0, 1) == b"{P1D}"
+    client.execute("SET IntervalStyle TO postgres")
+    check_payload(pg, 1015, b"{}", array_binary(1043))
+    check_payload(pg, 1015, b"{NULL}", array_binary(1043, None))
+    check_payload(pg, 1015, b'[-2:-1][0:1]={{"","NULL"},{a,NULL}}',
+                  array_binary(1043, b"", b"NULL", b"a", None, dims=[(2, -2), (2, 0)]))
+    check_payload(pg, 3905, b'{empty,"(,4)","[7,)"}',
+                  array_binary(3904, b"\1", struct.pack("!Bii", 8, 4, 4), struct.pack("!Bii", 18, 4, 7)))
+    client.execute("SET TIME ZONE 'America/New_York'")
+    check_payload(pg, 1185, b'{"2024-11-03 01:30:00-04","2024-11-03 01:30:00-05"}',
+                  array_binary(1184, *(struct.pack("!q", n) for n in (783927000000000, 783930600000000))))
+    client.execute("SET TIME ZONE 'UTC'")
+
+
+def check_bad_arrays(pg):
+    def words(*ints):
+        return struct.pack(f"!{len(ints)}i", *ints)
+
+    def binary(oid, data):
+        return pg.exec_params(b"SELECT $1", [data], param_types=[oid], param_formats=[1], result_format=1)
+
+    head = words(1, 0, 23, 1, 1)
+    for oid, data, state in (
+        (1007, words(-1), b"22P03"), (1007, words(7), b"54000"),
+        (1007, words(1, 2), b"22P03"), (1007, words(0, 0, 25), b"42804"),
+        (1007, words(1, 0, 23, -1, 1), b"54000"),
+        (1007, words(1, 0, 23, 1, 2147483647), b"54000"),
+        (1007, words(2, 0, 23, 65536, 1, 65536, 1), b"54000"),
+        (1007, head[:-1], b"08P01"), (1007, head + b"\0", b"08P01"),
+        (1007, head + words(-2), b"22P03"), (1007, head + words(5, 1), b"22P03"),
+        (1007, head + words(4, 1, 0), b"22P03"), (1007, array_binary(23, b"1"), b"08P01"),
+        (3807, array_binary(3802, b"\2{}"), b"XX000"),
+        (3807, array_binary(3802, b""), b"08P01"),
+        (651, array_binary(650, bytes.fromhex("02180104c0000201")), b"22P03"),
+        (1270, array_binary(1266, struct.pack("!qi", 0, 57600)), b"22009"),
+        (1183, array_binary(1083, struct.pack("!q", -1)), b"22008"),
+    ):
+        result = binary(oid, data)
+        assert result.error_field(DiagnosticField.SQLSTATE) == state, (data, result.error_message)
+    for oid, data, state in (
+        (1007, b"[1:0]={}", b"2202E"), (1007, b"{{1},{2,3}}", b"22P02"),
+        (1007, b"[2147483647:2147483647]={1}", b"54000"), (3807, b"{bad}", b"22P02"),
+        (3905, b'{"(7,3)"}', b"22000"), (3905, b'{"[7,2147483647]"}', b"22003"),
+    ):
+        result = pg.exec_params(b"SELECT $1", [data], param_types=[oid])
+        assert result.error_field(DiagnosticField.SQLSTATE) == state, (data, result.error_message)
+    for data in (head + words(-1), words(1, 0, 10000, 1, 1, -1)):
+        result = binary(1007, data)
+        assert result.get_value(0, 0) == array_binary(23, None), result.error_message
+
+
+def check_object_portal(client):
+    client.execute("BEGIN")
+    client.execute("CREATE SCHEMA wire_a; CREATE SCHEMA wire_b")
+    client.execute("CREATE TABLE wire_a.ref(i int); CREATE TABLE wire_b.ref(i int)")
+    client.execute("SET LOCAL search_path = wire_a, public")
+    ident = struct.pack("!I", client.execute("SELECT 'ref'::regclass::oid").fetchone()[0])
+    with socket.socket(fileno=os.dup(client.pgconn.socket)) as sock, sock.makefile("rb") as reader:
+        sock.settimeout(10)
+        bound = exchange(sock, reader, parse_frame(b"", b"SELECT $1,$2", [2205, 2210]),
+                         bind_frame(b"", b"objects", [b"ref", b"{ref}"], outputs=[1]), frame(b"S"))
+        assert bound == [(b"1", b""), (b"2", b""), (b"Z", b"T")], bound
+        for sql in (b"ALTER TABLE wire_a.ref RENAME TO renamed", b"SET LOCAL search_path = wire_b, public"):
+            result = exchange(sock, reader, frame(b"Q", sql + b"\0"))
+            assert result[-1] == (b"Z", b"T") and any(tag == b"C" for tag, _ in result), result
+        result = exchange(sock, reader, execute_frame(b"objects"), frame(b"S"))
+        expected = wire_values([ident, array_binary(2205, ident)])
+        assert result == [(b"D", expected), (b"C", b"SELECT 1\0"), (b"Z", b"T")], result
+    client.execute("ROLLBACK")
+
+
+def check_array_formats(sock, reader):
+    params = [b"{1,\v2}", array_binary(1043, b"a,b"), None]
+    result = exchange(sock, reader,
+                      parse_frame(b"", b"SELECT $1,$2,$3", [1007, 1015, 3807]),
+                      bind_frame(b"", values=params, inputs=[0, 1, 0], outputs=[1, 0, 1]),
+                      execute_frame(), frame(b"S"))
+    expected = wire_values([array_binary(23, struct.pack("!i", 1), struct.pack("!i", 2)), b'{"a,b"}', None])
+    assert result == [(b"1", b""), (b"2", b""), (b"D", expected), (b"C", b"SELECT 1\0"), (b"Z", b"I")], result
 
 
 def check_array_parameters(client):
@@ -1587,7 +1757,11 @@ def check_statement_lifecycle(client):
 
 def check_extended_protocol(client):
     check_named_time_zones(client)
+    check_object_portal(client)
+    check_array_inference(client.pgconn)
     check_clock_parameters(client.pgconn)
+    check_array_codecs(client)
+    check_bad_arrays(client.pgconn)
     check_array_parameters(client)
     check_temporal_arrays(client)
     check_predicate_analysis(client.pgconn)
@@ -1598,6 +1772,7 @@ def check_extended_protocol(client):
         sock.settimeout(10)
         with sock.makefile("rb") as reader:
             check_portal_lifetime(sock, reader)
+            check_array_formats(sock, reader)
             check_mixed_formats(sock, reader)
             check_mixed_scalars(sock, reader)
             check_temporal_portal(sock, reader)

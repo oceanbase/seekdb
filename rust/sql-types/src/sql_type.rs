@@ -139,10 +139,9 @@ impl SqlType {
     }
     /// Variable character semantics include catalog types such as NAME.
     pub fn is_varchar(&self) -> bool {
-        if self.oid().range_family().is_some() || self.oid().array_element().is_some_and(|e| e.range_family().is_some()) {
-            return true;
-        }
-        matches!(
+        (self.oid().range_family().is_some()
+            || (self.oid().is_true_array() && self.oid().supports_value())
+            || matches!(
             self.oid(),
             Oid::TEXT
                 | Oid::NAME
@@ -154,14 +153,11 @@ impl SqlType {
                 | Oid::PG_NODE_TREE
                 | Oid::INT2_VECTOR
                 | Oid::OID_VECTOR
-                | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::TID_ARRAY | Oid::UUID_ARRAY | Oid::BYTEA_ARRAY | Oid::INT2_VECTOR_ARRAY | Oid::XID_ARRAY | Oid::OID_VECTOR_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::DATE_ARRAY | Oid::TIME_ARRAY | Oid::INT2_ARRAY | Oid::BOOL_ARRAY | Oid::NUMERIC_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY | Oid::NAME_ARRAY
-                | Oid::BIT_ARRAY | Oid::VARBIT_ARRAY
-                | Oid::REFCURSOR | Oid::POINT_ARRAY | Oid::CHAR_ARRAY | Oid::TEXT_ARRAY | Oid::VARCHAR_ARRAY | Oid::BPCHAR_ARRAY | Oid::ACLITEM_ARRAY | Oid::ACLITEM
-                | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::INET_ARRAY | Oid::CIDR_ARRAY
+                | Oid::REFCURSOR | Oid::ACLITEM
                 | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES
                 | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT | Oid::INET | Oid::CIDR | Oid::POINT | Oid::CIRCLE | Oid::BOX | Oid::LINE | Oid::LSEG | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::XML | Oid::PATH
-                | Oid::POLYGON | Oid::TSVECTOR | Oid::TSQUERY | Oid::JSONPATH | Oid::JSONPATH_ARRAY | Oid::JSONB | Oid::JSON | Oid::INTERVAL | Oid::CSTRING | Oid::RECORD | Oid::RECORD_ARRAY | Oid::JSON_ARRAY | Oid::JSONB_ARRAY | Oid::VOID
-        ) && !self.is_lob()
+                | Oid::POLYGON | Oid::TSVECTOR | Oid::TSQUERY | Oid::JSONPATH | Oid::JSONB | Oid::JSON | Oid::INTERVAL | Oid::CSTRING | Oid::RECORD | Oid::VOID
+        )) && !self.is_lob()
     }
     pub fn is_varbinary(&self) -> bool {
         self.is_binary_string() && !self.is_lob()
