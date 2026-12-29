@@ -67,3 +67,7 @@ mixed	widened	found
 {1,0}	bigint[]	1
 found	missing	pos
 t	f	1
+greater	found	missing	collected
+t	t	NULL	t
+greater	found	missing	collected
+t	t	NULL	t

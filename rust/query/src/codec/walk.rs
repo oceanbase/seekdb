@@ -1107,7 +1107,7 @@ impl<C: Catalog> Context<'_, C> {
                 } else if input.sql_type().map(|ty| ty.base_type().oid()) != proc.args.first().copied()
                     || result.oid() != Oid::BOOL || procedure.operator.is_none()
                     || proc.result != Oid::BOOL || proc.args.len() != 2
-                    || array.sql_type().and_then(|ty| ty.base_type().oid().array_element()) != Some(proc.args[1])
+                    || array.sql_type().and_then(|ty| ty.array_storage_element()) != Some(proc.args[1])
                 {
                     return Err(Error::InvalidDefinition);
                 }

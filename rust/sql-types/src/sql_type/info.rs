@@ -315,6 +315,12 @@ impl SqlType {
         }
     }
 
+    /// Builtin element type used by scalar comparisons, including arrays of domains.
+    pub fn array_storage_element(&self) -> Option<Oid> {
+        let base = self.base_type();
+        base.domain_array_storage().unwrap_or(base.oid()).array_element()
+    }
+
     /// The SQL element identity, independent of the array's physical storage.
     /// OID vectors also expose an element, but are not multidimensional arrays.
     pub fn array_element_oid(&self) -> Option<Oid> {

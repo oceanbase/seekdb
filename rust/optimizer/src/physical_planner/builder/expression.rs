@@ -742,14 +742,12 @@ impl<'a> PhysicalExprBuilder<'a> {
                 let [input, array] = operands.as_ref() else { return Err(PlanBuildError::Unsupported) };
                 let declaration = array.sql_type().ok_or(PlanBuildError::Unsupported)?;
                 let mut types = procedure.argument_types(operands);
-                types[1] = if let Some(storage) = declaration.domain_array_storage() {
-                    storage.array_element().ok_or(PlanBuildError::Unsupported)?.sql_type()
+                types[1] = if let Some(element) = declaration.array_storage_element() {
+                    element.sql_type()
                 } else if let Some(element) = declaration.record_element() {
                     sql_types::SqlType::composite(element).ok_or(PlanBuildError::Unsupported)?
                 } else if let Some(element) = declaration.enum_element() {
                     element.base_type().clone()
-                } else if let Some(element) = declaration.base_type().oid().array_element() {
-                    element.sql_type()
                 } else {
                     return Err(PlanBuildError::Unsupported);
                 };

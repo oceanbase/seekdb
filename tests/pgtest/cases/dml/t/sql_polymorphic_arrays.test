@@ -105,3 +105,17 @@ SELECT 1 = ANY(ARRAY[1]::numbers) AS found,1 <> ALL(ARRAY[1]::numbers) AS missin
        array_position(ARRAY[1]::numbers,1) AS pos;
 DROP DOMAIN numbers;
 DROP DOMAIN pos;
+
+-- Stored quantified comparisons must resolve the same scalar operator as SELECT.
+CREATE DOMAIN rating AS int CHECK (VALUE >= 0);
+CREATE VIEW rating_checks AS
+SELECT 4 > ALL(ARRAY[2::rating,3::rating]) AS greater,
+       2 = ANY(ARRAY[1,2]::rating[]) AS found,
+       2 = ANY(ARRAY[1,NULL]::rating[]) AS missing,
+       4 > ALL(ARRAY(SELECT 2::rating)) AS collected;
+SELECT * FROM rating_checks;
+--kill
+--start
+SELECT * FROM rating_checks;
+DROP VIEW rating_checks;
+DROP DOMAIN rating;

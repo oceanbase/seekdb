@@ -667,9 +667,8 @@ impl PhysicalExpr {
             PhysicalExprKind::ArrayComparison { input, array, function, all } => {
                 let mut arguments = [child(input)?, ScalarValue::NULL];
                 let enum_type = array.result_type().enum_element().map(SqlType::base_type);
-                let storage = array.result_type().domain_array_storage();
-                let record = storage.is_none() && array.result_type().record_element().is_some();
-                let element_type = storage.unwrap_or(array.result_type().base_type().oid()).array_element();
+                let element_type = array.result_type().array_storage_element();
+                let record = element_type.is_none() && array.result_type().record_element().is_some();
                 let array = child(array)?;
                 let Some(bytes) = array.as_bytes()? else { return Ok(ScalarValue::NULL) };
                 let literal = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
