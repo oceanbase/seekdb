@@ -64,6 +64,10 @@ MySQL-compatible · Embedded or Server · Hybrid Vector + Full-text Search · CO
 
 </div>
 
+## Product Introduction
+
+https://github.com/user-attachments/assets/aa568c82-beb9-4433-aa7b-885677db02dd
+
 ## ⚡ Performance at a Glance
 
 <div align="center">
