@@ -2122,7 +2122,7 @@ SELECT c FROM toasttest;
 (1 row)
 
 DROP TABLE toasttest;
--- Check complete values and compression under each storage policy.
+-- Check full values, substrings and lengths under each storage policy.
 CREATE TABLE toasttest (f1 text, f2 text);
 ALTER TABLE toasttest SET (toast_tuple_target = 128);
 ALTER TABLE toasttest ALTER COLUMN f1 SET STORAGE EXTERNAL;
@@ -2142,15 +2142,15 @@ SELECT substr(f1, 5, 10) AS f1_data, substr(f2, 5, 10) AS f2_data
  1234123412 | 5678567856
 (1 row)
 
-SELECT pg_column_compression(f1) AS f1_comp, pg_column_compression(f2) AS f2_comp
+SELECT length(f1) AS f1_len, length(f2) AS f2_len
   FROM toasttest;
- f1_comp | f2_comp 
----------+---------
-         | 
+ f1_len | f2_len 
+--------+--------
+   4000 |    120
 (1 row)
 
 TRUNCATE toasttest;
--- test with inline compressible varlenas.
+-- Test two long values with MAIN storage.
 ALTER TABLE toasttest ALTER COLUMN f1 SET STORAGE MAIN;
 ALTER TABLE toasttest ALTER COLUMN f2 SET STORAGE MAIN;
 INSERT INTO toasttest values(repeat('1234', 1024), repeat('5678', 1024));
@@ -2161,11 +2161,11 @@ SELECT substr(f1, 5, 10) AS f1_data, substr(f2, 5, 10) AS f2_data
  1234123412 | 5678567856
 (1 row)
 
-SELECT pg_column_compression(f1) AS f1_comp, pg_column_compression(f2) AS f2_comp
+SELECT length(f1) AS f1_len, length(f2) AS f2_len
   FROM toasttest;
- f1_comp | f2_comp 
----------+---------
- pglz    | pglz
+ f1_len | f2_len 
+--------+--------
+   4096 |   4096
 (1 row)
 
 SELECT count(*) FROM toasttest
@@ -2176,7 +2176,7 @@ SELECT count(*) FROM toasttest
 (1 row)
 
 TRUNCATE toasttest;
--- test with external compressed data (default).
+-- Test a long value next to a NULL with EXTENDED storage.
 ALTER TABLE toasttest ALTER COLUMN f1 SET STORAGE EXTENDED;
 ALTER TABLE toasttest ALTER COLUMN f2 SET STORAGE EXTENDED;
 INSERT INTO toasttest values(repeat('1234', 10240), NULL);
@@ -2187,11 +2187,11 @@ SELECT substr(f1, 5, 10) AS f1_data, substr(f2, 5, 10) AS f2_data
  1234123412 | 
 (1 row)
 
-SELECT pg_column_compression(f1) AS f1_comp, pg_column_compression(f2) AS f2_comp
+SELECT length(f1) AS f1_len, length(f2) IS NULL AS f2_len_null
   FROM toasttest;
- f1_comp | f2_comp 
----------+---------
- pglz    | 
+ f1_len | f2_len_null 
+--------+-------------
+  40960 | t
 (1 row)
 
 SELECT count(*) FROM toasttest

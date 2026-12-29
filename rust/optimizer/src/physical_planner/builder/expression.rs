@@ -354,10 +354,7 @@ impl<'a> PhysicalExprBuilder<'a> {
             (Cast | AssignmentCast | RegclassLiteral | RegprocLiteral | CatalogCast { .. }, [value]) => return Ok(PhysicalExprKind::Convert { input: self.expression(value)? }),
             _ => return Err(PlanBuildError::Unsupported),
         };
-        let mut function = prepare(procedure, types, result.clone(), query::input_collation(operands))?;
-        if matches!(operands, [Expr::Column(_) | Expr::OuterColumn { .. }]) {
-            Arc::make_mut(&mut function).set_stored_input();
-        }
+        let function = prepare(procedure, types, result.clone(), query::input_collation(operands))?;
         Ok(self.call(function, procedure.volatility, arguments))
     }
 

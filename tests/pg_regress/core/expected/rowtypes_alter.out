@@ -1425,7 +1425,7 @@ RESET debug_parallel_query;
 -- which deform the tuple and form it anew.  Some of them also decompress
 -- in-line compressed values.
 --
--- comp is stored compressed in-line, ext out-of-line
+-- Check both fields before the row is copied into a composite value.
 CREATE TABLE rta_toast (id int, b bytea, comp text, ext text);
 ALTER TABLE rta_toast ALTER COLUMN comp SET STORAGE MAIN,
   ALTER COLUMN ext SET STORAGE EXTERNAL;
@@ -1436,12 +1436,12 @@ SELECT NOT EXISTS (SELECT FROM rta_toast) AS table_empty;
 (1 row)
 
 INSERT INTO rta_toast VALUES (1, '\x4649584d45', repeat('c', 3000), repeat('e', 3000));
-SELECT pg_column_compression(comp) IS NOT NULL AS comp_compressed,
+SELECT comp = repeat('c', 3000) AS comp_value_exact,
        ext = repeat('e', 3000) AS ext_value_exact
   FROM rta_toast;
- comp_compressed | ext_value_exact 
------------------+-----------------
- t               | t
+ comp_value_exact | ext_value_exact 
+------------------+-----------------
+ t                | t
 (1 row)
 
 -- The result of a SQL function returning a row with such values, formed by

@@ -15,7 +15,6 @@
 //! Owned scalar payloads. SQL declarations belong to the surrounding layout
 //! or expression and are borrowed only when an operation needs them.
 
-use crate::scalar_value_view::ByteStorage;
 use crate::{Decimal, Error, ScalarValueView, Truth};
 use charset::TextCollation;
 use sql_types::{IntegerWidth, Oid, SqlType};
@@ -23,17 +22,8 @@ use std::sync::Arc;
 
 const INLINE_BYTE_CAPACITY: usize = 14;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScalarValue(Repr);
-
-impl PartialEq for ScalarValue {
-    fn eq(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (Repr::StoredBytes(..), _) | (_, Repr::StoredBytes(..)) => self.as_bytes() == other.as_bytes(),
-            _ => self.0 == other.0,
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 #[repr(u8)]
@@ -50,7 +40,6 @@ enum Repr {
     },
     SharedBytes(Arc<[u8]>),
     TypedBytes(Arc<(ValueLayout, Arc<[u8]>)>),
-    StoredBytes(ByteStorage, Arc<[u8]>),
 }
 
 /// Runtime type information for polymorphic values whose static column
@@ -63,6 +52,23 @@ enum ValueLayout {
     Array(Oid),
     EmptyVector,
     RecordArray(Vec<SqlType>),
+}
+
+/// Bytes of a non-null field before row framing or compression.
+enum Encoded<'a> {
+    Fixed([u8; 8]),
+    Borrowed(&'a [u8]),
+    Decimal(String),
+}
+
+impl AsRef<[u8]> for Encoded<'_> {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Self::Fixed(bytes) => bytes,
+            Self::Borrowed(bytes) => bytes,
+            Self::Decimal(text) => text.as_bytes(),
+        }
+    }
 }
 
 impl ScalarValue {
@@ -208,22 +214,23 @@ impl ScalarValue {
         })
     }
 
-    pub fn stored_bytes(declaration: &SqlType, data: Arc<[u8]>, size: usize, pglz: bool) -> Result<Self, Error> {
-        Self::validate_bytes(declaration, &data)?;
-        let size = i32::try_from(size).map_err(|_| Error::InvalidRow)?;
-        let storage = ByteStorage(if pglz { -size } else { size });
-        Ok(Self(Repr::StoredBytes(storage, data)))
+    /// Encode the value alone, independent of its column or expression of origin.
+    pub fn encoded_bytes(&self) -> Option<impl AsRef<[u8]> + '_> {
+        Some(match &self.0 {
+            Repr::Null => return None,
+            Repr::Signed(n) => Encoded::Fixed(n.to_le_bytes()),
+            Repr::Float32(n) => Encoded::Fixed(f64::from(*n).to_le_bytes()),
+            Repr::Float64(n) => Encoded::Fixed(n.to_le_bytes()),
+            Repr::NamedEnum(member) => Encoded::Fixed(i64::from(*member).to_le_bytes()),
+            Repr::Decimal(n) => Encoded::Decimal(n.to_sql_text()),
+            Repr::InlineBytes { len, bytes } => Encoded::Borrowed(&bytes[..*len as usize]),
+            Repr::SharedBytes(bytes) => Encoded::Borrowed(bytes),
+            Repr::TypedBytes(data) => Encoded::Borrowed(&data.1),
+        })
     }
 
-    pub fn stored_size(&self) -> Option<usize> {
-        match &self.0 {
-            Repr::StoredBytes(storage, _) => Some(storage.0.unsigned_abs() as usize),
-            _ => None,
-        }
-    }
-
-    pub fn is_pglz(&self) -> bool {
-        matches!(&self.0, Repr::StoredBytes(storage, _) if storage.0 < 0)
+    pub fn encoded_len(&self) -> Option<usize> {
+        self.encoded_bytes().map(|bytes| bytes.as_ref().len())
     }
 
     /// Carry the concrete descriptor when a column combines several row layouts.
@@ -313,7 +320,7 @@ impl ScalarValue {
     pub fn into_bytes(self) -> Result<Arc<[u8]>, Error> {
         match self.0 {
             Repr::TypedBytes(row) => Ok(row.1.clone()),
-            Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => Ok(bytes),
+            Repr::SharedBytes(bytes) => Ok(bytes),
             Repr::InlineBytes { len, bytes } => Ok(bytes[..len as usize].into()),
             _ => Err(Error::TypeMismatch),
         }
@@ -331,7 +338,7 @@ impl ScalarValue {
                 };
                 (2 * HEADER + size_of_val(&**row)).saturating_add(row.1.len()).saturating_add(extra)
             }
-            Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => HEADER.saturating_add(bytes.len()),
+            Repr::SharedBytes(bytes) => HEADER.saturating_add(bytes.len()),
             // The magnitude allocation represents at most 65 SQL digits.
             Repr::Decimal(_) => HEADER + size_of::<Decimal>() + 64,
             _ => 0,
@@ -366,7 +373,7 @@ impl ScalarValue {
             Repr::Null => Ok(None),
             Repr::InlineBytes { len, bytes } => Ok(Some(&bytes[..*len as usize])),
             Repr::TypedBytes(row) => Ok(Some(&row.1)),
-            Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => Ok(Some(bytes)),
+            Repr::SharedBytes(bytes) => Ok(Some(bytes)),
             _ => Err(Error::TypeMismatch),
         }
     }
@@ -409,10 +416,9 @@ impl ScalarValue {
             Repr::Decimal(value) if declaration.is_decimal() => {
                 Ok(V::Decimal { value, declaration })
             }
-            Repr::InlineBytes { len, bytes } => V::from_bytes(declaration, &bytes[..*len as usize], ByteStorage::default()),
-            Repr::StoredBytes(storage, data) => V::from_bytes(declaration, data, *storage),
-            Repr::TypedBytes(row) => V::from_bytes(declaration, &row.1, ByteStorage::default()),
-            Repr::SharedBytes(bytes) => V::from_bytes(declaration, bytes, ByteStorage::default()),
+            Repr::InlineBytes { len, bytes } => V::from_bytes(declaration, &bytes[..*len as usize]),
+            Repr::TypedBytes(row) => V::from_bytes(declaration, &row.1),
+            Repr::SharedBytes(bytes) => V::from_bytes(declaration, bytes),
             _ => Err(Error::TypeMismatch),
         }
     }
@@ -432,7 +438,7 @@ impl ScalarValue {
                 Self::validate_bytes(declaration, &bytes[..*len as usize])
             }
             Repr::TypedBytes(row) => Self::validate_bytes(declaration, &row.1),
-            Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => Self::validate_bytes(declaration, bytes),
+            Repr::SharedBytes(bytes) => Self::validate_bytes(declaration, bytes),
             _ => self.view(declaration).map(|_| ()),
         }
     }
@@ -454,12 +460,8 @@ impl ScalarValueView<'_> {
             Self::Float64 { value } => ScalarValue::double(value),
             Self::NamedEnum { member, .. } => ScalarValue(Repr::NamedEnum(member)),
             Self::Decimal { value, .. } => ScalarValue(Repr::Decimal(Arc::new(value.clone()))),
-            Self::Text { storage, bytes, .. } | Self::Binary { storage, bytes, .. } => {
-                if storage.0 == 0 {
-                    ScalarValue::copy_bytes(bytes)
-                } else {
-                    ScalarValue(Repr::StoredBytes(storage, bytes.into()))
-                }
+            Self::Text { bytes, .. } | Self::Binary { bytes, .. } => {
+                ScalarValue::copy_bytes(bytes)
             }
         }
     }

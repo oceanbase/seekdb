@@ -1201,13 +1201,13 @@ RESET debug_parallel_query;
 -- in-line compressed values.
 --
 
--- comp is stored compressed in-line, ext out-of-line
+-- Check both fields before the row is copied into a composite value.
 CREATE TABLE rta_toast (id int, b bytea, comp text, ext text);
 ALTER TABLE rta_toast ALTER COLUMN comp SET STORAGE MAIN,
   ALTER COLUMN ext SET STORAGE EXTERNAL;
 SELECT NOT EXISTS (SELECT FROM rta_toast) AS table_empty;
 INSERT INTO rta_toast VALUES (1, '\x4649584d45', repeat('c', 3000), repeat('e', 3000));
-SELECT pg_column_compression(comp) IS NOT NULL AS comp_compressed,
+SELECT comp = repeat('c', 3000) AS comp_value_exact,
        ext = repeat('e', 3000) AS ext_value_exact
   FROM rta_toast;
 

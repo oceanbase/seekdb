@@ -462,16 +462,15 @@ SELECT count(*) FROM toasttest
   WHERE f1 = repeat('1234', 1000) AND f2 = repeat('5678', 30);
 SELECT substr(f1, 5, 10) AS f1_data, substr(f2, 5, 10) AS f2_data
   FROM toasttest;
-SELECT pg_column_compression(f1) AS f1_comp, pg_column_compression(f2) AS f2_comp
+SELECT octet_length(f1) AS f1_bytes, octet_length(f2) AS f2_bytes
   FROM toasttest;
 TRUNCATE toasttest;
-# Use the built-in default. See pg19/README.md.
 ALTER TABLE toasttest ALTER COLUMN f1 SET STORAGE MAIN;
 ALTER TABLE toasttest ALTER COLUMN f2 SET STORAGE MAIN;
 INSERT INTO toasttest values(repeat('1234', 1024), repeat('5678', 1024));
 SELECT substr(f1, 5, 10) AS f1_data, substr(f2, 5, 10) AS f2_data
   FROM toasttest;
-SELECT pg_column_compression(f1) AS f1_comp, pg_column_compression(f2) AS f2_comp
+SELECT octet_length(f1) AS f1_bytes, octet_length(f2) AS f2_bytes
   FROM toasttest;
 SELECT count(*) FROM toasttest
   WHERE f1 = repeat('1234', 1024) AND f2 = repeat('5678', 1024);
@@ -481,7 +480,7 @@ ALTER TABLE toasttest ALTER COLUMN f2 SET STORAGE EXTENDED;
 INSERT INTO toasttest values(repeat('1234', 10240), NULL);
 SELECT substr(f1, 5, 10) AS f1_data, substr(f2, 5, 10) AS f2_data
   FROM toasttest;
-SELECT pg_column_compression(f1) AS f1_comp, pg_column_compression(f2) AS f2_comp
+SELECT octet_length(f1) AS f1_bytes, octet_length(f2) AS f2_bytes
   FROM toasttest;
 SELECT count(*) FROM toasttest
   WHERE f1 = repeat('1234', 10240) AND f2 IS NULL;

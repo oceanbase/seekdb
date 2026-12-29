@@ -485,8 +485,6 @@ impl RowCodec {
                 continue;
             }
             let column = self.layout.column(slot).ok_or(Error::InvalidRow)?;
-            let integer;
-            let float;
             let sql_type = column.sql_type.base_type();
             if self.primary_slots.contains(&slot) && !self.compact_primary {
                 if value.is_null() { return Err(Error::NotNull { slot }); }
@@ -505,59 +503,38 @@ impl RowCodec {
                     continue;
                 }
             }
-            let decimal;
-            let bytes: Option<&[u8]> = match (
-                storage_type_for(sql_type).ok_or(Error::Unsupported)?,
-                value.view(sql_type).map_err(|_| Error::InvalidRow)?,
-            ) {
-                (_, ScalarValueView::Null(_)) if column.nullable && (!enforce || self.columns[slot].column_type.nullable) => None,
-                (_, ScalarValueView::Null(_)) => return Err(Error::NotNull { slot }),
-                (StorageType::F64, ScalarValueView::Float32 { value, .. }) => {
-                    float = f64::from(value).to_le_bytes();
-                    Some(&float)
+            match value.view(sql_type).map_err(|_| Error::InvalidRow)? {
+                ScalarValueView::Null(_) => {
+                    if !column.nullable || (enforce && !self.columns[slot].column_type.nullable) {
+                        return Err(Error::NotNull { slot });
+                    }
                 }
-                (StorageType::F64, ScalarValueView::Float64 { value, .. }) => {
-                    float = value.to_le_bytes();
-                    Some(&float)
-                }
-                (StorageType::I64, ScalarValueView::NamedEnum { member, .. }) => {
-                    integer = i64::from(member).to_le_bytes();
-                    Some(&integer)
-                }
-                (StorageType::I64, ScalarValueView::Signed { value, .. })
-                    if let Some(width) = sql_type
-                        .integer_width()
-                        .filter(|id| id.is_signed_integer()) =>
-                {
+                ScalarValueView::Signed { value, .. } => {
+                    let width = sql_type.integer_width()
+                        .filter(|id| id.is_signed_integer()).ok_or(Error::InvalidRow)?;
                     let shift = 64 - u32::from(width.bits());
                     if (value << shift) >> shift != value {
                         return Err(Error::NumericOverflow);
                     }
-                    integer = value.to_le_bytes();
-                    Some(&integer)
                 }
-                (StorageType::Bytes, ScalarValueView::Decimal { value, .. }) => {
-                    decimal = value.to_sql_text();
-                    Some(decimal.as_bytes())
+                ScalarValueView::Text { bytes, .. } => {
+                    stored_text(sql_type, bytes)?;
                 }
-                (StorageType::Bytes, ScalarValueView::Text { bytes, .. }) => {
-                    Some(stored_text(sql_type, bytes)?)
-                }
-                (StorageType::Bytes, ScalarValueView::Binary { bytes: value, .. }) => {
-                    // A PostgreSQL bytea declaration has no column width.
-                    // The physical row builder enforces the overall limit.
-                    if sql_type.max_bytes().is_some_and(|limit| value.len() > limit as usize) {
+                ScalarValueView::Binary { bytes, .. } => {
+                    if sql_type.max_bytes().is_some_and(|limit| bytes.len() > limit as usize) {
                         return Err(Error::InvalidRow);
                     }
-                    Some(value)
                 }
-                _ => return Err(Error::InvalidRow),
-            };
+                ScalarValueView::Float32 { .. } | ScalarValueView::Float64 { .. }
+                | ScalarValueView::NamedEnum { .. } | ScalarValueView::Decimal { .. } => {}
+            }
             // The ordered primary key already travels with every mutation.
             if self.key_only(slot) {
                 continue;
             }
-            let bytes = packed.get(slot).and_then(Option::as_deref).or(bytes);
+            let payload = value.encoded_bytes();
+            let bytes = packed.get(slot).and_then(Option::as_deref)
+                .or_else(|| payload.as_ref().map(AsRef::as_ref));
             size += storage_row::field_size(bytes);
             if size > storage_row::MAX_ROW_BYTES {
                 return Err(Error::RowTooLarge);

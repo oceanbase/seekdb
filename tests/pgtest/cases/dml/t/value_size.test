@@ -1,0 +1,30 @@
+--disable_query_log
+SELECT pg_column_size(1::smallint) AS int_bytes, pg_column_size(1.5::real) AS float_bytes,
+       pg_column_size('-12.300'::numeric) AS decimal_bytes, pg_column_size(NULL::int) AS absent;
+SELECT pg_column_size(''::text) AS empty_bytes, pg_column_size(decode('00ff','hex')) AS binary_bytes,
+       pg_column_size(ARRAY[1,NULL,2]) AS array_bytes;
+
+BEGIN;
+CREATE TYPE item_kind AS ENUM ('tiny','large');
+CREATE TYPE item_pair AS (n int, label text);
+CREATE TEMP TABLE items(id int, kind item_kind, pair item_pair, body text);
+INSERT INTO items SELECT n, 'tiny'::item_kind, ROW(n,repeat('文',32))::item_pair, repeat('文',32)
+FROM generate_series(1,512) n;
+SELECT pg_column_size(kind) AS enum_bytes, pg_column_size(pair) AS record_bytes,
+       pg_column_size(body) AS text_bytes, pg_column_size(body || '') AS expr_bytes
+FROM items WHERE id=1;
+
+-- Read the same row after sorting more payload than fits in work_mem.
+SET LOCAL work_mem='64kB';
+SELECT id, pg_column_size(kind) AS enum_bytes, pg_column_size(pair) AS record_bytes,
+       pg_column_size(body) AS text_bytes
+FROM (SELECT * FROM items ORDER BY id DESC OFFSET 511) s;
+ROLLBACK;
+
+-- A record parameter may have a different field layout for each row.
+SELECT n, pg_column_size(CASE WHEN n = 1 THEN ROW(n) ELSE ROW(n, 'abc'::text) END) AS record_bytes
+FROM (VALUES (1), (2)) t(n) ORDER BY n;
+PREPARE sized_text(int) AS SELECT pg_column_size(repeat('中', $1)) AS text_bytes;
+EXECUTE sized_text(2);
+EXECUTE sized_text(NULL);
+DEALLOCATE sized_text;
