@@ -1,0 +1,214 @@
+rust/catalog/src/resolve/describe.rs
+  h_d52e93c5978515 999-1010
+rust/optimizer/src/logical_optimizer/block.rs
+  h_d52e93c5978515 1-62
+rust/optimizer/src/logical_optimizer/bounds.rs
+  h_d52e93c5978515 1-189
+rust/optimizer/src/logical_optimizer/conjunction.rs
+  h_d52e93c5978515 1-90
+rust/optimizer/src/logical_optimizer/disjunction.rs
+  h_d52e93c5978515 1-203
+rust/optimizer/src/logical_optimizer/having.rs
+  h_d52e93c5978515 1-171
+rust/optimizer/src/logical_optimizer/mod.rs
+  h_d52e93c5978515 17-23,29-37,56-64
+rust/optimizer/src/logical_optimizer/order.rs
+  h_d52e93c5978515 1-78
+rust/optimizer/src/logical_optimizer/outer.rs
+  h_d52e93c5978515 1-154
+rust/optimizer/src/logical_optimizer/predicate.rs
+  h_d52e93c5978515 17,100-153
+rust/optimizer/src/logical_optimizer/push_down.rs
+  h_d52e93c5978515 15,18-19,26,33,35-38,42,50-68,76-82,92-106,108-109
+rust/optimizer/src/logical_plan/join.rs
+  h_d52e93c5978515 66-70,80
+rust/optimizer/src/logical_plan/mod.rs
+  h_d52e93c5978515 290,324,346
+rust/optimizer/src/logical_plan/nodes.rs
+  h_d52e93c5978515 171,178
+rust/optimizer/src/physical_planner/access.rs
+  h_d52e93c5978515 31
+rust/optimizer/src/physical_planner/block.rs
+  h_d52e93c5978515 41,81
+rust/optimizer/src/physical_planner/builder.rs
+  h_d52e93c5978515 45-47,195,295,1423,1606-1607,1647
+rust/optimizer/src/physical_planner/builder/set.rs
+  h_d52e93c5978515 175
+rust/optimizer/src/physical_planner/cost.rs
+  h_d52e93c5978515 35-42
+rust/optimizer/src/physical_planner/join/mod.rs
+  h_d52e93c5978515 67-69,289-297,299
+rust/optimizer/src/physical_planner/query.rs
+  h_d52e93c5978515 22,466-473,830-831,836,1256,2295-2301,3178-3180,3427-3429,3752-3756
+rust/optimizer/src/physical_planner/query/bounded_join.rs
+  h_d52e93c5978515 48
+rust/optimizer/src/physical_planner/query/extrema.rs
+  h_d52e93c5978515 404
+rust/optimizer/src/physical_planner/query/join_limit.rs
+  h_d52e93c5978515 1-167
+rust/optimizer/src/physical_planner/query/or_join.rs
+  h_d52e93c5978515 252-303
+rust/optimizer/src/physical_planner/query/parameterized.rs
+  h_d52e93c5978515 44-49,54
+rust/optimizer/src/physical_planner/query/point_join.rs
+  h_d52e93c5978515 38,592-607
+rust/optimizer/src/physical_planner/shape.rs
+  h_d52e93c5978515 23-34
+rust/optimizer/src/query_optimizer/keys.rs
+  h_d52e93c5978515 1-199
+rust/optimizer/src/query_optimizer/merge.rs
+  h_d52e93c5978515 1-146
+rust/optimizer/src/query_optimizer/mod.rs
+  h_d52e93c5978515 22-23,29-30,49-50,52-55,97-103,142-146,151-152,169,175-186
+rust/optimizer/src/query_optimizer/normalize/derived.rs
+  h_d52e93c5978515 37-39,103-117,136-137,139-142,190-199
+rust/optimizer/src/query_optimizer/normalize/mod.rs
+  h_d52e93c5978515 122-124
+rust/optimizer/src/query_optimizer/prune.rs
+  h_d52e93c5978515 15,100-118,165-178,187,233,295-307,333,352-363,507-559,565,569,575-579,587-588
+rust/optimizer/src/query_optimizer/set_inputs.rs
+  h_d52e93c5978515 17,131-136,140-150,172-175,300-314,384-395,413-415
+rust/optimizer/src/query_optimizer/simple.rs
+  h_d52e93c5978515 1-67
+rust/optimizer/src/query_optimizer/subquery.rs
+  h_d52e93c5978515 1-273
+rust/sql/src/select.rs
+  h_d52e93c5978515 929
+rust/sql/src/select/query_catalog.rs
+  h_d52e93c5978515 39-44,48-50
+tests/pgtest/cases/basic/r/explain_nested_filters.result
+  h_d52e93c5978515 15-16,23-25
+tests/pgtest/cases/ddl/r/policy_join_pruning.result
+  h_d52e93c5978515 1-3
+tests/pgtest/cases/ddl/t/policy_join_pruning.test
+  h_d52e93c5978515 1-44
+tests/pgtest/cases/dml/r/bitmap_alternatives.result
+  h_d52e93c5978515 1-24
+tests/pgtest/cases/dml/r/block_placement.result
+  h_d52e93c5978515 1-37
+tests/pgtest/cases/dml/r/distinct_outer_join.result
+  h_d52e93c5978515 1-33
+tests/pgtest/cases/dml/r/existence_joins.result
+  h_d52e93c5978515 1-47
+tests/pgtest/cases/dml/r/factor_disjunctions.result
+  h_d52e93c5978515 1-26
+tests/pgtest/cases/dml/r/group_join_keys.result
+  h_d52e93c5978515 2-3
+tests/pgtest/cases/dml/r/group_join_pruning.result
+  h_d52e93c5978515 1-31
+tests/pgtest/cases/dml/r/group_restrictions.result
+  h_d52e93c5978515 1-31
+tests/pgtest/cases/dml/r/having_join_evaluation.result
+  h_d52e93c5978515 1-3
+tests/pgtest/cases/dml/r/join_disjunctions.result
+  h_d52e93c5978515 1-34
+tests/pgtest/cases/dml/r/join_driver_point.result
+  h_d52e93c5978515 1-29
+tests/pgtest/cases/dml/r/join_inference.result
+  h_d52e93c5978515 1-29
+tests/pgtest/cases/dml/r/join_local_filters.result
+  h_d52e93c5978515 1-12
+tests/pgtest/cases/dml/r/join_pushdown.result
+  h_d52e93c5978515 6-8
+tests/pgtest/cases/dml/r/merge_filtered_source.result
+  h_d52e93c5978515 1-20
+tests/pgtest/cases/dml/r/nested_groups.result
+  h_d52e93c5978515 1-47
+tests/pgtest/cases/dml/r/nullable_key_filters.result
+  h_d52e93c5978515 1-32
+tests/pgtest/cases/dml/r/or_absorption.result
+  h_d52e93c5978515 1-29
+tests/pgtest/cases/dml/r/ordered_join_prefix.result
+  h_d52e93c5978515 1-49
+tests/pgtest/cases/dml/r/outer_reduction.result
+  h_d52e93c5978515 1-53
+tests/pgtest/cases/dml/r/physical_derived.result
+  h_d52e93c5978515 24
+tests/pgtest/cases/dml/r/physical_explain.result
+  h_d52e93c5978515 32-36
+tests/pgtest/cases/dml/r/physical_insert_source.result
+  h_d52e93c5978515 49-52
+tests/pgtest/cases/dml/r/range_contradictions.result
+  h_d52e93c5978515 1-26
+tests/pgtest/cases/dml/r/set_distinct_inputs.result
+  h_d52e93c5978515 1-44
+tests/pgtest/cases/dml/r/set_window_filters.result
+  h_d52e93c5978515 1-46
+tests/pgtest/cases/dml/r/shared_exists.result
+  h_d52e93c5978515 1-15
+tests/pgtest/cases/dml/r/simplify_conjunctions.result
+  h_d52e93c5978515 1-27
+tests/pgtest/cases/dml/r/simplify_order.result
+  h_d52e93c5978515 1-32
+tests/pgtest/cases/dml/r/unique_reductions.result
+  h_d52e93c5978515 1-58
+tests/pgtest/cases/dml/r/window_partition_evaluation.result
+  h_d52e93c5978515 1-13
+tests/pgtest/cases/dml/t/bitmap_alternatives.test
+  h_d52e93c5978515 1-13
+tests/pgtest/cases/dml/t/block_placement.test
+  h_d52e93c5978515 1-21
+tests/pgtest/cases/dml/t/distinct_outer_join.test
+  h_d52e93c5978515 1-20
+tests/pgtest/cases/dml/t/existence_joins.test
+  h_d52e93c5978515 1-31
+tests/pgtest/cases/dml/t/factor_disjunctions.test
+  h_d52e93c5978515 1-20
+tests/pgtest/cases/dml/t/group_join_keys.test
+  h_d52e93c5978515 7-8
+tests/pgtest/cases/dml/t/group_join_pruning.test
+  h_d52e93c5978515 1-18
+tests/pgtest/cases/dml/t/group_restrictions.test
+  h_d52e93c5978515 1-30
+tests/pgtest/cases/dml/t/having_join_evaluation.test
+  h_d52e93c5978515 1-22
+tests/pgtest/cases/dml/t/join_disjunctions.test
+  h_d52e93c5978515 1-30
+tests/pgtest/cases/dml/t/join_driver_point.test
+  h_d52e93c5978515 1-23
+tests/pgtest/cases/dml/t/join_inference.test
+  h_d52e93c5978515 1-23
+tests/pgtest/cases/dml/t/join_local_filters.test
+  h_d52e93c5978515 1-14
+tests/pgtest/cases/dml/t/merge_filtered_source.test
+  h_d52e93c5978515 1-23
+tests/pgtest/cases/dml/t/nested_groups.test
+  h_d52e93c5978515 1-18
+tests/pgtest/cases/dml/t/nullable_key_filters.test
+  h_d52e93c5978515 1-14
+tests/pgtest/cases/dml/t/or_absorption.test
+  h_d52e93c5978515 1-14
+tests/pgtest/cases/dml/t/ordered_join_prefix.test
+  h_d52e93c5978515 1-20
+tests/pgtest/cases/dml/t/outer_reduction.test
+  h_d52e93c5978515 1-30
+tests/pgtest/cases/dml/t/physical_explain.test
+  h_d52e93c5978515 14-16
+tests/pgtest/cases/dml/t/range_contradictions.test
+  h_d52e93c5978515 1-20
+tests/pgtest/cases/dml/t/set_distinct_inputs.test
+  h_d52e93c5978515 1-16
+tests/pgtest/cases/dml/t/set_window_filters.test
+  h_d52e93c5978515 1-31
+tests/pgtest/cases/dml/t/shared_exists.test
+  h_d52e93c5978515 1-18
+tests/pgtest/cases/dml/t/simplify_conjunctions.test
+  h_d52e93c5978515 1-24
+tests/pgtest/cases/dml/t/simplify_order.test
+  h_d52e93c5978515 1-28
+tests/pgtest/cases/dml/t/unique_reductions.test
+  h_d52e93c5978515 1-39
+tests/pgtest/cases/dml/t/window_partition_evaluation.test
+  h_d52e93c5978515 1-21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "9a3a306cc1cc1f6dc098424ecdfa4cbb99a5ea9c",
+  "prompts": {},
+  "humans": {
+    "h_d52e93c5978515": {
+      "author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  }
+}
