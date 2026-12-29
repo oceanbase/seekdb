@@ -383,6 +383,24 @@ impl SchemaChange for CatalogTransaction<'_> {
     }
 }
 
+// A locked index must describe both the transaction's fixed view and
+// the table being published. Compare ordered streams through the last
+// row, including inserts and deletes at either end.
+fn index_rows(
+    mut rows: crate::TabletScan, mut fixed: Option<crate::TabletScan>,
+) -> impl Iterator<Item = error::Result<ScannedRow>> {
+    let mut next = move || -> error::Result<_> {
+        let row = rows.next().transpose()?;
+        if let Some(fixed) = &mut fixed {
+            if fixed.next().transpose()? != row {
+                return Err(error::transaction::Failure::StaleWrite.into());
+            }
+        }
+        Ok(row.map(|(key, row)| (key, row.value)))
+    };
+    std::iter::from_fn(move || next().transpose())
+}
+
 impl NewIndex for StagedTablet<'_> {
     fn backfill(
         self,
@@ -416,12 +434,20 @@ impl NewIndex for StagedTablet<'_> {
         };
         drop(pin);
         let initial = storage.read(tablet, &snapshot, None)?;
-        let rows = initial.scan(ScanRange {
-            lower: Unbounded,
-            upper: Unbounded,
-            reverse: false,
-            limit: usize::MAX,
-        })?;
+        let all = || ScanRange {
+            lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
+        };
+        let fixed = if online.is_none() && tx.isolation() != Isolation::ReadCommitted {
+            let fixed = storage.snapshot(Some(tx))?;
+            if fixed.version() != snapshot.version() {
+                Some(storage.read(tablet, &fixed, None)?.scan(all())?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let rows = index_rows(initial.scan(all())?, fixed);
 
         // Parallel preparation changes only how the initial keys are
         // produced. Both paths append in scan order to the same index runs.
@@ -439,14 +465,11 @@ impl NewIndex for StagedTablet<'_> {
             Ok(())
         };
         if let Some(scan) = scan {
-            scan.scan(rows.map(|row| {
-                let (key, row) = row?;
-                Ok((key, row.value))
-            }), append)?;
+            scan.scan(rows, append)?;
         } else {
             for row in rows {
                 let (primary, row) = row?;
-                append(&primary, &row.value, project(&primary, &row.value)?)?;
+                append(&primary, &row, project(&primary, &row)?)?;
             }
         }
         drop(initial);
@@ -462,9 +485,6 @@ impl NewIndex for StagedTablet<'_> {
             let view = storage.snapshot(None)?;
             let source = storage.read(tablet, &view, None)?;
             let index = storage.read(self.id(), &view, None)?;
-            let all = || ScanRange {
-                lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
-            };
             let mut expected = 0usize;
             for row in source.scan(all())? {
                 let (primary, row) = row?;

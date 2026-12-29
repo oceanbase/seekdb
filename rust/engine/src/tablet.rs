@@ -1096,7 +1096,7 @@ impl TabletStore {
             .iter()
             .map(|row| {
                 let present = read
-                    .physical_row(row.key(), snapshot.version())?
+                    .physical_row(row.key(), read.version)?
                     .and_then(visible_row)
                     .is_some();
                 Ok(if present {
@@ -1106,6 +1106,8 @@ impl TabletStore {
                 })
             })
             .collect::<Result<_, Error>>()?;
+        // Private keys affect presence, not coverage of committed history.
+        // Admission still checks the original statement snapshot.
         let physical_through = read
             .physical
             .coverage
@@ -1188,12 +1190,13 @@ impl TabletStore {
                         (physical, metadata) = pin()?;
                         continue;
                     }
+                    let version = physical.read_version(snapshot);
                     return Ok((TabletRead {
                         columns: None,
                         prefetch: 0,
                         physical,
                         overlay: Arc::new(overlay),
-                        version: snapshot.version(),
+                        version,
                     }, metadata));
                 }
                 Err(Error::Transaction(error))
@@ -1280,10 +1283,28 @@ impl TabletView {
         &self,
         snapshot: &transaction::Snapshot,
     ) -> Result<transaction::PhysicalReadLease, Error> {
+        if matches!(self.backfill, Some(Backfill::Published(version)) if snapshot.version() < version.get()) {
+            return Err(Error::transaction(error::transaction::Failure::StaleWrite.into()));
+        }
         self.check_history(snapshot.version())?;
         snapshot
             .pin_physical(self.tablet, self.coverage)
             .map_err(Error::transaction)
+    }
+
+    // A locked build has checked the source against the owner's fixed
+    // snapshot. Its private runs carry the later marker SCN. Read exactly
+    // that baseline in this tablet, leaving the MVCC overlay unchanged.
+    fn read_version(&self, snapshot: &transaction::Snapshot) -> u64 {
+        if let Some(Backfill::Ready(version)) = self.backfill {
+            let base = backfill_log::Baseline { tablet: self.tablet, version };
+            if snapshot.version() < version.get() && snapshot.owns_storage_effect(transaction::StorageEffect {
+                kind: effects::FINISH_BACKFILL, payload: &base.encode(),
+            }) {
+                return version.get();
+            }
+        }
+        snapshot.version()
     }
 
     fn index_baseline(&self) -> u64 {

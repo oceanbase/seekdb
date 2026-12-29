@@ -50,6 +50,14 @@ ROLLBACK;
 SET max_parallel_maintenance_workers=2;
 CREATE TABLE mi_online (i int, k int);
 INSERT INTO mi_online SELECT g,g%9000 FROM generate_series(1,10000) g;
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT k FROM mi_online WHERE i=9001;
+SET LOCAL enable_seqscan=off;
+CREATE UNIQUE INDEX mi_private ON mi_online(i);
+SELECT i,k FROM mi_online WHERE i IN (1,9001) ORDER BY i;
+--error 23505
+INSERT INTO mi_online VALUES (9001,42);
+ROLLBACK;
 CREATE UNIQUE INDEX CONCURRENTLY mi_online_i ON mi_online(i);
 SELECT indisready,indisvalid FROM pg_index WHERE indexrelid='mi_online_i'::regclass;
 SET enable_seqscan=off;

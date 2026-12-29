@@ -32,3 +32,36 @@ INSERT INTO events VALUES (9, 30);
 SELECT id FROM events WHERE value=30 ORDER BY id;
 
 DROP TABLE events;
+
+-- A locked build must see earlier writes and make its keys readable
+-- before commit even with a pinned transaction snapshot.
+CREATE TABLE fixed_keys(id int PRIMARY KEY, k int);
+INSERT INTO fixed_keys VALUES (1,10),(2,20),(3,30);
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM fixed_keys WHERE k=10;
+UPDATE fixed_keys SET k=22 WHERE id=2;
+DELETE FROM fixed_keys WHERE id=3;
+INSERT INTO fixed_keys VALUES (4,40);
+SET LOCAL enable_seqscan=off;
+SET LOCAL max_parallel_maintenance_workers=0;
+SAVEPOINT before_build;
+CREATE UNIQUE INDEX fixed_k ON fixed_keys(k);
+SELECT id FROM fixed_keys WHERE k=10;
+ROLLBACK TO before_build;
+CREATE UNIQUE INDEX fixed_k ON fixed_keys(k);
+SELECT id,k FROM fixed_keys WHERE k>=10 ORDER BY k;
+SAVEPOINT built;
+--error 23505
+INSERT INTO fixed_keys VALUES (5,10);
+ROLLBACK TO built;
+--error 23505
+UPDATE fixed_keys SET k=22 WHERE id=1;
+ROLLBACK TO built;
+INSERT INTO fixed_keys VALUES (5,30);
+COMMIT;
+--kill
+--start
+SELECT id,k FROM fixed_keys ORDER BY id;
+--error 23505
+INSERT INTO fixed_keys VALUES (6,10);
+DROP TABLE fixed_keys;

@@ -31,6 +31,68 @@ ROLLBACK;
 --reap
 SELECT id,v FROM keyed ORDER BY id;
 --switch default
+
+-- An unrelated commit may advance the global version without changing
+-- the indexed table. A new row at the end of that table must be detected.
+CREATE TABLE other_writes(k int);
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM keyed WHERE v=10;
+--switch waiter
+INSERT INTO other_writes VALUES (1);
+--switch default
+REINDEX INDEX by_value;
+SET LOCAL enable_seqscan=off;
+SELECT id FROM keyed WHERE v=20;
+COMMIT;
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM keyed WHERE v=10;
+--switch waiter
+INSERT INTO keyed VALUES (3,30);
+--switch default
+--error 40001
+REINDEX INDEX by_value;
+ROLLBACK;
+SELECT id FROM keyed WHERE v=30;
+--error 23505
+INSERT INTO keyed VALUES (4,30);
+DROP TABLE other_writes;
+
+-- A reader can pin a snapshot between a locked build and publication.
+-- It must see the pre-existing row and be able to change its index key.
+CREATE TABLE handoff(id int PRIMARY KEY, k int);
+INSERT INTO handoff VALUES (1,10);
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM handoff WHERE k=10;
+CREATE UNIQUE INDEX handoff_k ON handoff(k);
+--switch waiter
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT k FROM handoff WHERE id=1;
+--switch default
+COMMIT;
+--switch waiter
+SET LOCAL enable_seqscan=off;
+SELECT id FROM handoff WHERE k=10;
+UPDATE handoff SET k=11 WHERE id=1;
+COMMIT;
+--switch default
+SELECT id FROM handoff WHERE k=11;
+--error 23505
+INSERT INTO handoff VALUES (2,11);
+
+-- A snapshot older than the published baseline must not treat it as
+-- empty when checking uniqueness. Retry with a current snapshot.
+DROP INDEX handoff_k;
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM handoff WHERE k=11;
+--switch waiter
+CREATE UNIQUE INDEX handoff_k ON handoff(k);
+--switch default
+--error 40001
+INSERT INTO handoff VALUES (2,11);
+ROLLBACK;
+--error 23505
+INSERT INTO handoff VALUES (2,11);
+DROP TABLE handoff;
 --disconnect waiter
 --disconnect observer
 DROP TABLE keyed;
