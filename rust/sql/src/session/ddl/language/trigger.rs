@@ -36,27 +36,22 @@ impl Session {
                     && !self.security_restricted.get()
                     && active.current_role() == self.settings.current_role() => shared,
                 _ => {
-                    let mut frame = active.clone();
-                    if let Some(shared) = call.settings {
-                        if let Some(pending) = shared.borrow().as_deref() {
-                            // A role switch must not turn a requested row-security
-                            // error into a silently filtered read in the trigger.
-                            for key in [variables::Key::EffectiveIoConcurrency, variables::Key::RowSecurity] {
-                                frame.assign(key, pending.get(key).cloned(), true, true);
-                            }
-                        }
-                    }
+                    let frame = call.settings
+                        .and_then(|shared| shared.borrow().as_deref()
+                            .map(|pending| pending.with_execution_identity(active)))
+                        .unwrap_or_else(|| active.clone());
                     local = functions::AttemptSettings::new(Some(Box::new(frame)));
                     &local
                 }
             };
             let table = call.table;
             let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+            let current = settings.borrow().clone();
             let resolver = self
                 .instance
                 .catalog()?
                 .resolver(&snapshot)
-                .with_search_path(self.path_for(self.execution_settings()));
+                .with_search_path(self.path_for(current.as_deref().unwrap_or(active)));
             let row_oid = resolver
                 .type_oid(Some(table.schema()?), table.name())?
                 .ok_or(catalog::Error::InvalidCatalog)?;

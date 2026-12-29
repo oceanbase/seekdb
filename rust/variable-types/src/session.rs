@@ -376,6 +376,17 @@ impl SessionSettings {
         }
     }
 
+    /// A nested statement inherits the caller's effective settings. Its
+    /// identity was resolved separately and must stay local to the call.
+    pub fn with_execution_identity(&self, active: &Self) -> Self {
+        let mut frame = self.clone();
+        frame.login.clone_from(&active.login);
+        let values = Arc::make_mut(&mut frame.values);
+        values.authorization.clone_from(&active.values.authorization);
+        values.role.clone_from(&active.values.role);
+        frame
+    }
+
     /// Identity changes follow the GUC transaction and savepoint stack,
     /// but only the SQL role resolver can set them.
     pub fn set_identity(&mut self, authorization: bool, role: Option<(u32, String, bool)>, local: bool, transaction: bool) {

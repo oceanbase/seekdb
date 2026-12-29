@@ -24,10 +24,14 @@ seen
 2
 writer
 fn_reader
-trigger_rls	outer_rls	outer_role
-off	on	none
-rows_kept	outer_rls	outer_role
-1	on	none
+definer	outside
+root/inner	outer
+writer
+fn_reader
+invoker	outside	outer_rls	outer_role
+fn_reader/inner/off	outer	on	none
+rows_kept	outside	outer_rls	outer_role
+1	outer	on	none
 inner_role	login_role	actor
 fn_reader	root	fn_caller
 actor	outer_role

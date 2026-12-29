@@ -92,22 +92,41 @@ $$//
 SELECT write_count() AS seen;
 DROP FUNCTION write_count();
 TRUNCATE role_log;
+SET application_name = 'outer';
+ALTER FUNCTION write_role() SET application_name = 'inner';
+-- The trigger keeps its own identity and the calling function's settings.
+--delimiter //
+CREATE FUNCTION stamp_definer() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+BEGIN
+  NEW.actor := current_user::text || '/' || current_setting('application_name');
+  RETURN NEW;
+END $$//
+--delimiter ;
+CREATE TRIGGER stamp_owner BEFORE INSERT ON role_log FOR EACH ROW EXECUTE FUNCTION stamp_definer();
+SELECT write_role() AS writer;
+SELECT actor AS definer, current_setting('application_name') AS outside FROM role_log;
+DROP TRIGGER stamp_owner ON role_log;
+DROP FUNCTION stamp_definer();
+TRUNCATE role_log;
 ALTER FUNCTION write_role() SET row_security = off;
 --delimiter //
 CREATE FUNCTION stamp_row_security() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  NEW.actor := current_setting('row_security');
+  NEW.actor := current_user::text || '/' || current_setting('application_name') || '/' || current_setting('row_security');
   PERFORM n FROM private_values;
   RETURN NEW;
 END $$//
 --delimiter ;
 CREATE TRIGGER stamp BEFORE INSERT ON role_log FOR EACH ROW EXECUTE FUNCTION stamp_row_security();
 SELECT write_role() AS writer;
-SELECT actor AS trigger_rls, current_setting('row_security') AS outer_rls, current_setting('role') AS outer_role FROM role_log;
+SELECT actor AS invoker, current_setting('application_name') AS outside,
+       current_setting('row_security') AS outer_rls, current_setting('role') AS outer_role FROM role_log;
 ALTER TABLE private_values ENABLE ROW LEVEL SECURITY;
 --error 42501
 SELECT write_role();
-SELECT count(*) AS rows_kept, current_setting('row_security') AS outer_rls, current_setting('role') AS outer_role FROM role_log;
+SELECT count(*) AS rows_kept, current_setting('application_name') AS outside,
+       current_setting('row_security') AS outer_rls, current_setting('role') AS outer_role FROM role_log;
+RESET application_name;
 DROP TABLE role_log;
 DROP FUNCTION stamp_row_security();
 SET ROLE fn_caller;
