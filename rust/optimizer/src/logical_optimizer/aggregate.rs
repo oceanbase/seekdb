@@ -12,12 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use super::scopes::Catalog;
+use sql_types::Oid;
 use crate::{LogicalOperator, Statistics};
 use query::Expr;
 
 /// A non-null constant or a local NOT NULL column contributes exactly
 /// one row. Don't discard computations, outer references, join-nullable
-/// columns, DISTINCT inputs or ordering requirements.
+/// columns or ordering requirements. COUNT ignores NULLs, so even a
+/// nullable unique key needs no per-aggregate duplicate elimination.
 pub(super) fn simplify_count<C: Statistics>(
     resolver: &C,
     node: &mut LogicalOperator<'_>,
@@ -32,7 +35,6 @@ pub(super) fn simplify_count<C: Statistics>(
         LogicalOperator::Filter { input, .. } => input.as_ref(),
         source => source,
     };
-    let plain = matches!(source, LogicalOperator::Scan { .. });
     for target in columns {
         let Expr::Aggregate(call) = &mut target.expression else {
             continue;
@@ -40,24 +42,40 @@ pub(super) fn simplify_count<C: Statistics>(
         let Some(function) = &mut call.function else {
             continue;
         };
-        if function.oid != proc::COUNT_ANY || call.distinct || !call.order.is_empty() {
+        if function.oid != proc::COUNT_ANY || call.ordered_alias.is_some() || !call.order.is_empty() {
             continue;
         }
         let [arg] = call.arguments.as_slice() else {
             continue;
         };
-        if !matches!(
-            arg,
-            Expr::Literal(_)
-                | Expr::Boolean(_)
-                | Expr::SignedInteger { .. }
-                | Expr::UnsignedInteger { .. }
-        ) && !(plain && matches!(arg, Expr::Column(_)) && !arg.nullable())
-        {
-            continue;
+        if call.distinct {
+            let (LogicalOperator::Scan { table, .. }, Expr::Column(query::ColumnRef::Column(v))) =
+                (source, arg) else { continue };
+            let Some(id) = v.catalog_id() else { continue };
+            if v.relation.0 != 0 || table.sampling.is_some() || table.snapshot.is_some()
+                || !matches!(v.column_type.sql_type.builtin(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8))
+                || !resolver.strict_join_key(table, id.0)?
+            {
+                continue;
+            }
+            call.distinct = false;
+        }
+        match (source, arg) {
+            (_, Expr::Literal(_) | Expr::Boolean(_) | Expr::SignedInteger { .. }
+                | Expr::UnsignedInteger { .. }) => {}
+            (LogicalOperator::Scan { table, .. }, Expr::Column(query::ColumnRef::Column(var)))
+                if !arg.nullable() && var.relation.0 == 0 => {
+                let Some(id) = var.catalog_id() else { continue };
+                if !resolver.scan_metadata(table)?.columns.iter()
+                    .any(|column| column.id == id.0 && column.not_null_for_read)
+                {
+                    continue;
+                }
+            }
+            _ => continue,
         }
         if supported.is_none() {
-            *supported = Some(resolver.count_star_equivalent()?);
+            *supported = Some(resolver.scope_catalog().count_star_equivalent()?);
         }
         if *supported == Some(true) {
             function.oid = proc::COUNT_STAR;

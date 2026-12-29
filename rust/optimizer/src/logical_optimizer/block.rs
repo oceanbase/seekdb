@@ -14,7 +14,7 @@
 
 //! Borrow the consumers above a projection until we cross its input boundary.
 use crate::LogicalOperator;
-use query::{ColumnRef, Expr, SortKey};
+use query::{ColumnRef, Expr, SortKey, TargetEntry};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Block<'a> {
@@ -72,4 +72,14 @@ pub(super) fn require(e: &Expr, needed: &mut usize) {
         | Expr::ElasticMatch { .. } => *needed = usize::MAX,
         _ => e.for_each_child(|c| require(c, needed)),
     }
+}
+
+pub(crate) fn hidden_targets<'a>(
+    columns: &'a [TargetEntry<'_>],
+    order: &'a [SortKey],
+) -> impl Iterator<Item = &'a Expr> {
+    order
+        .iter()
+        .map(|key| &key.expression)
+        .filter(|expr| crate::key_output(columns, expr).is_none())
 }

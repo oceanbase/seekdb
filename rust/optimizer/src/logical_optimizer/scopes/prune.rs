@@ -17,7 +17,7 @@
 //! column of its predecessor live. Renumber remaining variables after interior removal.
 use crate::logical_plan::scope::{Operand, Scope, SetInput};
 use super::Catalog;
-use crate::logical_optimizer::{block::require, eliminate::equality_keys};
+use crate::logical_optimizer::{block::require, eliminate::{equality_keys, safe_join_term}};
 use query::{ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate, Source, SourceId};
 
 mod forward;
@@ -72,6 +72,32 @@ fn discard<'s>(q: Scope<'s>, discarded: &mut Vec<crate::ScanBinding<'s>>) {
         for child in inputs {
             discard(child, discarded);
         }
+    }
+}
+
+// Follow exactly the sources accepted by simple() and drained by discard().
+// Skipping a row policy could suppress an error even for a unique match.
+fn can_discard<C: Catalog>(catalog: C, entry: &Operand<'_>) -> Result<bool, C::Error> {
+    fn repeatable<C: Catalog>(catalog: C, query: &Scope<'_>) -> Result<bool, C::Error> {
+        for operand in &query.input.operands {
+            if !can_discard(catalog, operand)? {
+                return Ok(false);
+            }
+        }
+        if let Some(set) = &query.input.set {
+            let SetInput::Compound(children) = &set.input else { return Ok(false) };
+            for child in children {
+                if !repeatable(catalog, child)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+    match entry {
+        Operand::Scan(table) => catalog.repeatable_scan(table.id, table.only),
+        Operand::Derived { query, .. } => repeatable(catalog, query),
+        _ => Ok(false),
     }
 }
 
@@ -131,7 +157,7 @@ fn unique<C: Catalog>(
     removed: &mut Vec<SourceId>,
     end: &mut usize,
 ) -> Result<bool, C::Error> {
-    if !on.iter().all(Predicate::is_immutable) {
+    if !on.iter().all(safe_join_term) {
         return Ok(false);
     }
     removed.push(id);
@@ -139,7 +165,7 @@ fn unique<C: Catalog>(
         Some(Source::Table(i)) if i.0 + 1 == *end => {
             let keys = equality_keys(on, i);
             *end = i.0;
-            if keys.is_empty() {
+            if keys.is_empty() || !can_discard(resolver, &q.input.operands[i.0])? {
                 return Ok(false);
             }
             match &q.input.operands[i.0] {
@@ -203,10 +229,19 @@ pub(super) fn suffix<'s, C: Catalog>(
         Operand::Derived {query, lateral:false, snapshot:None, joined:false, hybrid_search:false,..}
             if simple(query))
     };
-    if !(2..=128).contains(&q.input.operands.len())
-        || q.input.joins.roots.is_empty()
-        || q.locks_rows()
-        || q.group.is_some()
+    if !(2..=128).contains(&q.input.operands.len()) || q.input.joins.roots.is_empty() {
+        return Ok(());
+    }
+    let set_semantics = !has_write_target && super::keys::ignores_duplicates(q)
+        && q.apply.is_empty() && !q.input.hinted
+        && q.predicates.iter().all(Predicate::is_immutable)
+        && q.order.iter().all(|k| matches!(k.expression, Expr::Column(_) | Expr::OutputRef { .. }))
+        && q.input.operands.iter().all(|r| matches!(r, Operand::Scan(t)
+            if t.snapshot.is_none() && t.partitions.is_none() && !t.returning_image));
+    if q.locks_rows()
+        // Interior removal must also renumber group keys. Restrict grouped
+        // pruning to a single trailing input, with no sibling references.
+        || (q.group.is_some() && (!set_semantics || q.input.operands.len() != 2))
         || !q.having.is_empty()
         || !q.definitions.is_empty()
         || !q.output.window_columns.is_empty()
@@ -228,7 +263,7 @@ pub(super) fn suffix<'s, C: Catalog>(
     }
     // A standalone base pair retains both scan identities until the
     // operator pass, including when its parent is a COUNT aggregate.
-    if root && q.input.operands.len() == 2 && q.apply.is_empty()
+    if root && !set_semantics && q.input.operands.len() == 2 && q.apply.is_empty()
         && q.input.operands.iter().all(plain_table)
     {
         return Ok(());
@@ -239,7 +274,7 @@ pub(super) fn suffix<'s, C: Catalog>(
             require(&p.expression, &mut needed);
         }
     }
-    for key in &q.order {
+    for key in q.order.iter().chain(q.group.iter().flat_map(|g| &g.keys)) {
         require(&key.expression, &mut needed);
     }
     for p in &q.predicates {
@@ -258,7 +293,18 @@ pub(super) fn suffix<'s, C: Catalog>(
     {
         let mut end = q.input.operands.len();
         let mut removed = vec![q.input.joins.roots[last]];
-        if !unique(resolver, q, *right, conditions, &mut removed, &mut end)? || needed > end {
+        if needed >= end {
+            break;
+        }
+        if set_semantics && matches!(q.input.joins.get(*right), Some(Source::Table(i)) if i.0 + 1 == end)
+            && conditions.iter().all(crate::logical_optimizer::predicate::join_key)
+        {
+            if !can_discard(resolver, &q.input.operands[end - 1])? {
+                break;
+            }
+            removed.push(*right);
+            end -= 1;
+        } else if !unique(resolver, q, *right, conditions, &mut removed, &mut end)? || needed > end {
             break;
         }
         q.input.joins.roots[last] = *left;

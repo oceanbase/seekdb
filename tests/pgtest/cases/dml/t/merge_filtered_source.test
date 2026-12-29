@@ -1,0 +1,23 @@
+--disable_query_log
+BEGIN;
+create temp table a(id int primary key,k int,v int);
+create temp table b(id int primary key,k int,v int);
+insert into a values (1,1,10),(2,1,20),(3,3,30),(4,null,40),(5,7,50);
+insert into b values (1,1,11),(2,1,22),(3,3,33),(6,null,66);
+analyze a;
+analyze b;
+
+-- Combine parent and child restrictions before selecting a scan.
+explain(costs off) select d.id from (select id,k from a where v>10) d where d.id=3;
+select d.id from (select id,k from a where v>10) d where d.id=3;
+
+-- Expand field ordinals in both the join condition and the output.
+explain(costs off) select d.x,b.v from (select id x,k y from a where v>10) d join b on d.y=b.k where b.id=3;
+select d.x,b.v from (select id x,k y from a where v>10) d join b on d.y=b.k where b.id=3;
+-- The right input has a reordered projection and repeated matches.
+SELECT a.id,d.x FROM a JOIN (SELECT k y,id x FROM b WHERE v>15) d ON a.k=d.y WHERE a.id=2;
+-- A subquery limit selects a row before the outer filter.
+SELECT d.id FROM (SELECT id FROM a ORDER BY id LIMIT 1) d WHERE d.id=3;
+-- A restriction inside a nullable input cannot become a global filter.
+SELECT a.id,d.id FROM a LEFT JOIN (SELECT id,k FROM b WHERE v>15) d ON a.k=d.k WHERE a.id=5;
+ROLLBACK;

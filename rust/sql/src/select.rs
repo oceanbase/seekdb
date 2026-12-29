@@ -1496,18 +1496,6 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
         Ok(self.resolver.estimated_rows(source.id)?)
     }
 
-    fn count_star_equivalent(&self) -> error::Result<bool> {
-        use sql_types::postgres::builtins::procedure as proc;
-        let input = self.resolver.aggregate(proc::COUNT_ANY)?;
-        let star = self.resolver.aggregate(proc::COUNT_STAR)?;
-        Ok(
-            self.resolver.routine_support(proc::COUNT_ANY)? == proc::INT8INC_SUPPORT
-                && input.transition == proc::INT8INC_ANY
-                && star.transition == proc::INT8INC
-                && input.initial_value == star.initial_value
-                && input.final_function == star.final_function,
-        )
-    }
     fn routine_support(&self, oid: sql_types::Oid) -> error::Result<sql_types::Oid> {
         Ok(self.resolver.routine_support(oid)?)
     }

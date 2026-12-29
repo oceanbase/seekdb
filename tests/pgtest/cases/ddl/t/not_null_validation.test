@@ -37,3 +37,15 @@ SELECT k,v FROM parts;
 DELETE FROM parts WHERE k=1;
 SELECT count(*) AS remaining FROM leaf_data;
 DROP TABLE parts;
+
+-- A declaration on future writes does not make old NULL keys unique.
+CREATE TEMP TABLE old_keys(id int PRIMARY KEY, k int UNIQUE);
+INSERT INTO old_keys VALUES (1,NULL),(2,NULL),(3,7);
+ALTER TABLE old_keys ADD CONSTRAINT old_key_required NOT NULL k NOT VALID;
+SELECT DISTINCT k FROM old_keys ORDER BY k;
+SELECT k FROM old_keys GROUP BY k ORDER BY k;
+SELECT k,id FROM old_keys ORDER BY k NULLS FIRST,id DESC LIMIT 1;
+SELECT count(DISTINCT k) AS unique_keys FROM old_keys;
+SELECT count(k) AS present FROM old_keys;
+SELECT DISTINCT k FROM old_keys WHERE k IS NOT NULL ORDER BY k;
+DROP TABLE old_keys;

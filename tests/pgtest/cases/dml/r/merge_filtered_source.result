@@ -1,0 +1,20 @@
+QUERY PLAN
+Primary Key Lookup on a
+  Filter: ((v > 10) AND (id = 3))
+id
+3
+QUERY PLAN
+Hash Join
+  Hash Cond: (a.k = b.k)
+  ->  Seq Scan on a
+        Filter: (v > 10)
+  ->  Hash
+        ->  Seq Scan on b
+              Filter: (id = 3)
+x	v
+3	33
+id	x
+2	2
+id
+id	id
+5	NULL

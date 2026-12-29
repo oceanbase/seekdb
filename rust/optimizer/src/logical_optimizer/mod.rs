@@ -16,6 +16,7 @@
 
 mod aggregate;
 mod block;
+pub(crate) use block::hidden_targets;
 pub mod scopes;
 mod derived;
 mod distinct;

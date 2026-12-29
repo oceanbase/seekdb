@@ -21,8 +21,29 @@ pub(super) struct QueryCatalog<'a, 'b>(pub(super) catalog::Resolver<'a, 'b>);
 
 impl optimizer::logical_optimizer::scopes::Catalog for QueryCatalog<'_, '_> {
     type Error = error::Error;
+    fn count_star_equivalent(self) -> error::Result<bool> {
+        use sql_types::postgres::builtins::procedure as proc;
+        let input = self.0.aggregate(proc::COUNT_ANY)?;
+        let star = self.0.aggregate(proc::COUNT_STAR)?;
+        Ok(
+            self.0.routine_support(proc::COUNT_ANY)? == proc::INT8INC_SUPPORT
+                && input.transition == proc::INT8INC_ANY
+                && star.transition == proc::INT8INC
+                && input.initial_value == star.initial_value
+                && input.final_function == star.final_function,
+        )
+    }
+    fn repeatable_scan(self, table: Oid, only: bool) -> error::Result<bool> {
+        Ok(self.0.repeatable_scan(table, only)?)
+    }
+    fn has_row_security(self, table: Oid) -> error::Result<bool> {
+        Ok(self.0.has_row_security(table)?)
+    }
     fn strict_join_key(self, table: Oid, only: bool, columns: &[u64]) -> error::Result<bool> {
         Ok(self.0.strict_join_key(table, only, columns)?)
+    }
+    fn grouping_key(self, table: Oid, only: bool, columns: &[u64]) -> error::Result<Option<Vec<u64>>> {
+        Ok(self.0.grouping_key(table, only, columns)?)
     }
     fn self_join_key(
         self,

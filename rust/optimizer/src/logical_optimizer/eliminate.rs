@@ -16,6 +16,7 @@
 //! Keep removed bindings in the plan so authorization is finalized exactly once.
 
 use super::block::{Block, require};
+use super::scopes::Catalog;
 use crate::{LogicalOperator, ScanBinding, Statistics};
 use query::{ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
 
@@ -58,6 +59,40 @@ pub(super) fn equality_keys(on: &[Predicate], i: &RelationIndex) -> Vec<ColumnId
             Some(v.identity)
         })
         .collect()
+}
+
+// Uniqueness bounds the match count, but every discarded condition
+// must also be safe to skip. Immutable calls can still throw.
+pub(super) fn safe_join_term(p: &Predicate) -> bool {
+    let direct = |e: &Expr| {
+        matches!(
+            e,
+            Expr::Column(ColumnRef::Column(_))
+                | Expr::SignedInteger { .. }
+                | Expr::Literal(_)
+                | Expr::Boolean(_)
+                | Expr::Null
+        )
+    };
+    match p {
+        Predicate::Compare {
+            left,
+            right,
+            operator,
+            ..
+        } => {
+            direct(left)
+                && direct(right)
+                && crate::access::key_comparison(*operator).is_some()
+                && p.is_immutable()
+        }
+        Predicate::NullTest {
+            operand,
+            row_width: None,
+            ..
+        } => direct(operand),
+        _ => false,
+    }
 }
 
 pub(super) fn left_join<'sql, C: Statistics>(
@@ -110,7 +145,7 @@ pub(super) fn left_join<'sql, C: Statistics>(
     else {
         return Ok(());
     };
-    if needed > 1 || !on_probes.is_empty() || !conditions.iter().all(Predicate::is_immutable) {
+    if needed > 1 || !on_probes.is_empty() || !conditions.iter().all(safe_join_term) {
         return Ok(());
     }
     let Some((RelationIndex(0), _)) = crate::logical_plan::logical_scan(left) else {
@@ -127,7 +162,12 @@ pub(super) fn left_join<'sql, C: Statistics>(
             _ => None,
         })
         .collect::<Vec<_>>();
-    if !ids.is_empty() && catalog.strict_join_columns(table, &ids)? {
+    if !ids.is_empty()
+        && catalog
+            .scope_catalog()
+            .repeatable_scan(table.id, table.only)?
+        && catalog.strict_join_columns(table, &ids)?
+    {
         let Scan { table, .. } = std::mem::replace(right.as_mut(), OneRow) else {
             unreachable!()
         };

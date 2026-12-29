@@ -62,6 +62,10 @@ use crate::{ExpressionEvaluator, LogicalOperator, LogicalPlan, Unsupported};
 mod associate;
 mod full;
 use super::fields;
+mod keys;
+mod merge;
+mod simple;
+mod subquery;
 mod pull_up;
 mod prune;
 mod self_join;
@@ -75,6 +79,10 @@ pub use full::UnsupportedFullJoin;
 /// Facts read from the same statement snapshot as binding.
 pub trait Catalog: Copy {
     type Error: From<UnsupportedFullJoin> + From<Unsupported>;
+    fn count_star_equivalent(self) -> Result<bool, Self::Error>;
+    fn repeatable_scan(self, table: Oid, only: bool) -> Result<bool, Self::Error>;
+    fn has_row_security(self, table: Oid) -> Result<bool, Self::Error>;
+    fn grouping_key(self, table: Oid, only: bool, columns: &[u64]) -> Result<Option<Vec<u64>>, Self::Error>;
     fn strict_join_key(self, table: Oid, only: bool, columns: &[u64]) -> Result<bool, Self::Error>;
     fn self_join_key(
         self,
@@ -102,12 +110,23 @@ pub(super) fn rewrite_scopes<'sql, C: Catalog>(
 ) -> Result<Option<Box<crate::logical_plan::Initializers<'sql>>>, C::Error> {
     let LogicalOperator::Scope(scope) = &mut plan.root else { return Ok(None) };
     let query = scope.as_mut();
-    if simple(query) { return Ok(None); }
+    if simple(query) {
+        if !write_target {
+            keys::simplify(catalog, query)?;
+        }
+        return Ok(None);
+    }
     visit_scoped_expressions(query, 0, |expr, _| fields::project(expr));
     pull_up::rewrite(query);
     let retained = cte::prune_scalar_outputs(query, &mut plan.discarded);
     collapse::collapse_from(query, from_limit);
     prune::suffix(catalog, evaluator, query, &mut plan.discarded, write_target, true)?;
+    if !write_target {
+        merge::apply(catalog, query)?;
+        keys::simplify(catalog, query)?;
+        subquery::coalesce(catalog, query, &mut plan.discarded)?;
+        subquery::pull_up(catalog, query)?;
+    }
     if query.input.operands.len() <= join_limit {
         associate::left_inputs(query);
     }

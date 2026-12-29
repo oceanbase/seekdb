@@ -448,6 +448,14 @@ impl Attribute {
 }
 
 impl Reader<'_> {
+    // NOT VALID applies to future writes but historical rows can still contain NULL.
+    pub(crate) fn unvalidated_not_null(self, relation: Oid) -> Result<Vec<i64>> {
+        self.constraints(relation)?.into_iter()
+            .filter(|row| row.contype == "n" && row.convalidated == 0)
+            .map(|row| Ok(self.required_column(&row)?._id))
+            .collect()
+    }
+
     pub(crate) fn column_schema(self, c: &Class) -> Result<VersionedColumns> {
         let attrs = self.attributes(c.oid)?;
         if attrs.len() != usize::try_from(c.relnatts)?
@@ -472,13 +480,9 @@ impl Reader<'_> {
             }
             columns.push(a.column(self)?);
         }
-        // NOT VALID must reject new NULLs without promising the optimizer
-        // that every historical tuple already satisfies the constraint.
         if attrs.iter().any(|a| a.attnotnull != 0) {
-            for row in self.children::<Constraint>(Oid(2665), c.oid)? {
-                if row.contype != "n" || row.convalidated != 0 { continue; }
-                let attr = self.required_column(&row)?;
-                let column = columns.iter_mut().find(|c| c.definition.id == attr._id)
+            for id in self.unvalidated_not_null(c.oid)? {
+                let column = columns.iter_mut().find(|c| c.definition.id == id)
                     .ok_or(Error::InvalidCatalog)?;
                 column.definition.not_null_enabled = true;
                 column.definition.not_null_validated = false;
