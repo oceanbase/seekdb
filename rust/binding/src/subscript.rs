@@ -317,13 +317,13 @@ pub(super) fn read(
     if array.oid() == Oid::NAME && !spec.is_slice() {
         return crate::overload::call(query::Function::ArraySubscript(spec), arguments, Oid::CHAR.sql_type());
     }
-    if !array.oid().is_builtin() && array.array_element_oid().is_some() {
+    if !array.oid().is_builtin() && catalog.is_array(array.oid())? {
         let result = if spec.is_slice() {
             array.clone()
         } else {
             catalog.element_type(array)?.ok_or_else(sql_error::unsupported)?
         };
-        let function = if array.record_element().is_some() {
+        let function = if array.enum_element().is_none() {
             query::Function::ArraySubscript(spec)
         } else if !spec.is_slice() && axes.len() == 1 {
             query::Function::ArrayElement

@@ -338,6 +338,11 @@ impl SqlType {
         }
     }
 
+    /// The declaration is known, but there is no local value codec.
+    pub fn is_opaque(&self) -> bool {
+        matches!(self.type_info(), Some(TypeInfo::Opaque { .. }))
+    }
+
     pub fn opaque(oid: Oid, typmod: i32, collation: Oid) -> Option<Self> {
         user_defined(oid).then(|| {
             Self::shared(TypeInfo::Opaque {

@@ -398,10 +398,15 @@ pub(super) fn sql_call(
     if !values.is_empty() && def.args.iter().all(|ty| ty.oid() == Oid::ANYCOMPATIBLE) {
         common(catalog, values.iter_mut(), "function")?;
     }
-    let array = def.args.iter().zip(&values).find_map(|(ty, value)| {
-        (matches!(ty.oid(), Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY)).then(|| value.sql_type()).flatten()
-            .map(|t| t.base_type().clone()).filter(|ty| ty.array_element_oid().is_some())
-    });
+    let mut array = None;
+    for (ty, value) in def.args.iter().zip(&values) {
+        if !matches!(ty.oid(), Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) { continue; }
+        let Some(actual) = value.sql_type() else { continue };
+        if catalog.element_oid(actual.base_type().oid())?.is_some() {
+            array = Some(actual.base_type().clone());
+            break;
+        }
+    }
     if array.is_none() && def.args.iter().any(|ty| matches!(ty.oid(), Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY)) {
         return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
             "could not determine polymorphic type because input has type unknown").into());
@@ -573,11 +578,19 @@ pub(crate) fn coerce(
     if target.record_fields().is_some() && value.sql_type().as_ref() == Some(&target) {
         return Ok(value);
     }
+    // A typed NULL carries the declaration even when the type has no value codec.
+    if target.is_opaque() {
+        if value.sql_type().as_ref() == Some(&target) { return Ok(value); }
+        if matches!(value, Expr::Null) {
+            return call(Function::Cast, vec![value], target);
+        }
+        return Err(sql_error::unsupported());
+    }
     // Built-in int4range uses its canonicalizing input function. User-defined
     // integer ranges keep their declared inclusive and exclusive endpoints.
     if target.builtin().is_none() && target.range_subtype().is_some() {
         if value.sql_type().as_ref() == Some(&target) { return Ok(value); }
-        if matches!(value, Expr::Null) { return Ok(value); }
+        if matches!(value, Expr::Null) { return call(Function::Cast, vec![value], target); }
         if let Expr::Literal(text) = &value {
             let subtype = target.range_subtype().ok_or_else(sql_error::invalid_row)?;
             if catalog.declaration(subtype)?.base_type().oid() != Oid::INT4 {
@@ -1882,7 +1895,9 @@ fn apply_signature(
     }
     let array_arg = source.last().and_then(parser::Node::variadic_argument);
     if let Some(arg) = array_arg {
-        if values.last().and_then(Expr::sql_type).and_then(|ty| ty.base_type().array_element_oid()).is_none() {
+        let oid = values.last().and_then(Expr::sql_type).map(|ty| ty.base_type().oid());
+        let element = oid.map(|oid| catalog.element_oid(oid)).transpose()?.flatten();
+        if element.is_none() {
             return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH, "VARIADIC argument must be an array")
                 .at_offset(arg.span().start).into());
         }

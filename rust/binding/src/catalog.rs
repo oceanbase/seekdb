@@ -69,14 +69,10 @@ pub trait FunctionCatalog {
     /// Resolve both directions against the same snapshot as overload selection.
     /// Missing array support is distinct from a catalog lookup error.
     fn array_type_oid(&self, element: Oid) -> Result<Option<Oid>, Self::Error>;
-    fn array_declaration(&self, oid: Oid) -> Result<Option<SqlType>, Self::Error>;
-    fn element_oid(&self, array: Oid) -> Result<Option<Oid>, Self::Error> {
-        if array.is_builtin() {
-            Ok(array.array_element())
-        } else {
-            Ok(self.array_declaration(array)?.and_then(|ty| ty.array_element_oid()))
-        }
-    }
+    /// Constructors and built-in array routines require a local representation.
+    fn executable_array(&self, oid: Oid) -> Result<Option<SqlType>, Self::Error>;
+    fn element_oid(&self, array: Oid) -> Result<Option<Oid>, Self::Error>;
+    fn base_type_oid(&self, oid: Oid) -> Result<Oid, Self::Error>;
 }
 
 /// Snapshot-scoped metadata. The binding layer owns candidate selection.
@@ -103,22 +99,25 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
     /// Resolve an array from its declared element, never from its storage type.
     fn array_of(&self, element: Oid) -> error::Result<SqlType> {
         let oid = self.array_type_oid(element)?.ok_or_else(sql_error::unsupported)?;
-        self.array_declaration(oid)?.ok_or_else(sql_error::unsupported)
+        self.executable_array(oid)?.ok_or_else(sql_error::unsupported)
+    }
+
+    fn is_array(&self, oid: Oid) -> error::Result<bool> {
+        if oid.is_builtin() { return Ok(oid.is_true_array()); }
+        Ok(self.element_oid(oid)?.is_some())
     }
 
     /// ARRAY constructors add a dimension when the input already is an array.
     fn array_constructor_type(&self, input: &SqlType) -> error::Result<SqlType> {
-        if input.oid().is_true_array() {
-            return Ok(input.oid().sql_type());
-        }
-        if !input.oid().is_builtin() && input.array_element_oid().is_some() {
-            return Ok(input.clone());
+        if self.is_array(input.oid())? {
+            if input.is_opaque() { return Err(sql_error::unsupported()); }
+            return Ok(if input.oid().is_builtin() { input.oid().sql_type() } else { input.clone() });
         }
         self.array_of(input.oid())
     }
 
     fn element_type(&self, array: &SqlType) -> error::Result<Option<SqlType>> {
-        let Some(oid) = array.array_element_oid() else { return Ok(None) };
+        let Some(oid) = self.element_oid(array.oid())? else { return Ok(None) };
         if oid.is_builtin() {
             return SqlType::from_catalog(oid, array.typmod(), oid.default_collation())
                 .map(Some).ok_or_else(sql_error::unsupported);
