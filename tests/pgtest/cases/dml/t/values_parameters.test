@@ -36,3 +36,8 @@ execute quotients(6);
 execute quotients(null);
 reset plan_cache_mode;
 deallocate quotients;
+
+-- A sibling predicate must survive VALUES folding in either order.
+SELECT k FROM base WHERE k IN (VALUES (1),(2)) AND u=2;
+SELECT k FROM base WHERE u=4 AND k IN (VALUES (1),(NULL::int));
+SELECT k FROM base WHERE k NOT IN (VALUES (1),(NULL::int)) AND u=2;

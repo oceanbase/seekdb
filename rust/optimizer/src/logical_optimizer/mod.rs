@@ -106,18 +106,7 @@ impl Optimizer {
         if !matches!(purpose, crate::Purpose::Init) {
             plan.empty = empty::proven(&plan.root);
         }
-        plan.root.walk(Traversal::TopDown, &mut |node| {
-            outer_join::reduce(node);
-            remove_redundant_null_test(node, catalog)?;
-            scalar_source::fold(node, evaluator);
-            values_array::simplify(node, evaluator);
-            fields::project_inputs(node);
-            // A parent restriction may fix a DISTINCT ON key in its child.
-            set_inputs::push_filters(node, evaluator);
-            derived::push_filters(node);
-            distinct::simplify(node);
-            Ok::<_, C::Error>(())
-        })?;
+        simplify_inputs(&mut plan.root, catalog, &[])?;
         eliminate::left_join(plan, catalog)?;
         let mut count_star = None;
         plan.root.walk(Traversal::BottomUp, &mut |node| {
@@ -138,6 +127,31 @@ impl Optimizer {
             plan.root.apply_rule(rule)?;
         }
         Ok(())
+    }
+}
+
+fn simplify_inputs<C: crate::Statistics>(
+    node: &mut LogicalOperator<'_>,
+    catalog: &C,
+    order: &[query::SortKey],
+) -> Result<(), C::Error> {
+    let evaluator = catalog.evaluator();
+    outer_join::reduce(node);
+    remove_redundant_null_test(node, catalog)?;
+    scalar_source::fold(node, order, evaluator);
+    values_array::simplify(node, evaluator);
+    fields::project_inputs(node);
+    // A parent restriction may fix a DISTINCT ON key in its child.
+    set_inputs::push_filters(node, evaluator);
+    derived::push_filters(node);
+    distinct::simplify(node);
+
+    // ORDER BY can read unprojected columns through DISTINCT ON. Stop at
+    // the projection so nested query blocks use their own input namespace.
+    match node {
+        LogicalOperator::Order { input, keys, .. } => simplify_inputs(input, catalog, keys),
+        LogicalOperator::Distinct { input, .. } => simplify_inputs(input, catalog, order),
+        _ => node.visit_inputs(&mut |input| simplify_inputs(input, catalog, &[])),
     }
 }
 

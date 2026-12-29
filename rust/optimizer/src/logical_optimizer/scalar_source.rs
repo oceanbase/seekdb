@@ -130,7 +130,11 @@ fn comparison(node: &LogicalOperator<'_>) -> Option<Predicate> {
 
 // Eliminate the source only when all references can be substituted. An
 // outer join must still null-extend the singleton on a non-matching row.
-fn remove(node: &mut LogicalOperator<'_>, evaluator: &dyn ExpressionEvaluator) -> Option<()> {
+fn remove(
+    node: &mut LogicalOperator<'_>,
+    order: &[query::SortKey],
+    evaluator: &dyn ExpressionEvaluator,
+) -> Option<()> {
     use LogicalOperator::*;
     let Project { input, columns, join_scope, .. } = node else { return None };
     let source = match input.as_ref() {
@@ -146,6 +150,14 @@ fn remove(node: &mut LogicalOperator<'_>, evaluator: &dyn ExpressionEvaluator) -
             (scalar(source, evaluator)?, 0),
         _ => return None,
     };
+    // A hidden sort key still binds against the original FROM layout.
+    let mut needed = 0;
+    for key in order {
+        super::eliminate::require(&key.expression, &mut needed);
+    }
+    if needed > index {
+        return None;
+    }
     if !columns.iter().all(|p| {
         matches!(p.expression, Expr::Column(ColumnRef::Column(_)) | Expr::SignedInteger { .. })
             || matches!(&p.expression, Expr::Call { .. } if !p.expression.depends_on_row())
@@ -226,9 +238,13 @@ fn remove(node: &mut LogicalOperator<'_>, evaluator: &dyn ExpressionEvaluator) -
     Some(())
 }
 
-pub(super) fn fold(node: &mut LogicalOperator<'_>, evaluator: &dyn ExpressionEvaluator) {
+pub(super) fn fold(
+    node: &mut LogicalOperator<'_>,
+    order: &[query::SortKey],
+    evaluator: &dyn ExpressionEvaluator,
+) {
     match node {
-        LogicalOperator::Project { .. } => { remove(node, evaluator); }
+        LogicalOperator::Project { .. } => { remove(node, order, evaluator); }
         LogicalOperator::FunctionScan { .. } => {
             if let Some(value) = evaluate(node, evaluator) {
                 single(node, value);

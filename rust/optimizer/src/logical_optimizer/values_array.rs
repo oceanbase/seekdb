@@ -132,9 +132,12 @@ pub(super) fn specialize<C: Statistics>(
 pub(super) fn simplify(node: &mut LogicalOperator<'_>, evaluator: &dyn ExpressionEvaluator) {
     use LogicalOperator::*;
     let probes = match node {
-        SubqueryFilter { inner, .. } => {
+        // A residual WHERE clause already owns the block's Filter. Keep the
+        // subquery below it so folding cannot stack or reorder predicates.
+        Project { input, .. } | Aggregate { input, .. } | Window { input, .. } => {
+            let SubqueryFilter { inner, .. } = input.as_ref() else { return };
             if let Some(items) = cells(inner) {
-                fold(node, items, &[], evaluator);
+                fold(input, items, &[], evaluator);
             }
             return;
         }
