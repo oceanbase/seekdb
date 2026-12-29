@@ -22,18 +22,23 @@ use std::fmt;
 
 // Arrays and domains over arrays share one non-recursive element descriptor.
 #[derive(Debug, Serialize, Deserialize)]
-struct EnumElement<Members> {
-    declared: Oid,
-    base: Oid,
-    members: Members,
+#[serde(untagged)]
+enum EnumElement<Members> {
+    // Ordinary enum arrays have a single type identity in Q9.
+    Plain(Oid, Members),
+    Domain { declared: Oid, base: Oid, members: Members },
 }
 
 impl EnumElement<EnumMembers> {
     fn array(self, oid: Oid) -> Option<SqlType> {
-        if !info::user_defined(self.base) { return None; }
-        let mut ty = SqlType::shared(TypeInfo::NamedEnum { oid: self.base, members: self.members });
-        if self.declared != self.base {
-            ty = SqlType::domain(self.declared, ty)?;
+        let (declared, base, members) = match self {
+            Self::Plain(oid, members) => (oid, oid, members),
+            Self::Domain { declared, base, members } => (declared, base, members),
+        };
+        if !info::user_defined(base) { return None; }
+        let mut ty = SqlType::shared(TypeInfo::NamedEnum { oid: base, members });
+        if declared != base {
+            ty = SqlType::domain(declared, ty)?;
         }
         SqlType::enum_array(oid, ty)
     }
@@ -82,7 +87,12 @@ impl SqlType {
     fn stored_enum_element(&self) -> Option<EnumElement<&EnumMembers>> {
         let element = self.enum_element()?;
         let base = element.base_type();
-        Some(EnumElement { declared: element.oid(), base: base.oid(), members: base.enum_members()? })
+        let members = base.enum_members()?;
+        Some(if element.is_domain() {
+            EnumElement::Domain { declared: element.oid(), base: base.oid(), members }
+        } else {
+            EnumElement::Plain(base.oid(), members)
+        })
     }
 
     fn stored(&self) -> StoredType<&EnumMembers> {
