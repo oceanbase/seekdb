@@ -212,10 +212,27 @@ pub struct PreparedMetadata {
     // Direct write targets in binding order, including data-modifying WITH items.
     write_targets: Vec<catalog::RelationVersion>,
     usage: Arc<prepared::PlanUsage>,
+    // Reparse when the frontend must emit diagnostics for this statement.
+    parsed_parameters: Option<u16>,
     records: record::RecordCasts,
 }
 
 impl PreparedMetadata {
+    fn validate_values(&self, count: u16, values: &[ScalarValue]) -> error::Result<()> {
+        if usize::from(count) != values.len() || self.parameters.len() != values.len() {
+            return Err(sql_error::invalid_parameters());
+        }
+        for (value, declaration) in values.iter().zip(&self.parameters) {
+            if let Some(declaration) = declaration {
+                if declaration.builtin().is_some_and(Oid::is_reg_type) && matches!(value.as_bytes(), Ok(Some(_))) {
+                    continue;
+                }
+                value.view(declaration).map_err(|_| sql_error::invalid_parameters())?;
+            }
+        }
+        Ok(())
+    }
+
     fn binding_parameters(&self) -> Parameters<'_> {
         match &self.input {
             Some(input) => Parameters::Bound(&self.parameters, input.as_ref()),
@@ -230,6 +247,7 @@ impl PreparedMetadata {
             input: None,
             write_targets: Vec::new(),
             usage: Arc::default(),
+            parsed_parameters: None,
             records: Default::default(),
         }
     }
@@ -248,14 +266,14 @@ type ReadPlan = crate::CompiledQuery<crate::rows::BindingId, catalog::Oid>;
 enum ReadExecution {
     Ordinary(ReadPlan, Vec<ScalarValue>),
     Prepared(ReadPlan, Vec<ScalarValue>, prepared::PlanChoice),
-    Cached(Arc<ReadPlan>, ScalarValue, Option<prepared::PlanChoice>),
+    Cached(Arc<ReadPlan>, Vec<ScalarValue>, Option<prepared::PlanChoice>),
 }
 
 impl ReadExecution {
     fn parts(&self) -> (&ReadPlan, &[ScalarValue]) {
         match self {
             Self::Ordinary(plan, values) | Self::Prepared(plan, values, _) => (plan, values),
-            Self::Cached(plan, value, _) => (plan, std::slice::from_ref(value)),
+            Self::Cached(plan, values, _) => (plan, values),
         }
     }
 }
@@ -948,6 +966,9 @@ impl Session {
             }
         }
         let mut metadata = PreparedMetadata::new(parameters, columns);
+        if parsed.precision_warnings().is_empty() && parsed.truncated_identifiers().next().is_none() {
+            metadata.parsed_parameters = u16::try_from(count).ok();
+        }
         metadata.input = Some(Arc::new(self.literal_input()));
         metadata.write_targets = write_targets;
         metadata.records = records;
@@ -1043,8 +1064,24 @@ impl Session {
         }
         let settings = self.compile_settings();
         self.reset_wait_limits();
-        if !failed_transaction && prepared.is_none() && !identify {
-            if let Some(literal) = self.plan_cache.known_literal(query, settings) {
+        if !failed_transaction && !identify {
+            if let Some((metadata, values)) = prepared {
+                if let (Some(count), Some(read)) = (metadata.parsed_parameters,
+                    self.plan_cache.known_statement(query, settings, metadata))
+                {
+                    metadata.validate_values(count, values)?;
+                    return self.execute_read(&mut emit, |access, cache| {
+                        cache.prepared(access, read, metadata, values)
+                    }).map_err(|error| {
+                        // A rebind can report an offset in the prepared SQL.
+                        // Recover its original character position only on error.
+                        match parse(query, settings) {
+                            Ok(parsed) => parsed.locate(error),
+                            Err(_) => error,
+                        }
+                    });
+                }
+            } else if let Some(literal) = self.plan_cache.known_literal(query, settings) {
                 return self.execute_read(&mut emit, |access, cache| {
                     cache.retry_literal(access, query, settings, literal)
                 });
@@ -1064,17 +1101,7 @@ impl Session {
         }
         if let Some((metadata, values)) = prepared {
             let count = parsed.parameter_count().map_err(|_| sql_error::invalid_parameters())?;
-            if usize::from(count) != values.len() || metadata.parameters.len() != values.len() {
-                return Err(sql_error::invalid_parameters());
-            }
-            for (value, declaration) in values.iter().zip(&metadata.parameters) {
-                if let Some(declaration) = declaration {
-                    if declaration.builtin().is_some_and(Oid::is_reg_type) && matches!(value.as_bytes(), Ok(Some(_))) {
-                        continue;
-                    }
-                    value.view(declaration).map_err(|_| sql_error::invalid_parameters())?;
-                }
-            }
+            metadata.validate_values(count, values)?;
         }
         let mut statement = parsed.classify().map_err(|error| parsed.locate(error))?;
         // Both activity and EXPLAIN describe the query before CTE rewrites.
@@ -1100,7 +1127,7 @@ impl Session {
         // Planning is deferred to execution. Count the selected mode once,
         // after validation, independent of retries or rows returned.
         if let Some((metadata, _)) = prepared {
-            if !matches!(&statement, Statement::Select { query, explain: None } if cache::parameter(*query, metadata).is_some()) {
+            if !matches!(&statement, Statement::Select { query, explain: None } if cache::candidate(*query, metadata)) {
                 metadata.usage.record(metadata.parameters.is_empty() || self.force_generic_plan());
             }
         }
@@ -1411,7 +1438,13 @@ impl Session {
         explain: Option<parser::query::PgExplainOptions>,
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
-        let parsed = statement.parse(self.compile_settings())?;
+        let settings = self.compile_settings();
+        if explain.is_none() {
+            if let Some(read) = self.plan_cache.known_statement(statement.sql.as_bytes(), settings, &statement.metadata) {
+                return self.execute_prepared_read(read, &statement.metadata, &values, emit);
+            }
+        }
+        let parsed = statement.parse(settings)?;
         // EXPLAIN EXECUTE describes the prepared statement before argument substitution.
         let explain = explain.zip(parsed.syntax_root()).map(|(options, node)| {
             explain::PlanOutput::for_session(Some(&self.settings), node, options)
@@ -1444,14 +1477,7 @@ impl Session {
                     };
                     return self.emit_rows(rows, emit);
                 }
-                self.execute_read(emit, |access, cache| {
-                    cache.prepared(access, query, &statement.metadata, &values)
-                }).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
-                    // The recompiled SQL belongs to PREPARE. Its offset
-                    // cannot be applied to the current EXECUTE text.
-                    Ok(located) => located.diagnostic.into(),
-                    Err(error) => error,
-                })
+                self.execute_prepared_read(query.into(), &statement.metadata, &values, emit)
             }
             Statement::Write(write) if let Some(output) = explain => {
                 let rows = self.explain_named_write(write, &statement.metadata, &values, output)?;
@@ -1513,6 +1539,20 @@ impl Session {
         Ok(Reply::Rows)
     }
 
+    fn execute_prepared_read(
+        &mut self, source: cache::Source<'_>, metadata: &PreparedMetadata, values: &[ScalarValue],
+        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+    ) -> error::Result<Reply> {
+        self.execute_read(emit, |access, cache| {
+            cache.prepared(access, source, metadata, values)
+        }).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
+            // The recompiled SQL belongs to PREPARE. Its offset
+            // cannot be applied to the current EXECUTE text.
+            Ok(located) => located.diagnostic.into(),
+            Err(error) => error,
+        })
+    }
+
     fn read(
         &mut self,
         query: crate::QuerySource<'_>,
@@ -1534,8 +1574,8 @@ impl Session {
         let custom = matches!(self.settings.get(Key::PlanCacheMode), Some(Setting::Text(mode)) if mode == "force_custom_plan");
         self.execute_read(emit, |access, cache| {
             if let Some((metadata, values)) = prepared {
-                if cache::parameter(query, metadata).is_some() {
-                    return cache.prepared(access, query, metadata, values);
+                if cache::candidate(query, metadata) {
+                    return cache.prepared(access, query.into(), metadata, values);
                 }
                 metadata.records.validate(access.resolver()?, true)?;
             } else if let Some(execution) = cache.simple(access, query)? {

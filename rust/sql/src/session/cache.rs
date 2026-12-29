@@ -16,12 +16,14 @@
 //! have separate lifetimes. Only the current Access owns relation bindings.
 use super::{prepared::{PlanChoice, PlanUsage}, PreparedMetadata, ReadExecution, ReadPlan};
 use crate::{rows::Access, CompileSettings, QuerySource};
-use parser::{BinaryOperator, NodeKind};
-use sql_types::{Oid, SqlType};
 use std::{collections::VecDeque, sync::{Arc, Weak}};
 use values::ScalarValue;
 
+mod eligibility;
 mod literal;
+
+pub(super) use eligibility::{cacheable, candidate, parameterized_key};
+use eligibility::{direct_read, qualified};
 
 // Bound the number and shape of retained plans. An unused session allocates nothing.
 const MAX_PLANS: usize = 16;
@@ -44,54 +46,35 @@ struct Scope {
 enum Key {
     // Metadata clones share one usage identity. A cached plan must not keep
     // the statement alive, or be inherited by the next use of its name.
-    Statement(Weak<PlanUsage>, Box<[u8]>),
+    Statement { owner: Weak<PlanUsage>, sql: Box<[u8]>, cost: Option<f64> },
     Literal { prefix: Box<[u8]>, suffix: Box<[u8]>, max: u64 },
 }
 
 struct Entry {
     key: Key,
+    schema: Option<Arc<str>>,
     table: String,
     plan: Arc<ReadPlan>,
 }
 
-// A single relation version covers a direct projection and one equality.
-// A physical point scan alone doesn't exclude subqueries or volatile filters.
-fn operand(source: QuerySource<'_>) -> Option<parser::AstExpr<'_>> {
-    let query = source.node.as_query()?;
-    let [table] = query.sources() else { return None };
-    let table = table.as_named_table()?;
-    if source.source.len() > MAX_SOURCE || table.schema.is_some() || table.only
-        || !query.has_only_projection_source_filter_limit() || query.limit().is_some()
-        || !query.hints().is_empty() || query.projections().len() != 1
-    {
-        return None;
-    }
-    query.projections().next()?.expression().as_node().column_path()?;
-    let (BinaryOperator::Equal, left, right) = query.filter()?.binary()? else { return None };
-    left.as_node().column_path()?;
-    Some(right)
+// A source hit only identifies an already parsed read. It grants no
+// permission to run the plan before checking the executing snapshot.
+#[derive(Clone, Copy)]
+pub(super) struct Source<'a> {
+    sql: &'a [u8],
+    settings: CompileSettings,
+    node: Option<&'a parser::Node>,
 }
 
-pub(super) fn parameter<'a>(source: QuerySource<'_>, metadata: &'a PreparedMetadata) -> Option<&'a SqlType> {
-    let [Some(ty)] = metadata.parameters.as_slice() else { return None };
-    if !matches!(ty.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8) { return None; }
-    (operand(source)?.kind() == NodeKind::Parameter).then_some(ty)
-}
-
-pub(super) fn cacheable(access: &Access<'_>, plan: &ReadPlan, ty: &SqlType) -> Option<catalog::Relation> {
-    if plan.requires_transaction || plan.locks_rows || plan.parameter_type(0) != Some(ty)
-        || !matches!(plan.columns(), [column] if !column.computed)
-        || access.bindings.borrow().len() != 1
-    {
-        return None;
+impl<'a> From<QuerySource<'a>> for Source<'a> {
+    fn from(query: QuerySource<'a>) -> Self {
+        Self { sql: query.source, settings: query.settings, node: Some(query.node) }
     }
-    let table = access.resolve(plan.primary_parameter_table()?).ok()?;
-    (!table.is_partitioned() && !table.has_descendants() && !table.has_row_security()).then_some(table)
 }
 
 impl PlanCache {
     pub(super) fn forget(&mut self, metadata: &PreparedMetadata) {
-        self.entries.retain(|entry| !matches!(&entry.key, Key::Statement(owner, _)
+        self.entries.retain(|entry| !matches!(&entry.key, Key::Statement { owner, .. }
             if owner.as_ptr() == Arc::as_ptr(&metadata.usage)));
         if self.entries.is_empty() { *self = Self::default(); }
     }
@@ -113,65 +96,102 @@ impl PlanCache {
         true
     }
 
-    fn insert(&mut self, key: Key, table: &catalog::Relation, plan: ReadPlan) -> Arc<ReadPlan> {
-        self.entries.retain(|entry| !matches!(&entry.key, Key::Statement(owner, _) if owner.strong_count() == 0));
+    fn insert(&mut self, key: Key, table: &catalog::Relation, qualified: bool, plan: ReadPlan) -> Arc<ReadPlan> {
+        self.entries.retain(|entry| match (&entry.key, &key) {
+            (Key::Statement { owner, .. }, Key::Statement { owner: new, .. }) =>
+                owner.strong_count() != 0 && !Weak::ptr_eq(owner, new),
+            (Key::Statement { owner, .. }, _) => owner.strong_count() != 0,
+            _ => true,
+        });
         if self.entries.len() == MAX_PLANS {
             self.entries.pop_front();
         }
         let plan = Arc::new(plan);
-        self.entries.push_back(Entry { key, table: table.name.clone(), plan: plan.clone() });
+        let schema = qualified.then(|| table.schema_name.clone());
+        self.entries.push_back(Entry { key, schema, table: table.name.clone(), plan: plan.clone() });
         plan
     }
 
-    fn lookup(&mut self, access: &Access<'_>, ty: &SqlType,
-        matches: impl Fn(&Key) -> bool) -> error::Result<Option<Arc<ReadPlan>>>
+    fn lookup(&mut self, access: &Access<'_>,
+        matches: impl Fn(&Key, &ReadPlan) -> bool) -> error::Result<Option<Arc<ReadPlan>>>
     {
-        let Some(index) = self.entries.iter().position(|e| matches(&e.key)) else { return Ok(None) };
+        let Some(index) = self.entries.iter().rposition(|e| matches(&e.key, &e.plan)) else { return Ok(None) };
         let entry = &self.entries[index];
-        if entry.plan.parameter_type(0) == Some(ty) {
+        if let Some((id, _)) = entry.plan.template_scan() {
             // Resolve the name under today's search path, permissions and locks.
-            let table = access.cached_table(catalog::TableName { schema: "", table: &entry.table })?;
-            if let Some(table) = table.filter(|t| !t.has_descendants()
-                && entry.plan.primary_parameter_table().is_some_and(|id| id.version == t.version()))
-            {
+            let table = access.cached_table(catalog::TableName { schema: entry.schema.as_deref().unwrap_or(""), table: &entry.table })?;
+            if let Some(table) = table.filter(|t| !t.has_descendants() && id.version == t.version()) {
                 access.bind(table);
-                return Ok(Some(entry.plan.clone()));
+                let plan = entry.plan.clone();
+                // A hot statement should survive a stream of one-off queries.
+                if index + 1 != self.entries.len() {
+                    if let Some(hit) = self.entries.remove(index) { self.entries.push_back(hit); }
+                }
+                return Ok(Some(plan));
             }
         }
         self.entries.remove(index);
         Ok(None)
     }
 
-    pub(super) fn prepared(&mut self, access: &Access<'_>, source: QuerySource<'_>,
+    pub(super) fn known_statement<'a>(&self, sql: &'a [u8], settings: CompileSettings,
+        metadata: &PreparedMetadata) -> Option<Source<'a>>
+    {
+        if self.scope.as_ref()?.settings != settings { return None; }
+        let sql = sql.trim_ascii();
+        self.entries.iter().rev().any(|entry| matches!(&entry.key, Key::Statement { owner, sql: saved, .. }
+            if owner.as_ptr() == Arc::as_ptr(&metadata.usage) && saved.as_ref() == sql))
+            .then_some(Source { sql, settings, node: None })
+    }
+
+    pub(super) fn prepared(&mut self, access: &Access<'_>, request: Source<'_>,
         metadata: &PreparedMetadata, values: &[ScalarValue]) -> error::Result<ReadExecution>
     {
-        let reusable = match values {
-            [value] if metadata.usage.try_generic(access) => parameter(source, metadata)
-                .filter(|_| self.current(access, source.settings))
-                .map(|ty| (ty, value)),
-            _ => None,
-        };
-        if let Some((ty, value)) = reusable {
-            let hit = self.lookup(access, ty, |key| {
-                matches!(key, Key::Statement(owner, sql)
-                    if owner.as_ptr() == Arc::as_ptr(&metadata.usage) && sql.as_ref() == source.source)
+        let usage = &metadata.usage;
+        let reusable = (values.is_empty() || usage.try_generic(access, None))
+            && request.node.is_none_or(|node| candidate(QuerySource {
+                node, settings: request.settings, source: request.sql,
+            }, metadata))
+            && self.current(access, request.settings);
+        if reusable {
+            let hit = self.lookup(access, |key, plan| {
+                let Key::Statement { owner, sql, cost } = key else { return false };
+                owner.as_ptr() == Arc::as_ptr(usage) && sql.as_ref() == request.sql
+                    && (values.is_empty() || usage.try_generic(access, *cost))
+                    && metadata.parameters.iter().enumerate().all(|(i, ty)| plan.parameter_type(i) == ty.as_ref())
             })?;
             if let Some(plan) = hit {
                 metadata.records.validate(access.resolver()?, true)?;
                 metadata.validate_result(plan.columns())?;
-                return Ok(ReadExecution::Cached(plan, value.clone(), Some(PlanChoice::generic(metadata))));
+                return Ok(ReadExecution::Cached(plan, values.to_vec(), Some(PlanChoice::generic(metadata))));
             }
         }
+        let parsed;
+        let source = if let Some(node) = request.node {
+            QuerySource { node, settings: request.settings, source: request.sql }
+        } else {
+            // A lock retry, invalidation or switch to custom can turn a source
+            // hit into a plan miss. Only now pay for parsing the saved text.
+            parsed = super::parse(request.sql, request.settings)?;
+            let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
+                return Err(sql_error::invalid_row());
+            };
+            query
+        };
         let (mut plan, _, choice) = super::prepared::plan(access, source, metadata, values, false)?;
-        if let Some((ty, value)) = reusable.filter(|_| choice.generic) {
-            if let Some(table) = cacheable(access, &plan, ty) {
-                let key = Key::Statement(Arc::downgrade(&metadata.usage), source.source.into());
-                let plan = self.insert(key, &table, plan);
-                return Ok(ReadExecution::Cached(plan, value.clone(), Some(choice)));
+        if reusable && choice.generic {
+            // Full scans with parameters must pass the cost comparison on
+            // every auto execution, even when first built in forced mode.
+            let stable = values.is_empty() || parameterized_key(&plan);
+            let cost = choice.scan_cost();
+            if let Some(table) = cacheable(access, &plan).filter(|_| stable || cost.is_some()) {
+                let key = Key::Statement { owner: Arc::downgrade(usage), sql: source.source.into(), cost };
+                let plan = self.insert(key, &table, qualified(source), plan);
+                return Ok(ReadExecution::Cached(plan, values.to_vec(), Some(choice)));
             }
         }
         let values = crate::relation_names::bind(access, metadata.binding_parameters(), values)?.into_owned();
-        if !choice.generic && plan.primary_parameter_table().is_some() {
+        if !choice.generic && parameterized_key(&plan) {
             plan.specialize_primary_key(&values);
         }
         Ok(ReadExecution::Prepared(plan, values, choice))

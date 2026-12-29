@@ -30,6 +30,8 @@ use variables::{Key, Value};
 pub(in crate::session) struct PlanChoice {
     usage: std::sync::Arc<super::PlanUsage>,
     pub(in crate::session) generic: bool,
+    // Only custom costs contribute samples. A generic estimate is retained
+    // with the template for the next auto decision.
     cost: Option<f64>,
 }
 
@@ -38,8 +40,12 @@ impl PlanChoice {
         Self { usage: metadata.usage.clone(), generic: true, cost: None }
     }
 
+    pub(in crate::session) fn scan_cost(&self) -> Option<f64> {
+        self.cost.filter(|_| self.generic)
+    }
+
     pub(in crate::session) fn record(&self) {
-        if let Some(cost) = self.cost {
+        if let Some(cost) = self.cost.filter(|_| !self.generic) {
             self.usage.record_cost(cost);
         }
         self.usage.record(self.generic);
@@ -114,8 +120,10 @@ pub(in crate::session) fn plan(
                 if !rows.is_finite() || rows <= 0.0 {
                     return Ok(None);
                 }
-                generic |= mode == "auto" && usage.prefer_generic(prefix_cost.unwrap_or_else(|| sequential_cost(rows)));
+                let cost = prefix_cost.unwrap_or_else(|| sequential_cost(rows));
+                generic |= mode == "auto" && usage.prefer_generic(cost);
                 if generic {
+                    sample = Some(cost);
                     return Ok(None);
                 }
                 let covered = slots
@@ -141,8 +149,8 @@ pub(in crate::session) fn plan(
     metadata.validate_result(plan.columns())?;
     // EXPLAIN and execution must agree even when the cache itself is bypassed.
     // A parameter operand proves that this plan still reads the current key.
-    if !generic && usage.try_generic(access)
-        && cache::parameter(source, metadata).and_then(|ty| cache::cacheable(access, &plan, ty)).is_some()
+    if !generic && usage.try_generic(access, None) && cache::candidate(source, metadata)
+        && cache::parameterized_key(&plan) && cache::cacheable(access, &plan).is_some()
     {
         return Ok((plan, origins, PlanChoice::generic(metadata)));
     }
@@ -158,12 +166,13 @@ pub(in crate::session) fn plan(
 }
 
 impl super::PlanUsage {
-    // A complete primary-key equality has at most one match for every key.
-    // Give the first five custom executions precedence in auto mode.
-    pub(in crate::session) fn try_generic(&self, access: &Access<'_>) -> bool {
+    // Runtime primary keys use the same access path for every value.
+    // For a competing full scan compare its cost with measured custom estimates.
+    pub(in crate::session) fn try_generic(&self, access: &Access<'_>, cost: Option<f64>) -> bool {
         let Some((_, settings)) = access.settings else { return false };
         matches!(settings.get(Key::PlanCacheMode), Some(Value::Text(mode))
-            if mode == "force_generic_plan" || (mode == "auto" && self.custom.load(Ordering::Relaxed) >= 5))
+            if mode == "force_generic_plan" || (mode == "auto" && self.custom.load(Ordering::Relaxed) >= 5
+                && cost.is_none_or(|cost| self.prefer_generic(cost))))
     }
 
     fn prefer_generic(&self, cost: f64) -> bool {

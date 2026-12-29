@@ -14,11 +14,22 @@
 
 //! Extract integer literals from parsed predicates. Only the changing
 //! token is parameterized. Admission and lifetime belong to PlanCache.
-use super::{cacheable, operand, Key, PlanCache, MAX_SOURCE};
+use super::{cacheable, direct_read, Key, PlanCache, MAX_SOURCE};
 use crate::{rows::Access, session::{self, ReadExecution, ReadPlan}, CompileSettings, QuerySource};
-use parser::NodeKind;
+use parser::{BinaryOperator, NodeKind};
 use sql_types::SqlType;
 use values::ScalarValueView;
+
+fn operand(source: QuerySource<'_>) -> Option<parser::AstExpr<'_>> {
+    if source.source.len() > MAX_SOURCE { return None; }
+    if super::qualified(source) { return None; }
+    let query = direct_read(source)?;
+    if query.projections().len() != 1 { return None; }
+    query.projections().next()?.expression().as_node().column_path()?;
+    let (BinaryOperator::Equal, left, right) = query.filter()?.binary()? else { return None };
+    left.as_node().column_path()?;
+    Some(right)
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::session) struct Literal<'a> {
@@ -41,7 +52,7 @@ impl PlanCache {
     // integer token. Never infer SQL grammar from the incoming bytes.
     pub(in crate::session) fn known_literal<'a>(&self, sql: &'a [u8], settings: CompileSettings) -> Option<Literal<'a>> {
         if sql.len() > MAX_SOURCE || self.scope.as_ref()?.settings != settings { return None; }
-        self.entries.iter().find_map(|entry| {
+        self.entries.iter().rev().find_map(|entry| {
             let Key::Literal { prefix, suffix, max } = &entry.key else { return None };
             let digits = sql.strip_prefix(prefix.as_ref())?.strip_suffix(suffix.as_ref())?;
             let value = integer(digits)?;
@@ -73,23 +84,24 @@ impl PlanCache {
         if !self.current(access, settings) { return Ok(None); }
         let Literal { prefix, suffix, value } = literal;
         let ty = query::Expr::signed_integer_type(value);
-        let plan = self.lookup(access, &ty, |key| {
+        let plan = self.lookup(access, |key, plan| {
             matches!(key, Key::Literal { prefix: p, suffix: s, max }
-                if p.as_ref() == prefix && s.as_ref() == suffix && value as u64 <= *max)
+                if p.as_ref() == prefix && s.as_ref() == suffix && value as u64 <= *max && plan.parameter_type(0) == Some(&ty))
         })?;
         let plan = if let Some(plan) = plan {
             plan
         } else {
             let template = [prefix, b"$1", suffix].concat();
             let Some(plan) = compile_template(access, &template, settings, &ty) else { return Ok(None) };
-            let Some(table) = cacheable(access, &plan, &ty) else { return Ok(None) };
+            if plan.parameter_type(0) != Some(&ty) || !super::parameterized_key(&plan) { return Ok(None); }
+            let Some(table) = cacheable(access, &plan) else { return Ok(None) };
             let Some(max) = table.codec().max_primary_key() else { return Ok(None) };
             if value as u64 > max { return Ok(None); }
             let key = Key::Literal { prefix: prefix.into(), suffix: suffix.into(), max };
-            self.insert(key, &table, plan)
+            self.insert(key, &table, false, plan)
         };
         let value = ScalarValueView::signed_with_type(&ty, value).map_err(|_| sql_error::invalid_parameters())?;
-        Ok(Some(ReadExecution::Cached(plan, value.into_owned(), None)))
+        Ok(Some(ReadExecution::Cached(plan, vec![value.into_owned()], None)))
     }
 }
 

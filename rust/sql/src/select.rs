@@ -368,13 +368,10 @@ impl<T, I> CompiledQuery<T, I> {
         }
     }
 
-    pub(crate) fn primary_parameter_table(&self) -> Option<&T> {
-        if self.expanded {
-            return None;
-        }
-        let (table, access) = self.scan()?;
-        matches!(access, ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Point(physical_plan::PrimaryKeyOperand::Parameter(0)))))
-            .then_some(table)
+    pub(crate) fn template_scan(&self) -> Option<(&T, PrimaryKeySelection)> {
+        if self.expanded || self.requires_transaction || self.locks_rows { return None; }
+        let (table, ScanAccess::Table(PrimaryScan::Serial(selection))) = self.scan()? else { return None };
+        Some((table, *selection))
     }
 
     /// For a simple EXISTS the writer can avoid heap fetches entirely.
