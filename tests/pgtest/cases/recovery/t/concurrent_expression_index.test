@@ -25,3 +25,32 @@ insert into cleaf values(1,0);
 insert into cleaf values(4,2);
 select * from cleaf;
 drop table cbase;
+
+-- An interrupted unique build still owns its name and the committed
+-- entries written during the wait. It must never answer a query.
+create table resume_idx(id int primary key, v int);
+insert into resume_idx values (1,10),(2,20);
+--source include/ddl_sessions.inc
+begin;
+update resume_idx set v=11 where id=1;
+--switch waiter
+--send
+create unique index concurrently resume_v on resume_idx(v);
+--source include/wait_for_ddl_lock.inc
+--switch observer
+insert into resume_idx values(3,30);
+--kill
+--start
+select indisready,indisvalid from pg_index where indexrelid='resume_v'::regclass;
+set enable_seqscan=off;
+select id from resume_idx where v=10;
+--error 23505
+insert into resume_idx values(4,30);
+reindex index resume_v;
+--kill
+--start
+select indisready,indisvalid from pg_index where indexrelid='resume_v'::regclass;
+--error 23505
+insert into resume_idx values(4,10);
+select id,v from resume_idx order by id;
+drop table resume_idx;

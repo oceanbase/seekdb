@@ -646,6 +646,7 @@ pub struct Table {
     pub oid: Oid,
     pub tablet: TabletId,
     pub revision: NonZeroU64,
+    index_revisions: u64,
     schema: VersionedColumns,
     // DDL reindexing can build a descriptor without a live reader. Carry
     // resolved fields with the same catalog snapshot as the column types.

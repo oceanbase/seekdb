@@ -29,7 +29,7 @@ use catalog_storage::METADATA_TABLET;
 pub struct StagedTablet<'a> {
     pub(super) storage: &'a StorageEngine,
     pub(super) tx: &'a Transaction,
-    id: TabletId,
+    pub(super) id: TabletId,
 }
 
 impl StagedTablet<'_> {
@@ -139,15 +139,16 @@ impl StorageEngine {
 
     /// Commit a transaction and install its durable storage effects before visibility.
     pub fn commit(&self, tx: &Transaction) -> Result<u64, Error> {
+        self.commit_storage(tx, true)
+    }
+
+    pub(super) fn commit_storage(&self, tx: &Transaction, catalog: bool) -> Result<u64, Error> {
         match self.engine.commit_with_storage(&tx.0).map_err(Error::transaction)? {
             CommitProgress::Published(version) => Ok(version),
             CommitProgress::Install(commit) => commit
                 .install(|commit| {
-                    crate::catalog_step("durable");
-                    install_effects(
-                        &self.tablets, commit.effects(), commit.version(), commit.lsn(),
-                        |tablet, lower, through| commit.stream_source_rows(tablet, lower, through),
-                    )
+                    if catalog { crate::catalog_step("durable"); }
+                    install_effects(&self.tablets, commit.effects(), commit.version())
                 })
                 .map_err(|error| {
                     let cause = match error {
@@ -155,7 +156,7 @@ impl StorageEngine {
                         EffectCommitError::Transaction(error) => Error::transaction(error),
                     };
                     Error::CommitUnknown(Box::new(cause))
-                }).inspect(|_| crate::catalog_step("published")),
+                }).inspect(|_| if catalog { crate::catalog_step("published"); }),
         }
     }
 }
@@ -164,8 +165,6 @@ pub(crate) fn install_effects<T: AsRef<[u8]>>(
     tablets: &TabletStore,
     effects: &[StorageEffect<T>],
     version: u64,
-    lsn: u64,
-    mut source_rows: impl FnMut(TabletId, u64, u64) -> transaction::Result<transaction::FrozenRows>,
 ) -> Result<(), Error> {
     for effect in effects {
         match effect.kind {
@@ -187,7 +186,7 @@ pub(crate) fn install_effects<T: AsRef<[u8]>>(
                 }
             }
             EffectKind::External(_) => tablets
-                .install_tablet_effect(effect, version, lsn, &mut source_rows)
+                .install_tablet_effect(effect, version)
                 .map_err(Error::Tablet)?,
             EffectKind::RowIdBound | EffectKind::WriteSchema | EffectKind::DdlSignal | EffectKind::SnapshotRetention
                 | EffectKind::WriteReservation | EffectKind::ObjectLocks => {}

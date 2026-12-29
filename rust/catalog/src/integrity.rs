@@ -1212,6 +1212,12 @@ impl Reader<'_> {
                 ensure(edges.remove(&edge(Address::relation(idx.oid), Address::relation(rel), DependencyKind::PartitionSecondary)))?;
             }
             let clustered = entry.is_clustered_key(idx);
+            // Only a partitioned parent or a standalone secondary index
+            // can be incomplete. Constraints must always have valid storage.
+            let standalone = idx.relkind == "i" && !clustered && entry.indisprimary == 0
+                && entry.indisexclusion == 0 && !owned.contains_key(&id);
+            ensure(entry.indisready == 1 && (entry.indisvalid == 1
+                || (entry.indisvalid == 0 && (idx.relkind == "I" || standalone))))?;
             if clustered {
                 ensure(base.relkind == "r" && entry.indisunique == 1 && entry.indimmediate == 1
                     && entry.indnkeyatts > 0 && entry.indexprs.is_none() && entry.indpred.is_none())?;
@@ -1227,12 +1233,6 @@ impl Reader<'_> {
                     idx.relnatts == parts.len() as i64
                         && idx.relnamespace == base.relnamespace
                         && entry.indislive == 1
-                        && match (entry.indisvalid, entry.indisready, idx.relkind.as_str()) {
-                            (1, 1, _) | (0, 1, "I") => true,
-                            (0, 0, "i") => access == crate::IndexAccess::Btree && entry.indisunique == 0
-                                && entry.indexprs.is_some(),
-                            _ => false,
-                        }
                         && matches!(entry.indisunique, 0 | 1),
                 )?;
                 let attrs = attributes;
@@ -1266,7 +1266,6 @@ impl Reader<'_> {
                     && num > 0
                     && num <= base.relnatts
                     && idx.relnamespace == base.relnamespace
-                    && entry.indisvalid == 1
                     && matches!(entry.indisunique, 0 | 1)
                     && matches!(entry.indisprimary, 0 | 1),
             )?;
@@ -1305,7 +1304,7 @@ impl Reader<'_> {
     }
 }
 
-// Fault-injection builds check both directions of every user index after
+// Fault-injection builds check both directions of every valid user index after
 // recovery. A production restart must not materialize all user keys.
 #[cfg(feature = "catalog-test")]
 impl Reader<'_> {
@@ -1319,7 +1318,7 @@ impl Reader<'_> {
             return Ok(());
         }
         let descriptor = table.clone().into_descriptor()?;
-        for index in &table.indexes {
+        for index in table.indexes.iter().filter(|i| i.valid) {
             let mut keys = BTreeMap::new();
             records(table.tablet).scan(&[], None, &mut |key, row| {
                 for encoded in descriptor

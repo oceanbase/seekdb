@@ -43,8 +43,8 @@ def server_command(binary, directory):
 
 
 @contextmanager
-def server(binary, directory, password, log, stop=signal.SIGKILL):
-    command = server_command(binary, directory)
+def server(binary, directory, password, log, stop=signal.SIGKILL, *, options=()):
+    command = [*server_command(binary, directory), *options]
     environment = os.environ.copy()
     if password is None:
         environment.pop("SEEKDB_ROOT_PASSWORD", None)
@@ -2194,17 +2194,140 @@ def check_serializable_commits(port, password):
         assert a.execute("SELECT sum(n) FROM counters").fetchone() == (8,)
 
 
+def check_index_backfill_writes(port, password):
+    # Start the builder at a known writer, then commit changes while it
+    # scans. The old keys need durable tombstones in the published index.
+    with ThreadPoolExecutor(max_workers=1) as pool, ExitStack() as clients:
+        holder, builder, writer = [
+            clients.enter_context(closing(connect(port, password))) for _ in range(3)
+        ]
+        holder.execute("CREATE TABLE moving(id int PRIMARY KEY, v int)")
+        with holder.cursor() as cursor, cursor.copy("COPY moving FROM STDIN") as copy:
+            copy.write("".join(f"{i}\t{i}\n" for i in range(4096)))
+        prepared = writer.pgconn.prepare(b"move_row", b"UPDATE moving SET v=v+5000 WHERE id=$1")
+        assert prepared.status == ExecStatus.COMMAND_OK, prepared.error_message
+        holder.execute("BEGIN")
+        holder.execute("UPDATE moving SET v=5000 WHERE id=0")
+        pending = pool.submit(builder.execute, "CREATE INDEX CONCURRENTLY moving_v ON moving(v)")
+        wait_for_blocker(writer, holder, builder, pending)
+        writer.execute("DELETE FROM moving WHERE id=1")
+        holder.execute("COMMIT")
+        for i in range(2, 10):
+            writer.execute("UPDATE moving SET v=v+5000 WHERE id=%s", (i,))
+        pending.result(timeout=30)
+        # Force a Parse before publication and a Bind/Execute after it.
+        moved = writer.pgconn.exec_prepared(b"move_row", [b"10"])
+        assert moved.status == ExecStatus.COMMAND_OK, moved.error_message
+        writer.execute("SET enable_seqscan=off")
+        assert writer.execute("SELECT id FROM moving WHERE v<=10").fetchall() == []
+        assert writer.execute("SELECT id FROM moving WHERE v>=5000 ORDER BY v").fetchall() == [
+            (0,), *[(i,) for i in range(2, 11)]
+        ]
+
+
+def check_unique_backfill_writes(port, password):
+    with ThreadPoolExecutor(max_workers=2) as pool, ExitStack() as clients:
+        holder, builder, writer, contender = [
+            clients.enter_context(closing(connect(port, password))) for _ in range(4)
+        ]
+        holder.execute("CREATE TABLE claims(id int PRIMARY KEY, v int)")
+        holder.execute("INSERT INTO claims VALUES (1,10),(2,20),(3,30)")
+        holder.execute("BEGIN")
+        holder.execute("UPDATE claims SET v=11 WHERE id=1")
+        builder.execute("SET lock_timeout='15s'")
+        build = pool.submit(builder.execute, "CREATE UNIQUE INDEX CONCURRENTLY claims_v ON claims(v)")
+        wait_for_blocker(writer, holder, builder, build)
+
+        # Distinct base rows contend on one write-only key. After the winning
+        # commit the retry must identify the building index.
+        writer.execute("BEGIN")
+        writer.execute("INSERT INTO claims VALUES (4,40)")
+        duplicate = pool.submit(expect_error, contender, "INSERT INTO claims VALUES (5,40)", "23505")
+        wait_for_blocker(holder, writer, contender, duplicate)
+        writer.execute("COMMIT")
+        assert duplicate.result(timeout=5).constraint_name == "claims_v"
+
+        # One committed projection belongs to the baseline. These changes
+        # start before the snapshot, but their commit belongs to the delta.
+        contender.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+        assert contender.execute("SELECT v FROM claims WHERE id=1").fetchone() == (10,)
+        writer.execute("BEGIN")
+        writer.execute("UPDATE claims SET v=22 WHERE id=2")
+        writer.execute("DELETE FROM claims WHERE id=3")
+        writer.execute("SAVEPOINT discard")
+        writer.execute("UPDATE claims SET v=99 WHERE id=4")
+        # Spill redo before the baseline. The savepoint undo happens
+        # after it, while the builder is waiting for this writer.
+        with writer.cursor() as cursor, cursor.copy("COPY claims FROM STDIN") as copy:
+            copy.write("".join(f"{i}\t{i}\n" for i in range(1000, 2300)))
+        holder.execute("COMMIT")
+        wait_for_blocker(holder, writer, builder, build)
+        writer.execute("ROLLBACK TO discard")
+        contender.execute("SAVEPOINT check_key")
+        diag = expect_error(contender, "INSERT INTO claims VALUES (5,11)", "23505")
+        assert diag.constraint_name == "claims_v"
+        contender.execute("ROLLBACK TO check_key")
+        contender.execute("INSERT INTO claims VALUES (5,50)")
+        writer.execute("COMMIT")
+        build.result(timeout=15)
+        assert contender.execute("SELECT v FROM claims WHERE id=1").fetchone() == (10,)
+        contender.execute("COMMIT")
+        check_claims(holder)
+
+
+def check_claims(client):
+    client.execute("SET enable_seqscan=off")
+    query = "SELECT id,v FROM claims WHERE v>=0 ORDER BY v"
+    assert "claims_v" in str(client.execute("EXPLAIN (COSTS OFF) " + query).fetchall())
+    assert client.execute(query).fetchall() == [(1, 11), (2, 22), (4, 40), (5, 50)]
+    expect_error(client, "INSERT INTO claims VALUES (6,50)", "23505")
+
+
 def run_concurrent_clients(binary, work):
     primary = work / "concurrent-clients"
     password = secrets.token_hex(16)
     log = work / "concurrent-clients.log"
-    with server(binary, primary, password, log) as port:
-        with closing(connect(port, password)) as client, client.cursor() as cursor:
-            cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, amount BIGINT)")
-            cursor.execute("INSERT INTO events VALUES (1, 11), (2, 200)")
-            cursor.execute("CREATE UNIQUE INDEX by_amount ON events(amount)")
+    # Stop the server with the builder waiting on a pre-registration writer.
+    # Closing the clients first would let the DDL complete or abort cleanly.
+    with ThreadPoolExecutor(max_workers=1) as pool, ExitStack() as clients:
+        with server(binary, primary, password, log) as port:
+            holder, builder, observer = [
+                clients.enter_context(closing(connect(port, password))) for _ in range(3)
+            ]
+            holder.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, amount BIGINT)")
+            holder.execute("INSERT INTO events VALUES (1, 11), (2, 200)")
+            holder.execute("CREATE UNIQUE INDEX by_amount ON events(amount)")
+            holder.execute("BEGIN")
+            holder.execute("UPDATE events SET amount=12 WHERE id=1")
+            sql = "CREATE INDEX CONCURRENTLY by_pair ON events(amount,id)"
+            pending = pool.submit(builder.execute, sql)
+            wait_for_blocker(observer, holder, builder, pending)
+            state = """SELECT c.oid, c.relfilenode, i.indisready, i.indisvalid
+                       FROM pg_class c JOIN pg_index i ON c.oid=i.indexrelid
+                       WHERE c.relname='by_pair'"""
+            registered = observer.execute(state).fetchone()
+            assert registered and registered[2:] == (True, False)
+            observer.execute("INSERT INTO events VALUES (3, 300)")
+        try:
+            pending.result(timeout=5)
+        except psycopg.OperationalError:
+            pass
+        else:
+            raise AssertionError("index builder completed before its blocker")
 
-    with server(binary, primary, password, log) as port:
+    with server(binary, primary, password, log, options=("--maintenance-interval-ms=25",)) as port:
+        with closing(connect(port, password)) as client:
+            assert client.execute("SELECT * FROM events ORDER BY id").fetchall() == [
+                (1, 11), (2, 200), (3, 300)
+            ]
+            assert client.execute(state).fetchone() == registered
+            expect_error(client, sql, "42P07")
+            client.execute("DROP INDEX by_pair")
+            client.execute(sql)
+            assert client.execute(state).fetchone()[2:] == (True, True)
+            client.execute("DELETE FROM events WHERE id=3")
+        check_index_backfill_writes(port, password)
+        check_unique_backfill_writes(port, password)
         check_serializable_commits(port, password)
 
         def increment(_):
@@ -2216,11 +2339,15 @@ def run_concurrent_clients(binary, work):
             list(pool.map(increment, range(8)))
     with server(binary, primary, password, log) as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
+            check_claims(client)
             cursor.execute("SELECT id, amount FROM events ORDER BY id")
             assert cursor.fetchall() == [(1, 171), (2, 200)]
             cursor.execute("SELECT id FROM events WHERE amount=200")
             assert cursor.fetchall() == [(2,),]
             expect_error(cursor, "INSERT INTO events VALUES (7, 200)", '23505')
+            cursor.execute("SET enable_seqscan=off")
+            assert cursor.execute("SELECT count(*) FROM moving WHERE v>=5000").fetchone() == (10,)
+            assert cursor.execute("SELECT id FROM moving WHERE v<=10").fetchall() == []
 
 
 def main():

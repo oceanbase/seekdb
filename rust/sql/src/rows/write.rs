@@ -830,7 +830,8 @@ impl StatementWriter for StatementRows<'_, '_> {
         // unindexed heap we can place that version at a fresh locator without
         // rewriting any index entries. This is not a logical key change.
         let new_version = partial && !moved && super::has_heap_locator(source)
-            && !source.is_system() && source.leaf()?.indexes.is_empty();
+            && !source.is_system() && source.leaf()?.indexes.is_empty()
+            && source.leaf()?.write_only.is_empty();
         if !moved && (changed
             || source.leaf()?.indexes.iter().filter(|i| i.unique && i.predicate.is_none())
                 .filter_map(|i| source.unique_key(i.tablet)?.1)
