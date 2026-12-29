@@ -1066,7 +1066,9 @@ fn plan_probes<'sql>(
 // which rows reach the probe. Keep their input intact.
 fn plain_exists(q: &Query<'_>) -> bool {
     q.set.is_none() && q.having.is_empty() && q.lock.is_none() && !q.has_aggregates()
-        && q.grouping.as_ref().is_none_or(|g| !g.rollup && g.sets.is_empty() && !g.keys.is_empty())
+        // A hidden GROUP BY key can expand one input row into zero groups.
+        && q.grouping.as_ref().is_none_or(|g| !g.rollup && g.sets.is_empty() && !g.keys.is_empty()
+            && !g.keys.iter().any(|k| k.expression.contains_set_returning_call()))
         && q.projection.iter().map(|p| &p.expression).chain(q.order.iter().map(|k| &k.expression))
             .all(|e| !e.contains_window() && !e.contains_set_returning_call())
 }

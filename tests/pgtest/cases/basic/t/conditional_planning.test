@@ -180,3 +180,19 @@ EXECUTE branch(true, 9223372036854775807);
 EXECUTE branch(false, 9223372036854775807);
 EXECUTE branch(true, 9223372036854775807);
 DEALLOCATE branch;
+
+# A set-returning GROUP BY key can discard every row, even when SELECT hides it.
+CREATE TEMP TABLE exists_input(k int);
+INSERT INTO exists_input VALUES (1);
+SELECT EXISTS(SELECT 1 FROM exists_input GROUP BY generate_series(1,0)) AS empty_probe;
+SELECT EXISTS(SELECT 1 FROM (SELECT k FROM exists_input) s
+              GROUP BY generate_series(1,s.k-1)) AS empty_derived;
+SELECT EXISTS(SELECT 1 FROM (SELECT k FROM exists_input) s
+              GROUP BY generate_series(1,s.k)) AS nonempty_probe;
+CREATE TEMP TABLE exists_marks(k int);
+INSERT INTO exists_marks SELECT 0 WHERE EXISTS
+  (SELECT 1 FROM exists_input GROUP BY generate_series(1,0));
+INSERT INTO exists_marks SELECT 1 WHERE EXISTS
+  (SELECT 1 FROM exists_input GROUP BY generate_series(1,1));
+SELECT k FROM exists_marks ORDER BY k;
+DROP TABLE exists_marks, exists_input;
