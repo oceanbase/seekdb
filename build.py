@@ -117,20 +117,17 @@ def cancel_server_build(build):
     return True
 
 
-def build_server(options, *, check_arch=True):
+def build_server(options):
     command = ["cargo", "build", "--locked", "-p", "server", "--bin", "seekdb", *options]
     if "--help" in options or "-h" in options:
         return subprocess.run(command, cwd=ROOT).returncode
-
-    environment = {**os.environ, **build_metadata(options)}
-    if not check_arch:
-        return subprocess.run(command, cwd=ROOT, env=environment).returncode
 
     def collect_build(build):
         # Leave progress on stderr live, but hold back the artifact list until the check passes.
         output, _ = build.communicate()
         return output, time.monotonic() - started
 
+    environment = {**os.environ, **build_metadata(options)}
     offline = "--offline" in options or "--frozen" in options
     print("Building seekdb and checking architecture in parallel", file=sys.stderr, flush=True)
     started = time.monotonic()
@@ -168,11 +165,10 @@ def build_server(options, *, check_arch=True):
 def main(arguments):
     parser = argparse.ArgumentParser(
         description=__doc__,
-        usage="%(prog)s {init,check-arch,build,build-only} [options]",
-        epilog="Use build --release for daily builds or build --profile dist for packaging. "
-               "Use build-only when running check-arch separately.",
+        usage="%(prog)s {init,check-arch,build} [options]",
+        epilog="Use build --release for daily builds or build --profile dist for packaging.",
     )
-    parser.add_argument("command", choices=["init", "check-arch", "build", "build-only"],
+    parser.add_argument("command", choices=["init", "check-arch", "build"],
                         help="initialize the toolchain, verify crate boundaries, or build seekdb")
     if not arguments:
         parser.print_help()
@@ -199,7 +195,7 @@ def main(arguments):
         return run_arch_check(offline=parser.parse_args(arguments[1:]).offline).returncode
 
     options = arguments[2:] if arguments[1:2] == ["seekdb"] else arguments[1:]
-    return build_server(options, check_arch=command != "build-only")
+    return build_server(options)
 
 
 if __name__ == "__main__":

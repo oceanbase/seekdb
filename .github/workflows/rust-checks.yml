@@ -43,8 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - &checkout
-        name: Checkout
+      - name: Checkout
         uses: actions/checkout@v4
 
       - &configure-rust
@@ -54,8 +53,7 @@ jobs:
           echo "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" >> "$GITHUB_ENV"
           echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
 
-      - &restore-cargo
-        name: Restore Cargo registry and tools
+      - name: Restore Cargo registry and tools
         uses: actions/cache/restore@v4
         with: &cargo-cache
           path: |
@@ -71,31 +69,21 @@ jobs:
         name: Initialize build dependencies
         run: ./build.py init
 
-      - name: Build the Rust service
-        run: ./build.py build-only --release
+      - name: Build the Rust service and check architecture boundaries
+        run: ./build.py build --release
 
       - name: Exercise PostgreSQL clients and restart recovery
         run: |
           python -m pip install -r tests/recovery/requirements.txt
           python tests/recovery/native_server.py target/release/seekdb
 
-  architecture:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - *checkout
-      - *configure-rust
-      - *restore-cargo
-      - *init
-
-      - name: Check architecture boundaries
-        run: ./build.py check-arch
-
   workspace-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - *checkout
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - *configure-rust
 
       # Only this job installs cargo-audit, so it owns the shared cache write.
@@ -127,14 +115,13 @@ jobs:
           command -v cargo-audit >/dev/null 2>&1 || cargo install cargo-audit --locked
           cargo audit
 
-  # Keep the existing check name and require every job to succeed.
+  # Keep the existing check name and require both jobs to succeed.
   clippy-and-audit:
-    needs: [release-and-recovery, architecture, workspace-checks]
+    needs: [release-and-recovery, workspace-checks]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Verify Rust checks
         run: |
           test "${{ needs.release-and-recovery.result }}" = success
-          test "${{ needs.architecture.result }}" = success
           test "${{ needs.workspace-checks.result }}" = success
