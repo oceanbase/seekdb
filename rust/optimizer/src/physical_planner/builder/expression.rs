@@ -163,7 +163,11 @@ impl<'a> PhysicalExprBuilder<'a> {
                         for (lhs, field) in left.into_iter().zip(fields).rev() {
                             let rhs = self.expression(field)?;
                             for term in [&lhs, &rhs] {
-                                if term.input_slot().is_none() || !term.result_type().is_signed_integer() {
+                                let ty = term.result_type();
+                                if (!ty.is_signed_integer() && !ty.is_named_enum())
+                                    || (term.input_slot().is_none() && !matches!(term.kind(),
+                                        PhysicalExprKind::Constant(_) | PhysicalExprKind::Parameter { .. }))
+                                {
                                     return Err(PlanBuildError::Unsupported);
                                 }
                             }
@@ -1035,7 +1039,9 @@ impl<'a> PhysicalExprBuilder<'a> {
     fn assign_input(&mut self, mut input: Arc<PhysicalExpr>, target: SqlType) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
         super::check_declaration(&target)?;
         let target = target.base_type().clone();
-        if target.range_subtype().is_some() || target.is_composite() || target.record_element().is_some() || target.is_named_enum() || target.is_blob() {
+        if target.range_subtype().is_some() || target.is_composite() || target.record_element().is_some()
+            || target.is_named_enum() || target.enum_element().is_some() || target.is_blob()
+        {
             return Self::build(PhysicalExprKind::AssignSqlValue { input, target: target.clone() }, target);
         }
         if target.is_varbinary() {

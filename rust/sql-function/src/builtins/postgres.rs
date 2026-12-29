@@ -300,14 +300,17 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     ) {
         (ArrayPredicate(predicate), _, Some(_)) => {
             use sql_types::postgres::routines::ArrayPredicate::*;
-            let rhs = call.text(1)?;
-            let other = Array::parse(&rhs, ty).ok_or(Error::InvalidText)?.elements;
+            let other = super::arrays::read(call, 1)?.elements;
             let (haystack, needles) = match predicate {
                 ContainedBy => (other, values),
                 Contains | Overlap => (values, other),
             };
             // NULL never compares equal, including to another NULL.
-            let element = ty.array_element().ok_or(Error::InvalidProgram)?;
+            let element = if call.argument_type(0)?.enum_element().is_some() {
+                Oid::TEXT
+            } else {
+                ty.array_element().ok_or(Error::InvalidProgram)?
+            };
             let set: std::collections::HashSet<_> = haystack.iter().flatten()
                 .map(|s| Array::element_key(element, s)).collect();
             let matches = |item: &Option<String>| item.as_ref()

@@ -29,7 +29,8 @@ pub(super) fn read(call: &FunctionCall<'_>, i: usize) -> Result<Array, Error> {
     if call.value(i)?.is_empty_vector() {
         return Ok(Array { dimensions: vec![ArrayDimension { lower: 1, len: 0 }], elements: Vec::new() });
     }
-    let ty = call.argument_type(i)?.base_type().oid();
+    let array = call.argument_type(i)?.base_type();
+    let ty = if array.enum_element().is_some() { Oid::TEXT_ARRAY } else { array.oid() };
     Array::parse(&call.text(i)?, ty).ok_or(Error::InvalidText)
 }
 

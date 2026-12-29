@@ -1,0 +1,74 @@
+--disable_query_log
+CREATE TYPE priority AS ENUM ('low','medium','high','a,b','NULL');
+CREATE TYPE other_priority AS ENUM ('low','high');
+CREATE TABLE jobs (id int PRIMARY KEY, p priority);
+INSERT INTO jobs VALUES (1,'low'),(2,'medium'),(3,'high'),(4,NULL);
+
+-- An unknown input can acquire priority[], while ARRAY of unknowns defaults to text[].
+SELECT id,p = ANY('{low,high}') AS found,p <> ALL('{low,high}') AS missing,
+       p = ANY('{}') AS empty,p = ANY(NULL) AS null_array FROM jobs ORDER BY id;
+--error 42883
+SELECT p = ANY(ARRAY['low','high']) FROM jobs;
+--error 42883
+SELECT p = ANY(ARRAY['low'::other_priority]) FROM jobs;
+--error 22P02
+SELECT p = ANY('{low,bad}') FROM jobs WHERE false;
+--error 22P02
+SELECT p = ANY(ARRAY['bad']::priority[]) FROM jobs WHERE false;
+SELECT ARRAY['a,b'::priority,'NULL',NULL] AS labels,ARRAY[]::priority[] AS empty;
+SELECT id,ARRAY[p,'medium',NULL] AS labels,(ARRAY[p,'low'])[1] AS first_label,
+       p < ALL(ARRAY['medium'::priority,'high']) AS before_both
+FROM jobs ORDER BY id;
+PREPARE match_any AS SELECT id FROM jobs WHERE p = ANY($1) ORDER BY id;
+EXECUTE match_any('{low,high}');
+EXECUTE match_any(NULL);
+--error 22P02
+EXECUTE match_any('{bad}');
+DEALLOCATE match_any;
+PREPARE match_one AS SELECT id FROM jobs WHERE p = ANY(ARRAY[$1]::priority[]) ORDER BY id;
+EXECUTE match_one('medium');
+DEALLOCATE match_one;
+CREATE VIEW chosen AS SELECT id FROM jobs WHERE p = ANY(ARRAY['low'::priority,'high']);
+SELECT * FROM chosen ORDER BY id;
+DROP VIEW chosen;
+-- An array comparison must resolve unknown input and compare by enum rank.
+SELECT id,ARRAY[p] < ARRAY['medium'::priority] AS earlier,
+       ARRAY[p] IS DISTINCT FROM '{low}' AS different
+FROM jobs ORDER BY id;
+--error 22P02
+SELECT ARRAY[p] = '{bad}' FROM jobs;
+--error 42883
+SELECT ARRAY[p] = ARRAY['low'::other_priority] FROM jobs;
+--error 42846
+SELECT ARRAY['low'::other_priority]::priority[];
+CREATE VIEW earliest AS SELECT id FROM jobs WHERE ARRAY[p] = '{low}';
+SELECT id FROM earliest;
+DROP VIEW earliest;
+-- ARRAY(subquery) must keep the same member IDs and NULLs as ARRAY[...].
+SELECT ARRAY(SELECT p FROM jobs ORDER BY id) AS labels,
+       ARRAY(SELECT p FROM jobs WHERE false) AS no_labels;
+SELECT id,p = ANY(ARRAY(SELECT p FROM jobs WHERE id <= 2)) AS found FROM jobs ORDER BY id;
+-- Search uses the concrete enum type and the same stored member IDs as ANY.
+SELECT id,ARRAY[p] @> '{low}' AS contains_low, '{high}' <@ ARRAY[p] AS contains_high,
+       ARRAY[p] && '{low,high}' AS enum_overlap, array_position('{low,medium,high}',p) AS pos
+FROM jobs ORDER BY id;
+SELECT array_positions(ARRAY['low'::priority,NULL,'low'],'low') AS positions,
+       array_position(ARRAY['low'::priority,NULL],NULL) AS null_pos,
+       array_position(ARRAY['low'::priority,NULL,'low'],'low',2) AS next_pos;
+--error 42883
+SELECT ARRAY[p] @> ARRAY['low'::other_priority] FROM jobs;
+--error 22P02
+SELECT array_position(ARRAY[p],'bad') FROM jobs WHERE false;
+PREPARE enum_overlap AS SELECT id FROM jobs WHERE ARRAY[p] && $1 ORDER BY id;
+EXECUTE enum_overlap('{low,high}');
+--error 22P02
+EXECUTE enum_overlap('{bad}');
+DEALLOCATE enum_overlap;
+CREATE VIEW matches AS SELECT id,ARRAY[p] @> '{low}' AS has_low,
+       array_position(ARRAY[p],'low') AS pos FROM jobs;
+ALTER TYPE priority RENAME VALUE 'low' TO 'small';
+SELECT * FROM matches ORDER BY id;
+DROP VIEW matches;
+DROP TABLE jobs;
+DROP TYPE other_priority;
+DROP TYPE priority;

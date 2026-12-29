@@ -59,6 +59,10 @@ fn decode(bytes: Option<Vec<u8>>, ty: SqlType) -> Result<ScalarValue, Error> {
         parse(s.as_bytes())?;
         return Ok(postgres::text(s));
     }
+    if let Some(members) = ty.enum_members() {
+        let oid = members.oid(&s).ok_or(Error::InvalidText)?;
+        return Ok(ScalarValue::named_enum(ty, oid)?);
+    }
     let Some(target) = ty.builtin() else {
         parse(s.as_bytes())?;
         return Ok(postgres::text(s));
@@ -276,9 +280,13 @@ pub fn construct(values: Vec<ScalarValue>, types: &[SqlType]) -> Result<ScalarVa
         if v.is_null() {
             continue;
         }
-        let ty = ty.base_type().builtin().unwrap_or(Oid::TEXT);
-        let s=if ty==Oid::BOOL {if v.as_i64()?==Some(0) {"f".to_owned()} else {"t".to_owned()}} else {postgres::render(v,ty)?};
-        values::record::append(&mut result, s.as_bytes());
+        let ty = ty.base_type();
+        if ty.is_named_enum() {
+            values::record::append(&mut result, v.view(ty)?.named_enum_label()?.as_bytes());
+        } else {
+            let text = postgres::type_output(v, ty.builtin().unwrap_or(Oid::TEXT))?;
+            values::record::append(&mut result, text.as_bytes());
+        }
     }
     result.push(b')');
     Ok(postgres::text(

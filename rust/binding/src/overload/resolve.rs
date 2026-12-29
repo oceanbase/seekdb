@@ -287,8 +287,10 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                             let Some(proc) = routine.builtin() else { continue 'candidate };
                             let supported = if target == Oid::ANYCOMPATIBLEARRAY {
                                 proc.is_array_position() || matches!(proc.oid, ARRAY_APPEND | ARRAY_PREPEND)
+                            } else if array_type.record_element().is_some() {
+                                proc.oid == UNNEST
                             } else {
-                                array_type.record_element().is_some() && proc.oid == UNNEST
+                                proc.compares_arrays()
                             };
                             if !supported { continue 'candidate; }
                         }

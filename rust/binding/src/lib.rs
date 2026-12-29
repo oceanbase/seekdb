@@ -704,6 +704,15 @@ fn bind_query_block<'sql>(
         let expression = if context.catalog_types {
             outer_aggregate::promote(expression, &mut state.subqueries.borrow_mut())
         } else { expression };
+        // A set subquery resolves an untyped output parameter before the
+        // outer IN or ANY operator is selected, just like a bare string.
+        let expression = if context.catalog_types && usage == QueryUse::Set
+            && matches!(expression, Expr::Parameter(query::BoundParameter::Prepare { sql_type: None, .. }))
+        {
+            let Some(types) = catalog.builtins() else { return Ok(None) };
+            overload::coerce(types, expression, sql_types::Oid::TEXT.sql_type(),
+                sql_types::postgres::routines::Coercion::Implicit)?
+        } else { expression };
         projection.push(TargetEntry {
             sql_type: context.projection_type(&expression),
             expression,

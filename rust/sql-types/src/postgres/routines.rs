@@ -647,6 +647,11 @@ impl Routine {
             SessionFunction::ArrayPosition(_) | SessionFunction::ArrayPositions(_)))
     }
 
+    pub fn compares_arrays(self) -> bool {
+        self.args == [Oid::ANYARRAY, Oid::ANYARRAY]
+            && (self.comparison.is_some() || matches!(self.implementation, Implementation::ArrayPredicate(_)))
+    }
+
     pub fn returns_set(self) -> bool {
         matches!(self.implementation, Implementation::Session(f) if f.returns_set())
     }

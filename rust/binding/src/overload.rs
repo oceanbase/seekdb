@@ -661,6 +661,10 @@ pub(crate) fn coerce(
                 return_type: target,
             })));
         }
+        if let Some(source) = value.try_return_type().filter(|ty| ty.is_named_enum()) {
+            return Err(Diagnostic::error(SqlState::CANNOT_COERCE,
+                format!("cannot cast type {} to {}", catalog.type_label(source.oid())?, catalog.type_label(target.oid())?)).into());
+        }
         return call(Function::EnumCast(target.oid()), vec![value], target);
     }
     let Some(to) = target.builtin() else {
@@ -889,6 +893,32 @@ pub(crate) fn comparison(
     right: &mut Expr,
 ) -> error::Result<query::ComparisonOperator> {
     bind_comparison(catalog, op, left, right, true)
+}
+
+/// DISTINCT retains native NULL-safe evaluation. Only the outer row is a
+/// list of operands. Nested records must already agree on their field types.
+pub(crate) fn distinct_operands(catalog: &dyn Builtins, left: &mut Expr, right: &mut Expr) -> error::Result<()> {
+    use InputType::{Known, Null, Row, String};
+    match (InputType::of(left), InputType::of(right)) {
+        (Row, Row) => {
+            let (Expr::Call { operands: a, .. }, Expr::Call { operands: b, .. }) = (&*left, &*right)
+                else { return Err(sql_error::unsupported()) };
+            for (l, r) in a.iter().zip(b.iter()) {
+                let Some((a, b)) = l.try_return_type().zip(r.try_return_type()) else { continue };
+                if a.record_fields().is_some() && b.record_fields().is_some() {
+                    record::check_comparable(catalog, a, b)?;
+                }
+            }
+        }
+        (Row, Null) | (Null, Row) => return Ok(()),
+        (Row, String(_)) | (String(_), Row) => return Err(sql_error::unsupported()),
+        (Row, Known(ty)) | (Known(ty), Row) if ty.record_fields() == Some(&[]) => return Ok(()),
+        (Row, _) | (_, Row) => {}
+        _ if [input(left), input(right)].into_iter().flatten().any(|oid| !oid.is_builtin()) => {}
+        _ => return Ok(()),
+    }
+    comparison(catalog, query::Comparison::Eq, left, right)?;
+    Ok(())
 }
 
 pub(crate) fn membership(
@@ -1248,7 +1278,7 @@ pub(crate) fn array_comparison(
 }
 
 /// GREATEST and LEAST select a common type before comparing values.
-/// A named record or enum needs its own ordering, not its text encoding.
+/// Named enums carry the declaration order used by scalar comparison.
 pub(crate) fn min_max(
     catalog: &dyn Builtins,
     greatest: bool,
@@ -1258,14 +1288,14 @@ pub(crate) fn min_max(
         return Err(sql_error::syntax());
     }
     if values.iter().filter_map(Expr::sql_type)
-        .any(|ty| !ty.is_null() && ty.base_type().builtin().is_none())
+        .any(|ty| !ty.is_null() && ty.base_type().builtin().is_none() && !ty.base_type().is_named_enum())
     {
         return Err(sql_error::unsupported());
     }
     let name = if greatest { "GREATEST" } else { "LEAST" };
     let return_type = common(catalog, &mut values, name)?.sql_type;
     let base = return_type.base_type();
-    if !(base.is_numeric() || base.text_collation().is_some()
+    if !(base.is_numeric() || base.is_named_enum() || base.text_collation().is_some()
         || matches!(base.builtin(), Some(
             Oid::BOOL | Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::BYTEA
         )))

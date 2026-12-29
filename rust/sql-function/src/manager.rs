@@ -133,6 +133,14 @@ impl ScalarEntry {
                 }
                 continue;
             }
+            if expected == Oid::ANYARRAY && signature.compares_arrays()
+                && !argument.oid().is_builtin() && argument.array_element_oid().is_some()
+            {
+                if arguments.iter().any(|other| other != argument) {
+                    return Err(PrepareError::ArgumentType(index));
+                }
+                continue;
+            }
             if expected == Oid::ANYENUM {
                 if !argument.base_type().is_named_enum()
                     || enum_type.map(SqlType::oid) != Some(argument.base_type().oid())
