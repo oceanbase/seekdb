@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TEMP TABLE x(id int);
+CREATE TEMP TABLE y(id int);
+INSERT INTO x VALUES (1),(2);
+INSERT INTO y VALUES (1),(2);
+CREATE TEMP SEQUENCE s;
+-- Both candidate pairs must reach the volatile ON condition before HAVING.
+SELECT x.id,count(*) FROM x JOIN y ON x.id=y.id AND nextval('s')=1
+GROUP BY x.id HAVING x.id=2;
+SELECT nextval('s') AS after_join;
+-- An unsafe ON can also be below another join in the same block.
+--error 22012
+SELECT x.id,count(*) FROM x JOIN y ON x.id=y.id AND 1/(x.id-1)>0
+JOIN y z ON z.id=x.id GROUP BY x.id HAVING x.id=2;
+--error 22012
+SELECT x.id,count(*) FROM x LEFT JOIN y ON x.id=y.id AND 1/(x.id-1)>0
+GROUP BY x.id HAVING x.id=2;
+-- A unique right key does not make other ON terms safe to discard.
+CREATE TEMP TABLE r(id int PRIMARY KEY);
+INSERT INTO r VALUES (1);
+--error 22012
+SELECT x.id FROM x LEFT JOIN r ON x.id=r.id AND 1/(r.id-1)>0 GROUP BY x.id;

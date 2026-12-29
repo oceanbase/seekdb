@@ -1,0 +1,13 @@
+QUERY PLAN
+WindowAgg
+  Window: w1 AS (PARTITION BY x.k ORDER BY x.id ROWS UNBOUNDED PRECEDING)
+  ->  Sort
+        Sort Key: x.k, x.id
+        ->  Seq Scan on x
+              Filter: (k IS NULL)
+k	rn
+NULL	1
+k	rn
+NULL	1
+after_window
+3

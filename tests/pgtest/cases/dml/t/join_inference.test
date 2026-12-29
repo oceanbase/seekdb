@@ -1,0 +1,23 @@
+--disable_query_log
+BEGIN;
+SET LOCAL geqo=off;
+CREATE TEMP TABLE keys_in(id int, k int);
+INSERT INTO keys_in VALUES (1,1),(2,1),(3,2),(4,3),(5,NULL);
+ANALYZE keys_in;
+
+-- Reach the other end of a chain, without merging unrelated alias columns.
+EXPLAIN (COSTS OFF) SELECT a.id,b.id,c.id FROM keys_in a
+JOIN keys_in b ON a.k=b.k JOIN keys_in c ON c.k=b.k AND c.k=1;
+SELECT a.id,b.id,c.id FROM keys_in a
+JOIN keys_in b ON a.k=b.k JOIN keys_in c ON c.k=b.k AND c.k=2;
+-- Both halves of the range should be available at both leaves.
+EXPLAIN (COSTS OFF) SELECT a.id,b.id FROM keys_in a JOIN keys_in b ON a.k=b.k
+WHERE a.k>=2 AND b.k<3;
+SELECT a.id,b.id FROM keys_in a JOIN keys_in b ON a.k=b.k WHERE a.k>=2 AND b.k<3;
+-- A right-only ON restriction must not filter the preserved side.
+SELECT a.id,b.id FROM keys_in a LEFT JOIN keys_in b ON a.k=b.k AND b.k=2
+WHERE a.id=5;
+-- A disjunction does not imply either constant alone.
+SELECT a.id,b.id FROM keys_in a JOIN keys_in b ON a.k=b.k
+WHERE a.id=4 OR b.k=8;
+ROLLBACK;

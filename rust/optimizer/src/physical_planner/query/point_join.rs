@@ -35,15 +35,7 @@ pub(super) struct Chain {
     value: i64,
 }
 
-fn key(expr: &Expr) -> Option<(usize, u64)> {
-    let Expr::Column(ColumnRef::Column(v)) = expr else {
-        return None;
-    };
-    if v.column_type.sql_type.builtin() != Some(Oid::INT4) {
-        return None;
-    }
-    Some((v.relation.0, v.catalog_id()?.0))
-}
+use super::shape::int4_key as key;
 
 #[derive(Default)]
 struct Proof<'a, 'sql> {
@@ -595,6 +587,22 @@ pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> 
     }
     matches!(n,LogicalPlan::Scan{table,lock:None,..} if table.index_hints.is_none())
         .then_some(Access::Lookup)
+}
+
+// A pushed equality on a unique driver is selective even without
+// statistics. Avoid point scans on a potentially frequent non-unique key.
+pub(super) fn unique_driver<C: PlanCatalog>(
+    catalog: &C,
+    input: &LogicalPlan<'_>,
+    predicates: &[Predicate],
+) -> Result<bool, C::Error> {
+    let (LogicalPlan::Scan { table, lock: None, .. }, [test]) = (input, predicates) else {
+        return Ok(false);
+    };
+    let Some(id) = crate::logical_optimizer::fixed_column(test) else {
+        return Ok(false);
+    };
+    catalog.strict_join_key(table, id)
 }
 
 pub(super) fn seek<C: PlanCatalog>(

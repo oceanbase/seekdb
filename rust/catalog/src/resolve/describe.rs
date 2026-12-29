@@ -996,6 +996,18 @@ impl Resolver<'_, '_> {
             .map(|a| Ok(u64::try_from(a._id)?)).collect()
     }
 
+    pub fn has_row_security(self, table: Oid) -> Result<bool> {
+        Ok(self.reader.get::<Class>(table)?.is_some_and(|class| class.relrowsecurity != 0))
+    }
+
+    /// A correlated input can be probed once instead of per outer tuple
+    /// only when each read has the same policy-independent visibility.
+    pub fn repeatable_scan(self, table: Oid, only: bool) -> Result<bool> {
+        Ok(self.reader.get::<Class>(table)?.is_some_and(|class|
+            class.relkind == "r" && class.relrowsecurity == 0
+                && (only || class.relhassubclass == 0)))
+    }
+
     /// Row security can make the visible set differ between scans even
     /// for identical relation IDs. Never merge such scans.
     pub fn self_join_key(

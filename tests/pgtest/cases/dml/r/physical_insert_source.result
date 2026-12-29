@@ -46,8 +46,10 @@ Insert on sink (actual rows=0.00 loops=1)
               ->  Seq Scan on feed a (actual rows=1.00 loops=1)
                     Filter: (k = 1)
                     Rows Removed by Filter: 3
-              ->  Hash (actual rows=4.00 loops=1)
-                    ->  Seq Scan on feed b (actual rows=4.00 loops=1)
+              ->  Hash (actual rows=1.00 loops=1)
+                    ->  Seq Scan on feed b (actual rows=1.00 loops=1)
+                          Filter: (k = 1)
+                          Rows Removed by Filter: 3
 QUERY PLAN
 Insert on sink (actual rows=0.00 loops=1)
   ->  Seq Scan on feed (actual rows=0.00 loops=1)

@@ -1,0 +1,13 @@
+--disable_query_log
+BEGIN;
+create temp table alternatives(id int primary key, k int unique, v int unique);
+insert into alternatives select i,i,5001-i from generate_series(1,5000) i;
+analyze alternatives;
+explain(costs off) select id from alternatives where k=2 or v=2;
+select id from alternatives where k=2 or v=2 order by 1;
+select id from alternatives where k=2 or v=4999 order by 1;
+select id from alternatives where k=2 or k=5 or v=2 order by 1;
+set local enable_bitmapscan=off;
+explain(costs off) select id from alternatives where k=2 or v=2;
+select id from alternatives where k=2 or v=2 order by 1;
+ROLLBACK;

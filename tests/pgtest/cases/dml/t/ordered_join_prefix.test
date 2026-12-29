@@ -1,0 +1,20 @@
+--disable_query_log
+BEGIN;
+create temp table drivers(id int primary key, k int not null unique);
+create temp table details(id int primary key, v int);
+insert into drivers select i,1001-i from generate_series(1,1000) i;
+insert into details values (1,11),(2,22),(4,44),(5,55);
+analyze drivers;
+analyze details;
+explain(costs off) select d.id,t.v from drivers d left join details t on d.id=t.id order by d.id limit 3 offset 1;
+select d.id,t.v from drivers d left join details t on d.id=t.id order by d.id limit 3 offset 1;
+explain(costs off) select d.id,t.v from drivers d left join details t on d.k=t.id order by d.k limit 3 offset 1;
+select d.id,t.v from drivers d left join details t on d.k=t.id order by d.k limit 3 offset 1;
+select d.id,t.v from drivers d left join details t on d.id=t.id where t.v is null order by d.id limit 3;
+select d.id,t.v from drivers d left join details t on d.k=t.id order by d.id desc limit 3;
+select d.id,t.v from drivers d join details t on d.id=t.id order by d.id limit 3;
+insert into details values (6,11),(7,11),(8,22);
+select d.id,t.v from drivers d left join details t on d.id=t.v order by d.id limit 4 offset 10;
+set local enable_indexscan=off;
+select d.id,t.v from drivers d left join details t on d.id=t.id order by d.id limit 3 offset 1;
+ROLLBACK;

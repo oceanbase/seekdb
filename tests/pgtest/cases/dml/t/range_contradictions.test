@@ -1,0 +1,20 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE rc(k bigint);
+INSERT INTO rc VALUES (10),(11),(11),(NULL),(9223372036854775807);
+-- The only value inside the closed interval is explicitly excluded.
+EXPLAIN (COSTS OFF) SELECT k FROM rc WHERE k>=10 AND k<=10 AND k<>10;
+SELECT k FROM rc WHERE k>=10 AND k<=10 AND k<>10;
+-- No integer lies between adjacent open bounds, even across three aliases.
+EXPLAIN (COSTS OFF) SELECT x.k FROM rc x JOIN rc y ON x.k=y.k
+JOIN rc z ON y.k=z.k WHERE z.k>10 AND x.k<11;
+SELECT x.k FROM rc x JOIN rc y ON x.k=y.k
+JOIN rc z ON y.k=z.k WHERE z.k>10 AND x.k<11;
+-- Keep duplicates when the boundary is inclusive. Never wrap an endpoint.
+SELECT x.k FROM rc x JOIN rc y ON x.k=y.k WHERE x.k>10 AND y.k<=11;
+SELECT k FROM rc WHERE k>=9223372036854775807 AND k<=9223372036854775807;
+EXPLAIN (COSTS OFF) SELECT k FROM rc WHERE k>9223372036854775807 AND k<>0;
+-- An empty input still yields one global count and preserved outer rows.
+SELECT count(*) FROM rc WHERE k>=10 AND k<10;
+SELECT x.k,y.k FROM rc x LEFT JOIN rc y ON x.k=y.k AND y.k<10 WHERE x.k=11;
+ROLLBACK;

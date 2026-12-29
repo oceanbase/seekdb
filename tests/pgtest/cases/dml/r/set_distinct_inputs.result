@@ -1,0 +1,44 @@
+QUERY PLAN
+HashAggregate
+  Group Key: sd.a
+  ->  Append
+        ->  Seq Scan on sd
+        ->  Seq Scan on sd sd_1
+a
+1
+2
+3
+4
+NULL
+a
+1
+2
+3
+a
+NULL
+QUERY PLAN
+Unique
+  ->  Sort
+        Sort Key: s.a
+        ->  Subquery Scan on s
+              ->  Seq Scan on sd
+a
+1
+2
+3
+NULL
+a
+1
+1
+2
+2
+3
+3
+4
+NULL
+a
+NULL
+a
+1
+2
+4

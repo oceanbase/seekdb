@@ -1,0 +1,14 @@
+--disable_query_log
+BEGIN;
+create temp table nullable_keys(id int primary key,k int unique,v int);
+insert into nullable_keys values (1,1,10),(2,null,20),(3,2,30),(4,null,40);
+explain(costs off) select distinct k from nullable_keys where k is not null;
+select distinct k from nullable_keys where k is not null order by k;
+explain(costs off) select k from nullable_keys where k>0 group by k;
+select k from nullable_keys where k>0 group by k order by k;
+explain(costs off) select k from nullable_keys where k is not null order by k,v;
+select k from nullable_keys where k is not null order by k,v;
+explain(costs off) select distinct k from nullable_keys where v>0;
+select distinct k from nullable_keys where v>0 order by k;
+select distinct k from nullable_keys where k is null;
+ROLLBACK;

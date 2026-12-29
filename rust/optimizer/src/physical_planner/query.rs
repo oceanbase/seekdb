@@ -19,6 +19,7 @@ mod product;
 mod dimensions;
 pub use dimensions::order_scan_filters;
 use dimensions::LoopQuals;
+mod join_limit;
 mod point_join;
 mod probe_chain;
 mod single_row;
@@ -462,7 +463,14 @@ fn join_tree<C: PlanCatalog>(
     }
     // Restore driver restrictions to the first prefix so its point and
     // covering paths see the same tests as the logical scan.
-    if let LogicalPlan::Filter { input, predicates } = node {
+    let mut driver_filters = Vec::new();
+    let mut pushed_point = false;
+    if let LogicalPlan::Filter { input, mut predicates } = node {
+        pushed_point = base == 0 && parents.is_empty() && catalog.index_scans_enabled()
+            && point_join::unique_driver(catalog, &input, &predicates)?;
+        // ORs already placed on the driver are local by construction.
+        // Keep them separate from unplaced WHERE terms across the join.
+        driver_filters = predicates.extract_if(.., |p| matches!(p, query::Predicate::Logical { .. })).collect();
         filters.extend(predicates);
         node = *input;
     }
@@ -819,12 +827,13 @@ fn join_tree<C: PlanCatalog>(
         let trailing_product = kind == query::JoinKind::Inner && slots.len() > 1
             && conditions.is_empty() && on_probes.is_empty() && matches!(right, LogicalPlan::Scan { .. });
         let prefix = access::JoinPrefix { width: slots.len(), kind, nullable: nullable_prefix };
-        let early = prefix.take_filters(filters, trailing_product, restricted_driver);
+        let mut early = prefix.take_filters(filters, trailing_product, restricted_driver);
+        early.append(&mut driver_filters);
         if !early.is_empty() {
             estimates.filter(&early);
             if key_product && point_access && slots.len() == 1 {
                 point_join::seek_covered(catalog, &mut root, &early)?;
-            } else if (composite || point_access || fixed_group && catalog.index_scans_enabled() || derived.is_some() || movable.is_some() || inherited.is_some() || chain) && slots.len() == 1 {
+            } else if (pushed_point || composite || point_access || fixed_group && catalog.index_scans_enabled() || derived.is_some() || movable.is_some() || inherited.is_some() || chain) && slots.len() == 1 {
                 point_join::seek(catalog, &mut root, &early, inherited.is_some() || chain)?;
             }
             let mut bindings = PhysicalExprBuilder::join(slots.iter().map(Vec::as_slice).collect());
@@ -1244,7 +1253,7 @@ fn join_tree<C: PlanCatalog>(
             let want_loop = !frequency && !covered_driver && unmatched_key.is_none() && !widen && (methods.nested_loop || !ty.is_signed_integer()
                 || !(methods.hash || (methods.merge && outer_slots.len() == 1)));
             if let (true, [slot], Some(primary)) =
-                (want_loop && !small, outer_slots.as_slice(), inner.origin.primary_key)
+                (want_loop && !small && catalog.index_scans_enabled(), outer_slots.as_slice(), inner.origin.primary_key)
             {
                 if primary == key && ty.is_integer() {
                     probe = Some(*slot);
@@ -2283,7 +2292,13 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
                         if matches!(**input, Operator::Sort { .. }) => &**input,
                     node => node,
                 };
-                if let Operator::Sort { keys, input_layout, .. } = ordered {
+                if let Some((layout, mut keys)) = plan.hidden_order.take() {
+                    if keys.len() < order.len() {
+                        return Err(Unsupported.into());
+                    }
+                    keys.truncate(order.len());
+                    Some((layout, keys))
+                } else if let Operator::Sort { keys, input_layout, .. } = ordered {
                     Some((input_layout.clone(), keys.get(..order.len()).ok_or(Unsupported)?.to_vec()))
                 } else {
                     let keys = order.iter().map(|key| {
@@ -3160,6 +3175,9 @@ fn build_source<'sql, C: PlanCatalog>(
                 && target.is_none() && parents.is_empty() && !spec.group_keys.is_empty()
                 && spec.filter.iter().all(query::Predicate::is_immutable)
                 && catalog.partition_aggregation_enabled();
+            let prefix = if target.is_none() && parents.is_empty() && direct.is_none() && !parallel {
+                join_limit::Prefix::choose(catalog, &node, &spec, limit)?
+            } else { None };
             let disjunction = if target.is_none() && parents.is_empty() && direct.is_none() {
                 or_join::Path::choose(catalog, &node, &spec)?
             } else { None };
@@ -3405,6 +3423,9 @@ fn build_source<'sql, C: PlanCatalog>(
             }
             if target.is_none() && catalog.join_methods().merge && catalog.sort_enabled() {
                 merge_group::ordered_sets(&mut root, &slots, &mut spec);
+            }
+            if let Some(prefix) = prefix {
+                prefix.apply(catalog, &mut root)?;
             }
             let unlocked = target.is_none();
             bind_lock(&mut spec, target, &origins, &slots)?;
@@ -3728,6 +3749,11 @@ fn scan<C: PlanCatalog>(
     }
     catalog.require_base(&input.handle)?;
     if hint.is_none() && !parallel && spec.lock.is_none() && catalog.index_scans_enabled() {
+        if limit.count.is_none() && limit.offset == 0 {
+            if let Some(path) = or_join::scan(catalog, source, &input.handle, &spec.filter)? {
+                return Ok(path);
+            }
+        }
         if let Some(path) = point_join::covered_lookup(catalog, input, spec)? {
             return Ok(path);
         }

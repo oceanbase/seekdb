@@ -36,8 +36,17 @@ impl optimizer::query_optimizer::Catalog for QueryCatalog<'_, '_> {
                 && input.final_function == star.final_function,
         )
     }
+    fn repeatable_scan(self, table: Oid, only: bool) -> error::Result<bool> {
+        Ok(self.0.repeatable_scan(table, only)?)
+    }
+    fn has_row_security(self, table: Oid) -> error::Result<bool> {
+        Ok(self.0.has_row_security(table)?)
+    }
     fn strict_join_key(self, table: Oid, only: bool, columns: &[u64]) -> error::Result<bool> {
         Ok(self.0.strict_join_key(table, only, columns)?)
+    }
+    fn grouping_key(self, table: Oid, only: bool, columns: &[u64]) -> error::Result<Option<Vec<u64>>> {
+        Ok(self.0.grouping_key(table, only, columns)?)
     }
     fn self_join_key(
         self,

@@ -42,6 +42,9 @@ pub(super) struct PlannedBlock<'sql, T, I> {
     pub plan: PhysicalPlan<T, I>,
     pub parameter_types: BTreeMap<usize, SqlType>,
     pub output_columns: Vec<query::TargetEntry<'sql>>,
+    // WITH TIES compares peers before the visible projection, even when
+    // the input already satisfies ORDER BY and there is no Sort node.
+    pub hidden_order: Option<(Arc<RowLayout>, Vec<PhysicalSortKey>)>,
 }
 
 pub(super) struct LockInput {
@@ -189,6 +192,7 @@ pub(super) fn scan_access<I>(access: AccessStrategy<I>) -> ScanAccess<I> {
     match access {
         AccessStrategy::Base(access) => ScanAccess::Table(PrimaryScan::Serial(access)),
         AccessStrategy::Point(args) => ScanAccess::Table(PrimaryScan::Point(args)),
+        AccessStrategy::BitmapOr(paths) => ScanAccess::BitmapOr(paths),
         AccessStrategy::Index { storage, value } => ScanAccess::Secondary { index: storage, key: value },
         AccessStrategy::ParallelScan => ScanAccess::Table(PrimaryScan::ParallelRanges(Box::new([i64::MIN..=-1, 0..=i64::MAX]))),
         AccessStrategy::Fulltext { index, matched, output } => ScanAccess::Fulltext(FulltextSearch {
@@ -288,7 +292,7 @@ pub(super) fn build_scalar_subquery<'sql, T, I>(
         plan = apply_limit(plan, limit);
     }
     let layout = RowLayout::new(vec![ColumnDesc { nullable, ..value.clone() }]);
-    Ok(PlannedBlock { plan: PhysicalPlan { root: plan, output: layout }, parameter_types: child.parameter_types, output_columns: projection })
+    Ok(PlannedBlock { plan: PhysicalPlan { root: plan, output: layout }, parameter_types: child.parameter_types, output_columns: projection, hidden_order: None })
 }
 
 // Explicit ORDER BY keys lead, followed by every unused argument.
@@ -1416,6 +1420,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
         Operator::Projection { input: Box::new(root), expressions }
     };
     let mut output = RowLayout::new(output);
+    let mut hidden_order = None;
     let post_group=grouped;let grouped = !aggregates.is_empty();
     if grouped || !window_plans.is_empty() || ordering.is_some() {
         let input_layout = Arc::new(RowLayout::new(columns));
@@ -1598,6 +1603,8 @@ pub(super) fn project_with_probes<'sql, T, I>(
             if presorted < keys.len() && (!hash || !query.order.is_empty()) {
                 let keys = order.into_iter().map(|i| keys[i]).collect();
                 root = Operator::Sort { presorted, window_order, input: Box::new(root), input_layout: input_layout.clone(), keys };
+            } else if has_hidden_columns && !restore && !query.order.is_empty() {
+                hidden_order = Some((input_layout.clone(), keys));
             }
             if let Some(keys) = distinct_keys.filter(|_| !hash) {
                 root = Operator::Distinct { input: Box::new(root), input_layout: input_layout.clone(), keys };
@@ -1637,6 +1644,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
         plan: PhysicalPlan { root, output },
         parameter_types: bindings.parameter_types(),
         output_columns: query.projection,
+        hidden_order,
     })
 }
 

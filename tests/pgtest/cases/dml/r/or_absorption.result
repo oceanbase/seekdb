@@ -1,0 +1,29 @@
+QUERY PLAN
+Seq Scan on alternatives
+  Filter: (k > 1)
+k
+2
+2
+3
+9223372036854775807
+QUERY PLAN
+Seq Scan on alternatives
+  Filter: ((k >= 1) OR (v = 2))
+k
+1
+2
+2
+3
+9223372036854775807
+NULL
+k
+9223372036854775807
+k
+0
+2
+2
+3
+9223372036854775807
+k
+1
+NULL

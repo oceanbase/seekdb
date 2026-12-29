@@ -1,0 +1,44 @@
+--disable_query_log
+CREATE ROLE join_reader;
+CREATE TABLE l(id int);
+CREATE TABLE r(id int);
+INSERT INTO l VALUES (1),(2);
+INSERT INTO r VALUES (1),(1);
+CREATE POLICY guard ON r FOR SELECT USING (1/(id-1)>0);
+ALTER TABLE r ENABLE ROW LEVEL SECURITY;
+GRANT SELECT ON l,r TO join_reader;
+SET ROLE join_reader;
+-- Contradictory integer bounds must not skip the scan's policy.
+--error 22012
+SELECT id FROM r WHERE id > 1 AND id < 2;
+--error 22012
+SELECT id FROM r WHERE id=1 AND id=2;
+-- The outer gate can also infer emptiness from a derived input.
+--error 22012
+SELECT l.id FROM l JOIN (SELECT id FROM r WHERE id > 1 AND id < 2) d ON l.id=d.id;
+-- The right input still evaluates its policy even if copies cannot affect the result.
+--error 22012
+SELECT DISTINCT l.id FROM l LEFT JOIN r ON l.id=r.id;
+--error 22012
+SELECT min(l.id) FROM l LEFT JOIN r ON l.id=r.id;
+--error 22012
+SELECT l.id FROM l LEFT JOIN r ON l.id=r.id GROUP BY l.id;
+-- A uniqueness proof for a derived input must respect the same policy.
+--error 22012
+SELECT l.id FROM l LEFT JOIN (SELECT DISTINCT id FROM r) d ON l.id=d.id;
+RESET ROLE;
+DELETE FROM r;
+INSERT INTO r VALUES (1);
+ALTER TABLE r ADD PRIMARY KEY (id);
+SET ROLE join_reader;
+-- A unique key does not make a policy safe to skip.
+--error 22012
+SELECT l.id FROM l LEFT JOIN r ON l.id=r.id;
+RESET ROLE;
+DROP POLICY guard ON r;
+CREATE POLICY visible ON r FOR SELECT USING (id=1);
+SET ROLE join_reader;
+SELECT DISTINCT l.id FROM l LEFT JOIN r ON l.id=r.id ORDER BY l.id;
+RESET ROLE;
+DROP TABLE l,r;
+DROP ROLE join_reader;

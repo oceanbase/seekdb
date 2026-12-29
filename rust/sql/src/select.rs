@@ -926,7 +926,7 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
     range::simplify(resolver, catalog.session_settings(), &mut bound);
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
-    let reject = query_optimizer::constant_gate(&bound);
+    let reject = query_optimizer::constant_gate(QueryCatalog(resolver), &bound)?;
     if let Some(gate) = reject.as_ref().and_then(|predicates| predicates.first()) {
         if let Some(observer) = &mut origins_observer {
             observer.rejected(gate, &bound, resolver);
