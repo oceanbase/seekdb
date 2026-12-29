@@ -184,7 +184,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
         condition: JoinCondition {
             reuse: if quals.is_some_and(|q| !q.materialize) {
                 InnerReuse::Scan
-            } else if predicates.is_empty() || quals.is_some() {
+            } else if filter_outer || quals.is_some() {
                 InnerReuse::Materialize
             } else {
                 InnerReuse::Filtered { outer_width }
@@ -212,7 +212,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
     ))
 }
 
-/// Buffer a repeatedly scanned, independent side of a Cartesian product.
+/// Buffer the independent cross input of a quantified pair test.
 /// The executor can fall back to rescanning if the buffer would exceed its budget.
 pub(super) fn reuse_cross_input<T,I>(mut node: &mut Operator<T,I>) {
     while let Operator::Projection {input,..} = node {

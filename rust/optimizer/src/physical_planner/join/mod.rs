@@ -24,7 +24,7 @@ pub(crate) mod singleton;
 pub use singleton::Singleton;
 pub(crate) mod restriction;
 pub use restriction::reads_prefix;
-pub use nested::{JoinPlan, Probe, smaller_left};
+pub use nested::{JoinPlan, Probe};
 pub use preserve::Unmatched;
 pub mod hash;
 pub mod equality;

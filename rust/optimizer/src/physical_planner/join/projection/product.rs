@@ -14,7 +14,7 @@
 
 //! Cost independent, bounded integer series under ordered DISTINCT. Local
 //! filters run at their own scans and the smaller product can be reused.
-use super::super::{hash::local_filter, smaller_left};
+use super::super::hash::local_filter;
 use super::Requirements;
 use crate::{LogicalOperator, Statistics, physical_planner::subquery::series_size};
 use query::{ColumnRef, Expr, JoinKind, Predicate};
@@ -147,11 +147,7 @@ pub(super) fn select<C: Statistics>(
     })
 }
 
-pub(in crate::physical_planner::join) fn prefer_left_buffer<C: Statistics>(
-    node: &LogicalOperator<'_>,
-    filters: &[Predicate],
-    catalog: &C,
-) -> Result<bool, C::Error> {
+pub(super) fn filtered_self_join(node: &LogicalOperator<'_>, filters: &[Predicate]) -> bool {
     let LogicalOperator::Join {
         left,
         right,
@@ -162,7 +158,7 @@ pub(in crate::physical_planner::join) fn prefer_left_buffer<C: Statistics>(
         ..
     } = node
     else {
-        return Ok(false);
+        return false;
     };
     let (
         LogicalOperator::Scan {
@@ -177,7 +173,7 @@ pub(in crate::physical_planner::join) fn prefer_left_buffer<C: Statistics>(
         },
     ) = (&**left, &**right)
     else {
-        return Ok(false);
+        return false;
     };
     if a.only != b.only
         || !conditions.is_empty()
@@ -189,13 +185,10 @@ pub(in crate::physical_planner::join) fn prefer_left_buffer<C: Statistics>(
                 || t.index_hints.is_some()
         })
     {
-        return Ok(false);
+        return false;
     }
-    if filters.is_empty() {
-        return smaller_left(a, b, catalog);
-    }
-    if a.id != b.id || a.version != b.version {
-        return Ok(false);
+    if filters.is_empty() || a.id != b.id || a.version != b.version {
+        return false;
     }
     // Two scans of the same materialized row set already share its storage.
     // Put its restricted scan on the outside to minimize inner rescans.
@@ -212,40 +205,8 @@ pub(in crate::physical_planner::join) fn prefer_left_buffer<C: Statistics>(
         }
     }
     let mut found = false;
-    Ok(filters
+    filters
         .iter()
         .all(|p| p.is_immutable() && !p.any_child(|expr| !local(expr, side, &mut found)))
-        && found)
-}
-
-/// Reusing an entire derived result does not imply its own inner scan
-/// repeats. A singleton first input drives one pass over its partner.
-pub(in crate::physical_planner::join) fn single_pass<C: Statistics>(
-    node: &LogicalOperator<'_>,
-    catalog: &C,
-) -> Result<bool, C::Error> {
-    let LogicalOperator::Inline {
-        input,
-        lateral: false,
-        ..
-    } = node
-    else {
-        return Ok(false);
-    };
-    let LogicalOperator::Project { input, .. } = &**input else {
-        return Ok(false);
-    };
-    let LogicalOperator::Join {
-        left,
-        kind: JoinKind::Inner,
-        conditions,
-        ..
-    } = &**input
-    else {
-        return Ok(false);
-    };
-    let LogicalOperator::Scan { table, .. } = &**left else {
-        return Ok(false);
-    };
-    Ok(conditions.is_empty() && catalog.estimated_rows(table)?.is_some_and(|n| n <= 1.))
+        && found
 }

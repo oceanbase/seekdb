@@ -17,7 +17,7 @@ use super::point::{self, Access};
 use crate::{LogicalOperator, physical_planner::scan::choose::Demand};
 use query::Predicate;
 
-pub(super) mod product;
+mod product;
 pub use product::{Factor, Product};
 pub mod branches;
 mod dimensions;
@@ -68,6 +68,7 @@ pub struct Projected {
 #[derive(Clone)]
 pub enum Reorder {
     Product(Product),
+    FilteredProduct,
     SmallLoops(LoopQuals),
     Seek(Box<Seek>),
     Disjunction(Box<Disjunction>),
@@ -193,6 +194,8 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
             spec.filter,
             catalog,
         )?))
+    } else if product::filtered_self_join(join, filter) {
+        Some(Reorder::FilteredProduct)
     } else if startup {
         None
     } else if let Some(path) = (demand.distinct == Some(0))

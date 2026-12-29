@@ -80,6 +80,19 @@ struct Search<'a, C> {
 }
 
 impl<C: Statistics> Search<'_, C> {
+    fn indexed_driver(&self, mut id: PathId) -> bool {
+        loop {
+            let path = self.paths.get(id);
+            match (&path.strategy, &path.inputs) {
+                (Step::Operator, Inputs::One(child)) => id = *child,
+                (Step::Join(plan), _) => return matches!(&plan.method,
+                    JoinStrategy::Equality(keys)
+                        if matches!(keys.method, join::equality::Method::Lookup { index: Some(_), .. })),
+                _ => return false,
+            }
+        }
+    }
+
     /// A buffered loop fixes a rewindable input. The consumer owns
     /// the physical spool so extraction records it in the join strategy.
     fn rewind(&mut self, child: PathId) -> Result<PathId, Unsupported> {
@@ -88,10 +101,6 @@ impl<C: Statistics> Search<'_, C> {
         request.rewindable = true;
         if input.satisfies(&request) {
             return Ok(child);
-        }
-        // A parameterized scan cannot be cached across different outer rows.
-        if !input.properties.outer.is_empty() || input.properties.parallel {
-            return Err(Unsupported);
         }
         let mut properties = input.properties.clone();
         properties.rewindable = true;
@@ -210,12 +219,12 @@ impl<C: Statistics> Search<'_, C> {
                 child = Some(Alternatives::rule(Step::Scan(Box::new(strategy))));
             }
         }
-        let owned;
-        let chain=if matches!(node,Join{..}) && demand.chain.is_empty(){
-            owned=join::nested::chain(self.catalog,node,demand,context.preceding_ranges())?;
-            owned.as_slice()
-        } else {demand.chain};
-        let mut candidate=chain.last().copied();
+        let mut owned = if matches!(node, Join { .. }) && demand.chain.is_empty() {
+            join::nested::chain(self.catalog, node, demand, context.preceding_ranges())?
+        } else {
+            Vec::new()
+        };
+        let candidate = owned.last().or_else(|| demand.chain.last()).copied();
         let projected=match (candidate,demand.projected) {
             (Some(info),Some(plan)) if !demand.prefix => {
                 let point=join::point::resolve(self.catalog,node,demand,info)?;
@@ -235,6 +244,11 @@ impl<C: Statistics> Search<'_, C> {
                 projected.as_ref().and_then(|plan|plan.point.as_ref()),sequence.as_deref())?,
             None=>None,
         };
+        if lookups.is_some() || sequence.is_some() {
+            join::nested::apply_lookups(&mut owned, lookups.as_deref(), sequence.as_deref());
+        }
+        let chain = if owned.is_empty() { demand.chain } else { &owned };
+        let mut candidate = chain.last().copied();
         if let Some(probe)=&mut candidate{
             probe.probe.unmatched=join::preserve::unmatched(self.catalog,node,demand,*probe)?;
         }
@@ -352,7 +366,8 @@ impl<C: Statistics> Search<'_, C> {
             };
             inputs.push(self.enumerate(left, None, inherited, driver)?);
             let preceding = context.append(left, candidate.ok_or(Unsupported)?.split);
-            let next = Demand { correlated: demand.correlated, filters: &pushed, ..Default::default() };
+            let buffer_product = candidate.is_some_and(|choice| choice.buffer_product);
+            let next = Demand { correlated: demand.correlated, filters: &pushed, buffer_product, ..Default::default() };
             inputs.push(self.enumerate(right, None, context.after(&preceding), next)?);
 
             // Materialize the ON scope only after both operands have been planned.
@@ -400,6 +415,7 @@ impl<C: Statistics> Search<'_, C> {
                 Inline { input, lateral, .. } => Demand {
                     correlated: demand.correlated,
                     merge_union: demand.merge_union,
+                    buffer_product: demand.buffer_product,
                     // A limit, set, distinct or grouping between the windows
                     // and their consumer changes which rows may be discarded.
                     window_filters: if !*lateral && matches!(input.as_ref(), Window{..}) {
@@ -444,6 +460,7 @@ impl<C: Statistics> Search<'_, C> {
                     } else { None })?;
                     Demand {
                         projected: projected.as_ref(),
+                        buffer_product: demand.buffer_product,
                         correlated:demand.correlated,
                         root_projection:result==ResultId(0)&&matches!(node,Project{..}),
                         grouped:matches!(node,Aggregate{keys,..} if !keys.is_empty()),
@@ -503,7 +520,20 @@ impl<C: Statistics> Search<'_, C> {
                 plan.projected=projected.clone();
                 plan.sequence=sequence.clone();
                 plan.lookups=lookups.clone();
-                plan.probe=candidate.ok_or(Unsupported)?.probe;
+                let choice = candidate.ok_or(Unsupported)?;
+                plan.probe = choice.probe;
+                // A parent can supply a costed loop directly. Apply the access
+                // constraints to that choice as well as to the default loop.
+                if let JoinStrategy::Loop { driver: join::Side::Left, inner } = &mut plan.method {
+                    use join::Rescan;
+                    if choice.reopen && matches!(inner, Rescan::Materialize | Rescan::Filtered) {
+                        *inner = Rescan::Scan;
+                    } else if choice.buffer_after_lookup && !choice.reopen && *inner == Rescan::Scan
+                        && self.indexed_driver(inputs.get(0).ok_or(Unsupported)?)
+                    {
+                        *inner = Rescan::Materialize;
+                    }
+                }
                 if matches!(plan.method, JoinStrategy::Loop { driver: join::Side::Right, .. })
                     && !plan.can_drive_right(node, demand)
                 {
@@ -521,7 +551,13 @@ impl<C: Statistics> Search<'_, C> {
                             .ok_or(Unsupported)?,
                         _ => return Err(Unsupported),
                     };
-                    *inner = self.rewind(*inner)?;
+                    let properties = &self.paths.get(*inner).properties;
+                    // A parameterized scan cannot be replayed across outer rows.
+                    if !properties.outer.is_empty() || properties.parallel {
+                        plan.method = JoinStrategy::Loop { driver: *driver, inner: join::Rescan::Scan };
+                    } else {
+                        *inner = self.rewind(*inner)?;
+                    }
                 }
             }
             let first = inputs.get(0).map(|id| &self.paths.get(id).properties);

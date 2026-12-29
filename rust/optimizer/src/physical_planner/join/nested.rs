@@ -25,9 +25,6 @@ pub struct Probe {
     pub endpoint:Option<[super::sequence::bitmap::Range;2]>,
     pub coalesced: Option<sql_types::Oid>,
     pub retained: Option<super::extension::Retained>,
-    pub buffer_left: bool,
-    pub buffer_scan: bool,
-    pub single_pass_product: bool,
     pub single_group_driver: bool,
     pub split: Option<super::super::subquery::semi::Split>,
     pub unmatched: Option<super::preserve::Unmatched>,
@@ -37,7 +34,6 @@ pub struct Probe {
     pub push_right: bool,
     pub restricted_driver: bool,
     pub right_rows: Option<f32>,
-    pub rescan: bool,
     pub(crate) small: bool,
     pub prefer_merge: bool,
     pub ordered_extension: bool,
@@ -85,11 +81,125 @@ impl JoinPlan {
 pub(crate) struct Candidate {
     pub first_rows:Option<f32>,
     pub driver_floor:Option<f32>,
+    /// Buffer the small scan only if an index join drives this product.
+    pub buffer_after_lookup: bool,
+    pub buffer_product: bool,
+    /// The chain's access path binds a fresh key or produces a single driver row.
+    pub reopen: bool,
     pub base: usize,
     pub split: usize,
     pub probe: Probe,
     pub driver: Side,
     pub inner: Rescan,
+}
+
+// Access paths for the whole chain can bind a different parameter on
+// each invocation of a prefix. Resolve those requests before enumerating
+// the children, while the candidate for each edge is still available.
+pub(crate) fn apply_lookups(
+    chain: &mut [Candidate],
+    lookups: Option<&super::point::lookup::Lookups>,
+    sequence: Option<&super::sequence::Sequence>,
+) {
+    use super::point::lookup::Inner;
+    let member = matches!(sequence, Some(super::sequence::Sequence::Inherited(path))
+        if path.member.is_some());
+    for edge in chain {
+        let indexed = match lookups.and_then(|plan| plan.inner.as_ref()) {
+            Some(Inner::Tuples(keys)) => keys.get(edge.split - 1).is_some_and(Option::is_some),
+            Some(Inner::Any(..)) => true,
+            _ => false,
+        };
+        let single = edge.split == 1 && lookups.is_some_and(|plan| plan.unique_driver);
+        edge.reopen = indexed || member && edge.split == 1 || single;
+    }
+}
+
+// At most one row per invocation suffices to rule out repeated scans.
+// This is independent of correlation and does not allow skipping evaluation.
+fn at_most_one(mut node: &LogicalOperator<'_>) -> bool {
+    use LogicalOperator::*;
+    loop {
+        node = match node {
+            OneRow => return true,
+            Inline { input, .. } | Limit { input, .. } | Filter { input, .. } => input,
+            Project { input, columns, .. }
+                if columns.iter().all(|item| !item.expression.contains_set_returning_call()) => input,
+            Join { left, right, kind: JoinKind::Inner | JoinKind::Left, .. }
+                if at_most_one(left) => right,
+            _ => return false,
+        };
+    }
+}
+
+// OFFSET 0 can keep a derived table intact without changing row counts.
+fn projected_input<'a, 'sql>(node: &'a LogicalOperator<'sql>) -> Option<&'a LogicalOperator<'sql>> {
+    use LogicalOperator::*;
+    let Inline { input, lateral: false, .. } = node else { return None };
+    let project = match input.as_ref() {
+        Limit { input, limit } if limit.offset == 0 && limit.count.is_none() => input.as_ref(),
+        input => input,
+    };
+    let Project { input, columns, .. } = project else { return None };
+    columns.iter().all(|item| !item.expression.contains_set_returning_call()).then_some(input)
+}
+
+fn scalar_projection(node: &LogicalOperator<'_>) -> bool {
+    use LogicalOperator::*;
+    let Inline { input, lateral: false, .. } = node else { return false };
+    let Project { input, columns, .. } = input.as_ref() else { return false };
+    let ScalarApply { outer, probes, .. } = input.as_ref() else { return false };
+    matches!(outer.as_ref(), Scan { lock: None, .. })
+        && matches!(probes.as_slice(), [(id, crate::ScalarProbe::Rows(row))]
+            if matches!(columns.as_slice(), [item]
+                if matches!(&item.expression, Expr::Subquery { index, .. } if index == id))
+                && row.kind == query::SubqueryKind::Scalar && matches!(row.input, OneRow)
+                && row.predicates.is_empty() && row.children.is_empty()
+                && matches!(row.target.expression, Expr::OuterColumn { levels: 1, .. }))
+}
+
+fn rejects_all(predicates: &[Predicate]) -> bool {
+    matches!(predicates, [Predicate::Truth(e)] if e.is_null_literal()
+        || matches!(e, Expr::Boolean(false))
+        || matches!(e, Expr::Call {function: query::Function::Cast, operands, ..}
+            if matches!(operands.as_ref(), [Expr::Null])))
+}
+
+// Follow row-preserving projections through a derived table. A false
+// match on an outer join never eliminates its preserved input.
+fn empty_projection(node: &LogicalOperator<'_>) -> bool {
+    use LogicalOperator::*;
+    match node {
+        Filter { input, predicates } => matches!(**input, OneRow) && rejects_all(predicates),
+        Inline { .. } => projected_input(node).is_some_and(empty_projection),
+        Join { left, right, kind, conditions, on_probes, lock: None, .. }
+            if on_probes.is_empty() => match kind {
+                JoinKind::Inner => rejects_all(conditions)
+                    && matches!(left.as_ref(), Scan { lock: None, .. })
+                    && matches!(right.as_ref(), Scan { lock: None, .. }),
+                // Even an empty preserved side can open the inner plan.
+                // Only literal rows can be discarded without evaluating it.
+                JoinKind::Left => matches!(conditions.as_slice(), [Predicate::Truth(Expr::Boolean(true))])
+                    && matches!(right.as_ref(), Inline { lateral: false, input, .. }
+                        if matches!(input.as_ref(), Project { input, columns, .. }
+                            if matches!(input.as_ref(), OneRow)
+                                && columns.iter().all(|item| super::memoize::literal(&item.expression))))
+                    && empty_projection(left),
+                _ => false,
+            },
+        _ => false,
+    }
+}
+
+fn independent_join(mut node: &LogicalOperator<'_>, width: usize) -> bool {
+    use LogicalOperator::*;
+    if !matches!(node, Join { .. }) || super::reads_prefix(node, width) {
+        return false;
+    }
+    while let Join { left, .. } = node {
+        node = left;
+    }
+    !matches!(node, Inline { lateral: true, .. })
 }
 
 pub(crate) fn chain<C: Statistics>(
@@ -134,7 +244,6 @@ pub(crate) fn chain<C: Statistics>(
     // A derived or zero-column first input has no scan index from which
     // to infer its position. The enclosing join supplies the actual prefix.
     let binary = base == 0 && operands.len() == 1;
-    let buffer_left = binary && super::projection::product::prefer_left_buffer(node,demand.filters,catalog)?;
     let first_row = demand.startup;
     let methods = catalog.join_methods();
     let independent = !demand.correlated;
@@ -211,7 +320,9 @@ pub(crate) fn chain<C: Statistics>(
     let product=if base==0{super::inputs::product(catalog,first,&operands,&filters,demand)}else{None};
     let mut width = base + 1;
     let mut result = Vec::with_capacity(operands.len());
-    for (right, kind, conditions, simple) in operands.into_iter().rev() {
+    let mut single_prefix = at_most_one(first);
+    let edges = operands.len();
+    for (index, (right, kind, conditions, simple)) in operands.into_iter().rev().enumerate() {
         let trailing = kind == JoinKind::Inner
             && width > 1
             && conditions.is_empty()
@@ -233,12 +344,15 @@ pub(crate) fn chain<C: Statistics>(
             Scan { table, .. } if restricted_driver && repeated => catalog.estimated_rows(table)?,
             _ => right_rows,
         };
-        let rescan = estimates.extend(rows, conditions);
-        let buffer_scan=binary && !first_row && independent && kind==JoinKind::Inner && simple
-            && match right {
-                Scan{table,lock:None,..} if table.sampling.is_none()=>catalog.estimated_rows(table)?.is_some_and(cost::cheap_rescan),
-                _=>false,
-            };
+        let singleton = single_prefix && early.is_empty();
+        // Independent joined inputs are drained into rows even for a
+        // single probe. Only a direct scan can benefit from streaming.
+        let scan_once = singleton && !matches!(right, Join { .. });
+        let rescan = estimates.extend(rows, conditions) && !scan_once;
+        let buffer_after_lookup = binary && !first_row && independent
+            && kind == JoinKind::Inner && simple && !singleton
+            && matches!(right, Scan { table, lock: None, .. } if table.sampling.is_none()
+                && catalog.estimated_rows(table)?.is_some_and(cost::cheap_rescan));
         let small_self = match (first, right) {
             (
                 Scan {
@@ -306,10 +420,13 @@ pub(crate) fn chain<C: Statistics>(
             _ => None,
         };
         let cache_small = small && range.unwrap_or(true);
-        let empty = kind == JoinKind::Left
-            && simple
-            && matches!(conditions,[Predicate::Truth(e)] if e.is_null_literal()
-            ||matches!(e,Expr::Boolean(false)) || matches!(e, Expr::Call{function:query::Function::Cast,operands,..} if matches!(operands.as_ref(),[Expr::Null])));
+        let unconditional = kind == JoinKind::Left && simple
+            && matches!(conditions, [Predicate::Truth(Expr::Boolean(true))]);
+        let projected = projected_input(right);
+        single_prefix = singleton && index + 1 < edges
+            && matches!(kind, JoinKind::Inner | JoinKind::Left) && at_most_one(right);
+        let empty = kind == JoinKind::Left && simple && rejects_all(conditions)
+            || unconditional && projected.is_some_and(empty_projection);
         let local = rescan
             && repeated
             && cache_small
@@ -384,20 +501,33 @@ pub(crate) fn chain<C: Statistics>(
                 super::memoize::sample_repeats(input, table, conditions, catalog)?,
             _ => false,
         };
+        let push_right = kind == JoinKind::Left
+            && independent
+            && simple
+            && !matches!(demand.projected.and_then(|plan|plan.point.as_ref()),Some(super::point::Access::NestedKey{..}))
+            && super::restriction::push_filters(right, conditions, width, methods.hash);
+        let edge = super::inputs::Inputs{right,kind,conditions,width,base,binary,small,simple,pushed:push_right}.select(catalog,demand);
+        let reusable = rescan && independent && !first_row
+            && !matches!(kind, JoinKind::Right | JoinKind::Full | JoinKind::Anti)
+            && (independent_join(right, width)
+                || kind == JoinKind::Left && constant && matches!(projected, Some(Join { .. }))
+                || unconditional && (edge.projected_scan || scalar_projection(right)));
+        let product_scan = demand.buffer_product && index + 1 == edges && !singleton
+            && kind == JoinKind::Inner && simple && conditions.is_empty()
+            && matches!(right, Scan { lock: None, .. })
+            && !matches!(first, Scan { table, .. }
+                if index == 0 && catalog.estimated_rows(table)?.is_some_and(|n| n <= 1.));
         let inner = if empty {
             Rescan::Empty
         } else if let Some(key) = memoize {
             Rescan::Memoize(key)
         } else if local {
             Rescan::Filtered
-        } else if trailing
-            && matches!(
-                early.as_slice(),
-                [Predicate::NullTest { negated: false, .. }]
-            )
+        } else if scan_once || trailing
+            && matches!(early.as_slice(), [Predicate::NullTest { negated: false, .. }])
         {
             Rescan::Scan
-        } else if buffer_pair || append
+        } else if buffer_pair || append || reusable || product_scan
             || matches!(right, Scan { .. })
                 && (filtered
                     || cache_small && rescan
@@ -415,14 +545,15 @@ pub(crate) fn chain<C: Statistics>(
         } else {
             Rescan::Scan
         };
-        let push_right = kind == JoinKind::Left
-            && independent
-            && simple
-            && !matches!(demand.projected.and_then(|plan|plan.point.as_ref()),Some(super::point::Access::NestedKey{..}))
-            && super::restriction::push_filters(right, conditions, width, methods.hash);
         result.push(Candidate {
             first_rows,
             driver_floor,
+            buffer_after_lookup,
+            reopen: false,
+            // The product's inner scan repeats even when the parent joins
+            // on a nonconstant condition or picks a hash join.
+            buffer_product: kind == JoinKind::Left && independent && !first_row
+                && matches!(projected, Some(Join { .. })),
             base,
             split: width,
             probe: Probe {
@@ -440,20 +571,15 @@ pub(crate) fn chain<C: Statistics>(
                 retained:if independent&&simple&&kind==JoinKind::Left&&width==1&&!first_row&&!demand.grouped{
                     super::extension::retained(catalog,right,conditions)?
                 }else{None},
-                buffer_left,
-                buffer_scan,
-                single_pass_product: kind == JoinKind::Left && !first_row && rescan
-                    && super::projection::product::single_pass(right,catalog)?,
                 single_group_driver,
                 split,
                 unmatched: None,
                 push_right,
                 repeated,
                 product,
-                edge:super::inputs::Inputs{right,kind,conditions,width,base,binary,small,simple,pushed:push_right}.select(catalog,demand),
+                edge,
                 restricted_driver,
                 right_rows,
-                rescan,
                 small,
                 prefer_merge,
                 ordered_extension,
@@ -605,8 +731,7 @@ impl ProbeEstimate {
     }
 }
 
-// equal base cardinality a restriction on just the left side breaks ties.
-pub fn smaller_left<C: Statistics>(
+fn smaller_left<C: Statistics>(
     left: &query::RelationRef<'_>,
     right: &query::RelationRef<'_>,
     catalog: &C,

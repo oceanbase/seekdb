@@ -129,7 +129,7 @@ pub(super) fn select<C: Statistics>(
     Ok(choose(input, table, base, catalog)?.map(|column| Cache::catalog(base, column, None)))
 }
 
-fn literal(expression: &Expr) -> bool {
+pub(super) fn literal(expression: &Expr) -> bool {
     matches!(
         expression,
         Expr::Null | Expr::SignedInteger { .. } | Expr::Boolean(_) | Expr::Literal(_)

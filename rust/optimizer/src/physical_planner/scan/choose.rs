@@ -45,6 +45,8 @@ pub(crate) struct Demand<'a> {
     pub prefix: bool,
     /// A surrounding operator must bind a filter on the first table.
     pub fixed_driver: bool,
+    /// Reuse the independent inner scan of a derived Cartesian product.
+    pub buffer_product: bool,
     pub chain: &'a [crate::physical_planner::join::nested::Candidate],
     pub nullable: bool,
     pub correlated: bool,
