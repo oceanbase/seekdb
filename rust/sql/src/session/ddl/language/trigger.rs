@@ -39,8 +39,11 @@ impl Session {
                     let mut frame = active.clone();
                     if let Some(shared) = call.settings {
                         if let Some(pending) = shared.borrow().as_deref() {
-                            let key = variables::Key::EffectiveIoConcurrency;
-                            frame.assign(key, pending.get(key).cloned(), true, true);
+                            // A role switch must not turn a requested row-security
+                            // error into a silently filtered read in the trigger.
+                            for key in [variables::Key::EffectiveIoConcurrency, variables::Key::RowSecurity] {
+                                frame.assign(key, pending.get(key).cloned(), true, true);
+                            }
                         }
                     }
                     local = functions::AttemptSettings::new(Some(Box::new(frame)));

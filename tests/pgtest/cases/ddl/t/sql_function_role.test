@@ -91,7 +91,25 @@ $$//
 --delimiter ;
 SELECT write_count() AS seen;
 DROP FUNCTION write_count();
+TRUNCATE role_log;
+ALTER FUNCTION write_role() SET row_security = off;
+--delimiter //
+CREATE FUNCTION stamp_row_security() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.actor := current_setting('row_security');
+  PERFORM n FROM private_values;
+  RETURN NEW;
+END $$//
+--delimiter ;
+CREATE TRIGGER stamp BEFORE INSERT ON role_log FOR EACH ROW EXECUTE FUNCTION stamp_row_security();
+SELECT write_role() AS writer;
+SELECT actor AS trigger_rls, current_setting('row_security') AS outer_rls, current_setting('role') AS outer_role FROM role_log;
+ALTER TABLE private_values ENABLE ROW LEVEL SECURITY;
+--error 42501
+SELECT write_role();
+SELECT count(*) AS rows_kept, current_setting('row_security') AS outer_rls, current_setting('role') AS outer_role FROM role_log;
 DROP TABLE role_log;
+DROP FUNCTION stamp_row_security();
 SET ROLE fn_caller;
 SELECT report_role() AS inner_role, as_login() AS login_role, current_user AS actor;
 BEGIN;

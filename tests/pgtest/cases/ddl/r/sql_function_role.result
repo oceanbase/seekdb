@@ -22,6 +22,12 @@ actor
 fn_reader
 seen
 2
+writer
+fn_reader
+trigger_rls	outer_rls	outer_role
+off	on	none
+rows_kept	outer_rls	outer_role
+1	on	none
 inner_role	login_role	actor
 fn_reader	root	fn_caller
 actor	outer_role
