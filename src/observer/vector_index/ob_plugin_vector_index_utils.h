@@ -138,7 +138,7 @@ public:
                               SCN target_scn,
                               ObVectorQueryAdaptorResultContext &ada_ctx,
                               int64_t *null_vector_count = nullptr);
-  enum class ScanPurpose { Default, QueryTail, IncrementalIds };
+  enum class ScanPurpose { Default, QueryTail };
   static int read_local_tablet(ObPluginVectorIndexAdaptor* adapter,
                                SCN target_scn,
                                schema::ObIndexType type,

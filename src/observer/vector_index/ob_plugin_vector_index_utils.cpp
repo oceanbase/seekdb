@@ -1220,19 +1220,13 @@ int ObPluginVectorIndexUtils::read_local_tablet(ObPluginVectorIndexAdaptor* adap
           if (type == INDEX_TYPE_VEC_INDEX_SNAPSHOT_DATA_LOCAL && THIS_WORKER.get_timeout_ts() > 0) {
             scan_param.timeout_ = std::min(scan_param.timeout_, THIS_WORKER.get_timeout_ts());
           }
-          if (purpose == ScanPurpose::QueryTail || purpose == ScanPurpose::IncrementalIds) {
+          if (purpose == ScanPurpose::QueryTail) {
             // Coalesce adjacent micro blocks without reading across gaps.
             scan_param.table_scan_opt_.io_read_batch_size_ = 256_KB;
             scan_param.table_scan_opt_.io_read_gap_size_ = 0;
-            if (purpose == ScanPurpose::QueryTail) {
-              // Repeated queries read this tail until the graph catches up.
-              // Background builds must not displace the query working set.
-              scan_param.scan_flag_.set_use_block_cache();
-            } else {
-              // This reader folds the whole interval into insert/delete sets
-              // and computes the maximum SCN. It does not require newest first.
-              scan_param.scan_flag_.scan_order_ = ObQueryFlag::Forward;
-            }
+            // Repeated queries read this tail until the graph catches up.
+            // Background builds must not displace the query working set.
+            scan_param.scan_flag_.set_use_block_cache();
           }
           ret = oas->table_scan(scan_param, scan_iter);
         }
