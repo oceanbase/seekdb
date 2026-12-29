@@ -281,7 +281,7 @@ ObTabletID ObDataCheckpoint::get_tablet_id() const
 
 bool ObDataCheckpoint::is_flushing() const
 {
-  return !ls_freeze_finished_;
+  return !ATOMIC_LOAD(&ls_freeze_finished_);
 }
 
 bool ObDataCheckpoint::is_empty()
@@ -505,7 +505,7 @@ int ObDataCheckpoint::check_can_move_to_active_in_newcreate()
 {
   int ret = OB_SUCCESS;
   WLOCK(NEW_CREATE);
-  if (!ls_freeze_finished_) {
+  if (is_flushing()) {
     STORAGE_LOG(INFO, "skip check_can_move when ls freeze");
   } else {
     ObCheckpointIterator iterator;
@@ -593,7 +593,7 @@ int ObDataCheckpoint::traversal_flush_()
   {
     RLOCK(PREPARE);
     if (prepare_list_.is_empty()) {
-      STORAGE_LOG(TRACE, "skip traversal_flush", K(ls_freeze_finished_),
+      STORAGE_LOG(TRACE, "skip traversal_flush", "ls_freeze_finished_", ls_freeze_finished(),
                   K(prepare_list_.is_empty()));
     } else {
       ObCheckpointIterator iterator;
