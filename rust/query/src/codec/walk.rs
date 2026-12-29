@@ -842,11 +842,9 @@ impl<C: Catalog> Context<'_, C> {
                     let array = operands.first().and_then(Expr::sql_type)
                         .ok_or(Error::InvalidDefinition)?;
                     let array = array.base_type();
-                    array.oid().array_element().or(array.record_element())
-                        .or_else(|| array.enum_element().map(SqlType::oid))
-                        .ok_or(Error::InvalidDefinition)?
+                    array.array_element_oid().ok_or(Error::InvalidDefinition)?
                 } else if routine.result == Oid::ANYCOMPATIBLEARRAY {
-                    result.oid().array_element().or(result.record_element()).ok_or(Error::InvalidDefinition)?;
+                    result.array_element_oid().ok_or(Error::InvalidDefinition)?;
                     result.oid()
                 } else {
                     routine.result
@@ -875,9 +873,10 @@ impl<C: Catalog> Context<'_, C> {
                             return v.sql_type().is_none_or(|t| t.base_type().oid() != compatible.oid());
                         }
                         if *ty == Oid::ANYCOMPATIBLE {
-                            return v.sql_type().map(|t| t.base_type().oid())
-                                != compatible.oid().array_element().or(compatible.record_element())
-                                    .or_else(|| compatible.enum_element().map(SqlType::oid));
+                            let element = compatible.array_element_oid();
+                            return v.sql_type().is_none_or(|t| {
+                                Some(t.oid()) != element && Some(t.base_type().oid()) != element
+                            });
                         }
                         if *ty == sql_types::postgres::Oid::ANYNONARRAY {
                             // The binder inserts a text assignment cast on the

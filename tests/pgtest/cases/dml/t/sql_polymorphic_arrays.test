@@ -87,3 +87,8 @@ SELECT ARRAY[[1],[-1]]::positive[];
 SELECT id,hit FROM marks ORDER BY id;
 DROP TABLE marks;
 DROP DOMAIN positive;
+CREATE DOMAIN mark AS integer;
+CREATE VIEW marks_view AS SELECT array_append(ARRAY[1::mark],2::mark) AS marks;
+SELECT marks FROM marks_view;
+DROP VIEW marks_view;
+DROP DOMAIN mark;

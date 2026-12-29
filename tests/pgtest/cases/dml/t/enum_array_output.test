@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TYPE mood AS ENUM ('z','a','foo,bar','NULL');
+CREATE TABLE moods (id int PRIMARY KEY, p mood);
+INSERT INTO moods VALUES (1,'z'),(2,NULL);
+CREATE TABLE messages (id int PRIMARY KEY, msg text);
+INSERT INTO messages SELECT id,ARRAY[p]::text FROM moods;
+SELECT id,msg FROM messages ORDER BY id;
+SELECT ARRAY['z'::mood,'foo,bar','NULL',NULL]::text AS labels,
+       ARRAY['z'::mood,'a']::varchar(4) AS clipped,
+       concat('x',ARRAY[['z'::mood],['a'::mood]]) AS nested;
+
+CREATE VIEW mood_view AS SELECT id,array_append(ARRAY[p],'a') AS appended,
+       array_prepend('z',ARRAY[p]) AS prepended,ARRAY[p]::text AS label FROM moods;
+SELECT * FROM mood_view ORDER BY id;
+ALTER TYPE mood RENAME VALUE 'z' TO 'first';
+ALTER TYPE mood ADD VALUE 'early' BEFORE 'first';
+INSERT INTO moods VALUES (3,'early');
+--kill
+--start
+SELECT * FROM mood_view ORDER BY id;
+DROP VIEW mood_view;
+DROP TABLE messages;
+DROP TABLE moods;
+DROP TYPE mood;

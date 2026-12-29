@@ -366,6 +366,10 @@ fn render(
     }
     if let (Some(ctx), ScalarValueView::Text { bytes, declaration, .. }) = (context, value) {
         let ty = declaration.base_type();
+        if ty.enum_element().is_some() {
+            let raw = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
+            return ty.enum_array_text(raw).ok_or(FunctionError::InvalidText);
+        }
         if ty.record_fields().is_some() || ty.is_composite() || ty.record_element().is_some() {
             let fields = if let Some(fields) = ty.record_fields() {
                 fields.iter().map(|(_, ty)| ty.base_type().oid()).collect::<Vec<_>>()
@@ -411,7 +415,7 @@ pub(super) fn append_output(
         }
         ScalarValueView::Text { declaration, .. } if source.is_calendar_array()
             || declaration.record_fields().is_some() || declaration.is_composite()
-            || declaration.record_element().is_some() => {
+            || declaration.record_element().is_some() || declaration.base_type().enum_element().is_some() => {
             result.push_str(&render(Some(context), value, source)?);
         }
         ScalarValueView::Text {
@@ -523,9 +527,7 @@ pub fn convert_value(
             .call(SessionFunction::ObjectId(target), &[value]);
     }
     if target == Oid::TEXT_ARRAY && source_type.enum_element().is_some() {
-        let raw = charset::decode_utf8(value.as_bytes()?.ok_or(FunctionError::InvalidText)?)
-            .map_err(|_| FunctionError::InvalidText)?;
-        return Ok(text(source_type.enum_array_text(raw).ok_or(FunctionError::InvalidText)?));
+        return Ok(text(render(Some(context), value.view(source_type)?, source)?));
     }
     if target == Oid::REGTYPE_ARRAY && source == Oid::TEXT_ARRAY {
         let raw = charset::decode_utf8(value.as_bytes()?.ok_or(FunctionError::InvalidText)?)
