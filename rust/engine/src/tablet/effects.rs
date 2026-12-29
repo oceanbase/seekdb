@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use transaction::{
-    CommitProgress, FrozenRows, EffectCommitError, EffectKind, Engine, ExternalEffectId,
+    CommitProgress, EffectCommitError, EffectKind, Engine, ExternalEffectId,
     Isolation, StorageEffect, TabletId,
 };
 
@@ -24,6 +24,10 @@ use super::{Error, TabletStore};
 // Metadata key families owned by the storage installer.
 pub(super) const STAGE_BACKFILL: EffectKind = EffectKind::External(ExternalEffectId::new(8).unwrap());
 pub(super) const FINISH_BACKFILL: EffectKind = EffectKind::External(ExternalEffectId::new(9).unwrap());
+pub(super) const RESERVE_INDEX: EffectKind = EffectKind::External(ExternalEffectId::new(10).unwrap());
+pub(super) const START_BACKFILL: EffectKind = EffectKind::External(ExternalEffectId::new(11).unwrap());
+pub(super) const COMPLETE_BACKFILL: EffectKind = EffectKind::External(ExternalEffectId::new(12).unwrap());
+pub(super) const REGISTER_INDEX: EffectKind = EffectKind::External(ExternalEffectId::new(13).unwrap());
 pub(crate) const RESERVE_TABLET_IDS: EffectKind = EffectKind::RowIdBound;
 
 
@@ -33,13 +37,26 @@ impl TabletStore {
         &self,
         effect: &StorageEffect<T>,
         version: u64,
-        lsn: u64,
-        source_rows: impl FnMut(TabletId, u64, u64) -> transaction::Result<FrozenRows>,
     ) -> Result<(), Error> {
         let payload = effect.payload.as_ref();
         match effect.kind {
-            STAGE_BACKFILL => self.apply_backfill_record(payload, version),
-            FINISH_BACKFILL => self.apply_backfill_finish(payload, version, lsn, source_rows),
+            RESERVE_INDEX | REGISTER_INDEX => {
+                let id = TabletId(u64::from_be_bytes(payload.try_into().map_err(|_| Error::InvalidExport)?));
+                let state = if effect.kind == REGISTER_INDEX {
+                    super::Backfill::Registered
+                } else {
+                    super::Backfill::Reserved
+                };
+                self.register_roots(&[id], Some(state))
+            }
+            START_BACKFILL => {
+                let id = TabletId(u64::from_be_bytes(payload.try_into().map_err(|_| Error::InvalidExport)?));
+                self.start_backfill(id, version)
+            }
+            STAGE_BACKFILL | COMPLETE_BACKFILL => {
+                self.apply_backfill_record(payload, version, effect.kind == COMPLETE_BACKFILL)
+            }
+            FINISH_BACKFILL => self.apply_backfill_finish(payload, version),
             _ => Err(Error::InvalidExport),
         }
     }
@@ -50,10 +67,9 @@ impl TabletStore {
         deadline: Option<std::time::Instant>,
         effect: StorageEffect<&[u8]>,
     ) -> Result<(), Error> {
-        self.commit_effect_with(engine, deadline, effect, |commit| self.install_tablet_effect(
-            &effect, commit.version(), commit.lsn(),
-            |tablet, lower, through| commit.stream_source_rows(tablet, lower, through),
-        ))
+        self.commit_effect_with(engine, deadline, effect, |commit| {
+            self.install_tablet_effect(&effect, commit.version())
+        })
     }
 
     pub(super) fn commit_effect_with(

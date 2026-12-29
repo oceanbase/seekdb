@@ -134,14 +134,17 @@ impl StorageEngine {
         let engine = recovery.promote().map_err(Error::transaction)?;
         engine.set_resident_pressure(std::num::NonZeroUsize::new(crate::maintenance::RESIDENT_PRESSURE).unwrap());
         tracing::info!(checkpoint_scn, "storage recovery complete");
-        Ok(Self {
+        let storage = Self {
             engine: Arc::new(engine),
+            validation: Default::default(),
             maintenance: Mutex::new(Default::default()),
             tablets: Arc::new(tablets),
             stream,
             wal,
             checkpoint: CheckpointStore::new(checkpoint_scn),
-        })
+        };
+        storage.discard_private_indexes()?;
+        Ok(storage)
     }
 }
 
@@ -177,10 +180,7 @@ fn replay(
     recovery.enable_history_retention();
     let end = log.replay_from(recovery.required_wal_lsn(), |entry| {
         recovery.apply_record_with_effects(entry.lsn, entry.scn, entry.payload, |pending| {
-            tablet_lifecycle::install_effects(
-                tablets, &pending.effects, pending.version, pending.lsn,
-                |tablet, lower, through| pending.stream_source_rows(tablet, lower, through),
-            )
+            tablet_lifecycle::install_effects(tablets, &pending.effects, pending.version)
         }).map_err(|error| ReplayError(match error {
             EffectCommitError::Install(error) => error,
             EffectCommitError::Transaction(error) => Error::transaction(error),

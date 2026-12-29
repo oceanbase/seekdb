@@ -153,6 +153,15 @@ fn write_metadata(
             }
         }
     }
+    // Never enroll a catalog-owned index in private-root recovery. The
+    // reservation survives intermediate baseline runs until publish/drop.
+    if old.is_none() && next.is_some_and(|v| v.backfill == Some(Backfill::Reserved)) {
+        txn.put(&Key::PrivateIndex.for_tablet(id), &[])?;
+    } else if old.is_some_and(|v| v.backfill.is_some_and(Backfill::is_pending))
+        && !next.is_some_and(|v| v.backfill.is_some_and(Backfill::is_pending))
+    {
+        txn.erase(&Key::PrivateIndex.for_tablet(id))?;
+    }
     // Retirement leaves auxiliary records for bounded cleanup under the tombstone.
     if let Some(view) = next {
         if view.history_floor != old.map_or(0, |v| v.history_floor) {
@@ -164,15 +173,6 @@ fn write_metadata(
         if view.major_baseline != old.and_then(|v| v.major_baseline) {
             let version = view.major_baseline.ok_or(Error::Corrupt)?;
             txn.put(&Key::MajorBaseline.for_tablet(id), &version.to_be_bytes())?;
-        }
-    }
-    let attempt = next.and_then(|v| v.attempt);
-    if old.and_then(|v| v.attempt) != attempt {
-        let key = Key::BackfillAttempt.for_tablet(id);
-        if let Some(a) = attempt {
-            txn.put(&key, &a.encode())?;
-        } else if !txn.delete(&key)? {
-            return Err(Error::Corrupt);
         }
     }
     let lsn = |v: &TabletView| v.coverage.map(|c| c.replay_lsn);

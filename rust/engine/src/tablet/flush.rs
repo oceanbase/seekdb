@@ -91,7 +91,6 @@ impl TabletStore {
                         unregistered.push(id);
                         continue;
                     };
-                    if root.backfill.is_some_and(super::Backfill::is_pending) { continue; }
                     inputs.push((id, root.coverage.map_or(0, |r| r.through)));
                     roots.push(root);
                 }

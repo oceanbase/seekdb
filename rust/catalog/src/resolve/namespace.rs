@@ -1040,7 +1040,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
                 parts: Vec::new(),
                 oid: index.oid,
                 predicate: None,
-                ready: true, catalog_encoding: Some(encoding),
+                valid: true, catalog_encoding: Some(encoding),
                 tablet: d.index_tablet(reader.db, index),
                 column: column.storage.id,
                 name: index.name.as_bytes().to_vec(),
@@ -1058,6 +1058,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
             oid: d.oid,
             tablet,
             revision: NonZeroU64::MIN,
+            index_revisions: 0,
             schema,
 
             indexes,

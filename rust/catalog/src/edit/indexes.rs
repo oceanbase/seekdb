@@ -222,7 +222,7 @@ impl Writer<'_> {
             primary: declaration.primary,
             column,
             predicate: None,
-            ready: true, catalog_encoding: None,
+            valid: true, catalog_encoding: None,
             parts,
         })
     }
@@ -283,7 +283,7 @@ impl Writer<'_> {
         } else {
             IndexRole::Ordinary
         };
-        self.add_index(class, relation, role, index.timing, index.nulls_not_distinct, key_count, &keys)
+        self.add_index(class, relation, role, index.valid, index.timing, index.nulls_not_distinct, key_count, &keys)
     }
 
     pub(super) fn add_primary(
@@ -323,7 +323,7 @@ impl Writer<'_> {
             Oid::INVALID,
             keys.len(),
         );
-        self.add_index(class, index, IndexRole::Primary { inherited }, Default::default(), false, key_count, &keys)
+        self.add_index(class, index, IndexRole::Primary { inherited }, true, Default::default(), false, key_count, &keys)
     }
 
     pub(super) fn add_index(
@@ -331,6 +331,7 @@ impl Writer<'_> {
         base: &Class,
         mut index: Class,
         role: IndexRole,
+        valid: bool,
         timing: crate::ConstraintTiming,
         nulls_not_distinct: bool,
         key_count: usize,
@@ -366,7 +367,7 @@ impl Writer<'_> {
             indrelid: base.oid,
             indisexclusion: 0, indisunique: (role != IndexRole::Ordinary).into(),
             indisprimary: primary.into(),
-            indisvalid: 1,
+            indisvalid: valid.into(),
             indisclustered: 0,
             indisreplident: 0,
             indisready: 1,

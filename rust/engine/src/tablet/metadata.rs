@@ -19,7 +19,6 @@ pub(super) enum Key {
     Root = 0,
     HistoryFloor = 3,
     Retired = 5,
-    BackfillAttempt = 6,
     InitialBound = 7,
     MajorSum = 8,
     MajorBaseline = 9,
@@ -32,6 +31,7 @@ pub(super) enum Key {
     Replay = 19,
     Pending = 20,
     Decision = 21,
+    PrivateIndex = 22,
 }
 
 impl Key {
