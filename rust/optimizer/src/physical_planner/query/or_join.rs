@@ -249,6 +249,59 @@ impl Path {
     }
 }
 
+/// Expand a scan disjunction into independent index probes. Bitmap union
+/// deduplicates overlapping row IDs. Keep the original OR for recheck.
+pub(super) fn scan<C: PlanCatalog>(
+    catalog: &C,
+    source: &query::RelationRef<'_>,
+    table: &C::Table,
+    filters: &[Predicate],
+) -> Result<Option<super::AccessStrategy<C::Index>>, C::Error> {
+    let [test @ Predicate::Logical {
+        operator: Op::Or,
+        operands,
+    }] = filters
+    else {
+        return Ok(None);
+    };
+    if !(2..=16).contains(&operands.len()) || !test.is_immutable()
+        || !operands.iter().all(|e| matches!(e, Expr::Predicate(p)
+            if matches!(**p, Predicate::Compare { comparison_type: query::ComparisonType::Value, .. }))) {
+        return Ok(None);
+    }
+    let Some(terms) = extract(test, 0) else {
+        return Ok(None);
+    };
+    if terms.len() != operands.len()
+        || terms.iter().all(|t| t.column == terms[0].column)
+        || terms
+            .iter()
+            .any(|t| t.comparison != Comparison::Eq || i32::try_from(t.value).is_err())
+    {
+        return Ok(None);
+    }
+    let Some(rows) = catalog.analyzed_rows(source)? else {
+        return Ok(None);
+    };
+    if !crate::physical_planner::cost::prefer_bitmap_points(
+        rows,
+        catalog.estimated_payload(source)?,
+        terms.len(),
+        catalog.random_page_cost(),
+    ) {
+        return Ok(None);
+    }
+    for term in &terms {
+        if !catalog.strict_join_key(source, term.column)? {
+            return Ok(None);
+        }
+    }
+    Ok(match bitmap(catalog, table, &terms)? {
+        Some(ScanAccess::BitmapOr(paths)) => Some(super::AccessStrategy::BitmapOr(paths)),
+        _ => None,
+    })
+}
+
 fn bitmap<C: PlanCatalog>(
     catalog: &C,
     table: &C::Table,

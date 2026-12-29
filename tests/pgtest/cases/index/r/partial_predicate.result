@@ -24,11 +24,13 @@ k
 QUERY PLAN
 Index Scan using onek2_partial on onek2
   Index Cond: (k = 5)
-  Filter: (k < 20)
 QUERY PLAN
 Index Scan using onek2_partial on onek2
   Index Cond: (k = 5)
-  Filter: (k < 20)
+k
+5
+k
+5
 QUERY PLAN
 Index Scan using onek2_partial on onek2
   Index Cond: (k <= 9)

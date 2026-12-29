@@ -18,6 +18,8 @@ SELECT k FROM onek2 WHERE k < -1;
 -- Use the tightest bound even when the broader range appears first.
 EXPLAIN (COSTS OFF) SELECT k FROM onek2 WHERE k < 20 AND k = 5;
 EXPLAIN (COSTS OFF) SELECT k FROM onek2 WHERE k = 5 AND k < 20;
+SELECT k FROM onek2 WHERE k < 20 AND k = 5;
+SELECT k FROM onek2 WHERE k = 5 AND k < 20;
 EXPLAIN (COSTS OFF) SELECT k FROM onek2 WHERE k < 20 AND k < 10;
 -- Apply both sides before the heap lookup, in either conjunct order.
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)

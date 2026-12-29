@@ -1,0 +1,31 @@
+--disable_query_log
+BEGIN;
+create temp table a(id int primary key,k int,v int);
+create temp table b(id int primary key,k int,v int);
+insert into a values (1,1,10),(2,1,20),(3,3,30),(4,null,40),(5,7,50);
+insert into b values (1,1,11),(2,1,22),(3,3,33),(6,null,66);
+analyze a;
+analyze b;
+
+-- Only the fixed partition component can disappear.
+explain(costs off) select k,row_number() over (partition by k,v order by id) from a where k=1;
+select k,row_number() over (partition by k,v order by id) from a where k=1;
+
+-- The window order still decides row numbers.
+explain(costs off) select k,row_number() over (partition by k order by id) from a where k=1;
+select k,row_number() over (partition by k order by id) from a where k=1;
+
+-- Both inputs of EXCEPT ALL receive the restriction.
+explain(costs off) select k from (select k from a except all select k from b) x where k=1;
+select k from (select k from a except all select k from b) x where k=1;
+
+-- Filter before matching the sets.
+explain(costs off) select k from (select k from a intersect select k from b) x where k>1;
+select k from (select k from a intersect select k from b) x where k>1;
+-- Keep both copies and the NULL match under multiset semantics.
+SELECT k FROM (SELECT k FROM a INTERSECT ALL SELECT k FROM b) x WHERE k=1 OR k IS NULL ORDER BY k;
+SELECT k FROM (SELECT k FROM a INTERSECT ALL SELECT k FROM b) x WHERE k IS NULL;
+SELECT k FROM (SELECT k FROM a EXCEPT ALL SELECT k FROM b) x WHERE k>1;
+-- A bound on the set is a barrier to the outer condition.
+SELECT k FROM (SELECT k FROM a INTERSECT SELECT k FROM b ORDER BY 1 LIMIT 1) x WHERE k>1;
+ROLLBACK;

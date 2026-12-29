@@ -1,0 +1,24 @@
+QUERY PLAN
+Bitmap Heap Scan on alternatives
+  Recheck Cond: ((k = 2) OR (v = 2))
+  Filter: ((k = 2) OR (v = 2))
+  ->  BitmapOr
+        ->  Bitmap Index Scan on alternatives_k_key
+              Index Cond: (k = 2)
+        ->  Bitmap Index Scan on alternatives_v_key
+              Index Cond: (v = 2)
+id
+2
+4999
+id
+2
+id
+2
+5
+4999
+QUERY PLAN
+Seq Scan on alternatives
+  Filter: ((k = 2) OR (v = 2))
+id
+2
+4999

@@ -1,0 +1,24 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE facts (k int, v int);
+INSERT INTO facts VALUES (1,7),(2,8),(3,NULL),(4,7);
+
+-- Use the resolved column identity and keep the equality itself.
+EXPLAIN (COSTS OFF) SELECT k FROM facts
+WHERE v>1 AND v=7 AND v<=7 AND v<>9 AND v=7 AND k>1;
+SELECT k FROM facts WHERE v>1 AND v=7 AND v<=7 AND v<>9 AND v=7 AND k>1;
+EXPLAIN (COSTS OFF) SELECT k FROM facts WHERE v IS NOT NULL AND v>5;
+SELECT count(*) FROM facts WHERE v IS NOT NULL AND v>5;
+
+-- A contradiction must survive even when another term is implied.
+SELECT count(*) FROM facts WHERE v=7 AND v<>7 AND v>3;
+SELECT count(*) FROM facts WHERE v=7 AND v<7 AND v IS NOT NULL;
+SELECT count(*) FROM facts WHERE v IS NULL AND v=7;
+SELECT count(*) FROM facts WHERE v IS NOT NULL AND v IS NOT NULL;
+
+-- WHERE and ON now reach the same scan.
+CREATE TEMP TABLE labels (k int, v int);
+INSERT INTO labels VALUES (1,2),(2,7),(3,2),(4,8);
+EXPLAIN (COSTS OFF) SELECT a.k,b.v FROM facts a JOIN labels b ON a.k=b.k AND b.v=2 WHERE b.v=2;
+SELECT a.k,b.v FROM facts a JOIN labels b ON a.k=b.k AND b.v=2 WHERE b.v=2 AND a.v=7;
+ROLLBACK;

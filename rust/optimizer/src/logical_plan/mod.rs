@@ -298,6 +298,7 @@ fn build_block(mut query: Query<'_>, lateral: bool, stream_keys: bool) -> Result
     if matches!(root, LogicalPlan::Scan { .. }) {
         grouping::push_common_keys(&mut query);
     }
+    let semantics = crate::logical_optimizer::BlockSemantics::new(join_scope, &query);
     if !query.filter.is_empty() {
         // An unordered DISTINCT in a derived table need not preserve
         // input order for the outer restriction.
@@ -331,6 +332,7 @@ fn build_block(mut query: Query<'_>, lateral: bool, stream_keys: bool) -> Result
     {
         LogicalPlan::Aggregate {
             input,
+            semantics,
             having: query.having,
             sets: query.grouping.as_mut().map(|g| std::mem::take(&mut g.sets)).unwrap_or_default(),
             keys: query.grouping.map(|g| g.keys).unwrap_or_default(),
@@ -352,7 +354,7 @@ fn build_block(mut query: Query<'_>, lateral: bool, stream_keys: bool) -> Result
                 .iter()
                 .any(|p| p.expression.contains_set_returning_call());
         let final_outputs = final_outputs(&columns, &query.order, distinct && !after_selection);
-        LogicalPlan::Project { join_scope, input, final_outputs, columns }
+        LogicalPlan::Project { semantics, input, final_outputs, columns }
     };
     if distinct {
         root = LogicalPlan::Distinct {

@@ -1,0 +1,23 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE fact(id int PRIMARY KEY, k int);
+CREATE TEMP TABLE dim(id int PRIMARY KEY, v int);
+INSERT INTO fact SELECT i, 1 FROM generate_series(1,128) AS i;
+INSERT INTO dim SELECT i, 2*i FROM generate_series(1,128) AS i;
+CREATE INDEX fact_k ON fact(k);
+ANALYZE fact;
+ANALYZE dim;
+
+-- A restriction on the inner key can also seek the unique driver.
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+SELECT f.k,d.v FROM fact f JOIN dim d ON f.id=d.id WHERE d.id=7;
+SELECT f.k,d.v FROM fact f JOIN dim d ON f.id=d.id WHERE d.id=7;
+SELECT f.k,d.v FROM fact f JOIN dim d ON f.id=d.id WHERE d.id=129;
+
+-- The secondary index on k is not unique. All 128 rows share its value.
+EXPLAIN (COSTS OFF) SELECT f.id,d.v FROM fact f JOIN dim d ON f.k=d.id WHERE d.id=1;
+SELECT count(*),sum(v) FROM (SELECT f.id,d.v FROM fact f JOIN dim d ON f.k=d.id WHERE d.id=1) AS matched;
+SET LOCAL enable_indexscan=off;
+EXPLAIN (COSTS OFF) SELECT f.k,d.v FROM fact f JOIN dim d ON f.id=d.id WHERE d.id=7;
+SELECT f.k,d.v FROM fact f JOIN dim d ON f.id=d.id WHERE d.id=7;
+ROLLBACK;

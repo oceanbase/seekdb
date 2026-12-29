@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Drop unused, at-most-one LEFT JOIN inputs before join reassociation.
+//! Drop unused LEFT JOIN inputs whose multiplicity cannot affect the result.
 //! Work from the root down so the removed ON clause no longer makes a
 //! column of its predecessor live. Renumber remaining variables after interior removal.
 use super::Catalog;
@@ -97,6 +97,25 @@ fn discard<'s>(q: Query<'s>, discarded: &mut Vec<RelationRef<'s>>) {
     }
 }
 
+// Uniqueness and duplicate insensitivity say nothing about whether
+// skipping the scan would suppress row policy evaluation.
+fn can_discard<C: Catalog>(resolver: C, entry: &RangeTableEntry<'_>) -> Result<bool, C::Error> {
+    match entry {
+        RangeTableEntry::Table(t) => resolver.repeatable_scan(t.id, t.only),
+        RangeTableEntry::Derived { query, .. } => {
+            let mut sources = Vec::new();
+            query.relation_sources(&mut sources);
+            for (id, only) in sources {
+                if !resolver.repeatable_scan(id, only)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 fn projected_key<C: Catalog>(
     resolver: C,
     q: &Query<'_>,
@@ -143,8 +162,20 @@ fn projected_key<C: Catalog>(
     Ok(!ids.is_empty() && resolver.strict_join_key(t.id, t.only, &ids)?)
 }
 
-// A complete unique key must be bound by earlier relations. Additional
-// immutable conditions can suppress a match but cannot add another one.
+// Uniqueness bounds the match count, but every discarded condition
+// must also be safe to skip. Immutable calls can still throw.
+fn safe_join_term(p: &Predicate) -> bool {
+    let direct = |e: &Expr| matches!(e, Expr::Column(ColumnRef::Column(_))
+        | Expr::SignedInteger { .. } | Expr::Literal(_) | Expr::Boolean(_) | Expr::Null);
+    match p {
+        Predicate::Compare { left, right, operator, .. } => direct(left) && direct(right)
+            && crate::access::key_comparison(*operator).is_some() && p.is_immutable(),
+        Predicate::NullTest { operand, row_width: None, .. } => direct(operand),
+        _ => false,
+    }
+}
+
+// A complete unique key must be bound by earlier relations.
 fn unique<C: Catalog>(
     resolver: C,
     q: &Query<'_>,
@@ -153,7 +184,7 @@ fn unique<C: Catalog>(
     removed: &mut Vec<SourceId>,
     end: &mut usize,
 ) -> Result<bool, C::Error> {
-    if !on.iter().all(Predicate::is_immutable) {
+    if !on.iter().all(safe_join_term) {
         return Ok(false);
     }
     removed.push(id);
@@ -199,7 +230,7 @@ fn unique<C: Catalog>(
                 })
                 .collect::<Vec<_>>();
             *end = i.0;
-            if keys.is_empty() {
+            if keys.is_empty() || !can_discard(resolver, &q.relations[i.0])? {
                 return Ok(false);
             }
             match &q.relations[i.0] {
@@ -261,10 +292,19 @@ pub(super) fn suffix<'s, C: Catalog>(
         RangeTableEntry::Derived {query, lateral:false, snapshot:None, joined:false, hybrid_search:false,..}
             if simple(query))
     };
-    if !(2..=128).contains(&q.relations.len())
-        || q.sources.roots.is_empty()
-        || q.locks_rows()
-        || q.grouping.is_some()
+    if !(2..=128).contains(&q.relations.len()) || q.sources.roots.is_empty() {
+        return Ok(());
+    }
+    let set_semantics = !has_write_target && super::keys::ignores_duplicates(q)
+        && q.subqueries.is_empty() && q.hints.items.is_empty()
+        && q.filter.iter().all(Predicate::is_immutable)
+        && q.order.iter().all(|k| matches!(k.expression, Expr::Column(_) | Expr::OutputRef { .. }))
+        && q.relations.iter().all(|r| matches!(r, RangeTableEntry::Table(t)
+            if t.snapshot.is_none() && t.partitions.is_none() && !t.returning_image));
+    if q.locks_rows()
+        // Interior removal must also renumber group keys. Restrict grouped
+        // pruning to a single trailing input, with no sibling references.
+        || (q.grouping.is_some() && (!set_semantics || q.relations.len() != 2))
         || !q.having.is_empty()
         || !q.common_tables.is_empty()
         || !q.named_window_columns.is_empty()
@@ -290,7 +330,7 @@ pub(super) fn suffix<'s, C: Catalog>(
             require(&p.expression, &mut needed);
         }
     }
-    for key in &q.order {
+    for key in q.order.iter().chain(q.grouping.iter().flat_map(|g| &g.keys)) {
         require(&key.expression, &mut needed);
     }
     for p in &q.filter {
@@ -309,7 +349,18 @@ pub(super) fn suffix<'s, C: Catalog>(
     {
         let mut end = q.relations.len();
         let mut removed = vec![q.sources.roots[last]];
-        if !unique(resolver, q, *right, conditions, &mut removed, &mut end)? || needed > end {
+        if needed >= end {
+            break;
+        }
+        if set_semantics && matches!(q.sources.get(*right), Some(Source::Table(i)) if i.0 + 1 == end)
+            && conditions.iter().all(crate::logical_optimizer::join_key)
+        {
+            if !can_discard(resolver, &q.relations[end - 1])? {
+                break;
+            }
+            removed.push(*right);
+            end -= 1;
+        } else if !unique(resolver, q, *right, conditions, &mut removed, &mut end)? || needed > end {
             break;
         }
         q.sources.roots[last] = *left;
@@ -477,26 +528,80 @@ pub(super) fn empty_having(q: &Query<'_>) -> bool {
         })
 }
 
-pub(crate) fn empty_filter(q: &Query<'_>) -> bool {
+// Only conditions on live inner-join inputs are global requirements.
+// Reuse the statement gate so authorization and output binding still run.
+fn impossible_bounds(q: &Query<'_>) -> bool {
+    if (q.filter.len() < 2 && q.relations.len() <= 1)
+        || q.filter.len() > 64 || q.sources.nodes.len() > 64
+        || q.relations.is_empty() || !q.hints.items.is_empty()
+        || !q.relations.iter().all(|e| plain_table(e) && matches!(e, RangeTableEntry::Table(t)
+            if t.snapshot.is_none() && t.partitions.is_none() && !t.returning_image))
+    {
+        return false;
+    }
+    let mut pending = q.sources.roots.clone();
+    let mut tests = Vec::new();
+    while let Some(id) = pending.pop() {
+        match q.sources.get(id) {
+            Some(Source::Table(_)) => (),
+            Some(Source::Join { kind: JoinKind::Inner, left, right, conditions, .. }) => {
+                if tests.len() + conditions.len() > 64 {
+                    return false;
+                }
+                tests.extend(conditions);
+                pending.extend([*left, *right]);
+            }
+            _ => return false,
+        }
+    }
+    q.filter.len() + tests.len() >= 2
+        && crate::logical_optimizer::incompatible(q.filter.iter().chain(tests))
+}
+
+pub(super) fn empty_filter<C: Catalog>(catalog: C, q: &Query<'_>) -> Result<bool, C::Error> {
+    let reject_group = empty_having(q);
+    if !reject_group && !rejects_source(q, true) {
+        return Ok(false);
+    }
+    // The gate replaces the entire source, including siblings of an
+    // empty derived input. Never lose a row policy on any of them.
+    let mut sources = Vec::new();
+    q.relation_sources(&mut sources);
+    let mut infer_bounds = true;
+    for (table, only) in sources {
+        if !catalog.repeatable_scan(table, only)? {
+            if catalog.has_row_security(table)? {
+                return Ok(false);
+            }
+            // Inheritance and partitioning also prevent repeatable_scan.
+            // Keep the existing proofs for those scans and catalog views.
+            infer_bounds = false;
+        }
+    }
+    Ok(reject_group || infer_bounds || rejects_source(q, false))
+}
+
+fn rejects_source(q: &Query<'_>, infer_bounds: bool) -> bool {
     let bounded = matches!(q.relations.as_slice(),[RangeTableEntry::Derived {
         query:child, lateral:false, snapshot:None, hybrid_search:false, ..
     }] if child.limit.is_some() && child.common_tables.is_empty());
     // A restriction on the preserved input can empty the join. A
     // contradiction on the nullable side only produces null extensions.
-    fn rejects(q: &Query<'_>, id: SourceId) -> bool {
+    fn rejects(q: &Query<'_>, id: SourceId, infer_bounds: bool) -> bool {
         if let Some(Source::Table(i)) = q.sources.get(id) {
             return matches!(q.relations.get(i.0), Some(RangeTableEntry::Derived {
                 query: child, lateral: false, snapshot: None, hybrid_search: false, ..
-            }) if child.relations.iter().all(plain_table) && empty_filter(child));
+            }) if child.relations.iter().all(plain_table) && rejects_source(child, infer_bounds));
         }
         let Some(Source::Join { kind, left, right, conditions, .. }) = q.sources.get(id) else {
             return false;
         };
         match kind {
-            JoinKind::Inner => crate::physical_planner::contradiction(conditions) || rejects(q, *left) || rejects(q, *right),
-            JoinKind::Left => rejects(q, *left),
-            JoinKind::Right => rejects(q, *right),
-            JoinKind::Full => rejects(q, *left) && rejects(q, *right),
+            JoinKind::Inner => crate::physical_planner::contradiction(conditions)
+                || rejects(q, *left, infer_bounds) || rejects(q, *right, infer_bounds),
+            JoinKind::Left => rejects(q, *left, infer_bounds),
+            JoinKind::Right => rejects(q, *right, infer_bounds),
+            JoinKind::Full => rejects(q, *left, infer_bounds) && rejects(q, *right, infer_bounds),
             _ => false,
         }
     }
@@ -504,7 +609,8 @@ pub(crate) fn empty_filter(q: &Query<'_>) -> bool {
     let filter = bounded || join && q.filter.iter().any(|p| matches!(p, Predicate::Truth(_)))
         || q.filter.len() >= 2 && !q.relations.is_empty() && q.relations.iter().all(plain_table);
     (filter && crate::physical_planner::contradiction(&q.filter)
-        || join && q.sources.roots.iter().any(|id| rejects(q, *id)))
+        || join && q.sources.roots.iter().any(|id| rejects(q, *id, infer_bounds))
+        || infer_bounds && impossible_bounds(q))
         && q.grouping.is_none()
         && q.having.is_empty()
         && !q.locks_rows()

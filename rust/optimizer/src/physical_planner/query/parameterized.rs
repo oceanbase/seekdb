@@ -42,11 +42,17 @@ pub(super) fn request(node: &LogicalPlan<'_>, first_row: bool, reverse: bool) ->
     else {
         return None;
     };
+    // A first-row probe can reverse a filtered inner join whether its
+    // driver restriction is still in ON or already attached to the scan.
+    let (right, local) = match right.as_ref() {
+        LogicalPlan::Filter { input, predicates } if first_row => (input.as_ref(), predicates.as_slice()),
+        scan => (scan, &[][..]),
+    };
     super::shape::logical_scan(right)?;
     if !on_probes.is_empty() {
         return None;
     }
-    let (filters, joins): (Vec<_>, Vec<_>) = conditions.iter().cloned().partition(|p| {
+    let (filters, joins): (Vec<_>, Vec<_>) = conditions.iter().chain(local).cloned().partition(|p| {
         matches!(p, Predicate::Compare { left: Expr::Column(ColumnRef::Column(v)), right, .. }
             if v.relation.0 == 1 && !right.depends_on_row() && right.is_immutable() && p.is_immutable())
     });

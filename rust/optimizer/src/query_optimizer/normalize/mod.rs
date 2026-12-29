@@ -119,6 +119,9 @@ pub fn normalize(block: &mut Query<'_>) {
     exists::lift(block);
     lateral::pull_up(block);
     derived::push_filters(block);
+    if !block.filter.is_empty() && block.filter.iter().all(super::simple::restriction) {
+        derived::prune_partitions(block);
+    }
     product::lift(block);
     // Simple integer equalities supply fixed grouping keys. As in the
     // planner's equivalence-class pass, append these implied restrictions

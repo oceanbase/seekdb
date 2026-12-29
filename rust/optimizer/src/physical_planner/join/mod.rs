@@ -64,7 +64,9 @@ impl Graph {
         }
         let rows = rows.max(1.);
         Path {
-            cost: path.cost + n + rows,
+            // Charge both inputs and the output, plus one extra pass
+            // over the build side for hash table construction.
+            cost: path.cost + path.rows + 2. * n + rows,
             rows,
             last: i,
         }
@@ -284,8 +286,17 @@ impl Spine<'_, '_> {
                         return Ok(None);
                     };
                     let distinct = |i: usize, id| -> Result<f64, C::Error> {
+                        let (table, local) = scan_parts(self.tables[i]);
+                        // A scan fixed to one value has one remaining group.
+                        // Propagated equalities must not discount the edge again.
+                        if local
+                            .iter()
+                            .any(|p| crate::logical_optimizer::fixed_column(p) == Some(id))
+                        {
+                            return Ok(1.);
+                        }
                         Ok(catalog
-                            .estimated_groups(scan_parts(self.tables[i]).0, id)?
+                            .estimated_groups(table, id)?
                             .map(f64::from)
                             .unwrap_or(graph.rows[i].min(200.))
                             .max(1.))

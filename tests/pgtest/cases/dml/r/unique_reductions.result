@@ -1,0 +1,58 @@
+QUERY PLAN
+Seq Scan on uq
+QUERY PLAN
+Limit
+  ->  Index Scan using uq_pkey on uq
+id	k
+1	2
+2	1
+QUERY PLAN
+Seq Scan on uq
+id	k
+1	2
+2	1
+3	1
+4	NULL
+QUERY PLAN
+Group
+  Group Key: k
+  ->  Sort
+        Sort Key: k
+        ->  Seq Scan on uq
+k	count
+1	2
+2	1
+NULL	1
+v
+7
+9
+NULL
+v	id
+NULL	2
+k
+1
+2
+NULL
+k	id
+1	3
+2	1
+NULL	4
+a
+1
+2
+QUERY PLAN
+Seq Scan on pair
+a	b	c
+1	2	5
+1	1	8
+2	1	4
+untouched
+10
+key_id
+3
+2
+1
+id
+1
+2
+3

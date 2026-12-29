@@ -408,6 +408,7 @@ pub(super) fn first_row<'a, T, I>(
         }),
     };
     Ok(super::PlannedBlock {
+        hidden_order: None,
         plan: PhysicalPlan {
             root,
             output: sql_types::RowLayout::new(vec![column]),

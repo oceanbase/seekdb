@@ -1,4 +1,6 @@
 QUERY PLAN
+Seq Scan on pairs_a
+QUERY PLAN
 HashAggregate
   Group Key: a, b
   ->  Seq Scan on pairs_a

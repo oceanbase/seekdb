@@ -284,7 +284,7 @@ impl Budget {
                 self.plan(input)?;
                 self.projection(columns)?;
             }
-            Aggregate { input, sets, having, keys, columns } => {
+            Aggregate { input, sets, having, keys, columns, .. } => {
                 self.plan(input)?;
                 for set in sets { self.charge(1 + set.len())?; }
                 self.predicates(having)?;

@@ -1,0 +1,29 @@
+QUERY PLAN
+Nested Loop (actual rows=1.00 loops=1)
+  Join Filter: (d.id = 7)
+  ->  Index Scan using fact_pkey on fact f (actual rows=1.00 loops=1)
+        Index Cond: (id = 7)
+  ->  Index Scan using dim_pkey on dim d (actual rows=1.00 loops=1)
+        Index Cond: (id = f.id)
+k	v
+1	14
+k	v
+QUERY PLAN
+Nested Loop
+  Join Filter: (d.id = 1)
+  ->  Seq Scan on fact f
+        Filter: (k = 1)
+  ->  Index Scan using dim_pkey on dim d
+        Index Cond: (id = f.k)
+count	sum
+128	256
+QUERY PLAN
+Hash Join
+  Hash Cond: (f.id = d.id)
+  ->  Seq Scan on fact f
+        Filter: (id = 7)
+  ->  Hash
+        ->  Seq Scan on dim d
+              Filter: (id = 7)
+k	v
+1	14

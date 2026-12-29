@@ -1,0 +1,15 @@
+QUERY PLAN
+Result
+  SubPlan Filter: (b.k = a.k)
+  Filter: EXISTS(SubPlan exists_1)
+  ->  Seq Scan on a
+  SubPlan exists_1
+    ->  Hash
+          ->  Seq Scan on b
+id
+1
+2
+3
+id
+3
+id

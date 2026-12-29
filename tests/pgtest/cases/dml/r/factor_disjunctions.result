@@ -1,0 +1,26 @@
+QUERY PLAN
+Primary Key Lookup on tr_a
+  Filter: ((id = 2) AND ((v = 7) OR (v = 8)))
+id
+2
+count
+0
+QUERY PLAN
+Primary Key Range Scan on tr_a
+  Filter: ((k = 1) AND (id > 0) AND ((v = 7) OR (v = 8)))
+QUERY PLAN
+Primary Key Lookup on tr_a
+  Filter: (id = 2)
+id
+1
+2
+4
+id
+1
+4
+QUERY PLAN
+Seq Scan on tr_a
+  Filter: ((id = 2) OR ((id = 2) AND ((10 / v) = 2)))
+QUERY PLAN
+Seq Scan on tr_a
+  Filter: ((id = 2) OR ((id = 2) AND (random() > '0.5'::double precision)))
