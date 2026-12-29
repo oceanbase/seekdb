@@ -1382,11 +1382,8 @@ int ObPluginVectorIndexAdaptor::init_hnswsq_mem_data()
 
 void *ObPluginVectorIndexAdaptor::get_incr_index()
 {
-  void *res = nullptr;
-  if (OB_NOT_NULL(incr_data_)) {
-    res = incr_data_->index_;
-  }
-  return res;
+  // A parallel restore installs the pointer before publishing the Delta.
+  return is_mem_data_init_atomic(VIRT_INC) ? incr_data_->index_ : nullptr;
 }
 
 void *ObPluginVectorIndexAdaptor::get_snap_index()
@@ -2260,14 +2257,9 @@ int ObPluginVectorIndexAdaptor::build_hnswsq_index(ObVectorIndexParam *param)
 
 ObVectorIndexAlgorithmType ObPluginVectorIndexAdaptor::get_snap_index_type()
 {
-  ObVectorIndexAlgorithmType index_type = VIAT_MAX;
-  if (OB_NOT_NULL(snap_data_)) {
-    if (OB_NOT_NULL(snap_data_->index_)) {
-      int type = obvectorutil::get_index_type(snap_data_->index_);
-      index_type = static_cast<ObVectorIndexAlgorithmType>(type);
-    }
-  }
-  return index_type;
+  void *const index = get_snap_index();
+  return index == nullptr ? VIAT_MAX
+                          : static_cast<ObVectorIndexAlgorithmType>(obvectorutil::get_index_type(index));
 }
 
 int ObPluginVectorIndexAdaptor::check_if_need_optimize(ObVectorQueryAdaptorResultContext *ctx)
