@@ -1,0 +1,44 @@
+--disable_query_log
+CREATE TEMP TABLE few(k int, note text);
+INSERT INTO few VALUES (1,'a'),(2,'b'),(NULL,'c');
+CREATE TEMP TABLE many(k int, label text);
+INSERT INTO many VALUES (1,'x'),(2,'y'),(2,'z'),(3,'w'),(NULL,NULL),(4,'q');
+CREATE TEMP TABLE one(k int, label text);
+INSERT INTO one VALUES (2,'first');
+ANALYZE few;
+ANALYZE many;
+ANALYZE one;
+-- The singleton drives the scan. Preserve SQL slots through a composite predicate.
+EXPLAIN (COSTS OFF) SELECT a.k,a.label,b.k,b.label FROM many a JOIN one b ON a.k+b.k<5;
+SELECT a.k AS ak,a.label AS av,b.k AS bk,b.label AS bv FROM many a JOIN one b ON a.k+b.k<5 ORDER BY 1,2;
+-- The smaller input should be buffered once. The residual sees SQL column order.
+EXPLAIN (COSTS OFF) SELECT a.note,b.label FROM few a JOIN many b ON a.k<>b.k;
+SELECT a.note,b.label FROM few a JOIN many b ON a.k<>b.k ORDER BY 1,2;
+-- Never swap across a nullable boundary.
+SELECT a.note,b.label FROM few a LEFT JOIN one b ON a.k=b.k ORDER BY 1;
+-- The outer side of a membership test owns the driver filter.
+SELECT a.note,b.label FROM few a JOIN many b ON a.k<>b.k WHERE a.k=1 AND b.k IN (SELECT k FROM one) ORDER BY 1,2;
+SELECT a.note,b.label FROM few a JOIN many b ON a.k<>b.k WHERE a.k=1 AND b.k NOT IN (SELECT k FROM one) ORDER BY 1,2;
+-- A right-only residual does not constrain the first range.
+EXPLAIN (COSTS OFF) SELECT count(*) FROM few a JOIN many b ON a.k<>b.k WHERE b.k>0 AND a.k IN (SELECT k FROM one);
+DROP TABLE few, many, one;
+-- A COALESCE probe needs the left row to open the right index.
+CREATE TEMP TABLE ca(k int, alt int);
+CREATE TEMP TABLE cb(k int);
+CREATE INDEX cb_k ON cb(k);
+INSERT INTO ca VALUES (1,2),(NULL,3),(NULL,NULL);
+INSERT INTO cb SELECT i FROM generate_series(1,100) i;
+ANALYZE ca;
+ANALYZE cb;
+EXPLAIN (COSTS OFF) SELECT a.k,b.k FROM ca a JOIN cb b ON coalesce(a.k,a.alt)=b.k;
+SELECT a.k AS ak,b.k AS bk FROM ca a JOIN cb b ON coalesce(a.k,a.alt)=b.k ORDER BY 2;
+DROP TABLE ca, cb;
+-- The two OR arms cannot share one index. Read each table only once.
+CREATE TEMP TABLE x(k int,v int);
+CREATE TEMP TABLE y(k int,v int);
+INSERT INTO x SELECT i,i FROM generate_series(1,10) i;
+INSERT INTO y SELECT i,i FROM generate_series(1,100) i;
+ANALYZE x;
+ANALYZE y;
+EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF, TIMING OFF, SUMMARY OFF) SELECT count(*) FROM x JOIN y ON x.k=y.k OR x.v=y.v;
+DROP TABLE x, y;

@@ -457,8 +457,17 @@ impl<C: Statistics> Search<'_, C> {
                 },
                 _ => Demand{correlated:demand.correlated,..Default::default()},
             };
+            // Membership owns its residual WHERE. Only restrictions applied
+            // to the first range before the join constrain its orientation.
+            let membership = matches!(node, SubqueryFilter { .. });
             node.visit_scoped_inputs(&mut |input, binding| {
-                let next = Demand { correlated: binding.correlated(next.correlated), ..next };
+                let mut next = Demand { correlated: binding.correlated(next.correlated), ..next };
+                if membership && matches!(binding, crate::logical_optimizer::InputBinding::Inherit)
+                    && matches!(input, Join { .. })
+                {
+                    next.fixed_driver = demand.filters.iter()
+                        .any(|test| join::placement::prefix_filter(test, 1));
+                }
                 let scope = bindings.child(inherited, binding)?;
                 inputs.push(self.enumerate(input, child.take(), scope, next)?);
                 Ok::<_, C::Error>(())
@@ -488,6 +497,11 @@ impl<C: Statistics> Search<'_, C> {
                 plan.sequence=sequence.clone();
                 plan.lookups=lookups.clone();
                 plan.probe=candidate.ok_or(Unsupported)?.probe;
+                if matches!(plan.method, JoinStrategy::Loop { driver: join::Side::Right, .. })
+                    && !plan.can_drive_right(node, demand)
+                {
+                    plan.method = JoinStrategy::Loop { driver: join::Side::Left, inner: join::Rescan::Scan };
+                }
                 if let JoinStrategy::Loop {
                     driver,
                     inner: join::Rescan::Materialize,
@@ -539,20 +553,38 @@ impl<C: Statistics> Search<'_, C> {
     }
 
     fn extract(&mut self, node: &mut LogicalOperator<'_>, path: PathId) -> Result<(), Unsupported> {
-        if matches!(self.paths.get(path).strategy, Step::Materialize) {
-            let input = self.paths.get(path).inputs.get(0).ok_or(Unsupported)?;
-            return self.extract(node, input);
-        }
+        let mut selected = self.paths.take_strategy(path);
+        // The chosen child determines whether the consumer actually needs
+        // a spool. Consume an enforcer only on that loop's inner edge.
+        let mut buffered = match &mut selected {
+            Step::Join(plan) => match &mut plan.method {
+                JoinStrategy::Loop { driver, inner } if *inner == join::Rescan::Materialize => {
+                    Some((usize::from(*driver == join::Side::Left), inner))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
         let mut next = 0;
         node.visit_inputs(&mut |input| {
-            let child = self.paths.get(path).inputs.get(next).ok_or(Unsupported)?;
+            let mut child = self.paths.get(path).inputs.get(next).ok_or(Unsupported)?;
+            if buffered.as_ref().is_some_and(|(index, _)| *index == next) {
+                let (_, inner) = buffered.take().ok_or(Unsupported)?;
+                let chosen = self.paths.get(child);
+                if !chosen.properties.rewindable { return Err(Unsupported); }
+                if matches!(chosen.strategy, Step::Materialize) {
+                    child = chosen.inputs.get(0).ok_or(Unsupported)?;
+                } else {
+                    *inner = join::Rescan::Scan;
+                }
+            }
             next += 1;
             self.extract(input, child)
         })?;
-        if self.paths.get(path).inputs.get(next).is_some() {
+        if buffered.is_some() || self.paths.get(path).inputs.get(next).is_some() {
             return Err(Unsupported);
         }
-        match (node, self.paths.take_strategy(path)) {
+        match (node, selected) {
             (LogicalOperator::Scan { strategy, .. }, Step::Scan(access)) => {
                 *strategy = Some(access)
             }

@@ -26,6 +26,7 @@ pub enum InvalidPlan {
     OutputWidth {expected:usize,actual:usize},
     UnexpandedScope,
     SetArity,
+    InvalidLoop,
     UnboundColumn,
 }
 
@@ -39,6 +40,7 @@ impl From<InvalidPlan> for error::Error {
             DuplicateBinding(index) => format!("scan {index} consumes a binding more than once"),
             UnexpandedScope => "a query scope has not been expanded".into(),
             SetArity => "set strategy and operand counts differ".into(),
+            InvalidLoop => "nested loop inputs do not match the selected strategy".into(),
             UnboundColumn => "a required input column is missing from the layout".into(),
         };
         sql_error::Diagnostic::error(

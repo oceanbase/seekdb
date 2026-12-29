@@ -43,6 +43,8 @@ pub(crate) struct Demand<'a> {
     pub startup: bool,
     pub grouped: bool,
     pub prefix: bool,
+    /// A surrounding operator must bind a filter on the first table.
+    pub fixed_driver: bool,
     pub chain: &'a [crate::physical_planner::join::nested::Candidate],
     pub nullable: bool,
     pub correlated: bool,

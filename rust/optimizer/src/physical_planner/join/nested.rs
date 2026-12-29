@@ -52,6 +52,35 @@ pub struct JoinPlan {
     pub probe: Probe,
 }
 
+impl JoinPlan {
+    /// Reversing a loop changes where each range is read. A lookup,
+    /// prefix restriction or preserved row already fixes that layout.
+    pub(crate) fn can_drive_right(&self, node: &LogicalOperator<'_>, demand: Demand<'_>) -> bool {
+        use LogicalOperator::*;
+        fn local(expr: &Expr) -> bool {
+            match expr {
+                Expr::Column(query::ColumnRef::Column(var)) => var.relation.0 < 2,
+                Expr::Column(_) | Expr::OuterColumn { .. } | Expr::Subquery { .. }
+                | Expr::OuterOutput { .. } | Expr::OutputRef { .. } => false,
+                _ => !expr.any_child(|child| !local(child)),
+            }
+        }
+        let Join { left, right, kind: JoinKind::Inner, conditions, on_probes, lock: None, .. } = node else {
+            return false;
+        };
+        matches!(&**left, Scan { lock: None, relation: query::RelationIndex(0), .. })
+            && matches!(&**right, Scan { lock: None, relation: query::RelationIndex(1), .. }
+                | Inline { lateral: false, .. })
+            && !demand.correlated && demand.filters.is_empty() && on_probes.is_empty()
+            && self.lookups.is_none() && self.sequence.is_none()
+            && self.probe.coalesced.is_none()
+            // An OR request without an actual lookup leaves both scans free.
+            && !self.projected.as_ref().is_some_and(|plan| plan.prefix.is_some()
+                || !matches!(plan.point, None | Some(super::point::Access::KeyAlternatives)))
+            && conditions.iter().all(|test| test.is_immutable() && !test.any_child(|expr| !local(expr)))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Candidate {
     pub first_rows:Option<f32>,
@@ -69,6 +98,12 @@ pub(crate) fn chain<C: Statistics>(
     demand: Demand<'_>,
 ) -> Result<Vec<Candidate>, C::Error> {
     use LogicalOperator::*;
+    // Row marks address inputs by their position on the whole left spine.
+    // A prefix has no lock of its own, but reversing it changes that mapping.
+    let marks = match node {
+        Join { lock: Some((targets, _)), .. } => targets.as_slice(),
+        _ => &[],
+    };
     let mut first = node;
     let mut operands = Vec::new();
     while let Join {
@@ -306,7 +341,7 @@ pub(crate) fn chain<C: Statistics>(
             && independent
             && simple
             && cache_small;
-        let driver = match (first, right) {
+        let buffer_pair = match (first, right) {
             (
                 Scan {
                     table: left,
@@ -319,6 +354,7 @@ pub(crate) fn chain<C: Statistics>(
                     ..
                 },
             ) if width == 1
+                && !marks.iter().any(|target| target.0 < 2)
                 && !first_row
                 && independent
                 && simple
@@ -330,9 +366,14 @@ pub(crate) fn chain<C: Statistics>(
                 })
                 && smaller_left(left, right, catalog)? =>
             {
-                Side::Right
+                true
             }
-            _ => Side::Left,
+            _ => false,
+        };
+        let driver = if buffer_pair && !demand.fixed_driver {
+            Side::Right
+        } else {
+            Side::Left
         };
         let inner = if empty {
             Rescan::Empty
@@ -345,7 +386,7 @@ pub(crate) fn chain<C: Statistics>(
             )
         {
             Rescan::Scan
-        } else if driver == Side::Right
+        } else if buffer_pair
             || matches!(right, Scan { .. })
                 && (filtered
                     || cache_small && rescan
@@ -379,7 +420,10 @@ pub(crate) fn chain<C: Statistics>(
                     && !demand.grouped&&catalog.index_scans_enabled(){
                     super::sequence::bitmap::endpoint(catalog,first,right,&early,&filters)?
                 }else{None},
-                coalesced:if independent && simple && kind==JoinKind::Inner && methods.nested_loop && catalog.index_scans_enabled(){
+                // A coalesced index scan becomes a subquery, which cannot
+                // supply a direct table handle for an inner row mark.
+                coalesced:if independent && simple && kind==JoinKind::Inner && methods.nested_loop
+                    && !marks.contains(&query::RelationIndex(width)) && catalog.index_scans_enabled(){
                     super::extension::coalesced(catalog,right,conditions,width)?
                 }else{None},
                 retained:if independent&&simple&&kind==JoinKind::Left&&width==1&&!first_row&&!demand.grouped{

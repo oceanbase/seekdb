@@ -121,27 +121,6 @@ pub(super) fn build<C: PlanCatalog>(
     ))
 }
 
-/// Buffer the smaller scan for an unparameterized product, including
-/// the first pair of a longer join. Restore SQL slots before testing ON.
-pub(super) fn buffer_left<T,I>(root:Operator<T,I>, lhs:usize, rhs:usize) -> Operator<T,I> {
-    use physical_plan::{Operator as Node, ScanAccess, PrimaryScan, PrimaryKeySelection};
-    let Node::Join {outer, inner:Inner::Table(right), method:JoinMethod::NestedLoop{probe:None}, mut condition} = root
-        else {return root};
-    let Node::Scan{table:left,access:ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full))} = *outer else {
-        return Node::Join{outer,inner:Inner::Table(right),method:JoinMethod::NestedLoop{probe:None},condition};
-    };
-    let predicates = std::mem::take(&mut condition.predicates);
-    condition.reuse=InnerReuse::Materialize;
-    let join=Node::Join{
-        outer:Box::new(super::outer_node(Inner::Table(right))),inner:Inner::Table(left),
-        method:JoinMethod::NestedLoop{probe:None},condition,
-    };
-    let items = (rhs..rhs+lhs).chain(0..rhs)
-        .map(|slot| ProjectionItem::Forward(physical_expr::InputSlot(slot))).collect();
-    let projection=Node::Projection{input:Box::new(join),expressions:Projection::from_items(items, 0)};
-    if predicates.is_empty() {projection} else {Node::Filter{input:Box::new(projection), predicates}}
-}
-
 pub(super) fn build_reversed<C: PlanCatalog>(
     node: LogicalOperator<'_>,
     spec: &mut ProjectionSpec<'_>,

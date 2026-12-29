@@ -1,0 +1,64 @@
+QUERY PLAN
+Nested Loop
+  Join Filter: ((a.k + b.k) < 5)
+  ->  Seq Scan on one b
+  ->  Seq Scan on many a
+ak	av	bk	bv
+1	x	2	first
+2	y	2	first
+2	z	2	first
+QUERY PLAN
+Nested Loop
+  Filter: (a.k <> b.k)
+  ->  Seq Scan on many b
+  ->  Materialize
+        ->  Seq Scan on few a
+note	label
+a	q
+a	w
+a	y
+a	z
+b	q
+b	w
+b	x
+note	label
+a	NULL
+b	first
+c	NULL
+note	label
+a	y
+a	z
+note	label
+a	q
+a	w
+QUERY PLAN
+Aggregate
+  ->  Result
+        Filter: (b.k > 0)
+        ->  Result
+              Filter: (ANY (a.k = one.k))
+              ->  Nested Loop
+                    Filter: (a.k <> b.k)
+                    ->  Seq Scan on many b
+                    ->  Materialize
+                          ->  Seq Scan on few a
+              SubPlan any_1
+                ->  Hash
+                      ->  Seq Scan on one
+QUERY PLAN
+Nested Loop
+  Join Filter: (COALESCE(a.k, a.alt) = b.k)
+  ->  Seq Scan on ca a
+  ->  Index Scan using cb_k on cb b
+        Index Cond: (k = COALESCE(a.k, a.alt))
+ak	bk
+1	1
+NULL	3
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Nested Loop (actual rows=10.00 loops=1)
+        Filter: ((x.k = y.k) OR (x.v = y.v))
+        Rows Removed by Filter: 990
+        ->  Seq Scan on y (actual rows=100.00 loops=1)
+        ->  Materialize (actual rows=10.00 loops=100)
+              ->  Seq Scan on x (actual rows=10.00 loops=1)

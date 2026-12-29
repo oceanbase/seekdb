@@ -807,6 +807,15 @@ fn join_tree<C: PlanCatalog>(
                 for column in &mut output_columns[start..] { column.nullable = true; }
             }
         }
+        if let Some(JoinStrategy::Loop { driver: Side::Right, inner: mode }) = strategy {
+            if kind != query::JoinKind::Inner || lateral || !on_probes.is_empty() || !parents.is_empty() {
+                return Err(super::InvalidPlan::InvalidLoop.into());
+            }
+            slots.push(inner.slots);
+            origins.push(inner.origin);
+            root = bounded_join::drive_right::<C>(root, inner.source, &slots, conditions, *mode, parameters)?;
+            continue;
+        }
         if let Some(step) = fixed_keys.as_mut().and_then(Vec::pop).flatten() {
             let gate = if let Some(test) = &step.gate {
                 let (ids, probes) = on_probes.into_iter().unzip();
@@ -1353,13 +1362,6 @@ fn join_tree<C: PlanCatalog>(
         if let Some(rhs) = unmatched {
             root = Operator::Projection {
                 input: Box::new(root), expressions: reduce::null_extend(width, rhs),
-            };
-        }
-        if let Some(JoinStrategy::Loop{driver:Side::Right,inner})=strategy {
-            root=if *inner==Rescan::Materialize {
-                product::buffer_left(root,slots[0].len(),slots[1].len())
-            }else{
-                bounded_join::drive_right(root,slots[0].len(),slots[1].len())
             };
         }
         if anti {
