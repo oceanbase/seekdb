@@ -1,0 +1,39 @@
+--disable_query_log
+CREATE TEMP TABLE t(k int PRIMARY KEY);
+INSERT INTO t SELECT i FROM generate_series(1, 10000) AS i;
+VACUUM ANALYZE t;
+CREATE TEMP TABLE p(id int);
+INSERT INTO p VALUES (1),(9876);
+-- These subplans can stop after the first ordered index entry.
+EXPLAIN (COSTS OFF) SELECT (SELECT k FROM t ORDER BY k LIMIT 1) AS first;
+SELECT (SELECT k FROM t ORDER BY k LIMIT 1) AS first;
+EXPLAIN (COSTS OFF) SELECT p.id FROM p WHERE p.id IN (SELECT k FROM t ORDER BY k LIMIT 1);
+SELECT p.id FROM p WHERE p.id IN (SELECT k FROM t ORDER BY k LIMIT 1);
+SELECT id,(SELECT k FROM t ORDER BY k LIMIT 1) AS k FROM p ORDER BY id;
+SELECT id, id IN (SELECT k FROM t ORDER BY k LIMIT 1) AS matches FROM p ORDER BY id;
+-- These inputs must see the current row, including through a nested probe.
+SELECT id,(SELECT k FROM t WHERE t.k=p.id ORDER BY k LIMIT 1) AS k FROM p ORDER BY id;
+SELECT p.id,(SELECT (SELECT k FROM t WHERE t.k=p.id ORDER BY k LIMIT 1) FROM p q WHERE q.id=1 LIMIT 1) AS k FROM p ORDER BY 1;
+SELECT a.id,b.id,(SELECT k FROM t WHERE t.k=b.id ORDER BY k LIMIT 1) AS pick FROM p a CROSS JOIN p b ORDER BY 1,2;
+SELECT p.id,s.k FROM p CROSS JOIN LATERAL (SELECT k FROM t WHERE t.k=p.id ORDER BY k LIMIT 1) s ORDER BY 1;
+SELECT p.id,s.k,s.v FROM p CROSS JOIN LATERAL (SELECT k,(SELECT k FROM t ORDER BY k LIMIT 1) AS v FROM t WHERE t.k=p.id ORDER BY k LIMIT 1) s ORDER BY 1;
+-- A row comparison and a complete subquery bind only the parent rows they need.
+EXPLAIN (COSTS OFF) SELECT p.id, (p.id,p.id) IN (SELECT k,k FROM t ORDER BY k LIMIT 1) AS matches FROM p ORDER BY id;
+SELECT p.id, (p.id,p.id) IN (SELECT k,k FROM t ORDER BY k LIMIT 1) AS matches FROM p ORDER BY id;
+SELECT p.id,(p.id,p.id) IN (SELECT k,k FROM t WHERE k=p.id ORDER BY k LIMIT 1) AS matches FROM p ORDER BY id;
+EXPLAIN (COSTS OFF) SELECT p.id,(SELECT k FROM t ORDER BY k FETCH FIRST 1 ROW WITH TIES) AS first FROM p ORDER BY id;
+SELECT p.id,(SELECT k FROM t ORDER BY k FETCH FIRST 1 ROW WITH TIES) AS first FROM p ORDER BY id;
+SELECT p.id,(SELECT k FROM t WHERE t.k=p.id ORDER BY k FETCH FIRST 1 ROW WITH TIES) AS first FROM p ORDER BY id;
+DROP TABLE t, p;
+-- Keep the hidden key until the last peer, including when an index supplies the order.
+CREATE TEMP TABLE tied(id int PRIMARY KEY, v int);
+INSERT INTO tied SELECT i, i/3 FROM generate_series(1,32) i;
+VACUUM ANALYZE tied;
+EXPLAIN (COSTS OFF) SELECT (SELECT v FROM tied ORDER BY id FETCH FIRST 1 ROW WITH TIES) AS v;
+SELECT (SELECT v FROM tied ORDER BY id FETCH FIRST 1 ROW WITH TIES) AS v;
+EXPLAIN (COSTS OFF) SELECT (SELECT v+1 FROM tied ORDER BY id FETCH FIRST 1 ROW WITH TIES) AS v;
+SELECT (SELECT v+1 FROM tied ORDER BY id FETCH FIRST 1 ROW WITH TIES) AS v;
+SELECT count(*) AS n FROM (SELECT id FROM tied ORDER BY v FETCH FIRST 1 ROW WITH TIES) d;
+--error 21000
+SELECT (SELECT id FROM tied ORDER BY v FETCH FIRST 1 ROW WITH TIES) AS value;
+DROP TABLE tied;

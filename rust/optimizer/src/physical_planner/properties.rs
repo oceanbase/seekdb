@@ -93,9 +93,16 @@ pub(super) fn required(
     use LogicalOperator::*;
     let mut outer = Vec::new();
     let mut index = 0;
-    node.visit_scoped_inputs(&mut |_, depth| {
+    node.visit_scoped_inputs(&mut |_, binding| {
+        use crate::logical_optimizer::InputBinding::*;
         let path = inputs.get(index).ok_or(crate::Unsupported)?;
-        inherit(&mut outer, &paths.get(path).properties.outer, depth);
+        let columns = &paths.get(path).properties.outer;
+        match binding {
+            Inherit => inherit(&mut outer, columns, 0),
+            Parents(depth) => inherit(&mut outer, columns, depth),
+            Independent if !columns.is_empty() => return Err(crate::Unsupported),
+            Independent => {}
+        }
         index += 1;
         Ok::<_, crate::Unsupported>(())
     })?;

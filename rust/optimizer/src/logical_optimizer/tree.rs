@@ -32,6 +32,25 @@ pub trait PlanRule: Sync {
     fn rewrite(&self, node: &mut LogicalOperator<'_>) -> Result<(), Unsupported>;
 }
 
+/// How an input is bound when its parent executes. Crossing a query
+/// boundary need not bind any parent row (e.g. a statement InitPlan).
+#[derive(Clone, Copy)]
+pub(crate) enum InputBinding {
+    Inherit,
+    Independent,
+    Parents(usize),
+}
+
+impl InputBinding {
+    pub(crate) fn correlated(self, inherited: bool) -> bool {
+        match self {
+            Self::Inherit => inherited,
+            Self::Independent => false,
+            Self::Parents(_) => true,
+        }
+    }
+}
+
 impl LogicalOperator<'_> {
     pub fn apply_rule(&mut self, rule: &dyn PlanRule) -> Result<(), Unsupported> {
         self.walk(rule.traversal(), &mut |node| rule.rewrite(node))
@@ -69,15 +88,16 @@ impl<'sql> LogicalOperator<'sql> {
     /// then crosses every intervening row scope, not just the first one.
     pub(crate) fn visit_scoped_inputs<E>(
         &mut self,
-        visit: &mut impl FnMut(&mut Self, usize) -> Result<(), E>,
+        visit: &mut impl FnMut(&mut Self, InputBinding) -> Result<(), E>,
     ) -> Result<(), E> {
+        use InputBinding::*;
         use LogicalOperator::*;
         match self {
             Scope(_) | Modify { .. } | Scan { .. } | OneRow | Sample { .. } | Values { .. } => {}
-            Recursive { anchor, .. } => visit(&mut anchor.input, 0)?,
+            Recursive { anchor, .. } => visit(&mut anchor.input, Inherit)?,
             FunctionScan { probes, .. } => walk_probes(probes, 1, visit)?,
-            Inline { input, lateral, .. } => visit(input, usize::from(*lateral))?,
-            ScalarSubquery { input } => visit(input, 1)?,
+            Inline { input, lateral, .. } => visit(input, if *lateral { Parents(1) } else { Inherit })?,
+            ScalarSubquery { input } => visit(input, Independent)?,
             Page { input, .. }
             | Filter { input, .. }
             | Project { input, .. }
@@ -85,15 +105,15 @@ impl<'sql> LogicalOperator<'sql> {
             | Window { input, .. }
             | Distinct { input, .. }
             | Order { input, .. }
-            | Limit { input, .. } => visit(input, 0)?,
+            | Limit { input, .. } => visit(input, Inherit)?,
             Join {
                 left,
                 right,
                 on_probes,
                 ..
             } => {
-                visit(left, 0)?;
-                visit(right, 0)?;
+                visit(left, Inherit)?;
+                visit(right, Inherit)?;
                 walk_probes(on_probes, 1, visit)?;
             }
             SubqueryFilter {
@@ -101,16 +121,18 @@ impl<'sql> LogicalOperator<'sql> {
                 inner: right,
                 ..
             } => {
-                visit(left, 0)?;
-                visit(right, 1)?;
+                visit(left, Inherit)?;
+                // The test and its correlated predicates belong to this
+                // operator. Its relational input is built on its own.
+                visit(right, Independent)?;
             }
             Set { branches, .. } => {
                 for (branch, _) in branches {
-                    visit(branch, 0)?;
+                    visit(branch, Inherit)?;
                 }
             }
             ScalarApply { outer, probes, .. } => {
-                visit(outer, 0)?;
+                visit(outer, Inherit)?;
                 walk_probes(probes, 1, visit)?;
             }
         }
@@ -121,16 +143,22 @@ impl<'sql> LogicalOperator<'sql> {
 fn walk_probes<'sql, E>(
     probes: &mut [(usize, ScalarProbe<'sql>)],
     depth: usize,
-    visit: &mut impl FnMut(&mut LogicalOperator<'sql>, usize) -> Result<(), E>,
+    visit: &mut impl FnMut(&mut LogicalOperator<'sql>, InputBinding) -> Result<(), E>,
 ) -> Result<(), E> {
+    use InputBinding::*;
     for (_, probe) in probes {
         match probe {
             ScalarProbe::Rows(rows) => {
-                visit(&mut rows.input, depth)?;
+                // Row probes bind the parent prefix even when the result
+                // can be reused. Complete query probes can omit it.
+                visit(&mut rows.input, Parents(depth))?;
                 walk_probes(&mut rows.children, depth + 1, visit)?;
             }
-            ScalarProbe::RowTest { input, .. } | ScalarProbe::Query { input, .. } => {
-                visit(input, depth)?;
+            ScalarProbe::RowTest { input, correlated, .. } => {
+                visit(input, if *correlated { Parents(depth) } else { Independent })?;
+            }
+            ScalarProbe::Query { input, independent, .. } => {
+                visit(input, if *independent { Independent } else { Parents(depth) })?;
             }
         }
     }

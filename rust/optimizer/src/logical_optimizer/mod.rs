@@ -46,6 +46,7 @@ pub use predicate::{Phase, Pipeline, PredicateRule};
 pub use push_down::PredicatePushDown;
 pub use rules::PruneRanges;
 pub use tree::{PlanRule, Traversal};
+pub(crate) use tree::InputBinding;
 
 use crate::{LogicalOperator, Unsupported};
 

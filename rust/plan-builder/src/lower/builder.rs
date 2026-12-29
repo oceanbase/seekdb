@@ -44,6 +44,9 @@ pub(crate) struct PlannedBlock<'sql, T, I> {
     pub plan: PhysicalPlan<T, I>,
     pub parameter_types: BTreeMap<usize, SqlType>,
     pub output_columns: Vec<query::TargetEntry<'sql>>,
+    // ORDER BY keys before the final projection drops hidden columns.
+    // WITH TIES needs these slots even when no Sort operator was emitted.
+    pub(super) hidden_order: Option<(Arc<RowLayout>, Vec<PhysicalSortKey>)>,
 }
 
 pub(super) struct LockInput {
@@ -264,7 +267,7 @@ pub(super) fn build_scalar_subquery<'sql, T, I>(
         plan = apply_limit(plan, limit);
     }
     let layout = RowLayout::new(vec![ColumnDesc { nullable, ..value.clone() }]);
-    Ok(PlannedBlock { plan: PhysicalPlan { root: plan, output: layout }, parameter_types: child.parameter_types, output_columns: projection })
+    Ok(PlannedBlock { hidden_order: None, plan: PhysicalPlan { root: plan, output: layout }, parameter_types: child.parameter_types, output_columns: projection })
 }
 
 // Explicit ORDER BY keys lead, followed by every unused argument.
@@ -368,6 +371,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
     let mut columns = Vec::with_capacity(query.projection.len());
     let mut output = Vec::with_capacity(query.projection.len());
     let mut ordering = None;
+    let mut hidden_order = None;
     let mut aggregates = Vec::new();
     let mut sources = query.target_observer.as_ref().map(|_| Vec::new());
     let mut calls = Vec::new();
@@ -1492,6 +1496,9 @@ pub(super) fn project_with_probes<'sql, T, I>(
             if let Some(keys) = distinct_keys.filter(|_| !hash) {
                 root = Operator::Distinct { input: Box::new(root), input_layout: input_layout.clone(), keys };
             }
+            if has_hidden_columns && !query.order.is_empty() {
+                hidden_order = Some((input_layout.clone(), keys));
+            }
             if restore {
                 root = Operator::Sort { presorted: 0, window_order, input: Box::new(root), input_layout, keys: requested };
             }
@@ -1507,6 +1514,11 @@ pub(super) fn project_with_probes<'sql, T, I>(
             let expressions = share_projection(targets, &layout)?;
             Operator::Projection { input: Box::new(root), expressions }
         };
+        if let Some((input, _)) = &mut hidden_order {
+            // The deferred projection removes the scratch inputs used by
+            // its expressions while preserving the original key positions.
+            *input = Arc::new(RowLayout::new(layout));
+        }
     }
     root = apply_limit(root, limit);
     if has_hidden_columns {
@@ -1527,5 +1539,6 @@ pub(super) fn project_with_probes<'sql, T, I>(
         plan: PhysicalPlan { root, output },
         parameter_types: bindings.parameter_types(),
         output_columns: query.projection,
+        hidden_order,
     })
 }

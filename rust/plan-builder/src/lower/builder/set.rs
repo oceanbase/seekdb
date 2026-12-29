@@ -172,6 +172,7 @@ pub(crate) fn finish_set<T, I>(
     }
     root = super::apply_limit(root, limit);
     Ok(PlannedBlock {
+        hidden_order: None,
         plan: PhysicalPlan { root, output }, parameter_types, output_columns: query.projection,
     })
 }

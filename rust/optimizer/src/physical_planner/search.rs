@@ -322,7 +322,7 @@ impl<C: Statistics> Search<'_, C> {
                 _ => None,
             };
             let mut ordinal=0;
-            node.visit_scoped_inputs(&mut |input,depth|{
+            node.visit_scoped_inputs(&mut |input, binding|{
                 let next = if ordinal == 0 && prefix {
                     // This input is an independent child of the preserved row.
                     // Estimate it with the substituted restriction and without
@@ -334,7 +334,7 @@ impl<C: Statistics> Search<'_, C> {
                     }
                 } else {
                     Demand {
-                        correlated: demand.correlated || depth > 0,
+                        correlated: binding.correlated(demand.correlated),
                         filters: if ordinal == 1 { &pushed } else { &[] },
                         ..Default::default()
                     }
@@ -372,7 +372,7 @@ impl<C: Statistics> Search<'_, C> {
             let projected;
             let next = match node {
                 Inline { input, lateral, .. } => Demand {
-                    correlated: demand.correlated || *lateral,
+                    correlated: demand.correlated,
                     // A limit, set, distinct or grouping between the windows
                     // and their consumer changes which rows may be discarded.
                     window_filters: if !*lateral && matches!(input.as_ref(), Window{..}) {
@@ -432,8 +432,8 @@ impl<C: Statistics> Search<'_, C> {
                 }
                 _ => Demand{correlated:demand.correlated,..Default::default()},
             };
-            node.visit_scoped_inputs(&mut |input,depth| {
-                let next=Demand{correlated:next.correlated||depth>0,..next};
+            node.visit_scoped_inputs(&mut |input, binding| {
+                let next = Demand { correlated: binding.correlated(next.correlated), ..next };
                 inputs.push(self.enumerate(input, child.take(), next)?);
                 Ok::<_, C::Error>(())
             })?;

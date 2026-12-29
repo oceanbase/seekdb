@@ -1739,29 +1739,34 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
             let offset = limit.offset.map(lower_bound).transpose()?;
             let mut target = &mut plan.plan.root;
             let ties = if let Some(order) = order {
-                // Keep hidden ORDER BY columns until the peer group ends.
-                if matches!(target, Operator::Projection { expressions: physical_plan::Projection::Prefix(_), .. })
-                {
-                    let Operator::Projection { input, .. } = target else { unreachable!() };
+                if let Some((layout, mut keys)) = plan.hidden_order.take() {
+                    // Only the final hidden-column projection moves above
+                    // Page. A normal prefix projection defines its input.
+                    let Operator::Projection { input, expressions: physical_plan::Projection::Prefix(_) } = target
+                        else { return Err(Unsupported.into()) };
                     target = input;
-                }
-                let ordered = match &*target {
-                    Operator::LockRows { input, .. } => &**input,
-                    Operator::ProjectSet { input, .. } | Operator::Projection { input, .. }
-                        if matches!(**input, Operator::Sort { .. }) => &**input,
-                    node => node,
-                };
-                if let Operator::Sort { keys, input_layout, .. } = ordered {
-                    Some((input_layout.clone(), keys.get(..order.len()).ok_or(Unsupported)?.to_vec()))
+                    if keys.len() < order.len() { return Err(Unsupported.into()) }
+                    keys.truncate(order.len());
+                    Some((layout, keys))
                 } else {
-                    let keys = order.iter().map(|key| {
-                        let slot = optimizer::key_output(&plan.output_columns, &key.expression).ok_or(Unsupported)?;
-                        Ok::<_, Unsupported>(physical_plan::SortKey {
-                            comparison: sql_types::query::SortComparison::Default,
-                            slot: InputSlot(slot), descending: key.descending, nulls_first: key.nulls_first,
-                        })
-                    }).collect::<Result<_, _>>()?;
-                    Some((std::sync::Arc::new(plan.plan.output.clone()), keys))
+                    let ordered = match &*target {
+                        Operator::LockRows { input, .. } => &**input,
+                        Operator::ProjectSet { input, .. } | Operator::Projection { input, .. }
+                            if matches!(**input, Operator::Sort { .. }) => &**input,
+                        node => node,
+                    };
+                    if let Operator::Sort { keys, input_layout, .. } = ordered {
+                        Some((input_layout.clone(), keys.get(..order.len()).ok_or(Unsupported)?.to_vec()))
+                    } else {
+                        let keys = order.iter().map(|key| {
+                            let slot = optimizer::key_output(&plan.output_columns, &key.expression).ok_or(Unsupported)?;
+                            Ok::<_, Unsupported>(physical_plan::SortKey {
+                                comparison: sql_types::query::SortComparison::Default,
+                                slot: InputSlot(slot), descending: key.descending, nulls_first: key.nulls_first,
+                            })
+                        }).collect::<Result<_, _>>()?;
+                        Some((std::sync::Arc::new(plan.plan.output.clone()), keys))
+                    }
                 }
             } else { None };
             let input = Box::new(std::mem::replace(target, Operator::OneRow));
