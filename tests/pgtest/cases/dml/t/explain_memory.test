@@ -56,6 +56,42 @@ SELECT memory_kb(prefix || quote_literal(repeat('x', 8192)) || suffix)
     ' default ''no'' using path select n from r) t order by 1,2'
   )) AS query_parts(prefix, suffix);
 SELECT count(*) FROM mem;
+-- Hold the input query fixed. Only the enabled strategy retains an extra
+-- build expression or a vector of partition bounds in the join method.
+BEGIN;
+CREATE TEMP TABLE mem_driver(id int, delta bigint);
+CREATE TEMP TABLE mem_probe(k int);
+CREATE TEMP TABLE mem_build(v int);
+CREATE TEMP TABLE measured(cmd text, used int);
+SET LOCAL enable_hashjoin = off;
+INSERT INTO measured
+SELECT cmd, memory_kb(cmd) FROM (VALUES (
+    'explain (memory, format json) select d.id,s.* from mem_driver d, lateral ('
+    || 'select p.k,b.v from mem_probe p join mem_build b on p.k = b.v + d.delta'
+    || repeat(' + b.v', 12) || ' order by 1,2) s'
+)) q(cmd);
+SET LOCAL enable_hashjoin = on;
+SELECT memory_kb(cmd) > used AS build_expression FROM measured;
+DELETE FROM measured;
+SET LOCAL enable_hashjoin = off;
+SET LOCAL enable_mergejoin = off;
+CREATE TEMP TABLE mem_ranges(k int) PARTITION BY RANGE(k);
+-- 64 pairs of int64 bounds add one full KiB, independent of rounding.
+--delimiter //
+DO $$ BEGIN
+  FOR i IN 0..63 LOOP
+    EXECUTE format('CREATE TEMP TABLE mem_leaf_%s PARTITION OF mem_ranges FOR VALUES FROM (%s) TO (%s)', i,i,i+1);
+  END LOOP;
+END $$//
+--delimiter ;
+SET LOCAL enable_partition_pruning = off;
+INSERT INTO measured
+SELECT cmd, memory_kb(cmd) FROM (VALUES (
+    'explain (memory, format json) select * from mem_driver d join mem_ranges r on d.delta=r.k'
+)) q(cmd);
+SET LOCAL enable_partition_pruning = on;
+SELECT memory_kb(cmd) > used AS partition_bounds FROM measured;
+ROLLBACK;
 DEALLOCATE mem_plan;
 DROP FUNCTION memory_kb(text);
 DROP TABLE mem, src;

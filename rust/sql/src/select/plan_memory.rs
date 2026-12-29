@@ -416,6 +416,10 @@ impl<'a> PlanStorage<'a> {
     fn join_keys(&mut self, method: &JoinMethod) {
         use JoinMethod::*;
         match method {
+            PartitionLoop { ranges, .. } => {
+                self.vector(ranges);
+            }
+            ParameterizedHash { inner, .. } => self.expression(inner),
             Hash { outer, .. } => {
                 self.vector(outer);
             }
@@ -437,7 +441,8 @@ impl<'a> PlanStorage<'a> {
             RecordMerge { fields, .. } => {
                 self.vector(fields);
             }
-            _ => {}
+            NestedLoop { .. } | RecordHash { .. } | ConstantFull { .. }
+            | CountedHash { .. } | MergeRightAnti { .. } => {}
         }
     }
 
