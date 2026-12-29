@@ -1,0 +1,58 @@
+skip_test
+f
+sanity_check
+t
+?column?
+t
+unicode_assigned
+t
+unicode_assigned
+f
+normalize
+
+test_default
+t
+test_nfc
+t
+test_nfc_idem
+t
+test_nfd
+t
+test_nfkc
+t
+test_nfkd
+t
+test_default
+t
+test_nfc
+t
+num	val	nfc	nfd	nfkc	nfkd
+1	äbc	t	f	t	f
+2	äbc	f	t	f	t
+3	äⓑc	t	f	f	f
+4	äⓑc	f	t	f	f
+5		t	t	t	t
+hangul_lv_first
+t
+hangul_lv_last
+t
+hangul_lvt_first_t
+t
+hangul_lvt_last_t
+t
+hangul_lvt_last_lv
+t
+hangul_full_lvt
+t
+hangul_full_lvt
+t
+hangul_tbase_not_combined
+t
+hangul_lv_tbase_separate
+t
+hangul_nfd_lv
+t
+hangul_nfd_lvt
+t
+hangul_nfd_last
+t

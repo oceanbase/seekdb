@@ -144,6 +144,18 @@ pub fn scalar_hash(value: &ScalarValue) -> Result<Option<i64>, Error> {
 }
 
 impl IndexTarget {
+    /// Restore a single ascending range key, including expression keys with
+    /// no matching column in the heap tuple.
+    pub fn range_key(&self, mut key: &[u8], ty: &sql_types::SqlType) -> Result<ScalarValue, Error> {
+        if ty.oid().range_family().is_none() || self.encoding != super::IndexEncoding::Tuple ||
+            self.parts.len() != 1 || self.key_format(0).order != KeyOrder::default() {
+            return Err(Error::InvalidRow);
+        }
+        let mut field = ScalarValue::NULL;
+        component::restore(&mut key, ty, &mut field)?;
+        Ok(field)
+    }
+
     /// Use the bound key's collation for both expression and column indexes.
     pub fn key_collation(&self, position: usize) -> Option<sql_types::Oid> {
         match self.parts.get(position)? {

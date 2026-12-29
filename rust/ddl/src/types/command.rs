@@ -228,6 +228,18 @@ impl<'sql> TypeCommand<'sql> {
                 }
                 Owner { role, domain } => {
                     let oid = type_oid(resolver, table_name(target)?)?;
+                    if let Some(range) = resolver.multirange_owner(oid)? {
+                        let label = resolver.format_type(oid, None)?;
+                        let parent = resolver.format_type(range, None)?;
+                        let mut error = sql_error::Diagnostic::error(
+                            sql_error::SqlState::WRONG_OBJECT_TYPE,
+                            format!("cannot alter multirange type {label}"),
+                        );
+                        error.hint = Some(format!(
+                            "You can alter type {parent}, which will alter the multirange type as well."
+                        ));
+                        return Err(error.into());
+                    }
                     ddl.execute_with_role_dependencies(|catalog| {
                         Ok(catalog.change_type_owner(oid, domain, role)?)
                     })?;

@@ -55,7 +55,8 @@ impl Expr {
     /// Unconstrained literals in an ANY argument retain their unknown input
     /// identity, even though a string selected on its own defaults to text.
     pub fn argument_type(&self) -> SqlType {
-        if matches!(self, Expr::Literal(literal) if literal.form == LiteralForm::Text) {
+        if matches!(self, Expr::Literal(literal) if literal.form == LiteralForm::Text
+            && literal.return_type.oid().range_family().is_none()) {
             Oid::UNKNOWN.sql_type()
         } else {
             self.sql_type().unwrap_or_else(|| Oid::UNKNOWN.sql_type())
@@ -86,8 +87,9 @@ impl Expr {
             | Self::Window(_) => self.try_return_type().cloned(),
             Self::Literal(literal) => Some(match literal.form {
                 LiteralForm::Temporal | LiteralForm::EnumMember(_) | LiteralForm::EnumArray => literal.return_type.clone(),
-                // Folded array constants carry their resolved element type in text format.
-                LiteralForm::Text if literal.return_type.oid().is_true_array() => literal.return_type.clone(),
+                // Array and range constants keep their resolved type after folding.
+                LiteralForm::Text if literal.return_type.oid().is_true_array()
+                    || literal.return_type.oid().range_family().is_some() => literal.return_type.clone(),
                 LiteralForm::Text => Oid::TEXT.sql_type(),
                 LiteralForm::Hex => Oid::BYTEA.sql_type(),
                 LiteralForm::Bit => Oid::BIT.sql_type(),

@@ -212,6 +212,7 @@ enum Template {
     Ordinary(Oid, Oid, Oid),
     Boolean(Oid, Oid, Oid),
     Json(Oid, Oid),
+    RangeAgg(Oid, Oid),
     Extremum(Oid, Oid, Oid),
     ArrayAgg(Oid, Oid, Oid, Oid, Oid),
     StringAgg(Oid, Oid),
@@ -236,6 +237,11 @@ fn entry(&(function, template): &(Oid, Template)) -> Aggregate {
         Ordered => ordered(function),
         Ordinary(step, combine, state) => ordinary(function, step, combine, state),
         Boolean(step, finalize, sort) => boolean(function, step, finalize, sort),
+        RangeAgg(step, finalize) => Aggregate {
+            aggfinalfn: finalize,
+            aggfinalextra: 1,
+            ..ordinary(function, step, Oid::INVALID, Oid::INTERNAL)
+        },
         Json(step, finalize) => Aggregate {
             aggfinalfn: finalize,
             ..ordinary(function, step, Oid::INVALID, Oid::INTERNAL)
@@ -287,7 +293,7 @@ pub(super) fn entries() -> impl ExactSizeIterator<Item = Aggregate> {
     BUILTINS.iter().map(entry)
 }
 
-static BUILTINS: [(Oid, Template); 150] = [
+static BUILTINS: [(Oid, Template); 154] = [
     (PERCENTILE_DISC, Ordered),
     (PERCENTILE_CONT_FLOAT8, Ordered),
     (PERCENTILE_CONT_INTERVAL, Ordered),
@@ -299,6 +305,10 @@ static BUILTINS: [(Oid, Template); 150] = [
     (HYPOTHETICAL_PERCENT_RANK, Ordered),
     (HYPOTHETICAL_CUME_DIST, Ordered),
     (HYPOTHETICAL_DENSE_RANK, Ordered),
+    (RANGE_AGG, RangeAgg(RANGE_AGG_TRANSFN, RANGE_AGG_FINALFN)),
+    (MULTIRANGE_AGG, RangeAgg(MULTIRANGE_AGG_TRANSFN, MULTIRANGE_AGG_FINALFN)),
+    (RANGE_INTERSECT_AGG, Ordinary(RANGE_INTERSECT_AGG_TRANSFN, Oid::INVALID, Oid::ANY_RANGE)),
+    (MULTIRANGE_INTERSECT_AGG, Ordinary(MULTIRANGE_INTERSECT_AGG_TRANSFN, Oid::INVALID, Oid::ANY_MULTIRANGE)),
     (BOOL_AND, Boolean(BOOLAND_STATEFUNC, BOOL_ALLTRUE, Oid(58))),
     (BOOL_OR, Boolean(BOOLOR_STATEFUNC, BOOL_ANYTRUE, Oid(59))),
     (EVERY, Boolean(BOOLAND_STATEFUNC, BOOL_ALLTRUE, Oid(58))),

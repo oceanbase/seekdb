@@ -352,19 +352,12 @@ fn resolve_signature_type(
     if aggregate_identity && declared == Some(Oid::ANY) {
         return Ok(Oid::ANY.sql_type());
     }
-    if let Some(
-        oid @ (Oid::ANYELEMENT
-        | Oid::ANYARRAY
-        | Oid::ANYENUM
-        | Oid::ANYCOMPATIBLE
-        | Oid::ANYCOMPATIBLEARRAY),
-    ) = declared
-    {
+    if let Some(oid) = declared.filter(|oid| oid.family().is_some()) {
         return Ok(oid.sql_type());
     }
     let syntax = DeclaredType::parse(node, true, true).ok_or_else(sql_error::unsupported)?;
     let ty = syntax.resolve(resolver, node, b"arg", declared)?;
-    if ty.is_domain() || ty.is_named_enum() {
+    if ty.is_domain() || ty.is_named_enum() || ty.range_subtype().is_some() {
         return Ok(ty);
     }
     if let Some(t) = ty.builtin() {

@@ -60,7 +60,7 @@ fn apply_conversion(
         ArgumentConversion::Unknown(target) if !target.is_builtin() && catalog.is_enum(target)? => {
             coerce(catalog, value, catalog.enum_type(target)?, Coercion::Implicit)
         }
-        ArgumentConversion::Derived(target) if !target.is_builtin() => {
+        ArgumentConversion::Unknown(target) | ArgumentConversion::Derived(target) if !target.is_builtin() => {
             coerce(catalog, value, catalog.declaration(target)?, Coercion::Implicit)
         }
         ArgumentConversion::Derived(target) | ArgumentConversion::Unknown(target) => {
@@ -569,17 +569,36 @@ pub(crate) fn coerce(
     if target.record_fields().is_some() && value.sql_type().as_ref() == Some(&target) {
         return Ok(value);
     }
+    let custom_range = target.builtin().is_none() && target.range_subtype().is_some();
+    let owner = if target.oid().is_multirange() || custom_range {
+        catalog.multirange_owner(target.oid())?
+    } else {
+        None
+    };
+    if owner.is_some() && input(&value) == owner {
+        return call(Function::RangeConstructor(target.oid()), vec![value], target);
+    }
     // Built-in int4range uses its canonicalizing input function. User-defined
     // integer ranges keep their declared inclusive and exclusive endpoints.
-    if target.builtin().is_none() && target.range_subtype().is_some() {
+    if custom_range {
         if value.sql_type().as_ref() == Some(&target) { return Ok(value); }
         if matches!(value, Expr::Null) { return Ok(value); }
         if let Expr::Literal(text) = &value {
             let subtype = target.range_subtype().ok_or_else(sql_error::invalid_row)?;
-            if catalog.declaration(subtype)?.base_type().oid() != Oid::INT4 {
-                return Err(sql_error::unsupported());
-            }
+            let base = catalog.declaration(subtype)?.base_type().oid();
             let input = std::str::from_utf8(&text.bytes).map_err(|_| sql_error::invalid_row())?;
+            if base != Oid::INT4 || owner.is_some() {
+                if !base.is_builtin() {
+                    return Err(sql_error::unsupported());
+                }
+                let range = owner.unwrap_or(target.oid());
+                sql_function::range_input(None, range, base, owner.is_some(), input)
+                    .map_err(|error| match error {
+                        sql_function::FunctionError::Function(d) => error::Error::from(*d),
+                        _ => sql_error::invalid_row(),
+                    })?;
+                return call(Function::RangeConstructor(target.oid()), vec![value], target);
+            }
             if input == "empty" {
                 return call(Function::Range, vec![], target);
             }
@@ -793,7 +812,8 @@ pub(crate) fn explicit(
             return Err(sql_error::unsupported());
         }
         if let Some(ty) = catalog.range_type(oid)? {
-            return coerce(catalog, value, ty, Coercion::Explicit);
+            return coerce(catalog, value, ty, Coercion::Explicit)
+                .map_err(|err| crate::diagnostic::locate(err, Some(offset)));
         }
         if let Some(domain) = catalog.domain_type(oid)? {
             // User base types share the domain storage representation but
@@ -1485,7 +1505,13 @@ pub(super) fn like_operator(
 }
 
 fn bind_operator(catalog: &dyn Builtins, symbol: &str, values: Vec<Expr>, positions: &[usize]) -> error::Result<Expr> {
-    let inputs = values.iter().map(input).collect::<Vec<_>>();
+    // anyrange and anyelement must agree on the actual domain OID.
+    let has_range = values.iter().any(|v| v.sql_type().is_some_and(|ty| ty.range_subtype().is_some()));
+    let inputs = values.iter().map(|v| {
+        if has_range && v.sql_type().is_some_and(|ty| ty.is_domain() && ty.base_type().range_subtype().is_none()) {
+            v.sql_type().map(|ty| ty.oid())
+        } else { input(v) }
+    }).collect::<Vec<_>>();
     let selected = resolve_operator(catalog, symbol, &inputs)?;
     // Unknown literals pass through the chosen type's input function at
     // analysis time, even in defaults that are not evaluated until INSERT.
@@ -1686,23 +1712,37 @@ pub(super) fn bind_function(
             candidates.push(signature);
         }
     }
-    if candidates.is_empty() && inputs.as_slice() == [None] && array_arg.is_none() {
-        if let Some(oid) = catalog.call_type_oid(syntax.schema, name)? {
-            if !oid.is_builtin() {
-                if let Some(domain) = catalog.domain_type(oid)?.filter(|t| t.is_domain()) {
-                    let value = values.into_iter().next().ok_or_else(sql_error::invalid_row)?;
-                    let input = coerce(catalog, value, domain.base_type().clone(), Coercion::Explicit)?;
-                    return call(Function::DomainCast(oid, None), vec![input], domain).map(BoundCall::Scalar);
-                }
+    // A type name can act as a constructor when no function matches.
+    let constructor = if candidates.is_empty() && array_arg.is_none() {
+        catalog.call_type_oid(syntax.schema, name)?.filter(|oid| !oid.is_builtin())
+    } else {
+        None
+    };
+    if let Some(oid) = constructor {
+        if inputs.as_slice() == [None] {
+            if let Some(domain) = catalog.domain_type(oid)?.filter(|t| t.is_domain()) {
+                let value = values.into_iter().next().ok_or_else(sql_error::invalid_row)?;
+                let input = coerce(catalog, value, domain.base_type().clone(), Coercion::Explicit)?;
+                return call(Function::DomainCast(oid, None), vec![input], domain).map(BoundCall::Scalar);
             }
         }
-    }
-    let range = if candidates.is_empty() && array_arg.is_none() && matches!(values.len(), 0 | 2 | 3) {
-        match catalog.call_type_oid(syntax.schema, name)? {
-            Some(oid) if !oid.is_builtin() => catalog.range_type(oid)?,
-            _ => None,
+        if let Some(owner) = catalog.multirange_owner(oid)? {
+            if inputs.iter().flatten().any(|ty| *ty != owner) {
+                return Err(resolution_error(catalog, ResolutionError::Undefined,
+                    CallName::Function(name), &inputs, NoMatch::Types));
+            }
+            let element = catalog.declaration(owner)?;
+            let args = values.into_iter()
+                .map(|value| coerce(catalog, value, element.clone(), Coercion::Implicit))
+                .collect::<error::Result<Vec<_>>>()?;
+            return call(Function::RangeConstructor(oid), args, catalog.declaration(oid)?)
+                .map(BoundCall::Scalar);
         }
-    } else { None };
+    }
+    let range = match constructor {
+        Some(oid) if matches!(values.len(), 0 | 2 | 3) => catalog.range_type(oid)?,
+        _ => None,
+    };
     if let Some(range) = range {
         let subtype = catalog.declaration(range.range_subtype().ok_or_else(sql_error::invalid_row)?)?;
         let native = subtype.base_type().oid() == Oid::INT4;
@@ -1710,7 +1750,8 @@ pub(super) fn bind_function(
         for (idx, value) in values.into_iter().enumerate() {
             let ty = if idx < 2 { subtype.base_type().clone() } else { Oid::TEXT.sql_type() };
             if let Some(source) = inputs[idx] {
-                if !allowed(catalog, source, ty.oid(), Coercion::Implicit)? {
+                if !(source == Oid::RECORD && ty.is_composite())
+                    && !allowed(catalog, source, ty.oid(), Coercion::Implicit)? {
                     return Err(resolution_error(
                         catalog, ResolutionError::Undefined, CallName::Function(name), &inputs, NoMatch::Types,
                     ));
@@ -1885,6 +1926,25 @@ fn apply_signature(
 ) -> error::Result<BoundCall> {
     let source = syntax.map_or(&[][..], |call| call.source);
     let proc = selected.routine;
+    if let Some(index) = proc.args.iter().position(|arg| matches!(*arg, Oid::ANY_RANGE | Oid::ANY_MULTIRANGE)) {
+        let args = values.into_iter().zip(selected.conversions)
+            .map(|(value, conversion)| apply_conversion(catalog, conversion, value))
+            .collect::<error::Result<Vec<_>>>()?;
+        let actual = args.get(index).and_then(Expr::sql_type).ok_or_else(sql_error::unsupported)?.base_type().oid();
+        let range = catalog.multirange_owner(actual)?.unwrap_or(actual);
+        let result = match proc.result {
+            Oid::ANY_RANGE => range,
+            Oid::ANY_MULTIRANGE if actual != range => actual,
+            Oid::ANY_MULTIRANGE => catalog.multirange_type(range)?.ok_or_else(sql_error::unsupported)?,
+            Oid::ANYELEMENT => catalog.range_subtype(range)?.ok_or_else(sql_error::unsupported)?,
+            ty => ty,
+        };
+        let declaration = catalog.declaration(result)?;
+        if proc.kind == ProcedureKind::Aggregate {
+            return Ok(BoundCall::Aggregate(proc.into(), args, declaration, true));
+        }
+        return call(proc.into(), args, declaration).map(BoundCall::Scalar);
+    }
     use sql_types::postgres::builtins::procedure::{
         ARRAY_APPEND, ARRAY_PREPEND, RECORD_IMAGE_EQ, RECORD_IMAGE_GE, RECORD_IMAGE_GT,
         RECORD_IMAGE_LE, RECORD_IMAGE_LT, RECORD_IMAGE_NE,
@@ -1957,6 +2017,11 @@ fn apply_signature(
         let array = catalog.array_type_oid(element.oid())?.ok_or_else(sql_error::unsupported)?;
         Some(SqlType::enum_array(array, element).ok_or_else(sql_error::unsupported)?)
     } else { None };
+    if proc.oid == sql_types::postgres::builtins::procedure::UNNEST {
+        if let Some(element) = values.first().and_then(Expr::sql_type).and_then(|t| t.base_type().record_element()) {
+            return call(proc.into(), values, catalog.declaration(element)?).map(BoundCall::Scalar);
+        }
+    }
     let result = match proc.result {
         Oid::ANYARRAY if enum_array.is_some() => Oid::ANYARRAY,
         Oid::ANYARRAY if array_type.is_some() => array_type.unwrap(),

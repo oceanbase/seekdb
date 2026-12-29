@@ -28,6 +28,7 @@ pub enum AggregateState {
     Empty,
     Integer(i128),
     Moments(Box<super::moments::Moments>),
+    Ranges(Box<super::ranges::Accumulator>),
     Scalar(ScalarValue),
     Numeric(Box<values::decimal::NumericAccumulator>),
     Interval {
@@ -42,6 +43,7 @@ impl AggregateState {
     pub fn retained_bytes(&self) -> usize {
         match self {
             Self::Scalar(value) => value.retained_payload_bytes(),
+            Self::Ranges(v) => v.retained_bytes(),
             Self::Numeric(state) => state.retained_bytes(),
             Self::Moments(state) => std::mem::size_of_val(&**state),
             _ => 0,
@@ -52,7 +54,7 @@ impl AggregateState {
         match self {
             Self::Empty => Ok(None),
             Self::Integer(n) => Ok(Some(n)),
-            Self::Scalar(_) | Self::Numeric(_) | Self::Interval { .. } | Self::Moments(_) => Err(FunctionError::InvalidRow),
+            Self::Scalar(_) | Self::Numeric(_) | Self::Interval { .. } | Self::Moments(_) | Self::Ranges(_) => Err(FunctionError::InvalidRow),
         }
     }
 }
@@ -87,6 +89,7 @@ enum Program {
     CombineExact(Finalize),
     Scalar(Box<crate::FunctionInfo>),
     Moments(Oid),
+    Ranges,
     PartialMoments { paired: bool },
     CombineMoments { paired: bool, finish: Oid },
     CountPair,
@@ -102,6 +105,11 @@ impl FunctionManager {
         has_input: bool,
     ) -> Option<AggregateInfo> {
         Self::prepare_aggregate_inputs(definition, usize::from(has_input))
+    }
+
+    pub fn prepare_range_aggregate(definition:&AggregateDefinition, ty:&sql_types::SqlType)->Option<AggregateInfo>{
+        let initial=super::ranges::Accumulator::new(definition.transition,ty)?;
+        Some(AggregateInfo{initial:AggregateState::Ranges(Box::new(initial)),strict:true,program:Program::Ranges})
     }
 
     pub fn prepare_aggregate_inputs(definition: AggregateDefinition, arity: usize) -> Option<AggregateInfo> {
@@ -334,6 +342,13 @@ impl AggregateInfo {
                 }?;
                 Ok(AggregateState::Scalar(result))
             }
+            Program::Ranges => {
+                let AggregateState::Ranges(mut acc) = state else {
+                    return Err(FunctionError::InvalidRow);
+                };
+                acc.push(value.ok_or(FunctionError::MissingInput)?, context)?;
+                Ok(AggregateState::Ranges(acc))
+            }
             Program::CountPair => change_count(state, 1),
             Program::CombineMoments { paired, .. } => {
                 let AggregateState::Moments(moments) = state else { return Err(FunctionError::InvalidRow) };
@@ -365,6 +380,10 @@ impl AggregateInfo {
                 AggregateState::Scalar(v) => Ok(v),
                 _ => Err(FunctionError::InvalidRow),
             },
+            Program::Ranges => {
+                let AggregateState::Ranges(acc)=state else{return Err(FunctionError::InvalidRow)};
+                acc.finish()
+            }
             Program::CountPair => int8_result(state),
             Program::PartialMoments { paired } => {
                 let AggregateState::Moments(moments) = state else { return Err(FunctionError::InvalidRow) };
@@ -495,7 +514,7 @@ pub(crate) fn interval_accum(
             positive,
             negative,
         } => (sum, count, positive, negative),
-        AggregateState::Scalar(_) | AggregateState::Integer(_) | AggregateState::Numeric(_) | AggregateState::Moments(_) => {
+        AggregateState::Scalar(_) | AggregateState::Integer(_) | AggregateState::Numeric(_) | AggregateState::Moments(_) | AggregateState::Ranges(_) => {
             return Err(FunctionError::InvalidRow);
         }
     };
@@ -532,7 +551,7 @@ fn finish_interval(state: AggregateState, average: bool) -> Result<ScalarValue, 
     use super::extended::interval;
     match state {
         AggregateState::Empty => Ok(ScalarValue::NULL),
-        AggregateState::Scalar(_) | AggregateState::Integer(_) | AggregateState::Numeric(_) | AggregateState::Moments(_) => Err(FunctionError::InvalidRow),
+        AggregateState::Scalar(_) | AggregateState::Integer(_) | AggregateState::Numeric(_) | AggregateState::Moments(_) | AggregateState::Ranges(_) => Err(FunctionError::InvalidRow),
         AggregateState::Interval {
             positive: true,
             negative: true,

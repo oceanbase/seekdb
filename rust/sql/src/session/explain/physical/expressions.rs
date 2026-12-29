@@ -49,6 +49,7 @@ impl Folded {
 #[derive(Clone)]
 pub(super) enum Label {
     Plain(String),
+    Coercion(String),
     BoundOnly(String),
     ProbeRow(String, usize),
     Partial {
@@ -87,6 +88,7 @@ impl Label {
             | Self::Guarded { expression: s, .. }
             | Self::ProbeRow(s, _)
             | Self::BoundOnly(s)
+            | Self::Coercion(s)
             | Self::Plain(s)
             | Self::Parameter(s)
             | Self::Value(s, _)
@@ -129,6 +131,7 @@ impl Label {
             Self::Partial { output: s, .. }
             | Self::ProbeRow(s, _)
             | Self::BoundOnly(s)
+            | Self::Coercion(s)
             | Self::Plain(s)
             | Self::Parameter(s)
             | Self::Value(s, _)
@@ -376,6 +379,8 @@ pub(super) fn project(
                             {
                                 Label::Literal(label)
                             }
+                            Expr::Convert { input } | Expr::BinaryCast { input }
+                                if !matches!(input.kind(), Expr::Input(_) | Expr::OuterInput(_)) => Label::Coercion(label),
                             Expr::FirstNonNull { .. }
                             | Expr::SqlCall { .. }
                             | Expr::SessionCall { .. } => Label::Call(label),
@@ -534,6 +539,18 @@ pub(super) fn residual(
     Some(terms)
 }
 
+fn timestamp_label(access: &Access<'_>, raw: &str, oid: sql_types::Oid) -> Option<String> {
+    use sql_types::postgres::{DateOrder, DateStyle};
+    let Some((_, settings)) = access.settings else { return Some(raw.to_owned()) };
+    let variables::Value::Text(style) = settings.get(variables::Key::DateStyle)? else { return None };
+    let variables::Value::TimeZone(zone) = settings.get(variables::Key::TimeZone)? else { return None };
+    let utc = if oid == sql_types::Oid::TIMESTAMPTZ && !raw.ends_with("infinity") {
+        format!("{raw}+00")
+    } else { raw.to_owned() };
+    sql_function::conversion::timestamp_literal(&utc, oid, -1, DateOrder::Ymd, DateStyle::parse(style),
+        &crate::StatementClock(zone.clone()))
+}
+
 fn date_label(access: &Access<'_>, iso: String) -> String {
     match access
         .settings
@@ -572,7 +589,19 @@ pub(super) fn constant(
             quoted(value)?
         } else {
             let text = physical_expr::postgres_text(value, oid).ok()?;
-            let text = if oid == Oid::DATE {
+            let text = if matches!(oid, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
+                timestamp_label(access, &text, oid)?
+            } else if matches!(oid, Oid::TSTZ_RANGE | Oid::TS_RANGE) {
+                let mut span = sql_types::postgres::range::parse_range(&text).ok()?;
+                if let sql_types::postgres::range::Range::Span { lower, upper } = &mut span {
+                    for bound in [lower, upper] {
+                        if let std::ops::Bound::Included(s) | std::ops::Bound::Excluded(s) = bound {
+                            *s = timestamp_label(access, s, oid.range_family()?.subtype)?;
+                        }
+                    }
+                }
+                span.to_string()
+            } else if oid == Oid::DATE {
                 date_label(access, text)
             } else {
                 text
@@ -770,7 +799,8 @@ pub(super) fn term(
             super::Parameters::Fields(names) if *slot < names.len() => Some(names[*slot].clone()),
             _ => Some(format!("${}", slot + 1)),
         },
-        Expr::StatementTimestamp { utc, precision } => {
+        Expr::StatementTimestamp { now_call: true, .. } => Some("now()".into()),
+        Expr::StatementTimestamp { utc, precision, .. } => {
             let function = match (expr.result_type().oid(), utc) {
                 (sql_types::Oid::TIMESTAMPTZ, true) => "CURRENT_TIMESTAMP",
                 (sql_types::Oid::TIMESTAMP, false) => "LOCALTIMESTAMP",
@@ -874,6 +904,13 @@ pub(super) fn term(
                         )
                         .and_then(|v| v.iso_text())
                         .map(|day| date_label(access, day)),
+                        sql_types::Oid::BYTEA => {
+                            let raw = std::str::from_utf8(value.as_bytes().ok()??).ok()?;
+                            let input = physical_expr::postgres_input(raw.to_owned(), ty.oid(), -1).ok()?;
+                            physical_expr::postgres_text(&input, ty.oid()).ok()
+                        }
+                        sql_types::Oid::UUID => sql_types::postgres::parse_uuid(value.as_bytes().ok()??)
+                            .map(|id| id.to_string()),
                         sql_types::Oid::JSONPATH => json::postgres::jsonpath::normalize(
                             std::str::from_utf8(value.as_bytes().ok()??).ok()?,
                         )
@@ -1295,7 +1332,7 @@ pub(super) fn term(
             let signature = procedure::signature(function.oid())?;
             if matches!(
                 function.oid(),
-                procedure::CURRENT_USER | procedure::SESSION_USER | procedure::CURRENT_SCHEMA
+                procedure::CURRENT_USER | procedure::SESSION_USER | procedure::CURRENT_SCHEMA | procedure::CURRENT_DATE
             ) {
                 return Some(signature.name().to_ascii_uppercase());
             }

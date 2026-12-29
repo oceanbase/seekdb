@@ -1031,9 +1031,20 @@ Ok(self.access.resolver()?.constraint_definition(
                 Ok(physical_expr::postgres_input(std::str::from_utf8(bytes)?.into(), oid, modifier)?)
             }
             (RangeConstructor(oid), args) => {
-                let subtype =
-                    self.access.resolver()?.range_subtype(oid)?.ok_or_else(sql_error::invalid_row)?;
-                range::construct(oid, subtype, args)
+                let resolver = self.access.resolver()?;
+                let range = resolver.multirange_owner(oid)?.unwrap_or(oid);
+                let subtype = resolver.range_subtype(range)?.ok_or_else(sql_error::invalid_row)?;
+                let subtype = resolver.function_type(subtype)?.base_type().oid();
+                if range == oid && args.len() != 1 {
+                    return Ok(sql_function::construct_range(Some(&self.context().functions), oid, subtype, args).map_err(physical_expr::Error::from)?);
+                }
+                if args.iter().any(ScalarValue::is_null) {return Ok(ScalarValue::NULL)}
+                let items=args.iter().map(text_arg).collect::<error::Result<Vec<_>>>()?;
+                let raw = if range==oid || matches!(&items[..],[s] if s.trim_start().starts_with('{')){
+                    items[0].to_owned()
+                } else {format!("{{{}}}",items.join(","))};
+                Ok(system_view::text(sql_function::range_input(Some(&self.context().functions),range,subtype,range!=oid,&raw)
+                    .map_err(physical_expr::Error::from)?))
             }
             (RangeBound { upper, subtype }, [value]) => range::bound(text_arg(value)?, upper, subtype),
             (DomainInput(oid, position), [value]) => {
@@ -1635,25 +1646,13 @@ impl ExecutionServices for Calls<'_> {
 
     fn call_set_typed(&self, function: SessionFunction, args: &[ScalarValue], result: &sql_types::SqlType)
         -> Result<sql_function::SetRows, FunctionError> {
+        if let SessionFunction::RangeRows = function {
+            return sql_function::range_rows(result,args);
+        }
         if let (SessionFunction::Unnest(oid), [raw]) = (function, args) {
             if !oid.is_builtin() || oid == Oid::RECORD_ARRAY {
-                let input = text_arg(raw).map_err(|e| self.service_failure(e))?;
-                let array = sql_types::postgres::Array::parse(input, Oid::TEXT_ARRAY)
-                    .ok_or_else(|| self.service_failure(physical_expr::Error::InvalidText.into()))?;
-                let fields = result
-                    .record_fields()
-                    .map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>());
-                let mut rows = Vec::with_capacity(array.elements.len());
-                for item in array.elements {
-                    let value = item.map_or(ScalarValue::NULL, system_view::text);
-                    let row = match &fields {
-                        Some(types) => physical_expr::record::expand(&value, types.clone())
-                            .map_err(|e| self.service_failure(e.into()))?,
-                        None => vec![value],
-                    };
-                    rows.push(Ok(row));
-                }
-                return Ok(Box::new(rows.into_iter()));
+                let rows = self.unnest_named(raw, result).map_err(|e| self.service_failure(e))?;
+                return Ok(Box::new(rows.into_iter().map(Ok)));
             }
         }
         if let SessionFunction::JsonPopulate { mode, target, .. } = function {
@@ -1661,6 +1660,11 @@ impl ExecutionServices for Calls<'_> {
             return Ok(Box::new(rows.into_iter().map(Ok)));
         }
         self.call_set(function, args)
+    }
+
+    fn range_base_type(&self, oid: Oid) -> Result<Oid, FunctionError> {
+        self.access.resolver().and_then(|r| Ok(r.function_type(oid)?.base_type().oid()))
+            .map_err(|e| self.service_failure(e))
     }
 
     fn composite_types(&self, oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {

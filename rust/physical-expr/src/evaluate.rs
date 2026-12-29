@@ -31,11 +31,8 @@ pub(super) fn compare_with_collation(
     right: ScalarValueView<'_>,
     collation: Option<TextCollation>,
 ) -> Result<Ordering, Error> {
-    if let (Some(a), Some(b)) = (postgres::jsonb_bytes(left), postgres::jsonb_bytes(right)) {
-        return json::postgres::compare(
-            std::str::from_utf8(a).map_err(|_| Error::InvalidText)?,
-            std::str::from_utf8(b).map_err(|_| Error::InvalidText)?,
-        ).map_err(|_| Error::InvalidText);
+    if let Some(order) = sql_function::compare_postgres(left, right)? {
+        return Ok(order);
     }
     Ok(match collation {
         Some(rule) => left.compare_text(right, rule)?,
@@ -773,7 +770,7 @@ impl PhysicalExpr {
                     _ => postgres::array_access(*ty, &value, &item, *membership),
                 }
             }
-            PhysicalExprKind::StatementTimestamp { utc, precision } => {
+            PhysicalExprKind::StatementTimestamp { utc, precision, .. } => {
                 let timestamp = context.statement_timestamp.ok_or(Error::MissingInput)?;
                 let offset=if *utc {0} else {context.functions.services.time_zone().map(|zone|zone.offset_at_utc(timestamp.div_euclid(1_000_000))).transpose()?.unwrap_or(0)};
                 let micros=timestamp.checked_add(i64::from(offset)*1_000_000).ok_or(Error::TemporalFieldOverflow)?;

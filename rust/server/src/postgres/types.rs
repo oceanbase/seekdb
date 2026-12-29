@@ -263,6 +263,35 @@ fn record_text<'a>(
         })
 }
 
+fn format_range(raw:&str,oid:Oid,style:sql_types::postgres::DateStyle,zone:&dyn values::TimestampTimeZone)->error::Result<String>{
+    use sql_types::postgres::{range::{parse_range,parse_multirange,Range},DateValue,DateOrder};
+    use std::ops::Bound;
+    let family=oid.range_family().ok_or_else(sql_error::invalid_row)?;
+    let format=|mut span:Range<String>| -> error::Result<String>{
+        if let Range::Span{lower,upper}=&mut span{
+            for bound in [lower,upper]{
+                let (Bound::Included(v)|Bound::Excluded(v))=bound else{continue};
+                *v=match family.subtype {
+                    Oid::DATE=>DateValue::parse(v,DateOrder::Ymd).map_err(|_|sql_error::invalid_row())?.text(style),
+                    Oid::TIMESTAMP|Oid::TIMESTAMPTZ=>{
+                        let micros = values::array::timestamp_micros(v).ok_or_else(sql_error::invalid_row)?;
+                        values::text_output::timestamp_output(micros, family.subtype == Oid::TIMESTAMPTZ, style,
+                            |seconds| values::text_output::zone_at(zone, seconds)).ok_or_else(sql_error::invalid_row)?
+                    },
+                    _=>return Err(sql_error::invalid_row())
+                };
+            }
+        }
+        Ok(span.to_string())
+    };
+    if oid.is_multirange(){
+        let spans=parse_multirange(raw).map_err(|_|sql_error::invalid_row())?.into_iter().map(format).collect::<error::Result<Vec<_>>>()?;
+        Ok(format!("{{{}}}",spans.join(",")))
+    }else{
+        format(parse_range(raw).map_err(|_|sql_error::invalid_row())?)
+    }
+}
+
 fn encode_value(
     encoder: &mut DataRowEncoder,
     encoding: &ColumnEncoding,
@@ -396,6 +425,11 @@ fn encode_value(
                         text
                     };
                     encoder.encode_field(&ArrayField { ty: oid, text, enum_element: ty.enum_element().map(SqlType::oid) })
+                }
+                TextOutput::Plain if oid.range_family().is_some_and(|f|matches!(f.subtype,Oid::DATE|Oid::TIMESTAMP|Oid::TIMESTAMPTZ))=>{
+                    let style = sql_types::postgres::DateStyle::parse(&encoding.options.date_style);
+                    let formatted=format_range(text,oid,style,zone)?;
+                    encoder.encode_field(&formatted.as_str())
                 }
                 TextOutput::Plain => encoder.encode_field(&text),
             }

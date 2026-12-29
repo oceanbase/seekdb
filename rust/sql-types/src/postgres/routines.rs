@@ -248,6 +248,7 @@ pub enum SessionFunction {
     Keywords,
     AvailableExtensions,
     Unnest(Oid),
+    RangeRows,
     ExpandArray(Oid),
     CurrentSchemas,
     Stored(RoutineCall),
@@ -444,6 +445,7 @@ impl SessionFunction {
                 returns_set: true,
                 ..
             }) | Self::AclExplode
+                | Self::RangeRows
                 | Self::TimeZoneNames
                 | Self::ShowAllSettings
                 | Self::OptionsToTable

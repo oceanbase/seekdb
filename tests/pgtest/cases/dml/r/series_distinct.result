@@ -1,18 +1,15 @@
 QUERY PLAN
 Sort
-  Sort Key: ((((x.x)::text || '00'::text) || (y.y)::text))::oid8
+  Sort Key: (((((x.x)::text || '00'::text) || (y.y)::text))::oid8)
   ->  HashAggregate
         Group Key: ((((x.x)::text || '00'::text) || (y.y)::text))::oid8
-        ->  Result
+        ->  Nested Loop
               ->  Nested Loop
-                    ->  Nested Loop
-                          ->  Function Scan on generate_series x
-                                Filter: (x <= 2)
-                          ->  Materialize
-                                ->  Function Scan on generate_series y
-                                      Filter: ((y > 2) AND (y <= 4))
-                    ->  Materialize
-                          ->  Function Scan on generate_series z
+                    ->  Function Scan on generate_series x
+                          Filter: (x <= 2)
+                    ->  Function Scan on generate_series y
+                          Filter: ((y > 2) AND (y <= 4))
+              ->  Function Scan on generate_series z
 z
 1003
 1004

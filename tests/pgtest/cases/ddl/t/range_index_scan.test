@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TABLE range_scan (id int, r int4range, m int4multirange);
+INSERT INTO range_scan VALUES
+  (1, '[1,4)', '{[1,4),[9,11)}'), (2, '[4,8)', '{[4,8)}'),
+  (3, 'empty', '{}'), (4, NULL, NULL);
+CREATE INDEX range_scan_r ON range_scan USING gist (r);
+CREATE INDEX range_scan_m ON range_scan USING gist (m);
+--error 0A000
+CREATE INDEX range_bad ON range_scan USING spgist (m);
+--kill
+--start
+SET enable_seqscan = off;
+EXPLAIN (COSTS OFF) SELECT r FROM range_scan WHERE r && '[2,3)'::int4range;
+EXPLAIN (COSTS OFF) SELECT id FROM range_scan WHERE m && '{[5,6)}'::int4multirange;
+SELECT id, r FROM range_scan WHERE r -|- '[4,8)'::int4range FOR KEY SHARE;
+SELECT id FROM range_scan WHERE m && '{[5,6)}'::int4multirange;
+SELECT id FROM range_scan WHERE m @> '{[1,2),[9,10)}'::int4multirange;
+SELECT id FROM range_scan WHERE m = '{}'::int4multirange;
+UPDATE range_scan SET r = '[12,14)', m = '{[12,14)}' WHERE id = 2;
+SELECT id FROM range_scan WHERE m && '{[5,6)}'::int4multirange;
+SELECT id FROM range_scan WHERE r && '[13,14)'::int4range;
+RESET enable_seqscan;
+DROP TABLE range_scan;

@@ -1,0 +1,212 @@
+count
+6
+rainbow
+red
+pg_input_is_valid
+t
+pg_input_is_valid
+f
+message	detail	hint	sql_error_code
+invalid input value for enum rainbow: "mauve"	NULL	NULL	22P02
+message	detail	hint	sql_error_code
+invalid input value for enum rainbow: "too_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_longtoo_long"	NULL	NULL	22P02
+enumlabel	enumsortorder
+venus	1
+earth	2
+mars	3
+enumlabel	enumsortorder
+venus	1
+earth	2
+mars	3
+uranus	4
+enumlabel	enumsortorder
+mercury	0
+venus	1
+earth	2
+mars	3
+jupiter	3.25
+saturn	3.5
+uranus	4
+neptune	5
+enumlabel	enumsortorder
+mercury	0
+venus	1
+earth	2
+mars	3
+jupiter	3.25
+saturn	3.5
+uranus	4
+neptune	5
+Warnings:
+NOTICE enum label "mercury" already exists, skipping
+enum_last
+neptune
+enum_last
+pluto
+enumlabel	so
+L1	1
+i1	2
+i2	3
+i3	4
+i4	5
+i5	6
+i6	7
+i7	8
+i8	9
+i9	10
+i10	11
+i11	12
+i12	13
+i13	14
+i14	15
+i15	16
+i16	17
+i17	18
+i18	19
+i19	20
+i20	NULL
+i21	NULL
+i22	NULL
+i23	NULL
+i24	NULL
+i25	NULL
+i26	NULL
+i27	NULL
+i28	NULL
+i29	NULL
+i30	NULL
+L2	NULL
+col
+red
+orange
+yellow
+green
+blue
+purple
+col
+orange
+col
+red
+yellow
+green
+blue
+purple
+col
+green
+blue
+purple
+col
+yellow
+green
+blue
+purple
+col
+red
+orange
+yellow
+col
+red
+orange
+yellow
+green
+?column?
+redhithere
+?column?
+t
+min
+red
+max
+purple
+max
+yellow
+col
+orange
+col
+red
+yellow
+green
+blue
+purple
+col
+green
+blue
+purple
+col
+yellow
+green
+blue
+purple
+col
+red
+orange
+yellow
+col
+red
+orange
+yellow
+green
+min
+red
+max
+purple
+max
+yellow
+col
+orange
+rgb
+red
+rainbow
+{red,green,blue}
+rainbow
+green
+?column?
+t
+?column?
+f
+?column?
+f
+?column?
+t
+enum_first
+red
+enum_last
+purple
+enum_range
+{red,orange,yellow,green,blue,purple}
+enum_range
+{orange,yellow,green}
+enum_range
+{red,orange,yellow,green}
+enum_range
+{orange,yellow,green,blue,purple}
+enum_range
+{red,orange,yellow,green,blue,purple}
+echo_me
+redomg
+echo_me
+redwtf
+echo_me
+redwtf
+enumlabel	enumsortorder
+crimson	1
+orange	2
+yellow	3
+green	4
+blue	5
+purple	6
+enum_first
+good
+bogus
+new
+enumlabel	enumsortorder
+good	1
+new	2
+bogus
+bad
+enum_range
+{good,bad,ugly}
+enum_range
+{good,bad,ugly}
+count
+0
+oid	enumtypid	enumsortorder	enumlabel

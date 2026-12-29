@@ -628,6 +628,9 @@ fn join_tree<C: PlanCatalog>(
         }
         _ => None,
     };
+    let drive_second = base==0 && parents.is_empty() && filters.is_empty() && !first_row
+        && matches!(inputs.as_slice(),[(dep, query::JoinKind::Inner, a, p),(second,query::JoinKind::Inner,b,q)]
+            if a.is_empty() && b.is_empty() && p.is_empty() && q.is_empty() && product::lateral_driver(&node,second,dep));
     let reverse_first = match (&node, inputs.last()) {
         (LogicalPlan::Scan { table: left, lock: None, .. },
          Some((LogicalPlan::Scan { table: right, lock: None, .. }, query::JoinKind::Inner, on, probes)))
@@ -1793,6 +1796,7 @@ fn join_tree<C: PlanCatalog>(
         if matches!(bounded, Some(bounded_join::Path::Loop { reverse: true, .. })) {
             root = bounded_join::drive_right(root, slots[0].len(), slots[1].len());
         }
+        if drive_second && slots.len() == 2 {root=product::drive_second_series(root);}
         if reverse_first && slots.len() == 2 {
             root = product::buffer_left(root, slots[0].len(), slots[1].len());
         }
@@ -3892,7 +3896,16 @@ fn scan<C: PlanCatalog>(
                 }
             }
         }
-        if let Some((storage, key)) = catalog.tuple_index(&input.handle, &spec.filter, &[], false)? {
+        if let Some((storage, mut key)) = catalog.tuple_index(&input.handle, &spec.filter, &[], false)? {
+            if let Some(physical_plan::HeapFetch::Range { covered_slot, .. }) = &mut key.heap {
+                use query::{Expr, Predicate};
+                // A row lock, a system column or a second expression needs the heap.
+                let covered = spec.lock.is_none() && spec.group_keys.is_empty() && spec.having.is_empty()
+                    && matches!(&spec.filter[..], [Predicate::Truth(Expr::Call{operands,..})]
+                        if operands.first().is_some_and(|k| spec.projection.iter().all(|p| p.expression == *k)
+                            && spec.order.iter().all(|s| s.expression == *k || matches!(s.expression, Expr::OutputRef {..}))));
+                if !covered { *covered_slot = None; }
+            }
             return Ok(AccessStrategy::Index { storage, value: physical_plan::IndexSearch::Tuple(key) });
         }
     }

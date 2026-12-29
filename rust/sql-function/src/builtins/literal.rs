@@ -44,6 +44,7 @@ pub fn validate_literal(
                 validate_timestamp(value, target, order, has_zone_history)
             }
         }
+        oid if oid.range_family().is_some() => postgres_input(text()?.to_owned(), oid, -1).map(drop),
         Oid::BOOL
         | Oid::INT2
         | Oid::INT4
