@@ -9,6 +9,7 @@ members = [
     "rust/charset",
     "rust/checksum",
     "rust/plan-builder",
+    "rust/plan-cache",
     "rust/compression",
     "rust/engine",
     "rust/error",
@@ -105,6 +106,7 @@ parser = { path = "rust/parser" }
 physical-expr = { path = "rust/physical-expr" }
 physical-plan = { path = "rust/physical-plan" }
 plan-builder = { path = "rust/plan-builder" }
+plan-cache = { path = "rust/plan-cache" }
 plpgsql = { path = "rust/plpgsql" }
 query = { path = "rust/query" }
 rewrite = { path = "rust/rewrite" }

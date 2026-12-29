@@ -19,11 +19,10 @@
 mod eligibility;
 mod literal;
 mod planner;
-mod policy;
 mod store;
 
 pub(crate) use planner::plan;
-pub(crate) use policy::{Mode, PlanChoice, PlanUsage};
+pub(crate) use ::plan_cache::{Mode, PlanChoice, PlanUsage};
 pub(crate) use store::PlanCache;
 
 use crate::{rows::Access, select::{self, ReadPlan}, CompileSettings, PreparedMetadata, QuerySource};

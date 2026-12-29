@@ -21,14 +21,14 @@ use variables::{Key, SessionSettings, Value};
 const CUSTOM_SAMPLES: i64 = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mode {
+pub enum Mode {
     Auto,
     ForceGeneric,
     ForceCustom,
 }
 
 impl Mode {
-    pub(crate) fn from_settings(settings: &SessionSettings) -> Self {
+    pub fn from_settings(settings: &SessionSettings) -> Self {
         match settings.get(Key::PlanCacheMode) {
             Some(Value::Text(mode)) if mode == "force_generic_plan" => Self::ForceGeneric,
             Some(Value::Text(mode)) if mode == "force_custom_plan" => Self::ForceCustom,
@@ -38,7 +38,7 @@ impl Mode {
 
     /// A missing cost denotes a runtime key with a stable access path or
     /// the initial check before looking up a template's saved estimate.
-    pub(super) fn try_generic(self, usage: &PlanUsage, cost: Option<f64>) -> bool {
+    pub fn try_generic(self, usage: &PlanUsage, cost: Option<f64>) -> bool {
         match self {
             Self::ForceGeneric => true,
             Self::ForceCustom => false,
@@ -49,7 +49,7 @@ impl Mode {
 }
 
 #[derive(Default)]
-pub(crate) struct PlanUsage {
+pub struct PlanUsage {
     generic: AtomicI64,
     custom: AtomicI64,
     custom_cost: AtomicI64,
@@ -57,10 +57,10 @@ pub(crate) struct PlanUsage {
 }
 
 impl PlanUsage {
-    pub(crate) fn generic(&self) -> i64 { self.generic.load(Ordering::Relaxed) }
-    pub(crate) fn custom(&self) -> i64 { self.custom.load(Ordering::Relaxed) }
+    pub fn generic(&self) -> i64 { self.generic.load(Ordering::Relaxed) }
+    pub fn custom(&self) -> i64 { self.custom.load(Ordering::Relaxed) }
 
-    pub(crate) fn record(&self, generic: bool) {
+    pub fn record(&self, generic: bool) {
         let counter = if generic { &self.generic } else { &self.custom };
         counter.fetch_add(1, Ordering::Relaxed);
     }
@@ -82,28 +82,28 @@ impl PlanUsage {
 
 /// Compilation can be repeated after a conflicting DDL or when a read
 /// needs a transaction owner. Charge only the plan retained for execution.
-pub(crate) struct PlanChoice {
+pub struct PlanChoice {
     usage: Arc<PlanUsage>,
-    pub(crate) generic: bool,
+    pub generic: bool,
     // Only custom costs contribute samples. A generic estimate is retained
     // with the template for the next auto decision.
     cost: Option<f64>,
 }
 
 impl PlanChoice {
-    pub(super) fn new(usage: &Arc<PlanUsage>, generic: bool, cost: Option<f64>) -> Self {
+    pub fn new(usage: &Arc<PlanUsage>, generic: bool, cost: Option<f64>) -> Self {
         Self { usage: usage.clone(), generic, cost }
     }
 
-    pub(super) fn generic(usage: &Arc<PlanUsage>) -> Self {
+    pub fn generic(usage: &Arc<PlanUsage>) -> Self {
         Self::new(usage, true, None)
     }
 
-    pub(super) fn scan_cost(&self) -> Option<f64> {
+    pub fn scan_cost(&self) -> Option<f64> {
         self.cost.filter(|_| self.generic)
     }
 
-    pub(crate) fn record(&self) {
+    pub fn record(&self) {
         if let Some(cost) = self.cost.filter(|_| !self.generic) {
             self.usage.record_cost(cost);
         }
