@@ -460,6 +460,45 @@ pub enum JoinMethod {
     OrderedFull { keys: Vec<(InputSlot, InputSlot)>, descending: Vec<bool> },
 }
 
+/// Receives storage retained by a join method beyond its inline fields.
+/// Report vectors with their capacity and borrow shared expressions so the
+/// caller can deduplicate them across the entire statement.
+pub trait IJoinStorage {
+    fn buffer<T>(&mut self, items: &Vec<T>);
+    fn expression(&mut self, expression: &PhysicalExpr);
+}
+
+impl JoinMethod {
+    pub fn visit_storage(&self, storage: &mut impl IJoinStorage) {
+        // Name inline fields too: adding an owned field needs a decision
+        // about its retained storage even for an existing join method.
+        match self {
+            Self::PartitionLoop { outer: _, comparison: _, ranges } => storage.buffer(ranges),
+            Self::ParameterizedHash { outer: _, inner } => storage.expression(inner),
+            Self::Hash { outer, inner: _ } => storage.buffer(outer),
+            Self::HashPairs { keys, build_left: _, widths: _ }
+            | Self::Merge { keys }
+            | Self::MergeDescending { keys }
+            | Self::MergeFromRight { keys }
+            | Self::HashRightSemi { keys, widths: _ } => storage.buffer(keys),
+            Self::OrderedFull { keys, descending } => {
+                storage.buffer(keys);
+                storage.buffer(descending);
+            }
+            Self::MergeUsing { left, right } => {
+                storage.buffer(left);
+                storage.buffer(right);
+            }
+            Self::RecordMerge { left: _, right: _, fields } => storage.buffer(fields),
+            Self::NestedLoop { probe: _ }
+            | Self::RecordHash { outer: _, inner: _ }
+            | Self::ConstantFull { matches: _ }
+            | Self::CountedHash { probe: _ }
+            | Self::MergeRightAnti { exclusion: _, candidate: _ } => {}
+        }
+    }
+}
+
 pub struct JoinCondition<T, I> {
     pub reuse: InnerReuse,
     /// Lazy values after the enclosing and local columns of an ON clause.

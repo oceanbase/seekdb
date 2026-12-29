@@ -17,7 +17,7 @@ use super::CompiledQuery;
 use crate::rows::BindingId;
 use catalog_types::Oid;
 use physical_plan::{
-    AggregateExpr, GatherMode, IndexSearch, Inner, JoinMethod, KeyArgument, Operator,
+    AggregateExpr, GatherMode, IndexSearch, Inner, IJoinStorage, KeyArgument, Operator,
     PhysicalPlan, PrimaryScan, ProbeKind, Projection, ProjectionItem, RowBound, ScalarOutput,
     ScalarProbe, ScanAccess, SubqueryTest, Transition, TransitionPhase, TupleSearch, WindowInput,
     WindowValue,
@@ -77,6 +77,16 @@ impl CompiledQuery<BindingId, Oid> {
             storage.node(node);
         }
         storage.totals
+    }
+}
+
+impl IJoinStorage for PlanStorage<'_> {
+    fn buffer<T>(&mut self, items: &Vec<T>) {
+        self.vector(items);
+    }
+
+    fn expression(&mut self, expression: &PhysicalExpr) {
+        PlanStorage::expression(self, expression);
     }
 }
 
@@ -323,7 +333,7 @@ impl<'a> PlanStorage<'a> {
                 self.inner(inner);
                 self.probes(&condition.on_probes);
                 self.expression_group(&condition.predicates);
-                self.join_keys(method);
+                method.visit_storage(self);
             }
             IndexNestedLoopJoin(join) => {
                 self.boxed_node(&join.outer);
@@ -410,39 +420,6 @@ impl<'a> PlanStorage<'a> {
                     ProjectionItem::Forward(_) => {}
                 }
             }
-        }
-    }
-
-    fn join_keys(&mut self, method: &JoinMethod) {
-        use JoinMethod::*;
-        match method {
-            PartitionLoop { ranges, .. } => {
-                self.vector(ranges);
-            }
-            ParameterizedHash { inner, .. } => self.expression(inner),
-            Hash { outer, .. } => {
-                self.vector(outer);
-            }
-            HashPairs { keys, .. }
-            | Merge { keys }
-            | MergeDescending { keys }
-            | MergeFromRight { keys }
-            | HashRightSemi { keys, .. } => {
-                self.vector(keys);
-            }
-            OrderedFull { keys, descending } => {
-                self.vector(keys);
-                self.vector(descending);
-            }
-            MergeUsing { left, right } => {
-                self.vector(left);
-                self.vector(right);
-            }
-            RecordMerge { fields, .. } => {
-                self.vector(fields);
-            }
-            NestedLoop { .. } | RecordHash { .. } | ConstantFull { .. }
-            | CountedHash { .. } | MergeRightAnti { .. } => {}
         }
     }
 
