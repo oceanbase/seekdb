@@ -43,3 +43,49 @@ SELECT * FROM p ORDER BY v;
 ALTER TABLE p DROP COLUMN score;
 SELECT c.conname FROM pg_constraint c WHERE c.conname='reasonable';
 DROP TABLE p,b;
+
+-- Only disclose partition keys visible to the writer.
+CREATE TABLE slots(k int,bucket int) PARTITION BY LIST ((k+0));
+CREATE TABLE bands PARTITION OF slots FOR VALUES IN (1) PARTITION BY RANGE(bucket);
+CREATE ROLE app_writer;
+GRANT INSERT ON slots TO app_writer;
+GRANT SELECT(k) ON bands TO app_writer;
+SET ROLE app_writer;
+--error 23514
+INSERT INTO slots VALUES(1,42);
+--echo [$pg_error_detail]
+--error 23514
+INSERT INTO slots VALUES(2,43);
+--echo [$pg_error_detail]
+RESET ROLE;
+GRANT SELECT(bucket) ON bands TO app_writer;
+GRANT SELECT(k) ON slots TO app_writer;
+SET ROLE app_writer;
+--error 23514
+INSERT INTO slots VALUES(1,42);
+--echo [$pg_error_detail]
+--error 23514
+INSERT INTO slots VALUES(2,43);
+--echo [$pg_error_detail]
+RESET ROLE;
+GRANT SELECT ON slots TO app_writer;
+SET ROLE app_writer;
+--error 23514
+INSERT INTO slots VALUES(2,44);
+--echo [$pg_error_detail]
+RESET ROLE;
+DROP TABLE slots;
+DROP ROLE app_writer;
+
+BEGIN;
+CREATE TABLE event_log(k int) PARTITION BY LIST(k);
+CREATE TABLE event_first PARTITION OF event_log FOR VALUES IN (1);
+CREATE TABLE event_second PARTITION OF event_log FOR VALUES IN (2);
+--delimiter //
+CREATE FUNCTION change_key() RETURNS trigger AS $$BEGIN NEW.k := 2; RETURN NEW; END$$ LANGUAGE plpgsql//
+--delimiter ;
+CREATE TRIGGER change_key BEFORE INSERT ON event_first FOR EACH ROW EXECUTE FUNCTION change_key();
+--error 23514
+INSERT INTO event_log VALUES(1);
+--echo [$pg_error_detail]
+ROLLBACK;

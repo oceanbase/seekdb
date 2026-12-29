@@ -62,6 +62,15 @@ impl Calls<'_> {
                         && item.rights.contains(sought.rights) && item.options.contains(sought.options)
                 })));
             }
+            (AclDefault, [kind, owner]) => {
+                let code = text_arg(kind)?;
+                let owner = resolver.user_name(oid_arg(owner)?)?;
+                let acl = catalog::AclKind::default_items(code, owner).ok_or_else(|| {
+                    Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+                        format!("unrecognized object type abbreviation: {code}"))
+                })?;
+                return Ok(ScalarValue::binary(acl.into_bytes().into()));
+            }
             (MakeAclItem, [grantee, grantor, modes, grantable]) => {
                 let mut rights = Privileges::default();
                 for mode in text_arg(modes)?.split(',').map(str::trim) {

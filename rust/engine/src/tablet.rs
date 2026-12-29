@@ -1196,6 +1196,9 @@ impl TabletStore {
                 Err(Error::Transaction(error))
                     if error.internal() == Some(transaction::Error::PhysicalMergeRequired) =>
                 {
+                    // A checkpoint can require committed coverage before the publisher
+                    // replaces the cached view. Wait for that replacement before retrying.
+                    self.tables.wait_for_publication()?;
                     let (current, current_metadata) = pin()?;
                     if current.coverage == physical.coverage {
                         return Err(Error::Transaction(error));

@@ -40,6 +40,7 @@ SAVEPOINT before_duplicate;
 CREATE UNIQUE INDEX mi_duplicate ON mi_work(k);
 ROLLBACK TO before_duplicate;
 SELECT count(*) FROM mi_work;
-REINDEX TABLE mi_work;
+REINDEX INDEX mi_pair;
+REINDEX INDEX mi_unique;
 SELECT count(*),sum(i) FROM mi_work WHERE k=0;
 ROLLBACK;

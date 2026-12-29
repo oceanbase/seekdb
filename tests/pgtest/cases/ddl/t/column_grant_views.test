@@ -6,6 +6,7 @@ CREATE VIEW v_cols AS SELECT hidden AS val,k FROM parent_cols;
 GRANT SELECT(val) ON v_cols TO v_reader;
 GRANT SELECT(k),REFERENCES(k) ON parent_cols TO v_reader;
 CREATE OR REPLACE VIEW v_cols AS SELECT hidden AS val,k FROM parent_cols;
+GRANT CREATE ON SCHEMA public TO v_reader;
 SET ROLE v_reader;
 SELECT val FROM v_cols;
 --error 42501
@@ -20,4 +21,5 @@ DROP TABLE child_ok;
 RESET ROLE;
 DROP VIEW v_cols;
 DROP TABLE parent_cols;
+REVOKE CREATE ON SCHEMA public FROM v_reader;
 DROP ROLE v_reader;

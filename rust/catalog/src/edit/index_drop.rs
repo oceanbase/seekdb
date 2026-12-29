@@ -26,7 +26,8 @@ impl CatalogEdit<'_> {
         let mut indexes = Vec::with_capacity(names.len());
         let mut heaps = BTreeMap::new();
         for &name in names {
-            let (index, heap) = self.index_target(name)?;
+            let (index, entry) = self.index_target(name)?;
+            let heap = read.require::<Class>(entry.indrelid)?;
             let ns = read.require::<Namespace>(index.relnamespace)?;
             if !read.inherits(self.actor, ns.nspowner)? {
                 self.require_owner(&index)?;

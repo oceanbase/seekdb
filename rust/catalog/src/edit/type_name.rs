@@ -56,6 +56,7 @@ impl TypeDefinition {
             typcategory: "A".into(),
             typisdefined: 1, typinput: Oid::INVALID, typoutput: Oid::INVALID,
             typmodin: Oid::INVALID, typmodout: Oid::INVALID,
+            typstorage: "x".into(),
             typalign: (if self.typalign == "d" { "d" } else { "i" }).into(),
             typispreferred: 0,
             typnotnull: 0,

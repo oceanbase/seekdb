@@ -655,12 +655,6 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 self.evaluate(|ctx| Ok(program.evaluate_with_context(args, ctx)?))
             }
             (Wasm(oid), args) => self.invoke_wasm(oid, args),
-            (Native { oid, element, .. }, args) => {
-                let owner = self.access.owner.ok_or_else(sql_error::unsupported)?;
-                let resolver = self.access.resolver()?;
-                let catalog::BlockFunction { source: symbol, definition: def, .. } = resolver.block_function(oid)?;
-                self.session.native_scalar(owner, resolver, &symbol, &def, element, args)
-            }
             (Stored(call), args) => self.invoke_routine(call, args),
             (ToJsonb(Some(ty)), [value]) => {
                 Ok(physical_expr::postgres_input(self.to_json(value, ty)?, Oid::JSONB, -1)?)
@@ -818,11 +812,6 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
             }
             (RegexpReplace, [input, pattern, replacement, flags @ ..]) => {
                 let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
-                if input.is_native_text() {
-                    let raw = input.as_bytes().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
-                    return sql_function::replace_native_text(raw, text_arg(pattern)?, text_arg(replacement)?, flags)
-                        .map_err(Into::into);
-                }
                 sql_function::regexp_replace(text_arg(input)?, text_arg(pattern)?, text_arg(replacement)?, flags)
                     .map(text).map_err(Into::into)
             }
@@ -942,6 +931,10 @@ Ok(self.access.resolver()?.table_size(Oid(id as u32))?
             }
             (ColumnDescription, [id, n]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;let n=n.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(self.access.resolver()?.description(Oid(id as u32), Some("pg_class"), n)?.map_or(ScalarValue::NULL, text))
+            }
+            (FunctionSqlBody, [id]) => {
+                let body = self.access.resolver()?.function_sql_body(oid_arg(id)?)?;
+                Ok(body.map_or(ScalarValue::NULL, text))
             }
             (FunctionArguments | FunctionIdentityArguments, [id]) => {
                 let oid = Oid(id.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)? as u32);
@@ -1151,11 +1144,13 @@ Ok(self.access.resolver()?.constraint_definition(
                 let member = binding::catalog::enum_input(resolver, &ty, text_arg(raw)?)?;
                 Ok(ScalarValue::named_enum(&ty, member).map_err(physical_expr::Error::from)?)
             }
+            // The listener starts after recovery. There is no hot standby mode.
+            (IsInRecovery, []) => Ok(ScalarValue::boolean(false)),
             (CurrentWalLsn, []) => {
                 let lsn = self.access.instance.engine().current_wal_lsn()?;
                 Ok(ScalarValue::bigint(sql_types::postgres::Lsn(lsn).packed()))
             }
-            (MakeAclItem | AclContains | TablePrivilege | ColumnPrivilege | AnyColumnPrivilege | SequencePrivilege | FunctionPrivilege
+            (AclDefault | MakeAclItem | AclContains | TablePrivilege | ColumnPrivilege | AnyColumnPrivilege | SequencePrivilege | FunctionPrivilege
                 | TypePrivilege | SchemaPrivilege | DatabasePrivilege | LanguagePrivilege | LargeObjectPrivilege | ObjectAcl, args) =>
                 self.privilege_function(function, args),
             (LoCreate | LoUnlink | LoOpen | LoClose | LoRead | LoWrite | LoTruncate

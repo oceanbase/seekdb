@@ -58,6 +58,15 @@ pub enum CommentTarget<'a> {
 }
 
 impl CatalogEdit<'_> {
+    pub fn comment_schema(&self, name: &str, text: Option<&str>) -> Result<(), Error> {
+        let w = self.writer();
+        let schema = self.lock_namespace(w.read, name, false)?;
+        if !w.read.role_privilege(self.actor, schema.nspowner, "USAGE")? {
+            return Err(Error::NotOwner("schema", schema.nspname));
+        }
+        w.set_comment(ObjectAddress::namespace(schema.oid), text)
+    }
+
     pub fn stage_domain_comment(
         &self, oid: Oid, constraint: Option<&str>, text: Option<&str>,
     ) -> Result<(), Error> {

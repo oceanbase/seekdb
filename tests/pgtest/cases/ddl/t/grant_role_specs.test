@@ -1,6 +1,7 @@
 --disable_query_log
 begin;
 create role actor_acl;
+GRANT CREATE ON SCHEMA public TO actor_acl;
 set local role actor_acl;
 create table acl_check(k int);
 revoke all on acl_check from current_user, public;

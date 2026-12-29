@@ -30,9 +30,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|edit| Ok(edit.create_policy(table, name, roles, command, permissive, using, check)?))
     }
 
-    pub(super) fn drop_policy(&self, table: catalog::TableName<'_>, name: &str) -> error::Result<()> {
+    pub(super) fn drop_policy(&self, table: catalog::TableName<'_>, name: &str, if_exists: bool) -> error::Result<()> {
         self.execute(|edit| {
-            let root = edit.policy_for_drop(table, name)?;
+            let root = match edit.policy_for_drop(table, name) {
+                Err(catalog::Error::MissingMember("policy", _)) if if_exists => return Ok(()),
+                result => result?,
+            };
             self.delete_objects(&edit, &[root], catalog::DropBehavior::Restrict, &mut [])
         })
     }

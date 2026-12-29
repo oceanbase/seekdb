@@ -404,6 +404,65 @@ impl Resolver<'_, '_> {
         Ok(Some(self.visible_function(&p)?))
     }
 
+    pub fn function_sql_body(self, oid: Oid) -> Result<Option<String>> {
+        let Some(p) = self.reader.get::<Proc>(oid)? else { return Ok(None) };
+        p.prosqlbody.is_some().then(|| self.render_sql_body(&p)).transpose()
+    }
+
+    fn render_sql_body(self, p: &Proc) -> Result<String> {
+        let function = self.load_function(p.clone())?;
+        Ok(match &function.body {
+            query::FunctionBody::Expression(expr) => {
+                let value = self.render_function_expression(expr, &p.argument_names()?, function.args.len())?;
+                if function.atomic {
+                    let target = match expr.as_ref() {
+                        query::Expr::Case(_) => format!("\n         {value} AS \"case\""),
+                        query::Expr::Call {
+                            function: query::Function::ArrayConstructor,
+                            ..
+                        } => format!(" {value} AS \"array\""),
+                        _ => format!(" {value}"),
+                    };
+                    format!("BEGIN ATOMIC\n SELECT{target};\nEND")
+                } else {
+                    format!("RETURN {value}")
+                }
+            }
+            query::FunctionBody::SqlQuery {
+                insert: Some(insert),
+                ..
+            } => {
+                let sql = self.atomic_insert(
+                    insert,
+                    &function.args,
+                    Some((&p.proname, &p.argument_names()?)),
+                )?;
+                format!("BEGIN ATOMIC\n{sql};\nEND")
+            }
+            query::FunctionBody::SqlQuery {
+                select: Some(select),
+                ..
+            } => {
+                let sql = self.atomic_select(select, &function.args, true)?;
+                if function.atomic {
+                    format!("BEGIN ATOMIC\n {sql};\nEND")
+                } else {
+                    let value = sql.strip_prefix("SELECT ").ok_or(Error::InvalidCatalog)?;
+                    format!("RETURN {value}")
+                }
+            }
+            query::FunctionBody::SqlQuery { updates, .. } if !updates.is_empty() => {
+                format!("BEGIN ATOMIC\n{};\nEND", self.atomic_statement(updates)?)
+            }
+            query::FunctionBody::SqlQuery { .. }
+                if function.atomic && p.prokind == ProcedureKind::Procedure =>
+            {
+                "BEGIN ATOMIC\nEND".into()
+            }
+            _ => return Err(Error::InvalidCatalog),
+        })
+    }
+
     pub fn function_sql(self, oid: Oid) -> Result<Option<String>> {
         let Some(p) = self.reader.get::<Proc>(oid)? else { return Ok(None) };
         let ns = self.reader.require::<Namespace>(p.pronamespace)?;
@@ -433,57 +492,7 @@ impl Resolver<'_, '_> {
         };
         let security = if p.prosecdef != 0 { "\n SECURITY DEFINER" } else { "" };
         let body = if p.prosqlbody.is_some() {
-            let function = self.load_function(p.clone())?;
-            match &function.body {
-                query::FunctionBody::Expression(expr) => {
-                    let value = self.render_function_expression(expr, &p.argument_names()?, function.args.len())?;
-                    if function.atomic {
-                        let target = match expr.as_ref() {
-                            query::Expr::Case(_) => format!("\n         {value} AS \"case\""),
-                            query::Expr::Call {
-                                function: query::Function::ArrayConstructor,
-                                ..
-                            } => format!(" {value} AS \"array\""),
-                            _ => format!(" {value}"),
-                        };
-                        format!("BEGIN ATOMIC\n SELECT{target};\nEND")
-                    } else {
-                        format!("RETURN {value}")
-                    }
-                }
-                query::FunctionBody::SqlQuery {
-                    insert: Some(insert),
-                    ..
-                } => {
-                    let sql = self.atomic_insert(
-                        insert,
-                        &function.args,
-                        Some((&p.proname, &p.argument_names()?)),
-                    )?;
-                    format!("BEGIN ATOMIC\n{sql};\nEND")
-                }
-                query::FunctionBody::SqlQuery {
-                    select: Some(select),
-                    ..
-                } => {
-                    let sql = self.atomic_select(select, &function.args, true)?;
-                    if function.atomic {
-                        format!("BEGIN ATOMIC\n {sql};\nEND")
-                    } else {
-                        let value = sql.strip_prefix("SELECT ").ok_or(Error::InvalidCatalog)?;
-                        format!("RETURN {value}")
-                    }
-                }
-                query::FunctionBody::SqlQuery { updates, .. } if !updates.is_empty() => {
-                    format!("BEGIN ATOMIC\n{};\nEND", self.atomic_statement(updates)?)
-                }
-                query::FunctionBody::SqlQuery { .. }
-                    if function.atomic && p.prokind == ProcedureKind::Procedure =>
-                {
-                    "BEGIN ATOMIC\nEND".into()
-                }
-                _ => return Err(Error::InvalidCatalog),
-            }
+            self.render_sql_body(&p)?
         } else {
             let mut delimiter = format!("${}", kind.to_ascii_lowercase());
             while p.prosrc.contains(&delimiter) {
@@ -898,7 +907,7 @@ impl Resolver<'_, '_> {
             .map(|key| {
                 let n = key.parse::<u16>().map_err(|_| Error::InvalidCatalog)?;
                 let column = self.reader.require::<Attribute>((i64::from(relation) << 16) | i64::from(n))?;
-                Ok(identifier(&column.attname))
+                Ok(identifier::quote(column.attname.clone()))
             })
             .collect()
     }
@@ -1275,14 +1284,14 @@ impl Resolver<'_, '_> {
         let table = if pretty {
             self.relation_label(base.oid)?.ok_or(Error::InvalidCatalog)?
         } else {
-            format!("{}.{}", identifier(&ns.nspname), identifier(&base.relname))
+            format!("{}.{}", identifier::quote(ns.nspname), identifier::quote(base.relname))
         };
         let only = if base.relkind == "p" { "ONLY " } else { "" };
         let (keys, included) = keys.split_at_checked(index.indnkeyatts.try_into()?).ok_or(Error::InvalidCatalog)?;
         let include = if included.is_empty() { String::new() } else { format!(" INCLUDE ({})", included.join(", ")) };
         Ok(Some(format!(
             "CREATE {unique}INDEX {} ON {only}{table} USING {} ({}){include}{nulls}{predicate}",
-            identifier(&class.relname),
+            identifier::quote(class.relname),
             identifier(&method.amname),
             keys.join(", ")
         )))

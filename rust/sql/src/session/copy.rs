@@ -47,7 +47,6 @@ struct Field {
     ty: Oid,
     logical: SqlType,
     checks: Vec<catalog::Check>,
-    io: Option<catalog::TypeIo>,
     force_quote: bool,
     force_null: bool,
     force_not_null: bool,
@@ -213,7 +212,7 @@ fn fields(schema: &[catalog_types::Column], table: &str, columns: &[parser::Node
         .map(|slot| {
             let logical = schema[slot].column_type.sql_type.clone();
             let ty = field_type(&logical)?;
-            Ok(Field { slot, ty, logical, checks: Vec::new(), io: None, force_quote: false, force_null: false, force_not_null: false })
+            Ok(Field { slot, ty, logical, checks: Vec::new(), force_quote: false, force_null: false, force_not_null: false })
         })
         .collect()
 }
@@ -412,9 +411,6 @@ impl Session {
             }
         };
         let target = table.target();
-        for field in &mut fields {
-            field.io = access.resolver()?.type_io(&field.logical, input)?;
-        }
         let predicate = if let Some(filter) = syntax.filter {
             let name = catalog::TableName { schema: target.schema()?, table: target.name() };
             let metadata = match target {
@@ -612,21 +608,12 @@ impl Session {
                             let name = &table.codec().columns()[field.slot].name;
                             serde_json::to_writer(&mut *output, std::str::from_utf8(name)?)?;
                             let datum = &row.values()[field.slot];
-                            if let Some(io) = field.io.as_ref().filter(|_| !datum.is_null()) {
-                                let bytes = datum.as_bytes().ok().flatten().ok_or_else(sql_error::invalid_row)?;
-                                let text = self.type_io(access.owner, io, Some(bytes))?;
-                                output.push(b':');
-                                serde_json::to_writer(&mut *output, std::str::from_utf8(&text)?)?;
-                                continue;
-                            }
                             let value = functions.to_json(datum, field.ty)?;
                             write!(output, ":{value}")?;
                         }
                         output.write_all(b"}\n")?;
                     } else {
-                        text::write_row(&copy.fields, &copy.options, row.values(), output, |io, bytes| {
-                            self.type_io(access.owner, io, Some(bytes))
-                        })?;
+                        text::write_row(&copy.fields, &copy.options, row.values(), output)?;
                     }
                     writer.record(output, true)?;
                     output.clear();
@@ -660,8 +647,7 @@ impl Session {
                 for (slot, column) in columns.iter().enumerate() {
                     let logical = column.descriptor.sql_type.clone();
                     let ty = field_type(&logical)?;
-                    let io = names.output_function(&logical)?;
-                    schema.push(Field { slot, ty, logical, checks: Vec::new(), io, force_quote: false, force_null: false, force_not_null: false });
+                    schema.push(Field { slot, ty, logical, checks: Vec::new(), force_quote: false, force_null: false, force_not_null: false });
                 }
                 let names: Vec<_> = columns.iter().map(|c| c.name.as_slice()).collect();
                 bind_flags(&copy.options, &mut schema, &names, &[])?;
@@ -679,7 +665,7 @@ impl Session {
                     binary::write_row(schema, copy.options.encoding, &row, output)?;
                 } else if copy.options.json {
                     let access = match names.labels {
-                        Some(super::Labels::Live(_, access)) => Some(access),
+                        Some(super::Labels::Live(access)) => Some(access),
                         _ => None,
                     };
                     output.push(b'{');
@@ -687,18 +673,12 @@ impl Session {
                         if i > 0 { output.push(b','); }
                         serde_json::to_writer(&mut *output, std::str::from_utf8(&columns[i].name)?)?;
                         let datum = &row[field.slot];
-                        if field.io.is_some() && !datum.is_null() {
-                            let bytes = datum.as_bytes().ok().flatten().ok_or_else(sql_error::invalid_row)?;
-                            output.push(b':');
-                            serde_json::to_writer(&mut *output, &names.native_text(&field.logical, bytes)?)?;
-                            continue;
-                        }
                         let value = super::functions::json_value(access, &clock, datum, field.ty)?;
                         write!(output, ":{value}")?;
                     }
                     output.extend_from_slice(b"}\n");
                 } else {
-                    text::write_row(schema, &copy.options, &row, output, |io, bytes| names.render_native(io, bytes))?;
+                    text::write_row(schema, &copy.options, &row, output)?;
                 }
                 writer.record(output, true)?;
                 output.clear();

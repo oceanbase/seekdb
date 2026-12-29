@@ -15,10 +15,13 @@ import struct
 import subprocess
 import tempfile
 import time
+from threading import Barrier
 from uuid import UUID
 
 import psycopg
 from psycopg.pq import DiagnosticField, ExecStatus, TransactionStatus
+
+from postgres_copy import check_copy_protocol
 
 
 def wait_for_log(process, log, pattern):
@@ -92,7 +95,28 @@ def check_named_time_zones(client):
     client.execute("RESET TIME ZONE")
 
 
+def check_parameter_encoding(client):
+    warnings = []
+
+    def record(diag):
+        warnings.append((diag.sqlstate, diag.severity, diag.message_primary, diag.message_detail))
+
+    client.add_notice_handler(record)
+    client.execute("SET client_encoding='LATIN1'")
+    client.execute(r"SET timezone=U&'<\00E9>-4'")
+    assert client.pgconn.parameter_status(b"TimeZone") == b"<\xe9>-4"
+    client.execute(r"SET timezone=U&'<\20AC>-2'")
+    assert warnings == [("22P05", "WARNING", 'could not report value of parameter "TimeZone" to the client',
+                         'The value cannot be converted to client encoding "LATIN1".')], warnings
+    assert client.pgconn.parameter_status(b"TimeZone") == b"<\xe9>-4"
+    client.execute("RESET client_encoding")
+    assert client.execute("SHOW TimeZone").fetchone() == ("<€>-2",)
+    client.remove_notice_handler(record)
+
+
 def check_parameter_status(port, password):
+    with closing(connect(port, password)) as client:
+        check_parameter_encoding(client)
     # Check libpq's own cache, which can only be updated by ParameterStatus.
     with closing(connect(port, password)) as client:
         # psycopg uses the advertised zoneinfo key for binary timestamptz.
@@ -352,10 +376,223 @@ def expect_error(cursor, sql, code, message=None):
         raise AssertionError(f"expected PostgreSQL SQLSTATE {code} executing {sql}")
 
 
+def check_query_diagnostics(client):
+    for sql, token, context in (
+        ("SELECT repeat('字',20)::json", "字" * 20, "JSON data, line 1: ..." + "字" * 16),
+        (r"SELECT E'  \n  nope \n'::json", "nope", "JSON data, line 2:   nope..."),
+        ("SELECT '[abc]'::jsonb", "abc", "JSON data, line 1: [abc..."),
+    ):
+        diag = expect_error(client, sql, "22P02")
+        assert diag.message_detail == f'Token "{token}" is invalid.'
+        assert diag.context == context, diag.context
+
+    client.execute("CREATE TEMP TABLE probe_alias(id int)")
+    for sql in (
+        "DELETE FROM probe_alias AS p WHERE probe_alias.id = 0",
+        "UPDATE probe_alias p SET id = 1 WHERE probe_alias.id = 0",
+        "SELECT probe_alias.id FROM probe_alias p",
+    ):
+        diag = expect_error(client, sql, "42P01")
+        assert diag.statement_position == str(sql.index("probe_alias.id") + 1)
+        assert diag.message_hint == 'Perhaps you meant to reference the table alias "p".'
+    client.execute("SELECT id FROM probe_alias WHERE EXISTS (SELECT 1 FROM probe_alias p WHERE p.id = probe_alias.id)")
+
+    # A syntax error anywhere in a simple query batch must precede all results.
+    for sql in ("SELECT 5 ; SELECT 6 + ; SELECT 7", "select '树;叶'; /* 注释 */ select 1; select 2 + ;"):
+        client.pgconn.send_query(sql.encode())
+        result, = client.wait(psycopg.generators.execute(client.pgconn))
+        assert result.error_field(DiagnosticField.SQLSTATE) == b"42601", result.error_message
+        assert result.error_field(DiagnosticField.STATEMENT_POSITION) == str(sql.rindex("+ ;") + 3).encode()
+
+
+def check_trigger_notices(client):
+    notices = []
+
+    def record(diag):
+        notices.append((diag.severity, diag.sqlstate, diag.message_primary))
+
+    client.add_notice_handler(record)
+    client.execute("""
+        BEGIN;
+        CREATE TABLE sender(k int);
+        CREATE TABLE receiver(k int);
+        CREATE FUNCTION receive_packet() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          RAISE WARNING 'receive %', pg_trigger_depth();
+          RAISE EXCEPTION SQLSTATE 'U9999';
+        END;
+        $$;
+        CREATE TRIGGER receive BEFORE INSERT ON receiver FOR EACH ROW EXECUTE FUNCTION receive_packet();
+        CREATE FUNCTION send_packet() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          RAISE NOTICE 'send %', pg_trigger_depth();
+          BEGIN
+            INSERT INTO receiver VALUES (NEW.k);
+          EXCEPTION WHEN SQLSTATE 'U9999' THEN
+            RAISE NOTICE 'caught % %', SQLSTATE,pg_trigger_depth();
+          END;
+          IF NEW.k=2 THEN
+            INSERT INTO receiver VALUES (NEW.k);
+          END IF;
+          RETURN NEW;
+        END;
+        $$;
+        CREATE TRIGGER send BEFORE INSERT ON sender FOR EACH ROW EXECUTE FUNCTION send_packet();
+        INSERT INTO sender VALUES (1);
+        SAVEPOINT safe;
+    """)
+    expected = [("NOTICE", "00000", "send 1"), ("WARNING", "01000", "receive 2"),
+                ("NOTICE", "00000", "caught U9999 1")]
+    assert notices == expected, notices
+    notices.clear()
+    diag = expect_error(client, "INSERT INTO sender VALUES (2)", "U9999", "U9999")
+    assert diag.context == """PL/pgSQL function receive_packet() line 4 at RAISE
+SQL statement "INSERT INTO receiver VALUES (NEW.k)"
+PL/pgSQL function send_packet() line 10 at SQL statement""", diag.context
+    assert notices == [*expected, ("WARNING", "01000", "receive 2")], notices
+    client.execute("ROLLBACK TO safe")
+    counts = client.execute("SELECT pg_trigger_depth(),(SELECT count(*) FROM sender),(SELECT count(*) FROM receiver)")
+    assert counts.fetchone() == (0, 1, 0)
+    client.execute("ROLLBACK")
+    client.remove_notice_handler(record)
+
+
+def check_function_context(client):
+    client.execute("""
+        BEGIN;
+        CREATE FUNCTION test_quotient(x float8) RETURNS float8 LANGUAGE plpgsql AS $$
+        BEGIN
+          RETURN 8/x;
+        END
+        $$;
+        CREATE FUNCTION outer_quotient() RETURNS void LANGUAGE plpgsql AS $$
+        BEGIN
+          PERFORM test_quotient(0.0);
+        END
+        $$;
+    """)
+    diag = expect_error(client, "SELECT outer_quotient()", "22012")
+    assert diag.context == """PL/pgSQL function test_quotient(double precision) line 3 at RETURN
+SQL statement "SELECT test_quotient(0.0)"
+PL/pgSQL function outer_quotient() line 3 at PERFORM""", diag.context
+    client.execute("ROLLBACK")
+
+    client.execute("""
+        BEGIN;
+        CREATE TABLE src(i int);
+        CREATE TABLE aux(i int);
+        CREATE TABLE dest(i int);
+        CREATE FUNCTION wrap_query() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          INSERT INTO aux VALUES(NEW.i);
+          RETURN NEW;
+        END;
+        $$;
+        CREATE TRIGGER bx AFTER INSERT ON src FOR EACH ROW EXECUTE FUNCTION wrap_query();
+        CREATE FUNCTION inner_query() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
+        CREATE TRIGGER by_row AFTER INSERT ON aux FOR EACH ROW EXECUTE FUNCTION inner_query();
+    """)
+    caller = """
+SQL statement "INSERT INTO aux VALUES(NEW.i)"
+PL/pgSQL function wrap_query() line 3 at SQL statement"""
+    # Only the innermost command owns the cursor position. Each caller adds context.
+    for statement, operation, state, query, position in (
+        ("INSERT INTO no_such_table VALUES(NEW.i)", "SQL statement", "42P01",
+         "INSERT INTO no_such_table VALUES(NEW.i)", "13"),
+        ("INSERT INTO dest(unknown_field) VALUES(NEW.i)", "SQL statement", "42703",
+         "INSERT INTO dest(unknown_field) VALUES(NEW.i)", "18"),
+        ("INSERT INTO dest VALUES(no_such_column)", "SQL statement", "42703",
+         "INSERT INTO dest VALUES(no_such_column)", "25"),
+        ("PERFORM upper('效'), no_such_column FROM dest", "PERFORM", "42703",
+         "SELECT upper('效'), no_such_column FROM dest", "20"),
+        ("EXECUTE 'SELECT µ FROM not_there'", "EXECUTE", "42P01", "SELECT µ FROM not_there", "15"),
+        ("EXECUTE 'SELECT 1 + '", "EXECUTE", "42601", "SELECT 1 + ", "12"),
+        ("NEW.i := no_such_column + 1", "assignment", "42703", "NEW.i := no_such_column + 1", "10"),
+        ("RETURN no_such_column", "RETURN", "42703", "no_such_column", "1"),
+        ("SELECT x INTO NEW.i FROM dest", "SQL statement", "42703", "SELECT x            FROM dest", "8"),
+        ("PERFORM does_not_exist(NEW.i)", "PERFORM", "42883", "SELECT does_not_exist(NEW.i)", "8"),
+        ("EXECUTE 'SELECT 1/0'", "EXECUTE", "22012", "SELECT 1/0", None),
+        ("INSERT INTO dest VALUES (NEW.bad)", "SQL statement", "42703", "INSERT INTO dest VALUES (NEW.bad)", None),
+        ("INSERT INTO dest SELECT new.bad FROM dest new", "SQL statement", "42703",
+         "INSERT INTO dest SELECT new.bad FROM dest new", None),
+    ):
+        client.execute("SAVEPOINT p")
+        client.execute(f"""CREATE OR REPLACE FUNCTION inner_query() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  {statement};
+  RETURN NEW;
+END;
+$$""")
+        diag = expect_error(client, "INSERT INTO src VALUES(0)", state)
+        context = f"PL/pgSQL function inner_query() line 3 at {operation}" + caller
+        if position is None:
+            if state == "42703":
+                assert diag.message_primary == 'record "new" has no field "bad"'
+            context = f'SQL statement "{query}"\n' + context
+            query = None
+        assert diag.statement_position is None
+        assert (diag.internal_position, diag.internal_query) == (position, query), statement
+        assert diag.context == context, (statement, diag.context)
+        client.execute("ROLLBACK TO p")
+    client.execute("ROLLBACK")
+
+
+def check_trigger_cancellation(client, observer):
+    client.execute("""
+        BEGIN;
+        CREATE TABLE delay_source(i int);
+        CREATE TABLE delay_target(i int);
+        CREATE FUNCTION delay_write() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          INSERT INTO delay_target VALUES(NEW.i);
+          IF NEW.i=1 THEN
+            PERFORM pg_sleep(10);
+          ELSE
+            PERFORM pg_sleep(0.2);
+          END IF;
+          RETURN NEW;
+        END;
+        $$;
+        CREATE TRIGGER delay BEFORE INSERT ON delay_source FOR EACH ROW EXECUTE FUNCTION delay_write();
+        SAVEPOINT clean;
+    """)
+
+    def check(diag, reason):
+        assert diag.message_primary == "canceling statement due to " + reason
+        assert client.info.transaction_status == TransactionStatus.INERROR
+        assert "PL/pgSQL function delay_write()" in diag.context and "at PERFORM" in diag.context
+        client.execute("ROLLBACK TO clean")
+        counts = client.execute("SELECT pg_trigger_depth(), (SELECT count(*) FROM delay_source), "
+                                "(SELECT count(*) FROM delay_target)")
+        assert counts.fetchone() == (0, 0, 0)
+
+    pid = client.info.backend_pid
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(expect_error, client, "INSERT INTO delay_source VALUES(1)", "57014")
+        deadline = time.monotonic() + 5
+        while not observer.execute("SELECT 1 FROM pg_stat_activity WHERE pid=%s "
+                                   "AND state='active' AND wait_event='PgSleep'", (pid,)).fetchone():
+            assert not pending.done() and time.monotonic() < deadline, "trigger did not enter pg_sleep"
+            time.sleep(0.005)
+        sent = time.monotonic()
+        client.cancel()
+        diag = pending.result(timeout=5)
+        assert time.monotonic() - sent < 5
+        check(diag, "user request")
+    client.execute("SET LOCAL statement_timeout='500ms'")
+    check(expect_error(client, "INSERT INTO delay_source VALUES(2),(3),(4),(5),(6)", "57014"), "statement timeout")
+    client.execute("ROLLBACK")
+
+
 def run_error_fields(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "diagnostics", password, work / "diagnostics.log") as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
+            check_query_diagnostics(client)
+            check_function_context(client)
+            check_trigger_notices(client)
+            with closing(connect(port, password)) as observer:
+                check_trigger_cancellation(client, observer)
             expect_error(cursor, "SELECT DATE '2026-02-30' IS NULL", "22008")
             cursor.execute("SELECT TIMESTAMP 'infinity'::text")
             assert cursor.fetchone() == ("infinity",)
@@ -380,6 +617,16 @@ def run_error_fields(binary, work):
                     assert [str(v) for v in numeric.fetchone()] == ["3.50", "-3.50", "0.00"]
             # The wire reports character positions, even after multibyte text.
             for query, state, token in (
+                ("SELECT 123 /* gap */ || 2.5", "42883", "||"),
+                ("SELECT '1'::xid /* gap */   >= '2'::xid", "42883", ">="),
+                ("SELECT 1::oid8 /* gap */   ::oid", "42846", "::oid"),
+                ("SELECT 'x'::xid8", "22P02", "'x'"),
+                ("SELECT 1 GROUP BY 4", "42P10", "4"),
+                ("SELECT 1 ORDER BY 2", "42P10", "2"),
+                ("SELECT count(*) FROM (VALUES(1)) r(b), (VALUES(2)) s(b) GROUP BY b ORDER BY b", "42702", "b"),
+                ("SET search_path = NULL, NULL", "42601", ","),
+                ("SET LOCAL search_path TO NULL, foo", "42601", ","),
+                ("SET work_mem TO DEFAULT, '4MB'", "42601", ","),
                 ("DO $tag$begin; end;$TAG$", "42601", "$tag$"),
                 (r"SELECT E'a\'", "42601", "E'"),
                 (r"SELECT E'\uD800\u0041'", "42601", r"\u0041"),
@@ -430,7 +677,7 @@ def run_error_fields(binary, work):
             assert diag.severity_nonlocalized == "ERROR"
             assert diag.message_detail == "Failing row contains (3, null)."
 
-            # pgtest exposes SQLSTATE and the primary message, but not DETAIL.
+            # Check which relation and column are reported after partition routing.
             cursor.execute("CREATE TABLE routed(k int, v text, n int NOT NULL) PARTITION BY LIST(k)")
             cursor.execute("CREATE TABLE leaf_row(n int NOT NULL, v text, k int)")
             cursor.execute("ALTER TABLE routed ATTACH PARTITION leaf_row DEFAULT")
@@ -696,8 +943,8 @@ def run_catalog_format(binary, work):
             client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY)")
     marker = directory / "store" / "2" / "catalog.format"
     version = marker.read_bytes()
-    assert version == b"pg-catalog-v34", version
-    for old_version in (b"pg-catalog-v33", b"pg-catalog-v32", b"pg-catalog-v31", b"pg-catalog-v30", b"pg-catalog-v29", b"pg-catalog-v28"):
+    assert version == b"pg-catalog-v35", version
+    for old_version in (b"pg-catalog-v34", b"pg-catalog-v33", b"pg-catalog-v32", b"pg-catalog-v31", b"pg-catalog-v30", b"pg-catalog-v29", b"pg-catalog-v28"):
         marker.write_bytes(old_version)
         result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
         assert result.returncode != 0 and "incompatible catalog format" in result.stderr, result
@@ -906,8 +1153,9 @@ def frame(tag, body=b""):
     return tag + struct.pack("!I", len(body) + 4) + body
 
 
-def parse_frame(name, sql):
-    return frame(b"P", name + b"\0" + sql + b"\0\0\0")
+def parse_frame(name, sql, types=()):
+    params = struct.pack(f"!H{len(types)}I", len(types), *types)
+    return frame(b"P", name + b"\0" + sql + b"\0" + params)
 
 
 def wire_values(values):
@@ -929,17 +1177,25 @@ def execute_frame(portal=b""):
     return frame(b"E", portal + b"\0" + struct.pack("!I", 0))
 
 
-def exchange(sock, reader, *messages):
+def exchange(sock, reader, *messages, copy_data=()):
+    inputs = iter(copy_data)
     sock.sendall(b"".join(messages))
     responses = []
     while True:
         tag, length = struct.unpack("!cI", reader.read(5))
         body = reader.read(length - 4)
         assert len(body) == length - 4, tag
-        if tag == b"E":
+        if tag == b"G":
+            data = next(inputs)
+            sock.sendall(frame(b"f", b"cancel\0") if data is None else frame(b"d", data) + frame(b"c"))
+        elif tag == b"E":
             body = next(field[1:] for field in body.split(b"\0") if field.startswith(b"C"))
+        elif tag == b"N":
+            fields = {field[:1]: field[1:] for field in body.split(b"\0") if field}
+            body = fields[b"S"], fields[b"C"]
         responses.append((tag, body))
         if tag == b"Z":
+            assert not list(inputs), "missing CopyInResponse"
             return responses
 
 
@@ -977,6 +1233,15 @@ def check_portal_lifetime(sock, reader):
     expect([(b"C", b"ROLLBACK\0"), idle], rollback)
     expect([missing, idle], run_named, sync)
 
+    # Invalid Bind must fail before Execute and must not install a portal.
+    expect([(b"E", b"42P02"), idle], frame(b"Q", b"SELECT $1, $2\0"))
+    expect([(b"E", b"08P01"), idle], bind_frame(b"s", b"bad", values=[b"1"]), sync)
+    expect([missing, idle], execute_frame(b"bad"), sync)
+    expect([(b"E", b"08P01"), idle], bind_frame(b"s", inputs=[0, 1]), sync)
+    expect([(b"E", b"26000"), idle], bind_frame(b"missing"), sync)
+    expect([(b"E", b"42601"), idle], parse_frame(b"", b"SELECT 1; SELECT 2"), sync)
+    expect([bound, *row, idle], bind, run, sync)
+
     # Force division by zero at Execute. Later messages are discarded until Sync.
     fail = parse_frame(b"", b"SELECT 1/(i-1) FROM generate_series(1,2) AS g(i)")
     unnamed = bind_frame(b"")
@@ -991,6 +1256,76 @@ def check_portal_lifetime(sock, reader):
            parse_frame(b"", b"ROLLBACK TO SAVEPOINT a"), unnamed, run, sync)
     expect([bound, *row, active], bind, run, sync)
     expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    # AND CHAIN starts a fresh transaction, even when COMMIT has to roll back.
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([bound, active], named, sync)
+    expect([(b"C", b"COMMIT\0"), active], frame(b"Q", b"COMMIT AND CHAIN\0"))
+    expect([missing, failed], run_named, sync)
+    expect([parsed, bound, (b"C", b"ROLLBACK\0"), active],
+           parse_frame(b"", b"COMMIT AND CHAIN"), unnamed, run, sync)
+    expect([bound, *row, active], bind, run, sync)
+    expect([(b"C", b"SAVEPOINT\0"), active], frame(b"Q", b"SAVEPOINT s1\0"))
+    expect([parsed, bound, (b"E", b"22012"), failed], fail, unnamed, run, sync)
+    expect([(b"C", b"ROLLBACK\0"), active], frame(b"Q", b"ROLLBACK AND CHAIN\0"))
+    expect([(b"C", b"COMMIT\0"), idle], frame(b"Q", b"COMMIT AND NO CHAIN\0"))
+    expect([(b"E", b"25P01"), idle], frame(b"Q", b"ROLLBACK AND CHAIN\0"))
+
+    # A simple Query has an implicit transaction until BEGIN promotes it.
+    local = b"SET LOCAL work_mem = '1MB'; "
+    for command, invalid in ((b"COMMIT", b"SAVEPOINT x"), (b"ROLLBACK", b"RELEASE x")):
+        expect([(b"C", b"SET\0"), (b"N", (b"WARNING", b"25P01")), (b"C", command + b"\0"),
+                (b"E", b"25P01"), idle], frame(b"Q", local + command + b"; " + invalid + b"\0"))
+    expect([(b"C", b"SET\0"), (b"C", b"BEGIN\0"), (b"C", b"SAVEPOINT\0"),
+            (b"C", b"ROLLBACK\0"), (b"C", b"COMMIT\0"), idle],
+           frame(b"Q", local + b"BEGIN; SAVEPOINT x; ROLLBACK TO x; COMMIT\0"))
+    expect([(b"C", b"BEGIN\0"), (b"E", b"3B001"), failed], frame(b"Q", b"BEGIN; ROLLBACK TO x\0"))
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    # pg_cursors includes the executing portal as well as the idle named portal.
+    count = parse_frame(b"live", b"SELECT count(*) FROM pg_cursors")
+    count_bind = bind_frame(b"live")
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([parsed, bound, active], count, named, sync)
+    expect([bound, (b"D", wire_values([b"2"])), (b"C", b"SELECT 1\0"), active], count_bind, run, sync)
+    expect([(b"C", b"CLOSE CURSOR ALL\0"), active], frame(b"Q", b"CLOSE ALL\0"))
+    one = [bound, (b"D", wire_values([b"1"])), (b"C", b"SELECT 1\0")]
+    expect([*one, active], count_bind, run, sync)
+    expect([missing, failed], run_named, sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+    expect([*one, idle], count_bind, run, sync)
+
+
+def check_copy_batch(sock, reader):
+    # Keep each batch in a single Query, including CopyFail and subsequent results.
+    def check(sql, expected, *inputs):
+        messages = exchange(sock, reader, frame(b"Q", sql + b"\0"), copy_data=inputs)
+        actual = [(tag, body) for tag, body in messages if tag != b"T"]
+        assert actual == expected, (sql, actual)
+
+    copy_in = (b"G", b"\0\0\1\0\0")
+    copy_out = (b"H", b"\0\0\1\0\0")
+    done = (b"c", b"")
+    copied = (b"C", b"COPY 1\0")
+    idle, active = (b"Z", b"I"), (b"Z", b"T")
+    select = (b"C", b"SELECT 1\0")
+    rows = [(b"d", b"1\n"), (b"d", b"2\n")]
+    check(b"CREATE TEMP TABLE copy_batch(v int)", [(b"C", b"CREATE TABLE\0"), idle])
+    check(b"COPY copy_batch FROM STDIN; COPY copy_batch FROM STDIN; "
+          b"COPY (SELECT v FROM copy_batch ORDER BY v) TO STDOUT; SELECT 9",
+          [copy_in, copied, copy_in, copied, copy_out, *rows, done, (b"C", b"COPY 2\0"),
+           (b"D", wire_values([b"9"])), select, idle], b"2\n", b"1\n")
+    check(b"COPY copy_batch FROM STDIN; SELECT 1/0", [copy_in, copied, (b"E", b"22012"), idle], b"3\n")
+    check(b"INSERT INTO copy_batch VALUES(4); COPY copy_batch FROM STDIN",
+          [(b"C", b"INSERT 0 1\0"), copy_in, (b"E", b"22P02"), idle], b"bad\n")
+    check(b"INSERT INTO copy_batch VALUES(5); COPY copy_batch FROM STDIN",
+          [(b"C", b"INSERT 0 1\0"), copy_in, (b"E", b"57014"), idle], None)
+    check(b"SELECT count(*) FROM copy_batch", [(b"D", wire_values([b"2"])), select, idle])
+    check(b"BEGIN; COPY copy_batch FROM STDIN; SELECT count(*) FROM copy_batch",
+          [(b"C", b"BEGIN\0"), copy_in, copied, (b"D", wire_values([b"3"])), select, active], b"6\n")
+    check(b"ROLLBACK", [(b"C", b"ROLLBACK\0"), idle])
+    check(b"COPY copy_batch FROM STDOUT; COPY (SELECT v FROM copy_batch ORDER BY v) TO STDIN",
+          [copy_in, copied, copy_out, *rows, (b"d", b"7\n"), done, (b"C", b"COPY 3\0"), idle], b"7\n")
 
 
 def column_formats(description):
@@ -1111,6 +1446,145 @@ def check_temporal_portal(sock, reader):
     exchange(sock, reader, frame(b"Q", b"ROLLBACK\0"))
 
 
+def check_binary_parameters(client):
+    pg = client.pgconn
+    for label, days in (
+        (b"0001-01-01 BC", -730485), (b"0044-12-31 BC", -745826),
+        (b"1970-01-01 AD", -10957), (b"2000-01-01 AD", 0),
+        (b"2000-02-29 AD", 59), (b"12000-03-01 AD", 3652485),
+    ):
+        raw = struct.pack("!i", days)
+        row = pg.exec_params(b"SELECT to_date($1,'YYYY-MM-DD BC'),$2", [label, raw],
+                             param_types=[25, 1082], param_formats=[0, 1], result_format=1)
+        assert (row.ntuples, row.nfields) == (1, 2), row.error_message
+        for i in range(2):
+            assert (row.ftype(i), row.get_value(0, i)) == (1082, raw), label
+
+    short = bytes([0, 1, 2, 253, 254, 255])
+    long = bytes([0, 1, 2, 255, 254, 253, 254, 255])
+    line = struct.pack("!3d", 2.5, -3.25, 100)
+    blob = struct.pack("!6i2s3iB", 1, 1, 17, 4, 1, 2, b"\x00\xff", -1, 0, 1, 92)
+    for name, oid, data, expected in (
+        (b"line", 628, line, line), (b"macaddr", 829, short, short),
+        (b"macaddr8", 774, long, long), (b"macaddr8", 774, short, long),
+        (b"bytea[]", 1001, blob, blob),
+    ):
+        row = pg.exec_params(b"SELECT $1::" + name, [data], param_types=[oid],
+                             param_formats=[1], result_format=1)
+        assert (row.ntuples, row.nfields) == (1, 1), row.error_message
+        assert (row.ftype(0), row.get_value(0, 0)) == (oid, expected), name
+    bad = pg.exec_params(b"SELECT $1::line", [bytes(24)], param_types=[628], param_formats=[1], result_format=1)
+    assert bad.error_field(DiagnosticField.SQLSTATE) == b"22P03", bad.error_message
+
+    for oid in (5069, 6437):
+        for n in (0, 1, 1 << 63, (1 << 64) - 1):
+            value = struct.pack("!Q", n)
+            row = pg.exec_params(b"SELECT $1", [value], param_types=[oid], param_formats=[1], result_format=1)
+            assert row.ntuples == 1 and row.ftype(0) == oid, row.error_message
+            assert row.get_value(0, 0) == value, (oid, n)
+        row = pg.exec_params(b"SELECT $1", [b"0xffffffffffffffff"], param_types=[oid])
+        assert row.ntuples == 1 and row.get_value(0, 0) == b"18446744073709551615", row.error_message
+
+    row = pg.exec_params(b"""SELECT array_agg(v ORDER BY n) FROM (VALUES
+        (1,decode('00ff','hex')), (2,NULL), (3,decode('','hex')), (4,decode('5c','hex'))) s(n,v)""",
+                         [], result_format=1)
+    assert (row.ntuples, row.nfields) == (1, 1), row.error_message
+    assert (row.ftype(0), row.get_value(0, 0)) == (1001, blob)
+    with client.transaction(force_rollback=True):
+        client.execute("CREATE TYPE activity AS ENUM ('idle','in,use')")
+        meta = pg.exec_params(b"SELECT oid,typarray FROM pg_type WHERE typname='activity'", [], result_format=1)
+        assert (meta.ntuples, meta.nfields) == (1, 2), meta.error_message
+        elem, array = (struct.unpack("!I", meta.get_value(0, i))[0] for i in range(2))
+        row = pg.exec_params(b"""SELECT '[0:2]={idle,NULL,"in,use"}'::activity[]""", [], result_format=1)
+        expected = struct.pack("!6I4sii6s", 1, 1, elem, 3, 0, 4, b"idle", -1, 6, b"in,use")
+        assert row.ntuples == 1 and row.ftype(0) == array, row.error_message
+        assert row.get_value(0, 0) == expected
+
+
+def check_mixed_scalars(sock, reader):
+    def check(sql, types, values, inputs, outputs, fields, expected):
+        result = exchange(sock, reader, parse_frame(b"", sql, types),
+                          bind_frame(b"", values=values, inputs=inputs, outputs=outputs),
+                          frame(b"D", b"P\0"), execute_frame(), frame(b"S"))
+        assert [tag for tag, _ in result] == [b"1", b"2", b"T", b"D", b"C", b"Z"], result
+        assert column_formats(result[2][1]) == list(zip(fields, outputs))
+        assert result[3:] == [(b"D", wire_values(expected)), (b"C", b"SELECT 1\0"), (b"Z", b"I")], result
+
+    for micros, wall, zoned in (
+        (-211813488000000000, b"4714-11-24 00:00:00 BC", b"4714-11-24 00:00:00+00 BC"),
+        (-946684800000000, b"1970-01-01 00:00:00", b"1970-01-01 00:00:00+00"),
+        (-1, b"1999-12-31 23:59:59.999999", b"1999-12-31 23:59:59.999999+00"),
+        (0, b"2000-01-01 00:00:00", b"2000-01-01 00:00:00+00"),
+        (9223371331199999999, b"294276-12-31 23:59:59.999999", b"294276-12-31 23:59:59.999999+00"),
+        ((1 << 63) - 1, b"infinity", b"infinity"),
+        (-(1 << 63), b"-infinity", b"-infinity"),
+    ):
+        raw = struct.pack("!q", micros)
+        check(b"SELECT $1, $2, $1, $2", [1114, 1184], [raw, raw], [1], [1, 1, 0, 0],
+              [1114, 1184, 1114, 1184], [raw, raw, wall, zoned])
+
+    for text, sign, scale in ((b"NaN", 0xc000, 0), (b"Infinity", 0xd000, 32), (b"-Infinity", 0xf000, 32)):
+        raw = struct.pack("!4H", 0, 0, sign, scale)
+        check(b"SELECT $1::numeric, $2::text", [1700, 1700], [text, raw], [0, 1], [1, 0],
+              [1700, 25], [raw, text])
+    for oid in (1560, 1562):
+        for bits, packed in ((b"", b""), (b"1", b"\x80"), (b"0101011", b"\x56"),
+                             (b"00001111", b"\x0f"), (b"101100001", b"\xb0\x80")):
+            raw = struct.pack("!I", len(bits)) + packed
+            check(b"SELECT $1, $2", [oid, oid], [bits, raw], [0, 1], [1, 0], [oid, oid], [raw, bits])
+
+
+def check_statement_lifecycle(client):
+    pg = client.pgconn
+    client.execute("CREATE TEMP TABLE events(k int)")
+    client.execute("PREPARE add_event(int) AS INSERT INTO events VALUES ($1) RETURNING k AS event_id")
+    for query, name, oid in (
+        (b"EXECUTE add_event(42)", b"event_id", 23),
+        (b"EXPLAIN EXECUTE add_event(42)", b"QUERY PLAN", 25),
+        (b"EXPLAIN (FORMAT JSON) EXECUTE add_event(42)", b"QUERY PLAN", 114),
+    ):
+        assert pg.prepare(b"", query).status == ExecStatus.COMMAND_OK
+        desc = pg.describe_prepared(b"")
+        assert desc.nfields == 1 and (desc.fname(0), desc.ftype(0)) == (name, oid), desc.error_message
+    assert client.execute("SELECT count(*) FROM events").fetchone() == (0,)
+
+    assert pg.prepare(b"before_reset", b"SELECT 1").status == ExecStatus.COMMAND_OK
+    assert client.execute("DISCARD TEMP").statusmessage == "DISCARD TEMP"
+    assert pg.exec_prepared(b"before_reset", []).status == ExecStatus.TUPLES_OK
+    assert client.execute("DISCARD ALL").statusmessage == "DISCARD ALL"
+    missing = pg.exec_prepared(b"before_reset", [])
+    assert missing.error_field(DiagnosticField.SQLSTATE) == b"26000", missing.error_message
+    assert pg.prepare(b"before_reset", b"SELECT 2").status == ExecStatus.COMMAND_OK
+
+    client.execute("BEGIN")
+    expect_error(client, "SELECT 1/0", "22012")
+    assert pg.transaction_status == TransactionStatus.INERROR
+    assert pg.prepare(b"blank", b"/* empty */ ;").status == ExecStatus.COMMAND_OK
+    desc = pg.describe_prepared(b"blank")
+    assert desc.status == ExecStatus.COMMAND_OK and desc.nfields == 0, desc.error_message
+    assert pg.transaction_status == TransactionStatus.INERROR
+    failed = pg.exec_prepared(b"blank", [])
+    assert failed.error_field(DiagnosticField.SQLSTATE) == b"25P02", failed.error_message
+    assert pg.transaction_status == TransactionStatus.INERROR
+    client.execute("ROLLBACK")
+    assert pg.transaction_status == TransactionStatus.IDLE
+
+    client.execute("BEGIN")
+    client.execute("DECLARE bc BINARY SCROLL CURSOR WITH HOLD FOR SELECT 42::int4 AS n")
+    client.execute("COMMIT")
+    flags = client.execute("SELECT is_binary, is_holdable, is_scrollable FROM pg_cursors WHERE name='bc'")
+    assert flags.fetchall() == [(True, True, True)]
+    row = pg.exec_(b"FETCH NEXT FROM bc")
+    assert row.command_status == b"FETCH 1" and (row.ntuples, row.nfields) == (1, 1)
+    assert row.fformat(0) == 1 and row.get_value(0, 0) == struct.pack("!i", 42)
+    end = pg.exec_(b"FETCH NEXT FROM bc")
+    assert end.command_status == b"FETCH 0" and end.ntuples == 0
+    # Bind result formats override DECLARE BINARY.
+    text = pg.exec_params(b"FETCH FIRST FROM bc", [], result_format=0)
+    assert text.ntuples == 1 and text.fformat(0) == 0 and text.get_value(0, 0) == b"42"
+    client.execute("CLOSE bc")
+
+
 def check_extended_protocol(client):
     check_named_time_zones(client)
     check_clock_parameters(client.pgconn)
@@ -1118,12 +1592,16 @@ def check_extended_protocol(client):
     check_temporal_arrays(client)
     check_predicate_analysis(client.pgconn)
     check_issue_metadata(client.pgconn)
+    check_binary_parameters(client)
+    client.execute("SET TIME ZONE 'UTC'; SET DateStyle TO ISO")
     with socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:
         sock.settimeout(10)
         with sock.makefile("rb") as reader:
             check_portal_lifetime(sock, reader)
             check_mixed_formats(sock, reader)
+            check_mixed_scalars(sock, reader)
             check_temporal_portal(sock, reader)
+            check_copy_batch(sock, reader)
 
 
 def run_extended_protocol(binary, work):
@@ -1131,6 +1609,11 @@ def run_extended_protocol(binary, work):
     with server(binary, work / "extended", password, work / "extended.log", stop=signal.SIGTERM) as port:
         with closing(connect(port, password)) as client:
             check_extended_protocol(client)
+        with closing(connect(port, password)) as client:
+            check_statement_lifecycle(client)
+        with closing(connect(port, password)) as client:
+            check_copy_protocol(client)
+        check_idle_in_transaction_timeout(port, password)
 
 
 def check_prepared_cte_targets(client):
@@ -1494,7 +1977,7 @@ def run_catalog_contention(binary, work):
             a.execute("ROLLBACK")
 
 
-def expect_idle_timeout(client, request=b"", responses=b""):
+def expect_idle_timeout(client, request=b"", responses=b"", code=b"25P04"):
     # No further frontend message should be necessary to trigger the
     # timeout, and ReadyForQuery must not follow a fatal error.
     with socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:
@@ -1506,7 +1989,7 @@ def expect_idle_timeout(client, request=b"", responses=b""):
             tag, length = struct.unpack("!cI", reader.read(5))
             assert tag == b"E", tag
             fields = reader.read(length - 4).split(b"\0")
-            assert b"SFATAL" in fields and b"C25P04" in fields, fields
+            assert b"SFATAL" in fields and b"C" + code in fields, fields
             assert reader.read(1) == b""
 
 
@@ -1527,6 +2010,30 @@ def check_extended_commit(port, password, observer):
             committed = exchange(sock, reader, request, frame(b"S"))
             assert committed[-2:] == [(b"C", b"INSERT 0 1\0"), (b"Z", b"I")], committed
             assert observer.execute("SELECT value FROM locked_rows WHERE id=3").fetchone() == (30,)
+
+
+def check_idle_in_transaction_timeout(port, password):
+    setup = "SET idle_in_transaction_session_timeout = '300ms'"
+    for failed in (False, True):
+        with closing(connect(port, password)) as db:
+            db.execute(setup)
+            db.execute("BEGIN")
+            if failed:
+                expect_error(db, "SELECT 1/0", "22012")
+                assert db.pgconn.transaction_status == TransactionStatus.INERROR
+            expect_idle_timeout(db, code=b"25P03")
+
+    # Waiting for CopyData is part of the active statement.
+    with closing(connect(port, password)) as db:
+        db.execute("CREATE TEMP TABLE slow_copy(id int)")
+        db.execute(setup)
+        db.execute("BEGIN")
+        with db.cursor() as cursor:
+            with cursor.copy("COPY slow_copy FROM STDIN") as stream:
+                time.sleep(0.6)
+                stream.write(b"1\n")
+            assert cursor.statusmessage == "COPY 1"
+        db.execute("ROLLBACK")
 
 
 def check_transaction_timeout(port, password):
@@ -1662,6 +2169,31 @@ def increment_with_retry(cursor):
             return
 
 
+def check_serializable_commits(port, password):
+    # Both transactions have read both rows and changed disjoint rows before racing to commit.
+    ready = Barrier(2, timeout=5)
+
+    def commit(client):
+        ready.wait()
+        try:
+            client.execute("COMMIT")
+            return True
+        except psycopg.errors.SerializationFailure:
+            return False
+
+    with closing(connect(port, password)) as a, closing(connect(port, password)) as b:
+        a.execute("CREATE TABLE counters(k int PRIMARY KEY, n int); INSERT INTO counters VALUES (1,0),(2,0)")
+        b.execute("SET synchronous_commit=off")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for n in range(8):
+                for k, client in enumerate((a, b), 1):
+                    client.execute("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                    assert client.execute("SELECT sum(n) FROM counters").fetchone() == (n,)
+                    client.execute("UPDATE counters SET n=n+1 WHERE k=%s", (k,))
+                assert sum(pool.map(commit, (a, b))) == 1
+        assert a.execute("SELECT sum(n) FROM counters").fetchone() == (8,)
+
+
 def run_concurrent_clients(binary, work):
     primary = work / "concurrent-clients"
     password = secrets.token_hex(16)
@@ -1673,6 +2205,8 @@ def run_concurrent_clients(binary, work):
             cursor.execute("CREATE UNIQUE INDEX by_amount ON events(amount)")
 
     with server(binary, primary, password, log) as port:
+        check_serializable_commits(port, password)
+
         def increment(_):
             with closing(connect(port, password)) as client, client.cursor() as cursor:
                 for _ in range(20):

@@ -93,7 +93,7 @@ struct SavedLabels {
 
 #[derive(Clone, Copy)]
 enum Labels<'a> {
-    Live(&'a Session, &'a Access<'a>),
+    Live(&'a Access<'a>),
     Saved(&'a SavedLabels),
 }
 
@@ -119,26 +119,10 @@ impl ObjectNames<'_> {
         }
         if !ty.is_composite() { return Ok(Vec::new()); }
         match self.labels {
-            Some(Labels::Live(_, access)) => record_output_types(access, ty.oid()),
+            Some(Labels::Live(access)) => record_output_types(access, ty.oid()),
             Some(Labels::Saved(saved)) => Ok(saved.records.get(&ty.oid()).cloned().unwrap_or_default()),
             None => Ok(Vec::new()),
         }
-    }
-
-    fn output_function(self, ty: &SqlType) -> error::Result<Option<catalog::TypeIo>> {
-        if ty.native_size().is_none() { return Ok(None); }
-        let Some(Labels::Live(_, access)) = self.labels else { return Err(sql_error::unsupported()) };
-        Ok(access.resolver()?.type_io(ty, false)?)
-    }
-
-    fn render_native(self, routine: &catalog::TypeIo, bytes: &[u8]) -> error::Result<Vec<u8>> {
-        let Some(Labels::Live(session, access)) = self.labels else { return Err(sql_error::unsupported()) };
-        session.type_io(access.owner, routine, Some(bytes))
-    }
-
-    pub fn native_text(self, ty: &SqlType, bytes: &[u8]) -> error::Result<String> {
-        let io = self.output_function(ty)?.ok_or_else(sql_error::invalid_row)?;
-        String::from_utf8(self.render_native(&io, bytes)?).map_err(|_| sql_error::invalid_row())
     }
 
     pub fn label(self, kind: Oid, id: u32) -> error::Result<String> {
@@ -150,7 +134,7 @@ impl ObjectNames<'_> {
             }
         }
         match self.labels.ok_or_else(sql_error::invalid_row)? {
-            Labels::Live(_, access) => Ok(access.resolver()?.object_name(kind, catalog::Oid(id))?),
+            Labels::Live(access) => Ok(access.resolver()?.object_name(kind, catalog::Oid(id))?),
             Labels::Saved(map) => map.objects.get(&(kind, id)).cloned().ok_or_else(sql_error::invalid_row),
         }
     }
@@ -359,7 +343,6 @@ pub struct Session {
     procedural_argument: std::cell::Cell<bool>,
     trigger_depth: std::cell::Cell<i32>,
     trigger_conditions: trigger::Conditions,
-    native_host: Option<Arc<dyn trigger::native::INativeTriggerHost>>,
     row_serializer_factory: Option<RowSerializerFactory>,
     execution_roles: authorization::ExecutionRoles,
     pub(crate) activity: nested::RelationActivity,
@@ -474,7 +457,6 @@ impl Session {
             procedural_argument: Default::default(),
             trigger_depth: Default::default(),
             trigger_conditions: Default::default(),
-            native_host: None,
             row_serializer_factory: None,
             execution_roles: Default::default(),
             activity: Default::default(),
@@ -494,7 +476,7 @@ impl Session {
     }
 
     fn object_names<'a>(&'a self, access: &'a Access<'a>) -> ObjectNames<'a> {
-        ObjectNames::new(Some(Labels::Live(self, access)))
+        ObjectNames::new(Some(Labels::Live(access)))
     }
 
     pub fn register_backend(&mut self, pid: i32) {
@@ -742,6 +724,11 @@ impl Session {
             None if self.extended => self.implicit_deadline,
             None => None,
         }
+    }
+
+    /// The protocol determines when a transaction block is idle.
+    pub fn idle_transaction_deadline(&self) -> Option<Instant> {
+        Instant::now().checked_add(self.timeout(Key::IdleInTransactionSessionTimeout)?)
     }
 
     /// Parse, Bind and Execute share one implicit transaction until Sync.
@@ -1660,7 +1647,7 @@ impl Session {
             functions.run_read(plan, parameters, control, mode, Some(|batch: Vec<Vec<ScalarValue>>| {
                 records.validate_live(access)?;
                 let output = functions.output_columns(columns, &batch)?;
-                emit(&output, batch, ObjectNames::new(Some(Labels::Live(session, access))))
+                emit(&output, batch, session.object_names(access))
             }))?;
             Ok::<_, error::Error>((columns.to_vec(), settings.take()))
         };

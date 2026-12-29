@@ -476,8 +476,8 @@ impl<'s, 'p> Resolver<'s, 'p> {
 
     /// Attach policies only to this statement's relation, never to a
     /// shared descriptor. RI actions use the owner's unfiltered relation.
-    pub fn secure_rows(self, table: Relation, actor: Option<Oid>) -> Result<Relation> {
-        self.attach_policies(table, actor, "r")
+    pub fn secure_rows(self, table: Relation, actor: Option<Oid>, row_security: bool) -> Result<Relation> {
+        self.attach_policies(table, actor, "r", row_security)
     }
 
     /// A failed dispatch may be several levels below the statement
@@ -508,7 +508,9 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(true)
     }
 
-    pub fn secure_write(self, table: Relation, actor: Option<Oid>, action: sql_types::postgres::acl::Privileges) -> Result<Relation> {
+    pub fn secure_write(
+        self, table: Relation, actor: Option<Oid>, action: sql_types::postgres::acl::Privileges, row_security: bool,
+    ) -> Result<Relation> {
         use sql_types::postgres::acl::Privileges;
         let command = match action {
             Privileges::UPDATE => "w",
@@ -516,11 +518,15 @@ impl<'s, 'p> Resolver<'s, 'p> {
             Privileges::DELETE => "d",
             _ => "*",
         };
-        self.attach_policies(table, actor, command)
+        self.attach_policies(table, actor, command, row_security)
     }
 
-    fn attach_policies(self, mut table: Relation, actor: Option<Oid>, command: &str) -> Result<Relation> {
+    fn attach_policies(self, mut table: Relation, actor: Option<Oid>, command: &str, row_security: bool) -> Result<Relation> {
         let Some(actor) = actor else { return Ok(table) };
+        // Off requests a complete result. It never grants permission to bypass RLS.
+        if !row_security {
+            return Err(Error::RowSecurityRequired(table.name.clone()));
+        }
         let mut policies = Vec::new();
         let slots = table.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
         let compile = |text: &str| -> Result<Option<row_store::RowExpression>> {

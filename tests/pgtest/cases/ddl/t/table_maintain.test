@@ -13,25 +13,25 @@ SET ROLE maint_none;
 VACUUM maint_heap;
 ANALYZE maint_heap;
 VACUUM (ANALYZE) maint_heap;
---error 42501
+--error 0A000
 REINDEX TABLE maint_heap;
 --error 42501
 REINDEX INDEX heap_idx;
---error 42501
+--error 0A000
 REINDEX SCHEMA maint_s;
 RESET ROLE;
 SET ROLE maint_one;
 VACUUM (ANALYZE) maint_heap;
-REINDEX INDEX heap_idx;
---error 42501
-REINDEX SCHEMA maint_s;
 RESET ROLE;
 INSERT INTO maint_heap VALUES (3), (1), (2);
 SET ROLE maint_one;
-REINDEX TABLE maint_heap;
+REINDEX INDEX heap_idx;
 RESET ROLE;
 SET ROLE maint_all;
+REINDEX INDEX heap_idx;
+--error 0A000
 REINDEX TABLE maint_heap;
+--error 0A000
 REINDEX SCHEMA maint_s;
 RESET ROLE;
 SELECT k FROM maint_heap WHERE k >= 2 ORDER BY k;
@@ -44,7 +44,7 @@ RESET ROLE;
 REVOKE pg_maintain FROM maint_all;
 SET ROLE maint_all;
 --error 42501
-REINDEX TABLE maint_heap;
+REINDEX INDEX heap_idx;
 RESET ROLE;
 DROP TABLE maint_heap, maint_s.data;
 DROP SCHEMA maint_s;

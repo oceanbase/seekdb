@@ -72,6 +72,11 @@ impl SystemView {
 
 // View OID, name, row type OID, namespace OID and column definitions.
 system_views! {
+    SecurityLabels 12364 "pg_seclabels" 12366 11 [
+        ("objoid", Oid::OID, false), ("classoid", Oid::OID, false), ("objsubid", Oid::INT4, false),
+        ("objtype", Oid::TEXT, false), ("objnamespace", Oid::OID, true), ("objname", Oid::TEXT, true),
+        ("provider", Oid::TEXT, false), ("label", Oid::TEXT, false),
+    ];
     AvailableExtensions 12086 "pg_available_extensions" 12088 11 [
         ("name", Oid::NAME, false), ("default_version", Oid::TEXT, false),
         ("installed_version", Oid::TEXT, true), ("comment", Oid::TEXT, true),
@@ -575,6 +580,7 @@ impl Attribute {
             atttypmod: ty.typmod().into(),
             attcollation: ty.collation_oid(),
             attlen: ty.builtin().map_or(-1, |t| i64::from(t.len_bytes())),
+            attalign: ty.base_type().builtin().map_or(if ty.is_composite() { "d" } else { "i" }, Oid::alignment).into(),
             attstorage: ty.builtin().map_or(if ty.is_composite() { "x" } else { "p" }, |t| t.storage()).into(),
             attcompression: String::new(),
             attstattarget: None,

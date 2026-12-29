@@ -41,6 +41,7 @@ enum Action<'sql> {
     },
     Alter {
         if_exists: bool,
+        new_owner: Option<&'sql str>,
         // An ownership-only change must leave the counter untouched.
         definition: Option<Definition<'sql>>,
         owner: Option<Owner<'sql>>,
@@ -95,7 +96,12 @@ impl<'sql> Sequence<'sql> {
         let has_changes = ty.is_some() || entries.peek().is_some();
         let definition = Definition { ty, changes: changes(entries)? };
         let action = if node.kind() == NodeKind::AlterSequence {
-            Action::Alter { if_exists: optional, definition: has_changes.then_some(definition), owner }
+            Action::Alter {
+                if_exists: optional,
+                new_owner: node.sequence_new_owner().map(std::str::from_utf8).transpose()?,
+                definition: has_changes.then_some(definition),
+                owner,
+            }
         } else {
             Action::Create { if_not_exists: optional, unlogged, definition, owner }
         };
@@ -142,8 +148,11 @@ impl<'sql> Sequence<'sql> {
                 }
                 Ok("CREATE SEQUENCE")
             }
-            Action::Alter { if_exists, definition, owner } => {
+            Action::Alter { if_exists, definition, owner, new_owner } => {
                 let result = ddl.lookup_name(self.target).and_then(|name| {
+                    if let Some(role) = new_owner {
+                        ddl.execute_with_role_dependencies(|catalog| Ok(catalog.change_sequence_owner(name, role)?))?;
+                    }
                     if let Some(Definition { ty, mut changes }) = definition {
                         if let Some(ty) = ty {
                             changes.width = Some(ddl.resolve(|resolver| width(resolver, ty))?);

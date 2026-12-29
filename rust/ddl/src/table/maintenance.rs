@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! VACUUM, ANALYZE and the table rewrite used by VACUUM FULL and REINDEX.
+//! VACUUM, VACUUM FULL and ANALYZE.
 use crate::{notices::Notices, Ddl};
-use catalog::{CatalogEdit, TableChange, TableEdit, TableName};
+use catalog::{TableChange, TableName};
 use parser::{Node, TableReference};
 use storage_row::RowRead;
 
@@ -137,24 +137,18 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     fn vacuum_full(&self, name: TableName<'_>, columns: &[&str]) -> error::Result<()> {
         self.execute(|catalog| {
-            let edit = catalog.lock_for_maintenance(name, columns, catalog_storage::ObjectLockMode::AccessExclusive)?;
-            self.rewrite_table(&catalog, edit)
-        })
-    }
-
-    pub(crate) fn rewrite_table(
-        &self, catalog: &CatalogEdit<'_>, mut edit: TableEdit,
-    ) -> error::Result<()> {
-        let source = edit.table().clone().into_descriptor()?;
-        let schema = edit.table().schema().clone();
-        let action = crate::table::layout::StorageAction::Rewrite;
-        let retired = self.stage_altered_layout(catalog, &mut edit, &schema, action)?;
-        let target = edit.table().clone().into_descriptor()?;
-        catalog.stage_table(edit, TableChange::Storage)?;
-        self.apply_rows(crate::rewrite::RowWork {
-            source, target, schema, action, retired,
-            checks: Vec::new(), transforms: Default::default(),
-            generated: Vec::new(), identities: Vec::new(),
+            let mut edit = catalog.lock_for_maintenance(name, columns, catalog_storage::ObjectLockMode::AccessExclusive)?;
+            let source = edit.table().clone().into_descriptor()?;
+            let schema = edit.table().schema().clone();
+            let action = crate::table::layout::StorageAction::Rewrite;
+            let retired = self.stage_altered_layout(&catalog, &mut edit, &schema, action)?;
+            let target = edit.table().clone().into_descriptor()?;
+            catalog.stage_table(edit, TableChange::Storage)?;
+            self.apply_rows(crate::rewrite::RowWork {
+                source, target, schema, action, retired,
+                checks: Vec::new(), transforms: Default::default(),
+                generated: Vec::new(), identities: Vec::new(),
+            })
         })
     }
 }

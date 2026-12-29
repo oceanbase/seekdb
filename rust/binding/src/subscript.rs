@@ -316,6 +316,9 @@ pub(super) fn read(
     for (value,node) in values.zip(axes.iter().flat_map(axis_bounds)) {
         arguments.push(coerce_index(catalog,value,node.span().start)?);
     }
+    if array.oid() == Oid::NAME && !spec.is_slice() {
+        return crate::overload::call(query::Function::ArraySubscript(spec), arguments, Oid::CHAR.sql_type());
+    }
     if let Some(element) = array.enum_element().filter(|_| !spec.is_slice() && axes.len()==1) {
         return crate::overload::call(query::Function::ArrayElement, arguments, element.clone());
     }

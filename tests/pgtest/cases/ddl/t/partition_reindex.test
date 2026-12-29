@@ -11,8 +11,9 @@ SELECT r.oid=s.oldoid AS stable, pg_relation_filenode(r.oid)=s.oldfile AS restor
 BEGIN;
 INSERT INTO ordered_entries VALUES (13,23,'c');
 REINDEX INDEX public.ordered_number;
-REINDEX INDEX ordered_entries_pkey;
 COMMIT;
+--error 0A000
+REINDEX INDEX ordered_entries_pkey;
 SELECT id, n, payload FROM ordered_entries ORDER BY id;
 SELECT r.relname,r.relpersistence,r.oid=s.oldoid AS stable FROM pg_class r JOIN saved_address s ON r.relname=s.oldname ORDER BY 1;
 SELECT relname,pg_filenode_relation(reltablespace,pg_relation_filenode(oid)) FROM pg_class WHERE relname IN ('ordered_entries','ordered_number') ORDER BY 1;
@@ -24,6 +25,7 @@ UPDATE ordered_entries SET n=24 WHERE id=13;
 SELECT id FROM ordered_entries WHERE n=24;
 CREATE TEMP TABLE fast_scratch(k int PRIMARY KEY);
 INSERT INTO fast_scratch VALUES(1),(2);
+--error 0A000
 REINDEX INDEX fast_scratch_pkey;
 SELECT k FROM fast_scratch ORDER BY k;
 SELECT relpersistence, pg_relation_filenode(oid) IS NOT NULL AS materialized, pg_filenode_relation(reltablespace, pg_relation_filenode(oid)) FROM pg_class WHERE relname='fast_scratch';

@@ -56,12 +56,12 @@ pub(crate) enum Operation<'sql> {
     Support(parser::SupportSyntax<'sql>),
     Maintenance(TableMaintenance<'sql>),
     Sequence(Sequence<'sql>),
-    ReindexRelation { name: TableReference<'sql>, table: bool, concurrently: bool },
-    ReindexSchema(&'sql str),
+    Reindex(TableReference<'sql>),
     AttachIndex { parent: TableReference<'sql>, child: TableReference<'sql>, if_exists: bool },
     TruncateTable(Truncate<'sql>),
     CreatePartition(crate::partition::CreatePartition<'sql>),
     Comment(TableReference<'sql>, catalog::CommentTarget<'sql>, Option<&'sql str>),
+    CommentSchema(&'sql str, Option<&'sql str>),
     CommentFunction(parser::FunctionReference<'sql>, Option<&'sql str>),
     CommentDomain(TableReference<'sql>, Option<&'sql str>, Option<&'sql str>),
     Cast(parser::CastSyntax<'sql>, DropBehavior),
@@ -210,6 +210,10 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
                 parser::CommentTarget::DomainConstraint(name) => {
                     return Ok(Some(Operation::CommentDomain(owner, Some(name), text)));
                 }
+                parser::CommentTarget::Schema => {
+                    if owner.schema.is_some() { return Err(sql_error::syntax()); }
+                    return Ok(Some(Operation::CommentSchema(std::str::from_utf8(owner.name)?, text)));
+                }
                 parser::CommentTarget::Role => {
                     if owner.schema.is_some() { return Err(sql_error::syntax()); }
                     return Ok(Some(Operation::Role(Role::Comment(std::str::from_utf8(owner.name)?, text))));
@@ -345,15 +349,13 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
         NodeKind::UnsupportedMaterializedView => return Err(sql_error::Diagnostic::error(
             sql_error::SqlState::FEATURE_NOT_SUPPORTED, "materialized views are not supported",
         ).into()),
-        NodeKind::ReindexSchema => Operation::ReindexSchema(std::str::from_utf8(node.as_text())?),
-        NodeKind::ReindexIndex | NodeKind::ReindexTable => {
-            let (name, concurrently) = node.reindex_relation().ok_or_else(sql_error::syntax)?;
-            Operation::ReindexRelation {
-                name: TableReference::from(name),
-                table: node.kind() == NodeKind::ReindexTable,
-                concurrently,
-            }
-        }
+        NodeKind::UnsupportedConcurrentReindex => return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED, "REINDEX CONCURRENTLY is not supported",
+        ).into()),
+        NodeKind::UnsupportedReindex => return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED, "REINDEX is only supported for secondary indexes",
+        ).into()),
+        NodeKind::ReindexIndex => Operation::Reindex(node.reindex_target().ok_or_else(sql_error::syntax)?.into()),
         NodeKind::TruncateTable => Operation::TruncateTable(Truncate::parse(node)?),
         NodeKind::CreateSequence | NodeKind::AlterSequence | NodeKind::AlterPersistence => {
             Operation::Sequence(Sequence::prepare(node)?)

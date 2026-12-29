@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE FUNCTION plus_one(int) RETURNS int LANGUAGE SQL AS 'SELECT $1 + 1';
+--error 0A000
+CREATE OR REPLACE FUNCTION plus_one(int) RETURNS int
+    AS '/not/installed.so', 'add_one' LANGUAGE C STRICT;
+SELECT plus_one(3) AS preserved;
+--error 0A000
+CREATE FUNCTION external_trigger() RETURNS trigger LANGUAGE C
+    AS '/not/installed.so', 'inspect';
+--error 0A000
+CREATE FUNCTION external_in(cstring) RETURNS external_value
+    AS '/not/installed.so', 'input' LANGUAGE C IMMUTABLE STRICT;
+SELECT count(*) AS shells FROM pg_type WHERE typname = 'external_value';
+CREATE TYPE external_value;
+--error 0A000
+CREATE FUNCTION external_out(external_value) RETURNS cstring
+    AS '/not/installed.so', 'output' LANGUAGE C IMMUTABLE STRICT;
+--error 0A000
+CREATE TYPE external_value (INPUT = external_in, OUTPUT = external_out, INTERNALLENGTH = 16);
+SELECT typisdefined FROM pg_type WHERE typname = 'external_value';
+SELECT count(*) AS routines FROM pg_proc
+ WHERE proname IN ('external_trigger', 'external_in', 'external_out');
+DROP TYPE external_value;
+DROP FUNCTION plus_one(int);
+
+CREATE ROLE c_author;
+CREATE SCHEMA c_code AUTHORIZATION c_author;
+SET ROLE c_author;
+--error 42501
+CREATE FUNCTION c_code.external_in(cstring) RETURNS c_code.external_value
+    AS '/not/installed.so', 'input' LANGUAGE C IMMUTABLE STRICT;
+RESET ROLE;
+SELECT count(*) AS denied_shells FROM pg_type WHERE typnamespace = 'c_code'::regnamespace;
+DROP SCHEMA c_code;
+DROP ROLE c_author;

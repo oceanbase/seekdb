@@ -1,9 +1,11 @@
 --disable_query_log
 create role limited;
+grant create on schema public to limited;
 set role limited;
 --error 42501
 create function myeq(int4,int4) returns bool as 'int4eq' language internal immutable strict;
 reset role;
+revoke create on schema public from limited;
 create function myeq(int4,int4) returns bool as 'int4eq' language internal immutable strict;
 create operator === (leftarg=int4,rightarg=int4,function=myeq,commutator= ===,restrict=eqsel,join=eqjoinsel);
 select myeq(1,2),myeq(1,1),myeq(2,null);

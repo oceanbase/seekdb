@@ -979,7 +979,7 @@ peg::parser! {
             }
             left:(@) kw("operator") "(" _ schema:qualified_ident() "." _
                 symbol:pg_operator(false) _
-                ")" _ right:@ {
+                ")" _ !((kw("any") / kw("some") / kw("all")) "(") right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
                 let symbol = if symbol == "!=" { "<>" } else { symbol };
@@ -1018,18 +1018,23 @@ peg::parser! {
         rule simple_expr(level: usize) -> Node = unary(level)
         rule question_operator()
             = "?" [b'<'|b'>'|b'='|b'!'|b'~'|b'@'|b'#'|b'%'|b'^'|b'&'|b'|'|b'?'|b'*']*
+        rule comparison_symbol() -> &'static str
+            = "<=" { "<=" } / ">=" { ">=" } / ("<>" / "!=") { "<>" }
+            / "=" { "=" } / "<" { "<" } / ">" { ">" }
         rule comparison_tail(level: usize) -> Tail
-            = operator_start:position!() op:syntax_text(<$("<=" / ">=" / "<>" / "!=" / "=" / "<" / ">")>) _
+            = operator_start:position!() op:(op:comparison_symbol() _ { op }
+                / kw("operator") "(" _ kw("pg_catalog") "." _ op:comparison_symbol() _ ")" _
+                    &((kw("any") / kw("some") / kw("all")) "(") { op })
                 tail:(start:position!() kind:(kw("all") { Kind::All } / (kw("any") / kw("some")) { Kind::Any })
                     "(" _ query:select(level+1) ")" end:position!() _ {?
                         Node::new(kind,vec![query]).value(operator_start as u64).expression(start,end).map(|right| Tail::Compare(op.into(),right,operator_start))
                     }
                     / kw("all") "(" _ value:expr(level+1) ")" end:position!() _ {
-                        Tail::ArrayComparison(if op == "!=" { "<>" } else { op }.into(), true, value, end, operator_start)
+                        Tail::ArrayComparison(op.into(), true, value, end, operator_start)
                     }
                     / enabled(op != "=") (kw("any") / kw("some"))
                         "(" _ value:expr(level+1) ")" end:position!() _ {
-                        Tail::ArrayComparison(if op == "!=" { "<>" } else { op }.into(), false, value, end, operator_start)
+                        Tail::ArrayComparison(op.into(), false, value, end, operator_start)
                     }
                     / enabled(op=="=") start:position!() kw("all") "(" _ value:expr(level+1) ")" end:position!() _ {?
                         Node::new(Kind::All,vec![value]).expression(start,end).map(|right| Tail::Compare(op.into(),right,operator_start))
@@ -2069,7 +2074,9 @@ peg::parser! {
             = kw("always") { true } / kw("by") kw("default") { false }
         rule identity_definition() -> Node
             = begin:position!() kw("generated") always:identity_mode() kw("as") kw("identity")
-                options:("(" _ entries:sequence_option()+ ")" _ { entries })? end:position!() {
+                options:("(" _ entries:(sequence_option() / kw("sequence") kw("name") name:relation_name() {?
+                    Ok(Node::new(Kind::SequenceName, vec![Node::relation(name)?]))
+                })+ ")" _ { entries })? end:position!() {
                 Node::new(Kind::IdentityColumn,options.unwrap_or_default()).value(always as u64).at(begin,end)
             }
         rule pg_storage() -> Node
@@ -2266,7 +2273,8 @@ peg::parser! {
             }
         rule pg_database_option() -> Node
             = kind:(kw("encoding") { Kind::PgEncoding } / kw("lc_collate") { Kind::PgLcCollate }
-                / kw("lc_ctype") { Kind::PgLcCtype } / kw("template") { Kind::PgTemplate })
+                / kw("lc_ctype") { Kind::PgLcCtype } / kw("template") { Kind::PgTemplate }
+                / kw("locale_provider") { Kind::PgLocaleProvider } / (kw("locale") / kw("builtin_locale")) { Kind::PgLocale })
                 ("=" _)? value:(string() / name:ident() { Node::name(name) }) { value.with_kind(kind) }
         rule index_method() -> Node = kw("using") value:(kw("btree") { Node::missing() } / kw("hash") { Node::new(Kind::UsingHash,vec![]) }) { value }
         rule conflict_key() -> Node
@@ -3068,11 +3076,17 @@ peg::parser! {
                 Node::new(Kind::UnsupportedCluster, vec![])
             }
             / kw("reindex") reindex:(
-                kind:(kw("index") { Kind::ReindexIndex } / kw("table") { Kind::ReindexTable })
-                concurrent:kw("concurrently")? name:relation_name() {?
-                    Ok(Node::new(kind, vec![Node::relation(name)?]).value(concurrent.is_some() as u64))
+                (
+                    (kw("index") / kw("table") / kw("schema")) kw("concurrently")
+                    / "(" _ kw("concurrently") (kw("true") / kw("on") / "1" _)? ")" _
+                      (kw("index") / kw("table") / kw("schema"))
+                ) relation_name() { Node::new(Kind::UnsupportedConcurrentReindex, vec![]) }
+                / kw("index") name:relation_name() {?
+                    Ok(Node::new(Kind::ReindexIndex, vec![Node::relation(name)?]))
                 }
-                / kw("schema") name:ident() { Node::name(name).with_kind(Kind::ReindexSchema) }
+                / (kw("table") relation_name() / kw("schema") ident()) {
+                    Node::new(Kind::UnsupportedReindex, vec![])
+                }
             ) { reindex }
             / kw("truncate") kw("table")?
               targets:(inheritance_target() ++ ("," _))
@@ -3119,23 +3133,20 @@ peg::parser! {
                     / value:trigger_security() { (None, None, Some(value)) }
                 )+ {?
                 let (mut language, mut body, mut security) = (None, None, None);
-                for (native, source, rights) in options {
-                    if (native.is_some() && language.is_some()) || (source.is_some() && body.is_some())
+                for (lang, source, rights) in options {
+                    if (lang.is_some() && language.is_some()) || (source.is_some() && body.is_some())
                         || (rights.is_some() && security.is_some()) {
                         return Err("conflicting or redundant options");
                     }
-                    language = language.or(native);
+                    language = language.or(lang);
                     body = body.or(source);
                     security = security.or(rights);
                 }
                 let language = language.ok_or("trigger language")?;
-                let native = language.as_text() == b"c";
                 let (source, symbol) = body.ok_or("function body")?;
-                if !native && symbol.is_some() { return Err("one PL/pgSQL function body"); }
-                let flags = u64::from(replace.is_some()) | (u64::from(security.unwrap_or(false)) << 1)
-                    | (u64::from(native) << 2);
-                let mut fields = vec![Node::relation(name)?, source];
-                if native { fields.extend(symbol); } else { fields.push(language); }
+                if language.as_text() != b"c" && symbol.is_some() { return Err("one PL/pgSQL function body"); }
+                let flags = u64::from(replace.is_some()) | (u64::from(security.unwrap_or(false)) << 1);
+                let fields = vec![Node::relation(name)?, source, language];
                 Ok(Node::new(Kind::CreateTriggerFunction, fields).value(flags))
             }
             / replace:(kw("or") kw("replace"))? constraint:kw("constraint")? kw("trigger") name:ident()
@@ -3463,6 +3474,10 @@ peg::parser! {
                 kw("rename") kw("to") dest:ident() {?
                 Ok(Node::new(Kind::RenameTrigger, vec![Node::name(name), Node::relation(table)?, Node::name(dest)]))
             }
+            / kw("sequence") exists:if_exists()? name:relation_name() kw("owner") kw("to") role:ident() {?
+                Ok(Node::new(Kind::AlterSequence, vec![Node::relation(name)?, Node::name(role).with_kind(Kind::PgOwner)])
+                    .value(exists.is_some().into()))
+            }
             / kw("sequence") exists:if_exists()? name:relation_name()
                 options:(sequence_type() / sequence_owner() / sequence_option() / sequence_restart())+ {?
                     let mut args = vec![Node::relation(name)?];
@@ -3538,6 +3553,10 @@ peg::parser! {
             / kw("type") name:relation_name()
                 kw("rename") kw("value") old:string() kw("to") new:string() {?
                 Ok(Node::new(Kind::RenameEnumValue, vec![Node::relation(name)?, old, new]))
+            }
+            / kind:(kw("type") { Kind::TypeOwner } / kw("domain") { Kind::DomainOwner })
+                name:relation_name() kw("owner") kw("to") owner:ident() {?
+                Ok(Node::new(kind, vec![Node::relation(name)?, Node::name(owner)]))
             }
             / kind:(kw("type") { Kind::RenameType } / kw("domain") { Kind::RenameDomain })
                 name:relation_name() kw("rename") kw("to") dest:ident() {?
@@ -3642,8 +3661,8 @@ peg::parser! {
                 args.extend(exists);
                 Node::new(Kind::DropCast, args).value(behavior)
             }
-            / kw("policy") name:ident() kw("on") table:relation_name() {?
-                Ok(Node::new(Kind::DropPolicy, vec![Node::relation(table)?, Node::name(name)]))
+            / kw("policy") optional:if_exists()? name:ident() kw("on") table:relation_name() {?
+                Ok(Node::new(Kind::DropPolicy, vec![Node::relation(table)?, Node::name(name)]).value(optional.is_some().into()))
             }
             / kw("operator") optional:if_exists()? name:operator_name()
                 "(" _ left:(kw("none") { Node::missing() } / data_type())
@@ -3737,6 +3756,7 @@ peg::parser! {
                     }
                     / kw("sequence") { (4,None) }
                     / kw("domain") { (8,None) }
+                    / kw("schema") { (10,None) }
                     / kw("role") { (9,None) }
                     / kw("view") { (6,None) }
                     / kw("trigger") trigger:ident() kw("on") { (7, Some(Node::name(trigger))) }

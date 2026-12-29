@@ -24,3 +24,11 @@ changed
 active
 cleared
 t
+Custom parameter names must be two or more simple identifiers separated by dots.
+Custom parameter names must be two or more simple identifiers separated by dots.
+ERROR 42704: unrecognized configuration parameter "missing_option"
+ERROR 42704: unrecognized configuration parameter "missing_option"
+ERROR 42704: unrecognized configuration parameter "missing_option"
+ERROR 42704: unrecognized configuration parameter "missing.example"
+ERROR 42704: unrecognized configuration parameter "Missing_Option"
+ERROR 42704: unrecognized configuration parameter "Missing_Option"

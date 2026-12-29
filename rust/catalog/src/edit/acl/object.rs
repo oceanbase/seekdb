@@ -134,10 +134,7 @@ acl_record!(LargeObjectMetadata, lomowner, lomacl, _row => Ok(AclKind::LargeObje
 acl_record!(Database, datdba, datacl, _row => Ok(AclKind::Database));
 acl_record!(Namespace, nspowner, nspacl, _ns => Ok(AclKind::Schema),
 match _ns.oid {
-    // Fresh clusters permit creation in public. Explicit grants or
-    // revocations replace that initial policy, including after restart.
-    Oid(2200) => Privileges::SCHEMA,
-    Oid(11) | Oid(13207) => Privileges::USAGE,
+    Oid(11) | Oid(2200) | Oid(13207) => Privileges::USAGE,
     _ => Privileges::default(),
 });
 acl_record!(Proc, proowner, proacl, _row => Ok(AclKind::Function));

@@ -37,6 +37,7 @@ SELECT relname, pg_get_userbyid(relowner) AS owner FROM pg_class WHERE relname I
 SELECT t.typname, pg_get_userbyid(t.typowner) AS owner, pg_get_userbyid(a.typowner) AS array_owner
 FROM pg_class c JOIN pg_type t ON c.reltype=t.oid JOIN pg_type a ON t.typarray=a.oid
 WHERE c.relname='owner_heap';
+GRANT CREATE ON SCHEMA public TO role_member;
 SET SESSION AUTHORIZATION role_member;
 SELECT current_user AS who, session_user AS login;
 CREATE TABLE owner_parent (k int) PARTITION BY LIST(k);
@@ -45,9 +46,11 @@ ALTER TABLE owner_parent ATTACH PARTITION owner_heap FOR VALUES IN (1);
 --error 42501
 SET ROLE role_owner;
 RESET SESSION AUTHORIZATION;
+REVOKE CREATE ON SCHEMA public FROM role_member;
 DROP TABLE owner_parent, owner_heap;
 CREATE DATABASE role_other;
 --connect (other,,,,role_other)
+GRANT CREATE ON SCHEMA public TO role_member;
 SET ROLE role_member;
 CREATE TABLE owned_elsewhere (a int);
 --disconnect other

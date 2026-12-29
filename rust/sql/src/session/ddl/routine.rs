@@ -395,7 +395,7 @@ impl Session {
             self.function_role(resolver, name, Some(messages))?;
         }
         let wasm = !body.plpgsql && body.language == Some(b"wasm");
-        let sql_source = !wasm && !body.language_c && !body.internal && !body.plpgsql && !body.standard;
+        let sql_source = !wasm && !body.internal && !body.plpgsql && !body.standard;
         let defer = sql_source && !env.settings().boolean(variables::Key::CheckFunctionBodies);
         let stack = super::language::stack_bounds;
         let bind_assignment = |scope, node: &parser::Node, ty| {
@@ -461,7 +461,7 @@ impl Session {
         };
         let mut notices = Vec::new();
         let mut assertions = Vec::new();
-        let mut native = None;
+        let mut bound_body = None;
         let mut source = body.source;
         let scalar = if wasm {
             self.require_extension_admin()?;
@@ -474,7 +474,7 @@ impl Session {
                 path => std::str::from_utf8(path)?,
             };
             source = body.symbol.ok_or_else(sql_error::unsupported)?;
-            native = Some(self.bind_wasm(module, std::str::from_utf8(source)?, args, result.oid())?);
+            bound_body = Some(self.bind_wasm(module, std::str::from_utf8(source)?, args, result.oid())?);
             None
         } else if body.window {
             if !env.settings().superuser() {
@@ -504,23 +504,7 @@ impl Session {
                 return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
                     "window function signature does not match internal implementation").into());
             }
-            native = Some(query::FunctionBody::Window { implementation:oid,names:names.to_vec() });
-            None
-        } else if body.language_c {
-            if !env.settings().superuser() {
-                return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
-                    "permission denied for language c").into());
-            }
-            if body.returns_set {
-                return Err(sql_error::unsupported());
-            }
-            source = body.symbol.unwrap_or(name.table.as_bytes());
-            let library = std::str::from_utf8(body.source)?;
-            self.validate_native_scalar(env.transaction(), library,
-                std::str::from_utf8(source)?, args, result, body.strict)?;
-            native = Some(query::FunctionBody::Native {
-                result: result.oid(), library: library.to_owned(),
-            });
+            bound_body = Some(query::FunctionBody::Window { implementation:oid,names:names.to_vec() });
             None
         } else if body.internal {
             if !env.settings().superuser() {
@@ -553,22 +537,19 @@ impl Session {
         } else {
             None
         };
-        let row_query = !body.language_c
-            && !body.plpgsql
+        let row_query = !body.plpgsql
             && !body.internal
             && body.returns_set
             && (result.is_composite() || result.builtin().is_some());
         let returning = !wasm
             && !procedure
             && !body.plpgsql
-            && !body.language_c
             && !body.internal
             && result.oid() != Oid::VOID
             && crate::session::parse(body.source, Session::compile_settings_for(env.settings()))
                 .is_ok_and(|p| matches!(p.classify(), Ok(crate::Statement::Write(_))));
         let query_body = !wasm
             && !procedure
-            && !body.language_c
             && !body.plpgsql
             && !body.returns_set
             && (result.builtin().is_some() || result.is_domain() || result.is_composite())
@@ -813,7 +794,7 @@ impl Session {
                 None if result.record_element().is_some() => return Err(sql_error::unsupported()),
                 None => query::FunctionBody::Block { result: result.oid(), outputs, bindings },
             }
-        } else if let Some(native) = native { native } else if polymorphic_sql {
+        } else if let Some(bound) = bound_body { bound } else if polymorphic_sql {
             // A polymorphic SQL body can only be analyzed once the call
             // supplies concrete parameter types. Check the statement syntax now.
             let parsed = crate::session::parse(body.source, Session::compile_settings_for(env.settings()))?;

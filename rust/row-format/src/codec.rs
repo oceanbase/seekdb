@@ -541,11 +541,7 @@ impl RowCodec {
                     Some(decimal.as_bytes())
                 }
                 (StorageType::Bytes, ScalarValueView::Text { bytes, .. }) => {
-                    if self.toast.applies(slot) && sql_type.oid() == sql_types::Oid::TEXT && value.is_native_text() {
-                        Some(bytes)
-                    } else {
-                        Some(stored_text(sql_type, bytes)?)
-                    }
+                    Some(stored_text(sql_type, bytes)?)
                 }
                 (StorageType::Bytes, ScalarValueView::Binary { bytes: value, .. }) => {
                     // A PostgreSQL bytea declaration has no column width.

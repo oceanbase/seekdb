@@ -26,5 +26,19 @@ RESET ALL;
 SELECT current_setting('worker.extra.flag')='' AS cleared;
 --error 42602
 SELECT set_config('worker.1','bad',false);
+--echo $pg_error_detail
 --error 42704
 SELECT set_config('unknown_setting','bad',false);
+--error 42602
+SET custom."not-valid" TO 3;
+--echo $pg_error_detail
+
+-- SQL identifiers fold to lower case, function arguments preserve their spelling.
+--disable_abort_on_error
+SHOW Missing_Option;
+RESET Missing_Option;
+SET Missing_Option=1;
+SET Missing.Example FROM CURRENT;
+SELECT current_setting('Missing_Option');
+SELECT set_config('Missing_Option','1',false);
+--enable_abort_on_error

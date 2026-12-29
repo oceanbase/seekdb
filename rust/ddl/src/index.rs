@@ -68,15 +68,9 @@ pub(crate) fn attach(
 pub(crate) fn reindex(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     target: TableReference<'_>,
-    table: bool,
-    concurrently: bool,
 ) -> error::Result<()> {
     let name = ddl.resolve(|resolver| Ok(crate::table::relation::require(resolver, target)?.name()))?;
-    if table {
-        ddl.reindex_table(name, concurrently)
-    } else {
-        ddl.reindex(name, concurrently)
-    }
+    ddl.reindex(name)
 }
 
 pub(crate) fn prepare(node: &Node) -> Option<CreateIndex<'_>> {

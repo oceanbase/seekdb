@@ -6,3 +6,11 @@ private_value
 42
 state	hidden	bytes
 disabled	t	0
+normalized	distinct_operator
+t	t
+state	empty	hidden
+disabled	t	t
+restored
+t
+state	hidden
+active	t

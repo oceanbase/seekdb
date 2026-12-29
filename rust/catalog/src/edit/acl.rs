@@ -103,9 +103,43 @@ struct Acl {
     items: Vec<AclItem>,
 }
 
+impl AclKind {
+    pub(crate) fn public_schema_acl() -> String {
+        Acl::initial("pg_database_owner".into(), Self::Schema, Privileges::USAGE).encode()
+    }
+
+    /// Built-in permissions, before per-owner ALTER DEFAULT PRIVILEGES.
+    pub fn default_items(code: &str, owner: String) -> Option<String> {
+        let kind = match code {
+            "r" => Self::Table,
+            "s" => Self::Sequence,
+            "d" => Self::Database,
+            "f" => Self::Function,
+            "l" => Self::Language,
+            "L" => Self::LargeObject,
+            "n" => Self::Schema,
+            "T" => Self::Type,
+            "c" => return Some("{}".into()),
+            "F" | "S" | "p" | "t" => {
+                let rights = match code {
+                    "p" => Privileges::SET.union(Privileges::ALTER_SYSTEM),
+                    "t" => Privileges::CREATE,
+                    _ => Privileges::USAGE,
+                };
+                return Some(Acl::with_rights(owner, rights, Privileges::default()).encode());
+            }
+            _ => return None,
+        };
+        Some(Acl::initial(owner, kind, kind.public()).encode())
+    }
+}
+
 impl Acl {
     fn initial(owner: String, kind: AclKind, public: Privileges) -> Self {
-        let all = kind.modes();
+        Self::with_rights(owner, kind.modes(), public)
+    }
+
+    fn with_rights(owner: String, all: Privileges, public: Privileges) -> Self {
         let mut items = Vec::new();
         if !public.is_empty() {
             items.push(AclItem {

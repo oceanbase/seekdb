@@ -29,3 +29,24 @@ ROLLBACK;
 SHOW enable_nestloop;
 SHOW enable_hashjoin;
 SHOW enable_mergejoin;
+
+-- Check the executed join method and row count independently of timing and costs.
+BEGIN;
+CREATE TABLE probe_outer(k int, v int);
+CREATE TABLE probe_inner(k int, v int);
+INSERT INTO probe_outer VALUES (4,1),(NULL,2),(1,2),(1,8),(9,9);
+INSERT INTO probe_inner VALUES (4,1),(NULL,2),(1,0),(1,3),(3,3);
+--let $explain = EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) SELECT * FROM probe_outer a LEFT JOIN probe_inner b ON a.k=b.k AND a.v>b.v
+SET LOCAL enable_nestloop=off;
+SET LOCAL enable_mergejoin=off;
+--let $plan = `$explain`
+--eval SELECT p->>'Node Type' AS method, (p->>'Actual Rows')::numeric::int AS rows FROM (SELECT '$plan'::jsonb->0->'Plan' AS p) s
+SET LOCAL enable_hashjoin=off;
+SET LOCAL enable_mergejoin=on;
+--let $plan = `$explain`
+--eval SELECT p->>'Node Type' AS method, (p->>'Actual Rows')::numeric::int AS rows FROM (SELECT '$plan'::jsonb->0->'Plan' AS p) s
+SET LOCAL enable_nestloop=on;
+SET LOCAL enable_mergejoin=off;
+--let $plan = `$explain`
+--eval SELECT p->>'Node Type' AS method, (p->>'Actual Rows')::numeric::int AS rows FROM (SELECT '$plan'::jsonb->0->'Plan' AS p) s
+ROLLBACK;

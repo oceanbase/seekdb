@@ -46,6 +46,7 @@ impl Database {
             dattablespace: Oid(1663),
             oid, datname: name, datdba: owner, datistemplate: 0, datallowconn: 1, datconnlimit: -1,
             encoding: 6, datlocprovider: "b".into(), datcollate: "C".into(), datctype: "C".into(),
+            datfrozenxid: 0, datminmxid: 0, datcollversion: None,
             datlocale: Some("C".into()), daticurules: None, datacl: None,
         }
     }
@@ -72,7 +73,6 @@ impl Class {
             relnatts: natts as i64,
             relhasindex: 0,
             relam: Oid(match kind { "r" => 2, "i" | "I" => 403, _ => 0 }),
-            relpages: 0,
             reltuples: (-1.0f32).into(),
             relchecks: 0,
             relhastriggers: 0,
@@ -90,6 +90,8 @@ impl Class {
             relhassubclass: 0,
             relpartbound: None,
             relhasrules: (kind == "v").into(),
+            // Storage has neither heap visibility maps nor a vacuum freeze horizon.
+            relpages: 0, relallvisible: 0, relallfrozen: 0, relfrozenxid: 0, relminmxid: 0,
             relispopulated: 1,
             _revision: 1,
             _generation: 0,
@@ -109,7 +111,8 @@ impl Class {
             typcategory: "C".into(),
             typisdefined: 1, typinput: Oid::INVALID, typoutput: Oid::INVALID,
             typmodin: Oid::INVALID, typmodout: Oid::INVALID,
-            typalign: ("d").into(),
+            typstorage: "x".into(),
+            typalign: "d".into(),
             typispreferred: 0,
             typowner: self.relowner, typdefault: None, typdefaultbin: None, typacl: None,
             typnotnull: 0, typbasetype: Oid::INVALID, typtypmod: -1,
@@ -166,6 +169,7 @@ impl Attribute {
             attnum: num.into(),
             atttypid: ty,
             attlen: ty.len_bytes().into(),
+            attalign: ty.alignment().into(),
             attstorage: ty.storage().into(),
             attcompression: String::new(),
             attstattarget: None,
@@ -244,14 +248,16 @@ impl Attribute {
         let ty = d.sql_type.as_ref().ok_or(Error::InvalidCatalog)?;
         // DROP clears atttypid. The physical layout still describes the
         // column and must produce the same storage attributes after reopen.
-        let (attlen, attstorage) = if matches!(d.data_type, catalog_types::column_history::ColumnKind::Composite | catalog_types::column_history::ColumnKind::Range) {
-            (-1, "x")
-        } else if d.data_type == catalog_types::column_history::ColumnKind::NamedEnum {
-            (4, "p")
-        } else {
-            let storage = if dropped { d.data_type.declared_type(d.size) } else { Some(ty.base_type().clone()) }
-                .and_then(|ty| ty.builtin()).ok_or(Error::InvalidCatalog)?;
-            (storage.len_bytes().into(), storage.storage())
+        use catalog_types::column_history::ColumnKind;
+        let (attlen, attalign, attstorage) = match d.data_type {
+            ColumnKind::Composite => (-1, "d", "x"),
+            ColumnKind::Range => (-1, "i", "x"),
+            ColumnKind::NamedEnum => (4, "i", "p"),
+            _ => {
+                let storage = if dropped { d.data_type.declared_type(d.size) } else { Some(ty.base_type().clone()) }
+                    .and_then(|ty| ty.builtin()).ok_or(Error::InvalidCatalog)?;
+                (storage.len_bytes().into(), storage.alignment(), storage.storage())
+            }
         };
         let attmissingval = if !dropped && c.lifetime.added != 0 && s.has_original_default {
             let value = row_store::decode_default(ty, &s.original_default).map_err(|_| Error::InvalidCatalog)?;
@@ -289,6 +295,7 @@ impl Attribute {
             atttypmod: if dropped { ty.base_type() } else { ty }.typmod().into(),
             attcollation: ty.collation_oid(),
             attlen,
+            attalign: attalign.into(),
             attstorage: d.storage_strategy.map_or(attstorage, |s| s.code()).into(),
             attcompression: match d.compression {
                 Some(catalog_types::column_history::CompressionMethod::Pglz) => "p".into(),

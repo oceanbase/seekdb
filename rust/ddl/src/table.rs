@@ -189,7 +189,9 @@ pub(crate) fn create_table<'sql>(
         for copy in parents.copies.iter().chain(&copies) {
             ddl.copy_expressions(copy, &mut expressions);
         }
-        let oid = ddl.define_table(crate::CreateTable { name, definition, partition, expressions })?;
+        let oid = ddl.define_table(crate::CreateTable {
+            name, definition, partition, expressions, identity_names: columns.identity_names,
+        })?;
         for copy in &copies {
             ddl.finish_copy(name, copy).map_err(|err| {
                 if matches!(err.downcast_ref(), Some(catalog::Error::MultiplePrimaryKeys)) {

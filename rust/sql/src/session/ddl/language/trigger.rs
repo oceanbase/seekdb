@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use crate::session::trigger::{Call as TriggerCall, Returned};
+use crate::session::trigger::Call as TriggerCall;
 use catalog::TriggerEvent;
 use catalog_types::ColumnVisibility;
 
@@ -23,7 +23,7 @@ impl Session {
         tx: &engine::Transaction,
         call: TriggerCall<'_>,
         pending: &mut DeferredChecks,
-    ) -> error::Result<Returned> {
+    ) -> error::Result<Option<Vec<ScalarValue>>> {
         self.with_block_depth(|| {
             let action = call.trigger;
             let catalog::TriggerProgram::Block(source) = &action.program else { return Err(sql_error::invalid_row()) };
@@ -131,7 +131,7 @@ impl Session {
                 return Err(sql_error::invalid_row());
             };
             let Some(values) = values else {
-                return Ok(Returned::Null);
+                return Ok(None);
             };
             let mut row = call
                 .new
@@ -147,7 +147,7 @@ impl Session {
             if values.next().is_some() {
                 return Err(sql_error::invalid_row());
             }
-            Ok(Returned::Tuple(row))
+            Ok(Some(row))
         })
     }
 }

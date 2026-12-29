@@ -1,6 +1,7 @@
 --disable_query_log
 CREATE ROLE maker;
 CREATE ROLE recipient;
+GRANT CREATE ON SCHEMA public TO maker;
 SET ROLE maker;
 ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC;
 CREATE TYPE intervals AS RANGE (SUBTYPE=int8);
@@ -14,6 +15,7 @@ SELECT count(*) AS usable FROM pg_type
 WHERE typname IN ('intervals','intervals_multirange','_intervals','_intervals_multirange')
 AND has_type_privilege('recipient',oid,'USAGE');
 RESET ROLE;
+REVOKE CREATE ON SCHEMA public FROM maker;
 BEGIN;
 REASSIGN OWNED BY maker TO recipient;
 ROLLBACK;

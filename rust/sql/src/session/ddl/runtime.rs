@@ -126,12 +126,6 @@ impl crate::session::environment::Environment<'_> {
 }
 
 impl Routines for Runtime<'_, '_> {
-    fn validate_io(&self, io: &catalog::TypeIo) -> error::Result<()> {
-        self.env.session.type_io(Some(self.env.transaction()), io, None).map(drop)
-    }
-    fn validate_native_trigger(&self, library: &str, symbol: &str) -> error::Result<()> {
-        self.env.session.validate_native_trigger(self.env.transaction(), library, symbol)
-    }
     fn validate_trigger(
         &self,
         resolver: catalog::Resolver<'_, '_>,

@@ -42,3 +42,9 @@ enable_hashjoin
 on
 enable_mergejoin
 on
+method	rows
+Hash Join	6
+method	rows
+Merge Join	6
+method	rows
+Nested Loop	6

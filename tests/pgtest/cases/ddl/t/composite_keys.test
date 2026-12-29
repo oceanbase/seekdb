@@ -16,12 +16,17 @@ ALTER TABLE pair_keys ADD UNIQUE(a,a);
 SELECT conname, contype, conkey FROM pg_constraint WHERE conrelid='pair_keys'::regclass AND contype IN ('p','u') ORDER BY conname;
 --let $base = `SELECT relfilenode FROM pg_class WHERE relname='pair_keys'`
 --let $secondary = `SELECT relfilenode FROM pg_class WHERE relname='pair_keys_a_c_key'`
+--error 0A000
 REINDEX INDEX pair_pk;
-if ($base == `SELECT relfilenode FROM pg_class WHERE relname='pair_keys'`) {
-  --die REINDEX did not replace the shared primary root
-}
 if ($secondary != `SELECT relfilenode FROM pg_class WHERE relname='pair_keys_a_c_key'`) {
-  --die REINDEX replaced an independent secondary root
+  --die Rejected REINDEX changed the secondary index
+}
+REINDEX INDEX pair_keys_a_c_key;
+if ($secondary == `SELECT relfilenode FROM pg_class WHERE relname='pair_keys_a_c_key'`) {
+  --die REINDEX did not rebuild the unique index
+}
+if ($base != `SELECT relfilenode FROM pg_class WHERE relname='pair_keys'`) {
+  --die REINDEX replaced the shared primary root
 }
 --kill
 --start

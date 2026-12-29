@@ -25,7 +25,6 @@ use values::ScalarValue;
 const NULL: u8 = 0;
 const SIGNED: u8 = 1;
 const TEXT: u8 = 2;
-const NATIVE: u8 = 3;
 const STORED: u8 = 4;
 const COMPRESSED: u8 = 5;
 
@@ -117,8 +116,6 @@ impl Block {
                     } else {
                         STORED
                     }
-                } else if value.is_native_text() {
-                    NATIVE
                 } else {
                     TEXT
                 };
@@ -173,7 +170,7 @@ impl Reader {
             let value = match field[0] {
                 NULL => ScalarValue::NULL,
                 SIGNED => ScalarValue::bigint(i64::from_ne_bytes(field[1..].try_into().unwrap())),
-                TEXT | NATIVE | STORED | COMPRESSED => {
+                TEXT | STORED | COMPRESSED => {
                     let length = u32::from_ne_bytes(field[1..5].try_into().unwrap()) as usize;
                     remaining = remaining.checked_sub(length).ok_or(Error::InvalidRow)?;
                     let available = self.block.len() - self.position;
@@ -196,18 +193,16 @@ impl Reader {
                         self.read_exact(file, Arc::get_mut(&mut bytes).ok_or(Error::InvalidRow)?)?;
                         bytes
                     };
-                    match field[0] {
-                        TEXT => ScalarValue::bytes(&declaration, bytes)?,
-                        NATIVE => ScalarValue::native_text(bytes),
-                        _ => {
-                            let size = u32::from_ne_bytes(field[5..].try_into().unwrap()) as usize;
-                            ScalarValue::stored_bytes(
-                                &declaration,
-                                bytes,
-                                size,
-                                field[0] == COMPRESSED,
-                            )?
-                        }
+                    if field[0] == TEXT {
+                        ScalarValue::bytes(&declaration, bytes)?
+                    } else {
+                        let size = u32::from_ne_bytes(field[5..].try_into().unwrap()) as usize;
+                        ScalarValue::stored_bytes(
+                            &declaration,
+                            bytes,
+                            size,
+                            field[0] == COMPRESSED,
+                        )?
                     }
                 }
                 _ => return Err(Error::InvalidRow),
