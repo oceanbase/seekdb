@@ -443,7 +443,9 @@ impl Iterations {
             filter: vec![],
             output: if verbose { columns } else { vec![] },
             fallbacks: 0,
+            hash_agg: None,
+            temp: None,
         });
-        Some(Plan { steps })
+        Some(Plan { steps, buffers: false, io_timing: false })
     }
 }

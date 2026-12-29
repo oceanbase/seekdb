@@ -37,8 +37,15 @@ pub enum Error {
     UnknownSetting,
     Assignment(AssignmentDiagnostic),
     SpillMemory,
-    SpillLimit,
+    /// The statement's temporary-file byte limit was exceeded.
+    SpillLimit(u64),
     SpillIo(std::io::ErrorKind),
+    /// A value representation cannot be serialized for spill.
+    SpillUnsupported,
+    /// A spilled row does not match the expected row layout.
+    SpillSchemaMismatch,
+    /// A single row is larger than a spill record can address (4GiB).
+    SpillRowTooLarge,
     Overflow {
         operation: Arithmetic,
         left: i64,

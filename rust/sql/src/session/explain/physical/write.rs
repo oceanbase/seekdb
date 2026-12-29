@@ -123,6 +123,8 @@ impl Plan {
                 filter: Vec::new(),
                 runtime: rows.map_or(Runtime::NotRequested, |n| Runtime::measured(n, 1, None)),
                 fallbacks: 0,
+                hash_agg: None,
+                temp: None,
             });
         }
         self
@@ -253,7 +255,11 @@ impl Plan {
                         filter: vec![],
                         children: vec![],
                         fallbacks: 0,
+                        hash_agg: None,
+                        temp: None,
                     }],
+                    buffers: false,
+                    io_timing: false,
                 })
             }
         }
@@ -290,7 +296,11 @@ impl Plan {
                 filter,
                 runtime,
                 fallbacks: 0,
+                hash_agg: None,
+                temp: None,
             }],
+            buffers: false,
+            io_timing: false,
         }
     }
 
@@ -303,7 +313,7 @@ impl Plan {
         hashed: Runtime,
         runtime: Runtime,
     ) -> Self {
-        let mut plan = Self { steps: Vec::new() };
+        let mut plan = Self { steps: Vec::new(), buffers: false, io_timing: false };
         let outer = probe.append(&mut plan.steps);
         let inner = build.append(&mut plan.steps);
         let hash = plan.step(
@@ -435,8 +445,10 @@ impl Plan {
                 role: Role::Outer,
             }],
             fallbacks: 0,
+            hash_agg: None,
+            temp: None,
         });
-        Ok(Self { steps })
+        Ok(Self { steps, buffers: false, io_timing: false })
     }
 
     pub(in crate::session) fn write_scan(
@@ -491,9 +503,11 @@ impl Plan {
                 children,
                 runtime: Runtime::NotRequested,
                 fallbacks: 0,
+                hash_agg: None,
+                temp: None,
             });
         }
-        Some(Self { steps })
+        Some(Self { steps, buffers: false, io_timing: false })
     }
 
     fn cursor(
@@ -587,6 +601,8 @@ impl Plan {
             children: Vec::new(),
             runtime: Runtime::NotRequested,
             fallbacks: 0,
+            hash_agg: None,
+            temp: None,
         })
     }
 

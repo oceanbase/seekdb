@@ -764,19 +764,37 @@ struct Grouping {
 struct SortRun {
     method: &'static str,
     space_kb: usize,
-    spilled: bool,
+    space_type: &'static str,
 }
 
 impl From<executor::SortStats> for SortRun {
     fn from(stats: executor::SortStats) -> Self {
+        let (space_kb, space_type) = match stats.spill.as_ref().filter(|spill| spill.bytes_written > 0) {
+            // An external merge reports the runs it sorted, the peak on
+            // disk; payload offload reports the payload partition.
+            Some(_) if stats.disk_bytes > 0 => (
+                usize::try_from(stats.disk_bytes.div_ceil(1024)).unwrap_or(usize::MAX),
+                "Disk",
+            ),
+            Some(spill) => (
+                usize::try_from(spill.bytes_written.div_ceil(1024)).unwrap_or(usize::MAX),
+                "Disk",
+            ),
+            None => (stats.bytes.div_ceil(1024), "Memory"),
+        };
         Self {
+            // PG reports `external merge` whenever tuplesort went to disk.
+            // Here only sorted runs are a merge; payload offload still
+            // sorts the keys in memory, so it stays `heapsort`.
             method: if stats.bounded {
                 "top-N heapsort"
+            } else if stats.spill.as_ref().is_some_and(|spill| spill.runs > 0) {
+                "external merge"
             } else {
                 "heapsort"
             },
-            space_kb: stats.bytes.div_ceil(1024),
-            spilled: stats.spilled,
+            space_kb,
+            space_type,
         }
     }
 }
@@ -1075,10 +1093,18 @@ struct Step {
     output: Vec<String>,
     runtime: Runtime,
     fallbacks: u64,
+    // Measured by the hashed aggregate that ran this node, if any.
+    hash_agg: Option<executor::HashAggStats>,
+    // Temporary-file I/O of this node, for the BUFFERS line.
+    temp: Option<executor::SpillStats>,
 }
 
 pub(in crate::session) struct Plan {
     steps: Vec<Step>,
+    // EXPLAIN options: BUFFERS prints temporary-file buffers, and I/O
+    // timings only with track_io_timing, as PostgreSQL does.
+    pub(in crate::session) buffers: bool,
+    pub(in crate::session) io_timing: bool,
 }
 
 impl Description<'_> {
@@ -1125,7 +1151,7 @@ impl Description<'_> {
     }
 
     pub(in crate::session) fn finish(self) -> Plan {
-        Plan { steps: self.steps }
+        Plan { steps: self.steps, buffers: false, io_timing: false }
     }
 }
 
@@ -1145,6 +1171,8 @@ impl Plan {
             runtime,
             filter: Vec::new(),
             fallbacks: 0,
+            hash_agg: None,
+            temp: None,
         });
         id
     }
@@ -1180,7 +1208,7 @@ impl Plan {
         mut output: Vec<String>,
         runtime: Runtime,
     ) -> Self {
-        let mut plan = Self { steps: Vec::new() };
+        let mut plan = Self { steps: Vec::new(), buffers: false, io_timing: false };
         let mut children: Vec<_> = inputs
             .into_iter()
             .map(|(role, input)| Edge {
@@ -1218,7 +1246,7 @@ impl Plan {
         let root = self.append(&mut steps);
         children.append(&mut steps[root.0].children);
         steps[root.0].children = children;
-        Self { steps }
+        Self { steps, buffers: false, io_timing: false }
     }
 }
 
@@ -1683,6 +1711,9 @@ impl<'a> Description<'a> {
                             if let Operator::Sort { stats, .. } = &mut step.op {
                                 *stats = s.sort.map(SortRun::from);
                             }
+                            // Only a hashed aggregate records batches.
+                            step.hash_agg = s.hash_agg;
+                            step.temp = s.sort.and_then(|sort| sort.spill).or_else(|| s.hash_agg.map(|stats| stats.spill));
                             let mut removed = s.rows_removed;
                             if let Operator::Scan {
                                 index: Some(index), ..
@@ -1789,6 +1820,8 @@ impl<'a> Description<'a> {
             output: Vec::new(),
             runtime: Runtime::NotRequested,
             fallbacks: 0,
+            hash_agg: None,
+            temp: None,
         });
         if let Some(child) = forward {
             self.forward_output(id, child);
@@ -3436,7 +3469,7 @@ impl Plan {
         output: Vec<String>,
         stats: Option<crate::write::InsertStats>,
     ) -> Self {
-        let mut plan = Self { steps: vec![] };
+        let mut plan = Self { steps: vec![], buffers: false, io_timing: false };
         let op = if multiple {
             Operator::Values("*VALUES*".into())
         } else {

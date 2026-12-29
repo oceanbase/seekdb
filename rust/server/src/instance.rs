@@ -95,6 +95,24 @@ pub(crate) struct Instance {
     _data_directory: File,
 }
 
+/// PostgreSQL's RemovePgTempFiles: a crash or kill -9 can leave the
+/// temporary files of sorts and hash operators behind. Holding the data
+/// directory lock means no other instance is running, so every
+/// `pgsql_tmp*` file under `base/pgsql_tmp` is stale.
+fn remove_temp_files(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with("pgsql_tmp") {
+            if let Err(error) = fs::remove_file(entry.path()) {
+                tracing::warn!(path = %entry.path().display(), %error, "could not remove stale temporary file");
+            }
+        }
+    }
+}
+
 impl Instance {
     pub(crate) fn start(data_directory: &Path) -> io::Result<Self> {
         // A default instance may have no data_directory line in its configuration.
@@ -121,7 +139,7 @@ impl Instance {
         let owner = open_lock_file(&data_directory.join(".instance.lock"))?;
         owner.try_lock().map_err(io::Error::from)?;
         let row_path = StoreId::DEFAULT_ROW.path(data_directory);
-        let row = RowDirectory::open(&row_path, create)?;
+        let row = RowDirectory::open(&row_path, create, data_directory)?;
         let kv_path = StoreId::KV.path(data_directory);
         // Never bootstrap a replacement metadata store for a live row WAL.
         let kv = if row.can_create_metadata() {
@@ -132,6 +150,7 @@ impl Instance {
         .map_err(kv_api::Error::from)?;
         let languages = sql::LanguageRegistry::new(Some(&plpgsql::Handler), &[])?;
         let main = row.start(Store::new(kv.clone()), languages)?;
+        remove_temp_files(&main.temp_directory());
         Ok(Self { main, kv, _data_directory: owner })
     }
 }

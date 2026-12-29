@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 base64 = { workspace = true }
+tracing = { workspace = true }
 ring = "0.17"
 stringprep = "0.1"
 wasm-runtime = { workspace = true }

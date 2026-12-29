@@ -19,21 +19,26 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Validate the row directory before allowing creation of the metadata backend.
-pub struct RowDirectory(engine::StorageDirectory);
+pub struct RowDirectory {
+    directory: engine::StorageDirectory,
+    // The instance's data directory, where temporary files go under
+    // `base/pgsql_tmp` as in PostgreSQL.
+    data_directory: std::path::PathBuf,
+}
 
 impl RowDirectory {
-    pub fn open(path: &Path, create: bool) -> error::Result<Self> {
+    pub fn open(path: &Path, create: bool, data_directory: &Path) -> error::Result<Self> {
         let directory = engine::StorageDirectory::open(path, create)?;
         ClusterCatalog::check_format(path, directory.can_create_metadata())?;
-        Ok(Self(directory))
+        Ok(Self { directory, data_directory: data_directory.to_path_buf() })
     }
 
     pub fn can_create_metadata(&self) -> bool {
-        self.0.can_create_metadata()
+        self.directory.can_create_metadata()
     }
 
     pub fn start(self, metadata: kv_api::Store, languages: crate::LanguageRegistry) -> error::Result<RowStore> {
-        Ok(RowStore::from_directory(self.0, metadata, languages)?)
+        Ok(RowStore::from_directory(self.directory, metadata, languages, self.data_directory)?)
     }
 }
 
@@ -42,6 +47,7 @@ impl RowStore {
         directory: engine::StorageDirectory,
         metadata: kv_api::Store,
         languages: crate::LanguageRegistry,
+        data_directory: std::path::PathBuf,
     ) -> Result<Self, engine::Error> {
         Ok(Self {
             wasm: Default::default(),
@@ -51,7 +57,14 @@ impl RowStore {
             directory: Default::default(),
             backends: Default::default(),
             connection: None,
+            data_directory: std::sync::Arc::new(data_directory),
         })
+    }
+
+    /// Where statements of this instance keep temporary files:
+    /// `<data_directory>/base/pgsql_tmp`, PostgreSQL's location.
+    pub fn temp_directory(&self) -> std::path::PathBuf {
+        self.data_directory.join("base").join("pgsql_tmp")
     }
 
     pub fn initialize(&self) -> error::Result<()> {

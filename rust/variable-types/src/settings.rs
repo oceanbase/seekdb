@@ -78,7 +78,7 @@ const fn validate(entries: &[Definition]) {
         }
         let valid = match (&entry.kind, &entry.default) {
             (Kind::Integer { min, max, .. }, Value::Integer(value)) => *min <= *value && *value <= *max,
-            (Kind::Signed { min, max }, Value::Signed(value)) => *min <= *value && *value <= *max,
+            (Kind::Signed { min, max, .. }, Value::Signed(value)) => *min <= *value && *value <= *max,
             _ => true,
         };
         assert!(valid, "default outside setting range");
@@ -119,10 +119,11 @@ settings! {
     EnablePresortedAggregate => enable_presorted_aggregate: SessionDefault, Bool(true), "enable plans providing presorted aggregate input";
     EnableSeqscan => enable_seqscan: SessionDefault, Bool(true), "enable sequential scan plans";
     EnableSort => enable_sort: SessionDefault, Bool(true), "enable explicit sort steps";
-    ExtraFloatDigits => extra_float_digits: SessionDefault, Signed(1) { min: -15, max: 3 }, "adjust the number of digits displayed for floating-point values";
+    ExtraFloatDigits => extra_float_digits: SessionDefault, Signed(1) { min: -15, max: 3, unit: None }, "adjust the number of digits displayed for floating-point values";
     FromCollapseLimit => from_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, unit: Unit::Plain }, "Sets the FROM-list size beyond which subqueries are not collapsed.";
     Geqo => geqo: SessionDefault, Bool(true), "Enables genetic query optimization.";
     GeqoThreshold => geqo_threshold: SessionDefault, Integer(12) { min: 2, max: i32::MAX as u64, unit: Unit::Plain }, "Sets the threshold of FROM items beyond which GEQO is used.";
+    HashMemMultiplier => hash_mem_multiplier: SessionDefault, Text(Cow::Borrowed("2")), "multiple of work_mem to be used for hash-based operations";
     IdleInTransactionSessionTimeout => idle_in_transaction_session_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, unit: Unit::Milliseconds }, "maximum idle time within a transaction";
     IntegerDatetimes => integer_datetimes: ReadOnly, Bool(true), "integer date and time storage", report = true;
     IntervalStyle => intervalstyle: SessionDefault, Text(Cow::Borrowed("postgres")), "interval display format", report = true;
@@ -131,6 +132,7 @@ settings! {
     JoinCollapseLimit => join_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, unit: Unit::Plain }, "Sets the FROM-list size beyond which JOIN constructs are not flattened.";
     LoCompatPrivileges => lo_compat_privileges: SessionDefault, Bool(false), "legacy large object access checks";
     LockTimeout => lock_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, unit: Unit::Milliseconds }, "maximum time for an individual lock wait";
+    LogTempFiles => log_temp_files: SessionDefault, Signed(-1) { min: -1, max: i32::MAX as i64, unit: Some(Unit::Kilobytes) }, "log temporary files of this size (kB) or larger";
     MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, unit: Unit::Plain }, "storage maintenance interval in milliseconds";
     MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, unit: Unit::Plain }, "number of storage maintenance workers";
     MaxIndexKeys => max_index_keys: ReadOnly, Integer(32) { min: 32, max: 32, unit: Unit::Plain }, "maximum number of index keys";
@@ -165,8 +167,11 @@ settings! {
     SynchronizeSeqscans => synchronize_seqscans: SessionDefault, Bool(false), "only independent sequential scans are supported";
     SynchronousCommit => synchronous_commit: SessionDefault, Text(Cow::Borrowed("on")), "allow deferred group submission when off";
     SyslogLevel => syslog_level: Dynamic, Text(Cow::Borrowed("INFO")), "server log level";
+    TempFileLimit => temp_file_limit: SessionDefault, Signed(512 * 1024) { min: -1, max: i32::MAX as i64, unit: Some(Unit::Kilobytes) }, "maximum size of all temporary files (kB) per process; -1 means unlimited";
+    TempTablespaces => temp_tablespaces: SessionDefault, Text(Cow::Borrowed("")), "tablespaces to use for temporary tables and sort files";
     TimeZone => timezone: SessionDefault, TimeZone(TimeZone::DEFAULT), "session time zone (name, hours east or POSIX offset)", report = true;
     TrackActivities => track_activities: SessionDefault, Bool(true), "report backend query activity";
+    TrackIoTiming => track_io_timing: SessionDefault, Bool(false), "collects timing information for database I/O activity";
     TransactionIsolation => transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "transaction isolation level";
     TransactionReadOnly => transaction_read_only: SessionDefault, Bool(false), "start transactions in read-only mode";
     TransactionTimeout => transaction_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, unit: Unit::Milliseconds }, "maximum duration of a transaction";
@@ -212,7 +217,7 @@ impl Key {
             IntegerDatetimes | MaxIndexKeys | ServerEncoding | ServerVersion | ServerVersionNum => "Preset Options",
             ByteaOutput | ClientMinMessages |
                 DefaultIsolation | DefaultReadOnly | IdleInTransactionSessionTimeout | LockTimeout | RowSecurity |
-                DefaultTableAccessMethod | DefaultTablespace | SynchronizeSeqscans | XmlOption |
+                DefaultTableAccessMethod | DefaultTablespace | SynchronizeSeqscans | TempTablespaces | XmlOption |
                 RestrictNonsystemRelationKind | SearchPath | SessionReplicationRole |
                 StatementTimeout | TransactionIsolation |
                 TransactionReadOnly | TransactionTimeout => "Client Connection Defaults / Statement Behavior",
@@ -231,10 +236,12 @@ impl Key {
                 ParallelSetupCost | ParallelTupleCost => "Query Tuning / Planner Cost Constants",
             LoCompatPrivileges | StandardStrings => "Version and Platform Compatibility / Previous PostgreSQL Versions",
             MaxParallelWorkersPerGather | ParallelLeaderParticipation => "Resource Usage / Worker Processes",
-            MaxStackDepth | WorkMem => "Resource Usage / Memory",
+            HashMemMultiplier | MaxStackDepth | WorkMem => "Resource Usage / Memory",
+            TempFileLimit => "Resource Usage / Disk",
             Port => "Connections and Authentication / Connection Settings",
             SynchronousCommit => "Write-Ahead Log / Settings",
-            TrackActivities => "Statistics / Cumulative Query and Index Statistics",
+            TrackActivities | TrackIoTiming => "Statistics / Cumulative Query and Index Statistics",
+            LogTempFiles => "Reporting and Logging / What to Log",
             _ => "Other",
         }
     }
@@ -247,6 +254,7 @@ impl Key {
     pub fn unit(self) -> Option<&'static str> {
         match self.definition().kind {
             Kind::Integer { unit, .. } => unit.label(),
+            Kind::Signed { unit: Some(unit), .. } => unit.label(),
             _ => None,
         }
     }
@@ -268,7 +276,8 @@ impl Key {
 
     pub fn superuser_only(self) -> bool {
         matches!(self, Self::LoCompatPrivileges | Self::SessionReplicationRole
-            | Self::ComputeQueryId | Self::TrackActivities)
+            | Self::ComputeQueryId | Self::TrackActivities
+            | Self::TempFileLimit | Self::LogTempFiles | Self::TrackIoTiming)
     }
 
     pub fn context(self) -> &'static str {
@@ -286,7 +295,7 @@ impl Key {
             Kind::Bool => "bool",
             Kind::Signed { .. } | Kind::Integer { .. } => "integer",
             Kind::Isolation => "enum",
-            Kind::Text if matches!(self, Self::ParallelSetupCost | Self::ParallelTupleCost) => "real",
+            Kind::Text if matches!(self, Self::ParallelSetupCost | Self::ParallelTupleCost | Self::HashMemMultiplier) => "real",
             Kind::Text if self.choices().is_some() => "enum",
             Kind::Text | Kind::TimeZone => "string",
         }
@@ -295,7 +304,9 @@ impl Key {
     pub fn bounds(self) -> Option<(i128, i128)> {
         match self.definition().kind {
             Kind::Integer { min, max, .. } => Some((min.into(), max.into())),
-            Kind::Signed { min, max } => Some((min.into(), max.into())),
+            Kind::Signed { min, max, .. } => Some((min.into(), max.into())),
+            // The real settings stored as text carry their range here.
+            Kind::Text if self == Self::HashMemMultiplier => Some((1, 1000)),
             _ => None,
         }
     }
@@ -344,6 +355,10 @@ impl Key {
                 Kind::Integer { unit, .. } => unit.show(*n),
                 _ => value.to_string(),
             },
+            Value::Signed(n) if *n >= 0 => match self.definition().kind {
+                Kind::Signed { unit: Some(unit), .. } => unit.show(*n as u64),
+                _ => value.to_string(),
+            },
             Value::Bool(true) => "on".into(),
             Value::Bool(false) => "off".into(),
             Value::Isolation(i) => i.name().replace('-', " ").to_ascii_lowercase(),
@@ -378,8 +393,13 @@ impl Key {
                 }
                 Value::Bool(enabled)
             }
-            Kind::Signed { min, max } => {
-                let value = text.parse::<i64>().map_err(|_| invalid())?;
+            Kind::Signed { min, max, unit } => {
+                let value = match unit {
+                    Some(unit) if !text.trim().starts_with('-') => {
+                        i64::try_from(unit.parse(text).ok_or_else(invalid)?).map_err(|_| invalid())?
+                    }
+                    _ => text.parse::<i64>().map_err(|_| invalid())?,
+                };
                 if !(min..=max).contains(&value) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
@@ -418,6 +438,19 @@ impl Key {
             || self == Self::DefaultTablespace && !matches!(text, "" | "pg_default")
         {
             return Err(invalid());
+        }
+        // Only the default tablespace exists; a list may name it or be empty.
+        if self == Self::TempTablespaces
+            && !text.split(',').all(|name| matches!(name.trim(), "" | "pg_default"))
+        {
+            return Err(invalid());
+        }
+        if self == Self::HashMemMultiplier {
+            let multiplier = text.parse::<f64>().map_err(|_| invalid())?;
+            if !(1.0..=1000.0).contains(&multiplier) {
+                return Err(invalid());
+            }
+            return Ok(Value::Text(Cow::Owned(multiplier.to_string())));
         }
         if matches!(self, Self::ParallelSetupCost | Self::ParallelTupleCost) {
             let cost = text.parse::<f64>().map_err(|_| invalid())?;
@@ -596,7 +629,9 @@ impl fmt::Display for Value {
 
 enum Kind {
     Bool,
-    Signed { min: i64, max: i64 },
+    // A unit also makes the value accept `512MB`; the negative range is
+    // reserved for PostgreSQL's "-1 means unlimited" settings.
+    Signed { min: i64, max: i64, unit: Option<Unit> },
     Integer { min: u64, max: u64, unit: Unit },
     Isolation,
     TimeZone,

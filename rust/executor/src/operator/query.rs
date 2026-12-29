@@ -230,6 +230,7 @@ pub fn execute<R: StatementReader>(
         None => {
             let mut budget = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
             budget.sort_target = control.sort_target;
+            budget.hash_target = control.hash_target;
             budget
         }
     };
@@ -1197,7 +1198,12 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::operator::MemoryLimit>>(
             open(&mut |child| {
                 let layout = crate::operator::groups::comparison_layout(input_layout, keys, eval)?;
                 if *hashed {
-                    return crate::operator::groups::hash_set_op(child, &layout, keys, *operator, memory, &check, run);
+                    let record = |stats| {
+                        if let Some(metrics) = control.metrics {
+                            metrics.record_hash_agg(node, stats);
+                        }
+                    };
+                    return crate::operator::groups::hash_set_op(child, &layout, keys, *operator, memory, &check, run, &record);
                 }
                 crate::operator::groups::set_op(child, keys, &layout, *operator, memory, &check, run)
             })
@@ -1219,11 +1225,32 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::operator::MemoryLimit>>(
                 };
                 let layout = crate::operator::groups::comparison_layout(input_layout, keys, eval)?;
                 if *hashed {
-                    crate::operator::groups::hash_aggregate(child, !sets.is_empty(), keys, &layout, expressions, params, eval, &check, memory, run)
+                    crate::operator::groups::hash_aggregate(
+                        child,
+                        !sets.is_empty(),
+                        keys,
+                        &layout,
+                        expressions,
+                        params,
+                        eval,
+                        &check,
+                        memory,
+                        run,
+                        &|stats| {
+                            if let Some(metrics) = control.metrics {
+                                metrics.record_hash_agg(node, stats);
+                            }
+                        },
+                    )
                 } else if sets.is_empty() {
                     crate::operator::groups::aggregate(child, keys, &layout, expressions, params, eval, &check, memory, run)
                 } else {
-                    crate::operator::groups::grouping_sets(child, sets, &layout, expressions, params, eval, &check, memory, run)
+                    let record = |stats| {
+                        if let Some(metrics) = control.metrics {
+                            metrics.record_hash_agg(node, stats);
+                        }
+                    };
+                    crate::operator::groups::grouping_sets(child, sets, &layout, expressions, params, eval, &check, memory, run, &record)
                 }
             })
         }

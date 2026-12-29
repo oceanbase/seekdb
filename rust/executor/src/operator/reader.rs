@@ -26,12 +26,18 @@ use sql_function::ExecutionControl;
 
 pub use sql_function::ExecutionInterruption as ReadInterruption;
 
+/// Default statement-level temporary-file limit. PostgreSQL's
+/// `temp_file_limit` defaults to -1 (unlimited); seekrust uses a finite
+/// product default so one statement cannot fill the disk.
+pub const DEFAULT_TEMP_FILE_LIMIT: u64 = 512 * 1024 * 1024;
+
 /// Interruption signals and resource budgets for one statement execution.
 /// Storage also retains the statement deadline in its snapshot handle.
 #[derive(Clone, Copy, Default)]
 pub struct ExecContext<'a> {
     execution: physical_expr::ExecControl<'a>,
     pub(crate) sort_target: Option<usize>,
+    pub(crate) hash_target: Option<usize>,
     pub(crate) sort_bound: Option<usize>,
     spill_limit: Option<u64>,
     pub(crate) metrics: Option<&'a PlanMetrics>,
@@ -81,6 +87,7 @@ pub struct NodeStats {
     pub failed: u64,
     pub rows: u64,
     pub sort: Option<SortStats>,
+    pub hash_agg: Option<super::groups::HashAggStats>,
     pub rows_removed: Option<u64>,
     /// Subset of rows_removed first rejected by the bitmap recheck.
     pub recheck_removed: Option<u64>,
@@ -127,8 +134,13 @@ pub struct ProbeStats {
 #[derive(Clone, Copy, PartialEq)]
 pub struct SortStats {
     pub bounded: bool,
+    /// Peak bytes of the sorted keys, or of the whole rows while in memory.
     pub bytes: usize,
+    /// Bytes of the sorted runs on disk before the merge consumes them;
+    /// PostgreSQL's `Sort Space Used` for an external merge.
+    pub disk_bytes: u64,
     pub spilled: bool,
+    pub spill: Option<super::spill::SpillStats>,
 }
 
 /// Identifies an explicit scan or the implicit table input of an operator.
@@ -267,6 +279,18 @@ impl PlanMetrics {
         self.update(node, |stats| *stats.recheck_removed.get_or_insert(0) += removed);
     }
 
+    pub(crate) fn record_hash_agg<T, I>(
+        &self,
+        node: &physical_plan::Operator<T, I>,
+        stats: super::groups::HashAggStats,
+    ) {
+        self.update(node, |node| {
+            if node.hash_agg.is_none_or(|previous| previous.peak_kb <= stats.peak_kb) {
+                node.hash_agg = Some(stats);
+            }
+        });
+    }
+
     pub(crate) fn record_sort<T, I>(&self, node: &physical_plan::Operator<T, I>, sort: SortStats) {
         self.update(node, |stats| {
             if stats.sort.is_none_or(|previous| previous.bytes <= sort.bytes) {
@@ -394,7 +418,21 @@ impl<'a> ExecContext<'a> {
     /// Each sort has its own soft target. The statement memory limit
     /// remains in force for in-memory keys and other operators.
     pub fn with_sort_target(self, bytes: usize) -> Self {
-        Self { sort_target: Some(bytes), spill_limit: self.spill_limit.or(Some(u64::MAX)), ..self }
+        Self {
+            sort_target: Some(bytes),
+            spill_limit: self.spill_limit.or(Some(DEFAULT_TEMP_FILE_LIMIT)),
+            ..self
+        }
+    }
+
+    /// Each hash operator has its own soft target: `work_mem` scaled by
+    /// `hash_mem_multiplier`, as PostgreSQL sizes hash tables.
+    pub fn with_hash_target(self, bytes: usize) -> Self {
+        Self {
+            hash_target: Some(bytes),
+            spill_limit: self.spill_limit.or(Some(DEFAULT_TEMP_FILE_LIMIT)),
+            ..self
+        }
     }
 
     /// Give local operators and SQL functions the same share of statement
@@ -402,7 +440,10 @@ impl<'a> ExecContext<'a> {
     pub(crate) fn participant(self, participants: usize) -> Self {
         let participants = participants.max(1);
         Self {
-            spill_limit: self.spill_limit.map(|n| n / participants as u64),
+            sort_target: self.sort_target.map(|bytes| bytes / participants),
+            hash_target: self.hash_target.map(|bytes| bytes / participants),
+            // The temporary-file limit stays whole: every participant shares
+            // the statement's quota, so their files add up to one limit.
             ..self.with_memory_budget_bytes(self.memory_budget_bytes() / participants)
         }
     }

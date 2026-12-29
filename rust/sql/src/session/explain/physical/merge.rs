@@ -37,7 +37,7 @@ impl Plan {
         pair.probes()
             .enumerate()
             .map(|(i, probe)| {
-                let mut plan = Plan { steps: Vec::new() };
+                let mut plan = Plan { steps: Vec::new(), buffers: false, io_timing: false };
                 let sample = measures.as_mut().and_then(Iterator::next);
                 let runtime = |filter: bool| match sample {
                     None if pair.stats.is_none() => Runtime::NotRequested,
@@ -279,7 +279,7 @@ impl Plan {
         verbose: bool,
         display: &[values::ScalarValue],
     ) -> error::Result<Self> {
-        let mut plan = Self { steps: Vec::new() };
+        let mut plan = Self { steps: Vec::new(), buffers: false, io_timing: false };
         let stats = pair.stats.as_deref();
         let times = stats.and_then(|s| s.times.as_deref());
         let mut inputs = Vec::with_capacity(2);
@@ -293,7 +293,7 @@ impl Plan {
                     stats: sample.map(|(_, bytes)| SortRun {
                         method: "sort_unstable_by_key",
                         space_kb: bytes.div_ceil(1024),
-                        spilled: false,
+                        space_type: "Memory",
                     }),
                 };
                 (sort, stats.map_or(0, |s| s.sorted[index]))

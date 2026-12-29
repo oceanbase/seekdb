@@ -44,7 +44,7 @@ impl Unit {
 
     pub(super) fn show(self, value: u64) -> String {
         let (amount, scales) = match self {
-            Self::Kilobytes => (value, SIZES),
+            Self::Kilobytes if value != 0 => (value, SIZES),
             Self::Blocks if value != 0 => (value * 8, SIZES),
             Self::Milliseconds if value != 0 => (value, TIMES),
             _ => return value.to_string(),
@@ -80,6 +80,7 @@ impl Unit {
             "" => base,
             "us" if matches!(self, Self::Milliseconds) => 0.001,
             "B" if matches!(self, Self::Blocks | Self::Kilobytes) => 1.0 / 1024.0,
+            // PostgreSQL spells its units exactly so: kB, MB, GB, TB, B.
             suffix => scales.iter().find(|(name, _)| *name == suffix)?.1 as f64,
         };
         let value = (amount * scale / base).round_ties_even();

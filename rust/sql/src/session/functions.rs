@@ -1847,27 +1847,32 @@ impl Session {
         &self,
         probe: &'a (dyn Fn(Instant) -> bool + Sync),
     ) -> ExecContext<'a> {
-        if let Some(worker) = &self.worker {
-            let control = match worker.deadline {
+        let control = match &self.worker {
+            Some(worker) => match worker.deadline {
                 Some(at) if Some(at) == worker.transaction_deadline => ExecContext::transaction_deadline(at, None),
                 Some(at) => ExecContext::new(at, None),
                 None => ExecContext::default(),
-            };
-            return control.with_cancellation_probe(probe);
-        }
-        let statement = self
-            .timeout(variables::Key::StatementTimeout)
-            .and_then(|timeout| Instant::now().checked_add(timeout));
-        let transaction = self.active.as_ref().map_or(self.implicit_deadline, engine::Transaction::deadline);
-        let control = match (statement, transaction) {
-            (Some(end), Some(transaction)) if transaction <= end => {
-                ExecContext::transaction_deadline(transaction, None)
+            },
+            None => {
+                let statement = self
+                    .timeout(variables::Key::StatementTimeout)
+                    .and_then(|timeout| Instant::now().checked_add(timeout));
+                let transaction = self.active.as_ref().map_or(self.implicit_deadline, engine::Transaction::deadline);
+                match (statement, transaction) {
+                    (Some(end), Some(transaction)) if transaction <= end => {
+                        ExecContext::transaction_deadline(transaction, None)
+                    }
+                    (Some(end), _) => ExecContext::new(end, None),
+                    (None, Some(transaction)) => ExecContext::transaction_deadline(transaction, None),
+                    (None, None) => ExecContext::default(),
+                }
             }
-            (Some(end), _) => ExecContext::new(end, None),
-            (None, Some(transaction)) => ExecContext::transaction_deadline(transaction, None),
-            (None, None) => ExecContext::default(),
         };
-        control.with_cancellation_probe(probe)
+        control
+            .with_cancellation_probe(probe)
+            .with_hash_target(self.hash_target())
+            // PostgreSQL's -1 is unlimited; the quota then never binds.
+            .with_spill_limit(self.temp_file_limit().unwrap_or(u64::MAX))
     }
 
     pub(super) fn publish_read(

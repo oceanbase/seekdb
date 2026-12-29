@@ -118,7 +118,70 @@ impl Drop for QueryActivity {
 }
 
 #[derive(Default)]
-pub(crate) struct Backends(Mutex<BTreeMap<i32, Backend>>);
+pub(crate) struct Backends {
+    sessions: Mutex<BTreeMap<i32, Backend>>,
+    // Temporary files per database since start: name, files, bytes.
+    // PostgreSQL reports these counters in pg_stat_database.
+    temp: Mutex<BTreeMap<u32, (String, u64, u64)>>,
+}
+
+impl Backends {
+    pub(crate) fn record_temp_files(&self, database: u32, name: &str, files: u64, bytes: u64) {
+        if files == 0 {
+            return;
+        }
+        let mut temp = self.temp.lock().unwrap();
+        let entry = temp.entry(database).or_insert_with(|| (name.to_owned(), 0, 0));
+        entry.1 += files;
+        entry.2 += bytes;
+    }
+
+    /// One row per database, in oid order, with the temporary-file
+    /// counters of this instance. The other counters are not collected
+    /// yet and read as their reset values, like a fresh `pg_stat_reset`.
+    pub(crate) fn database_rows(
+        &self,
+        databases: Vec<(sql_types::postgres::Oid, String)>,
+    ) -> Vec<Vec<ScalarValue>> {
+        let temp = self.temp.lock().unwrap();
+        databases
+            .into_iter()
+            .map(|(oid, name)| {
+                let &(_, files, bytes) = temp.get(&oid.0).unwrap_or(&(String::new(), 0, 0));
+                let zero = || ScalarValue::bigint(0);
+                vec![
+                    ScalarValue::bigint(oid.0 as i64),
+                    text(&name),
+                    ScalarValue::bigint(0),
+                    zero(),
+                    zero(),
+                    zero(),
+                    zero(),
+                    zero(),
+                    zero(),
+                    zero(),
+                    zero(),
+                    zero(),
+                    zero(),
+                    ScalarValue::bigint(files as i64),
+                    ScalarValue::bigint(bytes as i64),
+                    zero(),
+                    ScalarValue::NULL,
+                    ScalarValue::double(0.0),
+                    ScalarValue::double(0.0),
+                    ScalarValue::double(0.0),
+                    ScalarValue::double(0.0),
+                    ScalarValue::double(0.0),
+                    zero(),
+                    zero(),
+                    zero(),
+                    zero(),
+                    ScalarValue::NULL,
+                ]
+            })
+            .collect()
+    }
+}
 
 struct Backend {
     database: (sql_types::postgres::Oid, String),
@@ -135,7 +198,7 @@ impl Backends {
         activity: Arc<BackendActivity>,
     ) {
         // The server currently authenticates only the bootstrap role.
-        self.0.lock().unwrap().insert(pid, Backend {
+        self.sessions.lock().unwrap().insert(pid, Backend {
             database: (connection.catalog().database_oid(), connection.name().to_owned()),
             user: (sql_types::postgres::Oid(10), user.to_owned()),
             activity,
@@ -143,15 +206,15 @@ impl Backends {
     }
 
     pub(crate) fn owner(&self, pid: i32) -> Option<sql_types::postgres::Oid> {
-        self.0.lock().unwrap().get(&pid).map(|backend| backend.user.0)
+        self.sessions.lock().unwrap().get(&pid).map(|backend| backend.user.0)
     }
 
     pub(crate) fn remove(&self, pid: i32) {
-        self.0.lock().unwrap().remove(&pid);
+        self.sessions.lock().unwrap().remove(&pid);
     }
 
     pub(crate) fn copy_rows(&self, settings: &variables::SessionSettings) -> Vec<Vec<ScalarValue>> {
-        self.0.lock().unwrap().iter().filter_map(|(&pid, backend)| {
+        self.sessions.lock().unwrap().iter().filter_map(|(&pid, backend)| {
             let activity = backend.activity.copy.lock().unwrap();
             let status = activity.as_ref()?;
             let mut row = vec![ScalarValue::bigint(pid.into()), ScalarValue::bigint(backend.database.0.into()),
@@ -175,7 +238,7 @@ impl Backends {
         settings: &variables::SessionSettings,
     ) -> Vec<Vec<ScalarValue>> {
         use engine::LockWaitKind;
-        self.0.lock().unwrap().iter().map(|(&pid, backend)| {
+        self.sessions.lock().unwrap().iter().map(|(&pid, backend)| {
             let visible = settings.superuser() || settings.current_role() == backend.user.0.0;
             let status = backend.activity.status.lock().unwrap();
             let wait = if !visible {

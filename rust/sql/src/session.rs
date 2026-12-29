@@ -381,6 +381,17 @@ fn check_transaction_exit(statement: &Statement<'_>) -> error::Result<()> {
     }
 }
 
+/// Directory of `pg_default` temporary files: `<data directory>/base/pgsql_tmp`,
+/// the place PostgreSQL keeps them. Named temp tablespaces are accepted as
+/// settings but resolve here until seekrust has a tablespace catalog.
+/// Where the session's statements keep temporary files. The instance
+/// decides the directory (`<data_directory>/base/pgsql_tmp`); the
+/// session-level `temp_tablespaces` and `default_tablespace` only select
+/// among tablespaces, which this storage layer does not have yet.
+fn spill_directory(instance: &RowStore) -> std::path::PathBuf {
+    instance.temp_directory()
+}
+
 impl Session {
     pub fn new(
         instance: RowStore,
@@ -389,8 +400,12 @@ impl Session {
         client_id: u32,
     ) -> Self {
         let snapshot = config.snapshot();
+        let settings = SessionSettings::inherit(snapshot);
         Self {
-            memory: executor::MemoryBudget::default(),
+            // The store is created up front so the session can report the
+            // files a statement finished (`log_temp_files`); it holds no
+            // file until the first partition is written.
+            memory: executor::MemoryBudget::default().with_spill_dir(spill_directory(&instance)),
             instance,
             disconnected: Arc::new(disconnected),
             client_id,
@@ -407,7 +422,7 @@ impl Session {
             implicit_deadline: None,
             extended: false,
             mode_fixed: false,
-            settings: SessionSettings::inherit(snapshot),
+            settings,
             next: TransactionOverrides::default(),
             failed_mode: None,
             implicit_block: false,
@@ -691,6 +706,9 @@ impl Session {
     }
 
     pub fn finish_extended_block(&mut self, commit: bool) -> error::Result<()> {
+        // The statement's files are closed whatever becomes of its block,
+        // so report them before the commit can fail.
+        self.report_temp_files();
         if std::mem::take(&mut self.extended) && self.implicit_block {
             self.transaction(if commit { TransactionCommand::Commit } else { TransactionCommand::Rollback })?;
         }
@@ -784,7 +802,9 @@ impl Session {
     }
 
     pub fn finish_simple_block(&mut self, commit: bool) -> error::Result<()> {
-        self.transaction(if commit { TransactionCommand::Commit } else { TransactionCommand::Rollback })
+        let result = self.transaction(if commit { TransactionCommand::Commit } else { TransactionCommand::Rollback });
+        self.report_temp_files();
+        result
     }
 
     fn set_transaction_timestamp(&mut self) -> error::Result<()> {
@@ -968,7 +988,23 @@ impl Session {
             Some(Setting::Text(mode)) if mode == "force_generic_plan")
     }
 
+    /// Run one statement of a simple query or one Execute of a portal.
+    /// Whatever becomes of the statement, its temporary files are closed by
+    /// now (or stay open with a suspended portal) and are reported once,
+    /// as PostgreSQL reports them at the end of the statement.
     pub fn query(
+        &mut self,
+        query: &[u8],
+        prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
+        failed_transaction: bool,
+        emit: impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+    ) -> error::Result<Reply> {
+        let result = self.query_statement(query, prepared, failed_transaction, emit);
+        self.report_temp_files();
+        result
+    }
+
+    fn query_statement(
         &mut self,
         query: &[u8],
         prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
@@ -1467,6 +1503,42 @@ impl Session {
 
     fn sort_target(&self) -> usize {
         self.settings.work_mem_bytes()
+    }
+
+    /// `work_mem * hash_mem_multiplier`: the target of one hash operator.
+    fn hash_target(&self) -> usize {
+        self.settings.hash_mem_bytes()
+    }
+
+    /// Statement temporary-file limit in bytes, or `None` for unlimited.
+    fn temp_file_limit(&self) -> Option<u64> {
+        self.settings.temp_file_limit_bytes()
+    }
+
+    /// Report the temporary files the finished statement closed, as
+    /// PostgreSQL's `log_temp_files` does. Called at the end of every
+    /// statement; the block ends of the simple and extended protocols call
+    /// it again for statements that kept a portal open.
+    fn report_temp_files(&self) {
+        let files = self.memory.take_closed_temp_files();
+        // pg_stat_database counts every temporary file of the database.
+        let total = files.iter().fold((0u64, 0u64), |(count, bytes), (_, size)| (count + 1, bytes + size));
+        if let (Ok(catalog), Some(name)) = (self.instance.catalog(), self.instance.database_name()) {
+            self.instance.record_temp_files(catalog.database_oid().0, &name, total.0, total.1);
+        }
+        let Some(threshold) = self.settings.log_temp_files_bytes() else {
+            return;
+        };
+        for (path, bytes) in files {
+            if bytes >= threshold {
+                tracing::info!(
+                    target: "seekdb::temp_files",
+                    "temporary file: path {:?}, size {}",
+                    path.display().to_string(),
+                    bytes
+                );
+            }
+        }
     }
 
     // Lock waits can restart this statement. Never expose a partial

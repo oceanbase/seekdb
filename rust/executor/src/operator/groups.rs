@@ -13,6 +13,8 @@
 // limitations under the License.
 
 //! Ordered grouping and window operators compare bound slots in the incoming rows.
+mod hashed;
+mod set_op;
 mod tuple_hash;
 mod partial;
 mod ordered_set;
@@ -398,6 +400,11 @@ impl GroupError {
 struct Group {
     key: Vec<ScalarValue>,
     states: Vec<State>,
+    // Bytes of state this group charged to the shared reservation of its
+    // operator, released when the group is finished. A hash aggregation
+    // emits many groups from one reservation, so each one must give its
+    // state back.
+    charged: usize,
 }
 
 impl Group {
@@ -406,6 +413,7 @@ impl Group {
         Ok(Self {
             key,
             states: std::iter::repeat_with(State::default).take(expressions.len()).collect(),
+            charged: 0,
         })
     }
 
@@ -425,8 +433,17 @@ impl Group {
         eval: physical_expr::EvalContext<'_>,
         memory: &mut crate::operator::memory::Reservation,
     ) -> Result<(), E> {
+        let before = memory.bytes();
         self.advance_except(row, expressions, layout, eval, memory, &[])
-            .map_err(GroupError::into_operator)
+            .map_err(GroupError::into_operator::<E>)?;
+        self.charge(before, memory.bytes());
+        Ok(())
+    }
+
+    /// Add what a step of this group grew (or shrank) in `memory` to its
+    /// own account. Nothing else changes the reservation in between.
+    fn charge(&mut self, before: usize, after: usize) {
+        self.charged = (self.charged as i64 + after as i64 - before as i64).max(0) as usize;
     }
 
     fn advance_except(
@@ -669,6 +686,7 @@ impl Group {
         layout: &RowLayout,
         check: &dyn Fn() -> Result<(), E>,
     ) -> Result<Vec<ScalarValue>, E> {
+        let before = memory.bytes();
         for (expr, state) in expressions.iter().zip(&mut self.states) {
             if let AggregateExpr::OrderedSet(call) = expr {
                 let data = match std::mem::take(state) {
@@ -702,7 +720,13 @@ impl Group {
                 }
             }
         }
-        Ok(self.emit_with_context(keys, expressions,Some(eval))?)
+        self.charge(before, memory.bytes());
+        let charged = self.charged;
+        let row = self.emit_with_context(keys, expressions,Some(eval))?;
+        // The output row owns clones of the final values; the transition
+        // states are gone with `self`.
+        memory.release(charged);
+        Ok(row)
     }
 
     /// Read the cumulative frame without consuming its transition values.
@@ -854,15 +878,6 @@ fn decimal_key(value: &Decimal) -> String {
 
 /// Each component is self-delimiting. NULL belongs to one group and is
 /// distinct from both an empty string and a zero integer.
-fn tuple_key(key: &mut Vec<u8>, keys: &[SortKey], row: &[ScalarValue]) -> Result<(), Error> {
-    key.clear();
-    for field in keys {
-        let value = row.get(field.slot.0).ok_or(Error::MissingInput)?;
-        append_field_key(key, value)?;
-    }
-    Ok(())
-}
-
 pub(super) fn append_field_key(key: &mut Vec<u8>, value: &ScalarValue) -> Result<(), Error> {
     if value.is_null() {
         key.push(0);
@@ -885,7 +900,7 @@ pub(super) fn append_field_key(key: &mut Vec<u8>, value: &ScalarValue) -> Result
 
 // Probe one key after the build side has been drained. DISTINCT needs
 // a consumed marker even for an EXCEPT key absent from the build side.
-fn probe_set_count(count: &mut usize, operator: sql_types::query::SetOperator) -> Result<bool, Error> {
+pub(super) fn probe_set_count(count: &mut usize, operator: sql_types::query::SetOperator) -> Result<bool, Error> {
     use sql_types::query::SetOperator;
     Ok(match operator {
         SetOperator::Intersect => std::mem::take(count) != 0,
@@ -896,107 +911,6 @@ fn probe_set_count(count: &mut usize, operator: sql_types::query::SetOperator) -
             matched == (operator == SetOperator::IntersectAll)
         }
         _ => return Err(Error::InvalidProgram),
-    })
-}
-
-/// The false-tagged build input is drained before the probe starts.
-/// ALL consumes one matching count per probe row. DISTINCT variants also
-/// remember keys already emitted, even when no build row existed.
-pub(super) fn hash_set_op<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>,
-    layout: &RowLayout,
-    keys: &[SortKey],
-    operator: sql_types::query::SetOperator,
-    budget: &MemoryBudget,
-    check: &dyn Fn() -> Result<(), E>,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    use sql_types::query::SetOperator;
-    let mut retained = budget.reserve();
-    if keys.iter().any(|k| layout.column(k.slot.0).is_some_and(|c| c.sql_type.record_fields().is_some())) {
-        // A record's original representation is visible to image operators.
-        // Keep one left-side representative, even when ALL emits it repeatedly.
-        let intersect = matches!(operator, SetOperator::Intersect | SetOperator::IntersectAll);
-        let mut groups = tuple_hash::Table::new(budget);
-        return run(&mut |max| loop {
-            check()?;
-            let Some(rows) = child(max)? else { return Ok(None) };
-            let mut output = Vec::new();
-            for mut row in rows {
-                let probe = row.pop().ok_or(Error::MissingInput)?.truth().map_err(Error::from)? == values::Truth::True;
-                let (count, representative) = groups.get_or_insert::<E>(&row, layout, keys, || Ok(((0usize, None), 0)))?;
-                if probe != intersect && representative.is_none() {
-                    retained.grow(row_bytes(&row))?;
-                    *representative = Some(row);
-                }
-                if !probe {
-                    *count += 1;
-                    continue;
-                }
-                if probe_set_count(count, operator)? {
-                    output.push(representative.as_ref().ok_or(Error::InvalidProgram)?.clone());
-                }
-            }
-            if !output.is_empty() { return Ok(Some(output)); }
-        });
-    }
-    let mut counts = std::collections::HashMap::<Vec<u8>, usize>::new();
-    let mut key = Vec::new();
-    run(&mut |max| loop {
-        check()?;
-        let Some(rows) = child(max)? else { return Ok(None) };
-        let mut output = Vec::new();
-        for mut row in rows {
-            let left = row.pop().ok_or(Error::MissingInput)?.truth().map_err(Error::from)? == values::Truth::True;
-            tuple_key(&mut key, keys, &row)?;
-            let keep = if let Some(count) = counts.get_mut(&key) {
-                if !left {
-                    *count += 1;
-                    continue;
-                }
-                probe_set_count(count, operator)?
-            } else {
-                if !left || operator == SetOperator::Except {
-                    retained.grow(key.len() + 2 * size_of::<(Vec<u8>, usize)>())?;
-                    counts.insert(key.clone(), 1);
-                }
-                left && matches!(operator, SetOperator::Except | SetOperator::ExceptAll)
-            };
-            if keep { output.push(row); }
-        }
-        if !output.is_empty() {
-            return Ok(Some(output));
-        }
-    })
-}
-
-fn distinct_tuples<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>, layout: &RowLayout, keys: &[SortKey], exprs: &[AggregateExpr],
-    check: &dyn Fn() -> Result<(), E>, budget: &MemoryBudget, run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    let mut pending = None;
-    run(&mut |max| {
-        if pending.is_none() {
-            let mut groups = tuple_hash::Table::new(budget);
-            while let Some(batch) = child(max)? {
-                for row in batch {
-                    check()?;
-                    groups.get_or_insert::<E>(&row, layout, keys, || {
-                        let values=group_keys(&row,keys)?;
-                        let bytes=row_bytes(&values);
-                        Ok((values,bytes))
-                    })?;
-                }
-            }
-            pending = Some(groups.into_groups());
-        }
-        let mut out = Vec::new();
-        for key in pending.as_mut().ok_or(Error::InvalidProgram)?.take(max.get()) {
-            check()?;
-            let group = Group { key, states: std::iter::repeat_with(State::default).take(exprs.len()).collect() };
-            out.push(group.emit(keys, exprs)?);
-        }
-        Ok((!out.is_empty()).then_some(out))
     })
 }
 
@@ -1045,6 +959,7 @@ fn distinct_sets<E: From<Error> + From<MemoryLimit>>(
                 let group = Group {
                     key: Vec::new(),
                     states: std::iter::repeat_with(State::default).take(exprs.len()).collect(),
+                    charged: 0,
                 };
                 out.push(group.emit(&[], exprs)?);
                 set += 1;
@@ -1062,6 +977,7 @@ fn distinct_sets<E: From<Error> + From<MemoryLimit>>(
                 let group = Group {
                     key: vec![value],
                     states: std::iter::repeat_with(State::default).take(exprs.len()).collect(),
+                    charged: 0,
                 };
                 out.push(group.emit(&[key], exprs)?);
             }
@@ -1083,10 +999,11 @@ pub(super) fn grouping_sets<E: From<Error> + From<MemoryLimit>>(
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
+    record: &dyn Fn(HashAggStats),
 ) -> Result<(), E> {
     if physical_plan::hash_group_keys(sets, layout, exprs) {
         if let [set] = sets {
-            return distinct_tuples(child, layout, &set.order, exprs, check, budget, run);
+            return hash_distinct(child, layout, &set.order, exprs, check, budget, run, record);
         }
         return distinct_sets(child, sets, exprs, check, budget, run);
     }
@@ -1145,62 +1062,9 @@ pub(super) fn grouping_sets<E: From<Error> + From<MemoryLimit>>(
     })
 }
 
-/// Unordered grouped aggregates retain one transition state per key.
-/// Input order within each bucket is unchanged.
-pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>,
-    include_total: bool,
-    keys: &[SortKey],
-    layout: &RowLayout,
-    exprs: &[AggregateExpr],
-    params: &[ScalarValue],
-    eval: physical_expr::EvalContext<'_>,
-    check: &dyn Fn() -> Result<(), E>,
-    budget: &MemoryBudget,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    let mut pending = None;
-    let mut payload = budget.reserve();
-    // A rollup with one nonempty set advances its grand total in the
-    // same pass, even when the input is empty or a group key is NULL.
-    let mut total = include_total.then(|| Group::new(&[], &[], exprs)).transpose()?;
-    if let Some(group) = &total { payload.grow(group.bytes())?; }
-    run(&mut |max| {
-        if pending.is_none() {
-            let mut groups = tuple_hash::Table::new(budget);
-            while let Some(batch) = child(max)? {
-                for row in batch {
-                    check()?;
-                    let group = groups.get_or_insert::<E>(&row, layout, keys, || {
-                        let group = Group::new(&row, keys, exprs)?;
-                        let bytes = group.bytes();
-                        Ok((group, bytes))
-                    })?;
-                    group.accumulate::<E>(&row, exprs, layout, eval, &mut payload)?;
-                    if let Some(group) = &mut total {
-                        group.accumulate::<E>(&row, exprs, layout, eval, &mut payload)?;
-                    }
-                }
-            }
-            pending = Some(groups.into_groups());
-        }
-        let mut out = Vec::new();
-        for group in pending
-            .as_mut()
-            .ok_or(Error::InvalidProgram)?
-            .take(max.get())
-        {
-            check()?;
-            out.push(group.finish(&mut payload, params, eval, keys, exprs, layout, check)?);
-        }
-        if out.len() < max.get() {
-            if let Some(group) = total.take() {
-                out.push(group.finish(&mut payload, params, eval, &[], exprs, layout, check)?);
-            }
-        }
-        Ok((!out.is_empty()).then_some(out))
-    })
-}
+pub use hashed::{hash_aggregate, HashAggStats};
+pub use set_op::hash_set_op;
+pub use set_op::hash_distinct;
 
 pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
@@ -1235,6 +1099,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
                     group = Some(Group {
                         key: Vec::new(),
                         states: std::iter::repeat_with(State::default).take(exprs.len()).collect(),
+                    charged: 0,
                     });
                 }
                 if let Some(last) = group.take() {
