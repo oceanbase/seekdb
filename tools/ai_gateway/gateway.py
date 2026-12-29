@@ -458,9 +458,13 @@ def extract_usage(response_body, request_model, config):
     miss = int_value(usage.get("prompt_cache_miss_tokens"))
     inferred = 0
     if prompt and not has_breakdown:
-        hit = 0
-        miss = prompt
-        inferred = 1
+        details = usage.get("prompt_tokens_details")
+        cached = details.get("cached_tokens") if isinstance(details, dict) else None
+        if type(cached) is int and 0 <= cached <= prompt:
+            hit = cached
+        else:
+            inferred = 1
+        miss = prompt - hit
     elif prompt and hit + miss < prompt:
         miss += prompt - hit - miss
         inferred = 1
