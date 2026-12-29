@@ -877,7 +877,8 @@ impl ReadCatalog for &Access<'_> {
             }
             _ => Vec::new(),
         };
-        let table = source.open(resolver, only, &branches, virtuals)?;
+        let data = self.instance.catalog()?.resolver(&self.snapshot);
+        let table = source.open(resolver, data, only, &branches, virtuals)?;
         let table = resolver.with_search_path(self.path).secure_rows(table, actor, self.row_security())?;
         if table.has_descendants() {
             // An ordinary child can be altered independently of the parent.

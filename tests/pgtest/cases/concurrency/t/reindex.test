@@ -92,6 +92,42 @@ INSERT INTO handoff VALUES (2,11);
 ROLLBACK;
 --error 23505
 INSERT INTO handoff VALUES (2,11);
+
+-- The build contains a change made before its marker. A second reader
+-- pinned between the marker and publication still needs the previous key.
+DROP INDEX handoff_k;
+BEGIN;
+UPDATE handoff SET k=12 WHERE id=1;
+CREATE UNIQUE INDEX handoff_k ON handoff(k);
+--switch waiter
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT k AS before_create FROM handoff WHERE id=1;
+--switch default
+COMMIT;
+--switch waiter
+SET LOCAL enable_seqscan=off;
+SELECT id AS old_key FROM handoff WHERE k=11;
+SELECT id AS future_key FROM handoff WHERE k=12;
+COMMIT;
+
+-- REINDEX preserves the index OID. Pin on another table so the reader
+-- need not acquire a lock on the table being rebuilt.
+--switch default
+BEGIN;
+UPDATE handoff SET k=13 WHERE id=1;
+REINDEX INDEX handoff_k;
+--switch waiter
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id AS snapshot_row FROM keyed WHERE id=1;
+--switch default
+COMMIT;
+--switch waiter
+SET LOCAL enable_seqscan=off;
+SELECT id AS previous_root FROM handoff WHERE k=12;
+SELECT id AS replacement_root FROM handoff WHERE k=13;
+COMMIT;
+--switch default
+SELECT id AS published FROM handoff WHERE k=13;
 DROP TABLE handoff;
 --disconnect waiter
 --disconnect observer

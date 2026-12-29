@@ -239,6 +239,7 @@ impl Reader<'_> {
     pub(crate) fn open_partition_scan(
         self, class: &Class, schema: VersionedColumns, only: bool,
         filters: &[ScanBranch<'_>], virtuals: query::VirtualColumns,
+        earlier: Option<Reader<'_>>,
     ) -> Result<Relation> {
         let root = (!only).then(|| self.partition_children(class, &schema, false)).transpose()?;
         let codec = row_store::RowCodec::new(schema).map_err(|_| Error::InvalidCatalog)?;
@@ -257,9 +258,10 @@ impl Reader<'_> {
                 map.scan_children(&codec, children, &active, &mut pending)?;
             } else {
                 let ns = self.require::<Namespace>(child.relnamespace)?;
-                let leaf = self.cached_relation(&child, || self.open(&child))?
+                let mut leaf = self.cached_relation(&child, || self.open(&child))?
                     .in_schema(&ns.nspname)
                     .under_parent(&codec)?;
+                if let Some(view) = earlier { leaf.restrict_scan_indexes(view)?; }
                 leaves.push(leaf);
             }
         }
