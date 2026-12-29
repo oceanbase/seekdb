@@ -194,6 +194,7 @@ impl TypeDefinition {
         if self.oid == Oid::INVALID
             || self.typnamespace == Oid::INVALID
             || self.typcategory.len() != 1
+            || self.typdelim.len() != 1
             || !matches!(self.typispreferred, 0 | 1)
             || !matches!(self.typlen, -2 | -1 | 1..=32767)
             || (self.typtype == "c") != (self.typrelid != Oid::INVALID)
@@ -206,6 +207,7 @@ impl TypeDefinition {
                 || self.typtype != ty.type_kind()
                 || self.typlen != i64::from(ty.len_bytes())
                 || self.typcollation != ty.default_collation()
+                || !self.typdelim.starts_with(ty.typdelim())
             {
                 return Err(Error::InvalidCatalog);
             }

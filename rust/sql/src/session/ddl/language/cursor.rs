@@ -20,14 +20,7 @@ impl Cursors for Invocation<'_, '_> {
         self.session.activity.cursors.borrow().layouts(name)
     }
     fn available(&self, name: &str) -> error::Result<()> {
-        if self
-            .session
-            .activity
-            .cursors
-            .borrow()
-            .cursor_id(name)
-            .is_some()
-        {
+        if self.session.activity.cursors.borrow().contains(name) {
             return Err(Diagnostic::error(
                 SqlState::DUPLICATE_CURSOR,
                 format!(r#"cursor "{name}" already in use"#),

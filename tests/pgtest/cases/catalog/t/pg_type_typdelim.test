@@ -1,0 +1,80 @@
+--disable_query_log
+SELECT oid, typname, typdelim, typarray, typelem
+  FROM pg_type
+ WHERE oid IN (16, 23, 25, 600, 603, 1007, 1009, 1017, 1020)
+ ORDER BY oid;
+
+-- Match psycopg.types.TypeInfo.fetch() metadata query used by SQLAlchemy on connect.
+SELECT typname AS name, oid, typarray AS array_oid, oid::regtype::text AS regtype, typdelim AS delimiter
+  FROM pg_type t
+ WHERE t.oid IN (to_regtype('int4'), to_regtype('box'))
+ ORDER BY t.oid;
+
+CREATE TYPE typdelim_enum AS ENUM ('a', 'b');
+CREATE TABLE typdelim_row (id int4, body text);
+CREATE DOMAIN typdelim_int AS int4;
+CREATE DOMAIN typdelim_box AS box;
+CREATE TYPE typdelim_range AS RANGE (subtype = int4);
+
+SELECT t.typname, t.typdelim, a.typdelim AS array_delim
+  FROM pg_type t
+  JOIN pg_type a ON a.oid = t.typarray
+ WHERE t.typname IN ('typdelim_enum', 'typdelim_row', 'typdelim_int', 'typdelim_box', 'typdelim_range')
+ ORDER BY t.typname;
+
+-- Array types must have the same typdelim as their element types.
+SELECT count(*) AS mismatched
+  FROM pg_type t1
+  JOIN pg_type t2 ON t1.typarray = t2.oid
+ WHERE t1.typdelim <> t2.typdelim;
+
+-- Exercise semicolon-delimited box[] and domain-over-box[] end-to-end.
+SELECT '{(0,0),(1,1);(2,2),(3,3)}'::box[] AS parsed_boxes,
+       ARRAY[box '((0,0),(1,1))', box '((2,2),(3,3))'] AS constructed_boxes,
+       array_fill(box '((0,0),(1,1))', ARRAY[2]) AS filled_boxes,
+       ('{(0,0),(1,1)}'::box[] || '{(2,2),(3,3)}'::box[]) AS concat_boxes,
+       ('{(0,0),(1,1);(2,2),(3,3);(4,4),(5,5)}'::box[])[1:2] AS sliced_boxes,
+       '{(0,0),(1,1);(2,2),(3,3)}'::box[]::text[] AS boxes_to_text,
+       '{"(0,0),(1,1)","(2,2),(3,3)"}'::text[]::box[] AS text_to_boxes,
+       '{(0,0),(1,1);(2,2),(3,3)}'::typdelim_box[] AS domain_boxes;
+
+--error 22P02
+SELECT '{;}'::box[];
+
+CREATE TABLE box_array_store (
+  id int4 PRIMARY KEY,
+  boxes box[] NOT NULL,
+  dom_boxes typdelim_box[] NOT NULL
+);
+INSERT INTO box_array_store VALUES
+  (1, '{(0,0),(1,1);(2,2),(3,3)}', '{(1,1),(2,2);(3,3),(4,4)}'),
+  (2, ARRAY[box '((5,5),(6,6))'], ARRAY['((7,7),(8,8))'::typdelim_box]);
+
+SELECT id, boxes, dom_boxes FROM box_array_store ORDER BY id;
+SELECT array_agg(boxes[1] ORDER BY id) AS agg_boxes FROM box_array_store;
+
+--kill
+--start
+
+SELECT oid, typname, typdelim, typarray, typelem
+  FROM pg_type
+ WHERE oid IN (23, 603, 1020)
+ ORDER BY oid;
+
+SELECT t.typname, t.typdelim, a.typdelim AS array_delim
+  FROM pg_type t
+  JOIN pg_type a ON a.oid = t.typarray
+ WHERE t.typname IN ('typdelim_enum', 'typdelim_row', 'typdelim_int', 'typdelim_box', 'typdelim_range')
+ ORDER BY t.typname;
+
+SELECT id, boxes, dom_boxes FROM box_array_store ORDER BY id;
+PREPARE p_box_arr(box[]) AS SELECT $1[2] AS second_box, array_dims($1) AS dims;
+EXECUTE p_box_arr('{(0,0),(1,1);(2,2),(3,3)}');
+DEALLOCATE PREPARE p_box_arr;
+
+SELECT count(*) AS mismatched
+  FROM pg_type t1
+  JOIN pg_type t2 ON t1.typarray = t2.oid
+ WHERE t1.typdelim <> t2.typdelim;
+
+DROP TABLE box_array_store;

@@ -58,6 +58,7 @@ impl TypeDefinition {
             typmodin: Oid::INVALID, typmodout: Oid::INVALID,
             typstorage: "x".into(),
             typalign: (if self.typalign == "d" { "d" } else { "i" }).into(),
+            typdelim: self.typdelim.clone(),
             typispreferred: 0,
             typnotnull: 0,
             typbasetype: Oid::INVALID,
