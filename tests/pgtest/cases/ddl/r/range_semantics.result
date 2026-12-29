@@ -72,3 +72,9 @@ by_number
 [10,12)
 spans	span_text
 {"[3,4)",NULL}	{"[3,4)",NULL}
+empty_match	all_match
+NULL	NULL
+matches
+0
+i	included	in_empty
+1	t	f

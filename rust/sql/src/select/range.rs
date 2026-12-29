@@ -162,31 +162,22 @@ impl Support<'_, '_, '_> {
 }
 
 fn simplify_bounds(item: &Expr, r: Range<String>, ty: Oid, pattern: bool) -> Option<Expr> {
-    let Range::Span { lower, upper } = r else {
-        return Some(Expr::Boolean(false));
+    // A constant result discards the element entirely. Even an immutable
+    // expression can throw, and a strict containment operator must see NULL.
+    let clock = matches!(item, Expr::StatementTimestamp { .. } | Expr::Call {
+        function: Function::Procedure(query::ProcedureRef { oid: proc::CURRENT_DATE, .. }),
+        ..
+    });
+    let (lower, upper) = match r {
+        Range::Empty => return clock.then_some(Expr::Boolean(false)),
+        Range::Span { lower: Unbounded, upper: Unbounded } => {
+            return clock.then_some(Expr::Boolean(true));
+        }
+        Range::Span { lower, upper } => (lower, upper),
     };
-    if lower == Unbounded && upper == Unbounded {
-        return Some(Expr::Boolean(true));
-    }
-    // Only duplicate cheap, stable expressions. Leave subqueries, volatile
-    // functions and complex input expressions as a single range operation.
-    if lower != Unbounded
-        && upper != Unbounded
-        && (item.is_volatile()
-            || !matches!(
-                item,
-                Expr::Column(_)
-                    | Expr::StatementTimestamp { .. }
-                    | Expr::Parameter(_)
-                    | Expr::Literal(_)
-                    | Expr::Call {
-                        function: Function::Procedure(query::ProcedureRef {
-                            oid: proc::CURRENT_DATE,
-                            ..
-                        }),
-                        ..
-                    }
-            ))
+    // Two comparisons would evaluate the element twice.
+    if lower != Unbounded && upper != Unbounded && !clock
+        && !matches!(item, Expr::Column(_) | Expr::Parameter(_) | Expr::Literal(_))
     {
         return None;
     }

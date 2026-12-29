@@ -138,3 +138,17 @@ select array[domain_span(3,4),null] as spans,
        array[domain_span(3,4),null]::text as span_text;
 drop type domain_span;
 drop domain span_integer;
+
+-- Empty and unbounded ranges still evaluate the element and propagate NULL.
+select null::int4 <@ 'empty'::int4range as empty_match,
+       int4range(null,null) @> null::int4 as all_match;
+select count(*) as matches from (values (1),(2)) v(id)
+where null::int4 <@ '(,)'::int4range;
+select i, i <@ int4range(null,null) as included, 'empty'::int4range @> i as in_empty
+from (values (1)) v(i);
+--disable_result_log ONCE
+--error 22012
+select (1/0) <@ 'empty'::int4range;
+--disable_result_log ONCE
+--error 22012
+select '(,)'::int4range @> (1/0);

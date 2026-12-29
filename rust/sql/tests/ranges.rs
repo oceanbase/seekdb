@@ -99,6 +99,28 @@ fn range_index_keys_agree_with_sql_order_without_changing_display_scale() {
 }
 
 #[test]
+fn range_containment_distinguishes_null_elements_from_empty_ranges() {
+    let contains = FunctionManager::prepare(CallDescription {
+        function_oid: procedure::RANGE_CONTAINS_ELEM,
+        operator_oid: None,
+        variadic_array: false,
+        argument_types: Box::new([Oid::INT4_RANGE.sql_type(), Oid::INT4.sql_type()]),
+        return_type: Oid::BOOL.sql_type(),
+        input_collation: None,
+        null_behavior: NullBehavior::Strict,
+    })
+    .unwrap();
+    with_standalone_context(|ctx| {
+        for (raw, expected) in [("empty", values::Truth::False), ("(,)", values::Truth::True)] {
+            let range = input_value(Some(&ctx), raw.into(), &Oid::INT4_RANGE.sql_type()).unwrap();
+            let evaluate = |item| contains.invoke(&[range.clone(), item], &ctx).unwrap();
+            assert!(evaluate(ScalarValue::NULL).is_null());
+            assert_eq!(evaluate(ScalarValue::bigint(1)).truth().unwrap(), expected);
+        }
+    });
+}
+
+#[test]
 fn timestamp_range_text_round_trips_in_the_session_zone() {
     use sql_function::{conversion::convert_value, with_input_context};
     use sql_types::postgres::DateOrder;
