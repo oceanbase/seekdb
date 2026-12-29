@@ -1176,36 +1176,6 @@ pub(crate) fn array_constructor(catalog: &dyn Builtins, mut values: Vec<Expr>, o
     })
 }
 
-pub(crate) fn infer_array_member(
-    catalog: &dyn Builtins,
-    array: &mut Expr,
-    member: &mut Expr,
-) -> error::Result<()> {
-    infer_comparison_array(catalog, array, member)?;
-    if input(member).is_none() {
-        let element = array.sql_type().and_then(|ty| ty.oid().array_element())
-            .ok_or_else(|| Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
-                "op ANY/ALL (array) requires array on right side"))?;
-        *member = coerce(catalog, std::mem::replace(member, Expr::Null), element.sql_type(), Coercion::Implicit)?;
-    }
-    Ok(())
-}
-
-fn infer_comparison_array(
-    catalog: &dyn Builtins,
-    array: &mut Expr,
-    left: &Expr,
-) -> error::Result<()> {
-    if matches!(array, Expr::Null | Expr::Parameter(BoundParameter::Prepare { sql_type: None, .. }))
-        || matches!(array, Expr::Literal(lit) if lit.form == LiteralForm::Text)
-    {
-        let element = input(left).unwrap_or(Oid::TEXT);
-        let ty = element.array_type().ok_or_else(sql_error::unsupported)?;
-        *array = coerce(catalog, std::mem::replace(array, Expr::Null), ty.sql_type(), Coercion::Implicit)?;
-    }
-    Ok(())
-}
-
 pub(crate) fn array_comparison(
     catalog: &dyn Builtins,
     symbol: &str,
@@ -1213,7 +1183,7 @@ pub(crate) fn array_comparison(
     operands: Vec<Expr>,
 ) -> error::Result<Expr> {
     let [left, mut array] = <[_; 2]>::try_from(operands).map_err(|_| sql_error::unsupported())?;
-    infer_comparison_array(catalog, &mut array, &left)?;
+    use sql_types::postgres::Comparison;
     if let Some(element) = array.sql_type().and_then(|ty| ty.record_element()) {
         if !left.sql_type().is_some_and(|ty| ty.oid() == element) {
             return Err(sql_error::unsupported());
@@ -1235,32 +1205,44 @@ pub(crate) fn array_comparison(
         return call(Function::ArrayComparison { procedure: selected.routine.into(), all },
             vec![left, array], Oid::BOOL.sql_type());
     }
-    let element = array.sql_type().and_then(|ty| ty.oid().array_element())
-        .ok_or_else(|| Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
-            "op ANY/ALL (array) requires array on right side"))?;
-    // Resolve the scalar operator once, retaining its coercion of the left operand.
-    let mut probe = call(Function::Cast, vec![Expr::Null], element.sql_type())?;
-    if all && symbol == "<>" && matches!(element, Oid::TEXT | Oid::UUID | Oid::INT2 | Oid::INT4 | Oid::INT8)
-        && input(&left).is_none_or(|oid| oid == element) {
-        // Preserve the hashed membership path for exact comparisons.
-        let mut value = left;
-        comparison(catalog, sql_types::postgres::Comparison::Ne, &mut value, &mut probe)?;
-        let member = call(Function::ArrayMember, vec![array, value], Oid::BOOL.sql_type())?;
-        return Ok(Expr::Predicate(Box::new(query::Predicate::Not(member))));
+    let element = match input(&array) {
+        None => None,
+        Some(oid) => Some(oid.array_element().ok_or_else(|| Diagnostic::error(
+            SqlState::WRONG_OBJECT_TYPE, "op ANY/ALL (array) requires array on right side"))?),
+    };
+    if symbol == "=" && !all && element == Some(Oid::RECORD) && input(&left) == Some(Oid::RECORD) {
+        return call(Function::ArrayMember, vec![array, left], Oid::BOOL.sql_type());
     }
-    let operation = operator(catalog, symbol, left, probe)?;
-    if operation.sql_type().is_none_or(|t| t.oid() != Oid::BOOL) {
-        return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
-            "op ANY/ALL (array) requires operator to yield boolean").into());
+    let selected = resolve_operator(catalog, symbol, &[input(&left), element])?;
+    let routine = selected.routine;
+    if routine.result != Oid::BOOL || routine.returns_set() {
+        let message = if routine.returns_set() {
+            "op ANY/ALL (array) requires operator not to return a set"
+        } else {
+            "op ANY/ALL (array) requires operator to yield boolean"
+        };
+        return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, message).into());
     }
-    let Expr::Call { function: Function::Procedure(procedure), operands, .. } = operation
-        else { return Err(sql_error::unsupported()) };
-    let [left, pattern] = <[_; 2]>::try_from(operands.into_vec()).map_err(|_| sql_error::unsupported())?;
-    let target = pattern.sql_type().ok_or_else(sql_error::unsupported)?.oid();
-    if element != target {
-        let ty = target.array_type().ok_or_else(sql_error::unsupported)?;
-        array = coerce(catalog, array, ty.sql_type(), Coercion::Implicit)?;
+    let target = match selected.conversions[1] {
+        ArgumentConversion::Unknown(oid) | ArgumentConversion::Derived(oid) => oid,
+        ArgumentConversion::Cast(cast) => cast.target,
+        ArgumentConversion::Any => element.ok_or_else(sql_error::unsupported)?,
+        ArgumentConversion::Exact => routine.args[1],
+    };
+    let left = apply_conversion(catalog, selected.conversions[0], left)?;
+    if element != Some(target) {
+        let oid = catalog.array_type_oid(target)?.ok_or_else(|| Diagnostic::error(
+            SqlState::UNDEFINED_OBJECT, format!("could not find array type for data type {}", target.display_name())))?;
+        array = coerce(catalog, array, catalog.declaration(oid)?, Coercion::Implicit)?;
     }
+    if routine.null_behavior.is_strict() && routine.args == [target, target]
+        && matches!(target, Oid::TEXT | Oid::UUID | Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC)
+        && matches!((routine.comparison, all), (Some(Comparison::Eq), false) | (Some(Comparison::Ne), true))
+    {
+        let member = call(Function::ArrayMember, vec![array, left], Oid::BOOL.sql_type())?;
+        return Ok(if all { Expr::Predicate(Box::new(query::Predicate::Not(member))) } else { member });
+    }
+    let procedure = routine.into();
     Ok(Expr::Call {
         function: Function::ArrayComparison { procedure, all },
         operands: Box::new([left, array]),
