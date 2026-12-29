@@ -133,5 +133,8 @@ select int4multirange(variadic array[int4range(1,2), null::int4range]);
 create domain span_integer as integer;
 create type domain_span as range (subtype = span_integer);
 select r as by_number from (values (domain_span(10,12)),(domain_span(3,4))) t(r) order by r;
+-- A named range has no composite fields. Both output paths use array quoting.
+select array[domain_span(3,4),null] as spans,
+       array[domain_span(3,4),null]::text as span_text;
 drop type domain_span;
 drop domain span_integer;

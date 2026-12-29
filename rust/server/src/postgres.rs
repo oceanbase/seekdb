@@ -35,7 +35,7 @@ use pgwire::api::auth::{self, AuthSource, LoginInfo, Password, StartupHandler};
 use pgwire::api::cancel::DefaultCancelHandler;
 use pgwire::api::portal::{Format, Portal, PortalExecutionState};
 use pgwire::api::query::{ExtendedQueryHandler, SimpleQueryHandler};
-use pgwire::api::results::{Response, Tag};
+use pgwire::api::results::{DescribePortalResponse, Response, Tag};
 use pgwire::api::stmt::{QueryParser, StoredStatement};
 use pgwire::api::store::{Entry, PortalStore};
 use pgwire::api::{
@@ -44,8 +44,8 @@ use pgwire::api::{
 };
 use pgwire::error::{PgWireError, PgWireResult};
 use pgwire::messages::extendedquery::{
-    Bind, BindComplete, Close, CloseComplete, Describe, Execute, Parse, ParseComplete, Sync as PgSync,
-    TARGET_TYPE_BYTE_PORTAL, TARGET_TYPE_BYTE_STATEMENT,
+    Bind, BindComplete, Close, CloseComplete, Describe, Execute, Parse, ParseComplete,
+    PortalSuspended, Sync as PgSync, TARGET_TYPE_BYTE_PORTAL, TARGET_TYPE_BYTE_STATEMENT,
 };
 use pgwire::messages::response::TransactionStatus;
 use pgwire::messages::simplequery::Query;
@@ -589,6 +589,47 @@ impl QueryHandler {
         }
         result
     }
+
+    fn execute_cursor_portal(
+        &self,
+        portal: &str,
+        max_rows: i32,
+        database: Option<&str>,
+        failed: bool,
+        store: &impl PortalStore,
+    ) -> PgWireResult<(u64, bool)> {
+        let mut session = self.session.lock();
+        if failed {
+            session
+                .check_transaction_exit(&[], false)
+                .map_err(errors::query_error)?;
+        }
+        session.start(database).map_err(errors::query_error)?;
+        let (columns, binary) = session
+            .describe_portal(portal)
+            .map_err(errors::query_error)?;
+        let format = if binary {
+            Format::UnifiedBinary
+        } else {
+            Format::UnifiedText
+        };
+        let mut output = output::Rows::new(&self.output, &format, Some(&columns));
+        output.set_format(&session);
+        let reply = session.execute_cursor_portal(portal, max_rows, &mut |cols, batch, names| {
+            output.write(cols, batch, names)
+        });
+        for name in session.take_closed_portals() {
+            store.rm_portal(if name.is_empty() { DEFAULT_NAME } else { &name });
+        }
+        output.flush().map_err(errors::query_error)?;
+        if reply.is_ok() {
+            output.report(&mut session).map_err(errors::query_error)?;
+        }
+        for notice in session.drain_notices() {
+            output.notice(notice).map_err(errors::query_error)?;
+        }
+        reply.map_err(errors::query_error)
+    }
 }
 
 fn response(reply: Reply) -> Response {
@@ -732,8 +773,26 @@ impl ExtendedQueryHandler for QueryHandler {
         C::Error: std::fmt::Debug,
         PgWireError: From<C::Error>,
     {
+        let name = message.name.as_deref().unwrap_or(DEFAULT_NAME);
         if message.target_type == TARGET_TYPE_BYTE_STATEMENT {
             self.publish_named(client.portal_store(), message.name.as_deref());
+        } else if message.target_type == TARGET_TYPE_BYTE_PORTAL
+            && client.portal_store().get_portal(name).is_none()
+        {
+            let (columns, binary) = self
+                .session
+                .lock()
+                .describe_portal(portal_name(name))
+                .map_err(errors::query_error)?;
+            let format = if binary {
+                Format::UnifiedBinary
+            } else {
+                Format::UnifiedText
+            };
+            let response = DescribePortalResponse::new(
+                types::fields(&columns, &format).map_err(errors::query_error)?,
+            );
+            return pgwire::api::query::send_describe_response(client, &response).await;
         }
         self._on_describe(client, message).await
     }
@@ -838,7 +897,10 @@ impl ExtendedQueryHandler for QueryHandler {
                 self.session.lock().close_statement(name);
             }
             TARGET_TYPE_BYTE_PORTAL => {
-                self.session.lock().forget_portal(portal_name(name));
+                self.session
+                    .lock()
+                    .close_wire_portal(portal_name(name))
+                    .map_err(errors::query_error)?;
                 client.portal_store().rm_portal(name);
             }
             _ => return Err(errors::error(SqlState::PROTOCOL_VIOLATION, "invalid Close target")),
@@ -862,11 +924,42 @@ impl ExtendedQueryHandler for QueryHandler {
         PgWireError: From<C::Error>,
     {
         self.start_query(client).await;
-        if let Some(Entry::Value(portal)) = client
-            .portal_store()
-            .get_portal(message.name.as_deref().unwrap_or(DEFAULT_NAME))
-        {
-            self.resume_transaction(client, &portal.statement.statement.sql);
+        let name = message.name.as_deref().unwrap_or(DEFAULT_NAME);
+        match client.portal_store().get_portal(name) {
+            Some(Entry::Value(portal)) => {
+                self.resume_transaction(client, &portal.statement.statement.sql);
+            }
+            Some(Entry::Empty) => {}
+            None => {
+                if !matches!(
+                    client.state(),
+                    pgwire::api::PgWireConnectionState::ReadyForQuery
+                ) {
+                    return Err(PgWireError::NotReadyForQuery);
+                }
+                client.flush().await?;
+                let (fetched, suspended) = self.execute_cursor_portal(
+                    portal_name(name),
+                    message.max_rows,
+                    client.metadata().get("database").map(String::as_str),
+                    client.transaction_status() == TransactionStatus::Error,
+                    client.portal_store(),
+                )?;
+                if suspended {
+                    client
+                        .feed(PgWireBackendMessage::PortalSuspended(
+                            PortalSuspended::new(),
+                        ))
+                        .await?;
+                } else {
+                    pgwire::api::query::send_execution_response(
+                        client,
+                        Tag::new("SELECT").with_rows(fetched as usize),
+                    )
+                    .await?;
+                }
+                return Ok(());
+            }
         }
         self._on_execute(client, message).await
     }

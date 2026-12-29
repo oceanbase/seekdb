@@ -70,3 +70,5 @@ t	t
 by_number
 [3,4)
 [10,12)
+spans	span_text
+{"[3,4)",NULL}	{"[3,4)",NULL}

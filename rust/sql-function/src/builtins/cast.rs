@@ -381,19 +381,27 @@ pub(super) fn render(
             let raw = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
             return ty.enum_array_text(raw).ok_or(FunctionError::InvalidText);
         }
-        if ty.record_fields().is_some() || ty.is_composite()
-            || (ty.record_element().is_some() && ty.domain_array_storage().is_none()) {
+        if ty.record_fields().is_some() || ty.is_composite() || ty.record_element().is_some() {
             let fields = if let Some(fields) = ty.record_fields() {
                 fields.iter().map(|(_, ty)| ty.text_output_oid()).collect::<Vec<_>>()
             } else {
                 ctx.services.composite_types(ty.record_element().unwrap_or(ty.oid()))?
                     .iter().map(SqlType::text_output_oid).collect()
             };
-            let text = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
-            return Ok(values::record::output(text, &fields, ty.record_element().is_some(),
-                ctx.services.date_style(), ctx.services.time_zone())?.into_owned());
+            if !fields.is_empty() {
+                let text = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
+                return Ok(values::record::output(text, &fields, ty.record_element().is_some(),
+                    ctx.services.date_style(), ctx.services.time_zone())?.into_owned());
+            }
         }
     }
+    let delim = source
+        .array_element()
+        .or_else(|| match value {
+            ScalarValueView::Text { declaration, .. } => declaration.array_storage_element(),
+            _ => None,
+        })
+        .map_or(',', Oid::typdelim);
     let style = match (context, source) {
         (Some(ctx), Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) => ctx.services.date_style(),
         _ => sql_types::postgres::DateStyle::Iso,
@@ -401,6 +409,12 @@ pub(super) fn render(
     let zone = context.filter(|_| source == Oid::TIMESTAMPTZ).and_then(|ctx| ctx.services.time_zone());
     let escape = source == Oid::BYTEA && context.is_some_and(|ctx| ctx.services.bytea_escape());
     let result = values::text_output::format(value, source, style, zone, escape)?;
+    if delim != ',' {
+        let array = Array::parse(&result, Oid::TEXT_ARRAY).ok_or(FunctionError::InvalidText)?;
+        let mut out = String::with_capacity(result.len());
+        array.write_with(delim, &mut out).map_err(|_| FunctionError::InvalidProgram)?;
+        return Ok(out);
+    }
     if let (Some(ctx), Oid::INTERVAL, ScalarValueView::Text { .. }) = (context, source, value) {
         let span = super::extended::interval::parse(&result)?;
         return Ok(super::extended::interval::format(span, ctx.services.interval_style()));
@@ -422,6 +436,7 @@ pub(super) fn append_output(
             result.push_str(sql_types::postgres::boolean_output(value != 0));
         }
         ScalarValueView::Text { declaration, .. } if needs_calendar_output(source)
+            || source.typdelim() != ','
             || declaration.record_fields().is_some() || declaration.is_composite()
             || declaration.record_element().is_some() || declaration.base_type().enum_element().is_some() => {
             result.push_str(&render(Some(context), value, source)?);
@@ -904,17 +919,18 @@ fn convert_representation(
                 target
             };
             let element = ty.array_element().ok_or(FunctionError::InvalidProgram)?;
-            let mut array = if ty.is_true_array() && (element.range_family().is_some() || matches!(element,
+            let delim = source.array_element().unwrap_or(element).typdelim();
+            let mut array = if ty.is_true_array() && (delim != ',' || element.range_family().is_some() || matches!(element,
                 Oid::BIT | Oid::VARBIT | Oid::TIME_WITH_TIME_ZONE
                 | Oid::BYTEA | Oid::JSON | Oid::JSONPATH | Oid::JSONB | Oid::INTERVAL
                 | Oid::TIMESTAMPTZ | Oid::TIMESTAMP | Oid::DATE | Oid::TIME | Oid::XID
-                | Oid::INT2 | Oid::INT4 | Oid::INT8
+                | Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::BOX
             )) {
                 let element_type = SqlType::from_catalog(element, result.typmod(), element.default_collation())
                     .ok_or(FunctionError::InvalidProgram)?;
                 let mut items = Vec::new();
                 use sql_types::postgres::VisitError;
-                let dimensions = Array::visit_with(&input, element.typdelim(), |item| {
+                let dimensions = Array::visit_with(&input, delim, |item| {
                     let value = item.map(|raw| {
                         let value = if matches!(element, Oid::BIT | Oid::VARBIT) {
                             super::bits::input(raw, &element_type, source != Oid::UNKNOWN)?

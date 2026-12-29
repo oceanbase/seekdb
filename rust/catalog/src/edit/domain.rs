@@ -37,6 +37,7 @@ impl TypeDefinition {
             typmodin: Oid::INVALID, typmodout: Oid::INVALID,
             typstorage: "p".into(),
             typalign: "i".into(),
+            typdelim: ",".into(),
             typispreferred: 0,
             typelem: Oid::INVALID,
             typarray: Oid::INVALID,

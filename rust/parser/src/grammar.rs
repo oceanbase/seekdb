@@ -843,7 +843,7 @@ peg::parser! {
                 Node::named_function(name, None, arguments, None, start, end)
             }
         rule string_function(level: usize) -> Node = postgres_substring(level) / postgres_trim(level) / start:position!() function:(
-                kw("position") "(" _ needle:bit_or(level) kw("in") haystack:expr(level) {
+                kw("position") "(" _ needle:op_expr(level) kw("in") haystack:expr(level) {
                     ("position",vec![haystack,needle])
                 }
                 / kw("normalize") "(" _ value:expr(level) form:("," _ form:normalization_form() { form })? {
@@ -947,7 +947,11 @@ peg::parser! {
                     None => peg::RuleResult::Failed,
                 }
             }}
-        rule bit_or(level: usize) -> Node = value:precedence!{
+        // PostgreSQL 19 gram.y operator precedence tier above non-associative
+        // pattern/range predicates (LIKE, ILIKE, SIMILAR TO, BETWEEN, IN) and
+        // comparison operators: generic Op / || / OPERATOR(...) -> unary Op ->
+        // + / - -> * / / / % -> ^ -> AT TIME ZONE -> unary + / - / ~ / :: / [].
+        rule op_expr(level: usize) -> Node = value:precedence!{
             left:(@) pos:position!() symbol:pg_operator(true) _ !(kw("any") / kw("some") / kw("all")) right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
@@ -1062,11 +1066,11 @@ peg::parser! {
                 }
             / start:position!() negated:kw("not")? tail:(kw("between")
                   symmetric:(flag:(kw("symmetric") { true } / kw("asymmetric") { false }) { flag })?
-                  low:bit_or(level) kw("and") high:predicate(level+1) { Tail::Between(false, symmetric.unwrap_or(false), low, high) }
-                / pos:position!() kw("similar") kw("to") pattern:bit_or(level)
-                  escape:(kw("escape") value:bit_or(level) { value })? { Tail::Similar(false, pattern, escape, pos) }
+                  low:op_expr(level) kw("and") high:predicate(level+1) { Tail::Between(false, symmetric.unwrap_or(false), low, high) }
+                / pos:position!() kw("similar") kw("to") pattern:op_expr(level)
+                  escape:(kw("escape") value:op_expr(level) { value })? { Tail::Similar(false, pattern, escape, pos) }
                 / insensitive:(kw("like") { false } / kw("ilike") { true })
-                  right:simple_expr(level) escape:(kw("escape") value:simple_expr(level) { value })? {
+                  right:op_expr(level) escape:(kw("escape") value:op_expr(level) { value })? {
                     Tail::Like(false,insensitive,right,escape)
                 }
                 / pos:position!() kw("in") "(" _ values:(query:select(level+1) &")" { query } / values:expr_list(level+1) { Node::new(Kind::ExprList, values) }) ")" end:position!() _ { Tail::In(false, values, pos, end) })
@@ -1078,7 +1082,7 @@ peg::parser! {
                     Tail::Compare(op, right, pos) => Tail::Compare(if negated.is_some() { "not regexp".into() } else { op },right,pos),
                     _ => unreachable!(),
                 } }
-        rule predicate(level: usize) -> Node = depth(level) left:bit_or(level) tail:predicate_tail(level)? {?
+        rule predicate(level: usize) -> Node = depth(level) left:op_expr(level) tail:predicate_tail(level)? {?
             match tail { Some(tail) => tail.apply(left), None => Ok(left) }
         }
         rule bool_primary(level: usize) -> Node = left:predicate(level) tails:comparison_tail(level)*
@@ -2071,7 +2075,7 @@ peg::parser! {
         // PostgreSQL uses a restricted expression for an unparenthesized
         // column default. Parentheses still accept the full expression grammar.
         rule column_default_expr() -> Node
-            = left:bit_or(0) tails:(!(kw("is") kw("not")? kw("null")) tail:comparison_tail(0) { tail })* {?
+            = left:op_expr(0) tails:(!(kw("is") kw("not")? kw("null")) tail:comparison_tail(0) { tail })* {?
                 tails.into_iter().try_fold(left, |value, tail| tail.apply(value))
             }
         rule column_attribute() -> Node

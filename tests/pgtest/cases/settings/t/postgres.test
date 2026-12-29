@@ -91,6 +91,10 @@ SELECT set_config(NULL,'invalid',false);
 SET application_name = 'a','b';
 --error 55P02
 SET server_version='10';
+SELECT name, setting, context, vartype, min_val, max_val FROM pg_catalog.pg_settings WHERE name = 'max_index_keys';
+SHOW max_index_keys;
+--error 55P02
+SET max_index_keys = 16;
 SET application_name='first';
 BEGIN;
 SET LOCAL application_name='second';

@@ -304,6 +304,7 @@ types! {
     INT4_ARRAY = 1007, "_int4", -1;
     TEXT_ARRAY = 1009, "_text", -1;
     POINT_ARRAY = 1017, "_point", -1;
+    BOX_ARRAY = 1020, "_box", -1;
     BPCHAR_ARRAY = 1014, "_bpchar", -1;
     VARCHAR_ARRAY = 1015, "_varchar", -1;
     TID_ARRAY = 1010, "_tid", -1;
@@ -670,6 +671,7 @@ impl Oid {
             Self::FLOAT4_ARRAY => "real[]",
             Self::FLOAT8_ARRAY => "double precision[]",
             Self::POINT_ARRAY => "point[]",
+            Self::BOX_ARRAY => "box[]",
             Self::TEXT_ARRAY => "text[]",
             Self::BPCHAR_ARRAY => "character[]",
             Self::VARCHAR_ARRAY => "character varying[]",
@@ -721,7 +723,7 @@ impl Oid {
             | Self::REGPROC_ARRAY | Self::REGPROCEDURE_ARRAY | Self::REGOPER_ARRAY | Self::REGOPERATOR_ARRAY | Self::REGNAMESPACE_ARRAY | Self::REGROLE_ARRAY | Self::REGCONFIG_ARRAY | Self::REGDICTIONARY_ARRAY | Self::REGCOLLATION_ARRAY | Self::REGDATABASE_ARRAY
             | Self::INT2_ARRAY
             | Self::BOOL_ARRAY | Self::BYTEA_ARRAY | Self::NUMERIC_ARRAY | Self::OID_ARRAY | Self::REGCLASS_ARRAY | Self::REGTYPE_ARRAY
-            | Self::POINT_ARRAY | Self::CHAR_ARRAY
+            | Self::POINT_ARRAY | Self::BOX_ARRAY | Self::CHAR_ARRAY
             | Self::BPCHAR_ARRAY | Self::VARCHAR_ARRAY | Self::TEXT_ARRAY | Self::TID_ARRAY | Self::NAME_ARRAY | Self::ACLITEM_ARRAY => "A",
             _ if self.is_builtin() => "N",
             _ => "U",

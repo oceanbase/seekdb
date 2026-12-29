@@ -28,7 +28,7 @@ pub(crate) mod aggregate;
 mod cardinal;
 mod index;
 
-const FORMAT: &[u8] = b"pg-catalog-v36";
+const FORMAT: &[u8] = b"pg-catalog-v37";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 const MAINTENANCE_DB: DatabaseId = DatabaseId(6);
@@ -698,6 +698,7 @@ fn builtin_type(ty: Oid) -> TypeDefinition {
         typmodin: if ty == Oid::NUMERIC { Oid(2917) } else { Oid::INVALID }, typmodout: if ty == Oid::NUMERIC { Oid(2918) } else { Oid::INVALID },
         typalign: ty.alignment().into(),
         typstorage: ty.storage().into(),
+        typdelim: ty.typdelim().into(),
         typispreferred: ty.preferred().into(),
         typowner: Oid(10), typdefault: None, typdefaultbin: None, typacl: None,
         typnotnull: 0, typbasetype: Oid::INVALID, typtypmod: -1,

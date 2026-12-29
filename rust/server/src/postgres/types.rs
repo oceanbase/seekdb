@@ -178,11 +178,9 @@ impl ColumnEncoding {
         };
         let scalar = if let Some(element) = base.enum_element() {
             Scalar::new(element.clone(), output_type(element)?.0)
-        } else if let Some(element) = base
-            .oid()
-            .array_element()
-            .filter(|_| base.oid().is_true_array() && !base.oid().pseudo())
-        {
+        } else if let Some(element) = base.array_storage_element().filter(|el| {
+            el.typdelim() != ',' || (base.oid().is_true_array() && !base.oid().pseudo())
+        }) {
             Scalar::new(element.sql_type(), wire_type(element)?)
         } else {
             Scalar::new(base.clone(), field.datatype().clone())
@@ -203,6 +201,19 @@ impl ColumnEncoding {
     ) -> error::Result<()> {
         let format = self.field.format();
         let ty = &self.base;
+        if let Some(storage) = ty.domain_array_storage().filter(|oid| oid.typdelim() != ',') {
+            if format != FieldFormat::Text {
+                return Err(sql_error::unsupported());
+            }
+            return super::array::encode(
+                stored_text(value)?,
+                storage,
+                &self.scalar,
+                format,
+                context,
+                out,
+            );
+        }
         if ty.is_composite() || ty.record_element().is_some() || ty.record_fields().is_some() {
             if format != FieldFormat::Text {
                 return Err(sql_error::unsupported());
