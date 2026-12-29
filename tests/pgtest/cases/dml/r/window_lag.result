@@ -24,3 +24,17 @@ id	prior
 3	NULL
 4	NULL
 5	four
+matched
+1
+unknown_match
+NULL
+previous
+2
+previous
+{NULL,1,2,3}
+first_plus_one
+2
+k	previous
+1	NULL
+3	2
+4	3

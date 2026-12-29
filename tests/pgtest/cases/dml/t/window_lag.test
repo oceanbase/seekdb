@@ -15,3 +15,12 @@ create view lagged_clocks as select id,lag(v) over(partition by part order by id
 select * from lagged_clocks order by id;
 drop view lagged_clocks;
 drop table lag_data;
+-- A subquery must compute its window before comparison or paging.
+SELECT sum((3 = ANY(SELECT lag(x) OVER (ORDER BY x) FROM generate_series(1,4) x))::int) AS matched;
+SELECT 5 = ANY(SELECT lag(x) OVER (ORDER BY x) FROM generate_series(1,4) x) AS unknown_match;
+SELECT (SELECT lag(x) OVER (ORDER BY x) FROM generate_series(1,4) x LIMIT 1 OFFSET 2) AS previous;
+SELECT ARRAY(SELECT lag(x) OVER (ORDER BY x) FROM generate_series(1,4) x) AS previous;
+SELECT (SELECT row_number() OVER (ORDER BY x)+1 FROM generate_series(1,4) x LIMIT 1) AS first_plus_one;
+SELECT k,(SELECT lag(x) OVER (ORDER BY x) FROM generate_series(1,4) x WHERE x<=p.k ORDER BY x DESC LIMIT 1) AS previous FROM (VALUES (1),(3),(4)) p(k) ORDER BY k;
+--error 21000
+SELECT (SELECT lag(x) OVER (ORDER BY x) FROM generate_series(1,2) x);

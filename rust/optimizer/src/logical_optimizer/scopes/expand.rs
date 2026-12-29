@@ -788,11 +788,13 @@ fn plan_probes<'sql>(
         // Grouping and HAVING must see the complete child row stream
         // before the enclosing probe consumes its result.
         if child.input.set.is_some() || child.group.is_some() || !child.having.is_empty()
-            // The SELECT list normally makes no difference to EXISTS.
-            // Aggregates and SRFs change cardinality, and an OFFSET can
-            // observe duplicate elimination before testing row presence.
+            // A window needs a logical operator so path selection can
+            // group the calls before the probe consumes their results.
+            || child.output.columns.iter().any(|p| p.expression.contains_window())
+            // Aggregates and SRFs can change the number of rows seen by
+            // EXISTS. An OFFSET can also observe duplicate elimination.
             || kind == SubqueryKind::Set && (child.output.columns.iter().any(|p|
-                p.expression.contains_aggregate() || p.expression.contains_window() || p.expression.contains_set_returning_call())
+                p.expression.contains_aggregate() || p.expression.contains_set_returning_call())
                 || child.output.distinct && child.limit.as_ref().is_some_and(|l| l.offset.is_some()))
             || limit.is_err() || child.output.columns.is_empty()
             || kind == SubqueryKind::Scalar && child.output.columns.len() > 1
