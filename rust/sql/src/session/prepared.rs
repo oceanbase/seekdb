@@ -15,8 +15,6 @@
 //! Named statements outlive transactions. Every execution
 //! binds against the current catalog snapshot and checks the result shape.
 pub(super) mod keys;
-mod scan;
-pub(super) use scan::plan;
 use super::{explain, Access, Parameters, PreparedMetadata, QueryRows, ReadPlan, Session, Statement};
 use crate::plan_cache::PlanChoice;
 use values::ScalarValue;
@@ -76,8 +74,12 @@ impl<'a> ExplainedRead<'a> {
         values: &'a [ScalarValue],
         output: explain::PlanOutput,
     ) -> error::Result<Self> {
-        let ((plan, origins, choice), summary) =
-            explain::Summary::planning(output.options, || plan(access, query, metadata, values, true))?;
+        let mut origins = None;
+        let ((plan, choice), summary) = explain::Summary::planning(output.options, || {
+            crate::plan_cache::plan(access, query, metadata, values, |q| {
+                Some(origins.insert(Box::new(explain::Origins::new(q))).as_mut())
+            })
+        })?;
         Ok(Self {
             plan, origins: origins.ok_or_else(sql_error::invalid_row)?, choice, values,
             types: metadata.binding_parameters(), output, summary,
@@ -340,7 +342,11 @@ impl PreparedStatement {
 }
 
 impl PreparedMetadata {
-    pub(super) fn validate_result(&self, columns: &[crate::SelectColumn]) -> error::Result<()> {
+    pub(crate) fn validate_records(&self, resolver: catalog::Resolver<'_, '_>) -> error::Result<()> {
+        self.records.validate(resolver, true)
+    }
+
+    pub(crate) fn validate_result(&self, columns: &[crate::SelectColumn]) -> error::Result<()> {
         if self
             .columns
             .iter()

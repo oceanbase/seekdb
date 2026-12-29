@@ -15,26 +15,24 @@
 //! Choose a custom or generic scan on the current statement snapshot.
 //! A bounded index probe estimates equality fanout without reading the heap.
 
-use super::PreparedMetadata;
-use crate::session::{cache, explain::Origins};
-use crate::{rows::Access, select, session::ReadPlan, QuerySource, ReadCatalog};
+use super::{eligibility, Mode, PlanChoice};
+use crate::{rows::{Access, BindingId}, select::{self, ReadPlan}, PreparedMetadata, QuerySource, ReadCatalog};
 use optimizer::physical_planner::scan::prepared::{
     sequential_cost, Equality, Estimate, PROBE_LIMIT,
 };
-use crate::plan_cache::{Mode, PlanChoice};
 use values::ScalarValue;
 use variables::Key;
 
-pub(in crate::session) fn plan(
+pub(crate) fn plan<'a>(
     access: &Access<'_>,
     source: QuerySource<'_>,
     metadata: &PreparedMetadata,
     values: &[ScalarValue],
-    explain: bool,
-) -> error::Result<(ReadPlan, Option<Box<Origins>>, PlanChoice)> {
+    observe: impl FnOnce(&query::Query<'_>) -> Option<&'a mut dyn select::PlanOrigins<BindingId, catalog::Oid>>,
+) -> error::Result<(ReadPlan, PlanChoice)> {
     let types = metadata.binding_parameters();
     let resolver = access.resolver()?;
-    metadata.records.validate(resolver, true)?;
+    metadata.validate_records(resolver)?;
     let settings = access.settings.ok_or_else(sql_error::invalid_row)?.1;
     let mode = Mode::from_settings(settings);
     let usage = &metadata.usage;
@@ -58,15 +56,13 @@ pub(in crate::session) fn plan(
             }
         }
     }
-    let mut origins = explain.then(|| Box::new(Origins::new(&analyzed.query)));
+    let origins = observe(&analyzed.query);
     let mut equality = None;
     let mut planned = select::optimize_with_origins(
         resolver,
         analyzed,
         select::ScanParameters::Execute(values),
-        origins
-            .as_deref_mut()
-            .map(|o| o as &mut dyn select::PlanOrigins<_, _>),
+        origins,
         |q| {
             equality = Equality::capture(q);
             Ok(())
@@ -120,16 +116,12 @@ pub(in crate::session) fn plan(
     metadata.validate_result(plan.columns())?;
     // EXPLAIN and execution must agree even when the cache itself is bypassed.
     // A parameter operand proves that this plan still reads the current key.
-    if !generic && mode.try_generic(usage, None) && cache::candidate(source, metadata)
-        && cache::parameterized_key(&plan) && cache::cacheable(access, &plan).is_some()
+    if !generic && mode.try_generic(usage, None) && eligibility::candidate(source, metadata)
+        && eligibility::parameterized_key(&plan) && eligibility::cacheable(access, &plan).is_some()
     {
-        return Ok((plan, origins, PlanChoice::generic(metadata)));
+        return Ok((plan, PlanChoice::generic(usage)));
     }
-    Ok((
-        plan,
-        origins,
-        PlanChoice::new(metadata, generic, sample),
-    ))
+    Ok((plan, PlanChoice::new(usage, generic, sample)))
 }
 
 fn sample_index(

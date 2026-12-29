@@ -54,12 +54,7 @@ pub(in crate::session) fn initialize(
     access: &Access<'_>,
     calls: &Calls<'_>,
 ) -> error::Result<()> {
-    let (plan, params) = match execution {
-        ReadExecution::Ordinary(plan, params) | ReadExecution::Prepared(plan, params, _) => {
-            (plan, params)
-        }
-        ReadExecution::Cached(..) => return Ok(()),
-    };
+    let Some((plan, params)) = execution.fresh_parts() else { return Ok(()) };
     if params.is_empty() || !plan.requires_transaction {
         return Ok(());
     }

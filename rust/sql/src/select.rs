@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::rows::Access;
+use binding::state::Parameters;
+
 mod query_catalog;
 use query_catalog::QueryCatalog;
 use optimizer::physical_planner::join;
@@ -36,6 +39,20 @@ use catalog_types::{RelationLookup, TableName};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use crate::{QuerySource, TableReference};
+
+pub(crate) type ReadPlan = crate::CompiledQuery<crate::rows::BindingId, catalog::Oid>;
+
+pub(crate) fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: Parameters<'_>)
+    -> error::Result<ReadPlan>
+{
+    plan_read(access, query, parameters, ScanParameters::Execute(&[]))
+}
+
+pub(crate) fn plan_read(
+    access: &Access<'_>, query: crate::QuerySource<'_>, parameters: Parameters<'_>, scans: ScanParameters<'_>,
+) -> error::Result<ReadPlan> {
+    crate::prepare_select(access.resolver()?, b"", query, parameters, scans, || Ok(access))
+}
 
 pub(crate) use optimizer::query_optimizer::constant_value;
 use optimizer::query_optimizer::{self, constant_integer};

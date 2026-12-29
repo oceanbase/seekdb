@@ -15,7 +15,6 @@
 //! One decision policy for new plans and already cached templates.
 //! Usage lives as long as the prepared statement, independently of eviction.
 
-use crate::PreparedMetadata;
 use std::sync::{Arc, atomic::{AtomicI64, Ordering}};
 use variables::{Key, SessionSettings, Value};
 
@@ -39,7 +38,7 @@ impl Mode {
 
     /// A missing cost denotes a runtime key with a stable access path or
     /// the initial check before looking up a template's saved estimate.
-    pub(crate) fn try_generic(self, usage: &PlanUsage, cost: Option<f64>) -> bool {
+    pub(super) fn try_generic(self, usage: &PlanUsage, cost: Option<f64>) -> bool {
         match self {
             Self::ForceGeneric => true,
             Self::ForceCustom => false,
@@ -92,15 +91,15 @@ pub(crate) struct PlanChoice {
 }
 
 impl PlanChoice {
-    pub(crate) fn new(metadata: &PreparedMetadata, generic: bool, cost: Option<f64>) -> Self {
-        Self { usage: metadata.usage.clone(), generic, cost }
+    pub(super) fn new(usage: &Arc<PlanUsage>, generic: bool, cost: Option<f64>) -> Self {
+        Self { usage: usage.clone(), generic, cost }
     }
 
-    pub(crate) fn generic(metadata: &PreparedMetadata) -> Self {
-        Self::new(metadata, true, None)
+    pub(super) fn generic(usage: &Arc<PlanUsage>) -> Self {
+        Self::new(usage, true, None)
     }
 
-    pub(crate) fn scan_cost(&self) -> Option<f64> {
+    pub(super) fn scan_cost(&self) -> Option<f64> {
         self.cost.filter(|_| self.generic)
     }
 

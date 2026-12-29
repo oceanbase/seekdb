@@ -17,6 +17,14 @@ use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, StackBounds, UnaryO
 use crate::{CompileSettings, DdlStatement};
 pub(crate) use parser::TableReference;
 
+pub(crate) fn parse(source: &[u8], settings: crate::CompileSettings) -> error::Result<crate::ParsedStatement<'_>> {
+    crate::statement::parse_postgres(
+        source,
+        parser::StackBounds { low: 0, high: usize::MAX },
+        settings,
+    ).map_err(error::Error::from)
+}
+
 pub(crate) struct SyntaxError {
     pub description: String,
     pub token: Option<String>,

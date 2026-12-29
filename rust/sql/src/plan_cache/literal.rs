@@ -14,15 +14,17 @@
 
 //! Extract integer literals from parsed predicates. Only the changing
 //! token is parameterized. Admission and lifetime belong to PlanCache.
-use super::{cacheable, direct_read, Key, PlanCache, MAX_SOURCE};
-use crate::{rows::Access, session::{self, ReadExecution, ReadPlan}, CompileSettings, QuerySource};
+use super::{cacheable, eligibility::{direct_read, qualified}, Key, PlanCache, ReadExecution, ReadPlan};
+use crate::{rows::Access, CompileSettings, QuerySource};
 use parser::{BinaryOperator, NodeKind};
 use sql_types::SqlType;
 use values::ScalarValueView;
 
+const MAX_SOURCE: usize = 256;
+
 fn operand(source: QuerySource<'_>) -> Option<parser::AstExpr<'_>> {
     if source.source.len() > MAX_SOURCE { return None; }
-    if super::qualified(source) { return None; }
+    if qualified(source) { return None; }
     let query = direct_read(source)?;
     if query.projections().len() != 1 { return None; }
     query.projections().next()?.expression().as_node().column_path()?;
@@ -32,7 +34,7 @@ fn operand(source: QuerySource<'_>) -> Option<parser::AstExpr<'_>> {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::session) struct Literal<'a> {
+pub(crate) struct Literal<'a> {
     prefix: &'a [u8],
     suffix: &'a [u8],
     value: i64,
@@ -50,10 +52,10 @@ impl<'a> Literal<'a> {
 impl PlanCache {
     // Only skip parsing for an exact match outside a previously parsed
     // integer token. Never infer SQL grammar from the incoming bytes.
-    pub(in crate::session) fn known_literal<'a>(&self, sql: &'a [u8], settings: CompileSettings) -> Option<Literal<'a>> {
-        if sql.len() > MAX_SOURCE || self.scope.as_ref()?.settings != settings { return None; }
-        self.entries.iter().rev().find_map(|entry| {
-            let Key::Literal { prefix, suffix, max } = &entry.key else { return None };
+    pub(crate) fn known_literal<'a>(&self, sql: &'a [u8], settings: CompileSettings) -> Option<Literal<'a>> {
+        if sql.len() > MAX_SOURCE { return None; }
+        self.keys(settings)?.find_map(|key| {
+            let Key::Literal { prefix, suffix, max } = key else { return None };
             let digits = sql.strip_prefix(prefix.as_ref())?.strip_suffix(suffix.as_ref())?;
             let value = integer(digits)?;
             (value as u64 <= *max).then(|| Literal {
@@ -62,20 +64,20 @@ impl PlanCache {
         })
     }
 
-    pub(in crate::session) fn retry_literal(&mut self, access: &Access<'_>, sql: &[u8], settings: CompileSettings,
+    pub(crate) fn retry_literal(&mut self, access: &Access<'_>, sql: &[u8], settings: CompileSettings,
         literal: Literal<'_>) -> error::Result<ReadExecution>
     {
         if let Some(execution) = self.literal(access, literal, settings)? { return Ok(execution); }
         // DDL, private snapshots or a changed path can invalidate a text hit.
-        let parsed = session::parse(sql, settings)?;
+        let parsed = crate::statement::parse(sql, settings)?;
         let crate::Statement::Select { query, explain: None } = parsed.classify().map_err(|e| parsed.locate(e))?
             else { return Err(sql_error::unsupported()) };
-        let plan = session::compile_read(access, query, binding::state::Parameters::Simple)
+        let plan = crate::select::compile_read(access, query, binding::state::Parameters::Simple)
             .map_err(|e| parsed.locate(e))?;
         Ok(ReadExecution::Ordinary(plan, Vec::new()))
     }
 
-    pub(in crate::session) fn simple(&mut self, access: &Access<'_>, source: QuerySource<'_>) -> error::Result<Option<ReadExecution>> {
+    pub(super) fn simple(&mut self, access: &Access<'_>, source: QuerySource<'_>) -> error::Result<Option<ReadExecution>> {
         let Some(literal) = Literal::parsed(source) else { return Ok(None) };
         self.literal(access, literal, source.settings)
     }
@@ -113,7 +115,7 @@ fn integer(digits: &[u8]) -> Option<i64> {
 }
 
 fn compile_template(access: &Access<'_>, sql: &[u8], settings: CompileSettings, ty: &SqlType) -> Option<ReadPlan> {
-    let parsed = session::parse(sql, settings).ok()?;
+    let parsed = crate::statement::parse(sql, settings).ok()?;
     if !parsed.precision_warnings().is_empty() || parsed.truncated_identifiers().next().is_some() {
         return None;
     }

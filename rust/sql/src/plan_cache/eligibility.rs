@@ -14,7 +14,7 @@
 
 //! Admission is intentionally narrower than the set of executable reads.
 //! Check both the source dependencies and the resulting physical plan.
-use crate::{rows::Access, session::{PreparedMetadata, ReadPlan}, QuerySource};
+use crate::{rows::Access, select::ReadPlan, PreparedMetadata, QuerySource};
 use parser::{BinaryOperator, NodeKind};
 use physical_plan::{PrimaryKeyOperand, PrimaryKeySelection};
 use sql_types::Oid;
@@ -52,7 +52,7 @@ fn comparison(expr: parser::AstExpr<'_>) -> bool {
     pair(a, b) || pair(b, a)
 }
 
-pub(in crate::session) fn candidate(source: QuerySource<'_>, metadata: &PreparedMetadata) -> bool {
+pub(super) fn candidate(source: QuerySource<'_>, metadata: &PreparedMetadata) -> bool {
     // Bound retained projection metadata even for SELECT * on very wide tables.
     if source.source.len() > MAX_STATEMENT_BYTES || metadata.columns.len() > MAX_COLUMNS || metadata.parameters.len() > 2
         || !metadata.parameters.iter().all(|ty| ty.as_ref().is_some_and(|t|
@@ -75,7 +75,7 @@ pub(in crate::session) fn candidate(source: QuerySource<'_>, metadata: &Prepared
     comparison(filter)
 }
 
-pub(in crate::session) fn cacheable(access: &Access<'_>, plan: &ReadPlan) -> Option<catalog::Relation> {
+pub(super) fn cacheable(access: &Access<'_>, plan: &ReadPlan) -> Option<catalog::Relation> {
     if access.bindings.borrow().len() != 1 || plan.columns().iter().any(|column| column.computed) {
         return None;
     }
@@ -86,7 +86,7 @@ pub(in crate::session) fn cacheable(access: &Access<'_>, plan: &ReadPlan) -> Opt
 
 // All seek bounds must still reference runtime parameters. In particular,
 // a custom index probe may embed the first execution's value in its key.
-pub(in crate::session) fn parameterized_key(plan: &ReadPlan) -> bool {
+pub(super) fn parameterized_key(plan: &ReadPlan) -> bool {
     use std::ops::Bound::{Excluded, Included, Unbounded};
     let dynamic = |bound| matches!(bound, Included(PrimaryKeyOperand::Parameter(_))
         | Excluded(PrimaryKeyOperand::Parameter(_)) | Unbounded);

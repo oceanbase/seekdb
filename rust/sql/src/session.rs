@@ -38,7 +38,6 @@ mod ddl;
 pub(crate) use ddl::password::scram_verifier;
 pub use ddl::password::ScramVerifier;
 pub(crate) mod cursor;
-mod cache;
 pub(crate) mod prepared;
 mod record;
 pub use prepared::PreparedStatement;
@@ -60,8 +59,9 @@ mod write;
 mod copy;
 pub use copy::{CopyOutput, CopyRequest, CopySummary};
 
-use cache::PlanCache;
-use crate::plan_cache::{Mode as PlanMode, PlanChoice, PlanUsage};
+use crate::plan_cache::{self, Mode as PlanMode, PlanCache, PlanUsage, ReadExecution};
+use crate::select::{compile_read, plan_read, ReadPlan};
+pub(crate) use crate::statement::parse;
 
 /// Resolves symbolic PostgreSQL output using the statement's snapshot.
 #[derive(Clone, Copy)]
@@ -203,7 +203,7 @@ pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
 
 /// Ordinary prepared statements rebind under current relation locks on
 /// every execution. Keep types and the input context used to bind literals.
-/// Literal and generic point plans rebind by OID and catalog revision.
+/// Reusable plans recheck relation identity and catalog revision.
 #[derive(Clone)]
 pub struct PreparedMetadata {
     pub parameters: Vec<Option<SqlType>>,
@@ -234,7 +234,7 @@ impl PreparedMetadata {
         Ok(())
     }
 
-    fn binding_parameters(&self) -> Parameters<'_> {
+    pub(crate) fn binding_parameters(&self) -> Parameters<'_> {
         match &self.input {
             Some(input) => Parameters::Bound(&self.parameters, input.as_ref()),
             None => Parameters::Prepared(&self.parameters),
@@ -254,31 +254,6 @@ impl PreparedMetadata {
     }
 }
 
-pub(crate) fn parse(source: &[u8], settings: crate::CompileSettings) -> error::Result<crate::ParsedStatement<'_>> {
-    crate::statement::parse_postgres(
-        source,
-        parser::StackBounds { low: 0, high: usize::MAX },
-        settings,
-    ).map_err(error::Error::from)
-}
-
-type ReadPlan = crate::CompiledQuery<crate::rows::BindingId, catalog::Oid>;
-
-enum ReadExecution {
-    Ordinary(ReadPlan, Vec<ScalarValue>),
-    Prepared(ReadPlan, Vec<ScalarValue>, PlanChoice),
-    Cached(Arc<ReadPlan>, Vec<ScalarValue>, Option<PlanChoice>),
-}
-
-impl ReadExecution {
-    fn parts(&self) -> (&ReadPlan, &[ScalarValue]) {
-        match self {
-            Self::Ordinary(plan, values) | Self::Prepared(plan, values, _) => (plan, values),
-            Self::Cached(plan, values, _) => (plan, values),
-        }
-    }
-}
-
 fn write_targets<'a>(prepared: Option<(&'a PreparedMetadata, &[ScalarValue])>) -> &'a [catalog::RelationVersion] {
     prepared.map_or(&[], |(metadata, _)| &metadata.write_targets)
 }
@@ -290,18 +265,6 @@ fn execution_parameters<'a>(
         Some((metadata, values)) => (metadata.binding_parameters(), values),
         None => (Parameters::Simple, &[]),
     }
-}
-
-fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: Parameters<'_>)
-    -> error::Result<ReadPlan>
-{
-    plan_read(access, query, parameters, ScanParameters::Execute(&[]))
-}
-
-fn plan_read(
-    access: &Access<'_>, query: crate::QuerySource<'_>, parameters: Parameters<'_>, scans: ScanParameters<'_>,
-) -> error::Result<ReadPlan> {
-    crate::prepare_select(access.resolver()?, b"", query, parameters, scans, || Ok(access))
 }
 
 fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: Parameters<'_>)
@@ -1124,12 +1087,8 @@ impl Session {
             rewritten = self.read_cte_policy(*query, execution_parameters(prepared).0).map_err(|e| parsed.locate(e))?;
             if let Some(node) = &rewritten { query.node = node; }
         }
-        // Planning is deferred to execution. Count the selected mode once,
-        // after validation, independent of retries or rows returned.
         if let Some((metadata, _)) = prepared {
-            if !matches!(&statement, Statement::Select { query, explain: None } if cache::candidate(*query, metadata)) {
-                metadata.usage.record(metadata.parameters.is_empty() || self.force_generic_plan());
-            }
+            plan_cache::record_dispatch(&statement, metadata, &self.settings);
         }
         match statement {
             Statement::Transaction(TransactionCommand::Chain { commit }) => {
@@ -1339,7 +1298,7 @@ impl Session {
                 Ok(Reply::Command("DISCARD SEQUENCES", None))
             }
             Statement::Session(SessionCommand::DeallocateAll) => {
-                self.plan_cache = PlanCache::default();
+                self.plan_cache.clear();
                 Ok(Reply::DeallocateAll(std::mem::take(&mut self.statements).into_keys().collect()))
             }
             Statement::Session(SessionCommand::AlterSystem(changes)) => {
@@ -1540,7 +1499,7 @@ impl Session {
     }
 
     fn execute_prepared_read(
-        &mut self, source: cache::Source<'_>, metadata: &PreparedMetadata, values: &[ScalarValue],
+        &mut self, source: plan_cache::Source<'_>, metadata: &PreparedMetadata, values: &[ScalarValue],
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         self.execute_read(emit, |access, cache| {
@@ -1563,31 +1522,15 @@ impl Session {
             ObjectNames<'_>,
         ) -> error::Result<()>,
     ) -> error::Result<Reply> {
-        let (types, parameters) = execution_parameters(prepared);
         if query.node.contains_query_lock() {
+            let (types, parameters) = execution_parameters(prepared);
             return self.locking_read(emit, |access, _| {
                 let plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;
                 let parameters = crate::relation_names::bind(access, types, parameters)?.into_owned();
                 Ok(ReadExecution::Ordinary(plan, parameters))
             });
         }
-        let custom = PlanMode::from_settings(&self.settings) == PlanMode::ForceCustom;
-        self.execute_read(emit, |access, cache| {
-            if let Some((metadata, values)) = prepared {
-                if cache::candidate(query, metadata) {
-                    return cache.prepared(access, query.into(), metadata, values);
-                }
-                metadata.records.validate(access.resolver()?, true)?;
-            } else if let Some(execution) = cache.simple(access, query)? {
-                return Ok(execution);
-            }
-            let mut plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;
-            let parameters = crate::relation_names::bind(access, types, parameters)?.into_owned();
-            if custom && !parameters.is_empty() {
-                plan.specialize_primary_key(&parameters);
-            }
-            Ok(ReadExecution::Ordinary(plan, parameters))
-        })
+        self.execute_read(emit, |access, cache| cache.read(access, query, prepared))
     }
 
     fn sort_target(&self) -> usize {
@@ -1650,9 +1593,7 @@ impl Session {
         let settings = AttemptSettings::default();
         let mut run = |session: &Session, access: &Access<'_>, mut execution: ReadExecution| {
             let functions = functions::Calls::new(session, access).with_checks(&checks);
-            if let ReadExecution::Prepared(_, _, choice) | ReadExecution::Cached(_, _, Some(choice)) = &execution {
-                choice.record();
-            }
+            execution.record();
             let records =
                 if execution.parts().0.requires_transaction {
                     record::RecordCasts::capture(access.resolver()?, execution.parts().0, false)?

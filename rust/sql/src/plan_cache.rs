@@ -12,7 +12,165 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Session plan reuse and custom versus generic plan selection.
-mod policy;
+//! Entry points for reusable read plans. The session owns a PlanCache and
+//! supplies a fresh Access on each attempt. Only the winning execution records
+//! a choice. EXPLAIN runs the same planner with an observer, without storing it.
 
+mod eligibility;
+mod literal;
+mod planner;
+mod policy;
+mod store;
+
+pub(crate) use planner::plan;
 pub(crate) use policy::{Mode, PlanChoice, PlanUsage};
+pub(crate) use store::PlanCache;
+
+use crate::{rows::Access, select::{self, ReadPlan}, CompileSettings, PreparedMetadata, QuerySource};
+use eligibility::{cacheable, candidate, parameterized_key, qualified};
+use std::sync::Arc;
+use store::Key;
+use values::ScalarValue;
+
+pub(crate) enum ReadExecution {
+    Ordinary(ReadPlan, Vec<ScalarValue>),
+    Prepared(ReadPlan, Vec<ScalarValue>, PlanChoice),
+    Cached(Arc<ReadPlan>, Vec<ScalarValue>, Option<PlanChoice>),
+}
+
+impl ReadExecution {
+    pub(crate) fn record(&self) {
+        if let Self::Prepared(_, _, choice) | Self::Cached(_, _, Some(choice)) = self {
+            choice.record();
+        }
+    }
+
+    pub(crate) fn fresh_parts(&mut self) -> Option<(&mut ReadPlan, &[ScalarValue])> {
+        match self {
+            Self::Ordinary(plan, values) | Self::Prepared(plan, values, _) => Some((plan, values)),
+            Self::Cached(..) => None,
+        }
+    }
+
+    pub(crate) fn parts(&self) -> (&ReadPlan, &[ScalarValue]) {
+        match self {
+            Self::Ordinary(plan, values) | Self::Prepared(plan, values, _) => (plan, values),
+            Self::Cached(plan, values, _) => (plan, values),
+        }
+    }
+}
+
+// A source hit only identifies an already parsed read. It grants no
+// permission to run the plan before checking the executing snapshot.
+#[derive(Clone, Copy)]
+pub(crate) struct Source<'a> {
+    sql: &'a [u8],
+    settings: CompileSettings,
+    node: Option<&'a parser::Node>,
+}
+
+impl<'a> From<QuerySource<'a>> for Source<'a> {
+    fn from(query: QuerySource<'a>) -> Self {
+        Self { sql: query.source, settings: query.settings, node: Some(query.node) }
+    }
+}
+
+// Protocol statements outside the prepared read path count their use at
+// dispatch. Prepared reads count only the chosen plan after any retries.
+pub(crate) fn record_dispatch(
+    statement: &crate::Statement<'_>, metadata: &PreparedMetadata, settings: &variables::SessionSettings,
+) {
+    if matches!(statement, crate::Statement::Select { query, explain: None } if candidate(*query, metadata)) {
+        return;
+    }
+    metadata.usage.record(metadata.parameters.is_empty() || Mode::from_settings(settings) == Mode::ForceGeneric);
+}
+
+impl PlanCache {
+    pub(crate) fn read(
+        &mut self, access: &Access<'_>, query: QuerySource<'_>,
+        prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
+    ) -> error::Result<ReadExecution> {
+        let (types, values) = if let Some((metadata, values)) = prepared {
+            if candidate(query, metadata) {
+                return self.prepared(access, query.into(), metadata, values);
+            }
+            metadata.validate_records(access.resolver()?)?;
+            (metadata.binding_parameters(), values)
+        } else {
+            if let Some(execution) = self.simple(access, query)? {
+                return Ok(execution);
+            }
+            (binding::state::Parameters::Simple, &[][..])
+        };
+        let mut plan = select::plan_read(access, query, types, select::ScanParameters::Execute(values))?;
+        let values = crate::relation_names::bind(access, types, values)?.into_owned();
+        if !values.is_empty() && access.settings.is_some_and(|(_, s)| Mode::from_settings(s) == Mode::ForceCustom) {
+            plan.specialize_primary_key(&values);
+        }
+        Ok(ReadExecution::Ordinary(plan, values))
+    }
+
+    pub(crate) fn known_statement<'a>(&self, sql: &'a [u8], settings: CompileSettings,
+        metadata: &PreparedMetadata) -> Option<Source<'a>>
+    {
+        let sql = sql.trim_ascii();
+        self.keys(settings)?.any(|key| matches!(key, Key::Statement { owner, sql: saved, .. }
+            if owner.as_ptr() == Arc::as_ptr(&metadata.usage) && saved.as_ref() == sql))
+            .then_some(Source { sql, settings, node: None })
+    }
+
+    pub(crate) fn prepared(&mut self, access: &Access<'_>, request: Source<'_>,
+        metadata: &PreparedMetadata, values: &[ScalarValue]) -> error::Result<ReadExecution>
+    {
+        let usage = &metadata.usage;
+        let mode = Mode::from_settings(access.settings.ok_or_else(sql_error::invalid_row)?.1);
+        let reusable = (values.is_empty() || mode.try_generic(usage, None))
+            && request.node.is_none_or(|node| candidate(QuerySource {
+                node, settings: request.settings, source: request.sql,
+            }, metadata))
+            && self.current(access, request.settings);
+        if reusable {
+            let hit = self.lookup(access, |key, plan| {
+                let Key::Statement { owner, sql, cost } = key else { return false };
+                owner.as_ptr() == Arc::as_ptr(usage) && sql.as_ref() == request.sql
+                    && (values.is_empty() || mode.try_generic(usage, *cost))
+                    && metadata.parameters.iter().enumerate().all(|(i, ty)| plan.parameter_type(i) == ty.as_ref())
+            })?;
+            if let Some(plan) = hit {
+                metadata.validate_records(access.resolver()?)?;
+                metadata.validate_result(plan.columns())?;
+                return Ok(ReadExecution::Cached(plan, values.to_vec(), Some(PlanChoice::generic(usage))));
+            }
+        }
+        let parsed;
+        let source = if let Some(node) = request.node {
+            QuerySource { node, settings: request.settings, source: request.sql }
+        } else {
+            // A lock retry, invalidation or switch to custom can turn a source
+            // hit into a plan miss. Only now pay for parsing the saved text.
+            parsed = crate::statement::parse(request.sql, request.settings)?;
+            let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
+                return Err(sql_error::invalid_row());
+            };
+            query
+        };
+        let (mut plan, choice) = plan(access, source, metadata, values, |_| None)?;
+        if reusable && choice.generic {
+            // Full scans with parameters must pass the cost comparison on
+            // every auto execution, even when first built in forced mode.
+            let stable = values.is_empty() || parameterized_key(&plan);
+            let cost = choice.scan_cost();
+            if let Some(table) = cacheable(access, &plan).filter(|_| stable || cost.is_some()) {
+                let key = Key::Statement { owner: Arc::downgrade(usage), sql: source.source.into(), cost };
+                let plan = self.insert(key, &table, qualified(source), plan);
+                return Ok(ReadExecution::Cached(plan, values.to_vec(), Some(choice)));
+            }
+        }
+        let values = crate::relation_names::bind(access, metadata.binding_parameters(), values)?.into_owned();
+        if !choice.generic && parameterized_key(&plan) {
+            plan.specialize_primary_key(&values);
+        }
+        Ok(ReadExecution::Prepared(plan, values, choice))
+    }
+}
