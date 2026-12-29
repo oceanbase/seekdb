@@ -30,7 +30,7 @@ pub(in crate::session) struct QueryPlan<'a> {
     pub locator: Option<catalog::RelationVersion>,
 }
 
-pub(super) struct Query {
+pub(in crate::session) struct Query {
     execution: QueryExecution<BindingId, catalog::Oid, error::Error>,
     bindings: Vec<Binding>,
     snapshot: engine::Snapshot,
@@ -99,20 +99,15 @@ impl Portals {
             locator,
         } = query;
         let scroll = scroll.unwrap_or_else(|| plan.supports_backward_scan());
-        let bindings = access.bindings.into_inner();
+        let binding_bytes = access.bindings.borrow().capacity() * size_of::<Binding>();
         let bytes =
-            size_of::<Query>() + super::row_bytes(&parameters) + bindings.capacity() * size_of::<Binding>();
+            size_of::<Query>() + super::row_bytes(&parameters) + binding_bytes;
         let id = self.open(name, source, plan.columns(), locator, scroll, pinned, control)?;
         // A failed OPEN must not reserve a name or leak the entry's charge.
         let result = self.with_rows(name, id, |rows| {
             self.charge(bytes, control)?;
             rows.bytes += bytes;
-            rows.query = Some(Box::new(Query {
-                execution: QueryExecution::start(plan.into_physical(), parameters, &access.memory.for_execution(control)),
-                bindings,
-                snapshot: access.snapshot,
-                casts,
-            }));
+            rows.query = Some(Box::new(Query::start(plan, parameters, &access, casts, control)));
             Ok(id)
         });
         if result.is_err() {
@@ -145,22 +140,7 @@ impl Rows {
         };
         let current = run.settings.borrow().clone();
         let settings = current.as_deref().unwrap_or(&session.settings);
-        let access = Access {
-            memory: &session.memory,
-            statement: None, prepared: Some(&session.statements),
-            cursors: Some(crate::session::cursor::View { sql: &session.activity.cursors, procedural: &session.portals }),
-            common: &[], transition_tables: &[],
-            transaction_micros: Some(session.transaction_timestamp),
-            statement_settings: Some(run.settings),
-            settings: Some((session.config.as_ref(), settings)),
-            path: session.path_for(settings),
-            bindings: RefCell::new(std::mem::take(&mut query.bindings)),
-            instance: &session.instance,
-            reads: None,
-            owner,
-            snapshot: query.snapshot.clone(),
-        };
-        query.casts.validate_live(&access)?;
+        let access = query.access(session, owner, settings, Some(run.settings))?;
         let spi = Spi::new(session, &access, run, pending.is_some());
         let n = spi.evaluate(|eval| {
             self.advance(portals, control, motion, is_move, || {
@@ -173,5 +153,76 @@ impl Rows {
             self.query = Some(query);
         }
         Ok(n)
+    }
+}
+
+impl Query {
+    pub(in crate::session) fn start(
+        plan: ReadPlan, parameters: Vec<ScalarValue>, access: &Access<'_>,
+        casts: crate::session::record::RecordCasts, control: ExecContext<'_>,
+    ) -> Self {
+        Self {
+            execution: QueryExecution::start(plan.into_physical(), parameters, &access.memory.for_execution(control)),
+            bindings: access.bindings.take(),
+            snapshot: access.snapshot.clone(),
+            casts,
+        }
+    }
+
+    fn access<'a>(
+        &mut self, session: &'a Session, owner: Option<&'a engine::Transaction>,
+        settings: &'a variables::SessionSettings,
+        statement_settings: Option<&'a crate::session::functions::AttemptSettings>,
+    ) -> error::Result<Access<'a>> {
+        let access = Access {
+            memory: &session.memory,
+            statement: None, prepared: Some(&session.statements),
+            cursors: Some(crate::session::cursor::View { sql: &session.activity.cursors, procedural: &session.portals }),
+            common: &[], transition_tables: &[],
+            transaction_micros: Some(session.transaction_timestamp),
+            statement_settings,
+            settings: Some((session.config.as_ref(), settings)),
+            path: session.path_for(settings),
+            bindings: RefCell::new(std::mem::take(&mut self.bindings)),
+            instance: &session.instance,
+            reads: None,
+            owner,
+            snapshot: self.snapshot.clone(),
+        };
+        self.casts.validate_live(&access)?;
+        Ok(access)
+    }
+
+    pub(in crate::session) fn read(
+        &mut self, session: &mut Session, columns: &[crate::SelectColumn],
+        batch_size: std::num::NonZeroUsize, limit: usize,
+        mut emit: impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, crate::ObjectNames<'_>) -> error::Result<()>,
+    ) -> error::Result<usize> {
+        let probe = session.cancellation_probe();
+        let control = session.read_control(&probe).with_sort_target(session.sort_target());
+        let checks = RefCell::default();
+        let access = self.access(session, session.active.as_ref(), &session.settings, None)?;
+        let functions = crate::session::functions::Calls::new(session, &access).with_checks(&checks);
+        let count = functions.evaluate(|eval| {
+            let mut count = 0;
+            while count < limit {
+                control.check()?;
+                let demand = batch_size.get().min(limit - count);
+                let mut batch = executor::RowBatch::new(std::num::NonZeroUsize::new(demand).unwrap());
+                self.execution.read_into(&access, control, eval, &mut batch)?;
+                if batch.is_empty() { break; }
+                self.casts.validate_live(&access)?;
+                let rows = batch.take_rows();
+                let output = functions.output_columns(columns, &rows)?;
+                count += rows.len();
+                emit(&output, rows, crate::ObjectNames::new(Some(crate::session::Labels::Live(&access))))?;
+            }
+            Ok(count)
+        })?;
+        let changes = functions.changes();
+        self.bindings = access.bindings.into_inner();
+        session.finish_command(checks.into_inner());
+        session.publish_read(changes, control)?;
+        Ok(count)
     }
 }

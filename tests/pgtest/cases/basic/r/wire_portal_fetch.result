@@ -1,0 +1,95 @@
+> Parse s SELECT i FROM generate_series(1,$1::int) g(i)
+> Describe S s
+> Bind p s - 2
+> Describe P p
+> Execute p 2
+> Flush
+1
+t [23]
+T i:23/0
+2
+T i:23/0
+D "1"
+D "2"
+s
+> Describe P p
+> Execute p 2
+> Execute p 0
+> Sync
+T i:23/0
+C SELECT 0
+C SELECT 0
+Z(I)
+> Execute p 1
+> Sync
+E 34000
+Z(I)
+> Bind - s - 5
+> Execute - 2
+> Flush
+2
+D "1"
+D "2"
+s
+> Execute - 2
+> Execute - 2
+> Sync
+D "3"
+D "4"
+s
+D "5"
+C SELECT 1
+Z(I)
+> Bind a s - 5
+> Execute a 2
+> Execute a 0
+> Bind b s - 1
+> Execute b 2147483647
+> Bind c s - 0
+> Execute c 2
+> Bind d s - 2
+> Execute d -1
+> Sync
+2
+D "1"
+D "2"
+s
+D "3"
+D "4"
+D "5"
+C SELECT 3
+2
+D "1"
+C SELECT 1
+2
+C SELECT 0
+2
+D "1"
+D "2"
+C SELECT 2
+Z(I)
+> Parse mixed SELECT 42 AS i, ARRAY[1,2] AS a, NULL::int AS n
+> Bind p mixed 1,0,1
+> Describe P p
+> Execute p 1
+> Execute p 1
+> Sync
+1
+2
+T i:23/1 a:1007/0 n:23/1
+D "\x00\x00\x00*" "{1,2}" NULL
+s
+C SELECT 0
+Z(I)
+> Parse z SELECT FROM generate_series(1,2)
+> Bind p z
+> Execute p 1
+> Execute p 0
+> Sync
+1
+2
+D
+s
+D
+C SELECT 1
+Z(I)

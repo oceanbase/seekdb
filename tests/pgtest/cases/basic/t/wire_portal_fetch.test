@@ -1,0 +1,39 @@
+--wire Parse s SELECT i FROM generate_series(1,$1::int) g(i)
+--wire Describe S s
+--wire Bind p s - 2
+--wire Describe P p
+--wire Execute p 2
+--wire Flush
+--wire Describe P p
+--wire Execute p 2
+--wire Execute p 0
+--wire Sync
+--wire Execute p 1
+--wire Sync
+--wire Bind - s - 5
+--wire Execute - 2
+--wire Flush
+--wire Execute - 2
+--wire Execute - 2
+--wire Sync
+--wire Bind a s - 5
+--wire Execute a 2
+--wire Execute a 0
+--wire Bind b s - 1
+--wire Execute b 2147483647
+--wire Bind c s - 0
+--wire Execute c 2
+--wire Bind d s - 2
+--wire Execute d -1
+--wire Sync
+--wire Parse mixed SELECT 42 AS i, ARRAY[1,2] AS a, NULL::int AS n
+--wire Bind p mixed 1,0,1
+--wire Describe P p
+--wire Execute p 1
+--wire Execute p 1
+--wire Sync
+--wire Parse z SELECT FROM generate_series(1,2)
+--wire Bind p z
+--wire Execute p 1
+--wire Execute p 0
+--wire Sync

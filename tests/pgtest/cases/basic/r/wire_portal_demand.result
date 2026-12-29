@@ -1,0 +1,79 @@
+CREATE TABLE wp_d(i integer primary key, v integer);
+INSERT INTO wp_d VALUES(1,10),(2,20),(3,30);
+> Q BEGIN
+C BEGIN
+Z(T)
+> Parse s SELECT i,v FROM wp_d ORDER BY i
+> Bind p s
+> Sync
+1
+2
+Z(T)
+UPDATE wp_d SET v=21 WHERE i=2;
+> Execute p 1
+> Sync
+D "1" "10"
+s
+Z(T)
+> Q UPDATE wp_d SET v=31 WHERE i=3
+C UPDATE 1
+Z(T)
+> Bind q s
+> Execute q 1
+> Execute p 1
+> Execute q 1
+> Execute p 0
+> Execute q 0
+> Sync
+2
+D "1" "10"
+s
+D "2" "20"
+s
+D "2" "21"
+s
+D "3" "30"
+C SELECT 1
+D "3" "31"
+C SELECT 1
+Z(T)
+> Q COMMIT
+C COMMIT
+Z(I)
+DROP TABLE wp_d;
+> Q CREATE TEMP SEQUENCE wp_s
+C CREATE SEQUENCE
+Z(I)
+> Parse n SELECT nextval('wp_s') AS n FROM generate_series(1,5)
+> Bind p n
+> Execute p 1
+> Flush
+1
+2
+D "1"
+s
+> Close P p
+> Sync
+3
+Z(I)
+> Q SELECT nextval('wp_s') AS n
+T n:20/0
+D "2"
+C SELECT 1
+Z(I)
+> Parse z SELECT 10/(3-i) AS n FROM generate_series(1,3) g(i)
+> Bind p z
+> Execute p 1
+> Flush
+1
+2
+D "5"
+s
+> Execute p 1
+> Flush
+D "10"
+s
+> Execute p 1
+> Sync
+E 22012
+Z(I)

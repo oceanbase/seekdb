@@ -13,7 +13,13 @@
 // limitations under the License.
 
 use super::{missing, ObjectNames, Portals, Reply, Session, State};
-use crate::{PreparedStatement, SelectColumn};
+use crate::{PreparedStatement, SelectColumn, Statement};
+use crate::session::{
+    functions::Calls, output_batch_size, parse, plan_read, portal::Query, prepared,
+    record::RecordCasts, ReadExecution, ScanParameters,
+};
+use parser::CursorMotion as Motion;
+use std::num::NonZeroUsize;
 use sql_error::{Diagnostic, SqlState};
 use std::sync::Arc;
 use values::ScalarValue;
@@ -22,11 +28,15 @@ use values::ScalarValue;
 pub struct PortalDescription {
     pub statement: Option<Arc<PreparedStatement>>,
     pub formats: Vec<i16>,
+    cursor: Option<Vec<SelectColumn>>,
+    pub(super) relations: Vec<catalog::Oid>,
 }
 
 impl PortalDescription {
     pub fn columns(&self) -> &[SelectColumn] {
-        self.statement.as_ref().map_or(&[], |s| &s.metadata.columns)
+        self.statement.as_ref().map_or_else(
+            || self.cursor.as_deref().unwrap_or_default(), |s| s.metadata.columns.as_slice(),
+        )
     }
 }
 
@@ -77,11 +87,19 @@ impl Session {
                 parameters = crate::relation_names::bind(&access, types, &parameters)?.into_owned();
             }
         }
+        let read = match &statement {
+            Some(stmt) => self.bind_read(stmt, &parameters)?,
+            None => None,
+        };
         let portals = self.activity.cursors.get_mut();
         portals.begin(name, sql)?;
         let portal = portals.entries.get_mut(name).ok_or_else(|| missing(name))?;
-        portal.wire = Some(PortalDescription { statement, formats });
-        portal.state = State::Bound(parameters);
+        let (state, relations) = match read {
+            Some((stream, relations)) => (State::Stream(Box::new(stream)), relations),
+            None => (State::Bound(parameters), Vec::new()),
+        };
+        portal.wire = Some(PortalDescription { statement, formats, cursor: None, relations });
+        portal.state = state;
         Ok(())
     }
 
@@ -100,36 +118,192 @@ impl Session {
     }
 
     pub fn portal_description(&self, name: &str) -> error::Result<PortalDescription> {
-        self.activity.cursors.borrow().entries.get(name)
-            .and_then(|portal| portal.wire.clone()).ok_or_else(|| missing(name))
+        let portals = self.activity.cursors.borrow();
+        if let Some(description) = portals.entries.get(name).and_then(|p| p.wire.as_ref()) {
+            return Ok(description.clone());
+        }
+        let columns = if self.portals.contains(name) {
+            self.portals.columns(name)?
+        } else {
+            portals.columns(name)?
+        };
+        Ok(PortalDescription {
+            statement: None, formats: Vec::new(), cursor: Some(columns), relations: Vec::new(),
+        })
+    }
+}
+
+pub(super) struct Stream {
+    query: Option<Query>,
+    batch: NonZeroUsize,
+    position: usize,
+}
+
+impl Stream {
+    fn fetch(
+        &mut self, session: &mut Session, columns: &[SelectColumn], motion: Motion, move_only: bool,
+        mut emit: impl FnMut(&[SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+    ) -> error::Result<usize> {
+        let on_row = self.position != 0 && self.query.is_some();
+        let distance = match motion {
+            Motion::Traverse(n) | Motion::Relative(n) => n,
+            Motion::Absolute(n) if n >= 0 => n.saturating_sub(self.position as i64),
+            Motion::Absolute(_) => return Err(super::Cursor::forward_only()),
+        };
+        if distance < 0 || distance == 0 && on_row && (!move_only || matches!(motion, Motion::Absolute(_))) {
+            return Err(super::Cursor::forward_only());
+        }
+        let mut count = usize::from(distance == 0 && on_row);
+        if let Some(query) = &mut self.query {
+            let limit = distance as usize;
+            if limit > 0 {
+                let skip = if matches!(motion, Motion::Traverse(_)) { 0 } else { limit - 1 };
+                let mut seen = 0;
+                let n = query.read(session, columns, self.batch, limit, |fields, mut rows, names| {
+                    let offset = skip.saturating_sub(seen);
+                    seen += rows.len();
+                    if !move_only && offset < rows.len() {
+                        rows.drain(..offset);
+                        emit(fields, rows, names)?;
+                    }
+                    Ok(())
+                })?;
+                self.position += n;
+                if n < limit {
+                    self.query = None;
+                    self.position += 1;
+                }
+                count = n.saturating_sub(skip);
+            }
+        }
+        if !move_only && count == 0 {
+            emit(columns, Vec::new(), ObjectNames::new(None))?;
+        }
+        Ok(count)
+    }
+}
+
+impl Session {
+    fn bind_read(
+        &mut self, statement: &PreparedStatement, parameters: &[ScalarValue],
+    ) -> error::Result<Option<(Stream, Vec<catalog::Oid>)>> {
+        let parsed = parse(statement.sql.as_bytes(), self.compile_settings())?;
+        let Statement::Select { mut query, explain: None } = parsed.classify()? else { return Ok(None) };
+        let metadata = &statement.metadata;
+        let types = metadata.binding_parameters();
+        let rewritten = self.read_cte_policy(query, types)?;
+        if let Some(node) = &rewritten { query.node = node; }
+        if query.node.contains_query_lock() || query.node.requires_cte_materialization() {
+            return Ok(None);
+        }
+        if self.active.is_none() {
+            self.active = Some(self.begin_transaction(false)?);
+            self.implicit_block = true;
+        }
+        self.mode_fixed = true;
+        self.reset_wait_limits();
+        let probe = self.cancellation_probe();
+        let control = self.read_control(&probe).with_sort_target(self.sort_target());
+        let custom = matches!(self.settings.get(variables::Key::PlanCacheMode),
+            Some(variables::Value::Text(mode)) if mode == "force_custom_plan");
+        let bound = self.with_read_access(
+            |access, _| {
+                metadata.records.validate(access.resolver()?, true)?;
+                let mut plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;
+                metadata.validate_result(plan.columns())?;
+                if custom && !parameters.is_empty() { plan.specialize_primary_key(parameters); }
+                Ok(plan)
+            },
+            |session, access, plan| {
+                if plan.locks_rows { return Ok(None); }
+                let casts = RecordCasts::capture(access.resolver()?, &plan, false)?;
+                let functions = Calls::new(session, access);
+                let mut execution = ReadExecution::Ordinary(plan, parameters.to_vec());
+                prepared::keys::initialize(&mut execution, access, &functions)?;
+                let ReadExecution::Ordinary(plan, values) = execution else { unreachable!() };
+                let relations = access.bindings.borrow().iter().map(|b| b.table.oid()).collect();
+                let batch = output_batch_size(&plan, access)?;
+                let query = Query::start(plan, values, access, casts, control);
+                Ok(Some((Stream { query: Some(query), batch, position: 0 }, relations)))
+            },
+        ).map_err(|err| parsed.locate(err))?;
+        if bound.is_some() {
+            metadata.usage.record(metadata.parameters.is_empty() || self.force_generic_plan());
+        }
+        Ok(bound)
+    }
+
+    fn with_wire<T>(
+        &mut self, name: &str,
+        run: impl FnOnce(&mut Self, &mut State, &PreparedStatement) -> error::Result<T>,
+    ) -> error::Result<T> {
+        let portal = self.activity.cursors.get_mut().entries.get_mut(name).ok_or_else(|| missing(name))?;
+        let statement = portal.wire.as_ref().and_then(|w| w.statement.clone()).ok_or_else(|| missing(name))?;
+        if matches!(portal.state, State::Done | State::Failed | State::Running) {
+            return Err(Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+                format!(r#"portal "{name}" cannot be run"#)).into());
+        }
+        let serial = portal.serial;
+        let mut state = std::mem::replace(&mut portal.state, State::Running);
+        let result = run(self, &mut state, &statement);
+        if let Some(portal) = self.activity.cursors.get_mut().entries.get_mut(name) {
+            if portal.serial == serial && matches!(portal.state, State::Running) {
+                portal.state = if result.is_ok() { state } else { State::Failed };
+            }
+        }
+        result
+    }
+
+    pub(super) fn fetch_wire(
+        &mut self, name: &str, motion: Motion, move_only: bool,
+        emit: &mut impl FnMut(&[SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+    ) -> error::Result<Reply> {
+        self.with_wire(name, |session, state, statement| {
+            let State::Stream(stream) = state else { return Err(sql_error::unsupported()) };
+            let count = stream.fetch(session, &statement.metadata.columns, motion, move_only, emit)?;
+            Ok(Reply::Command(if move_only { "MOVE" } else { "FETCH" }, Some(count as u64)))
+        })
     }
 
     pub fn execute_portal(
         &mut self, name: &str, limit: usize, failed: bool,
-        emit: impl FnMut(&[SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+        mut emit: impl FnMut(&[SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Option<Reply>> {
-        let description = self.portal_description(name)?;
-        let Some(statement) = description.statement else { return Ok(Some(Reply::Empty)) };
+        let portal = self.portal_description(name)?;
         if failed {
-            self.check_transaction_exit(statement.sql.as_bytes(), false)?;
-        }
-        let portal = self.activity.cursors.get_mut().entries.get_mut(name).ok_or_else(|| missing(name))?;
-        let State::Bound(values) = &mut portal.state else {
-            return Err(Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
-                format!(r#"portal "{name}" cannot be run"#)).into());
-        };
-        if limit > 0 && !statement.metadata.columns.is_empty() {
-            return Err(sql_error::unsupported());
-        }
-        let values = std::mem::take(values);
-        let serial = portal.serial;
-        portal.state = State::Running;
-        let result = self.query(statement.sql.as_bytes(), Some((&statement.metadata, &values)), failed, emit);
-        if let Some(portal) = self.activity.cursors.get_mut().entries.get_mut(name) {
-            if portal.serial == serial && matches!(portal.state, State::Running) {
-                portal.state = if result.is_ok() { State::Done } else { State::Failed };
+            let sql = portal.statement.as_ref().map_or(&[][..], |stmt| stmt.sql.as_bytes());
+            if portal.cursor.is_some() {
+                return Err(Diagnostic::error(SqlState::IN_FAILED_SQL_TRANSACTION,
+                    "current transaction is aborted, commands ignored until end of transaction block").into());
             }
+            self.check_transaction_exit(sql, true)?;
         }
-        result.map(Some)
+        let demand = if limit == 0 { i64::MAX } else { limit as i64 };
+        let motion = Motion::Traverse(demand);
+        let complete = |n: usize| (n != limit || limit == 0).then_some(Reply::Command("SELECT", Some(n as u64)));
+        if portal.cursor.is_some() {
+            let reply = if self.portals.contains(name) {
+                self.run_cursor(parser::CursorCommand::Fetch { name, motion, is_move: false }, &mut emit)?
+            } else {
+                self.fetch_declared(name, motion, false, false, &mut emit)?
+            };
+            let Reply::Command(_, Some(rows)) = reply else { return Err(sql_error::invalid_row()) };
+            return Ok(complete(rows as usize));
+        }
+        if portal.statement.is_none() { return Ok(Some(Reply::Empty)); }
+        self.with_wire(name, |session, state, statement| {
+            if let State::Stream(stream) = state {
+                session.reset_wait_limits();
+                let n = stream.fetch(session, &statement.metadata.columns, motion, false, emit)?;
+                return Ok(complete(n));
+            }
+            let State::Bound(values) = state else { return Err(sql_error::invalid_row()) };
+            if limit > 0 && !statement.metadata.columns.is_empty() {
+                return Err(sql_error::unsupported());
+            }
+            let result = session.query(statement.sql.as_bytes(), Some((&statement.metadata, values)), failed, emit)?;
+            *state = State::Done;
+            Ok(Some(result))
+        })
     }
 }

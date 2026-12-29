@@ -256,6 +256,7 @@ enum State {
     Failed,
     Ready(Box<Cursor>),
     Bound(Vec<ScalarValue>),
+    Stream(Box<wire::Stream>),
     Done,
 }
 
@@ -309,12 +310,18 @@ impl Portals {
     }
 
     pub(super) fn columns(&self, name: &str) -> error::Result<Vec<crate::SelectColumn>> {
-        let cursor = self.entries.get(name).and_then(Portal::cursor).ok_or_else(|| missing(name))?;
-        Ok(cursor.columns.clone())
+        let portal = self.entries.get(name).ok_or_else(|| missing(name))?;
+        if let Some(wire) = &portal.wire {
+            return Ok(wire.columns().to_vec());
+        }
+        Ok(portal.cursor().ok_or_else(|| missing(name))?.columns.clone())
     }
 
     pub(super) fn uses(&self, oid: catalog::Oid) -> bool {
-        self.entries.values().filter_map(Portal::cursor).any(|c| c.relations.contains(&oid))
+        self.entries.values().any(|p| {
+            p.cursor().is_some_and(|c| c.relations.contains(&oid))
+                || p.wire.as_ref().is_some_and(|w| w.relations.contains(&oid))
+        })
     }
 
     fn advance(
@@ -470,39 +477,50 @@ impl Session {
             result?;
             Ok(Reply::Command("DECLARE CURSOR", None))
         } else if let Some(parser::CursorCommand::Fetch { motion, .. }) = command.cursor_command() {
-            if !matches!(motion, parser::CursorMotion::Traverse(0)) {
-                self.materialize_cursor(name)?;
-            }
-            let span = self.activity.cursors.borrow_mut().advance(name, motion, command.move_only(),
-                || Ok(self.read_access()?.snapshot))?;
-            if command.move_only() {
-                return Ok(Reply::Command("MOVE", Some(span.len() as u64)));
-            }
-            let portals = self.activity.cursors.borrow();
-            let cursor = portals
-                .entries
-                .get(name)
-                .and_then(Portal::cursor)
-                .ok_or_else(|| missing(name))?;
-            if !span.is_empty() {
-                cursor.validate_records(&self.read_access()?, false)?;
-            }
-            let mut rows = if cursor.lock_scan.is_some() {
-                cursor.rows[span].iter().map(|row| row[..cursor.columns.len()].to_vec()).collect()
+            if self.activity.cursors.borrow().entries.get(name).is_some_and(|p| p.wire.is_some()) {
+                self.fetch_wire(name, motion, command.move_only(), emit)
             } else {
-                cursor.rows[span].to_vec()
-            };
-            if command.fetch_backward() { rows.reverse(); }
-            if cursor.position_source.is_some() {
-                for row in &mut rows { row.truncate(cursor.columns.len()); }
+                self.fetch_declared(name, motion, command.move_only(), command.fetch_backward(), emit)
             }
-            let count = rows.len() as u64;
-            emit(&cursor.columns, rows, ObjectNames { labels: None, binary_cursor: cursor.binary })?;
-            Ok(Reply::Command("FETCH", Some(count)))
         } else {
             self.close_cursor(name)?;
             Ok(Reply::Command(if name.is_empty() { "CLOSE CURSOR ALL" } else { "CLOSE CURSOR" }, None))
         }
+    }
+
+    fn fetch_declared(
+        &mut self, name: &str, motion: parser::CursorMotion, move_only: bool, backward: bool,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+    ) -> error::Result<Reply> {
+        if !matches!(motion, parser::CursorMotion::Traverse(0)) {
+            self.materialize_cursor(name)?;
+        }
+        let span = self.activity.cursors.borrow_mut().advance(name, motion, move_only,
+            || Ok(self.read_access()?.snapshot))?;
+        if move_only {
+            return Ok(Reply::Command("MOVE", Some(span.len() as u64)));
+        }
+        let portals = self.activity.cursors.borrow();
+        let cursor = portals
+            .entries
+            .get(name)
+            .and_then(Portal::cursor)
+            .ok_or_else(|| missing(name))?;
+        if !span.is_empty() {
+            cursor.validate_records(&self.read_access()?, false)?;
+        }
+        let mut rows = if cursor.lock_scan.is_some() {
+            cursor.rows[span].iter().map(|row| row[..cursor.columns.len()].to_vec()).collect()
+        } else {
+            cursor.rows[span].to_vec()
+        };
+        if backward { rows.reverse(); }
+        if cursor.position_source.is_some() {
+            for row in &mut rows { row.truncate(cursor.columns.len()); }
+        }
+        let count = rows.len() as u64;
+        emit(&cursor.columns, rows, ObjectNames { labels: None, binary_cursor: cursor.binary })?;
+        Ok(Reply::Command("FETCH", Some(count)))
     }
 
     fn materialize_cursor(&mut self, name: &str) -> error::Result<()> {

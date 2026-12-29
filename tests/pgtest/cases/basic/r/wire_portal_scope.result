@@ -1,0 +1,90 @@
+> Q BEGIN
+C BEGIN
+Z(T)
+> Parse a SELECT i FROM generate_series(1,4) g(i)
+> Bind p a
+> Bind gone a
+> Parse bad SELECT 10/(3-i) FROM generate_series(1,3) g(i)
+> Bind broken bad
+> Sync
+1
+2
+2
+1
+2
+Z(T)
+> Q SAVEPOINT outer_sp
+C SAVEPOINT
+Z(T)
+> Bind child a
+> Execute p 1
+> Close P gone
+> Execute broken 2
+> Flush
+2
+D "1"
+s
+3
+D "5"
+D "10"
+s
+> Execute broken 1
+> Execute p 1
+> Sync
+E 22012
+Z(E)
+> Execute p 1
+> Sync
+E 25P02
+Z(E)
+> Describe P child
+> Sync
+E 25P02
+Z(E)
+> Q ROLLBACK TO outer_sp
+C ROLLBACK
+Z(T)
+> Execute p 1
+> Execute broken 1
+> Sync
+D "2"
+s
+E 55000
+Z(E)
+> Q ROLLBACK TO outer_sp
+C ROLLBACK
+Z(T)
+> Execute child 1
+> Sync
+E 34000
+Z(E)
+> Q ROLLBACK TO outer_sp
+C ROLLBACK
+Z(T)
+> Execute gone 1
+> Sync
+E 34000
+Z(E)
+> Q ROLLBACK TO outer_sp
+C ROLLBACK
+Z(T)
+> Q SAVEPOINT inner_sp
+C SAVEPOINT
+Z(T)
+> Bind later a
+> Sync
+2
+Z(T)
+> Q RELEASE inner_sp
+C RELEASE
+Z(T)
+> Q ROLLBACK TO outer_sp
+C ROLLBACK
+Z(T)
+> Describe P later
+> Sync
+E 34000
+Z(E)
+> Q ROLLBACK
+C ROLLBACK
+Z(I)

@@ -1,0 +1,129 @@
+> Q BEGIN
+C BEGIN
+Z(T)
+> Parse s SELECT i FROM generate_series(1,4) g(i)
+> Bind p s
+> Bind - s
+> Close P -
+> Sync
+1
+2
+2
+3
+Z(T)
+> Q SELECT name,is_scrollable FROM pg_cursors WHERE name='p'
+T name:25/0 is_scrollable:16/0
+D "p" "f"
+C SELECT 1
+Z(T)
+> Q FETCH 1 FROM p
+T i:23/0
+D "1"
+C FETCH 1
+Z(T)
+> Execute p 2
+> Sync
+D "2"
+D "3"
+s
+Z(T)
+> Q MOVE 1 FROM p
+C MOVE 1
+Z(T)
+> Execute p 1
+> Sync
+C SELECT 0
+Z(T)
+> Q CLOSE p
+C CLOSE CURSOR
+Z(T)
+> Q DECLARE q NO SCROLL CURSOR FOR SELECT generate_series(1,3) AS i
+C DECLARE CURSOR
+Z(T)
+> Describe P q
+> Execute q 1
+> Sync
+T i:23/0
+D "1"
+s
+Z(T)
+> Q FETCH ALL FROM q
+T i:23/0
+D "2"
+D "3"
+C FETCH 2
+Z(T)
+> Close P q
+> Describe P q
+> Sync
+3
+E 34000
+Z(E)
+> Q ROLLBACK
+C ROLLBACK
+Z(I)
+> Q BEGIN
+C BEGIN
+Z(T)
+> Q DECLARE h CURSOR WITH HOLD FOR SELECT 1 AS i
+C DECLARE CURSOR
+Z(T)
+> Q COMMIT
+C COMMIT
+Z(I)
+> Execute h 1
+> Sync
+D "1"
+s
+Z(I)
+> Q FETCH ALL FROM h
+T i:23/0
+C FETCH 0
+Z(I)
+> Close P h
+> Sync
+3
+Z(I)
+> Q BEGIN
+C BEGIN
+Z(T)
+> Bind p s
+> Sync
+2
+Z(T)
+> Q CLOSE ALL
+C CLOSE CURSOR ALL
+Z(T)
+> Describe P p
+> Sync
+E 34000
+Z(E)
+> Q ROLLBACK
+C ROLLBACK
+Z(I)
+> Q BEGIN
+C BEGIN
+Z(T)
+> Q DECLARE q CURSOR FOR SELECT 2 AS i
+C DECLARE CURSOR
+Z(T)
+> Bind q s
+> Sync
+E 42P03
+Z(E)
+> Q ROLLBACK
+C ROLLBACK
+Z(I)
+> Q BEGIN
+C BEGIN
+Z(T)
+> Bind p s
+> Sync
+2
+Z(T)
+> Q DECLARE p CURSOR FOR SELECT 1 AS i
+E 42P03
+Z(E)
+> Q ROLLBACK
+C ROLLBACK
+Z(I)
