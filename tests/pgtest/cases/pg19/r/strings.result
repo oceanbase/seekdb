@@ -692,18 +692,18 @@ count
 1
 f1_data	f2_data
 1234123412	5678567856
-f1_comp	f2_comp
-NULL	NULL
+f1_bytes	f2_bytes
+4000	120
 f1_data	f2_data
 1234123412	5678567856
-f1_comp	f2_comp
-pglz	pglz
+f1_bytes	f2_bytes
+4096	4096
 count
 1
 f1_data	f2_data
 1234123412	NULL
-f1_comp	f2_comp
-pglz	NULL
+f1_bytes	f2_bytes
+40960	NULL
 count
 1
 length_6

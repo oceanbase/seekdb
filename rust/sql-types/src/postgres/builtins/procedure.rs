@@ -333,7 +333,6 @@ macro_rules! builtin_procedures {
             FLOAT4_FROM_JSONB = 3453: float4(JSONB) -> FLOAT4, null Strict, Immutable, Always, scalar(convert);
             FLOAT8_FROM_JSONB = 2580: float8(JSONB) -> FLOAT8, null Strict, Immutable, Always, scalar(convert);
             JSONB_TYPEOF = 3210: jsonb_typeof(JSONB) -> TEXT, null Strict, Immutable, Propagate, scalar(json_type_of);
-            PG_COLUMN_COMPRESSION = 2121: pg_column_compression(ANY) -> TEXT, null Strict, Stable, Always, scalar(column_compression);
             NUM_NULLS = 438: num_nulls(ANY) -> INT4, variadic ANY, null CalledOnNullInput, Immutable, Always, scalar(count_nulls);
             NUM_NONNULLS = 440: num_nonnulls(ANY) -> INT4, variadic ANY, null CalledOnNullInput, Immutable, Always, scalar(count_nulls);
             ERROR_ON_NULL = 6497: error_on_null(ANYELEMENT) -> ANYELEMENT, null CalledOnNullInput, Immutable, Always, scalar(error_on_null);

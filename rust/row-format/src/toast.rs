@@ -206,7 +206,7 @@ pub(crate) fn decode(ty: &SqlType, raw: &[u8]) -> Option<ScalarValue> {
     let (&flags, data) = encoded.split_first()?;
     match flags {
         RAW => ScalarValue::from_bytes(ty, data).ok(),
-        EXTERNAL => ScalarValue::stored_bytes(ty, data.into(), data.len(), false).ok(),
+        EXTERNAL => ScalarValue::from_bytes(ty, data).ok(),
         COMPRESSED | EXTERNAL_COMPRESSED => {
             let (&length, stream) = data.split_first_chunk::<4>()?;
             let length = u32::from_le_bytes(length) as usize;
@@ -214,8 +214,7 @@ pub(crate) fn decode(ty: &SqlType, raw: &[u8]) -> Option<ScalarValue> {
                 return None;
             }
             let decoded = pglz::decompress(stream, length)?;
-            let size = data.len() + if flags == COMPRESSED { 4 } else { 0 };
-            ScalarValue::stored_bytes(ty, decoded.into(), size, true).ok()
+            ScalarValue::bytes(ty, decoded.into()).ok()
         }
         _ => None,
     }
