@@ -77,3 +77,11 @@ SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
   (SELECT s.k FROM
      (SELECT d.k FROM base d WHERE d.k=p.k AND d.k IN (VALUES (1),(2)) LIMIT 1) s
    LIMIT 1) q ORDER BY 1;
+
+-- With no preceding FROM item, LATERAL has no parent row to bind.
+SELECT * FROM LATERAL
+  (SELECT k FROM base WHERE 1/k > 0 AND k IN (VALUES (1),(2)) LIMIT 10) q ORDER BY k;
+CREATE TEMP SEQUENCE first_calls;
+SELECT * FROM LATERAL
+  (SELECT k FROM base WHERE nextval('first_calls') > 0 AND k IN (VALUES (1),(2)) LIMIT 10) q ORDER BY k;
+SELECT nextval('first_calls') AS next_call;

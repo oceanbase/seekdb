@@ -200,10 +200,10 @@ fn scan<'sql>(
                 view: None,
                 column_aliases,
                 row_presence: query.output.row_presence,
-                // Only LATERAL introduces a frame. Ordinary derived inputs
-                // still inherit existing frames from their ancestors.
+                // A leading LATERAL has no preceding row. All derived
+                // inputs still inherit bindings from enclosing blocks.
                 lateral,
-                input: Box::new(build_block(*query, has_parents || lateral, evaluator)?),
+                input: Box::new(build_block(*query, has_parents || (lateral && id.0 != 0), evaluator)?),
                 schema: Vec::new(),
                 name: alias.to_vec(),
                 alias: alias.into_owned(),
