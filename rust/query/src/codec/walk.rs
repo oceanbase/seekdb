@@ -1136,8 +1136,8 @@ impl<C: Catalog> Context<'_, C> {
             }
             Function::ArrayElement | Function::ArrayMember => {
                 let [array, _] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
-                let element = array.sql_type().and_then(|t| t.enum_element().map(SqlType::oid)
-                    .or_else(|| t.oid().array_element())).ok_or(Error::InvalidDefinition)?;
+                let element = array.sql_type().and_then(|t| t.base_type().array_element_oid())
+                    .ok_or(Error::InvalidDefinition)?;
                 if result.oid() != if matches!(function, Function::ArrayElement) { element } else { Oid::BOOL } {
                     return Err(Error::InvalidDefinition);
                 }

@@ -775,10 +775,11 @@ impl<'a> PhysicalExprBuilder<'a> {
             } => {
                 let [array, key] = operands.as_ref() else { return Err(PlanBuildError::Unsupported) };
                 let declaration = array.sql_type().ok_or(PlanBuildError::Unsupported)?;
-                let ty = if declaration.enum_element().is_some() {
-                    declaration.oid()
+                let base = declaration.base_type();
+                let ty = if base.enum_element().is_some() {
+                    base.oid()
                 } else {
-                    declaration.builtin().ok_or(PlanBuildError::Unsupported)?
+                    base.builtin().ok_or(PlanBuildError::Unsupported)?
                 };
                 PhysicalExprKind::ArrayAccess {
                     array: self.expression(array)?,

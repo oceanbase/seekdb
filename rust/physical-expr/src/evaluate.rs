@@ -749,7 +749,7 @@ impl PhysicalExpr {
             PhysicalExprKind::ArrayAccess { array, key, ty, membership } => {
                 let value = child(array)?;
                 let item = child(key)?;
-                if let Some(element) = array.result_type().enum_element() {
+                if let Some(element) = array.result_type().base_type().enum_element() {
                     let (Some(raw), Some(n)) = (value.as_bytes()?, item.as_i64()?) else {
                         return Ok(ScalarValue::NULL);
                     };

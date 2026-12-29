@@ -296,9 +296,6 @@ pub(super) fn read(
     let source = values.next().ok_or_else(sql_error::unsupported)?;
     let declaration = source.sql_type().ok_or_else(sql_error::unsupported)?;
     let array = declaration.base_type();
-    let source = if declaration.is_domain() && catalog.is_array(array.oid())? {
-        crate::overload::call(query::Function::Cast, vec![source], array.clone())?
-    } else { source };
     if array.oid() == Oid::JSONB {
         let mut current = source;
         for axis in axes {
