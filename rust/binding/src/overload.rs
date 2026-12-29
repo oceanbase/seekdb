@@ -1221,6 +1221,9 @@ pub(crate) fn array_comparison(
 ) -> error::Result<Expr> {
     let [left, mut array] = <[_; 2]>::try_from(operands).map_err(|_| sql_error::unsupported())?;
     use sql_types::postgres::Comparison;
+    if let Some(ty) = array.sql_type().filter(SqlType::is_domain) {
+        array = call(Function::Cast, vec![array], ty.base_type().clone())?;
+    }
     // Unknown array inputs take their type from the selected scalar operator.
     // For typed inputs, resolve the declared element before choosing a codec.
     let declaration = match input(&array) {
@@ -2079,7 +2082,17 @@ fn apply_signature(
                 let element = catalog.element_oid(compatible)?.ok_or_else(sql_error::unsupported)?;
                 coerce_array_element(catalog, value, catalog.declaration(element)?, Coercion::Implicit)
             } else if *target == Oid::ANYCOMPATIBLEARRAY {
-                coerce(catalog, value, catalog.declaration(compatible)?, Coercion::Implicit)
+                let mut array = value;
+                if let Some(source) = array.sql_type().filter(|ty| ty.oid() != compatible) {
+                    if source.is_domain() {
+                        array = call(Function::Cast, vec![array], source.base_type().clone())?;
+                    }
+                    if let Some(element) = catalog.element_type(source.base_type())?.filter(SqlType::is_domain) {
+                        let base = catalog.array_of(element.base_type().oid())?;
+                        array = call(Function::Cast, vec![array], base)?;
+                    }
+                }
+                coerce(catalog, array, catalog.declaration(compatible)?, Coercion::Implicit)
             } else if *target == Oid::ANYELEMENT {
                 if value.sql_type().is_none()
                     || matches!(&value, Expr::Literal(l) if l.form == LiteralForm::Text)

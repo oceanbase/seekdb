@@ -515,7 +515,13 @@ pub fn convert_value(
     if value.is_null() {
         return Ok(ScalarValue::NULL);
     }
-    if source_type.is_domain() && source_type.base_type() == result {
+    // A checked domain has the same value representation as its base.
+    // Array elements have already run their constraints in the constructor.
+    if (source_type.is_domain() && source_type.base_type() == result)
+        || source_type.domain_array_storage() == Some(result.oid())
+        || source_type.enum_element().is_some_and(|ty| ty.is_domain()
+            && Some(ty.base_type()) == result.enum_element())
+    {
         return Ok(value);
     }
     let source = source_type.base_type().oid();

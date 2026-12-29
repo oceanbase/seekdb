@@ -92,3 +92,16 @@ CREATE VIEW marks_view AS SELECT array_append(ARRAY[1::mark],2::mark) AS marks;
 SELECT marks FROM marks_view;
 DROP VIEW marks_view;
 DROP DOMAIN mark;
+
+-- Mixed compatible arguments use their common base. An unknown argument
+-- with a single domain still has to satisfy the domain constraints.
+CREATE DOMAIN pos AS int CHECK (VALUE > 0);
+CREATE DOMAIN numbers AS int[];
+SELECT array_append(ARRAY[1::pos],0) AS mixed,pg_typeof(array_append(ARRAY[1::pos],2::bigint)) AS widened,
+       array_position(ARRAY[1::pos],1) AS found;
+--error 23514
+SELECT array_append(ARRAY[1::pos],'0');
+SELECT 1 = ANY(ARRAY[1]::numbers) AS found,1 <> ALL(ARRAY[1]::numbers) AS missing,
+       array_position(ARRAY[1]::numbers,1) AS pos;
+DROP DOMAIN numbers;
+DROP DOMAIN pos;

@@ -63,3 +63,7 @@ id	hit
 2	0
 marks
 {1,2}
+mixed	widened	found
+{1,0}	bigint[]	1
+found	missing	pos
+t	f	1
