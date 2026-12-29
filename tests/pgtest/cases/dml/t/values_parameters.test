@@ -21,3 +21,18 @@ execute ints(2,0);
 execute ints(3,1);
 reset plan_cache_mode;
 deallocate ints;
+
+-- Folding must preserve NULL and defer a failed evaluation to execution.
+-- Reuse the same statement after a division error and with a generic plan.
+set plan_cache_mode=force_custom_plan;
+prepare quotients(int) as select k from base where k in (values(6 / $1), (null::int)) order by k;
+execute quotients(3);
+execute quotients(null);
+--error 22012
+execute quotients(0);
+execute quotients(2);
+set plan_cache_mode=force_generic_plan;
+execute quotients(6);
+execute quotients(null);
+reset plan_cache_mode;
+deallocate quotients;
