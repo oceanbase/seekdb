@@ -1,0 +1,88 @@
+--disable_query_log
+CREATE TYPE priority AS ENUM ('low','medium','high');
+CREATE TYPE other_priority AS ENUM ('low','high');
+CREATE TABLE jobs (id int PRIMARY KEY, p priority, hit int);
+INSERT INTO jobs VALUES (1,'low',0),(2,'medium',0),(3,'high',0),(4,NULL,0);
+
+-- A mismatch on id must not hide a bad label in the next field.
+--error 22P02
+UPDATE jobs SET hit=1 WHERE (id,p) IS DISTINCT FROM (0,'bad');
+SELECT id,hit FROM jobs ORDER BY id;
+SELECT id,(p,id) IS DISTINCT FROM ('medium',2) AS different,
+       (p,id) IS NOT DISTINCT FROM (NULL,4) AS both_null
+FROM jobs ORDER BY id;
+--error 42883
+SELECT (p,id) IS DISTINCT FROM ('low'::other_priority,1) FROM jobs;
+PREPARE diff AS SELECT id FROM jobs WHERE ($1,2) IS DISTINCT FROM (p,id) ORDER BY id;
+EXECUTE diff('medium');
+--error 22P02
+EXECUTE diff('bad');
+DEALLOCATE diff;
+
+-- A row returned by a scalar subquery must preserve the enum field.
+SELECT id,(p,id) < (SELECT 'medium'::priority,3) AS before_key,
+       (p,id) = (SELECT 'medium'::priority,2) AS same_key
+FROM jobs ORDER BY id;
+
+-- DISTINCT treats a subquery as a scalar and nested records as typed fields.
+--error 42601
+SELECT (p,id) IS DISTINCT FROM (SELECT 'medium'::priority,2) FROM jobs;
+--error 42804
+SELECT (ROW(p,id),id) IS DISTINCT FROM (ROW('low',1),1) FROM jobs;
+SELECT id,(p,id) IS DISTINCT FROM (SELECT ROW('low'::priority,1)) AS different,
+       (p,id) IS DISTINCT FROM NULL::record AS row_present
+FROM jobs ORDER BY id;
+
+-- An earlier IS NULL occurrence remains untyped.
+--error 42P08
+PREPARE ambiguous AS SELECT id FROM jobs WHERE $1 IS NULL OR p=$1;
+PREPARE typed AS SELECT id FROM jobs WHERE p=$1 AND $1 IS NOT NULL ORDER BY id;
+EXECUTE typed('high');
+DEALLOCATE typed;
+
+-- Enum order differs from lexical order. NULL inputs are ignored.
+SELECT id,LEAST(p,'medium') AS lo,GREATEST('medium',p) AS hi FROM jobs ORDER BY id;
+SELECT LEAST(NULL::priority,NULL) AS empty;
+--error 22P02
+SELECT GREATEST(p,'bad') FROM jobs WHERE false;
+--error 42846
+SELECT LEAST(p,'low'::other_priority) FROM jobs;
+CREATE VIEW chosen AS SELECT id,LEAST(p,'medium') AS chosen_p FROM jobs
+WHERE (p,id) IS DISTINCT FROM ('medium',2);
+SELECT * FROM chosen ORDER BY id;
+DROP VIEW chosen;
+-- Resolve bounds field by field, even if the first pair decides the result.
+--error 22P02
+UPDATE jobs SET hit=1 WHERE (id,p) BETWEEN (0,'bad') AND (9,'high');
+SELECT id,hit FROM jobs ORDER BY id;
+PREPARE bounds AS SELECT id FROM jobs WHERE (id,p) BETWEEN (id,$1) AND (id,'high') ORDER BY id;
+EXECUTE bounds('medium');
+--error 22P02
+EXECUTE bounds('bad');
+DEALLOCATE bounds;
+SELECT id,(id,p) NOT BETWEEN SYMMETRIC (id,'medium') AND (id,'low') AS outside_range
+FROM jobs ORDER BY id;
+
+-- The new member has a later OID but sorts before the existing labels.
+ALTER TYPE priority ADD VALUE 'early' BEFORE 'low';
+INSERT INTO jobs VALUES (5,'early',0);
+SELECT id,(p,id) IN (SELECT p,id FROM jobs WHERE id < 4) AS present,
+       (p,id) < ALL (SELECT p,id FROM jobs WHERE id < 4) AS before_all,
+       (p,id) >= ANY (SELECT p,id FROM jobs WHERE id < 4) AS at_least_one
+FROM jobs ORDER BY id;
+UPDATE jobs SET hit=1 WHERE ('medium',id) IN (SELECT p,id FROM jobs);
+--error 22P02
+UPDATE jobs SET hit=2 WHERE (id,'bad') NOT IN (SELECT id,p FROM jobs WHERE false);
+SELECT id,hit FROM jobs ORDER BY id;
+--error 42883
+PREPARE invalid_set AS SELECT id FROM jobs WHERE p IN (SELECT $1);
+--error 42883
+PREPARE invalid_pair AS SELECT id FROM jobs WHERE (id,p) = ANY (SELECT 1,$1);
+-- Projected quantified comparisons must keep UNKNOWN distinct from false.
+SELECT id,p < ANY(SELECT p FROM jobs WHERE id <= 2) AS earlier,
+       p > ALL(SELECT p FROM jobs WHERE false) AS empty_set,
+       (NULL,id) IN (SELECT p,id FROM jobs) AS null_pair
+FROM jobs ORDER BY id;
+DROP TABLE jobs;
+DROP TYPE other_priority;
+DROP TYPE priority;

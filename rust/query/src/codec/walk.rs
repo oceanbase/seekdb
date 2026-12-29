@@ -19,6 +19,43 @@ use ::sql_types::postgres::routines::ProcedureKind;
 use ::sql_types::Oid as TypeOid;
 
 impl<C: Catalog> Context<'_, C> {
+    fn refresh_enum_result(&self, ty: &mut SqlType) -> Result<(), Error<C::Error>> {
+        if self.direction != Direction::Load { return Ok(()); }
+        if let Some(fields) = ty.record_fields() {
+            if fields.iter().any(|(_, field)| field.base_type().is_named_enum() || field.base_type().enum_element().is_some()) {
+                let mut updated = fields.to_vec();
+                for (_, field) in &mut updated {
+                    self.refresh_enum_type(field)?;
+                }
+                *ty = SqlType::anonymous_record(updated).ok_or(Error::InvalidDefinition)?;
+            }
+            return Ok(());
+        }
+        self.refresh_enum_type(ty)
+    }
+
+    fn refresh_enum_type(&self, ty: &mut SqlType) -> Result<(), Error<C::Error>> {
+        if ty.is_domain() && ty.base_type().enum_element().is_some() {
+            let current = self.catalog.domain_type(ty.oid()).map_err(Error::Catalog)?
+                .ok_or(Error::InvalidDefinition)?;
+            self.column_type(ty, &current)?;
+        } else if ty.base_type().is_named_enum() {
+            let current = self.catalog.enum_type(ty.oid()).map_err(Error::Catalog)?;
+            if !current.base_type().is_named_enum() || current.oid() != ty.oid()
+                || current.base_type().oid() != ty.base_type().oid() {
+                return Err(Error::InvalidDefinition);
+            }
+            *ty = current;
+        } else if let Some(element) = ty.enum_element() {
+            if self.catalog.record_array_oid(element.oid()).map_err(Error::Catalog)? != Some(ty.oid()) {
+                return Err(Error::InvalidDefinition);
+            }
+            let current = self.catalog.enum_type(element.oid()).map_err(Error::Catalog)?;
+            *ty = SqlType::enum_array(ty.oid(), current).ok_or(Error::InvalidDefinition)?;
+        }
+        Ok(())
+    }
+
     fn range_member(&mut self, argument: &mut Expr) -> Result<(), Error<C::Error>> {
         if let Expr::Call { function: function @ Function::Sql { .. }, sql, operands, return_type, .. } = argument {
             let children = self.call_operands(function, sql, operands, return_type, true)?;
@@ -264,6 +301,9 @@ impl<C: Catalog> Context<'_, C> {
                 return Err(Error::Unsupported);
             }
             self.expr(&mut t.expression)?;
+            if let Some(ty) = &mut t.sql_type {
+                self.refresh_enum_result(ty)?;
+            }
         }
         for col in &mut q.named_window_columns {
             self.column(col, 0)?;
@@ -539,12 +579,12 @@ impl<C: Catalog> Context<'_, C> {
             return Err(Error::InvalidDefinition);
         }
         let &[lhs, rhs] = routine.args else { return Err(Error::InvalidDefinition) };
-        if lhs == TypeOid::ANYENUM && rhs == TypeOid::ANYENUM {
-            let ty = left.sql_type().filter(SqlType::is_named_enum)
-                .ok_or(Error::InvalidDefinition)?;
-            return if comparison.cast.is_none() && !right.is_empty()
-                && right.iter().all(|value| value.sql_type().is_some_and(|input|
-                    input.is_named_enum() && input.oid() == ty.oid()))
+        if lhs == rhs && (lhs == TypeOid::ANYENUM
+            || (lhs == TypeOid::ANYARRAY && left.try_return_type().is_some_and(|ty| ty.enum_element().is_some())))
+        {
+            let ty = left.sql_type().ok_or(Error::InvalidDefinition)?;
+            return if (lhs != TypeOid::ANYENUM || ty.is_named_enum()) && comparison.cast.is_none()
+                && !right.is_empty() && right.iter().all(|value| value.sql_type().as_ref() == Some(&ty))
             {
                 Ok(())
             } else {
@@ -598,7 +638,22 @@ impl<C: Catalog> Context<'_, C> {
                             && left.try_return_type().is_some_and(|ty| ty.base_type().oid() == TypeOid::BOOL)) => {}
                     ComparisonOperator::Native(Comparison::NullSafeEq)
                         if left.try_return_type().zip(right.try_return_type()).is_some_and(|(a, b)|
-                            a.base_type().is_named_enum() && a.base_type() == b.base_type()) => {}
+                            (a.base_type().is_named_enum() || a.base_type().enum_element().is_some())
+                                && a.base_type() == b.base_type()) => {}
+                    ComparisonOperator::Native(Comparison::NullSafeEq)
+                        if (matches!(left, Expr::Subquery { .. }) || matches!(right, Expr::Subquery { .. }))
+                            && left.try_return_type().zip(right.try_return_type()).is_some_and(|(a, b)|
+                                a.record_fields().is_some() && a == b) => {}
+                    ComparisonOperator::Native(Comparison::NullSafeEq) => {
+                        let (Expr::Call { function: Function::Record, operands: a, return_type: at, .. },
+                             Expr::Call { function: Function::Record, operands: b, return_type: bt, .. }) =
+                            (&*left, &*right) else { return Err(Error::Unsupported) };
+                        if at.record_fields().is_none() || bt.record_fields().is_none() || a.len() != b.len()
+                            || a.iter().zip(b.iter()).any(|(l, r)| l.sql_type() != r.sql_type())
+                        {
+                            return Err(Error::Unsupported);
+                        }
+                    }
                     ComparisonOperator::Native(Comparison::Eq | Comparison::Ne) => {
                         let operand = match &*right {
                             Expr::Quantified { query, .. } => query.as_ref(),
@@ -794,9 +849,7 @@ impl<C: Catalog> Context<'_, C> {
                     let array = operands.first().and_then(Expr::sql_type)
                         .ok_or(Error::InvalidDefinition)?;
                     let array = array.base_type();
-                    array.oid().array_element().or(array.record_element())
-                        .or_else(|| array.enum_element().map(SqlType::oid))
-                        .ok_or(Error::InvalidDefinition)?
+                    array.array_element_oid().ok_or(Error::InvalidDefinition)?
                 } else if routine.result == Oid::ANYELEMENT
                     && matches!(routine.args, [Oid::ANY_RANGE] | [Oid::ANY_MULTIRANGE])
                 {
@@ -805,10 +858,17 @@ impl<C: Catalog> Context<'_, C> {
                     arg.oid().range_family().map(|f| f.subtype).or_else(|| arg.range_subtype())
                         .ok_or(Error::InvalidDefinition)?
                 } else if routine.result == Oid::ANYCOMPATIBLEARRAY {
-                    result.oid().array_element().or(result.record_element()).ok_or(Error::InvalidDefinition)?;
+                    result.array_element_oid().ok_or(Error::InvalidDefinition)?;
                     result.oid()
                 } else {
                     routine.result
+                };
+                // Position functions return an integer or integer array. Their
+                // compatible family comes from the input array, not the result.
+                let compatible = if routine.is_array_position() {
+                    operands.first().and_then(Expr::try_return_type).ok_or(Error::InvalidDefinition)?
+                } else {
+                    &*result
                 };
                 if proc.variadic_array && (routine.args.len() != operands.len()
                     || operands.last().and_then(Expr::sql_type).and_then(|ty| ty.base_type().oid().array_element()).is_none())
@@ -835,11 +895,13 @@ impl<C: Catalog> Context<'_, C> {
                             });
                         }
                         if *ty == Oid::ANYCOMPATIBLEARRAY {
-                            return v.sql_type().is_none_or(|t| t.base_type().oid() != expected);
+                            return v.sql_type().is_none_or(|t| t.base_type().oid() != compatible.oid());
                         }
                         if *ty == Oid::ANYCOMPATIBLE {
-                            return v.sql_type().map(|t| t.base_type().oid())
-                                != expected.array_element().or(result.record_element());
+                            let element = compatible.array_element_oid();
+                            return v.sql_type().is_none_or(|t| {
+                                Some(t.oid()) != element && Some(t.base_type().oid()) != element
+                            });
                         }
                         if *ty == sql_types::postgres::Oid::ANYNONARRAY {
                             // The binder inserts a text assignment cast on the
@@ -855,6 +917,13 @@ impl<C: Catalog> Context<'_, C> {
                             // including arrays of named records and enums.
                             if routine.result == Oid::ANYELEMENT && routine.args == [Oid::ANYARRAY] {
                                 return false;
+                            }
+                            if v.try_return_type().is_some_and(|t| routine.renders_array(t.base_type())) {
+                                return false;
+                            }
+                            if let Some(ty) = v.sql_type().filter(|t| t.enum_element().is_some()) {
+                                return !routine.compares_arrays()
+                                    || array_type.replace(ty.oid()).is_some_and(|t| t != ty.oid());
                             }
                             let Some(actual) = actual() else {
                                 return true;
@@ -989,11 +1058,13 @@ impl<C: Catalog> Context<'_, C> {
             }
             Function::DomainCast(oid, _) => {
                 let [input] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
-                if self.catalog.domain_type(oid).map_err(Error::Catalog)?.as_ref() != Some(result)
-                    || input.sql_type().as_ref() != Some(result.base_type())
-                {
+                if self.catalog.domain_type(oid).map_err(Error::Catalog)?.as_ref() != Some(result) {
                     return Err(Error::InvalidDefinition);
                 }
+                // The child is visited after the parent. Its stored enum labels
+                // may still predate a rename even when the base OID agrees.
+                let mut source = input.sql_type().ok_or(Error::InvalidDefinition)?;
+                self.column_type(&mut source, result.base_type())?;
                 self.references.row_types.insert(oid);
             }
             Function::EnumCast(oid) => {
@@ -1024,7 +1095,7 @@ impl<C: Catalog> Context<'_, C> {
                 }
             }
             Function::ArrayConstructor => {
-                let element = if let Some(element) = result.record_element() {
+                let element = if let Some(element) = result.record_element().or_else(|| result.enum_element().map(SqlType::oid)) {
                     if self.catalog.record_array_oid(element).map_err(Error::Catalog)? != Some(result.oid()) {
                         return Err(Error::InvalidDefinition);
                     }
@@ -1054,7 +1125,7 @@ impl<C: Catalog> Context<'_, C> {
                 } else if input.sql_type().map(|ty| ty.base_type().oid()) != proc.args.first().copied()
                     || result.oid() != Oid::BOOL || procedure.operator.is_none()
                     || proc.result != Oid::BOOL || proc.args.len() != 2
-                    || array.sql_type().and_then(|ty| ty.base_type().oid().array_element()) != Some(proc.args[1])
+                    || array.sql_type().and_then(|ty| ty.array_storage_element()) != Some(proc.args[1])
                 {
                     return Err(Error::InvalidDefinition);
                 }
@@ -1083,8 +1154,8 @@ impl<C: Catalog> Context<'_, C> {
             }
             Function::ArrayElement | Function::ArrayMember => {
                 let [array, _] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
-                let element = array.sql_type().and_then(|t| t.enum_element().map(SqlType::oid)
-                    .or_else(|| t.oid().array_element())).ok_or(Error::InvalidDefinition)?;
+                let element = array.sql_type().and_then(|t| t.base_type().array_element_oid())
+                    .ok_or(Error::InvalidDefinition)?;
                 if result.oid() != if matches!(function, Function::ArrayElement) { element } else { Oid::BOOL } {
                     return Err(Error::InvalidDefinition);
                 }
@@ -1192,6 +1263,20 @@ impl<C: Catalog> Context<'_, C> {
             {
                 return Err(Error::Unsupported);
             }
+            // Result descriptors are stored independently of literals and
+            // columns, including on intermediate expressions.
+            let result = match expr {
+                // Field validation first checks the stored record layout.
+                Expr::Call { function: Function::Field(_), .. } => None,
+                Expr::Call { return_type, .. } | Expr::Coalesce { return_type, .. } => Some(return_type),
+                Expr::Subquery { return_type, .. } | Expr::OutputRef { return_type, .. }
+                | Expr::OuterOutput { return_type, .. } => return_type.as_mut(),
+                Expr::Case(c) => c.return_type.as_mut(),
+                Expr::Aggregate(a) => a.return_type.as_mut(),
+                Expr::Window(w) => w.return_type.as_mut(),
+                _ => None,
+            };
+            if let Some(ty) = result { self.refresh_enum_result(ty)?; }
             match expr {
                 field @ Expr::Call { function: Function::Field(_), .. } => {
                     self.visit_value(field, preserve_result)?;
@@ -1235,6 +1320,7 @@ impl<C: Catalog> Context<'_, C> {
                     if fields.get(*slot).map(|(_, ty)| ty) != Some(return_type) {
                         return Err(Error::InvalidDefinition);
                     }
+                    self.refresh_enum_result(return_type)?;
                     return self.expr(value);
                 }
                 let record = self.catalog.record_fields(ty.oid()).map_err(Error::Catalog)?;

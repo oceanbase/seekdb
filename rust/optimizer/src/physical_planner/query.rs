@@ -1838,7 +1838,7 @@ fn probe_kind(kind: query::SubqueryKind, output: sql_types::RowLayout, describe:
             use physical_plan::ScalarOutput;
             ProbeKind::Scalar(if describe { ScalarOutput::Layout(output) } else { ScalarOutput::Unspecified })
         }
-        query::SubqueryKind::Array => ProbeKind::Array(output.column(0).ok_or(Unsupported)?.sql_type.oid()),
+        query::SubqueryKind::Array => ProbeKind::Array(output.column(0).ok_or(Unsupported)?.sql_type.clone()),
         query::SubqueryKind::Set => ProbeKind::Exists(describe.then_some(output)),
     })
 }

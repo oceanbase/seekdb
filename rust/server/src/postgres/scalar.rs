@@ -362,7 +362,7 @@ impl Scalar {
                 | Oid::POINT
                 | Oid::INT2_VECTOR
                 | Oid::OID_VECTOR
-        ) || self.ty.is_named_enum()
+        ) || self.ty.base_type().is_named_enum()
     }
 
     pub fn write_item(
@@ -372,8 +372,8 @@ impl Scalar {
         cx: &Output<'_>,
         out: &mut BytesMut,
     ) -> error::Result<()> {
-        if self.ty.is_named_enum()
-            || self.ty.oid().range_family().is_some()
+        if self.ty.base_type().is_named_enum()
+            || self.ty.base_type().oid().range_family().is_some()
             || matches!(
                 self.ty.oid(),
                 Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::NAME | Oid::JSON | Oid::JSONB

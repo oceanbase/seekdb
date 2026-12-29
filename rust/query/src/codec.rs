@@ -258,6 +258,22 @@ impl<'a, C: Catalog> Context<'a, C> {
             .ok_or(Error::InvalidDefinition)
     }
 
+    // Renaming or adding a label changes the enum declaration, not the
+    // identity of the column or type. Keep the exact check for other types.
+    fn column_type(&self, stored: &mut SqlType, expected: &SqlType) -> Result<(), Error<C::Error>> {
+        if self.direction == Direction::Load && stored.oid() == expected.oid()
+            && ((stored.base_type().is_named_enum() && expected.base_type().is_named_enum()
+                    && stored.base_type().oid() == expected.base_type().oid())
+                || (stored.base_type().oid() == expected.base_type().oid()
+                    && stored.base_type().enum_element().zip(expected.base_type().enum_element())
+                        .is_some_and(|(a, b)| a.oid() == b.oid() && a.base_type().oid() == b.base_type().oid())))
+        {
+            *stored = expected.clone();
+        }
+        if stored != expected { return Err(Error::InvalidDefinition); }
+        Ok(())
+    }
+
     fn column(&mut self, reference: &mut ColumnRef, levels: usize) -> Result<(), Error<C::Error>> {
         let scope = self.scope(levels)?;
         let ColumnRef::Column(var) = reference else {
@@ -279,14 +295,7 @@ impl<'a, C: Catalog> Context<'a, C> {
                     _ => return Err(Error::InvalidDefinition),
                 };
                 let expected = types.get(slot).ok_or(Error::InvalidDefinition)?;
-                if self.direction == Direction::Load && expected.is_named_enum()
-                    && var.column_type.sql_type.is_named_enum()
-                    && var.column_type.sql_type.oid() == expected.oid()
-                {
-                    var.column_type.sql_type = expected.clone();
-                } else if &var.column_type.sql_type != expected {
-                    return Err(Error::InvalidDefinition);
-                }
+                self.column_type(&mut var.column_type.sql_type, expected)?;
                 var.identity = match self.direction {
                     Direction::Store => ColumnIdentity::Output(OutputOrdinal(slot)),
                     Direction::Load => ColumnIdentity::Catalog(CatalogColumnId(slot as u64 + 1)),
@@ -387,9 +396,8 @@ impl<'a, C: Catalog> Context<'a, C> {
             _ => return Err(Error::InvalidDefinition),
         };
         let (id, declaration) = columns.get(&num).ok_or(Error::InvalidDefinition)?;
-        if num == 0 || &var.column_type.sql_type != declaration {
-            return Err(Error::InvalidDefinition);
-        }
+        if num == 0 { return Err(Error::InvalidDefinition); }
+        self.column_type(&mut var.column_type.sql_type, declaration)?;
         let oid = *oid;
         let columns = self.references.relations.entry(oid).or_default();
         // Adding a clustered key drops the physical locator. Persist that

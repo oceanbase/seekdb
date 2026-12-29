@@ -144,15 +144,20 @@ impl Resolver<'_, '_> {
                 "c" | "d" | "r" | "m" if typmod == -1 && (collation == Oid::INVALID || collation == row.typcollation) => {
                     // A domain uses its underlying scalar order. A domain
                     // over a nested array has only a text image here.
-                    let storage = if element.typtype == "d" {
-                        let domains = self.reader.domain_chain(element)?;
-                        let base = domains.last().ok_or(Error::InvalidCatalog)?.typbasetype;
-                        Some(base.array_type().unwrap_or(Oid::TEXT_ARRAY))
+                    if element.typtype == "d" {
+                        let domain = self.resolve_type(row.typelem, -1, element.typcollation)?;
+                        let base = domain.base_type();
+                        if base.is_named_enum() {
+                            SqlType::enum_array(oid, domain)
+                        } else {
+                            let storage = base.oid().array_type().unwrap_or(Oid::TEXT_ARRAY);
+                            SqlType::named_array(oid, row.typelem, Some(storage))
+                        }
                     } else if matches!(element.typtype.as_str(), "r" | "m") {
-                        // Like a domain, this has a named element but no composite descriptor.
-                        Some(Oid::TEXT_ARRAY)
-                    } else { None };
-                    SqlType::named_array(oid, row.typelem, storage)
+                        SqlType::named_array(oid, row.typelem, Some(Oid::TEXT_ARRAY))
+                    } else {
+                        SqlType::record_array(oid, row.typelem)
+                    }
                 }
                 "c" | "d" | "e" | "r" | "m" => return Err(Error::InvalidCatalog),
                 _ => SqlType::opaque(oid, typmod, collation),

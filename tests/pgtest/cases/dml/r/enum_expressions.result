@@ -1,0 +1,68 @@
+id	hit
+1	0
+2	0
+3	0
+4	0
+id	different	both_null
+1	t	f
+2	f	f
+3	t	f
+4	t	t
+id
+1
+3
+4
+id	before_key	same_key
+1	t	f
+2	t	t
+3	f	f
+4	NULL	f
+id	different	row_present
+1	f	t
+2	t	t
+3	t	t
+4	t	t
+id
+3
+id	lo	hi
+1	low	medium
+2	medium	medium
+3	medium	high
+4	medium	medium
+empty
+NULL
+id	chosen_p
+1	low
+3	medium
+4	medium
+id	hit
+1	0
+2	0
+3	0
+4	0
+id
+2
+3
+id	outside_range
+1	f
+2	f
+3	t
+4	NULL
+id	present	before_all	at_least_one
+1	t	f	t
+2	t	f	t
+3	t	f	t
+4	f	NULL	NULL
+5	f	t	f
+id	hit
+1	0
+2	1
+3	0
+4	0
+5	0
+id	earlier	empty_set	null_pair
+1	t	t	NULL
+2	f	t	NULL
+3	f	t	NULL
+4	NULL	t	NULL
+5	t	t	NULL

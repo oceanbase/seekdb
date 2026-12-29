@@ -81,8 +81,7 @@ impl PolymorphicTypes {
         };
         let actual = actual.base_type();
         let oid = actual.oid();
-        let element = oid.array_element().or_else(|| actual.record_element())
-            .or_else(|| actual.enum_element().map(crate::SqlType::oid));
+        let element = actual.array_element_oid();
         let resolved = match declared {
             Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY => {
                 family.array = oid;
