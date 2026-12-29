@@ -75,13 +75,19 @@ pub(super) fn candidate(source: QuerySource<'_>, metadata: &PreparedMetadata) ->
     comparison(filter)
 }
 
-pub(super) fn cacheable(access: &Access<'_>, plan: &ReadPlan) -> Option<catalog::Relation> {
-    if access.bindings.borrow().len() != 1 || plan.columns().iter().any(|column| column.computed) {
-        return None;
-    }
-    let table = access.resolve(plan.template_scan()?.0).ok()?;
+pub(super) fn dependency(access: &Access<'_>) -> Option<catalog::Relation> {
+    let bindings = access.bindings.borrow();
+    let [binding] = bindings.as_slice() else { return None };
+    let table = &binding.table;
     (!table.is_partitioned() && !table.has_descendants() && !table.has_row_security()
-        && !table.codec().has_virtual_columns()).then_some(table)
+        && !table.codec().has_virtual_columns()).then(|| table.clone())
+}
+
+pub(super) fn cacheable(access: &Access<'_>, plan: &ReadPlan) -> Option<catalog::Relation> {
+    if plan.columns().iter().any(|column| column.computed) { return None; }
+    let table = dependency(access)?;
+    let (id, _) = plan.template_scan()?;
+    (!id.is_virtual() && id.version == table.version()).then_some(table)
 }
 
 // All seek bounds must still reference runtime parameters. In particular,

@@ -15,5 +15,9 @@
 //! Session plan selection and reusable statement state.
 
 mod policy;
+mod source;
+mod store;
 
 pub use policy::{Mode, PlanChoice, PlanUsage};
+pub use source::{CachedPlan, CachedPlanSource, Dependency, Key};
+pub use store::PlanCache;

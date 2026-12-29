@@ -30,20 +30,32 @@ pub(crate) fn plan<'a>(
     values: &[ScalarValue],
     observe: impl FnOnce(&query::Query<'_>) -> Option<&'a mut dyn select::PlanOrigins<BindingId, catalog::Oid>>,
 ) -> error::Result<(ReadPlan, PlanChoice)> {
-    let types = metadata.binding_parameters();
+    let analyzed = analyze(access, source, metadata)?;
+    build(access, analyzed, metadata, values, eligibility::candidate(source, metadata), observe)
+}
+
+pub(super) fn analyze<'sql, 'a, 'db>(
+    access: &'a Access<'db>, source: QuerySource<'sql>, metadata: &PreparedMetadata,
+) -> error::Result<select::AnalyzedSelect<'sql, &'a Access<'db>>> {
     let resolver = access.resolver()?;
     metadata.validate_records(resolver)?;
+    select::analyze_select(resolver, b"", source,
+        select::SelectPurpose::Execute(metadata.binding_parameters()), || Ok(access))
+}
+
+pub(super) fn build<'a>(
+    access: &Access<'_>,
+    mut analyzed: select::AnalyzedSelect<'_, &Access<'_>>,
+    metadata: &PreparedMetadata,
+    values: &[ScalarValue],
+    candidate: bool,
+    observe: impl FnOnce(&query::Query<'_>) -> Option<&'a mut dyn select::PlanOrigins<BindingId, catalog::Oid>>,
+) -> error::Result<(ReadPlan, PlanChoice)> {
+    let resolver = access.resolver()?;
     let settings = access.settings.ok_or_else(sql_error::invalid_row)?.1;
     let mode = Mode::from_settings(settings);
     let usage = &metadata.usage;
     let mut generic = values.is_empty() || mode == Mode::ForceGeneric;
-    let mut analyzed = select::analyze_select(
-        resolver,
-        b"",
-        source,
-        select::SelectPurpose::Execute(types),
-        || Ok(access),
-    )?;
     let mut sample = None;
     if matches!(analyzed.query.subqueries.as_slice(), [q] if q.options.values_list) && !generic {
         let q = &mut analyzed.query;
@@ -116,7 +128,7 @@ pub(crate) fn plan<'a>(
     metadata.validate_result(plan.columns())?;
     // EXPLAIN and execution must agree even when the cache itself is bypassed.
     // A parameter operand proves that this plan still reads the current key.
-    if !generic && mode.try_generic(usage, None) && eligibility::candidate(source, metadata)
+    if !generic && mode.try_generic(usage, None) && candidate
         && eligibility::parameterized_key(&plan) && eligibility::cacheable(access, &plan).is_some()
     {
         return Ok((plan, PlanChoice::generic(usage)));

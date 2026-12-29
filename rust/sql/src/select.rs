@@ -15,6 +15,8 @@
 use crate::rows::Access;
 use binding::state::Parameters;
 
+mod cached;
+pub(crate) use cached::CachedRead;
 mod query_catalog;
 use query_catalog::QueryCatalog;
 use optimizer::physical_planner::join;

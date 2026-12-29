@@ -86,9 +86,13 @@ impl PlanCache {
         if !self.current(access, settings) { return Ok(None); }
         let Literal { prefix, suffix, value } = literal;
         let ty = query::Expr::signed_integer_type(value);
-        let plan = self.lookup(access, |key, plan| {
+        let plan = self.sources.lookup(|key| {
             matches!(key, Key::Literal { prefix: p, suffix: s, max }
-                if p.as_ref() == prefix && s.as_ref() == suffix && value as u64 <= *max && plan.parameter_type(0) == Some(&ty))
+                if p.as_ref() == prefix && s.as_ref() == suffix && value as u64 <= *max)
+        }, |entry| {
+            let Some(plan) = entry.generic_plan.as_ref() else { return Ok(None) };
+            if plan.executable.parameter_type(0) != Some(&ty) { return Ok(None); }
+            super::store::rebind(access, &entry.dependency, plan)
         })?;
         let plan = if let Some(plan) = plan {
             plan
@@ -100,7 +104,10 @@ impl PlanCache {
             let Some(max) = table.codec().max_primary_key() else { return Ok(None) };
             if value as u64 > max { return Ok(None); }
             let key = Key::Literal { prefix: prefix.into(), suffix: suffix.into(), max };
-            self.insert(key, &table, false, plan)
+            let plan = std::sync::Arc::new(plan);
+            let cached = super::CachedPlan { executable: plan.clone(), cost: None };
+            self.insert(key, &table, false, None, Some(cached));
+            plan
         };
         let value = ScalarValueView::signed_with_type(&ty, value).map_err(|_| sql_error::invalid_parameters())?;
         Ok(Some(ReadExecution::Cached(plan, vec![value.into_owned()], None)))

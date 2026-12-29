@@ -12,19 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Session-local LRU. Entries never own live relation bindings.
-//! A hit must resolve and lock its table on the executing snapshot.
+//! SQL dependency validation. Only the current Access can acquire locks
+//! and attach the fresh table handle to a reusable plan.
 
-use super::PlanUsage;
-use crate::{rows::Access, select::ReadPlan, CompileSettings, PreparedMetadata};
-use std::{collections::VecDeque, sync::{Arc, Weak}};
+use super::{CachedRead, Key, Mode, PreparedMetadata, ReadPlan};
+use crate::{rows::Access, select::AnalyzedSelect, CompileSettings};
+use ::plan_cache::{CachedPlan, CachedPlanSource, Dependency};
+use std::sync::Arc;
 
-// Bound the number and shape of retained plans. An unused session allocates nothing.
-const MAX_PLANS: usize = 16;
+type Source = CachedPlanSource<CachedRead, ReadPlan>;
+
+pub(super) enum Hit<'a, 'db> {
+    Generic(Arc<ReadPlan>),
+    Query {
+        analyzed: AnalyzedSelect<'static, &'a Access<'db>>,
+        saved: Arc<CachedRead>,
+        qualified: bool,
+    },
+}
 
 #[derive(Default)]
 pub(crate) struct PlanCache {
-    entries: VecDeque<Entry>,
+    pub(super) sources: ::plan_cache::PlanCache<CachedRead, ReadPlan>,
     scope: Option<Box<Scope>>,
 }
 
@@ -36,20 +45,6 @@ struct Scope {
     settings: CompileSettings,
 }
 
-pub(super) enum Key {
-    // Metadata clones share one usage identity. A cached plan must not keep
-    // the statement alive, or be inherited by the next use of its name.
-    Statement { owner: Weak<PlanUsage>, sql: Box<[u8]>, cost: Option<f64> },
-    Literal { prefix: Box<[u8]>, suffix: Box<[u8]>, max: u64 },
-}
-
-struct Entry {
-    key: Key,
-    schema: Option<Arc<str>>,
-    table: String,
-    plan: Arc<ReadPlan>,
-}
-
 impl PlanCache {
     pub(crate) fn clear(&mut self) {
         *self = Self::default();
@@ -57,13 +52,12 @@ impl PlanCache {
 
     pub(super) fn keys(&self, settings: CompileSettings) -> Option<impl Iterator<Item = &Key>> {
         if self.scope.as_ref()?.settings != settings { return None; }
-        Some(self.entries.iter().rev().map(|entry| &entry.key))
+        Some(self.sources.keys())
     }
 
     pub(crate) fn forget(&mut self, metadata: &PreparedMetadata) {
-        self.entries.retain(|entry| !matches!(&entry.key, Key::Statement { owner, .. }
-            if owner.as_ptr() == Arc::as_ptr(&metadata.usage)));
-        if self.entries.is_empty() { self.clear(); }
+        self.sources.forget(&metadata.usage);
+        if self.sources.is_empty() { self.clear(); }
     }
 
     pub(super) fn current(&mut self, access: &Access<'_>, settings: CompileSettings) -> bool {
@@ -71,53 +65,63 @@ impl PlanCache {
         // Never publish or import bindings from private or old snapshots.
         let Some(generation) = access.snapshot.catalog_generation() else { return false };
         let Some((_, session)) = access.settings else { return false };
-        if !access.bindings.borrow().is_empty() { return false; }
+        if !access.bindings.borrow().is_empty() || !access.common.is_empty() || !access.transition_tables.is_empty() {
+            return false;
+        }
         let role = session.current_role();
         let path = session.search_path();
         if !self.scope.as_ref().is_some_and(|scope| scope.generation == generation
             && scope.role == role && scope.path == path && scope.settings == settings)
         {
-            self.entries.clear();
+            self.sources = Default::default();
             self.scope = Some(Box::new(Scope { generation, role, path: path.to_vec(), settings }));
         }
         true
     }
 
-    pub(super) fn insert(&mut self, key: Key, table: &catalog::Relation, qualified: bool, plan: ReadPlan) -> Arc<ReadPlan> {
-        self.entries.retain(|entry| match (&entry.key, &key) {
-            (Key::Statement { owner, .. }, Key::Statement { owner: new, .. }) =>
-                owner.strong_count() != 0 && !Weak::ptr_eq(owner, new),
-            (Key::Statement { owner, .. }, _) => owner.strong_count() != 0,
-            _ => true,
-        });
-        if self.entries.len() == MAX_PLANS {
-            self.entries.pop_front();
-        }
-        let plan = Arc::new(plan);
-        let schema = qualified.then(|| table.schema_name.clone());
-        self.entries.push_back(Entry { key, schema, table: table.name.clone(), plan: plan.clone() });
-        plan
+    pub(super) fn revalidate<'a, 'db>(
+        &mut self, access: &'a Access<'db>, request: super::Source<'_>, metadata: &PreparedMetadata,
+    ) -> error::Result<Option<Hit<'a, 'db>>> {
+        let usage = &metadata.usage;
+        let mode = Mode::from_settings(access.settings.ok_or_else(sql_error::invalid_row)?.1);
+        self.sources.lookup(|key| key.matches(usage, request.sql), |entry| {
+            metadata.validate_records(access.resolver()?)?;
+            if let Some(plan) = entry.choose_generic(mode, usage, !metadata.parameters.is_empty()) {
+                if !metadata.parameters.iter().enumerate().all(|(i, ty)| plan.executable.parameter_type(i) == ty.as_ref()) {
+                    return Ok(None);
+                }
+                return Ok(rebind(access, &entry.dependency, plan)?.map(Hit::Generic));
+            }
+            let Some(query) = &entry.query else { return Ok(None) };
+            let analyzed = query.revalidate(access, &entry.dependency, request.settings, metadata)?;
+            Ok(analyzed.map(|analyzed| Hit::Query {
+                analyzed, saved: query.clone(), qualified: entry.dependency.schema.is_some(),
+            }))
+        })
     }
 
-    pub(super) fn lookup(&mut self, access: &Access<'_>,
-        matches: impl Fn(&Key, &ReadPlan) -> bool) -> error::Result<Option<Arc<ReadPlan>>>
-    {
-        let Some(index) = self.entries.iter().rposition(|e| matches(&e.key, &e.plan)) else { return Ok(None) };
-        let entry = &self.entries[index];
-        if let Some((id, _)) = entry.plan.template_scan() {
-            // Resolve the name under today's search path, permissions and locks.
-            let table = access.cached_table(catalog::TableName { schema: entry.schema.as_deref().unwrap_or(""), table: &entry.table })?;
-            if let Some(table) = table.filter(|t| !t.has_descendants() && id.version == t.version()) {
-                access.bind(table);
-                let plan = entry.plan.clone();
-                // A hot statement should survive a stream of one-off queries.
-                if index + 1 != self.entries.len() {
-                    if let Some(hit) = self.entries.remove(index) { self.entries.push_back(hit); }
-                }
-                return Ok(Some(plan));
-            }
-        }
-        self.entries.remove(index);
-        Ok(None)
+    pub(super) fn insert(
+        &mut self, key: Key, table: &catalog::Relation, qualified: bool,
+        query: Option<Arc<CachedRead>>, generic_plan: Option<CachedPlan<ReadPlan>>,
+    ) {
+        let dependency = Dependency {
+            schema: qualified.then(|| table.schema_name.clone()),
+            table: table.name.clone(),
+            version: table.version(),
+        };
+        self.sources.insert(Source { key, dependency, query, generic_plan });
     }
+}
+
+pub(super) fn rebind(
+    access: &Access<'_>, dependency: &Dependency, plan: &CachedPlan<ReadPlan>,
+) -> error::Result<Option<Arc<ReadPlan>>> {
+    let table = access.cached_table(catalog::TableName {
+        schema: dependency.schema.as_deref().unwrap_or(""), table: &dependency.table,
+    })?;
+    let Some(table) = table.filter(|t| !t.has_descendants() && t.version() == dependency.version) else {
+        return Ok(None);
+    };
+    access.bind(table);
+    Ok(Some(plan.executable.clone()))
 }

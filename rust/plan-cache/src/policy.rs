@@ -15,7 +15,10 @@
 //! One decision policy for new plans and already cached templates.
 //! Usage lives as long as the prepared statement, independently of eviction.
 
-use std::sync::{Arc, atomic::{AtomicI64, Ordering}};
+use std::sync::{
+    atomic::{AtomicI64, Ordering},
+    Arc,
+};
 use variables::{Key, SessionSettings, Value};
 
 const CUSTOM_SAMPLES: i64 = 5;
@@ -42,8 +45,10 @@ impl Mode {
         match self {
             Self::ForceGeneric => true,
             Self::ForceCustom => false,
-            Self::Auto => usage.custom() >= CUSTOM_SAMPLES
-                && cost.is_none_or(|cost| usage.prefer_generic(cost)),
+            Self::Auto => {
+                usage.custom() >= CUSTOM_SAMPLES
+                    && cost.is_none_or(|cost| usage.prefer_generic(cost))
+            }
         }
     }
 }
@@ -57,8 +62,12 @@ pub struct PlanUsage {
 }
 
 impl PlanUsage {
-    pub fn generic(&self) -> i64 { self.generic.load(Ordering::Relaxed) }
-    pub fn custom(&self) -> i64 { self.custom.load(Ordering::Relaxed) }
+    pub fn generic(&self) -> i64 {
+        self.generic.load(Ordering::Relaxed)
+    }
+    pub fn custom(&self) -> i64 {
+        self.custom.load(Ordering::Relaxed)
+    }
 
     pub fn record(&self, generic: bool) {
         let counter = if generic { &self.generic } else { &self.custom };
@@ -92,7 +101,11 @@ pub struct PlanChoice {
 
 impl PlanChoice {
     pub fn new(usage: &Arc<PlanUsage>, generic: bool, cost: Option<f64>) -> Self {
-        Self { usage: usage.clone(), generic, cost }
+        Self {
+            usage: usage.clone(),
+            generic,
+            cost,
+        }
     }
 
     pub fn generic(usage: &Arc<PlanUsage>) -> Self {
