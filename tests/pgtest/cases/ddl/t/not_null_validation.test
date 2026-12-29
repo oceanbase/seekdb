@@ -5,6 +5,7 @@ ALTER TABLE old_rows ADD CONSTRAINT required_x NOT NULL x NOT VALID;
 --kill
 --start
 SELECT count(*) AS old_nulls FROM old_rows WHERE x IS NULL;
+SELECT count(x), count(*) FROM old_rows;
 --error 23502
 INSERT INTO old_rows VALUES (NULL);
 --echo violation [$pg_error_schema][$pg_error_table][$pg_error_detail]
@@ -37,3 +38,24 @@ SELECT k,v FROM parts;
 DELETE FROM parts WHERE k=1;
 SELECT count(*) AS remaining FROM leaf_data;
 DROP TABLE parts;
+
+-- A pending NOT NULL still allows multiple old NULLs in an ordinary unique index.
+CREATE TEMP TABLE old_keys(id int PRIMARY KEY, k int UNIQUE);
+INSERT INTO old_keys VALUES (1,NULL),(2,NULL),(3,7);
+SELECT count(k), count(DISTINCT k), count(*) FROM old_keys;
+ALTER TABLE old_keys ADD CONSTRAINT old_key_required NOT NULL k NOT VALID;
+SELECT count(k), count(DISTINCT k), count(*) FROM old_keys;
+SELECT count(d.v), count(DISTINCT d.v) FROM (SELECT k AS v FROM old_keys) d;
+SELECT DISTINCT k FROM old_keys ORDER BY k;
+SELECT k FROM old_keys GROUP BY k ORDER BY k;
+SELECT k,id FROM old_keys ORDER BY k NULLS FIRST,id DESC LIMIT 1;
+SELECT k,id FROM old_keys ORDER BY k NULLS FIRST,id FETCH FIRST 1 ROW WITH TIES;
+SELECT l.id FROM old_keys l JOIN old_keys r ON l.k=r.k ORDER BY l.id;
+CREATE TEMP TABLE distinct_keys(k int);
+INSERT INTO distinct_keys SELECT DISTINCT k FROM old_keys;
+SELECT count(*) AS rows_written FROM distinct_keys;
+SELECT DISTINCT k FROM old_keys WHERE k IS NOT NULL ORDER BY k;
+UPDATE old_keys SET k=id WHERE k IS NULL;
+ALTER TABLE old_keys VALIDATE CONSTRAINT old_key_required;
+SELECT count(k), count(DISTINCT k), count(*) FROM old_keys;
+DROP TABLE distinct_keys, old_keys;

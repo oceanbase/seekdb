@@ -936,7 +936,9 @@ impl ScopedTable<'_> {
 
     fn column_ref(&self, column: &Column) -> Var {
         let mut column_type = column.column_type.clone();
-        column_type.nullable |= self.null_extended;
+        // NOT VALID rejects new NULLs but a scan can still return old ones.
+        column_type.nullable |= self.null_extended
+            || (matches!(self.relation, RangeTableEntry::Table(_)) && !column.not_null_for_read);
         Var {
             relation: self.id,
             identity: match self.relation {

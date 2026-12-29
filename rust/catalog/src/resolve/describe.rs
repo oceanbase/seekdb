@@ -1013,8 +1013,10 @@ impl Resolver<'_, '_> {
     /// Read the base constraint after an outer join that previously
     /// made its output nullable has been reduced.
     pub fn required_attributes(self, table: Oid) -> Result<Vec<u64>> {
+        let pending = self.reader.unvalidated_not_null(table)?;
         self.reader.attributes(table)?.iter()
-            .filter(|a| a.attnum > 0 && a.attisdropped == 0 && a.attnotnull != 0)
+            .filter(|a| a.attnum > 0 && a.attisdropped == 0 && a.attnotnull != 0
+                && !pending.contains(&a._id))
             .map(|a| Ok(u64::try_from(a._id)?)).collect()
     }
 
@@ -1069,6 +1071,7 @@ impl Resolver<'_, '_> {
             return Ok(None);
         }
         let mut best: Option<Vec<u64>> = None;
+        let mut pending = None;
         'index: for index in self.reader.index_entries(table)? {
             let count = usize::try_from(index.indnkeyatts)?;
             if count == 0 || count > available.len() || best.as_ref().is_some_and(|key| count >= key.len())
@@ -1090,6 +1093,14 @@ impl Resolver<'_, '_> {
                     || collation.parse::<u32>().ok() != Some(field.attcollation.0)
                 {
                     continue 'index;
+                }
+                if nulls_match && index.indnullsnotdistinct == 0 {
+                    if pending.is_none() {
+                        pending = Some(self.reader.unvalidated_not_null(table)?);
+                    }
+                    if pending.as_ref().is_some_and(|ids| ids.contains(&field._id)) {
+                        continue 'index;
+                    }
                 }
                 let op = Oid(op.parse().map_err(|_| Error::InvalidCatalog)?);
                 if self.reader.require::<OperatorClass>(op)?.opcdefault == 0 { continue 'index; }
