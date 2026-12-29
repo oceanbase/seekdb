@@ -153,8 +153,7 @@ pub(super) fn array(
         if base.is_composite() {
             return cast(catalog, value, base.oid(), mode);
         }
-        let value = coerce(catalog, value, base, mode)?;
-        super::call(Function::DomainCast(element, None), vec![value], ty.clone())
+        super::coerce_array_element(catalog, value, ty.clone(), mode)
     };
     if let Expr::Call { function: Function::ArrayConstructor, operands, .. } = value {
         let fields = operands.into_vec().into_iter()

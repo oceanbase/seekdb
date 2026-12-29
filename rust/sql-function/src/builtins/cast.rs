@@ -366,7 +366,12 @@ fn render(
     }
     if let (Some(ctx), ScalarValueView::Text { bytes, declaration, .. }) = (context, value) {
         let ty = declaration.base_type();
-        if ty.record_fields().is_some() || ty.is_composite() || ty.record_element().is_some() {
+        if ty.enum_element().is_some() {
+            let raw = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
+            return ty.enum_array_text(raw).ok_or(FunctionError::InvalidText);
+        }
+        if ty.record_fields().is_some() || ty.is_composite()
+            || (ty.record_element().is_some() && ty.domain_array_storage().is_none()) {
             let fields = if let Some(fields) = ty.record_fields() {
                 fields.iter().map(|(_, ty)| ty.base_type().oid()).collect::<Vec<_>>()
             } else {
@@ -411,7 +416,7 @@ pub(super) fn append_output(
         }
         ScalarValueView::Text { declaration, .. } if source.is_calendar_array()
             || declaration.record_fields().is_some() || declaration.is_composite()
-            || declaration.record_element().is_some() => {
+            || declaration.record_element().is_some() || declaration.base_type().enum_element().is_some() => {
             result.push_str(&render(Some(context), value, source)?);
         }
         ScalarValueView::Text {
@@ -510,6 +515,15 @@ pub fn convert_value(
     if value.is_null() {
         return Ok(ScalarValue::NULL);
     }
+    // A checked domain has the same value representation as its base.
+    // Array elements have already run their constraints in the constructor.
+    if (source_type.is_domain() && source_type.base_type() == result)
+        || source_type.domain_array_storage() == Some(result.oid())
+        || source_type.enum_element().is_some_and(|ty| ty.is_domain()
+            && Some(ty.base_type()) == result.enum_element())
+    {
+        return Ok(value);
+    }
     let source = source_type.base_type().oid();
     let target = result.oid();
     if target == Oid::REGCLASS && value.as_bytes().is_ok() {
@@ -523,9 +537,7 @@ pub fn convert_value(
             .call(SessionFunction::ObjectId(target), &[value]);
     }
     if target == Oid::TEXT_ARRAY && source_type.enum_element().is_some() {
-        let raw = charset::decode_utf8(value.as_bytes()?.ok_or(FunctionError::InvalidText)?)
-            .map_err(|_| FunctionError::InvalidText)?;
-        return Ok(text(source_type.enum_array_text(raw).ok_or(FunctionError::InvalidText)?));
+        return Ok(text(render(Some(context), value.view(source_type)?, source)?));
     }
     if target == Oid::REGTYPE_ARRAY && source == Oid::TEXT_ARRAY {
         let raw = charset::decode_utf8(value.as_bytes()?.ok_or(FunctionError::InvalidText)?)

@@ -26,7 +26,7 @@ fn parse(field: &ScalarValue, ty: Oid) -> Result<Array, Error> {
 }
 
 pub(super) fn append(out: &mut Vec<u8>, field: &ScalarValue, ty: &SqlType) -> Result<(), Error> {
-    let members = ty.enum_element().and_then(SqlType::enum_members);
+    let members = ty.enum_array_members();
     let ty = ty.builtin().unwrap_or(Oid::TEXT_ARRAY);
     let array = parse(field, ty)?;
     out.push(0);
@@ -137,7 +137,7 @@ fn append_elements(
 }
 
 pub(super) fn restore(key: &mut &[u8], ty: &SqlType) -> Result<ScalarValue, Error> {
-    let members = ty.enum_element().and_then(SqlType::enum_members);
+    let members = ty.enum_array_members();
     let mut elements = Vec::new();
     loop {
         match key.split_off_first().ok_or(Error::InvalidRow)? {

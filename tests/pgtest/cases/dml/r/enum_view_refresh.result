@@ -1,0 +1,11 @@
+id	p	changed	smaller	filled	selected	earlier	same_row
+1	low	t	low	low	f	t	f
+2	moderate	f	moderate	moderate	t	t	t
+3	high	t	moderate	high	t	f	f
+4	NULL	t	moderate	moderate	NULL	f	f
+id	p	changed	smaller	filled	selected	earlier	same_row
+1	low	t	low	low	f	t	f
+2	moderate	f	moderate	moderate	t	t	t
+3	high	t	moderate	high	t	f	f
+4	NULL	t	moderate	moderate	NULL	f	f
+5	normal	t	normal	normal	f	t	f

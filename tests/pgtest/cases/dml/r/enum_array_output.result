@@ -1,0 +1,18 @@
+id	msg
+1	{z}
+2	{NULL}
+labels	clipped	nested
+{z,"foo,bar","NULL",NULL}	{z,a	x{{z},{a}}
+msg
+({z},1)
+extracted
+{"foo,bar","NULL",NULL}
+id	appended	prepended	label
+1	{z,a}	{z,z}	{z}
+2	{NULL,a}	{z,NULL}	{NULL}
+id	appended	prepended	label
+1	{first,a}	{first,first}	{first}
+2	{NULL,a}	{first,NULL}	{NULL}
+3	{early,a}	{first,early}	{early}
+msg
+({first},1)

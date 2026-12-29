@@ -163,7 +163,11 @@ impl<'a> PhysicalExprBuilder<'a> {
                         for (lhs, field) in left.into_iter().zip(fields).rev() {
                             let rhs = self.expression(field)?;
                             for term in [&lhs, &rhs] {
-                                if term.input_slot().is_none() || !term.result_type().is_signed_integer() {
+                                let ty = term.result_type();
+                                if (!ty.is_signed_integer() && !ty.is_named_enum())
+                                    || (term.input_slot().is_none() && !matches!(term.kind(),
+                                        PhysicalExprKind::Constant(_) | PhysicalExprKind::Parameter { .. }))
+                                {
                                     return Err(PlanBuildError::Unsupported);
                                 }
                             }
@@ -725,6 +729,8 @@ impl<'a> PhysicalExprBuilder<'a> {
                     // A constructed record already carries its PostgreSQL text.
                     element: if operands.first().and_then(Expr::try_return_type).is_some_and(|ty| ty.oid() == return_type.oid()) {
                         return_type.builtin().unwrap_or(Oid::TEXT_ARRAY)
+                    } else if return_type.enum_element().is_some() {
+                        Oid::ANYENUM
                     } else if return_type.record_element().is_some() {
                         operands.first().and_then(Expr::sql_type).and_then(|ty| ty.base_type().builtin())
                             .filter(|oid| !oid.is_true_array()).unwrap_or(Oid::TEXT)
@@ -736,12 +742,12 @@ impl<'a> PhysicalExprBuilder<'a> {
                 let [input, array] = operands.as_ref() else { return Err(PlanBuildError::Unsupported) };
                 let declaration = array.sql_type().ok_or(PlanBuildError::Unsupported)?;
                 let mut types = procedure.argument_types(operands);
-                types[1] = if let Some(element) = declaration.record_element() {
+                types[1] = if let Some(element) = declaration.array_storage_element() {
+                    element.sql_type()
+                } else if let Some(element) = declaration.record_element() {
                     sql_types::SqlType::composite(element).ok_or(PlanBuildError::Unsupported)?
                 } else if let Some(element) = declaration.enum_element() {
-                    element.clone()
-                } else if let Some(element) = declaration.base_type().oid().array_element() {
-                    element.sql_type()
+                    element.base_type().clone()
                 } else {
                     return Err(PlanBuildError::Unsupported);
                 };
@@ -767,10 +773,11 @@ impl<'a> PhysicalExprBuilder<'a> {
             } => {
                 let [array, key] = operands.as_ref() else { return Err(PlanBuildError::Unsupported) };
                 let declaration = array.sql_type().ok_or(PlanBuildError::Unsupported)?;
-                let ty = if declaration.enum_element().is_some() {
-                    declaration.oid()
+                let base = declaration.base_type();
+                let ty = if base.enum_element().is_some() {
+                    base.oid()
                 } else {
-                    declaration.builtin().ok_or(PlanBuildError::Unsupported)?
+                    base.builtin().ok_or(PlanBuildError::Unsupported)?
                 };
                 PhysicalExprKind::ArrayAccess {
                     array: self.expression(array)?,
@@ -1031,7 +1038,9 @@ impl<'a> PhysicalExprBuilder<'a> {
     fn assign_input(&mut self, mut input: Arc<PhysicalExpr>, target: SqlType) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
         super::check_declaration(&target)?;
         let target = target.base_type().clone();
-        if target.range_subtype().is_some() || target.is_composite() || target.record_element().is_some() || target.is_named_enum() || target.is_blob() {
+        if target.range_subtype().is_some() || target.is_composite() || target.record_element().is_some()
+            || target.is_named_enum() || target.enum_element().is_some() || target.is_blob()
+        {
             return Self::build(PhysicalExprKind::AssignSqlValue { input, target: target.clone() }, target);
         }
         if target.is_varbinary() {

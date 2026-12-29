@@ -1800,8 +1800,15 @@ fn execute_probe<R: StatementReader>(
                 } else {
                     right.pop().ok_or(physical_expr::Error::InvalidRow)?
                 };
-                if let ProbeKind::Array(ty) = probe.kind {
-                    let element = (!value.is_null()).then(|| physical_expr::array_item_text(&value, ty)).transpose()?;
+                if let ProbeKind::Array(ty) = &probe.kind {
+                    let element = if value.is_null() {
+                        None
+                    } else if let Some(member) = value.enum_member() {
+                        Some(member.0.to_string())
+                    } else {
+                        let storage = ty.base_type().builtin().unwrap_or(sql_types::Oid::TEXT);
+                        Some(physical_expr::array_item_text(&value, storage)?)
+                    };
                     reservation.grow(std::mem::size_of::<Option<String>>() + element.as_ref().map_or(0, String::capacity))?;
                     elements.push(element);
                 } else if result.replace(value).is_some() {
@@ -1813,8 +1820,13 @@ fn execute_probe<R: StatementReader>(
     })?;
     Ok(if let ProbeKind::RowTest{any,..}=probe.kind {
         result.unwrap_or_else(||ScalarValue::bigint(i64::from(!any)))
-    } else if let ProbeKind::Array(ty) = probe.kind {
-        physical_expr::collect_array(elements, ty)?
+    } else if let ProbeKind::Array(ty) = &probe.kind {
+        let storage = if ty.array_element_oid().is_some() && !ty.oid().is_builtin() {
+            sql_types::Oid::TEXT_ARRAY
+        } else {
+            ty.oid()
+        };
+        physical_expr::collect_array(elements, storage)?
     } else {
         result.unwrap_or(ScalarValue::NULL)
     })

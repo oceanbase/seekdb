@@ -666,9 +666,9 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::ArrayComparison { input, array, function, all } => {
                 let mut arguments = [child(input)?, ScalarValue::NULL];
-                let enum_type = array.result_type().enum_element();
-                let record = array.result_type().record_element().is_some();
-                let element_type = array.result_type().base_type().oid().array_element();
+                let enum_type = array.result_type().enum_element().map(SqlType::base_type);
+                let element_type = array.result_type().array_storage_element();
+                let record = element_type.is_none() && array.result_type().record_element().is_some();
                 let array = child(array)?;
                 let Some(bytes) = array.as_bytes()? else { return Ok(ScalarValue::NULL) };
                 let literal = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
@@ -748,7 +748,7 @@ impl PhysicalExpr {
             PhysicalExprKind::ArrayAccess { array, key, ty, membership } => {
                 let value = child(array)?;
                 let item = child(key)?;
-                if let Some(element) = array.result_type().enum_element() {
+                if let Some(element) = array.result_type().base_type().enum_element() {
                     let (Some(raw), Some(n)) = (value.as_bytes()?, item.as_i64()?) else {
                         return Ok(ScalarValue::NULL);
                     };
@@ -760,7 +760,7 @@ impl PhysicalExpr {
                         .and_then(|offset| usize::try_from(offset).ok())
                         .and_then(|i| parsed.elements.get(i)).and_then(Option::as_ref)
                     else { return Ok(ScalarValue::NULL) };
-                    return Ok(ScalarValue::named_enum(element, Oid(id.parse().map_err(|_| Error::InvalidText)?))?);
+                    return Ok(ScalarValue::named_enum(element.base_type(), Oid(id.parse().map_err(|_| Error::InvalidText)?))?);
                 }
                 match (*membership, array.kind()) {
                     (true, PhysicalExprKind::Parameter { slot }) =>
@@ -852,7 +852,14 @@ impl PhysicalExpr {
                         }
                         error
                     })?;
-                    (!value.is_null()).then(|| postgres::array_item_text(&value, *element)).transpose()
+                    if value.is_null() {
+                        return Ok(None);
+                    }
+                    if *element == Oid::ANYENUM {
+                        // Enum arrays carry stable member OIDs through storage and comparison.
+                        return Ok(Some(value.enum_member().ok_or(Error::TypeMismatch)?.0.to_string()));
+                    }
+                    postgres::array_item_text(&value, *element).map(Some)
                 }).collect::<Result<Vec<_>, _>>()?;
                 let target = self.result_type().oid();
                 if matches!(target, Oid::INT2_VECTOR | Oid::OID_VECTOR) {

@@ -20,7 +20,6 @@ use parser::{Node, NodeKind};
 use query::{Expr, LiteralForm};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::postgres::{AssignmentStep, Oid, PartialAssignment};
-use sql_types::SqlType;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Subscript<'sql> {
@@ -89,8 +88,7 @@ impl<'sql> Subscript<'sql> {
                 continue;
             }
             let (array, element) = if let Some(oid) = base.record_element() {
-                let ty = builtins.domain_type(oid)?.or_else(|| SqlType::composite(oid))
-                    .ok_or_else(sql_error::unsupported)?;
+                let ty = builtins.declaration(oid)?;
                 let storage = ty.base_type().builtin().and_then(Oid::array_type).unwrap_or(Oid::TEXT_ARRAY);
                 (storage, ty)
             } else if let Some(element) = base.oid().subscript_element() {
@@ -319,16 +317,20 @@ pub(super) fn read(
     if array.oid() == Oid::NAME && !spec.is_slice() {
         return crate::overload::call(query::Function::ArraySubscript(spec), arguments, Oid::CHAR.sql_type());
     }
-    if let Some(element) = array.enum_element().filter(|_| !spec.is_slice() && axes.len()==1) {
-        return crate::overload::call(query::Function::ArrayElement, arguments, element.clone());
-    }
-    if let Some(oid) = array.record_element() {
+    if !array.oid().is_builtin() && catalog.is_array(array.oid())? {
         let result = if spec.is_slice() {
             array.clone()
         } else {
-            catalog.domain_type(oid)?.or_else(|| SqlType::composite(oid)).ok_or_else(sql_error::unsupported)?
+            catalog.element_type(array)?.ok_or_else(sql_error::unsupported)?
         };
-        return crate::overload::call(query::Function::ArraySubscript(spec), arguments, result);
+        let function = if array.enum_element().is_none() {
+            query::Function::ArraySubscript(spec)
+        } else if !spec.is_slice() && axes.len() == 1 {
+            query::Function::ArrayElement
+        } else {
+            return Err(sql_error::unsupported());
+        };
+        return crate::overload::call(function, arguments, result);
     }
     let Some(element) = array.oid().subscript_element() else {
         let label = catalog.type_label(array.oid())?;
