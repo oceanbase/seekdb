@@ -14,6 +14,7 @@
 
 //! Schedule local rewrites of bound filter predicates.
 
+use crate::ExpressionEvaluator;
 use query::Predicate;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -32,7 +33,7 @@ pub trait PredicateRule: Sync {
     }
 
     /// Report a change only after a semantics-preserving rewrite.
-    fn apply(&self, predicate: &mut Predicate) -> bool;
+    fn apply(&self, predicate: &mut Predicate, evaluator: &dyn ExpressionEvaluator) -> bool;
 }
 
 pub struct Pipeline {
@@ -75,7 +76,7 @@ impl Pipeline {
     }
 
     /// Each predicate is independent. Limit retries even for conflicting rules.
-    pub fn run(&self, filters: &mut [Predicate]) -> bool {
+    pub fn run(&self, filters: &mut [Predicate], evaluator: &dyn ExpressionEvaluator) -> bool {
         if filters.is_empty() {
             return false;
         }
@@ -85,7 +86,7 @@ impl Pipeline {
                 for _ in 0..phase.passes {
                     let mut progress = false;
                     for rule in &phase.rules {
-                        progress |= rule.apply(predicate);
+                        progress |= rule.apply(predicate, evaluator);
                     }
                     if !progress {
                         break;

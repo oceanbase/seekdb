@@ -16,9 +16,13 @@
 use crate::logical_plan::{Scope, SourceAction, scope::Operand};
 use query::{ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate, Source};
 
-pub(super) fn rewrite(scope: &mut Scope<'_>, action: SourceAction) -> bool {
+pub(super) fn rewrite(
+    scope: &mut Scope<'_>,
+    action: SourceAction,
+    evaluator: &dyn crate::ExpressionEvaluator,
+) -> bool {
     match action {
-        SourceAction::Insert => inline_values(scope).is_some(),
+        SourceAction::Insert => inline_values(scope, evaluator).is_some(),
         SourceAction::Update => {
             pull_read_source(scope);
             false
@@ -131,7 +135,7 @@ fn pull_read_source(q: &mut Scope<'_>) -> Option<()> {
 // Inline immutable keys before constraint exclusion. A strict equality
 // gives the action selector a reliable witness for a missing target.
 
-fn inline_values(q: &mut Scope<'_>) -> Option<()> {
+fn inline_values(q: &mut Scope<'_>, evaluator: &dyn crate::ExpressionEvaluator) -> Option<()> {
     let [source, Operand::Scan(_)] = q.input.operands.as_slice() else {
         return None;
     };
@@ -198,7 +202,7 @@ fn inline_values(q: &mut Scope<'_>) -> Option<()> {
         if !cell.is_immutable()
             || cell.try_return_type() != Some(&r.column_type.sql_type)
             || l.column_type.sql_type != r.column_type.sql_type
-            || super::constant_value(cell)?.is_null()
+            || evaluator.constant_value(cell)?.is_null()
         {
             return None;
         }
@@ -226,6 +230,7 @@ fn inline_values(q: &mut Scope<'_>) -> Option<()> {
 /// the driver of an inner-join view. Keep the UPDATE recheck unchanged.
 pub fn push_view_filter(
     plan: &mut crate::LogicalPlan<'_>,
+    evaluator: &dyn crate::ExpressionEvaluator,
     driver_column: impl FnOnce(u64) -> Option<u64>,
 ) {
     let crate::LogicalOperator::Modify { command, .. } = &mut plan.root else {
@@ -251,7 +256,7 @@ pub fn push_view_filter(
     };
     if column.relation.0 != 0
         || crate::access::key_comparison(*operator).is_none()
-        || super::constant_value(right).is_none()
+        || evaluator.constant_value(right).is_none()
     {
         return;
     }

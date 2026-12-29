@@ -171,24 +171,25 @@ fn unique<C: Catalog>(
 
 pub(super) fn suffix<'s, C: Catalog>(
     resolver: C,
+    evaluator: &dyn crate::ExpressionEvaluator,
     q: &mut Scope<'s>,
     discarded: &mut Vec<crate::ScanBinding<'s>>,
     has_write_target: bool,
     root: bool,
 ) -> Result<(), C::Error> {
     for sub in &mut q.apply {
-        suffix(resolver, sub, discarded, false, false)?;
+        suffix(resolver, evaluator, sub, discarded, false, false)?;
     }
     for entry in &mut q.input.operands {
         if let Operand::Derived { query, lateral, .. } = entry {
             if !*lateral || query.input.operands.iter().all(plain_table) {
-                suffix(resolver, query, discarded, false, false)?;
+                suffix(resolver, evaluator, query, discarded, false, false)?;
             }
         }
     }
     // The write target supplies the locator of the tuple to modify;
     // a source row with the same key cannot replace it.
-    if !has_write_target { super::self_join::merge(resolver, q, discarded)?; }
+    if !has_write_target { super::self_join::merge(resolver, evaluator, q, discarded)?; }
     forward::fold(q);
     forward::orient(q);
     forward_alias(resolver, q, discarded)?;

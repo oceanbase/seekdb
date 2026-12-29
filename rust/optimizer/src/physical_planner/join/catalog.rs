@@ -15,7 +15,7 @@
 //! Restrict a catalog RIGHT join with a strict driver-name equality.
 //! Both access methods are necessary. Keep the WHERE and ON expressions
 //! intact for recheck and identify the driver by its logical column.
-use crate::{LogicalOperator, ScanBinding, Statistics, logical_optimizer::constant_value};
+use crate::{LogicalOperator, ScanBinding, Statistics};
 use query::{
     ColumnIdentity, ColumnRef, ComparisonOperator, Expr, Function, JoinKind, Predicate, Var,
 };
@@ -120,6 +120,7 @@ fn constant<'a>(
     predicate: &'a Predicate,
     procedures: &[Oid],
     relation: usize,
+    evaluator: &dyn crate::ExpressionEvaluator,
 ) -> Option<(&'a Var, ScalarValue)> {
     let (operator, left, right) = equality(predicate)?;
     if !procedures.contains(&operator) {
@@ -133,7 +134,7 @@ fn constant<'a>(
     if column.relation.0 != relation || !value.is_immutable() || value.depends_on_row() {
         return None;
     }
-    let value = constant_value(value)?;
+    let value = evaluator.constant_value(value)?;
     (!value.is_null()).then_some((column, value))
 }
 pub(crate) fn select<C: Statistics>(
@@ -189,7 +190,9 @@ pub(crate) fn select<C: Statistics>(
     let Some((name_predicate, (key, name))) = predicates
         .iter()
         .enumerate()
-        .find_map(|(pos, p)| constant(p, &[procedure::NAMEEQ], 0).map(|test| (pos, test)))
+        .find_map(|(pos, p)| {
+            constant(p, &[procedure::NAMEEQ], 0, catalog.evaluator()).map(|test| (pos, test))
+        })
     else {
         return Ok(None);
     };
@@ -201,6 +204,7 @@ pub(crate) fn select<C: Statistics>(
             p,
             &[procedure::INT2EQ, procedure::INT24EQ, procedure::INT42EQ],
             1,
+            catalog.evaluator(),
         )
     }) else {
         return Ok(None);

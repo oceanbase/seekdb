@@ -526,7 +526,7 @@ fn choose<C: Statistics>(
                         .sql_type,
                 ))
             });
-            if let Some(args) = access::point_arguments(spec.filter, columns) {
+            if let Some(args) = access::point_arguments(spec.filter, columns, catalog.evaluator()) {
                 if args
                     .iter()
                     .any(|arg| matches!(arg, values::KeyArgument::Parameter(_)))

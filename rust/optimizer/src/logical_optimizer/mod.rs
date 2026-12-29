@@ -16,7 +16,6 @@
 
 mod aggregate;
 pub mod scopes;
-mod constant;
 mod derived;
 mod distinct;
 mod eliminate;
@@ -36,7 +35,6 @@ mod values_array;
 mod view;
 pub use view::inexpensive_filter;
 pub use values_array::Parameters;
-pub use constant::{constant_integer, constant_value};
 mod conditions;
 pub use conditions::{contradiction, order_scan_filters};
 mod predicate;
@@ -46,7 +44,7 @@ mod tree;
 
 pub use predicate::{Phase, Pipeline, PredicateRule};
 pub use push_down::PredicatePushDown;
-pub use rules::{FoldIntegerKeys, PruneRanges};
+pub use rules::PruneRanges;
 pub use tree::{PlanRule, Traversal};
 
 use crate::{LogicalOperator, Unsupported};
@@ -59,18 +57,18 @@ pub struct Optimizer {
 }
 
 impl Optimizer {
-    pub fn new(fold: &'static FoldIntegerKeys) -> Self {
+    pub fn for_read() -> Self {
         Self {
-            predicates: Pipeline::new(vec![fold]),
+            predicates: Pipeline::new(vec![&rules::FoldIntegerKeys]),
             plan_rules: vec![&PredicatePushDown, &PruneRanges],
         }
     }
 
     /// Joined updates and deletes depend on the original target row
     /// identity. Leave their predicate placement to the write planner.
-    pub fn for_write(fold: &'static FoldIntegerKeys) -> Self {
+    pub fn for_write() -> Self {
         Self {
-            predicates: Pipeline::new(vec![fold]),
+            predicates: Pipeline::new(vec![&rules::FoldIntegerKeys]),
             plan_rules: vec![&PruneRanges],
         }
     }
@@ -81,20 +79,21 @@ impl Optimizer {
         catalog: &C,
         purpose: crate::Purpose<'_>,
     ) -> Result<(), C::Error> {
+        let evaluator = catalog.evaluator();
         // The entire scope graph is covered before CTE extraction.
         if !matches!(purpose,crate::Purpose::Init){presence::guard(plan,catalog)?;}
-        if let (LogicalOperator::Scope(scope),Some(action))=(&mut plan.root,plan.action) {
-            plan.action_filter=write_source::rewrite(scope,action);
+        if let (LogicalOperator::Scope(scope), Some(action)) = (&mut plan.root, plan.action) {
+            plan.action_filter = write_source::rewrite(scope, action, evaluator);
         }
         if !matches!(purpose, crate::Purpose::Init) {
             view::push_filters(&mut plan.root,catalog)?;
             let (from_limit, join_limit) = catalog.collapse_limits();
             plan.retained = scopes::rewrite_scopes(
-                catalog.scope_catalog(), plan, from_limit, join_limit,
+                catalog.scope_catalog(), evaluator, plan, from_limit, join_limit,
                 matches!(purpose, crate::Purpose::WriteSource { .. }),
             )?;
         }
-        plan.expand()?;
+        plan.expand(evaluator)?;
         if matches!(purpose, crate::Purpose::Read { .. }) {
             inline::expand(&mut plan.root, catalog);
         }
@@ -110,11 +109,11 @@ impl Optimizer {
         plan.root.walk(Traversal::TopDown, &mut |node| {
             outer_join::reduce(node);
             remove_redundant_null_test(node, catalog)?;
-            scalar_source::fold(node);
-            values_array::simplify(node);
+            scalar_source::fold(node, evaluator);
+            values_array::simplify(node, evaluator);
             fields::project_inputs(node);
             // A parent restriction may fix a DISTINCT ON key in its child.
-            set_inputs::push_filters(node);
+            set_inputs::push_filters(node, evaluator);
             derived::push_filters(node);
             distinct::simplify(node);
             Ok::<_, C::Error>(())
@@ -122,25 +121,21 @@ impl Optimizer {
         eliminate::left_join(plan, catalog)?;
         let mut count_star = None;
         plan.root.walk(Traversal::BottomUp, &mut |node| {
-            set_inputs::prune(node);
+            set_inputs::prune(node, evaluator);
             distinct::fold_limit(node);
             aggregate::prune_source(node, &mut plan.discarded);
             distinct::consumer_order(node);
             scalar_projection::pull_up(node);
             aggregate::simplify_count(catalog, node, &mut count_star)
         })?;
-        plan.root.apply_rule(&self.predicates)?;
+        plan.root.walk(Traversal::BottomUp, &mut |node| {
+            if let LogicalOperator::Filter { predicates, .. } = node {
+                self.predicates.run(predicates, evaluator);
+            }
+            Ok::<_, Unsupported>(())
+        })?;
         for &rule in &self.plan_rules {
             plan.root.apply_rule(rule)?;
-        }
-        Ok(())
-    }
-}
-
-impl PlanRule for Pipeline {
-    fn rewrite(&self, node: &mut LogicalOperator<'_>) -> Result<(), Unsupported> {
-        if let LogicalOperator::Filter { predicates, .. } = node {
-            self.run(predicates);
         }
         Ok(())
     }

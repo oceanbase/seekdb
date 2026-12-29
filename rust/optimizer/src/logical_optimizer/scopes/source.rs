@@ -48,7 +48,10 @@ fn join_operands<'sql>(
     left
 }
 
-pub(super) fn source<'sql>(query: &mut Scope<'sql>) -> Result<LogicalOperator<'sql>, Unsupported> {
+pub(super) fn source<'sql>(
+    query: &mut Scope<'sql>,
+    evaluator: &dyn crate::ExpressionEvaluator,
+) -> Result<LogicalOperator<'sql>, Unsupported> {
     if query.input.joins.roots.is_empty() && query.input.operands.is_empty() {
         return Ok(LogicalOperator::OneRow);
     }
@@ -56,7 +59,7 @@ pub(super) fn source<'sql>(query: &mut Scope<'sql>) -> Result<LogicalOperator<'s
         .map(|table| Some((table.plan, table.column_aliases))).collect::<Vec<_>>();
     if let Some(Source::Table(id)) = query.input.joins.single_root() {
         let [relation] = std::mem::take(&mut query.input.operands).try_into().map_err(|_| Unsupported)?;
-        scan(*id, relation, &mut definitions)
+        scan(*id, relation, &mut definitions, evaluator)
     } else {
         // Preserve the two inputs of each explicit join. In particular,
         // null extension applies to the whole nullable subtree. Visit leaves
@@ -106,7 +109,7 @@ pub(super) fn source<'sql>(query: &mut Scope<'sql>) -> Result<LogicalOperator<'s
                     Source::Table(id) => {
                         if id.0 != count - relations.len() { return Err(Unsupported); }
                         let relation = relations.next().ok_or(Unsupported)?;
-                        let input = scan(id, relation, &mut definitions)?;
+                        let input = scan(id, relation, &mut definitions, evaluator)?;
                         let input = if current == first && plan.is_some() {
                             LogicalOperator::Join {
                                 left: Box::new(plan.take().ok_or(Unsupported)?), right: Box::new(input),
@@ -161,13 +164,16 @@ pub(super) fn source<'sql>(query: &mut Scope<'sql>) -> Result<LogicalOperator<'s
 
 type Definition<'sql> = (Scope<'sql>, Vec<std::borrow::Cow<'sql, [u8]>>);
 
-fn scan<'sql>(id: RelationIndex, relation: Operand<'sql>, definitions: &mut [Option<Definition<'sql>>])
-    -> Result<LogicalOperator<'sql>, Unsupported>
-{
+fn scan<'sql>(
+    id: RelationIndex,
+    relation: Operand<'sql>,
+    definitions: &mut [Option<Definition<'sql>>],
+    evaluator: &dyn crate::ExpressionEvaluator,
+) -> Result<LogicalOperator<'sql>, Unsupported> {
     let table = match relation {
         Operand::CommonTable { reference, name, alias } if reference.levels == 0 => {
             let (child, mut column_aliases) = definitions.get_mut(reference.index).and_then(Option::take).ok_or(Unsupported)?;
-            let mut input = build_block(child, false)?;
+            let mut input = build_block(child, false, evaluator)?;
             if let LogicalOperator::Recursive { anchor, .. } = &mut input {
                 anchor.work.columns = std::mem::take(&mut column_aliases);
             }
@@ -193,7 +199,7 @@ fn scan<'sql>(id: RelationIndex, relation: Operand<'sql>, definitions: &mut [Opt
                 column_aliases,
                 row_presence: query.output.row_presence,
                 lateral,
-                input: Box::new(build_block(*query, lateral)?),
+                input: Box::new(build_block(*query, lateral, evaluator)?),
                 schema: Vec::new(),
                 name: alias.to_vec(),
                 alias: alias.into_owned(),
@@ -207,7 +213,7 @@ fn scan<'sql>(id: RelationIndex, relation: Operand<'sql>, definitions: &mut [Opt
                 column_aliases: Vec::new(),
                 row_presence: query.output.row_presence,
                 lateral: false,
-                input: Box::new(build_block(*query, false)?),
+                input: Box::new(build_block(*query, false, evaluator)?),
                 alias: table.alias.map_or_else(|| table.name.clone(), |name| name.into_owned()),
                 schema: table.schema,
                 name: table.name,

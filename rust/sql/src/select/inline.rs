@@ -60,5 +60,5 @@ pub(super) fn bind(
         return None;
     }
     rewrite::normalize(&mut tree);
-    FunctionSource::capture(optimizer::logical_plan::build(tree).ok()?, slots)
+    FunctionSource::capture(optimizer::logical_plan::build(tree).ok()?, slots, super::EVALUATOR)
 }

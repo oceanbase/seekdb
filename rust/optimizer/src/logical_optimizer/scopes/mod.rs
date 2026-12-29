@@ -32,19 +32,19 @@ mod expand;
 use expand::{build_block, simple, simple_exists_projection, simple_subquery};
 
 impl LogicalPlan<'_> {
-    pub(crate) fn expand(&mut self) -> Result<(), Unsupported> {
+    pub(crate) fn expand(&mut self, evaluator: &dyn ExpressionEvaluator) -> Result<(), Unsupported> {
         let LogicalOperator::Scope(_) = &self.root else { return Ok(()) };
         let LogicalOperator::Scope(mut scope) = std::mem::replace(&mut self.root, LogicalOperator::OneRow) else { unreachable!() };
         if !simple(&scope) {
             self.discarded.extend(cte::localize(&mut scope)?);
         }
-        self.root = build_block(*scope, false)?;
+        self.root = build_block(*scope, false, evaluator)?;
         Ok(())
     }
 }
 
 use crate::logical_plan::scope::Operand;
-use crate::{LogicalOperator, LogicalPlan, Unsupported};
+use crate::{ExpressionEvaluator, LogicalOperator, LogicalPlan, Unsupported};
 mod associate;
 mod full;
 use super::fields;
@@ -80,6 +80,7 @@ pub fn has_unread_ctes(mut plan: LogicalPlan<'_>) -> bool {
 
 pub(super) fn rewrite_scopes<'sql, C: Catalog>(
     catalog: C,
+    evaluator: &dyn ExpressionEvaluator,
     plan: &mut LogicalPlan<'sql>,
     from_limit: usize,
     join_limit: usize,
@@ -92,7 +93,7 @@ pub(super) fn rewrite_scopes<'sql, C: Catalog>(
     pull_up::rewrite(query);
     let retained = cte::prune_scalar_outputs(query, &mut plan.discarded);
     collapse::collapse_from(query, from_limit);
-    prune::suffix(catalog, query, &mut plan.discarded, write_target, true)?;
+    prune::suffix(catalog, evaluator, query, &mut plan.discarded, write_target, true)?;
     if query.input.operands.len() <= join_limit {
         associate::left_inputs(query);
     }

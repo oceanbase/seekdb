@@ -24,7 +24,11 @@ pub(crate) fn simple(query: &Scope<'_>) -> bool {
         && matches!(query.input.operands.as_slice(), [] | [Operand::Scan(_)])
 }
 
-pub(super) fn build_block(mut query: Scope<'_>, lateral: bool) -> Result<LogicalOperator<'_>, Unsupported> {
+pub(super) fn build_block<'sql>(
+    mut query: Scope<'sql>,
+    lateral: bool,
+    evaluator: &dyn ExpressionEvaluator,
+) -> Result<LogicalOperator<'sql>, Unsupported> {
     if query.output.calc_found_rows
         || query.input.straight
         || query
@@ -130,7 +134,13 @@ pub(super) fn build_block(mut query: Scope<'_>, lateral: bool) -> Result<Logical
                 strategy: None,
                 values: query.output.values_list,
                 operator: set.operator,
-                branches: branches.into_iter().map(|b| build_block(b, lateral).map(|p| (p, SetBranchExecution::Read))).collect::<Result<_, _>>()?,
+                branches: branches
+                    .into_iter()
+                    .map(|branch| {
+                        build_block(branch, lateral, evaluator)
+                            .map(|plan| (plan, SetBranchExecution::Read))
+                    })
+                    .collect::<Result<_, _>>()?,
             },
             SetInput::Recursive(terms, traversal) => {
                 let [anchor, mut step] = *terms;
@@ -166,7 +176,7 @@ pub(super) fn build_block(mut query: Scope<'_>, lateral: bool) -> Result<Logical
                     traversal: traversal.map(|spec| (spec, query.output.columns)),
                     anchor: Box::new(RecursiveAnchor {
                         strategy: None,
-                        input: build_block(anchor, lateral)?,
+                        input: build_block(anchor, lateral, evaluator)?,
                         work: WorkTable { name, alias, columns: Vec::new() },
                     }),
                     joined, distinct,
@@ -193,7 +203,10 @@ pub(super) fn build_block(mut query: Scope<'_>, lateral: bool) -> Result<Logical
         if let ([Predicate::Exists { .. }], [child]) =
             (query.predicates.as_slice(), query.apply.as_mut_slice())
         {
-            if simple_exists_projection(child) && plain_exists(child) && redundant_exists_limit(child) {
+            if simple_exists_projection(child)
+                && plain_exists(child)
+                && redundant_exists_limit(child, evaluator)
+            {
                 child.group = None;
                 child.limit = None;
             }
@@ -207,8 +220,8 @@ pub(super) fn build_block(mut query: Scope<'_>, lateral: bool) -> Result<Logical
         let correlation = if lateral { None } else { existence::pull_up(&mut query) };
         let fixed = !lateral && fixed_exists::prove(&query).is_some();
         if targets.iter().all(Option::is_some) && !simple_exists && !fixed && correlation.is_none() {
-            let mut outer = source(&mut query)?;
-            let probes = plan_probes(&mut query, targets, row_tests)?;
+            let mut outer = source(&mut query, evaluator)?;
+            let probes = plan_probes(&mut query, targets, row_tests, evaluator)?;
             let probes = attach_source_probes(&mut outer, probes)?;
             if probes.is_empty() {
                 outer
@@ -219,16 +232,16 @@ pub(super) fn build_block(mut query: Scope<'_>, lateral: bool) -> Result<Logical
                 LogicalOperator::ScalarApply { strategy: None, outer: Box::new(outer), probes }
             }
         } else {
-            subquery_filter(&mut query, correlation)?
+            subquery_filter(&mut query, correlation, evaluator)?
         }
     } else if query.apply.is_empty() {
-        source(&mut query)?
+        source(&mut query, evaluator)?
     } else if let Some(child) = query.apply.pop() {
         if targets.as_slice() != [Some(SubqueryKind::Scalar)] || !query.predicates.is_empty()
             || !query.order.is_empty() || query.group.is_some() || distinct {
             return Err(Unsupported);
         }
-        LogicalOperator::ScalarSubquery { input: Box::new(build_block(child, false)?) }
+        LogicalOperator::ScalarSubquery { input: Box::new(build_block(child, false, evaluator)?) }
     } else {
         return Err(Unsupported);
     };
@@ -711,6 +724,7 @@ fn plan_probes<'sql>(
     query: &mut Scope<'sql>,
     kinds: Vec<Option<SubqueryKind>>,
     row_tests: RowTests,
+    evaluator: &dyn ExpressionEvaluator,
 ) -> Result<Vec<ScalarProbe<'sql>>, Unsupported> {
     let mut tests = row_tests.slots.into_iter();
     std::mem::take(&mut query.apply).into_iter().zip(kinds).map(|(mut child, kind)| {
@@ -725,7 +739,7 @@ fn plan_probes<'sql>(
                 })))
             }).collect::<Result<Vec<_>,Unsupported>>()?;
             let correlated=!independent_probe(&child,0);
-            let input=Box::new(build_block(child,correlated)?);
+            let input = Box::new(build_block(child, correlated, evaluator)?);
             let right = if fields.len() == 1 {
                 fields.into_iter().next().ok_or(Unsupported)?
             } else {
@@ -736,7 +750,7 @@ fn plan_probes<'sql>(
         }
         if kind == SubqueryKind::Set {
             if plain_exists(&child) {
-                if redundant_exists_limit(&child) {
+                if redundant_exists_limit(&child, evaluator) {
                     child.group = None;
                     child.limit = None;
                     child.order.clear();
@@ -786,7 +800,7 @@ fn plan_probes<'sql>(
                 return Err(Unsupported);
             }
             let independent = independent_probe(&child, 0);
-            let input = build_block(child, !independent)?;
+            let input = build_block(child, !independent, evaluator)?;
             return Ok(ScalarProbe::Query { kind, input: Box::new(input), independent });
         }
         for predicate in &mut child.predicates {
@@ -806,9 +820,9 @@ fn plan_probes<'sql>(
         let nested = probe_kinds(&mut child);
         // The source expands merged USING keys in all consumers. Keep
         // targets, sort keys and nested subqueries attached until then.
-        let mut input = source(&mut child)?;
+        let mut input = source(&mut child, evaluator)?;
         let tests = RowTests::new(nested.len());
-        let children = plan_probes(&mut child, nested, tests)?;
+        let children = plan_probes(&mut child, nested, tests, evaluator)?;
         let order = std::mem::take(&mut child.order);
         child.limit = None;
         let limit = limit?.unwrap_or_default();
@@ -852,11 +866,11 @@ fn plain_exists(q: &Scope<'_>) -> bool {
 
 // Positive and NULL limits preserve emptiness. Leave parameters and errors
 // for execution, including when the same plan is reused with another bound.
-fn redundant_exists_limit(q: &Scope<'_>) -> bool {
+fn redundant_exists_limit(q: &Scope<'_>, evaluator: &dyn ExpressionEvaluator) -> bool {
     let Some(limit) = &q.limit else { return true };
     if limit.offset.is_some() { return false; }
     let Some(count) = &limit.count else { return true };
-    count.expression.is_immutable() && crate::logical_optimizer::constant_value(&count.expression)
+    count.expression.is_immutable() && evaluator.constant_value(&count.expression)
         .is_some_and(|v| v.is_null() || matches!(v.as_i64(), Ok(Some(1..))))
 }
 
@@ -890,7 +904,11 @@ pub(super) fn simple_subquery(child: &Scope<'_>) -> bool {
 
 // A set predicate in WHERE only needs to know whether the outer row
 // survives. Keep both blocks' column identities intact until slot assignment.
-fn subquery_filter<'sql>(query: &mut Scope<'sql>, correlation: Option<Predicate>) -> Result<LogicalOperator<'sql>, Unsupported> {
+fn subquery_filter<'sql>(
+    query: &mut Scope<'sql>,
+    correlation: Option<Predicate>,
+    evaluator: &dyn ExpressionEvaluator,
+) -> Result<LogicalOperator<'sql>, Unsupported> {
     use query::Predicate;
     let [mut child] = std::mem::take(&mut query.apply).try_into().map_err(|_| Unsupported)?;
     // A flat scan can apply correlated predicates to each outer row. A
@@ -981,18 +999,18 @@ fn subquery_filter<'sql>(query: &mut Scope<'sql>, correlation: Option<Predicate>
             column_aliases: Vec::new(),
             row_presence: false,
             lateral: false,
-            input: Box::new(build_block(child, false)?),
+            input: Box::new(build_block(child, false, evaluator)?),
             schema: Vec::new(),
             name: Vec::new(),
             alias: Vec::new(),
         }
     } else {
-        source(&mut child)?
+        source(&mut child, evaluator)?
     };
     Ok(LogicalOperator::SubqueryFilter {
         strategy: None,
         negated,
-        outer: Box::new(source(query)?),
+        outer: Box::new(source(query, evaluator)?),
         inner: Box::new(inner),
         predicates,
         test: Box::new(test.ok_or(Unsupported)?),

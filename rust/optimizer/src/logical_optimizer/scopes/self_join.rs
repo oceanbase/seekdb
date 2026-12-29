@@ -348,6 +348,7 @@ fn residuals(required: &[u64], tests: Vec<Predicate>) -> Vec<Predicate> {
 
 pub(super) fn merge<'s, C: Catalog>(
     r: C,
+    evaluator: &dyn crate::ExpressionEvaluator,
     q: &mut Scope<'s>,
     discarded: &mut Vec<crate::ScanBinding<'s>>,
 ) -> Result<(), C::Error> {
@@ -355,11 +356,11 @@ pub(super) fn merge<'s, C: Catalog>(
         q.input.set.as_deref_mut().map(|set| &mut set.input)
     {
         for branch in branches {
-            merge(r, branch, discarded)?;
+            merge(r, evaluator, branch, discarded)?;
         }
         return Ok(());
     }
-    membership(r, q, discarded)?;
+    membership(r, evaluator, q, discarded)?;
     scalar::reduce(r, q, discarded)?;
     derived::reduce(r, q, discarded)?;
     optional::reduce(r, q, discarded)?;
@@ -1020,6 +1021,7 @@ fn reduce_inner_branch<'s, C: Catalog>(
 /// semi join. Other outer restrictions, including ORs, remain untouched.
 fn membership<'s, C: Catalog>(
     r: C,
+    evaluator: &dyn crate::ExpressionEvaluator,
     q: &mut Scope<'s>,
     discarded: &mut Vec<crate::ScanBinding<'s>>,
 ) -> Result<(), C::Error> {
@@ -1090,7 +1092,7 @@ fn membership<'s, C: Catalog>(
     {
         return Ok(());
     }
-    let Some(test) = crate::logical_optimizer::values_array::points(restriction, op, left) else {
+    let Some(test) = super::super::values_array::points(restriction, op, left, evaluator) else {
         return Ok(());
     };
     q.predicates[pos] = test;

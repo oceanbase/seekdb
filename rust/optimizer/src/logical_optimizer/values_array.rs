@@ -14,30 +14,33 @@
 
 //! Evaluate an immutable one-column VALUES input once. Keep its resolved
 //! comparison procedure, including cross-type operators and SQL NULLs.
-use crate::{LogicalOperator, RowProbe, ScalarProbe, Statistics, SubqueryTest};
+use crate::{ExpressionEvaluator, LogicalOperator, RowProbe, ScalarProbe, Statistics, SubqueryTest};
 use query::{ComparisonOperator, Expr, Function, Literal, LiteralForm, Predicate};
 use sql_types::Oid;
 use values::ScalarValue;
 
-fn evaluate(expr: &Expr, params: &[ScalarValue]) -> Option<ScalarValue> {
+fn evaluate(
+    expr: &Expr,
+    params: &[ScalarValue],
+    evaluator: &dyn ExpressionEvaluator,
+) -> Option<ScalarValue> {
     if !expr.uses_parameter() {
-        return super::constant_value(expr);
+        return evaluator.constant_value(expr);
     }
     if params.is_empty() || expr.depends_on_row() || !expr.is_immutable() {
         return None;
     }
-    let program = expression_builder::build_row_expression(expr, &[]).ok()?;
-    physical_expr::with_standalone_context(|eval| program.evaluate_with_values(&[], params, eval)).ok()
+    evaluator.try_evaluate(expr, params)
 }
 
 // A strict function with a constant NULL argument returns NULL even
 // when its other arguments depend on the current row.
-fn null_subject(expr: &Expr, params: &[ScalarValue]) -> bool {
+fn null_subject(expr: &Expr, params: &[ScalarValue], evaluator: &dyn ExpressionEvaluator) -> bool {
     if !expr.depends_on_row() {
-        return evaluate(expr, params).is_some_and(|v| v.is_null());
+        return evaluate(expr, params, evaluator).is_some_and(|v| v.is_null());
     }
     matches!(expr, Expr::Call {function: Function::Procedure(p), operands, ..}
-        if p.null_behavior.is_strict() && operands.iter().any(|e| null_subject(e, params)))
+        if p.null_behavior.is_strict() && operands.iter().any(|e| null_subject(e, params, evaluator)))
 }
 
 fn bind_text(expr: &mut Expr, params: &[ScalarValue]) {
@@ -123,15 +126,15 @@ pub(super) fn specialize<C: Statistics>(
     if (parameters.prefer_generic)(cost) {
         return Ok(None);
     }
-    Ok(fold(node, items, parameters.values).map(|()| cost))
+    Ok(fold(node, items, parameters.values, catalog.evaluator()).map(|()| cost))
 }
 
-pub(super) fn simplify(node: &mut LogicalOperator<'_>) {
+pub(super) fn simplify(node: &mut LogicalOperator<'_>, evaluator: &dyn ExpressionEvaluator) {
     use LogicalOperator::*;
     let probes = match node {
         SubqueryFilter { inner, .. } => {
             if let Some(items) = cells(inner) {
-                fold(node, items, &[]);
+                fold(node, items, &[], evaluator);
             }
             return;
         }
@@ -139,14 +142,17 @@ pub(super) fn simplify(node: &mut LogicalOperator<'_>) {
         Join { on_probes, .. } => on_probes,
         _ => return,
     };
-    simplify_probes(probes);
+    simplify_probes(probes, evaluator);
 }
 
-fn simplify_probes(probes: &mut [(usize, ScalarProbe<'_>)]) {
+fn simplify_probes(
+    probes: &mut [(usize, ScalarProbe<'_>)],
+    evaluator: &dyn ExpressionEvaluator,
+) {
     for (_, probe) in probes {
         if let ScalarProbe::Rows(rows) = probe {
-            simplify_probes(&mut rows.children);
-            fold_probe(rows);
+            simplify_probes(&mut rows.children, evaluator);
+            fold_probe(rows, evaluator);
         }
     }
 }
@@ -154,7 +160,7 @@ fn simplify_probes(probes: &mut [(usize, ScalarProbe<'_>)]) {
 // Nested WHERE tests use an array probe so UNKNOWN remains observable in
 // the surrounding expression. Substitute only the array, keeping the
 // comparison and its evaluation site. The owning probe can then go away.
-fn fold_probe(rows: &mut RowProbe<'_>) -> Option<()> {
+fn fold_probe(rows: &mut RowProbe<'_>, evaluator: &dyn ExpressionEvaluator) -> Option<()> {
     let [(id, ScalarProbe::Query {
         kind: query::SubqueryKind::Array,
         independent: true,
@@ -188,12 +194,17 @@ fn fold_probe(rows: &mut RowProbe<'_>) -> Option<()> {
     }
     let element = ty.builtin()?.array_element()?;
     let items = projected_values(input)?;
-    *array = constant_array(element, items, &[])?;
+    *array = constant_array(element, items, &[], evaluator)?;
     rows.children.clear();
     Some(())
 }
 
-fn fold(node: &mut LogicalOperator<'_>, items: Vec<Expr>, params: &[ScalarValue]) -> Option<()> {
+fn fold(
+    node: &mut LogicalOperator<'_>,
+    items: Vec<Expr>,
+    params: &[ScalarValue],
+    evaluator: &dyn ExpressionEvaluator,
+) -> Option<()> {
     use LogicalOperator::*;
     let SubqueryFilter { test, outer, negated: false, predicates, .. } = node else {
         return None;
@@ -218,8 +229,11 @@ fn fold(node: &mut LogicalOperator<'_>, items: Vec<Expr>, params: &[ScalarValue]
     {
         return None;
     }
-    let literal = constant_array(element, items, params)?;
-    if procedure.null_behavior.is_strict() && left.is_immutable() && null_subject(left, params) {
+    let literal = constant_array(element, items, params, evaluator)?;
+    if procedure.null_behavior.is_strict()
+        && left.is_immutable()
+        && null_subject(left, params, evaluator)
+    {
         let input = std::mem::replace(outer.as_mut(), OneRow);
         *node = Filter { input: Box::new(input), predicates: vec![Predicate::Truth(Expr::Boolean(false))] };
         return Some(());
@@ -241,7 +255,7 @@ fn fold(node: &mut LogicalOperator<'_>, items: Vec<Expr>, params: &[ScalarValue]
     // A constant qualification need not inspect the heap. Only TRUE
     // survives WHERE, including when a NULL element makes the test UNKNOWN.
     let input = std::mem::replace(outer.as_mut(), OneRow);
-    *node = match evaluate(&test, params).and_then(|v| v.truth().ok()) {
+    *node = match evaluate(&test, params, evaluator).and_then(|v| v.truth().ok()) {
         Some(values::Truth::True) => input,
         result => Filter {
             input: Box::new(input),
@@ -251,7 +265,12 @@ fn fold(node: &mut LogicalOperator<'_>, items: Vec<Expr>, params: &[ScalarValue]
     Some(())
 }
 
-fn constant_array(element: Oid, items: Vec<Expr>, params: &[ScalarValue]) -> Option<Expr> {
+fn constant_array(
+    element: Oid,
+    items: Vec<Expr>,
+    params: &[ScalarValue],
+    evaluator: &dyn ExpressionEvaluator,
+) -> Option<Expr> {
     if items.is_empty()
         || items.iter().any(|e| {
             e.references_outer()
@@ -264,10 +283,15 @@ fn constant_array(element: Oid, items: Vec<Expr>, params: &[ScalarValue]) -> Opt
     {
         return None;
     }
-    array_literal(element, items, params)
+    array_literal(element, items, params, evaluator)
 }
 
-fn array_literal(element: Oid, items: Vec<Expr>, params: &[ScalarValue]) -> Option<Expr> {
+fn array_literal(
+    element: Oid,
+    items: Vec<Expr>,
+    params: &[ScalarValue],
+    evaluator: &dyn ExpressionEvaluator,
+) -> Option<Expr> {
     let return_type = element.array_type()?.sql_type();
     let array = Expr::Call {
         function: Function::ArrayConstructor,
@@ -276,7 +300,7 @@ fn array_literal(element: Oid, items: Vec<Expr>, params: &[ScalarValue]) -> Opti
         nullable: false,
         sql: None,
     };
-    let bytes = evaluate(&array, params)?.into_bytes().ok()?;
+    let bytes = evaluate(&array, params, evaluator)?.into_bytes().ok()?;
     let literal = Expr::Literal(Box::new(Literal {
         bytes: bytes.to_vec().into_boxed_slice(),
         return_type,
@@ -291,6 +315,7 @@ pub(in crate::logical_optimizer) fn points(
     p: &Predicate,
     operator: ComparisonOperator,
     subject: &Expr,
+    evaluator: &dyn ExpressionEvaluator,
 ) -> Option<Predicate> {
     let Predicate::Membership {
         operator: op,
@@ -315,7 +340,7 @@ pub(in crate::logical_optimizer) fn points(
         return None;
     }
     let element = key.sql_type()?.builtin()?;
-    let literal = array_literal(element, values.clone(), &[])?;
+    let literal = array_literal(element, values.clone(), &[], evaluator)?;
     Some(Predicate::Truth(Expr::Call {
         function: Function::ArrayComparison {
             procedure,

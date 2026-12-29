@@ -67,6 +67,7 @@ pub struct WriteStrategy {
 pub fn select<'a>(
     mut plan: LogicalPlan<'static>,
     keys: impl Iterator<Item = (usize, u64, &'a sql_types::SqlType)>,
+    evaluator: &dyn crate::ExpressionEvaluator,
 ) -> Result<LogicalPlan<'static>, Unsupported> {
     let LogicalOperator::Modify { command, strategy } = &mut plan.root else {
         return Err(Unsupported);
@@ -88,7 +89,8 @@ pub fn select<'a>(
             selection = primary_access(&search_keys(filter), primary);
             if matches!(selection, PrimaryKeySelection::Full) {
                 parts.sort_unstable_by_key(|part| part.0);
-                point = point_arguments(filter, parts.into_iter().map(|(_, id, ty)| (id, ty)));
+                let keys = parts.into_iter().map(|(_, id, ty)| (id, ty));
+                point = point_arguments(filter, keys, evaluator);
             }
         }
     }

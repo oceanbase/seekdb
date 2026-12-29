@@ -112,7 +112,8 @@ pub trait Statistics: super::scan::AccessCatalog<AccessError=Self::Error> {
         expression: &query::Expr,
         limit: i64,
     ) -> Result<Option<f64>, Self::Error>;
-    fn constant_integer(&self, expression: &query::Expr) -> Option<i64>;
+    /// Scalar evaluation supplied by the SQL layer for this planning invocation.
+    fn evaluator(&self) -> &dyn crate::ExpressionEvaluator;
 
     fn nonnull_fraction(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> {
         Ok(None)

@@ -226,7 +226,7 @@ pub(crate) fn plan_write(
     let mut plan = optimizer::logical_plan::build_write(write);
     let driver_columns = if let Some(view) = joined {
         let driver = view.left.codec().columns();
-        optimizer::logical_optimizer::push_view_filter(&mut plan, |id| {
+        optimizer::logical_optimizer::push_view_filter(&mut plan, crate::select::EVALUATOR, |id| {
             let &(0, position) = view
                 .columns
                 .get(usize::try_from(id).ok()?.checked_sub(1)?)?
@@ -239,7 +239,7 @@ pub(crate) fn plan_write(
     } else {
         vec![]
     };
-    let plan = optimizer::physical_planner::write::select(plan, keys)
+    let plan = optimizer::physical_planner::write::select(plan, keys, crate::select::EVALUATOR)
         .map_err(|_| plan_builder::PlanBuildError::Unsupported)?;
     plan_builder::build_write(plan, columns, &driver_columns)
 }

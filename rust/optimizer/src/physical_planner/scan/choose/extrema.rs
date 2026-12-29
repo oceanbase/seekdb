@@ -70,7 +70,7 @@ pub(super) fn select<C: Statistics>(
     let Some(reverse) = direction(catalog, &first.expression)? else {
         return Ok(None);
     };
-    if let Some(value) = constant(spec) {
+    if let Some(value) = constant(spec, catalog.evaluator()) {
         return Ok(Some(Extremum::Constant(value)));
     }
     if !catalog.index_scans_enabled() {
@@ -210,7 +210,10 @@ fn bounds(spec: &Requirements<'_, '_>, reverse: bool) -> Option<(Vec<u64>, Index
 
 /// For a constant argument, a single qualifying row establishes the result.
 /// A known NULL fails the IS NOT NULL test before the scan is opened.
-fn constant(spec: &Requirements<'_, '_>) -> Option<values::ScalarValue> {
+fn constant(
+    spec: &Requirements<'_, '_>,
+    evaluator: &dyn crate::ExpressionEvaluator,
+) -> Option<values::ScalarValue> {
     let [item] = spec.projection else {
         return None;
     };
@@ -239,9 +242,5 @@ fn constant(spec: &Requirements<'_, '_>) -> Option<values::ScalarValue> {
     {
         return None;
     }
-    expression_builder::PhysicalExprBuilder::new(&[])
-        .expression(arg)
-        .ok()?
-        .evaluate(&[])
-        .ok()
+    evaluator.try_evaluate_aggregate_argument(arg)
 }

@@ -14,13 +14,12 @@
 
 //! Turn an immutable, single-valued FROM function into a one-row
 //! projection. Keep an outer join's nullable projection at the join.
-use super::constant_value;
-use crate::{JoinScope, LogicalOperator, SubqueryTest};
+use crate::{ExpressionEvaluator, JoinScope, LogicalOperator, SubqueryTest};
 use query::{ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate, TargetEntry};
 use sql_types::postgres::routines::Volatility;
 use std::borrow::Cow;
 
-fn evaluate(input: &LogicalOperator<'_>) -> Option<Expr> {
+fn evaluate(input: &LogicalOperator<'_>, evaluator: &dyn ExpressionEvaluator) -> Option<Expr> {
     let LogicalOperator::FunctionScan {
         columns,
         argument: Expr::Call { sql: Some(def), operands, return_type, .. },
@@ -35,14 +34,14 @@ fn evaluate(input: &LogicalOperator<'_>) -> Option<Expr> {
         || def.volatility != Volatility::Immutable
         || def.returns_set
         || !def.notices.is_empty()
-        || !operands.iter().all(|arg| constant_value(arg).is_some())
+        || !operands.iter().all(|arg| evaluator.constant_value(arg).is_some())
     {
         return None;
     }
     // The bound inline expression already enforces the function's strictness,
     // argument mapping, and error-context requirements.
     let body = def.inline(operands)?;
-    let value = constant_value(&body)?.as_i64().ok()??;
+    let value = evaluator.constant_integer(&body)?;
     let length = value.to_string().len() as i16;
     let result = Expr::SignedInteger {
         value,
@@ -53,18 +52,18 @@ fn evaluate(input: &LogicalOperator<'_>) -> Option<Expr> {
 }
 
 // A derived table may expose the single function field under its own alias.
-fn scalar(input: &LogicalOperator<'_>) -> Option<Expr> {
+fn scalar(input: &LogicalOperator<'_>, evaluator: &dyn ExpressionEvaluator) -> Option<Expr> {
     use LogicalOperator::*;
     if let Inline { common_table: false, view: None, lateral: false, input, .. } = input {
         let Project { input, columns, .. } = input.as_ref() else { return None };
         let [field] = columns.as_slice() else { return None };
         let Expr::Column(ColumnRef::Column(column)) = &field.expression else { return None };
         if column.relation.0 == 0 && matches!(column.identity, ColumnIdentity::Output(i) if i.0 == 0) {
-            return evaluate(input);
+            return evaluate(input, evaluator);
         }
         return None;
     }
-    evaluate(input)
+    evaluate(input, evaluator)
 }
 
 fn single<'sql>(input: &mut LogicalOperator<'sql>, expression: Expr) {
@@ -131,7 +130,7 @@ fn comparison(node: &LogicalOperator<'_>) -> Option<Predicate> {
 
 // Eliminate the source only when all references can be substituted. An
 // outer join must still null-extend the singleton on a non-matching row.
-fn remove(node: &mut LogicalOperator<'_>) -> Option<()> {
+fn remove(node: &mut LogicalOperator<'_>, evaluator: &dyn ExpressionEvaluator) -> Option<()> {
     use LogicalOperator::*;
     let Project { input, columns, join_scope, .. } = node else { return None };
     let source = match input.as_ref() {
@@ -142,9 +141,9 @@ fn remove(node: &mut LogicalOperator<'_>) -> Option<()> {
     let (value, index) = match source {
         Join { left, right, kind: JoinKind::Inner, lock: None, on_probes, .. }
             if matches!(left.as_ref(), Scan { lock: None, .. }) && on_probes.is_empty() =>
-                (scalar(right)?, 1),
+                (scalar(right, evaluator)?, 1),
         FunctionScan { .. } | Inline { .. } if !matches!(input.as_ref(), Filter { .. } | SubqueryFilter { .. }) =>
-            (scalar(source)?, 0),
+            (scalar(source, evaluator)?, 0),
         _ => return None,
     };
     if !columns.iter().all(|p| {
@@ -227,11 +226,11 @@ fn remove(node: &mut LogicalOperator<'_>) -> Option<()> {
     Some(())
 }
 
-pub(super) fn fold(node: &mut LogicalOperator<'_>) {
+pub(super) fn fold(node: &mut LogicalOperator<'_>, evaluator: &dyn ExpressionEvaluator) {
     match node {
-        LogicalOperator::Project { .. } => { remove(node); }
+        LogicalOperator::Project { .. } => { remove(node, evaluator); }
         LogicalOperator::FunctionScan { .. } => {
-            if let Some(value) = evaluate(node) {
+            if let Some(value) = evaluate(node, evaluator) {
                 single(node, value);
             }
         }

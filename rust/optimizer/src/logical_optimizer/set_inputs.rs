@@ -14,9 +14,7 @@
 
 //! Compound-query predicates and branch liveness on logical inputs.
 
-use super::constant_value;
-use crate::LogicalOperator;
-use crate::SetBranchExecution;
+use crate::{ExpressionEvaluator, LogicalOperator, SetBranchExecution};
 use query::{ColumnIdentity, ColumnRef, Expr, Predicate, TargetEntry};
 use sql_types::query::SetOperator;
 
@@ -71,13 +69,13 @@ impl<'a, 'sql> Arm<'a, 'sql> {
             })
     }
 
-    fn push(&mut self, predicate: Predicate) {
+    fn push(&mut self, predicate: Predicate, evaluator: &dyn ExpressionEvaluator) {
         use LogicalOperator::*;
         if let Filter { predicates, .. } = self.input.as_mut() {
-            add_filter(predicates, predicate);
+            add_filter(predicates, predicate, evaluator);
         } else {
             let mut predicates = Vec::new();
-            add_filter(&mut predicates, predicate);
+            add_filter(&mut predicates, predicate, evaluator);
             if !predicates.is_empty() {
                 let input = std::mem::replace(self.input, Box::new(OneRow));
                 **self.input = Filter { input, predicates };
@@ -88,7 +86,11 @@ impl<'a, 'sql> Arm<'a, 'sql> {
 
 /// Move only boolean output tests across an inner LATERAL UNION ALL.
 /// Substituting the arm's expression keeps its outer-column levels intact.
-fn lateral_filters(predicates: &mut Vec<Predicate>, branches: &mut [Arm<'_, '_>]) {
+fn lateral_filters(
+    predicates: &mut Vec<Predicate>,
+    branches: &mut [Arm<'_, '_>],
+    evaluator: &dyn ExpressionEvaluator,
+) {
     predicates.retain(|p| {
         let Predicate::Truth(Expr::Column(ColumnRef::Column(v))) = p else {
             return true;
@@ -114,7 +116,7 @@ fn lateral_filters(predicates: &mut Vec<Predicate>, branches: &mut [Arm<'_, '_>]
                     Expr::Predicate(p) => *p,
                     e => Predicate::Truth(e),
                 };
-                branch.push(predicate);
+                branch.push(predicate, evaluator);
             }
         }
         false
@@ -123,7 +125,7 @@ fn lateral_filters(predicates: &mut Vec<Predicate>, branches: &mut [Arm<'_, '_>]
 
 /// A predicate can move across UNION only if every branch has a safe
 /// replacement. Never expose a partially translated predicate to planning.
-pub(super) fn push_filters(node: &mut LogicalOperator<'_>) {
+pub(super) fn push_filters(node: &mut LogicalOperator<'_>, evaluator: &dyn ExpressionEvaluator) {
     use LogicalOperator::*;
     let Filter { input, predicates } = node else {
         return;
@@ -196,16 +198,21 @@ pub(super) fn push_filters(node: &mut LogicalOperator<'_>) {
         return;
     };
     if lateral {
-        lateral_filters(predicates, &mut arms);
+        lateral_filters(predicates, &mut arms, evaluator);
     } else {
-        translate(predicates, &mut arms, *operator);
+        translate(predicates, &mut arms, *operator, evaluator);
     }
     if predicates.is_empty() {
         *node = *std::mem::replace(input, Box::new(OneRow));
     }
 }
 
-fn translate(predicates: &mut Vec<Predicate>, branches: &mut [Arm<'_, '_>], operator: SetOperator) {
+fn translate(
+    predicates: &mut Vec<Predicate>,
+    branches: &mut [Arm<'_, '_>],
+    operator: SetOperator,
+    evaluator: &dyn ExpressionEvaluator,
+) {
     predicates.retain(|predicate| {
         if !predicate.is_immutable()
             || !(matches!(
@@ -245,7 +252,7 @@ fn translate(predicates: &mut Vec<Predicate>, branches: &mut [Arm<'_, '_>], oper
             return true;
         };
         for (branch, pushed) in branches.iter_mut().zip(replacements) {
-            branch.push(pushed);
+            branch.push(pushed, evaluator);
         }
         false
     });
@@ -254,8 +261,8 @@ fn translate(predicates: &mut Vec<Predicate>, branches: &mut [Arm<'_, '_>], oper
 // Simplify the translated predicate, not the parent expression. An OR
 // can become a conjunction in only one branch. UNKNOWN is not FALSE when
 // the value is still nested below another boolean operation.
-fn simplify(expr: Expr) -> Expr {
-    if let Some(value) = constant_value(&expr).and_then(|v| v.truth().ok()) {
+fn simplify(expr: Expr, evaluator: &dyn ExpressionEvaluator) -> Expr {
+    if let Some(value) = evaluator.constant_value(&expr).and_then(|v| v.truth().ok()) {
         return match value {
             values::Truth::True => Expr::Boolean(true),
             values::Truth::False => Expr::Boolean(false),
@@ -275,7 +282,7 @@ fn simplify(expr: Expr) -> Expr {
     };
     let mut kept = Vec::new();
     for operand in operands {
-        match simplify(operand) {
+        match simplify(operand, evaluator) {
             Expr::Boolean(b) if b == identity => {}
             Expr::Boolean(b) => return Expr::Boolean(b),
             other => kept.push(other),
@@ -291,8 +298,12 @@ fn simplify(expr: Expr) -> Expr {
     }
 }
 
-fn add_filter(filters: &mut Vec<Predicate>, predicate: Predicate) {
-    let expr = simplify(Expr::Predicate(Box::new(predicate)));
+fn add_filter(
+    filters: &mut Vec<Predicate>,
+    predicate: Predicate,
+    evaluator: &dyn ExpressionEvaluator,
+) {
+    let expr = simplify(Expr::Predicate(Box::new(predicate)), evaluator);
     let predicate = match expr {
         Expr::Boolean(true) => return,
         Expr::Predicate(p) => *p,
@@ -333,7 +344,11 @@ fn add_filter(filters: &mut Vec<Predicate>, predicate: Predicate) {
     }
 }
 
-fn execution(node: &LogicalOperator<'_>, operator: SetOperator) -> SetBranchExecution {
+fn execution(
+    node: &LogicalOperator<'_>,
+    operator: SetOperator,
+    evaluator: &dyn ExpressionEvaluator,
+) -> SetBranchExecution {
     use LogicalOperator::*;
     use SetBranchExecution::{Empty, Pruned, Read};
     match node {
@@ -342,7 +357,7 @@ fn execution(node: &LogicalOperator<'_>, operator: SetOperator) -> SetBranchExec
         | Order { input, .. }
         | Distinct { input, .. }
         | Project { input, .. }
-        | Window { input, .. } => execution(input, operator),
+        | Window { input, .. } => execution(input, operator, evaluator),
         Set { branches, .. }
             if !branches.is_empty() && branches.iter().all(|(_, state)| *state == Pruned) =>
         {
@@ -351,7 +366,7 @@ fn execution(node: &LogicalOperator<'_>, operator: SetOperator) -> SetBranchExec
         Filter { input, predicates }
             if predicates.iter().any(|predicate| {
                 predicate.is_immutable()
-                    && constant_value(&Expr::Predicate(Box::new(predicate.clone())))
+                    && evaluator.constant_value(&Expr::Predicate(Box::new(predicate.clone())))
                         .and_then(|v| v.truth().ok())
                         .is_some_and(|v| v != values::Truth::True)
             }) =>
@@ -369,7 +384,7 @@ fn execution(node: &LogicalOperator<'_>, operator: SetOperator) -> SetBranchExec
     }
 }
 
-pub(super) fn prune(node: &mut LogicalOperator<'_>) {
+pub(super) fn prune(node: &mut LogicalOperator<'_>, evaluator: &dyn ExpressionEvaluator) {
     use SetBranchExecution::{Empty, Pruned};
     let LogicalOperator::Set {
         branches, operator, ..
@@ -378,7 +393,7 @@ pub(super) fn prune(node: &mut LogicalOperator<'_>) {
         return;
     };
     for (branch, state) in branches.iter_mut() {
-        *state = execution(branch, *operator);
+        *state = execution(branch, *operator, evaluator);
     }
     match *operator {
         SetOperator::Intersect | SetOperator::IntersectAll

@@ -33,16 +33,17 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use crate::{QuerySource, TableReference};
 
-pub(crate) use optimizer::logical_optimizer::constant_value;
-use optimizer::logical_optimizer::constant_integer;
+pub(crate) const EVALUATOR: &dyn optimizer::ExpressionEvaluator = &plan_builder::ScalarEvaluator;
 
-static OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> = std::sync::LazyLock::new(|| {
-    optimizer::Optimizer::new(&optimizer::logical_optimizer::FoldIntegerKeys(constant_integer))
-});
+pub(crate) fn constant_value(expression: &Expr) -> Option<values::ScalarValue> {
+    EVALUATOR.constant_value(expression)
+}
 
-static WRITE_OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> = std::sync::LazyLock::new(|| {
-    optimizer::Optimizer::for_write(&optimizer::logical_optimizer::FoldIntegerKeys(constant_integer))
-});
+static OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> =
+    std::sync::LazyLock::new(optimizer::Optimizer::for_read);
+
+static WRITE_OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> =
+    std::sync::LazyLock::new(optimizer::Optimizer::for_write);
 
 pub(crate) enum ReadSource<T, V = Table> {
     Base(ReadTable<T>),
@@ -1437,8 +1438,8 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
         Ok(self.resolver.scalar_selectivity(table, via, operator, expression, limit)?)
     }
 
-    fn constant_integer(&self, expression: &Expr) -> Option<i64> {
-        constant_integer(expression)
+    fn evaluator(&self) -> &dyn optimizer::ExpressionEvaluator {
+        EVALUATOR
     }
 
     fn foreign_join(&self, child: &RelationRef<'_>, parent: &RelationRef<'_>, pairs: &[(u64,u64)])

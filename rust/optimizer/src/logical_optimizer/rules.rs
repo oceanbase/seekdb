@@ -20,7 +20,7 @@ use query::{Comparison, Expr, Predicate};
 /// Fold only literal integer arithmetic in search predicates. Use the bound
 /// operation (which can differ from its SQL spelling) and the executor's
 /// overflow rules. Failed evaluations must remain at their original site.
-pub struct FoldIntegerKeys(pub fn(&Expr) -> Option<i64>);
+pub(super) struct FoldIntegerKeys;
 
 impl PredicateRule for FoldIntegerKeys {
     fn order(&self) -> (Phase, u8) {
@@ -31,7 +31,7 @@ impl PredicateRule for FoldIntegerKeys {
         true
     }
 
-    fn apply(&self, predicate: &mut Predicate) -> bool {
+    fn apply(&self, predicate: &mut Predicate, evaluator: &dyn crate::ExpressionEvaluator) -> bool {
         fn constant(expr: &Expr) -> bool {
             use sql_types::postgres::builtins::operator;
             match expr {
@@ -71,7 +71,7 @@ impl PredicateRule for FoldIntegerKeys {
         {
             return false;
         }
-        let Some(value) = (self.0)(expr) else {
+        let Some(value) = evaluator.constant_integer(expr) else {
             return false;
         };
         let precision = value.unsigned_abs().checked_ilog10().unwrap_or(0) as i16 + 1;

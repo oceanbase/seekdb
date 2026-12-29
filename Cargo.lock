@@ -1362,8 +1362,6 @@ dependencies = [
  "catalog-types",
  "charset",
  "error",
- "expression-builder",
- "physical-expr",
  "query",
  "sql-error",
  "sql-types",

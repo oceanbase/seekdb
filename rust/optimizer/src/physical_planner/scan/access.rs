@@ -144,7 +144,9 @@ pub(crate) fn primary_access(keys: &[SearchKey<'_>], key_id: Option<u64>) -> Pri
 /// still run against the fetched row. Never evaluate volatile or row-dependent
 /// expressions while planning, even for missing keys.
 pub fn point_arguments<'a>(
-    filter: &[Predicate], columns: impl IntoIterator<Item = (u64, &'a sql_types::SqlType)>,
+    filter: &[Predicate],
+    columns: impl IntoIterator<Item = (u64, &'a sql_types::SqlType)>,
+    evaluator: &dyn crate::ExpressionEvaluator,
 ) -> Option<Vec<values::KeyArgument>> {
     use values::KeyArgument;
     let keys = search_keys(filter);
@@ -155,10 +157,7 @@ pub fn point_arguments<'a>(
             match value {
                 Expr::Parameter(BoundParameter::Prepare { index, .. } | BoundParameter::Value { index, .. }) =>
                     Some(KeyArgument::Parameter(*index)),
-                _ if !value.depends_on_row() && !value.uses_parameter()
-                    && !value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) =>
-                    crate::logical_optimizer::constant_value(value).map(KeyArgument::Value),
-                _ => None,
+                _ => evaluator.constant_value(value).map(KeyArgument::Value),
             }
         })
     }).collect::<Option<Vec<_>>>()?;

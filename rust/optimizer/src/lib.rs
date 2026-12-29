@@ -14,11 +14,13 @@
 
 //! Construct, rewrite and cost logical plans over bound SQL expressions.
 
+mod evaluation;
 pub mod logical_optimizer;
 pub mod logical_plan;
 mod path;
 pub mod physical_planner;
 
+pub use evaluation::ExpressionEvaluator;
 pub use logical_optimizer::{Optimizer, scopes::fixed_exists};
 pub use logical_plan::{
     JoinScope, LogicalOperator, LogicalPlan, RecursiveAnchor, RowLimit, RowProbe, ScalarProbe,

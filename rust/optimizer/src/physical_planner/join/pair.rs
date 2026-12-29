@@ -118,7 +118,7 @@ fn restriction<'a>(resolver: &impl Statistics, p: &'a Predicate) -> Option<(Oid,
             return None;
         }
     }
-    Some((*op, expression, resolver.constant_integer(bound)?))
+    Some((*op, expression, resolver.evaluator().constant_integer(bound)?))
 }
 
 fn estimate<C: Statistics>(

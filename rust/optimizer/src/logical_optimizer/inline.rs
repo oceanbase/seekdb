@@ -43,9 +43,13 @@ pub struct FunctionSource {
 }
 
 impl FunctionSource {
-    pub fn capture(mut plan: LogicalPlan<'_>, slots: Vec<usize>) -> Option<Self> {
+    pub fn capture(
+        mut plan: LogicalPlan<'_>,
+        slots: Vec<usize>,
+        evaluator: &dyn crate::ExpressionEvaluator,
+    ) -> Option<Self> {
         use LogicalOperator::*;
-        plan.expand().ok()?;
+        plan.expand(evaluator).ok()?;
         let (root, discarded, ()) = plan.into_parts();
         if !discarded.is_empty() {
             return None;
@@ -107,7 +111,7 @@ pub(super) fn expand<C: Statistics>(
         || columns.len() != 1
         || operands.len() != def.args.len()
         || !matches!(&def.body, FunctionBody::SqlQuery { updates, select: None, .. } if updates.is_empty())
-        || !operands.iter().all(|expr| super::constant_value(expr).is_some())
+        || !operands.iter().all(|expr| catalog.evaluator().constant_value(expr).is_some())
     {
         return None;
     }
