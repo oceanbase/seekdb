@@ -30,8 +30,10 @@ D "10"
 s
 > Execute broken 1
 > Execute p 1
-> Sync
+> Flush
 E 22012
+> Q SELECT 999
+> Sync
 Z(E)
 > Execute p 1
 > Sync
@@ -82,8 +84,29 @@ Z(T)
 C ROLLBACK
 Z(T)
 > Describe P later
-> Sync
+> Q SELECT 998
 E 34000
+> Sync
+Z(E)
+> Q ROLLBACK
+C ROLLBACK
+Z(I)
+> Q BEGIN
+C BEGIN
+Z(T)
+> Q DECLARE c CURSOR FOR SELECT 1 AS x
+C DECLARE CURSOR
+Z(T)
+> Q SELECT 1/0
+E 22012
+Z(E)
+> Describe P c
+> Sync
+E 25P02
+Z(E)
+> Execute c 1
+> Sync
+E 25P02
 Z(E)
 > Q ROLLBACK
 C ROLLBACK

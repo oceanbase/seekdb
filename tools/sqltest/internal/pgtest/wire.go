@@ -121,8 +121,10 @@ func (r *interpreter) sendWire(ctx context.Context, line string) error {
 	f.Send(msg)
 	ready := false
 	switch msg.(type) {
-	case *pgproto3.Sync, *pgproto3.Query:
+	case *pgproto3.Sync:
 		ready = true
+	case *pgproto3.Query:
+		ready = !w.failed
 	case *pgproto3.Flush:
 	case *pgproto3.CopyData:
 		return nil
@@ -160,6 +162,9 @@ func (r *interpreter) sendWire(ctx context.Context, line string) error {
 			w.pending, w.failed = 0, false
 			return nil
 		case *pgproto3.ErrorResponse:
+			if _, query := msg.(*pgproto3.Query); query && w.pending > 0 {
+				ready = false
+			}
 			w.pending, w.failed = 0, true
 		default:
 			if terminal && w.pending > 0 {

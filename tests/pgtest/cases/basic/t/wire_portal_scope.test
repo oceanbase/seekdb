@@ -13,6 +13,8 @@
 --wire Flush
 --wire Execute broken 1
 --wire Execute p 1
+--wire Flush
+--wire Q SELECT 999
 --wire Sync
 --wire Execute p 1
 --wire Sync
@@ -35,5 +37,14 @@
 --wire Q RELEASE inner_sp
 --wire Q ROLLBACK TO outer_sp
 --wire Describe P later
+--wire Q SELECT 998
+--wire Sync
+--wire Q ROLLBACK
+--wire Q BEGIN
+--wire Q DECLARE c CURSOR FOR SELECT 1 AS x
+--wire Q SELECT 1/0
+--wire Describe P c
+--wire Sync
+--wire Execute c 1
 --wire Sync
 --wire Q ROLLBACK

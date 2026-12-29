@@ -33,7 +33,32 @@
 --wire Execute p 1
 --wire Sync
 --wire Parse z SELECT FROM generate_series(1,2)
+--wire Describe S z
 --wire Bind p z
+--wire Describe P p
 --wire Execute p 1
 --wire Execute p 0
 --wire Sync
+--wire Q CREATE TEMP TABLE wp_cmd(i int)
+--wire Parse cmd INSERT INTO wp_cmd VALUES($1)
+--wire Describe S cmd
+--wire Bind p cmd - 3
+--wire Describe P p
+--wire Execute p 1
+--wire Sync
+--wire Parse p SELECT i FROM generate_series(1,4) x(i)
+--wire Bind p p
+--wire Execute p 1
+--wire Flush
+--wire Q SELECT 7
+--wire Execute p 1
+--wire Sync
+--wire Q BEGIN
+--wire Parse lock SELECT 1
+--wire Bind lock lock
+--wire Sync
+--wire Q DEALLOCATE lock
+--wire Execute lock 1
+--wire Sync
+--wire Q ROLLBACK
+--wire Q DISCARD ALL

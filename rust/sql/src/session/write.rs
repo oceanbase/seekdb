@@ -139,9 +139,15 @@ pub(super) fn returning_labels(
     access: &Access<'_>,
     returned: Option<&super::QueryRows>,
 ) -> error::Result<super::SavedLabels> {
+    let Some((columns, rows)) = returned else { return Ok(super::SavedLabels::default()) };
+    save_labels(access, columns, rows)
+}
+
+pub(super) fn save_labels(
+    access: &Access<'_>, columns: &[crate::SelectColumn], rows: &[Vec<ScalarValue>],
+) -> error::Result<super::SavedLabels> {
     use sql_types::Oid;
     let mut labels = super::SavedLabels::default();
-    let Some((columns, rows)) = returned else { return Ok(labels) };
     let mut save = |kind, id| -> error::Result<()> {
         if let std::collections::btree_map::Entry::Vacant(entry) = labels.objects.entry((kind, id)) {
             entry.insert(access.resolver()?.object_name(kind, catalog::Oid(id))?);
@@ -1456,6 +1462,7 @@ impl Session {
             after_rows: Vec::new(),
             merge: false,
             returned: None,
+            image_memory: access.memory.reserve(),
             return_old_xmin: false,
             return_xids: false,
             return_images: false,
@@ -1812,6 +1819,7 @@ impl Session {
         if let Some(filters) = plan.target.terms.as_ref().and_then(|t| t.view_filters.as_ref()) {
             functions.observe_views(filters);
         }
+        writer.image_memory = access.memory.for_execution(control).reserve();
         writer.returned = plan.returning.as_ref().map(|_| Vec::new());
         writer.return_images = plan.returning.as_ref().is_some_and(|output| !output.versions.is_empty());
         writer.return_xids = plan.returning.as_ref().is_some_and(|r| r.needs_xmin || r.needs_xmax);
@@ -1975,14 +1983,23 @@ impl Session {
                 }
                 Ok(values::Row::from_values(values))
             };
+            let mut memory = access.memory.for_execution(control).reserve();
             let rows = match &mut output.projection {
                 ReturningProjection::Row { expressions, .. } => functions.evaluate(|eval| {
-                    images.into_iter().map(|image| {
+                    let mut rows = Vec::new();
+                    for image in images {
+                        memory.reserve_slot(&mut rows)?;
                         let image = project(image, false)?;
-                        expressions.iter().map(|expr| {
-                            Ok(expr.evaluate_row_with_parameters(&image, parameters, eval)?)
-                        }).collect::<error::Result<Vec<_>>>()
-                    }).collect::<error::Result<Vec<_>>>()
+                        memory.grow(expressions.len() * size_of::<ScalarValue>())?;
+                        let mut row = Vec::with_capacity(expressions.len());
+                        for expr in expressions.iter() {
+                            let value = expr.evaluate_row_with_parameters(&image, parameters, eval)?;
+                            memory.grow(value.retained_payload_bytes())?;
+                            row.push(value);
+                        }
+                        rows.push(row);
+                    }
+                    Ok(rows)
                 })?,
                 ReturningProjection::Query(read) => {
                     let input = read.returning_input(output.versions.len() + usize::from(output.query_source.is_some()))?;
@@ -1996,6 +2013,7 @@ impl Session {
                         read.execute(parameters, access, context, eval, |mut batches| {
                             while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
                                 control.account_rows(&mut retained, &batch)?;
+                                for row in &batch { memory.grow(super::portal::row_bytes(row))?; }
                                 rows.extend(batch);
                             }
                             Ok(())

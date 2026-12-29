@@ -51,6 +51,8 @@ pub(super) struct Rows {
 
 pub(super) use parser::CursorMotion as Motion;
 mod command;
+mod stored;
+pub(super) use stored::{column_bytes, Stored};
 mod query;
 pub(super) use query::{Query, QueryPlan};
 
@@ -128,19 +130,7 @@ impl Portals {
         control: ExecContext<'_>,
     ) -> error::Result<u64> {
         self.available(name)?;
-        let bytes = columns.iter().fold(
-            size_of::<Entry>() + size_of::<String>() + name.len() + source.len(),
-            |n, c| {
-                n.saturating_add(
-                    size_of::<SelectColumn>()
-                        + c.name.len()
-                        + c.original_name.len()
-                        + c.table.len()
-                        + c.original_table.len()
-                        + c.schema.len(),
-                )
-            },
-        );
+        let bytes = size_of::<Entry>() + size_of::<String>() + name.len() + source.len() + column_bytes(columns);
         let info = super::cursor::Info::new(source)?;
         let id = self.serial.get().checked_add(1).ok_or(MemoryLimit)?;
         self.charge(bytes, control)?;
@@ -264,9 +254,13 @@ impl Portals {
     }
 }
 
-fn row_bytes(row: &Row) -> usize {
+pub(super) fn row_bytes(row: &Row) -> usize {
+    row_payload(row).saturating_add(2 * size_of::<Row>())
+}
+
+fn row_payload(row: &Row) -> usize {
     row.iter().fold(
-        2 * size_of::<Row>() + row.capacity() * size_of::<ScalarValue>(),
+        row.capacity() * size_of::<ScalarValue>(),
         |n, v| n.saturating_add(v.retained_payload_bytes()),
     )
 }

@@ -1,0 +1,199 @@
+> Q CREATE TEMP TABLE wp_w(i integer primary key)
+C CREATE TABLE
+Z(I)
+> Q BEGIN
+C BEGIN
+Z(T)
+> Parse ins INSERT INTO wp_w VALUES(1),(2),(3) RETURNING i
+> Bind p ins
+> Execute p 2
+> Flush
+1
+2
+D "1"
+D "2"
+s
+> Execute p 2
+> Execute p 2
+> Sync
+D "3"
+C INSERT 0 1
+C INSERT 0 0
+Z(T)
+> Q COMMIT
+C COMMIT
+Z(I)
+> Q BEGIN
+C BEGIN
+Z(T)
+> Parse up UPDATE wp_w SET i=i+10 RETURNING i
+> Bind u up
+> Execute u 2
+> Close P u
+> Sync
+1
+2
+D "11"
+D "12"
+s
+3
+Z(T)
+> Q SELECT i FROM wp_w ORDER BY i
+T i:23/0
+D "11"
+D "12"
+D "13"
+C SELECT 3
+Z(T)
+> Q ROLLBACK
+C ROLLBACK
+Z(I)
+> Q BEGIN
+C BEGIN
+Z(T)
+> Parse del DELETE FROM wp_w RETURNING i
+> Bind d del
+> Execute d 2
+> Execute d 2
+> Sync
+1
+2
+D "1"
+D "2"
+s
+D "3"
+C DELETE 1
+Z(T)
+> Q COMMIT
+C COMMIT
+Z(I)
+> Parse cte WITH a AS (INSERT INTO wp_w VALUES (4),(5),(6) RETURNING i) SELECT i FROM a ORDER BY i
+> Bind c cte
+> Execute c 1
+> Execute c 0
+> Sync
+1
+2
+D "4"
+s
+D "5"
+D "6"
+C SELECT 2
+Z(I)
+> Q SELECT i FROM wp_w ORDER BY i
+T i:23/0
+D "4"
+D "5"
+D "6"
+C SELECT 3
+Z(I)
+> Parse bad INSERT INTO wp_w VALUES(7),(8) RETURNING i
+> Bind p bad
+> Execute p 1
+> Execute missing 1
+> Sync
+1
+2
+D "7"
+s
+E 34000
+Z(I)
+> Q SELECT i FROM wp_w ORDER BY i
+T i:23/0
+D "4"
+D "5"
+D "6"
+C SELECT 3
+Z(I)
+> Q BEGIN
+C BEGIN
+Z(T)
+> Bind d del
+> Sync
+2
+Z(T)
+> Q FETCH 1 FROM d
+T i:23/0
+D "4"
+C FETCH 1
+Z(T)
+> Execute d 1
+> Close P d
+> Sync
+D "5"
+s
+3
+Z(T)
+> Q SELECT count(*) AS n FROM wp_w
+T n:20/0
+D "0"
+C SELECT 1
+Z(T)
+> Q ROLLBACK
+C ROLLBACK
+Z(I)
+> Q BEGIN
+C BEGIN
+Z(T)
+> Q DECLARE q CURSOR FOR SELECT i FROM wp_w ORDER BY i
+C DECLARE CURSOR
+Z(T)
+> Parse f FETCH 2 FROM q
+> Bind p f
+> Execute p 1
+> Sync
+1
+2
+D "4"
+s
+Z(T)
+> Q FETCH 1 FROM q
+T i:23/0
+D "6"
+C FETCH 1
+Z(T)
+> Execute p 0
+> Sync
+D "5"
+C FETCH 1
+Z(T)
+> Q ROLLBACK
+C ROLLBACK
+Z(I)
+> Parse t SHOW server_encoding
+> Bind p t
+> Execute p 1
+> Execute p 1
+> Sync
+1
+2
+D "UTF8"
+s
+C SHOW
+Z(I)
+> Parse cin COPY wp_w FROM STDIN
+> Bind p cin
+> Execute p 1
+> Flush
+1
+2
+G
+> CopyData 9
+> CopyDone
+> Sync
+C COPY 1
+Z(I)
+> Parse cout COPY (SELECT i FROM wp_w ORDER BY i) TO STDOUT
+> Bind p cout
+> Execute p 1
+> Sync
+1
+2
+H
+d "4\n"
+d "5\n"
+d "6\n"
+d "9\n"
+c
+C COPY 4
+Z(I)

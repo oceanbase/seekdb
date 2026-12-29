@@ -665,7 +665,9 @@ impl Conflict {
                     values.extend_from_within(..width);
                     values.extend_from_within(..width);
                 }
-                writer.writer.returned.as_mut().ok_or_else(sql_error::unsupported)?.push(crate::rows::write::ReturnedRow {
+                let rows = writer.writer.returned.as_mut().ok_or_else(sql_error::unsupported)?;
+                crate::rows::write::reserve_image(&mut writer.writer.image_memory, rows, &values)?;
+                rows.push(crate::rows::write::ReturnedRow {
                     row: values::Row::from_values(values), event: catalog::TriggerEvent::Update, old_xmin: None, old_table: leaf, table: leaf,
                 });
                 return Ok(true);

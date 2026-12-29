@@ -1173,8 +1173,8 @@ def bind_frame(statement, portal=b"", values=(), inputs=(), outputs=()):
                  + wire_values(values) + formats(outputs))
 
 
-def execute_frame(portal=b""):
-    return frame(b"E", portal + b"\0" + struct.pack("!I", 0))
+def execute_frame(portal=b"", max_rows=0):
+    return frame(b"E", portal + b"\0" + struct.pack("!i", max_rows))
 
 
 def exchange(sock, reader, *messages, copy_data=()):
@@ -1294,6 +1294,54 @@ def check_portal_lifetime(sock, reader):
     expect([missing, failed], run_named, sync)
     expect([(b"C", b"ROLLBACK\0"), idle], rollback)
     expect([*one, idle], count_bind, run, sync)
+
+
+def check_suspended_portals(sock, reader):
+    sync = frame(b"S")
+    parsed, bound, suspended = (b"1", b""), (b"2", b""), (b"s", b"")
+    idle, active = (b"Z", b"I"), (b"Z", b"T")
+
+    def expect(want, *messages):
+        got = exchange(sock, reader, *messages)
+        assert got == want, (want, got)
+
+    def row(i):
+        return b"D", wire_values([str(i).encode()])
+
+    expect([(b"C", b"BEGIN\0"), active], frame(b"Q", b"BEGIN\0"))
+    expect([parsed, bound, bound, row(1), row(2), suspended, row(1), suspended, active],
+           parse_frame(b"page", b"SELECT i FROM generate_series(1,3) g(i)"),
+           bind_frame(b"page", b"p"), bind_frame(b"page", b"q"),
+           execute_frame(b"p", 2), execute_frame(b"q", 1), sync)
+    expect([row(3), suspended, row(2), row(3), (b"C", b"SELECT 2\0"),
+            (b"C", b"SELECT 0\0"), active],
+           execute_frame(b"p", 1), execute_frame(b"q", -1), execute_frame(b"p", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], frame(b"Q", b"ROLLBACK\0"))
+    expect([(b"C", b"CREATE TABLE\0"), idle],
+           frame(b"Q", b"CREATE TEMP TABLE pages(i int)\0"))
+    expect([parsed, bound, row(1), suspended, (b"3", b""), idle],
+           parse_frame(b"ins", b"INSERT INTO pages VALUES (1),(2),(3) RETURNING i"),
+           bind_frame(b"ins", b"r"), execute_frame(b"r", 1), frame(b"C", b"Pr\0"), sync)
+    expect([parsed, bound, (b"E", b"0A000"), idle],
+           parse_frame(b"locked", b"SELECT i FROM pages FOR UPDATE"),
+           bind_frame(b"locked"), execute_frame(b"", 1), sync)
+    expect([parsed, bound, (b"E", b"53200"), idle],
+           parse_frame(b"large", b"INSERT INTO pages SELECT i FROM generate_series(1,70) g(i) "
+                       b"RETURNING repeat('x',1048576)"),
+           bind_frame(b"large"), execute_frame(b"", 1), sync)
+    expect([(b"C", b"BEGIN\0"), active], frame(b"Q", b"BEGIN\0"))
+    expect([parsed, bound, row(1), suspended, active],
+           parse_frame(b"chunk", b"INSERT INTO pages SELECT i FROM generate_series(1,36) g(i) "
+                       b"RETURNING CASE WHEN i = 1 THEN '1' ELSE repeat('x',1048576) END"),
+           bind_frame(b"chunk", b"one"), execute_frame(b"one", 1), sync)
+    expect([(b"3", b""), bound, row(1), suspended, active],
+           frame(b"C", b"Pone\0"), bind_frame(b"chunk", b"two"), execute_frame(b"two", 1), sync)
+    expect([bound, (b"E", b"53200"), (b"Z", b"E")],
+           bind_frame(b"chunk", b"three"), execute_frame(b"three", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], frame(b"Q", b"ROLLBACK\0"))
+    expect([parsed, bound, row(3), (b"C", b"SELECT 1\0"), idle],
+           parse_frame(b"verify", b"SELECT count(*) FROM pages"),
+           bind_frame(b"verify"), execute_frame(b"", 2), sync)
 
 
 def check_copy_batch(sock, reader):
@@ -1772,6 +1820,7 @@ def check_extended_protocol(client):
         sock.settimeout(10)
         with sock.makefile("rb") as reader:
             check_portal_lifetime(sock, reader)
+            check_suspended_portals(sock, reader)
             check_array_formats(sock, reader)
             check_mixed_formats(sock, reader)
             check_mixed_scalars(sock, reader)

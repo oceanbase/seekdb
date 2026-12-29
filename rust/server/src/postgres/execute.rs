@@ -13,9 +13,9 @@
 // limitations under the License.
 
 use super::*;
-use pgwire::api::query::{send_describe_response, send_execution_response};
-use pgwire::api::results::{DescribePortalResponse, DescribeStatementResponse};
+use pgwire::api::query::send_execution_response;
 use pgwire::api::PgWireConnectionState as State;
+use pgwire::messages::data::{NoData, ParameterDescription, RowDescription};
 use pgwire::messages::extendedquery::PortalSuspended;
 use pgwire::messages::response::EmptyQueryResponse;
 
@@ -27,10 +27,12 @@ fn format(codes: &[i16]) -> Format {
     }
 }
 
-fn check_description(client: &impl ClientInfo, columns: &[sql::SelectColumn]) -> PgWireResult<()> {
-    if client.transaction_status() == TransactionStatus::Error && !columns.is_empty() {
-        return Err(errors::error(SqlState::IN_FAILED_SQL_TRANSACTION,
-            "current transaction is aborted, commands ignored until end of transaction block"));
+fn check_description(client: &impl ClientInfo, returns_rows: bool) -> PgWireResult<()> {
+    if client.transaction_status() == TransactionStatus::Error && returns_rows {
+        return Err(errors::error(
+            SqlState::IN_FAILED_SQL_TRANSACTION,
+            "current transaction is aborted, commands ignored until end of transaction block",
+        ));
     }
     Ok(())
 }
@@ -44,27 +46,40 @@ impl QueryHandler {
         PgWireError: From<C::Error>,
     {
         let name = message.name.as_deref().unwrap_or_default();
-        match message.target_type {
+        let (fields, returns_rows) = match message.target_type {
             TARGET_TYPE_BYTE_STATEMENT => {
                 self.publish_named(client.portal_store(), message.name.as_deref());
-                let description = match client.portal_store().get_statement(name) {
+                let (parameters, fields, returns_rows) = match client.portal_store().get_statement(name) {
                     Some(Entry::Value(stmt)) => {
-                        check_description(client, &stmt.statement.metadata.columns)?;
-                        self.do_describe_statement(client, &stmt).await?
+                        let returns_rows = stmt.statement.metadata.returns_rows;
+                        check_description(client, returns_rows)?;
+                        let description = self.do_describe_statement(client, &stmt).await?;
+                        (description.parameters, description.fields, returns_rows)
                     }
-                    Some(Entry::Empty) => DescribeStatementResponse::new(Vec::new(), Vec::new()),
+                    Some(Entry::Empty) => (Vec::new(), Vec::new(), false),
                     None => return Err(PgWireError::StatementNotFound(name.into())),
                 };
-                send_describe_response(client, &description).await
+                let oids = parameters.iter().map(|ty| ty.oid()).collect();
+                client.feed(PgWireBackendMessage::ParameterDescription(ParameterDescription::new(oids))).await?;
+                (fields, returns_rows)
             }
             TARGET_TYPE_BYTE_PORTAL => {
                 let portal = self.session.lock().portal_description(name).map_err(errors::query_error)?;
-                check_description(client, portal.columns())?;
-                let fields = types::fields(portal.columns(), &format(&portal.formats)).map_err(errors::query_error)?;
-                send_describe_response(client, &DescribePortalResponse::new(fields)).await
+                let returns_rows = portal.returns_rows();
+                check_description(client, returns_rows)?;
+                let fields =
+                    types::fields(portal.columns(), &format(&portal.formats)).map_err(errors::query_error)?;
+                (fields, returns_rows)
             }
-            _ => Err(PgWireError::InvalidTargetType(message.target_type)),
-        }
+            _ => return Err(PgWireError::InvalidTargetType(message.target_type)),
+        };
+        let frame = if returns_rows {
+            PgWireBackendMessage::RowDescription(RowDescription::new(fields.iter().map(Into::into).collect()))
+        } else {
+            PgWireBackendMessage::NoData(NoData::new())
+        };
+        client.send(frame).await?;
+        Ok(())
     }
 
     pub(super) fn run_portal<C>(&self, client: &mut C, name: &str, limit: usize) -> PgWireResult<Option<Response>>
@@ -81,9 +96,8 @@ impl QueryHandler {
             let mut session = self.session.lock();
             let mut output = output::Rows::new(&self.output, &format, Some(portal.columns()));
             output.set_format(&session);
-            let reply = session.execute_portal(name, limit, failed, |columns, batch, names| {
-                output.write(columns, batch, names)
-            });
+            let reply = session
+                .execute_portal(name, limit, failed, |columns, batch, names| output.write(columns, batch, names));
             match reply.transpose() {
                 Some(result) => self.complete(&mut session, output, result, client.portal_store()),
                 None => {
@@ -115,7 +129,9 @@ impl QueryHandler {
         let response = self.run_portal(client, name, message.max_rows.max(0) as usize)?;
         match response {
             None => client.send(PgWireBackendMessage::PortalSuspended(PortalSuspended::new())).await?,
-            Some(Response::EmptyQuery) => client.feed(PgWireBackendMessage::EmptyQueryResponse(EmptyQueryResponse::new())).await?,
+            Some(Response::EmptyQuery) => {
+                client.feed(PgWireBackendMessage::EmptyQueryResponse(EmptyQueryResponse::new())).await?
+            }
             Some(Response::Execution(tag)) => send_execution_response(client, tag).await?,
             Some(Response::TransactionStart(tag)) => {
                 send_execution_response(client, tag).await?;

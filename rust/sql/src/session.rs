@@ -182,6 +182,7 @@ pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
 /// Literal and generic point plans rebind by OID and catalog revision.
 #[derive(Clone)]
 pub struct PreparedMetadata {
+    pub returns_rows: bool,
     pub parameters: Vec<Option<SqlType>>,
     pub columns: Vec<crate::SelectColumn>,
     // Rebinding under fresh relation locks must not reinterpret constants.
@@ -203,6 +204,7 @@ impl PreparedMetadata {
     pub fn new(parameters: Vec<Option<SqlType>>, columns: Vec<crate::SelectColumn>) -> Self {
         Self {
             parameters,
+            returns_rows: !columns.is_empty(),
             columns,
             input: None,
             write_targets: Vec::new(),
@@ -694,6 +696,8 @@ impl Session {
         Ok(())
     }
 
+    pub fn in_implicit_extended_block(&self) -> bool { self.extended && self.implicit_block }
+
     pub fn finish_extended_block(&mut self, commit: bool) -> error::Result<()> {
         self.clear_bound_portals();
         if std::mem::take(&mut self.extended) && self.implicit_block {
@@ -823,6 +827,9 @@ impl Session {
         }
         let mut write_targets = Vec::new();
         let mut records = record::RecordCasts::default();
+        let returns_rows = matches!(&statement, Statement::Select { .. })
+            || matches!(&statement, Statement::Session(SessionCommand::Cursor(node))
+                if matches!(node.cursor_command(), Some(parser::CursorCommand::Fetch { is_move: false, .. })));
         let (mut parameters, columns) = match statement {
             Statement::Session(SessionCommand::Cursor(node)) if count == 0 => {
                 let columns = match node.cursor_command() {
@@ -902,6 +909,7 @@ impl Session {
             }
         }
         let mut metadata = PreparedMetadata::new(parameters, columns);
+        metadata.returns_rows |= returns_rows;
         metadata.input = Some(Arc::new(self.literal_input()));
         metadata.write_targets = write_targets;
         metadata.records = records;

@@ -1,0 +1,72 @@
+--wire Q CREATE TEMP TABLE wp_w(i integer primary key)
+--wire Q BEGIN
+--wire Parse ins INSERT INTO wp_w VALUES(1),(2),(3) RETURNING i
+--wire Bind p ins
+--wire Execute p 2
+--wire Flush
+--wire Execute p 2
+--wire Execute p 2
+--wire Sync
+--wire Q COMMIT
+--wire Q BEGIN
+--wire Parse up UPDATE wp_w SET i=i+10 RETURNING i
+--wire Bind u up
+--wire Execute u 2
+--wire Close P u
+--wire Sync
+--wire Q SELECT i FROM wp_w ORDER BY i
+--wire Q ROLLBACK
+--wire Q BEGIN
+--wire Parse del DELETE FROM wp_w RETURNING i
+--wire Bind d del
+--wire Execute d 2
+--wire Execute d 2
+--wire Sync
+--wire Q COMMIT
+--wire Parse cte WITH a AS (INSERT INTO wp_w VALUES (4),(5),(6) RETURNING i) SELECT i FROM a ORDER BY i
+--wire Bind c cte
+--wire Execute c 1
+--wire Execute c 0
+--wire Sync
+--wire Q SELECT i FROM wp_w ORDER BY i
+--wire Parse bad INSERT INTO wp_w VALUES(7),(8) RETURNING i
+--wire Bind p bad
+--wire Execute p 1
+--wire Execute missing 1
+--wire Sync
+--wire Q SELECT i FROM wp_w ORDER BY i
+--wire Q BEGIN
+--wire Bind d del
+--wire Sync
+--wire Q FETCH 1 FROM d
+--wire Execute d 1
+--wire Close P d
+--wire Sync
+--wire Q SELECT count(*) AS n FROM wp_w
+--wire Q ROLLBACK
+--wire Q BEGIN
+--wire Q DECLARE q CURSOR FOR SELECT i FROM wp_w ORDER BY i
+--wire Parse f FETCH 2 FROM q
+--wire Bind p f
+--wire Execute p 1
+--wire Sync
+--wire Q FETCH 1 FROM q
+--wire Execute p 0
+--wire Sync
+--wire Q ROLLBACK
+--wire Parse t SHOW server_encoding
+--wire Bind p t
+--wire Execute p 1
+--wire Execute p 1
+--wire Sync
+--wire Parse cin COPY wp_w FROM STDIN
+--wire Bind p cin
+--wire Execute p 1
+--wire Flush
+--wire CopyData 9
+--wire CopyDone
+--wire Sync
+--wire Parse cout COPY (SELECT i FROM wp_w ORDER BY i) TO STDOUT
+--wire Bind p cout
+--wire Execute p 1
+--wire Sync

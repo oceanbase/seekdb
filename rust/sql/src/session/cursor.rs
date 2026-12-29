@@ -247,6 +247,8 @@ struct Portal {
     serial: u64,
     info: Info,
     wire: Option<PortalDescription>,
+    memory: Option<executor::Reservation>,
+    input: Option<executor::Reservation>,
     state: State,
 }
 
@@ -255,7 +257,7 @@ enum State {
     Running,
     Failed,
     Ready(Box<Cursor>),
-    Bound(Vec<ScalarValue>),
+    Bound(Vec<ScalarValue>, wire::Strategy),
     Stream(Box<wire::Stream>),
     Done,
 }
@@ -276,7 +278,6 @@ impl Portal {
 pub(crate) struct Portals {
     entries: std::collections::BTreeMap<String, Portal>,
     serial: u64,
-
 }
 
 impl Portals {
@@ -349,7 +350,6 @@ impl Portals {
                 _ => false,
             }
         });
-
     }
 
     pub(super) fn mark(&self) -> u64 {
@@ -365,14 +365,19 @@ impl Portals {
         self.entries.contains_key(name)
     }
 
-    pub(super) fn begin(&mut self, name: &str, source: &[u8]) -> error::Result<()> {
+    fn available(&self, name: &str) -> error::Result<()> {
         if self.entries.contains_key(name) {
             return Err(Diagnostic::error(SqlState::DUPLICATE_CURSOR,
                 format!(r#"cursor "{name}" already exists"#)).into());
         }
+        Ok(())
+    }
+
+    pub(super) fn begin(&mut self, name: &str, source: &[u8]) -> error::Result<()> {
+        self.available(name)?;
         let info = Info::new(source)?;
         self.serial = self.serial.checked_add(1).ok_or(executor::MemoryLimit)?;
-        self.entries.insert(name.to_owned(), Portal { serial: self.serial, info, wire: None, state: State::Opening });
+        self.entries.insert(name.to_owned(), Portal { serial: self.serial, info, wire: None, memory: None, input: None, state: State::Opening });
         Ok(())
     }
 

@@ -92,6 +92,7 @@ impl ViewRows<'_, '_, '_> {
                 }
             }
             values.extend_from_slice(self.captured);
+            crate::rows::write::reserve_image(&mut writer.image_memory, output, &values)?;
             output.push(ReturnedRow {
                 row: Row::from_values(values),
                 event,

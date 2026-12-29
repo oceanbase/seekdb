@@ -82,14 +82,76 @@ s
 C SELECT 0
 Z(I)
 > Parse z SELECT FROM generate_series(1,2)
+> Describe S z
 > Bind p z
+> Describe P p
 > Execute p 1
 > Execute p 0
 > Sync
 1
+t []
+T
 2
+T
 D
 s
 D
 C SELECT 1
+Z(I)
+> Q CREATE TEMP TABLE wp_cmd(i int)
+C CREATE TABLE
+Z(I)
+> Parse cmd INSERT INTO wp_cmd VALUES($1)
+> Describe S cmd
+> Bind p cmd - 3
+> Describe P p
+> Execute p 1
+> Sync
+1
+t [23]
+n
+2
+n
+C INSERT 0 1
+Z(I)
+> Parse p SELECT i FROM generate_series(1,4) x(i)
+> Bind p p
+> Execute p 1
+> Flush
+1
+2
+D "1"
+s
+> Q SELECT 7
+T ?column?:23/0
+D "7"
+C SELECT 1
+Z(T)
+> Execute p 1
+> Sync
+D "2"
+s
+Z(I)
+> Q BEGIN
+C BEGIN
+Z(T)
+> Parse lock SELECT 1
+> Bind lock lock
+> Sync
+1
+2
+Z(T)
+> Q DEALLOCATE lock
+C DEALLOCATE
+Z(T)
+> Execute lock 1
+> Sync
+D "1"
+s
+Z(T)
+> Q ROLLBACK
+C ROLLBACK
+Z(I)
+> Q DISCARD ALL
+C DISCARD ALL
 Z(I)

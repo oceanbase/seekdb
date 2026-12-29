@@ -625,18 +625,27 @@ impl SimpleQueryHandler for QueryHandler {
         } else {
             None
         };
-        let Some(statements) = batch else {
-            self.resume_transaction(client, &query.query);
-            return self._on_query(client, query).await;
-        };
-        if statements.len() <= 1 {
-            let single = statements.first().copied().unwrap_or_default();
-            self.resume_transaction(client, single);
-            return self._on_query(client, Query::new(single.to_owned())).await;
+        let implicit = client.transaction_status() == TransactionStatus::Idle
+            && self.session.lock().in_implicit_extended_block();
+        if implicit {
+            client.set_transaction_status(TransactionStatus::Transaction);
         }
-        client.set_state(pgwire::api::PgWireConnectionState::QueryInProgress);
-        client.flush().await?;
-        self.run_batch(client, &statements, Ok(None)).await
+        let result = match batch {
+            Some(statements) if statements.len() > 1 => {
+                client.set_state(pgwire::api::PgWireConnectionState::QueryInProgress);
+                client.flush().await?;
+                self.run_batch(client, &statements, Ok(None)).await
+            }
+            single => {
+                let sql = single.as_ref().map_or(query.query.as_str(), |s| s.first().copied().unwrap_or_default());
+                self.resume_transaction(client, sql);
+                self._on_query(client, Query::new(sql.to_owned())).await
+            }
+        };
+        if implicit && self.session.lock().in_implicit_extended_block() {
+            client.set_transaction_status(TransactionStatus::Idle);
+        }
+        result
     }
 
     async fn do_query<C>(&self, client: &mut C, query: &str) -> PgWireResult<Vec<Response>>
