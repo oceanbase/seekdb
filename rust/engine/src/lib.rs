@@ -50,7 +50,7 @@ mod startup;
 pub use tablet::{
     BlockSampleRange, BlockSampleScan, Error as TabletError, IndexColumn, KeyScan, ManifestError,
     SstableError,
-    ScanScope, TableLayout, TabletRead, TabletScan, VisibleRow, MAX_ROW_BYTES,
+    ScanScope, ScanVersion, TableLayout, TabletRead, TabletScan, VisibleRow, MAX_ROW_BYTES,
 };
 use tablet::TabletStore;
 pub use catalog_storage::METADATA_TABLET;
@@ -175,6 +175,17 @@ pub fn transaction_failure(error: &error::Error) -> Option<error::transaction::F
     None
 }
 
+/// Selected retained bytes for one engine. Fields are disjoint estimates.
+/// Excludes WAL internals, temporary buffers, allocator overhead and view metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryUsage {
+    pub row_bytes: usize,
+    pub buffered_redo_bytes: usize,
+    pub sstable_index_bytes: usize,
+    /// Unavailable if a cache shard could not be sampled without waiting.
+    pub span_cache_bytes: Option<usize>,
+}
+
 pub struct StorageEngine {
     engine: Arc<Engine>,
     validation: online_index::Validation,
@@ -188,6 +199,19 @@ pub struct StorageEngine {
 impl StorageEngine {
     fn transaction_engine(&self) -> &Engine {
         &self.engine
+    }
+
+    /// Sample existing accounts without waiting for writers. The fields
+    /// can reflect slightly different times.
+    pub fn memory_usage(&self) -> MemoryUsage {
+        let tx = self.engine.memory_usage();
+        let cache = self.tablets.cache_usage();
+        MemoryUsage {
+            row_bytes: tx.row_bytes,
+            buffered_redo_bytes: tx.buffered_redo_bytes,
+            sstable_index_bytes: cache.index_bytes,
+            span_cache_bytes: cache.span_bytes,
+        }
     }
 
     /// The durable end of the WAL stream, independent of apply progress.

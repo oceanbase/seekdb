@@ -14,22 +14,43 @@
 
 //! One packed key buffer per page. Offsets are bounded by the on-disk index limit.
 use super::*;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use crate::io::{BlockBatch, IndexCharge};
 use std::ops::Range;
 use std::mem::size_of_val;
+
+// A cached directory pins both the lease and the resolved block object.
+pub(super) enum Object<'a> {
+    Cached(directory::Cached<'a>),
+    Borrowed(&'a BlockObject),
+    Owned(BlockObject),
+}
+
+impl std::ops::Deref for Object<'_> {
+    type Target = BlockObject;
+
+    fn deref(&self) -> &BlockObject {
+        match self {
+            Self::Cached(dir) => &dir.reader.object,
+            Self::Borrowed(object) => object,
+            Self::Owned(object) => object,
+        }
+    }
+}
 
 pub(super) struct Entry<'a> {
     /// Highest commit in an independent single-version macro. MAX forces
     /// inspection for pending rows, repeated keys or unclassified blocks.
     pub single_through: u64,
-    pub directory: &'a OnceLock<Box<directory::Directory>>,
-    pub object: BlockObject,
+    pub directory: &'a OnceLock<Arc<directory::Slot>>,
+    // A page or its published directory already holds the block lease.
+    // Acquire a new one only when resolving an uncached on-disk reference.
+    pub object: Object<'a>,
 }
 
 pub(super) struct Macro<T> {
     single_through: u64,
-    pub directory: OnceLock<Box<directory::Directory>>,
+    pub directory: OnceLock<Arc<directory::Slot>>,
     key: Range<u32>,
     object: T,
 }
@@ -158,13 +179,14 @@ fn decode(data: &[u8], mut visit: impl FnMut(&[u8], BlockObjectRef, u64, u64) ->
         return Err(INVALID.into());
     }
     for i in 0..index.row_count() {
-        let key = index.cell(i, 0)?.bytes()?;
+        let [key, index, generation, length, high, single] = index.cells(i)?;
+        let key = key.bytes()?;
         if key.is_empty() {
             return Err(INVALID.into());
         }
-        let first = BlockId::new(index.cell(i, 1)?.as_u64()?, index.cell(i, 2)?.as_u64()?)?;
-        let length = NonZeroU64::new(index.cell(i, 3)?.as_u64()?).ok_or(INVALID)?;
-        visit(key, BlockObjectRef { first, length }, index.cell(i, 4)?.as_u64()?, index.cell(i, 5)?.as_u64()?)?;
+        let first = BlockId::new(index.as_u64()?, generation.as_u64()?)?;
+        let length = NonZeroU64::new(length.as_u64()?).ok_or(INVALID)?;
+        visit(key, BlockObjectRef { first, length }, high.as_u64()?, single.as_u64()?)?;
     }
     Ok(())
 }
@@ -189,6 +211,9 @@ pub(super) struct Leaf {
     through: usize,
     disk: BlockObject,
     reservations: Mutex<Option<BlockBatch>>,
+    // Borrow a resident page without a shared lock or a per-read Arc clone.
+    resident: OnceLock<Window>,
+    cached: Arc<RwLock<Option<Window>>>,
     bytes: u64,
     high: u64,
 }
@@ -201,6 +226,8 @@ impl Leaf {
             through: start.checked_add(page.len()).ok_or(INVALID)?,
             bytes: page.bytes() + disk.reference().length.get(),
             high: page.high().max(disk.physical_end()),
+            resident: OnceLock::new(),
+            cached: Arc::default(),
             reservations: Mutex::new(Some(BlockBatch::pin(page.iter().map(|m| &m.object))?)),
             disk,
         })
@@ -232,6 +259,7 @@ impl Leaf {
 
     fn load(&self, first: usize) -> Result<Page<(BlockObjectRef, u64)>> {
         let mut builder = PageBuilder::default();
+        builder.entries.try_reserve_exact(self.through - first).map_err(BlockError::Memory)?;
         let mut bytes = self.disk.reference().length.get();
         let mut high = self.disk.physical_end();
         decode(&read_object(&self.disk)?, |key, r, end, single_through| {
@@ -255,63 +283,84 @@ impl Leaf {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct Window {
-    pub first: usize,
-    page: Arc<Page<(BlockObjectRef, u64)>>,
+pub(super) type Window = Arc<IndexPage>;
+
+pub(super) struct IndexPage {
+    first: usize,
+    page: Page<(BlockObjectRef, u64)>,
     leaf: usize,
+    // Eviction unlinks the page. Keep charging until its last reader leaves.
+    charge: Option<IndexCharge>,
 }
-impl Window {
-    pub fn covers(&self, i: usize) -> bool {
+
+impl IndexPage {
+    fn covers(&self, i: usize) -> bool {
         i >= self.first && i - self.first < self.page.len()
+    }
+}
+
+impl crate::io::IndexVictim for RwLock<Option<Window>> {
+    fn try_evict(&self) -> bool {
+        let Ok(mut slot) = self.try_write() else {
+            return false;
+        };
+        // A cursor pins its current page, including any loaded directories.
+        if slot.as_ref().is_some_and(|page| Arc::strong_count(page) > 1) {
+            return false;
+        }
+        slot.take();
+        true
     }
 }
 
 pub(super) struct Tree {
     high: u64,
     leaves: Box<[Leaf]>,
-    cache: Mutex<std::collections::VecDeque<(Window, IndexCharge)>>,
 }
 
 impl Tree {
-    fn load(&self, i: usize) -> Result<Window> {
-        let first = if i == 0 { 0 } else { self.leaves[i - 1].through };
-        let hit = |cache: &mut std::collections::VecDeque<(Window, IndexCharge)>| {
-            let pos = cache.iter().position(|(w, _)| w.first == first)?;
-            let item = cache.remove(pos)?;
-            let window = item.0.clone();
-            cache.push_front(item);
-            Some(window)
-        };
-        if let Some(window) = hit(&mut self.cache.lock().unwrap()) {
+    fn page<'a>(&'a self, leaf: usize, pin: &'a mut Option<Window>) -> Result<&'a IndexPage> {
+        if let Some(window) = self.leaves[leaf].resident.get() {
+            *pin = None;
             return Ok(window);
         }
-        // No mutex spans disk I/O. A concurrent fill wins on the second check.
+        if pin.as_ref().is_none_or(|w| w.leaf != leaf) {
+            *pin = Some(self.load(leaf)?);
+        }
+        Ok(pin.as_deref().unwrap())
+    }
+
+    fn load(&self, i: usize) -> Result<Window> {
         let leaf = &self.leaves[i];
+        if let Some(window) = leaf.cached.read().unwrap().as_ref() {
+            return Ok(window.clone());
+        }
+        let first = if i == 0 { 0 } else { self.leaves[i - 1].through };
         let page = leaf.load(first)?;
-        let bytes = size_of_val(&page)
+        let bytes = size_of::<IndexPage>()
             + page.keys.len()
             + size_of_val(page.entries.as_ref())
-            + 2 * size_of::<usize>()
-            + size_of::<(Window, IndexCharge)>();
-        let window = Window {
-            first,
-            page: Arc::new(page),
-            leaf: i,
-        };
-        let mut cache = self.cache.lock().unwrap();
-        if let Some(existing) = hit(&mut cache) {
-            return Ok(existing);
+            + 2 * size_of::<usize>();
+        // Load without a lock. A racing reader may already have published
+        // this immutable page. Admission never waits for another slot.
+        let mut slot = leaf.cached.write().unwrap();
+        if let Some(window) = leaf.resident.get().or(slot.as_ref()) {
+            return Ok(window.clone());
         }
-        // Evict from this table before falling back to an uncached cursor.
-        loop {
-            if let Some(charge) = leaf.disk.charge_index(bytes, directory::INDEX_BUDGET) {
-                cache.push_front((window.clone(), charge));
-                break;
-            }
-            if cache.pop_back().is_none() {
-                break;
-            }
+        // Leave at least half the file budget for replaceable pages and
+        // directories. Only the slot writer can publish either kind.
+        let limit = directory::INDEX_BUDGET;
+        if let Some(charge) = leaf.disk.charge_index(bytes, limit, limit / 2) {
+            let window = leaf.resident.get_or_init(|| {
+                Arc::new(IndexPage { first, page, leaf: i, charge: Some(charge) })
+            });
+            return Ok(window.clone());
+        }
+        let victim = Arc::downgrade(&leaf.cached);
+        let charge = leaf.disk.cache_index(bytes, limit, victim);
+        let window = Arc::new(IndexPage { first, page, leaf: i, charge });
+        if window.charge.is_some() {
+            *slot = Some(window.clone());
         }
         Ok(window)
     }
@@ -330,7 +379,6 @@ impl Index {
         Self::Paged(Box::new(Tree {
             high: leaves.iter().map(|l| l.high).max().unwrap(),
             leaves: leaves.into_boxed_slice(),
-            cache: Mutex::default(),
         }))
     }
     pub fn len(&self) -> usize {
@@ -361,7 +409,7 @@ impl Index {
         }
     }
     // A scan pins only its current page, including when no cache space
-    // is available. The resident root needs neither a pin nor a heap wrapper.
+    // is available. Inline indexes need neither a pin nor a heap wrapper.
     pub fn entry<'a>(&'a self, i: usize, pin: &'a mut Option<Window>) -> Result<(&'a [u8], Entry<'a>)> {
         if i >= self.len() {
             return Err(micro_block::Error::InvalidArgument.into());
@@ -372,14 +420,18 @@ impl Index {
                 Entry {
                     single_through: page[i].single_through,
                     directory: &page[i].directory,
-                    object: page[i].object.clone(),
+                    object: match page[i].directory.get().and_then(|s| s.get()) {
+                        Some(dir) => Object::Cached(dir),
+                        None => Object::Borrowed(&page[i].object),
+                    },
                 },
             ),
             Self::Paged(tree) => {
-                if pin.as_ref().is_none_or(|w| !w.covers(i)) {
-                    *pin = Some(tree.load(tree.leaves.partition_point(|leaf| leaf.through <= i))?);
-                }
-                let window = pin.as_ref().unwrap();
+                let leaf = match pin.as_ref() {
+                    Some(window) if window.covers(i) => window.leaf,
+                    _ => tree.leaves.partition_point(|leaf| leaf.through <= i),
+                };
+                let window = tree.page(leaf, pin)?;
                 let local = i - window.first;
                 let m = &window.page[local];
                 (
@@ -387,7 +439,10 @@ impl Index {
                     Entry {
                         single_through: m.single_through,
                         directory: &m.directory,
-                        object: tree.leaves[window.leaf].disk.related(m.object.0, m.object.1)?,
+                        object: match m.directory.get().and_then(|s| s.get()) {
+                            Some(dir) => Object::Cached(dir),
+                            None => Object::Owned(tree.leaves[window.leaf].disk.related(m.object.0, m.object.1)?),
+                        },
                     },
                 )
             }
@@ -402,10 +457,7 @@ impl Index {
                 if i == t.leaves.len() {
                     return Ok(None);
                 }
-                if pin.as_ref().is_none_or(|w| !w.covers(t.leaves[i].through - 1)) {
-                    *pin = Some(t.load(i)?);
-                }
-                let w = pin.as_ref().unwrap();
+                let w = t.page(i, pin)?;
                 Ok(Some(w.first + w.page.lower_bound(key).ok_or(INVALID)?))
             }
         }
@@ -467,8 +519,9 @@ impl Index {
             return Err(INVALID.into());
         }
         for i in 0..root.row_count() {
-            let key = root.cell(i, 0)?.bytes()?;
-            let num = |c| root.cell(i, c)?.as_u64();
+            let cells = root.cells::<8>(i)?;
+            let key = cells[0].bytes()?;
+            let num = |c: usize| cells[c].as_u64();
             let first = BlockId::new(num(1)?, num(2)?)?;
             let length = NonZeroU64::new(num(3)?).ok_or(INVALID)?;
             let r = BlockObjectRef { first, length };
@@ -496,6 +549,8 @@ impl Index {
                     high,
                     through,
                     last: key.into(),
+                    resident: OnceLock::new(),
+                    cached: Arc::default(),
                     reservations: Mutex::new(None),
                 });
                 continue;

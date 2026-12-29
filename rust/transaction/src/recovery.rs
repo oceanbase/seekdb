@@ -119,14 +119,12 @@ impl Recovery {
         wal: Stream,
         directory: Option<crate::CheckpointDirectory>,
         source: crate::PageSource,
-        memory: crate::TabletMemory,
         bootstrap: TabletId,
     ) -> Result<Self> {
         let selected = directory.map(crate::CheckpointRecords::restore_directory).transpose()?;
         let recovery = Self::open_selected(wal, selected)?;
         {
             let mut state = recovery.reader.state.write().unwrap();
-            state.rows.attach(memory)?;
             state.bootstrap_tablet = Some(bootstrap);
             state.pages.attach(source, &state.transactions.records)?;
         }

@@ -131,7 +131,7 @@ impl FlatWriter {
         self.row_offsets.len() - 1
     }
 
-    fn row_data_size(&self) -> usize {
+    pub(crate) fn row_data_size(&self) -> usize {
         // The last accepted row offset remains available after ownership of the
         // completed block has moved to the caller.
         *self.row_offsets.last().unwrap() as usize

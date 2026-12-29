@@ -53,11 +53,19 @@ impl FlatRowInfo {
 pub struct FlatBlock<'a> {
     row_data: &'a [u8],
     row_offsets: &'a [[u8; 4]],
+    layout: FlatLayout,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::sstable) struct FlatLayout {
+    header_size: usize,
+    row_data_offset: usize,
+    hash_index_size: usize,
     column_count: usize,
     rowkey_column_count: usize,
 }
 
-struct FlatRow<'a> {
+pub(in crate::sstable) struct FlatRow<'a> {
     bytes: &'a [u8],
     info: FlatRowInfo,
     cluster_count: usize,
@@ -94,21 +102,35 @@ fn read_flat_uint(bytes: &[u8], offset: usize, width: usize) -> Result<usize> {
 }
 
 impl<'a> FlatBlock<'a> {
+    pub(in crate::sstable) fn layout(&self) -> FlatLayout {
+        self.layout
+    }
+
+    // Only reuse the layout with the immutable bytes from which it was validated.
+    pub(in crate::sstable) fn from_pinned_layout(bytes: &'a [u8], layout: FlatLayout) -> Self {
+        let end = bytes.len() - layout.hash_index_size;
+        Self {
+            row_data: &bytes[layout.header_size..layout.row_data_offset],
+            row_offsets: bytes[layout.row_data_offset..end].as_chunks::<4>().0,
+            layout,
+        }
+    }
+
     pub fn new(bytes: &'a [u8]) -> Result<Self> {
         let header = validate_flat_header(bytes, read_record_header(bytes)?)?;
         header.check_expanded_record(bytes)?;
-        // The header fixes the exact size of the offset table (including the
-        // final sentinel) and any hash trailer.
-        let (data, trailer) = bytes.split_at(bytes.len() - usize::from(header.hash_index_size()));
-        if !trailer.is_empty() {
-            hash_index::validate(trailer, header.row_count)?;
-        }
-        let block = Self {
-            row_data: &data[header.header_size..header.row_data_offset],
-            row_offsets: data[header.row_data_offset..].as_chunks::<4>().0,
+        let layout = FlatLayout {
+            header_size: header.header_size,
+            row_data_offset: header.row_data_offset,
+            hash_index_size: usize::from(header.hash_index_size()),
             column_count: header.column_count,
             rowkey_column_count: header.rowkey_column_count,
         };
+        let trailer = &bytes[bytes.len() - layout.hash_index_size..];
+        if !trailer.is_empty() {
+            hash_index::validate(trailer, header.row_count)?;
+        }
+        let block = Self::from_pinned_layout(bytes, layout);
         block.validate_rows()?;
         Ok(block)
     }
@@ -130,7 +152,7 @@ impl<'a> FlatBlock<'a> {
     }
 
     pub fn column_count(&self) -> usize {
-        self.column_count
+        self.layout.column_count
     }
 
     pub fn copied_input_bytes(&self) -> usize {
@@ -163,6 +185,18 @@ impl<'a> FlatBlock<'a> {
             return Err(Error::InvalidData);
         }
         Ok(row)
+    }
+
+    pub(in crate::sstable) fn row(&self, row: usize) -> Result<FlatRow<'a>> {
+        self.open_row::<false>(row)
+    }
+
+    // A fixed-width projection opens each row and column cluster only once.
+    pub(in crate::sstable) fn cells<const N: usize>(&self, row: usize) -> Result<[Cell<'a>; N]> {
+        let mut cells = [Cell::Nop; N];
+        let mut dest = cells.iter_mut();
+        self.row(row)?.project_cells(0..N, |cell| *dest.next().unwrap() = cell)?;
+        Ok(cells)
     }
 
     pub fn row_info(&self, row: usize) -> Result<FlatRowInfo> {
@@ -209,7 +243,7 @@ impl<'a> FlatBlock<'a> {
         if range.start > range.end
             || range.end > self.row_count()
             || column_count == 0
-            || column_count > self.rowkey_column_count
+            || column_count > self.layout.rowkey_column_count
         {
             return Err(Error::InvalidArgument);
         }
@@ -222,7 +256,7 @@ impl<'a> FlatBlock<'a> {
         column_count: usize,
         compare: impl FnOnce(&RowkeyCells<'_>) -> core::result::Result<core::cmp::Ordering, E>,
     ) -> core::result::Result<core::cmp::Ordering, E> {
-        if column_count == 0 || column_count > self.rowkey_column_count {
+        if column_count == 0 || column_count > self.layout.rowkey_column_count {
             return Err(Error::InvalidArgument.into());
         }
         let mut key = RowkeyCells::new(column_count)?;
@@ -430,7 +464,7 @@ impl<'a> FlatRow<'a> {
         )
     }
 
-    fn cell(&self, column: usize) -> Result<Cell<'a>> {
+    pub(in crate::sstable) fn cell(&self, column: usize) -> Result<Cell<'a>> {
         if column >= self.info.column_count {
             return Ok(Cell::Nop);
         }

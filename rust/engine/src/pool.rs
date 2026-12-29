@@ -146,8 +146,10 @@ impl Pool {
     }
 
     // Leave capacity for the next flush even during long compactions.
-    pub fn merge_slots(&self) -> usize {
-        let cap = (self.limit - self.limit.div_ceil(4)).max(1);
+    pub fn merge_slots(&self, pressured: bool) -> usize {
+        // Let one history job make progress under pressure without queuing
+        // more pinned views or occupying the other flush workers.
+        let cap = if pressured { 1 } else { (self.limit - self.limit.div_ceil(4)).max(1) };
         self.available()
             .min(cap.saturating_sub(self.active_merges()))
     }

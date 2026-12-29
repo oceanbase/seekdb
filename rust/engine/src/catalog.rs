@@ -179,7 +179,9 @@ impl<'a> CatalogTransaction<'a> {
                     Ok(()) => Ok(None),
                     Err(transaction::Error::Outcome(error::transaction::Failure::Conflict)) => {
                         // Register while the statement snapshot is still live.
-                        let watch = engine.watch_statement_write_blocker(&self.tx.0, &stmt.0, tablet, &[key])
+                        let watch = engine.watch_statement_lock(
+                            &self.tx.0, &stmt.0, tablet.into(), key, transaction::RowLockMode::Update,
+                        )
                             .map_err(crate::TransactionError::classify)?;
                         Ok(Some(watch))
                     }
@@ -422,19 +424,19 @@ impl NewIndex for StagedTablet<'_> {
             limit: usize::MAX,
         })?;
 
-        for row in rows {
-            let (primary, row) = row?;
-            for entry in project(&primary, &row.value)? {
-                if let Err(error) = runs.append(&entry.key, entry.value_or(&primary), unique) {
+        rows.try_for_each_row(|primary, _, value| {
+            for entry in project(primary, value)? {
+                if let Err(error) = runs.append(&entry.key, entry.value_or(primary), unique) {
                     let error = error::Error::from(error);
                     if matches!(crate::transaction_failure(&error), Some(error::transaction::Failure::DuplicateKey { .. })) {
-                        return duplicate(self.id(), &primary, &row.value, error);
+                        return duplicate(self.id(), primary, value, error);
                     }
                     return Err(error);
                 }
                 crate::catalog_step("backfill");
             }
-        }
+            Ok(())
+        })?;
         drop(initial);
         let Some(online) = online else { return runs.finish() };
         let finish = || {

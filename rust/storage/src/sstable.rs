@@ -31,10 +31,11 @@ mod codec;
 pub mod micro_block;
 pub mod macro_block;
 pub use codec::{BlockPolicy, Compression, Micro, RowStoreType};
+mod bloom;
 mod directory;
 mod key;
 mod relocation;
-pub use key::{append_pending_identity, decode_key, row_namespace, row_prefix};
+pub use key::{append_pending_identity, decode_key, row_end, row_namespace, row_point_bounds, row_prefix};
 
 /// Largest logical row that leaves room for its physical record tag.
 pub use storage_row::MAX_ROW_BYTES;
@@ -47,7 +48,7 @@ pub struct PhysicalRow<V = u64> {
 }
 
 mod rows;
-pub use rows::{Projection, RowWriter, Rows, VersionRows};
+pub use rows::{Projection, RowBatch, RowWriter, Rows, VersionRows};
 
 // A row index repeats the escaped end key inside both the microblock and its
 // macroblock. An exceptional wide key can span several physical blocks.
@@ -58,12 +59,12 @@ const MAX_SPANNING_MACRO_BYTES: usize = 2 * MAX_SPANNING_KEY_BYTES;
 pub const MAX_STORED_VALUE_BYTES: usize =
     16 * 1024 * 1024 + storage_row::IMAGE_HEADER_BYTES + storage_row::field_size(None);
 
-const INLINE: [u8; 8] = *b"STLEAF03";
-const MAGIC: [u8; 8] = *b"STROOT08";
-const PAGED: [u8; 8] = *b"STTREE03";
+const INLINE: [u8; 8] = *b"STLEAF04";
+const MAGIC: [u8; 8] = *b"STROOT09";
+const PAGED: [u8; 8] = *b"STTREE04";
 // The single_through field bounds all commit versions when each logical key occurs
 // once. MAX means the merge must inspect the version chains.
-const HEADER: usize = 45;
+const HEADER: usize = 61;
 const INDEX_COLUMNS: usize = 6;
 const MAX_INDEX_BYTES: usize = u32::MAX as usize - HEADER;
 const REFERENCE_BYTES: usize = 32;
@@ -77,6 +78,14 @@ pub enum Error {
 }
 
 type Result<T> = std::result::Result<T, Error>;
+
+// Scheduling hint only. Reused blocks contain single versions, so neither
+// their rows nor their commit timestamps contribute to this estimate.
+#[derive(Clone, Copy, Default)]
+struct HistoryEstimate {
+    newest: u64,
+    bytes: u64,
+}
 
 pub struct Writer<'a> {
     file: &'a BlockFile,
@@ -94,6 +103,7 @@ pub struct Writer<'a> {
     layout: Option<std::sync::Arc<storage_row::Layout>>,
     single_through: u64,
     has_resolved: bool,
+    history: HistoryEstimate,
     transactions: BTreeMap<TxId, u64>,
     failed: bool,
 }
@@ -108,6 +118,7 @@ pub struct Sstable {
     root: BlockObject,
     single_through: u64,
     has_resolved: bool,
+    history: HistoryEstimate,
     transactions: BTreeMap<TxId, u64>,
     high: u64,
     retirement: OnceLock<std::sync::Arc<()>>,
@@ -143,6 +154,7 @@ impl<'a> Writer<'a> {
             layout: None,
             single_through: u64::MAX,
             has_resolved: false,
+            history: HistoryEstimate::default(),
             transactions: BTreeMap::new(),
             failed: false,
         })
@@ -287,6 +299,8 @@ impl<'a> Writer<'a> {
         root.append(&(layout.len() as u32).to_le_bytes())?;
         root.append(&self.single_through.to_le_bytes())?;
         root.append(&[u8::from(self.has_resolved)])?;
+        root.append(&self.history.newest.to_le_bytes())?;
+        root.append(&self.history.bytes.to_le_bytes())?;
         root.append(&layout)?;
         root.append(&index)?;
         for (id, sequence) in &self.transactions {
@@ -313,6 +327,7 @@ impl<'a> Writer<'a> {
             root,
             single_through: self.single_through,
             has_resolved: self.has_resolved,
+            history: self.history,
             transactions: self.transactions,
             retirement: OnceLock::new(),
             macros,
@@ -354,6 +369,18 @@ impl Sstable {
     /// These tables can tie on (logical key, commit) across physical runs.
     pub fn needs_sequence_merge(&self) -> bool {
         self.has_resolved || self.has_pending()
+    }
+
+    /// True only if the table's commit bound rules out a version at or
+    /// above the cutoff. An unknown bound (including pending rows) is MAX.
+    pub fn all_versions_before(&self, cutoff: u64) -> bool {
+        self.single_through < cutoff
+    }
+
+    /// Estimated encoded bytes of older versions within this table.
+    /// Wait until even the newest row in those chains is visible at the floor.
+    pub fn estimated_history_bytes(&self, floor: u64) -> u64 {
+        if self.history.newest <= floor && !self.has_pending() { self.history.bytes } else { 0 }
     }
 
     pub fn has_pending(&self) -> bool {
@@ -416,6 +443,10 @@ impl Sstable {
             1 => true,
             _ => return Err(micro_block::Error::InvalidData.into()),
         };
+        let history = HistoryEstimate {
+            newest: u64::from_le_bytes(header[45..53].try_into().unwrap()),
+            bytes: u64::from_le_bytes(header[53..61].try_into().unwrap()),
+        };
         let size = u32::from_le_bytes(header[32..36].try_into().unwrap()) as usize;
         let (layout, rest) = bytes[HEADER..]
             .split_at_checked(size)
@@ -459,6 +490,7 @@ impl Sstable {
                 root,
                 single_through,
                 has_resolved,
+                history,
                 transactions,
                 retirement: OnceLock::new(),
                 inline: Some(start..start + index.len()),
@@ -492,6 +524,7 @@ impl Sstable {
             root,
             single_through,
             has_resolved,
+            history,
             transactions,
             retirement: OnceLock::new(),
             inline: None,

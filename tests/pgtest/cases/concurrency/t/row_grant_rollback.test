@@ -1,0 +1,33 @@
+--disable_query_log
+CREATE TABLE grant_keys(id int PRIMARY KEY);
+INSERT INTO grant_keys VALUES (1),(2),(3),(4),(5);
+--connect peer
+--switch default
+BEGIN;
+SELECT id FROM grant_keys WHERE id=1 FOR KEY SHARE;
+SAVEPOINT before_upgrade;
+SELECT count(*) AS locked FROM (
+    SELECT id FROM grant_keys WHERE id IN (1,3,5) ORDER BY id LIMIT 2 FOR UPDATE
+) AS keys;
+--switch peer
+SELECT id FROM grant_keys ORDER BY id FOR UPDATE SKIP LOCKED;
+--error 55P03
+SELECT id FROM grant_keys WHERE id=1 FOR KEY SHARE NOWAIT;
+--switch default
+ROLLBACK TO before_upgrade;
+--switch peer
+SELECT id FROM grant_keys WHERE id=1 FOR KEY SHARE NOWAIT;
+SELECT id FROM grant_keys ORDER BY id FOR UPDATE SKIP LOCKED;
+--switch default
+DELETE FROM grant_keys WHERE id=3;
+INSERT INTO grant_keys VALUES (3);
+--switch peer
+--error 55P03
+SELECT id FROM grant_keys WHERE id=3 FOR KEY SHARE NOWAIT;
+--switch default
+ROLLBACK;
+--switch peer
+SELECT id FROM grant_keys ORDER BY id FOR UPDATE NOWAIT;
+--switch default
+--disconnect peer
+DROP TABLE grant_keys;
