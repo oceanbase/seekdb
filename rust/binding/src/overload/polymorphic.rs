@@ -101,10 +101,7 @@ impl Signature {
                     if actual == Oid::ANYARRAY && declared == Oid::ANYARRAY {
                         continue;
                     }
-                    let Some(element) = actual
-                        .array_element()
-                        .or_else(|| values[index].sql_type()?.record_element())
-                    else {
+                    let Some(element) = catalog.element_oid(actual)? else {
                         return Ok(false);
                     };
                     element
@@ -132,14 +129,14 @@ impl Signature {
                 return Ok(false);
             }
         }
-        if nonarray && types.exact.element.array_element().is_some() {
+        if nonarray && types.exact.element != Oid::INVALID && catalog.element_oid(types.exact.element)?.is_some() {
             return Ok(false);
         }
         if has_compatible {
             let Some(common) = common_type(catalog, &compatible)? else {
                 return Ok(false);
             };
-            if (compatible_nonarray && common.array_element().is_some())
+            if (compatible_nonarray && catalog.element_oid(common)?.is_some())
                 || range_subtype.is_some_and(|ty| ty != common)
             {
                 return Ok(false);
@@ -202,11 +199,7 @@ pub(super) fn specialize(
             .into());
         }
         let element = family.element;
-        let array = if element.is_builtin() {
-            element.array_type()
-        } else {
-            catalog.array_type_oid(element)?
-        };
+        let array = catalog.array_type_oid(element)?;
         let Some(array) = array else {
             return Err(Diagnostic::error(
                 SqlState::UNDEFINED_OBJECT,

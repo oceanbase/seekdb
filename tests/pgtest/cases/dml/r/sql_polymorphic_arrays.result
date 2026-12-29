@@ -28,3 +28,25 @@ series_values
 1
 2
 3
+array_type	element_type	item
+score[]	score	2
+array_type	element_type	item
+point_pair[]	point_pair	(3,4)
+array_type	element_type	item
+severity[]	severity	high
+scores	pairs	enums
+score[]	point_pair[]	severity[]
+empty_array	missing
+score[]	t
+scores	inferred
+{2,3}	score[]
+found	greater
+t	t
+widened	pos
+{1,2,3}	1
+inferred	stages
+{low}	{low,high}
+scores
+{2,3}
+nested	missing
+{{2}}	{NULL}

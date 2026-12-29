@@ -301,6 +301,14 @@ impl SqlType {
         }
     }
 
+    /// The SQL element identity, independent of the array's physical storage.
+    /// OID vectors also expose an element, but are not multidimensional arrays.
+    pub fn array_element_oid(&self) -> Option<Oid> {
+        self.oid().array_element()
+            .or_else(|| self.record_element())
+            .or_else(|| self.enum_element().map(Self::oid))
+    }
+
     pub fn record_element(&self) -> Option<Oid> {
         match self.type_info() {
             Some(TypeInfo::RecordArray { element, .. }) => Some(*element),

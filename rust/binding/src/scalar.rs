@@ -461,20 +461,14 @@ impl<'sql> OperandInput<'sql> {
             return self.bind(scope, context, location, parameters);
         };
         let Some(catalog) = parameters.builtins() else { return Ok(None) };
-        let element = if let Some(oid) = target.record_element() {
-            catalog.declaration(oid)?
-        } else {
-            let oid = target.oid().array_element().ok_or_else(sql_error::unsupported)?;
-            sql_types::SqlType::from_catalog(oid, target.typmod(), oid.default_collation())
-                .ok_or_else(sql_error::unsupported)?
-        };
+        let element = catalog.element_type(target)?.ok_or_else(sql_error::unsupported)?;
         let mut operands = Vec::with_capacity(items.len());
         for item in items.iter() {
             let Some(expr) = item.bind_array_input(scope, context, location, parameters, target)? else {
                 return Ok(None);
             };
             let nested = expr.try_return_type().is_some_and(|ty| {
-                ty.oid().is_true_array() || ty.record_element().is_some()
+                ty.oid().is_true_array() || (!ty.oid().is_builtin() && ty.array_element_oid().is_some())
             });
             let destination = if nested { target } else { &element };
             operands.push(crate::overload::coerce(
@@ -774,12 +768,15 @@ impl<'sql> OperandInput<'sql> {
             Self::ArraySubquery(input) => {
                 let Some(mut expr) = input.bind(scope, context, location, parameters)? else { return Ok(None) };
                 let Expr::Subquery { kind, return_type, .. } = &mut expr else { return Err(sql_error::unsupported()) };
-                let element = return_type.as_ref().ok_or_else(sql_error::unsupported)?.oid();
-                let array = element.is_true_array().then_some(element).or_else(|| element.array_type())
-                    .or_else(|| (element.category() == "S").then_some(sql_types::Oid::TEXT_ARRAY))
-                    .ok_or_else(sql_error::unsupported)?;
+                let ty = return_type.as_ref().ok_or_else(sql_error::unsupported)?;
+                let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
+                let array = if ty.oid().is_builtin() && ty.oid().category() == "S" && ty.oid().array_type().is_none() {
+                    sql_types::Oid::TEXT_ARRAY.sql_type()
+                } else {
+                    catalog.array_constructor_type(ty)?
+                };
                 *kind = query::SubqueryKind::Array;
-                *return_type = Some(array.sql_type());
+                *return_type = Some(array);
                 return Ok(Some(expr));
             }
             Self::Record(values) => {
@@ -901,25 +898,23 @@ impl<'sql> OperandInput<'sql> {
                         return crate::subscript::read(catalog, base, axes, values).map(Some);
                     }
                     Self::Array(function, _, _) => {
-                        if let Some(element) = values[0].sql_type().and_then(|ty| ty.enum_element().cloned()) {
-                            if matches!(function, query::Function::ArrayMember) {
+                        let result = if matches!(function, query::Function::ArrayMember) {
+                            // The membership fast path only accepts builtin arrays.
+                            if values.iter().any(|v| v.try_return_type().is_some_and(|t| !t.base_type().oid().is_builtin())) {
+                                if values[1].try_return_type().is_some_and(|ty| ty.is_composite()) {
+                                    return Err(sql_error::unsupported());
+                                }
                                 values.swap(0, 1);
                                 return crate::overload::array_comparison(catalog, "=", false, values).map(Some);
                             }
-                            return crate::overload::call(*function, values, element).map(Some);
-                        }
-                        if matches!(function, query::Function::ArrayMember) {
                             let (array, left) = values.split_at_mut(1);
                             crate::overload::infer_array_member(catalog, &mut array[0], &mut left[0])?;
-                        }
-                        let element = values[0].sql_type().and_then(|ty| ty.oid().array_element())
-                            .ok_or_else(sql_error::unsupported)?;
-                        let result = if matches!(function, query::Function::ArrayMember) {
-                            sql_types::Oid::BOOL
+                            sql_types::Oid::BOOL.sql_type()
                         } else {
-                            element
+                            let array = values[0].sql_type().ok_or_else(sql_error::unsupported)?;
+                            catalog.element_type(&array)?.ok_or_else(sql_error::unsupported)?
                         };
-                        return crate::overload::call(*function, values, result.sql_type()).map(Some);
+                        return crate::overload::call(*function, values, result).map(Some);
                     }
                     _ => {}
                 }

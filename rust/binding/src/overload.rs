@@ -57,10 +57,7 @@ fn apply_conversion(
             Ok(value)
         }
         ArgumentConversion::Exact => Ok(value),
-        ArgumentConversion::Unknown(target) if !target.is_builtin() && catalog.is_enum(target)? => {
-            coerce(catalog, value, catalog.enum_type(target)?, Coercion::Implicit)
-        }
-        ArgumentConversion::Derived(target) if !target.is_builtin() => {
+        ArgumentConversion::Unknown(target) | ArgumentConversion::Derived(target) if !target.is_builtin() => {
             coerce(catalog, value, catalog.declaration(target)?, Coercion::Implicit)
         }
         ArgumentConversion::Derived(target) | ArgumentConversion::Unknown(target) => {
@@ -314,7 +311,11 @@ fn apply_common(
             .map(SqlType::base_type)
             .find(|ty| ty.oid() == target && ty.builtin().is_none())
             .map(|ty| ty.without_typmod())
-    }).unwrap_or_else(|| target.sql_type());
+    });
+    let result = match result {
+        Some(ty) => ty,
+        None => catalog.declaration(target)?,
+    };
     let result = result_collation(result, values.iter().map(|v| &**v))?;
     for (index, expr) in values.iter_mut().enumerate() {
         // Like coerce_to_common_type, distinguish failure to convert an
@@ -399,13 +400,16 @@ pub(super) fn sql_call(
     }
     let array = def.args.iter().zip(&values).find_map(|(ty, value)| {
         (matches!(ty.oid(), Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY)).then(|| value.sql_type()).flatten()
-            .map(|t| t.base_type().oid()).filter(|id| id.array_element().is_some())
+            .map(|t| t.base_type().clone()).filter(|ty| ty.array_element_oid().is_some())
     });
     if array.is_none() && def.args.iter().any(|ty| matches!(ty.oid(), Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY)) {
         return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
             "could not determine polymorphic type because input has type unknown").into());
     }
-    let mut element = array.and_then(Oid::array_element).map(Oid::sql_type);
+    let mut element = match &array {
+        Some(ty) => catalog.element_type(ty)?,
+        None => None,
+    };
     if def.args.iter().any(|ty| matches!(ty.oid(), Oid::ANYELEMENT | Oid::ANYCOMPATIBLE))
         && matches!(def.body, query::FunctionBody::SqlQuery { .. } | query::FunctionBody::Wasm { .. })
     {
@@ -435,7 +439,7 @@ pub(super) fn sql_call(
                     SqlState::DATATYPE_MISMATCH, "could not determine polymorphic type because input has type unknown"))?;
                 coerce(catalog, v, actual, Coercion::Implicit)
             } else if matches!(ty.oid(), Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) {
-                coerce(catalog, v, array.ok_or_else(sql_error::unsupported)?.sql_type(), Coercion::Implicit)
+                coerce(catalog, v, array.clone().ok_or_else(sql_error::unsupported)?, Coercion::Implicit)
             } else if ty.is_domain() && v.sql_type().as_ref() != Some(ty) {
                 let base = coerce(catalog, v, ty.base_type().clone(), Coercion::Implicit)?;
                 call(Function::DomainCast(ty.oid(), None), vec![base], ty.clone())
@@ -458,7 +462,7 @@ pub(super) fn sql_call(
     }
     operands.extend_from_slice(defaults);
     let result = if matches!(def.result.oid(), Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) {
-        array.ok_or_else(sql_error::unsupported)?.sql_type()
+        array.ok_or_else(sql_error::unsupported)?
     } else if matches!(def.result.oid(), Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) {
         element.ok_or_else(sql_error::unsupported)?
     } else {
@@ -615,6 +619,12 @@ pub(crate) fn coerce(
     if target.range_subtype().is_some() && value.sql_type().as_ref() == Some(&target) {
         return Ok(value);
     }
+    if !target.oid().is_builtin() {
+        if let Expr::Parameter(BoundParameter::Prepare { index, sql_type: None }) = &value {
+            catalog.parameter_inference().infer(*index, &target)?;
+            return Ok(Expr::Parameter(BoundParameter::Prepare { index: *index, sql_type: Some(target) }));
+        }
+    }
     if let Some(element) = target.enum_element() {
         return enum_array_input(catalog, value, &target, element);
     }
@@ -622,9 +632,9 @@ pub(crate) fn coerce(
         return record::array(catalog, value, target, element, context);
     }
     if target.is_named_enum() {
-        if let Expr::Parameter(BoundParameter::Prepare { index, sql_type: None }) = &value {
-            catalog.parameter_inference().infer(*index, &target)?;
-            return Ok(Expr::Parameter(BoundParameter::Prepare { index: *index, sql_type: Some(target) }));
+        // A typed NULL needs no label lookup and stays immutable in row probes.
+        if matches!(value, Expr::Null) {
+            return call(Function::Cast, vec![value], target);
         }
         if value.sql_type().as_ref() == Some(&target) {
             return Ok(value);
@@ -812,32 +822,12 @@ pub(crate) fn explicit(
             let input = coerce(catalog, value, domain.base_type().clone(), Coercion::Explicit)?;
             return call(Function::DomainCast(oid, None), vec![input], domain);
         }
-        if let Some(ty) = catalog.enum_array_type(oid)? {
-            return coerce(catalog, value, ty, Coercion::Explicit);
+        let result = catalog.declaration(oid)?;
+        if result.is_composite() || result.record_element().is_some() {
+            return container_input(catalog, value, result, Coercion::Explicit, offset);
         }
-        if let Some(target) = catalog.named_array_type(oid)? {
-            return container_input(catalog, value, target, Coercion::Explicit, offset);
-        }
-        if catalog.is_enum(oid)? {
-            let result = catalog.enum_type(oid)?;
-            if let InputType::String(bytes) = InputType::of(&value) {
-                let label = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
-                let member = catalog.enum_input(&result, label).map_err(|error| {
-                    match error.downcast::<Diagnostic>() {
-                        Ok(report) => error::Error::from(report.at_offset(offset)),
-                        Err(other) => other,
-                    }
-                })?;
-                return Ok(Expr::Literal(Box::new(query::Literal {
-                    bytes: Box::default(),
-                    form: LiteralForm::EnumMember(member),
-                    return_type: result,
-                })));
-            }
-            return call(Function::EnumCast(oid), vec![value], result);
-        }
-        let target = SqlType::composite(oid).ok_or_else(sql_error::unsupported)?;
-        return container_input(catalog, value, target, Coercion::Explicit, offset);
+        return coerce(catalog, value, result, Coercion::Explicit)
+            .map_err(|err| crate::diagnostic::locate(err, Some(offset)));
     };
     // A polymorphic scalar cast preserves the concrete input type. Never
     // manufacture a physical value whose type is the pseudo-type itself.
@@ -1138,16 +1128,10 @@ pub(crate) fn array_constructor(catalog: &dyn Builtins, mut values: Vec<Expr>, o
         .filter(|ty| (ty.is_domain() || ty.record_element().is_some())
             && values.iter().all(|v| v.sql_type().as_ref() == Some(ty)))
     {
-        if ty.is_domain() {
-            let array = catalog.array_type_oid(ty.oid())?.ok_or_else(sql_error::unsupported)?;
-            catalog.named_array_type(array)?.ok_or_else(sql_error::unsupported)?
-        } else {
-            ty
-        }
+        catalog.array_constructor_type(&ty)?
     } else if let Some(element) = record {
         // Named records have no static built-in array OID. Keep NULLs and
         // unknown literals in the same element type as the typed operands.
-        let array = catalog.array_type_oid(element)?.ok_or_else(sql_error::unsupported)?;
         for item in &mut values {
             if item.try_return_type().is_some_and(|ty| ty.oid() == element) {
                 continue;
@@ -1158,14 +1142,10 @@ pub(crate) fn array_constructor(catalog: &dyn Builtins, mut values: Vec<Expr>, o
             let value = std::mem::replace(item, Expr::Null);
             *item = record::cast(catalog, value, element, Coercion::Implicit)?;
         }
-        SqlType::record_array(array, element).ok_or_else(sql_error::unsupported)?
+        catalog.array_of(element)?
     } else {
         let ty = common(catalog, &mut values, "ARRAY")?;
-        if ty.sql_type.oid().is_true_array() {
-            ty.sql_type.oid().sql_type()
-        } else {
-            ty.sql_type.oid().array_type().ok_or_else(sql_error::unsupported)?.sql_type()
-        }
+        catalog.array_constructor_type(&ty.sql_type)?
     };
     Ok(Expr::Call {
         function: Function::ArrayConstructor,
@@ -1183,10 +1163,8 @@ pub(crate) fn infer_array_member(
 ) -> error::Result<()> {
     infer_comparison_array(catalog, array, member)?;
     if input(member).is_none() {
-        let element = array.sql_type().and_then(|ty| ty.oid().array_element())
-            .ok_or_else(|| Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
-                "op ANY/ALL (array) requires array on right side"))?;
-        *member = coerce(catalog, std::mem::replace(member, Expr::Null), element.sql_type(), Coercion::Implicit)?;
+        let element = comparison_element(catalog, array)?;
+        *member = coerce(catalog, std::mem::replace(member, Expr::Null), element, Coercion::Implicit)?;
     }
     Ok(())
 }
@@ -1199,11 +1177,20 @@ fn infer_comparison_array(
     if matches!(array, Expr::Null | Expr::Parameter(BoundParameter::Prepare { sql_type: None, .. }))
         || matches!(array, Expr::Literal(lit) if lit.form == LiteralForm::Text)
     {
-        let element = input(left).unwrap_or(Oid::TEXT);
-        let ty = element.array_type().ok_or_else(sql_error::unsupported)?;
-        *array = coerce(catalog, std::mem::replace(array, Expr::Null), ty.sql_type(), Coercion::Implicit)?;
+        let ty = catalog.array_of(input(left).unwrap_or(Oid::TEXT))?;
+        *array = coerce(catalog, std::mem::replace(array, Expr::Null), ty, Coercion::Implicit)?;
     }
     Ok(())
+}
+
+fn comparison_element(catalog: &dyn Builtins, array: &Expr) -> error::Result<SqlType> {
+    if let Some(ty) = array.sql_type() {
+        if let Some(element) = catalog.element_type(&ty)? {
+            return Ok(element);
+        }
+    }
+    Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
+        "op ANY/ALL (array) requires array on right side").into())
 }
 
 pub(crate) fn array_comparison(
@@ -1214,7 +1201,9 @@ pub(crate) fn array_comparison(
 ) -> error::Result<Expr> {
     let [left, mut array] = <[_; 2]>::try_from(operands).map_err(|_| sql_error::unsupported())?;
     infer_comparison_array(catalog, &mut array, &left)?;
-    if let Some(element) = array.sql_type().and_then(|ty| ty.record_element()) {
+    let declaration = comparison_element(catalog, &array)?;
+    if declaration.is_composite() {
+        let element = declaration.oid();
         if !left.sql_type().is_some_and(|ty| ty.oid() == element) {
             return Err(sql_error::unsupported());
         }
@@ -1226,21 +1215,12 @@ pub(crate) fn array_comparison(
         return call(Function::ArrayComparison { procedure: selected.routine.into(), all },
             vec![left, array], Oid::BOOL.sql_type());
     }
-    if let Some(element) = array.sql_type().and_then(|ty| ty.enum_element().cloned()) {
-        let selected = resolve_operator(catalog, symbol, &[input(&left), Some(element.oid())])?;
-        if selected.routine.args != [Oid::ANYENUM, Oid::ANYENUM] || selected.routine.comparison.is_none() {
-            return Err(sql_error::unsupported());
-        }
-        let left = apply_conversion(catalog, selected.conversions[0], left)?;
-        return call(Function::ArrayComparison { procedure: selected.routine.into(), all },
-            vec![left, array], Oid::BOOL.sql_type());
-    }
-    let element = array.sql_type().and_then(|ty| ty.oid().array_element())
-        .ok_or_else(|| Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
-            "op ANY/ALL (array) requires array on right side"))?;
+    let declaration = declaration.base_type().clone();
+    let element = declaration.oid();
     // Resolve the scalar operator once, retaining its coercion of the left operand.
-    let mut probe = call(Function::Cast, vec![Expr::Null], element.sql_type())?;
-    if all && symbol == "<>" && matches!(element, Oid::TEXT | Oid::UUID | Oid::INT2 | Oid::INT4 | Oid::INT8)
+    let mut probe = call(Function::Cast, vec![Expr::Null], declaration)?;
+    if all && symbol == "<>" && array.sql_type().is_some_and(|ty| ty.oid().is_builtin())
+        && matches!(element, Oid::TEXT | Oid::UUID | Oid::INT2 | Oid::INT4 | Oid::INT8)
         && input(&left).is_none_or(|oid| oid == element) {
         // Preserve the hashed membership path for exact comparisons.
         let mut value = left;
@@ -1258,8 +1238,7 @@ pub(crate) fn array_comparison(
     let [left, pattern] = <[_; 2]>::try_from(operands.into_vec()).map_err(|_| sql_error::unsupported())?;
     let target = pattern.sql_type().ok_or_else(sql_error::unsupported)?.oid();
     if element != target {
-        let ty = target.array_type().ok_or_else(sql_error::unsupported)?;
-        array = coerce(catalog, array, ty.sql_type(), Coercion::Implicit)?;
+        array = coerce(catalog, array, catalog.array_of(target)?, Coercion::Implicit)?;
     }
     Ok(Expr::Call {
         function: Function::ArrayComparison { procedure, all },
@@ -1647,9 +1626,21 @@ pub(super) fn bind_function(
             }
         }
     }
-    let inputs = values.iter().map(input).collect::<Vec<_>>();
+    let mut inputs = values.iter().map(input).collect::<Vec<_>>();
     let array_arg = syntax.source.last().and_then(parser::Node::variadic_argument);
     let available = catalog.function_candidates(syntax.schema, name, &inputs)?;
+    // An exact polymorphic array signature can retain a declared element
+    // (score[] with score). A builtin array still compares base types.
+    if let [Candidate::Builtin(proc)] = available.as_slice() {
+        let array = proc.args.iter().position(|&arg| arg == Oid::ANYCOMPATIBLEARRAY);
+        if array.is_some_and(|i| inputs.get(i).is_some_and(|t| t.is_none_or(|oid| !oid.is_builtin()))) {
+            for ((source, value), &kind) in inputs.iter_mut().zip(&values).zip(proc.args) {
+                if kind == Oid::ANYCOMPATIBLE && source.is_some() {
+                    *source = value.try_return_type().map(SqlType::oid);
+                }
+            }
+        }
+    }
     if let [Candidate::Sql(def)] = available.as_slice() {
         if matches!(def.body,query::FunctionBody::Window{..}) {
             return bind_window_alias(catalog,syntax,def,values);
@@ -1834,9 +1825,9 @@ pub(super) fn bind_function(
                 let last = inputs.last_mut().ok_or_else(sql_error::unsupported)?;
                 if matches!(last.oid(),Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) {
                     let array = values.last().and_then(Expr::sql_type).ok_or_else(sql_error::unsupported)?;
-                    let element = array.oid().array_element().ok_or_else(|| Diagnostic::error(
+                    let element = catalog.element_type(&array)?.ok_or_else(|| Diagnostic::error(
                         SqlState::DATATYPE_MISMATCH,"VARIADIC argument must be an array"))?;
-                    if result.oid() == variadic { result = element.sql_type(); }
+                    if result.oid() == variadic { result = element; }
                     else if result.oid() == last.oid() { result = array.clone(); }
                     *last = array;
                 }
@@ -1906,7 +1897,7 @@ fn apply_signature(
     }
     let array_arg = source.last().and_then(parser::Node::variadic_argument);
     if let Some(arg) = array_arg {
-        if values.last().and_then(Expr::sql_type).and_then(|ty| ty.base_type().oid().array_element()).is_none() {
+        if values.last().and_then(Expr::sql_type).and_then(|ty| ty.base_type().array_element_oid()).is_none() {
             return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH, "VARIADIC argument must be an array")
                 .at_offset(arg.span().start).into());
         }
@@ -1926,55 +1917,30 @@ fn apply_signature(
     let compatible = if proc.args.contains(&Oid::ANYCOMPATIBLEARRAY) {
         resolve::compatible_array(catalog, proc.args, inputs)?.ok_or_else(sql_error::unsupported)?
     } else { Oid::INVALID };
-    if compatible != Oid::INVALID && !compatible.is_builtin() {
-        if !matches!(proc.oid, ARRAY_APPEND | ARRAY_PREPEND) {
-            return Err(sql_error::unsupported());
-        }
-        let array = catalog.named_array_type(compatible)?.ok_or_else(sql_error::unsupported)?;
-        let item = array.record_element().ok_or_else(sql_error::unsupported)?;
-        let element = match catalog.domain_type(item)? {
-            Some(ty) => ty,
-            None => SqlType::composite(item).ok_or_else(sql_error::unsupported)?,
-        };
-        let operands = values.into_iter().zip(proc.args).map(|(v, &kind)| {
-            let ty = if kind == Oid::ANYCOMPATIBLEARRAY { &array } else { &element };
-            coerce(catalog, v, ty.clone(), Coercion::Implicit)
-        }).collect::<error::Result<Vec<_>>>()?;
-        return call(proc.into(), operands, array).map(BoundCall::Scalar);
+    if compatible != Oid::INVALID && !compatible.is_builtin()
+        && !proc.is_array_position() && !matches!(proc.oid, ARRAY_APPEND | ARRAY_PREPEND)
+    {
+        return Err(sql_error::unsupported());
     }
-    if proc.oid == sql_types::postgres::builtins::procedure::UNNEST {
-        if let Some(element) = values
-            .first()
-            .and_then(Expr::sql_type)
-            .and_then(|ty| ty.record_element())
-        {
-            return call(proc.into(), values, catalog.declaration(element)?).map(BoundCall::Scalar);
-        }
-    }
-    let enum_array = if proc.result == Oid::ANYARRAY && proc.args.contains(&Oid::ANYENUM) {
-        let element = values.iter().filter_map(Expr::sql_type).find(SqlType::is_named_enum)
-            .ok_or_else(sql_error::unsupported)?;
-        let array = catalog.array_type_oid(element.oid())?.ok_or_else(sql_error::unsupported)?;
-        Some(SqlType::enum_array(array, element).ok_or_else(sql_error::unsupported)?)
-    } else { None };
     let result = match proc.result {
-        Oid::ANYARRAY if enum_array.is_some() => Oid::ANYARRAY,
-        Oid::ANYARRAY if array_type.is_some() => array_type.unwrap(),
-        Oid::ANYARRAY => inputs[0]
-            .ok_or_else(|| {
-                Diagnostic::error(
-                    SqlState::DATATYPE_MISMATCH,
-                    "could not determine polymorphic type because input has type unknown",
-                )
-            })?
-            .array_type()
-            .ok_or_else(sql_error::unsupported)?,
+        Oid::ANYARRAY => match array_type {
+            Some(oid) => oid,
+            None => {
+                let element = proc.args.iter().zip(inputs).find_map(|(&kind, &ty)| {
+                    matches!(kind, Oid::ANYELEMENT | Oid::ANYENUM | Oid::ANYNONARRAY)
+                        .then_some(ty).flatten()
+                }).ok_or_else(|| Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                    "could not determine polymorphic type because input has type unknown"))?;
+                catalog.array_type_oid(element)?.ok_or_else(sql_error::unsupported)?
+            }
+        },
         Oid::ANYELEMENT if proc.args == [Oid::ANY_RANGE] => {
             let range = inputs[0].ok_or_else(sql_error::unsupported)?;
             catalog.range_subtype(range)?.ok_or_else(sql_error::unsupported)?
         }
         Oid::ANYELEMENT if proc.args.first() == Some(&Oid::ANYELEMENT) => inputs[0].unwrap_or(Oid::UNKNOWN),
-        Oid::ANYELEMENT => inputs[0].and_then(Oid::array_element).ok_or_else(sql_error::unsupported)?,
+        Oid::ANYELEMENT => catalog.element_oid(inputs[0].ok_or_else(sql_error::unsupported)?)?
+            .ok_or_else(sql_error::unsupported)?,
         Oid::ANYCOMPATIBLEARRAY => compatible,
         Oid::ANYCOMPATIBLE => values.iter().enumerate().find_map(|(i, arg)|
             (proc.argument_type(i) == Oid::ANYCOMPATIBLE).then(|| arg.sql_type().map(|ty| ty.oid())).flatten()
@@ -2015,8 +1981,6 @@ fn apply_signature(
             ).ok_or_else(sql_error::unsupported)?,
             _ => result.sql_type(),
         }
-    } else if let Some(array) = enum_array {
-        array
     } else if result == Oid::RECORD && proc.kind == ProcedureKind::Aggregate
         && matches!(proc.args, [Oid::RECORD] | [Oid::ANYELEMENT]) {
         if let [v @ Expr::Row(_)] = values.as_mut_slice() {
@@ -2055,7 +2019,7 @@ fn apply_signature(
         values.first().and_then(Expr::sql_type).filter(SqlType::is_named_enum)
             .ok_or_else(sql_error::unsupported)?
     } else {
-        result_collation(result.sql_type(), values.iter())?
+        result_collation(catalog.declaration(result)?, values.iter())?
     };
     let mut arguments: Vec<_> = values.into_iter().enumerate()
         .map(|(i, value)| {
@@ -2063,10 +2027,16 @@ fn apply_signature(
             if *target == Oid::ANYCOMPATIBLE && proc.result == Oid::ANYCOMPATIBLE {
                 Ok(value)
             } else if *target == Oid::ANYCOMPATIBLE {
-                let element = compatible.array_element().ok_or_else(sql_error::unsupported)?;
-                coerce(catalog, value, element.sql_type(), Coercion::Implicit)
+                let element = catalog.element_oid(compatible)?.ok_or_else(sql_error::unsupported)?;
+                let ty = catalog.declaration(element)?;
+                if ty.is_domain() && value.try_return_type() != Some(&ty) {
+                    let base = coerce(catalog, value, ty.base_type().clone(), Coercion::Implicit)?;
+                    call(Function::DomainCast(element, None), vec![base], ty)
+                } else {
+                    coerce(catalog, value, ty, Coercion::Implicit)
+                }
             } else if *target == Oid::ANYCOMPATIBLEARRAY {
-                coerce(catalog, value, compatible.sql_type(), Coercion::Implicit)
+                coerce(catalog, value, catalog.declaration(compatible)?, Coercion::Implicit)
             } else if *target == Oid::ANYELEMENT {
                 if value.sql_type().is_none()
                     || matches!(&value, Expr::Literal(l) if l.form == LiteralForm::Text)
@@ -2097,7 +2067,8 @@ fn apply_signature(
                         "could not determine polymorphic type because input has type unknown",
                     )
                 })?;
-                coerce(catalog, value, ty.sql_type(), Coercion::Implicit)
+                let target = catalog.declaration(ty)?;
+                coerce(catalog, value, target, Coercion::Implicit)
             } else {
                 apply_conversion(catalog, selected.conversions[i], value).map_err(|error| {
                     let Some(argument) = source.get(i).filter(|_| *target == Oid::REGCLASS) else {

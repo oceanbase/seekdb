@@ -667,8 +667,9 @@ impl PhysicalExpr {
             PhysicalExprKind::ArrayComparison { input, array, function, all } => {
                 let mut arguments = [child(input)?, ScalarValue::NULL];
                 let enum_type = array.result_type().enum_element();
-                let record = array.result_type().record_element().is_some();
-                let element_type = array.result_type().base_type().oid().array_element();
+                let storage = array.result_type().domain_array_storage();
+                let record = storage.is_none() && array.result_type().record_element().is_some();
+                let element_type = storage.unwrap_or(array.result_type().base_type().oid()).array_element();
                 let array = child(array)?;
                 let Some(bytes) = array.as_bytes()? else { return Ok(ScalarValue::NULL) };
                 let literal = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
@@ -857,7 +858,14 @@ impl PhysicalExpr {
                         }
                         error
                     })?;
-                    (!value.is_null()).then(|| postgres::type_output(&value, stored)).transpose()
+                    if value.is_null() {
+                        return Ok(None);
+                    }
+                    if stored == Oid::ANYENUM {
+                        // Enum arrays carry stable member OIDs through storage and comparison.
+                        return Ok(Some(value.enum_member().ok_or(Error::TypeMismatch)?.0.to_string()));
+                    }
+                    postgres::type_output(&value, stored).map(Some)
                 }).collect::<Result<Vec<_>, _>>()?;
                 let target = self.result_type().oid();
                 if matches!(target, Oid::INT2_VECTOR | Oid::OID_VECTOR) {

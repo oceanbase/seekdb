@@ -134,20 +134,8 @@ impl crate::catalog::Builtins for Binder<'_> {
         crate::catalog::regclass_input(self.resolver, text)
     }
 
-    fn enum_array_type(&self, array: Oid) -> error::Result<Option<sql_types::SqlType>> {
-        Ok(self.resolver.array_type(array)?.filter(|ty| ty.enum_element().is_some()))
-    }
-
     fn declaration(&self, oid: Oid) -> error::Result<SqlType> {
         Ok(self.resolver.function_type(oid)?)
-    }
-
-    fn named_array_type(&self, array: Oid) -> error::Result<Option<sql_types::SqlType>> {
-        Ok(self.resolver.array_type(array)?.filter(|ty| ty.record_element().is_some()))
-    }
-
-    fn array_type_oid(&self, element: Oid) -> error::Result<Option<Oid>> {
-        Ok(self.resolver.array_type_oid(element)?)
     }
 
     fn range_type(&self, oid: Oid) -> error::Result<Option<sql_types::SqlType>> {
@@ -164,13 +152,6 @@ impl crate::catalog::Builtins for Binder<'_> {
 
     fn enum_input(&self, ty: &sql_types::SqlType, label: &str) -> error::Result<Oid> {
         crate::catalog::enum_input(self.resolver, ty, label)
-    }
-
-    fn enum_type(&self, oid: Oid) -> error::Result<sql_types::SqlType> {
-        Ok(self.resolver.resolve_type(oid, -1, Oid::INVALID)?)
-    }
-    fn is_enum(&self, oid: Oid) -> error::Result<bool> {
-        Ok(self.resolver.is_enum(oid)?)
     }
 
     fn call_type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
@@ -265,8 +246,18 @@ impl FunctionCatalog for Binder<'_> {
         Ok(self.resolver.range_subtype(oid)?)
     }
 
-    fn named_array_element(&self, array: Oid) -> error::Result<Option<Oid>> {
-        Ok(crate::catalog::Builtins::named_array_type(self, array)?.and_then(|ty| ty.record_element()))
+    fn array_type_oid(&self, element: Oid) -> error::Result<Option<Oid>> {
+        if element.is_builtin() {
+            return Ok(element.array_type());
+        }
+        Ok(self.resolver.array_type_oid(element)?)
+    }
+
+    fn array_declaration(&self, oid: Oid) -> error::Result<Option<SqlType>> {
+        if oid == Oid::INVALID || oid.is_builtin() {
+            return Ok(oid.array_element().map(|_| oid.sql_type()));
+        }
+        Ok(self.resolver.array_type(oid)?.filter(|ty| ty.array_element_oid().is_some()))
     }
 
     type Error = error::Error;

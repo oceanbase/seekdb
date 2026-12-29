@@ -15,3 +15,33 @@ drop function first_item(anyarray);
 create function series_values(int) returns setof int language sql as $$ select generate_series(1,$1) $$;
 select * from series_values(3);
 drop function series_values(int);
+
+-- Check declared array and element types, including empty and NULL inputs.
+CREATE DOMAIN score AS int CHECK (VALUE >= 0);
+CREATE TYPE point_pair AS (x int, y int);
+CREATE TYPE severity AS ENUM ('low','high');
+CREATE FUNCTION first_item(anyarray) RETURNS anyelement LANGUAGE SQL AS $$ SELECT $1[1] $$;
+CREATE FUNCTION keep_array(anyarray) RETURNS anyarray LANGUAGE SQL AS $$ SELECT $1 $$;
+SELECT pg_typeof(a) AS array_type, pg_typeof(first_item(a)) AS element_type, first_item(a) AS item
+FROM (SELECT ARRAY(SELECT 2::score) AS a) s;
+SELECT pg_typeof(a) AS array_type, pg_typeof(first_item(a)) AS element_type, first_item(a) AS item
+FROM (SELECT ARRAY(SELECT ROW(3,4)::point_pair) AS a) s;
+SELECT pg_typeof(a) AS array_type, pg_typeof(first_item(a)) AS element_type, first_item(a) AS item
+FROM (SELECT ARRAY(SELECT 'high'::severity) AS a) s;
+SELECT pg_typeof(keep_array(ARRAY[2::score])) AS scores,
+       pg_typeof(keep_array(ARRAY[ROW(1,2)::point_pair])) AS pairs,
+       pg_typeof(keep_array(ARRAY['high'::severity])) AS enums;
+SELECT pg_typeof(ARRAY(SELECT 2::score WHERE false)) AS empty_array, first_item(ARRAY[NULL::score]) IS NULL AS missing;
+SELECT array_append(ARRAY[2::score], 3::score) AS scores, pg_typeof(array_append(NULL,2::score)) AS inferred;
+SELECT 2 = ANY(ARRAY[2::score]) AS found, 4 > ALL(ARRAY[2::score,3::score]) AS greater;
+SELECT array_append(ARRAY[1,2], 3::score) AS widened, array_position(ARRAY[2::score], 2::score) AS pos;
+SELECT array_append(NULL, 'low'::severity) AS inferred, array_prepend('low', ARRAY['high'::severity]) AS stages;
+SELECT array_append(ARRAY[2::score], '3') AS scores;
+SELECT ARRAY(SELECT ARRAY[2::score]) AS nested, ARRAY(SELECT NULL::point_pair) AS missing;
+--error 23514
+SELECT array_append(ARRAY[2::score], '-1');
+DROP FUNCTION keep_array(anyarray);
+DROP FUNCTION first_item(anyarray);
+DROP TYPE severity;
+DROP TYPE point_pair;
+DROP DOMAIN score;
