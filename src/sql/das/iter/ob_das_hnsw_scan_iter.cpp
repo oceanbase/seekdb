@@ -2412,7 +2412,9 @@ int ObDASHNSWScanIter::process_adaptor_state_post_filter(
   while (OB_SUCC(ret) && !end_search) {
     ++adaptive_ctx_.iter_times_;
     if (first_search && OB_FAIL(process_adaptor_state_post_filter_once(ada_ctx, adaptor))) {
-    } else if (!first_search && !is_ipivf() && OB_FAIL(adaptor->query_next_result(ada_ctx, &query_cond_, tmp_adaptor_vid_iter_))) {
+    } else if (!first_search && !is_ipivf()
+               && OB_FAIL(adaptor->query_adapter(*ada_ctx).query_next_result(
+                   ada_ctx, &query_cond_, tmp_adaptor_vid_iter_))) {
     } else if (first_search && OB_FALSE_IT(first_search = false)) {
     } else if (!is_iter_filter() && !is_ipivf()) {
       end_search = true;
