@@ -1,0 +1,268 @@
+rust/binding/src/catalog.rs
+  h_d52e93c5978515 69-74
+rust/binding/src/declaration/datatype.rs
+  h_d52e93c5978515 355,360
+rust/binding/src/overload.rs
+  h_d52e93c5978515 63,572-580,583,588,590-601,815-816,1508-1514,1715-1726,1729-1739,1741-1745,1753-1754,1929-1947,2020-2024
+rust/binding/src/overload/polymorphic.rs
+  h_d52e93c5978515 112-120,198
+rust/binding/src/overload/resolve.rs
+  h_d52e93c5978515 253-277,285-306
+rust/binding/src/overload/resolve/coercion.rs
+  h_d52e93c5978515 57
+rust/binding/src/state.rs
+  h_d52e93c5978515 268-275
+rust/catalog-types/src/column_history.rs
+  h_d52e93c5978515 44,80
+rust/catalog/src/bootstrap.rs
+  h_d52e93c5978515 507,509-511,513-516
+rust/catalog/src/bootstrap/aggregate.rs
+  h_d52e93c5978515 215,240-244,296,308-311
+rust/catalog/src/edit/composite.rs
+  h_d52e93c5978515 75-83,87,119-124
+rust/catalog/src/edit/domain.rs
+  h_d52e93c5978515 88,172
+rust/catalog/src/edit/range.rs
+  h_d52e93c5978515 101-102,140
+rust/catalog/src/index_keys.rs
+  h_d52e93c5978515 150-156,367-376,384-395
+rust/catalog/src/integrity.rs
+  h_d52e93c5978515 833-834,864-865
+rust/catalog/src/lib.rs
+  h_d52e93c5978515 558-559
+rust/catalog/src/opclass.rs
+  h_d52e93c5978515 41-42,50-52,71-72,99,101-104,201,203-206,267,392-393,408-409
+rust/catalog/src/resolve/declaration.rs
+  h_d52e93c5978515 37,40,144,151-153,157,163-165
+rust/catalog/src/resolve/deparse.rs
+  h_d52e93c5978515 584,608,1592-1594,1977-1992
+rust/catalog/src/resolve/namespace.rs
+  h_d52e93c5978515 605-608,616-619,621-623
+rust/catalog/src/resolve/selectivity.rs
+  h_d52e93c5978515 22-46
+rust/ddl/src/index.rs
+  h_d52e93c5978515 296,304-318
+rust/ddl/src/routine/signature.rs
+  h_d52e93c5978515 252-253,256,332-334,374,415
+rust/ddl/src/types/command.rs
+  h_d52e93c5978515 231-242
+rust/ddl/src/types/composite.rs
+  h_d52e93c5978515 156-158
+rust/ddl/src/types/range.rs
+  h_d52e93c5978515 34-41,72-73
+rust/optimizer/src/logical_plan/mod.rs
+  h_d52e93c5978515 87-92,770-776
+rust/optimizer/src/physical_planner/builder.rs
+  h_d52e93c5978515 244,868-875,1259-1260
+rust/optimizer/src/physical_planner/builder/expression.rs
+  h_d52e93c5978515 357-370,485,487
+rust/optimizer/src/physical_planner/query.rs
+  h_d52e93c5978515 631-633,1799,3899-3908
+rust/optimizer/src/physical_planner/query/product.rs
+  h_d52e93c5978515 22,163-166,169-180,182-187,216-218,250,727-753
+rust/parser/src/grammar.rs
+  h_d52e93c5978515 1909,1918-1920,2026-2030
+rust/physical-expr/src/evaluate.rs
+  h_d52e93c5978515 34-35,773
+rust/physical-expr/src/expression.rs
+  h_d52e93c5978515 134,281
+rust/physical-expr/src/lib.rs
+  h_d52e93c5978515 66-67
+rust/physical-plan/src/aggregate.rs
+  h_d52e93c5978515 33-36
+rust/physical-plan/src/operator.rs
+  h_d52e93c5978515 59-65
+rust/query/src/codec/walk.rs
+  h_d52e93c5978515 800-806,826-836
+rust/query/src/sql_type.rs
+  h_d52e93c5978515 58-59,90-92
+rust/row-format/src/keys.rs
+  h_d52e93c5978515 147-158
+rust/server/src/postgres/types.rs
+  h_d52e93c5978515 266-294,429-433
+rust/sql-function/src/builtins/aggregate.rs
+  h_d52e93c5978515 31,46,57,92,110-114,345-351,383-386,517,554
+rust/sql-function/src/builtins/cast.rs
+  h_d52e93c5978515 325,733-736,866,874-875
+rust/sql-function/src/builtins/comparison.rs
+  h_d52e93c5978515 15,17-65,226
+rust/sql-function/src/builtins/literal.rs
+  h_d52e93c5978515 47
+rust/sql-function/src/builtins/mod.rs
+  h_d52e93c5978515 30-31,36
+rust/sql-function/src/builtins/ranges.rs
+  h_d52e93c5978515 1-502
+rust/sql-function/src/builtins/ranges/operators.rs
+  h_d52e93c5978515 1-324
+rust/sql-function/src/builtins/timestamp_input.rs
+  h_d52e93c5978515 373-379,388
+rust/sql-function/src/call.rs
+  h_d52e93c5978515 62,151-155
+rust/sql-function/src/context.rs
+  h_d52e93c5978515 78-81
+rust/sql-function/src/lib.rs
+  h_d52e93c5978515 30-33,49
+rust/sql-function/src/manager.rs
+  h_d52e93c5978515 109-110,123-131,160-161
+rust/sql-types/src/postgres.rs
+  h_d52e93c5978515 353-375,379,385,574-575,598,670-672,756
+rust/sql-types/src/postgres/array.rs
+  h_d52e93c5978515 47,70-79
+rust/sql-types/src/postgres/builtins/procedure.rs
+  h_d52e93c5978515 1752-1755,1888-1900,2002-2105
+rust/sql-types/src/postgres/exclusion.rs
+  h_d52e93c5978515 16,24,46,54,98,114,129,154
+rust/sql-types/src/postgres/polymorphic.rs
+  h_d52e93c5978515 29,31,39-41,47-48,60,65,92-105,127
+rust/sql-types/src/postgres/range.rs
+  h_d52e93c5978515 15-56,58-61
+rust/sql-types/src/postgres/range/literal.rs
+  h_d52e93c5978515 1-213
+rust/sql-types/src/postgres/range/ops.rs
+  h_d52e93c5978515 1-169
+rust/sql-types/src/postgres/range/timestamp.rs
+  h_d52e93c5978515 1-120
+rust/sql-types/src/postgres/routines.rs
+  h_d52e93c5978515 251,448
+rust/sql-types/src/sql_type.rs
+  h_d52e93c5978515 142-144,162
+rust/sql-types/src/sql_type/info.rs
+  h_d52e93c5978515 234,315
+rust/sql/src/diagnostic.rs
+  h_d52e93c5978515 214-219,880-891,893
+rust/sql/src/rows.rs
+  h_d52e93c5978515 744
+rust/sql/src/rows/scan.rs
+  h_d52e93c5978515 919,1038-1065
+rust/sql/src/rows/tuple.rs
+  h_d52e93c5978515 534-565,589-593
+rust/sql/src/select.rs
+  h_d52e93c5978515 16,110,926
+rust/sql/src/select/range.rs
+  h_d52e93c5978515 1-248
+rust/sql/src/session/explain/physical.rs
+  h_d52e93c5978515 1231,1475-1481,1820,1863,2692-2702,2726,2999-3006
+rust/sql/src/session/explain/physical/expressions.rs
+  h_d52e93c5978515 52,91,134,382-383,542-553,592-604,802-803,907-913,1335
+rust/sql/src/session/explain/physical/index.rs
+  h_d52e93c5978515 228-233
+rust/sql/src/session/explain/physical/subplan.rs
+  h_d52e93c5978515 201,214,216-226,250,285,414,426-428
+rust/sql/src/session/functions.rs
+  h_d52e93c5978515 1034-1047,1649-1651,1654-1655,1665-1669
+rust/sql/src/session/functions/input.rs
+  h_d52e93c5978515 23-45
+rust/variable-types/src/settings.rs
+  h_d52e93c5978515 105,214,305,609,611
+tests/pgtest/cases/basic/r/md5_vectors.result
+  h_d52e93c5978515 1-28
+tests/pgtest/cases/basic/t/md5_vectors.test
+  h_d52e93c5978515 1-29
+tests/pgtest/cases/catalog/r/builtin_resolution.result
+  h_d52e93c5978515 32-36
+tests/pgtest/cases/catalog/r/builtin_types.result
+  h_d52e93c5978515 98-101,111-114
+tests/pgtest/cases/catalog/t/builtin_resolution.test
+  h_d52e93c5978515 29-34
+tests/pgtest/cases/ddl/r/enum.result
+  h_d52e93c5978515 1-212
+tests/pgtest/cases/ddl/r/multirangetypes.result
+  h_d52e93c5978515 1-1156
+tests/pgtest/cases/ddl/r/range_array_order.result
+  h_d52e93c5978515 1-24
+tests/pgtest/cases/ddl/r/range_index_scan.result
+  h_d52e93c5978515 1-17
+tests/pgtest/cases/ddl/r/range_semantics.result
+  h_d52e93c5978515 1-33
+tests/pgtest/cases/ddl/r/rangetypes.result
+  h_d52e93c5978515 1-609
+tests/pgtest/cases/ddl/r/uuid_operations.result
+  h_d52e93c5978515 1-83
+tests/pgtest/cases/ddl/t/enum.test
+  h_d52e93c5978515 1-339
+tests/pgtest/cases/ddl/t/multirangetypes.test
+  h_d52e93c5978515 1-937
+tests/pgtest/cases/ddl/t/range_array_order.test
+  h_d52e93c5978515 1-32
+tests/pgtest/cases/ddl/t/range_index_scan.test
+  h_d52e93c5978515 1-23
+tests/pgtest/cases/ddl/t/range_semantics.test
+  h_d52e93c5978515 1-36
+tests/pgtest/cases/ddl/t/rangetypes.test
+  h_d52e93c5978515 1-684
+tests/pgtest/cases/ddl/t/sql_routines_and_procedures.test
+  h_d52e93c5978515 145-147
+tests/pgtest/cases/ddl/t/uuid_operations.test
+  h_d52e93c5978515 1-214
+tests/pgtest/cases/dml/r/arrays.result
+  h_d52e93c5978515 1-1063
+tests/pgtest/cases/dml/r/bit.result
+  h_d52e93c5978515 1-377
+tests/pgtest/cases/dml/r/char.result
+  h_d52e93c5978515 1-66
+tests/pgtest/cases/dml/r/cte_product_filter.result
+  h_d52e93c5978515 3,5
+tests/pgtest/cases/dml/r/cte_scan_paths.result
+  h_d52e93c5978515 3,6
+tests/pgtest/cases/dml/r/derived_scalar_reuse.result
+  h_d52e93c5978515 6,9,29,34
+tests/pgtest/cases/dml/r/euc_kr.result
+  h_d52e93c5978515 1-4
+tests/pgtest/cases/dml/r/name.result
+  h_d52e93c5978515 1-70
+tests/pgtest/cases/dml/r/oid.result
+  h_d52e93c5978515 1-59
+tests/pgtest/cases/dml/r/oid8.result
+  h_d52e93c5978515 1-189
+tests/pgtest/cases/dml/r/regex.result
+  h_d52e93c5978515 1-207
+tests/pgtest/cases/dml/r/series_distinct.result
+  h_d52e93c5978515 3,6,8-12
+tests/pgtest/cases/dml/r/strings.result
+  h_d52e93c5978515 1-1025
+tests/pgtest/cases/dml/r/text.result
+  h_d52e93c5978515 1-133
+tests/pgtest/cases/dml/r/unicode.result
+  h_d52e93c5978515 1-58
+tests/pgtest/cases/dml/r/varchar.result
+  h_d52e93c5978515 1-46
+tests/pgtest/cases/dml/t/arrays.test
+  h_d52e93c5978515 1-1148
+tests/pgtest/cases/dml/t/bit.test
+  h_d52e93c5978515 1-269
+tests/pgtest/cases/dml/t/char.test
+  h_d52e93c5978515 1-89
+tests/pgtest/cases/dml/t/euc_kr.test
+  h_d52e93c5978515 1-19
+tests/pgtest/cases/dml/t/name.test
+  h_d52e93c5978515 1-91
+tests/pgtest/cases/dml/t/oid.test
+  h_d52e93c5978515 1-78
+tests/pgtest/cases/dml/t/oid8.test
+  h_d52e93c5978515 1-119
+tests/pgtest/cases/dml/t/regex.test
+  h_d52e93c5978515 1-174
+tests/pgtest/cases/dml/t/strings.test
+  h_d52e93c5978515 1-1120
+tests/pgtest/cases/dml/t/text.test
+  h_d52e93c5978515 1-167
+tests/pgtest/cases/dml/t/unicode.test
+  h_d52e93c5978515 1-66
+tests/pgtest/cases/dml/t/varchar.test
+  h_d52e93c5978515 1-72
+tests/pgtest/cases/settings/r/unsupported_options.result
+  h_d52e93c5978515 3-6
+tests/pgtest/cases/settings/t/unsupported_options.test
+  h_d52e93c5978515 11-17,25
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "0964edf03f6267299b66732b857c0f99f9d76c7c",
+  "prompts": {},
+  "humans": {
+    "h_d52e93c5978515": {
+      "author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  }
+}
