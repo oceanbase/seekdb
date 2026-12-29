@@ -794,7 +794,8 @@ def check_type_metadata(client):
         assert status.status == psycopg.pq.ExecStatus.COMMAND_OK, status.error_message
         result = pg.describe_prepared(name)
         assert result.param_type(0) == result.ftype(0) == expected
-    for supplied, encoded in ((23, b"7"), (20, b"3000000000"), (16, b"t"), (25, b"text")):
+    for supplied, encoded in ((23, b"7"), (20, b"3000000000"), (16, b"t"), (25, b"text"),
+                              (3906, b"[1.00,3.25)")):
         name = f"project_{supplied}".encode()
         status = pg.prepare(name, b"SELECT $1 AS value", [supplied])
         assert status.status == psycopg.pq.ExecStatus.COMMAND_OK, status.error_message
@@ -850,6 +851,11 @@ def check_type_metadata(client):
                             (1114, b"2024-02-29 11:76:00", b"22008")):
         error = pg.exec_params(b"SELECT $1", [raw], [oid])
         assert error.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == state, error.error_message
+    result = pg.exec_params(b"SELECT $1::numrange", [b"[,2.50]"])
+    assert result.status == psycopg.pq.ExecStatus.TUPLES_OK, result.error_message
+    assert result.ftype(0) == 3906 and result.get_value(0, 0) == b"(,2.50]"
+    error = pg.exec_params(b"SELECT $1::numrange", [b"[7,1)"])
+    assert error.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"22000", error.error_message
     client.execute("DROP TABLE temporal_probe")
     # A client-provided OID must not leak into ParameterDescription without a type row.
     unknown = pg.prepare(b"unregistered", b"SELECT j FROM type_probe WHERE j=$1", [4000000000])
