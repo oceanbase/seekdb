@@ -1036,6 +1036,9 @@ impl<C:ReadCatalog> ReadContext<'_, '_, C>{
 /// The selected and discarded scans share this single-use registry.
 struct AuthorizedInputs<M,T> {
     entries: Vec<Option<ReadTable<InputHandle<M,T>>>>,
+    // Main inputs use the statement instance directly. A retained CTE owns
+    // just its sorted instance IDs and one entry per ID, in the same order.
+    instances: Option<Vec<usize>>,
     // Leaf handles are bound to the same authorized scan as their parent.
     groups: std::collections::BTreeMap<usize,Vec<Vec<(T,f32)>>>,
     remaining: usize,
@@ -1050,21 +1053,35 @@ impl<M,T> AuthorizedInputs<M,T> {
             }).ok_or_else(sql_error::invalid_row)?;
             tables[slot..=slot+index].rotate_right(1);
         }
-        Ok(Self { groups:Default::default(), remaining: tables.len(), entries: tables.into_iter().map(|table| table.map_handle(|handle| Ok(InputHandle::Source(handle))).map(Some))
+        Ok(Self { instances: None, groups:Default::default(), remaining: tables.len(), entries: tables.into_iter().map(|table| table.map_handle(|handle| Ok(InputHandle::Source(handle))).map(Some))
             .collect::<error::Result<Vec<_>>>()? })
     }
 
+    fn slot(&self, instance: usize) -> error::Result<usize> {
+        match &self.instances {
+            None => Ok(instance),
+            Some(ids) => ids.binary_search(&instance).map_err(|_| sql_error::invalid_row()),
+        }
+    }
+
+    fn entry_mut(&mut self, instance: usize) -> error::Result<&mut Option<ReadTable<InputHandle<M,T>>>> {
+        let slot = self.slot(instance)?;
+        self.entries.get_mut(slot).ok_or_else(sql_error::invalid_row)
+    }
+
     fn take(&mut self, source: &optimizer::ScanBinding<'_>) -> error::Result<ReadTable<InputHandle<M,T>>> {
-        let entry = self.entries.get_mut(source.instance()).ok_or_else(sql_error::invalid_row)?;
+        let entry = self.entry_mut(source.instance())?;
         if !entry.as_ref().is_some_and(|table| table.columns.id == source.id && table.columns.version == source.version) {
             return Err(sql_error::invalid_row());
         }
+        let table = entry.take().ok_or_else(sql_error::invalid_row)?;
         self.remaining -= 1;
-        entry.take().ok_or_else(sql_error::invalid_row)
+        Ok(table)
     }
 
     fn get(&self, source: &optimizer::ScanBinding<'_>) -> error::Result<&ReadTable<InputHandle<M,T>>> {
-        self.entries.get(source.instance()).and_then(Option::as_ref).ok_or_else(sql_error::invalid_row)
+        let slot = self.slot(source.instance())?;
+        self.entries.get(slot).and_then(Option::as_ref).ok_or_else(sql_error::invalid_row)
     }
 
     fn iter(&self) -> impl Iterator<Item = &ReadTable<InputHandle<M,T>>> {
@@ -1119,7 +1136,7 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
     type AccessError = error::Error;
 
     fn prepare_access(&mut self, source: &optimizer::ScanBinding<'_>, predicates: &[query::Predicate]) -> error::Result<()> {
-        let entry = self.tables.entries.get_mut(source.instance()).ok_or_else(sql_error::invalid_row)?;
+        let entry = self.tables.entry_mut(source.instance())?;
         // Several access methods can share the same unrestricted instance.
         if predicates.is_empty() && matches!(entry.as_ref().map(|table| &table.handle), Some(InputHandle::Ready(_))) {
             return Ok(());
@@ -1311,20 +1328,24 @@ impl<'a, C: ReadCatalog> Statistics for StorageCatalog<'a, '_, C> {
     type ScopeCatalog = QueryCatalog<'a, 'a>;
     type Bindings=AuthorizedInputs<C::Metadata,C::Table>;
 
-    fn take_bindings(&mut self,instances:Option<&[usize]>)->error::Result<Self::Bindings>{
-        let Some(instances)=instances else{
-            return Ok(std::mem::replace(&mut self.tables,AuthorizedInputs{groups:Default::default(),entries:Vec::new(),remaining:0}));
+    fn take_bindings(&mut self, instances: Option<Vec<usize>>) -> error::Result<Self::Bindings> {
+        let Some(mut instances) = instances else {
+            return Ok(std::mem::replace(&mut self.tables, AuthorizedInputs {
+                entries: Vec::new(), instances: None, groups: BTreeMap::new(), remaining: 0,
+            }));
         };
-        let mut entries=Vec::new();
-        for &instance in instances{
-            let table=self.tables.entries.get_mut(instance)
-                .and_then(Option::take).ok_or_else(sql_error::invalid_row)?;
-            self.tables.remaining-=1;
-            if entries.len()<=instance {entries.resize_with(instance+1,||None);}
-            entries[instance]=Some(table);
+        instances.sort_unstable();
+        let mut entries = Vec::with_capacity(instances.len());
+        let mut groups = BTreeMap::new();
+        for &instance in &instances {
+            let table = self.tables.entry_mut(instance)?.take().ok_or_else(sql_error::invalid_row)?;
+            self.tables.remaining -= 1;
+            entries.push(Some(table));
+            if let Some(leaves) = self.tables.groups.remove(&instance) {
+                groups.insert(instance, leaves);
+            }
         }
-        let groups=instances.iter().filter_map(|&instance| self.tables.groups.remove(&instance).map(|groups|(instance,groups))).collect();
-        Ok(AuthorizedInputs{groups,entries,remaining:instances.len()})
+        Ok(AuthorizedInputs { remaining: entries.len(), entries, instances: Some(instances), groups })
     }
 
     fn aggregate(

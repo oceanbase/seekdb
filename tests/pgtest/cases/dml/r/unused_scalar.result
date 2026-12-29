@@ -31,3 +31,21 @@ Subquery Scan on d (actual rows=3.00 loops=1)
         ->  Seq Scan on costs c (actual rows=3.00 loops=1)
 QUERY PLAN
 [{"Plan":{"Actual Loops":1,"Actual Rows":3.0,"Alias":"d","Node Type":"Subquery Scan","Output":["d.k"],"Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Result","Output":["c.k","NULL::bigint","NULL::bigint"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":0,"Actual Rows":0,"Alias":"p","Node Type":"Seq Scan","Output":["p.k","p.n"],"Parent Relationship":"InitPlan","Relation Name":"costs","Schema":"pg_temp","Subplan Name":"CTE prices"},{"Actual Loops":0,"Actual Rows":0,"Alias":"t","Node Type":"Seq Scan","Output":["t.k","t.n"],"Parent Relationship":"InitPlan","Relation Name":"costs","Schema":"pg_temp","Subplan Name":"CTE tx"},{"Actual Loops":1,"Actual Rows":3.0,"Alias":"c","Node Type":"Seq Scan","Output":["c.k","c.n"],"Parent Relationship":"Outer","Relation Name":"costs","Schema":"pg_temp"}]}]}}]
+QUERY PLAN
+Subquery Scan on d (actual rows=3.00 loops=1)
+  ->  Result (actual rows=3.00 loops=1)
+        CTE prices
+          ->  Merge Join (never executed)
+                Merge Cond: (a.k = b.k)
+                ->  Sort (never executed)
+                      Sort Mode: If Needed
+                      Sort Key: a.k
+                      ->  Seq Scan on costs a (never executed)
+                ->  Sort (never executed)
+                      Sort Mode: If Needed
+                      Sort Key: b.k
+                      ->  Seq Scan on costs b (never executed)
+        CTE tax
+          ->  Result (never executed)
+                ->  Seq Scan on costs t (never executed)
+        ->  Seq Scan on costs c (actual rows=3.00 loops=1)

@@ -149,7 +149,7 @@ impl<'sql> LogicalPlan<'sql> {
                 }
                 Ok::<_,C::Error>(())
             })?;
-            catalog.take_bindings(Some(&instances))?
+            catalog.take_bindings(Some(instances))?
         }else{
             catalog.take_bindings(None)?
         };

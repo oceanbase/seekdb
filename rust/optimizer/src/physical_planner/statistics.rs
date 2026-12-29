@@ -42,7 +42,7 @@ pub trait Statistics: super::scan::AccessCatalog<AccessError=Self::Error> {
     /// need to be cloneable or part of a logical operator.
     type Bindings;
     /// Move the requested initializer subset, or the remaining main inputs.
-    fn take_bindings(&mut self,instances:Option<&[usize]>)->Result<Self::Bindings,Self::Error>;
+    fn take_bindings(&mut self, instances: Option<Vec<usize>>) -> Result<Self::Bindings, Self::Error>;
     type ScopeCatalog: crate::logical_optimizer::scopes::Catalog<Error = Self::Error>;
 
     fn aggregate(
