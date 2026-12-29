@@ -12,3 +12,5 @@ first_match	matches	later
 1	{1,4}	3
 builtin	nulls	scaled
 2	{2}	{1,3}
+oid_pos	oid_matches
+1	{1}

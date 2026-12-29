@@ -672,8 +672,8 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                     })?,
                 };
                 let element = ty.array_element().ok_or_else(sql_error::invalid_row)?;
-                // Array elements use type output (e.g. t/f), not explicit text casts.
-                let needle = (!value.is_null()).then(|| physical_expr::type_output(value, element)).transpose()?;
+                // Search with the array storage codec, including t/f and object OIDs.
+                let needle = (!value.is_null()).then(|| physical_expr::array_item_text(value, element)).transpose()?;
                 let key = |item| sql_types::postgres::Array::element_key(element, item);
                 let needle = needle.as_deref().map(key);
                 let skip = (start - lower).max(0) as usize;

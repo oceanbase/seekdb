@@ -16,3 +16,5 @@ SELECT array_position(ARRAY[true,false],false) AS builtin,
        array_positions(ARRAY[true,NULL,true]::flag[],NULL::flag) AS nulls,
        array_positions(ARRAY[1.00,2.0,1.0],1.000) AS scaled;
 DROP DOMAIN flag;
+SELECT array_position(ARRAY['int'::regtype],'int'::regtype) AS oid_pos,
+       array_positions(ARRAY['text'::regtype],'text'::regtype) AS oid_matches;
