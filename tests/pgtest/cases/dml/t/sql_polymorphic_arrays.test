@@ -71,3 +71,19 @@ DROP FUNCTION first_item(anyarray);
 DROP TYPE severity;
 DROP TYPE point_pair;
 DROP DOMAIN score;
+
+-- A comparison must not consume unchecked elements, even after an early match.
+CREATE DOMAIN positive AS int NOT NULL CHECK (VALUE > 0);
+CREATE TABLE marks(id int PRIMARY KEY, hit int);
+INSERT INTO marks VALUES (1,0),(2,0);
+--error 23514
+UPDATE marks SET hit=1 WHERE 1 > ALL(ARRAY[-1]::positive[]);
+--error 23514
+UPDATE marks SET hit=2 WHERE 1 = ANY(ARRAY[1,-1]::positive[]);
+--error 23502
+SELECT 1 > ALL(ARRAY[NULL]::positive[]);
+--error 23514
+SELECT ARRAY[[1],[-1]]::positive[];
+SELECT id,hit FROM marks ORDER BY id;
+DROP TABLE marks;
+DROP DOMAIN positive;

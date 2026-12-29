@@ -58,3 +58,6 @@ ranges	multiranges
 1	1
 through_domain	domain_element
 integer	nested_nums
+id	hit
+1	0
+2	0

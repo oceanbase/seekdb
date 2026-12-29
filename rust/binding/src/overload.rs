@@ -540,6 +540,18 @@ fn sql_cast(
     Ok(converted)
 }
 
+// Array elements must satisfy the declared domain before any consumer can
+// inspect the array. Coercion to the storage type alone skips CHECK and NOT NULL.
+pub(crate) fn coerce_array_element(
+    catalog: &dyn Builtins, value: Expr, target: SqlType, context: Coercion,
+) -> error::Result<Expr> {
+    if target.is_domain() && value.try_return_type() != Some(&target) {
+        let base = coerce(catalog, value, target.base_type().clone(), context)?;
+        return call(Function::DomainCast(target.oid(), None), vec![base], target);
+    }
+    coerce(catalog, value, target, context)
+}
+
 pub(crate) fn coerce(
     catalog: &dyn Builtins,
     mut value: Expr,
@@ -2058,13 +2070,7 @@ fn apply_signature(
                 Ok(value)
             } else if *target == Oid::ANYCOMPATIBLE {
                 let element = catalog.element_oid(compatible)?.ok_or_else(sql_error::unsupported)?;
-                let ty = catalog.declaration(element)?;
-                if ty.is_domain() && value.try_return_type() != Some(&ty) {
-                    let base = coerce(catalog, value, ty.base_type().clone(), Coercion::Implicit)?;
-                    call(Function::DomainCast(element, None), vec![base], ty)
-                } else {
-                    coerce(catalog, value, ty, Coercion::Implicit)
-                }
+                coerce_array_element(catalog, value, catalog.declaration(element)?, Coercion::Implicit)
             } else if *target == Oid::ANYCOMPATIBLEARRAY {
                 coerce(catalog, value, catalog.declaration(compatible)?, Coercion::Implicit)
             } else if *target == Oid::ANYELEMENT {

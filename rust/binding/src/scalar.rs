@@ -470,7 +470,7 @@ impl<'sql> OperandInput<'sql> {
                 None => false,
             };
             let destination = if nested { target } else { &element };
-            operands.push(crate::overload::coerce(
+            operands.push(crate::overload::coerce_array_element(
                 catalog, expr, destination.clone(), sql_types::postgres::routines::Coercion::Explicit,
             )?);
         }
