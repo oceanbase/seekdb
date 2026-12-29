@@ -79,6 +79,7 @@ pub fn validate_literal(
         | Oid::VARBIT
         | Oid::MACADDR
         | Oid::MACADDR8
+        | Oid::NUM_RANGE
         | Oid::POINT
         | Oid::LINE
         | Oid::LSEG

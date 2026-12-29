@@ -769,6 +769,7 @@ fn convert_representation(
             .ok_or(FunctionError::InvalidText)?;
             Ok(ScalarValue::from_bytes(result, id.as_bytes())?)
         }
+        Oid::NUM_RANGE => super::range::numeric_input(&render(context, view, source)?),
         Oid::INT4_RANGE => {
             let range = sql_types::postgres::Int4Range::try_parse(&render(context, view, source)?)
                 .map_err(int4_range_error)?;

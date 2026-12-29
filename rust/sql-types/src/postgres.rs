@@ -781,6 +781,6 @@ comparisons! {
 mod range;
 mod exclusion;
 pub use exclusion::{ExclusionOps, ExclusionOperator};
-pub use range::{Int4Range, Int4RangeError, make_integer_range, range_bounds};
+pub use range::{Int4Range, Int4RangeError, RangeLiteral, make_integer_range, range_bounds};
 mod array;
 pub use array::{Array, ArrayInputError, VisitError, ArrayDimension, decode_text_array, encode_text_array};

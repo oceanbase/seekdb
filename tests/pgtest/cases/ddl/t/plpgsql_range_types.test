@@ -21,6 +21,23 @@ SELECT sample(int4range(2,3),5,8::smallint) AS ints, sample(measurements(2.5,8.5
 SELECT keep_range(int4range(4,5),ARRAY[5,7]) AS r;
 SELECT lower(labels('a,b','x')) AS first_label, upper(labels('abc','x,y')) AS last_label;
 SELECT int4range(NULL,5) AS low_inf, int4range(1,1) AS no_values, upper(int4range(4,NULL)) AS high_inf;
+SELECT '[1,3)'::numrange AS span, '("1.50",35e-1]'::numrange AS precise,
+       '[1.0,1.00)'::numrange AS no_values, '[1.0,1.00]'::numrange AS singleton;
+SELECT lower('[0.20,10.5)'::numrange) AS lo, upper('[0.20,10.5)'::numrange) AS hi;
+SELECT s::numrange AS span FROM (VALUES (1,'[,6.50]'), (2,'[1,]'), (3,' EmPtY '), (4,NULL)) v(n,s) ORDER BY n;
+SELECT '[1.00000000000000000001,1.00000000000000000002)'::numrange AS narrow;
+SELECT pg_input_is_valid('[1,3)', 'numrange') AS valid, pg_input_is_valid('(3,1)', 'numrange') AS reversed;
+SELECT detail, sql_error_code FROM pg_input_error_info('[1,3', 'numrange');
+--error 22P02
+SELECT '[1,2,3)'::numrange;
+--error 22P02
+SELECT '[bad,3)'::numrange;
+--error 22P02
+SELECT '["",1)'::numrange;
+--error 22003
+SELECT '[1e200000,2)'::numrange;
+--error 22000
+SELECT '[2,1)'::numrange;
 SELECT * FROM pairs_of(measurements(0.25,1.5));
 SELECT * FROM with_low(labels('apple','banana'));
 SELECT * FROM with_low(int4range(1,8));

@@ -59,36 +59,39 @@ pub fn parse_typed(input: &[u8], width: usize) -> Result<Vec<Option<Vec<u8>>>, &
     }
 }
 
-/// Record fields and range bounds use the same double-quote and escape rules.
 pub fn parse_fields(body: &[u8]) -> Result<Vec<Option<Vec<u8>>>, InvalidRecord> {
     let mut fields = Vec::new();
     let mut chars = body.iter().copied().peekable();
     loop {
-        let mut value = Vec::new();
-        let mut quoted = false;
-        let mut present = false;
-        let mut more = false;
-        while let Some(b) = chars.next() {
-            match b {
-                b',' if !quoted => {
-                    more = true;
-                    break;
-                }
-                b'\\' => value.push(chars.next().ok_or(InvalidRecord)?),
-                b'"' if quoted && chars.next_if_eq(&b'"').is_some() => value.push(b'"'),
-                b'"' => quoted = !quoted,
-                b'(' | b')' if !quoted => return Err(InvalidRecord),
-                b => value.push(b),
-            }
-            present = true;
-        }
-        if quoted {
-            return Err(InvalidRecord);
-        }
-        fields.push(present.then_some(value));
-        if !more {
-            break;
+        fields.push(parse_field(&mut chars, b",()")?);
+        match chars.next() {
+            Some(b',') => {}
+            None => return Ok(fields),
+            _ => return Err(InvalidRecord),
         }
     }
-    Ok(fields)
+}
+
+/// Record fields and range bounds share quoting and escapes. Leave the
+/// delimiter for the caller, which knows the expected field count.
+pub(super) fn parse_field(
+    chars: &mut std::iter::Peekable<impl Iterator<Item = u8>>,
+    delimiters: &[u8],
+) -> Result<Option<Vec<u8>>, InvalidRecord> {
+    let mut value = Vec::new();
+    let mut quoted = false;
+    let mut present = false;
+    while let Some(b) = chars.next_if(|b| quoted || !delimiters.contains(b)) {
+        match b {
+            b'\\' => value.push(chars.next().ok_or(InvalidRecord)?),
+            b'"' if quoted && chars.next_if_eq(&b'"').is_some() => value.push(b'"'),
+            b'"' => quoted = !quoted,
+            b => value.push(b),
+        }
+        present = true;
+    }
+    if quoted {
+        return Err(InvalidRecord);
+    }
+    Ok(present.then_some(value))
 }
