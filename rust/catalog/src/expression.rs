@@ -321,6 +321,9 @@ impl crate::storage::Reader<'_> {
                 self.append_domain_checks(self.resolver(), ty.oid(), slot, &mut checks)?;
             } else {
                 let (domain, source) = if let Some(domain) = ty.range_subtype().filter(|oid| *oid >= Oid(FIRST)) {
+                    if !self.resolver().is_domain(domain)? {
+                        continue;
+                    }
                     (domain, DomainSource::RangeBounds)
                 } else if let Some(element) = ty.record_element() {
                     if self.require::<crate::records::TypeDefinition>(element)?.typtype != "d" {

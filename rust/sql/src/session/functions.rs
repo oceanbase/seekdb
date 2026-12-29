@@ -1033,17 +1033,16 @@ Ok(self.access.resolver()?.constraint_definition(
             (RangeConstructor(oid), args) => {
                 let resolver = self.access.resolver()?;
                 let range = resolver.multirange_owner(oid)?.unwrap_or(oid);
-                let subtype = resolver.range_subtype(range)?.ok_or_else(sql_error::invalid_row)?;
-                let subtype = resolver.function_type(subtype)?.base_type().oid();
+                let order = resolver.function_type(range)?.range_order().ok_or_else(sql_error::invalid_row)?;
                 if range == oid && args.len() != 1 {
-                    return Ok(sql_function::construct_range(Some(&self.context().functions), oid, subtype, args).map_err(physical_expr::Error::from)?);
+                    return Ok(sql_function::construct_range(oid, order, args).map_err(physical_expr::Error::from)?);
                 }
                 if args.iter().any(ScalarValue::is_null) {return Ok(ScalarValue::NULL)}
                 let items=args.iter().map(text_arg).collect::<error::Result<Vec<_>>>()?;
                 let raw = if range==oid || matches!(&items[..],[s] if s.trim_start().starts_with('{')){
                     items[0].to_owned()
                 } else {format!("{{{}}}",items.join(","))};
-                Ok(system_view::text(sql_function::range_input(Some(&self.context().functions),range,subtype,range!=oid,&raw)
+                Ok(system_view::text(sql_function::range_input(Some(&self.context().functions),range,order,range!=oid,&raw)
                     .map_err(physical_expr::Error::from)?))
             }
             (RangeBound { upper, subtype }, [value]) => range::bound(text_arg(value)?, upper, subtype),
@@ -1660,11 +1659,6 @@ impl ExecutionServices for Calls<'_> {
             return Ok(Box::new(rows.into_iter().map(Ok)));
         }
         self.call_set(function, args)
-    }
-
-    fn range_base_type(&self, oid: Oid) -> Result<Oid, FunctionError> {
-        self.access.resolver().and_then(|r| Ok(r.function_type(oid)?.base_type().oid()))
-            .map_err(|e| self.service_failure(e))
     }
 
     fn composite_types(&self, oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {

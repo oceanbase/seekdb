@@ -1,0 +1,148 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Range values across input, scalar dispatch, sort and index codecs.
+use row_store::{KeyFormat, KeyOrder};
+use sql_function::{
+    conversion::input_value, with_standalone_context, CallDescription, FunctionError,
+    FunctionManager,
+};
+use sql_types::{
+    postgres::{builtins::procedure, routines::NullBehavior},
+    Oid,
+};
+use values::{NullOrder, ScalarValue};
+
+#[test]
+fn range_index_keys_agree_with_sql_order_without_changing_display_scale() {
+    for (oid, literals) in [
+        (
+            Oid::NUM_RANGE,
+            [
+                "empty",
+                "(,1.00)",
+                "[1.00,2.00)",
+                "[1,2)",
+                "[1,2]",
+                "(1,2]",
+                "[10,)",
+            ],
+        ),
+        (
+            Oid::NUM_MULTIRANGE,
+            [
+                "{}",
+                "{(,1)}",
+                "{[1,2)}",
+                "{[1.0,2.00)}",
+                "{[1,2),[4,5)}",
+                "{(1,2]}",
+                "{[10,)}",
+            ],
+        ),
+    ] {
+        let ty = oid.sql_type();
+        let format = KeyFormat::new(&ty, KeyOrder::default());
+        let rows = literals.map(|literal| {
+            let value = input_value(None, literal.to_owned(), &ty).unwrap();
+            let mut key = Vec::new();
+            format.append(&mut key, &value).unwrap();
+            assert_eq!(value.as_bytes().unwrap().unwrap(), literal.as_bytes());
+            (value, key)
+        });
+        for [(a, left), (b, right)] in rows.array_windows() {
+            let order = physical_expr::compare_for_ordering(
+                a.view(&ty).unwrap(),
+                b.view(&ty).unwrap(),
+                NullOrder::Last,
+            )
+            .unwrap();
+            assert_eq!(left.cmp(right), order);
+        }
+        assert_eq!(rows[2].1, rows[3].1);
+    }
+}
+
+#[test]
+fn variadic_range_array_preserves_null_members_and_utc_bounds() {
+    let prepare = |function_oid, array: Oid, result: Oid| {
+        FunctionManager::prepare(CallDescription {
+            function_oid,
+            operator_oid: None,
+            variadic_array: true,
+            argument_types: Box::new([array.sql_type()]),
+            return_type: result.sql_type(),
+            input_collation: None,
+            null_behavior: NullBehavior::Strict,
+        })
+        .unwrap()
+    };
+    with_standalone_context(|ctx| {
+        let ty = Oid::INT4_RANGE_ARRAY.sql_type();
+        let constructor = prepare(procedure::INT4_MULTIRANGE_2, ty.oid(), Oid::INT4_MULTIRANGE);
+        assert!(constructor
+            .invoke(&[ScalarValue::NULL], &ctx)
+            .unwrap()
+            .is_null());
+        let array = input_value(Some(&ctx), r#"{"[1,2)",NULL}"#.into(), &ty).unwrap();
+        let Err(FunctionError::Function(error)) = constructor.invoke(&[array], &ctx) else {
+            panic!("a NULL range member must be rejected");
+        };
+        assert_eq!(error.state, sql_error::SqlState::NULL_VALUE_NOT_ALLOWED);
+
+        let ty = Oid::TSTZ_RANGE_ARRAY.sql_type();
+        let constructor = prepare(procedure::TSTZ_MULTIRANGE_2, ty.oid(), Oid::TSTZ_MULTIRANGE);
+        let ranges = input_value(Some(&ctx),
+            r#"{"[2024-01-01 08:00+08,2024-01-01 10:00+08)","[2024-01-01 02:00+00,2024-01-01 03:00+00)"}"#.into(), &ty).unwrap();
+        let merged = constructor.invoke(&[ranges], &ctx).unwrap();
+        let expected = input_value(
+            None,
+            "{[2024-01-01 00:00+00,2024-01-01 03:00+00)}".into(),
+            &Oid::TSTZ_MULTIRANGE.sql_type(),
+        )
+        .unwrap();
+        assert_eq!(merged.as_bytes().unwrap(), expected.as_bytes().unwrap());
+    });
+}
+
+#[test]
+fn sort_uses_the_bound_layout_for_named_ranges() {
+    use sql_types::{postgres::range::RangeOrder, SqlType};
+
+    let sort = |order: RangeOrder, left: &[ScalarValue], right: &[ScalarValue]| {
+        let oid = Oid(80001);
+        let ty = SqlType::resolved_range(oid, Oid(80000), order).unwrap();
+        let make =
+            |args| sql_function::construct_range(oid, ty.range_order().unwrap(), args).unwrap();
+        let (a, b) = (make(left), make(right));
+        assert!(physical_expr::compare_for_ordering(
+            a.view(&ty).unwrap(),
+            b.view(&ty).unwrap(),
+            NullOrder::Last,
+        )
+        .unwrap()
+        .is_lt());
+    };
+    let int = ScalarValue::integer;
+    sort(Oid::INT4.into(), &[int(2), int(3)], &[int(10), int(11)]);
+
+    let pair = |raw: &[u8]| {
+        ScalarValue::from_bytes(&SqlType::composite(Oid(80000)).unwrap(), raw).unwrap()
+    };
+    sort(
+        RangeOrder::Record([Oid::INT4.into(), Oid::INT4.into()].into()),
+        &[pair(b"(1,2)"), pair(b"(4,1)")],
+        &[pair(b"(1,10)"), pair(b"(2,1)")],
+    );
+}

@@ -16,6 +16,7 @@
 mod array;
 mod jsonb;
 mod record;
+mod numeric_range;
 use super::{Error, KeyOrder};
 pub(super) use array::append_records;
 use charset::{Padding, TextCollation};
@@ -49,6 +50,7 @@ enum Encoding {
     Enum(SqlType),
     Array(SqlType),
     Numeric,
+    NumericRange(bool),
     Float4,
     Float8,
 }
@@ -121,6 +123,7 @@ impl KeyFormat {
             _ if ty.is_named_enum() => Encoding::Enum(ty.clone()),
             _ if values::array::supports_order(ty) => Encoding::Array(ty.clone()),
             Some(Oid::NUMERIC) => Encoding::Numeric,
+            Some(oid @ (Oid::NUM_RANGE | Oid::NUM_MULTIRANGE)) => Encoding::NumericRange(oid.is_multirange()),
             Some(Oid::FLOAT4) => Encoding::Float4,
             Some(Oid::FLOAT8) => Encoding::Float8,
             _ if let Some(collation) = ty.text_collation() => {
@@ -149,6 +152,7 @@ impl KeyFormat {
             key.push(1);
         } else {
             match self.encoding {
+                Encoding::NumericRange(multi) => numeric_range::append(key, field, multi)?,
                 Encoding::Interval => append_interval(key, field)?,
                 Encoding::Enum(ref ty) => {
                     let member = field.enum_member().ok_or(Error::InvalidRow)?;
@@ -263,6 +267,9 @@ pub(crate) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) ->
             } else {
                 ScalarValue::double(n)
             };
+        }
+        0 if matches!(ty.builtin(), Some(Oid::NUM_RANGE | Oid::NUM_MULTIRANGE)) => {
+            *value = numeric_range::restore(key, ty)?;
         }
         0 if ty.is_decimal() => *value = restore_numeric(key)?,
         0 if values::array::supports_order(ty) || ty.record_element().is_some() => {
@@ -390,6 +397,7 @@ impl KeyFormat {
                 | Encoding::RecordArray(_)
                 | Encoding::Jsonb
                 | Encoding::Numeric
+                | Encoding::NumericRange(_)
                 | Encoding::Float4
                 | Encoding::Float8
         ) || matches!(self.encoding, Encoding::Array(ref ty) if array::needs_image(ty.oid()))
@@ -416,7 +424,7 @@ impl KeyFormat {
                 record::save(field, types.as_deref().ok_or(Error::Unsupported)?, &mut put)?
             }
             Encoding::RecordArray(ref types) => array::save_records(field, types, &mut put)?,
-            Encoding::Jsonb => jsonb::save(field, put)?,
+            Encoding::Jsonb | Encoding::NumericRange(_) => jsonb::save(field, put)?,
             Encoding::Array(ref ty) if array::needs_image(ty.oid()) => {
                 array::save(field, ty.oid(), put)?;
             }
@@ -461,7 +469,7 @@ pub(crate) fn complete(
         }
     } else if ty.is_composite() {
         record::complete(field, ty, image)?;
-    } else if ty.builtin() == Some(Oid::JSONB) {
+    } else if matches!(ty.builtin(), Some(Oid::JSONB | Oid::NUM_RANGE | Oid::NUM_MULTIRANGE)) {
         jsonb::complete(field, ty, image)?;
     } else if ty.is_char() {
         let spaces = u32::from_le_bytes(take(image)?) as usize;

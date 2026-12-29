@@ -23,7 +23,7 @@ pub use operators::RangeProbe;
 use sql_error::{Diagnostic, SqlState};
 use sql_types::{
     postgres::{
-        range::{parse_multirange, parse_range, LiteralError, Range},
+        range::{parse_multirange, parse_range, LiteralError, Range, RangeOrder},
         Date,
     },
     Oid,
@@ -112,9 +112,33 @@ fn compare_bound(
 
 fn endpoint(
     context: Option<&FunctionContext<'_>>,
-    subtype: Oid,
+    order: &RangeOrder,
     input: String,
 ) -> Result<Endpoint> {
+    let subtype = match order {
+        RangeOrder::Scalar(oid) if oid.is_builtin() => *oid,
+        RangeOrder::Scalar(_) => return Err(Error::TypeMismatch),
+        RangeOrder::Record(fields) => {
+            let values = values::record::parse(input.as_bytes())?;
+            if values.len() != fields.len() {
+                return Err(Error::TypeMismatch);
+            }
+            let key = values
+                .into_iter()
+                .zip(fields.iter())
+                .map(|(raw, order)| {
+                    let Some(bytes) = raw else {
+                        return Ok(Field::Null);
+                    };
+                    endpoint(context, order, postgres_utf8(&bytes)?.to_owned()).map(Field::Value)
+                })
+                .collect::<Result<_>>()?;
+            return Ok(Endpoint {
+                text: input,
+                key: Key::Record(key),
+            });
+        }
+    };
     // Canonical integer bounds occur in every row of an integer range scan.
     // Keep the subtype input function for alternate bases and invalid values.
     if matches!(subtype, Oid::INT4 | Oid::INT8) {
@@ -126,29 +150,6 @@ fn endpoint(
                 });
             }
         }
-    }
-    if !subtype.is_builtin() {
-        let services = context.ok_or(Error::MissingInput)?.services;
-        let fields = services.composite_types(subtype)?;
-        let values = values::record::parse(input.as_bytes())?;
-        if values.len() != fields.len() {
-            return Err(Error::TypeMismatch);
-        }
-        let key = values
-            .into_iter()
-            .zip(fields)
-            .map(|(raw, ty)| {
-                let Some(bytes) = raw else {
-                    return Ok(Field::Null);
-                };
-                let s = postgres_utf8(&bytes)?.to_owned();
-                endpoint(context, ty.base_type().oid(), s).map(Field::Value)
-            })
-            .collect::<Result<_>>()?;
-        return Ok(Endpoint {
-            text: input,
-            key: Key::Record(key),
-        });
     }
     let ty = subtype.sql_type();
     let value = input_value(context, input, &ty)?;
@@ -170,9 +171,8 @@ fn endpoint(
 }
 
 pub fn construct_range(
-    context: Option<&FunctionContext<'_>>,
     oid: Oid,
-    subtype: Oid,
+    order: impl Into<RangeOrder>,
     args: &[ScalarValue],
 ) -> Result<ScalarValue> {
     let [lower, upper, flags @ ..] = args else {
@@ -194,11 +194,12 @@ pub fn construct_range(
         error.hint = Some(r#"Valid values are "[]", "[)", "(]", and "()"."#.into());
         return Err(Error::Function(Box::new(error)));
     };
+    let order = order.into();
     let endpoint = |value: &ScalarValue, inclusive: bool| -> Result<_> {
         if value.is_null() {
             return Ok(Bound::Unbounded);
         }
-        let text = if subtype.is_builtin() {
+        let text = if let RangeOrder::Scalar(subtype) = order {
             super::cast::postgres_text(value, subtype)?
         } else {
             postgres_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)?.to_owned()
@@ -214,16 +215,11 @@ pub fn construct_range(
         upper: endpoint(upper, right == b']')?,
     };
     Ok(super::cast::text(
-        typed(context, oid, subtype, span)?.to_string(),
+        typed(None, oid, &order, span)?.to_string(),
     ))
 }
 
-fn canonical_bound(
-    _context: Option<&FunctionContext<'_>>,
-    oid: Oid,
-    lower: bool,
-    b: &mut Bound<Endpoint>,
-) -> Result<()> {
+fn canonical_bound(oid: Oid, lower: bool, b: &mut Bound<Endpoint>) -> Result<()> {
     let v = match b {
         Excluded(x) if lower => x,
         Included(x) if !lower => x,
@@ -270,15 +266,15 @@ fn canonical_bound(
 fn typed(
     context: Option<&FunctionContext<'_>>,
     oid: Oid,
-    subtype: Oid,
+    order: &RangeOrder,
     span: Range<String>,
 ) -> Result<Range<Endpoint>> {
     let Range::Span { lower, upper } = span else {
         return Ok(Range::Empty);
     };
     let convert = |b| match b {
-        Included(raw) => endpoint(context, subtype, raw).map(Included),
-        Excluded(raw) => endpoint(context, subtype, raw).map(Excluded),
+        Included(raw) => endpoint(context, order, raw).map(Included),
+        Excluded(raw) => endpoint(context, order, raw).map(Excluded),
         Unbounded => Ok(Unbounded),
     };
     let mut lower = convert(lower)?;
@@ -294,8 +290,8 @@ fn typed(
             return Ok(Range::Empty);
         }
     }
-    canonical_bound(context, oid, true, &mut lower)?;
-    canonical_bound(context, oid, false, &mut upper)?;
+    canonical_bound(oid, true, &mut lower)?;
+    canonical_bound(oid, false, &mut upper)?;
     if matches!((&lower,&upper),(Included(a),Excluded(b)) if a==b) {
         return Ok(Range::Empty);
     }
@@ -316,11 +312,12 @@ fn list(values: &[Range<Endpoint>]) -> String {
 pub fn range_input(
     context: Option<&FunctionContext<'_>>,
     oid: Oid,
-    subtype: Oid,
+    order: impl Into<RangeOrder>,
     multi: bool,
     input: &str,
 ) -> Result<String> {
-    let convert = |span| typed(context, oid, subtype, span);
+    let order = order.into();
+    let convert = |span| typed(context, oid, &order, span);
     if multi {
         let spans = parse_multirange(input)
             .map_err(malformed)?
@@ -333,25 +330,9 @@ pub fn range_input(
     }
 }
 
-// Resolve user-defined subtypes in the current execution snapshot. Never
-// retain a catalog handle or session in a prepared aggregate.
-fn base_subtype(context: Option<&FunctionContext<'_>>, subtype: Oid) -> Result<Oid> {
-    if subtype.is_builtin() {
-        return Ok(subtype);
-    }
-    context.ok_or(Error::MissingInput)?.services.range_base_type(subtype)
-}
-
-fn stored(
-    context: Option<&FunctionContext<'_>>,
-    oid: Oid,
-    subtype: Oid,
-    multi: bool,
-    input: &str,
-) -> Result<Vec<Range<Endpoint>>> {
-    if !subtype.is_builtin() && context.is_none() {
-        return Err(Error::TypeMismatch);
-    }
+// Stored bounds use ISO/UTC. Only external input may use the session's
+// DateStyle and TimeZone. Never apply either when reading a stored value.
+fn stored(oid: Oid, order: &RangeOrder, multi: bool, input: &str) -> Result<Vec<Range<Endpoint>>> {
     let spans = if multi {
         parse_multirange(input).map_err(malformed)?
     } else {
@@ -360,7 +341,7 @@ fn stored(
     spans
         .into_iter()
         .filter(|s| !s.is_empty())
-        .map(|r| typed(context, oid, subtype, r))
+        .map(|r| typed(None, oid, order, r))
         .collect()
 }
 
@@ -371,15 +352,11 @@ pub(super) fn range_compare(
 ) -> Result<Ordering> {
     let oid = ty.oid();
     let family = oid.range_family();
-    let subtype = family
-        .map(|f| f.subtype)
-        .or_else(|| ty.range_subtype())
-        .ok_or(Error::TypeMismatch)?;
+    let order = ty.range_order().ok_or(Error::TypeMismatch)?;
     let spans = |raw: &[u8]| {
         stored(
-            None,
             family.map_or(oid, |f| f.range),
-            subtype,
+            &order,
             oid.is_multirange() || raw.first() == Some(&b'{'),
             postgres_utf8(raw)?,
         )
@@ -404,13 +381,9 @@ pub fn range_rows(ty: &sql_types::SqlType, args: &[ScalarValue]) -> Result<crate
     }
     let multi = input.starts_with('{');
     let oid = ty.oid().range_family().map_or(ty.oid(), |f| f.range);
-    let subtype = oid
-        .range_family()
-        .map(|f| f.subtype)
-        .or_else(|| ty.range_subtype())
-        .ok_or(Error::TypeMismatch)?;
-    let a = stored(None, oid, subtype, multi, input)?;
-    let b = stored(None, oid, subtype, multi, raw(1)?)?;
+    let order = ty.range_order().ok_or(Error::TypeMismatch)?;
+    let a = stored(oid, &order, multi, input)?;
+    let b = stored(oid, &order, multi, raw(1)?)?;
     let pieces = b.iter().fold(a, |v, cut| {
         v.iter().flat_map(|r| r.subtract(cut)).collect::<Vec<_>>()
     });
@@ -426,7 +399,7 @@ pub fn range_rows(ty: &sql_types::SqlType, args: &[ScalarValue]) -> Result<crate
 #[derive(Clone, Debug)]
 pub struct Accumulator {
     oid: Oid,
-    subtype: Oid,
+    order: RangeOrder,
     multi: bool,
     intersection: bool,
     spans: Option<Vec<Range<Endpoint>>>,
@@ -444,27 +417,18 @@ impl Accumulator {
             _ => return None,
         };
         let oid = ty.oid().range_family().map_or(ty.oid(), |f| f.range);
-        let subtype = oid
-            .range_family()
-            .map(|f| f.subtype)
-            .or_else(|| ty.range_subtype())?;
         Some(Self {
             oid,
-            subtype,
+            order: ty.range_order()?,
             multi,
             intersection,
             spans: None,
             bytes: 0,
         })
     }
-    pub(super) fn push(
-        &mut self,
-        value: &ScalarValue,
-        context: Option<&FunctionContext<'_>>,
-    ) -> Result<()> {
+    pub(super) fn push(&mut self, value: &ScalarValue) -> Result<()> {
         let raw = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
-        let subtype = base_subtype(context, self.subtype)?;
-        let spans = stored(context, self.oid, subtype, self.multi, postgres_utf8(raw)?)?;
+        let spans = stored(self.oid, &self.order, self.multi, postgres_utf8(raw)?)?;
         if let Some(current) = &mut self.spans {
             if self.intersection {
                 *current = operators::intersections(current, &spans);

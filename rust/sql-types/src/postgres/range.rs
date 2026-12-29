@@ -15,6 +15,18 @@
 //! PostgreSQL range type families, bounds and text I/O.
 use super::Oid;
 
+/// Immutable comparison layout from the declaring catalog snapshot. Domains
+/// compare as their base type. Records compare in live attribute order.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub enum RangeOrder {
+    Scalar(Oid),
+    Record(std::sync::Arc<[RangeOrder]>),
+}
+
+impl From<Oid> for RangeOrder {
+    fn from(oid: Oid) -> Self { Self::Scalar(oid) }
+}
+
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Builtin {
     pub range: Oid,

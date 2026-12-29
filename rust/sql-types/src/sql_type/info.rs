@@ -16,7 +16,7 @@
 //! The catalog owns database isolation and invalidation, not the type.
 
 use super::{SqlType, Repr};
-use crate::Oid;
+use crate::{postgres::range::RangeOrder, Oid};
 
 /// Entries are in pg_enum.enumsortorder order. Persist the immutable
 /// creation sequence too, so altering the type can never change existing
@@ -184,7 +184,7 @@ impl EnumMembers {
 #[derive(Debug, Eq, PartialEq, Hash)]
 pub enum TypeInfo {
     AnonymousRecord(Vec<(String, SqlType)>),
-    Range { oid: Oid, subtype: Oid },
+    Range { oid: Oid, subtype: Oid, order: RangeOrder },
     Composite {
         oid: Oid,
     },
@@ -224,8 +224,19 @@ impl SqlType {
     }
 
     pub fn range(oid: Oid, subtype: Oid) -> Option<Self> {
+        Self::resolved_range(oid, subtype, subtype.into())
+    }
+
+    pub fn resolved_range(oid: Oid, subtype: Oid, order: RangeOrder) -> Option<Self> {
         (user_defined(oid) && subtype != Oid::INVALID && oid != subtype)
-            .then(|| Self::shared(TypeInfo::Range { oid, subtype }))
+            .then(|| Self::shared(TypeInfo::Range { oid, subtype, order }))
+    }
+
+    pub fn range_order(&self) -> Option<RangeOrder> {
+        match self.type_info() {
+            Some(TypeInfo::Range { order, .. }) => Some(order.clone()),
+            _ => self.oid().range_family().map(|family| family.subtype.into()),
+        }
     }
 
     pub fn range_subtype(&self) -> Option<Oid> {

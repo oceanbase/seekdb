@@ -2185,6 +2185,19 @@ fn apply_signature(
         let start = defaults.len().checked_sub(missing).ok_or_else(sql_error::unsupported)?;
         arguments.extend(defaults[start..].iter().copied().map(query::codec::builtin_default));
     }
+    // pg_proc's strictness applies to the variadic array, not its members.
+    // Bind expanded range arguments like an explicit VARIADIC array so
+    // the constructor can diagnose a NULL member even in constant calls.
+    let pack_ranges = array_arg.is_none() && proc.variadic.is_range();
+    if pack_ranges {
+        arguments = vec![Expr::Call {
+            function: Function::ArrayConstructor,
+            operands: arguments.into(),
+            return_type: proc.args[0].sql_type(),
+            nullable: false,
+            sql: None,
+        }];
+    }
     Ok(match proc.kind {
         ProcedureKind::Aggregate => {
             let nullable = nullable(proc, &arguments);
@@ -2193,7 +2206,7 @@ fn apply_signature(
         ProcedureKind::Window => BoundCall::Window(proc, arguments, None),
         ProcedureKind::Function => BoundCall::Scalar(Expr::Call {
             function: Function::Procedure(query::ProcedureRef {
-                variadic_array: array_arg.is_some(),
+                variadic_array: array_arg.is_some() || pack_ranges,
                 at_local: syntax.is_some_and(|call| call.at_local),
                 ..proc.into()
             }),

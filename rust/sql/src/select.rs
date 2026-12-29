@@ -107,7 +107,6 @@ pub(crate) trait ReadCatalog {
     fn transaction_micros(&self) -> Option<i64> { None }
     fn input_settings(&self) -> Option<&variables::SessionSettings> { None }
     fn languages(&self) -> crate::LanguageRegistry { Default::default() }
-    fn session_settings(&self) -> Option<&variables::SessionSettings> { None }
     type Metadata;
     type Table;
     type Index;
@@ -923,7 +922,7 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
     let query_optimizer::Prepared { retained, discarded } = query_optimizer::prepare(
         QueryCatalog(resolver), &mut bound, collapse.from, collapse.join, has_write_target,
     )?;
-    range::simplify(resolver, catalog.session_settings(), &mut bound);
+    range::simplify(resolver, catalog.input_settings(), &mut bound);
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
     let reject = query_optimizer::constant_gate(QueryCatalog(resolver), &bound)?;

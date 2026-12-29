@@ -65,6 +65,9 @@ impl FunctionInfo {
             for (index, item) in items.elements.into_iter().enumerate() {
                 if index.is_multiple_of(64) { context.control.check()?; }
                 expanded.push(match item {
+                    // Range array elements have already gone through range_in.
+                    // Their stored UTC bounds must not re-enter session input.
+                    Some(value) if element.oid().is_range() => ScalarValue::from_bytes(&element, value.as_bytes())?,
                     Some(value) => crate::builtins::cast::input_value(Some(context), value, &element)?,
                     None => ScalarValue::NULL,
                 });

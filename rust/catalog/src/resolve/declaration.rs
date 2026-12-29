@@ -15,7 +15,7 @@
 //! Recover an immutable declaration from records visible to the binder.
 
 use super::*;
-use ::sql_types::SqlType;
+use ::sql_types::{postgres::range::RangeOrder, SqlType};
 
 impl Resolver<'_, '_> {
     pub fn builtin_type(self, name: &str) -> Result<Option<Oid>> {
@@ -157,12 +157,12 @@ impl Resolver<'_, '_> {
                 "c" | "d" | "e" | "r" | "m" => return Err(Error::InvalidCatalog),
                 _ => SqlType::opaque(oid, typmod, collation),
             }
-        } else if row.typtype == "r" {
-            let range = self.reader.require::<RangeDefinition>(oid)?;
-            SqlType::range(oid, range.rngsubtype)
-        } else if row.typtype == "m" {
-            let owner=self.multirange_owner(oid)?.ok_or(Error::InvalidCatalog)?;
-            SqlType::range(oid,self.reader.require::<RangeDefinition>(owner)?.rngsubtype)
+        } else if matches!(row.typtype.as_str(), "r" | "m") {
+            let owner = if row.typtype == "m" {
+                self.multirange_owner(oid)?.ok_or(Error::InvalidCatalog)?
+            } else { oid };
+            let subtype = self.reader.require::<RangeDefinition>(owner)?.rngsubtype;
+            SqlType::resolved_range(oid, subtype, self.range_order(subtype, &mut Vec::new())?)
         } else if row.typtype == "e" {
             if typmod != -1 {
                 return Err(Error::InvalidCatalog);
@@ -172,6 +172,36 @@ impl Resolver<'_, '_> {
             SqlType::opaque(oid, typmod, collation)
         };
         ty.ok_or(Error::InvalidCatalog)
+    }
+
+    // Sort and spill comparisons have no session. Bind the layout once,
+    // without retaining the catalog reader or changing the declared OID.
+    fn range_order(self, oid: Oid, path: &mut Vec<Oid>) -> Result<RangeOrder> {
+        if oid.is_builtin() {
+            return Ok(oid.into());
+        }
+        let row = self.reader.require::<TypeDefinition>(oid)?;
+        if row.typtype == "d" {
+            let chain = self.reader.domain_chain(row)?;
+            let base = chain.last().ok_or(Error::InvalidCatalog)?.typbasetype;
+            return self.range_order(base, path);
+        }
+        if row.typtype != "c" {
+            let base = if row.is_base_definition() && row.typisdefined == 1 {
+                self.reader.base_storage(&row)?
+            } else { oid };
+            return Ok(base.into());
+        }
+        if path.contains(&oid) {
+            return Err(Error::InvalidCatalog);
+        }
+        path.push(oid);
+        let fields = self.reader.attributes(row.typrelid)?.into_iter()
+            .filter(|a| a.attisdropped == 0)
+            .map(|a| self.range_order(a.atttypid, path))
+            .collect::<Result<Vec<_>>>()?;
+        path.pop();
+        Ok(RangeOrder::Record(fields.into()))
     }
 
     pub fn with_collation(self, source: &SqlType, oid: Oid) -> Result<SqlType> {

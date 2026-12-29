@@ -112,7 +112,7 @@ impl Support<'_, '_, '_> {
                     .iter()
                     .map(|v| self.argument(v, subtype))
                     .collect::<Option<Vec<_>>>()?;
-                sql_function::construct_range(None, ty.oid(), subtype, &args).ok()?
+                sql_function::construct_range(ty.oid(), subtype, &args).ok()?
             }
             _ if family.is_some() => super::constant_value(expr)?,
             _ => return None,

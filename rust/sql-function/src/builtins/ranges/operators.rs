@@ -16,22 +16,21 @@
 //! predicates and set operations share one implementation with multiranges.
 use super::*;
 use crate::FunctionCall;
-use sql_types::postgres::{builtins::procedure::*, Array};
+use sql_types::postgres::builtins::procedure::*;
 type Span = Range<Endpoint>;
 type Spans = Vec<Span>;
 
-fn decode(call: &FunctionCall<'_>, i: usize, kind: Oid, subtype: Oid) -> Result<Spans> {
+fn decode(call: &FunctionCall<'_>, i: usize, kind: Oid, order: &RangeOrder) -> Result<Spans> {
     let arg = call.argument_type(i)?.base_type().oid();
     let range = arg.range_family().map_or(arg, |f| f.range);
-    let context = Some(call.context());
     if kind == Oid::ANYELEMENT {
-        let x = endpoint(context, subtype, render(context, call.view(i)?, arg)?)?;
+        let x = endpoint(None, order, render(None, call.view(i)?, arg)?)?;
         return Ok(vec![Range::Span {
             lower: Included(x.clone()),
             upper: Included(x),
         }]);
     }
-    stored(context, range, subtype, kind == Oid::ANY_MULTIRANGE, &call.text(i)?)
+    stored(range, order, kind == Oid::ANY_MULTIRANGE, &call.text(i)?)
 }
 
 fn hull(spans: &[Span]) -> Span {
@@ -75,11 +74,7 @@ fn access(call: &FunctionCall<'_>, oid: Oid, a: &[Span]) -> Result<ScalarValue> 
                     if call.return_type().is_composite() {
                         Ok(super::super::cast::text(x.text.clone()))
                     } else {
-                        input_value(
-                            Some(call.context()),
-                            x.text.clone(),
-                            call.return_type().base_type(),
-                        )
+                        input_value(None, x.text.clone(), call.return_type().base_type())
                     }
                 }
                 _ => Ok(ScalarValue::NULL),
@@ -148,7 +143,12 @@ impl RangeProbe {
     fn decode(ty: Oid, value: &ScalarValue) -> Result<Spans> {
         let raw = postgres_utf8(value.as_bytes()?.ok_or(Error::InvalidText)?)?;
         let family = ty.range_family().ok_or(Error::TypeMismatch)?;
-        stored(None, family.range, family.subtype, ty == family.multi, raw)
+        stored(
+            family.range,
+            &family.subtype.into(),
+            ty == family.multi,
+            raw,
+        )
     }
 
     pub fn matches(&self, field: &ScalarValue) -> Result<bool> {
@@ -266,23 +266,22 @@ fn construct(call: &FunctionCall<'_>) -> Result<ScalarValue> {
         .oid()
         .range_family()
         .ok_or(Error::TypeMismatch)?;
-    let mut spans = Vec::new();
-    for i in 0..call.arguments().len() {
-        let arg = call.argument_type(i)?.oid();
-        let raw = call.text(i)?;
-        if arg.is_true_array() {
-            for item in Array::parse(&raw, arg).ok_or(Error::InvalidText)?.elements {
-                let item = item.ok_or(Error::InvalidText)?;
-                spans.push(parse_range(&item).map_err(malformed)?);
-            }
-        } else {
-            spans.push(parse_range(&raw).map_err(malformed)?)
+    // FunctionInfo expands VARIADIC arrays before dispatch.
+    let mut spans = Vec::with_capacity(call.arguments().len());
+    for (i, member) in call.arguments().iter().enumerate() {
+        if member.is_null() {
+            return Err(Error::Function(Box::new(Diagnostic::error(
+                SqlState::NULL_VALUE_NOT_ALLOWED,
+                "multirange values cannot contain null members",
+            ))));
         }
+        spans.extend(stored(
+            family.range,
+            &family.subtype.into(),
+            false,
+            &call.text(i)?,
+        )?);
     }
-    let spans = spans
-        .into_iter()
-        .map(|s| typed(Some(call.context()), family.range, family.subtype, s))
-        .collect::<Result<_>>()?;
     Ok(super::super::cast::text(list(&Range::normalize(spans))))
 }
 
@@ -291,12 +290,7 @@ pub(crate) fn range_op(call: &FunctionCall<'_>) -> Result<ScalarValue> {
     let def = signature(oid).ok_or(Error::InvalidProgram)?;
     if def.result.is_range() {
         let family = def.result.range_family().ok_or(Error::TypeMismatch)?;
-        return super::construct_range(
-            Some(call.context()),
-            family.range,
-            family.subtype,
-            call.arguments(),
-        );
+        return super::construct_range(family.range, family.subtype, call.arguments());
     }
     if def.result.is_multirange() || oid == MULTIRANGE_FROM_RANGE {
         return construct(call);
@@ -304,18 +298,12 @@ pub(crate) fn range_op(call: &FunctionCall<'_>) -> Result<ScalarValue> {
     let args = def.args();
     let pos = usize::from(args[0] == Oid::ANYELEMENT);
     let ty = call.argument_type(pos)?.base_type();
-    let subtype = ty
-        .oid()
-        .range_family()
-        .map(|f| f.subtype)
-        .or_else(|| ty.range_subtype())
-        .ok_or(Error::TypeMismatch)?;
-    let subtype = base_subtype(Some(call.context()), subtype)?;
-    let a = decode(call, 0, args[0], subtype)?;
+    let order = ty.range_order().ok_or(Error::TypeMismatch)?;
+    let a = decode(call, 0, args[0], &order)?;
     if args.len() == 1 {
         return access(call, oid, &a);
     }
-    let b = decode(call, 1, args[1], subtype)?;
+    let b = decode(call, 1, args[1], &order)?;
     if matches!(def.result, Oid::ANY_RANGE | Oid::ANY_MULTIRANGE) {
         combine(oid, a, b)
     } else {

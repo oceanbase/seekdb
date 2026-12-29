@@ -32,5 +32,57 @@ from (values (pair_span(row(1,10),row(3,4))),
 select range_agg(r) as combined, range_intersect_agg(r) as shared
 from (values (pair_span(row(1,2),row(3,4))),
              (pair_span(row(5,6),row(7,8)))) v(r);
+create table pair_ranges (r pair_span);
+insert into pair_ranges values (pair_span(row(1,10),row(2,1))),
+                               (pair_span(row(1,2),row(4,1))),
+                               (pair_span(row(1,2),row(3,1)));
+select r as by_fields from pair_ranges order by r;
+drop table pair_ranges;
 drop type pair_span;
 drop type range_pair;
+
+-- SQL equality, unique keys and index-only display must agree.
+create table price_ranges (r numrange unique);
+insert into price_ranges values ('[1.00,2.000)'), ('(1,2]'), ('empty'), ('(,)');
+--error 23505
+insert into price_ranges values (numrange(1,2));
+set enable_seqscan = off;
+select r as original_scale from price_ranges where r = numrange(1.0,2.00);
+reset enable_seqscan;
+select count(*) as rows_kept, count(distinct r) as distinct_ranges from price_ranges;
+drop table price_ranges;
+create table price_bands (r nummultirange unique);
+insert into price_bands values ('{[0.00,1.0),[2.0,3.00)}');
+--error 23505
+insert into price_bands values ('{[0,1),[2,3)}');
+select r as original_bands from price_bands;
+drop table price_bands;
+
+-- Session settings apply at input and display, never to stored bounds.
+set time zone 'Asia/Shanghai';
+create table meeting_ranges (r tstzrange);
+insert into meeting_ranges values ('[2024-01-01 00:00+00,2024-01-02 00:00+00)');
+select lower(r) as local_start, upper(r) as local_end,
+       r @> '2024-01-01 23:00+00'::timestamptz as inside,
+       r @> '2023-12-31 22:00+00'::timestamptz as outside
+from meeting_ranges;
+select lower(tstzmultirange(tstzrange('2024-01-01 08:00','2024-01-01 10:00'),
+                            tstzrange('2024-01-01 10:00','2024-01-01 12:00'))) as merged_start;
+set time zone 'UTC';
+select lower(r) as utc_start, upper(r) as utc_end from meeting_ranges;
+drop table meeting_ranges;
+reset time zone;
+
+-- A NULL array, a single NULL range and a NULL member have different contracts.
+select int4multirange(null::int4range) is null as single_null,
+       int4multirange(variadic null::int4range[]) is null as null_array;
+--error 22004
+select int4multirange(int4range(1,2), null::int4range);
+--error 22004
+select int4multirange(variadic array[int4range(1,2), null::int4range]);
+
+create domain span_integer as integer;
+create type domain_span as range (subtype = span_integer);
+select r as by_number from (values (domain_span(10,12)),(domain_span(3,4))) t(r) order by r;
+drop type domain_span;
+drop domain span_integer;
