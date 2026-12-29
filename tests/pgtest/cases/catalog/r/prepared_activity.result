@@ -38,3 +38,31 @@ generic_plans	custom_plans
 5	6
 n
 2
+k	v
+1	10
+k	v
+2	20
+k	v
+k	v
+k	v
+1	10
+k	v
+3	30
+k	v
+k	v
+k	v
+2	20
+generic_plans	custom_plans
+4	5
+k	v
+3	30
+k	v
+1	10
+generic_plans	custom_plans
+5	6
+k	v
+2	20
+k	v
+2	21
+generic_plans	custom_plans
+2	0

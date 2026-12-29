@@ -71,3 +71,41 @@ Result
   Output: (23 + 10), 'a $1 test'::text
 n	s
 33	a $1 test
+id
+1
+id
+1
+id
+1
+id
+1
+id
+1
+id
+1
+id
+1
+id
+1
+id
+QUERY PLAN
+Seq Scan on probe_keys
+  Filter: (k = 2)
+QUERY PLAN
+Seq Scan on probe_keys
+  Filter: (k = 2)
+QUERY PLAN
+Seq Scan on probe_keys
+  Filter: (k = 2)
+QUERY PLAN
+Seq Scan on probe_keys
+  Filter: (k = 2)
+QUERY PLAN
+Seq Scan on probe_keys
+  Filter: (k = 2)
+id
+1
+id
+name	generic_plans	custom_plans
+frequent	3	5
+sparse	1	7
