@@ -127,11 +127,17 @@ fn request<'a, 'sql>(
     else {
         return None;
     };
+    let (right, local) = match right.as_ref() {
+        LogicalOperator::Filter { input, predicates } if first_row => {
+            (input.as_ref(), predicates.as_slice())
+        }
+        scan => (scan, &[][..]),
+    };
     crate::logical_plan::logical_scan(right)?;
     if !on_probes.is_empty() {
         return None;
     }
-    let (filters, joins): (Vec<_>, Vec<_>) = conditions.iter().cloned().partition(|p| {
+    let (filters, joins): (Vec<_>, Vec<_>) = conditions.iter().chain(local).cloned().partition(|p| {
         matches!(p, Predicate::Compare { left: Expr::Column(ColumnRef::Column(v)), right, .. }
             if v.relation.0 == 1 && !right.depends_on_row() && right.is_immutable() && p.is_immutable())
     });

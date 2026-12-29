@@ -89,10 +89,12 @@ pub(crate) fn chain<C: Statistics>(
         first = left;
     }
     let mut filters = demand.filters.to_vec();
-    if let Filter { input, predicates } = first {
-        filters.extend_from_slice(predicates);
+    let mut driver_filters = if let Filter { input, predicates } = first {
         first = input;
-    }
+        super::placement::driver_filters(&mut filters, predicates.to_vec())
+    } else {
+        Vec::new()
+    };
     let base = if !demand.ranges.is_empty() {
         0
     } else {
@@ -189,7 +191,8 @@ pub(crate) fn chain<C: Statistics>(
             kind,
             nullable,
         };
-        let early = prefix.take_filters(&mut filters, trailing, restricted_driver);
+        let mut early = prefix.take_filters(&mut filters, trailing, restricted_driver);
+        early.append(&mut driver_filters);
         estimates.filter(&early);
         let right_rows = match right {
             Scan { table, .. } if kind == JoinKind::Left => catalog.estimated_rows(table)?,

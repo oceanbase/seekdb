@@ -22,6 +22,7 @@ use physical_plan::PrimaryKeySelection;
 
 pub(super) enum AccessStrategy<I> {
     Base(PrimaryKeySelection),
+    BitmapOr(Vec<(I, physical_plan::TupleSearch)>),
     Point(Vec<physical_plan::KeyArgument>),
     Index { storage: I, value: IndexSearch },
     ParallelScan,

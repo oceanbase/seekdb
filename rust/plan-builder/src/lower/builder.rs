@@ -170,6 +170,7 @@ impl<'sql> ProjectionSpec<'sql> {
 pub(super) fn scan_access<I>(access: AccessStrategy<I>) -> ScanAccess<I> {
     match access {
         AccessStrategy::Base(access) => ScanAccess::Table(PrimaryScan::Serial(access)),
+        AccessStrategy::BitmapOr(paths) => ScanAccess::BitmapOr(paths),
         AccessStrategy::Point(args) => ScanAccess::Table(PrimaryScan::Point(args)),
         AccessStrategy::Index { storage, value } => ScanAccess::Secondary { index: storage, key: value },
         AccessStrategy::ParallelScan => ScanAccess::Table(PrimaryScan::ParallelRanges(Box::new([i64::MIN..=-1, 0..=i64::MAX]))),

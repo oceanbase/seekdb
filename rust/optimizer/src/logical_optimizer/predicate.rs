@@ -138,6 +138,12 @@ pub(super) fn comparison(test: &Predicate) -> Option<IntegerComparison> {
     })
 }
 
+/// A local scan equality fixes the number of distinct values to at most one.
+pub(crate) fn fixed_column(test: &Predicate) -> Option<u64> {
+    let cmp = comparison(test)?;
+    (cmp.op == Comparison::Eq).then_some(cmp.column.1)
+}
+
 pub(super) fn restriction(test: &Predicate) -> Option<usize> {
     Some(comparison(test)?.column.0)
 }

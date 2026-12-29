@@ -32,6 +32,14 @@ pub fn index_pages_cost(rows: f64, key_bytes: i64) -> f64 {
     RANDOM_PAGE * (1.0 + (rows * (tuple + 4.0) / (PAGE * LEAF_FILL)).ceil())
 }
 
+// A unique equality visits at most one heap row. Charge a descent,
+// one index leaf and one random heap page per alternative.
+pub fn prefer_bitmap_points(rows: f32, payload: i64, probes: usize) -> bool {
+    let rows = f64::from(rows);
+    let scan = heap_pages(rows, payload) + rows * CPU_TUPLE_COST;
+    (probes as f64) * (index_pages_cost(1.0, 4) + RANDOM_PAGE) < scan
+}
+
 pub fn prefer_covering(rows: f32, payload: i64, key_bytes: i64) -> bool {
     let rows = f64::from(rows);
     heap_pages(rows, payload) > index_pages_cost(rows, key_bytes) + 0.005 * rows

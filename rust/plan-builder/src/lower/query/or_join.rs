@@ -23,11 +23,30 @@ use physical_plan::{
     PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
     TupleSearch,
 };
-use query::{
-    ColumnRef, Comparison, Expr, LogicalOperator as Op, Predicate, RelationIndex,
-};
+use query::{ColumnRef, Comparison, Expr, LogicalOperator as Op, Predicate, RelationIndex};
 use sql_types::{RowLayout, SqlType};
 use std::collections::BTreeMap;
+
+pub(super) fn bind_bitmap<C: PlanCatalog>(
+    catalog: &C,
+    table: &C::Table,
+    indexes: Vec<optimizer::physical_planner::join::projection::BitmapKey>,
+) -> Result<Vec<(C::Index, TupleSearch)>, C::Error> {
+    let mut paths = Vec::with_capacity(indexes.len());
+    for key in indexes {
+        let index = catalog.bind_index(table, key.index)?;
+        paths.push((
+            index,
+            TupleSearch {
+                heap: (key.comparison == Comparison::Eq).then_some(HeapFetch::BitmapPoints),
+                comparison: key.comparison,
+                bound: key.bound,
+                bitmap: true,
+            },
+        ));
+    }
+    Ok(paths)
+}
 
 pub(super) fn build<C: PlanCatalog>(
     plan: Disjunction,
@@ -56,20 +75,7 @@ pub(super) fn build<C: PlanCatalog>(
         let path = if indexes.is_empty() {
             ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full))
         } else {
-            let mut paths = Vec::with_capacity(indexes.len());
-            for key in indexes {
-                let index = catalog.bind_index(&table, key.index)?;
-                paths.push((
-                    index,
-                    TupleSearch {
-                        heap: (key.comparison == Comparison::Eq).then_some(HeapFetch::BitmapPoints),
-                        comparison: key.comparison,
-                        bound: key.bound,
-                        bitmap: true,
-                    },
-                ));
-            }
-            ScanAccess::BitmapOr(paths)
+            ScanAccess::BitmapOr(bind_bitmap(catalog, &table, indexes)?)
         };
         let mut root = Node::Scan {
             table,

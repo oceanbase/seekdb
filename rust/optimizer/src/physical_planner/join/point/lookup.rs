@@ -235,7 +235,7 @@ pub(in crate::physical_planner) fn select<C: Statistics>(
     sequence: Option<&Sequence>,
 ) -> Result<Option<Box<Lookups>>, C::Error> {
     use LogicalOperator::{Filter, Join, Scan};
-    if request.is_none() && sequence.is_none() || demand.prefix {
+    if demand.prefix {
         return Ok(None);
     }
     let mut first = node;
@@ -250,9 +250,26 @@ pub(in crate::physical_planner) fn select<C: Statistics>(
         first = left;
     }
     let mut filters = demand.filters.to_vec();
+    let mut pushed_point = false;
     if let Filter { input, predicates } = first {
+        if let (
+            Scan {
+                table, lock: None, ..
+            },
+            [predicate],
+        ) = (input.as_ref(), predicates.as_slice())
+        {
+            if candidate.base == 0 && !demand.correlated && catalog.index_scans_enabled() {
+                if let Some(column) = crate::logical_optimizer::fixed_column(predicate) {
+                    pushed_point = catalog.strict_join_key(table, column)?;
+                }
+            }
+        }
         filters.extend_from_slice(predicates);
         first = input;
+    }
+    if request.is_none() && sequence.is_none() && !pushed_point {
+        return Ok(None);
     }
     let mut unique_driver = false;
     let mut restriction = None;
@@ -275,7 +292,8 @@ pub(in crate::physical_planner) fn select<C: Statistics>(
             }
         }
         if candidate.base == 0
-            && (lookup
+            && (pushed_point
+                || lookup
                 || range
                 || matches!(sequence, Some(Sequence::Movable(_)))
                 || matches!(request, Some(Access::Derived(_) | Access::Composite(_)))

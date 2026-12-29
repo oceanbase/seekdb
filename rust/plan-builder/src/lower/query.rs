@@ -393,6 +393,11 @@ fn join_tree<C: PlanCatalog>(
         LogicalOperator::Join{strategy:Some(plan),..}=>plan.projected.as_ref().and_then(|p|p.group.as_ref()?.partial),
         _=>None,
     };
+    let prefix_limit = match &node {
+        LogicalOperator::Join { strategy: Some(plan), .. } =>
+            plan.projected.as_ref().and_then(|projected| projected.prefix),
+        _ => None,
+    };
     let (point,mut lookups)=match &mut node{
         LogicalOperator::Join{strategy:Some(plan),..}=>(plan.projected.take().and_then(|plan|plan.point),plan.lookups.take()),
         _=>(None,None),
@@ -475,10 +480,12 @@ fn join_tree<C: PlanCatalog>(
     }
     // Restore driver restrictions to the first prefix so its point and
     // covering paths see the same tests as the logical scan.
-    if let LogicalOperator::Filter { input, predicates } = node {
-        filters.extend(predicates);
+    let mut driver_filters = if let LogicalOperator::Filter { input, predicates } = node {
         node = *input;
-    }
+        optimizer::physical_planner::join::placement::driver_filters(filters, predicates)
+    } else {
+        Vec::new()
+    };
     let policy=probes.first().copied().unwrap_or_default();
     let ordered_extension=policy.ordered_extension;
     let prefer_merge=policy.prefer_merge;
@@ -541,6 +548,9 @@ fn join_tree<C: PlanCatalog>(
         lateral_join::driver::bind(catalog,&outer.source,right)
     }else{None};
     let mut root = outer_node(outer.source);
+    if let Some(prefix) = prefix_limit {
+        root = merge_group::limit_driver(catalog, root, prefix)?;
+    }
     slots.push(outer.slots);
     let mut origins = vec![outer.origin];
     let preserve_right = |kind| matches!(kind, query::JoinKind::Full | query::JoinKind::Right);
@@ -569,7 +579,8 @@ fn join_tree<C: PlanCatalog>(
         let trailing_product = kind == query::JoinKind::Inner && slots.len() > 1
             && conditions.is_empty() && on_probes.is_empty() && matches!(right, LogicalOperator::Scan { .. });
         let prefix = access::JoinPrefix { width: slots.len(), kind, nullable: nullable_prefix };
-        let early = prefix.take_filters(filters, trailing_product, restricted_driver);
+        let mut early = prefix.take_filters(filters, trailing_product, restricted_driver);
+        early.append(&mut driver_filters);
         if !early.is_empty() {
             if slots.len()==1{
                 if let Some(driver)=driver_lookup.take(){
@@ -1937,6 +1948,8 @@ fn build_source<'sql, C: PlanCatalog>(
                 }
                 AccessMethod::Outer(_)|AccessMethod::Multiplicity(_)=>return Err(Unsupported.into()),
                 AccessMethod::Base(primary) => AccessStrategy::Base(primary),
+                AccessMethod::BitmapOr(keys) =>
+                    AccessStrategy::BitmapOr(or_join::bind_bitmap(catalog, &input.handle, keys)?),
                 AccessMethod::Point(args) => AccessStrategy::Point(args),
                 AccessMethod::ParallelScan => AccessStrategy::ParallelScan,
                 AccessMethod::Index { storage, value } => AccessStrategy::Index {

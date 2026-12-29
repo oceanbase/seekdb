@@ -50,7 +50,7 @@ mod push_down;
 mod rules;
 mod tree;
 
-pub(crate) use predicate::join_key;
+pub(crate) use predicate::{fixed_column, join_key};
 pub use conjunction::SimplifyConjunctions;
 pub use disjunction::FactorDisjunctions;
 pub use order::SimplifyOrder;

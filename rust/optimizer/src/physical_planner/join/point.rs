@@ -37,7 +37,7 @@ pub(super) fn choose<C: crate::Statistics>(
     Ok(access_path(spec, join))
 }
 
-fn key(expr: &Expr) -> Option<(usize, u64)> {
+pub(super) fn key(expr: &Expr) -> Option<(usize, u64)> {
     let Expr::Column(ColumnRef::Column(v)) = expr else {
         return None;
     };

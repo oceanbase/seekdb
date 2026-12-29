@@ -29,7 +29,10 @@ pub mod output;
 pub use lateral::{Append, Lateral, Restriction, append_source};
 mod seek;
 pub use seek::{Method as SeekMethod, Seek};
+mod prefix;
+pub use prefix::Prefix;
 mod disjunction;
+pub(in crate::physical_planner) use disjunction::scan as bitmap_scan;
 pub use disjunction::{BitmapKey, Disjunction};
 mod indexed;
 pub use indexed::Lookup as DimensionLookup;
@@ -47,6 +50,7 @@ pub use lookup::{Keys as LookupKeys, LookupOrder};
 /// than a single binary join in the left-deep input.
 #[derive(Clone)]
 pub struct Projected {
+    pub prefix: Option<Prefix>,
     pub output: output::Output,
     pub values: Option<driver::ValuesPath>,
     pub nested: Option<driver::Projection>,
@@ -253,7 +257,14 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
     } else {
         None
     };
+    let prefix = if independent && !demand.parallel && matches!(node, Project { .. })
+        && reorder.is_none() && point.is_none() && partitions.is_none() && lateral.is_none() {
+        Prefix::choose(catalog, join, &spec, demand.limit)?
+    } else {
+        None
+    };
     Ok((output != output::Output::default()
+        || prefix.is_some()
         || values.is_some()
         || nested.is_some()
         || group.is_some()
@@ -266,6 +277,7 @@ pub(in crate::physical_planner) fn select<C: crate::Statistics>(
         || partitions.is_some()
         || partition_lateral.is_some())
     .then_some(Projected {
+        prefix,
         output,
         values,
         nested,

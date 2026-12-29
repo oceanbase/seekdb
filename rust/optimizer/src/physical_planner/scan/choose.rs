@@ -515,6 +515,11 @@ fn choose<C: Statistics>(
         }
     }
     if hint.is_none() && !spec.filter.is_empty() {
+        if !spec.lock && !parallel && limit.count.is_none() && limit.offset == 0 {
+            if let Some(keys) = crate::physical_planner::join::projection::bitmap_scan(catalog, source, spec.filter)? {
+                return Ok(AccessMethod::BitmapOr(keys));
+            }
+        }
         if input.primary.is_none()
             && !input.row_key.is_empty()
             && !spec.lock

@@ -143,16 +143,12 @@ pub(in crate::physical_planner) fn select<C: Statistics>(
         && (methods.nested_loop || !signed || !(methods.hash || methods.merge && single));
     let primary = catalog.scan_metadata(table)?.primary;
     let mut method = None;
-    if want_loop && !small && single && primary.is_some() {
+    if want_loop && !small && single && primary.is_some() && catalog.index_scans_enabled() {
         let primary = primary == Some(column) && outer[0].column_type.sql_type.is_integer();
-        let index = if catalog.index_scans_enabled() {
-            catalog.prepare_access(table, local)?;
-            catalog
-                .index_access(table, |_| true, |id, _| (id == column).then_some(()))?
-                .map(|(id, _)| id)
-        } else {
-            None
-        };
+        catalog.prepare_access(table, local)?;
+        let index = catalog
+            .index_access(table, |_| true, |id, _| (id == column).then_some(()))?
+            .map(|(id, _)| id);
         if primary || index.is_some() {
             method = Some(Method::Lookup { primary, index });
         }

@@ -157,7 +157,10 @@ impl Disjunction {
                 };
             }
             costs[i] = rows * fraction.min(1.0);
-            scans[i] = bitmap(catalog, table, terms)?;
+            if terms.len() >= 2 {
+                catalog.prepare_access(table, &[])?;
+                scans[i] = bitmap(catalog, table, terms)?;
+            }
         }
         Ok(Some(Self {
             condition: p.clone(),
@@ -167,8 +170,59 @@ impl Disjunction {
         }))
     }
 }
+/// Expand a scan disjunction into independent index probes. Bitmap union
+/// deduplicates overlapping row IDs. Keep the original OR for recheck.
+pub(in crate::physical_planner) fn scan<C: Statistics>(
+    catalog: &C,
+    source: &ScanBinding<'_>,
+    filters: &[Predicate],
+) -> Result<Option<Vec<BitmapKey>>, C::Error> {
+    let [
+        test @ Predicate::Logical {
+            operator: Op::Or,
+            operands,
+        },
+    ] = filters
+    else {
+        return Ok(None);
+    };
+    if !(2..=16).contains(&operands.len()) || !test.is_immutable()
+        || !operands.iter().all(|e| matches!(e, Expr::Predicate(p)
+            if matches!(**p, Predicate::Compare { comparison_type: query::ComparisonType::Value, .. }))) {
+        return Ok(None);
+    }
+    let Some(terms) = extract(test, 0) else {
+        return Ok(None);
+    };
+    if terms.len() != operands.len()
+        || terms.iter().all(|t| t.column == terms[0].column)
+        || terms
+            .iter()
+            .any(|t| t.comparison != Comparison::Eq || i32::try_from(t.value).is_err())
+    {
+        return Ok(None);
+    }
+    let Some(rows) = catalog.analyzed_rows(source)? else {
+        return Ok(None);
+    };
+    if !crate::physical_planner::cost::prefer_bitmap_points(
+        rows,
+        catalog.estimated_payload(source)?,
+        terms.len(),
+    ) {
+        return Ok(None);
+    }
+    for term in &terms {
+        if !catalog.strict_join_key(source, term.column)? {
+            return Ok(None);
+        }
+    }
+    let keys = bitmap(catalog, source, &terms)?;
+    Ok((!keys.is_empty()).then_some(keys))
+}
+
 fn bitmap<C: Statistics>(
-    catalog: &mut C,
+    catalog: &C,
     table: &ScanBinding<'_>,
     terms: &[Term],
 ) -> Result<Vec<BitmapKey>, C::Error> {
@@ -189,7 +243,6 @@ fn bitmap<C: Statistics>(
     if groups.len() < 2 {
         return Ok(vec![]);
     }
-    catalog.prepare_access(table, &[])?;
     let mut paths = Vec::with_capacity(groups.len());
     for (column, comparison, bound) in groups {
         let Some(index) = catalog.bitmap_path(table, column, comparison != Comparison::Eq)? else {

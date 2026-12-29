@@ -62,6 +62,29 @@ pub(super) fn scan<I>(path: super::OrderedIndex<I>) -> ScanAccess<I> {
     }
 }
 
+pub(super) fn limit_driver<C: PlanCatalog>(
+    catalog: &C,
+    root: Node<C::Table, C::Index>,
+    prefix: optimizer::physical_planner::join::projection::Prefix,
+) -> Result<Node<C::Table, C::Index>, C::Error> {
+    let Node::Scan {
+        table,
+        access: ScanAccess::Table(physical_plan::PrimaryScan::Serial(physical_plan::PrimaryKeySelection::Full)),
+    } = root else {
+        return Err(optimizer::Unsupported.into());
+    };
+    let access = scan(super::OrderedIndex {
+        storage: catalog.bind_index(&table, prefix.index)?,
+        positions: vec![0],
+        fetch_heap: false,
+    });
+    Ok(Node::Limit {
+        input: Box::new(Node::Scan { table, access }),
+        count: prefix.count,
+        offset: 0,
+    })
+}
+
 pub(super) fn bind<C: PlanCatalog>(
     plan: &optimizer::physical_planner::aggregate::GroupMerge,
     catalog: &C,

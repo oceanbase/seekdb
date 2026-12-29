@@ -62,6 +62,7 @@ pub enum AccessMethod {
     Multiplicity(sql_types::Oid),
     Extremum(Box<Extremum>),
     Base(PrimaryKeySelection),
+    BitmapOr(Vec<super::join::projection::BitmapKey>),
     Point(Vec<values::KeyArgument>),
     ParallelScan,
     Index {

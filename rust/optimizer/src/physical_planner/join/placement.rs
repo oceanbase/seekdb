@@ -179,3 +179,11 @@ pub fn prefix_filter(predicate: &Predicate, width: usize) -> bool {
         || matches!(predicate, Predicate::Compare { left, right, .. }
         if available(left, width) && available(right, width))
 }
+
+// A disjunction already attached to the driver is local. It cannot be
+// reclassified as a residual condition of the completed join.
+pub fn driver_filters(filters: &mut Vec<Predicate>, mut local: Vec<Predicate>) -> Vec<Predicate> {
+    let disjunctions = local.extract_if(.., |p| matches!(p, Predicate::Logical { .. })).collect();
+    filters.extend(local);
+    disjunctions
+}
