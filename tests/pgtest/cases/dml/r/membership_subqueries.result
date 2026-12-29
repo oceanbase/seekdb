@@ -133,6 +133,14 @@ matched	absent
 t	NULL
 inherited	parent_only
 t	NULL
+first_match	second_match
+t	f
+first_match	second_match
+f	t
+first_match	second_match
+t	NULL
+first_match	second_match
+f	t
 matched
 t
 t

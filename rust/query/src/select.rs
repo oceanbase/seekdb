@@ -107,12 +107,17 @@ pub enum RangeTableEntry<'sql> {
     },
 }
 
+/// One table occurrence in a statement, independent of expression probe
+/// numbers and of a relation's position within a single query block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanSlot(pub usize);
+
 #[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct RelationRef<'sql> {
     /// Statement-local authorized range. A stored view gets fresh bindings
     /// on expansion, even when the caller references the same table.
     #[serde(skip)]
-    pub binding: Option<usize>,
+    pub binding: Option<ScanSlot>,
     /// Independent evaluations of a duplicated probe reuse one binding.
     #[serde(skip)]
     pub shared_binding: bool,

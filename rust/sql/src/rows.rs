@@ -856,12 +856,12 @@ impl ReadCatalog for &Access<'_> {
             .is_some_and(|entry| entry.implicit_suffix.is_some())
     }
 
-    fn prepare_scan(&mut self, source: Source, instance: usize, only: bool, filters: &[query::Predicate],
+    fn prepare_scan(&mut self, source: Source, instance: query::ScanSlot, only: bool, filters: &[query::Predicate],
         virtuals: query::VirtualColumns, parameters: ScanParameters<'_>) -> error::Result<BindingId>
     {
         let (source, snapshot, actor) = match source {
             Source::Common(version, slot) => {
-                let instance = u32::try_from(instance).map_err(|_| sql_error::invalid_row())?;
+                let instance = u32::try_from(instance.0).map_err(|_| sql_error::invalid_row())?;
                 return Ok(BindingId { version, source: ScanSource::Common { slot, instance } });
             }
             Source::Stored(source, snapshot, actor) => (source, snapshot, actor),

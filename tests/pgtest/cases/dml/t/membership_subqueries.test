@@ -139,6 +139,27 @@ INSERT INTO rhs_child VALUES (1);
 SELECT (SELECT x FROM rhs WHERE x=1) IN (a,a+5) AS inherited,
        (SELECT x FROM ONLY rhs WHERE x=1) IN (a,a+1) AS parent_only FROM lhs;
 DROP TABLE rhs_child;
+-- Only the two uses of each scalar probe may share a scan. Aliases
+-- select different partitions and each execution supplies its own keys.
+CREATE TABLE lookup_parts(k int, x int) PARTITION BY LIST (k);
+CREATE TABLE lookup_first PARTITION OF lookup_parts FOR VALUES IN (1);
+CREATE TABLE lookup_second PARTITION OF lookup_parts FOR VALUES IN (2);
+INSERT INTO lookup_parts VALUES (1,2),(2,7);
+-- Grouping pushes each restriction into scan preparation before the
+-- second comparison asks for another use of the same descriptor.
+PREPARE compare_parts(int,int) AS
+SELECT (SELECT max(p.x) FROM lookup_parts p WHERE p.k=$1 GROUP BY p.k) IN (a,a+1) AS first_match,
+       (SELECT max(q.x) FROM lookup_parts q WHERE q.k=$2 GROUP BY q.k) IN (a,a+1) AS second_match
+FROM lhs;
+SET plan_cache_mode=force_custom_plan;
+EXECUTE compare_parts(1,2);
+EXECUTE compare_parts(2,1);
+SET plan_cache_mode=force_generic_plan;
+EXECUTE compare_parts(1,NULL);
+EXECUTE compare_parts(2,1);
+RESET plan_cache_mode;
+DEALLOCATE compare_parts;
+DROP TABLE lookup_parts;
 -- A view does not itself make the probe correlated. Each of the two
 -- independent slots is reused across rows until an outer column is read.
 INSERT INTO lhs VALUES (1);
