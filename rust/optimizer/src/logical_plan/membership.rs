@@ -121,8 +121,8 @@ impl<'a, 'sql> Lists<'a, 'sql> {
         let Predicate::Membership { subject, values, operator, comparison_type, negated } = predicate else {
             return Ok(());
         };
-        let subject_probes = contains_probe(subject);
-        if values.len() < 2 || (!subject_probes && !values.iter().any(contains_probe))
+        let subject_probes = subject.contains_subquery();
+        if values.len() < 2 || (!subject_probes && !values.iter().any(Expr::contains_subquery))
             || matches!(operator, query::ComparisonOperator::Native(_))
         {
             return Ok(());

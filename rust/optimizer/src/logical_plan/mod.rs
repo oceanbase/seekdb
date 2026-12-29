@@ -464,10 +464,6 @@ pub fn key_output(columns: &[query::TargetEntry<'_>], expression: &Expr) -> Opti
     }
 }
 
-pub(crate) fn contains_probe(value: &Expr) -> bool {
-    matches!(value, Expr::Subquery { .. }) || value.any_child(contains_probe)
-}
-
 /// Mark whole expression trees for the final projection. Unordered LIMIT is
 /// already demand driven. Group and DISTINCT inputs stay before their consumer.
 fn final_outputs(columns: &[query::TargetEntry<'_>], order: &[query::SortKey], distinct: bool) -> Vec<usize> {
@@ -502,7 +498,7 @@ fn final_outputs(columns: &[query::TargetEntry<'_>], order: &[query::SortKey], d
     // sort key slot bypasses the short circuit in CASE and COALESCE.
     columns.iter().enumerate().filter_map(|(index, column)| {
         (!required[index] && !matches!(column.expression, Expr::Window(_) | Expr::Column(_))
-            && !contains_probe(&column.expression))
+            && !column.expression.contains_subquery())
             .then_some(index)
     }).collect()
 }
@@ -923,7 +919,7 @@ fn take_row_test(
     };
     if width != left.value_width() || !supported
         || !(left.is_immutable()
-            || parameterized && !left.contains_window() && !left.contains_set_returning_call() && !contains_probe(left))
+            || parameterized && !left.contains_window() && !left.contains_set_returning_call() && !left.contains_subquery())
         || left.contains_aggregate()
     {
         return None;

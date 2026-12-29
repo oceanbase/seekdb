@@ -98,7 +98,7 @@ fn simplify_coalesce<E>(
     };
     // The subquery slots belong to the whole block. A local rewrite
     // cannot discard the only reference to a slot, even in a dead arm.
-    let last_probe = operands.iter().rposition(crate::logical_plan::contains_probe);
+    let last_probe = operands.iter().rposition(Expr::contains_subquery);
     let mut retained = 0;
     for index in 0..operands.len() {
         let item = &mut operands[index];

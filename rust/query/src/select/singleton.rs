@@ -49,10 +49,7 @@ impl Query<'_> {
         if replaced.is_empty() { return; }
         // Probe numbers are local to the block. Avoid renumbering probes
         // belonging to other expressions when only part can be inlined.
-        fn has_probe(expr: &Expr) -> bool {
-            matches!(expr, Expr::Subquery { .. }) || expr.any_child(has_probe)
-        }
-        if self.any_local(&mut has_probe) {
+        if self.any_local(&mut Expr::contains_subquery) {
             for (index, position, original) in replaced {
                 if let Expr::Window(window) = &mut self.projection[index].expression {
                     window.arguments[position] = original;

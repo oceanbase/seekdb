@@ -168,6 +168,12 @@ child_helpers!(Expr);
 child_helpers!(Predicate);
 
 impl Expr {
+    /// Probe slots belong to the current query block. Check the expression
+    /// itself and its children without following a slot into another block.
+    pub fn contains_subquery(&self) -> bool {
+        matches!(self, Self::Subquery { .. }) || self.any_child(Self::contains_subquery)
+    }
+
     /// An immutable wrapper cannot make a nested call safe to reuse. This
     /// check covers volatility only, not errors or short-circuit evaluation.
     pub fn is_immutable(&self) -> bool {
