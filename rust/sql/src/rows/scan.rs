@@ -1047,7 +1047,7 @@ impl<'tx> IndexReader for Access<'tx> {
                 for row in rows.by_ref() {
                     check()?;
                     let (bytes,payload) = row?;
-                    let field = target.range_key(&bytes, &ty.sql_type())?;
+                    let field = target.range_key(leaf.codec(), &bytes, &payload, &ty.sql_type())?;
                     if !probe.matches(&field).map_err(physical_expr::Error::from)? { continue; }
                     if let Some(slot) = covered_slot {
                         let mut values = vec![ScalarValue::NULL; leaf.codec().layout().len()];

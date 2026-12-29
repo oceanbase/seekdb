@@ -146,13 +146,22 @@ pub fn scalar_hash(value: &ScalarValue) -> Result<Option<i64>, Error> {
 impl IndexTarget {
     /// Restore a single ascending range key, including expression keys with
     /// no matching column in the heap tuple.
-    pub fn range_key(&self, mut key: &[u8], ty: &sql_types::SqlType) -> Result<ScalarValue, Error> {
+    pub fn range_key(
+        &self, codec: &RowCodec, key: &[u8], payload: &[u8], ty: &sql_types::SqlType,
+    ) -> Result<ScalarValue, Error> {
         if ty.oid().range_family().is_none() || self.encoding != super::IndexEncoding::Tuple ||
             self.parts.len() != 1 || self.key_format(0).order != KeyOrder::default() {
             return Err(Error::InvalidRow);
         }
         let mut field = ScalarValue::NULL;
-        component::restore(&mut key, ty, &mut field)?;
+        let mut encoded = key;
+        component::restore(&mut encoded, ty, &mut field)?;
+        // Like CoveringKey, restore display information from the payload.
+        // Expression keys are used only for probing and have no column image.
+        if matches!(&self.parts[0], KeyPart::Column(_, format) if format.needs_image()) {
+            let (_, mut image) = split_locator(codec.compact_primary(), key, payload)?;
+            component::complete(ty, &mut field, &mut image)?;
+        }
         Ok(field)
     }
 

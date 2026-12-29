@@ -19,5 +19,13 @@ SELECT id FROM range_scan WHERE m = '{}'::int4multirange;
 UPDATE range_scan SET r = '[12,14)', m = '{[12,14)}' WHERE id = 2;
 SELECT id FROM range_scan WHERE m && '{[5,6)}'::int4multirange;
 SELECT id FROM range_scan WHERE r && '[13,14)'::int4range;
+-- Index-only range scans must restore the original bound scales.
+CREATE TABLE range_prices (r numrange, m nummultirange);
+INSERT INTO range_prices VALUES ('[1.00,2.000)', '{[1.00,2.000),[3.000,4.000)}');
+CREATE INDEX prices_r ON range_prices USING gist (r);
+CREATE INDEX prices_m ON range_prices USING gist (m);
+SELECT r AS range_scale FROM range_prices WHERE r && '[1,2)'::numrange;
+SELECT m AS multi_scale FROM range_prices WHERE m && '{[3,4)}'::nummultirange;
+DROP TABLE range_prices;
 RESET enable_seqscan;
 DROP TABLE range_scan;
