@@ -474,7 +474,15 @@ pub(super) struct TextKeys {
     _memory: Reservation,
 }
 
-pub(super) use values::float_key;
+pub(super) fn numeric_key(value: values::ScalarValueView<'_>) -> Result<Option<i64>, Error> {
+    use values::ScalarValueView;
+    match value {
+        ScalarValueView::Null(_) => Ok(None),
+        ScalarValueView::Float32 { value, .. } => Ok(Some(values::float_key(f64::from(value)))),
+        ScalarValueView::Float64 { value, .. } => Ok(Some(values::float_key(value))),
+        value => Ok(value.as_i64()?),
+    }
+}
 
 fn insert_key(
     keys: &mut HashSet<i64>, reservation: &mut Reservation, value: i64, limit: Option<usize>,
@@ -523,8 +531,8 @@ impl NumericKeys {
     }
 }
 
-/// A positive membership filter may ignore NULL keys. Only a proven
-/// repeatable query can be reopened after abandoning its partial key set.
+/// A failed build discards the entire set. Rescan either a prepared input
+/// or a query the planner has proved repeatable.
 pub(super) enum QueryKeys {
     Unbuilt,
     Complete(NumericKeys),
@@ -532,6 +540,55 @@ pub(super) enum QueryKeys {
 }
 
 impl QueryKeys {
+    /// The build is shared across outer rows. The computed key belongs to
+    /// just this row and must stay lazy even if the build runs out of space.
+    pub(super) fn test_numeric<R: StatementReader>(
+        &mut self,
+        storage: &Prepared<'_, R::Storage>,
+        slot: physical_expr::InputSlot,
+        any: bool,
+        key: impl FnOnce() -> Result<Option<i64>, Error>,
+        owner: &Operator<R::Table, R::Index>,
+        context: Context<'_, R>,
+        mut probes: Option<&mut crate::operator::ProbeStats>,
+    ) -> Result<bool, R::Error> {
+        let Context { reader, control, memory, .. } = context;
+        let column = storage.layout::<R>().column(slot.0).ok_or_else(R::invalid_row)?;
+        if matches!(self, Self::Unbuilt) {
+            let mut read = control.metrics.map(|_| 0);
+            let keys = storage.numeric_keys(reader, slot, &column.sql_type, control, memory, read.as_mut())?;
+            if let (Some(metrics), Some(read)) = (control.metrics, read) {
+                metrics.record_build(owner, read, keys.as_ref().map(NumericKeys::len));
+            }
+            *self = keys.map_or(Self::Rescan, Self::Complete);
+        }
+        if let Self::Complete(keys) = self {
+            if keys.is_empty() { return Ok(!any); }
+            let key = key()?;
+            return Ok(if any { key.is_some_and(|k| keys.contains(k)) } else { keys.excludes(key) });
+        }
+
+        let mut rows = storage.scan(reader, ScanBounds::Full, None)?;
+        if let Some(stats) = probes.as_deref_mut() { stats.loops += 1; }
+        let mut next = || -> Result<_, R::Error> {
+            control.check()?;
+            let Some(row) = rows.advance()? else { return Ok(None) };
+            if let Some(stats) = probes.as_deref_mut() { stats.rows += 1; }
+            let value = row.value(slot.0, &column.sql_type).map_err(Error::from)?;
+            Ok(Some(numeric_key(value)?))
+        };
+        let Some(first) = next()? else { return Ok(!any) };
+        let Some(key) = key()? else { return Ok(false) };
+        // WHERE accepts only TRUE. A NULL inner key rejects <> ALL but
+        // cannot decide = ANY until a matching row is found.
+        let mut value = first;
+        loop {
+            if value.map_or(!any, |value| value == key) { return Ok(any); }
+            let Some(next_value) = next()? else { return Ok(!any) };
+            value = next_value;
+        }
+    }
+
     pub(super) fn contains<R: StatementReader>(
         &mut self,
         key: i64,
@@ -781,12 +838,10 @@ impl<'m, S> Prepared<'m, S> {
         while let Some(row) = rows.advance()? {
             control.check()?;
             if let Some(count) = read.as_deref_mut() { *count += 1; }
-            use values::ScalarValueView;
-            let value = match row.value(slot.0, ty).map_err(physical_expr::Error::from)? {
-                ScalarValueView::Null(_) => { has_null = true; continue; }
-                ScalarValueView::Float32 { value, .. } => float_key(f64::from(value)),
-                ScalarValueView::Float64 { value, .. } => float_key(value),
-                v => v.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(R::invalid_row)?,
+            let value = row.value(slot.0, ty).map_err(physical_expr::Error::from)?;
+            let Some(value) = numeric_key(value)? else {
+                has_null = true;
+                continue;
             };
             if !insert_key(&mut keys, &mut reservation, value, None) { return Ok(None); }
         }

@@ -977,21 +977,16 @@ fn instantiate_node<R: StatementReader>(
                     SubqueryTest::Quantified { pair, .. } => *pair,
                     _ => None,
                 };
-                let mut numeric_probe = match test {
-                    SubqueryTest::Quantified { numeric_probe, .. } => numeric_probe.as_ref(),
-                    _ => None,
-                };
-                let mut numeric_keys = None;
                 let mut text = match test {
                     SubqueryTest::Quantified { text: Some(probe), .. } if probe.hashed() => Some(probe),
                     _ => None,
                 };
                 let mut text_keys = None;
                 let reusable = !matches!(inner, physical_plan::Inner::Table(table) if !reader.cacheable(table));
+                let mut numeric_keys = if reusable { inner::QueryKeys::Unbuilt } else { inner::QueryKeys::Rescan };
                 if !reusable {
                     membership = None;
                     pair = None;
-                    numeric_probe = None;
                     text = None;
                 }
                 let shared = if rescan { None } else { Some(match test {
@@ -1047,29 +1042,15 @@ fn instantiate_node<R: StatementReader>(
                                 }
                                 continue;
                             }
-                            if let Some((expr, slot)) = numeric_probe.take() {
-                                let storage = build()?;
-                                let layout = storage.layout::<R>();
-                                let ty = &layout.column(slot.0).ok_or_else(R::invalid_row)?.sql_type;
-                                numeric_keys = storage.numeric_keys(reader, *slot, ty, control, memory, build_rows.as_mut())?
-                                    .map(|set| (expr, set));
-                                report_build(build_rows, numeric_keys.as_ref().map(|(_, set)| set.len()));
-                            }
-                            if let Some((expr, set)) = &numeric_keys {
-                                let negative = matches!(test, SubqueryTest::Quantified { any: false, .. });
-                                let accept = if set.is_empty() {
-                                    // The empty set decides ANY/ALL without evaluating the key.
-                                    negative
-                                } else {
+                            if let SubqueryTest::Quantified { numeric_probe: Some((expr, slot)), any, .. } = test {
+                                let context = Context { inputs, reader, control, eval, memory };
+                                let key = || {
                                     let value = expr.evaluate_with_values(&left, params, eval)?;
-                                    let key = if expr.result_type().is_floating() {
-                                        value.as_float().map_err(Error::from)?.map(inner::float_key)
-                                    } else {
-                                        value.as_i64().map_err(Error::from)?
-                                    };
-                                    if negative { set.excludes(key) } else { key.is_some_and(|k| set.contains(k)) }
+                                    inner::numeric_key(value.view(expr.result_type())?)
                                 };
-                                if accept { selected.push(left); }
+                                if numeric_keys.test_numeric(build()?, *slot, *any, key, node, context, probes.as_mut())? {
+                                    selected.push(left);
+                                }
                                 continue;
                             }
                             if let Some(probe) = text.take() {

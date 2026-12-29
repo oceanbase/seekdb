@@ -42,4 +42,20 @@ CREATE SEQUENCE singleton_keys;
 INSERT INTO kright(v) VALUES (2),(2);
 SELECT 1 AS unexpected WHERE nextval('singleton_keys')::int IN (SELECT v FROM kright);
 SELECT currval('singleton_keys') AS calls;
+
+-- The materialized rows fit the statement budget, but their hash set does
+-- not. A second evaluation would turn a miss (1) into a match (3).
+SET LOCAL work_mem = '128MB';
+CREATE SEQUENCE rescan_calls MAXVALUE 2;
+SELECT 1 AS unexpected WHERE (nextval('rescan_calls') * 2 - 1)::int IN
+    (SELECT i FROM generate_series(2, 910000) g(i));
+SELECT currval('rescan_calls') AS calls;
+SELECT 1 AS empty_ok WHERE nextval('rescan_calls')::int NOT IN (SELECT v FROM kright WHERE false);
+SELECT currval('rescan_calls') AS after_empty;
+
+-- A rescan must take a fresh key for each outer row, including a NULL.
+CREATE SEQUENCE outer_calls MAXVALUE 5;
+SELECT k FROM kleft WHERE (nextval('outer_calls') * 0 + k)::int NOT IN
+    (SELECT i FROM generate_series(2, 910000) g(i)) ORDER BY k;
+SELECT currval('outer_calls') AS calls;
 ROLLBACK;

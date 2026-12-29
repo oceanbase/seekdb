@@ -35,3 +35,14 @@ NULL	f	t	t
 unexpected
 calls
 1
+unexpected
+calls
+1
+empty_ok
+1
+after_empty
+1
+k
+1
+calls
+5
