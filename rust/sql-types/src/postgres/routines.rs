@@ -642,6 +642,21 @@ pub fn argument_names(oid: Oid) -> Option<&'static [&'static str]> {
 }
 
 impl Routine {
+    pub fn is_array_position(self) -> bool {
+        matches!(self.implementation, Implementation::Session(
+            SessionFunction::ArrayPosition(_) | SessionFunction::ArrayPositions(_)))
+    }
+
+    pub fn renders_array(self, array: &crate::SqlType) -> bool {
+        matches!(self.implementation, Implementation::ArrayToString)
+            && (array.enum_element().is_some() || array.domain_array_storage().is_some())
+    }
+
+    pub fn compares_arrays(self) -> bool {
+        self.args == [Oid::ANYARRAY, Oid::ANYARRAY]
+            && (self.comparison.is_some() || matches!(self.implementation, Implementation::ArrayPredicate(_)))
+    }
+
     pub fn returns_set(self) -> bool {
         matches!(self.implementation, Implementation::Session(f) if f.returns_set())
     }

@@ -324,7 +324,11 @@ fn array_push(
         charset::decode_utf8(input.as_bytes()?.unwrap_or(b"{}")).map_err(|_| Error::InvalidText)?;
     // Named records are already in PostgreSQL output syntax, including
     // quoting of individual fields. Only array-level escaping remains.
-    let ty = if result.record_element().is_some() { Oid::TEXT_ARRAY } else { result.oid() };
+    let ty = if !result.oid().is_builtin() {
+        result.domain_array_storage().unwrap_or(Oid::TEXT_ARRAY)
+    } else {
+        result.oid()
+    };
     let mut array = Array::parse(raw, ty).ok_or(Error::InvalidText)?;
     let element = ty.array_element().ok_or(Error::InvalidProgram)?;
     if array.dimensions.len() > 1 {
@@ -347,6 +351,8 @@ fn array_push(
     }
     let value = if item.is_null() {
         None
+    } else if let Some(member) = item.enum_member() {
+        Some(member.0.to_string())
     } else {
         Some(render(item, element)?)
     };

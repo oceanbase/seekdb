@@ -28,3 +28,46 @@ series_values
 1
 2
 3
+array_type	element_type	item
+score[]	score	2
+array_type	element_type	item
+point_pair[]	point_pair	(3,4)
+array_type	element_type	item
+severity[]	severity	high
+scores	pairs	enums
+score[]	point_pair[]	severity[]
+empty_array	missing
+score[]	t
+scores	inferred
+{2,3}	score[]
+found	greater
+t	t
+widened	pos
+{1,2,3}	1
+inferred	stages
+{low}	{low,high}
+scores
+{2,3}
+nested	missing
+{{2}}	{NULL}
+scalar_type	array_type	multi_array
+metric_range	metric_range[]	metric_multirange[]
+element_type
+metric_range
+ranges	multiranges
+1	1
+through_domain	domain_element
+integer	nested_nums
+id	hit
+1	0
+2	0
+marks
+{1,2}
+mixed	widened	found
+{1,0}	bigint[]	1
+found	missing	pos
+t	f	1
+greater	found	missing	collected
+t	t	NULL	t
+greater	found	missing	collected
+t	t	NULL	t

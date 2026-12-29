@@ -114,8 +114,14 @@ pub(crate) fn subquery<'a>(
                         for (lhs, field) in left.into_iter().zip(fields).rev() {
                             let rhs = builder.expression(field)?;
                             for term in [&lhs, &rhs] {
-                                if term.input_slot().is_none()
-                                    || !term.result_type().is_signed_integer()
+                                let ty = term.result_type();
+                                if (!ty.is_signed_integer() && !ty.is_named_enum())
+                                    || (term.input_slot().is_none()
+                                        && !matches!(
+                                            term.kind(),
+                                            PhysicalExprKind::Constant(_)
+                                                | PhysicalExprKind::Parameter { .. }
+                                        ))
                                 {
                                     return Err(PlanBuildError::Unsupported);
                                 }

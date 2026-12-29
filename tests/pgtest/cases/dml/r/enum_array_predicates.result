@@ -1,0 +1,58 @@
+id	found	missing	empty	null_array
+1	t	f	f	NULL
+2	f	t	f	NULL
+3	t	f	f	NULL
+4	NULL	NULL	f	NULL
+labels	empty
+{"a,b","NULL",NULL}	{}
+id	labels	first_label	before_both
+1	{low,medium,NULL}	low	t
+2	{medium,medium,NULL}	medium	f
+3	{high,medium,NULL}	high	f
+4	{NULL,medium,NULL}	NULL	NULL
+name	parameter_types
+enum_all	{priority[]}
+enum_item	{priority}
+match_any	{priority[]}
+excluded
+t
+found
+t
+id
+1
+3
+id
+id
+2
+id
+1
+3
+id	earlier	different
+1	t	f
+2	f	t
+3	f	t
+4	f	t
+id
+1
+labels	no_labels
+{low,medium,high,NULL}	{}
+id	found
+1	t
+2	t
+3	f
+4	NULL
+id	contains_low	contains_high	enum_overlap	pos
+1	t	f	t	1
+2	f	f	f	2
+3	f	t	t	3
+4	f	f	f	NULL
+positions	null_pos	next_pos
+{1,3}	2	3
+id
+1
+3
+id	has_low	pos
+1	t	1
+2	f	NULL
+3	f	NULL
+4	f	NULL

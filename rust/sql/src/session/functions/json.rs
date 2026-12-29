@@ -125,6 +125,15 @@ pub(in crate::session) fn json_value(
     if !ty.is_builtin() {
         if let Some(access) = access {
             let resolver = access.resolver()?;
+            if let Some(array) = resolver.array_type(ty)? {
+                if array.enum_element().is_some() {
+                    let labels = array.enum_array_text(text_arg(value)?).ok_or_else(sql_error::invalid_row)?;
+                    return json_field(Some(access), clock, Oid::TEXT_ARRAY.sql_type(), &labels);
+                }
+                if let Some(storage) = array.domain_array_storage() {
+                    return json_field(Some(access), clock, storage.sql_type(), text_arg(value)?);
+                }
+            }
             if resolver.is_enum(ty)? {
                 let declaration = resolver.resolve_type(ty, -1, Oid::INVALID)?;
                 return quote(value.view(&declaration).and_then(|v| v.named_enum_label()).map_err(|_| sql_error::invalid_row())?);

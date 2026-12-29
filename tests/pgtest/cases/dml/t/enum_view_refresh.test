@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TYPE priority AS ENUM ('low','medium','high');
+CREATE TABLE jobs(id int PRIMARY KEY,p priority);
+INSERT INTO jobs VALUES (1,'low'),(2,'medium'),(3,'high'),(4,NULL);
+CREATE VIEW enum_v AS
+SELECT id,p,(p,id) IS DISTINCT FROM ('medium',2) AS changed,
+       LEAST('medium',p) AS smaller, COALESCE(p,'medium') AS filled,
+       p = ANY(ARRAY['medium'::priority,'high']) AS selected,
+       ARRAY[p] < ARRAY['high'::priority] AS earlier,
+       (p,id) IS NOT DISTINCT FROM (SELECT ROW('medium'::priority,2)) AS same_row
+FROM jobs;
+
+-- Existing view operands and results must use the current enum declaration.
+ALTER TYPE priority RENAME VALUE 'medium' TO 'moderate';
+SELECT * FROM enum_v ORDER BY id;
+ALTER TYPE priority ADD VALUE 'normal' BEFORE 'moderate';
+INSERT INTO jobs VALUES (5,'normal');
+--kill
+--start
+SELECT * FROM enum_v ORDER BY id;
+DROP VIEW enum_v;
+DROP TABLE jobs;
+DROP TYPE priority;

@@ -54,7 +54,7 @@ impl ScalarEntry {
         let variadic = description.operator_oid.is_none() && signature.variadic != Oid::INVALID;
         if description.variadic_array && (!variadic
             || arguments.len() != signature.args.len()
-            || arguments.last().and_then(|ty| ty.base_type().oid().array_element()).is_none())
+            || arguments.last().and_then(|ty| ty.base_type().array_element_oid()).is_none())
         {
             return Err(PrepareError::ArgumentCount);
         }
@@ -92,11 +92,11 @@ impl ScalarEntry {
                 return Err(PrepareError::ReturnType);
             }
         } else if signature.result == Oid::ANYARRAY && enum_type.is_some() {
-            if description.return_type.enum_element().map(SqlType::oid) != enum_type.map(SqlType::oid) {
+            if description.return_type.array_element_oid() != enum_type.map(SqlType::oid) {
                 return Err(PrepareError::ReturnType);
             }
-        } else if signature.result == Oid::ANYCOMPATIBLEARRAY && description.return_type.record_element().is_some() {
-            let element = description.return_type.record_element().unwrap();
+        } else if signature.result == Oid::ANYCOMPATIBLEARRAY && !result.is_builtin() {
+            let element = description.return_type.array_element_oid().ok_or(PrepareError::ReturnType)?;
             for (index, (argument, &declared)) in arguments.iter().zip(signature.args).enumerate() {
                 let expected = match declared {
                     Oid::ANYCOMPATIBLEARRAY => result,
@@ -122,6 +122,26 @@ impl ScalarEntry {
                 continue;
             }
             if expected == Oid::RECORD && argument.base_type().is_composite() {
+                continue;
+            }
+            if expected == Oid::ANYCOMPATIBLEARRAY && signature.is_array_position()
+                && !argument.oid().is_builtin()
+            {
+                let element = argument.array_element_oid().ok_or(PrepareError::ArgumentType(index))?;
+                if arguments.get(1).map(SqlType::oid) != Some(element) {
+                    return Err(PrepareError::ArgumentType(1));
+                }
+                continue;
+            }
+            if expected == Oid::ANYARRAY && signature.renders_array(argument.base_type()) {
+                continue;
+            }
+            if expected == Oid::ANYARRAY && signature.compares_arrays()
+                && !argument.oid().is_builtin() && argument.array_element_oid().is_some()
+            {
+                if arguments.iter().any(|other| other != argument) {
+                    return Err(PrepareError::ArgumentType(index));
+                }
                 continue;
             }
             if expected == Oid::ANYENUM {

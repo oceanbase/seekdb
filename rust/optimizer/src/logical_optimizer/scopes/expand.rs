@@ -704,7 +704,9 @@ fn take_row_test(
     let Expr::Subquery { index, width, .. } = query.as_ref() else { return None };
     if *width != left.value_width()
         || !(matches!(operator.operation(), Some(query::Comparison::Eq | query::Comparison::Ne))
-            || matches!(operator, query::ComparisonOperator::NamedComparison { .. }))
+            || matches!(operator, query::ComparisonOperator::NamedComparison { .. })
+            || left.try_return_type().is_some_and(|ty| ty.is_named_enum())
+            || matches!((&*left, &*operator), (Expr::Row(_), query::ComparisonOperator::Native(_))))
         || !(left.is_immutable()
             || parameterized && !left.contains_window() && !left.contains_set_returning_call() && !has_probe(left))
         || left.contains_aggregate()

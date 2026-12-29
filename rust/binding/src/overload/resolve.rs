@@ -21,6 +21,7 @@ mod coercion;
 pub(super) use coercion::{common_candidate, compatible_array, conversion_path, ConversionPath};
 
 use sql_types::postgres::{
+    builtins::procedure::{ARRAY_APPEND, ARRAY_PREPEND, UNNEST},
     routines::{CallName, Cast, Coercion, Routine},
     Oid,
 };
@@ -243,7 +244,7 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
         for (index, ty) in inputs.iter().copied().enumerate() {
             if routine.input_type(index) != Oid::ANYENUM { continue; }
             if let Some(ty) = ty {
-                if ty.is_builtin() || catalog.preference(ty)?.0 != b'E'
+                if ty.is_builtin() || catalog.preference(ty)?.0 != b'E' || catalog.base_type_oid(ty)? != ty
                     || enum_type.replace(ty).is_some_and(|other| other != ty)
                 {
                     continue 'candidate;
@@ -265,28 +266,38 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                 }
                 _ if target == Oid::ANYCOMPATIBLE && is_operator => {
                     let Some(ty) = source else { continue 'candidate };
-                    if ty.array_element().is_some() { continue 'candidate; }
+                    if catalog.element_oid(ty)?.is_some() { continue 'candidate; }
                     ArgumentConversion::Any
                 }
                 _ if matches!(target, Oid::ANY | Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) => {
                     ArgumentConversion::Any
                 }
                 _ if target == Oid::ANYNONARRAY => {
-                    if source.is_some_and(|ty| ty.array_element().is_some()) {
-                        continue 'candidate;
+                    if let Some(ty) = source {
+                        if catalog.element_oid(catalog.base_type_oid(ty)?)?.is_some() { continue 'candidate; }
                     }
                     ArgumentConversion::Any
                 }
                 _ if matches!(target, Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) => {
                     if let Some(ty) = source {
-                        let supports_named = target == Oid::ANYCOMPATIBLEARRAY
-                            || routine.builtin().is_some_and(|p| {
-                                p.oid == sql_types::postgres::builtins::procedure::UNNEST
-                            });
-                        if (ty.array_element().is_none()
-                            && (!supports_named || catalog.named_array_element(ty)?.is_none()))
-                            || (target == Oid::ANYARRAY
-                                && array.replace(ty).is_some_and(|previous| previous != ty))
+                        let Some(array_type) = catalog.executable_array(ty)? else { continue 'candidate };
+                        if !ty.is_builtin() {
+                            // Execution supports different operations on scalar and
+                            // structured arrays. Keep this separate from type lookup.
+                            let Some(proc) = routine.builtin() else { continue 'candidate };
+                            let supported = if target == Oid::ANYCOMPATIBLEARRAY {
+                                proc.is_array_position() || matches!(proc.oid, ARRAY_APPEND | ARRAY_PREPEND)
+                            } else if proc.renders_array(&array_type) {
+                                true
+                            } else if array_type.record_element().is_some() {
+                                proc.oid == UNNEST
+                            } else {
+                                proc.compares_arrays()
+                            };
+                            if !supported { continue 'candidate; }
+                        }
+                        if target == Oid::ANYARRAY
+                            && array.replace(ty).is_some_and(|previous| previous != ty)
                         {
                             continue 'candidate;
                         }

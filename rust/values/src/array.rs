@@ -63,8 +63,7 @@ pub fn compare(ty: &SqlType, left: &[u8], right: &[u8]) -> Option<Ordering> {
     let oid = ty.builtin().or_else(|| ty.domain_array_storage()).unwrap_or(Oid::TEXT_ARRAY);
     let parse = |bytes: &[u8]| Array::parse(std::str::from_utf8(bytes).ok()?, oid);
     let (a, b) = (parse(left)?, parse(right)?);
-    if let Some(element) = ty.enum_element() {
-        let members = element.enum_members()?;
+    if let Some(members) = ty.enum_array_members() {
         let rank = |s: &str| members.rank(Oid(s.parse().ok()?));
         return a.compare_by(&b, |x, y| Some(rank(x)?.cmp(&rank(y)?)));
     }
