@@ -164,9 +164,9 @@ int scan_checkpoint_view(ObPluginVectorIndexAdaptor &adapter, SCN scn,
   return ret;
 }
 
-// Merge the newly committed events into a scheduler-private bitmap. Remove
-// already indexed nodes on the first pass. Subsequent batches recheck graph
-// membership for their selected VIDs in prepare_delta_mem_data().
+// Filter each incoming batch before it consumes the rebuild budget. Async
+// DML may already have indexed its inserts between scheduler ticks.
+// Keep the full visibility bitmap intact for checkpoint publication.
 int select_tail_batch(ObVectorIndexMemData &data, const ObVectorIndexRoaringBitMap &changes,
                       roaring64_bitmap_t *batch)
 {
@@ -175,16 +175,23 @@ int select_tail_batch(ObVectorIndexMemData &data, const ObVectorIndexRoaringBitM
   auto &progress = data.tail_rebuild_;
   auto &pending = progress.pending_;
   lib::ObMallocHookAttrGuard guard(lib::ObMemAttr("VIBitmapCkpt"));
-  if (pending == nullptr) {
-    CROARING_TRY_CATCH(pending = roaring64_bitmap_copy(changes.insert_bitmap_));
-    if (OB_SUCC(ret) && OB_ISNULL(pending)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_SUCC(ret) && data.is_inited()) {
+  if (pending == nullptr || !roaring64_bitmap_is_empty(changes.insert_bitmap_)) {
+    roaring64_bitmap_t *missing = nullptr;
+    if (data.is_inited()) {
       TCRLockGuard members(data.bitmap_rwlock_);
-      CROARING_TRY_CATCH(roaring64_bitmap_andnot_inplace(pending, data.bitmap_->insert_bitmap_));
+      CROARING_TRY_CATCH(missing = roaring64_bitmap_andnot(changes.insert_bitmap_, data.bitmap_->insert_bitmap_));
+    } else {
+      CROARING_TRY_CATCH(missing = roaring64_bitmap_copy(changes.insert_bitmap_));
     }
-  } else if (!roaring64_bitmap_is_empty(changes.insert_bitmap_)) {
-    CROARING_TRY_CATCH(roaring64_bitmap_or_inplace(pending, changes.insert_bitmap_));
+    if (OB_FAIL(ret)) {
+    } else if (OB_ISNULL(missing)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (pending == nullptr) {
+      pending = missing;
+    } else {
+      CROARING_TRY_CATCH(roaring64_bitmap_or_inplace(pending, missing));
+      roaring64_bitmap_free(missing);
+    }
   }
   if (OB_SUCC(ret) && !roaring64_bitmap_is_empty(changes.delete_bitmap_)) {
     CROARING_TRY_CATCH(roaring64_bitmap_andnot_inplace(pending, changes.delete_bitmap_));
