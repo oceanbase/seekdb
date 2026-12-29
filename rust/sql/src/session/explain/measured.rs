@@ -511,7 +511,7 @@ impl physical::Origins {
         &self,
         access: &Access<'_>,
         plan: &crate::session::ReadPlan,
-        choice: &crate::session::prepared::PlanChoice,
+        choice: &crate::plan_cache::PlanChoice,
         values: &[values::ScalarValue],
         options: parser::query::PgExplainOptions,
         analysis: Option<&mut Analysis<'_>>,

@@ -21,36 +21,9 @@ use crate::{rows::Access, select, session::ReadPlan, QuerySource, ReadCatalog};
 use optimizer::physical_planner::scan::prepared::{
     sequential_cost, Equality, Estimate, PROBE_LIMIT,
 };
-use std::sync::atomic::Ordering;
+use crate::plan_cache::{Mode, PlanChoice};
 use values::ScalarValue;
-use variables::{Key, Value};
-
-/// Compilation can be repeated after a conflicting DDL or when a read
-/// needs a transaction owner. Charge only the plan retained for execution.
-pub(in crate::session) struct PlanChoice {
-    usage: std::sync::Arc<super::PlanUsage>,
-    pub(in crate::session) generic: bool,
-    // Only custom costs contribute samples. A generic estimate is retained
-    // with the template for the next auto decision.
-    cost: Option<f64>,
-}
-
-impl PlanChoice {
-    pub(in crate::session) fn generic(metadata: &PreparedMetadata) -> Self {
-        Self { usage: metadata.usage.clone(), generic: true, cost: None }
-    }
-
-    pub(in crate::session) fn scan_cost(&self) -> Option<f64> {
-        self.cost.filter(|_| self.generic)
-    }
-
-    pub(in crate::session) fn record(&self) {
-        if let Some(cost) = self.cost.filter(|_| !self.generic) {
-            self.usage.record_cost(cost);
-        }
-        self.usage.record(self.generic);
-    }
-}
+use variables::Key;
 
 pub(in crate::session) fn plan(
     access: &Access<'_>,
@@ -63,11 +36,9 @@ pub(in crate::session) fn plan(
     let resolver = access.resolver()?;
     metadata.records.validate(resolver, true)?;
     let settings = access.settings.ok_or_else(sql_error::invalid_row)?.1;
-    let Some(Value::Text(mode)) = settings.get(Key::PlanCacheMode) else {
-        return Err(sql_error::invalid_row());
-    };
+    let mode = Mode::from_settings(settings);
     let usage = &metadata.usage;
-    let mut generic = values.is_empty() || mode == "force_generic_plan";
+    let mut generic = values.is_empty() || mode == Mode::ForceGeneric;
     let mut analyzed = select::analyze_select(
         resolver,
         b"",
@@ -81,7 +52,7 @@ pub(in crate::session) fn plan(
         if let [query::RangeTableEntry::Table(t)] = q.relations.as_slice() {
             let rows = resolver.estimated_rows(t.id)?.unwrap_or(1000.);
             let cost = sequential_cost(f64::from(rows));
-            generic = mode == "auto" && usage.prefer_generic(cost);
+            generic = mode.try_generic(usage, Some(cost));
             if !generic && optimizer::query_optimizer::fold_values(q, values).is_some() {
                 sample = Some(cost);
             }
@@ -121,7 +92,7 @@ pub(in crate::session) fn plan(
                     return Ok(None);
                 }
                 let cost = prefix_cost.unwrap_or_else(|| sequential_cost(rows));
-                generic |= mode == "auto" && usage.prefer_generic(cost);
+                generic |= mode.try_generic(usage, Some(cost));
                 if generic {
                     sample = Some(cost);
                     return Ok(None);
@@ -149,7 +120,7 @@ pub(in crate::session) fn plan(
     metadata.validate_result(plan.columns())?;
     // EXPLAIN and execution must agree even when the cache itself is bypassed.
     // A parameter operand proves that this plan still reads the current key.
-    if !generic && usage.try_generic(access, None) && cache::candidate(source, metadata)
+    if !generic && mode.try_generic(usage, None) && cache::candidate(source, metadata)
         && cache::parameterized_key(&plan) && cache::cacheable(access, &plan).is_some()
     {
         return Ok((plan, origins, PlanChoice::generic(metadata)));
@@ -157,37 +128,8 @@ pub(in crate::session) fn plan(
     Ok((
         plan,
         origins,
-        PlanChoice {
-            usage: usage.clone(),
-            generic,
-            cost: sample,
-        },
+        PlanChoice::new(metadata, generic, sample),
     ))
-}
-
-impl super::PlanUsage {
-    // Runtime primary keys use the same access path for every value.
-    // For a competing full scan compare its cost with measured custom estimates.
-    pub(in crate::session) fn try_generic(&self, access: &Access<'_>, cost: Option<f64>) -> bool {
-        let Some((_, settings)) = access.settings else { return false };
-        matches!(settings.get(Key::PlanCacheMode), Some(Value::Text(mode))
-            if mode == "force_generic_plan" || (mode == "auto" && self.custom.load(Ordering::Relaxed) >= 5
-                && cost.is_none_or(|cost| self.prefer_generic(cost))))
-    }
-
-    fn prefer_generic(&self, cost: f64) -> bool {
-        let samples = self.cost_samples.load(Ordering::Relaxed);
-        let total = self.custom_cost.load(Ordering::Relaxed) as f64 / 1000.0;
-        samples >= 5 && cost < total / samples as f64
-    }
-
-    fn record_cost(&self, cost: f64) {
-        // The custom plan is rebuilt each time. Charge 1000 operator
-        // evaluations per relation plus 1000 for the query itself.
-        self.custom_cost
-            .fetch_add(((cost + 5.0) * 1000.0).round() as i64, Ordering::Relaxed);
-        self.cost_samples.fetch_add(1, Ordering::Relaxed);
-    }
 }
 
 fn sample_index(

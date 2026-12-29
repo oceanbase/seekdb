@@ -61,6 +61,7 @@ mod copy;
 pub use copy::{CopyOutput, CopyRequest, CopySummary};
 
 use cache::PlanCache;
+use crate::plan_cache::{Mode as PlanMode, PlanChoice, PlanUsage};
 
 /// Resolves symbolic PostgreSQL output using the statement's snapshot.
 #[derive(Clone, Copy)]
@@ -211,7 +212,7 @@ pub struct PreparedMetadata {
     input: Option<Arc<crate::temporal::Input>>,
     // Direct write targets in binding order, including data-modifying WITH items.
     write_targets: Vec<catalog::RelationVersion>,
-    usage: Arc<prepared::PlanUsage>,
+    pub(crate) usage: Arc<PlanUsage>,
     // Reparse when the frontend must emit diagnostics for this statement.
     parsed_parameters: Option<u16>,
     records: record::RecordCasts,
@@ -265,8 +266,8 @@ type ReadPlan = crate::CompiledQuery<crate::rows::BindingId, catalog::Oid>;
 
 enum ReadExecution {
     Ordinary(ReadPlan, Vec<ScalarValue>),
-    Prepared(ReadPlan, Vec<ScalarValue>, prepared::PlanChoice),
-    Cached(Arc<ReadPlan>, Vec<ScalarValue>, Option<prepared::PlanChoice>),
+    Prepared(ReadPlan, Vec<ScalarValue>, PlanChoice),
+    Cached(Arc<ReadPlan>, Vec<ScalarValue>, Option<PlanChoice>),
 }
 
 impl ReadExecution {
@@ -1041,8 +1042,7 @@ impl Session {
     }
 
     fn force_generic_plan_for(settings: &SessionSettings) -> bool {
-        matches!(settings.get(Key::PlanCacheMode),
-            Some(Setting::Text(mode)) if mode == "force_generic_plan")
+        PlanMode::from_settings(settings) == PlanMode::ForceGeneric
     }
 
     pub fn query(
@@ -1571,7 +1571,7 @@ impl Session {
                 Ok(ReadExecution::Ordinary(plan, parameters))
             });
         }
-        let custom = matches!(self.settings.get(Key::PlanCacheMode), Some(Setting::Text(mode)) if mode == "force_custom_plan");
+        let custom = PlanMode::from_settings(&self.settings) == PlanMode::ForceCustom;
         self.execute_read(emit, |access, cache| {
             if let Some((metadata, values)) = prepared {
                 if cache::candidate(query, metadata) {

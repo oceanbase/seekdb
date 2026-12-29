@@ -51,6 +51,7 @@ fn row_transform<'a>(program: std::sync::Arc<physical_expr::PhysicalExpr>, conte
     Box::new(move |row| Ok(program.evaluate_with_context(row, context)?))
 }
 
+mod plan_cache;
 mod select;
 mod session;
 pub use session::{LoginRole, ScramVerifier};

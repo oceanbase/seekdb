@@ -16,26 +16,12 @@
 //! binds against the current catalog snapshot and checks the result shape.
 pub(super) mod keys;
 mod scan;
-pub(super) use scan::{plan, PlanChoice};
+pub(super) use scan::plan;
 use super::{explain, Access, Parameters, PreparedMetadata, QueryRows, ReadPlan, Session, Statement};
-use sql_error::{Diagnostic, SqlState};
-use std::sync::{Arc, atomic::{AtomicI64, Ordering}};
+use crate::plan_cache::PlanChoice;
 use values::ScalarValue;
-
-#[derive(Default)]
-pub(super) struct PlanUsage {
-    generic: AtomicI64,
-    custom: AtomicI64,
-    custom_cost: AtomicI64,
-    cost_samples: AtomicI64,
-}
-
-impl PlanUsage {
-    pub(super) fn record(&self, generic: bool) {
-        let counter = if generic { &self.generic } else { &self.custom };
-        counter.fetch_add(1, Ordering::Relaxed);
-    }
-}
+use sql_error::{Diagnostic, SqlState};
+use std::sync::Arc;
 
 pub(crate) type Statements = std::collections::BTreeMap<String, Option<Arc<PreparedStatement>>>;
 
@@ -58,8 +44,8 @@ pub(crate) fn rows(statements: &Statements) -> Vec<Vec<values::ScalarValue>> {
         };
         Some(vec![
             text(name), text(source), parameters, result, ScalarValue::bigint(statement.declaration.is_some().into()),
-            ScalarValue::bigint(usage.generic.load(Ordering::Relaxed)),
-            ScalarValue::bigint(usage.custom.load(Ordering::Relaxed)),
+            ScalarValue::bigint(usage.generic()),
+            ScalarValue::bigint(usage.custom()),
         ])
     }).collect()
 }

@@ -14,7 +14,8 @@
 
 //! Session-owned templates. Registration, plan choice and template reuse
 //! have separate lifetimes. Only the current Access owns relation bindings.
-use super::{prepared::{PlanChoice, PlanUsage}, PreparedMetadata, ReadExecution, ReadPlan};
+use crate::plan_cache::{Mode, PlanChoice, PlanUsage};
+use super::{PreparedMetadata, ReadExecution, ReadPlan};
 use crate::{rows::Access, CompileSettings, QuerySource};
 use std::{collections::VecDeque, sync::{Arc, Weak}};
 use values::ScalarValue;
@@ -148,7 +149,8 @@ impl PlanCache {
         metadata: &PreparedMetadata, values: &[ScalarValue]) -> error::Result<ReadExecution>
     {
         let usage = &metadata.usage;
-        let reusable = (values.is_empty() || usage.try_generic(access, None))
+        let mode = access.settings.map(|(_, settings)| Mode::from_settings(settings));
+        let reusable = (values.is_empty() || mode.is_some_and(|m| m.try_generic(usage, None)))
             && request.node.is_none_or(|node| candidate(QuerySource {
                 node, settings: request.settings, source: request.sql,
             }, metadata))
@@ -157,7 +159,7 @@ impl PlanCache {
             let hit = self.lookup(access, |key, plan| {
                 let Key::Statement { owner, sql, cost } = key else { return false };
                 owner.as_ptr() == Arc::as_ptr(usage) && sql.as_ref() == request.sql
-                    && (values.is_empty() || usage.try_generic(access, *cost))
+                    && (values.is_empty() || mode.is_some_and(|m| m.try_generic(usage, *cost)))
                     && metadata.parameters.iter().enumerate().all(|(i, ty)| plan.parameter_type(i) == ty.as_ref())
             })?;
             if let Some(plan) = hit {
