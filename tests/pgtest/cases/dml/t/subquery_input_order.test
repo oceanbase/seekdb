@@ -47,6 +47,20 @@ SELECT (SELECT x FROM r ORDER BY a,b LIMIT 1) AS first;
 SELECT (SELECT x FROM r ORDER BY a,b FETCH FIRST 1 ROW WITH TIES) AS first;
 SELECT x FROM r ORDER BY a,b FETCH FIRST 1 ROW WITH TIES;
 DROP TABLE r;
+-- Preserve covering scans in either arm. The smallest key can be in the
+-- second arm, and a peer in the first arm still counts for WITH TIES.
+CREATE TEMP TABLE ua(k int PRIMARY KEY);
+CREATE TEMP TABLE ub(k int PRIMARY KEY);
+CREATE TEMP TABLE uc(k int);
+INSERT INTO ua VALUES (3);
+INSERT INTO ub VALUES (1);
+INSERT INTO uc VALUES (7);
+SELECT (SELECT k FROM (SELECT k FROM ua UNION ALL SELECT k FROM ub) q ORDER BY k LIMIT 1) AS first;
+SELECT (SELECT k FROM (SELECT k FROM uc UNION ALL SELECT k FROM ub) q ORDER BY k FETCH FIRST 1 ROW WITH TIES) AS first;
+INSERT INTO ua VALUES (1);
+--error 21000
+SELECT (SELECT k FROM (SELECT k FROM ua UNION ALL SELECT k FROM ub) q ORDER BY k FETCH FIRST 1 ROW WITH TIES);
+DROP TABLE ua, ub, uc;
 -- Ordered grouping supplies the order, but the hidden group key still defines peers.
 CREATE TEMP TABLE g(a int, b int);
 INSERT INTO g VALUES (1,1),(1,1),(2,2);
