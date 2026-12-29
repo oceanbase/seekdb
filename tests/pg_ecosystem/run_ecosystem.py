@@ -54,9 +54,11 @@ def classify_failure(suite: str, test_name: str, message: str) -> str:
     if any(k in low for k in (
         "pg_catalog", "information_schema", "inspector", "autoload", "get_columns",
         "get_foreign_keys", "get_indexes", "get_unique_constraints", "get_check_constraints",
+        "databasemetadata", "gettables", "getcolumns", "getprimarykeys", "getindexinfo",
+        "getimportedkeys", "getschemas",
         "pg_get_expr", "pg_get_indexdef", "pg_attribute", "pg_constraint", "pg_class",
         "column", "relation", "does not exist",
-    )) and suite == "sqlalchemy":
+    )) and suite in ("sqlalchemy", "pgjdbc"):
         return CAT_CATALOG
     if any(k in low for k in (
         "protocol", "binary", "decode", "encode", "pipeline", "copy", "parse", "bind",
@@ -302,6 +304,151 @@ def _run_pgx_suite(go_bin: str, repo_root: Path, output_dir: Path, env: Dict[str
     return result
 
 
+def _resolve_tool(binary: str) -> Optional[str]:
+    if not binary:
+        return None
+    if Path(binary).is_file():
+        return str(Path(binary))
+    return shutil.which(binary)
+
+
+def _pgjdbc_compile_cmd(
+    java_bin: str,
+    javac_bin: str,
+    ecj_jar: str,
+    pgjdbc_jar: Path,
+    classes_dir: Path,
+    source_file: Path,
+) -> Optional[List[str]]:
+    resolved_javac = _resolve_tool(javac_bin)
+    if resolved_javac:
+        return [
+            resolved_javac, "-encoding", "UTF-8",
+            "-cp", str(pgjdbc_jar), "-d", str(classes_dir), str(source_file),
+        ]
+    if ecj_jar and Path(ecj_jar).is_file():
+        return [
+            java_bin, "-jar", ecj_jar, "-1.8", "-encoding", "UTF-8", "-proc:none",
+            "-cp", str(pgjdbc_jar), "-d", str(classes_dir), str(source_file),
+        ]
+    return None
+
+
+def _run_pgjdbc_suite(
+    java_bin: str,
+    javac_bin: str,
+    ecj_jar: str,
+    pgjdbc_jar: str,
+    suite_dir: Path,
+    output_dir: Path,
+    env: Dict[str, str],
+) -> Dict[str, object]:
+    log_path = output_dir / "pgjdbc.log"
+    if not pgjdbc_jar:
+        log_path.write_text(
+            "Skipped pgjdbc suite: --pgjdbc-jar / PGJDBC_JAR not configured.\n",
+            encoding="utf-8",
+        )
+        return {
+            "suite": "pgjdbc",
+            "passed": 0,
+            "failed": 0,
+            "skipped": 1,
+            "total": 1,
+            "failures": [],
+            "exit_code": 0,
+        }
+
+    jar_path = Path(pgjdbc_jar)
+    if not jar_path.is_file():
+        msg = f"pgjdbc jar not found: {jar_path}"
+        log_path.write_text(msg + "\n", encoding="utf-8")
+        return {
+            "suite": "pgjdbc",
+            "passed": 0,
+            "failed": 1,
+            "skipped": 0,
+            "total": 1,
+            "failures": [{"name": "setup", "category": classify_failure("pgjdbc", "setup", msg), "message": _excerpt(msg)}],
+            "exit_code": 1,
+        }
+
+    resolved_java = _resolve_tool(java_bin)
+    if not resolved_java:
+        msg = f"java runtime not found: {java_bin}"
+        log_path.write_text(msg + "\n", encoding="utf-8")
+        return {
+            "suite": "pgjdbc",
+            "passed": 0,
+            "failed": 1,
+            "skipped": 0,
+            "total": 1,
+            "failures": [{"name": "compile", "category": classify_failure("pgjdbc", "compile", msg), "message": _excerpt(msg)}],
+            "exit_code": 1,
+        }
+
+    classes_dir = output_dir / "pgjdbc_classes"
+    if classes_dir.exists():
+        shutil.rmtree(classes_dir)
+    classes_dir.mkdir(parents=True, exist_ok=True)
+    source_file = suite_dir / "PgJdbcCompatTest.java"
+    compile_cmd = _pgjdbc_compile_cmd(resolved_java, javac_bin, ecj_jar, jar_path, classes_dir, source_file)
+    if compile_cmd is None:
+        msg = "No Java compiler found; install javac or pass --ecj-jar / ECJ_JAR."
+        log_path.write_text(msg + "\n", encoding="utf-8")
+        return {
+            "suite": "pgjdbc",
+            "passed": 0,
+            "failed": 1,
+            "skipped": 0,
+            "total": 1,
+            "failures": [{"name": "compile", "category": classify_failure("pgjdbc", "compile", msg), "message": _excerpt(msg)}],
+            "exit_code": 1,
+        }
+
+    comp = subprocess.run(
+        compile_cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        universal_newlines=True, timeout=120,
+    )
+    if comp.returncode != 0:
+        msg = (comp.stdout or "").strip() or f"Java compile failed with exit code {comp.returncode}"
+        log_path.write_text(comp.stdout or "", encoding="utf-8")
+        return {
+            "suite": "pgjdbc",
+            "passed": 0,
+            "failed": 1,
+            "skipped": 0,
+            "total": 1,
+            "failures": [{"name": "compile", "category": classify_failure("pgjdbc", "compile", msg), "message": _excerpt(msg)}],
+            "exit_code": comp.returncode,
+        }
+
+    xml_path = output_dir / "pgjdbc.junit.xml"
+    if xml_path.exists():
+        xml_path.unlink()
+    run_cmd = [
+        resolved_java,
+        "-cp", f"{classes_dir}{os.pathsep}{jar_path}",
+        "PgJdbcCompatTest",
+        str(xml_path),
+    ]
+    proc = subprocess.run(
+        run_cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        universal_newlines=True, timeout=300,
+    )
+    log_path.write_text(proc.stdout or "", encoding="utf-8")
+    result = parse_junit_xml(xml_path, "pgjdbc")
+    if proc.returncode != 0 and int(result["failed"]) == 0:
+        msg = (proc.stdout or "").strip() or f"pgjdbc exited with code {proc.returncode}"
+        failures = list(result["failures"])
+        failures.append({"name": "runtime", "category": classify_failure("pgjdbc", "runtime", msg), "message": _excerpt(msg)})
+        result["failures"] = failures
+        result["failed"] = 1
+        result["total"] = max(int(result["total"]), 1)
+    result["exit_code"] = proc.returncode
+    return result
+
+
 def main() -> int:
     suite_dir = Path(__file__).resolve().parent
     repo_root = suite_dir.parents[1]
@@ -310,9 +457,13 @@ def main() -> int:
     parser.add_argument("--seekdb", default="", help="Path to seekdb binary to start automatically")
     parser.add_argument("--run-dir", default="", help="Runtime dir when using --seekdb")
     parser.add_argument("--output-dir", default="", help="Directory for summary.json and ecosystem_report.md")
-    parser.add_argument("--suites", default="psycopg3,sqlalchemy,pgx,pgbouncer", help="Comma-separated suite list")
+    parser.add_argument("--suites", default="psycopg3,sqlalchemy,pgx,pgjdbc,pgbouncer", help="Comma-separated suite list")
     parser.add_argument("--python", default=sys.executable, help="Python interpreter with psycopg/SQLAlchemy/pytest")
     parser.add_argument("--go", default=shutil.which("go") or "go", help="Go toolchain binary")
+    parser.add_argument("--java", default=shutil.which("java") or "java", help="Java runtime binary for pgjdbc")
+    parser.add_argument("--javac", default=shutil.which("javac") or "", help="Optional javac compiler binary for pgjdbc")
+    parser.add_argument("--ecj-jar", default=os.environ.get("ECJ_JAR", ""), help="Optional ECJ compiler jar fallback when javac is unavailable")
+    parser.add_argument("--pgjdbc-jar", default=os.environ.get("PGJDBC_JAR", ""), help="Path to postgresql-*.jar for pgjdbc suite")
     parser.add_argument("--pgbouncer-url", default=os.environ.get("PGBOUNCER_URL", ""), help="PgBouncer DSN for pool_mode=transaction tests")
     args = parser.parse_args()
 
@@ -346,6 +497,8 @@ def main() -> int:
                 out.append(_run_pytest_suite(args.python, suite_dir / PYTEST_SUITES[suite], suite, output_dir, env))
             elif suite == "pgx":
                 out.append(_run_pgx_suite(args.go, repo_root, output_dir, env))
+            elif suite == "pgjdbc":
+                out.append(_run_pgjdbc_suite(args.java, args.javac, args.ecj_jar, args.pgjdbc_jar, suite_dir, output_dir, env))
             else:
                 raise ValueError(f"Unknown suite: {suite}")
         return out

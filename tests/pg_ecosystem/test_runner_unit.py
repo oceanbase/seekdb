@@ -51,6 +51,14 @@ class TestEcosystemRunner(unittest.TestCase):
             eco.classify_failure("psycopg3", "test_math", "AssertionError: 1 != 2"),
             eco.CAT_BEHAVIOR,
         )
+        self.assertEqual(
+            eco.classify_failure("pgjdbc", "testDatabaseMetaDataIntrospection", "getImportedKeys missing FK"),
+            eco.CAT_CATALOG,
+        )
+        self.assertEqual(
+            eco.classify_failure("pgjdbc", "testServerCursorSetFetchSize", "PSQLException [SQLState=0A000]: suspended PostgreSQL portals are not supported"),
+            eco.CAT_UNSUPPORTED,
+        )
 
     def test_parse_junit_and_render_report(self) -> None:
         xml = """\
@@ -114,6 +122,34 @@ class TestEcosystemRunner(unittest.TestCase):
             self.assertIn("-mod=readonly", eco._pgx_test_cmd("go", sqltest_dir))
             (pgx_dir / "conn.go").write_text("package pgx\n", encoding="utf-8")
             self.assertIn("-mod=vendor", eco._pgx_test_cmd("go", sqltest_dir))
+
+    def test_pgjdbc_compile_cmd_and_missing_jar(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_javac = root / "javac"
+            fake_javac.write_text("", encoding="utf-8")
+            fake_ecj = root / "ecj.jar"
+            fake_ecj.write_text("", encoding="utf-8")
+            jar = root / "postgresql.jar"
+            classes = root / "classes"
+            src = root / "PgJdbcCompatTest.java"
+
+            cmd_javac = eco._pgjdbc_compile_cmd("java", str(fake_javac), str(fake_ecj), jar, classes, src)
+            self.assertIsNotNone(cmd_javac)
+            self.assertEqual(cmd_javac[0], str(fake_javac))
+
+            cmd_ecj = eco._pgjdbc_compile_cmd("java", "", str(fake_ecj), jar, classes, src)
+            self.assertIsNotNone(cmd_ecj)
+            self.assertEqual(cmd_ecj[:4], ["java", "-jar", str(fake_ecj), "-1.8"])
+
+            self.assertIsNone(eco._pgjdbc_compile_cmd("java", "", "", jar, classes, src))
+
+            skip_res = eco._run_pgjdbc_suite("java", "", "", "", root, root, {})
+            self.assertEqual((skip_res["passed"], skip_res["failed"], skip_res["skipped"], skip_res["exit_code"]), (0, 0, 1, 0))
+
+            missing_res = eco._run_pgjdbc_suite("java", "", "", str(root / "missing.jar"), root, root, {})
+            self.assertEqual((missing_res["passed"], missing_res["failed"], missing_res["exit_code"]), (0, 1, 1))
+            self.assertEqual(missing_res["failures"][0]["name"], "setup")
 
 
 if __name__ == "__main__":
