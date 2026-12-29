@@ -27,6 +27,10 @@
 
 - Initialize members of newly added C++ structs at their declarations, using brace-or-equal initializers. Do not use a constructor initializer list only to establish member defaults.
 
+## Rust Module Layout
+
+- Under `rust/`, put a module's entry file alongside its child directory. For example, use `foo.rs` and `foo/bar.rs`. Do not add `mod.rs` files.
+
 ## Rust Toolchain
 
 - Write Rust code for the version pinned in `rust-toolchain.toml`. Prefer language features and standard library APIs stabilized in that version or earlier when they simplify the implementation. Compatibility with older compilers is not required. Do not rewrite existing code solely to adopt newer features.

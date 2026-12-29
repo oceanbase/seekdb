@@ -84,6 +84,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check Rust module filenames
+        run: |
+          files=$(git ls-files -- ':(glob)rust/**/mod.rs')
+          if [[ -n "$files" ]]; then
+            echo 'Move module files next to their directories (foo/mod.rs -> foo.rs).'
+            printf '%s\n' "$files"
+            exit 1
+          fi
+
       - *configure-rust
 
       # Only this job installs cargo-audit, so it owns the shared cache write.
