@@ -143,12 +143,14 @@ pub(super) fn encode(
             return Ok(());
         }
         let mut array = Array::parse(text, Oid::TEXT_ARRAY).ok_or_else(sql_error::invalid_row)?;
-        let mut scratch = BytesMut::new();
-        for item in array.elements.iter_mut().flatten() {
-            scratch.clear();
-            element.write_item(item, format, &cx, &mut scratch)?;
-            item.clear();
-            item.push_str(std::str::from_utf8(&scratch)?);
+        if !element.storage_is_text() {
+            let mut scratch = BytesMut::new();
+            for item in array.elements.iter_mut().flatten() {
+                scratch.clear();
+                element.write_item(item, format, &cx, &mut scratch)?;
+                item.clear();
+                item.push_str(std::str::from_utf8(&scratch)?);
+            }
         }
         return array
             .write_with(delimiter, out)

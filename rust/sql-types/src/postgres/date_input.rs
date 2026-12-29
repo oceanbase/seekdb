@@ -14,7 +14,7 @@
 
 use super::{
     Date, DateStyle,
-    time::{Time, TimeError},
+    time::{Abbreviation, Time, TimeError, fixed_offset},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -115,18 +115,32 @@ impl DateValue {
                 .map(Self::Finite)
                 .ok_or(DateError::Range);
         }
-        let bc = date.ends_with("bc");
-        if bc || date.ends_with("ad") {
+        let mut bc = date.ends_with("bc");
+        let has_era = bc || date.ends_with("ad");
+        if has_era {
             date = date[..date.len() - 2].trim_end();
         }
         if let Some(colon) = date.find(':') {
-            let i = date[..colon].rfind([' ', 't']).ok_or(DateError::Syntax)?;
-            Time::parse(&date[i + 1..], None).map_err(|e| match e {
-                TimeError::Range => DateError::Field,
-                TimeError::Displacement => DateError::Displacement,
-                _ => DateError::Syntax,
-            })?;
-            date = date[..i].trim_end();
+            let time_sep = date[..colon].rfind([' ', 't']);
+            if let Some(i) = time_sep.filter(|&i| !date[i + 1..].starts_with(['+', '-'])) {
+                Time::parse(&date[i + 1..], None).map_err(|e| match e {
+                    TimeError::Range => DateError::Field,
+                    TimeError::Displacement => DateError::Displacement,
+                    _ => DateError::Syntax,
+                })?;
+                date = date[..i].trim_end();
+            } else {
+                date = strip_trailing_zone(date)?;
+                if date.contains(':') {
+                    return Err(DateError::Syntax);
+                }
+            }
+        } else {
+            date = strip_trailing_zone(date)?;
+        }
+        if !has_era && (date.ends_with("bc") || date.ends_with("ad")) {
+            bc = date.ends_with("bc");
+            date = date[..date.len() - 2].trim_end();
         }
         if date.bytes().all(|b| b.is_ascii_digit()) && date.len() >= 6 {
             let (year, rest) = date.split_at(date.len() - 4);
@@ -245,4 +259,34 @@ fn calendar(y: &str, m: i32, d: i32, bc: bool) -> Result<DateValue, DateError> {
     Date::wall_calendar(y, m, d)
         .map(DateValue::Finite)
         .ok_or(DateError::Range)
+}
+
+fn check_zone(zone: &str) -> Result<(), DateError> {
+    fixed_offset(zone).map(|_| ()).map_err(|e| match e {
+        TimeError::Displacement => DateError::Displacement,
+        _ => DateError::Syntax,
+    })
+}
+
+fn strip_trailing_zone(date: &str) -> Result<&str, DateError> {
+    if let Some((prefix, tail)) = date.rsplit_once(|c: char| c.is_ascii_whitespace()) {
+        let prefix = prefix.trim_end();
+        if !prefix.is_empty() {
+            if tail.starts_with(['+', '-']) {
+                check_zone(tail)?;
+                return Ok(prefix);
+            }
+            if Abbreviation::fixed(tail).is_some() {
+                return Ok(prefix);
+            }
+        }
+    }
+    if let Some(plus) = date.rfind('+') {
+        let prefix = date[..plus].trim_end();
+        if !prefix.is_empty() {
+            check_zone(&date[plus..])?;
+            return Ok(prefix);
+        }
+    }
+    Ok(date)
 }

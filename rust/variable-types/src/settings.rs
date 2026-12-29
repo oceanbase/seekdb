@@ -139,6 +139,7 @@ settings! {
     LockTimeout => lock_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, unit: Unit::Milliseconds }, "maximum time for an individual lock wait";
     MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, unit: Unit::Plain }, "storage maintenance interval in milliseconds";
     MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, unit: Unit::Plain }, "number of storage maintenance workers";
+    MaxIndexKeys => max_index_keys: ReadOnly, Integer(32) { min: 32, max: 32, unit: Unit::Plain }, "maximum number of index keys";
     MaxParallelMaintenanceWorkers => max_parallel_maintenance_workers: SessionDefault, Integer(2) { min: 0, max: 1024, unit: Unit::Plain }, "Sets the maximum number of parallel processes per maintenance operation.";
     MaxParallelWorkers => max_parallel_workers: SessionDefault, Integer(8) { min: 0, max: 1024, unit: Unit::Plain }, "Sets the maximum number of parallel workers that can be active at one time.";
     MaxParallelWorkersPerGather => max_parallel_workers_per_gather: SessionDefault, Integer(2) { min: 0, max: 1024, unit: Unit::Plain }, "maximum parallel workers per gather";
@@ -218,7 +219,7 @@ impl Key {
         match self {
             DebugParallelQuery => "Developer Options",
             ApplicationName => "Reporting and Logging / What to Log",
-            IntegerDatetimes | ServerEncoding | ServerVersion | ServerVersionNum => "Preset Options",
+            IntegerDatetimes | MaxIndexKeys | ServerEncoding | ServerVersion | ServerVersionNum => "Preset Options",
             ByteaOutput | ClientMinMessages |
                 DefaultIsolation | DefaultReadOnly | IdleInTransactionSessionTimeout | LockTimeout | RowSecurity |
                 DefaultTableAccessMethod | DefaultTablespace | SynchronizeSeqscans | XmlOption |
