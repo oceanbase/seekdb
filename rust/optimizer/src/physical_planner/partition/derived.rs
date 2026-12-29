@@ -245,8 +245,8 @@ pub(super) fn select<C: Statistics>(
         return Ok(None);
     }
     let widths = (
-        catalog.scan_metadata(base)?.width,
-        catalog.scan_metadata(driver)?.width,
+        catalog.scan_metadata(base)?.column_ids.len(),
+        catalog.scan_metadata(driver)?.column_ids.len(),
     );
     let pairs =
         catalog.aligned_leaves([target, base], Keys::Columns([id, x]), i64::MIN..=i64::MAX)?;

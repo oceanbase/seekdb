@@ -14,7 +14,7 @@
 
 use crate::{LogicalOperator, Statistics};
 use query::{ColumnRef, Expr, Predicate};
-use sql_types::Oid;
+use super::OuterLookup;
 
 /// A correlated arm can seek its own index before BindOuter prefixes
 /// the row. Keep the original restriction to recheck every candidate.
@@ -22,7 +22,7 @@ pub(in crate::physical_planner) fn lateral_key<C: Statistics>(
     catalog: &mut C,
     node: &LogicalOperator<'_>,
     filters: &[Predicate],
-) -> Result<Option<Oid>, C::Error> {
+) -> Result<Option<OuterLookup>, C::Error> {
     let LogicalOperator::Scan {
         table, lock: None, ..
     } = node
@@ -51,6 +51,9 @@ pub(in crate::physical_planner) fn lateral_key<C: Statistics>(
         | (expr @ Expr::OuterColumn { .. }, Expr::Column(ColumnRef::Column(v))) => (v, expr),
         _ => return Ok(None),
     };
+    let Some(binding) = super::super::properties::reference(parameter) else {
+        return Ok(None);
+    };
     let ty = &column.column_type.sql_type;
     if !ty.is_signed_integer() || parameter.sql_type().is_none_or(|p| p.oid() != ty.oid()) {
         return Ok(None);
@@ -74,5 +77,5 @@ pub(in crate::physical_planner) fn lateral_key<C: Statistics>(
     Ok(catalog
         .ordered_access(table, &keys, &keys, true)?
         .filter(|p| p.positions == [0])
-        .map(|p| p.index))
+        .map(|p| OuterLookup { index: p.index, parameter: binding }))
 }

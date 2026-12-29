@@ -1155,7 +1155,7 @@ impl<C: ReadCatalog> optimizer::physical_planner::scan::AccessCatalog for Storag
         let table = self.tables.get(source)?;
         Ok(optimizer::physical_planner::scan::ScanMetadata {
             primary: table.primary_key, row_key: &table.row_key,
-            columns: &table.columns.columns, width: table.slots.len(), ordinary: table.ordinary_columns, fulltext: table.fulltext_columns,
+            columns: &table.columns.columns, column_ids: &table.slots, ordinary: table.ordinary_columns, fulltext: table.fulltext_columns,
         })
     }
 

@@ -140,7 +140,7 @@ impl<'sql> LogicalOperator<'sql> {
     }
 }
 
-fn walk_probes<'sql, E>(
+pub(crate) fn walk_probes<'sql, E>(
     probes: &mut [(usize, ScalarProbe<'sql>)],
     depth: usize,
     visit: &mut impl FnMut(&mut LogicalOperator<'sql>, InputBinding) -> Result<(), E>,

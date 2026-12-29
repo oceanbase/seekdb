@@ -23,7 +23,7 @@ pub struct ScanMetadata<'a> {
     pub primary: Option<u64>,
     pub row_key: &'a [u64],
     pub columns: &'a [catalog_types::Column],
-    pub width: usize,
+    pub column_ids: &'a [u64],
     pub ordinary: bool,
     pub fulltext: bool,
 }

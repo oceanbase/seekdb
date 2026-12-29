@@ -159,6 +159,23 @@ impl<'sql> LogicalPlan<'sql> {
     }
 }
 
+impl<'sql> LogicalOperator<'sql> {
+    pub(crate) fn output(&self) -> Option<&[query::TargetEntry<'sql>]> {
+        use LogicalOperator::*;
+        let mut node=self;
+        loop {
+            match node{
+                Scope(scope)=>return Some(&scope.output.columns),
+                Recursive{traversal:Some((_,targets)),..}=>return Some(targets),
+                Recursive{projection,..}=>return Some(projection),
+                Project{columns,..}|Aggregate{columns,..}|Window{columns,..}=>return Some(columns),
+                Filter{input,..}|Page{input,..}|Limit{input,..}|Order{input,..}|Distinct{input,..}=>node=input,
+                _=>return None,
+            }
+        }
+    }
+}
+
 impl<'sql,Bindings> LogicalPlan<'sql,Bindings>{
     pub fn take_initializers(&mut self) -> Option<Initializers<'sql,Bindings>> {
         self.retained.take().map(|plans| *plans)
@@ -178,16 +195,7 @@ impl<'sql,Bindings> LogicalPlan<'sql,Bindings>{
     /// The outer projection owns target names, source identities and ordinals.
     /// Pass-through operators do not need a second copy of those expressions.
     pub fn output(&self) -> Option<&[query::TargetEntry<'sql>]> {
-        use LogicalOperator::*;
-        let mut node=&self.root;
-        loop {
-            match node{
-                Scope(scope)=>return Some(&scope.output.columns),
-                Project{columns,..}|Aggregate{columns,..}|Window{columns,..}=>return Some(columns),
-                Filter{input,..}|Page{input,..}|Limit{input,..}|Order{input,..}|Distinct{input,..}=>node=input,
-                _=>return None,
-            }
-        }
+        self.root.output()
     }
 
     pub fn take_parameters(&mut self)->std::collections::BTreeMap<usize,sql_types::SqlType>{

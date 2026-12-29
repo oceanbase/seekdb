@@ -233,8 +233,8 @@ pub(in crate::physical_planner) fn select<C: Statistics>(
         )));
     }
     let widths = (
-        catalog.scan_metadata(l)?.width,
-        catalog.scan_metadata(r)?.width,
+        catalog.scan_metadata(l)?.column_ids.len(),
+        catalog.scan_metadata(r)?.column_ids.len(),
     );
     let filtered = if startup {
         vec![]

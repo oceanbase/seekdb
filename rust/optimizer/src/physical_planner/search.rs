@@ -107,10 +107,11 @@ impl<C: Statistics> Search<'_, C> {
             .ok_or(Unsupported)
     }
 
-    fn enumerate(
+    fn enumerate<'sql>(
         &mut self,
-        node: &mut LogicalOperator<'_>,
+        node: &mut LogicalOperator<'sql>,
         parent: Option<Alternatives>,
+        context: super::properties::Context<'_, 'sql>,
         demand: scan::choose::Demand<'_>,
     ) -> Result<PathId, C::Error> {
         use LogicalOperator::*;
@@ -123,6 +124,7 @@ impl<C: Statistics> Search<'_, C> {
         let result = ResultId(self.results);
         self.results += 1;
         let mut request = Request::serial(result);
+        request.available = context.available.map(std::rc::Rc::as_ref);
         request.row_goal = goal;
         let mut selected = parent;
         let mut child = match node {
@@ -273,6 +275,12 @@ impl<C: Statistics> Search<'_, C> {
             }
             selected = Some(Alternatives::rule(Step::Scan(Box::new(access))));
         }
+        let mut required = Vec::new();
+        let inherited = match node {
+            Project { columns, .. } | Aggregate { columns, .. } | Window { columns, .. } => context.project(columns.len()),
+            Inline { .. } | Set { .. } => context.block(),
+            _ => context,
+        };
         let mut inputs = Inputs::None;
         let mut requested = demand.order_id.map(|id| (id, order.len()));
         if let (Set { branches, .. }, Some(Alternatives::One((Step::Set(set), _)))) =
@@ -299,6 +307,7 @@ impl<C: Statistics> Search<'_, C> {
                 inputs.push(self.enumerate(
                     branch,
                     access,
+                    inherited,
                     Demand {
                         // UNION and other set arms see the same enclosing
                         // bindings as their LATERAL parent.
@@ -310,11 +319,10 @@ impl<C: Statistics> Search<'_, C> {
                 )?);
             }
         } else if let Filter{input,predicates}=node {
-            inputs.push(self.enumerate(input,child,Demand{filters:predicates,startup:false,..demand})?);
+            inputs.push(self.enumerate(input,child,inherited,Demand{filters:predicates,startup:false,..demand})?);
         } else if let Project{input,join_scope:crate::JoinScope::Ordered(ranges),..}=node {
-            inputs.push(self.enumerate(input,child,Demand{ranges,..demand})?);
-        } else if matches!(node,Join{..}) {
-            let Join{left,kind,conditions,..}=node else {unreachable!()};
+            inputs.push(self.enumerate(input,child,inherited,Demand{ranges,..demand})?);
+        } else if let Join{left,right,kind,conditions,..}=node {
             let pushed=if candidate.is_some_and(|choice|choice.probe.push_right) {
                 conditions.clone()
             } else {Vec::new()};
@@ -327,28 +335,29 @@ impl<C: Statistics> Search<'_, C> {
                 },
                 _ => None,
             };
-            let mut ordinal=0;
-            node.visit_scoped_inputs(&mut |input, binding|{
-                let next = if ordinal == 0 && prefix {
-                    // This input is an independent child of the preserved row.
-                    // Estimate it with the substituted restriction and without
-                    // the parent RIGHT JOIN's null extension.
-                    if let Some(filters) = singleton {
-                        Demand { filters, ..Default::default() }
-                    } else {
-                        Demand { prefix: true, nullable, chain: &chain[..chain.len()-1], ..demand }
-                    }
-                } else {
-                    Demand {
-                        correlated: binding.correlated(demand.correlated),
-                        filters: if ordinal == 1 { &pushed } else { &[] },
-                        ..Default::default()
-                    }
-                };
-                ordinal+=1;
-                inputs.push(self.enumerate(input,None,next)?);
+            let driver = if !prefix {
+                Demand { correlated: demand.correlated, ..Default::default() }
+            } else if let Some(filters) = singleton {
+                // Estimate the preserved row's independent child without null extension.
+                Demand { filters, ..Default::default() }
+            } else {
+                Demand { prefix: true, nullable, chain: &chain[..chain.len()-1], ..demand }
+            };
+            inputs.push(self.enumerate(left, None, inherited, driver)?);
+            let preceding = context.append(left);
+            let next = Demand { correlated: demand.correlated, filters: &pushed, ..Default::default() };
+            inputs.push(self.enumerate(right, None, context.after(&preceding), next)?);
+
+            // Materialize the ON scope only after both operands have been planned.
+            let mut bindings = context.inputs(self.catalog, node)?;
+            let Join { on_probes, .. } = node else { unreachable!() };
+            crate::logical_optimizer::walk_probes(on_probes, 1, &mut |input, binding| {
+                let next = Demand { correlated: binding.correlated(demand.correlated), ..Default::default() };
+                let scope = bindings.child(inherited, binding)?;
+                inputs.push(self.enumerate(input, None, scope, next)?);
                 Ok::<_, C::Error>(())
             })?;
+            required = bindings.required;
         } else if let Order { input, keys, .. } = node {
             let id = OrderId(result);
             requested = Some((id, keys.len()));
@@ -356,6 +365,7 @@ impl<C: Statistics> Search<'_, C> {
             let path = self.enumerate(
                 input,
                 child,
+                inherited,
                 Demand {
                     order: keys,
                     order_id: Some(id),
@@ -377,6 +387,7 @@ impl<C: Statistics> Search<'_, C> {
             });
             request.order = Some(id);
         } else {
+            let mut bindings = context.inputs(self.catalog, node)?;
             let projected;
             let next = match node {
                 Inline { input, lateral, .. } => Demand {
@@ -448,16 +459,24 @@ impl<C: Statistics> Search<'_, C> {
             };
             node.visit_scoped_inputs(&mut |input, binding| {
                 let next = Demand { correlated: binding.correlated(next.correlated), ..next };
-                inputs.push(self.enumerate(input, child.take(), next)?);
+                let scope = bindings.child(inherited, binding)?;
+                inputs.push(self.enumerate(input, child.take(), scope, next)?);
                 Ok::<_, C::Error>(())
             })?;
+            required = bindings.required;
         }
 
-        let outer = super::properties::required(node, &self.paths, &inputs)?;
-        // The independent root has no enclosing row. Intermediate results
-        // may use only the external references of their logical expressions.
-        if result != ResultId(0) {
-            request.available = &outer;
+        let outer = super::properties::required(node, &self.paths, required, &inputs)?;
+        // An outer lookup retains the original filter. If its parameter
+        // cannot be supplied, the unparameterized leaf can still compete.
+        if matches!(&selected, Some(Alternatives::One((Step::Scan(scan), _)))
+            if matches!(scan.access, scan::AccessMethod::Outer(_))) {
+            if let Some(Alternatives::One(first)) = selected.take() {
+                let plain = ScanStrategy::primary(values::PrimaryKeySelection::Full);
+                selected = Some(Alternatives::Pair {
+                    first, second: (Step::Scan(Box::new(plain)), Cost::Rule), tolerance: 1.,
+                });
+            }
         }
         request.allow_parallel = demand.parallel;
         let mut path = |mut strategy: Step, cost, mut inputs: Inputs| -> Result<PathId, Unsupported> {
@@ -636,6 +655,7 @@ pub(crate) fn select<C: Statistics>(
     let winner = search.enumerate(
         root,
         access,
+        Default::default(),
         scan::choose::Demand {
             parallel,
             ..Default::default()

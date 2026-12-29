@@ -22,30 +22,24 @@ use crate::path::{Inputs, OrderId, OuterColumn, Paths, Properties};
 use crate::{LogicalOperator, SubqueryTest};
 use query::{ColumnRef, Expr};
 
-fn expression(outer: &mut Vec<OuterColumn>, value: &Expr) {
-    if let Expr::OuterColumn {
-        levels,
-        value: ColumnRef::Column(var),
-    } = value
-    {
-        add(
-            outer,
-            OuterColumn {
-                levels: *levels,
-                relation: Some(var.relation),
-                column: var.identity,
-            },
-        );
+mod bindings;
+pub(super) use bindings::Context;
+
+pub(super) fn reference(value: &Expr) -> Option<OuterColumn> {
+    match value {
+        Expr::OuterColumn { levels, value: ColumnRef::Column(var) } => Some(OuterColumn {
+            levels: *levels, relation: Some(var.relation), column: var.identity,
+        }),
+        Expr::OuterOutput { levels, index, .. } => Some(OuterColumn {
+            levels: *levels, relation: None, column: query::ColumnIdentity::Output(*index),
+        }),
+        _ => None,
     }
-    if let Expr::OuterOutput { levels, index, .. } = value {
-        add(
-            outer,
-            OuterColumn {
-                levels: *levels,
-                relation: None,
-                column: query::ColumnIdentity::Output(*index),
-            },
-        );
+}
+
+fn expression(outer: &mut Vec<OuterColumn>, value: &Expr) {
+    if let Some(column) = reference(value) {
+        add(outer, column);
     }
     value.any_child(|child| {
         expression(outer, child);
@@ -68,30 +62,13 @@ fn inherit(outer: &mut Vec<OuterColumn>, columns: &[OuterColumn], depth: usize) 
     }
 }
 
-fn probes(outer: &mut Vec<OuterColumn>, nested: &[(usize, crate::ScalarProbe<'_>)], depth: usize) {
-    for (_, probe) in nested {
-        if let crate::ScalarProbe::Rows(row) = probe {
-            let mut local = Vec::new();
-            expression(&mut local, &row.target.expression);
-            for key in &row.order {
-                expression(&mut local, &key.expression);
-            }
-            for term in &row.predicates {
-                term.for_each_child(|value| expression(&mut local, value));
-            }
-            inherit(outer, &local, depth);
-            probes(outer, &row.children, depth + 1);
-        }
-    }
-}
-
 pub(super) fn required(
     node: &mut LogicalOperator<'_>,
     paths: &Paths<Step>,
+    mut outer: Vec<OuterColumn>,
     inputs: &Inputs,
 ) -> Result<Vec<OuterColumn>, crate::Unsupported> {
     use LogicalOperator::*;
-    let mut outer = Vec::new();
     let mut index = 0;
     node.visit_scoped_inputs(&mut |_, binding| {
         use crate::logical_optimizer::InputBinding::*;
@@ -106,14 +83,6 @@ pub(super) fn required(
         index += 1;
         Ok::<_, crate::Unsupported>(())
     })?;
-    match node {
-        Join {
-            on_probes: nested, ..
-        }
-        | ScalarApply { probes: nested, .. }
-        | FunctionScan { probes: nested, .. } => probes(&mut outer, nested, 1),
-        _ => {}
-    }
     let mut visit = |expr: &Expr| expression(&mut outer, expr);
     match node {
         FunctionScan { argument, .. } => visit(argument),
@@ -133,20 +102,10 @@ pub(super) fn required(
                 predicate.for_each_child(&mut visit);
             }
         }
-        SubqueryFilter {
-            predicates, test, ..
-        } => {
-            // These predicates were bound inside the child block. Only
-            // the left operand of a quantified comparison belongs here.
-            let mut inner = Vec::new();
-            for predicate in predicates {
-                predicate.for_each_child(|expr| expression(&mut inner, expr));
-            }
-            if let SubqueryTest::Quantified { left, right, .. } = test.as_ref() {
+        SubqueryFilter { test, .. } => {
+            if let SubqueryTest::Quantified { left, .. } = test.as_ref() {
                 visit(left);
-                expression(&mut inner, right);
             }
-            inherit(&mut outer, &inner, 1);
         }
         Aggregate {
             columns,
@@ -198,6 +157,9 @@ pub(super) fn delivered(
     };
     match (step, node) {
         (Step::Scan(scan), _) => {
+            if let AccessMethod::Outer(lookup) = &scan.access {
+                add(&mut properties.outer, lookup.parameter);
+            }
             if let Some((order, width)) = order {
                 if scan.input_order.iter().copied().eq(0..width) {
                     properties.order = Some(order);

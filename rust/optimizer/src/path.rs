@@ -49,12 +49,37 @@ pub(crate) struct OuterColumn {
     pub column: query::ColumnIdentity,
 }
 
+/// One lexical row shared by its probe inputs. Even an empty row
+/// consumes a level. Projection ordinals occupy a separate namespace.
+pub(crate) struct OuterFrame {
+    pub parent: Option<std::rc::Rc<OuterFrame>>,
+    pub columns: Vec<OuterColumn>,
+    pub outputs: usize,
+}
+
+impl OuterFrame {
+    pub fn contains(&self, column: &OuterColumn) -> bool {
+        if column.levels == 0 {
+            return false;
+        }
+        let mut frame = self;
+        for _ in 1..column.levels {
+            let Some(parent) = frame.parent.as_deref() else { return false; };
+            frame = parent;
+        }
+        if column.relation.is_none() {
+            return matches!(column.column, query::ColumnIdentity::Output(index) if index.0 < frame.outputs);
+        }
+        frame.columns.contains(&OuterColumn { levels: 1, ..*column })
+    }
+}
+
 pub(crate) struct Request<'a> {
     pub result: ResultId,
     pub order: Option<OrderId>,
     pub allow_parallel: bool,
     pub rewindable: bool,
-    pub available: &'a [OuterColumn],
+    pub available: Option<&'a OuterFrame>,
     pub row_goal: Option<u64>,
     pub tolerance: f64,
 }
@@ -66,7 +91,7 @@ impl Request<'_> {
             order: None,
             allow_parallel: false,
             rewindable: false,
-            available: &[],
+            available: None,
             row_goal: None,
             tolerance: 1.,
         }
@@ -150,7 +175,7 @@ impl<S> Path<S> {
             && delivered
                 .outer
                 .iter()
-                .all(|column| request.available.contains(column))
+                .all(|column| request.available.is_some_and(|frame| frame.contains(column)))
     }
 }
 

@@ -1843,7 +1843,7 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
             let mut parameters = Default::default();
             use optimizer::physical_planner::scan::AccessMethod;
             let (key,count_only)=match parameterized::lateral(&node){
-                Some(AccessMethod::Outer(index))=>(Some(*index),None),
+                Some(AccessMethod::Outer(lookup))=>(Some(lookup.index),None),
                 Some(AccessMethod::Multiplicity(index))=>(None,Some(*index)),
                 _=>(None,None),
             };
@@ -2002,7 +2002,7 @@ fn build_source<'sql, C: PlanCatalog>(
             let pair_probe = pair.map(|path| unique_pairs::existence::bind(catalog, *path, &probes)).transpose()?;
             let key = if parents.is_empty() { None } else {
                 match parameterized::lateral(&outer){
-                    Some(optimizer::physical_planner::scan::AccessMethod::Outer(index))=>Some(*index),
+                    Some(optimizer::physical_planner::scan::AccessMethod::Outer(lookup))=>Some(lookup.index),
                     _=>None,
                 }
             };

@@ -85,7 +85,7 @@ pub(super) fn select<C: Statistics>(
     let Some(rows) = catalog.estimated_rows(table)? else {
         return Ok(None);
     };
-    let width = catalog.scan_metadata(table)?.width;
+    let width = catalog.scan_metadata(table)?.column_ids.len();
     // Grow fanout by one at each threefold increase in heap pages.
     // The catalog also applies the session worker limit and scan costs.
     let pages = (rows * (28 + 4 * width) as f32 / 8192.).ceil() as usize;
