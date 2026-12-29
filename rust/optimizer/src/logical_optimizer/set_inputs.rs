@@ -14,6 +14,7 @@
 
 //! Compound-query predicates and branch liveness on logical inputs.
 
+use super::predicate::{integer, simple_restriction};
 use crate::{ExpressionEvaluator, LogicalOperator, SetBranchExecution};
 use query::{ColumnIdentity, ColumnRef, Expr, Predicate, TargetEntry};
 use sql_types::query::SetOperator;
@@ -67,6 +68,21 @@ impl<'a, 'sql> Arm<'a, 'sql> {
                 columns,
                 distinct,
             })
+    }
+
+    fn uncoerced_scan(&self) -> bool {
+        use LogicalOperator::*;
+        let scan = match self.input.as_ref() {
+            Filter { input, predicates } if predicates.iter().all(simple_restriction) => {
+                input.as_ref()
+            }
+            node => node,
+        };
+        crate::logical_plan::join::plain_scan(scan, 0)
+            && self
+                .columns
+                .iter()
+                .all(|column| integer(&column.expression))
     }
 
     fn push(&mut self, predicate: Predicate, evaluator: &dyn ExpressionEvaluator) {
@@ -166,6 +182,7 @@ pub(super) fn push_filters(node: &mut LogicalOperator<'_>, evaluator: &dyn Expre
         }
         _ => return,
     };
+    let ordered = matches!(child, Order { .. });
     let child = match child {
         Order { input, .. } if !lateral => input.as_mut(),
         child => child,
@@ -185,8 +202,17 @@ pub(super) fn push_filters(node: &mut LogicalOperator<'_>, evaluator: &dyn Expre
     else {
         return;
     };
+    let binary = matches!(
+        operator,
+        SetOperator::Intersect
+            | SetOperator::IntersectAll
+            | SetOperator::Except
+            | SetOperator::ExceptAll
+    );
     if branches.is_empty()
-        || !(*operator == SetOperator::UnionAll || !lateral && *operator == SetOperator::Union)
+        || *operator == SetOperator::None
+        || (lateral && *operator != SetOperator::UnionAll)
+        || (binary && (ordered || !predicates.iter().all(simple_restriction)))
     {
         return;
     }
@@ -197,6 +223,11 @@ pub(super) fn push_filters(node: &mut LogicalOperator<'_>, evaluator: &dyn Expre
     else {
         return;
     };
+    // Push through INTERSECT and EXCEPT only when both arms see the
+    // same direct values and evaluating the restriction cannot throw.
+    if binary && !arms.iter().all(Arm::uncoerced_scan) {
+        return;
+    }
     if lateral {
         lateral_filters(predicates, &mut arms, evaluator);
     } else {
@@ -234,6 +265,17 @@ fn translate(
                         }
                         _ => None,
                     };
+                    if matches!(
+                        operator,
+                        SetOperator::Intersect
+                            | SetOperator::IntersectAll
+                            | SetOperator::Except
+                            | SetOperator::ExceptAll
+                    ) && replacement.is_none_or(|item| {
+                        item.expression.try_return_type() != Some(&var.column_type.sql_type)
+                    }) {
+                        valid = false;
+                    }
                     // A UNION or a distinct branch may already have discarded
                     // equal rows whose binary images differ.
                     if var.column_type.sql_type.is_composite()
@@ -366,7 +408,8 @@ fn execution(
         Filter { input, predicates }
             if predicates.iter().any(|predicate| {
                 predicate.is_immutable()
-                    && evaluator.constant_value(&Expr::Predicate(Box::new(predicate.clone())))
+                    && evaluator
+                        .constant_value(&Expr::Predicate(Box::new(predicate.clone())))
                         .and_then(|v| v.truth().ok())
                         .is_some_and(|v| v != values::Truth::True)
             }) =>

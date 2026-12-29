@@ -201,6 +201,7 @@ pub enum LogicalOperator<'sql> {
         columns: Vec<TargetEntry<'sql>>,
     },
     Aggregate {
+        join_scope: JoinScope,
         strategy: Option<crate::physical_planner::aggregate::AggregateStrategy>,
         /// An explicit grouping clause, even GROUP BY (), has its own semantics.
         implicit_group: bool,

@@ -1,0 +1,29 @@
+QUERY PLAN
+Hash Join
+  Hash Cond: (b.k = c.k)
+  ->  Hash Join
+        Hash Cond: (a.k = b.k)
+        ->  Seq Scan on keys_in a
+              Filter: (k = 1)
+        ->  Hash
+              ->  Seq Scan on keys_in b
+                    Filter: (k = 1)
+  ->  Hash
+        ->  Seq Scan on keys_in c
+              Filter: (k = 1)
+id	id	id
+3	3	3
+QUERY PLAN
+Hash Join
+  Hash Cond: (a.k = b.k)
+  ->  Seq Scan on keys_in a
+        Filter: ((k >= 2) AND (k < 3))
+  ->  Hash
+        ->  Seq Scan on keys_in b
+              Filter: ((k < 3) AND (k >= 2))
+id	id
+3	3
+id	id
+5	NULL
+id	id
+4	4

@@ -1,0 +1,53 @@
+QUERY PLAN
+Hash Join (actual rows=4.00 loops=1)
+  Hash Cond: (b.k = a.k)
+  ->  Hash Join (actual rows=2.00 loops=1)
+        Hash Cond: (b.k = c.k)
+        ->  Seq Scan on b (actual rows=4.00 loops=1)
+        ->  Hash (actual rows=1.00 loops=1)
+              ->  Seq Scan on c (actual rows=1.00 loops=1)
+                    Filter: (id = 9)
+                    Rows Removed by Filter: 2
+  ->  Hash (actual rows=3.00 loops=1)
+        ->  Seq Scan on a (actual rows=4.00 loops=1)
+id	id	id
+1	5	9
+1	6	9
+2	5	9
+2	6	9
+id	id	id
+3	NULL	NULL
+4	NULL	NULL
+QUERY PLAN
+Hash Left Join (actual rows=3.00 loops=1)
+  Hash Cond: (a.k = b.k)
+  Filter: ((b.id = 5) OR (a.id = 4))
+  Rows Removed by Filter: 3
+  ->  Seq Scan on a (actual rows=4.00 loops=1)
+  ->  Hash (actual rows=3.00 loops=1)
+        ->  Seq Scan on b (actual rows=4.00 loops=1)
+id	id
+1	5
+2	5
+4	NULL
+QUERY PLAN
+Merge Right Join (actual rows=6.00 loops=1)
+  Merge Cond: (a.k = b.k)
+  Filter: (b.id IS NOT NULL)
+  ->  Sort (actual rows=4.00 loops=1)
+        Sort Mode: If Needed
+        Sort Key: a.k
+        Sort Runs: 0  Presorted Runs: 1
+        ->  Seq Scan on a (actual rows=4.00 loops=1)
+  ->  Sort (actual rows=4.00 loops=1)
+        Sort Mode: If Needed
+        Sort Key: b.k
+        Sort Runs: 0  Presorted Runs: 1
+        ->  Seq Scan on b (actual rows=4.00 loops=1)
+id	id
+1	5
+2	5
+1	6
+2	6
+NULL	7
+NULL	8

@@ -40,6 +40,7 @@ pub(super) fn build_block<'sql>(
     }
     let join_scope = JoinScope::from_scope(&query);
     if !simple(&query) {
+        super::keys::simplify_inputs(&mut query);
         query.inline_window_subqueries();
         singleton::pull_up(&mut query);
         witness::pull_up(&mut query);
@@ -285,6 +286,7 @@ pub(super) fn build_block<'sql>(
     {
         LogicalOperator::Aggregate {
             strategy: None,
+            join_scope,
             implicit_group: query.group.is_none(),
             order_uses_input: query.order.iter().any(|key| needs_row(&key.expression)),
             input,

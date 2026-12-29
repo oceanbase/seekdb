@@ -13,13 +13,14 @@
 // limitations under the License.
 
 //! Borrow the consumers above a projection until we cross its input boundary.
-use crate::LogicalOperator;
+use crate::{JoinScope, LogicalOperator};
 use query::{ColumnRef, Expr, SortKey, TargetEntry};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Block<'a> {
     pub order: &'a [SortKey],
     pub root: bool,
+    pub read: bool,
 }
 
 impl Block<'_> {
@@ -38,7 +39,15 @@ impl Block<'_> {
                 },
             ),
             Distinct { input, .. } | Limit { input, .. } | Page { input, .. } => visit(input, self),
-            _ => node.visit_inputs(&mut |child| visit(child, Block::default())),
+            _ => node.visit_inputs(&mut |child| {
+                visit(
+                    child,
+                    Block {
+                        read: self.read,
+                        ..Block::default()
+                    },
+                )
+            }),
         }
     }
 
@@ -82,4 +91,18 @@ pub(crate) fn hidden_targets<'a>(
         .iter()
         .map(|key| &key.expression)
         .filter(|expr| crate::key_output(columns, expr).is_none())
+}
+
+impl LogicalOperator<'_> {
+    pub(super) fn join_input(&mut self) -> Option<(&JoinScope, &mut Box<Self>)> {
+        match self {
+            Self::Project {
+                join_scope, input, ..
+            }
+            | Self::Aggregate {
+                join_scope, input, ..
+            } => Some((join_scope, input)),
+            _ => None,
+        }
+    }
 }

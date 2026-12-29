@@ -39,11 +39,22 @@ pub use view::inexpensive_filter;
 pub use values_array::Parameters;
 mod conditions;
 pub use conditions::{contradiction, order_scan_filters};
+mod bounds;
+mod conjunction;
+mod disjunction;
+mod having;
+mod order;
+mod outer;
 mod predicate;
 mod push_down;
 mod rules;
 mod tree;
 
+pub(crate) use predicate::join_key;
+pub use conjunction::SimplifyConjunctions;
+pub use disjunction::FactorDisjunctions;
+pub use order::SimplifyOrder;
+pub use outer::ReduceOuterJoins;
 pub use predicate::{Phase, Pipeline, PredicateRule};
 pub use push_down::PredicatePushDown;
 pub use rules::PruneRanges;
@@ -63,7 +74,14 @@ impl Optimizer {
     pub fn for_read() -> Self {
         Self {
             predicates: Pipeline::new(vec![&rules::FoldIntegerKeys]),
-            plan_rules: vec![&PredicatePushDown, &PruneRanges],
+            plan_rules: vec![
+                &FactorDisjunctions,
+                &ReduceOuterJoins,
+                &PredicatePushDown,
+                &SimplifyConjunctions,
+                &PruneRanges,
+                &SimplifyOrder,
+            ],
         }
     }
 
@@ -107,12 +125,12 @@ impl Optimizer {
             startup::extract(plan);
         }
         if !matches!(purpose, crate::Purpose::Init) {
-            plan.empty = empty::proven(&plan.root);
+            plan.empty = empty::proven(&mut plan.root, catalog.scope_catalog())?;
         }
         simplify_inputs(
             &mut plan.root,
             catalog,
-            block::Block { root: true, ..Default::default() },
+            block::Block { root: true, read: !matches!(purpose, crate::Purpose::WriteSource { .. }), order: &[] },
             &mut plan.discarded,
         )?;
         let mut count_star = None;
@@ -152,9 +170,13 @@ fn simplify_inputs<'sql, C: crate::Statistics>(
     // A parent restriction may fix a DISTINCT ON key in its child.
     set_inputs::push_filters(node, evaluator);
     derived::push_filters(node);
+    derived::prune_partitions(node);
     distinct::simplify(node);
 
     block.visit_inputs(node, |input, child| simplify_inputs(input, catalog, child, discarded))?;
+    if block.read {
+        having::push_down(node, block);
+    }
     if block.root {
         eliminate::left_join(node, block, discarded, catalog)?;
     }

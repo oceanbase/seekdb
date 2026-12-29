@@ -15,7 +15,8 @@
 //! Schedule local rewrites of bound filter predicates.
 
 use crate::ExpressionEvaluator;
-use query::{ColumnRef, Expr, Predicate};
+use query::{ColumnRef, Comparison, Expr, Predicate};
+use sql_types::Oid;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Phase {
@@ -110,8 +111,64 @@ pub(super) fn column(expr: &Expr) -> Option<(usize, u64)> {
         .then_some((v.relation.0, v.catalog_id()?.0))
 }
 
+pub(super) struct IntegerComparison {
+    pub column: (usize, u64),
+    pub op: Comparison,
+    pub value: i64,
+}
+
+pub(super) fn comparison(test: &Predicate) -> Option<IntegerComparison> {
+    let Predicate::Compare {
+        left,
+        right: Expr::SignedInteger { value, .. },
+        operator,
+        comparison_type: query::ComparisonType::Value,
+    } = test
+    else {
+        return None;
+    };
+    let op = crate::access::key_comparison(*operator)?;
+    if !test.is_immutable() {
+        return None;
+    }
+    Some(IntegerComparison {
+        column: column(left)?,
+        op,
+        value: *value,
+    })
+}
+
+pub(super) fn restriction(test: &Predicate) -> Option<usize> {
+    Some(comparison(test)?.column.0)
+}
+
 pub(crate) fn join_key(test: &Predicate) -> bool {
     matches!(test, Predicate::Compare { left, right, operator, .. }
         if column(left).zip(column(right)).is_some_and(|(a, b)| a.0 != b.0)
             && crate::access::key_comparison(*operator) == Some(query::Comparison::Eq) && test.is_immutable())
+}
+
+pub(super) fn integer(e: &Expr) -> bool {
+    matches!(e, Expr::Column(ColumnRef::Column(v))
+        if matches!(v.column_type.sql_type.builtin(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8)))
+}
+
+// Immutability alone does not rule out errors such as division by zero.
+pub(super) fn simple_restriction(p: &Predicate) -> bool {
+    match p {
+        Predicate::Compare {
+            left,
+            operator,
+            right: Expr::SignedInteger { .. },
+            comparison_type: query::ComparisonType::Value,
+        } => {
+            integer(left) && crate::access::key_comparison(*operator).is_some() && p.is_immutable()
+        }
+        Predicate::NullTest {
+            operand,
+            row_width: None,
+            ..
+        } => integer(operand),
+        _ => false,
+    }
 }

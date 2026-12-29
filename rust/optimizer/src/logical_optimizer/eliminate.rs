@@ -112,11 +112,14 @@ pub(super) fn left_join<'sql, C: Statistics>(
         Aggregate {
             input,
             columns,
+            join_scope,
             keys,
             sets,
             having,
             ..
-        } if keys.is_empty() && sets.is_empty() && having.is_empty() => (input, columns, None),
+        } if keys.is_empty() && sets.is_empty() && having.is_empty() => {
+            (input, columns, Some(join_scope))
+        }
         Window { input, columns, .. } => (input, columns, None),
         _ => return Ok(()),
     };

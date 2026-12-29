@@ -63,7 +63,11 @@ fn scan<'a, 'sql>(
         LogicalOperator::Filter { input, .. } => input.as_ref(),
         input => input,
     };
-    match leaf {
+    plain_scan(leaf, slot).then_some(node)
+}
+
+pub(crate) fn plain_scan(node: &LogicalOperator<'_>, slot: usize) -> bool {
+    matches!(node,
         LogicalOperator::Scan {
             table,
             relation,
@@ -73,10 +77,5 @@ fn scan<'a, 'sql>(
             && table.partitions.is_none()
             && table.snapshot.is_none()
             && table.sampling.is_none()
-            && !table.returning_image =>
-        {
-            Some(node)
-        }
-        _ => None,
-    }
+            && !table.returning_image)
 }

@@ -14,6 +14,7 @@
 
 //! A filter on grouped or expanded output can move below the projection
 //! only when it depends on scalar grouping keys or ordinary scalar outputs.
+use super::predicate::{integer, simple_restriction};
 use crate::LogicalOperator;
 use query::{ColumnIdentity, Expr, Predicate, SortKey, TargetEntry};
 
@@ -45,8 +46,61 @@ fn changes_type(expr: &Expr) -> bool {
         || expr.any_child(changes_type)
 }
 
+// Skipping a whole partition also skips window arguments, sort keys
+// and sibling targets. An immutable expression can still raise an error.
+fn safe_window_target(expr: &Expr) -> bool {
+    use sql_types::postgres::builtins::procedure::*;
+    let direct = |e: &Expr| {
+        matches!(
+            e,
+            Expr::Column(_)
+                | Expr::SignedInteger { .. }
+                | Expr::Literal(_)
+                | Expr::Boolean(_)
+                | Expr::Null
+        )
+    };
+    let Expr::Window(w) = expr else {
+        return direct(expr);
+    };
+    w.alias.is_none()
+        && w.filter.is_none()
+        && w.frame_offsets.iter().all(Option::is_none)
+        && matches!(
+            w.function.oid,
+            ROW_NUMBER
+                | RANK
+                | DENSE_RANK
+                | COUNT_STAR
+                | COUNT_ANY
+                | MIN_INT2
+                | MIN_INT4
+                | MIN_INT8
+                | MAX_INT2
+                | MAX_INT4
+                | MAX_INT8
+                | SUM_INT2
+                | SUM_INT4
+                | SUM_INT8
+        )
+        && w.specification
+            .order
+            .iter()
+            .all(|k| k.comparison == sql_types::query::SortComparison::Default)
+        && !expr.any_child(|e| !direct(e))
+}
+
 fn substitute(child: &Output<'_, '_>, filter: &Predicate) -> Option<Predicate> {
     match filter {
+        Predicate::NullTest {
+            operand,
+            row_width: None,
+            ..
+        } if integer(operand)
+            && child
+                .projection
+                .iter()
+                .any(|t| matches!(t.expression, Expr::Window(_))) => {}
         Predicate::Truth(e) if safe(e) => {}
         Predicate::Compare {
             left,
@@ -136,7 +190,7 @@ pub(super) fn push_filters(node: &mut LogicalOperator<'_>) {
         Distinct { input, prefix, .. } => (input.as_mut(), Some(*prefix)),
         other => (other, None),
     };
-    let (source, columns, grouping, windowed) = match child {
+    let (source, columns, grouping) = match child {
         Aggregate {
             input,
             columns,
@@ -150,19 +204,19 @@ pub(super) fn push_filters(node: &mut LogicalOperator<'_>) {
             && having.is_empty()
             && !columns.iter().any(|item| item.expression.contains_window()) =>
         {
-            (input, columns, Some(keys.as_slice()), false)
+            (input, columns, Some(keys.as_slice()))
         }
         Window { input, columns, .. }
             if distinct.is_none()
-                && !order.iter().any(|key| key.expression.contains_window())
-                && columns.iter().all(|item| {
-                    let e = &item.expression;
-                    !e.is_volatile()
-                        && !e.contains_set_returning_call()
-                        && (!e.contains_window() || matches!(e, Expr::Window(_)))
-                }) =>
+                && predicates.iter().all(simple_restriction)
+                && order.iter().all(|key| {
+                    matches!(key.expression, Expr::Column(_) | Expr::OutputRef { .. })
+                })
+                && columns
+                    .iter()
+                    .all(|item| safe_window_target(&item.expression)) =>
         {
-            (input, columns, None, true)
+            (input, columns, None)
         }
         Project { input, columns, .. }
             if (distinct.is_some() && columns.iter().all(|item| safe(&item.expression)))
@@ -171,7 +225,7 @@ pub(super) fn push_filters(node: &mut LogicalOperator<'_>) {
                         .iter()
                         .any(|item| item.expression.contains_set_returning_call())) =>
         {
-            (input, columns, None, false)
+            (input, columns, None)
         }
         // In particular never cross LIMIT, WITH TIES, set operations or HAVING.
         _ => return,
@@ -199,7 +253,7 @@ pub(super) fn push_filters(node: &mut LogicalOperator<'_>) {
     };
     let mut pushed = Vec::new();
     predicates.retain(|filter| {
-        if ((windowed || distinct.is_some()) && !filter.is_immutable())
+        if (distinct.is_some() && !filter.is_immutable())
             || (distinct.is_some() && filter.any_child(changes_type))
         {
             return true;
@@ -214,36 +268,38 @@ pub(super) fn push_filters(node: &mut LogicalOperator<'_>) {
     if pushed.is_empty() {
         return;
     }
-    let filters = match source.as_mut() {
-        Filter { predicates, .. } => {
-            predicates.extend(pushed);
-            predicates
-        }
-        _ => {
-            let old = std::mem::replace(source.as_mut(), OneRow);
-            **source = Filter {
-                input: Box::new(old),
-                predicates: pushed,
-            };
-            let Filter { predicates, .. } = source.as_mut() else {
-                unreachable!()
-            };
-            predicates
-        }
-    };
-    if windowed {
-        for item in columns {
-            if let Expr::Window(window) = &mut item.expression {
-                // Keep ORDER BY for RANGE offsets even when its value is fixed.
-                window
-                    .specification
-                    .partition
-                    .retain(|key| !filters.iter().any(|p| fixes_key(p, key)));
-            }
-        }
+    if let Filter { predicates, .. } = source.as_mut() {
+        predicates.extend(pushed);
+    } else {
+        **source = Filter {
+            input: Box::new(std::mem::replace(source.as_mut(), OneRow)),
+            predicates: pushed,
+        };
     }
     if predicates.is_empty() {
         *node = std::mem::replace(input.as_mut(), OneRow);
+    }
+}
+
+// A constant partition component cannot separate rows. Keep ORDER BY
+// intact because RANGE offsets still use it to locate frame endpoints.
+pub(super) fn prune_partitions(node: &mut LogicalOperator<'_>) {
+    let LogicalOperator::Window { input, columns, .. } = node else {
+        return;
+    };
+    let LogicalOperator::Filter { predicates, .. } = input.as_ref() else {
+        return;
+    };
+    if predicates.is_empty() || !predicates.iter().all(simple_restriction) {
+        return;
+    }
+    for item in columns {
+        if let Expr::Window(window) = &mut item.expression {
+            window
+                .specification
+                .partition
+                .retain(|key| !predicates.iter().any(|p| fixes_key(p, key)));
+        }
     }
 }
 

@@ -11,6 +11,9 @@ EXPLAIN (FORMAT JSON) SELECT a.k,b.v FROM flow a LEFT JOIN flow b ON a.k=b.k AND
 EXPLAIN (ANALYZE, COSTS OFF, SUMMARY OFF, TIMING OFF, BUFFERS OFF) SELECT count(*) FROM flow a LEFT JOIN flow b ON a.k=b.k AND b.v>10 WHERE a.k<3;
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM flow a LEFT JOIN flow b ON a.k=b.k AND b.v>10 WHERE a.k<3;
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM flow a LEFT JOIN flow b ON a.k=b.k WHERE a.k<3 AND b.v>10;
+-- A null-accepting WHERE still filters after null extension.
+SELECT count(*) FROM flow a LEFT JOIN flow b ON a.k=b.k AND b.k<3 WHERE b.v>10 OR b.v IS NULL;
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM flow a LEFT JOIN flow b ON a.k=b.k AND b.k<3 WHERE b.v>10 OR b.v IS NULL;
 EXPLAIN (VERBOSE, COSTS OFF) SELECT a.k,b.v*2 FROM flow a LEFT JOIN flow b ON a.k=b.k;
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT k FROM flow WHERE k>90;
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT k FROM flow LIMIT 0;

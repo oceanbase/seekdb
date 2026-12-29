@@ -1,0 +1,21 @@
+--disable_query_log
+BEGIN;
+create temp table a(id int primary key,k int,v int);
+create temp table b(id int primary key,k int,v int);
+insert into a values (1,1,10),(2,1,20),(3,3,30),(4,null,40),(5,7,50);
+insert into b values (1,1,11),(2,1,22),(3,3,33),(6,null,66);
+analyze a;
+analyze b;
+
+-- A hidden integer sum has a simple column argument.
+explain(costs off) select k,count(*) from a group by k having k>1 order by sum(v);
+select k,count(*) from a group by k having k>1 order by sum(v);
+
+-- The group key restricts both inputs before joining.
+explain(costs off) select a.k,count(*) from a join b on a.k=b.k group by a.k having a.k=1;
+select a.k,count(*) from a join b on a.k=b.k group by a.k having a.k=1;
+
+-- A null-rejecting predicate also reduces an outer join below an aggregate.
+explain(costs off) select sum(a.v) from a left join b on a.k=b.k where b.k=1;
+select sum(a.v) from a left join b on a.k=b.k where b.k=1;
+ROLLBACK;

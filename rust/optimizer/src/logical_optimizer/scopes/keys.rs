@@ -201,3 +201,82 @@ pub(super) fn ignores_duplicates(q: &Scope<'_>) -> bool {
         })
         && !q.output.columns.is_empty()
 }
+
+// A simple GROUP BY that exposes only its keys just removes duplicates.
+// Check every key as well as every output before dropping the grouping.
+fn only_groups(q: &Scope<'_>) -> bool {
+    let Some(group) = &q.group else { return false };
+    !group.rollup
+        && group.sets.is_empty()
+        && !group.explicit_direction
+        && !group.keys.is_empty()
+        && columns(&group.keys, &q.output.columns).is_some_and(|keys| {
+            q.output
+                .columns
+                .iter()
+                .all(|p| column(&p.expression).is_some_and(|id| keys.contains(&id)))
+        })
+}
+
+// Preserve multiplicity through ALL, pagination, grouping sets and DISTINCT ON.
+fn omit_duplicates(input: &mut Scope<'_>) {
+    if !(input.output.distinct || input.group.is_some())
+        || !super::simple(input)
+        || input.limit.is_some()
+        || input.locks_rows()
+        || input.output.distinct_on != 0
+        || !input.having.is_empty()
+        || !input.order.is_empty()
+        || !input
+            .output
+            .columns
+            .iter()
+            .all(|item| super::simple::integer(&item.expression))
+        || (input.group.is_some() && !only_groups(input))
+    {
+        return;
+    }
+    input.group = None;
+    input.output.distinct = false;
+}
+
+pub(super) fn simplify_inputs(scope: &mut Scope<'_>) {
+    use crate::logical_plan::scope::SetInput;
+    use sql_types::query::SetOperator;
+    if let Some(set) = &mut scope.input.set {
+        if matches!(
+            set.operator,
+            SetOperator::Union | SetOperator::Intersect | SetOperator::Except
+        ) {
+            if let SetInput::Compound(arms) = &mut set.input {
+                for arm in arms {
+                    omit_duplicates(arm);
+                }
+            }
+        }
+        return;
+    }
+    if matches!(scope.input.operands.as_slice(), [Operand::Derived { .. }])
+        && scope.having.is_empty()
+        && scope.predicates.is_empty()
+        && scope.apply.is_empty()
+        && scope.limit.is_none()
+        && !scope.locks_rows()
+        && scope
+            .order
+            .iter()
+            .all(|k| matches!(k.expression, Expr::Column(_) | Expr::OutputRef { .. }))
+        && ignores_duplicates(scope)
+    {
+        if let Operand::Derived {
+            query,
+            lateral: false,
+            snapshot: None,
+            hybrid_search: false,
+            ..
+        } = &mut scope.input.operands[0]
+        {
+            omit_duplicates(query);
+        }
+    }
+}

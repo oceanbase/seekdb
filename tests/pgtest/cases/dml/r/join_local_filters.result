@@ -1,0 +1,12 @@
+QUERY PLAN
+Hash Join
+  Hash Cond: (a.k = b.k)
+  ->  Seq Scan on ta a
+        Filter: (v = 7)
+  ->  Hash
+        ->  Seq Scan on tb b
+              Filter: (v = 2)
+count	sum
+1	11
+count	count	sum
+4	1	10

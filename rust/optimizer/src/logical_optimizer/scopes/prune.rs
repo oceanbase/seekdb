@@ -297,7 +297,7 @@ pub(super) fn suffix<'s, C: Catalog>(
             break;
         }
         if set_semantics && matches!(q.input.joins.get(*right), Some(Source::Table(i)) if i.0 + 1 == end)
-            && conditions.iter().all(crate::logical_optimizer::predicate::join_key)
+            && conditions.iter().all(crate::logical_optimizer::join_key)
         {
             if !can_discard(resolver, &q.input.operands[end - 1])? {
                 break;

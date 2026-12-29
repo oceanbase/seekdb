@@ -1,0 +1,20 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE tr_a (id int PRIMARY KEY, k int, v int);
+INSERT INTO tr_a VALUES (1,1,7),(2,1,8),(3,2,NULL),(4,3,7),(5,NULL,8);
+
+-- Common keys can occur in different positions. Keep the residual OR.
+EXPLAIN (COSTS OFF) SELECT id FROM tr_a WHERE (id=2 AND v=7) OR (v=8 AND id=2);
+SELECT id FROM tr_a WHERE (id=2 AND v=7) OR (v=8 AND id=2);
+SELECT count(*) FROM tr_a WHERE (id=3 AND v=7) OR (v=8 AND id=3);
+EXPLAIN (COSTS OFF) SELECT id FROM tr_a WHERE (v=7 AND k=1 AND id>0) OR (k=1 AND id>0 AND v=8);
+
+-- An arm can absorb the others. A term missing from one arm cannot.
+EXPLAIN (COSTS OFF) SELECT id FROM tr_a WHERE (id=2 AND v=7) OR id=2;
+SELECT id FROM tr_a WHERE (v=7 AND k=1) OR (v=7 AND k=3) OR (v=8 AND k=1) ORDER BY id;
+SELECT id FROM tr_a WHERE (v=7 AND k=1) OR v=7 ORDER BY id;
+
+-- Do not remove a call or a potentially throwing expression.
+EXPLAIN (COSTS OFF) SELECT id FROM tr_a WHERE id=2 OR (id=2 AND 10/v=2);
+EXPLAIN (COSTS OFF) SELECT id FROM tr_a WHERE id=2 OR (id=2 AND random()>0.5);
+ROLLBACK;
