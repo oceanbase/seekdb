@@ -63,6 +63,13 @@ pub struct KeyFormat {
     encoding: Encoding,
 }
 
+// Numeric range arrays use the SQL range comparator and the same ordered
+// bound encoding as scalar ranges, including for foreign-key probes.
+pub(super) fn supports_array_key(ty: &SqlType) -> bool {
+    matches!(ty.builtin(), Some(Oid::NUM_RANGE_ARRAY | Oid::NUM_MULTIRANGE_ARRAY))
+        || values::array::supports_order(ty)
+}
+
 impl KeyFormat {
     /// Allow range scans and sort elision only for components with the
     /// resolved SQL comparator. Other types may still support equality.
@@ -73,7 +80,7 @@ impl KeyFormat {
             || ty.is_decimal()
             || ty.is_named_enum()
             || ty.is_binary_string()
-            || values::array::supports_order(ty)
+            || supports_array_key(ty)
             || matches!(
                 ty.builtin(),
                 Some(
@@ -121,7 +128,7 @@ impl KeyFormat {
             Some(Oid::TIME_WITH_TIME_ZONE) => Encoding::TimeTz,
             _ if ty.is_composite() || ty.record_element().is_some() => Encoding::Record(None),
             _ if ty.is_named_enum() => Encoding::Enum(ty.clone()),
-            _ if values::array::supports_order(ty) => Encoding::Array(ty.clone()),
+            _ if supports_array_key(ty) => Encoding::Array(ty.clone()),
             Some(Oid::NUMERIC) => Encoding::Numeric,
             Some(oid @ (Oid::NUM_RANGE | Oid::NUM_MULTIRANGE)) => Encoding::NumericRange(oid.is_multirange()),
             Some(Oid::FLOAT4) => Encoding::Float4,
@@ -272,7 +279,7 @@ pub(crate) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) ->
             *value = numeric_range::restore(key, ty)?;
         }
         0 if ty.is_decimal() => *value = restore_numeric(key)?,
-        0 if values::array::supports_order(ty) || ty.record_element().is_some() => {
+        0 if supports_array_key(ty) || ty.record_element().is_some() => {
             *value = array::restore(key, ty)?
         }
         0 => {

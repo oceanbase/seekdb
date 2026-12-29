@@ -51,6 +51,10 @@ pub(super) fn append(key: &mut Vec<u8>, value: &ScalarValue, multi: bool) -> Res
     let raw = value.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?;
     let input = std::str::from_utf8(raw).map_err(|_| Error::InvalidRow)?;
     key.push(0);
+    write(key, input, multi)
+}
+
+pub(super) fn write(key: &mut Vec<u8>, input: &str, multi: bool) -> Result<(), Error> {
     if multi {
         // Normalized multiranges never contain empty members.
         for r in parse_multirange(input).map_err(|_| Error::InvalidRow)? {
@@ -89,7 +93,11 @@ fn bound(key: &mut &[u8], lower: bool) -> Result<Bound<String>, Error> {
 }
 
 pub(super) fn restore(key: &mut &[u8], ty: &SqlType) -> Result<ScalarValue, Error> {
-    let multi = ty.oid().is_multirange();
+    let text = read(key, ty.oid().is_multirange())?;
+    ScalarValue::from_bytes(ty, text.as_bytes()).map_err(|_| Error::InvalidRow)
+}
+
+pub(super) fn read(key: &mut &[u8], multi: bool) -> Result<String, Error> {
     let mut result = String::new();
     if multi {
         result.push('{');
@@ -113,5 +121,5 @@ pub(super) fn restore(key: &mut &[u8], ty: &SqlType) -> Result<ScalarValue, Erro
     if result.is_empty() {
         result.push_str("empty");
     }
-    ScalarValue::from_bytes(ty, result.as_bytes()).map_err(|_| Error::InvalidRow)
+    Ok(result)
 }

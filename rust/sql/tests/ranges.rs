@@ -51,6 +51,30 @@ fn range_index_keys_agree_with_sql_order_without_changing_display_scale() {
                 "{[10,)}",
             ],
         ),
+        (
+            Oid::NUM_RANGE_ARRAY,
+            [
+                "{}",
+                "{empty}",
+                r#"{"[1.00,2.00)",NULL}"#,
+                r#"{"[1,2)",NULL}"#,
+                r#"{"[2,3)"}"#,
+                r#"{"[10,)"}"#,
+                "{NULL}",
+            ],
+        ),
+        (
+            Oid::NUM_MULTIRANGE_ARRAY,
+            [
+                "{}",
+                r#"{"{}"}"#,
+                r#"{"{[1,2),[4.00,5)}"}"#,
+                r#"{"{[1.0,2.00),[4,5)}"}"#,
+                r#"{"{[2,3)}"}"#,
+                r#"{"{[10,)}"}"#,
+                "{NULL}",
+            ],
+        ),
     ] {
         let ty = oid.sql_type();
         let format = KeyFormat::new(&ty, KeyOrder::default());

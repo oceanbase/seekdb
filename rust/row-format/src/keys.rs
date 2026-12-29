@@ -472,7 +472,7 @@ fn encode_equality_key(values: &[ScalarValue], source: Option<(&RowCodec, &[usiz
         if let Some((codec, slots)) = source {
             let column = codec.columns().get(slots[index]).ok_or(Error::InvalidRow)?;
             let ty = column.column_type.sql_type.base_type();
-            if values::array::supports_order(ty) {
+            if component::supports_array_key(ty) {
                 KeyFormat::new(ty, KeyOrder::default()).append(&mut bytes, value)?;
                 continue;
             }

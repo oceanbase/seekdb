@@ -19,3 +19,11 @@ range_scale
 [1.00,2.000)
 multi_scale
 {[1.00,2.000),[3.000,4.000)}
+range_array_scale
+{"[1.00,2.000)",NULL}
+multi_array_scale
+{"{[1.00,2.0),[4.00,5)}"}
+distinct_shapes
+2
+indisvalid
+f

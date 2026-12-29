@@ -29,3 +29,24 @@ SELECT m AS multi_scale FROM range_prices WHERE m && '{[3,4)}'::nummultirange;
 DROP TABLE range_prices;
 RESET enable_seqscan;
 DROP TABLE range_scan;
+
+-- Key equality ignores scale but retains array bounds and the original display.
+create table range_keys (r numrange[] unique, m nummultirange[] unique);
+insert into range_keys values (array[numrange(1.00,2.000),null], array['{[1.00,2.0),[4.00,5)}'::nummultirange]);
+--error 23505
+insert into range_keys (r) values (array[numrange(1,2),null]);
+--error 23505
+insert into range_keys (m) values (array['{[1,2),[4,5)}'::nummultirange]);
+insert into range_keys (r) values ('[0:1]={"[1,2)",NULL}');
+set enable_seqscan = off;
+select r as range_array_scale from range_keys where r = array[numrange(1,2),null];
+select m as multi_array_scale from range_keys where m = array['{[1,2),[4,5)}'::nummultirange];
+reset enable_seqscan;
+select count(*) as distinct_shapes from range_keys;
+drop table range_keys;
+create table range_dupes (r numrange[]);
+insert into range_dupes values (array[numrange(1,2)]), (array[numrange(1.0,2.00)]);
+--error 23505
+create unique index concurrently range_dupes_idx on range_dupes(r);
+select indisvalid from pg_index where indexrelid = 'range_dupes_idx'::regclass;
+drop table range_dupes;
