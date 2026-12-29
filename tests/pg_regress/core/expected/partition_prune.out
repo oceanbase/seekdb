@@ -555,12 +555,18 @@ insert into rlp3 (a, b) values (20, 'ab');  -- outside the parent bound
 ERROR:  new row for relation "rlp3" violates partition constraint
 DETAIL:  Failing row contains (ab, 20).
 -- redundant clauses are eliminated
-explain (costs off) select * from rlp where a > 1 and a = 10;	/* only default */
-            QUERY PLAN            
-----------------------------------
- Seq Scan on rlp_default_10 rlp
-   Filter: ((a > 1) AND (a = 10))
-(2 rows)
+SELECT core_scans(plan) AS partitions, plan LIKE '%Filter:%a = 10%' AS equality
+FROM (SELECT core_plan($plan$explain (costs off) select * from rlp where a > 1 and a = 10$plan$) AS plan) p;
+    partitions    | equality 
+------------------+----------
+ {rlp_default_10} | t
+(1 row)
+
+select tableoid::regclass, * from rlp where a > 1 and a = 10; /* only default */
+    tableoid    | a  | b  
+----------------+----+----
+ rlp_default_10 | 10 | ab
+(1 row)
 
 SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a > 1 and a >=15$plan$)) AS partitions;	/* rlp3 onwards, including default */
                                                           partitions                                                           

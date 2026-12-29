@@ -147,7 +147,9 @@ select * from rlp3 where a = 20;
 insert into rlp3 (a, b) values (20, 'ab');  -- outside the parent bound
 
 -- redundant clauses are eliminated
-explain (costs off) select * from rlp where a > 1 and a = 10;	/* only default */
+SELECT core_scans(plan) AS partitions, plan LIKE '%Filter:%a = 10%' AS equality
+FROM (SELECT core_plan($plan$explain (costs off) select * from rlp where a > 1 and a = 10$plan$) AS plan) p;
+select tableoid::regclass, * from rlp where a > 1 and a = 10; /* only default */
 SELECT core_scans(core_plan($plan$explain (costs off) select * from rlp where a > 1 and a >=15$plan$)) AS partitions;	/* rlp3 onwards, including default */
 explain (costs off) select * from rlp where a = 1 and a = 3;	/* empty */
 SELECT plan LIKE '%Scan on rlp3abcd%' AS letters,

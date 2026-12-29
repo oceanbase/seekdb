@@ -616,7 +616,9 @@ create temp table t2 (x int, y int, z int, primary key (x, y));
 create temp table t3 (a int, b int, c int, primary key(a, b) deferrable);
 
 -- Non-primary-key columns can be removed from GROUP BY
-explain (costs off) select * from t1 group by a,b,c,d;
+-- Keep a real aggregate in key-reduction checks. A projection alone can
+-- eliminate grouping altogether when every group is known to be unique.
+explain (costs off) select *, count(*) from t1 group by a,b,c,d;
 
 -- No removal can happen if the complete PK is not present in GROUP BY
 explain (costs off) select a,c from t1 group by a,c,d;
@@ -648,7 +650,7 @@ SELECT * FROM t1 GROUP BY a,b,c,d ORDER BY c,d;
 SELECT * FROM ONLY t1 GROUP BY a,b,c,d;
 
 -- Okay to remove columns if we're only querying the parent.
-explain (costs off) select * from only t1 group by a,b,c,d;
+explain (costs off) select *, count(*) from only t1 group by a,b,c,d;
 
 create temp table p_t1 (
   a int,
@@ -664,7 +666,7 @@ create temp table p_t1_2 partition of p_t1 for values in(2);
 SELECT plan ~ 'Group Key: (p_t1[.])?a, (p_t1[.])?b[^,].*Append' AS primary_key,
        plan ~ 'Scan on p_t1_1.*Scan on p_t1_2' AS both_partitions
 FROM (SELECT core_plan($plan$
-explain (costs off) select * from p_t1 group by a,b,c,d
+explain (costs off) select *, count(*) from p_t1 group by a,b,c,d
 $plan$) AS plan) p;
 INSERT INTO p_t1 VALUES (1, 2, 3, 4), (2, 2, 5, 6);
 SELECT * FROM p_t1 GROUP BY a,b,c,d ORDER BY a;
@@ -677,16 +679,16 @@ explain (costs off) select y,z from t2 group by y,z;
 
 -- Make the column NOT NULL and ensure we remove the redundant column
 alter table t2 alter column z set not null;
-explain (costs off) select y,z from t2 group by y,z;
+explain (costs off) select y,z,count(*) from t2 group by y,z;
 
 -- When there are multiple supporting unique indexes and the GROUP BY contains
 -- columns to cover all of those, ensure we pick the index with the least
 -- number of columns so that we can remove more columns from the GROUP BY.
-explain (costs off) select x,y,z from t2 group by x,y,z;
+explain (costs off) select x,y,z,count(*) from t2 group by x,y,z;
 
 -- As above but try ordering the columns differently to ensure we get the
 -- same result.
-explain (costs off) select x,y,z from t2 group by z,x,y;
+explain (costs off) select x,y,z,count(*) from t2 group by z,x,y;
 
 -- Ensure we don't use a partial index as proof of functional dependency
 drop index t2_z_uidx;
@@ -699,7 +701,10 @@ explain (costs off) select y,z from t2 group by y,z;
 drop index t2_z_uidx;
 alter table t2 alter column z drop not null;
 create unique index t2_z_uidx on t2(z) nulls not distinct;
-explain (costs off) select y,z from t2 group by y,z;
+explain (costs off) select y,z,count(*) from t2 group by y,z;
+insert into t2 values (1,2,null), (1,3,4);
+select y,z from t2 group by y,z order by y;
+select x,y,z from t2 group by z,x,y order by y;
 
 -- But not if the table is nullable by an outer join, as null-extended rows
 -- would be conflated with the row having a NULL in the indexed column.

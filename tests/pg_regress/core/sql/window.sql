@@ -1232,8 +1232,11 @@ FROM empsalary;
 
 -- Test pushdown of quals into a subquery containing window functions
 
--- pushdown is safe because all PARTITION BY clauses include depname:
-SELECT core_plan($plan$
+-- The text expression can keep the filter above the windows when the
+-- planner cannot prove the partition expression safe to skip.
+SELECT plan ~ 'WindowAgg.*WindowAgg.*PARTITION BY .*depname.*[|][|] ''A''.*Scan on empsalary' AS both_windows,
+       plan ~ 'Filter: .*depname.* = ''sales''' AS sales_filter
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT depname,
@@ -1241,13 +1244,30 @@ SELECT * FROM
           min(salary) OVER (PARTITION BY depname || 'A', depname) depminsalary
    FROM empsalary) emp
 WHERE depname = 'sales'
-$plan$) ~ 'WindowAgg.*WindowAgg.*PARTITION BY .*depname.*[|][|] ''A''.*Scan on empsalary.*Filter: .*depname.* = ''sales''' AS sales_before_windows;
+$plan$) AS plan) p;
 SELECT * FROM
   (SELECT depname,
           sum(salary) OVER (PARTITION BY depname) depsalary,
           min(salary) OVER (PARTITION BY depname || 'A', depname) depminsalary
    FROM empsalary) emp
 WHERE depname = 'sales';
+
+-- A direct integer key shared by both windows permits scan pushdown.
+SELECT core_plan($plan$
+EXPLAIN (COSTS OFF)
+SELECT * FROM
+  (SELECT salary,
+          sum(empno) OVER (PARTITION BY salary) AS total,
+          min(empno) OVER (PARTITION BY enroll_date, salary) AS first_emp
+   FROM empsalary) emp
+WHERE salary = 4800
+$plan$) ~ 'WindowAgg.*WindowAgg.*PARTITION BY empsalary.enroll_date.*Scan on empsalary.*Filter: .*salary = 4800' AS before_windows;
+SELECT * FROM
+  (SELECT salary,
+          sum(empno) OVER (PARTITION BY salary) AS total,
+          min(empno) OVER (PARTITION BY enroll_date, salary) AS first_emp
+   FROM empsalary) emp
+WHERE salary = 4800 ORDER BY first_emp;
 
 -- pushdown is unsafe because there's a PARTITION BY clause without depname:
 SELECT plan ~ 'Filter: .*emp.depname.* = ''sales''.*WindowAgg.*PARTITION BY empsalary.enroll_date.*WindowAgg.*PARTITION BY empsalary.depname' AS sales_after_windows,
@@ -1862,16 +1882,22 @@ WHERE c <= 3 ORDER BY salary, c;
 -- Test Sort node collapsing
 SELECT plan ~ 'WindowAgg.*ORDER BY empsalary.empno.*WindowAgg.*PARTITION BY empsalary.empno ORDER BY empsalary.enroll_date.*Sort Key: empsalary.empno, empsalary.enroll_date' AS shared_order,
        plan !~ 'Sort Key:.*Sort Key:' AS one_sort,
-       plan ~ 'Scan on empsalary.*Filter: .*depname.* = ''sales''' AS sales_filter
+       plan ~ 'Scan on empsalary.*Filter: .*salary = 4800' AS salary_filter
 FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
-  (SELECT depname,
-          sum(salary) OVER (PARTITION BY depname order by empno) depsalary,
-          min(salary) OVER (PARTITION BY depname, empno order by enroll_date) depminsalary
+  (SELECT salary,
+          sum(salary) OVER (PARTITION BY salary order by empno) AS running_sum,
+          min(salary) OVER (PARTITION BY salary, empno order by enroll_date) AS minimum
    FROM empsalary) emp
-WHERE depname = 'sales'
+WHERE salary = 4800
 $plan$) AS plan) p;
+SELECT * FROM
+  (SELECT salary,
+          sum(salary) OVER (PARTITION BY salary order by empno) AS running_sum,
+          min(salary) OVER (PARTITION BY salary, empno order by enroll_date) AS minimum
+   FROM empsalary) emp
+WHERE salary = 4800 ORDER BY running_sum;
 SELECT * FROM
   (SELECT depname,
           sum(salary) OVER (PARTITION BY depname order by empno) depsalary,

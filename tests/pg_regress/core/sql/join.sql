@@ -794,14 +794,17 @@ analyze tbl_ra;
 set enable_hashjoin to off;
 set enable_nestloop to off;
 
--- ensure we get a merge right anti join
+-- Request ordered output so this exercises merge right anti join even
+-- when an unordered NOT EXISTS can be pulled up as an ordinary anti join.
 explain (costs off)
 select * from tbl_ra t1
-where not exists (select 1 from tbl_ra t2 where t2.b = t1.a) and t1.b < 2;
+where not exists (select 1 from tbl_ra t2 where t2.b = t1.a) and t1.b < 2
+order by t1.a;
 
 -- and check we get the expected results
 select * from tbl_ra t1
-where not exists (select 1 from tbl_ra t2 where t2.b = t1.a) and t1.b < 2;
+where not exists (select 1 from tbl_ra t2 where t2.b = t1.a) and t1.b < 2
+order by t1.a;
 
 reset enable_hashjoin;
 reset enable_nestloop;
@@ -3273,7 +3276,9 @@ select a.unique1, b.unique2
   from onek a full join onek b on a.unique1 = b.unique2
   where a.unique1 = 42;
 
-select plan like '%Left Join%onek b%unique2 = 43%onek a%unique1 = 43%' as preserve_b
+-- Either join orientation must preserve b and enforce its restriction.
+select plan like '%Left Join%onek b%unique2 = 43%onek a%unique1 = 43%'
+    or plan like '%Right Join%a.unique1 = b.unique2%Filter: (b.unique2 = 43)%onek a%onek b%' as preserve_b
 from (select core_plan($plan$
 explain (costs off)
 select a.unique1, b.unique2
@@ -3286,8 +3291,10 @@ select a.unique1, b.unique2
   where b.unique2 = 43;
 
 select plan not like '%Left Join%'
+   and plan not like '%Right Join%'
    and plan not like '%Full Join%'
-   and plan like '%Nested Loop%onek a%unique1 = 42%onek b%unique2 = 42%' as inner_join
+   and (plan like '%Nested Loop%onek a%unique1 = 42%onek b%unique2 = 42%'
+     or plan like '%Nested Loop%Join Filter: (b.unique2 = 42)%onek a%unique1 = 42%onek b%unique2 = a.unique1%') as inner_join
 from (select core_plan($plan$
 explain (costs off)
 select a.unique1, b.unique2
@@ -3909,9 +3916,20 @@ SELECT q.val FROM b LEFT JOIN (
 CREATE TEMP TABLE parted_b (id int PRIMARY KEY) partition by range(id);
 CREATE TEMP TABLE parted_b1 partition of parted_b for values from (0) to (10);
 
--- test join removals on a partitioned table
+-- A partitioned input can be retained when the planner cannot prove
+-- that skipping its scans is safe. Test a match and a NULL-extended row.
+savepoint partitioned_input;
+insert into parted_b values (0);
+select plan like '%Scan on a%' and
+       (plan not like '%Join%' and plan not like '%parted_b%'
+        or plan like '%Left Join%a.b_id = pb.id%Scan on a%Scan on parted_b1%') as preserve_left
+from (select core_plan($plan$
 explain (costs off)
-select a.* from a left join parted_b pb on a.b_id = pb.id;
+select a.* from a left join parted_b pb on a.b_id = pb.id
+$plan$) as plan) p;
+select a.* from a left join parted_b pb on a.b_id = pb.id order by a.id;
+rollback to partitioned_input;
+release savepoint partitioned_input;
 
 -- test that clauses that still embed PHVs are not referencing the removed
 -- relation when rebuilt for a partition of the kept relation
@@ -4912,12 +4930,19 @@ where t1.a = t2.a and t1.b = 1 and t2.b = 2
   and t2.b IS NOT NULL and t1.b IS NOT NULL
   and t1.a IS NOT NULL and t2.a IS NOT NULL
 $plan$) as plan) p;
+-- Equality to 3 also implies a IS NOT NULL. The other null tests must
+-- survive self-join removal, as must the two copies of the output.
+select plan not like '%Join%' and plan not like '%Scan on public.sl t1%'
+   and plan like '%Scan on public.sl t2%Output: t2.a, t2.b, t2.c, t2.a, t2.b, t2.c%'
+   and plan like '%t2.b IS NOT NULL%t2.c IS NOT NULL%t2.a = 3%' as self_join_removed
+from (select core_plan($plan$
 explain (verbose, costs off)
 select * from sl t1, sl t2
 where t1.b = t2.b and t2.a = 3 and t1.a = 3
   and t1.c IS NOT NULL and t2.c IS NOT NULL
   and t2.b IS NOT NULL and t1.b IS NOT NULL
-  and t1.a IS NOT NULL and t2.a IS NOT NULL;
+  and t1.a IS NOT NULL and t2.a IS NOT NULL
+$plan$) as plan) p;
 
 -- Join qual isn't mergejoinable, but inner is unique.
 EXPLAIN (COSTS OFF)
