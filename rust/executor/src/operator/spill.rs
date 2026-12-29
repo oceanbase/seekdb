@@ -17,7 +17,7 @@
 mod signed;
 pub(super) use signed::SignedSpool;
 mod runs;
-pub(super) use runs::SortRuns;
+pub(super) use runs::{Reader as RunReader, RunFile};
 
 use std::sync::Arc;
 use std::fs::{File, OpenOptions};

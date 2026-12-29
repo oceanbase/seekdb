@@ -21,7 +21,7 @@ use physical_expr::Error;
 use sql_types::{Oid, RowLayout};
 use values::{NullOrder, ScalarValue};
 
-use crate::operator::spill::{SortRow, SortRuns, Spill, SpillBudget};
+use crate::operator::spill::{SortRow, Spill, SpillBudget};
 use crate::operator::{
     query::Pull,
     memory::{MemoryBudget, Reservation},
@@ -147,7 +147,7 @@ pub(super) fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]
     Ok(Ordering::Equal)
 }
 
-pub(super) fn sift<E>(
+fn sift<E>(
     rows: &mut [SortRow],
     mut root: usize,
     greater: &mut impl FnMut(&SortRow, &SortRow) -> Result<bool, E>,
@@ -202,6 +202,8 @@ pub(super) fn sort<E: From<Error>>(
 }
 
 mod peer_sort;
+mod runs;
+use runs::SortRuns;
 
 pub(super) struct Sort<'a, E> {
     pub(super) window_order: bool,
@@ -269,7 +271,7 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         self.stats.spilled = true;
         sort(rows, &self.keys, self.check)?;
         if self.runs.is_none() {
-            self.runs = Some(SortRuns::new(self.spill_budget.ok_or(MemoryLimit)?)?);
+            self.runs = Some(SortRuns::new(self.spill_budget.ok_or(MemoryLimit)?, self.layout.len())?);
         }
         self.runs.as_mut().ok_or(Error::InvalidProgram)?.write(std::mem::take(rows), self.check)?;
         self.memory.resize(0)?;
@@ -441,7 +443,7 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                 if !rows.is_empty() { self.flush_run(&mut rows)?; }
                 let available = self.stats.bytes.saturating_sub(self.memory.bytes());
                 self.runs.as_mut().ok_or(Error::InvalidProgram)?.prepare(
-                    self.layout.len(), available, &mut self.memory, &self.keys, self.check,
+                    available, &mut self.memory, &self.keys, self.check,
                 )?;
                 self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
             } else if self.window_order || self.keys.iter().any(|k| k.declaration.record_fields().is_some()) {
