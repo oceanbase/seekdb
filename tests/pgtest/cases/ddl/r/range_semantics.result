@@ -55,6 +55,10 @@ declared_type	spans
 meeting_span[]	{"[\"2024-01-01 08:00:00+08\",\"2024-01-02 08:00:00+08\")",NULL,empty}
 same_span	same_slots	same_field
 t	t	t
+stable_output	local_input	same_spans	same_slots
+t	t	t	t
+utc_start	utc_end
+2024-01-01 00:00:00+00	2024-01-02 00:00:00+00
 dst_slots	same_bounds
 {"{[\"2024-03-10 01:30:00-05\",\"2024-03-10 03:30:00-04\")}"}	t
 dst_span	dst_record

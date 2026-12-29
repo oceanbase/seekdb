@@ -89,6 +89,26 @@ select r = (array[r::meeting_span]::text::tstzrange[])[1] as same_span,
        tstzmultirange(r) = (array[tstzmultirange(r)::meeting_slots]::text::tstzmultirange[])[1] as same_slots,
        row(array[r::meeting_span])::text = row(array[r])::text as same_field
 from meeting_ranges;
+
+-- A textual record must be decoded before its fields are stored or rendered again.
+create type meeting_packet as (spans meeting_span[], slots meeting_slots[]);
+create table meeting_packets (p meeting_packet);
+insert into meeting_packets
+select row(array[r::meeting_span, null, 'empty'::meeting_span],
+           array[tstzmultirange(r)::meeting_slots])::meeting_packet::text::meeting_packet
+from meeting_ranges;
+select p::text = p::text::meeting_packet::text as stable_output,
+       p::text = replace(p::text, '+08', '')::meeting_packet::text as local_input,
+       ((p).spans)::text::tstzrange[] = array[r, null, 'empty'::tstzrange] as same_spans,
+       ((p).slots)::text::tstzmultirange[] = array[tstzmultirange(r)] as same_slots
+from meeting_packets, meeting_ranges;
+set time zone 'UTC';
+select lower((((p).spans)::text::tstzrange[])[1]) as utc_start,
+       upper((((p).slots)::text::tstzmultirange[])[1]) as utc_end
+from meeting_packets;
+drop table meeting_packets;
+drop type meeting_packet;
+
 set time zone 'America/New_York';
 select array[tstzmultirange(r)::meeting_slots] as dst_slots,
        array[r::meeting_span]::text = array[r]::text as same_bounds

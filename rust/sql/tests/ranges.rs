@@ -142,6 +142,58 @@ fn timestamp_range_text_round_trips_in_the_session_zone() {
 }
 
 #[test]
+fn record_text_decodes_range_domain_arrays_once() {
+    use physical_expr::record;
+    use sql_function::with_input_context;
+    use sql_types::{
+        postgres::{DateOrder, DateStyle},
+        SqlType,
+    };
+    use variables::{Key, TimeZone, Value};
+
+    let Value::TimeZone(TimeZone::Named { zone, .. }) =
+        Key::TimeZone.parse("America/New_York").unwrap()
+    else {
+        panic!("expected a named time zone");
+    };
+    with_input_context(DateOrder::Ymd, &zone, None, |ctx| {
+        for (oid, raw) in [
+            (
+                Oid::TSTZ_RANGE_ARRAY,
+                r#"[0:1]={"[2024-03-10 06:30+00,2024-03-10 07:30+00)",NULL}"#,
+            ),
+            (
+                Oid::TSTZ_MULTIRANGE_ARRAY,
+                r#"{"{[2024-03-10 06:30+00,2024-03-10 07:30+00)}","{}"}"#,
+            ),
+        ] {
+            let fields = [SqlType::named_array(Oid(80001), Oid(80000), Some(oid)).unwrap()];
+            let array = input_value(Some(&ctx), raw.into(), &oid.sql_type()).unwrap();
+            let stored = record::construct(vec![array], &fields).unwrap();
+            let bytes = stored.as_bytes().unwrap().unwrap();
+            let external = values::record::output(
+                std::str::from_utf8(bytes).unwrap(),
+                &[oid],
+                false,
+                DateStyle::Iso,
+                Some(&zone),
+            )
+            .unwrap();
+            assert!(external.contains("01:30:00-05") && external.contains("03:30:00-04"));
+            let text = ScalarValue::from_bytes(&Oid::TEXT.sql_type(), external.as_bytes()).unwrap();
+            let decoded = record::normalize::<physical_expr::Error>(
+                &text,
+                &fields,
+                Some(&ctx),
+                |_, _| Ok(()),
+            )
+            .unwrap();
+            assert_eq!(decoded.as_bytes().unwrap().unwrap(), bytes);
+        }
+    });
+}
+
+#[test]
 fn array_to_string_renders_each_range_bound_in_its_own_offset() {
     use sql_function::with_input_context;
     use sql_types::postgres::DateOrder;

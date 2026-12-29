@@ -1088,7 +1088,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 };
                 let fields = std::sync::Arc::clone(fields);
                 drop(cache);
-                physical_expr::record::normalize(value, &fields, |oid, field| {
+                physical_expr::record::normalize(value, &fields, Some(&self.context().functions), |oid, field| {
                     self.invoke(DomainInput(oid, None), std::slice::from_ref(field)).map(|_| ())
                 })
             }
