@@ -50,6 +50,7 @@ func scriptErrorf(format string, args ...any) error {
 }
 
 type interpreter struct {
+	wire            *wireSession
 	scores          *scoreOutput
 	includeTail     byte
 	suppressExplain bool
@@ -140,6 +141,9 @@ func Run(ctx context.Context, db Instance, cfg Config, testRoot, test, expected,
 		runErr = nil
 	}
 	cancel()
+	if runErr == nil && r.wire != nil && (r.wire.pending != 0 || r.wire.failed) {
+		runErr = scriptErrorf("unfinished wire exchange")
+	}
 	if runErr == nil && len(r.pending) > 0 {
 		runErr = scriptErrorf("%s: unreaped query at end of case", test)
 	}
@@ -266,6 +270,9 @@ func (r *interpreter) step(ctx context.Context, item statement, depth int) error
 	}
 	if !r.instance.Running() {
 		return scriptErrorf("instance is stopped, use --start")
+	}
+	if item.directive && op == "wire" {
+		return r.sendWire(ctx, arg)
 	}
 	if item.directive && op == "expect_start_error" {
 		setting, message, _ := strings.Cut(arg, " ")
