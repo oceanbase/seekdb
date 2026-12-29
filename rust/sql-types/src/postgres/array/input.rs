@@ -210,7 +210,14 @@ fn level<E>(
         space(chars);
         let mut shape = [0; Array::MAX_DIMENSIONS];
         let child_depth = match chars.peek().ok_or(END)? {
-            c if *c == delimiter => return Err(Malformed(r#"Unexpected "," character."#).into()),
+            c if *c == delimiter => {
+                let message = if delimiter == ';' {
+                    r#"Unexpected ";" character."#
+                } else {
+                    r#"Unexpected "," character."#
+                };
+                return Err(Malformed(message).into());
+            }
             '}' => return Err(Malformed(r#"Unexpected "}" character."#).into()),
             '{' => level(
                 chars,

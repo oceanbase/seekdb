@@ -943,8 +943,8 @@ def run_catalog_format(binary, work):
             client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY)")
     marker = directory / "store" / "2" / "catalog.format"
     version = marker.read_bytes()
-    assert version == b"pg-catalog-v36", version
-    for old_version in (b"pg-catalog-v35", b"pg-catalog-v34", b"pg-catalog-v33", b"pg-catalog-v32", b"pg-catalog-v31", b"pg-catalog-v30", b"pg-catalog-v29", b"pg-catalog-v28"):
+    assert version == b"pg-catalog-v37", version
+    for old_version in (b"pg-catalog-v36", b"pg-catalog-v35", b"pg-catalog-v34", b"pg-catalog-v33", b"pg-catalog-v32", b"pg-catalog-v31", b"pg-catalog-v30", b"pg-catalog-v29", b"pg-catalog-v28"):
         marker.write_bytes(old_version)
         result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
         assert result.returncode != 0 and "incompatible catalog format" in result.stderr, result
@@ -1478,6 +1478,20 @@ def check_array_codecs(client):
                   array_binary(1043, b"", b"NULL", b"a", None, dims=[(2, -2), (2, 0)]))
     check_payload(pg, 3905, b'{empty,"(,4)","[7,)"}',
                   array_binary(3904, b"\1", struct.pack("!Bii", 8, 4, 4), struct.pack("!Bii", 18, 4, 7)))
+    box_bin = struct.pack("!dddd", 1.0, 1.0, 0.0, 0.0)
+    check_payload(pg, 603, b"(1,1),(0,0)", box_bin)
+    check_payload(pg, 1020, b"{(1,1),(0,0);NULL}", array_binary(603, box_bin, None))
+    nan_box = pg.exec_params(
+        b"SELECT $1::text, $2::text",
+        [
+            struct.pack("!dddd", 1.0, float("nan"), float("nan"), 0.0),
+            struct.pack("!dddd", float("nan"), 0.0, 1.0, float("nan")),
+        ],
+        param_types=[603, 603],
+        param_formats=[1, 1],
+    )
+    assert nan_box.status == ExecStatus.TUPLES_OK, nan_box.error_message
+    assert nan_box.get_value(0, 0) == nan_box.get_value(0, 1) == b"(NaN,NaN),(1,0)"
     client.execute("SET TIME ZONE 'America/New_York'")
     check_payload(pg, 1185, b'{"2024-11-03 01:30:00-04","2024-11-03 01:30:00-05"}',
                   array_binary(1184, *(struct.pack("!q", n) for n in (783927000000000, 783930600000000))))

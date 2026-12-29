@@ -24,8 +24,8 @@ fn is_space(c: char) -> bool {
 }
 
 impl Oid {
-    pub fn typdelim(self) -> char {
-        if self == Self::BOX { ';' } else { ',' }
+    pub const fn typdelim(self) -> char {
+        if matches!(self, Self::BOX | Self::BOX_ARRAY) { ';' } else { ',' }
     }
 
     /// Fixed-width types such as point support subscripting without being
@@ -99,6 +99,7 @@ impl Oid {
             Self::TIMETZ_ARRAY => Self::TIME_WITH_TIME_ZONE,
             Self::REGTYPE_ARRAY => Self::REGTYPE,
             Self::POINT_ARRAY => Self::POINT,
+            Self::BOX_ARRAY => Self::BOX,
             Self::CHAR_ARRAY => Self::CHAR,
             Self::TEXT_ARRAY => Self::TEXT,
             Self::BPCHAR_ARRAY => Self::BPCHAR,
@@ -302,6 +303,7 @@ fn normalize(s: &str, element: Oid) -> Option<String> {
         Oid::OID | Oid::REGCLASS | Oid::REGTYPE => super::integer::oid(s).ok()?.to_string(),
         Oid::NAME => s[..s.floor_char_boundary(63)].to_owned(),
         Oid::POINT => super::Point::parse(s).ok()?.to_string(),
+        Oid::BOX => super::Geometry::parse(s, Oid::BOX).ok()?.to_string(),
         Oid::CHAR => {
             let mut text = String::new();
             super::write_char(&mut text, super::parse_char(s.as_bytes())).ok()?;

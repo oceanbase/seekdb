@@ -49,6 +49,7 @@ oid	typname	typlen
 1015	_varchar	-1
 1016	_int8	-1
 1017	_point	-1
+1020	_box	-1
 1021	_float4	-1
 1022	_float8	-1
 1028	_oid	-1

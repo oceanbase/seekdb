@@ -266,6 +266,16 @@ impl Scalar {
                     sql_types::postgres::Point(f64::from_be_bytes(*x), f64::from_be_bytes(*y));
                 ScalarValue::binary(point.to_string().into_bytes().into())
             }
+            Oid::BOX => {
+                let geometry =
+                    sql_types::postgres::Geometry::from_box_binary(bytes).ok_or_else(|| {
+                        error(
+                            SqlState::INVALID_BINARY_REPRESENTATION,
+                            "invalid input for box",
+                        )
+                    })?;
+                ScalarValue::binary(geometry.to_string().into_bytes().into())
+            }
             Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT => {
                 let count = u32::from_be_bytes(*bytes.first_chunk().ok_or_else(short)?) as usize;
                 if count < (1 << 27) - 3 && bytes.len() < 20 + count * 8 {
@@ -351,6 +361,7 @@ impl Scalar {
                 | Oid::INT4_RANGE
                 | Oid::ACLITEM
                 | Oid::POINT
+                | Oid::BOX
                 | Oid::INT2_VECTOR
                 | Oid::OID_VECTOR
         ) || self.ty.base_type().is_named_enum()
