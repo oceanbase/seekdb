@@ -5,7 +5,6 @@ edition = "2021"
 publish = false
 
 [dependencies]
-expression-builder = { workspace = true }
 query = { workspace = true }
 physical-expr = { workspace = true }
 physical-plan = { workspace = true }

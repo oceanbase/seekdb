@@ -46,7 +46,7 @@ pub(crate) fn build_set_values<T, I>(
     let mut bindings = PhysicalExprBuilder::new(&[]);
     let rows = rows.chunks_exact(output.len()).map(|row| {
         row.iter().zip(&output).map(|(cell, target)| {
-            expression_builder::check_projection(cell)?;
+            crate::expression::check_projection(cell)?;
             if target.sql_type == SqlType::NULL {
                 bindings.expression(cell)
             } else {

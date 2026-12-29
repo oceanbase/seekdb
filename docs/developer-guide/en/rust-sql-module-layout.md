@@ -6,9 +6,10 @@ The session owns the transaction, provides a statement snapshot and returns
 result batches to the adapter.
 
 The [workspace manifest](../../../Cargo.toml) maps Cargo package names to their
-source directories. The optimizer works on logical operators and uses
-[physical-expr](../../../rust/physical-expr/Cargo.toml) for temporary constant
-evaluation. The plan builder and executor share the executable types in
+source directories. The optimizer works on logical operators. It asks the
+[ExpressionEvaluator](../../../rust/optimizer/src/evaluation.rs) supplied by SQL
+for scalar values during planning. The plan builder and executor share the
+executable types in
 [physical-plan](../../../rust/physical-plan/Cargo.toml). Only the executor owns
 runtime operator state.
 For the earlier layout, see the [SQL pipeline history](rust-sql-pipeline.md).
@@ -35,10 +36,26 @@ For the earlier layout, see the [SQL pipeline history](rust-sql-pipeline.md).
 5. [plan-builder](../../../rust/plan-builder/src/query.rs) consumes the plan.
    [PhysicalPlanBuilder](../../../rust/plan-builder/src/lower/query.rs) binds
    the chosen scans, maps columns to input slots and constructs executable
-   operators. The builder and optimizer share
-   [PhysicalExprBuilder](../../../rust/expression-builder/src/lib.rs).
-   The optimizer discards temporary evaluation programs after use. The
-   executable plan keeps the programs used at runtime.
+   operators. Its [PhysicalExprBuilder](../../../rust/plan-builder/src/expression/compiler.rs)
+   maps logical expressions to executable programs.
+
+### Evaluating constants during optimization
+
+The [SQL layer](../../../rust/sql/src/select.rs) supplies
+[ScalarEvaluator](../../../rust/plan-builder/src/expression.rs) through the
+statement catalog for queries and directly for writes and function bodies.
+The optimizer decides when a logical expression is safe to evaluate. To fold a
+constant in a reusable plan, it requires an immutable expression independent
+of both input rows and statement parameters.
+Only a custom plan may use the current parameter values to specialize a
+[VALUES membership test](../../../rust/optimizer/src/logical_optimizer/values_array.rs).
+
+The plan builder compiles each eligible expression with the same routine
+resolution as its execution site, evaluates it using
+[physical-expr](../../../rust/physical-expr/src/evaluate.rs) and drops the
+temporary program. A successful SQL NULL is a scalar value. If compilation
+or evaluation fails, the rule leaves the expression in place so execution
+can apply the original short-circuit and error semantics.
 
 ### Where to add rules and implementation choices
 
@@ -47,7 +64,8 @@ can use outer references, range identities and CTE ownership to prove a
 transformation safe. Expansion makes the joins, filters, projections and
 subqueries explicit. [Tree rules](../../../rust/optimizer/src/logical_optimizer/mod.rs)
 then operate on those nodes. Keep relation removal, predicate movement and
-constant evaluation here so that normalization preserves the input graph.
+decisions about constant evaluation here so that normalization preserves the
+input graph.
 
 [Path search](../../../rust/optimizer/src/physical_planner/search.rs) reads
 [statistics](../../../rust/optimizer/src/physical_planner/statistics.rs)
@@ -149,12 +167,12 @@ active holds come from the engine's current state.
 
 ## Where to make a change
 
-Change syntax in `parser`, name resolution in `binding` and stored definition
-expansion in `rewrite`. Put access path selection and join planning in
-`optimizer`. Change result metadata and write plan construction in
-`plan-builder`. Use `physical-plan` for operator and write plan types,
-`physical-expr` for physical expressions and their evaluation, and `executor`
-for operator state and row processing.
+Change syntax in `parser`, name resolution in `binding` and expression
+normalization in `rewrite`. Put relational rewrites, access path selection
+and join planning in `optimizer`. Change expression compilation, result metadata
+and write plan construction in `plan-builder`. Use `physical-plan` for operator
+and write plan types, `physical-expr` for physical expressions and their
+evaluation, and `executor` for operator state and row processing.
 
 ## Split parallel changes at a crate interface
 
@@ -177,7 +195,7 @@ commands cover the SQL pipeline and check the workspace boundaries.
 ```sh
 cargo metadata --locked --no-deps --format-version 1
 cargo test --locked --lib -p parser -p query -p binding -p rewrite -p optimizer \
-    -p physical-expr -p expression-builder -p physical-plan -p plan-builder -p executor -p sql
+    -p physical-expr -p physical-plan -p plan-builder -p executor -p sql
 ./build.py check-arch
 ```
 

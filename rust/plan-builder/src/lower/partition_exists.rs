@@ -15,7 +15,7 @@
 //! Bind the selected DELETE partition list in storage order. The
 //! semi join consumes only row presence, so the child needs no output.
 use super::{InvalidPlan, PlanCatalog};
-use expression_builder::PhysicalExprBuilder;
+use crate::expression::PhysicalExprBuilder;
 use optimizer::{LogicalOperator, Unsupported, physical_planner::partition_exists::DeleteProbe};
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,

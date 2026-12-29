@@ -12,10 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Bind standalone expressions for SQL and table rewrites.
+//! Compile expressions for planning, executable operators and SQL callers.
 
-use crate::PlanBuildError;
-use expression_builder::PhysicalExprBuilder;
+mod compiler;
+
+pub use compiler::{build_row_expression, PlanBuildError};
+pub(crate) use compiler::{
+    check_projection, output_column, resolved_type, target_column, visit_group_inputs,
+    PhysicalExprBuilder,
+};
 use physical_expr::PhysicalExpr;
 use query::Expr;
 use sql_types::SqlType;
@@ -28,7 +33,7 @@ pub struct ScalarEvaluator;
 
 impl optimizer::ExpressionEvaluator for ScalarEvaluator {
     fn try_evaluate(&self, expression: &Expr, parameters: &[ScalarValue]) -> Option<ScalarValue> {
-        let program = crate::build_row_expression(expression, &[]).ok()?;
+        let program = build_row_expression(expression, &[]).ok()?;
         physical_expr::with_standalone_context(|context| {
             program.evaluate_with_values(&[], parameters, context)
         })

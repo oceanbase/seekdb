@@ -25,7 +25,7 @@ mod catalog_paths;
 mod builder;
 mod query;
 mod shape;
-pub use builder::PlanBuildError;
+use crate::PlanBuildError;
 pub use catalog::{
     ColumnOrigin, ColumnOrigins,
     JoinPartition, OrderedIndex, ParallelScan, PartitionParallelism, PlanCatalog, ScanTable,

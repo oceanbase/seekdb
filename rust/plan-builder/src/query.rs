@@ -65,7 +65,7 @@ pub fn build_query<C: PlanCatalog>(
     let startup = plan
         .startup()
         .iter()
-        .map(|expression| expression_builder::build_row_expression(expression, &[]))
+        .map(|expression| crate::build_row_expression(expression, &[]))
         .collect::<Result<Vec<_>, _>>()?;
     let (mut built, origins) = lower::build(plan, catalog, options.parallel)?;
     parameter_types.extend(built.parameter_types);

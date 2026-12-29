@@ -56,7 +56,7 @@ struct GroupProjection {
     probes: BTreeMap<usize, physical_expr::InputSlot>,
 }
 
-pub struct PhysicalExprBuilder<'a> {
+pub(crate) struct PhysicalExprBuilder<'a> {
     standalone: bool,
     set_width: usize,
     next_site: usize,
@@ -68,23 +68,23 @@ pub struct PhysicalExprBuilder<'a> {
 }
 
 impl<'a> PhysicalExprBuilder<'a> {
-    pub fn new(columns: &'a [u64]) -> Self {
+    pub(crate) fn new(columns: &'a [u64]) -> Self {
         Self::join(vec![columns])
     }
 
-    pub fn standalone(columns: &'a [u64]) -> Self {
+    pub(crate) fn standalone(columns: &'a [u64]) -> Self {
         Self { standalone: true, ..Self::new(columns) }
     }
 
-    pub fn set_output(width: usize) -> Self {
+    pub(crate) fn set_output(width: usize) -> Self {
         Self { set_width: width, ..Self::new(&[]) }
     }
 
-    pub fn join(inputs: Vec<&'a [u64]>) -> Self {
+    pub(crate) fn join(inputs: Vec<&'a [u64]>) -> Self {
         Self { inputs, standalone: false, set_width: 0, next_site: 0, grouped: None, outer_ends: Vec::new(), scalar_ids: Vec::new(), parameter_types: BTreeMap::new() }
     }
 
-    pub fn correlated(parents: &[&'a [Vec<u64>]], local: &'a [Vec<u64>]) -> Self {
+    pub(crate) fn correlated(parents: &[&'a [Vec<u64>]], local: &'a [Vec<u64>]) -> Self {
         let mut bindings = Self::join(Vec::new());
         for scope in parents {
             bindings.inputs.extend(scope.iter().map(Vec::as_slice));
@@ -94,19 +94,19 @@ impl<'a> PhysicalExprBuilder<'a> {
         bindings
     }
 
-    pub fn with_scalars(mut self, count: usize) -> Self {
+    pub(crate) fn with_scalars(mut self, count: usize) -> Self {
         self.scalar_ids = (0..count).collect();
         self
     }
 
-    pub fn with_scalar_ids(mut self, ids: Vec<usize>) -> Self {
+    pub(crate) fn with_scalar_ids(mut self, ids: Vec<usize>) -> Self {
         self.scalar_ids = ids;
         self
     }
 
     /// Bind an inner expression with its parent columns still in scope.
     /// Restore the caller's inputs on both success and error.
-    pub fn with_inner<T>(
+    pub(crate) fn with_inner<T>(
         &mut self, columns: &'a [u64],
         bind: impl FnOnce(&mut Self, usize) -> Result<T, PlanBuildError>,
     ) -> Result<T, PlanBuildError> {
@@ -119,11 +119,11 @@ impl<'a> PhysicalExprBuilder<'a> {
         result
     }
 
-    pub fn parameter_types(self) -> BTreeMap<usize, SqlType> {
+    pub(crate) fn parameter_types(self) -> BTreeMap<usize, SqlType> {
         self.parameter_types
     }
 
-    pub fn build(kind: PhysicalExprKind, result_type: SqlType) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
+    pub(crate) fn build(kind: PhysicalExprKind, result_type: SqlType) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
         Ok(PhysicalExpr::try_new(kind, result_type)?)
     }
 
@@ -143,7 +143,7 @@ impl<'a> PhysicalExprBuilder<'a> {
         PhysicalExprKind::Call { function, arguments, site, volatility }
     }
 
-    pub fn compare(
+    pub(crate) fn compare(
         &mut self, operator: query::ComparisonOperator, comparison_type: ComparisonType,
         left: Arc<PhysicalExpr>, right: Arc<PhysicalExpr>,
     ) -> Result<PhysicalExprKind, PlanBuildError> {
@@ -252,7 +252,7 @@ impl<'a> PhysicalExprBuilder<'a> {
 
     /// Build scalar operations above the aggregate, replacing each group
     /// key or aggregate call by a reference to the corresponding output.
-    pub fn group_projection<'e>(
+    pub(crate) fn group_projection<'e>(
         &mut self,
         keys: Vec<Expr>,
         targets: impl Iterator<Item = &'e Expr> + Clone,
@@ -286,11 +286,11 @@ impl<'a> PhysicalExprBuilder<'a> {
         Ok((group.inputs, expressions, predicates))
     }
 
-    pub fn expression(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
+    pub(crate) fn expression(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
         self.build_expression(expression, false)
     }
 
-    pub fn function_scan(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
+    pub(crate) fn function_scan(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
         // Inline expression-only SQL functions before folding a literal
         // record constructor. Keep the named result type on the scan.
         if let Expr::Call { sql: Some(def), operands, return_type, .. } = expression {
@@ -753,7 +753,7 @@ impl<'a> PhysicalExprBuilder<'a> {
         Self::build(node, result_type)
     }
 
-    pub fn integer_correlation(
+    pub(crate) fn integer_correlation(
         &self,
         predicates: &[Predicate],
         width: usize,
@@ -775,7 +775,7 @@ impl<'a> PhysicalExprBuilder<'a> {
         (outer.0 < width && inner.0 >= width).then(|| (outer, physical_expr::InputSlot(inner.0 - width)))
     }
 
-    pub fn predicate(&mut self, predicate: &Predicate) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
+    pub(crate) fn predicate(&mut self, predicate: &Predicate) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
         let node = match predicate {
             Predicate::Compare {
                 operator,
@@ -873,7 +873,7 @@ impl<'a> PhysicalExprBuilder<'a> {
         Self::build(node, Oid::BOOL.sql_type())
     }
 
-    pub fn assignment(
+    pub(crate) fn assignment(
         &mut self,
         expression: &Expr,
         target: SqlType,
@@ -882,7 +882,7 @@ impl<'a> PhysicalExprBuilder<'a> {
         self.assign_input(input, target)
     }
 
-    pub fn constant_assignment(
+    pub(crate) fn constant_assignment(
         &mut self,
         value: ScalarValue,
         target: SqlType,
@@ -991,14 +991,14 @@ fn prepare_comparison_types(
     }
 }
 
-pub fn resolved_type(expression: &Expr) -> Result<SqlType, PlanBuildError> {
+pub(crate) fn resolved_type(expression: &Expr) -> Result<SqlType, PlanBuildError> {
     expression
         .try_return_type()
         .cloned()
         .ok_or(PlanBuildError::Unsupported)
 }
 
-pub fn visit_group_inputs<'a>(
+pub(crate) fn visit_group_inputs<'a>(
     keys: &[Expr],
     targets: impl Iterator<Item = &'a Expr>,
     having: &[Predicate],
@@ -1017,7 +1017,7 @@ pub fn visit_group_inputs<'a>(
 
 // Rewrites can change the expression tree. The bound target still defines
 // its output, including a typed NULL or a result with no rows.
-pub fn check_result_type(ty: &SqlType, expression: &Expr) -> Result<(), PlanBuildError> {
+fn check_result_type(ty: &SqlType, expression: &Expr) -> Result<(), PlanBuildError> {
     if ty.oid() == Oid::RECORD && matches!(expression, Expr::Column(_) | Expr::OuterColumn { .. }) {
         return Ok(());
     }
@@ -1033,7 +1033,7 @@ pub fn check_result_type(ty: &SqlType, expression: &Expr) -> Result<(), PlanBuil
     check_declaration(ty)
 }
 
-pub fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, PlanBuildError> {
+pub(crate) fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, PlanBuildError> {
     check_projection(&item.expression)?;
     if let Some(declaration) = &item.sql_type {
         check_result_type(declaration, &item.expression)?;
@@ -1044,7 +1044,7 @@ pub fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, PlanBuildErro
 
 // A catalog declaration can be valid before its scalar kernel is installed.
 // Reject it when constructing an executable plan, even for LIMIT 0.
-pub fn check_declaration(declaration: &SqlType) -> Result<(), PlanBuildError> {
+fn check_declaration(declaration: &SqlType) -> Result<(), PlanBuildError> {
     if !declaration.supports_value() {
         return Err(PlanBuildError::Unsupported);
     }
@@ -1052,7 +1052,7 @@ pub fn check_declaration(declaration: &SqlType) -> Result<(), PlanBuildError> {
 }
 
 // Tuple and binary operands can occur inside predicates.
-pub fn check_projection(expression: &Expr) -> Result<(), PlanBuildError> {
+pub(crate) fn check_projection(expression: &Expr) -> Result<(), PlanBuildError> {
     if matches!(expression, Expr::Row(_))
         || matches!(expression, Expr::Literal(literal)
             if literal.form == query::LiteralForm::Hex && literal.return_type.is_binary_string())
@@ -1062,7 +1062,7 @@ pub fn check_projection(expression: &Expr) -> Result<(), PlanBuildError> {
     Ok(())
 }
 
-pub fn output_column(expression: &Expr) -> Result<ColumnDesc, PlanBuildError> {
+pub(crate) fn output_column(expression: &Expr) -> Result<ColumnDesc, PlanBuildError> {
     check_projection(expression)?;
     expression
         .projection_column()

@@ -14,7 +14,7 @@
 
 //! Bind probes after their physical child layouts have been chosen.
 
-use expression_builder::{resolved_type, PhysicalExprBuilder, PlanBuildError};
+use crate::expression::{resolved_type, PhysicalExprBuilder, PlanBuildError};
 use physical_expr::{PhysicalExpr, PhysicalExprKind};
 use query::{ComparisonType, Expr, Predicate};
 use sql_types::Oid;

@@ -21,9 +21,9 @@ mod query;
 mod write;
 
 pub use expression::{
-    build_default_assignment, build_row_assignment, build_session_expression, ScalarEvaluator,
+    build_default_assignment, build_row_assignment, build_row_expression, build_session_expression,
+    PlanBuildError, ScalarEvaluator,
 };
-pub use expression_builder::{build_row_expression, PlanBuildError};
 pub use lower::{
     ColumnOrigin, ColumnOrigins,
     InvalidPlan, JoinPartition, OrderedIndex, ParallelScan, PartitionParallelism,

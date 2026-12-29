@@ -15,7 +15,7 @@
 //! Bind the selected name lookup and packed column probe. Both catalog
 //! keys have been checked together against the statement snapshot.
 use super::{InvalidPlan, PlanCatalog};
-use expression_builder::PhysicalExprBuilder;
+use crate::expression::PhysicalExprBuilder;
 use optimizer::{Unsupported, physical_planner::join::catalog::CatalogJoin};
 use physical_plan::{
     HeapFetch, IndexNestedLoopJoin, IndexProbe, IndexSearch, InnerReuse, JoinCondition, JoinOutput,

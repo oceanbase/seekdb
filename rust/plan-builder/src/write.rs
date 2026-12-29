@@ -24,7 +24,7 @@ use std::sync::Arc;
 use values::ScalarValue;
 
 use super::PlanBuildError;
-use expression_builder::PhysicalExprBuilder;
+use crate::expression::PhysicalExprBuilder;
 
 pub struct WriteColumn {
     pub key_position: Option<usize>,
@@ -124,7 +124,7 @@ pub fn build_write(
             } => {
                 driver_filter = restriction
                     .map(|test| {
-                        expression_builder::build_row_expression(
+                        crate::build_row_expression(
                             &query::Expr::Predicate(test),
                             driver_columns,
                         )

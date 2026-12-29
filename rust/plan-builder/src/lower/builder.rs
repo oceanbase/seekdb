@@ -17,7 +17,9 @@
 mod expression;
 mod grouped_window;
 pub(super) use expression::subquery;
-pub use expression_builder::{PhysicalExprBuilder, PlanBuildError, target_column, output_column, visit_group_inputs};
+pub(crate) use crate::expression::{
+    output_column, target_column, visit_group_inputs, PhysicalExprBuilder, PlanBuildError,
+};
 mod set;
 pub(super) use set::{set_groups, project_set_output, finish_set, build_set_values};
 
