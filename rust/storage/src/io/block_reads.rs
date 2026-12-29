@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use file_io::PositionedFile;
 use std::cell::Cell;
-use std::fs::File;
 use std::marker::PhantomData;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -40,9 +40,9 @@ thread_local! {
     };
 }
 
-pub(super) fn read_at(file: &File, bytes: &mut [u8], offset: u64) -> file_io::Transfer {
+pub(super) fn read_at(file: &PositionedFile, bytes: &mut [u8], offset: u64) -> file_io::Transfer {
     let start = io_timing_enabled().then(Instant::now);
-    let transfer = file_io::read_up_to_at(file, bytes, offset);
+    let transfer = file.read_up_to_at(bytes, offset);
     if transfer.bytes != 0 {
         let elapsed = start.map_or(Duration::ZERO, |start| start.elapsed());
         let blocks = ((offset % 8192) + transfer.bytes as u64).div_ceil(8192);

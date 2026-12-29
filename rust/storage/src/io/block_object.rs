@@ -259,14 +259,14 @@ impl UnmarkedBlockFile {
                 Err(BlockError::InvalidHeader)
             };
         }
-        self.checked_descriptor(reference, kind, high)
+        let deferred_end = self.descriptor_end(reference, high)?;
+        Ok(BlockObject {
+            length: reference.length,
+            hold: self.recover(&[BlockMember { id: reference.first, kind }])?,
+            deferred_end,
+        })
     }
-    fn checked_descriptor(
-        &mut self,
-        reference: BlockObjectRef,
-        kind: BlockKind,
-        high: u64,
-    ) -> Result<BlockObject, BlockError> {
+    fn descriptor_end(&self, reference: BlockObjectRef, high: u64) -> Result<u64, BlockError> {
         let id = reference.first;
         let single = reference.length.get() <= self.object_payload_capacity();
         let bytes = id.allocated_bytes(self.block_size());
@@ -277,11 +277,7 @@ impl UnmarkedBlockFile {
         {
             return Err(BlockError::InvalidHeader);
         }
-        Ok(BlockObject {
-            length: reference.length,
-            hold: self.recover(&[BlockMember { id, kind }])?,
-            deferred_end: if single { 0 } else { high },
-        })
+        Ok(if single { 0 } else { high })
     }
     /// Check and mark a published object's complete chain before permitting reuse.
     pub fn recover_object(
@@ -333,7 +329,12 @@ impl BlockObject {
         self.hold.block_size() - HEADER - TRAILER
     }
     pub fn related(&self, r: BlockObjectRef, high: u64) -> Result<Self, BlockError> {
-        self.hold.source().checked_descriptor(r, BlockKind::Data, high)
+        let deferred_end = self.hold.source().descriptor_end(r, high)?;
+        Ok(Self {
+            length: r.length,
+            hold: self.hold.pin_read(BlockMember { id: r.first, kind: BlockKind::Data })?,
+            deferred_end,
+        })
     }
     fn resolve(&self) -> Result<Self, BlockError> {
         let full = self
@@ -491,6 +492,7 @@ fn number(bytes: &[u8]) -> u64 {
 }
 
 /// A payload extent described by an independently verified index.
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub struct VerifiedSpan {
     pub offset: u32,
     pub length: u32,
@@ -504,16 +506,89 @@ impl VerifiedSpan {
 }
 
 impl BlockObject {
-    pub fn charge_index(&self, bytes: usize, limit: usize) -> Option<crate::io::IndexCharge> {
-        self.hold.charge(bytes, limit)
+    pub(crate) fn charge_index(
+        &self,
+        bytes: usize,
+        limit: usize,
+        resident_limit: usize,
+    ) -> Option<crate::io::IndexCharge> {
+        self.hold.charge(
+            bytes,
+            limit,
+            super::index_budget::Admission::Resident(resident_limit),
+        )
     }
 
-    fn read_pages(&self, start: usize, end: usize) -> Result<AlignedBuffer, BlockError> {
-        let region = self
-            .hold
-            .region(self.reference().first, start as u64..end as u64)?;
-        let mut buf = block_buffer((end - start) as u64)?;
-        let transfer = region.read_at(buf.as_mut_slice(), 0);
+    pub(crate) fn cache_index(
+        &self,
+        bytes: usize,
+        limit: usize,
+        slot: super::index_budget::Victim,
+    ) -> Option<crate::io::IndexCharge> {
+        self.hold
+            .charge(bytes, limit, super::index_budget::Admission::Replaceable(slot))
+    }
+
+    pub(crate) fn span_reader(&self) -> Result<Option<SpanReader>, BlockError> {
+        if self.deferred_end != 0 || self.hold.members().len() != 1 {
+            return Ok(None);
+        }
+        let id = self.reference().first;
+        let size = id.allocated_bytes(self.hold.block_size() as u64);
+        if size <= HEADER_PAGE_SIZE as u64 {
+            return Ok(None);
+        }
+        Ok(Some(SpanReader {
+            object: self.clone(),
+            region: self.hold.region(id, 0..size)?,
+        }))
+    }
+}
+
+/// The verified suffix and all child reads share a single generation lease.
+/// The directory owns this reader, so eviction also releases the lease.
+pub(crate) struct SpanReader {
+    pub(crate) object: BlockObject,
+    region: BlockRegion,
+}
+
+/// A contiguous range read. Each subrange has passed its own checksum.
+/// The offsets and their immutable allocation travel together.
+pub(crate) struct SpanBatch {
+    buffer: AlignedBuffer,
+    ranges: smallvec::SmallVec<[std::ops::Range<usize>; 1]>,
+}
+
+impl SpanBatch {
+    pub(crate) fn len(&self) -> usize {
+        self.ranges.len()
+    }
+
+    pub(crate) fn get(&self, index: usize) -> &[u8] {
+        &self.buffer.as_slice()[self.ranges[index].clone()]
+    }
+}
+
+impl SpanReader {
+    pub(crate) fn cache(&self) -> &super::span_cache::SpanCache {
+        self.region.span_cache()
+    }
+
+    pub(crate) fn cache_charge(
+        &self,
+        bytes: usize,
+        limit: usize,
+        slot: super::index_budget::Victim,
+    ) -> Option<crate::io::IndexCharge> {
+        if !self.region.cacheable() {
+            return None;
+        }
+        self.object.cache_index(bytes.checked_add(self.region.lease_bytes())?, limit, slot)
+    }
+
+    fn read_extent(&self, start: usize, end: usize) -> Result<AlignedBuffer, BlockError> {
+        let mut buf = AlignedBuffer::zeroed(end - start, self.region.read_alignment())?;
+        let transfer = self.region.read_at(buf.as_mut_slice(), start as u64);
         transfer.result?;
         if transfer.bytes != end - start {
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
@@ -523,21 +598,15 @@ impl BlockObject {
 
     /// Fetch the last page first. If the suffix crosses a page boundary,
     /// fetch only its missing prefix. Never trust the length before bounding it.
-    pub fn read_suffix(&self) -> Result<Option<Vec<u8>>, BlockError> {
-        if self.deferred_end != 0 || self.hold.members().len() != 1 {
-            return Ok(None);
-        }
-        let id = self.reference().first;
-        let size = id.allocated_bytes(self.hold.block_size() as u64) as usize;
-        if size <= HEADER_PAGE_SIZE {
-            return Ok(None);
-        }
+    pub(crate) fn read_suffix(&self) -> Result<Option<Vec<u8>>, BlockError> {
+        let id = self.object.reference().first;
+        let size = self.region.len() as usize;
         let last = size - HEADER_PAGE_SIZE;
-        let page = self.read_pages(last, size)?;
+        let page = self.read_extent(last, size)?;
         let bytes = page.as_slice();
         let trailer = &bytes[HEADER_PAGE_SIZE - TRAILER..];
         let len = word(&trailer[4..8]) as usize;
-        let payload = self.length.get() as usize;
+        let payload = self.object.length.get() as usize;
         let end = HEADER + payload;
         if len > payload || end > size - TRAILER {
             return Err(BlockError::InvalidHeader);
@@ -546,8 +615,9 @@ impl BlockObject {
         let mut suffix = Vec::new();
         suffix.try_reserve_exact(len)?;
         if start < last {
-            let aligned = start / HEADER_PAGE_SIZE * HEADER_PAGE_SIZE;
-            let prefix = self.read_pages(aligned, last)?;
+            let alignment = self.region.read_alignment();
+            let aligned = start / alignment * alignment;
+            let prefix = self.read_extent(aligned, last)?;
             suffix.extend_from_slice(&prefix.as_slice()[start - aligned..end.min(last) - aligned]);
         }
         if end > last {
@@ -559,23 +629,35 @@ impl BlockObject {
         Ok((len != 0).then_some(suffix))
     }
 
-    pub fn read_span(&self, span: &VerifiedSpan) -> Result<Vec<u8>, BlockError> {
-        if self.deferred_end != 0
-            || self.hold.members().len() != 1
-            || span.length == 0
-            || u64::from(span.offset) + u64::from(span.length) > self.length.get()
-        {
+    pub(crate) fn read_spans<'a>(
+        &self,
+        spans: impl Iterator<Item = &'a VerifiedSpan> + Clone,
+    ) -> Result<SpanBatch, BlockError> {
+        let first = spans.clone().next().ok_or(BlockError::InvalidHeader)?;
+        let mut end = first.offset;
+        for span in spans.clone() {
+            if span.offset != end || span.length == 0 {
+                return Err(BlockError::InvalidHeader);
+            }
+            end = end.checked_add(span.length).ok_or(BlockError::InvalidHeader)?;
+        }
+        if u64::from(end) > self.object.length.get() {
             return Err(BlockError::InvalidHeader);
         }
-        let start = HEADER + span.offset as usize;
-        let end = start + span.length as usize;
-        let aligned = start / HEADER_PAGE_SIZE * HEADER_PAGE_SIZE;
-        let buf = self.read_pages(aligned, end.next_multiple_of(HEADER_PAGE_SIZE))?;
-        let data = &buf.as_slice()[start - aligned..end - aligned];
-        if VerifiedSpan::checksum(data) != span.checksum {
-            return Err(BlockError::ChecksumMismatch);
+        let start = HEADER + first.offset as usize;
+        let alignment = self.region.read_alignment();
+        let aligned = start / alignment * alignment;
+        let buffer = self.read_extent(aligned, (HEADER + end as usize).next_multiple_of(alignment))?;
+        let mut ranges = smallvec::SmallVec::with_capacity(spans.size_hint().0);
+        for span in spans {
+            let offset = HEADER + span.offset as usize - aligned;
+            let range = offset..offset + span.length as usize;
+            if VerifiedSpan::checksum(&buffer.as_slice()[range.clone()]) != span.checksum {
+                return Err(BlockError::ChecksumMismatch);
+            }
+            ranges.push(range);
         }
-        Ok(data.to_vec())
+        Ok(SpanBatch { buffer, ranges })
     }
 }
 

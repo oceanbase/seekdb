@@ -14,6 +14,10 @@
 
 mod block_file;
 mod block_reads;
+mod index_budget;
+pub use index_budget::IndexCharge;
+pub(crate) use index_budget::IndexVictim;
+pub(crate) mod span_cache;
 pub mod bitmap;
 mod extents;
 mod block_object;
@@ -35,9 +39,10 @@ pub use block_reads::{
     track_io_timing, WorkerIo,
 };
 pub use block_file::{
-    IndexCharge, BlockConfig, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion,
-    BlockSnapshot, SpaceBudget, UnmarkedBlockFile,
+    BlockConfig, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion,
+    BlockSnapshot, CacheUsage, SpaceBudget, UnmarkedBlockFile,
 };
+pub(crate) use block_object::{SpanBatch, SpanReader};
 pub use block_object::{
     BatchLocation, BatchReader, BlockBatch, VerifiedSpan, BlockObject, BlockObjectRef, BlockObjectWriter,
 };

@@ -179,7 +179,9 @@ impl<'a> CatalogTransaction<'a> {
                     Ok(()) => Ok(None),
                     Err(transaction::Error::Outcome(error::transaction::Failure::Conflict)) => {
                         // Register while the statement snapshot is still live.
-                        let watch = engine.watch_statement_write_blocker(&self.tx.0, &stmt.0, tablet, &[key])
+                        let watch = engine.watch_statement_lock(
+                            &self.tx.0, &stmt.0, tablet.into(), key, transaction::RowLockMode::Update,
+                        )
                             .map_err(crate::TransactionError::classify)?;
                         Ok(Some(watch))
                     }
@@ -447,7 +449,7 @@ impl NewIndex for StagedTablet<'_> {
         } else {
             None
         };
-        let rows = index_rows(initial.scan(all())?, fixed);
+        let rows = initial.scan(all())?;
 
         // Parallel preparation changes only how the initial keys are
         // produced. Both paths append in scan order to the same index runs.
@@ -465,12 +467,14 @@ impl NewIndex for StagedTablet<'_> {
             Ok(())
         };
         if let Some(scan) = scan {
-            scan.scan(rows, append)?;
-        } else {
-            for row in rows {
+            scan.scan(index_rows(rows, fixed), append)?;
+        } else if fixed.is_some() {
+            for row in index_rows(rows, fixed) {
                 let (primary, row) = row?;
                 append(&primary, &row, project(&primary, &row)?)?;
             }
+        } else {
+            rows.try_for_each_row(|primary, _, row| append(primary, row, project(primary, row)?))?;
         }
         drop(initial);
         let Some(online) = online else { return runs.finish() };

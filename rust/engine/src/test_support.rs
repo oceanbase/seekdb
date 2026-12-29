@@ -134,15 +134,11 @@ pub fn delay_wal_application(db: &StorageEngine) -> impl FnOnce() {
 }
 
 pub fn frozen_count(db: &StorageEngine, id: TabletId) -> usize {
-    db.tablets.memory.frozen_count(id)
+    db.engine.reader().frozen_count(id)
 }
 
 pub fn resident_bytes(db: &StorageEngine) -> usize {
     db.engine.reader().retained_row_bytes()
-}
-
-pub fn set_resident_pressure(db: &StorageEngine, bytes: NonZeroUsize) {
-    db.engine.set_resident_pressure(bytes);
 }
 
 /// Publish a checkpoint while leaving resident redo to the WAL, as a busy worker can do.

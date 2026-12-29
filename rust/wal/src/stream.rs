@@ -15,9 +15,9 @@
 use checksum::{crc64, crc64_with_seed};
 use crate::format::{
     copied_bytes, decode_group_header,
-    encode_entry, encode_group, encode_local_group, encode_segment_header, EntryMeta,
+    encode_entry, encode_group, encode_local_headers, encode_segment_header, EntryMeta,
     segment_path, validate_group, validate_segment_header, zeroed_bytes, Error, GroupHeader,
-    Result, SegmentHeader, SegmentSize, ENTRY_HEADER_SIZE, GROUP_HEADER_SIZE,
+    LocalHeaders, Result, SegmentHeader, SegmentSize, ENTRY_HEADER_SIZE, GROUP_HEADER_SIZE,
     SEGMENT_HEADER_SIZE,
 };
 use crate::replay::Wake;
@@ -359,8 +359,21 @@ struct PlannedRecord {
     lsn: u64,
     // Padding belongs to the following append and cannot advance application on its own.
     append_end: Option<BaseInfo>,
+    // Local records keep only their headers here. Padding and imported
+    // groups already contain their complete framing in bytes.
+    headers: Option<LocalHeaders>,
     bytes: Vec<u8>,
     new_segment: Option<SegmentHeader>,
+}
+
+impl PlannedRecord {
+    fn pieces(&self) -> [&[u8]; 2] {
+        [self.headers.as_ref().map_or(&[], |h| h.as_slice()), &self.bytes]
+    }
+
+    fn len(&self) -> usize {
+        self.pieces().iter().map(|piece| piece.len()).sum()
+    }
 }
 
 struct AppendFile {
@@ -1313,12 +1326,12 @@ impl AppendBatch {
 
     fn plan_appends(
         &mut self,
-        requests: &[PendingAppend],
+        requests: &mut [PendingAppend],
     ) -> std::result::Result<(), WriteFailure> {
         self.records.reserve(requests.len());
         for request in requests {
             let result = self
-                .push(&request.payload, request.ref_scn)
+                .push(std::mem::take(&mut request.payload), request.ref_scn)
                 .map_err(|error| WriteFailure::new(error, "plan append batch"))?;
             if result != request.result {
                 return Err(WriteFailure::new(Error::Corrupt, "verify append reservation"));
@@ -1339,6 +1352,7 @@ impl AppendBatch {
     fn push_record(
         &mut self,
         lsn: u64,
+        headers: Option<LocalHeaders>,
         bytes: Vec<u8>,
         meta: Option<RecordMeta>,
     ) -> Result<()> {
@@ -1375,22 +1389,19 @@ impl AppendBatch {
                 },
             );
         }
-        self.note_write(lsn, bytes.len())?;
+
         let append_end = meta.as_ref().filter(|record| !record.header.padding)
             .map(|record| base_after_record(record.end_lsn(), record));
         if let Some(meta) = meta {
             self.last_record = Some(meta);
         }
-        self.records.push(PlannedRecord {
-            lsn,
-            append_end,
-            bytes,
-            new_segment,
-        });
+        let record = PlannedRecord { lsn, append_end, headers, bytes, new_segment };
+        self.note_write(lsn, record.len())?;
+        self.records.push(record);
         Ok(())
     }
 
-    fn push(&mut self, payload: &[u8], ref_scn: u64) -> Result<AppendResult> {
+    fn push(&mut self, payload: Vec<u8>, ref_scn: u64) -> Result<AppendResult> {
         let scn = ref_scn.max(self.end_scn.saturating_add(1));
         let group_len = GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE + payload.len();
         let mut lsn = self.end_lsn;
@@ -1398,7 +1409,7 @@ impl AppendBatch {
         if remaining < group_len as u64 {
             if remaining < (GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE) as u64 {
                 let bytes = zeroed_bytes(remaining as usize)?;
-                self.push_record(lsn, bytes, None)?;
+                self.push_record(lsn, None, bytes, None)?;
             } else {
                 let payload_len = remaining as usize - GROUP_HEADER_SIZE - ENTRY_HEADER_SIZE;
                 let entry = encode_entry(&zeroed_bytes(payload_len)?, scn, true)?;
@@ -1413,6 +1424,7 @@ impl AppendBatch {
                 let header = validate_group(self.segment_size, &group, lsn)?;
                 self.push_record(
                     lsn,
+                    None,
                     group,
                     Some(RecordMeta {
                         lsn,
@@ -1426,9 +1438,9 @@ impl AppendBatch {
             self.end_lsn = lsn.checked_add(remaining).ok_or(Error::Invalid)?;
             lsn = self.end_lsn;
         }
-        let (group, header) = encode_local_group(
+        let (headers, header) = encode_local_headers(
             self.segment_size,
-            payload,
+            &payload,
             lsn,
             scn,
             self.next_log_id,
@@ -1436,7 +1448,8 @@ impl AppendBatch {
         )?;
         self.push_record(
             lsn,
-            group,
+            Some(headers),
+            payload,
             Some(RecordMeta {
                 lsn,
                 len: group_len as u64,
@@ -1483,10 +1496,11 @@ impl AppendBatch {
             return Err(Error::Invalid);
         }
         if padding != 0 {
-            self.push_record(self.end_lsn, zeroed_bytes(padding as usize)?, None)?;
+            self.push_record(self.end_lsn, None, zeroed_bytes(padding as usize)?, None)?;
         }
         self.push_record(
             group.source_lsn,
+            None,
             copied_bytes(group.bytes)?,
             Some(RecordMeta {
                 lsn: group.source_lsn,
@@ -1605,14 +1619,14 @@ impl State {
     fn execute_append_batch(
         mut state: MutexGuard<'_, State>,
         inner: &Arc<StreamInner>,
-        requests: Vec<PendingAppend>,
+        mut requests: Vec<PendingAppend>,
     ) {
         let mut plan = AppendBatch::new(&state);
         state.io_in_progress = true;
         let directory = state.directory.clone();
         let mut append_file = state.append_file.take();
         drop(state);
-        let write_result = plan.plan_appends(&requests).and_then(|()| {
+        let write_result = plan.plan_appends(&mut requests).and_then(|()| {
             Self::write_planned_records(plan.segment_size, &directory, &mut append_file, &plan.records)
         });
         let mut state = match inner.state.lock() {
@@ -1734,7 +1748,7 @@ impl State {
             };
             while end < records.len() && size.block_id(records[end].lsn) == id {
                 write_len = write_len
-                    .checked_add(records[end].bytes.len())
+                    .checked_add(records[end].len())
                     .ok_or_else(|| WriteFailure::new(Error::Invalid, "assemble segment write"))?;
                 end += 1;
             }
@@ -1748,7 +1762,7 @@ impl State {
                 if size.physical_offset(record.lsn) != expected {
                     return Err(WriteFailure::new(Error::Invalid, "assemble segment write"));
                 }
-                expected = expected.checked_add(record.bytes.len() as u64)
+                expected = expected.checked_add(record.len() as u64)
                     .ok_or_else(|| WriteFailure::new(Error::Invalid, "assemble segment write"))?;
             }
             index = end;
@@ -1766,7 +1780,7 @@ impl State {
                 .filter(|file| file.id == id)
                 .ok_or_else(|| WriteFailure::new(Error::Io, "get append file"))?;
             let pieces = header.as_deref().into_iter()
-                .chain(chunk.iter().map(|record| record.bytes.as_slice()));
+                .chain(chunk.iter().flat_map(PlannedRecord::pieces));
             file.write(start, write_len, pieces)?;
             if create {
                 file.publish(directory)?;
@@ -1983,6 +1997,16 @@ impl SegmentScanner {
         })
     }
 
+    fn follows_previous(&self, header: &GroupHeader) -> bool {
+        header.committed_end_lsn == self.lsn
+            && header.log_id == self.next_log_id
+            && header.accumulated_checksum
+                == crc64_with_seed(
+                    self.accumulated_checksum,
+                    &header.data_checksum.to_le_bytes(),
+                )
+    }
+
     fn next(&mut self) -> Result<Option<ValidatedRecord>> {
         loop {
             if self.lsn == self.limit {
@@ -2010,14 +2034,7 @@ impl SegmentScanner {
                 self.segment_size, &self.file, self.segment_length, self.lsn, self.limit,
             )?;
             let header = &record.meta.header;
-            if header.committed_end_lsn != self.lsn
-                || header.log_id != self.next_log_id
-                || header.accumulated_checksum
-                    != crc64_with_seed(
-                        self.accumulated_checksum,
-                        &header.data_checksum.to_le_bytes(),
-                    )
-            {
+            if !self.follows_previous(header) {
                 return Err(Error::Corrupt);
             }
             self.lsn = record.meta.end_lsn();
@@ -2031,13 +2048,26 @@ impl SegmentScanner {
 }
 
 fn tail_can_be_truncated(scanner: &SegmentScanner) -> Result<bool> {
-    let file = scanner.file.try_clone()?;
+    let file = &scanner.file;
     let mut offset = scanner.segment_size.physical_offset(scanner.lsn);
+    // A complete group with a bad checksum is corruption, even if its
+    // payload ends in zeros. Only the next group can run past physical EOF.
+    if offset + GROUP_HEADER_SIZE as u64 <= scanner.segment_length {
+        let mut bytes = [0; GROUP_HEADER_SIZE];
+        file_io::read_exact_at(file, &mut bytes, offset)?;
+        if let Ok(header) = decode_group_header(&bytes) {
+            let len = GROUP_HEADER_SIZE as u64 + u64::from(header.data_len);
+            return Ok(scanner.follows_previous(&header)
+                && header.data_len >= ENTRY_HEADER_SIZE as u32
+                && len <= scanner.segment_size.remaining(scanner.lsn)
+                && offset + len > scanner.segment_length);
+        }
+    }
     let mut saw_zero = false;
     let mut bytes = [0; 16384];
     while offset < scanner.segment_length {
         let count = bytes.len().min((scanner.segment_length - offset) as usize);
-        file_io::read_exact_at(&file, &mut bytes[..count], offset)?;
+        file_io::read_exact_at(file, &mut bytes[..count], offset)?;
         for byte in &bytes[..count] {
             if saw_zero && *byte != 0 {
                 return Ok(false);
@@ -2183,7 +2213,7 @@ fn open_state(
             let tail = read_append_tail(&path, valid_length)?;
             let file = open_append_file(size, id, &path, false, tail)?;
             file.file.set_len(valid_length)?;
-            file_io::extend_file(&file.file, size.physical_bytes())?;
+            reserve_segment(&file.file, valid_length, size)?;
             append_file = Some(file);
             if let Some(segment) = segments.get_mut(&id) {
                 segment.length = valid_length;
@@ -2399,6 +2429,16 @@ fn open_append_file(size: SegmentSize, id: u64, path: &Path, create: bool, tail:
     open_append_file_with_failure(size, id, path.to_path_buf(), create, tail).map_err(|failure| failure.code)
 }
 
+// Keep EOF at the last write so a partial append cannot look like a
+// complete record followed by zero-filled preallocation. WasmFS has no
+// physical reservation primitive and grows as writes arrive.
+fn reserve_segment(file: &File, start: u64, size: SegmentSize) -> std::io::Result<()> {
+    if start == size.physical_bytes() || cfg!(target_os = "emscripten") {
+        return Ok(());
+    }
+    file_io::allocate(file, start..size.physical_bytes(), file_io::Allocation::ReserveKeepLength)
+}
+
 fn open_append_file_with_failure(
     size: SegmentSize,
     id: u64,
@@ -2415,7 +2455,7 @@ fn open_append_file_with_failure(
         .map_err(|error| WriteFailure::from_io(error, &path, "open segment"))?;
     let file = AppendFile { id, path, file, tail };
     if create {
-        file_io::extend_file(&file.file, size.physical_bytes())
+        reserve_segment(&file.file, 0, size)
             .map_err(|error| WriteFailure::from_io(error, &file.path, "allocate segment"))?;
     }
     Ok(file)

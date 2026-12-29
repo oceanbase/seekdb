@@ -16,27 +16,88 @@ use std::{collections::BTreeMap, iter::Peekable, ops::{Bound, RangeBounds}};
 
 use std::sync::Arc;
 use storage::sstable::Projection;
-use transaction::{FrozenRowVersion, Outcome, PhysicalReadLease, TxId, VisibleVersion};
+use transaction::{FrozenRowVersion, Outcome, TxId, VisibleVersion};
 
-use super::{PinnedTable, Error, PhysicalRow, TabletView};
+use super::{PinnedTable, Error, PhysicalRow, ReadPin, ScanVersion, TabletView};
+
+// A scan already owns the whole generation. Share that read's pin across
+// its streams instead of updating each SSTable's global reference count.
+enum StreamTable {
+    Snapshot(Arc<ReadPin>, usize),
+    Independent(PinnedTable),
+}
+
+impl AsRef<storage::sstable::Sstable> for StreamTable {
+    fn as_ref(&self) -> &storage::sstable::Sstable {
+        match self {
+            Self::Snapshot(pin, index) => &pin.physical.tables[*index],
+            Self::Independent(table) => table,
+        }
+    }
+}
 
 pub(crate) struct CommittedRows {
-    streams: Vec<Peekable<storage::sstable::Rows<PinnedTable>>>,
+    streams: Vec<storage::sstable::Rows<StreamTable>>,
     reverse: bool,
+    snapshot: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum VersionSelection {
+    All,
+    Before(u64, u64),
+    Snapshot(super::ScanWindow),
+}
+
+impl ReadPin {
+    pub(super) fn project_disk_rows(
+        self: &Arc<Self>,
+        range: crate::kv::Range,
+        reverse: bool,
+        versions: VersionSelection,
+        projection: Projection,
+        prefetch: usize,
+    ) -> Rows {
+        self.physical.project_disk_rows(range, reverse, Some(self), versions, projection, prefetch)
+    }
 }
 
 impl TabletView {
-
-    pub(crate) fn disk_rows(&self, range: crate::kv::Range, reverse: bool) -> Rows {
-        self.project_disk_rows(range, reverse, None, None, Projection::All, 0)
+    pub(super) fn point_row(
+        &self, key: &[u8], upper: u64, projection: Projection,
+    ) -> Result<Option<PhysicalRow>, Error> {
+        if self.tables.iter().any(|table| table.needs_sequence_merge()) {
+            let range = super::point_range(self.tablet, key, upper);
+            return self.project_disk_rows(range, false, None, VersionSelection::All, projection, 0)
+                .next().transpose();
+        }
+        // New flushes are appended. Probe them first, but use only the
+        // table's version bound to skip reads. A tombstone also shadows
+        // older values. On ties keep the first table in manifest order.
+        let (lo, end) = storage::sstable::row_point_bounds(self.tablet, key, upper);
+        let mut best: Option<PhysicalRow> = None;
+        for table in self.tables.iter().rev() {
+            if best.as_ref().is_some_and(|row| table.all_versions_before(row.version)) {
+                continue;
+            }
+            let row = table.first_from(&lo, Bound::Excluded(&end), &projection).map_err(Error::sstable)?;
+            if let Some(row) = row.filter(|row| best.as_ref().is_none_or(|prior| row.version >= prior.version)) {
+                best = Some(row);
+            }
+        }
+        Ok(best)
     }
 
-    pub(crate) fn project_disk_rows(
+    pub(crate) fn disk_rows(&self, range: crate::kv::Range, reverse: bool) -> Rows {
+        self.project_disk_rows(range, reverse, None, VersionSelection::All, Projection::All, 0)
+    }
+
+    fn project_disk_rows(
         &self,
         range: crate::kv::Range,
         reverse: bool,
-        lease: Option<&Arc<PhysicalReadLease>>,
-        before: Option<(u64, u64)>,
+        lease: Option<&Arc<ReadPin>>,
+        versions: VersionSelection,
         projection: Projection,
         prefetch: usize,
     ) -> Rows {
@@ -58,6 +119,10 @@ impl TabletView {
                     raw.end = Bound::Excluded(super::row_end(self.tablet, &key));
                 }
             }
+            let before = match versions {
+                VersionSelection::Before(version, sequence) => Some((version, sequence)),
+                _ => None,
+            };
             return Rows::Mixed(MixedRows { streams: self.tables.iter().enumerate().map(|(index, table)| {
                 let rows = storage::sstable::VersionRows::new(table.clone(), raw.clone(), reverse, projection.clone());
                 (table.clone(), rows.with_prefetch(depth(index)).peekable())
@@ -70,11 +135,22 @@ impl TabletView {
                 .iter()
                 .enumerate()
                 .map(|(index, table)| {
-                    let rows = storage::sstable::Rows::new(table.clone(), range.clone(), reverse, projection.clone());
-                    rows.with_prefetch(depth(index)).peekable()
+                    use storage::sstable::Rows;
+                    let table = match lease {
+                        Some(pin) => StreamTable::Snapshot(pin.clone(), index),
+                        None => StreamTable::Independent(table.clone()),
+                    };
+                    let rows = match versions {
+                        VersionSelection::Snapshot(window) => Rows::for_snapshot(
+                            table, range.clone(), reverse, projection.clone(), window.after, window.through,
+                        ),
+                        _ => Rows::new(table, range.clone(), reverse, projection.clone()),
+                    };
+                    rows.with_prefetch(depth(index))
                 })
                 .collect(),
             reverse,
+            snapshot: matches!(versions, VersionSelection::Snapshot(_)),
         })
     }
 }
@@ -83,35 +159,68 @@ impl Iterator for CommittedRows {
     type Item = Result<PhysicalRow, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let mut selected = None;
-        for (index, stream) in self.streams.iter_mut().enumerate() {
-            let Some(row) = stream.peek() else {
-                continue;
-            };
-            let Ok(row) = row else {
-                return stream.next().map(|row| row.map_err(Error::sstable));
-            };
-            if selected
-                .as_ref()
-                .is_none_or(|(_, prior): &(usize, &PhysicalRow)| {
-                    let order = row
-                        .key
-                        .cmp(&prior.key)
-                        .then_with(|| prior.version.cmp(&row.version));
-                    if self.reverse {
-                        order.is_gt()
-                    } else {
-                        order.is_lt()
-                    }
-                })
-            {
-                selected = Some((index, row));
+        match self.next_batch().transpose()? {
+            Ok((mut batch, _)) => batch.next().map(|r| r.map_err(Error::sstable)),
+            Err(e) => Some(Err(e)),
+        }
+    }
+}
+
+impl CommittedRows {
+    pub(super) fn visit<E: From<Error>>(
+        &mut self,
+        mut limit: usize,
+        visit: &mut impl FnMut(&[u8], ScanVersion, &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let single = self.streams.len() == 1;
+        while limit != 0 {
+            let Some((mut batch, _)) = self.next_batch()? else { break };
+            while let Some(item) = batch.next_with(|key, version, value| {
+                if let Some(value) = value {
+                    limit -= 1;
+                    visit(key, ScanVersion::Committed { version }, value)?;
+                }
+                Ok::<_, E>(())
+            }) {
+                item.map_err(Error::sstable)??;
+                if !single || limit == 0 { break; }
             }
         }
-        let (index, _) = selected?;
-        self.streams[index]
-            .next()
-            .map(|row| row.map_err(Error::sstable))
+        Ok(())
+    }
+
+    #[inline]
+    pub(super) fn next_batch(&mut self) -> Result<Option<(storage::sstable::RowBatch<'_>, u64)>, Error> {
+        let mut selected: Option<(storage::sstable::RowBatch<'_>, u64)> = None;
+        for stream in &mut self.streams {
+            let mut batch = stream.batch().map_err(Error::sstable)?;
+            let Some((key, version)) = batch.head() else { continue };
+            let version = match version {
+                FrozenRowVersion::Committed { version } | FrozenRowVersion::Resolved { version, .. } => version,
+                _ => return Err(Error::Corrupt),
+            };
+            if let Some((prior, previous)) = &mut selected {
+                let other = prior.head().unwrap().0;
+                let order = key.cmp(other);
+                if self.snapshot && order.is_eq() {
+                    // Both versions passed the same snapshot window. Drop the
+                    // older head before either stream fetches its overflow data.
+                    if version <= *previous {
+                        batch.discard();
+                        continue;
+                    }
+                    prior.discard();
+                } else {
+                    let order = order.then_with(|| (*previous).cmp(&version));
+                    let order = if self.reverse { order.reverse() } else { order };
+                    if !order.is_lt() {
+                        continue;
+                    }
+                }
+            }
+            selected = Some((batch, version));
+        }
+        Ok(selected)
     }
 }
 
@@ -135,7 +244,7 @@ pub(crate) struct MixedRows {
     streams: Vec<(PinnedTable, Peekable<storage::sstable::VersionRows<PinnedTable>>)>,
     reverse: bool,
     range: crate::kv::Range,
-    lease: Option<Arc<PhysicalReadLease>>,
+    lease: Option<Arc<ReadPin>>,
     before: Option<(u64, u64)>,
     buffered: std::vec::IntoIter<(u64, PhysicalRow)>,
 }
@@ -187,7 +296,7 @@ impl MixedRows {
                         FrozenRowVersion::Resolved { version, sequence } => (version, sequence),
                         FrozenRowVersion::Pending { transaction, sequence } => {
                             let version = if let Some(lease) = &self.lease {
-                                match table.pending_visibility(lease, transaction, sequence).map_err(Error::transaction)? {
+                                match table.pending_visibility(&lease.overlay, transaction, sequence).map_err(Error::transaction)? {
                                     None => continue,
                                     Some(VisibleVersion::OwnWrite) => u64::MAX,
                                     Some(VisibleVersion::Committed { version }) => version,

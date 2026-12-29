@@ -164,6 +164,12 @@ impl Writer<'_> {
         Ok(self.snapshot.changed_since(leaf.leaf()?.base.tablet, &key, start)?)
     }
 
+    // Installing a delete protects the old key. These paths need it earlier,
+    // while SQL still has work to do before the storage mutation.
+    fn needs_old_key_before_write(&self, table: &Relation) -> bool {
+        table.is_system() || table.has_triggers() || self.references.needs_prelock()
+    }
+
     pub(crate) fn reserve_old_key(&self, table: &Relation, row: &[ScalarValue]) -> error::Result<()> {
         self.lock_old(table, row, engine::RowLockMode::Update)
     }
@@ -774,7 +780,9 @@ impl StatementWriter for StatementRows<'_, '_> {
         let storage = leaf;
         let values = storage.leaf_values(row)?;
         self.writer.check_reentry(storage, &values, Modification::Delete)?;
-        self.writer.reserve_old_key(storage, &values)?;
+        if self.writer.return_old_xmin || self.writer.needs_old_key_before_write(storage) {
+            self.writer.reserve_old_key(storage, &values)?;
+        }
         let old_xmin = if self.writer.return_old_xmin {
             let leaf = storage.leaf()?;
             let key = row_store::row_key(&leaf.codec, &values)?;
@@ -902,16 +910,16 @@ impl StatementWriter for StatementRows<'_, '_> {
         // A key-share holder allows non-key changes. Use final values
         // after BEFORE triggers and stored generated columns.
         let codec = source.codec();
-        let changed = !moved && codec.primary_slots().iter().any(|&i| before[i] != after[i])
+        let primary_changed = !moved && codec.primary_slots().iter().any(|&i| before[i] != after[i])
             && row_store::row_key(codec, before)? != row_store::row_key(codec, after)?;
-        if !moved && (changed
-            || source.leaf()?.indexes.iter().filter(|i| i.unique && i.predicate.is_none())
-                .filter_map(|i| source.unique_key(i.tablet)?.1)
-                .any(|slots| slots.iter().any(|&slot| before[slot] != after[slot])))
-        {
-            self.writer.reserve_old_key(source, before)?;
-        }
         if !moved {
+            let unique_changed = source.leaf()?.indexes.iter()
+                .filter(|i| i.unique && i.predicate.is_none())
+                .filter_map(|i| source.unique_key(i.tablet)?.1)
+                .any(|slots| slots.iter().any(|&slot| before[slot] != after[slot]));
+            if unique_changed || (primary_changed && self.writer.needs_old_key_before_write(source)) {
+                self.writer.reserve_old_key(source, before)?;
+            }
             self.writer
                 .check_reentry_since(source, before, Modification::Update, snapshot)?;
         }
@@ -926,7 +934,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
             self.writer.update_relation_estimates(source, before, after, assigned)?;
             row_store::row_key(codec, before)?
-        } else if moved || changed {
+        } else if moved || primary_changed {
             if !moved { self.writer.rows.delete(source.leaf()?, before)?; }
             self.writer.rows.insert_returning_key(dest.leaf()?, after, temporary_id.as_ref().map(|f| f as &_))
                 .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, dest, after))?

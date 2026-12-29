@@ -220,6 +220,12 @@ impl ActionPlan {
 }
 
 impl References {
+    pub(super) fn needs_prelock(&self) -> bool {
+        !self.departures.is_empty() || self.plans.values().any(|plan| {
+            !plan.actions.is_empty() || !plan.checks.is_empty() || !plan.indexes.is_empty()
+        })
+    }
+
     pub(super) fn order_deletes(
         &self,
         table: &Relation,

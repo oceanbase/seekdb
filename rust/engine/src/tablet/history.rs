@@ -47,14 +47,14 @@ impl HistoryPlan {
 
 // Size tiers are derived from existing references. Prefer the cheapest
 // comparable adjacent runs. Bound read amplification even with skewed sizes.
-fn select_inputs(view: &super::TabletView, boundary: DecisionBoundary, advance: bool, sweep: bool)
+fn select_inputs(view: &super::TabletView, boundary: DecisionBoundary, floor: u64, sweep: bool)
     -> Result<Option<std::ops::Range<usize>>, Error>
 {
     let tables = &view.tables;
     if tables.is_empty() { return Ok(None); }
     // A cold run with a finished writer must make progress even when its
     // neighbours are too large to join it. Never pull in unrelated tables.
-    let group = size_group(tables, advance, sweep);
+    let group = size_group(view, floor, sweep);
     for (index, table) in tables.iter().enumerate() {
         for id in table.pending_transactions() {
             if !matches!(table.outcome_at(id, boundary).map_err(Error::transaction)?, Outcome::Active) {
@@ -65,13 +65,23 @@ fn select_inputs(view: &super::TabletView, boundary: DecisionBoundary, advance: 
     Ok(group)
 }
 
-fn size_group(tables: &[PinnedTable], advance: bool, sweep: bool)
+fn size_group(view: &super::TabletView, floor: u64, sweep: bool)
     -> Option<std::ops::Range<usize>>
 {
+    let tables = &view.tables;
     let n = tables.len();
     let full = Some(0..n);
     if sweep && n > 1 { return full; }
-    if !advance && n < FAN_IN { return None; }
+    // A released snapshot can leave most bytes in one oversized run.
+    // A partial merge may already have advanced the floor past that run.
+    // Keep normal tiering when a major baseline needs a second anchor.
+    if (2..=MAX_RUNS).contains(&n) && view.major_baseline.is_none() {
+        let history = tables.iter().map(|t| t.estimated_history_bytes(floor)).sum::<u64>();
+        if history != 0 && history.saturating_mul(2) >= tables.iter().map(|t| t.encoded_bytes()).sum() {
+            return full;
+        }
+    }
+    if floor <= view.history_floor && n < FAN_IN { return None; }
     if n == 1 { return full; }
     let sizes: Vec<_> = tables.iter().map(|t| t.encoded_bytes()).collect();
     // Keep a tiny tablet in one block when possible. Splitting it would
@@ -127,8 +137,8 @@ impl TabletStore {
             return Ok(None);
         }
         let boundary = engine.decision_boundary().map_err(Error::transaction)?;
-        let advance = oldest.min(view.flushed_through()) > view.history_floor;
-        let Some(inputs) = select_inputs(&view, boundary, advance, sweep)? else { return Ok(None) };
+        let floor = oldest.min(view.flushed_through());
+        let Some(inputs) = select_inputs(&view, boundary, floor, sweep)? else { return Ok(None) };
         Ok(Some(HistoryPlan { view, inputs, boundary }))
     }
 

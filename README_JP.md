@@ -536,7 +536,7 @@ seekdb のハイブリッド検索 + マルチモデルエンジンは、従来�
 
 ### ソースからビルド
 
-ビルド前に、お使いの OS に必要なツールチェーンと依存関係をインストールしてください。詳細は[ツールチェーンのインストール](docs/developer-guide/en/toolchain.md)を参照してください。
+ビルド前に、お使いの OS に必要なツールチェーンと依存関係をインストールしてください。
 
 ```bash
 git clone --branch seekrust https://github.com/oceanbase/seekdb.git

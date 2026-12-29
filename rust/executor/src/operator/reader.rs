@@ -688,6 +688,13 @@ pub trait ScanReader: ReadTypes {
     fn prepare_row_lock(&self, _table: &Self::Table) -> Result<(), Self::Error> {
         Err(physical_expr::Error::MissingInput.into())
     }
+    /// Lock exactly the requested FOR UPDATE rows, or acquire none and
+    /// return false to use the ordinary per-row wait path.
+    fn try_lock_group(
+        &self, _table: &Self::Table, _rows: &[Vec<ScalarValue>], _slots: std::ops::Range<usize>,
+    ) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
     /// False means a conflicting row was skipped and must not count toward LIMIT.
     fn lock_row(&self, _table: &Self::Table, _key: &[ScalarValue], _policy: physical_plan::LockPolicy) -> Result<bool, Self::Error> {
         Err(physical_expr::Error::MissingInput.into())

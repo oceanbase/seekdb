@@ -22,7 +22,7 @@ use crate::TabletPublication;
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     num::NonZeroUsize,
-    sync::{Arc, Mutex, RwLock, atomic::Ordering},
+    sync::{Arc, RwLock, atomic::Ordering},
 };
 
 #[derive(Default)]
@@ -63,11 +63,22 @@ impl PhysicalReadPins {
 
 #[derive(Clone, Copy)]
 enum Eviction {
-    SnapshotFloor { no_pending_sstables: bool },
+    SnapshotFloor,
+    Resume,
     DurableHistory,
+    PublishedHistory { floor: u64 },
 }
 
-fn require_coverage(required: Option<&TabletPublication>, supplied: Option<TabletPublication>) -> Result<()> {
+pub(super) fn validate_publication(tablet: TabletId, coverage: Option<TabletPublication>) -> Result<()> {
+    if coverage.is_some_and(|proof| {
+        proof.tablet != tablet || proof.from_exclusive >= proof.through || proof.replay_lsn == 0
+    }) {
+        return Err(Error::InvalidVersion);
+    }
+    Ok(())
+}
+
+pub(super) fn require_coverage(required: Option<&TabletPublication>, supplied: Option<TabletPublication>) -> Result<()> {
     if required.is_some_and(|required| !supplied.is_some_and(|proof| proof.covers(*required))) {
         return Err(Error::PhysicalMergeRequired);
     }
@@ -78,6 +89,9 @@ pub(super) struct DeferredEviction {
     installed: TabletPublication,
     position: wal::BaseInfo,
     ready_after: u64,
+    // A complete export is certified for this publication only. A restart
+    // or a different cutoff must fall back to the ordinary snapshot floor.
+    published_floor: Option<u64>,
     full_pass: bool,
 }
 
@@ -87,12 +101,23 @@ pub(super) struct PendingPublication {
     after: Option<Arc<[u8]>>,
 }
 
+pub(super) struct InsertCoverage {
+    tablet: TabletId,
+    generation: u64,
+    discarded: Option<u64>,
+    required: Option<TabletPublication>,
+}
+
 impl State {
-    fn defer_eviction(&mut self, installed: TabletPublication, position: wal::BaseInfo, ready_after: u64) {
+    fn defer_eviction(
+        &mut self, installed: TabletPublication, position: wal::BaseInfo,
+        ready_after: u64, published_floor: Option<u64>,
+    ) {
         let entry = self.live.deferred_evictions.entry(installed.tablet).or_insert(DeferredEviction {
-            installed, position, ready_after, full_pass: false,
+            installed, position, ready_after, published_floor: None, full_pass: false,
         });
         if installed.covers(entry.installed) {
+            entry.published_floor = published_floor;
             entry.installed = installed;
             entry.position = position;
             entry.ready_after = entry.ready_after.max(ready_after);
@@ -111,6 +136,37 @@ impl State {
             Some(&version) => Ok(Some(version)),
             None => self.pages.discarded(id),
         }
+    }
+
+    // Only the selected pages are immutable between installations. Eviction
+    // and older physical leases can override their answers under State at any
+    // time, including between admission retries in the same statement.
+    pub(super) fn insert_coverage(
+        &self, tablet: TabletId, entry: &super::TxEntry,
+    ) -> Result<(Option<u64>, Option<TabletPublication>)> {
+        if !self.pages.has_coverage_pages()
+            || self.physical_dependencies.contains_key(&tablet)
+            || self.live.resident_only.contains(&tablet)
+            || self.discarded_versions.contains_key(&tablet)
+        {
+            return Ok((self.discarded_through(tablet)?, self.required_root(tablet)?));
+        }
+
+        let generation = self.live.installed_page_generation;
+        let writer = &entry.workspace().writer;
+        if let Some(hit) = writer.lock().unwrap().insert_coverage.as_ref()
+            .filter(|c| c.tablet == tablet && c.generation == generation)
+        {
+            return Ok((hit.discarded, hit.required));
+        }
+        let discarded = self.pages.discarded(tablet)?;
+        let required = self.pages.dependency(tablet)?;
+        let coverage = InsertCoverage { tablet, generation, discarded, required };
+        match &mut writer.lock().unwrap().insert_coverage {
+            Some(slot) => **slot = coverage,
+            empty @ None => *empty = Some(Box::new(coverage)),
+        }
+        Ok((discarded, required))
     }
 
     pub(super) fn require_physical_coverage(
@@ -161,6 +217,7 @@ impl super::Reader {
             }
         }
         state.pages.acknowledge(records);
+        state.live.installed_page_generation = records.checkpoint().generation;
         drop(shards);
         for page in records.physical_pages() {
             if state.transactions.records.clean_storage_page(page) {
@@ -190,11 +247,7 @@ impl Snapshot {
         tablet: TabletId,
         coverage: Option<TabletPublication>,
     ) -> Result<PhysicalReadLease> {
-        if coverage.is_some_and(|proof| {
-            proof.tablet != tablet || proof.from_exclusive >= proof.through || proof.replay_lsn == 0
-        }) {
-            return Err(Error::InvalidVersion);
-        }
+        validate_publication(tablet, coverage)?;
         if self.handles.reader.fenced.load(Ordering::Acquire) {
             return Err(Error::Fenced);
         }
@@ -215,7 +268,8 @@ impl Snapshot {
             tablet,
             coverage,
             projection: Vec::new(),
-            prefetched: Mutex::new(None),
+            points: Default::default(),
+            live_at_snapshot: Default::default(),
         })
     }
 }
@@ -246,12 +300,26 @@ impl Engine {
         installed: TabletPublication,
         budget: NonZeroUsize,
     ) -> Result<(usize, bool)> {
-        self.evict_published_rows(boundary, installed, budget, false)
+        self.evict_published_rows(boundary, installed, budget, Eviction::SnapshotFloor)
     }
 
-    pub(crate) fn evict_published_rows(
+    /// The installed root contains committed history down to `floor`. Readers
+    /// must pin that root or a covering successor before relying on the disk image.
+    pub fn evict_published_history(
         &self, boundary: &crate::TabletFreezeBoundary, installed: TabletPublication,
-        budget: NonZeroUsize, no_pending_sstables: bool,
+        budget: NonZeroUsize, floor: u64,
+    ) -> Result<(usize, bool)> {
+        if !boundary.complete_prefix || boundary.omitted_retired_history
+            || installed.through != boundary.position.prev_scn || installed.from_exclusive != 0
+        {
+            return Err(Error::InvalidVersion);
+        }
+        self.evict_published_rows(boundary, installed, budget, Eviction::PublishedHistory { floor })
+    }
+
+    fn evict_published_rows(
+        &self, boundary: &crate::TabletFreezeBoundary, installed: TabletPublication,
+        budget: NonZeroUsize, policy: Eviction,
     ) -> Result<(usize, bool)> {
         if installed.tablet.0 == 0 {
             return Err(Error::InvalidVersion);
@@ -281,7 +349,7 @@ impl Engine {
                 publication.after = None;
             }
         }
-        self.evict_at_applied_position(installed, budget, Some(boundary.position), Eviction::SnapshotFloor { no_pending_sstables })
+        self.evict_at_applied_position(installed, budget, Some(boundary.position), policy)
     }
 
     /// Resume eviction from the durable Tablet root, including after restart.
@@ -292,7 +360,7 @@ impl Engine {
         installed: TabletPublication,
         budget: NonZeroUsize,
     ) -> Result<(usize, bool)> {
-        self.evict_at_applied_position(installed, budget, None, Eviction::SnapshotFloor { no_pending_sstables: false })
+        self.evict_at_applied_position(installed, budget, None, Eviction::Resume)
     }
 
     /// Release rows after their complete committed MVCC history has been
@@ -308,15 +376,35 @@ impl Engine {
 
     /// Nominate installed tablets once their previously protected interval is readable from disk.
     /// The storage owner reopens the current root before authorizing any removal.
-    pub fn tablets_for_eviction(&self) -> Vec<TabletId> {
+    /// Limit entries examined, including blocked leases. Keep the end of
+    /// the pass fixed so new publications cannot keep a worker awake forever.
+    pub fn tablets_for_eviction(
+        &self,
+        remaining: &mut Option<std::ops::RangeInclusive<TabletId>>,
+        limit: NonZeroUsize,
+    ) -> Vec<TabletId> {
         let state = self.reader.state.read().unwrap();
-        if state.live.deferred_evictions.is_empty() || state.live.fenced {
+        let pending = &state.live.deferred_evictions;
+        let range = remaining.take();
+        if pending.is_empty() || state.live.fenced {
             return Vec::new();
         }
+        let range = range.unwrap_or_else(|| {
+            *pending.first_key_value().unwrap().0..=*pending.last_key_value().unwrap().0
+        });
+        let end = *range.end();
+        let mut entries = pending.range(range);
         let floor = self.reader.snapshots.oldest().unwrap_or(u64::MAX);
-        state.live.deferred_evictions.iter().filter_map(|(&id, work)| {
-            (work.ready_after <= floor && !self.reader.physical_read_pins.shard(id).read().unwrap().blocks(work.installed) && !state.rows.tablet_images_are_borrowed(id)).then_some(id)
-        }).collect()
+        let readable = (state.live.undecided.load(Ordering::Relaxed) == 0)
+            .then(|| state.read_floor(&self.reader.snapshots));
+        let ready = entries.by_ref().take(limit.get()).filter_map(|(&id, work)| {
+            let covered = work.published_floor.zip(readable).is_some_and(|(from, oldest)| from <= oldest);
+            ((work.ready_after <= floor || covered)
+                && !self.reader.physical_read_pins.shard(id).read().unwrap().blocks(work.installed)
+                && !state.rows.tablet_images_are_borrowed(id)).then_some(id)
+        }).collect();
+        *remaining = entries.next().map(|(&next, _)| next..=end);
+        ready
     }
 
     fn evict_at_applied_position(
@@ -349,10 +437,9 @@ impl Engine {
         {
             return Err(Error::InvalidVersion);
         }
-        let index;
+        let mut batch = memtable::ReclaimBatch::default();
         let retired;
-        let mut tablet_rows;
-        let (mut result, more) = {
+        let (result, more) = {
             let mut state = self.reader.state.write().unwrap();
             state.running()?;
             if state.retired_tablets.contains_key(&installed.tablet) {
@@ -360,12 +447,25 @@ impl Engine {
                 return Ok((0, false));
             }
             let target = state.latest_version.min(installed.through);
-            let (through, no_pending_sstables) = match policy {
-                Eviction::DurableHistory if state.live.undecided.load(Ordering::Relaxed) == 0 => (target, false),
+            // Check writer admission and snapshot retention while holding the same
+            // state lock that publishes the eviction. Keep normal reclamation
+            // progressing if a writer entered after the flush was staged.
+            let snapshot_limit = || target.min(self.reader.snapshots.oldest().unwrap_or(u64::MAX));
+            let no_writers = || state.live.undecided.load(Ordering::Relaxed) == 0;
+            let published_floor = match policy {
+                Eviction::PublishedHistory { floor } => Some(floor),
+                Eviction::Resume => state.live.deferred_evictions.get(&installed.tablet)
+                    .filter(|work| work.installed == installed)
+                    .and_then(|work| work.published_floor),
+                _ => None,
+            };
+            let through = match policy {
+                Eviction::DurableHistory if no_writers() => target,
                 Eviction::DurableHistory => return Ok((0, false)),
-                Eviction::SnapshotFloor { no_pending_sstables } => (
-                    target.min(self.reader.snapshots.oldest().unwrap_or(u64::MAX)), no_pending_sstables,
-                ),
+                _ if no_writers() && published_floor.is_some_and(|floor| {
+                    floor <= state.read_floor(&self.reader.snapshots)
+                }) => target,
+                _ => snapshot_limit(),
             };
             // Publication and eviction run under different locks. A later
             // publisher may have already reclaimed against a newer root.
@@ -377,7 +477,7 @@ impl Engine {
             require_coverage(required.as_ref(), Some(installed))?;
             let mut pins = self.reader.physical_read_pins.shard(installed.tablet).write().unwrap();
             if pins.blocks(installed) || state.rows.tablet_images_are_borrowed(installed.tablet) {
-                state.defer_eviction(installed, position, through);
+                state.defer_eviction(installed, position, through, published_floor);
                 return Ok((0, false));
             }
             let at_start = !state.rows.has_pending_committed_reclaim(installed);
@@ -407,21 +507,7 @@ impl Engine {
                 ..
             } = &mut *state;
             retired = rows.detach_decided(installed, through);
-            index = if through > installed.from_exclusive {
-                rows.reclaim_index(installed)
-            } else {
-                None
-            };
-            tablet_rows = index.as_ref().map(|index| index.reclaim());
-            let mut result = if let Some(tablet_rows) = tablet_rows.as_mut() {
-                rows.reclaim_versions(tablet_rows, installed, through, budget, transactions, no_pending_sstables)
-            } else {
-                // The entire interval is still protected; leave the index untouched.
-                crate::mvcc::CommittedReclaim {
-                    protected_through: if rows.contains_tablet(installed.tablet) { target } else { 0 },
-                    ..Default::default()
-                }
-            };
+            let mut result = rows.reclaim_versions(&mut batch, installed, target, through, budget);
             if retired.is_some() {
                 result.discarded_through = through;
             }
@@ -437,7 +523,7 @@ impl Engine {
             result.images.append(&mut pending_images);
             let more = more_pending || rows.has_pending_committed_reclaim(installed);
             if result.protected_through > through {
-                state.defer_eviction(installed, position, result.protected_through);
+                state.defer_eviction(installed, position, result.protected_through, published_floor);
             } else if let Some(entry) = state.live.deferred_evictions.get_mut(&installed.tablet) {
                 if at_start {
                     entry.full_pass = through >= entry.ready_after && installed.covers(entry.installed);
@@ -448,16 +534,14 @@ impl Engine {
             }
             (result, more)
         };
-        // The tablet latch still excludes new reservations on these slots.
-        // The coverage and visibility changes above are already published.
-        let empty = tablet_rows.as_mut().is_some_and(|rows| rows.unlink(&result.empty_slots, &mut result.empty_chains));
-        drop(tablet_rows);
-        drop(index);
-        if empty {
+        // Visibility is published. Release the index before reacquiring State.
+        let removed = result.removed_versions();
+        drop(result);
+        if batch.emptied() {
             self.reader.state.write().unwrap().rows.forget_empty_tablet(installed.tablet);
         }
         let detached = retired.map_or(0, crate::mvcc::RetiredTables::release);
-        Ok((detached + result.removed_versions(), more))
+        Ok((detached + removed, more))
     }
 
     fn validate_tablet_publication(

@@ -1047,6 +1047,26 @@ impl ScanReader for Access<'_> {
         Ok(())
     }
 
+    fn try_lock_group(
+        &self, table: &BindingId, rows: &[Vec<ScalarValue>], slots: std::ops::Range<usize>,
+    ) -> error::Result<bool> {
+        let tx = self.owner.ok_or_else(sql_error::unsupported)?;
+        let statement = self.statement.ok_or_else(sql_error::unsupported)?;
+        let binding = self.binding(table)?;
+        let mut batch = Vec::with_capacity(rows.len());
+        for row in rows {
+            let key = row.get(slots.clone()).ok_or_else(sql_error::invalid_row)?;
+            batch.push(binding.lock_key(key)?);
+        }
+        drop(binding);
+        let Some(&(target, _)) = batch.first() else { return Ok(false) };
+        if batch.iter().any(|(t, _)| t.tablet != target.tablet || t.schema_version != target.schema_version) {
+            return Ok(false);
+        }
+        let keys: Vec<&[u8]> = batch.iter().map(|(_, key)| key.as_slice()).collect();
+        self.instance.engine().try_lock_group(tx, statement, target, &keys)
+    }
+
     fn lock_row(&self, table: &BindingId, keys: &[ScalarValue], policy: physical_plan::LockPolicy) -> error::Result<bool> {
         use physical_plan::LockPolicy;
         let tx = self.owner.ok_or_else(sql_error::unsupported)?;
