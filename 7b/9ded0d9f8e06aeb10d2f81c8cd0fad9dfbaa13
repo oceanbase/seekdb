@@ -1,0 +1,106 @@
+rust/catalog-storage/src/lib.rs
+  h_d52e93c5978515 211-217,221-222,225,247-251
+rust/catalog/src/descriptor.rs
+  h_d52e93c5978515 97,534,566
+rust/catalog/src/edit/index_tree.rs
+  h_d52e93c5978515 588
+rust/catalog/src/edit/indexes.rs
+  h_d52e93c5978515 225,286,326,334,370
+rust/catalog/src/edit/namespace.rs
+  h_d52e93c5978515 217,223,236
+rust/catalog/src/edit/publication.rs
+  h_d52e93c5978515 133
+rust/catalog/src/edit/statistics/analyze.rs
+  h_d52e93c5978515 103
+rust/catalog/src/edit/table.rs
+  h_d52e93c5978515 68,72,129-136
+rust/catalog/src/index_keys.rs
+  h_d52e93c5978515 818,891
+rust/catalog/src/integrity.rs
+  h_d52e93c5978515 1215-1220,1307,1321
+rust/catalog/src/lib.rs
+  h_d52e93c5978515 649
+rust/catalog/src/records.rs
+  h_d52e93c5978515 851
+rust/catalog/src/relation.rs
+  h_d52e93c5978515 35-37,85,296-303,352,367-368,377,544-549,663,665-668,693,711-712,780-785,843-844,865,880
+rust/catalog/src/resolve/namespace.rs
+  h_d52e93c5978515 1054,1072
+rust/ddl/src/index/storage.rs
+  h_d52e93c5978515 22-27,32-55,67,91,103,155,223-225,249,258,260-266,282
+rust/engine/src/access.rs
+  h_d52e93c5978515 351-373,758,760,819-823,825
+rust/engine/src/catalog.rs
+  h_d52e93c5978515 355-372,394,397-398,402-414,416-423,425-428,431,437-442,445-455,457-473
+rust/engine/src/database.rs
+  h_d52e93c5978515 91,100-103
+rust/engine/src/lib.rs
+  h_d52e93c5978515 24,180
+rust/engine/src/online_index.rs
+  h_d52e93c5978515 1-116
+rust/engine/src/startup.rs
+  h_d52e93c5978515 137,139,145-147,183
+rust/engine/src/tablet.rs
+  h_d52e93c5978515 17-18,380-382,428-429,438,621-622,628,632,857,1052,1076,1159,1176,1187,1189,1227-1230
+rust/engine/src/tablet/backfill_log.rs
+  h_d52e93c5978515 18,22-23,25-26,28,30,33,37,41,47-50,52,56-60,82
+rust/engine/src/tablet/effects.rs
+  h_d52e93c5978515 18,27-30,43-59,70-72
+rust/engine/src/tablet/history.rs
+  h_d52e93c5978515 122-128,130,213
+rust/engine/src/tablet/index.rs
+  h_d52e93c5978515 1-237
+rust/engine/src/tablet/metadata.rs
+  h_d52e93c5978515 34
+rust/engine/src/tablet/publication.rs
+  h_d52e93c5978515 21,26,83-84,88-91,95-96,99,101-102,106-110,115-124,129-130,132-141,146-167,293-298,301-302,304-307,309-311,315-319,321-337,339-343,345-348,351-355,359-364,366-369,371-372,374-378
+rust/engine/src/tablet/sstable_manifest/change.rs
+  h_d52e93c5978515 156-164
+rust/engine/src/tablet_lifecycle.rs
+  h_d52e93c5978515 32,142-145,150-151,159,189
+rust/row-format/src/lib.rs
+  h_d52e93c5978515 46,48-49
+rust/row-store/src/mutations.rs
+  h_d52e93c5978515 50,141-146,177-184,189,208-210,222-228,234-236,328,342,375
+rust/sql/src/rows/write.rs
+  h_d52e93c5978515 833-834
+rust/sql/src/session/ddl.rs
+  h_d52e93c5978515 115-116
+rust/sql/src/session/write.rs
+  h_d52e93c5978515 58,644,647-649,654,811-812,1079-1080
+rust/sql/src/session/write/commands.rs
+  h_d52e93c5978515 665
+rust/storage-row/src/write.rs
+  h_d52e93c5978515 26-34,69-78
+rust/transaction/src/txn.rs
+  h_d52e93c5978515 268,1974,1988,1990,4624-4631,4652-4656,4659,4953-4958,4969,5113
+rust/transaction/src/txn/index_changes.rs
+  h_d52e93c5978515 18,23-34,36,39-60,63-84
+rust/transaction/src/txn/lock_waits.rs
+  h_d52e93c5978515 560-561,570-586
+tests/pgtest/cases/concurrency/r/create_index_concurrently.result
+  h_d52e93c5978515 1-2,17-57
+tests/pgtest/cases/concurrency/t/create_index_concurrently.test
+  h_d52e93c5978515 20,22-27,59-61,69,71,74-76,83-84,87-91,93-262
+tests/pgtest/cases/recovery/r/concurrent_expression_index.result
+  h_d52e93c5978515 2,9-18
+tests/pgtest/cases/recovery/t/concurrent_expression_index.test
+  h_d52e93c5978515 28-56
+tests/pgtest/include/wait_for_index_writer.inc
+  h_d52e93c5978515 1-14
+tests/recovery/catalog_crash.py
+  h_d52e93c5978515 641-682,718
+tests/recovery/native_server.py
+  h_d52e93c5978515 46-47,2197-2285,2290-2316,2318-2330,2342,2348-2350
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "7b9ded0d9f8e06aeb10d2f81c8cd0fad9dfbaa13",
+  "prompts": {},
+  "humans": {
+    "h_d52e93c5978515": {
+      "author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  }
+}
