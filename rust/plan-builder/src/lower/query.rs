@@ -348,13 +348,15 @@ fn input<C: PlanCatalog>(
     }
 }
 
+type PlannedJoin<Table, Index> = (Operator<Table, Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>);
+
 fn join_inputs<C: PlanCatalog>(
     node: LogicalOperator<'_>,
     parents: &[&[Vec<u64>]],
     filters: &mut Vec<query::Predicate>,
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
-) -> Result<(Operator<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
+) -> Result<PlannedJoin<C::Table, C::Index>, C::Error> {
     join_tree(node, parents, filters, catalog, parameters, JoinRequest::default())
 }
 
@@ -368,6 +370,50 @@ struct JoinRequest<'a> {
     grouped: bool,
 }
 
+fn bind_anti_extension<C: PlanCatalog>(
+    node: LogicalOperator<'_>,
+    parents: &[&[Vec<u64>]],
+    filters: &mut Vec<query::Predicate>,
+    catalog: &mut C,
+    parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
+    request: JoinRequest<'_>,
+) -> Result<PlannedJoin<C::Table, C::Index>, C::Error> {
+    let base = request.preceding.len();
+    let LogicalOperator::Join { left, right, conditions, .. } = node else { return Err(Unsupported.into()) };
+    let LogicalOperator::Join { left: build, right: unused, .. } = *right else { return Err(Unsupported.into()) };
+    let left = input(*left, &[], &[], parents, catalog, parameters)?;
+    let build = input(*build, &[], &[], parents, catalog, parameters)?;
+    // Bind the omitted input for permissions, metadata and all original
+    // range slots. Only the two inputs of the anti join are executed.
+    let unused = input(*unused, &[], &[], parents, catalog, parameters)?;
+    if let Some(columns) = request.output_columns {
+        left.append_columns(columns)?;
+        let start = columns.len();
+        build.append_columns(columns)?;
+        unused.append_columns(columns)?;
+        for c in &mut columns[start..] { c.nullable = true; }
+    }
+    let width = left.slots.len();
+    let nulls = build.slots.len() + unused.slots.len();
+    let mut slots = vec![Vec::new(); base];
+    slots.extend([left.slots, build.slots, unused.slots]);
+    let mut bindings = PhysicalExprBuilder::correlated(parents, &slots);
+    let (probe, key) = reduce::subtree_key(&conditions, width, &mut bindings).ok_or(Unsupported)?;
+    let join = Operator::Join {
+        outer: Box::new(outer_node(left.source)), inner: build.source,
+        method: physical_plan::JoinMethod::Hash { outer: vec![probe], inner: key },
+        condition: physical_plan::JoinCondition {
+            predicates: physical_expr::ExpressionGroup::predicates(vec![bindings.predicate(&conditions[0])?]), output: physical_plan::JoinOutput::Anti,
+            on_probes: Vec::new(), lateral: false, left_nulls: None, parent_width: 0,
+            reuse: physical_plan::InnerReuse::Scan,
+        },
+    };
+    let root = Operator::Projection { input: Box::new(join), expressions: reduce::null_extend(width, nulls) };
+    slots.drain(..base);
+    filters.clear();
+    Ok((root, slots, vec![left.origin, build.origin, unused.origin]))
+}
+
 // A subtree keeps the range table's absolute relation indices. Empty
 // leading slot lists consume no physical columns and prevent accidental
 // references to relations outside this side of the join.
@@ -378,7 +424,14 @@ fn join_tree<C: PlanCatalog>(
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
     request: JoinRequest<'_>,
-) -> Result<(Operator<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
+) -> Result<PlannedJoin<C::Table, C::Index>, C::Error> {
+    // Bind the specialized anti join without retaining its temporary
+    // operators on each recursive descent through ordinary joins.
+    if matches!(&node, LogicalOperator::Join {
+        strategy: Some(JoinPlan { method: JoinStrategy::AntiExtension, .. }), ..
+    }) {
+        return bind_anti_extension(node, parents, filters, catalog, parameters, request);
+    }
     let JoinRequest {
         preceding, mut output_columns, first_row, grouped,
     } = request;
@@ -424,41 +477,6 @@ fn join_tree<C: PlanCatalog>(
     };
     if matches!(node, LogicalOperator::OneRow) {
         return Ok((Operator::OneRow, Vec::new(), Vec::new()));
-    }
-    if matches!(&node,LogicalOperator::Join{strategy:Some(JoinPlan{method:JoinStrategy::AntiExtension,..}),..}) {
-        let LogicalOperator::Join { left, right, conditions, .. } = node else { unreachable!() };
-        let LogicalOperator::Join { left: build, right: unused, .. } = *right else { unreachable!() };
-        let left = input(*left, &[], &[], parents, catalog, parameters)?;
-        let build = input(*build, &[], &[], parents, catalog, parameters)?;
-        // Bind the omitted input for permissions, metadata and all original
-        // range slots. Only the two inputs of the anti join are executed.
-        let unused = input(*unused, &[], &[], parents, catalog, parameters)?;
-        if let Some(columns) = output_columns {
-            left.append_columns(columns)?;
-            let start = columns.len();
-            build.append_columns(columns)?;
-            unused.append_columns(columns)?;
-            for c in &mut columns[start..] { c.nullable = true; }
-        }
-        let width = left.slots.len();
-        let nulls = build.slots.len() + unused.slots.len();
-        let mut slots = vec![Vec::new(); base];
-        slots.extend([left.slots, build.slots, unused.slots]);
-        let mut bindings = PhysicalExprBuilder::correlated(parents, &slots);
-        let (probe, key) = reduce::subtree_key(&conditions, width, &mut bindings).ok_or(Unsupported)?;
-        let join = Operator::Join {
-            outer: Box::new(outer_node(left.source)), inner: build.source,
-            method: physical_plan::JoinMethod::Hash { outer: vec![probe], inner: key },
-            condition: physical_plan::JoinCondition {
-                predicates: physical_expr::ExpressionGroup::predicates(vec![bindings.predicate(&conditions[0])?]), output: physical_plan::JoinOutput::Anti,
-                on_probes: Vec::new(), lateral: false, left_nulls: None, parent_width: 0,
-                reuse: physical_plan::InnerReuse::Scan,
-            },
-        };
-        let root = Operator::Projection { input: Box::new(join), expressions: reduce::null_extend(width, nulls) };
-        slots.drain(..base);
-        filters.clear();
-        return Ok((root, slots, vec![left.origin, build.origin, unused.origin]));
     }
     if fixed_keys.is_some() { filters.clear(); }
     let mut inputs = Vec::new();

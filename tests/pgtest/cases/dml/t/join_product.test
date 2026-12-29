@@ -7,3 +7,24 @@ SELECT * FROM headline h CROSS JOIN ledger l ORDER BY 1,2,3,4;
 SELECT label, cost FROM headline h JOIN ledger l ON h.item<=l.item ORDER BY 1,2;
 SELECT label, l.cost, r.cost FROM headline h CROSS JOIN ledger l CROSS JOIN ledger r ORDER BY 1,2,3;
 SELECT * FROM headline JOIN ledger USING(item) ORDER BY 1,2,3;
+-- Keep the right subtree intact while binding a deep product.
+--let $columns = k int
+--let $i = 1
+while ($i < 1024) {
+  --let $columns = $columns, c$i int
+  --inc $i
+}
+--eval CREATE TEMP TABLE unit($columns)
+INSERT INTO unit(k) VALUES (1);
+SET join_collapse_limit=1;
+--let $product = unit a0
+--let $i = 1
+while ($i < 20) {
+  --let $product = (unit a$i CROSS JOIN $product)
+  --inc $i
+}
+--let $root = `EXPLAIN (COSTS OFF) SELECT count(*) FROM $product`
+--echo $root
+--eval SELECT count(*) AS combinations FROM $product
+RESET join_collapse_limit;
+DROP TABLE unit;

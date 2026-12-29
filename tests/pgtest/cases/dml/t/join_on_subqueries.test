@@ -33,52 +33,11 @@ ROLLBACK;
 -- temporaries for the entire left-deep join.
 CREATE TEMP TABLE depth_t(k int);
 INSERT INTO depth_t VALUES(2);
-SELECT a47.k AS leaf FROM depth_t a0
-LEFT JOIN depth_t a1 ON (SELECT a1.k)=a0.k
-LEFT JOIN depth_t a2 ON (SELECT a2.k)=a0.k
-LEFT JOIN depth_t a3 ON (SELECT a3.k)=a0.k
-LEFT JOIN depth_t a4 ON (SELECT a4.k)=a0.k
-LEFT JOIN depth_t a5 ON (SELECT a5.k)=a0.k
-LEFT JOIN depth_t a6 ON (SELECT a6.k)=a0.k
-LEFT JOIN depth_t a7 ON (SELECT a7.k)=a0.k
-LEFT JOIN depth_t a8 ON (SELECT a8.k)=a0.k
-LEFT JOIN depth_t a9 ON (SELECT a9.k)=a0.k
-LEFT JOIN depth_t a10 ON (SELECT a10.k)=a0.k
-LEFT JOIN depth_t a11 ON (SELECT a11.k)=a0.k
-LEFT JOIN depth_t a12 ON (SELECT a12.k)=a0.k
-LEFT JOIN depth_t a13 ON (SELECT a13.k)=a0.k
-LEFT JOIN depth_t a14 ON (SELECT a14.k)=a0.k
-LEFT JOIN depth_t a15 ON (SELECT a15.k)=a0.k
-LEFT JOIN depth_t a16 ON (SELECT a16.k)=a0.k
-LEFT JOIN depth_t a17 ON (SELECT a17.k)=a0.k
-LEFT JOIN depth_t a18 ON (SELECT a18.k)=a0.k
-LEFT JOIN depth_t a19 ON (SELECT a19.k)=a0.k
-LEFT JOIN depth_t a20 ON (SELECT a20.k)=a0.k
-LEFT JOIN depth_t a21 ON (SELECT a21.k)=a0.k
-LEFT JOIN depth_t a22 ON (SELECT a22.k)=a0.k
-LEFT JOIN depth_t a23 ON (SELECT a23.k)=a0.k
-LEFT JOIN depth_t a24 ON (SELECT a24.k)=a0.k
-LEFT JOIN depth_t a25 ON (SELECT a25.k)=a0.k
-LEFT JOIN depth_t a26 ON (SELECT a26.k)=a0.k
-LEFT JOIN depth_t a27 ON (SELECT a27.k)=a0.k
-LEFT JOIN depth_t a28 ON (SELECT a28.k)=a0.k
-LEFT JOIN depth_t a29 ON (SELECT a29.k)=a0.k
-LEFT JOIN depth_t a30 ON (SELECT a30.k)=a0.k
-LEFT JOIN depth_t a31 ON (SELECT a31.k)=a0.k
-LEFT JOIN depth_t a32 ON (SELECT a32.k)=a0.k
-LEFT JOIN depth_t a33 ON (SELECT a33.k)=a0.k
-LEFT JOIN depth_t a34 ON (SELECT a34.k)=a0.k
-LEFT JOIN depth_t a35 ON (SELECT a35.k)=a0.k
-LEFT JOIN depth_t a36 ON (SELECT a36.k)=a0.k
-LEFT JOIN depth_t a37 ON (SELECT a37.k)=a0.k
-LEFT JOIN depth_t a38 ON (SELECT a38.k)=a0.k
-LEFT JOIN depth_t a39 ON (SELECT a39.k)=a0.k
-LEFT JOIN depth_t a40 ON (SELECT a40.k)=a0.k
-LEFT JOIN depth_t a41 ON (SELECT a41.k)=a0.k
-LEFT JOIN depth_t a42 ON (SELECT a42.k)=a0.k
-LEFT JOIN depth_t a43 ON (SELECT a43.k)=a0.k
-LEFT JOIN depth_t a44 ON (SELECT a44.k)=a0.k
-LEFT JOIN depth_t a45 ON (SELECT a45.k)=a0.k
-LEFT JOIN depth_t a46 ON (SELECT a46.k)=a0.k
-LEFT JOIN depth_t a47 ON (SELECT a47.k)=a0.k;
+--let $chain = depth_t a0
+--let $i = 1
+while ($i < 48) {
+  --let $chain = $chain LEFT JOIN depth_t a$i ON (SELECT a$i.k)=a0.k
+  --inc $i
+}
+--eval SELECT a47.k AS leaf FROM $chain
 DROP TABLE depth_t;
