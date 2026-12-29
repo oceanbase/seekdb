@@ -1,0 +1,30 @@
+rust/engine/src/access.rs
+  h_d52e93c5978515 306-310
+rust/executor/src/operator/write.rs
+  h_d52e93c5978515 74,190,208
+rust/sql/src/rows/references.rs
+  h_d52e93c5978515 749
+rust/sql/src/rows/write.rs
+  h_d52e93c5978515 743,829-833,873-875,877-883
+rust/sql/src/session/write/view.rs
+  h_d52e93c5978515 190
+rust/transaction/src/txn.rs
+  h_d52e93c5978515 34,1672-1687,1697,2915,4378-4379,4399-4400
+rust/transaction/src/txn/heap_versions.rs
+  h_d52e93c5978515 1-110
+tests/pgtest/cases/concurrency/r/heap_key_share.result
+  h_d52e93c5978515 1-10
+tests/pgtest/cases/concurrency/t/heap_key_share.test
+  h_d52e93c5978515 1-59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "6a3d90d422170fe04849b19b42d6f9d15887d66f",
+  "prompts": {},
+  "humans": {
+    "h_d52e93c5978515": {
+      "author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  }
+}
