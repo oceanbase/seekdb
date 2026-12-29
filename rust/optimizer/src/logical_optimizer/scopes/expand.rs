@@ -988,8 +988,9 @@ fn subquery_filter<'sql>(
             }
             other => { remaining.push(other); continue; }
         };
-        if test.replace(check).is_some() { return Err(Unsupported); }
+        if test.replace((remaining.len(), check)).is_some() { return Err(Unsupported); }
     }
+    let (position, test) = test.ok_or(Unsupported)?;
     query.predicates = remaining;
     let predicates = if projected { correlation.into_iter().collect() } else { std::mem::take(&mut child.predicates) };
     let inner = if projected {
@@ -1007,12 +1008,22 @@ fn subquery_filter<'sql>(
     } else {
         source(&mut child, evaluator)?
     };
+    // Keep a folded comparison at its original position in the one WHERE
+    // list. A second Filter would hide the scan from lateral planning.
+    if !query.predicates.is_empty() && !negated && predicates.is_empty() {
+        if let Some(condition) = super::super::values_array::sibling_condition(&test, &inner, evaluator) {
+            if !matches!(condition, Expr::Boolean(true)) {
+                query.predicates.insert(position, Predicate::Truth(condition));
+            }
+            return source(query, evaluator);
+        }
+    }
     Ok(LogicalOperator::SubqueryFilter {
         strategy: None,
         negated,
         outer: Box::new(source(query, evaluator)?),
         inner: Box::new(inner),
         predicates,
-        test: Box::new(test.ok_or(Unsupported)?),
+        test: Box::new(test),
     })
 }

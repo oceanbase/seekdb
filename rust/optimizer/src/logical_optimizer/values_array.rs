@@ -132,8 +132,8 @@ pub(super) fn specialize<C: Statistics>(
 pub(super) fn simplify(node: &mut LogicalOperator<'_>, evaluator: &dyn ExpressionEvaluator) {
     use LogicalOperator::*;
     let probes = match node {
-        // A residual WHERE clause already owns the block's Filter. Keep the
-        // subquery below it so folding cannot stack or reorder predicates.
+        // A test with siblings can only fold while its original WHERE
+        // position is known. Here the test must be the only restriction.
         Project { input, .. } | Aggregate { input, .. } | Window { input, .. } => {
             let SubqueryFilter { inner, .. } = input.as_ref() else { return };
             if let Some(items) = cells(inner) {
@@ -215,12 +215,35 @@ fn fold(
     if !predicates.is_empty() {
         return None;
     }
+    let condition = comparison(test, items, params, evaluator)?;
+    let input = std::mem::replace(outer.as_mut(), OneRow);
+    *node = match condition {
+        Expr::Boolean(true) => input,
+        expr => Filter { input: Box::new(input), predicates: vec![Predicate::Truth(expr)] },
+    };
+    Some(())
+}
+
+pub(super) fn sibling_condition(
+    test: &SubqueryTest,
+    inner: &LogicalOperator<'_>,
+    evaluator: &dyn ExpressionEvaluator,
+) -> Option<Expr> {
+    comparison(test, cells(inner)?, &[], evaluator)
+}
+
+fn comparison(
+    test: &SubqueryTest,
+    items: Vec<Expr>,
+    params: &[ScalarValue],
+    evaluator: &dyn ExpressionEvaluator,
+) -> Option<Expr> {
     let SubqueryTest::Quantified {
         left,
         operator: ComparisonOperator::Catalog(procedure),
         right: Expr::Column(query::ColumnRef::Column(column)),
         any,
-    } = test.as_ref() else {
+    } = test else {
         return None;
     };
     let element = column.column_type.sql_type.builtin()?;
@@ -237,9 +260,7 @@ fn fold(
         && left.is_immutable()
         && null_subject(left, params, evaluator)
     {
-        let input = std::mem::replace(outer.as_mut(), OneRow);
-        *node = Filter { input: Box::new(input), predicates: vec![Predicate::Truth(Expr::Boolean(false))] };
-        return Some(());
+        return Some(Expr::Boolean(false));
     }
     let mut subject = left.clone();
     if !params.is_empty() {
@@ -257,15 +278,10 @@ fn fold(
     };
     // A constant qualification need not inspect the heap. Only TRUE
     // survives WHERE, including when a NULL element makes the test UNKNOWN.
-    let input = std::mem::replace(outer.as_mut(), OneRow);
-    *node = match evaluate(&test, params, evaluator).and_then(|v| v.truth().ok()) {
-        Some(values::Truth::True) => input,
-        result => Filter {
-            input: Box::new(input),
-            predicates: vec![Predicate::Truth(if result.is_some() { Expr::Boolean(false) } else { test })],
-        },
-    };
-    Some(())
+    Some(match evaluate(&test, params, evaluator).and_then(|v| v.truth().ok()) {
+        Some(result) => Expr::Boolean(matches!(result, values::Truth::True)),
+        None => test,
+    })
 }
 
 fn constant_array(

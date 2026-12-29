@@ -41,3 +41,14 @@ deallocate quotients;
 SELECT k FROM base WHERE k IN (VALUES (1),(2)) AND u=2;
 SELECT k FROM base WHERE u=4 AND k IN (VALUES (1),(NULL::int));
 SELECT k FROM base WHERE k NOT IN (VALUES (1),(NULL::int)) AND u=2;
+
+-- Keep the lateral equality when an adjacent VALUES test folds to TRUE,
+-- FALSE, or a comparison that still depends on the current row.
+SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
+  (SELECT d.k FROM base d WHERE d.k=p.k AND 1 IN (VALUES (1),(2)) LIMIT 1) q ORDER BY 1;
+SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
+  (SELECT d.k FROM base d WHERE d.k=p.k AND 0 IN (VALUES (1),(2)) LIMIT 1) q ORDER BY 1;
+SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
+  (SELECT d.k FROM base d WHERE d.k IN (VALUES (1),(2)) AND d.k=p.k LIMIT 1) q ORDER BY 1;
+SELECT p.k,q.k FROM base p CROSS JOIN LATERAL
+  (SELECT d.k FROM base d WHERE d.k=p.k AND p.k IN (VALUES (1),(NULL::int)) LIMIT 1) q ORDER BY 1;
