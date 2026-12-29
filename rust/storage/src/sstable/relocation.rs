@@ -39,6 +39,7 @@ impl Sstable {
                 root,
                 single_through: self.single_through,
                 has_resolved: self.has_resolved,
+                history: self.history,
                 transactions: self.transactions.clone(),
                 retirement: OnceLock::new(),
                 inline: Some(span.clone()),
@@ -60,6 +61,7 @@ impl Sstable {
         writer.transactions = self.transactions.clone();
         writer.single_through = self.single_through;
         writer.has_resolved = self.has_resolved;
+        writer.history = self.history;
         let mut remaining = budget;
         let mut relocate = |o: &BlockObject| -> Result<BlockObject> {
             if remaining == 0 || o.physical_end() <= limit {

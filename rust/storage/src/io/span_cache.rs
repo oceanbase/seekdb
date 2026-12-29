@@ -1,0 +1,133 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A file-local cache of immutable, verified spans in their uncompressed form.
+//! Entries keep no leases or file handles. A new allocation at the same address
+//! has a different generation. Readers reapply their own projection and bounds.
+
+use super::{BlockId, VerifiedSpan};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
+
+const SHARDS: usize = 32;
+const SHARD_BYTES: usize = (4 << 20) / SHARDS;
+// Leave room for two spans per page before the linear lookup bound kicks in.
+// Charge the entire directory against the same budget as the pinned bytes.
+const ENTRIES: usize = SHARD_BYTES / (super::HEADER_PAGE_SIZE / 2);
+const LIMIT: usize = SHARD_BYTES
+    - size_of::<RwLock<Shard>>()
+    - ENTRIES * (size_of::<Entry>() + 2 * size_of::<usize>());
+
+#[derive(Default)]
+pub(crate) struct SpanCache(OnceLock<Box<[RwLock<Shard>]>>);
+
+#[derive(Default)]
+struct Shard {
+    entries: VecDeque<Entry>,
+    bytes: usize,
+    recent: [AtomicU64; 32],
+}
+
+struct Entry {
+    id: BlockId,
+    span: VerifiedSpan,
+    bytes: Arc<[u8]>,
+    // Only the eviction pass needs to know whether a hit occurred.
+    referenced: AtomicBool,
+}
+
+pub(crate) enum Lookup {
+    Hit(Arc<[u8]>),
+    Admit,
+    Bypass,
+}
+
+impl SpanCache {
+    /// Count payloads without initializing an unused cache or blocking a writer.
+    pub(super) fn try_bytes(&self) -> Option<usize> {
+        let Some(shards) = self.0.get() else { return Some(0) };
+        let mut bytes = 0;
+        for shard in shards {
+            bytes += shard.try_read().ok()?.bytes;
+        }
+        Some(bytes)
+    }
+
+    fn shard(&self, span: &VerifiedSpan) -> &RwLock<Shard> {
+        let shards = self
+            .0
+            .get_or_init(|| (0..SHARDS).map(|_| RwLock::default()).collect());
+        &shards[span.checksum as usize % SHARDS]
+    }
+
+    pub(crate) fn lookup(&self, id: BlockId, span: &VerifiedSpan) -> Lookup {
+        let Ok(shard) = self.shard(span).try_read() else {
+            return Lookup::Bypass;
+        };
+        if let Some(entry) = shard.entries.iter().find(|e| e.id == id && e.span == *span) {
+            if !entry.referenced.load(Ordering::Relaxed) {
+                entry.referenced.store(true, Ordering::Relaxed);
+            }
+            return Lookup::Hit(entry.bytes.clone());
+        }
+        // Only the second observation is eligible for admission. A collision
+        // or a race can change this hint, never the identity of a cached span.
+        let slot = &shard.recent[span.checksum as usize / SHARDS % shard.recent.len()];
+        let tag = u64::from(span.checksum) + 1;
+        if slot.swap(tag, Ordering::Relaxed) == tag {
+            slot.store(0, Ordering::Relaxed);
+            Lookup::Admit
+        } else {
+            Lookup::Bypass
+        }
+    }
+
+    pub(crate) fn insert(&self, id: BlockId, span: &VerifiedSpan, data: &[u8]) {
+        if data.len() > LIMIT / 2 {
+            return;
+        }
+        let Ok(mut shard) = self.shard(span).try_write() else {
+            return;
+        };
+        if shard.entries.iter().any(|e| e.id == id && e.span == *span) {
+            return;
+        }
+        if shard.entries.capacity() == 0 {
+            shard.entries = VecDeque::with_capacity(ENTRIES);
+        }
+        // A second pass can reclaim entries given a second chance on
+        // the first pass. Pinned bytes remain charged on both passes.
+        let mut remaining = 2 * shard.entries.len();
+        while shard.entries.len() == ENTRIES || shard.bytes + data.len() > LIMIT {
+            if remaining == 0 {
+                return;
+            }
+            remaining -= 1;
+            let mut entry = shard.entries.pop_back().unwrap();
+            if Arc::strong_count(&entry.bytes) > 1 || std::mem::take(entry.referenced.get_mut()) {
+                shard.entries.push_front(entry);
+            } else {
+                shard.bytes -= entry.bytes.len();
+            }
+        }
+        shard.entries.push_front(Entry {
+            id,
+            span: *span,
+            bytes: Arc::from(data),
+            referenced: AtomicBool::new(false),
+        });
+        shard.bytes += data.len();
+    }
+}

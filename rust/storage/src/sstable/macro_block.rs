@@ -21,9 +21,9 @@ use crate::sstable::micro_block::{
 
 use crate::io::VerifiedSpan;
 
-const MAGIC: &[u8; 8] = b"STMACRO2";
+const MAGIC: &[u8; 8] = b"STMACRO3";
 const FOOTER_SIZE: usize = 16;
-const INDEX_COLUMNS: usize = 4;
+const INDEX_COLUMNS: usize = 5;
 
 pub struct Writer {
     limit: usize,
@@ -57,6 +57,8 @@ impl Writer {
         if self.index.row_count() > 0 && first < self.last_key.as_slice() {
             return Err(Error::InvalidArgument);
         }
+        let mut filter = super::bloom::Builder::new(block.row_count());
+        filter.add(first);
         let mut key = first;
         for row in 1..block.row_count() {
             let following = key_cell(&block, row)?;
@@ -64,11 +66,12 @@ impl Writer {
                 return Err(Error::InvalidArgument);
             }
             key = following;
+            filter.add(key);
         }
-        self.append_encoded(key, bytes)
+        self.append_encoded(key, bytes, filter.bytes())
     }
 
-    pub(crate) fn append_encoded(&mut self, key: &[u8], bytes: &[u8]) -> Result<bool> {
+    pub(crate) fn append_encoded(&mut self, key: &[u8], bytes: &[u8], filter: &[u8]) -> Result<bool> {
         let available = self.limit - FOOTER_SIZE - self.data.len();
         let Some(index_limit) = available
             .checked_sub(bytes.len())
@@ -85,17 +88,18 @@ impl Writer {
         self.last_key
             .try_reserve(key.len().saturating_sub(self.last_key.len()))
             .map_err(|_| Error::SizeOverflow)?;
-        let accepted = append_index(
+        let mut append = |filter: &[u8]| append_index(
             &mut self.index,
             &[
                 FlatDatum::RawBytes(key),
                 FlatDatum::Bytes(&offset.to_le_bytes()),
                 FlatDatum::Bytes(&length.to_le_bytes()),
                 FlatDatum::Bytes(&checksum.to_le_bytes()),
+                FlatDatum::RawBytes(filter),
             ],
             index_limit,
-        )?;
-        if !accepted {
+        );
+        if !append(filter)? && (filter.is_empty() || !append(&[])?) {
             return Ok(false);
         }
         self.last_key.clear();
@@ -201,7 +205,7 @@ pub(crate) fn suffix_len(bytes: &[u8]) -> Result<u32> {
 pub(crate) fn directory<'a>(
     suffix: &'a [u8],
     total: usize,
-    mut visit: impl FnMut(&'a [u8], VerifiedSpan),
+    mut visit: impl FnMut(&'a [u8], VerifiedSpan, &'a [u8]),
 ) -> Result<FlatBlock<'a>> {
     let offset = index_start(suffix)?;
     if offset.checked_add(suffix.len()) != Some(total) {
@@ -214,8 +218,9 @@ pub(crate) fn directory<'a>(
     let mut prior_key: &[u8] = &[];
     let mut end = 0;
     for row in 0..index.row_count() {
-        let key = key_cell(&index, row)?;
-        let extent = span(&index, row)?;
+        let [key, start, length, checksum, filter] = index.cells(row)?;
+        let key = checked_key(key)?;
+        let extent = span(start, length, checksum)?;
         let next = extent
             .offset
             .checked_add(extent.length)
@@ -225,7 +230,7 @@ pub(crate) fn directory<'a>(
         }
         prior_key = key;
         end = next;
-        visit(key, extent);
+        visit(key, extent, filter.bytes()?);
     }
     if end as usize != offset {
         return Err(Error::InvalidData);
@@ -233,11 +238,36 @@ pub(crate) fn directory<'a>(
     Ok(index)
 }
 
+/// Keep the validated directory beside the exact immutable bytes it describes.
+/// Reborrow it for each child without reopening the directory or pinning a leaf.
+pub(super) struct OwnedBlock {
+    bytes: Vec<u8>,
+    offset: usize,
+    layout: super::micro_block::FlatLayout,
+}
+
+impl OwnedBlock {
+    pub(super) fn new(data: super::Macroblock) -> Result<Self> {
+        let block = Block::open(&data.0)?;
+        let offset = block.data.len();
+        let layout = block.index.layout();
+        Ok(Self { bytes: data.0, offset, layout })
+    }
+
+    pub(super) fn bytes(&self) -> &[u8] { &self.bytes }
+
+    pub(super) fn view(&self) -> Block<'_> {
+        let (data, suffix) = self.bytes.split_at(self.offset);
+        let index = FlatBlock::from_pinned_layout(&suffix[..suffix.len() - FOOTER_SIZE], self.layout);
+        Block { data, index }
+    }
+}
+
 impl<'a> Block<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Self> {
         let offset = index_start(bytes)?;
         let (data, suffix) = bytes.split_at_checked(offset).ok_or(Error::InvalidData)?;
-        let index = directory(suffix, bytes.len(), |_, _| {})?;
+        let index = directory(suffix, bytes.len(), |_, _, _| {})?;
         Ok(Self { data, index })
     }
 
@@ -245,8 +275,13 @@ impl<'a> Block<'a> {
         key_cell(&self.index, index)
     }
 
+    pub(crate) fn child_filter(&self, index: usize) -> Result<&[u8]> {
+        self.index.cell(index, 4)?.bytes()
+    }
+
     pub(crate) fn child_range(&self, index: usize) -> Result<(usize, usize)> {
-        let extent = span(&self.index, index)?;
+        let row = self.index.row(index)?;
+        let extent = span(row.cell(1)?, row.cell(2)?, row.cell(3)?)?;
         Ok((extent.offset as usize, (extent.offset + extent.length) as usize))
     }
 
@@ -275,21 +310,28 @@ impl<'a> Block<'a> {
     }
 
     pub fn projected<'b>(&'b self, position: usize, scratch: &'b mut Vec<u8>, columns: Option<&[u32]>) -> Result<crate::sstable::Micro<'b>> {
-        self.projected_range(position, scratch, columns, (std::ops::Bound::Unbounded, std::ops::Bound::Unbounded))
+        self.reader(position, scratch, &mut super::codec::Scratch::default())?.project(columns)
     }
 
-    pub(super) fn projected_range<'b>(
-        &'b self, position: usize, scratch: &'b mut Vec<u8>, columns: Option<&[u32]>,
-        bounds: (std::ops::Bound<&[u8]>, std::ops::Bound<&[u8]>),
-    ) -> Result<crate::sstable::Micro<'b>> {
+    pub(super) fn reader<'b>(
+        &'b self,
+        position: usize,
+        buffer: &'b mut Vec<u8>,
+        scratch: &mut super::codec::Scratch,
+    ) -> Result<super::codec::Reader<'b>> {
         let (start, end) = self.child_range(position)?;
-        let block = crate::sstable::Micro::open(self.data.get(start..end).ok_or(Error::InvalidData)?, scratch, columns, bounds)?;
+        let block = super::codec::Reader::open(
+            self.data.get(start..end).ok_or(Error::InvalidData)?, buffer, scratch,
+        )?;
+        // Fence validation is independent of the caller's row and column selection.
         let last = block.row_count().checked_sub(1).ok_or(Error::InvalidData)?;
-        let first = block.cell(0, 0)?.bytes()?;
         let end = key_cell(&self.index, position)?;
-        if first.is_empty() || block.cell(last, 0)?.bytes()? != end
-            || first > end
+        scratch.reset();
+        let mut row = block.row(0, scratch)?;
+        let first = row.cell(0)?.bytes()?;
+        if first.is_empty() || first > end
             || (position > 0 && first < key_cell(&self.index, position - 1)?)
+            || block.row(last, scratch)?.cell(0)?.bytes()? != end
         {
             return Err(Error::InvalidData);
         }
@@ -298,24 +340,26 @@ impl<'a> Block<'a> {
 }
 
 fn key_cell<'a>(block: &FlatBlock<'a>, row: usize) -> Result<&'a [u8]> {
-    match block.cell(row, 0)? {
+    checked_key(block.cell(row, 0)?)
+}
+
+fn checked_key(cell: Cell<'_>) -> Result<&[u8]> {
+    match cell {
         Cell::Bytes(key) if !key.is_empty() => Ok(key),
         _ => Err(Error::InvalidData),
     }
 }
 
-fn span(index: &FlatBlock<'_>, row: usize) -> Result<VerifiedSpan> {
-    let field = |column| {
-        u32::try_from(index.cell(row, column)?.as_u64()?).map_err(|_| Error::InvalidData)
-    };
-    let length = field(2)?;
+fn span(offset: Cell<'_>, length: Cell<'_>, checksum: Cell<'_>) -> Result<VerifiedSpan> {
+    let field = |cell: Cell<'_>| u32::try_from(cell.as_u64()?).map_err(|_| Error::InvalidData);
+    let length = field(length)?;
     if length == 0 {
         return Err(Error::InvalidData);
     }
     Ok(VerifiedSpan {
-        offset: field(1)?,
+        offset: field(offset)?,
         length,
-        checksum: field(3)?,
+        checksum: field(checksum)?,
     })
 }
 
