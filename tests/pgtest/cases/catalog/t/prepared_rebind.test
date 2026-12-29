@@ -52,3 +52,33 @@ EXECUTE stable;
 --disconnect reader
 --switch default
 DROP TABLE metrics;
+
+-- The same statement and text must follow search_path, privileges and DDL.
+CREATE ROLE lookup_reader;
+CREATE SCHEMA shadow;
+CREATE TABLE lookup_path (k int PRIMARY KEY, v int);
+CREATE TABLE shadow.lookup_path (k int PRIMARY KEY, v int);
+INSERT INTO lookup_path VALUES (1,11),(2,12);
+INSERT INTO shadow.lookup_path VALUES (1,21),(2,22);
+SET plan_cache_mode = force_generic_plan;
+PREPARE by_key(int) AS SELECT v FROM lookup_path WHERE k=$1;
+EXECUTE by_key(1);
+SELECT v FROM lookup_path WHERE k=1;
+SET search_path TO shadow,public;
+EXECUTE by_key(2);
+SELECT v FROM lookup_path WHERE k=2;
+RESET search_path;
+EXECUTE by_key(2);
+SET ROLE lookup_reader;
+--error 42501
+EXECUTE by_key(1);
+RESET ROLE;
+DROP ROLE lookup_reader;
+EXECUTE by_key(1);
+ALTER TABLE lookup_path ALTER COLUMN v TYPE bigint;
+--error 0A000
+EXECUTE by_key(1);
+DEALLOCATE by_key;
+RESET plan_cache_mode;
+DROP TABLE lookup_path,shadow.lookup_path;
+DROP SCHEMA shadow;

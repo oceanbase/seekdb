@@ -10,3 +10,31 @@ SELECT count(*) FROM pg_prepared_statements WHERE name='count_rows';
 --switch default
 DEALLOCATE count_rows;
 SELECT count(*) FROM pg_prepared_statements WHERE name='count_rows';
+
+-- A stable access path can reuse a plan after five custom executions.
+CREATE TABLE lookup_keys (k int PRIMARY KEY, v int);
+INSERT INTO lookup_keys VALUES (1,11),(2,22);
+PREPARE find_key(int) AS SELECT a.v AS n FROM lookup_keys a WHERE a.k = $1 /* key */;
+EXECUTE find_key(1);
+EXECUTE find_key(2);
+EXECUTE find_key(1);
+EXECUTE find_key(2);
+EXECUTE find_key(1);
+EXECUTE find_key(2);
+EXECUTE find_key(NULL);
+SELECT generic_plans,custom_plans FROM pg_prepared_statements WHERE name='find_key';
+EXPLAIN (COSTS OFF) EXECUTE find_key(1);
+SET plan_cache_mode = force_custom_plan;
+EXECUTE find_key(1);
+SET plan_cache_mode = force_generic_plan;
+UPDATE lookup_keys SET v=23 WHERE k=2;
+EXECUTE find_key(2);
+DISCARD PLANS;
+EXECUTE find_key(1);
+SELECT generic_plans,custom_plans FROM pg_prepared_statements WHERE name='find_key';
+DEALLOCATE find_key;
+PREPARE find_key(int) AS SELECT k AS n FROM lookup_keys WHERE k=$1;
+EXECUTE find_key(2);
+DEALLOCATE find_key;
+RESET plan_cache_mode;
+DROP TABLE lookup_keys;

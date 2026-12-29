@@ -10,3 +10,31 @@ count
 0
 count
 0
+n
+11
+n
+22
+n
+11
+n
+22
+n
+11
+n
+22
+n
+generic_plans	custom_plans
+2	5
+QUERY PLAN
+Primary Key Lookup on lookup_keys a
+  Filter: (k = $1)
+n
+11
+n
+23
+n
+11
+generic_plans	custom_plans
+5	6
+n
+2
