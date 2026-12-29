@@ -38,6 +38,10 @@ INSERT INTO mc(a,b) VALUES (NULL,NULL),(-3,-33),(10,20);
 SELECT min(a),max(a) FROM mp;
 SELECT min(b),max(b) FROM mp;
 SELECT min(a),max(b) FROM mp;
+-- A hidden aggregate cannot be replaced by the selected MIN endpoint.
+SELECT (SELECT min(a) FROM mp ORDER BY max(a) FETCH FIRST 1 ROW WITH TIES) AS lowest;
+SELECT (SELECT min(a) FROM mp ORDER BY min(a)+1) AS lowest;
+SELECT (SELECT min(a) FROM mp ORDER BY count(*)) AS lowest;
 SET LOCAL enable_indexonlyscan = off;
 SELECT min(a),max(a) FROM mp;
 ROLLBACK;

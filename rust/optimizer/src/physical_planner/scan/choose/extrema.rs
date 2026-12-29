@@ -76,7 +76,15 @@ pub(super) fn select<C: Statistics>(
     if !catalog.index_scans_enabled() {
         return Ok(None);
     }
-    if spec.filter.is_empty() && demand.requested_order == 0 {
+    // Merging leaf endpoints produces one scalar per visible extremum.
+    // A hidden aggregate or a computation over it still needs the full
+    // aggregate input. Only direct target references can be rebound.
+    if spec.filter.is_empty() && demand.requested_order == 0
+        && spec.order.iter().all(|key| {
+            matches!(key.expression, Expr::OutputRef { .. })
+                || spec.projection.iter().any(|item| item.expression == key.expression)
+        })
+    {
         let mut merge = Vec::new();
         for item in spec.projection {
             let Some(id) = target_key(&item.expression) else {
