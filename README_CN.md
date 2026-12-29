@@ -68,8 +68,6 @@ MySQL 兼容 · 嵌入式 / 服务器双模式 · 向量 + 全文混合搜索 ·
 
 https://github.com/user-attachments/assets/9606b82c-2245-463d-9868-04619c97172d
 
-[直接打开中文视频](https://obcommunity-private-oss.oceanbase.com/prod/oblearning/2026-12/product-intro/Seekdb.mp4)
-
 ## ⚡ 性能一览
 
 <div align="center">
