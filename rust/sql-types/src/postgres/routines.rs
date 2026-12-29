@@ -642,6 +642,11 @@ pub fn argument_names(oid: Oid) -> Option<&'static [&'static str]> {
 }
 
 impl Routine {
+    pub fn is_array_position(self) -> bool {
+        matches!(self.implementation, Implementation::Session(
+            SessionFunction::ArrayPosition(_) | SessionFunction::ArrayPositions(_)))
+    }
+
     pub fn returns_set(self) -> bool {
         matches!(self.implementation, Implementation::Session(f) if f.returns_set())
     }

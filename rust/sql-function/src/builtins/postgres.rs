@@ -40,8 +40,23 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         SessionFunction::EnumEndpoint { last, .. } => SessionFunction::EnumEndpoint {
             ty: call.argument_type(0)?.base_type().oid(), last,
         },
-        SessionFunction::ArrayPositions(_) => SessionFunction::ArrayPositions(call.argument_type(0)?.base_type().oid()),
-        SessionFunction::ArrayPosition(_) => SessionFunction::ArrayPosition(call.argument_type(0)?.base_type().oid()),
+        SessionFunction::ArrayPositions(_) | SessionFunction::ArrayPosition(_) => {
+            let array = call.argument_type(0)?.base_type();
+            let search = |oid| match function {
+                SessionFunction::ArrayPositions(_) => SessionFunction::ArrayPositions(oid),
+                _ => SessionFunction::ArrayPosition(oid),
+            };
+            if array.enum_element().is_some() {
+                // The session search kernel consumes canonical element text.
+                // Enum elements are stored as member IDs, including after a rename.
+                let mut args = call.arguments().to_vec();
+                if let Some(id) = args[1].enum_member() {
+                    args[1] = text(id.0.to_string());
+                }
+                return call.context().services.call(search(Oid::TEXT_ARRAY), &args);
+            }
+            search(array.domain_array_storage().unwrap_or(array.oid()))
+        }
         SessionFunction::HashPartition { .. } => {
             // Preserve the type of each key, including typed NULLs, across
             // the untyped session service interface.

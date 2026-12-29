@@ -14,7 +14,7 @@
 
 pub use catalog_types::{Column, ColumnVisibility, RelationLookup, Table, TableName, View};
 
-use ::sql_types::postgres::Oid;
+use ::sql_types::{postgres::Oid, SqlType};
 use sql_types::postgres::routines::{CallName, Cast, Routine};
 use sql_error::{Diagnostic, SqlState};
 
@@ -66,8 +66,16 @@ pub trait FunctionCatalog {
     fn range_subtype(&self, oid: Oid) -> Result<Option<Oid>, Self::Error> {
         Ok(oid.as_builtin().and_then(|ty| ty.sql_type().range_subtype()))
     }
-    fn named_array_element(&self, _array: Oid) -> Result<Option<Oid>, Self::Error> {
-        Ok(None)
+    /// Resolve both directions against the same snapshot as overload selection.
+    /// Missing array support is distinct from a catalog lookup error.
+    fn array_type_oid(&self, element: Oid) -> Result<Option<Oid>, Self::Error>;
+    fn array_declaration(&self, oid: Oid) -> Result<Option<SqlType>, Self::Error>;
+    fn element_oid(&self, array: Oid) -> Result<Option<Oid>, Self::Error> {
+        if array.is_builtin() {
+            Ok(array.array_element())
+        } else {
+            Ok(self.array_declaration(array)?.and_then(|ty| ty.array_element_oid()))
+        }
     }
 }
 
@@ -92,9 +100,31 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
     fn declaration(&self, oid: Oid) -> error::Result<sql_types::SqlType> {
         oid.as_builtin().map(Oid::sql_type).ok_or_else(sql_error::unsupported)
     }
-    fn enum_array_type(&self, _array: Oid) -> error::Result<Option<sql_types::SqlType>> { Ok(None) }
-    fn named_array_type(&self, _array: Oid) -> error::Result<Option<sql_types::SqlType>> { Ok(None) }
-    fn array_type_oid(&self, element: Oid) -> error::Result<Option<Oid>>;
+    /// Resolve an array from its declared element, never from its storage type.
+    fn array_of(&self, element: Oid) -> error::Result<SqlType> {
+        let oid = self.array_type_oid(element)?.ok_or_else(sql_error::unsupported)?;
+        self.array_declaration(oid)?.ok_or_else(sql_error::unsupported)
+    }
+
+    /// ARRAY constructors add a dimension when the input already is an array.
+    fn array_constructor_type(&self, input: &SqlType) -> error::Result<SqlType> {
+        if input.oid().is_true_array() {
+            return Ok(input.oid().sql_type());
+        }
+        if !input.oid().is_builtin() && input.array_element_oid().is_some() {
+            return Ok(input.clone());
+        }
+        self.array_of(input.oid())
+    }
+
+    fn element_type(&self, array: &SqlType) -> error::Result<Option<SqlType>> {
+        let Some(oid) = array.array_element_oid() else { return Ok(None) };
+        if oid.is_builtin() {
+            return SqlType::from_catalog(oid, array.typmod(), oid.default_collation())
+                .map(Some).ok_or_else(sql_error::unsupported);
+        }
+        self.declaration(oid).map(Some)
+    }
     fn range_type(&self, _oid: Oid) -> error::Result<Option<sql_types::SqlType>> {
         Ok(None)
     }
@@ -105,10 +135,6 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
     fn enum_input(&self, _ty: &sql_types::SqlType, _label: &str) -> error::Result<Oid> {
         Err(sql_error::unsupported())
     }
-    fn enum_type(&self, _oid: Oid) -> error::Result<sql_types::SqlType> {
-        Err(sql_error::unsupported())
-    }
-    fn is_enum(&self, _oid: Oid) -> error::Result<bool> { Ok(false) }
     fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>>;
     fn call_type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
         self.type_oid(schema, name)

@@ -140,7 +140,7 @@ fn visit<'a>(todo: &mut Vec<Task<'a>>, probe: &'a Probe) {
             output: Some(layout),
             ..
         } => Some(OutputTypes::Layout(layout)),
-        ProbeKind::Array(oid) => Some(OutputTypes::Element(*oid)),
+        ProbeKind::Array(ty) => Some(OutputTypes::Element(ty.oid())),
         ProbeKind::Row(types) => Some(OutputTypes::Row(types)),
         _ => None,
     };

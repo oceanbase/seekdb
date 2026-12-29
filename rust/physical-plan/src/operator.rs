@@ -670,7 +670,8 @@ pub enum ProbeKind {
         materialize: bool,
         output: Option<Box<RowLayout>>,
     },
-    Array(sql_types::Oid),
+    /// Preserve the declared type so execution can select the storage codec.
+    Array(SqlType),
     /// Only EXPLAIN retains this layout. The executor tests for a row
     /// without consuming its fields, including any folded literals.
     Exists(Option<RowLayout>),
