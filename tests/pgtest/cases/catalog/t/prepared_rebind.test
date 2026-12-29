@@ -86,3 +86,33 @@ DEALLOCATE by_key;
 RESET plan_cache_mode;
 DROP TABLE lookup_path,shadow.lookup_path;
 DROP SCHEMA shadow;
+
+-- Replan with fresh parameters and permissions even before a generic plan exists.
+CREATE TABLE source_probe (k int PRIMARY KEY, v int);
+INSERT INTO source_probe VALUES (1,10),(2,20);
+SET plan_cache_mode = force_custom_plan;
+PREPARE bound_read(int,int) AS
+  SELECT p.v AS n FROM source_probe AS p WHERE p.k >= $1 AND p.k < $2;
+EXECUTE bound_read(1,2);
+EXECUTE bound_read(2,3);
+CREATE ROLE source_reader;
+GRANT SELECT (k) ON source_probe TO source_reader;
+SET ROLE source_reader;
+--error 42501
+EXECUTE bound_read(1,2);
+RESET ROLE;
+ALTER TABLE source_probe RENAME COLUMN v TO previous;
+--error 42703
+EXECUTE bound_read(1,2);
+ALTER TABLE source_probe ADD COLUMN v int DEFAULT 33;
+EXECUTE bound_read(1,2);
+SET plan_cache_mode = force_generic_plan;
+EXECUTE bound_read(2,3);
+DISCARD PLANS;
+SET plan_cache_mode = force_custom_plan;
+UPDATE source_probe SET v=44 WHERE k=1;
+EXECUTE bound_read(1,2);
+DEALLOCATE bound_read;
+RESET plan_cache_mode;
+DROP TABLE source_probe;
+DROP ROLE source_reader;
