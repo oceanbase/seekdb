@@ -588,6 +588,7 @@ impl Session {
                 output.clear();
             }
             let functions = super::functions::Calls::new(self, &access);
+            let clock = self.statement_clock();
             // COPY uses the root column order and policies even across
             // multiple levels of attached partitions with dropped attributes.
             for leaf in table.leaves() {
@@ -613,7 +614,7 @@ impl Session {
                         }
                         output.write_all(b"}\n")?;
                     } else {
-                        text::write_row(&copy.fields, &copy.options, row.values(), output)?;
+                        text::write_row(&copy.fields, &copy.options, &clock, row.values(), output)?;
                     }
                     writer.record(output, true)?;
                     output.clear();
@@ -678,7 +679,7 @@ impl Session {
                     }
                     output.extend_from_slice(b"}\n");
                 } else {
-                    text::write_row(schema, &copy.options, &row, output)?;
+                    text::write_row(schema, &copy.options, &clock, &row, output)?;
                 }
                 writer.record(output, true)?;
                 output.clear();

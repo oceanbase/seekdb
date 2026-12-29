@@ -107,7 +107,7 @@ fn decode(
                     .map_err(physical_expr::Error::from)?
                     .into_bytes()
             };
-            text::input_value(field, resolver, Some(data))?
+            text::input_value(field, resolver, Some(data), None)?
         }
         _ => return Err(invalid().into()),
     })

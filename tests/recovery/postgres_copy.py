@@ -360,12 +360,34 @@ def check_trigger_notices(db):
     db.execute("ROLLBACK")
 
 
+def check_calendar_range_copy(db):
+    db.execute("BEGIN")
+    db.execute("SET LOCAL TIME ZONE 'Asia/Shanghai'")
+    db.execute("SET LOCAL DateStyle TO ISO, YMD")
+    db.execute("CREATE TEMP TABLE spans (r tstzrange, m tstzmultirange, a tstzrange[])")
+    local = b'[2024-01-01 08:00,2024-01-02 08:00)'
+    data = local + b'\t{' + local + b'}\t{"' + local + b'",NULL}\n'
+    assert send(db, "COPY spans FROM STDIN", data) == 1
+    assert db.execute("""
+        SELECT r = '[2024-01-01 00:00+00,2024-01-02 00:00+00)'::tstzrange,
+               m = tstzmultirange(r), a = ARRAY[r, NULL]
+        FROM spans
+    """).fetchone() == (True, True, True)
+    span = b'["2024-01-01 08:00:00+08","2024-01-02 08:00:00+08")'
+    assert read(db, "COPY spans(r,m) TO STDOUT", 1) == span + b'\t{' + span + b'}\n'
+    assert read(db, "COPY (SELECT r FROM spans) TO STDOUT CSV", 1) == b'"' + span.replace(b'"', b'""') + b'"\n'
+    db.execute("SET LOCAL TIME ZONE 'UTC'")
+    assert read(db, "COPY spans(r) TO STDOUT", 1) == b'["2024-01-01 00:00:00+00","2024-01-02 00:00:00+00")\n'
+    db.execute("ROLLBACK")
+
+
 def check_copy_protocol(db):
     check_options(db)
     check_encoding(db)
     check_binary(db)
     check_defaults(db)
     check_types(db)
+    check_calendar_range_copy(db)
     check_conversion_errors(db)
     check_freeze(db)
     check_query(db)
