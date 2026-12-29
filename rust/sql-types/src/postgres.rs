@@ -645,6 +645,12 @@ impl Oid {
         }
     }
 
+    pub const fn is_reg_type(self) -> bool {
+        matches!(self, Self::REGCLASS | Self::REGTYPE | Self::REGPROC | Self::REGPROCEDURE
+            | Self::REGOPER | Self::REGOPERATOR | Self::REGNAMESPACE | Self::REGROLE
+            | Self::REGCONFIG | Self::REGDICTIONARY | Self::REGCOLLATION | Self::REGDATABASE)
+    }
+
     pub const fn category(self) -> &'static str {
         match self {
             Self::UNKNOWN => "X",
@@ -749,6 +755,6 @@ comparisons! {
 mod range;
 mod exclusion;
 pub use exclusion::{ExclusionOps, ExclusionOperator};
-pub use range::{Int4Range, make_integer_range, range_bounds};
+pub use range::{Int4Range, Int4RangeError, make_integer_range, range_bounds};
 mod array;
-pub use array::{Array, ArrayInputError, ArrayDimension, decode_text_array, encode_text_array};
+pub use array::{Array, ArrayInputError, VisitError, ArrayDimension, decode_text_array, encode_text_array};
