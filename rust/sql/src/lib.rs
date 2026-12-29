@@ -141,7 +141,7 @@ pub mod interval {
 
 pub use select::SelectColumn;
 pub use diagnostic::{into_diagnostic, OutputError};
-pub use session::{CopyOutput, CopySummary, CopyRequest, Notice, ObjectNames, PreparedMetadata, PreparedStatement, Reply, Session};
+pub use session::{CopyOutput, CopySummary, CopyRequest, Notice, ObjectNames, PreparedMetadata, PreparedStatement, PortalDescription, Reply, Session};
 
 
 use ddl::Command as DdlStatement;

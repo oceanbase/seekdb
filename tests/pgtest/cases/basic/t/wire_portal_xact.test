@@ -1,0 +1,53 @@
+--wire Parse POSTGRESQL_DEFAULT_NAME
+--wire Parse -
+--wire Bind POSTGRESQL_DEFAULT_NAME POSTGRESQL_DEFAULT_NAME
+--wire Bind - -
+--wire Close P -
+--wire Describe P POSTGRESQL_DEFAULT_NAME
+--wire Execute POSTGRESQL_DEFAULT_NAME 1
+--wire Execute POSTGRESQL_DEFAULT_NAME 1
+--wire Flush
+--wire Sync
+--wire Execute POSTGRESQL_DEFAULT_NAME 1
+--wire Sync
+--wire Q BEGIN
+--wire Parse a CREATE TEMP TABLE wp_x(i integer)
+--wire Bind p a
+--wire Execute p 1
+--wire Sync
+--wire Execute p 1
+--wire Sync
+--wire Execute p 1
+--wire Sync
+--wire Execute missing 1
+--wire Sync
+--wire Q COMMIT
+--wire Q CREATE TEMP TABLE wp_x(i integer)
+--wire Q BEGIN
+--wire Parse ins INSERT INTO wp_x VALUES(1)
+--wire Bind p ins
+--wire Bind p ins
+--wire Sync
+--wire Q ROLLBACK
+--wire Q BEGIN
+--wire Bind old ins
+--wire Close S ins
+--wire Parse ins INSERT INTO wp_x VALUES(2)
+--wire Execute old 1
+--wire Bind - ins
+--wire Execute - 1
+--wire Close P old
+--wire Close P old
+--wire Sync
+--wire Q UPDATE wp_x SET i=i+1
+--wire Parse up UPDATE wp_x SET i=i+1
+--wire Bind p up
+--wire Execute p 1
+--wire Sync
+--wire Q COMMIT AND CHAIN
+--wire Describe P p
+--wire Sync
+--wire Q ROLLBACK AND CHAIN
+--wire Q SELECT i FROM wp_x ORDER BY i
+--wire Q ROLLBACK
+--wire Q DROP TABLE wp_x

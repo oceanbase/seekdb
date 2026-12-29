@@ -42,6 +42,7 @@ mod point_reads;
 pub(crate) mod prepared;
 mod record;
 pub use prepared::PreparedStatement;
+pub use cursor::PortalDescription;
 pub(crate) mod environment;
 mod functions;
 pub(crate) use functions::StoredCalls;
@@ -605,7 +606,7 @@ impl Session {
                 if self.instance.engine().rollback_to_named(tx, name).is_ok() {
                     let had_deadline = tx.deadline().is_some();
                     self.settings.restore_savepoint();
-                    self.restore_scope()?;
+                    self.restore_scope(true)?;
                     // PostgreSQL cancels outstanding timers on error recovery,
                     // even when a savepoint keeps the outer transaction alive.
                     if had_deadline {
@@ -615,7 +616,10 @@ impl Session {
                 }
             }
             self.failed_mode = Some(Self::transaction_mode(tx));
-            return self.transaction(TransactionCommand::Rollback);
+            let failed = self.activity.cursors.get_mut().abort_transaction();
+            let result = self.transaction(TransactionCommand::Rollback);
+            self.activity.cursors.get_mut().restore_failed(failed);
+            return result;
         }
         self.settings.finish(false);
         Ok(())
@@ -691,6 +695,7 @@ impl Session {
     }
 
     pub fn finish_extended_block(&mut self, commit: bool) -> error::Result<()> {
+        self.clear_bound_portals();
         if std::mem::take(&mut self.extended) && self.implicit_block {
             self.transaction(if commit { TransactionCommand::Commit } else { TransactionCommand::Rollback })?;
         }
@@ -1285,7 +1290,7 @@ impl Session {
                 }
                 self.check_restricted("DISCARD ALL")?;
                 self.discard_temp()?;
-                self.activity.cursors.get_mut().close("")?;
+                self.close_cursor("")?;
                 self.portals.clear();
                 self.settings.set_identity(true, None, false, false);
                 self.settings.reset_all(false);
@@ -2012,6 +2017,7 @@ impl Session {
             }
             return self.begin();
         }
+        if self.active.is_none() { self.clear_bound_portals(); }
         if self.active.is_some() && matches!(command, TransactionCommand::Commit) {
             if let Err(error) = self.prepare_held_cursors() {
                 self.transaction(TransactionCommand::Rollback)?;

@@ -112,7 +112,7 @@ impl Session {
             }
             Rollback(name) => {
                 self.settings.rollback_to(name);
-                self.restore_scope()?;
+                self.restore_scope(false)?;
                 if self.timeout(Key::TransactionTimeout).is_none() {
                     self.refresh_transaction_timeout()?;
                 }
@@ -127,10 +127,14 @@ impl Session {
     }
 
     /// Both explicit ROLLBACK TO and failed statements leave the target live.
-    pub(super) fn restore_scope(&mut self) -> error::Result<()> {
+    pub(super) fn restore_scope(&mut self, failed: bool) -> error::Result<()> {
         self.savepoints.truncate(self.settings.savepoint_depth());
         let point = self.savepoints.last().ok_or_else(sql_error::invalid_row)?;
-        self.activity.cursors.get_mut().rollback(point.cursors);
+        if failed {
+            self.activity.cursors.get_mut().fail_since(point.cursors);
+        } else {
+            self.activity.cursors.get_mut().rollback(point.cursors);
+        }
         self.database_renames.truncate(point.renames);
         if let Some(records) = &point.records {
             self.routine_records.get_mut().restore(records);

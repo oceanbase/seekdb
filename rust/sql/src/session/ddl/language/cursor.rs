@@ -25,8 +25,7 @@ impl Cursors for Invocation<'_, '_> {
             .activity
             .cursors
             .borrow()
-            .cursor_id(name)
-            .is_some()
+            .contains(name)
         {
             return Err(Diagnostic::error(
                 SqlState::DUPLICATE_CURSOR,
@@ -43,7 +42,12 @@ impl Cursors for Invocation<'_, '_> {
         self.session.portals.id(name)
     }
     fn generate(&self) -> String {
-        self.session.portals.generate()
+        loop {
+            let name = self.session.portals.generate();
+            if !self.session.activity.cursors.borrow().contains(&name) {
+                return name;
+            }
+        }
     }
     fn close(&self, name: &str, automatic: bool) -> error::Result<()> {
         if self
@@ -51,8 +55,7 @@ impl Cursors for Invocation<'_, '_> {
             .activity
             .cursors
             .borrow()
-            .cursor_id(name)
-            .is_some()
+            .contains(name)
         {
             return self.session.activity.cursors.borrow_mut().close(name);
         }
