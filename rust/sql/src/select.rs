@@ -922,7 +922,7 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
     let query_optimizer::Prepared { retained, discarded } = query_optimizer::prepare(
         QueryCatalog(resolver), &mut bound, collapse.from, collapse.join, has_write_target,
     )?;
-    range::simplify(resolver, catalog.input_settings(), &mut bound);
+    range::simplify(resolver, catalog.input_settings().zip(catalog.transaction_micros()), &mut bound);
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
     let reject = query_optimizer::constant_gate(QueryCatalog(resolver), &bound)?;

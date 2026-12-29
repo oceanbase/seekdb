@@ -23,20 +23,20 @@ use sql_types::{
         builtins::procedure as proc,
         range::{parse_range, Range},
         routines::routine,
-        Comparison, DateOrder,
+        Comparison,
     },
     Oid,
 };
 use std::ops::Bound::{self, Excluded, Included, Unbounded};
 use values::ScalarValue;
-use variables::{Key, SessionSettings, Value};
+use variables::SessionSettings;
 
 pub(super) fn simplify(
     resolver: catalog::Resolver<'_, '_>,
-    settings: Option<&SessionSettings>,
+    session: Option<(&SessionSettings, i64)>,
     query: &mut query::Query<'_>,
 ) {
-    let context = Support { resolver, settings };
+    let context = Support { resolver, session };
     for pred in query.filter.iter_mut().chain(&mut query.having) {
         pred.for_each_child_mut(|e| context.rewrite(e));
     }
@@ -47,7 +47,7 @@ pub(super) fn simplify(
 
 struct Support<'s, 'p, 'a> {
     resolver: catalog::Resolver<'s, 'p>,
-    settings: Option<&'a SessionSettings>,
+    session: Option<(&'a SessionSettings, i64)>,
 }
 
 impl Support<'_, '_, '_> {
@@ -110,11 +110,11 @@ impl Support<'_, '_, '_> {
             {
                 let args = operands
                     .iter()
-                    .map(|v| self.argument(v, subtype))
+                    .map(|v| self.constant(v))
                     .collect::<Option<Vec<_>>>()?;
                 sql_function::construct_range(ty.oid(), subtype, &args).ok()?
             }
-            _ if family.is_some() => super::constant_value(expr)?,
+            _ if family.is_some() => self.constant(expr)?,
             _ => return None,
         };
         let raw = std::str::from_utf8(datum.as_bytes().ok()??)
@@ -130,34 +130,28 @@ impl Support<'_, '_, '_> {
         Some(raw)
     }
 
-    fn argument(&self, v: &Expr, subtype: Oid) -> Option<ScalarValue> {
-        if subtype == Oid::TIMESTAMPTZ && v.try_return_type()?.oid() == subtype {
-            if let Expr::Call {
-                function: Function::Cast,
-                operands,
-                ..
-            } = v
-            {
-                if let [Expr::Literal(lit)] = &operands[..] {
-                    let s = std::str::from_utf8(&lit.bytes).ok()?;
-                    let settings = self.settings?;
-                    let Value::TimeZone(zone) = settings.get(Key::TimeZone)? else {
-                        return None;
-                    };
-                    let Value::Text(style) = settings.get(Key::DateStyle)? else {
-                        return None;
-                    };
-                    let instant = sql_function::conversion::timestamp_constant(
-                        s,
-                        subtype,
-                        DateOrder::from_style(style),
-                        &crate::StatementClock(zone.clone()),
-                    )?;
-                    return Some(ScalarValue::bigint(instant));
-                }
-            }
+    // Range casts and constructor bounds must use the same DateStyle and
+    // TimeZone as execution. Leave other calendar expressions for the executor.
+    fn constant(&self, expr: &Expr) -> Option<ScalarValue> {
+        let ty = expr.try_return_type()?;
+        if !ty.oid().is_calendar_range()
+            && !matches!(ty.oid(), Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ)
+        {
+            return super::constant_value(expr);
         }
-        super::constant_value(v)
+        match expr {
+            Expr::Literal(_) | Expr::Null => super::constant_value(expr),
+            Expr::Call { function: Function::Cast, operands, .. } => match &operands[..] {
+                [Expr::Null] => Some(ScalarValue::NULL),
+                [Expr::Literal(lit)] if matches!(lit.form, LiteralForm::Text) => {
+                    let (settings, transaction) = self.session?;
+                    let text = std::str::from_utf8(&lit.bytes).ok()?;
+                    crate::temporal::Input::new(settings, transaction).parse(text, ty).ok()
+                }
+                _ => None,
+            },
+            _ => None,
+        }
     }
 }
 

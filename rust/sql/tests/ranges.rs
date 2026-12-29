@@ -121,6 +121,43 @@ fn range_containment_distinguishes_null_elements_from_empty_ranges() {
 }
 
 #[test]
+fn calendar_range_probes_compare_session_input_with_stored_bounds() {
+    use sql_function::{with_input_context, RangeProbe};
+    use sql_types::postgres::DateOrder;
+    use variables::{Key, TimeZone, Value};
+
+    let Value::TimeZone(TimeZone::Named { zone, .. }) =
+        Key::TimeZone.parse("Asia/Shanghai").unwrap()
+    else {
+        panic!("expected a named time zone");
+    };
+    with_input_context(DateOrder::Dmy, &zone, None, |ctx| {
+        for (oid, local, inside, outside) in [
+            (
+                Oid::TSTZ_RANGE,
+                "[01/02/2024 00:00,01/02/2024 02:00)",
+                "[2024-01-31 17:00+00,2024-01-31 17:15+00)",
+                "[2024-02-01 01:00+00,2024-02-01 01:15+00)",
+            ),
+            (
+                Oid::DATE_RANGE,
+                "[01/02/2024,03/02/2024)",
+                "[2024-02-02,2024-02-03)",
+                "[2024-01-03,2024-01-04)",
+            ),
+        ] {
+            let ty = oid.sql_type();
+            let bound = input_value(Some(&ctx), local.into(), &ty).unwrap();
+            let probe = RangeProbe::new(procedure::RANGE_OVERLAPS, oid, &bound).unwrap();
+            for (raw, expected) in [(inside, true), (outside, false)] {
+                let stored = input_value(None, raw.into(), &ty).unwrap();
+                assert_eq!(probe.matches(&stored).unwrap(), expected, "{raw}");
+            }
+        }
+    });
+}
+
+#[test]
 fn timestamp_range_text_round_trips_in_the_session_zone() {
     use sql_function::{conversion::convert_value, with_input_context};
     use sql_types::postgres::DateOrder;

@@ -27,3 +27,20 @@ distinct_shapes
 2
 indisvalid
 f
+selected
+1
+ordered_date
+1
+multi_match
+1
+overlap
+1
+QUERY PLAN
+Index Scan using calendar_during on calendar_slots
+  Index Cond: (during && '["2024-01-20 00:00:00+08","2024-01-20 02:00:00+08")'::tstzrange)
+indexed
+1
+updated
+1
+utc_match
+2

@@ -50,3 +50,34 @@ insert into range_dupes values (array[numrange(1,2)]), (array[numrange(1.0,2.00)
 create unique index concurrently range_dupes_idx on range_dupes(r);
 select indisvalid from pg_index where indexrelid = 'range_dupes_idx'::regclass;
 drop table range_dupes;
+
+-- Fold text bounds in the same session as ordinary input and row updates.
+set time zone 'Asia/Shanghai';
+set datestyle = 'ISO, DMY';
+create table calendar_slots(id int, at_time timestamptz, during tstzrange, day_value date);
+insert into calendar_slots values
+  (1, '2024-01-20 01:00+08', '[2024-01-20 01:00+08,2024-01-20 01:15+08)', '2024-02-02'),
+  (2, '2024-01-20 09:00+08', '[2024-01-20 09:00+08,2024-01-20 09:15+08)', '2024-01-03');
+select id as selected from calendar_slots
+where at_time <@ '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange;
+select id as ordered_date from calendar_slots
+where '[01/02/2024,03/02/2024)'::daterange @> day_value order by id;
+select id as multi_match from calendar_slots
+where '{[2024-01-20 00:00,2024-01-20 02:00)}'::tstzmultirange @> at_time;
+select id as overlap from calendar_slots
+where during && '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange;
+create index calendar_during on calendar_slots using gist (during);
+set enable_seqscan = off;
+explain (costs off) select id from calendar_slots
+where during && '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange;
+select id as indexed from calendar_slots
+where during && '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange;
+reset enable_seqscan;
+update calendar_slots set day_value = date '2024-03-01'
+where at_time <@ '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange returning id as updated;
+set time zone 'UTC';
+select id as utc_match from calendar_slots
+where at_time <@ '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange;
+drop table calendar_slots;
+reset datestyle;
+reset timezone;
