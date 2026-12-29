@@ -250,7 +250,7 @@ public:
         return view->initial_base_->candidate_.get_snap_index();
       }
     }
-    return adapter.is_mem_data_init_atomic(VIRT_SNAP) ? adapter.get_snap_index() : nullptr;
+    return adapter.get_snap_index();
   }
 
   static ObPluginVectorIndexAdaptor &select(ObPluginVectorIndexAdaptor &live, VectorQueryBitmapView *view)
@@ -1391,11 +1391,9 @@ void *ObPluginVectorIndexAdaptor::get_incr_index()
 
 void *ObPluginVectorIndexAdaptor::get_snap_index()
 {
-  void *res = nullptr;
-  if (OB_NOT_NULL(snap_data_)) {
-    res = snap_data_->index_;
-  }
-  return res;
+  // InitialBaseLoad swaps the index before publishing the slot. PRE-FILTER
+  // can look up a VID before the first ANN finishes installing the Base.
+  return is_mem_data_init_atomic(VIRT_SNAP) ? snap_data_->index_ : nullptr;
 }
 
 
@@ -3795,7 +3793,7 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(float *vector,
                                                 uint32_t sparse_byte_len)
 {
   INIT_SUCC(ret);
-  void *index = is_snap ? get_snap_index() : get_incr_index();
+  void *const index = is_snap ? get_snap_index() : get_incr_index();
   if (OB_ISNULL(index)) {
     // its normal, there maybe have no snap index
     distance = nullptr;
@@ -3810,12 +3808,12 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(float *vector,
       if (OB_FAIL(parse_sparse_vector((char *)vector, 1, sparse_byte_lens, &tmp_allocator,
                                      &sparse_lens, &sparse_dims, &sparse_vals))) {
       } else {
-        ret = obvectorutil::cal_distance_by_id(is_snap ? get_snap_index() : get_incr_index(),
+        ret = obvectorutil::cal_distance_by_id(index,
                                             *sparse_lens, sparse_dims, sparse_vals,
                                             vids, count, distance);
       }
     } else {
-      ret = obvectorutil::cal_distance_by_id(is_snap ? get_snap_index() : get_incr_index(),
+      ret = obvectorutil::cal_distance_by_id(index,
                                             vector,
                                             vids, count, distance);
     }
