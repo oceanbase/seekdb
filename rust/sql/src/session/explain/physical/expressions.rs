@@ -539,27 +539,31 @@ pub(super) fn residual(
     Some(terms)
 }
 
-fn timestamp_label(access: &Access<'_>, raw: &str, oid: sql_types::Oid) -> Option<String> {
-    use sql_types::postgres::{DateOrder, DateStyle};
-    let Some((_, settings)) = access.settings else { return Some(raw.to_owned()) };
-    let variables::Value::Text(style) = settings.get(variables::Key::DateStyle)? else { return None };
-    let variables::Value::TimeZone(zone) = settings.get(variables::Key::TimeZone)? else { return None };
-    let utc = if oid == sql_types::Oid::TIMESTAMPTZ && !raw.ends_with("infinity") {
-        format!("{raw}+00")
-    } else { raw.to_owned() };
-    sql_function::conversion::timestamp_literal(&utc, oid, -1, DateOrder::Ymd, DateStyle::parse(style),
-        &crate::StatementClock(zone.clone()))
+fn date_style(access: &Access<'_>) -> sql_types::postgres::DateStyle {
+    use sql_types::postgres::DateStyle;
+    match access.settings.and_then(|(_, vars)| vars.get(variables::Key::DateStyle)) {
+        Some(variables::Value::Text(style)) => DateStyle::parse(style),
+        _ => DateStyle::Iso,
+    }
 }
 
-fn date_label(access: &Access<'_>, iso: String) -> String {
-    match access
-        .settings
-        .and_then(|(_, vars)| vars.get(variables::Key::DateStyle))
-    {
-        Some(variables::Value::Text(style)) => {
-            sql_types::postgres::DateStyle::parse(style).format(iso)
-        }
-        _ => iso,
+fn calendar_label(
+    access: &Access<'_>,
+    value: &values::ScalarValue,
+    ty: &sql_types::SqlType,
+) -> Option<String> {
+    use values::text_output;
+    let Some((_, settings)) = access.settings else {
+        return physical_expr::postgres_text(value, ty.oid()).ok();
+    };
+    let variables::Value::TimeZone(zone) = settings.get(variables::Key::TimeZone)? else { return None };
+    let clock = crate::StatementClock(zone.clone());
+    let style = date_style(access);
+    if ty.oid().is_calendar_range() {
+        let raw = std::str::from_utf8(value.as_bytes().ok()??).ok()?;
+        text_output::calendar_text(raw, ty.oid(), style, Some(&clock))
+    } else {
+        text_output::format(value.view(ty).ok()?, ty.oid(), style, Some(&clock), false).ok()
     }
 }
 
@@ -588,23 +592,10 @@ pub(super) fn constant(
         let text = if ty.is_composite() || oid.is_true_array() {
             quoted(value)?
         } else {
-            let text = physical_expr::postgres_text(value, oid).ok()?;
-            let text = if matches!(oid, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
-                timestamp_label(access, &text, oid)?
-            } else if matches!(oid, Oid::TSTZ_RANGE | Oid::TS_RANGE) {
-                let mut span = sql_types::postgres::range::parse_range(&text).ok()?;
-                if let sql_types::postgres::range::Range::Span { lower, upper } = &mut span {
-                    for bound in [lower, upper] {
-                        if let std::ops::Bound::Included(s) | std::ops::Bound::Excluded(s) = bound {
-                            *s = timestamp_label(access, s, oid.range_family()?.subtype)?;
-                        }
-                    }
-                }
-                span.to_string()
-            } else if oid == Oid::DATE {
-                date_label(access, text)
+            let text = if matches!(oid, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) || oid.is_calendar_range() {
+                calendar_label(access, value, ty)?
             } else {
-                text
+                physical_expr::postgres_text(value, oid).ok()?
             };
             format!("'{}'", text.replace('\'', "''"))
         };
@@ -903,7 +894,7 @@ pub(super) fn term(
                             values::FractionalSecondsMode::Truncate,
                         )
                         .and_then(|v| v.iso_text())
-                        .map(|day| date_label(access, day)),
+                        .map(|day| date_style(access).format(day)),
                         sql_types::Oid::BYTEA => {
                             let raw = std::str::from_utf8(value.as_bytes().ok()??).ok()?;
                             let input = physical_expr::postgres_input(raw.to_owned(), ty.oid(), -1).ok()?;

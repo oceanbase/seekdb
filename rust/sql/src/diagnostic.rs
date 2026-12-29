@@ -877,17 +877,17 @@ pub(crate) fn write_failure(
                 if visible || matches!(details, RowDetails::All) {
                     if let Some(index) = table.index_for_tablet(tablet) {
                         let columns = index.exclusion_fields.join(", ");
-                        let key=|fields:&[String]|{
-                            let mut fields=fields.to_vec();
-                            if let Some(slots)=&slots {
-                                for (field,&slot) in fields.iter_mut().zip(slots){
-                                    let ty=&table.codec().columns()[slot].column_type.sql_type;
-                                    if ty.oid()==sql_types::Oid::TS_RANGE{
-                                        if let Some(s)=sql_types::postgres::range::timestamp::format(field,style){*field=s;}
-                                    }
+                        let key = |fields: &[String]| {
+                            let Some(slots) = &slots else { return exclusion_key(&columns, fields) };
+                            let mut fields = fields.to_vec();
+                            for (field, &slot) in fields.iter_mut().zip(slots) {
+                                let oid = table.codec().columns()[slot].column_type.sql_type.oid();
+                                if oid != sql_types::Oid::TS_RANGE { continue; }
+                                if let Some(text) = values::text_output::calendar_text(field, oid, style, None) {
+                                    *field = text;
                                 }
                             }
-                            exclusion_key(&columns,&fields)
+                            exclusion_key(&columns, &fields)
                         };
                         report.detail = Some(format!("Key {} conflicts with existing key {}.",
                             key(attempted),key(existing)));

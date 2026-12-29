@@ -75,9 +75,6 @@ pub fn display(range: Range<i64>, style: DateStyle) -> Option<String> {
         .to_string(),
     })
 }
-pub fn format(raw: &str, style: DateStyle) -> Option<String> {
-    display(from_text(raw)?, style)
-}
 pub fn append(key: &mut Vec<u8>, raw: &[u8]) -> Option<()> {
     let span = from_text(std::str::from_utf8(raw).ok()?)?;
     let unpack = |x: Bound<i64>| match x {
