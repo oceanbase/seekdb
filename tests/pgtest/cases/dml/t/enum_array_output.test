@@ -9,6 +9,11 @@ SELECT ARRAY['z'::mood,'foo,bar','NULL',NULL]::text AS labels,
        ARRAY['z'::mood,'a']::varchar(4) AS clipped,
        concat('x',ARRAY[['z'::mood],['a'::mood]]) AS nested;
 
+-- A record carries external labels, while a field read restores member IDs.
+INSERT INTO messages SELECT 3,ROW(ARRAY['z'::mood],1)::text;
+SELECT msg FROM messages WHERE id=3;
+SELECT (ROW(ARRAY['foo,bar'::mood,'NULL',NULL],1)).f1 AS extracted;
+CREATE VIEW row_labels AS SELECT ROW(ARRAY['z'::mood],1)::text AS msg;
 CREATE VIEW mood_view AS SELECT id,array_append(ARRAY[p],'a') AS appended,
        array_prepend('z',ARRAY[p]) AS prepended,ARRAY[p]::text AS label FROM moods;
 SELECT * FROM mood_view ORDER BY id;
@@ -18,6 +23,8 @@ INSERT INTO moods VALUES (3,'early');
 --kill
 --start
 SELECT * FROM mood_view ORDER BY id;
+SELECT msg FROM row_labels;
+DROP VIEW row_labels;
 DROP VIEW mood_view;
 DROP TABLE messages;
 DROP TABLE moods;
