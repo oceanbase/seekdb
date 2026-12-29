@@ -79,7 +79,22 @@ from meeting_ranges;
 select row(r, tstzmultirange(r))::text as local_record,
        row(array[r, null])::text as array_field
 from meeting_ranges;
+-- A domain keeps its type identity but inherits the range output function.
+create domain meeting_span as tstzrange;
+create domain meeting_slots as tstzmultirange;
+select pg_typeof(array[r::meeting_span]) as declared_type,
+       array[r::meeting_span, null, 'empty'::meeting_span] as spans
+from meeting_ranges;
+select r = (array[r::meeting_span]::text::tstzrange[])[1] as same_span,
+       tstzmultirange(r) = (array[tstzmultirange(r)::meeting_slots]::text::tstzmultirange[])[1] as same_slots,
+       row(array[r::meeting_span])::text = row(array[r])::text as same_field
+from meeting_ranges;
 set time zone 'America/New_York';
+select array[tstzmultirange(r)::meeting_slots] as dst_slots,
+       array[r::meeting_span]::text = array[r]::text as same_bounds
+from (values ('[2024-03-10 06:30+00,2024-03-10 07:30+00)'::tstzrange)) v(r);
+drop domain meeting_slots;
+drop domain meeting_span;
 select array_to_string(array[r], ',') as dst_span, row(r) as dst_record
 from (values ('[2024-03-10 06:30+00,2024-03-10 07:30+00)'::tstzrange)) v(r);
 set time zone 'UTC';

@@ -100,7 +100,7 @@ fn record_output_types(access: &Access<'_>, oid: Oid) -> error::Result<Vec<Oid>>
     } else {
         oid
     };
-    Ok(resolver.composite_fields(base)?.iter().map(|(_, ty)| ty.base_type().oid()).collect())
+    Ok(resolver.composite_fields(base)?.iter().map(|(_, ty)| ty.text_output_oid()).collect())
 }
 
 impl ObjectNames<'_> {
@@ -108,7 +108,7 @@ impl ObjectNames<'_> {
     /// snapshot closes. Use the same tuple descriptor as the execution.
     pub fn record_types(self, ty: &SqlType) -> error::Result<Vec<Oid>> {
         if let Some(fields) = ty.record_fields() {
-            return Ok(fields.iter().map(|(_, ty)| ty.base_type().oid()).collect());
+            return Ok(fields.iter().map(|(_, ty)| ty.text_output_oid()).collect());
         }
         if !ty.is_composite() { return Ok(Vec::new()); }
         match self.labels {

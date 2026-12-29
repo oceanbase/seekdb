@@ -369,6 +369,13 @@ pub(super) fn render(
         return Ok(ctx.services.procedure_label(Oid(n as u32))?.into_owned());
     }
     if let (Some(ctx), ScalarValueView::Text { bytes, declaration, .. }) = (context, value) {
+        let output = declaration.text_output_oid();
+        if needs_calendar_output(output) {
+            let raw = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
+            return values::text_output::calendar_text(
+                raw, output, ctx.services.date_style(), ctx.services.time_zone(),
+            ).ok_or(FunctionError::InvalidTemporal);
+        }
         let ty = declaration.base_type();
         if ty.enum_element().is_some() {
             let raw = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
@@ -377,10 +384,10 @@ pub(super) fn render(
         if ty.record_fields().is_some() || ty.is_composite()
             || (ty.record_element().is_some() && ty.domain_array_storage().is_none()) {
             let fields = if let Some(fields) = ty.record_fields() {
-                fields.iter().map(|(_, ty)| ty.base_type().oid()).collect::<Vec<_>>()
+                fields.iter().map(|(_, ty)| ty.text_output_oid()).collect::<Vec<_>>()
             } else {
                 ctx.services.composite_types(ty.record_element().unwrap_or(ty.oid()))?
-                    .iter().map(|ty| ty.base_type().oid()).collect()
+                    .iter().map(SqlType::text_output_oid).collect()
             };
             let text = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
             return Ok(values::record::output(text, &fields, ty.record_element().is_some(),
@@ -394,11 +401,6 @@ pub(super) fn render(
     let zone = context.filter(|_| source == Oid::TIMESTAMPTZ).and_then(|ctx| ctx.services.time_zone());
     let escape = source == Oid::BYTEA && context.is_some_and(|ctx| ctx.services.bytea_escape());
     let result = values::text_output::format(value, source, style, zone, escape)?;
-    if let Some(ctx) = context.filter(|_| needs_calendar_output(source)) {
-        return values::text_output::calendar_text(
-            &result, source, ctx.services.date_style(), ctx.services.time_zone(),
-        ).ok_or(FunctionError::InvalidTemporal);
-    }
     if let (Some(ctx), Oid::INTERVAL, ScalarValueView::Text { .. }) = (context, source, value) {
         let span = super::extended::interval::parse(&result)?;
         return Ok(super::extended::interval::format(span, ctx.services.interval_style()));

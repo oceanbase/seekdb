@@ -1,0 +1,6 @@
+id	source_id	event_id	label	chars	flags	advanced
+12345678-1234-5678-9abc-0123456789ab	42	4294967297	包裹A	3	0101	t
+history	digest
+{done,NULL}	1da9b8b6b6c24862a5318d92edb64cef
+state
+done

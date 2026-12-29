@@ -1,0 +1,20 @@
+--disable_query_log
+create type delivery_state as enum ('queued', 'done');
+create table deliveries (
+    id uuid primary key, source_id oid, event_id oid8,
+    label varchar(4), flags bit(4), state delivery_state
+);
+insert into deliveries values
+    ('12345678-1234-5678-9ABC-0123456789AB', 42, '4294967297',
+     '包裹A', B'0101', 'done');
+select id, source_id, event_id, label, char_length(label) as chars, flags,
+       'queued'::delivery_state < state as advanced
+from deliveries where label ~ 'A$';
+select array[state,null] as history,
+       md5(label) as digest
+from deliveries;
+--error 22P02
+update deliveries set state = 'unknown';
+select state from deliveries;
+drop table deliveries;
+drop type delivery_state;

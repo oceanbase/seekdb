@@ -325,6 +325,15 @@ impl SqlType {
         }
     }
 
+    /// Domain elements inherit the range output function. Select the
+    /// calendar codec without changing the array's declared type or OID.
+    pub fn text_output_oid(&self) -> Oid {
+        let base = self.base_type();
+        base.domain_array_storage()
+            .filter(|oid| oid.is_calendar_range_or_array())
+            .unwrap_or(base.oid())
+    }
+
     /// Builtin element type used by scalar comparisons, including arrays of domains.
     pub fn array_storage_element(&self) -> Option<Oid> {
         let base = self.base_type();
