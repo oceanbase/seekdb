@@ -40,6 +40,8 @@ backtrack_ok	backtrack_fail	empty_pct	empty_under
 t	f	t	f
 esc_hash	esc_emoji	esc_disabled	esc_disabled_wild
 t	t	t	t
+cat_not_like	pub_not_like	ilike_concat	paren_eq	like_prec_eq
+f	t	t	t	t
 escaped_backslash
 t
 null_pat	null_in	null_esc	strict_null_before_bad_esc	strict_null_before_trail_esc
@@ -68,6 +70,10 @@ id	pos	tr	is_locked
 1	1	k	t
 2	1	k	f
 3	0		NULL
+id	not_locked
+1	f
+2	t
+3	NULL
 id	c6	oct6	len6
 1	hi    	6	2
 2	hi    	6	2
@@ -80,3 +86,5 @@ pos	sub	matched
 NULL	Th	NULL
 pos	sub	matched
 3	hom	t
+has_public
+t
