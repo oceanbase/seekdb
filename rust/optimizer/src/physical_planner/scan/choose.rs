@@ -38,6 +38,8 @@ pub(crate) struct Demand<'a> {
     pub hash_distinct: bool,
     pub requested_order: usize,
     pub set_member: bool,
+    /// The enclosing ordered UNION ALL owns the leaf access methods.
+    pub merge_union: bool,
     pub startup: bool,
     pub grouped: bool,
     pub prefix: bool,

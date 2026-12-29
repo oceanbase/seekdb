@@ -95,10 +95,20 @@ first
 2
 x
 2
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+  InitPlan expr_1
+    ->  Limit (actual rows=1.00 loops=1)
+          ->  Merge Append (actual rows=1.00 loops=1)
+                Sort Key: ua.k
+                ->  Index Scan using ua_pkey on ua (actual rows=1.00 loops=1)
+                ->  Index Scan using ub_pkey on ub (actual rows=1.00 loops=1)
 first
 1
 first
 1
+first
+-1
 n
 2
 n

@@ -13,8 +13,6 @@
 // limitations under the License.
 
 //! Select ordered index streams in each base relation's column namespace.
-use super::{scan::AccessMethod, search::Step};
-use crate::path::{PathId, Paths};
 use crate::{LogicalOperator, ScanBinding, SetBranchExecution, Statistics};
 use query::{ColumnIdentity, ColumnRef, Expr};
 use sql_types::{Oid, query::SetOperator};
@@ -28,8 +26,6 @@ pub struct Merge {
 fn inputs<'a, 's>(
     input: &'a LogicalOperator<'s>,
     order: &[query::SortKey],
-    paths: &Paths<Step>,
-    path: PathId,
 ) -> Option<(usize, Vec<(&'a ScanBinding<'s>, &'a Expr)>)> {
     let [key] = order else { return None };
     let LogicalOperator::Project {
@@ -87,15 +83,8 @@ fn inputs<'a, 's>(
     else {
         return None;
     };
-    // Follow the selected Project -> Inline -> Project -> Set paths. Merge
-    // replaces each serial full scan with ordered leaf streams. An arm that
-    // already chose another access method must keep it and sort above Append.
-    let first = |parent| paths.get(parent).inputs.get(0);
-    let inline = first(path)?;
-    let projection = first(inline)?;
-    let set = paths.get(first(projection)?);
     let mut expressions = Vec::new();
-    for (position, (branch, state)) in branches.iter().enumerate() {
+    for (branch, state) in branches {
         if *state != SetBranchExecution::Read {
             return None;
         }
@@ -108,15 +97,7 @@ fn inputs<'a, 's>(
         else {
             return None;
         };
-        let arm = set.inputs.get(position)?;
-        let Step::Scan(scan) = &paths.get(first(arm)?).strategy else {
-            return None;
-        };
-        if !matches!(
-            scan.access,
-            AccessMethod::Base(values::PrimaryKeySelection::Full)
-        ) || scan.gather.is_some()
-            || table.sampling.is_some()
+        if table.sampling.is_some()
             || table.index_hints.is_some()
             || table.snapshot.is_some()
             || columns
@@ -135,10 +116,8 @@ pub(super) fn merge<C: Statistics>(
     catalog: &C,
     input: &LogicalOperator<'_>,
     order: &[query::SortKey],
-    paths: &Paths<Step>,
-    path: PathId,
 ) -> Result<Option<Box<Merge>>, C::Error> {
-    let Some((slot, expressions)) = inputs(input, order, paths, path) else {
+    let Some((slot, expressions)) = inputs(input, order) else {
         return Ok(None);
     };
     if expressions.len() < 2 {

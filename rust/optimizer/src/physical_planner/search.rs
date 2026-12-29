@@ -290,9 +290,15 @@ impl<C: Statistics> Search<'_, C> {
                         keys: std::mem::take(keys),
                     };
                 }
+                // Merge has already chosen each ordered leaf or local sort.
+                // Bind its plain scan without competing covering access.
+                let access = demand.merge_union.then(|| {
+                    let scan = ScanStrategy::primary(values::PrimaryKeySelection::Full);
+                    Alternatives::rule(Step::Scan(Box::new(scan)))
+                });
                 inputs.push(self.enumerate(
                     branch,
-                    None,
+                    access,
                     Demand {
                         // UNION and other set arms see the same enclosing
                         // bindings as their LATERAL parent.
@@ -346,19 +352,21 @@ impl<C: Statistics> Search<'_, C> {
         } else if let Order { input, keys, .. } = node {
             let id = OrderId(result);
             requested = Some((id, keys.len()));
+            let merge = super::order::merge(self.catalog, input, keys)?;
             let path = self.enumerate(
                 input,
                 child,
                 Demand {
                     order: keys,
                     order_id: Some(id),
+                    merge_union: merge.is_some(),
                     ..demand
                 },
             )?;
             inputs.push(path);
             // Retain the preferred input if it actually supplies the requested
             // order. Otherwise select its sort enforcer on the same concrete child.
-            let enforcer = match super::order::merge(self.catalog, input, keys, &self.paths, path)? {
+            let enforcer = match merge {
                 Some(plan) => super::OrderStrategy::Merge(plan),
                 None => super::OrderStrategy::Sort,
             };
@@ -373,6 +381,7 @@ impl<C: Statistics> Search<'_, C> {
             let next = match node {
                 Inline { input, lateral, .. } => Demand {
                     correlated: demand.correlated,
+                    merge_union: demand.merge_union,
                     // A limit, set, distinct or grouping between the windows
                     // and their consumer changes which rows may be discarded.
                     window_filters: if !*lateral && matches!(input.as_ref(), Window{..}) {
@@ -430,6 +439,11 @@ impl<C: Statistics> Search<'_, C> {
                         ..Default::default()
                     }
                 }
+                Project { .. } if demand.merge_union => Demand {
+                    correlated: demand.correlated,
+                    merge_union: true,
+                    ..Default::default()
+                },
                 _ => Demand{correlated:demand.correlated,..Default::default()},
             };
             node.visit_scoped_inputs(&mut |input, binding| {

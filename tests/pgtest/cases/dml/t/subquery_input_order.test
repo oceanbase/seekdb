@@ -47,20 +47,27 @@ SELECT (SELECT x FROM r ORDER BY a,b LIMIT 1) AS first;
 SELECT (SELECT x FROM r ORDER BY a,b FETCH FIRST 1 ROW WITH TIES) AS first;
 SELECT x FROM r ORDER BY a,b FETCH FIRST 1 ROW WITH TIES;
 DROP TABLE r;
--- Preserve covering scans in either arm. The smallest key can be in the
--- second arm, and a peer in the first arm still counts for WITH TIES.
+-- Ordered UNION ALL must stop after reading the first key in each arm.
 CREATE TEMP TABLE ua(k int PRIMARY KEY);
 CREATE TEMP TABLE ub(k int PRIMARY KEY);
 CREATE TEMP TABLE uc(k int);
-INSERT INTO ua VALUES (3);
-INSERT INTO ub VALUES (1);
+CREATE TEMP TABLE ud(k int,v int, PRIMARY KEY(k,v));
+INSERT INTO ua VALUES (3),(4);
+INSERT INTO ub VALUES (1),(2);
 INSERT INTO uc VALUES (7);
+INSERT INTO ud VALUES (5,0);
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+  SELECT (SELECT k FROM (SELECT k FROM ua UNION ALL SELECT k FROM ub) q ORDER BY k LIMIT 1);
 SELECT (SELECT k FROM (SELECT k FROM ua UNION ALL SELECT k FROM ub) q ORDER BY k LIMIT 1) AS first;
 SELECT (SELECT k FROM (SELECT k FROM uc UNION ALL SELECT k FROM ub) q ORDER BY k FETCH FIRST 1 ROW WITH TIES) AS first;
+-- Only a consumer of the second row reaches the division by zero.
+SELECT (SELECT v FROM (SELECT k,1/(k-4) AS v FROM ua UNION ALL SELECT k,v FROM ud) q ORDER BY k LIMIT 1) AS first;
+--error 22012
+SELECT (SELECT v FROM (SELECT k,1/(k-4) AS v FROM ua UNION ALL SELECT k,v FROM ud) q ORDER BY k LIMIT 1 OFFSET 1);
 INSERT INTO ua VALUES (1);
 --error 21000
 SELECT (SELECT k FROM (SELECT k FROM ua UNION ALL SELECT k FROM ub) q ORDER BY k FETCH FIRST 1 ROW WITH TIES);
-DROP TABLE ua, ub, uc;
+DROP TABLE ua, ub, uc, ud;
 -- Ordered grouping supplies the order, but the hidden group key still defines peers.
 CREATE TEMP TABLE g(a int, b int);
 INSERT INTO g VALUES (1,1),(1,1),(2,2);
