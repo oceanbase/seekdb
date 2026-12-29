@@ -1030,6 +1030,14 @@ fn comparison_candidate(
     Ok(selected)
 }
 
+// Builtin operators accept a domain through its base. Polymorphic operators
+// on named types need the actual declaration to check their type family.
+fn operator_input(value: &Expr) -> Option<Oid> {
+    let oid = input(value)?;
+    if oid.is_builtin() { return Some(oid); }
+    Some(value.try_return_type().map_or(oid, SqlType::oid))
+}
+
 fn comparison_operands(
     catalog: &dyn Builtins,
     operator: query::Comparison,
@@ -1037,7 +1045,7 @@ fn comparison_operands(
     right: &Expr,
     predicate: bool,
 ) -> error::Result<ResolvedFunction> {
-    let signature = [input(left), input(right)];
+    let signature = [operator_input(left), operator_input(right)];
     let mut selected = comparison_candidate(catalog, operator, signature)?;
     if selected.routine.args == [Oid::ANYARRAY, Oid::ANYARRAY] {
         let array = signature[0].or(signature[1]).ok_or_else(sql_error::unsupported)?;
@@ -1514,7 +1522,7 @@ pub(super) fn like_operator(
 }
 
 fn bind_operator(catalog: &dyn Builtins, symbol: &str, values: Vec<Expr>, positions: &[usize]) -> error::Result<Expr> {
-    let inputs = values.iter().map(input).collect::<Vec<_>>();
+    let inputs = values.iter().map(operator_input).collect::<Vec<_>>();
     let selected = resolve_operator(catalog, symbol, &inputs)?;
     // Unknown literals pass through the chosen type's input function at
     // analysis time, even in defaults that are not evaluated until INSERT.

@@ -30,7 +30,8 @@ pub(super) fn read(call: &FunctionCall<'_>, i: usize) -> Result<Array, Error> {
         return Ok(Array { dimensions: vec![ArrayDimension { lower: 1, len: 0 }], elements: Vec::new() });
     }
     let array = call.argument_type(i)?.base_type();
-    let ty = if array.enum_element().is_some() { Oid::TEXT_ARRAY } else { array.oid() };
+    let ty = if array.enum_element().is_some() { Oid::TEXT_ARRAY }
+        else { array.domain_array_storage().unwrap_or(array.oid()) };
     Array::parse(&call.text(i)?, ty).ok_or(Error::InvalidText)
 }
 

@@ -244,7 +244,7 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
         for (index, ty) in inputs.iter().copied().enumerate() {
             if routine.input_type(index) != Oid::ANYENUM { continue; }
             if let Some(ty) = ty {
-                if ty.is_builtin() || catalog.preference(ty)?.0 != b'E'
+                if ty.is_builtin() || catalog.preference(ty)?.0 != b'E' || catalog.base_type_oid(ty)? != ty
                     || enum_type.replace(ty).is_some_and(|other| other != ty)
                 {
                     continue 'candidate;
@@ -287,6 +287,8 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                             let Some(proc) = routine.builtin() else { continue 'candidate };
                             let supported = if target == Oid::ANYCOMPATIBLEARRAY {
                                 proc.is_array_position() || matches!(proc.oid, ARRAY_APPEND | ARRAY_PREPEND)
+                            } else if proc.renders_array(&array_type) {
+                                true
                             } else if array_type.record_element().is_some() {
                                 proc.oid == UNNEST
                             } else {

@@ -133,6 +133,9 @@ impl ScalarEntry {
                 }
                 continue;
             }
+            if expected == Oid::ANYARRAY && signature.renders_array(argument.base_type()) {
+                continue;
+            }
             if expected == Oid::ANYARRAY && signature.compares_arrays()
                 && !argument.oid().is_builtin() && argument.array_element_oid().is_some()
             {

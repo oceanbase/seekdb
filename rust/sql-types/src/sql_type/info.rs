@@ -147,6 +147,15 @@ impl EnumMembers {
                 .sum::<usize>()
     }
 
+    /// Convert an array of member identities to its current labels, preserving
+    /// dimensions and distinguishing SQL NULL from the label "NULL".
+    pub fn render_array(&self, array: &mut crate::postgres::Array) -> Option<()> {
+        for item in array.elements.iter_mut().flatten() {
+            *item = self.label(Oid(item.parse().ok()?))?.to_owned();
+        }
+        Some(())
+    }
+
     pub fn entries(&self) -> &[(Oid, Box<str>)] {
         &self.entries
     }
@@ -282,9 +291,7 @@ impl SqlType {
     pub fn enum_array_text(&self, stored: &str) -> Option<String> {
         let members = self.enum_array_members()?;
         let mut array = crate::postgres::Array::parse(stored, Oid::TEXT_ARRAY)?;
-        for item in array.elements.iter_mut().flatten() {
-            *item = members.label(Oid(item.parse().ok()?))?.to_owned();
-        }
+        members.render_array(&mut array)?;
         Some(array.to_string())
     }
 

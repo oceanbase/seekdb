@@ -647,6 +647,11 @@ impl Routine {
             SessionFunction::ArrayPosition(_) | SessionFunction::ArrayPositions(_)))
     }
 
+    pub fn renders_array(self, array: &crate::SqlType) -> bool {
+        matches!(self.implementation, Implementation::ArrayToString)
+            && (array.enum_element().is_some() || array.domain_array_storage().is_some())
+    }
+
     pub fn compares_arrays(self) -> bool {
         self.args == [Oid::ANYARRAY, Oid::ANYARRAY]
             && (self.comparison.is_some() || matches!(self.implementation, Implementation::ArrayPredicate(_)))

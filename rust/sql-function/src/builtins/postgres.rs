@@ -284,6 +284,11 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
             Some(call.text(2)?)
         } else { None };
         let mut array = array;
+        let declaration = call.argument_type(0)?.base_type();
+        if let Some(members) = declaration.enum_array_members() {
+            members.render_array(&mut array).ok_or(Error::InvalidText)?;
+        }
+        let ty = declaration.domain_array_storage().unwrap_or(ty);
         if ty.is_calendar_array() {
             let services = call.context().services;
             values::array::format_calendar_elements(&mut array, ty, services.date_style(),

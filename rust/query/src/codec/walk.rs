@@ -896,6 +896,9 @@ impl<C: Catalog> Context<'_, C> {
                             if routine.result == Oid::ANYELEMENT && routine.args == [Oid::ANYARRAY] {
                                 return false;
                             }
+                            if v.try_return_type().is_some_and(|t| routine.renders_array(t.base_type())) {
+                                return false;
+                            }
                             if let Some(ty) = v.sql_type().filter(|t| t.enum_element().is_some()) {
                                 return !routine.compares_arrays()
                                     || array_type.replace(ty.oid()).is_some_and(|t| t != ty.oid());

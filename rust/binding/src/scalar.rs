@@ -811,6 +811,16 @@ impl<'sql> OperandInput<'sql> {
                         return value.bind_array_input(scope, context, location, parameters, &array)
                             .map_err(at_cast);
                     }
+                    if !target.oid.is_builtin() && target.unmodified() {
+                        if let Some(domain) = catalog.domain_type(target.oid)? {
+                            if catalog.is_array(domain.base_type().oid())? {
+                                let Some(array) = value.bind_array_input(scope, context, location, parameters, domain.base_type())
+                                    .map_err(at_cast)? else { return Ok(None) };
+                                return crate::overload::explicit(catalog, array, target, *offset, *type_offset, context.temporal_converter)
+                                    .map_err(at_cast).map(Some);
+                            }
+                        }
+                    }
                     Some(target)
                 } else {
                     None
