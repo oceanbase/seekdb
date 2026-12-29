@@ -95,8 +95,9 @@ impl Invocation<'_, '_> {
                     continue;
                 }
                 let cursor_checks = RefCell::default();
-                if let Some(settings) = session.start_cursor(
+                if let Some(settings) = session.resume_cursor(
                     &name,
+                    parser::CursorMotion::Traverse(i64::MAX),
                     &env.access()?,
                     self.run.control,
                     Some(&cursor_checks),

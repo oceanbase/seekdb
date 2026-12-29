@@ -21,5 +21,63 @@ select name from pg_cursors order by name;
 close broken;
 close saved;
 commit;
+
+-- Closing a partially read cursor must not execute the remaining projections.
+create table fetch_log(n int);
+--delimiter //
+create function log_fetch(n int) returns int language plpgsql as $$
+begin
+  insert into fetch_log values(n);
+  return n;
+end $$//
+--delimiter ;
+begin;
+declare partial_read no scroll cursor for select log_fetch(i) as n from generate_series(1,3) i;
+fetch next from partial_read;
+close partial_read;
+commit;
+select count(*) as writes, sum(n) as total from fetch_log;
+drop function log_fetch(int);
+drop table fetch_log;
+
+begin;
+declare delayed_error no scroll cursor for select 7/(2-i) as v from generate_series(1,2) i;
+fetch next from delayed_error;
+savepoint before_error;
+--error 22012
+fetch next from delayed_error;
+rollback to before_error;
+close delayed_error;
+commit;
+
+-- The held cursor completes at commit, retaining its position for later FETCH.
+begin;
+declare kept no scroll cursor with hold for select nextval('fetch_calls') as n from generate_series(1,4);
+fetch next from kept;
+select currval('fetch_calls') as evaluated;
+fetch next from kept;
+select currval('fetch_calls') as evaluated;
+commit;
+select currval('fetch_calls') as evaluated;
+fetch all from kept;
+close kept;
+
+-- MOVE on a table scan may use a batch but cannot evaluate the second row.
+begin;
+declare moved no scroll cursor for select nextval('fetch_calls') as n from fetch_values;
+move forward 1 from moved;
+select currval('fetch_calls') as evaluated;
+close moved;
+commit;
+
+begin;
+declare series cursor for select i from generate_series(1,3) as s(i);
+fetch last from series;
+close series;
+declare forward_held no scroll cursor with hold for select generate_series(1,3);
+commit;
+--error 55000
+fetch last from forward_held;
+close forward_held;
 drop sequence fetch_calls;
 drop table fetch_values;

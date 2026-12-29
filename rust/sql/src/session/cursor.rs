@@ -14,8 +14,9 @@
 
 //! Transaction-local cursors retain row identity separately from the FETCH projection.
 use super::{ObjectNames, Reply, Session};
-use parser::Node;
+use parser::{CursorMotion, Node};
 use sql_error::{Diagnostic, SqlState};
+use std::num::NonZeroUsize;
 use values::ScalarValue;
 
 struct HeapScan {
@@ -39,9 +40,9 @@ impl HeapOrigin {
 
 // Keep the plan, its binding slots and its MVCC view together. DECLARE
 // resolves names and takes relation locks without evaluating projections.
-struct PendingRead {
-    plan: super::ReadPlan,
-    arguments: Vec<ScalarValue>,
+struct CursorRead {
+    execution: executor::QueryExecution<crate::rows::BindingId, catalog::Oid, error::Error>,
+    batch_size: NonZeroUsize,
     bindings: Vec<crate::rows::Binding>,
     snapshot: engine::Snapshot,
 }
@@ -58,7 +59,7 @@ pub(super) struct Cursor {
     casts: super::record::RecordCasts,
     retention: Retention,
     relations: Vec<catalog::Oid>,
-    pending: Option<Box<PendingRead>>,
+    read: Option<Box<CursorRead>>,
     columns: Vec<crate::SelectColumn>,
     rows: Vec<Vec<ScalarValue>>,
     // Zero is before the first row, len + 1 is after the last row.
@@ -129,6 +130,28 @@ impl LockScan {
 }
 
 impl Cursor {
+    fn track(&mut self, tracked: Option<HeapScan>) {
+        // The last slot stays in the snapshot for MOVE and repeated writes.
+        // FETCH and hold promotion remove it from client-visible rows.
+        self.position_source = tracked.map(|scan| {
+            self.columns.pop();
+            if matches!(scan.origin, HeapOrigin::Family(_)) { self.columns.pop(); }
+            (scan.relation, scan.origin)
+        });
+    }
+
+    // A negative absolute position needs the end of the stream. Every
+    // other motion can stop at the requested row, without peeking ahead.
+    fn read_through(&self, motion: CursorMotion) -> error::Result<usize> {
+        use CursorMotion::*;
+        match motion {
+            Absolute(n) if n < 0 && !self.scroll => Err(Self::forward_only()),
+            Absolute(n) if n < 0 => Ok(usize::MAX),
+            Absolute(n) => Ok(n as usize),
+            Traverse(n) | Relative(n) => Ok(self.at.saturating_add_signed(n as isize)),
+        }
+    }
+
     fn validate_records(&self, access: &super::Access<'_>, retain_layout: bool) -> error::Result<()> {
         let resolver = access.resolver()?;
         self.casts.validate(resolver, false)?;
@@ -654,7 +677,7 @@ impl Session {
         ) -> error::Result<()>,
     ) -> error::Result<u64> {
         if !matches!(motion, parser::CursorMotion::Traverse(0)) {
-            self.materialize_cursor(name)?;
+            self.fill_cursor(name, motion)?;
         }
         let span = self.activity.cursors.borrow_mut().advance(
             name,
@@ -702,12 +725,12 @@ impl Session {
         Ok(count)
     }
 
-    fn materialize_cursor(&mut self, name: &str) -> error::Result<()> {
+    fn fill_cursor(&mut self, name: &str, motion: CursorMotion) -> error::Result<()> {
         let probe = self.cancellation_probe();
         let active_workers = self.instance.active_workers.clone();
         let control = self.read_control(&probe, &active_workers).with_sort_target(self.sort_target());
         let checks = std::cell::RefCell::default();
-        let changes = self.start_cursor(name, &self.read_access()?, control, Some(&checks))?;
+        let changes = self.resume_cursor(name, motion, &self.read_access()?, control, Some(&checks))?;
         self.finish_command(checks.into_inner());
         self.publish_read(changes, control)
     }
@@ -719,7 +742,7 @@ impl Session {
         for name in names {
             // An earlier cursor may have closed another one through user SQL.
             if !self.activity.cursors.get_mut().entries.contains_key(&name) { continue; }
-            self.materialize_cursor(&name)?;
+            self.fill_cursor(&name, CursorMotion::Traverse(i64::MAX))?;
             self.detach_cursor(&name)?;
         }
         Ok(())
@@ -751,7 +774,7 @@ impl Session {
         let mut rows = Vec::new();
         let mut locked_relations = Vec::new();
         let mut eager_casts = None;
-        let pending = if !locking && node.requires_cte_materialization() {
+        if !locking && node.requires_cte_materialization() {
             let mut casts = super::record::RecordCasts::default();
             self.describe_writable_query(query, super::Parameters::Simple, 0, &mut Vec::new(), &mut casts)?;
             eager_casts = Some(casts);
@@ -768,7 +791,6 @@ impl Session {
                 Some(&checks),
             )?;
             self.finish_command(checks.into_inner());
-            None
         } else if locking {
             self.locking_read(&mut |fields, batch, _| {
                 if columns.is_empty() { columns.extend_from_slice(fields); }
@@ -778,32 +800,23 @@ impl Session {
                 let mut plan = super::compile_read(access, query, super::Parameters::Simple)?;
                 eager_casts = Some(super::record::RecordCasts::capture(access.resolver()?, &plan, true)?);
                 lock_scan = LockScan::retain(&mut plan, access)?;
-                // An eager locking read has no PendingRead to retain its
+                // An eager locking read has no CursorRead to retain its
                 // bindings. Replace them on every statement retry.
                 locked_relations = access.bindings.borrow().iter().map(|b| b.table.oid()).collect();
                 Ok(super::ReadExecution::Ordinary(plan, Vec::new()))
             })?;
-            None
         } else {
-            let read = self.with_read_access(
+            let mut cursor = self.with_read_access(
                 |access, _| super::compile_read(access, query, super::Parameters::Simple),
-                |_, access, plan| Ok(Box::new(PendingRead {
-                    plan, arguments: Vec::new(), bindings: access.bindings.take(), snapshot: access.snapshot.clone(),
-                })),
+                |session, access, plan| session.query_cursor(access, node, scroll, plan, Vec::new()),
             )?;
-            columns.extend_from_slice(read.plan.columns());
-            Some(read)
-        };
+            cursor.track(tracked);
+            return Ok(cursor);
+        }
         let mut cursor = Self::ready_cursor(
-            &self.read_access()?,
-            node,
-            scroll,
-            tracked,
-            pending,
-            columns,
-            rows,
+            &self.read_access()?, node, scroll, columns, rows, eager_casts.unwrap_or_default(), None,
         )?;
-        if let Some(casts) = eager_casts { cursor.casts = casts; }
+        cursor.track(tracked);
         cursor.relations.extend(locked_relations);
         cursor.lock_scan = lock_scan;
         Ok(cursor)
@@ -833,23 +846,41 @@ impl Session {
         Some(HeapScan { relation: table.oid(), origin, query })
     }
 
+    fn query_cursor(
+        &self,
+        access: &super::Access<'_>,
+        node: &Node,
+        scroll: Option<bool>,
+        plan: super::ReadPlan,
+        arguments: Vec<ScalarValue>,
+    ) -> error::Result<Cursor> {
+        let columns = plan.columns().to_vec();
+        let casts = super::record::RecordCasts::capture(access.resolver()?, &plan, true)?;
+        let scroll = scroll.or_else(|| {
+            node.as_query().filter(|q| !q.sources().is_empty()).map(|_| plan.supports_backward_scan())
+        });
+        let control = executor::ExecContext::default().with_sort_target(self.sort_target());
+        let read = Box::new(CursorRead {
+            batch_size: super::output_batch_size(&plan, access)?,
+            execution: executor::QueryExecution::start(
+                plan.into_physical(), arguments, &access.memory.for_execution(control),
+            ),
+            bindings: access.bindings.take(),
+            snapshot: access.snapshot.clone(),
+        });
+        Self::ready_cursor(access, node, scroll, columns, Vec::new(), casts, Some(read))
+    }
+
     fn ready_cursor(
         access: &super::Access<'_>,
         node: &Node,
         scroll: Option<bool>,
-        tracked: Option<HeapScan>,
-        pending: Option<Box<PendingRead>>,
-        mut columns: Vec<crate::SelectColumn>,
+        columns: Vec<crate::SelectColumn>,
         rows: Vec<Vec<ScalarValue>>,
+        casts: super::record::RecordCasts,
+        read: Option<Box<CursorRead>>,
     ) -> error::Result<Cursor> {
-        let relations = pending.iter().flat_map(|r| r.bindings.iter().map(|b| b.table.oid())).collect();
-        // The last slot stays in the snapshot for MOVE and repeated writes.
-        // FETCH and hold promotion remove it from client-visible rows.
-        let position_source = tracked.map(|scan| {
-            columns.pop();
-            if matches!(scan.origin, HeapOrigin::Family(_)) { columns.pop(); }
-            (scan.relation, scan.origin)
-        });
+        let relations = read.iter().flat_map(|r| r.bindings.iter().map(|b| b.table.oid())).collect();
         let scroll = scroll.unwrap_or_else(|| !node.contains_query_lock() && node.as_query().is_some_and(|q|
             q.order().len() != 0 || matches!(q.sources(), [source] if source.as_named_query_table().is_some())));
         let resolver = access.resolver()?;
@@ -857,21 +888,19 @@ impl Session {
             columns.iter().map(|c| &c.descriptor.sql_type),
             |oid| Ok(resolver.composite_slots(oid)?),
         )?;
-        let casts = pending.as_ref().map(|read| super::record::RecordCasts::capture(resolver, &read.plan, true))
-            .transpose()?.unwrap_or_default();
         Ok(Cursor {
             layouts,
             casts,
             retention: Retention::Transaction,
             relations,
-            pending,
+            read,
             columns,
             rows,
             at: 0,
             scroll,
             binary: false,
             lock_scan: None,
-            position_source,
+            position_source: None,
         })
     }
 
@@ -892,22 +921,8 @@ impl Session {
             };
             let view = access.with_common(&[]);
             let plan = super::compile_read(&view, query, parameters)?;
-            let columns = plan.columns().to_vec();
-            let read = PendingRead {
-                plan,
-                arguments: arguments.to_vec(),
-                bindings: view.bindings.take(),
-                snapshot: view.snapshot.clone(),
-            };
-            let mut cursor = Self::ready_cursor(
-                access,
-                node,
-                command.cursor_scroll(),
-                tracked,
-                Some(Box::new(read)),
-                columns,
-                Vec::new(),
-            )?;
+            let mut cursor = self.query_cursor(&view, node, command.cursor_scroll(), plan, arguments.to_vec())?;
+            cursor.track(tracked);
             cursor.binary = command.cursor_binary();
             Ok(cursor)
         })();
@@ -926,7 +941,7 @@ impl Session {
         if self.activity.cursors.borrow().cursor_id(name) != Some(id) {
             return Err(missing(name));
         }
-        self.start_cursor(name, access, control, None)?;
+        self.resume_cursor(name, motion, access, control, None)?;
         let mut portals = self.activity.cursors.borrow_mut();
         let span = portals.advance(name, motion, false, || Ok(access.snapshot.clone()))?;
         let cursor = portals
@@ -953,7 +968,7 @@ impl Session {
             self.declare_nested_cursor(command, source, access, super::Parameters::Simple, &[])?;
         } else if let Some(parser::CursorCommand::Fetch { motion, .. }) = command.cursor_command() {
             if !matches!(motion, parser::CursorMotion::Traverse(0)) {
-                if let Some(changed) = self.start_cursor(name, access, control, checks)? {
+                if let Some(changed) = self.resume_cursor(name, motion, access, control, checks)? {
                     *settings = Some(changed);
                 }
             }
@@ -965,43 +980,52 @@ impl Session {
         Ok(0)
     }
 
-    pub(super) fn start_cursor(
-        &self, name: &str, access: &super::Access<'_>, control: executor::ExecContext<'_>,
+    pub(super) fn resume_cursor(
+        &self, name: &str, motion: CursorMotion, access: &super::Access<'_>, control: executor::ExecContext<'_>,
         checks: Option<&std::cell::RefCell<crate::rows::DeferredChecks>>,
     ) -> error::Result<Option<Box<variables::SessionSettings>>> {
         // Release the registry borrow before calling user code. An executing
         // cursor stays visible to pg_cursors but is protected from CLOSE ALL.
-        let mut cursor = {
+        let (mut cursor, target) = {
             let mut portals = self.activity.cursors.borrow_mut();
             let portal = portals.entries.get_mut(name).ok_or_else(|| missing(name))?;
-            match &portal.state {
-                State::Ready(cursor) if cursor.pending.is_none() => return Ok(None),
-                State::Ready(_) => {}
+            let target = match &portal.state {
+                State::Ready(cursor) => {
+                    let target = cursor.read_through(motion)?;
+                    if cursor.read.is_none() || target <= cursor.rows.len() { return Ok(None); }
+                    target
+                }
                 State::Failed | State::Running => return Err(Diagnostic::error(
                     SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
                     format!(r#"portal "{name}" cannot be run"#)).into()),
                 _ => return Err(missing(name)),
-            }
+            };
             let State::Ready(cursor) = std::mem::replace(&mut portal.state, State::Running) else { unreachable!() };
-            cursor
+            (cursor, target)
         };
         let result = (|| {
-            let read = cursor.pending.take().ok_or_else(sql_error::invalid_row)?;
+            let mut read = cursor.read.take().ok_or_else(sql_error::invalid_row)?;
             let mut view = access.with_common(&[]);
-            view.snapshot = read.snapshot;
+            view.snapshot = read.snapshot.clone();
             view.bindings.replace(read.bindings);
             let mut functions = super::functions::Calls::new(self, &view);
             if let Some(checks) = checks { functions = functions.with_checks(checks); }
-            let limit = super::output_batch_size(&read.plan, &view)?;
-            functions.evaluate(|eval| {
-                read.plan.execute(&read.arguments, &view, control, eval, |mut batches| {
-                    while let Some(batch) = batches.next_batch(limit)? {
-                        cursor.rows.extend(batch);
-                    }
-                    Ok(())
-                })
+            let complete = functions.evaluate(|eval| {
+                let mut batch = executor::RowBatch::new(read.batch_size);
+                while let Some(remaining) = NonZeroUsize::new(target - cursor.rows.len()) {
+                    batch.set_required_rows(remaining.min(read.batch_size));
+                    read.execution.read_into(&view, control, eval, &mut batch)?;
+                    if batch.is_empty() { return Ok(true); }
+                    cursor.rows.extend(batch.drain());
+                }
+                Ok(false)
             })?;
-            Ok(functions.changes())
+            let changes = functions.changes();
+            if !complete {
+                read.bindings = view.bindings.into_inner();
+                cursor.read = Some(read);
+            }
+            Ok(changes)
         })();
         let mut portals = self.activity.cursors.borrow_mut();
         let portal = portals.entries.get_mut(name).ok_or_else(|| missing(name))?;
