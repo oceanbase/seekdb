@@ -565,7 +565,7 @@ impl Group {
                     }
                     let State::Array { array, .. } = state else { return Err(Error::InvalidProgram.into()) };
                     let AggregateExpr::ArrayAgg { element, order, .. } = expr else { return Err(Error::InvalidProgram.into()) };
-                    let item = (!value.is_null()).then(|| physical_expr::postgres_text(value,*element)).transpose()?;
+                    let item = (!value.is_null()).then(|| physical_expr::array_item_text(value, *element)).transpose()?;
                     array.push(item, row, order, memory)?;
                     continue;
                 }

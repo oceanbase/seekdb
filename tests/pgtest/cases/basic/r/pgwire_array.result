@@ -1,0 +1,22 @@
+name	parameter_types
+code_any	{character[]}
+codes	{character[]}
+path_all	{text[]}
+path_any	{text[]}
+paths	{"character varying[]"}
+matched
+t
+excluded
+f
+excluded
+t
+matched
+NULL
+padded
+t
+codes
+{"A ","中 "}
+paths
+[0:2]={"a,b","a\"b","c\\d"}
+wider	items
+t	{"null",NULL}

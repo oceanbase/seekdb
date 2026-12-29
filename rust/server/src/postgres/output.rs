@@ -159,7 +159,7 @@ impl<'a> Rows<'a> {
                     fields.iter().map(Into::into).collect(),
                 ))?;
             }
-            self.encoder = Some(types::RowEncoder::new(columns, fields));
+            self.encoder = Some(types::RowEncoder::new(columns, fields)?);
         }
         for row in batch {
             let row = self.encoder.as_mut().unwrap().encode(columns, &row, names, &self.zone)?;

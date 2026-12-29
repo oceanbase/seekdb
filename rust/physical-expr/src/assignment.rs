@@ -64,8 +64,8 @@ pub(super) fn apply(
     let result = match source {
         ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
         _ if target_type.oid() == sql_types::Oid::BOOL => Ok(value),
-        _ if matches!(target_type.oid(), Oid::BPCHAR_ARRAY | Oid::VARCHAR_ARRAY | Oid::NUMERIC_ARRAY)
-            && target_type.typmod() > 4 =>
+        _ if matches!(target_type.oid(), Oid::BPCHAR_ARRAY | Oid::VARCHAR_ARRAY | Oid::NUMERIC_ARRAY | Oid::BIT_ARRAY | Oid::VARBIT_ARRAY)
+            && target_type.typmod() >= 0 =>
         {
             let text = crate::postgres::render(&value, source_type.base_type().oid())?;
             crate::postgres::input(text, target_type.oid(), target_type.typmod())

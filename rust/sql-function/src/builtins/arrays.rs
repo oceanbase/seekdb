@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::cast::{postgres_text, text};
+use super::cast::text;
 use crate::{FunctionCall, FunctionError as Error};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::{
@@ -214,7 +214,7 @@ pub(crate) fn array_fill(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> 
     }
     let value = call.value(0)?;
     let item = (!value.is_null())
-        .then(|| postgres_text(value, call.argument_type(0)?.oid()))
+        .then(|| values::array::storage_text(value, call.argument_type(0)?.oid()).map_err(Error::from))
         .transpose()?;
     let mut body = String::new();
     Array::write_element(&mut body, item.as_deref()).map_err(|_| Error::InvalidText)?;
@@ -431,7 +431,7 @@ pub(super) fn edit_elements(
     let string = |i| -> Result<_, Error> {
         let value = call.value(i)?;
         (!value.is_null())
-            .then(|| postgres_text(value, element))
+            .then(|| values::array::storage_text(value, element).map_err(Error::from))
             .transpose()
     };
     let needle = string(1)?;
