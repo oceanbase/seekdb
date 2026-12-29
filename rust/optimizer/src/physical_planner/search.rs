@@ -79,6 +79,18 @@ struct Search<'a, C> {
     sample: Option<f64>,
 }
 
+// Keep only the local choices live while visiting the inputs. In
+// particular, aggregate and join selection can use large temporaries.
+struct NodeChoices {
+    selected: Option<Alternatives>,
+    child: Option<Alternatives>,
+    chain: Vec<join::nested::Candidate>,
+    candidate: Option<join::nested::Candidate>,
+    projected: Option<Box<join::projection::Projected>>,
+    sequence: Option<Box<join::sequence::Sequence>>,
+    lookups: Option<Box<join::point::lookup::Lookups>>,
+}
+
 impl<C: Statistics> Search<'_, C> {
     fn indexed_driver(&self, mut id: PathId) -> bool {
         loop {
@@ -116,25 +128,18 @@ impl<C: Statistics> Search<'_, C> {
             .ok_or(Unsupported)
     }
 
-    fn enumerate<'sql>(
+    fn prepare(
         &mut self,
-        node: &mut LogicalOperator<'sql>,
+        node: &mut LogicalOperator<'_>,
         parent: Option<Alternatives>,
-        context: super::properties::Context<'_, 'sql>,
+        preceding_ranges: usize,
         demand: scan::choose::Demand<'_>,
-    ) -> Result<PathId, C::Error> {
+        request: &Request<'_>,
+    ) -> Result<NodeChoices, C::Error> {
         use LogicalOperator::*;
-        use scan::choose::Demand;
         let order = demand.order;
-        let goal = demand
-            .limit
-            .count
-            .map(|count| count.saturating_add(demand.limit.offset));
-        let result = ResultId(self.results);
-        self.results += 1;
-        let mut request = Request::serial(result);
-        request.available = context.available.map(std::rc::Rc::as_ref);
-        request.row_goal = goal;
+        let result = request.result;
+        let goal = request.row_goal;
         let mut selected = parent;
         let mut child = match node {
             Project { .. } | Aggregate { .. } | Window { .. } if !demand.correlated && !matches!(node,Aggregate{keys,..} if !keys.is_empty()) => join::select(self.catalog, node)?,
@@ -220,7 +225,7 @@ impl<C: Statistics> Search<'_, C> {
             }
         }
         let mut owned = if matches!(node, Join { .. }) && demand.chain.is_empty() {
-            join::nested::chain(self.catalog, node, demand, context.preceding_ranges())?
+            join::nested::chain(self.catalog, node, demand, preceding_ranges)?
         } else {
             Vec::new()
         };
@@ -296,6 +301,34 @@ impl<C: Statistics> Search<'_, C> {
             }
             selected = Some(Alternatives::rule(Step::Scan(Box::new(access))));
         }
+        Ok(NodeChoices {
+            selected, child, chain: owned, candidate, projected, sequence, lookups,
+        })
+    }
+
+    fn enumerate<'sql>(
+        &mut self,
+        node: &mut LogicalOperator<'sql>,
+        parent: Option<Alternatives>,
+        context: super::properties::Context<'_, 'sql>,
+        demand: scan::choose::Demand<'_>,
+    ) -> Result<PathId, C::Error> {
+        use LogicalOperator::*;
+        use scan::choose::Demand;
+        let order = demand.order;
+        let goal = demand
+            .limit
+            .count
+            .map(|count| count.saturating_add(demand.limit.offset));
+        let result = ResultId(self.results);
+        self.results += 1;
+        let mut request = Request::serial(result);
+        request.available = context.available.map(std::rc::Rc::as_ref);
+        request.row_goal = goal;
+        let NodeChoices {
+            mut selected, mut child, chain: owned, candidate, projected, sequence, lookups,
+        } = self.prepare(node, parent, context.preceding_ranges(), demand, &request)?;
+        let chain = if owned.is_empty() { demand.chain } else { &owned };
         let mut required = Vec::new();
         let inherited = match node {
             Project { columns, .. } | Aggregate { columns, .. } | Window { columns, .. } => context.project(columns.len()),
