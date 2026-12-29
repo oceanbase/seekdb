@@ -86,7 +86,13 @@ impl<'a> CastTarget<'a> {
         if self.oid.array_element().is_some() {
             self.builtin(None).map(Some)
         } else if !self.oid.is_builtin() && self.unmodified() {
-            catalog.executable_array(self.oid)
+            if let Some(array) = catalog.executable_array(self.oid)? {
+                return Ok(Some(array));
+            }
+            if let Some(domain) = catalog.domain_type(self.oid)? {
+                if catalog.is_array(domain.base_type().oid())? { return Ok(Some(domain)); }
+            }
+            Ok(None)
         } else {
             Ok(None)
         }

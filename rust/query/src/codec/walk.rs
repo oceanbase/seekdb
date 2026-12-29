@@ -22,7 +22,7 @@ impl<C: Catalog> Context<'_, C> {
     fn refresh_enum_result(&self, ty: &mut SqlType) -> Result<(), Error<C::Error>> {
         if self.direction != Direction::Load { return Ok(()); }
         if let Some(fields) = ty.record_fields() {
-            if fields.iter().any(|(_, field)| field.base_type().is_named_enum() || field.enum_element().is_some()) {
+            if fields.iter().any(|(_, field)| field.base_type().is_named_enum() || field.base_type().enum_element().is_some()) {
                 let mut updated = fields.to_vec();
                 for (_, field) in &mut updated {
                     self.refresh_enum_type(field)?;
@@ -35,7 +35,11 @@ impl<C: Catalog> Context<'_, C> {
     }
 
     fn refresh_enum_type(&self, ty: &mut SqlType) -> Result<(), Error<C::Error>> {
-        if ty.base_type().is_named_enum() {
+        if ty.is_domain() && ty.base_type().enum_element().is_some() {
+            let current = self.catalog.domain_type(ty.oid()).map_err(Error::Catalog)?
+                .ok_or(Error::InvalidDefinition)?;
+            self.column_type(ty, &current)?;
+        } else if ty.base_type().is_named_enum() {
             let current = self.catalog.enum_type(ty.oid()).map_err(Error::Catalog)?;
             if !current.base_type().is_named_enum() || current.oid() != ty.oid()
                 || current.base_type().oid() != ty.base_type().oid() {

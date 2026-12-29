@@ -39,6 +39,10 @@ DROP TYPE mood;
 CREATE TYPE level_name AS ENUM ('z','a,b');
 CREATE DOMAIN stage_name AS level_name;
 CREATE DOMAIN stages AS level_name[];
+CREATE DOMAIN nonempty AS level_name[] CHECK (VALUE <> '{}'::level_name[]);
+--error 23514
+SELECT ARRAY[]::nonempty;
+DROP DOMAIN nonempty;
 CREATE DOMAIN weight AS integer;
 SELECT ARRAY[NULL]::stages AS missing, (ARRAY['z']::stages)[1] AS item;
 --error 42883
@@ -48,9 +52,12 @@ SELECT 'z'::stage_name = 'z'::stage_name;
 SELECT array_to_string(ARRAY['z'::stage_name,NULL::stage_name,'a,b'::stage_name],'|','?') AS names,
        to_json(ARRAY['z'::level_name,NULL,'a,b']) AS labels,
        to_jsonb(ARRAY[1::weight,2::weight]) AS numbers;
-CREATE VIEW labels_view AS SELECT array_to_string(ARRAY['z'::level_name,'a,b'],'|') AS labels;
+CREATE VIEW labels_view AS SELECT ARRAY['z']::stages AS wrapped,
+       (ARRAY['z']::stages)[1] AS item, array_to_string(ARRAY['z'::level_name,'a,b'],'|') AS labels;
 ALTER TYPE level_name RENAME VALUE 'z' TO 'first';
-SELECT labels FROM labels_view;
+--kill
+--start
+SELECT labels,wrapped,item FROM labels_view;
 DROP VIEW labels_view;
 DROP DOMAIN weight;
 DROP DOMAIN stages;

@@ -264,8 +264,9 @@ impl<'a, C: Catalog> Context<'a, C> {
         if self.direction == Direction::Load && stored.oid() == expected.oid()
             && ((stored.base_type().is_named_enum() && expected.base_type().is_named_enum()
                     && stored.base_type().oid() == expected.base_type().oid())
-                || (stored.enum_element().is_some() && stored.enum_element().map(SqlType::oid)
-                    == expected.enum_element().map(SqlType::oid)))
+                || (stored.base_type().oid() == expected.base_type().oid()
+                    && stored.base_type().enum_element().zip(expected.base_type().enum_element())
+                        .is_some_and(|(a, b)| a.oid() == b.oid() && a.base_type().oid() == b.base_type().oid())))
         {
             *stored = expected.clone();
         }

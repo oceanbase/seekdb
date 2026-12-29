@@ -13,5 +13,5 @@ missing	item
 {NULL}	z
 names	labels	numbers
 z|?|a,b	["z",null,"a,b"]	[1, 2]
-labels
-first|a,b
+labels	wrapped	item
+first|a,b	{first}	first
