@@ -17,3 +17,33 @@ ALTER TABLE wide DROP c1;
 ALTER TABLE wide ADD c1601 int;
 SELECT c1600 FROM wide;
 DROP TABLE wide;
+
+-- The index limit counts expressions and INCLUDE columns as well as plain keys.
+SHOW max_index_keys;
+--let $cols = c1 int
+--let $keys = c1
+--let $i = 2
+while ($i <= 31) {
+  --let $cols = $cols,c$i int
+  --let $keys = $keys,c$i
+  --inc $i
+}
+--let $included_keys = $keys
+--let $keys = $keys,c32
+--let $cols = $cols,c32 int
+--eval CREATE TABLE wide_idx($cols,c33 int)
+--eval CREATE INDEX at_limit ON wide_idx($keys)
+--error 54011
+--eval CREATE INDEX too_wide ON wide_idx($keys,c33)
+--error 54011
+--eval CREATE INDEX too_wide_expr ON wide_idx($keys,(c33+1))
+--error 54011
+--eval CREATE INDEX too_wide_include ON wide_idx($keys) INCLUDE(c33)
+--error 54011
+--eval ALTER TABLE wide_idx ADD UNIQUE ($keys) INCLUDE(c33)
+--error 54011
+--eval CREATE TABLE wide_pk($cols,c33 int,PRIMARY KEY($keys,c33))
+--eval CREATE UNIQUE INDEX at_limit_include ON wide_idx($included_keys) INCLUDE(c32)
+ALTER TABLE wide_idx ADD CONSTRAINT at_limit_include UNIQUE USING INDEX at_limit_include;
+SELECT indnatts, indnkeyatts FROM pg_index WHERE indrelid='wide_idx'::regclass ORDER BY indnkeyatts;
+DROP TABLE wide_idx;

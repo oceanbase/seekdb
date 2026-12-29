@@ -272,7 +272,7 @@ fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Res
         if keys.len() > 1 || !include.is_empty() || !matches!(action.key_timing(), parser::ConstraintTiming::Immediate) {
             let include = include.iter().map(|k| k.as_text().to_vec()).collect();
             let columns = keys.iter().map(|k| k.as_text().to_vec()).collect();
-            let mut key = crate::table::definition::primary(table, columns, include, name);
+            let mut key = crate::table::definition::primary(table, columns, include, name)?;
             key.timing = crate::table::definition::key_timing(action.key_timing());
             return Ok(AddIndex(key));
         }

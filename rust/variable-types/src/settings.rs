@@ -201,7 +201,7 @@ impl Key {
             .map(|index| CATALOG[index].key)
     }
 
-    fn definition(self) -> &'static Definition {
+    const fn definition(self) -> &'static Definition {
         &CATALOG[self as usize]
     }
 
@@ -361,7 +361,7 @@ impl Key {
         Ok(())
     }
 
-    pub fn default_value(self) -> &'static Value {
+    pub const fn default_value(self) -> &'static Value {
         &self.definition().default
     }
 

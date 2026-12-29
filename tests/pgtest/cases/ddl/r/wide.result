@@ -2,3 +2,8 @@ c1	c1600
 42	100
 c1600
 100
+max_index_keys
+32
+indnatts	indnkeyatts
+32	31
+32	32

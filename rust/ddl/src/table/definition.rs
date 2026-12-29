@@ -157,7 +157,7 @@ impl<'a> TableElements<'a> {
                 constraints.composite_primary,
                 constraints.primary_include,
                 primary_name.take().as_deref(),
-            );
+            )?;
             key.timing = key_timing(constraints.primary_timing);
             indexes.push(key);
         }
@@ -284,8 +284,9 @@ fn check_column_clauses(table: &[u8], node: &Node) -> error::Result<()> {
     Ok(())
 }
 
-pub(crate) fn primary(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>) -> InlineIndex {
-    InlineIndex {
+pub(crate) fn primary(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>) -> error::Result<InlineIndex> {
+    crate::index::check_width(columns.len() + include.len())?;
+    Ok(InlineIndex {
         timing: Default::default(),
         only: false,
         include,
@@ -295,10 +296,11 @@ pub(crate) fn primary(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>
         unique: true,
         nulls_not_distinct: false,
         primary: true,
-    }
+    })
 }
 
 pub(crate) fn unique(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>, nulls_not_distinct: bool) -> error::Result<InlineIndex> {
+    crate::index::check_width(columns.len() + include.len())?;
     let name = match explicit {
         Some(name) => name.to_vec(),
         None => {

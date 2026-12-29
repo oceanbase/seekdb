@@ -150,7 +150,7 @@ pub(crate) fn plan(
                     if root {
                         let index = crate::table::definition::primary(
                             owner.table.as_bytes(), vec![column.to_vec()], Vec::new(), name.map(str::as_bytes),
-                        );
+                        )?;
                         plan.add_index(index, actions.only);
                     }
                 }

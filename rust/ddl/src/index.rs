@@ -116,6 +116,17 @@ pub(crate) fn simplify_predicate(
     Ok(())
 }
 
+pub(crate) fn check_width(columns: usize) -> error::Result<()> {
+    use sql_types::postgres::MAX_INDEX_KEYS;
+    if columns > MAX_INDEX_KEYS {
+        return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::TOO_MANY_COLUMNS,
+            format!("cannot use more than {MAX_INDEX_KEYS} columns in an index"),
+        ).into());
+    }
+    Ok(())
+}
+
 pub(crate) fn create(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     binding: &impl Execution,
@@ -124,6 +135,7 @@ pub(crate) fn create(
 ) -> error::Result<Option<storage::IndexBuild>> {
     let access = binding.access()?;
     let table = &access.table(index.target)?;
+    check_width(index.keys.len() + index.include.len())?;
     let kind = index.kind;
     let unique = kind != IndexKind::Ordinary;
     let nulls_not_distinct = kind == IndexKind::UniqueNullsNotDistinct;

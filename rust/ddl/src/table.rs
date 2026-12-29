@@ -147,7 +147,7 @@ pub(crate) fn create_table<'sql>(
             vec![key.name.clone()],
             Vec::new(),
             columns.primary_name.take().as_deref().map(str::as_bytes),
-        ));
+        )?);
     }
     if columns.columns.iter().all(|c| c.key_position == 0) {
         columns.columns.insert(0, catalog_types::native_table::row_id());

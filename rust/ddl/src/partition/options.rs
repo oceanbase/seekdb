@@ -100,7 +100,7 @@ pub(super) fn bind<'a>(
                         vec![name.to_vec()],
                         Vec::new(),
                         explicit,
-                    ));
+                    )?);
                 }
                 NodeKind::UniqueKey => {
                     let explicit = (!attr.as_text().is_empty()).then(|| attr.as_text());
