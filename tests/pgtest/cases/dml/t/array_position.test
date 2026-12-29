@@ -6,3 +6,13 @@ SELECT array_position(ARRAY['12345678-90ab-cdef-1234-567890abcdef']::uuid[],'123
 SELECT array_position('{1,2}',2) AS by_member, array_position('{a,b}', 'a',-1) AS by_default;
 --error 22004
 SELECT array_position(ARRAY[1,2],1,NULL);
+
+-- Search with the element output and equality rules, including domain bases.
+CREATE DOMAIN flag AS boolean;
+SELECT array_position(ARRAY[true::flag],true::flag) AS first_match,
+       array_positions(ARRAY[false,true,NULL,false]::flag[],false::flag) AS matches,
+       array_position(ARRAY[true,NULL,true]::flag[],true::flag,2) AS later;
+SELECT array_position(ARRAY[true,false],false) AS builtin,
+       array_positions(ARRAY[true,NULL,true]::flag[],NULL::flag) AS nulls,
+       array_positions(ARRAY[1.00,2.0,1.0],1.000) AS scaled;
+DROP DOMAIN flag;
