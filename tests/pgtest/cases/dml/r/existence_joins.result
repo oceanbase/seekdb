@@ -1,0 +1,47 @@
+QUERY PLAN
+Nested Loop
+  Join Filter: (b.v > 15)
+  ->  Seq Scan on a
+  ->  Index Scan using b_pkey on b
+        Index Cond: (id = a.k)
+id
+3
+QUERY PLAN
+Hash Anti Join
+  Hash Cond: (a.k = b.k)
+  Join Filter: (b.v > 15)
+  ->  Seq Scan on a
+  ->  Hash
+        ->  Seq Scan on b
+id
+4
+5
+QUERY PLAN
+Result
+  SubPlan Filter: (b.k = a.k)
+  Filter: EXISTS(SubPlan exists_1)
+  ->  Seq Scan on a
+  SubPlan exists_1
+    ->  Hash
+          ->  Seq Scan on b
+id
+1
+2
+3
+QUERY PLAN
+Hash Anti Join
+  Hash Cond: (a.k = b.k)
+  ->  Seq Scan on a
+  ->  Hash
+        ->  Seq Scan on b
+id
+4
+5
+id
+3
+id
+4
+5
+id
+id
+4

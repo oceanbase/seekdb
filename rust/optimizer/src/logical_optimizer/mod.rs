@@ -14,11 +14,27 @@
 
 //! Structural and predicate rewrites over bound plans.
 
+mod block;
+mod bounds;
+mod conjunction;
+mod disjunction;
+mod having;
+mod order;
+mod outer;
 mod predicate;
 mod push_down;
 mod rules;
 mod tree;
 
+pub use block::BlockSemantics;
+pub(crate) use block::hidden_targets;
+pub(crate) use bounds::incompatible;
+pub use conjunction::SimplifyConjunctions;
+pub use disjunction::FactorDisjunctions;
+pub use having::PushDownHaving;
+pub use order::SimplifyOrder;
+pub use outer::ReduceOuterJoins;
+pub(crate) use predicate::{fixed_column, join_key};
 pub use predicate::{Phase, Pipeline, PredicateRule};
 pub use push_down::PredicatePushDown;
 pub use rules::{FoldIntegerKeys, PruneRanges};
@@ -37,7 +53,15 @@ impl Optimizer {
     pub fn new(fold: &'static FoldIntegerKeys) -> Self {
         Self {
             predicates: Pipeline::new(vec![fold]),
-            plan_rules: vec![&PredicatePushDown, &PruneRanges],
+            plan_rules: vec![
+                &PushDownHaving,
+                &FactorDisjunctions,
+                &ReduceOuterJoins,
+                &PredicatePushDown,
+                &SimplifyConjunctions,
+                &PruneRanges,
+                &SimplifyOrder,
+            ],
         }
     }
 

@@ -28,6 +28,7 @@ use values::ScalarValue;
 pub(super) enum AccessStrategy<I> {
     Base(PrimaryKeySelection),
     Point(Vec<physical_plan::KeyArgument>),
+    BitmapOr(Vec<(I, physical_plan::TupleSearch)>),
     Index { storage: I, value: IndexSearch },
     ParallelScan,
     Fulltext { index: FulltextIndex, matched: query::FulltextMatch, output: u64 },

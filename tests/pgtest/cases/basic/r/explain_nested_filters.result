@@ -12,22 +12,17 @@ Seq Scan on public.users
   Output: users.id
   Filter: ((users.id = 1) AND (users.age > 18))
 QUERY PLAN
-Subquery Scan on t
-  Filter: (t.id = 1)
-  ->  Seq Scan on users
-        Filter: (age > 18)
+Seq Scan on users
+  Filter: ((age > 18) AND (id = 1))
 QUERY PLAN
 Result
   Filter: (id = 1)
   ->  Seq Scan on users
         Filter: (age > 18)
 QUERY PLAN
-Subquery Scan on t
-  Output: t.key_id
-  Filter: (t.key_id = 1)
-  ->  Seq Scan on public.users
-        Output: users.age, users.id
-        Filter: (users.age > 18)
+Seq Scan on public.users
+  Output: users.id
+  Filter: ((users.age > 18) AND (users.id = 1))
 QUERY PLAN
 CTE Scan on t
   Filter: (k = 4)

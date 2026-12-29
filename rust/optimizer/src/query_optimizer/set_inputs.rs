@@ -14,7 +14,7 @@
 
 //! Plan compound queries after binding and view expansion.
 use super::{constant_value, ColumnRef, Expr};
-use super::Catalog;
+use super::{keys, simple, Catalog};
 use query::{ColumnIdentity, Predicate, Query, RangeTableEntry, SetInput};
 use sql_types::query::SetOperator;
 
@@ -128,13 +128,26 @@ fn push_filters(q: &mut Query<'_>) {
         return;
     }
     let Some(set) = &mut child.set else { return };
-    if !matches!(set.operator, SetOperator::Union | SetOperator::UnionAll) {
-        return;
-    }
+    let binary = match set.operator {
+        SetOperator::Union | SetOperator::UnionAll => false,
+        SetOperator::Intersect | SetOperator::IntersectAll
+        | SetOperator::Except | SetOperator::ExceptAll => true,
+        SetOperator::None => return,
+    };
     let SetInput::Compound(branches) = &mut set.input else {
         return;
     };
-    if branches.is_empty() || !branches.iter().all(|b| safe_projection(&b.query)) {
+    if branches.is_empty() || !branches.iter().all(|b| b.query.grouping.is_none() && safe_projection(&b.query)) {
+        return;
+    }
+    // Selection commutes with min and truncated subtraction of row
+    // multiplicities. Both inputs must compare the same uncoerced values.
+    if binary && (!q.filter.iter().all(simple::restriction)
+        || !child.order.is_empty() || !child.filter.is_empty()
+        || !branches.iter().all(|b| simple::scan(&b.query)
+            && b.query.projection.iter().all(|t| simple::integer(&t.expression))
+            && b.query.filter.iter().all(simple::restriction)))
+    {
         return;
     }
     q.filter.retain(|predicate| {
@@ -156,6 +169,10 @@ fn push_filters(q: &mut Query<'_>) {
                         }
                         _ => None,
                     };
+                    if binary && replacement.is_none_or(|item|
+                        item.expression.try_return_type() != Some(&var.column_type.sql_type)) {
+                        valid = false;
+                    }
                     // A UNION or a distinct branch may already have discarded
                     // equal rows whose binary images differ.
                     if var.column_type.sql_type.is_composite()
@@ -266,7 +283,6 @@ fn safe_projection(q: &Query<'_>) -> bool {
         && q.limit.is_none()
         && q.lock.is_none()
         && q.options.distinct_on == 0
-        && q.grouping.is_none()
         && q.having.is_empty()
         && q.subqueries.is_empty()
         && q.common_tables.is_empty()
@@ -279,6 +295,21 @@ fn safe_projection(q: &Query<'_>) -> bool {
                 && !value.contains_aggregate()
                 && !value.contains_set_returning_call()
         })
+}
+
+// The consumer ignores repetitions. Reject limits and grouping sets
+// before removing either form of duplicate elimination.
+fn omit_duplicates(input: &mut Query<'_>) {
+    if !(input.options.distinct || input.grouping.is_some())
+        || !input.projection.iter().all(|p| simple::integer(&p.expression))
+        || (input.grouping.is_some() && !keys::only_groups(input))
+    {
+        return;
+    }
+    if safe_projection(input) {
+        input.grouping = None;
+        input.options.distinct = false;
+    }
 }
 
 // For a plain column, ANALYZE gives a group estimate directly. Do not
@@ -350,6 +381,18 @@ pub(super) fn plan<C: Catalog>(
     q: &mut query::Query<'_>,
 ) -> Result<(), C::Error> {
     push_filters(q);
+    if matches!(q.relations.as_slice(), [RangeTableEntry::Derived { .. }])
+        && q.set.is_none() && q.having.is_empty() && q.filter.is_empty()
+        && q.subqueries.is_empty() && q.limit.is_none() && !q.locks_rows()
+        && q.order.iter().all(|k| matches!(k.expression, Expr::Column(_) | Expr::OutputRef { .. }))
+        && keys::ignores_duplicates(q)
+    {
+        if let [RangeTableEntry::Derived { query, lateral: false, snapshot: None, .. }] =
+            q.relations.as_mut_slice()
+        {
+            omit_duplicates(query);
+        }
+    }
     for entry in &mut q.relations {
         if let query::RangeTableEntry::Derived { query, .. } = entry {
             plan(resolver, query)?;
@@ -367,6 +410,9 @@ pub(super) fn plan<C: Catalog>(
     };
     use query::SetBranchExecution::{Empty, Pruned, Read};
     for branch in branches.iter_mut() {
+        if matches!(set.operator, SetOperator::Union | SetOperator::Intersect | SetOperator::Except) {
+            omit_duplicates(&mut branch.query);
+        }
         plan(resolver, &mut branch.query)?;
         branch.execution = if !empty_set_input(&branch.query) {
             Read

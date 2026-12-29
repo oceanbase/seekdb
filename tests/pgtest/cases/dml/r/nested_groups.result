@@ -1,0 +1,47 @@
+QUERY PLAN
+Unique
+  ->  Sort
+        Sort Key: d.k
+        ->  Subquery Scan on d
+              ->  Seq Scan on a
+k
+1
+3
+7
+NULL
+QUERY PLAN
+GroupAggregate
+  Group Key: d.k
+  ->  Sort
+        Sort Key: d.k
+        ->  Subquery Scan on d
+              ->  Seq Scan on a
+k	min
+1	10
+3	30
+7	50
+NULL	40
+QUERY PLAN
+HashAggregate
+  Group Key: a.k
+  ->  Append
+        ->  Seq Scan on a
+        ->  Seq Scan on b
+k
+1
+3
+7
+NULL
+count
+4
+k
+1
+1
+3
+3
+7
+NULL
+NULL
+k
+1
+3

@@ -19,11 +19,15 @@ mod associate;
 mod constant;
 mod full;
 mod inline;
+mod keys;
+mod merge;
 mod normalize;
 mod prune;
 mod scalar_source;
 mod self_join;
 mod set_inputs;
+mod simple;
+mod subquery;
 mod values_array;
 mod view;
 
@@ -42,7 +46,13 @@ pub trait Catalog: Copy {
     type Error: From<UnsupportedFullJoin>;
     fn security_barrier(self, view: Oid) -> Result<bool, Self::Error>;
     fn count_star_equivalent(self) -> Result<bool, Self::Error>;
+    fn repeatable_scan(self, _: Oid, _: bool) -> Result<bool, Self::Error> { Ok(false) }
+    fn has_row_security(self, _: Oid) -> Result<bool, Self::Error> { Ok(true) }
     fn strict_join_key(self, table: Oid, only: bool, columns: &[u64]) -> Result<bool, Self::Error>;
+    /// A key that is unique even under GROUP BY's NULL equality.
+    fn grouping_key(self, _: Oid, _: bool, _: &[u64]) -> Result<Option<Vec<u64>>, Self::Error> {
+        Ok(None)
+    }
     fn self_join_key(
         self,
         table: Oid,
@@ -84,6 +94,13 @@ pub fn prepare<'sql, C: Catalog>(
     let retained = crate::prune_scalar_outputs(query, &mut discarded);
     crate::collapse_from(query, from_limit);
     prune::suffix(catalog, query, &mut discarded, write_target)?;
+    if !write_target {
+        merge::apply(catalog, query)?;
+        keys::simplify(catalog, query)?;
+        subquery::coalesce(catalog, query, &mut discarded)?;
+        subquery::pull_up(catalog, query)?;
+        debug_assert!(query.has_valid_conditions());
+    }
     if query.relations.len() <= join_limit {
         associate::left_inputs(query);
     }
@@ -122,13 +139,17 @@ pub fn write_startup(query: &mut Query<'_>) -> Vec<std::sync::Arc<physical_expr:
     startup
 }
 
-pub fn constant_gate(query: &Query<'_>) -> Option<physical_expr::ExpressionGroup> {
-    prune::empty_filter(query).then(crate::physical_planner::false_gate)
+pub fn constant_gate<C: Catalog>(
+    catalog: C,
+    query: &Query<'_>,
+) -> Result<Option<physical_expr::ExpressionGroup>, C::Error> {
+    Ok(prune::empty_filter(catalog, query)?.then(crate::physical_planner::false_gate))
 }
 
 /// A non-null constant or a local NOT NULL column contributes exactly
 /// one row. Don't discard computations, outer references, join-nullable
-/// columns, DISTINCT inputs or ordering requirements.
+/// columns or ordering requirements. COUNT ignores NULLs, so even a
+/// nullable unique key needs no per-aggregate duplicate elimination.
 fn simplify_count<C: Catalog>(resolver: C, bound: &mut query::Query<'_>) -> Result<(), C::Error> {
     use query::Expr;
     use sql_types::postgres::builtins::procedure as proc;
@@ -145,12 +166,24 @@ fn simplify_count<C: Catalog>(resolver: C, bound: &mut query::Query<'_>) -> Resu
         let Some(function) = &mut call.function else {
             continue;
         };
-        if function.oid != proc::COUNT_ANY || call.distinct || !call.order.is_empty() {
+        if function.oid != proc::COUNT_ANY || call.ordered_alias.is_some() || !call.order.is_empty() {
             continue;
         }
         let [arg] = call.arguments.as_slice() else {
             continue;
         };
+        if call.distinct {
+            let ([query::RangeTableEntry::Table(t)], Expr::Column(ColumnRef::Column(v))) =
+                (bound.relations.as_slice(), arg) else { continue };
+            let Some(id) = v.catalog_id() else { continue };
+            if v.relation.0 != 0 || t.sampling.is_some() || t.snapshot.is_some()
+                || !matches!(v.column_type.sql_type.builtin(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8))
+                || !resolver.strict_join_key(t.id, t.only, &[id.0])?
+            {
+                continue;
+            }
+            call.distinct = false;
+        }
         if !matches!(
             arg,
             Expr::Literal(_)

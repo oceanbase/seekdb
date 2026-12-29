@@ -1,0 +1,34 @@
+QUERY PLAN
+Hash Join
+  Hash Cond: (a.k = b.k)
+  ->  Seq Scan on tr_a a
+        Filter: (v = 7)
+  ->  Hash
+        ->  Seq Scan on tr_b b
+              Filter: ((v = 2) OR (v = 3))
+id	sum
+1	23
+QUERY PLAN
+Hash Join
+  Hash Cond: (a.k = b.k)
+  Filter: (((a.v = 7) AND (b.v = 2)) OR ((b.v = 3) AND (a.v = 8)))
+  ->  Seq Scan on tr_a a
+        Filter: ((v = 7) OR (v = 8))
+  ->  Hash
+        ->  Seq Scan on tr_b b
+              Filter: ((v = 2) OR (v = 3))
+count	sum
+2	35
+count	sum
+4	47
+count	sum
+4	47
+QUERY PLAN
+Hash Join
+  Hash Cond: (a.k = b.k)
+  ->  Seq Scan on tr_a a
+  ->  Hash
+        ->  Seq Scan on tr_b b
+              Filter: ((v = 2) OR (v = 3))
+count
+4

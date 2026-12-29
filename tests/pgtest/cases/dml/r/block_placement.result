@@ -1,0 +1,37 @@
+QUERY PLAN
+Sort
+  Sort Key: sum(v)
+  ->  GroupAggregate
+        Group Key: k
+        ->  Sort
+              Sort Key: k
+              ->  Seq Scan on a
+                    Filter: (k > 1)
+k	count
+3	1
+7	1
+QUERY PLAN
+GroupAggregate
+  Group Key: a.k
+  ->  Sort
+        Sort Key: a.k
+        ->  Hash Join
+              Hash Cond: (a.k = b.k)
+              ->  Seq Scan on a
+                    Filter: (k = 1)
+              ->  Hash
+                    ->  Seq Scan on b
+                          Filter: (k = 1)
+k	count
+1	4
+QUERY PLAN
+Aggregate
+  ->  Hash Join
+        Hash Cond: (a.k = b.k)
+        ->  Seq Scan on a
+              Filter: (k = 1)
+        ->  Hash
+              ->  Seq Scan on b
+                    Filter: (k = 1)
+sum
+60

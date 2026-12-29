@@ -1,0 +1,30 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE gr(id int PRIMARY KEY,k int UNIQUE,v int);
+INSERT INTO gr VALUES (1,2,1),(2,3,1),(3,NULL,1),(4,NULL,2),(5,7,NULL);
+ANALYZE gr;
+-- Only the key condition can move below aggregation.
+EXPLAIN (COSTS OFF) SELECT v,count(*) FROM gr GROUP BY v HAVING v=1 AND count(*)>1;
+SELECT v,count(*) FROM gr GROUP BY v HAVING v=1 AND count(*)>1;
+SELECT v,sum(id) FROM gr WHERE id>1 GROUP BY v HAVING v=1;
+SELECT v,count(*) FROM gr GROUP BY v HAVING v IS NULL;
+-- A subtotal can have a NULL key even though every input key is non-NULL.
+SELECT id,count(*) FROM gr GROUP BY GROUPING SETS ((id),()) HAVING id IS NULL;
+SELECT count(*) FROM gr WHERE id=0 HAVING count(*)=0;
+-- COUNT ignores duplicate NULLs. It still needs DISTINCT on a non-key.
+EXPLAIN (COSTS OFF) SELECT count(DISTINCT id) FROM gr;
+SELECT count(DISTINCT id),count(DISTINCT k),count(DISTINCT v) FROM gr;
+SELECT v,count(DISTINCT k) FROM gr GROUP BY v ORDER BY v;
+SELECT count(DISTINCT a.id) FROM gr a JOIN gr b ON a.v=b.v;
+ROLLBACK;
+
+-- A hidden sort aggregate consumes every input row before HAVING.
+CREATE TEMP TABLE ordered_groups(k int);
+INSERT INTO ordered_groups VALUES (1),(2),(3);
+CREATE TEMP SEQUENCE group_seq START 10;
+SELECT k,count(*) FROM ordered_groups GROUP BY k HAVING k=3
+    ORDER BY sum(nextval('group_seq'));
+SELECT nextval('group_seq') AS after_groups;
+--error 22012
+SELECT k,count(*) FROM ordered_groups GROUP BY k HAVING k>1
+    ORDER BY sum(1/(k-1));

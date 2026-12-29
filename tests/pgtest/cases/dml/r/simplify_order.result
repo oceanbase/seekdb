@@ -1,0 +1,32 @@
+QUERY PLAN
+Sort
+  Sort Key: v DESC, k
+  ->  Seq Scan on tr_a
+id
+1
+4
+2
+5
+3
+QUERY PLAN
+Limit
+  ->  Index Scan using tr_a_pkey on tr_a
+        Filter: (v = 7)
+id	v
+1	7
+id	v
+2	8
+count
+1
+count
+2
+QUERY PLAN
+Limit
+  With Ties: a, b
+  ->  Index Scan using peers_pkey on peers
+a
+1
+a
+1
+count
+2

@@ -1,0 +1,28 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE tr_a (id int PRIMARY KEY, k int, v int);
+INSERT INTO tr_a VALUES (1,1,7),(2,1,8),(3,2,NULL),(4,3,7),(5,NULL,8);
+
+-- A later occurrence cannot break a tie, even with a different direction.
+EXPLAIN (COSTS OFF) SELECT id,v FROM tr_a ORDER BY v DESC, v, k, k DESC;
+SELECT id FROM tr_a ORDER BY v ASC NULLS LAST, v DESC NULLS FIRST, id;
+
+-- The leading fixed column no longer hides the ordered primary key.
+EXPLAIN (COSTS OFF) SELECT id,v FROM tr_a WHERE v=7 ORDER BY v,id LIMIT 1;
+SELECT id,v FROM tr_a WHERE v=7 ORDER BY v,id LIMIT 1;
+SELECT id,v FROM tr_a WHERE v>=7 ORDER BY v DESC,id LIMIT 1;
+
+-- Keep a tie key even if every requested key is fixed.
+SELECT count(*) FROM (SELECT id,v FROM tr_a WHERE v=7 AND k=1
+    ORDER BY k,v FETCH FIRST ROW WITH TIES) AS s;
+SELECT count(*) FROM (SELECT id,v FROM tr_a WHERE v=7
+    ORDER BY v,v FETCH FIRST ROW WITH TIES) AS s;
+-- A primary-key scan still needs the hidden second peer key.
+CREATE TEMP TABLE peers(a int, b int, c int, PRIMARY KEY(a,b));
+INSERT INTO peers VALUES (1,1,9),(1,2,8);
+EXPLAIN (COSTS OFF) SELECT a FROM peers ORDER BY a,b,c DESC FETCH FIRST ROW WITH TIES;
+SELECT a FROM peers ORDER BY a,b,c DESC FETCH FIRST ROW WITH TIES;
+SELECT a FROM peers ORDER BY a,b,b FETCH FIRST ROW WITH TIES;
+-- With only a as the hidden peer key both rows must survive.
+SELECT count(*) FROM (SELECT c FROM peers ORDER BY a,a FETCH FIRST ROW WITH TIES) s;
+ROLLBACK;
