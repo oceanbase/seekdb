@@ -12,8 +12,47 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! PostgreSQL discrete integer ranges use inclusive lower and exclusive upper bounds.
+//! PostgreSQL range literals and discrete integer range normalization.
 use std::fmt;
+
+/// Unquoted bound text. An absent bound means infinity, while an empty
+/// quoted bound is a value for the subtype's input routine.
+pub struct RangeLiteral {
+    pub lower: Option<Vec<u8>>,
+    pub upper: Option<Vec<u8>>,
+    pub flags: [u8; 2],
+}
+
+impl RangeLiteral {
+    /// The keyword `empty` represents an empty range with no bounds.
+    pub fn parse(input: &str) -> Result<Option<Self>, &'static str> {
+        let input = input.trim_ascii().as_bytes();
+        if input.get(..5).is_some_and(|s| s.eq_ignore_ascii_case(b"empty")) {
+            return if input.len() == 5 {
+                Ok(None)
+            } else {
+                Err("Junk after \"empty\" key word.")
+            };
+        }
+        let mut chars = input.iter().copied().peekable();
+        let Some(left @ (b'[' | b'(')) = chars.next() else {
+            return Err("Missing left parenthesis or bracket.");
+        };
+        const END: &str = "Unexpected end of input.";
+        let lower = super::record::parse_field(&mut chars, b",)]").map_err(|_| END)?;
+        if chars.next().ok_or(END)? != b',' {
+            return Err("Missing comma after lower bound.");
+        }
+        let upper = super::record::parse_field(&mut chars, b",)]").map_err(|_| END)?;
+        let right @ (b']' | b')') = chars.next().ok_or(END)? else {
+            return Err("Too many commas.");
+        };
+        if chars.next().is_some() {
+            return Err("Junk after right parenthesis or bracket.");
+        }
+        Ok(Some(Self { lower, upper, flags: [left, right] }))
+    }
+}
 
 /// Empty precedes every nonempty range. The wider internal limits represent
 /// unbounded endpoints without consuming either finite i32 endpoint.

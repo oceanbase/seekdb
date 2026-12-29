@@ -10,6 +10,21 @@ first_label	last_label
 a,b	x,y
 low_inf	no_values	high_inf
 (,5)	empty	NULL
+span	precise	no_values	singleton
+[1,3)	(1.50,3.5]	empty	[1.0,1.00]
+lo	hi
+0.20	10.5
+span
+(,6.50]
+[1,)
+empty
+NULL
+narrow
+[1.00000000000000000001,1.00000000000000000002)
+valid	reversed
+t	f
+detail	sql_error_code
+Unexpected end of input.	22P02
 pairs_of
 [0.25,1.5)
 [0.25,1.5)

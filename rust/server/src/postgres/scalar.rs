@@ -93,8 +93,8 @@ impl Scalar {
                 SqlState::UNDEFINED_FUNCTION,
                 "no binary input function available for type aclitem",
             )),
-            Oid::JSONPATH | Oid::ACLITEM | Oid::NUM_RANGE => Err(self.unsupported()),
-            Oid::INT2_VECTOR | Oid::OID_VECTOR if format == FieldFormat::Binary => {
+            Oid::JSONPATH | Oid::ACLITEM => Err(self.unsupported()),
+            Oid::INT2_VECTOR | Oid::OID_VECTOR | Oid::NUM_RANGE if format == FieldFormat::Binary => {
                 Err(self.unsupported())
             }
             _ => Ok(()),
