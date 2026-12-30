@@ -29,7 +29,7 @@
 
 ## Rust Module Layout
 
-- Under `rust/`, put a module's entry file alongside its child directory. For example, use `foo.rs` and `foo/bar.rs`. Do not add `mod.rs` files.
+- Throughout the repository, put each Rust module's entry file alongside its child directory. For example, use `foo.rs` and `foo/bar.rs`. Do not add `mod.rs` files.
 
 ## Rust Toolchain
 
