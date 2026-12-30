@@ -74,6 +74,15 @@ impl<'a> EvalContext<'a> {
         }
     }
 
+    /// Standalone expressions and aggregate transitions share their
+    /// execution's cache until an operator supplies the current batch.
+    pub fn column_cache(self) -> &'a column_batch::VectorCache {
+        match self.functions.batch_row {
+            Some((_, cache)) => cache,
+            None => self.state.cache.get_or_init(|| self.functions.services.column_cache()),
+        }
+    }
+
     pub fn at<'row>(self, position: usize, cache: &'row column_batch::VectorCache) -> EvalContext<'row>
     where
         'a: 'row,

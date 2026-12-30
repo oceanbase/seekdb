@@ -355,7 +355,7 @@ fn render(
         ) {
             if let Some(label) = context
                 .services
-                .session_value(SessionFunction::ObjectName(source), &[value.into_owned()])
+                .session_value(SessionFunction::ObjectName(source), &[value.into_owned()], context)
             {
                 return postgres_text(&label?, Oid::TEXT);
             }
@@ -542,7 +542,7 @@ pub fn convert_value(
     let source = source_type.base_type().oid();
     let target = result.oid();
     if target == Oid::REGCLASS && value.as_bytes().is_ok() {
-        return context.services.relation_reference(&value);
+        return context.relation_reference(&value);
     }
     if matches!(target, Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC | Oid::REGDATABASE
         | Oid::REGCOLLATION | Oid::REGDICTIONARY | Oid::REGOPER | Oid::REGOPERATOR) && value.as_bytes().is_ok()
@@ -583,7 +583,7 @@ pub fn convert_value(
             );
         }
         if source == Oid::REGCLASS {
-            let label = context.services.relation_reference(&value)?;
+            let label = context.relation_reference(&value)?;
             return convert_representation(
                 Some(context),
                 label,

@@ -153,10 +153,17 @@ impl StatementWriter for ViewRows<'_, '_, '_> {
         };
         let mut retained = 0;
         plan.execute(&[], self.access, control, self.eval, |mut batches| {
-            while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
-                self.control.account_rows(&mut retained, &batch)?;
-                for row in batch {
-                    consume(Row::from_values(row))?;
+            let mut chunk = column_batch::DataChunk::default();
+            let mut scratch = Vec::with_capacity(batches.layout().len());
+            while batches.next(std::num::NonZeroUsize::new(64).unwrap(), &mut chunk)? {
+                // Reject an oversized delivery before invoking its first trigger.
+                for position in chunk.rows().iter(chunk.physical_len()) {
+                    chunk.row(batches.layout(), position, &mut scratch).map_err(physical_expr::Error::from)?;
+                    self.control.account_rows(&mut retained, std::slice::from_ref(&scratch))?;
+                }
+                scratch.clear();
+                for row in crate::session::owned_rows(&chunk, batches.layout()) {
+                    consume(Row::from_values(row?))?;
                 }
             }
             Ok(())

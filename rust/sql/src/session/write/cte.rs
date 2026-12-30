@@ -277,9 +277,13 @@ impl Session {
         let mut retained = 0;
         functions.evaluate(|eval| {
             plan.execute(parameters, access, control, eval, |mut batches| {
-                while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
-                    control.account_rows(&mut retained, &batch)?;
-                    rows.extend(batch);
+                let mut chunk = column_batch::DataChunk::default();
+                while batches.next(NonZeroUsize::new(64).unwrap(), &mut chunk)? {
+                    for row in crate::session::owned_rows(&chunk, batches.layout()) {
+                        let row = row?;
+                        control.account_rows(&mut retained, std::slice::from_ref(&row))?;
+                        rows.push(row);
+                    }
                 }
                 Ok(())
             })

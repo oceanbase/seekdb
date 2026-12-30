@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use column_batch::DataChunk;
 use error::transaction::Failure as TxFailure;
 
 use values::ScalarValue;
@@ -1121,17 +1122,18 @@ impl WritePlan {
         // Drain the join against its statement snapshot before
         // modifying any family member, including self joins.
         let mut execute = |context: ExecContext<'_>| source.execute(parameters, access, context, eval, |mut batches| {
-            let mut batch = executor::RowBatch::new(std::num::NonZeroUsize::new(64).unwrap());
-            loop {
-                batches.read_into(&mut batch)?;
-                if batch.is_empty() { break; }
-                if let Some(input) = observation { input.admit(batch.len()); }
-                for row in batch.drain() {
+            let mut chunk = DataChunk::default();
+            let mut row = Vec::new();
+            while batches.next(std::num::NonZeroUsize::new(64).unwrap(), &mut chunk)? {
+                if let Some(input) = observation { input.admit(chunk.logical_len()); }
+                for position in chunk.rows().iter(chunk.physical_len()) {
+                    chunk.row(batches.layout(), position, &mut row).map_err(physical_expr::Error::from)?;
                     let (oid, fields) = crate::write::split_routed_input(&row)?;
                     if merging || seen.insert((oid, row_store::not_distinct_key(&fields[..self.key_width])?)) {
                         routed.entry(oid).or_default().push(fields.to_vec());
                     }
                 }
+                row.clear();
             }
             Ok(())
         });
@@ -1278,26 +1280,27 @@ impl WritePlan {
             } else {
                 std::num::NonZeroUsize::new(64).unwrap()
             };
-            let mut batch = executor::RowBatch::new(demand);
-            loop {
-                batches.read_into(&mut batch)?;
-                if batch.is_empty() { break; }
-                if let Some(input) = observation { input.admit(batch.len()); }
-                for row in batch.drain() {
+            let mut chunk = DataChunk::default();
+            let mut row = Vec::new();
+            while batches.next(demand, &mut chunk)? {
+                if let Some(input) = observation { input.admit(chunk.logical_len()); }
+                for position in chunk.rows().iter(chunk.physical_len()) {
+                    chunk.row(batches.layout(), position, &mut row).map_err(physical_expr::Error::from)?;
                     if self.key_width > 0 {
                         if merge.is_some() || seen.insert((source_oid(&row)?, row_store::not_distinct_key(&row[..self.key_width])?)) {
-                            pending.push(row);
+                            pending.push(std::mem::take(&mut row));
                         }
                         continue;
                     }
                     if matches!(target, Target::View(_)) && !matches!(self.target.kind, crate::WriteKind::Insert) {
                         // Two matches with equal view attributes represent two
                         // calls. There is no physical row identity to deduplicate.
-                        pending.push(row);
+                        pending.push(std::mem::take(&mut row));
                         continue;
                     }
                     changed += self.target.affected(apply(&row)?);
                 }
+                row.clear();
             }
             Ok(())
         });
@@ -1427,7 +1430,7 @@ impl Session {
         &mut self,
         write: crate::WriteSource<'_>,
         prepared: Option<(&super::PreparedMetadata, &[ScalarValue])>,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, super::ObjectNames<'_>) -> error::Result<()>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, super::ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<(Reply, usize)> {
         let implicit = self.active.is_none();
         let (result, labels, notices) = self.with_statement(implicit, |session, access, writer, control, pending| {
@@ -1441,7 +1444,7 @@ impl Session {
         })?;
         self.publish_settings(result.settings)?;
         if let Some((columns, rows)) = result.returned {
-            emit(&columns, rows, super::ObjectNames::new(Some(super::Labels::Saved(&labels))))?;
+            super::emit_materialized(emit, &columns, rows, super::ObjectNames::new(Some(super::Labels::Saved(&labels))))?;
         }
         Ok((result.reply, notices))
     }
@@ -1552,7 +1555,8 @@ impl Session {
         let functions = super::functions::Calls::new(self, access);
         functions.evaluate(|eval| {
             plan.execute(parameters, access, control, eval, |mut batches| {
-                while batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())?.is_some() {}
+                let mut chunk = DataChunk::default();
+                while batches.next(std::num::NonZeroUsize::new(64).unwrap(), &mut chunk)? {}
                 Ok(())
             })
         })?;
@@ -1848,7 +1852,7 @@ impl Session {
         let functions = super::functions::Calls::new(self, &access);
         let mut allowed = false;
         functions.evaluate(|eval| plan.execute(&args, &access, self.read_control(&probe), eval, |mut batches| {
-            allowed = batches.next_batch(std::num::NonZeroUsize::MIN)?.is_some();
+            allowed = batches.next(std::num::NonZeroUsize::MIN, &mut DataChunk::default())?;
             Ok(())
         }))?;
         Ok(allowed)
@@ -2032,9 +2036,8 @@ impl Session {
                 ReturningProjection::Row { expressions, .. } => functions.evaluate(|eval| {
                     images.into_iter().map(|image| {
                         let image = project(image, false)?;
-                        expressions.iter().map(|expr| {
-                            Ok(expr.evaluate_row_with_parameters(&image, parameters, eval)?)
-                        }).collect::<error::Result<Vec<_>>>()
+                        let evaluation = physical_expr::ColumnEvaluation::values(image.values(), parameters, eval);
+                        expressions.iter().map(|expr| Ok(evaluation.value(expr)?)).collect::<error::Result<Vec<_>>>()
                     }).collect::<error::Result<Vec<_>>>()
                 })?,
                 ReturningProjection::Query(read) => {
@@ -2047,9 +2050,13 @@ impl Session {
                     let mut retained = 0;
                     let mut execute = |context: ExecContext<'_>| functions.evaluate(|eval| {
                         read.execute(parameters, access, context, eval, |mut batches| {
-                            while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
-                                control.account_rows(&mut retained, &batch)?;
-                                rows.extend(batch);
+                            let mut chunk = DataChunk::default();
+                            while batches.next(std::num::NonZeroUsize::new(64).unwrap(), &mut chunk)? {
+                                for row in super::owned_rows(&chunk, batches.layout()) {
+                                    let row = row?;
+                                    control.account_rows(&mut retained, std::slice::from_ref(&row))?;
+                                    rows.push(row);
+                                }
                             }
                             Ok(())
                         })

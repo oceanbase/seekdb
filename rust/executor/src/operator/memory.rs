@@ -149,60 +149,6 @@ pub struct Reservation {
     bytes: usize,
 }
 
-/// The row producer and its column writer share this only for the duration of
-/// a pull. An emitted row can still use payloads released by the join state.
-/// Move their original charge without a gap or a second acquisition.
-#[derive(Default)]
-pub(super) struct RowHandoff(std::cell::Cell<Option<PendingRows>>);
-
-pub(super) struct PendingRows {
-    charge: Reservation,
-    // The last output using each payload, in delivery order. A single
-    // probe can back several matches, including across batch boundaries.
-    releases: Vec<(usize, usize)>,
-    slots: Reservation,
-    next: usize,
-}
-
-impl RowHandoff {
-    pub(super) fn transfer(
-        &self, source: &mut Reservation, bytes: usize, through: usize,
-    ) -> Result<(), MemoryLimit> {
-        let mut pending = self.0.take().unwrap_or_else(|| PendingRows {
-            charge: source.budget.reserve(),
-            slots: source.budget.reserve(),
-            releases: Vec::new(),
-            next: 0,
-        });
-        debug_assert!(Arc::ptr_eq(&source.budget.used, &pending.charge.budget.used));
-        debug_assert!(through > 0 && pending.releases.last().is_none_or(|&(row, _)| row <= through));
-        pending.slots.reserve_slot(&mut pending.releases)?;
-        source.bytes -= bytes;
-        pending.charge.bytes += bytes;
-        pending.releases.push((through, bytes));
-        self.0.set(Some(pending));
-        Ok(())
-    }
-
-    pub(super) fn take(&self) -> Option<PendingRows> {
-        self.0.take()
-    }
-}
-
-impl PendingRows {
-    pub(super) fn copied(&mut self, count: usize) {
-        while let Some(&(through, bytes)) = self.releases.get(self.next) {
-            if through > count { break; }
-            self.charge.release(bytes);
-            self.next += 1;
-        }
-    }
-
-    pub(super) fn into_charge(self) -> Reservation {
-        self.charge
-    }
-}
-
 impl Reservation {
     pub(super) fn bytes(&self) -> usize { self.bytes }
 

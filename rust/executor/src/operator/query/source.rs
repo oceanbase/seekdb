@@ -23,7 +23,7 @@ pub enum ScanRows<E> {
 }
 
 impl<E: From<ReadInterruption>> ScanRows<E> {
-    fn next_row(&mut self, control: ExecContext<'_>) -> Result<Option<Row>, E> {
+    pub(super) fn next_row(&mut self, control: ExecContext<'_>) -> Result<Option<Row>, E> {
         loop {
             control.check()?;
             match self {
@@ -34,10 +34,6 @@ impl<E: From<ReadInterruption>> ScanRows<E> {
                 },
             }
         }
-    }
-
-    pub(super) fn read(&mut self, control: ExecContext<'_>, max: NonZeroUsize) -> Batch<E> {
-        Scan(|| self.next_row(control)).next_batch(max)
     }
 }
 
@@ -275,8 +271,12 @@ impl<E> Source<E> {
                                     sample,
                                     &mut || Ok(ctx.control.check()?),
                                 )?;
-                                if let (Some(metrics), Some(rows)) = (ctx.control.metrics, locators) {
-                                    metrics.record_probes(node, crate::operator::ProbeStats { loops: 1, rows });
+                                if let (Some(metrics), Some(rows)) = (ctx.control.metrics, locators)
+                                {
+                                    metrics.record_probes(
+                                        node,
+                                        crate::operator::ProbeStats { loops: 1, rows },
+                                    );
                                 }
                                 rows
                             }

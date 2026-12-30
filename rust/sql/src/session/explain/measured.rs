@@ -143,11 +143,14 @@ impl<'a> Analysis<'a> {
         let mut delivered = 0;
         let execution = Summary::start(&self.summary);
         let start = engine::thread_block_reads();
-        let worker_reads = functions.run_read(plan, self.values, control, mode, |batch| {
-            delivered += batch.len() as u64;
+        let worker_reads = functions.run_read(plan, self.values, control, mode, |chunk| {
+            delivered += chunk.logical_len() as u64;
             if materialize {
-                control.account_rows(&mut retained, &batch)?;
-                rows.extend(batch);
+                for row in crate::session::owned_rows(chunk, plan.output_layout()) {
+                    let row = row?;
+                    control.account_rows(&mut retained, std::slice::from_ref(&row))?;
+                    rows.push(row);
+                }
             }
             Ok(())
         })?;

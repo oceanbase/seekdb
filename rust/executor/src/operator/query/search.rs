@@ -14,6 +14,7 @@
 
 //! Resolve correlated search arguments once when opening an index cursor.
 use super::*;
+use physical_expr::{with_standalone_context, ColumnEvaluation};
 
 pub(super) fn nested<T, I>(join: &IndexNestedLoopJoin<T, I>, value: ScalarValue) -> IndexSearch {
     match join.suffix {
@@ -258,20 +259,24 @@ pub(super) fn bitmap<'a, R: IndexReader>(
             paths,
         } => {
             let row = outer.ok_or(Error::MissingInput)?;
-            for (i, (_, expr)) in paths.iter().enumerate() {
-                let value = expr.evaluate(row).map_err(Error::from)?;
-                let heap = if *intersection && i > 0 {
-                    HeapFetch::BitmapIntersection
-                } else {
-                    HeapFetch::BitmapPoints
-                };
-                bound.push(TupleSearch {
-                    bound: if value.is_null() { vec![] } else { vec![value] },
-                    comparison: sql_types::postgres::Comparison::Eq,
-                    bitmap: true,
-                    heap: Some(heap),
-                });
-            }
+            with_standalone_context(|context| -> Result<(), Error> {
+                let evaluation = ColumnEvaluation::values(row, &[], context);
+                for (i, (_, expr)) in paths.iter().enumerate() {
+                    let value = evaluation.value(expr)?;
+                    let heap = if *intersection && i > 0 {
+                        HeapFetch::BitmapIntersection
+                    } else {
+                        HeapFetch::BitmapPoints
+                    };
+                    bound.push(TupleSearch {
+                        bound: if value.is_null() { vec![] } else { vec![value] },
+                        comparison: sql_types::postgres::Comparison::Eq,
+                        bitmap: true,
+                        heap: Some(heap),
+                    });
+                }
+                Ok(())
+            })?;
             paths
                 .iter()
                 .zip(bound.iter())

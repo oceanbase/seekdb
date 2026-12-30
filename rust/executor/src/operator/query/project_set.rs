@@ -12,11 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use physical_expr::{Error, EvalContext, PhysicalExpr};
+use physical_expr::{ColumnEvaluation, Error, EvalContext, PhysicalExpr, SetRows};
 use std::sync::Arc;
 use values::ScalarValue;
-
-use physical_expr::SetRows;
 
 /// Each input row owns one cursor per set-valued target. A short set supplies
 /// NULL until the longest one ends. An empty group produces no output rows.
@@ -39,10 +37,11 @@ impl Expansion {
         eval: EvalContext<'_>,
         memory: &super::MemoryBudget,
     ) -> Result<Self, Error> {
+        let evaluation = ColumnEvaluation::values(&input, params, eval);
         let mut sets = Vec::new();
         for (slot, expr) in targets.iter().enumerate() {
             if expr.returns_set() {
-                let rows = expr.evaluate_set_with_values(&input, params, eval, memory)?;
+                let rows = evaluation.set(expr, memory)?;
                 // A function scan exposes each column separately. In a
                 // target list each row occupies a single composite slot.
                 let ty = expr.result_type().base_type();
@@ -61,6 +60,7 @@ impl Expansion {
                 sets.push(SetTarget { slot, rows, fields });
             }
         }
+        drop(evaluation);
         Ok(Self { input, sets })
     }
 
@@ -86,9 +86,12 @@ impl Expansion {
         }
         // PostgreSQL evaluates scalar targets on every expansion attempt,
         // including the call that discovers that all sets are exhausted.
-        for (slot, expr) in targets.iter().enumerate() {
-            if !expr.returns_set() {
-                row[slot] = expr.evaluate_with_values(&self.input, params, eval)?;
+        if self.sets.len() < targets.len() {
+            let evaluation = ColumnEvaluation::values(&self.input, params, eval);
+            for (slot, expr) in targets.iter().enumerate() {
+                if !expr.returns_set() {
+                    row[slot] = evaluation.value(expr)?;
+                }
             }
         }
         Ok(produced.then_some(row))

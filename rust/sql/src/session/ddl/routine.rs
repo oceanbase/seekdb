@@ -264,31 +264,36 @@ impl Session {
         let mut value = values::ScalarValue::NULL;
         functions.evaluate(|eval| {
             plan.execute(parameters, access, control, eval, |mut batches| {
-                if let Some(rows) = rows.as_deref_mut().filter(|_| !discard) {
-                    while let Some(mut batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
-                        for row in &mut batch {
-                            for (slot, assignment) in &assignments {
-                                row[*slot] = assignment.evaluate_with_values(row, &[], eval)?;
-                            }
-                        }
-                        if whole {
-                            for row in batch {
+                let assign = |row: &mut [values::ScalarValue]| -> error::Result<()> {
+                    for (slot, assignment) in &assignments {
+                        let field = physical_expr::ColumnEvaluation::values(row, &[], eval).value(assignment)?;
+                        row[*slot] = field;
+                    }
+                    Ok(())
+                };
+                let mut chunk = column_batch::DataChunk::default();
+                let request = std::num::NonZeroUsize::new(64).unwrap();
+                if discard {
+                    // Even unused outputs can have effects on each input row.
+                    while batches.next(request, &mut chunk)? {}
+                } else if let Some(rows) = rows.as_deref_mut() {
+                    while batches.next(request, &mut chunk)? {
+                        for row in crate::session::owned_rows(&chunk, batches.layout()) {
+                            let mut row = row?;
+                            assign(&mut row)?;
+                            if whole {
                                 let fields = resolver.composite_fields(result.oid())?.into_iter().map(|(_, ty)| ty).collect();
                                 rows.push(physical_expr::record::expand(&row[0], fields)?);
+                            } else {
+                                rows.push(row);
                             }
-                        } else {
-                            rows.extend(batch);
                         }
                     }
-                } else if discard {
-                    // Even unused outputs can have effects on each input row.
-                    while batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())?.is_some() {}
-                } else if let Some(rows) = batches.next_batch(std::num::NonZeroUsize::MIN)? {
-                    let mut row = rows.into_iter().next().ok_or_else(sql_error::invalid_row)?;
+                } else if batches.next(std::num::NonZeroUsize::MIN, &mut chunk)? {
+                    let mut row = crate::session::owned_rows(&chunk, batches.layout())
+                        .next().ok_or_else(sql_error::invalid_row)??;
                     value = if result.is_composite() && !whole || anonymous {
-                        for (slot, assignment) in &assignments {
-                            row[*slot] = assignment.evaluate_with_values(&row, &[], eval)?;
-                        }
+                        assign(&mut row)?;
                         physical_expr::record::construct(row, &row_types)?
                     } else {
                         row.pop().ok_or_else(sql_error::invalid_row)?
@@ -300,10 +305,7 @@ impl Session {
         // The first row (or NULL for no rows) crosses the result domain
         // once. A table-function scan expands it only after this check.
         if result.is_domain() {
-            functions.invoke(
-                sql_types::postgres::routines::SessionFunction::DomainInput(result.oid(), None),
-                std::slice::from_ref(&value),
-            )?;
+            functions.check_domain(result.oid(), &value)?;
         }
         Ok(Some(value))
     }

@@ -153,17 +153,20 @@ impl Session {
             let observation = plan.target.terms.as_ref().and_then(|t| t.source.as_ref());
             let mut execute = |context: ExecContext<'_>| functions.evaluate(|eval| {
                 source.execute(parameters, access, context, eval, |mut batches| {
-                    while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
-                        if let Some(observation) = observation { observation.admit(batch.len()); }
-                        for row in batch {
+                    let mut chunk = column_batch::DataChunk::default();
+                    let mut row = Vec::new();
+                    while batches.next(NonZeroUsize::new(64).unwrap(), &mut chunk)? {
+                        if let Some(observation) = observation { observation.admit(chunk.logical_len()); }
+                        for position in chunk.rows().iter(chunk.physical_len()) {
                             control.check()?;
+                            chunk.row(batches.layout(), position, &mut row).map_err(physical_expr::Error::from)?;
                             let (action, fields) = if let Some(join) = shared {
                                 let Some(projected) = join.project(&row, parameters, eval)? else {
                                     continue;
                                 };
                                 projected
                             } else {
-                                (branch, row)
+                                (branch, std::mem::take(&mut row))
                             };
                             control.account_rows(&mut retained, std::slice::from_ref(&fields))?;
                             control.account_bytes(&mut retained, std::mem::size_of_val(&action))?;
@@ -177,6 +180,7 @@ impl Session {
                             }
                             candidates.push(Candidate { action, fields });
                         }
+                        row.clear();
                     }
                     Ok(())
                 })

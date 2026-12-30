@@ -39,10 +39,10 @@ pub struct QueryExecution<T, I, E> {
 }
 
 impl<
-        T,
-        I,
-        E: Send + From<Error> + From<ReadInterruption> + From<crate::operator::MemoryLimit> + 'static,
-    > QueryExecution<T, I, E>
+    T,
+    I,
+    E: Send + From<Error> + From<ReadInterruption> + From<crate::operator::MemoryLimit> + 'static,
+> QueryExecution<T, I, E>
 {
     pub fn start(
         plan: PhysicalPlan<T, I>,
@@ -161,75 +161,29 @@ impl<
         };
         let result = (|| {
             control.check()?;
-            if let Some(row) = self.pending.take() {
-                *output = *row;
-                return Ok(true);
-            }
-            if matches!(self.delivery, Delivery::CollectOrdered) && max.get() > 1 {
-                // Ordered evaluation need not create one retained directory
-                // entry per row. Stop at the current motion or byte bound.
-                let mut chunk = DataChunk::default();
-                let mut pull = |chunk: &mut DataChunk| {
-                    root.next(
-                        &self.plan.root,
-                        &ctx,
-                        &mut None,
-                        &mut None,
-                        NonZeroUsize::MIN,
-                        chunk,
-                    )
-                };
-                if pull(&mut chunk)? == PullResult::End {
-                    return Ok(false);
-                }
-                // A retained row can already be a complete byte-limited
-                // batch. Forward it without creating another payload.
-                let target = columnar::SCAN_BYTES
-                    .min(column_batch::MemoryAccount::capacity_limit(&self.memory) / 4)
-                    .max(1);
-                let bytes = chunk.buffer_bytes();
-                let capacity = max
-                    .get()
-                    .min(column_batch::MAX_ROWS)
-                    .min((target / bytes.max(1)).max(1));
-                if capacity == 1 {
-                    *output = if matches!(chunk.rows(), column_batch::RowSet::All) {
-                        chunk
-                    } else {
-                        chunk
-                            .compact(&self.plan.output, &self.cache)
-                            .map_err(Error::from)?
-                    };
-                    control.check()?;
-                    return Ok(true);
-                }
-                let mut columns =
-                    column_batch::RowCollector::new(&self.plan.output, &self.cache, capacity);
-                for offset in 0..capacity {
-                    if offset != 0 && pull(&mut chunk)? == PullResult::End {
-                        break;
-                    }
-                    if offset != 0 && columns.append_bytes(&chunk) >= target {
-                        let row = if matches!(chunk.rows(), column_batch::RowSet::All) {
-                            chunk
-                        } else {
-                            chunk
-                                .compact(&self.plan.output, &self.cache)
-                                .map_err(Error::from)?
-                        };
-                        self.pending = Some(Box::new(row));
-                        break;
-                    }
-                    let (next, bytes) = columns.append(&chunk).map_err(Error::from)?;
-                    chunk.clear();
-                    columns = next;
-                    if bytes >= target {
-                        break;
-                    }
-                }
+            if matches!(self.delivery, Delivery::CollectOrdered)
+                && (max.get() > 1 || self.pending.is_some())
+            {
+                let produced = batch::collect_ordered(
+                    &self.plan.output,
+                    &self.cache,
+                    column_batch::MemoryAccount::capacity_limit(&self.memory),
+                    max,
+                    &mut self.pending,
+                    output,
+                    |chunk| {
+                        root.next(
+                            &self.plan.root,
+                            &ctx,
+                            &mut None,
+                            &mut None,
+                            NonZeroUsize::MIN,
+                            chunk,
+                        )
+                    },
+                )?;
                 control.check()?;
-                columns.finish(output).map_err(Error::from)?;
-                return Ok(true);
+                return Ok(produced);
             }
             let pulled = root.next(&self.plan.root, &ctx, &mut None, &mut None, max, output)?;
             control.check()?;
@@ -248,36 +202,6 @@ impl<
             self.close();
         }
         result
-    }
-
-    pub fn read_into<R: StatementReader<Table = T, Index = I, Error = E>>(
-        &mut self,
-        reader: &R,
-        control: ExecContext<'_>,
-        eval: EvalContext<'_>,
-        output: &mut RowBatch,
-    ) -> Result<(), E> {
-        output.clear();
-        let mut chunk = DataChunk::default();
-        if self.next(reader, control, eval, output.required_rows(), &mut chunk)? {
-            let rows = (0..chunk.logical_len())
-                .map(|index| {
-                    let mut row = Vec::new();
-                    chunk
-                        .row(&self.plan.output, index, &mut row)
-                        .map_err(Error::from)?;
-                    Ok(row)
-                })
-                .collect::<Result<Vec<_>, Error>>();
-            match rows {
-                Ok(rows) => output.append(rows),
-                Err(error) => {
-                    self.close();
-                    return Err(error.into());
-                }
-            }
-        }
-        Ok(())
     }
 
     /// One cursor motion can make many pulls. Drop idle capacity only when

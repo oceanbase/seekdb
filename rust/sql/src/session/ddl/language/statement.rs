@@ -155,13 +155,14 @@ impl Plan for Prepared<'_, '_, '_> {
                 } else {
                     limit
                 };
-                while let Some(batch) = batches.next_batch(request)? {
+                let mut chunk = column_batch::DataChunk::default();
+                while batches.next(request, &mut chunk)? {
                     host.run.control.check()?;
                     if reentrant {
                         spi.publish(host.pending.borrow_mut().as_deref_mut())
                     }
-                    for row in batch {
-                        if !receive(row)? {
+                    for row in crate::session::owned_rows(&chunk, batches.layout()) {
+                        if !receive(row?)? {
                             return Ok(());
                         }
                     }

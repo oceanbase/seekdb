@@ -16,37 +16,23 @@ use std::cmp::Ordering;
 use std::num::NonZeroUsize;
 use std::vec::IntoIter;
 
-use physical_plan::{BoundSortKey, SortKey};
+use column_batch::DataChunk;
 use physical_expr::Error;
+use physical_plan::{BoundSortKey, SortKey};
 use sql_types::RowLayout;
 use values::{NullOrder, ScalarValue};
 
+use crate::operator::memory::{row_bytes, MemoryBudget, Reservation};
+use crate::operator::query::columnar::{ChunkCursor, Columns};
+use crate::operator::query::{ColumnPull, PullResult};
 use crate::operator::spill::{SortRow, Spill, SpillBudget};
-use crate::operator::{
-    query::Pull,
-    memory::{MemoryBudget, Reservation},
-    MemoryLimit,
-};
+use crate::operator::MemoryLimit;
 
 type Check<'a, E> = &'a dyn Fn() -> Result<(), E>;
 
 /// Merge two ordered inputs with one lookahead row from each child.
 /// The final source key in a set operation breaks ties in favor of
 /// the right input, so counts are complete before we emit a left row.
-pub(super) fn merge<E: From<Error> + From<MemoryLimit>>(
-    left: &mut Pull<'_, E>,
-    right: &mut Pull<'_, E>,
-    keys: &[BoundSortKey<'_>],
-    memory: &MemoryBudget,
-    check: Check<'_, E>,
-    run: &mut crate::operator::query::Run<'_, E>,
-) -> Result<(), E> {
-    let mut merge = Merge::new(memory);
-    run(&mut |max| merge.next(keys, max, check, |side| {
-        if side == 0 { left(NonZeroUsize::MIN) } else { right(NonZeroUsize::MIN) }
-    }))
-}
-
 pub(super) struct Merge {
     lookahead: [Option<Vec<ScalarValue>>; 2],
     done: [bool; 2],
@@ -67,23 +53,31 @@ impl Merge {
         keys: &[BoundSortKey<'_>],
         max: NonZeroUsize,
         check: Check<'_, E>,
-        mut pull: impl FnMut(usize) -> crate::operator::query::Batch<E>,
-    ) -> crate::operator::query::Batch<E> {
-        let Self { lookahead, done, reservations } = self;
-        let mut rows = Vec::new();
-        while rows.len() < max.get() {
+        mut pull: impl FnMut(usize, &mut DataChunk) -> Result<PullResult, E>,
+        child_layouts: [&RowLayout; 2],
+        output: &mut Columns<'_>,
+    ) -> Result<(), E> {
+        let Self {
+            lookahead,
+            done,
+            reservations,
+        } = self;
+        let mut cursor = ChunkCursor::default();
+        for _ in 0..max.get() {
             check()?;
-            for side in 0..2 {
-                if lookahead[side].is_none() && !done[side] {
-                    let next = pull(side)?;
-                    if let Some(mut row) = next {
-                        if row.len() != 1 { return Err(Error::InvalidRow.into()); }
-                        reservations[side].resize(crate::operator::memory::row_bytes(&row[0]))?;
-                        lookahead[side] = row.pop();
-                    } else {
-                        done[side] = true;
-                    }
+            for (side, layout) in child_layouts.into_iter().enumerate() {
+                if done[side] || lookahead[side].is_some() {
+                    continue;
                 }
+                // A one-row pull leaves no unread input when we switch sides.
+                let Some(row) =
+                    cursor.next(&mut |_, chunk| pull(side, chunk), layout, NonZeroUsize::MIN)?
+                else {
+                    done[side] = true;
+                    continue;
+                };
+                reservations[side].resize(row_bytes(&row))?;
+                lookahead[side] = Some(row);
             }
             let side = match &*lookahead {
                 [None, None] => break,
@@ -91,10 +85,15 @@ impl Merge {
                 [None, Some(_)] => 1,
                 [Some(a), Some(b)] => usize::from(compare_rows(a, b, keys)?.is_gt()),
             };
-            rows.push(lookahead[side].take().ok_or(Error::InvalidRow)?);
+            let row = lookahead[side].as_ref().ok_or(Error::InvalidRow)?;
+            let more = output.append(row)?;
+            lookahead[side] = None;
             reservations[side].resize(0)?;
+            if !more {
+                break;
+            }
         }
-        Ok((!rows.is_empty()).then_some(rows))
+        Ok(())
     }
 }
 
@@ -381,83 +380,103 @@ impl Sort {
         })
     }
 
-    pub(super) fn next_batch<E: From<Error> + From<MemoryLimit>>(
+    fn load_group<E: From<Error> + From<MemoryLimit>>(
         &mut self,
         context: &SortContext<'_, E>,
-        input: &mut Pull<'_, E>,
+        input: &mut ColumnPull<'_, E>,
+        child_layout: &RowLayout,
+    ) -> Result<Vec<SortRow>, E> {
+        if self.prefix > context.keys.len() || child_layout.len() != context.layout.len() {
+            return Err(Error::InvalidRow.into());
+        }
+        let mut rows = Vec::new();
+        if let Some(first) = self.pending.take() {
+            self.memory.release(first.retained_bytes());
+            self.retain(context, &mut rows, first)?;
+        }
+        // Batch small window groups as in PG incremental sort. Sort
+        // on all keys when a batch spans multiple prefixes because
+        // sorting each prefix separately would change peer permutations.
+        // Non-window scans stay demand driven for an enclosing LIMIT.
+        let minimum = if self.window_order { 32 } else { 1 };
+        let mut ordinal = rows.len();
+        let mut cursor = ChunkCursor::default();
+        while let Some(values) = cursor.next(input, child_layout, self.input_rows)? {
+            (context.check)()?;
+            let mut next = SortRow::new(values, ordinal, context.signed)?;
+            ordinal += 1;
+            if self.prefix > 0
+                && rows.len() >= minimum
+                && compare(&rows[minimum - 1], &next, &context.keys[..self.prefix])?
+                    != Ordering::Equal
+            {
+                // Prefix sorts request exactly one row, so this is
+                // the only unread row when the next group begins.
+                next.ordinal = 0;
+                self.memory.grow(next.retained_bytes())?;
+                self.pending = Some(next);
+                return Ok(rows);
+            }
+            if let Some(n) = self.bound {
+                self.retain_best(context, &mut rows, next, n)?;
+            } else {
+                self.retain(context, &mut rows, next)?;
+            }
+        }
+        Ok(rows)
+    }
+
+    pub(super) fn next<E: From<Error> + From<MemoryLimit>>(
+        &mut self,
+        context: &SortContext<'_, E>,
+        input: &mut ColumnPull<'_, E>,
+        child_layout: &RowLayout,
         max_rows: NonZeroUsize,
-    ) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
+        output: &mut Columns<'_>,
+    ) -> Result<(), E> {
         if !self.loaded {
-            if self.prefix > context.keys.len() { return Err(Error::InvalidRow.into()); }
-            self.loaded = true;
-            let mut rows = Vec::new();
-            if let Some(first) = self.pending.take() {
-                self.memory.release(first.retained_bytes());
-                self.retain(context, &mut rows, first)?;
-            }
-            // Batch small window groups as in PG incremental sort. Sort
-            // on all keys when a batch spans multiple prefixes: sorting
-            // each prefix separately would also change peer permutations.
-            // Non-window scans stay demand driven for an enclosing LIMIT.
-            let minimum = if self.window_order { 32 } else { 1 };
-            let demand = self.input_rows;
-            let mut ordinal = rows.len();
-            'group: while let Some(batch) = input(demand)? {
-                if batch.len() > demand.get() { return Err(Error::InvalidRow.into()); }
-                for row in batch {
-                    (context.check)()?;
-                    if row.len() != context.layout.len() {
-                        return Err(Error::InvalidRow.into());
-                    }
-                    let mut next = SortRow::new(row, ordinal, context.signed)?;
-                    ordinal += 1;
-                    if self.prefix > 0 && rows.len() >= minimum
-                        && compare(&rows[minimum - 1], &next, &context.keys[..self.prefix])? != Ordering::Equal
-                    {
-                        next.ordinal = 0;
-                        self.memory.grow(next.retained_bytes())?;
-                        self.pending = Some(next);
-                        break 'group;
-                    }
-                    if let Some(n) = self.bound {
-                        self.retain_best(context, &mut rows, next, n)?;
-                    } else {
-                        self.retain(context, &mut rows, next)?;
-                    }
-                }
-            }
+            let mut rows = self.load_group(context, input, child_layout)?;
             self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
             self.stats.spilled |= self.spill.is_some();
             // Equal records may have different images. DISTINCT observes
             // which peer represents the group, just as a window can.
-            if self.window_order || context.keys.iter().any(|k| k.declaration.record_fields().is_some()) {
+            if self.window_order
+                || context
+                    .keys
+                    .iter()
+                    .any(|k| k.declaration.record_fields().is_some())
+            {
                 peer_sort::sort(&mut rows, &context.keys, context.check)?;
             } else {
                 sort(&mut rows, &context.keys[self.prefix..], context.check)?;
             }
             self.sorted = rows.into_iter();
+            self.loaded = true;
         }
         (context.check)()?;
         let count = self.sorted.len().min(max_rows.get());
-        if count == 0 {
-            return Ok(None);
-        }
-        let mut out = Vec::with_capacity(count);
-        let mut bytes = 0usize;
         for row in self.sorted.by_ref().take(count) {
             (context.check)()?;
-            self.memory.release(row.retained_bytes());
+            // Keep the source charged until the writer has copied it,
+            // including payloads restored from the spill file.
+            let retained = row.retained_bytes();
             let values = row.into_values(self.spill.as_mut(), context.layout)?;
-            bytes = bytes.saturating_add(super::memory::row_bytes(&values));
-            out.push(values);
-            if bytes >= super::query::columnar::SCAN_BYTES { break; }
+            let restored = row_bytes(&values).saturating_sub(retained);
+            self.memory.grow(restored)?;
+            let more = output.append_group(&values, count)?;
+            drop(values);
+            self.memory.release(retained + restored);
+            if !more {
+                break;
+            }
         }
         if self.sorted.len() == 0 {
             self.sorted = Vec::new().into_iter();
-            self.memory.resize(self.pending.as_ref().map_or(0, SortRow::retained_bytes))?;
+            self.memory
+                .resize(self.pending.as_ref().map_or(0, SortRow::retained_bytes))?;
             self.loaded = self.pending.is_none();
             self.spill = None;
         }
-        Ok(Some(out))
+        Ok(())
     }
 }

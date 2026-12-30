@@ -237,7 +237,9 @@ impl Cache {
         let projection = application.projection;
         if let Some((i, outer, inner)) = build.take() {
             let (rows, complete) = inner::right_semi_join(
-                &mut |n| columnar::read_rows(child, n, &application.outer.output, input),
+                child,
+                application.outer,
+                input,
                 reader,
                 &probes[i].input,
                 node,
@@ -327,7 +329,10 @@ impl Cache {
                             &lookups[index],
                             reader,
                             scan,
-                            || key.evaluate_with_values(parent, params, eval),
+                            || {
+                                physical_expr::ColumnEvaluation::values(parent, params, eval)
+                                    .value(key)
+                            },
                             *inner,
                             *output,
                             *first_only,
@@ -374,6 +379,7 @@ impl Cache {
                             parent.get(outer.0),
                             inner,
                             control,
+                            eval,
                             memory,
                         )?;
                         if let Some(metrics) = control.metrics {
@@ -402,9 +408,18 @@ impl Cache {
                     {
                         let cache = &buffered_tests[index];
                         if cache.get().is_none() {
+                            // The planner also materializes a single projected row,
+                            // which can contain volatile expressions. Only the
+                            // direct scan variant may be evaluated a second time.
+                            let can_rescan = matches!(
+                                &probes[index].input.kind,
+                                OperatorKind::Projection { input, .. }
+                                    if matches!(input.kind, OperatorKind::Scan { .. })
+                            );
                             let mut rows = Vec::new();
                             let mut held = memory.reserve();
                             let mut complete = true;
+                            let mut occupied = 0usize;
                             instantiate(
                                 &probes[index].input,
                                 inputs.rescanned(rescans).subquery(),
@@ -413,18 +428,36 @@ impl Cache {
                                 eval,
                                 memory,
                                 &mut |pull| {
-                                    while let Some(batch) = pull(NonZeroUsize::MIN)? {
-                                        for row in batch {
-                                            let size =
-                                                row_bytes(&row) + size_of::<Vec<ScalarValue>>();
-                                            if held.exceeds_sort_target(size)
-                                                || held.grow(size).is_err()
-                                            {
-                                                complete = false;
-                                                return Ok(());
-                                            }
-                                            rows.push(row);
+                                    let mut cursor = columnar::ChunkCursor::default();
+                                    let layout = &probes[index].input.output;
+                                    while let Some(row) =
+                                        cursor.next(pull, layout, NonZeroUsize::MIN)?
+                                    {
+                                        let bytes = row_bytes(&row);
+                                        // work_mem bounds the rows in this cache. The
+                                        // shared statement budget also charges spare slots.
+                                        occupied = occupied
+                                            .saturating_add(size_of::<Row>())
+                                            .saturating_add(bytes);
+                                        if can_rescan
+                                            && memory
+                                                .sort_target
+                                                .is_some_and(|target| occupied > target)
+                                        {
+                                            complete = false;
+                                            return Ok(());
                                         }
+                                        if let Err(error) = held
+                                            .reserve_slot(&mut rows)
+                                            .and_then(|_| held.grow(bytes))
+                                        {
+                                            if !can_rescan {
+                                                return Err(error.into());
+                                            }
+                                            complete = false;
+                                            return Ok(());
+                                        }
+                                        rows.push(row);
                                     }
                                     Ok(())
                                 },
@@ -490,12 +523,10 @@ impl Cache {
                 value.as_ref().map_err(|_| Error::InvalidRow)
             };
             let row = (|| -> Result<_, Error> {
-                if !filters.matches_with_input(
-                    |slot, ty| Ok(get(slot.0)?.view(ty)?),
-                    params,
-                    eval,
-                    filter_workspace,
-                )? {
+                if !filter_workspace
+                    .borrowed(&|slot, _| get(slot.0).cloned(), params, eval)?
+                    .matches(filters, |_| {})?
+                {
                     if let Some(count) = rejected {
                         *count += 1;
                     }

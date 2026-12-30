@@ -65,7 +65,8 @@ struct Evaluation<'a>(physical_expr::EvalContext<'a>);
 impl ddl::host::Evaluator for Evaluation<'_> {
     fn scalar(&self, value: &query::Expr) -> error::Result<values::ScalarValue> {
         let program = plan_builder::build_row_expression(value, &[]).map_err(|_| sql_error::unsupported())?;
-        Ok(program.evaluate_with_context(&[], self.0)?)
+        let evaluation = physical_expr::ColumnEvaluation::values(&[], &[], self.0);
+        Ok(evaluation.value(&program)?)
     }
 
     fn default_assignment(
@@ -98,7 +99,7 @@ impl ddl::host::Maintenance for Restricted<'_> {
         let program = plan_builder::build_session_expression(expr, &[]).map_err(|_| sql_error::unsupported())?;
         let calls = super::super::functions::Calls::new(self.session, &self.access);
         calls.restrict_search_path();
-        let value = calls.evaluate(|eval| Ok(program.evaluate_with_context(&[], eval)?))?;
+        let value = calls.evaluate(|eval| Ok(physical_expr::ColumnEvaluation::values(&[], &[], eval).value(&program)?))?;
         Ok(value.as_i64().map_err(physical_expr::Error::from)? == Some(1))
     }
 }

@@ -93,12 +93,7 @@ pub(super) fn channel<E>(memory: &MemoryBudget, failure: &Failure<E>) -> (Worker
 }
 
 impl<E: From<Error>> Worker<E> {
-    pub(super) fn serve(
-        self,
-        layout: &RowLayout,
-        cache: &VectorCache,
-        open: impl FnOnce(&mut ColumnRun<'_, E>) -> Result<(), E>,
-    ) {
+    pub(super) fn serve(self, open: impl FnOnce(&mut ColumnRun<'_, E>) -> Result<(), E>) {
         let Ok(mut max) = self.requests.recv() else {
             return;
         };
@@ -107,15 +102,14 @@ impl<E: From<Error>> Worker<E> {
             if pull(max, &mut batch)? == PullResult::End {
                 return Ok(());
             }
-            if batch.logical_len() == 0 || batch.logical_len() > max.get() {
+            // run_worker copies selected values into a dense reply in the
+            // receiving account. Both merge and unordered use physical offsets.
+            if !matches!(batch.rows(), RowSet::All)
+                || !(1..=max.get()).contains(&batch.physical_len())
+            {
                 return Err(Error::InvalidRow.into());
             }
-            let compact = if matches!(batch.rows(), RowSet::All) {
-                batch
-            } else {
-                batch.compact(layout, cache).map_err(Error::from)?
-            };
-            if self.replies.send(Reply::Data(compact)).is_err() {
+            if self.replies.send(Reply::Data(batch)).is_err() {
                 return Ok(());
             }
             let Ok(request) = self.requests.recv() else {

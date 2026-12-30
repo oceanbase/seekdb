@@ -8,8 +8,14 @@ scalar_domain_arr
 {a,b}
 updated_after_ddl
 {"(9,)"}
+retained_row
+1
+unused_row
+NULL
 target_empty
 0
+retained_array
+1
 pos_ok
 1
 inside_sp

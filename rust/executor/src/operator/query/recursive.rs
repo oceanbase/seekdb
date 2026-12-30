@@ -14,7 +14,7 @@
 
 //! Breadth-first recursive UNION for a filtered projection of the work table.
 use super::*;
-use physical_expr::PhysicalExpr;
+use physical_expr::{ColumnEvaluation, PhysicalExpr};
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -68,6 +68,7 @@ use crate::operator::memory::Reservation;
 /// Queue an anchor before expanding any row. A pull may end between
 /// levels, inside the anchor, or halfway through one row's base matches.
 pub(super) struct Recursive<E> {
+    anchor: columnar::ChunkCursor,
     cursor: Option<OwnedScan<E>>,
     index: Option<Lookup>,
     indexed: Reservation,
@@ -87,6 +88,7 @@ pub(super) struct Recursive<E> {
 impl<E> Recursive<E> {
     pub(super) fn new(memory: &MemoryBudget) -> Self {
         Self {
+            anchor: columnar::ChunkCursor::default(),
             cursor: None,
             index: None,
             indexed: memory.reserve(),
@@ -106,7 +108,8 @@ impl<E> Recursive<E> {
 
     pub(super) fn next<R: StatementReader<Error = E>>(
         &mut self,
-        anchor: &mut Pull<'_, E>,
+        anchor: &mut ColumnPull<'_, E>,
+        anchor_layout: &RowLayout,
         reader: &R,
         lookup: Option<(usize, usize)>,
         traversal: Option<&physical_expr::traversal::Traversal>,
@@ -120,23 +123,25 @@ impl<E> Recursive<E> {
         check: &dyn Fn() -> Result<(), E>,
         mut stats: Option<&mut crate::operator::RecursiveStats>,
         max: NonZeroUsize,
-    ) -> Batch<E>
+        output: &mut columnar::Columns<'_>,
+    ) -> Result<(), E>
     where
         E: From<Error> + From<crate::operator::MemoryLimit> + From<ReadInterruption>,
     {
         let width = expressions.len();
-        // The seed already returns batches. Accumulate its single-row
-        // successors up to the current demand without expanding past it.
-        let mut output = Vec::new();
-        let mut bytes = 0usize;
         let mut key = Vec::new();
         let outer = eval.outer.unwrap_or_default();
         let mut inputs = outer.to_vec();
         loop {
             check()?;
             let mut parent = Vec::new();
-            let batch = if self.seeding {
-                let Some(rows) = anchor(max)? else {
+            let mut row = if self.seeding {
+                // Return the current seed chunk before opening another one.
+                // A byte-limited delivery can leave part of the seed pending.
+                if !output.is_empty() && self.anchor.remaining() == 0 {
+                    return Ok(());
+                }
+                let Some(row) = self.anchor.next(anchor, anchor_layout, max)? else {
                     // LIMIT can stop on the anchor without ever entering this scan.
                     if let Some(sample) = &mut stats {
                         sample.work.loops += 1;
@@ -144,7 +149,7 @@ impl<E> Recursive<E> {
                     self.seeding = false;
                     continue;
                 };
-                rows
+                row
             } else {
                 inputs.truncate(outer.len());
                 if let Some((position, table)) = joined {
@@ -152,7 +157,7 @@ impl<E> Recursive<E> {
                     // row stays charged until every match has been consumed.
                     if self.current.is_empty() {
                         let Some(front) = self.work.front() else {
-                            return Ok((!output.is_empty()).then_some(output));
+                            return Ok(());
                         };
                         if let Some((key, _)) = lookup {
                             if self.index.is_none() {
@@ -235,7 +240,7 @@ impl<E> Recursive<E> {
                         values: row, level, ..
                     }) = self.work.pop_front()
                     else {
-                        return Ok((!output.is_empty()).then_some(output));
+                        return Ok(());
                     };
                     self.depth = level.checked_add(1).ok_or(Error::ProgramLimit)?;
                     if let Some(sample) = &mut stats {
@@ -245,14 +250,8 @@ impl<E> Recursive<E> {
                     inputs.extend_from_slice(&row[..width]);
                     parent = row;
                 }
-                let mut keep = true;
-                for test in predicates {
-                    let value = test.evaluate_with_values(&inputs, params, eval)?;
-                    if value.truth().map_err(Error::from)? != values::Truth::True {
-                        keep = false;
-                        break;
-                    }
-                }
+                let evaluation = ColumnEvaluation::values(&inputs, params, eval);
+                let keep = evaluation.matches(predicates, |_| {})?;
                 if let Some(sample) = &mut stats {
                     if keep {
                         sample.produced += 1;
@@ -263,81 +262,73 @@ impl<E> Recursive<E> {
                 if !keep {
                     continue;
                 }
-                let next = expressions
+                expressions
                     .iter()
-                    .map(|e| e.evaluate_with_values(&inputs, params, eval))
-                    .collect::<Result<Vec<_>, _>>()?;
-                vec![next]
+                    .map(|expression| evaluation.value(expression))
+                    .collect::<Result<Vec<_>, _>>()?
             };
-            output.reserve(batch.len());
-            for mut row in batch {
-                if row.len() != width {
-                    return Err(Error::InvalidRow.into());
-                }
-                if let Some(state) = traversal {
-                    let parent = if self.seeding {
-                        &[][..]
-                    } else if joined.is_none() {
-                        &parent[width..]
-                    } else {
-                        &self.current[width..]
-                    };
-                    state.extend(&mut row, parent, self.depth)?;
-                }
-                if distinct {
-                    key.clear();
-                    for field in &row {
-                        crate::operator::groups::append_field_key(&mut key, field)?;
-                    }
-                    if self.seen.contains(&key) {
-                        continue;
-                    }
-                    self.retained
-                        .grow(key.len() + std::mem::size_of::<Vec<u8>>())?;
-                    self.seen.insert(key.clone());
-                }
-                if traversal.is_none_or(|t| t.expandable(&row)) {
-                    // Validate the probe once, before sorting. A conversion
-                    // failure must never turn into a NULL comparison key.
-                    let probe = match lookup {
-                        Some((_, slot)) => row
-                            .get(slot)
-                            .ok_or(Error::MissingInput)?
-                            .as_i64()
-                            .map_err(Error::from)?,
-                        None => None,
-                    };
-                    let values = row.clone();
-                    self.queued.grow(row_bytes(&values))?;
-                    if self.work.len() == self.work.capacity() {
-                        // A deque keeps its slots as the frontier shrinks.
-                        // Their charge lasts as long as the allocation.
-                        let more = self.work.len().max(1);
-                        let bytes = self
-                            .work
-                            .len()
-                            .saturating_add(more)
-                            .saturating_mul(size_of::<WorkRow>());
-                        self.slots.resize(bytes)?;
-                        self.work
-                            .try_reserve_exact(more)
-                            .map_err(|_| crate::operator::MemoryLimit)?;
-                        self.slots
-                            .resize(self.work.capacity().saturating_mul(size_of::<WorkRow>()))?;
-                    }
-                    self.work.push_back(WorkRow {
-                        values,
-                        level: self.depth,
-                        probe,
-                    });
-                }
-                bytes = bytes.saturating_add(row_bytes(&row));
-                output.push(row);
+            if row.len() != width {
+                return Err(Error::InvalidRow.into());
             }
-            if !output.is_empty()
-                && (self.seeding || output.len() == max.get() || bytes >= columnar::SCAN_BYTES)
-            {
-                return Ok(Some(output));
+            if let Some(state) = traversal {
+                let parent = if self.seeding {
+                    &[][..]
+                } else if joined.is_none() {
+                    &parent[width..]
+                } else {
+                    &self.current[width..]
+                };
+                state.extend(&mut row, parent, self.depth)?;
+            }
+            if distinct {
+                key.clear();
+                for field in &row {
+                    crate::operator::groups::append_field_key(&mut key, field)?;
+                }
+                if self.seen.contains(&key) {
+                    continue;
+                }
+                self.retained
+                    .grow(key.len() + std::mem::size_of::<Vec<u8>>())?;
+                self.seen.insert(key.clone());
+            }
+            let more = output.append(&row)?;
+            if traversal.is_none_or(|t| t.expandable(&row)) {
+                // Validate the probe once, before sorting. A conversion
+                // failure must never turn into a NULL comparison key.
+                let probe = match lookup {
+                    Some((_, slot)) => row
+                        .get(slot)
+                        .ok_or(Error::MissingInput)?
+                        .as_i64()
+                        .map_err(Error::from)?,
+                    None => None,
+                };
+                self.queued.grow(row_bytes(&row))?;
+                if self.work.len() == self.work.capacity() {
+                    // A deque keeps its slots as the frontier shrinks.
+                    // Their charge lasts as long as the allocation.
+                    let more = self.work.len().max(1);
+                    let bytes = self
+                        .work
+                        .len()
+                        .saturating_add(more)
+                        .saturating_mul(size_of::<WorkRow>());
+                    self.slots.resize(bytes)?;
+                    self.work
+                        .try_reserve_exact(more)
+                        .map_err(|_| crate::operator::MemoryLimit)?;
+                    self.slots
+                        .resize(self.work.capacity().saturating_mul(size_of::<WorkRow>()))?;
+                }
+                self.work.push_back(WorkRow {
+                    values: row,
+                    level: self.depth,
+                    probe,
+                });
+            }
+            if !more {
+                return Ok(());
             }
         }
     }

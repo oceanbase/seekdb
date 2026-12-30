@@ -327,10 +327,29 @@ impl AggregateInfo {
                     AggregateState::Scalar(v) => v,
                     _ => return Err(FunctionError::InvalidRow),
                 };
-                let args = [prior, value.clone()];
+                // The next transition depends on this result. Submit its state
+                // and input as two constant columns in one selected position.
+                let declaration = &call.description.return_type;
+                let prior = column_batch::Vector::Constant(prior);
+                let input = column_batch::Vector::Constant(value.clone());
+                let step = |context: &crate::FunctionContext<'_>| {
+                    let storage;
+                    let cache = match context.batch_row {
+                        Some((_, cache)) => cache,
+                        None => {
+                            storage = context.services.column_cache();
+                            &storage
+                        }
+                    };
+                    let result = crate::execute(
+                        call.as_ref(), context, &[(&prior, declaration), (&input, declaration)],
+                        declaration, &column_batch::RowSet::All, 1, cache,
+                    )?;
+                    result.read(declaration, 0).map_err(FunctionError::from)
+                };
                 let result = match context {
-                    Some(ctx) => call.invoke(&args, ctx),
-                    None => crate::with_standalone_context(|ctx| call.invoke(&args, &ctx)),
+                    Some(ctx) => step(ctx),
+                    None => crate::with_standalone_context(|ctx| step(&ctx)),
                 }?;
                 Ok(AggregateState::Scalar(result))
             }

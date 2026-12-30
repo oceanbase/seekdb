@@ -271,16 +271,7 @@ impl Writer<'_> {
                 for check in self.resolver.domain_input_checks(oid)? {
                     let row = std::slice::from_ref(field);
                     if let Some(context) = eval {
-                        check.verify_with_calls(
-                            "",
-                            row,
-                            Some(self.notice),
-                            &|function, args| {
-                                Ok(context
-                                    .functions.call_service(function, args)
-                                    .map_err(physical_expr::Error::from)?)
-                            },
-                        )?;
+                        check.verify_in("", row, Some(self.notice), &crate::CheckContext(context))?;
                     } else {
                         check.verify("", row, Some(self.notice))?;
                     }
@@ -495,9 +486,7 @@ impl StatementRows<'_, '_> {
         let Some((_, context)) = self.statement_checks else {
             return leaf.check_row(row, self.writer.notice, None);
         };
-        leaf.check_row(row, self.writer.notice, Some(&|function, args| {
-            Ok(context.functions.call_service(function, args).map_err(physical_expr::Error::from)?)
-        }))
+        leaf.check_row(row, self.writer.notice, Some(&crate::CheckContext(context)))
     }
 
     fn check_view(&self, leaf: &Relation, row: &[ScalarValue]) -> error::Result<()> {

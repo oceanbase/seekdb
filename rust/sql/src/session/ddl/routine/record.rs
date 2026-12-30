@@ -174,7 +174,8 @@ impl Session {
             crate::session::functions::Calls::new(self, access).evaluate(|eval| {
                 for row in &mut rows {
                     for (index, expr) in &assignments {
-                        row[*index] = expr.evaluate_with_values(row, &[], eval)?;
+                        let value = physical_expr::ColumnEvaluation::values(row, &[], eval).value(expr)?;
+                        row[*index] = value;
                     }
                 }
                 Ok(())

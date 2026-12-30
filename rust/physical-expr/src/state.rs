@@ -12,46 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A site's arguments live only during one invocation. Take the empty buffer
-//! out before descending so a nested call can borrow its own slots freely.
-
-use crate::{Error, EvalContext, PhysicalExpr, ScalarValue};
-use sql_function::FunctionInfo;
-use std::{cell::RefCell, sync::Arc};
+//! Per-execution caches which remain valid across input batches.
 
 #[derive(Default)]
 pub struct ExpressionState {
+    pub(super) cache: std::cell::OnceCell<column_batch::VectorCache>,
     pub(super) array_membership: crate::postgres::ArrayMembership,
-    arguments: RefCell<Vec<Vec<ScalarValue>>>,
-}
-
-impl ExpressionState {
-    pub(super) fn invoke<'a>(
-        &self,
-        site: usize,
-        function: &FunctionInfo,
-        arguments: &'a [Arc<PhysicalExpr>],
-        evaluate: impl Fn(&'a Arc<PhysicalExpr>) -> Result<ScalarValue, Error>,
-        context: EvalContext<'_>,
-    ) -> Result<ScalarValue, Error> {
-        let mut values = {
-            let mut slots = self.arguments.borrow_mut();
-            if slots.len() <= site {
-                slots.resize_with(site + 1, Vec::new);
-            }
-            std::mem::take(&mut slots[site])
-        };
-        let result = (|| {
-            values.reserve(arguments.len());
-            for (index, argument) in arguments.iter().enumerate() {
-                context.check_iteration(index)?;
-                values.push(evaluate(argument)?);
-            }
-            Ok(function.invoke(&values, &context.functions)?)
-        })();
-        // Drop owned strings and decimals on both success and failure.
-        values.clear();
-        self.arguments.borrow_mut()[site] = values;
-        result
-    }
 }

@@ -357,11 +357,7 @@ pub(super) fn constant(spec: &ProjectionSpec<'_>) -> Option<values::ScalarValue>
         return None;
     }
     procedure::extremum(def.transition)?;
-    super::PhysicalExprBuilder::new(&[])
-        .expression(arg)
-        .ok()?
-        .evaluate(&[])
-        .ok()
+    super::PhysicalExprBuilder::new(&[]).fold_constant(arg, &[])
 }
 
 pub(super) fn first_row<'a, T, I>(

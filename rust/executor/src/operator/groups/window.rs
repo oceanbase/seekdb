@@ -15,8 +15,8 @@
 //! Positional windows share one sorted partition. Evaluate output slots only
 //! when pulled, so a LIMIT does not evaluate later rows' offsets.
 use super::{
-    group_keys, row_bytes, same_group, Error, GroupError, InputSlot, MemoryBudget, MemoryLimit,
-    Pull, RowLayout, ScalarValue, SortKey,
+    group_keys, row_bytes, same_group, ChunkCursor, ColumnPull, Columns, Error, GroupError,
+    InputSlot, MemoryBudget, MemoryLimit, RowLayout, ScalarValue, SortKey,
 };
 use crate::operator::memory::Reservation;
 use physical_plan::{BoundSortKey, WindowInput, WindowValue};
@@ -130,7 +130,9 @@ impl WindowInputExt for WindowInput {
     ) -> Result<ScalarValue, Error> {
         match self {
             Self::Column { slot, .. } => row.get(slot.0).cloned().ok_or(Error::MissingInput),
-            Self::Deferred { expression, .. } => expression.evaluate_with_values(row, params, eval),
+            Self::Deferred { expression, .. } => {
+                physical_expr::ColumnEvaluation::values(row, params, eval).value(expression)
+            }
         }
     }
 
@@ -341,7 +343,6 @@ impl Position {
     }
 }
 
-use crate::operator::query::Batch;
 use physical_plan::{AggregateExpr, OperatorKind};
 use std::num::NonZeroUsize;
 
@@ -423,64 +424,54 @@ impl WindowStream {
     pub(in crate::operator) fn removed(&self) -> u64 {
         self.conditions.removed
     }
-    pub(in crate::operator) fn write_aggregates<T, I, E: From<Error> + From<MemoryLimit>>(
-        &mut self,
-        kind: &OperatorKind<T, I>,
-        child: &mut Pull<'_, E>,
-        eval: physical_expr::EvalContext<'_>,
-        budget: &MemoryBudget,
-        check: &dyn Fn() -> Result<(), E>,
-        max: NonZeroUsize,
-        columns: &mut crate::operator::query::columnar::Columns<'_>,
-    ) -> Result<(), E> {
-        let OperatorKind::WindowAggregates {
-            input_layout,
-            partition,
-            peers,
-            conditions,
-            expressions,
-            outputs,
-            ..
-        } = kind
-        else {
-            return Err(Error::InvalidProgram.into());
-        };
-        let WindowState::Aggregates(rows) = &mut self.state else {
-            return Err(Error::InvalidProgram.into());
-        };
-        let layout = self.comparison.as_ref().unwrap_or(input_layout);
-        rows.write(
-            child,
-            partition,
-            peers,
-            layout,
-            expressions,
-            outputs,
-            eval,
-            check,
-            budget,
-            max,
-            &mut self.conditions,
-            conditions,
-            columns,
-        )
-    }
 
     pub(in crate::operator) fn next<T, I, E: From<Error> + From<MemoryLimit>>(
         &mut self,
         kind: &OperatorKind<T, I>,
-        child: &mut Pull<'_, E>,
+        child: &mut ColumnPull<'_, E>,
         params: &[ScalarValue],
         eval: physical_expr::EvalContext<'_>,
+        budget: &MemoryBudget,
         check: &dyn Fn() -> Result<(), E>,
         max: NonZeroUsize,
-    ) -> Batch<E> {
+        columns: &mut Columns<'_>,
+    ) -> Result<(), E> {
         let Self {
             state,
             comparison,
             conditions: filter,
         } = self;
         match kind {
+            OperatorKind::WindowAggregates {
+                input_layout,
+                partition,
+                peers,
+                conditions,
+                expressions,
+                outputs,
+                ..
+            } => {
+                let WindowState::Aggregates(rows) = state else {
+                    return Err(Error::InvalidProgram.into());
+                };
+                let layout = comparison.as_ref().unwrap_or(input_layout);
+                rows.write(
+                    child,
+                    input_layout,
+                    partition,
+                    peers,
+                    layout,
+                    expressions,
+                    outputs,
+                    eval,
+                    check,
+                    budget,
+                    max,
+                    filter,
+                    conditions,
+                    columns,
+                )
+            }
             OperatorKind::WindowRows {
                 input_layout,
                 partition,
@@ -491,39 +482,104 @@ impl WindowStream {
                 ..
             } => {
                 let layout = comparison.as_ref().unwrap_or(input_layout);
+                let bound_keys = SortKey::bind_all(partition, layout)?;
+                let bound_peers = SortKey::bind_all(peers, layout)?;
                 let pass = if conditions.pass_through {
                     conditions.stop.as_slice()
                 } else {
                     &[]
                 };
-                filter.next(
-                    &mut |request| match state {
-                        WindowState::Streaming(rows) => {
-                            rows.next(child, partition, layout, outputs, pass, request)
+                // Stop at the first productive input chunk or partition. A
+                // recheck can discard its entire selection without ending it.
+                let mut row = Vec::new();
+                while columns.is_empty() && !filter.finished(partition) {
+                    check()?;
+                    let request = filter.demand(max);
+                    for _ in 0..request.get() {
+                        let remaining = match state {
+                            WindowState::Streaming(rows) => {
+                                if !rows
+                                    .input
+                                    .next_into(child, input_layout, request, &mut row)?
+                                {
+                                    return Ok(());
+                                }
+                                rows.advance(&mut row, partition, &bound_keys, outputs, pass)
+                                    .map_err(GroupError::into_operator::<E>)?;
+                                rows.input.remaining()
+                            }
+                            WindowState::Partition(rows) => {
+                                let Some(next) = rows.next(
+                                    child,
+                                    input_layout,
+                                    partition,
+                                    peers,
+                                    &bound_keys,
+                                    &bound_peers,
+                                    layout,
+                                    outputs,
+                                    frame.as_deref(),
+                                    pass,
+                                    params,
+                                    eval,
+                                    check,
+                                    request,
+                                )?
+                                else {
+                                    return Ok(());
+                                };
+                                row = next;
+                                rows.remaining()
+                            }
+                            _ => return Err(Error::InvalidProgram.into()),
+                        };
+                        if filter.keep::<E>(&row, &bound_keys, partition, conditions)?
+                            && !columns.append_group(&row, (remaining + 1).min(request.get()))?
+                        {
+                            return Ok(());
                         }
-                        WindowState::Partition(rows) => rows.next(
-                            child,
-                            partition,
-                            peers,
-                            layout,
-                            outputs,
-                            frame.as_deref(),
-                            pass,
-                            params,
-                            eval,
-                            check,
-                            request,
-                        ),
-                        _ => Err(Error::InvalidProgram.into()),
-                    },
-                    partition,
-                    layout,
-                    conditions,
-                    max,
-                )
+                        if remaining == 0 || filter.finished(partition) {
+                            break;
+                        }
+                    }
+                }
+                Ok(())
             }
             _ => Err(Error::InvalidProgram.into()),
         }
+    }
+}
+
+/// A peer group or partition ends when its first nonmember is read. Charge
+/// that tuple once, then transfer it to the next group without decoding again.
+#[derive(Default)]
+struct Lookahead {
+    input: ChunkCursor,
+    first: Option<Row>,
+    end: bool,
+}
+
+impl Lookahead {
+    fn next<E: From<Error> + From<MemoryLimit>>(
+        &mut self,
+        child: &mut ColumnPull<'_, E>,
+        layout: &RowLayout,
+        demand: NonZeroUsize,
+        check: &dyn Fn() -> Result<(), E>,
+        memory: &mut Reservation,
+    ) -> Result<Option<Row>, E> {
+        if self.first.is_some() || self.end {
+            return Ok(self.first.take());
+        }
+        if self.input.remaining() == 0 {
+            check()?;
+        }
+        let Some(row) = self.input.next(child, layout, demand)? else {
+            self.end = true;
+            return Ok(None);
+        };
+        memory.grow(row_bytes(&row))?;
+        Ok(Some(row))
     }
 }
 
@@ -537,9 +593,9 @@ struct Aggregates {
     totals: Row,
     result_memory: Reservation,
     state_memory: Reservation,
-    pending: std::vec::IntoIter<Row>,
+    pending: Lookahead,
     ready: std::vec::IntoIter<Row>,
-    end: bool,
+    slots: Reservation,
     memory: Reservation,
 }
 impl Aggregates {
@@ -558,13 +614,14 @@ impl Aggregates {
             state_memory: budget.reserve(),
             pending: Default::default(),
             ready: Default::default(),
-            end: false,
+            slots: budget.reserve(),
             memory: budget.reserve(),
         })
     }
     fn write<E: From<Error> + From<MemoryLimit>>(
         &mut self,
-        child: &mut Pull<'_, E>,
+        child: &mut ColumnPull<'_, E>,
+        input_layout: &RowLayout,
         keys: &[SortKey],
         peers: &[SortKey],
         layout: &RowLayout,
@@ -576,77 +633,69 @@ impl Aggregates {
         max: NonZeroUsize,
         filter: &mut super::run_condition::Conditions,
         conditions: &physical_plan::WindowConditions,
-        columns: &mut crate::operator::query::columnar::Columns<'_>,
+        columns: &mut Columns<'_>,
     ) -> Result<(), E> {
         if expressions.len() != outputs.len() {
             return Err(Error::InvalidProgram.into());
         }
         let bound_keys = SortKey::bind_all(keys, layout)?;
         let bound_peers = SortKey::bind_all(peers, layout)?;
-        let bytes = |row: &Row| row_bytes(row).saturating_add(size_of::<Row>());
         while !filter.finished(keys) {
             if self.ready.len() == 0 {
-                self.totals.clear();
+                // The peer container owns its slot allocation until the
+                // iterator is dropped. Payloads are released as rows leave.
+                self.ready = Default::default();
+                self.slots.resize(0)?;
+                self.totals = Vec::new();
                 self.result_memory.resize(0)?;
                 let mut rows = Vec::new();
                 let mut key: Option<Vec<ScalarValue>> = None;
                 let mut key_memory = budget.reserve();
-                loop {
-                    if self.pending.len() == 0 {
-                        if self.end {
-                            break;
-                        }
-                        check()?;
-                        // Finish session-dependent transitions before advancing
-                        // their input, independently of the output batch size.
-                        let request = if self.ordered {
-                            NonZeroUsize::MIN
-                        } else if conditions.pass_through || (keys.is_empty() && peers.is_empty()) {
-                            // The single group consumes all input before its
-                            // first result can be tested by the run condition.
-                            max
-                        } else {
-                            filter.demand(max)
-                        };
-                        let Some(batch) = child(request)? else {
-                            self.end = true;
-                            break;
-                        };
-                        for row in &batch {
-                            self.memory.grow(bytes(row))?;
-                        }
-                        self.pending = batch.into_iter();
-                        continue;
-                    }
-                    let row = &self.pending.as_slice()[0];
+                // A session-dependent transition must finish before the
+                // next input row runs, independently of output demand.
+                let request = if self.ordered {
+                    NonZeroUsize::MIN
+                } else if keys.is_empty() && peers.is_empty() {
+                    // The single group consumes all input before its first
+                    // result can be tested by the run condition.
+                    max
+                } else {
+                    filter.demand(max)
+                };
+                while let Some(row) =
+                    self.pending
+                        .next(child, input_layout, request, check, &mut self.memory)?
+                {
                     let same_partition = match &self.partition {
-                        Some(previous) => same_group(previous, row, &bound_keys)?,
+                        Some(previous) => same_group(previous, &row, &bound_keys)?,
                         None => false,
                     };
                     if let Some(previous) = &key {
-                        if !same_partition || !same_group(previous, row, &bound_peers)? {
+                        if !same_partition || !same_group(previous, &row, &bound_peers)? {
+                            self.pending.first = Some(row);
                             break;
                         }
                     } else {
                         if !same_partition {
-                            let values = group_keys(row, keys)?;
+                            let values = group_keys(&row, keys)?;
                             self.partition_memory.resize(row_bytes(&values))?;
                             self.partition = Some(values);
                             self.group = super::Group::new(&[], &[], expressions)?;
                             self.state_memory.resize(self.group.bytes())?;
                         }
-                        let values = group_keys(row, peers)?;
+                        let values = group_keys(&row, peers)?;
                         key_memory.resize(row_bytes(&values))?;
                         key = Some(values);
                     }
                     self.group.accumulate::<E>(
-                        row,
+                        &row,
                         expressions,
                         layout,
                         eval,
                         &mut self.state_memory,
                     )?;
-                    rows.push(self.pending.next().unwrap());
+                    self.slots.reserve_slot(&mut rows)?;
+                    rows.push(row);
                 }
                 if rows.is_empty() {
                     return Ok(());
@@ -658,15 +707,13 @@ impl Aggregates {
             check()?;
             // Do not expand the unread peers into a second batch. Each shared
             // total stays in this group until the last dependent row is written.
-            let mut produced = false;
             let mut group = self.ready.by_ref().take(max.get());
             while let Some(mut row) = group.next() {
-                let retained = bytes(&row);
+                let retained = row_bytes(&row);
                 for (total, slot) in self.totals.iter().zip(outputs) {
                     *row.get_mut(slot.0).ok_or(Error::MissingInput)? = total.clone();
                 }
                 let more = if filter.keep::<E>(&row, &bound_keys, keys, conditions)? {
-                    produced = true;
                     columns.append_group(&row, group.len() + 1)?
                 } else {
                     !filter.finished(keys)
@@ -677,7 +724,7 @@ impl Aggregates {
                     return Ok(());
                 }
             }
-            if produced {
+            if !columns.is_empty() {
                 break;
             }
         }
@@ -688,10 +735,9 @@ impl Aggregates {
 /// Random-access frame operations retain just the current partition.
 struct Partition {
     rows: Vec<Row>,
-    pending: std::vec::IntoIter<Row>,
+    pending: Lookahead,
     position: Position,
     stopped: bool,
-    end: bool,
     memory: Reservation,
     key_memory: Reservation,
     non_nulls: NonNulls,
@@ -702,6 +748,10 @@ struct Partition {
     state_memory: Reservation,
 }
 impl Partition {
+    fn remaining(&self) -> usize {
+        self.rows.len() - self.position.row
+    }
+
     fn new(outputs: &[(InputSlot, WindowValue)], budget: &MemoryBudget) -> Self {
         let mut non_nulls = NonNulls::default();
         for (_, op) in outputs {
@@ -712,7 +762,6 @@ impl Partition {
             pending: Default::default(),
             position: Default::default(),
             stopped: false,
-            end: false,
             memory: budget.reserve(),
             key_memory: budget.reserve(),
             non_nulls,
@@ -725,9 +774,12 @@ impl Partition {
     }
     fn next<E: From<Error> + From<MemoryLimit>>(
         &mut self,
-        child: &mut Pull<'_, E>,
+        child: &mut ColumnPull<'_, E>,
+        input_layout: &RowLayout,
         keys: &[SortKey],
         peers: &[SortKey],
+        bound_keys: &[BoundSortKey<'_>],
+        bound_peers: &[BoundSortKey<'_>],
         layout: &RowLayout,
         outputs: &[(InputSlot, WindowValue)],
         frame: Option<&WindowFrame>,
@@ -736,13 +788,10 @@ impl Partition {
         eval: physical_expr::EvalContext<'_>,
         check: &dyn Fn() -> Result<(), E>,
         max: NonZeroUsize,
-    ) -> Batch<E> {
-        let bound_keys = SortKey::bind_all(keys, layout)?;
-        let bound_peers = SortKey::bind_all(peers, layout)?;
-        let bytes = |row: &Row| row_bytes(row).saturating_add(size_of::<Row>());
+    ) -> Result<Option<Row>, E> {
         if self.position.row == self.rows.len() {
             for row in self.rows.drain(..) {
-                self.memory.release(bytes(&row));
+                self.memory.release(row_bytes(&row));
             }
             self.position = Position::default();
             self.stopped = false;
@@ -750,33 +799,22 @@ impl Partition {
             self.state_memory.resize(0)?;
             self.groups.clear();
             let mut partition = None::<Row>;
-            loop {
-                if self.pending.len() == 0 {
-                    if self.end {
-                        break;
-                    }
-                    check()?;
-                    let Some(batch) = child(max)? else {
-                        self.end = true;
-                        break;
-                    };
-                    for row in &batch {
-                        self.memory.grow(bytes(row))?;
-                    }
-                    self.pending = batch.into_iter();
-                    continue;
-                }
-                let row = &self.pending.as_slice()[0];
+            while let Some(row) =
+                self.pending
+                    .next(child, input_layout, max, check, &mut self.memory)?
+            {
                 if let Some(ref key) = partition {
-                    if !same_group(key, row, &bound_keys)? {
+                    if !same_group(key, &row, bound_keys)? {
+                        self.pending.first = Some(row);
                         break;
                     }
                 } else {
-                    let key = group_keys(row, keys)?;
+                    let key = group_keys(&row, keys)?;
                     self.key_memory.resize(row_bytes(&key))?;
                     partition = Some(key);
                 }
-                self.rows.push(self.pending.next().unwrap());
+                self.memory.reserve_slot(&mut self.rows)?;
+                self.rows.push(row);
             }
             self.key_memory.resize(0)?;
             self.non_nulls
@@ -795,8 +833,7 @@ impl Partition {
                 self.groups.push(start);
                 let key = group_keys(&self.rows[start], peers)?;
                 start += 1;
-                while start < self.rows.len() && same_group(&key, &self.rows[start], &bound_peers)?
-                {
+                while start < self.rows.len() && same_group(&key, &self.rows[start], bound_peers)? {
                     start += 1;
                 }
             }
@@ -804,141 +841,121 @@ impl Partition {
             self.group_memory
                 .resize(self.groups.capacity() * size_of::<usize>())?;
         }
-        check()?;
-        let count = max.get().min(self.rows.len() - self.position.row);
-        let mut batch = Vec::with_capacity(count);
-        let mut produced = 0usize;
-        for _ in 0..count {
-            // The partition owns the original payloads. Leave subsequent
-            // rows in it until the consumer requests another batch.
-            if produced >= crate::operator::query::columnar::SCAN_BYTES {
-                break;
+        if self.stopped {
+            let mut row = self.rows[self.position.row].clone();
+            for c in pass {
+                *row.get_mut(c.slot.0).ok_or(Error::MissingInput)? = ScalarValue::NULL;
             }
-            if self.stopped {
-                let mut row = self.rows[self.position.row].clone();
-                for c in pass {
-                    *row.get_mut(c.slot.0).ok_or(Error::MissingInput)? = ScalarValue::NULL;
+            self.position.row += 1;
+            return Ok(Some(row));
+        }
+        if self.position.row == self.position.peer_end {
+            self.position
+                .start_peer_group(&self.rows, peers, bound_peers, &mut self.key_memory)
+                .map_err(GroupError::into_operator::<E>)?;
+        }
+        let mut row = self.rows[self.position.row].clone();
+        let selected = if let Some(frame) = frame {
+            self.position
+                .select(frame, &self.rows, peers, &self.groups, layout, eval)?
+        } else {
+            Selection::prefix(self.position.peer_end)
+        };
+        if let Some(frame) = frame.filter(|f| !f.expressions.is_empty()) {
+            // Reuse the transition state for identical peers and for
+            // growing frames. A moving start or exclusion may remove rows.
+            let mut append = selected.clone();
+            let mut retained = Vec::new();
+            let mut overlap_end = 0;
+            let mut group = match self.aggregate.take() {
+                Some((previous, group)) if previous == selected => {
+                    append = Selection::prefix(0);
+                    group
                 }
-                produced = produced.saturating_add(row_bytes(&row));
-                batch.push(row);
-                self.position.row += 1;
-                continue;
-            }
-            if self.position.row == self.position.peer_end {
-                self.position
-                    .start_peer_group(&self.rows, peers, &bound_peers, &mut self.key_memory)
+                Some((previous, group))
+                    if previous.0[0].start == selected.0[0].start
+                        && previous.0[0].end <= selected.0[0].end
+                        && previous.0[1..]
+                            .iter()
+                            .chain(&selected.0[1..])
+                            .all(|r| r.is_empty()) =>
+                {
+                    append.0[0].start = previous.0[0].end;
+                    group
+                }
+                Some((previous,old)) if previous.0[0].start < selected.0[0].start
+                    && selected.0[0].start < previous.0[0].end
+                    && previous.0[0].end <= selected.0[0].end
+                    && previous.0[1..].iter().chain(&selected.0[1..]).all(|r|r.is_empty())
+                    && frame.expressions.iter().any(|e|matches!(e,physical_plan::AggregateExpr::User{program,..} if program.inverse.is_some())) =>
+                {
+                    // The surviving prefix has already been accumulated by
+                    // each successful inverse. Other states replay it.
+                    let mut group = super::Group::new(&[],&[],&frame.expressions)?;
+                    retained.resize(frame.expressions.len(),false);
+                    overlap_end = previous.0[0].end;
+                    let mut bytes = group.bytes();
+                    for (i,(expr,state)) in frame.expressions.iter().zip(old.states).enumerate() {
+                        let physical_plan::AggregateExpr::User{program,slot,filter,..}=expr else {continue};
+                        let super::State::User(mut acc) = state else {continue};
+                        if program.inverse.is_none() {continue;}
+                        let mut reuse=true;
+                        for index in previous.0[0].start..selected.0[0].start {
+                            if index.is_multiple_of(1024) {check()?;}
+                            let before=acc.bytes();
+                            if !acc.remove(program,&self.rows[index],*slot,*filter,eval)? {
+                                reuse=false;
+                                break;
+                            }
+                            self.state_memory.release(before);
+                            self.state_memory.grow(acc.bytes())?;
+                        }
+                        if reuse {
+                            bytes=bytes.saturating_add(acc.bytes());
+                            group.states[i]=super::State::User(acc);
+                            retained[i]=true;
+                        }
+                    }
+                    self.state_memory.resize(bytes)?;
+                    if retained.iter().all(|&keep|keep) {append.0[0].start=overlap_end;}
+                    group
+                }
+                _ => {
+                    // Reused groups still own their variable-length
+                    // payloads. Reset the reservation only on replacement.
+                    let group = super::Group::new(&[], &[], &frame.expressions)?;
+                    self.state_memory.resize(group.bytes())?;
+                    group
+                }
+            };
+            for index in append.0.into_iter().flatten() {
+                if index.is_multiple_of(1024) {
+                    check()?;
+                }
+                group
+                    .advance_except(
+                        &self.rows[index],
+                        &frame.expressions,
+                        layout,
+                        eval,
+                        &mut self.state_memory,
+                        if index < overlap_end { &retained } else { &[] },
+                    )
                     .map_err(GroupError::into_operator::<E>)?;
             }
-            let mut row = self.rows[self.position.row].clone();
-            let selected = if let Some(frame) = frame {
-                self.position
-                    .select(frame, &self.rows, peers, &self.groups, layout, eval)?
-            } else {
-                Selection::prefix(self.position.peer_end)
-            };
-            if let Some(frame) = frame.filter(|f| !f.expressions.is_empty()) {
-                // Reuse the transition state for identical peers and for
-                // growing frames. A moving start or exclusion may remove rows.
-                let mut append = selected.clone();
-                let mut retained = Vec::new();
-                let mut overlap_end = 0;
-                let mut group = match self.aggregate.take() {
-                    Some((previous, group)) if previous == selected => {
-                        append = Selection::prefix(0);
-                        group
-                    }
-                    Some((previous, group))
-                        if previous.0[0].start == selected.0[0].start
-                            && previous.0[0].end <= selected.0[0].end
-                            && previous.0[1..]
-                                .iter()
-                                .chain(&selected.0[1..])
-                                .all(|r| r.is_empty()) =>
-                    {
-                        append.0[0].start = previous.0[0].end;
-                        group
-                    }
-                    Some((previous,old)) if previous.0[0].start < selected.0[0].start
-                        && selected.0[0].start < previous.0[0].end
-                        && previous.0[0].end <= selected.0[0].end
-                        && previous.0[1..].iter().chain(&selected.0[1..]).all(|r|r.is_empty())
-                        && frame.expressions.iter().any(|e|matches!(e,physical_plan::AggregateExpr::User{program,..} if program.inverse.is_some())) =>
-                    {
-                        // The surviving prefix has already been accumulated by
-                        // each successful inverse. Other states replay it.
-                        let mut group = super::Group::new(&[],&[],&frame.expressions)?;
-                        retained.resize(frame.expressions.len(),false);
-                        overlap_end = previous.0[0].end;
-                        let mut bytes = group.bytes();
-                        for (i,(expr,state)) in frame.expressions.iter().zip(old.states).enumerate() {
-                            let physical_plan::AggregateExpr::User{program,slot,filter,..}=expr else {continue};
-                            let super::State::User(mut acc) = state else {continue};
-                            if program.inverse.is_none() {continue;}
-                            let mut reuse=true;
-                            for index in previous.0[0].start..selected.0[0].start {
-                                if index.is_multiple_of(1024) {check()?;}
-                                let before=acc.bytes();
-                                if !acc.remove(program,&self.rows[index],*slot,*filter,eval)? {
-                                    reuse=false;
-                                    break;
-                                }
-                                self.state_memory.release(before);
-                                self.state_memory.grow(acc.bytes())?;
-                            }
-                            if reuse {
-                                bytes=bytes.saturating_add(acc.bytes());
-                                group.states[i]=super::State::User(acc);
-                                retained[i]=true;
-                            }
-                        }
-                        self.state_memory.resize(bytes)?;
-                        if retained.iter().all(|&keep|keep) {append.0[0].start=overlap_end;}
-                        group
-                    }
-                    _ => {
-                        // Reused groups still own their variable-length
-                        // payloads. Reset the reservation only on replacement.
-                        let group = super::Group::new(&[], &[], &frame.expressions)?;
-                        self.state_memory.resize(group.bytes())?;
-                        group
-                    }
-                };
-                for index in append.0.into_iter().flatten() {
-                    if index.is_multiple_of(1024) {
-                        check()?;
-                    }
-                    group
-                        .advance_except(
-                            &self.rows[index],
-                            &frame.expressions,
-                            layout,
-                            eval,
-                            &mut self.state_memory,
-                            if index < overlap_end { &retained } else { &[] },
-                        )
-                        .map_err(GroupError::into_operator::<E>)?;
-                }
-                let values = group.window_result(&frame.expressions, eval)?;
-                for (slot, value) in frame.outputs.iter().zip(values) {
-                    *row.get_mut(slot.0).ok_or(Error::MissingInput)? = value;
-                }
-                self.aggregate = Some((selected.clone(), group));
+            let values = group.window_result(&frame.expressions, eval)?;
+            for (slot, value) in frame.outputs.iter().zip(values) {
+                *row.get_mut(slot.0).ok_or(Error::MissingInput)? = value;
             }
-            for (slot, op) in outputs {
-                *row.get_mut(slot.0).ok_or(Error::MissingInput)? = self.position.evaluate(
-                    &self.rows,
-                    &selected,
-                    op,
-                    params,
-                    eval,
-                    &self.non_nulls,
-                )?;
-            }
-            self.stopped = !super::run_condition::accepts(&row, pass)?;
-            self.position.row += 1;
-            produced = produced.saturating_add(row_bytes(&row));
-            batch.push(row);
+            self.aggregate = Some((selected.clone(), group));
         }
-        Ok(Some(batch))
+        for (slot, op) in outputs {
+            *row.get_mut(slot.0).ok_or(Error::MissingInput)? =
+                self.position
+                    .evaluate(&self.rows, &selected, op, params, eval, &self.non_nulls)?;
+        }
+        self.stopped = !super::run_condition::accepts(&row, pass)?;
+        self.position.row += 1;
+        Ok(Some(row))
     }
 }

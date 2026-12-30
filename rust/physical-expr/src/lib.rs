@@ -35,12 +35,12 @@ pub mod traversal;
 mod workspace;
 
 pub use assignment::{AssignmentDiagnostic, AssignmentIssue, AssignmentMode, AssignmentSite};
-pub use column::ColumnEvaluation;
+pub use column::{matches_filter, ColumnEvaluation};
 pub use context::{with_standalone_context, EvalContext, Warning};
 pub use control::ExecControl;
 pub use diagnostic::interruption_diagnostic;
 pub use error::Error;
-pub use evaluate::{matches_filter, SetRows};
+pub use evaluate::SetRows;
 pub use expression::{
     CaseSelector, ExpressionGroup, FunctionAssertion, FunctionNotice, InputSlot, IntegerMembership,
     PhysicalExpr, PhysicalExprKind, PreparedComparison, PreparedSubjectComparison, SubjectCast,
@@ -53,7 +53,7 @@ pub use postgres::{
     render as postgres_text, text_array, type_output,
 };
 pub use state::ExpressionState;
-pub use workspace::{ExpressionRow, ExpressionWorkspace};
+pub use workspace::ExpressionWorkspace;
 
 use std::cmp::Ordering;
 use values::{NullOrder, ScalarValue, ScalarValueView};

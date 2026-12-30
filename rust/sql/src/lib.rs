@@ -25,31 +25,49 @@ fn compile_row_expression(
 ) -> Result<row_store::RowExpression, ::catalog::Error> {
     let program = plan_builder::build_row_expression(expr, columns)
         .map_err(|_| ::catalog::Error::UnsupportedConstraint)?;
-    Ok(row_store::RowExpression::new(program.retained_bytes(), program.independent(), move |row, notice, relation, calls, owner| {
-        let failure = std::cell::RefCell::new(None);
-        let dispatch = |function, args: &[values::ScalarValue]| {
-            let call = calls.ok_or(sql_function::FunctionError::MissingInput)?;
-            call(function, args).map_err(|err| {
-                failure.replace(Some(err));
-                sql_function::FunctionError::Service
-            })
-        };
-        let result = sql_function::with_relation_context(relation, Some(&dispatch), |functions| {
+    Ok(row_store::RowExpression::new(program.retained_bytes(), program.independent(), move |row, notice, relation, context, owner| {
+        if let Some(context) = context.filter(|_| owner.is_none()) {
+            return context.evaluate(&*program, row, notice, relation);
+        }
+        sql_function::with_standalone_context(|functions| {
             let stored = session::StoredCalls(owner);
             let functions = sql_function::FunctionContext {
+                relation,
                 services: if owner.is_some() { &stored } else { functions.services },
                 ..functions
             };
             let state = physical_expr::ExpressionState::default();
             let context = physical_expr::EvalContext::new(functions, &state, Default::default());
-            Ok(program.evaluate_with_context(row, physical_expr::EvalContext { notice, ..context })?)
-        });
-        failure.into_inner().map_or(result, Err)
+            let context = physical_expr::EvalContext { notice, ..context };
+            let evaluation = physical_expr::ColumnEvaluation::values(row, &[], context);
+            Ok(evaluation.value(&program)?)
+        })
     }))
 }
 
+struct CheckContext<'a>(physical_expr::EvalContext<'a>);
+
+impl row_store::CheckContext for CheckContext<'_> {
+    fn evaluate(
+        &self, program: &dyn std::any::Any, row: &[values::ScalarValue],
+        notice: Option<&dyn Fn(String)>, relation: Option<(sql_types::Oid, &str)>,
+    ) -> error::Result<values::ScalarValue> {
+        let program = program.downcast_ref::<physical_expr::PhysicalExpr>().ok_or_else(sql_error::invalid_row)?;
+        let functions = sql_function::FunctionContext { relation, ..self.0.functions };
+        let context = physical_expr::EvalContext { functions, notice, outer: None, ..self.0 };
+        let evaluation = physical_expr::ColumnEvaluation::values(row, &[], context);
+        Ok(evaluation.value(program)?)
+    }
+
+    fn array_input(&self, base: sql_types::Oid, modifier: i32, value: values::ScalarValue)
+        -> error::Result<values::ScalarValue> {
+        let input = sql_types::postgres::routines::SessionFunction::ArrayDomainInput(base, modifier);
+        Ok(self.0.functions.call_service(input, &[value]).map_err(physical_expr::Error::from)?)
+    }
+}
+
 fn row_transform<'a>(program: std::sync::Arc<physical_expr::PhysicalExpr>, context: physical_expr::EvalContext<'a>) -> row_store::RowTransform<'a> {
-    Box::new(move |row| Ok(program.evaluate_with_context(row, context)?))
+    Box::new(move |row| Ok(physical_expr::ColumnEvaluation::values(row, &[], context).value(&program)?))
 }
 
 mod select;

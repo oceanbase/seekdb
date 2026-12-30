@@ -4,3 +4,13 @@ SELECT row_to_json(q), to_json(q.items) FROM (
   FROM generate_series(1,2) x
 ) q;
 SELECT json_agg(q) FROM (SELECT ARRAY[ROW(1,true), ROW('x'::text,2)] AS items) q;
+CREATE TEMP TABLE json_slots(x int);
+INSERT INTO json_slots VALUES (9),(11);
+SELECT to_json((SELECT ARRAY[ROW(u.x,2)] FROM json_slots u WHERE u.x=t.x LIMIT 1)) AS packed
+FROM json_slots t ORDER BY t.x;
+SELECT t.x FROM json_slots t
+WHERE json_typeof(to_json((SELECT ARRAY[ROW(u.x,2)] FROM json_slots u WHERE u.x=t.x LIMIT 1))->0) = 'object'
+ORDER BY t.x;
+SELECT t.x, CASE WHEN t.x=9 THEN to_json((
+  SELECT ARRAY[ROW(u.x,2)] FROM json_slots u WHERE u.x=t.x OR t.x=11
+)) END AS chosen FROM json_slots t ORDER BY t.x;

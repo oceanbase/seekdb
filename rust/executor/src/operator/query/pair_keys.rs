@@ -89,7 +89,7 @@ pub(super) fn build<'a, R: StatementReader>(
     memory: &MemoryBudget,
     mut read: Option<&mut u64>,
 ) -> Result<Option<Index>, R::Error> {
-    let mut rows = storage.scan(reader, ScanBounds::Full, None)?;
+    let mut rows = storage.scan(reader)?;
     let mut index = Index::new(memory);
     while let Some(row) = rows.advance()? {
         control.check()?;

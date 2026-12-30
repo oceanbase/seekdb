@@ -44,7 +44,7 @@ impl Session {
             plan_builder::build_session_expression(&expression, &[]).map_err(|_| sql_error::unsupported())?;
         let value = functions::Calls::new(self, access)
             .with_checks(checks)
-            .evaluate(|eval| Ok(call.evaluate_with_values(&[], parameters.1, eval)?))?;
+            .evaluate(|eval| Ok(physical_expr::ColumnEvaluation::values(&[], parameters.1, eval).value(&call)?))?;
         let fields = expression.output_fields();
         if fields.is_empty() {
             return Ok(None);
@@ -309,13 +309,12 @@ impl Session {
                             control,
                             eval,
                             |mut batches| {
+                                let mut chunk = column_batch::DataChunk::default();
                                 if result == Oid::VOID {
-                                    while batches.next_batch(NonZeroUsize::MIN)?.is_some() {}
-                                } else if first.is_none() {
-                                    first = batches
-                                        .next_batch(NonZeroUsize::MIN)?
-                                        .and_then(|mut b| b.pop())
-                                        .and_then(|mut row| row.pop());
+                                    while batches.next(NonZeroUsize::MIN, &mut chunk)? {}
+                                } else if first.is_none() && batches.next(NonZeroUsize::MIN, &mut chunk)? {
+                                    first = crate::session::owned_rows(&chunk, batches.layout())
+                                        .next().transpose()?.and_then(|mut row| row.pop());
                                 }
                                 Ok(())
                             },

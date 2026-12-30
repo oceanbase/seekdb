@@ -186,9 +186,10 @@ impl Session {
         }
         let functions = super::functions::Calls::new(self, access);
         let values = functions.evaluate(|eval| {
+            let evaluation = physical_expr::ColumnEvaluation::values(&[], &[], eval);
             programs
                 .iter()
-                .map(|p| Ok(p.evaluate_with_context(&[], eval)?))
+                .map(|program| Ok(evaluation.value(program)?))
                 .collect()
         })?;
         if functions.changes().is_some() {

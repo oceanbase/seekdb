@@ -17,6 +17,7 @@ use crate::select::ScanParameters;
 use variables::instance::{Configuration, Input, Change};
 use variables::{Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use values::ScalarValue;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 use std::{num::NonZeroUsize, sync::Arc};
@@ -155,6 +156,34 @@ pub enum Reply {
 const OUTPUT_BATCH_ROWS: NonZeroUsize = NonZeroUsize::new(column_batch::MAX_ROWS).unwrap();
 
 pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
+
+/// Decode only the selected positions requested by a consumer that keeps rows.
+fn owned_rows<'a>(
+    chunk: &'a column_batch::DataChunk,
+    layout: &'a sql_types::RowLayout,
+) -> impl ExactSizeIterator<Item = error::Result<Vec<ScalarValue>>> + 'a {
+    chunk.rows().iter(chunk.physical_len()).map(move |position| {
+        let mut row = Vec::with_capacity(layout.len());
+        chunk.row(layout, position, &mut row).map_err(physical_expr::Error::from)?;
+        Ok(row)
+    })
+}
+
+/// Results held through statement completion use their saved display names.
+fn emit_materialized(
+    emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
+    columns: &[crate::SelectColumn],
+    rows: Vec<Vec<ScalarValue>>,
+    names: ObjectNames<'_>,
+) -> error::Result<()> {
+    if rows.is_empty() {
+        return emit(columns, None, names);
+    }
+    for row in rows {
+        emit(columns, Some(&row), names)?;
+    }
+    Ok(())
+}
 
 /// Ordinary prepared statements rebind under current relation locks on
 /// every execution. Keep types and the input context used to bind literals.
@@ -948,12 +977,14 @@ impl Session {
             Some(Setting::Text(mode)) if mode == "force_generic_plan")
     }
 
+    /// Output borrows a row until the receiver returns. A metadata-only
+    /// delivery uses None, so a zero-column result row remains Some(&[]).
     pub fn query(
         &mut self,
         query: &[u8],
         prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
         failed_transaction: bool,
-        mut emit: impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+        mut emit: impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let track = self.settings.boolean(Key::TrackActivities);
         let activity = self.backend_activity.as_ref().map(|backend| backend.start(query, track));
@@ -1379,7 +1410,7 @@ impl Session {
         &mut self,
         query: crate::QuerySource<'_>,
         prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
         let implicit = self.active.is_none();
@@ -1392,7 +1423,7 @@ impl Session {
             let labels = write::returning_labels(access, Some(&rows))?;
             Ok((rows, labels))
         })?;
-        emit(&columns, rows, ObjectNames::new(Some(Labels::Saved(&labels))))?;
+        emit_materialized(emit, &columns, rows, ObjectNames::new(Some(Labels::Saved(&labels))))?;
         Ok(Reply::Rows)
     }
 
@@ -1403,7 +1434,7 @@ impl Session {
         point: Option<PointRead<'_>>,
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
-            Vec<Vec<ScalarValue>>,
+            Option<&[ScalarValue]>,
             ObjectNames<'_>,
         ) -> error::Result<()>,
     ) -> error::Result<Reply> {
@@ -1449,16 +1480,25 @@ impl Session {
         self.settings.work_mem_bytes()
     }
 
-    // Lock waits can restart this statement. Never expose a partial
-    // result or session changes from a discarded snapshot.
     fn locking_read(
         &mut self,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
-        mut compile: impl FnMut(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
+        compile: impl FnMut(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
+        let ((columns, rows), labels) = self.locking_rows(compile)?;
+        emit_materialized(emit, &columns, rows, ObjectNames::new(Some(Labels::Saved(&labels))))?;
+        Ok(Reply::Rows)
+    }
+
+    // Lock waits can restart this statement. Never expose a partial
+    // result or session changes from a discarded snapshot.
+    fn locking_rows(
+        &mut self,
+        mut compile: impl FnMut(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
+    ) -> error::Result<(QueryRows, SavedLabels)> {
         self.mode_fixed = true;
         let implicit = self.active.is_none();
-        let ((columns, rows), labels) = self.with_statement(implicit, |session, access, _, control, pending| {
+        self.with_statement(implicit, |session, access, _, control, pending| {
             let execution = compile(access, &mut PointReads::default())?;
             let (plan, parameters) = execution.parts();
             let checks = RefCell::new(crate::rows::DeferredChecks::default());
@@ -1468,30 +1508,32 @@ impl Session {
             let mut retained = 0;
             functions.evaluate(|eval| {
                 plan.execute(parameters, access, control, eval, |mut batches| {
-                    let mut batch = executor::RowBatch::new(limit);
-                    loop {
-                        batches.read_into(&mut batch)?;
-                        if batch.is_empty() { break; }
-                        control.account_rows(&mut retained, batch.rows())?;
-                        rows.extend(batch.drain());
+                    let mut chunk = column_batch::DataChunk::default();
+                    while batches.next(limit, &mut chunk)? {
+                        for row in owned_rows(&chunk, batches.layout()) {
+                            let row = row?;
+                            control.account_rows(&mut retained, std::slice::from_ref(&row))?;
+                            rows.push(row);
+                        }
                     }
                     Ok(())
                 })
             })?;
             // As for RETURNING, capture names before releasing the snapshot.
             // with_statement publishes settings only for the winning attempt.
-            let output = (functions.output_columns(plan.columns(), &rows)?.into_owned(), rows);
+            let columns = functions.output_columns(plan.columns(), |slot| {
+                rows.iter().map(move |row| Ok(Cow::Borrowed(&row[slot])))
+            })?.into_owned();
+            let output = (columns, rows);
             let labels = write::returning_labels(access, Some(&output))?;
             pending.append(checks.into_inner());
             Ok((output, labels))
-        })?;
-        emit(&columns, rows, ObjectNames::new(Some(Labels::Saved(&labels))))?;
-        Ok(Reply::Rows)
+        })
     }
 
     fn execute_read(
         &mut self,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
         compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
@@ -1515,12 +1557,26 @@ impl Session {
             let (plan, parameters) = execution.parts();
             let columns = plan.columns();
             let mode = parallel::Mode::for_plan(access, plan);
-            functions.run_read(plan, parameters, control, mode, |batch| {
+            let layout = plan.output_layout();
+            let mut row = Vec::new();
+            functions.run_read(plan, parameters, control, mode, |chunk| {
                 records.validate_live(access)?;
-                let output = functions.output_columns(columns, &batch)?;
+                // Check composite values and resolve regproc labels before the
+                // first row is sent, while this delivery's settings are live.
+                let output = functions.output_columns(columns, |slot| {
+                    chunk.rows().iter(chunk.physical_len()).map(move |position| {
+                        let value = chunk.columns()[slot].read(&layout.columns()[slot].sql_type, position)?;
+                        Ok(Cow::Owned(value))
+                    })
+                })?;
                 let mut names = ObjectNames::new(Some(Labels::Live(access)));
                 names.pending = Some(functions.attempt());
-                emit(&output, batch, names)
+                for position in chunk.rows().iter(chunk.physical_len()) {
+                    chunk.row(layout, position, &mut row).map_err(physical_expr::Error::from)?;
+                    emit(&output, Some(&row), names)?;
+                }
+                row.clear();
+                Ok(())
             })?;
             Ok::<_, error::Error>((columns.to_vec(), functions.changes()))
         };
@@ -1554,7 +1610,7 @@ impl Session {
             if let Some(_locks) = if requires_owner { None } else { access.snapshot.try_statement_locks(reads.take().into_keys())? } {
                 self.next = TransactionOverrides::default();
                 let (columns, changes) = run(self, &access, execution?)?;
-                emit(&columns, Vec::new(), ObjectNames::new(None))?;
+                emit(&columns, None, ObjectNames::new(None))?;
                 self.publish_read(changes, control)?;
                 return Ok(Reply::Rows);
             }
@@ -1573,7 +1629,7 @@ impl Session {
         if !implicit {
             self.finish_command(checks.into_inner());
         }
-        emit(&columns, Vec::new(), ObjectNames::new(None))?;
+        emit(&columns, None, ObjectNames::new(None))?;
         self.publish_read(changes, control)?;
         Ok(Reply::Rows)
     }
@@ -1730,9 +1786,9 @@ impl Session {
     fn emit_rows(
         &self,
         (columns, rows): QueryRows,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
-        emit(&columns, rows, ObjectNames::new(None))?;
+        emit_materialized(emit, &columns, rows, ObjectNames::new(None))?;
         Ok(Reply::Rows)
     }
 

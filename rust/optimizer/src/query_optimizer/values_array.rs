@@ -14,6 +14,7 @@
 
 //! Evaluate an immutable one-column VALUES input once. Keep its resolved
 //! comparison procedure, including cross-type operators and SQL NULLs.
+use crate::physical_planner::PhysicalExprBuilder;
 use query::{ComparisonOperator, Expr, Function, Literal, LiteralForm, Predicate, Query, SetInput};
 use sql_types::Oid;
 use values::ScalarValue;
@@ -25,8 +26,7 @@ fn evaluate(expr: &Expr, params: &[ScalarValue]) -> Option<ScalarValue> {
     if params.is_empty() || expr.depends_on_row() || !expr.is_immutable() {
         return None;
     }
-    let program = crate::physical_planner::build_row_expression(expr, &[]).ok()?;
-    physical_expr::with_standalone_context(|eval| program.evaluate_with_values(&[], params, eval)).ok()
+    PhysicalExprBuilder::standalone(&[]).fold_constant(expr, params)
 }
 
 // A strict function with a constant NULL argument returns NULL even

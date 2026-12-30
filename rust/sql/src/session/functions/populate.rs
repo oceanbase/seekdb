@@ -183,7 +183,7 @@ impl TypeInput<'_, '_> {
         oid: Oid,
         mode: PopulateMode,
         args: &[ScalarValue],
-        result: Option<&SqlType>,
+        result: &SqlType,
     ) -> error::Result<Vec<Vec<ScalarValue>>> {
         let binary = if args.len() == 1 {
             oid == Oid::JSONB
@@ -191,7 +191,7 @@ impl TypeInput<'_, '_> {
             args.len() == 2
         };
         let layout = args.first().and_then(ScalarValue::record_type);
-        let (ty, fields) = self.populate_type(oid, mode, binary, layout.or(result))?;
+        let (ty, fields) = self.populate_type(oid, mode, binary, Some(layout.unwrap_or(result)))?;
         let (base, doc) = match args {
             [doc] => (&ScalarValue::NULL, doc),
             [base, doc, ..] => (base, doc),

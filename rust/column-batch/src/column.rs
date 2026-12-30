@@ -41,8 +41,11 @@ enum Encoding {
 
 impl Encoding {
     fn for_type(declaration: &SqlType) -> Result<Self, Error> {
+        // Some catalog declarations (e.g. arrays of named ranges) only
+        // have type metadata. Carry their typed NULLs in a NullArray.
+        // The writer rejects every non-null value for this encoding.
         if !declaration.supports_projection() {
-            return Err(Error::TypeMismatch);
+            return Ok(Self::Null);
         }
         let ty = declaration.base_type();
         let large = || {
@@ -670,7 +673,7 @@ pub(super) fn bytes<'a>(
     if index >= array.len() {
         return Err(Error::InvalidRow);
     }
-    if array.is_null(index) {
+    if array.data_type() == &DataType::Null || array.is_null(index) {
         return Ok(None);
     }
     let encoding = Encoding::for_type(declaration)?;
@@ -694,12 +697,12 @@ pub(super) fn read(
     if index >= array.len() {
         return Err(Error::InvalidRow);
     }
-    if array.is_null(index) {
+    if array.data_type() == &DataType::Null || array.is_null(index) {
         return Ok(ScalarValue::NULL);
     }
     let encoding = Encoding::for_type(declaration)?;
     Ok(match encoding {
-        Encoding::Null => ScalarValue::NULL,
+        Encoding::Null => return Err(Error::TypeMismatch),
         Encoding::Bool => ScalarValue::boolean(downcast::<BooleanArray>(array)?.value(index)),
         Encoding::Signed16 => ScalarValue::smallint(downcast::<Int16Array>(array)?.value(index)),
         Encoding::Signed32 => ScalarValue::integer(downcast::<Int32Array>(array)?.value(index)),

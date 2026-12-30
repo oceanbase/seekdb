@@ -24,6 +24,7 @@ pub(super) fn gather<R: StatementReader>(
     input: &Operator<R::Table, R::Index>,
     workers: usize,
     owners: &[Option<usize>],
+    slots: Option<&[usize]>,
     keys: &[SortKey],
     parameters: &[ScalarValue],
     reader: &R,
@@ -61,11 +62,11 @@ pub(super) fn gather<R: StatementReader>(
                 .name("sql-partition".into())
                 .stack_size(4 << 20)
                 .spawn_scoped(scope, move || {
-                    tx.serve(&input.output, &output, |run| {
+                    tx.serve(|run| {
                         run_worker(
                             input,
                             parameters,
-                            Some((id, owners)),
+                            Worker::Partition { id, owners, slots },
                             open(),
                             worker_control,
                             &output,

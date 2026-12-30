@@ -188,9 +188,9 @@ impl Check {
         self.verify_row(table, row, notice, None, None)
     }
 
-    pub fn verify_with_calls(
+    pub fn verify_in(
         &self, table: &str, row: &[ScalarValue], notice: Option<&dyn Fn(String)>,
-        calls: &row_store::RowCall<'_>,
+        calls: &dyn row_store::CheckContext,
     ) -> error::Result<()> {
         self.verify_row(table, row, notice, None, Some(calls))
     }
@@ -211,7 +211,7 @@ impl Check {
     }
 
     fn accepts(&self, input: &[ScalarValue], notice: Option<&dyn Fn(String)>, relation: Option<(Oid, &str)>,
-        calls: Option<&row_store::RowCall<'_>>) -> error::Result<bool> {
+        calls: Option<&dyn row_store::CheckContext>) -> error::Result<bool> {
         let program = match &self.program {
             CheckProgram::Expression(expr) => expr,
             CheckProgram::DomainNotNull => {
@@ -222,7 +222,7 @@ impl Check {
                 return Ok(true);
             }
         };
-        match program.evaluate_with_calls(input, notice, relation, calls)?.as_i64().map_err(|_| Error::InvalidCatalog)? {
+        match program.evaluate_check(input, notice, relation, calls)?.as_i64().map_err(|_| Error::InvalidCatalog)? {
             Some(1) | None => Ok(true),
             Some(0) => Ok(false),
             _ => Err(Error::InvalidCatalog.into()),
@@ -235,7 +235,7 @@ impl Check {
         row: &[ScalarValue],
         notice: Option<&dyn Fn(String)>,
         existing_schema: Option<&str>,
-        calls: Option<&row_store::RowCall<'_>>,
+        calls: Option<&dyn row_store::CheckContext>,
     ) -> error::Result<()> {
         if let CheckTarget::Domain { slot, name, schema, source: DomainSource::ArrayElement { base, modifier } } = &self.target {
             let value = row.get(*slot).ok_or(Error::InvalidCatalog)?;
@@ -248,8 +248,7 @@ impl Check {
             for item in array.elements {
                 let mut value = item.map_or(ScalarValue::NULL, |s| ScalarValue::binary(s.into_bytes().into()));
                 if let Some(oid) = base.filter(|_| !value.is_null()) {
-                    let input = sql_types::postgres::routines::SessionFunction::ArrayDomainInput(oid, *modifier);
-                    value = calls.ok_or(Error::UnsupportedConstraint)?(input, &[value])?;
+                    value = calls.ok_or(Error::UnsupportedConstraint)?.array_input(oid, *modifier, value)?;
                 }
                 if !self.accepts(std::slice::from_ref(&value), notice, None, calls)? {
                     return Err(Error::DomainCheckViolation {

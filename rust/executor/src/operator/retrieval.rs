@@ -16,11 +16,7 @@
 
 use fulltext::ranker::{self, DocId, Hit, MatchRule, Mode, Query, Ranker, Source};
 use values::ScalarValue;
-use std::num::NonZeroUsize;
-
-use crate::operator::{BatchSource, ExecContext, ReadInterruption};
-
-const BATCH_ROWS: usize = 64;
+use crate::operator::ReadInterruption;
 
 /// Performs a heap lookup under the snapshot used to search the index.
 pub trait CandidateLookup {
@@ -71,72 +67,4 @@ pub(super) fn documents<S: FulltextSource>(
             Ok(_) => Some(source.lookup_document(hit[0].id).map(|value| value.map(|v| vec![v]))),
         }
     }))
-}
-
-pub(crate) struct FulltextScan<'a, S> {
-    source: S,
-    control: ExecContext<'a>,
-    ranker: Option<Ranker>,
-}
-
-impl<'a, S: FulltextSource> FulltextScan<'a, S> {
-    pub(crate) fn new(source: S, control: ExecContext<'a>) -> Result<Self, S::Error> {
-        let ranker = make_ranker(&source)?;
-        Ok(Self { source, ranker, control })
-    }
-}
-
-impl<S: FulltextSource> BatchSource for FulltextScan<'_, S> {
-    type Row = ScalarValue;
-    type Error = S::Error;
-
-    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Self::Row>>, S::Error> {
-        let Some(ranker) = &mut self.ranker else { return Ok(None) };
-        let max = max_rows.get().min(BATCH_ROWS);
-        let mut rows = Vec::new();
-        let mut hits = [Hit { id: [0; 16], score: 0.0 }; BATCH_ROWS];
-        while rows.len() < max {
-            self.control.check()?;
-            let count = ranker.pull(&mut self.source, &mut hits[..max - rows.len()])
-                .map_err(|error| self.source.rank_error(error))?;
-            if count == 0 {
-                break;
-            }
-            for hit in &hits[..count] {
-                if let Some(value) = self.source.lookup_document(hit.id)? {
-                    rows.push(value);
-                }
-            }
-        }
-        Ok((!rows.is_empty()).then_some(rows))
-    }
-}
-
-pub(crate) struct AnnScan<'a, S> {
-    candidates: std::vec::IntoIter<u64>,
-    source: S,
-    control: ExecContext<'a>,
-}
-
-impl<'a, S> AnnScan<'a, S> {
-    pub(crate) fn new(candidates: Vec<u64>, source: S, control: ExecContext<'a>) -> Self {
-        Self { candidates: candidates.into_iter(), source, control }
-    }
-}
-
-impl<S: CandidateLookup> BatchSource for AnnScan<'_, S> {
-    type Row = ScalarValue;
-    type Error = S::Error;
-
-    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Self::Row>>, S::Error> {
-        let mut rows = Vec::new();
-        while rows.len() < max_rows.get() {
-            self.control.check()?;
-            let Some(key) = self.candidates.next() else { break };
-            if let Some(value) = self.source.lookup(key)? {
-                rows.push(value);
-            }
-        }
-        Ok((!rows.is_empty()).then_some(rows))
-    }
 }

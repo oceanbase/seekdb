@@ -2231,9 +2231,7 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
                 }
                 if let Some((slots, [on, off])) = spec.cycle {
                     let flag = |e: &query::Expr| -> Result<_, Unsupported> {
-                        let expr = PhysicalExprBuilder::new(&[]).expression(e).map_err(|_| Unsupported)?;
-                        physical_expr::with_standalone_context(|ctx| expr.evaluate_with_values(&[], &[], ctx))
-                            .map_err(|_| Unsupported)
+                        PhysicalExprBuilder::new(&[]).fold_constant(e, &[]).ok_or(Unsupported)
                     };
                     state.cycle = Some(Cycle { key: key(slots, false)?, marked: flag(&on)?, unmarked: flag(&off)? });
                 }

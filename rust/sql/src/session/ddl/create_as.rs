@@ -155,14 +155,14 @@ impl Session {
         let result = functions.evaluate(|eval| {
             let control = metrics.map(|m| executor::ExecContext::default().with_metrics(m)).unwrap_or_default();
             plan.execute(values, access, control, eval, |mut batches| {
-                let mut batch = executor::RowBatch::new(NonZeroUsize::new(128).unwrap());
-                loop {
-                    batches.read_into(&mut batch)?;
-                    if batch.is_empty() { break; }
+                let mut chunk = column_batch::DataChunk::default();
+                let mut row = Vec::new();
+                while batches.next(NonZeroUsize::new(128).unwrap(), &mut chunk)? {
                     if temporary_id.is_none() {
-                        writer.reserve_hidden_ids(table.leaf()?.base.tablet, batch.len())?;
+                        writer.reserve_hidden_ids(table.leaf()?.base.tablet, chunk.logical_len())?;
                     }
-                    for mut row in batch.drain() {
+                    for position in chunk.rows().iter(chunk.physical_len()) {
+                        chunk.row(batches.layout(), position, &mut row).map_err(physical_expr::Error::from)?;
                         row.insert(0, ScalarValue::NULL);
                         writer.insert_returning_key(
                             table.leaf()?,
@@ -171,6 +171,7 @@ impl Session {
                         )?;
                         count += 1;
                     }
+                    row.clear();
                 }
                 Ok(())
             })

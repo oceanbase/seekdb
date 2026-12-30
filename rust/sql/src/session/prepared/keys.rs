@@ -109,7 +109,7 @@ pub(in crate::session) fn initialize(
                     if !parameter_cast(&arg) {
                         return Ok(arg);
                     }
-                    let value = arg.evaluate_without_row(params, eval)?;
+                    let value = physical_expr::ColumnEvaluation::values(&[], params, eval).value(&arg)?;
                     Ok(PhysicalExpr::constant(value, arg.result_type().clone()))
                 })?;
                 expressions[i] = PhysicalExpr::try_new(kind, expr.result_type().clone())?;

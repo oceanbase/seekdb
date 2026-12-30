@@ -123,7 +123,7 @@ impl<'a> Rows<'a> {
     pub(super) fn write(
         &mut self,
         columns: &[SelectColumn],
-        batch: Vec<Vec<ScalarValue>>,
+        row: Option<&[ScalarValue]>,
         names: sql::ObjectNames<'_>,
     ) -> error::Result<()> {
         if self.encoder.is_none() {
@@ -161,8 +161,8 @@ impl<'a> Rows<'a> {
             }
             self.encoder = Some(types::RowEncoder::new(columns, fields)?);
         }
-        for row in batch {
-            let row = self.encoder.as_mut().unwrap().encode(columns, &row, names, &self.zone)?;
+        if let Some(row) = row {
+            let row = self.encoder.as_mut().unwrap().encode(columns, row, names, &self.zone)?;
             self.append(&row)?;
             self.count += 1;
             // Let the client consume the first row even if producing the next

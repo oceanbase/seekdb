@@ -759,10 +759,10 @@ impl PairJoin {
                     let row = if side.projection.is_empty() {
                         row
                     } else {
-                        let input = values::Row::from_values(row);
+                        let evaluation = physical_expr::ColumnEvaluation::values(&row, params, eval);
                         side.projection
                             .iter()
-                            .map(|expr| expr.evaluate_row_with_parameters(&input, params, eval))
+                            .map(|expr| evaluation.value(expr))
                             .collect::<std::result::Result<Vec<_>, _>>()?
                     };
                     control.account_rows(&mut retained, std::slice::from_ref(&row))?;
@@ -868,18 +868,19 @@ impl PairJoin {
                 }
                 let augmented;
                 let input = if branch.probes.is_empty() {
-                    &row
+                    row.values()
                 } else {
                     let mut values = row.values().to_vec();
                     for (index, (probe, cache)) in branch.probes.iter().zip(&mut cached[action]).enumerate() {
                         let stats = observations.as_mut().map(|counts| &mut counts[action][index]);
                         values.push(probe.evaluate(access, t, params, eval, control, cache, stats)?);
                     }
-                    augmented = values::Row::from_values(values);
-                    &augmented
+                    augmented = values;
+                    augmented.as_slice()
                 };
+                let evaluation = physical_expr::ColumnEvaluation::values(input, params, eval);
                 for expr in &branch.fields {
-                    fields.push(expr.evaluate_row_with_parameters(input, params, eval)?);
+                    fields.push(evaluation.value(expr)?);
                 }
                 if self.discard {
                     break;

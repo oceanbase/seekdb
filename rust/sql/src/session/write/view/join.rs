@@ -48,7 +48,8 @@ fn hash_left<const OBSERVE: bool>(
             stats.read += 1;
         }
         if let Some((test, eval)) = filter {
-            if test.evaluate_with_context(row.values(), eval)? != ScalarValue::boolean(true) {
+            let evaluation = physical_expr::ColumnEvaluation::values(row.values(), &[], eval);
+            if evaluation.value(test)? != ScalarValue::boolean(true) {
                 if OBSERVE {
                     stats.removed += 1;
                 }

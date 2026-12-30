@@ -23,15 +23,6 @@ pub fn scan<'a, R: RowRead>(
     first: Option<i64>,
     last: Option<i64>,
 ) -> Result<RowCursor<'a, R::Rows>, Error> {
-    scan_projected(codec, read, read.columns(), first, last)
-}
-
-/// A worker-local read may be dropped once it has opened its owned iterator.
-/// The pinned read's matching column list remains valid until the scan ends.
-pub fn scan_projected<'a, R: RowRead>(
-    codec: &'a RowCodec, read: &R, columns: Option<&'a [u32]>,
-    first: Option<i64>, last: Option<i64>,
-) -> Result<RowCursor<'a, R::Rows>, Error> {
     let first = first.map(key);
     let last = last.map(key);
     let lower = first
@@ -40,7 +31,7 @@ pub fn scan_projected<'a, R: RowRead>(
     let upper = last
         .as_ref()
         .map_or(Unbounded, |key| Included(key.as_slice()));
-    scan_bytes(codec, read, columns, lower, upper)
+    scan_bytes(codec, read, read.columns(), lower, upper)
 }
 
 /// Encoded bounds are consumed when opening the iterator. They can borrow
@@ -224,10 +215,6 @@ pub struct IndexCursor<I> {
 }
 
 impl<I: Iterator<Item = error::Result<storage_row::ScannedRow>>> IndexCursor<I> {
-    pub fn locators(mut self, codec: &RowCodec) -> impl Iterator<Item = Result<crate::RowKey, Error>> + use<'_, I> {
-        std::iter::from_fn(move || self.next_locator(codec))
-    }
-
     /// A resumable scan owns the relation and borrows its codec for one step.
     pub fn next_locator(&mut self, codec: &RowCodec) -> Option<Result<crate::RowKey, Error>> {
         self.rows.next().map(|entry| {

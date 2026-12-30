@@ -313,7 +313,7 @@ pub(super) fn compare<'a, T>(
     operator: Comparison,
     left: &'a [T],
     right: &'a [T],
-    evaluate: impl Fn(&'a T) -> Result<super::evaluate::EvalValue<'a>, Error>,
+    evaluate: impl Fn(&'a T) -> Result<(ScalarValue, &'a SqlType), Error>,
 ) -> Result<ScalarValue, Error> {
     use values::Truth;
     use std::cmp::Ordering;
@@ -322,10 +322,10 @@ pub(super) fn compare<'a, T>(
     }
     let mut unknown = false;
     for (l, r) in left.iter().zip(right) {
-        let left = evaluate(l)?;
-        let a = left.view()?;
-        let right = evaluate(r)?;
-        let b = right.view()?;
+        let (left, left_type) = evaluate(l)?;
+        let a = left.view(left_type)?;
+        let (right, right_type) = evaluate(r)?;
+        let b = right.view(right_type)?;
         if a.is_null() || b.is_null() {
             match operator {
                 Comparison::Eq | Comparison::Ne => unknown = true,

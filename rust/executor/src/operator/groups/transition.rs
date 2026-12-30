@@ -16,7 +16,7 @@
 //! NULL returned by a strict function have different first-input behavior.
 use super::{Error, InputSlot, ScalarValue};
 use physical_plan::Transition;
-use physical_expr::EvalContext;
+use physical_expr::{ColumnEvaluation, EvalContext};
 
 pub(super) struct Accumulator {
     value: ScalarValue,
@@ -109,9 +109,8 @@ impl Accumulator {
             }
             self.value = value.first().ok_or(Error::InvalidProgram)?.clone();
         } else {
-            self.value = program
-                .step
-                .evaluate_with_context(&self.arguments(value), eval)?;
+            self.value = ColumnEvaluation::values(&self.arguments(value), &[], eval)
+                .value(&program.step)?;
             if self.value.is_null() && program.inverse.is_some() {
                 return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
                     sql_error::SqlState::NULL_VALUE_NOT_ALLOWED,
@@ -146,7 +145,7 @@ impl Accumulator {
         if self.count == 0 {
             return Err(Error::InvalidProgram);
         }
-        let next = inverse.evaluate_with_context(&self.arguments(value), eval)?;
+        let next = ColumnEvaluation::values(&self.arguments(value), &[], eval).value(inverse)?;
         if next.is_null() {
             return Ok(false);
         }
@@ -162,7 +161,9 @@ impl Accumulator {
     ) -> Result<ScalarValue, Error> {
         match &program.finish {
             None => Ok(self.value.clone()),
-            Some(f) => f.evaluate_with_context(std::slice::from_ref(&self.value), eval),
+            Some(finish) => {
+                ColumnEvaluation::values(std::slice::from_ref(&self.value), &[], eval).value(finish)
+            }
         }
     }
 }

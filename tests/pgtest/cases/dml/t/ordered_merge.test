@@ -7,3 +7,16 @@ CREATE INDEX ob_k ON ob(k);
 SELECT * FROM (SELECT * FROM oa ORDER BY k,n) a LEFT JOIN (SELECT * FROM ob ORDER BY k) b ON a.k=b.k AND a.n=b.n ORDER BY 1,2,3,4;
 SELECT count(*),count(b.n) FROM (SELECT * FROM oa ORDER BY k,n) a LEFT JOIN (SELECT * FROM ob ORDER BY k) b ON a.k=b.k AND a.n=b.n AND a.n=b.k;
 SELECT count(*),count(b.n) FROM (SELECT * FROM oa ORDER BY k,n) a LEFT JOIN (SELECT * FROM ob ORDER BY k,n) b ON a.k=b.k AND a.n=b.n;
+-- A merge must finish an observable right input before starting the left.
+CREATE SEQUENCE merge_seq;
+DELETE FROM oa;
+DELETE FROM ob;
+INSERT INTO oa VALUES (2,3),(1,2);
+INSERT INTO ob VALUES (1,2),(2,3);
+SELECT a.k,a.n AS l,b.n AS r
+  FROM (SELECT k,nextval('merge_seq') AS n FROM oa ORDER BY k,n) a
+  LEFT JOIN (SELECT k,nextval('merge_seq') AS n FROM ob ORDER BY k,n) b ON a.k=b.k;
+SELECT a.k FROM (SELECT k,nextval('merge_seq') AS n FROM oa WHERE k < 0 ORDER BY k,n) a
+  LEFT JOIN (SELECT k,nextval('merge_seq') AS n FROM ob ORDER BY k,n) b ON a.k=b.k;
+SELECT nextval('merge_seq') AS following;
+DROP SEQUENCE merge_seq;

@@ -197,11 +197,9 @@ fn input_description(raw: Option<&[u8]>) -> String {
 }
 
 pub(super) fn check_input(field: &super::Field, value: &ScalarValue, eval: physical_expr::EvalContext<'_>) -> error::Result<()> {
-    let calls = |function, args: &[ScalarValue]| {
-        Ok(eval.functions.call_service(function, args).map_err(physical_expr::Error::from)?)
-    };
+    let context = crate::CheckContext(eval);
     for check in &field.checks {
-        if let Err(err) = check.verify_with_calls("", std::slice::from_ref(value), None, &calls) {
+        if let Err(err) = check.verify_in("", std::slice::from_ref(value), None, &context) {
             if matches!(err.downcast_ref::<catalog::Error>(), Some(catalog::Error::DomainNull { .. }
                 | catalog::Error::DomainCheckViolation { .. })) {
                 return Err(crate::diagnostic::into_diagnostic(err)?.into());

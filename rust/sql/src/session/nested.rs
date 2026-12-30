@@ -372,12 +372,16 @@ impl<'a> NestedSql<'a> {
             let mut retained = 0;
             functions.evaluate(|eval| {
                 plan.execute(params.1, access, control, eval, |mut batches| {
+                    let mut chunk = column_batch::DataChunk::default();
                     while let Some(size) = NonZeroUsize::new((limit - rows.len()).min(64)) {
-                        let Some(batch) = batches.next_batch(size)? else {
+                        if !batches.next(size, &mut chunk)? {
                             break;
-                        };
-                        self.control.account_rows(&mut retained, &batch)?;
-                        rows.extend(batch);
+                        }
+                        for row in super::owned_rows(&chunk, batches.layout()) {
+                            let row = row?;
+                            self.control.account_rows(&mut retained, std::slice::from_ref(&row))?;
+                            rows.push(row);
+                        }
                     }
                     Ok(())
                 })

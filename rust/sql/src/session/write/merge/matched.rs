@@ -215,8 +215,9 @@ impl MatchedJoin {
         if self.old_width.is_none() {
             fields.push(row[0].clone());
         }
+        let evaluation = physical_expr::ColumnEvaluation::values(row, parameters, eval);
         for expr in exprs {
-            fields.push(expr.evaluate_with_values(row, parameters, eval)?);
+            fields.push(evaluation.value(expr)?);
         }
         if let Some(width) = self.old_width {
             let split = row

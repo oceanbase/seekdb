@@ -26,30 +26,141 @@ fn record_key(value: &ScalarValue, key: RecordKey) -> Result<Option<i64>, physic
 
 type Entry = (i64, usize, Vec<ScalarValue>);
 
-/// A table continues from its scan position. An independent derived
-/// relation keeps the same reservation as the ordinary join build.
-pub(super) struct JoinInput<E> {
-    pub(super) rows: OwnedScan<E>,
-    _memory: Option<Reservation>,
+// A blocking parent may request a full batch even if its own consumer needs
+// one row. Check the child independently before increasing its demand.
+pub(super) fn build_request<T, I>(input: &Operator<T, I>, max: NonZeroUsize) -> NonZeroUsize {
+    if crate::operator::projection::needs_row_order(input) {
+        NonZeroUsize::MIN
+    } else {
+        max
+    }
 }
 
-pub(super) fn join_input<R: StatementReader>(
-    inner: &Inner<R::Table, R::Index>, ctx: &Context<'_, R>,
-    owner: &physical_plan::Operator<R::Table, R::Index>,
+/// A streaming input retains the child cursor only. The join owns any
+/// rows it needs for sorting, hashing or replaying a group.
+pub(super) enum JoinInput<E> {
+    Table(OwnedScan<E>),
+    Query {
+        root: Box<OperatorState<E>>,
+        cursor: columnar::ChunkCursor,
+        request: NonZeroUsize,
+    },
+    OrderedProbe {
+        chunks: std::vec::IntoIter<DataChunk>,
+        cursor: columnar::ChunkCursor,
+        request: NonZeroUsize,
+        held: Reservation,
+        active_bytes: usize,
+    },
+}
+
+fn derived_context<'a, R>(ctx: &Context<'a, R>) -> Context<'a, R> {
+    Context {
+        inputs: ctx.inputs.subquery(),
+        control: ctx.control.with_sort_bound(None),
+        ..*ctx
+    }
+}
+
+pub(super) fn join_input<'a, R: StatementReader>(
+    inner: &'a Inner<R::Table, R::Index>,
+    ctx: &Context<'_, R>,
+    owner: &Operator<R::Table, R::Index>,
+    measurements: &mut Option<state::Measurements<'a, R::Table, R::Index>>,
 ) -> Result<JoinInput<R::Error>, R::Error> {
     match inner {
-        Inner::Table(table) => Ok(JoinInput {
-            rows: ctx.reader.resume_scan(
-                ctx.memory, table, None, None, ScanBounds::Full,
-                ctx.control.metrics.map(|metrics| metrics.scan_owner(owner)),
-            )?,
-            _memory: None,
-        }),
+        Inner::Table(table) => Ok(JoinInput::Table(ctx.reader.resume_scan(
+            ctx.memory, table, None, None, ScanBounds::Full,
+            ctx.control.metrics.map(|metrics| metrics.scan_owner(owner)),
+        )?)),
         Inner::Query(plan) => {
-            let Prepared::Rows { values, _memory, .. } =
-                materialize(plan, ctx.inputs, ctx.reader, ctx.control, ctx.eval, ctx.memory)?
-            else { return Err(R::invalid_row()) };
-            Ok(JoinInput { rows: Box::new(values.into_iter().map(Ok)), _memory: Some(_memory) })
+            use physical_plan::JoinMethod;
+            // A merge or a left hash build can visit the outer input
+            // first or skip the probe entirely. Preserve startup effects
+            // on the right, including ones below a blocking sort.
+            let probe = matches!(&owner.kind, OperatorKind::Join {
+                method: JoinMethod::HashPairs { build_left: true, .. }
+                    | JoinMethod::Merge { .. } | JoinMethod::MergeDescending { .. }
+                    | JoinMethod::MergeFromRight { .. } | JoinMethod::MergeUsing { .. }
+                    | JoinMethod::RecordMerge { .. } | JoinMethod::OrderedFull { .. }
+                    | JoinMethod::MergeRightAnti { .. }, ..
+            });
+            if probe && crate::operator::projection::ordered_join_input(&plan.root) {
+                let child = derived_context(ctx);
+                let request = build_request(&plan.root, NonZeroUsize::new(64).unwrap());
+                let mut chunks = Vec::new();
+                let mut held = child.memory.reserve();
+                instantiate(
+                    &plan.root, child.inputs, child.reader, child.control, child.eval, child.memory,
+                    &mut |pull| loop {
+                        let mut chunk = DataChunk::default();
+                        if pull(request, &mut chunk)? == PullResult::End {
+                            return Ok(());
+                        }
+                        // The column buffers already own their reservations.
+                        held.reserve_slot(&mut chunks)?;
+                        held.grow(chunk.retained_metadata_bytes())?;
+                        chunks.push(chunk);
+                    },
+                )?;
+                return Ok(JoinInput::OrderedProbe {
+                    chunks: chunks.into_iter(), cursor: columnar::ChunkCursor::default(),
+                    request, held, active_bytes: 0,
+                });
+            }
+            // A probe can stop on the very first match. Only the blocking
+            // build sides drain their source independently of parent demand.
+            let request = match &owner.kind {
+                OperatorKind::Join {
+                    method: JoinMethod::MergeRightAnti { .. }
+                        | JoinMethod::HashPairs { build_left: true, .. },
+                    ..
+                } => NonZeroUsize::MIN,
+                _ => build_request(&plan.root, NonZeroUsize::new(64).unwrap()),
+            };
+            let mut root = OperatorState::start(&plan.root, ctx.memory);
+            root.open_outer(&plan.root, &derived_context(ctx), measurements, &mut None)?;
+            Ok(JoinInput::Query { root, cursor: columnar::ChunkCursor::default(), request })
+        }
+    }
+}
+
+impl<E> JoinInput<E> {
+    pub(super) fn next<'a, R: StatementReader<Error = E>>(
+        &mut self,
+        inner: &'a Inner<R::Table, R::Index>,
+        ctx: &Context<'_, R>,
+        measurements: &mut Option<state::Measurements<'a, R::Table, R::Index>>,
+    ) -> Result<Option<Row>, E>
+    where
+        E: Send + From<ReadInterruption> + From<Error> + From<crate::operator::MemoryLimit> + 'static,
+    {
+        match (self, inner) {
+            (Self::Table(rows), Inner::Table(_)) => rows.next().transpose(),
+            (Self::OrderedProbe { chunks, cursor, request, held, active_bytes }, Inner::Query(plan)) => {
+                cursor.next(&mut |_, chunk| {
+                    held.release(std::mem::take(active_bytes));
+                    let Some(next) = chunks.next() else {
+                        *chunk = DataChunk::default();
+                        return Ok(PullResult::End);
+                    };
+                    *active_bytes = next.retained_metadata_bytes();
+                    *chunk = next;
+                    Ok(PullResult::Data)
+                }, &plan.output, *request)
+            }
+            (Self::Query { root, cursor, request }, Inner::Query(plan)) => {
+                // A portal may now be using a new reader and cancellation token.
+                let child = derived_context(ctx);
+                cursor.next(
+                    &mut |limit, chunk| {
+                        root.next(&plan.root, &child, measurements, &mut None, limit, chunk)
+                    },
+                    &plan.output,
+                    *request,
+                )
+            }
+            _ => Err(R::invalid_row()),
         }
     }
 }
@@ -126,7 +237,8 @@ pub(super) fn generated(
         ..eval
     };
     super::open_function_rows(functions, ordinality, |i, function| {
-        let open = || function.expression.evaluate_set_reserved(parameters, eval, memory);
+        let open = || physical_expr::ColumnEvaluation::values(left, parameters, eval)
+            .set(&function.expression, memory);
         let Some(cache) = &saved[i] else {
             return open();
         };
@@ -155,20 +267,12 @@ pub(super) fn generated(
 pub(super) enum Prepared<'a, S> {
     Table(S, Option<crate::operator::ScanOwner>),
     Lookup {
-        outer: &'a [physical_expr::InputSlot],
         field: Option<RecordKey>,
-        layout: RowLayout,
         entries: Vec<Entry>,
         buckets: std::collections::HashMap<i64, std::ops::Range<usize>>,
         _memory: Reservation,
     },
-    Function(
-        &'a RowLayout,
-        &'a [physical_plan::RangeFunction],
-        bool,
-        &'a MemoryBudget,
-        Vec<Option<SavedFunction>>,
-    ),
+    Function(Vec<Option<SavedFunction>>),
     Buffered {
         layout: RowLayout,
         values: Vec<Vec<ScalarValue>>,
@@ -185,20 +289,16 @@ pub(super) fn prepare<'a, R: StatementReader>(
     inner: &'a Inner<R::Table, R::Index>,
     inputs: Inputs<'_>,
     reader: &R,
-    control: ExecContext<'a>,
+    control: ExecContext<'_>,
     eval: EvalContext<'_>,
-    memory: &'a MemoryBudget,
+    memory: &MemoryBudget,
     owner: &physical_plan::Operator<R::Table, R::Index>,
 ) -> Result<Prepared<'a, R::Storage>, R::Error> {
     match inner {
         Inner::Table(table) => Ok(Prepared::Table(reader.prepare(table)?, control.metrics.map(|metrics| metrics.scan_owner(owner)))),
         Inner::Query(plan) => {
-            if let Some((functions, ordinality)) = plan.root.parameterized_function() {
+            if let Some((functions, _)) = plan.root.parameterized_function() {
                 return Ok(Prepared::Function(
-                    &plan.output,
-                    functions,
-                    ordinality,
-                    memory,
                     functions
                         .iter()
                         .map(|f| (!f.has_inputs()).then(SavedFunction::new))
@@ -211,13 +311,13 @@ pub(super) fn prepare<'a, R: StatementReader>(
 }
 
 // Only uncorrelated inner plans may be drained before probing starts.
-pub(super) fn materialize<'a, R: StatementReader>(
+fn materialize<'a, R: StatementReader>(
     plan: &'a PhysicalPlan<R::Table, R::Index>,
     inputs: Inputs<'_>,
     reader: &R,
     control: ExecContext<'_>,
     eval: EvalContext<'_>,
-    memory: &'a MemoryBudget,
+    memory: &MemoryBudget,
 ) -> Result<Prepared<'a, R::Storage>, R::Error> {
     let mut reservation = memory.reserve();
     let mut values = Vec::new();
@@ -229,12 +329,13 @@ pub(super) fn materialize<'a, R: StatementReader>(
         eval,
         memory,
         &mut |input| {
-            while let Some(batch) = input(NonZeroUsize::new(64).unwrap())? {
+            let mut cursor = columnar::ChunkCursor::default();
+            let request = build_request(&plan.root, NonZeroUsize::new(64).unwrap());
+            while let Some(row) = cursor.next(input, &plan.output, request)? {
                 control.check()?;
-                for row in batch {
-                    reservation.grow(row_bytes(&row))?;
-                    values.push(row);
-                }
+                reservation.reserve_slot(&mut values)?;
+                reservation.grow(row_bytes(&row))?;
+                values.push(row);
             }
             Ok(())
         },
@@ -265,7 +366,8 @@ fn open_probe<'a, 'm: 'a, R: StatementReader>(
 /// once, even for duplicate inner keys. If the estimate was optimistic,
 /// replay the buffered prefix through the regular membership probe.
 pub(super) fn right_semi_join<R: StatementReader>(
-    child: &mut Pull<'_, R::Error>, reader: &R, node: &Operator<R::Table, R::Index>,
+    child: &mut ColumnPull<'_, R::Error>, child_plan: &Operator<R::Table, R::Index>, input: &mut DataChunk,
+    reader: &R, node: &Operator<R::Table, R::Index>,
     owner: &Operator<R::Table, R::Index>, outer: physical_expr::InputSlot, inner: physical_expr::InputSlot, control: ExecContext<'_>,
     reservation: &mut Reservation,
 ) -> Result<(std::collections::VecDeque<Vec<ScalarValue>>, bool), R::Error> {
@@ -275,16 +377,28 @@ pub(super) fn right_semi_join<R: StatementReader>(
     }
     const MAX_BUILD: usize = 1024;
     let mut rows = std::collections::VecDeque::new();
-    while let Some(batch) = child(NonZeroUsize::new(64).unwrap())? {
+    let request = build_request(child_plan, NonZeroUsize::new(64).unwrap());
+    let child_layout = &child_plan.output;
+    while child(request, input)? == PullResult::Data {
         control.check()?;
-        let bytes = batch.iter().fold(0usize, |n, row| n.saturating_add(row_bytes(row)).saturating_add(160));
-        rows.extend(batch);
-        if rows.len() > MAX_BUILD || reservation.grow(bytes).is_err() {
-            if let Some(metrics) = control.metrics {
-                metrics.record_build(owner, rows.len() as u64, None);
+        let positions = input.rows().clone();
+        let physical = input.physical_len();
+        for (ordinal, position) in positions.iter(physical).enumerate() {
+            let mut row = Vec::with_capacity(child_layout.len());
+            input.row(child_layout, position, &mut row).map_err(Error::from)?;
+            if rows.len() == MAX_BUILD || reservation.grow(row_bytes(&row).saturating_add(160)).is_err() {
+                // Keep the uncharged tail in its original, budgeted chunk.
+                // The caller replays the saved prefix first, then this tail.
+                let tail = positions.window(physical, ordinal..positions.len(physical)).map_err(Error::from)?;
+                input.select(tail).map_err(Error::from)?;
+                if let Some(metrics) = control.metrics {
+                    metrics.record_build(owner, (rows.len() + input.logical_len()) as u64, None);
+                }
+                return Ok((rows, false));
             }
-            return Ok((rows, false));
+            rows.push_back(row);
         }
+        input.clear();
     }
     let total = rows.len();
     let mut buckets = std::collections::HashMap::<i64, Vec<_>>::new();
@@ -323,6 +437,7 @@ pub(super) fn exists<'a, R: StatementReader>(
     key: Option<&ScalarValue>,
     slot: physical_expr::InputSlot,
     control: ExecContext<'_>,
+    eval: EvalContext<'_>,
     memory: &'a MemoryBudget,
 ) -> Result<ScalarValue, R::Error> {
     let Operator { kind: OperatorKind::Scan { table, access }, .. } = node else { return Err(R::invalid_row()) };
@@ -338,15 +453,13 @@ pub(super) fn exists<'a, R: StatementReader>(
             let mut reservation = memory.reserve();
             let mut keys = std::collections::HashSet::new();
             let mut complete = false;
-            super::scan(node, inputs, reader, control, None, &mut |pull| {
-                while let Some(batch) = pull(NonZeroUsize::new(256).unwrap())? {
-                    if let Some(rows) = &mut read { *rows += batch.len() as u64; }
-                    for row in batch {
-                        control.check()?;
-                        let Some(value) = row.get(slot.0).ok_or_else(R::invalid_row)?
-                            .as_i64().map_err(physical_expr::Error::from)? else { continue };
-                        if !insert_key(&mut keys, &mut reservation, value) { return Ok(()); }
-                    }
+            instantiate(node, inputs.subquery(), reader, control, eval, memory, &mut |pull| {
+                let mut cursor = columnar::ChunkCursor::default();
+                while let Some(value) = cursor.next_value(pull, &node.output, NonZeroUsize::MIN, slot.0)? {
+                    control.check()?;
+                    if let Some(rows) = &mut read { *rows += 1; }
+                    let Some(value) = value.as_i64().map_err(Error::from)? else { continue };
+                    if !insert_key(&mut keys, &mut reservation, value) { return Ok(()); }
                 }
                 complete = true;
                 Ok(())
@@ -358,7 +471,10 @@ pub(super) fn exists<'a, R: StatementReader>(
             storage.integer_keys(reader, slot, control, memory, read.as_mut())?
         };
         if let (Some(metrics), Some(rows)) = (control.metrics, read) {
-            metrics.record(node, rows, if keys.is_some() { LoopEnd::Exhausted } else { LoopEnd::Stopped });
+            // Instantiated secondary scans already own their invocation metrics.
+            if !matches!(access, ScanAccess::Secondary { .. }) {
+                metrics.record(node, rows, if keys.is_some() { LoopEnd::Exhausted } else { LoopEnd::Stopped });
+            }
             metrics.record_build(node, rows, keys.as_ref().map(|k| k.keys.len()));
         }
         let _ = cache.set(keys);
@@ -508,9 +624,9 @@ impl NumericKeys {
     }
 }
 
-impl<'m, S> Prepared<'m, S> {
+impl<S> Prepared<'_, S> {
     pub(super) fn reuse<R: StatementReader<Storage = S>>(
-        self, reader: &R, strategy: physical_plan::InnerReuse, control: ExecContext<'_>, memory: &'m MemoryBudget,
+        self, reader: &R, strategy: physical_plan::InnerReuse, control: ExecContext<'_>, memory: &MemoryBudget,
         mut keep: impl FnMut(&[ScalarValue]) -> Result<bool, physical_expr::Error>,
     ) -> Result<Self, R::Error> {
         use physical_plan::InnerReuse;
@@ -551,33 +667,38 @@ impl<'m, S> Prepared<'m, S> {
     }
 
     pub(super) fn with_record_lookup<R: StatementReader<Storage = S>>(
-        self, outer: &'m RecordKey, inner: RecordKey, control: ExecContext<'_>,
+        self, outer: RecordKey, inner: RecordKey, control: ExecContext<'_>,
     ) -> Result<Self, R::Error> {
         let Self::Rows { layout, values, mut _memory } = self else { return Ok(self) };
         // Charge the key, row index, bucket and temporary entry array
         // before taking ownership of any row. Fall back to a full scan.
         let mut entries = Vec::new();
         let mut buckets = std::collections::HashMap::new();
-        let extra = values.len().saturating_mul(size_of::<Entry>() + 64).saturating_add(layout.heap_bytes());
+        let extra = values.len().saturating_mul(size_of::<Entry>() + 64);
         if extra > control.memory_budget_bytes() / 4 || entries.try_reserve_exact(values.len()).is_err()
             || buckets.try_reserve(values.len()).is_err() || _memory.grow(extra).is_err()
         {
             return Ok(Self::Rows { layout, values, _memory });
         }
+        let mut released = values.capacity() * size_of::<Row>();
         for (position, row) in values.into_iter().enumerate() {
             control.check()?;
             if let Some(key) = record_key(row.get(inner.input.0).ok_or_else(R::invalid_row)?, inner)? {
                 entries.push((key, position, row));
+            } else {
+                released += row_bytes(&row);
             }
         }
+        // The entry array now owns the non-null rows. Their old container
+        // and the discarded rows have both been freed.
+        _memory.release(released);
         entries.sort_unstable_by_key(|(key, position, _)| (*key, *position));
         let mut start = 0;
         for group in entries.chunk_by(|a,b| a.0 == b.0) {
             buckets.insert(group[0].0, start..start + group.len());
             start += group.len();
         }
-        Ok(Self::Lookup { outer: std::slice::from_ref(&outer.input), field: Some(*outer),
-            layout: layout.clone(), entries, buckets, _memory })
+        Ok(Self::Lookup { field: Some(outer), entries, buckets, _memory })
     }
 
     /// Secondary ordering by original position preserves duplicate order.
@@ -585,10 +706,9 @@ impl<'m, S> Prepared<'m, S> {
     pub(super) fn with_lookup<R: StatementReader<Storage = S>>(
         self,
         reader: &R,
-        outer: &'m [physical_expr::InputSlot],
         inner: physical_expr::InputSlot,
         control: ExecContext<'_>,
-        memory: &'m MemoryBudget,
+        memory: &MemoryBudget,
         owner: &Operator<R::Table, R::Index>,
     ) -> Result<Self, R::Error> {
         if !matches!(self, Self::Table(..) | Self::Rows { .. }) {
@@ -602,11 +722,11 @@ impl<'m, S> Prepared<'m, S> {
             Ok(storage)
         };
         let mut entries = Vec::new();
-        let mut layout = None;
+        let layout = self.layout::<R>()?;
         let mut reservation = memory.reserve();
         let mut retained = 0usize;
         let mut complete = true;
-        let mut rows = self.scan(reader, ScanBounds::Full, None)?;
+        let mut rows = self.scan(reader)?;
         while let Some(row) = rows.advance()? {
             control.check()?;
             if control.metrics.is_some() { scanned += 1; }
@@ -614,15 +734,13 @@ impl<'m, S> Prepared<'m, S> {
                 Some(n) => n,
                 None => continue,
             };
-            let columns = layout.get_or_insert_with(|| self.layout::<R>().clone());
-            let values=row.into_row_values(columns).map_err(physical_expr::Error::from)?;
+            let values = row.into_row_values(layout).map_err(physical_expr::Error::from)?;
             retained = retained.saturating_add(row_bytes(&values));
             if entries.len() == entries.capacity() && entries.try_reserve(1).is_err() {
                 complete = false;
                 break;
             }
             let bytes = retained
-                .saturating_add(columns.heap_bytes())
                 .saturating_add(entries.capacity().saturating_mul(size_of::<Entry>()));
             if bytes > control.memory_budget_bytes() / 4 || reservation.resize(bytes).is_err() {
                 complete = false;
@@ -647,8 +765,7 @@ impl<'m, S> Prepared<'m, S> {
         }
         let stored = entries.len();
         finish(Self::Lookup {
-            buckets, outer, field: None,
-            layout: layout.unwrap_or_else(|| RowLayout::new(Vec::new())),
+            buckets, field: None,
             entries,
             _memory: reservation,
         }, scanned, Some(stored))
@@ -660,7 +777,7 @@ impl<'m, S> Prepared<'m, S> {
     pub(super) fn text_keys<'a, R: StatementReader<Storage = S>>(
         &self, reader: &R, slot: physical_expr::InputSlot, control: ExecContext<'_>, memory: &'a MemoryBudget, mut read: Option<&mut u64>,
     ) -> Result<Option<TextKeys>, R::Error> {
-        let mut rows = self.scan(reader, ScanBounds::Full, None)?;
+        let mut rows = self.scan(reader)?;
         let mut keys = std::collections::HashSet::new();
         let mut reservation = memory.reserve();
         let mut retained = 0usize;
@@ -696,7 +813,7 @@ impl<'m, S> Prepared<'m, S> {
         &self, reader: &R, slot: physical_expr::InputSlot, ty: &sql_types::SqlType,
         control: ExecContext<'_>, memory: &'a MemoryBudget, mut read: Option<&mut u64>,
     ) -> Result<Option<NumericKeys>, R::Error> {
-        let mut rows = self.scan(reader, ScanBounds::Full, None)?;
+        let mut rows = self.scan(reader)?;
         let mut keys = std::collections::HashSet::new();
         let mut has_null = false;
         let mut reservation = memory.reserve();
@@ -719,101 +836,44 @@ impl<'m, S> Prepared<'m, S> {
         }))
     }
 
-    pub(super) fn layout<R: StatementReader<Storage = S>>(&self) -> &RowLayout {
+    pub(super) fn layout<R: StatementReader<Storage = S>>(&self) -> Result<&RowLayout, R::Error> {
         match self {
-            Self::Table(s, _) => R::layout(s),
-            Self::Buffered { layout, .. } | Self::Lookup { layout, .. } => layout,
-            Self::Rows { layout, .. } | Self::Function(layout, ..) => layout,
+            Self::Table(storage, _) => Ok(R::layout(storage)),
+            Self::Buffered { layout, .. } => Ok(layout),
+            Self::Rows { layout, .. } => Ok(layout),
+            Self::Lookup { .. } | Self::Function(_) => Err(R::invalid_row()),
         }
     }
+
+    /// Scan an independent source during index construction or a subquery
+    /// probe. The join owns correlated function and lookup probes.
     pub(super) fn scan<'a, R: StatementReader<Storage = S>>(
         &'a self,
         reader: &'a R,
-        bounds: ScanBounds,
-        outer: Option<(&[ScalarValue], &[ScalarValue], EvalContext<'_>)>,
     ) -> Result<impl Cursor<Error = R::Error> + 'a, R::Error> {
         match self {
             Self::Table(storage, owner) => Ok(Rows::Scan(match owner {
-                Some(owner) => reader.measured_scan(storage, bounds, owner.clone())?,
-                None => reader.scan(storage, bounds)?,
+                Some(owner) => reader.measured_scan(storage, ScanBounds::Full, owner.clone())?,
+                None => reader.scan(storage, ScanBounds::Full)?,
             })),
-            Self::Lookup {
-                outer: slots,
-                field,
-                layout,
-                entries, buckets,
-                ..
-            } => {
-                let (left, _, _) = outer.ok_or_else(R::invalid_row)?;
-                let matches = |slot: physical_expr::InputSlot| -> Result<&[Entry], R::Error> {
-                    let value = left.get(slot.0).ok_or_else(R::invalid_row)?;
-                    let key = match field {
-                        Some(field) => record_key(value, *field)?,
-                        None => value.as_i64().map_err(physical_expr::Error::from)?,
-                    };
-                    Ok(key.and_then(|k| buckets.get(&k)).map_or(&entries[..0], |range| &entries[range.clone()]))
-                };
-                if let [slot] = slots {
-                    return Ok(Rows::Matches(layout, matches(*slot)?.iter()));
-                }
-                let mut ranges = Vec::with_capacity(slots.len());
-                for slot in slots.iter() {
-                    let range = matches(*slot)?;
-                    if let Some(first) = range.first() {
-                        // Repeated outer keys must not emit a row twice.
-                        if !ranges.iter().any(|r: &&[Entry]| r[0].0 == first.0) {
-                            ranges.push(range);
-                        }
-                    }
-                }
-                Ok(Rows::Union(layout, ranges))
-            }
-            Self::Function(layout, functions, ordinality, memory, saved) => {
-                let (left, parameters, eval) = outer.ok_or_else(R::invalid_row)?;
-                let rows = generated(functions, *ordinality, memory, saved, left, parameters, eval)?;
-                Ok(Rows::Generated(layout, rows, None))
-            }
-            Self::Buffered { layout, values, .. } if matches!(bounds, ScanBounds::Full) => {
-                Ok(Rows::Saved(layout, values.iter()))
-            }
-            Self::Rows { layout, values, .. } if matches!(bounds, ScanBounds::Full) => {
-                Ok(Rows::Saved(layout, values.iter()))
-            }
-            _ => Err(R::invalid_row()),
+            Self::Buffered { layout, values, .. } => Ok(Rows::Saved(layout, values.iter())),
+            Self::Rows { layout, values, .. } => Ok(Rows::Saved(layout, values.iter())),
+            Self::Lookup { .. } | Self::Function(_) => Err(R::invalid_row()),
         }
     }
 }
 
 enum Rows<'a, C> {
     Scan(C),
-    Matches(&'a RowLayout, std::slice::Iter<'a, Entry>),
-    Union(&'a RowLayout, Vec<&'a [Entry]>),
-    Generated(&'a RowLayout, physical_expr::SetRows, Option<Vec<ScalarValue>>),
-    Saved(&'a RowLayout, std::slice::Iter<'a, Vec<ScalarValue>>),
+    Saved(&'a RowLayout, std::slice::Iter<'a, Row>),
 }
 
-impl<C: Cursor> Cursor for Rows<'_, C> where C::Error: From<physical_expr::Error> {
+impl<C: Cursor> Cursor for Rows<'_, C> {
     type Error = C::Error;
 
     fn advance(&mut self) -> Result<Option<impl RowAccess + '_>, C::Error> {
         match self {
-            Self::Union(layout, ranges) => {
-                // Each distinct range is already ordered by original scan position.
-                let next = ranges.iter_mut().filter(|r| !r.is_empty()).min_by_key(|r| r[0].1);
-                Ok(next.map(|range| {
-                    let (entry, rest) = range.split_first().expect("nonempty range");
-                    *range = rest;
-                    Item::Saved(layout, &entry.2)
-                }))
-            }
-            Self::Matches(layout, rows) => {
-                Ok(rows.next().map(|entry| Item::Saved(layout, &entry.2)))
-            }
             Self::Scan(cursor) => Ok(cursor.advance()?.map(Item::Scan)),
-            Self::Generated(layout, rows, current) => {
-                *current = rows.next().transpose()?;
-                Ok(current.as_ref().map(|row| Item::Saved(layout, row)))
-            }
             Self::Saved(layout, rows) => Ok(rows.next().map(|row| Item::Saved(layout, row))),
         }
     }
@@ -825,6 +885,13 @@ enum Item<'a, T> {
 }
 
 impl<T: RowAccess> RowAccess for Item<'_, T> {
+    fn owned_value(&self, slot: usize, ty: &sql_types::SqlType) -> Result<ScalarValue, values::Error> {
+        match self {
+            Self::Scan(row) => row.owned_value(slot, ty),
+            Self::Saved(_, row) => row.get(slot).cloned().ok_or(values::Error::InvalidRow),
+        }
+    }
+
     // Keep value-specific descriptors (notably anonymous record[] layouts)
     // when a join materializes its inner input. A byte view loses them.
     fn into_row_values(self, layout: &RowLayout) -> Result<Vec<ScalarValue>, values::Error> {

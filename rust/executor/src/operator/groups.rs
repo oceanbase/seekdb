@@ -19,7 +19,8 @@ mod ordered_set;
 pub(super) mod run_condition;
 
 use sql_types::{Oid, RowLayout};
-use crate::operator::query::{Pull, Run};
+use crate::operator::query::columnar::{ChunkCursor, Columns};
+use crate::operator::query::ColumnPull;
 use crate::operator::memory::{row_bytes, MemoryBudget};
 use physical_plan::{AggregateExpr, BoundSortKey, SortKey};
 use crate::operator::MemoryLimit;
@@ -76,55 +77,45 @@ pub(super) fn group_keys(row: &[ScalarValue], keys: &[SortKey]) -> Result<Vec<Sc
 mod stream;
 pub(super) use stream::GroupStream;
 
-pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>,
-    keys: &[SortKey],
-    layout: &RowLayout,
-    budget: &MemoryBudget,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    let mut state = Distinct::new(budget);
-    run(&mut |max| state.next(child, keys, layout, max))
-}
-
 pub(super) struct Distinct {
+    input: ChunkCursor,
     previous: Option<Vec<ScalarValue>>,
     memory: crate::Reservation,
 }
 
 impl Distinct {
     pub(super) fn new(budget: &MemoryBudget) -> Self {
-        Self { previous: None, memory: budget.reserve() }
+        Self { input: ChunkCursor::default(), previous: None, memory: budget.reserve() }
     }
 
     pub(super) fn next<E: From<Error> + From<MemoryLimit>>(
         &mut self,
-        child: &mut Pull<'_, E>,
+        child: &mut ColumnPull<'_, E>,
+        input_layout: &RowLayout,
         keys: &[SortKey],
         layout: &RowLayout,
         max: std::num::NonZeroUsize,
-    ) -> crate::operator::query::Batch<E> {
+        columns: &mut Columns<'_>,
+    ) -> Result<(), E> {
         let bound_keys = SortKey::bind_all(keys, layout)?;
-        loop {
-            let Some(rows) = child(max)? else {
-                return Ok(None);
-            };
-            let mut keep = Vec::new();
-            for row in rows {
-                if let Some(prior) = &self.previous {
-                    if same_group(prior, &row, &bound_keys)? {
-                        continue;
-                    }
-                }
-                let key = group_keys(&row, keys)?;
-                self.memory.resize(row_bytes(&key))?;
-                self.previous = Some(key);
-                keep.push(row);
+        let mut row = Vec::with_capacity(input_layout.len());
+        while columns.is_empty() || self.input.remaining() != 0 {
+            if !self.input.next_into(child, input_layout, max, &mut row)? {
+                break;
             }
-            if !keep.is_empty() {
-                return Ok(Some(keep));
+            if let Some(prior) = &self.previous {
+                if same_group(prior, &row, &bound_keys)? {
+                    continue;
+                }
+            }
+            let key = group_keys(&row, keys)?;
+            self.memory.resize(row_bytes(&key))?;
+            self.previous = Some(key);
+            if !columns.append_group(&row, self.input.remaining() + 1)? {
+                break;
             }
         }
+        Ok(())
     }
 }
 
@@ -132,7 +123,8 @@ mod window;
 pub(super) use window::WindowStream;
 
 // Kept across successive pulls, including suspended cursor fetches.
-pub(super) struct StreamingRows {
+struct StreamingRows {
+    input: ChunkCursor,
     number: i64,
     stopped: bool,
     prior: Vec<ScalarValue>,
@@ -142,67 +134,68 @@ pub(super) struct StreamingRows {
 }
 
 impl StreamingRows {
-    pub(super) fn new(width: usize, budget: &MemoryBudget) -> Result<Self, MemoryLimit> {
+    fn new(width: usize, budget: &MemoryBudget) -> Result<Self, MemoryLimit> {
         let prior = vec![ScalarValue::NULL; width];
         let mut retained = budget.reserve();
         retained.resize(row_bytes(&prior))?;
-        Ok(Self { number: 0, stopped: false, prior, retained, previous: None, memory: budget.reserve() })
+        Ok(Self {
+            input: ChunkCursor::default(),
+            number: 0,
+            stopped: false,
+            prior,
+            retained,
+            previous: None,
+            memory: budget.reserve(),
+        })
     }
 
-    pub(super) fn next<E: From<Error> + From<MemoryLimit>>(
+    fn advance(
         &mut self,
-        child: &mut Pull<'_, E>,
+        row: &mut [ScalarValue],
         keys: &[SortKey],
-        layout: &RowLayout,
+        bound_keys: &[BoundSortKey<'_>],
         outputs: &[(InputSlot, physical_plan::WindowValue)],
         pass: &[physical_plan::WindowCondition],
-        max: std::num::NonZeroUsize,
-    ) -> crate::operator::query::Batch<E> {
+    ) -> Result<(), GroupError> {
         use physical_plan::WindowValue;
-        let bound_keys = SortKey::bind_all(keys, layout)?;
-        let Self { number, stopped, prior, retained, previous, memory } = self;
-        let Some(mut rows) = child(max)? else {
-            return Ok(None);
-        };
-        for row in &mut rows {
-            if !keys.is_empty()
-                && !previous
-                    .as_deref()
-                    .map(|prior| same_group(prior, row, &bound_keys))
-                    .transpose()?
-                    .unwrap_or(false)
-            {
-                let key = group_keys(row, keys)?;
-                memory.resize(row_bytes(&key))?;
-                *previous = Some(key);
-                *number = 0;
-                *stopped = false;
-                prior.fill(ScalarValue::NULL);
-            }
-            if *stopped {
-                for c in pass {
-                    *row.get_mut(c.slot.0).ok_or(Error::MissingInput)? = ScalarValue::NULL;
-                }
-                continue;
-            }
-            *number = number
-                .checked_add(1)
-                .ok_or(Error::IntegerDomainOutOfRange)?;
-            for ((output, operation), previous_value) in outputs.iter().zip(prior.iter_mut()) {
-                let value = match operation {
-                    WindowValue::RowNumber => ScalarValue::bigint(*number),
-                    WindowValue::Lag(source) => {
-                        let current = row.get(source.0).ok_or(Error::MissingInput)?;
-                        std::mem::replace(previous_value, current.clone())
-                    }
-                    _ => return Err(Error::InvalidProgram.into()),
-                };
-                *row.get_mut(output.0).ok_or(Error::MissingInput)? = value;
-            }
-            *stopped = !run_condition::accepts(row, pass)?;
-            retained.resize(row_bytes(prior))?;
+        let Self { number, stopped, prior, retained, previous, memory, .. } = self;
+        if !keys.is_empty()
+            && !previous
+                .as_deref()
+                .map(|prior| same_group(prior, row, bound_keys))
+                .transpose()?
+                .unwrap_or(false)
+        {
+            let key = group_keys(row, keys)?;
+            memory.resize(row_bytes(&key))?;
+            *previous = Some(key);
+            *number = 0;
+            *stopped = false;
+            prior.fill(ScalarValue::NULL);
         }
-        Ok(Some(rows))
+        if *stopped {
+            for c in pass {
+                *row.get_mut(c.slot.0).ok_or(Error::MissingInput)? = ScalarValue::NULL;
+            }
+            return Ok(());
+        }
+        *number = number
+            .checked_add(1)
+            .ok_or(Error::IntegerDomainOutOfRange)?;
+        for ((output, operation), previous_value) in outputs.iter().zip(prior.iter_mut()) {
+            let value = match operation {
+                WindowValue::RowNumber => ScalarValue::bigint(*number),
+                WindowValue::Lag(source) => {
+                    let current = row.get(source.0).ok_or(Error::MissingInput)?;
+                    std::mem::replace(previous_value, current.clone())
+                }
+                _ => return Err(Error::InvalidProgram.into()),
+            };
+            *row.get_mut(output.0).ok_or(Error::MissingInput)? = value;
+        }
+        *stopped = !run_condition::accepts(row, pass)?;
+        retained.resize(row_bytes(prior))?;
+        Ok(())
     }
 }
 
@@ -473,6 +466,10 @@ impl Group {
                         *state = State::Call(call::Accumulator::new(call));
                     }
                     let State::Call(accumulator) = state else { return Err(Error::InvalidProgram.into()) };
+                    let eval = match eval.functions.batch_row {
+                        Some(_) => eval,
+                        None => eval.at(0, eval.column_cache()),
+                    };
                     accumulator.advance(call, row, &eval.functions, memory)?;
                     continue;
                 }

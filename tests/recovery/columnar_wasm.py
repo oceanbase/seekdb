@@ -474,6 +474,11 @@ def check(client):
                        "input row 1 (physical index 5)")
     client.execute("CREATE DOMAIN report_domain AS float8 CHECK (report_single(VALUE) > 0::float8)")
     expect_guest_error(client, "SELECT a::report_domain FROM measurement", "input row 1 (physical index 5)")
+    client.execute("""
+        CREATE FUNCTION checked_result() RETURNS report_domain LANGUAGE SQL
+        AS 'SELECT a FROM measurement WHERE id = 6'
+    """)
+    expect_guest_error(client, "SELECT checked_result()", "input row 1 (physical index 0)")
     expect_guest_error(client, "SELECT pg_input_is_valid(a::text, 'report_domain') FROM measurement",
                        "input row 1 (physical index 5)")
     expect_guest_error(client, "SELECT pg_input_error_info(a::text, 'report_domain') FROM measurement",
@@ -521,6 +526,20 @@ def check(client):
         EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF, TIMING OFF, SUMMARY OFF)
         SELECT repeat(s,n), COALESCE(repeat(s,n),repeat_wasm(s)) FROM expanded_guest
     """)
+    # A session expression forces ordered evaluation. The two immutable
+    # targets must still share the same 34 MiB output under the 64 MiB limit.
+    client.execute("""
+        EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF, TIMING OFF, SUMMARY OFF)
+        SELECT CURRENT_TIMESTAMP, repeat(s,n), repeat(s,n) FROM expanded_guest
+    """)
+    # A stored constraint must use its caller's memory accounting.
+    client.execute("CREATE DOMAIN measured AS int CHECK (octet_length(repeat('x', VALUE)) = VALUE)")
+    try:
+        client.execute("SELECT 70000000::measured")
+    except psycopg.Error as error:
+        assert error.sqlstate == "53200", error
+    else:
+        raise AssertionError("unaccounted domain check")
     # A tiny shared result can have a large operand. Recomputing it after
     # the first target has been written exceeds the same budget.
     client.execute("""

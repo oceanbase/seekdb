@@ -15,14 +15,14 @@
 //! Streaming operators publish a batch into a caller-owned chunk.
 
 use super::{
+    Context, ReadInterruption,
     batch::{ColumnPull, PullResult},
     function_rows, project_set, row_bytes,
     state::{FilterState, Measurements, OperatorState},
-    Batch, Context, Pull, ReadInterruption,
 };
-use crate::operator::reader::StatementReader;
 use crate::operator::MemoryLimit;
-use column_batch::{ColumnWriter, DataChunk, RowSet, Vector, VectorCache, MAX_ROWS};
+use crate::operator::reader::StatementReader;
+use column_batch::{ColumnWriter, DataChunk, MAX_ROWS, RowSet, Vector, VectorCache};
 use physical_expr::Error;
 use physical_plan::OperatorKind;
 use physical_plan::{Operator, PrimaryScan, ScanAccess};
@@ -47,28 +47,94 @@ pub(super) fn initial_rows<T, I>(node: &Operator<T, I>) -> usize {
     }
 }
 
-pub(super) fn read_rows<E: From<Error>>(
-    pull: &mut ColumnPull<'_, E>,
-    max: NonZeroUsize,
-    layout: &RowLayout,
-    output: &mut DataChunk,
-) -> Batch<E> {
-    if pull(max, output)? == PullResult::End {
-        return Ok(None);
+/// A stateful kernel may stop halfway through its input. Keep the selected
+/// columns alive and decode only the current record, never the whole batch.
+#[derive(Default)]
+pub(in crate::operator) struct ChunkCursor {
+    chunk: DataChunk,
+    position: usize,
+}
+
+impl ChunkCursor {
+    pub(in crate::operator) fn remaining(&self) -> usize {
+        self.chunk.logical_len() - self.position
     }
-    let result = output
-        .rows()
-        .iter(output.physical_len())
-        .map(|position| {
-            let mut row = Vec::with_capacity(output.columns().len());
-            output
-                .row(layout, position, &mut row)
-                .map_err(Error::from)?;
+
+    pub(in crate::operator) fn clear(&mut self) {
+        self.chunk.clear();
+        self.position = 0;
+    }
+
+    fn read<E: From<Error>, T>(
+        &mut self,
+        child: &mut ColumnPull<'_, E>,
+        max: NonZeroUsize,
+        read: impl FnOnce(&DataChunk, usize) -> Result<T, Error>,
+    ) -> Result<Option<T>, E> {
+        if self.remaining() == 0 {
+            if child(max, &mut self.chunk)? == PullResult::End {
+                return Ok(None);
+            }
+            if !(1..=max.get()).contains(&self.chunk.logical_len()) {
+                return Err(Error::InvalidRow.into());
+            }
+        }
+        let position = self
+            .chunk
+            .rows()
+            .position(self.position, self.chunk.physical_len())
+            .ok_or(Error::InvalidRow)?;
+        let value = read(&self.chunk, position)?;
+        self.position += 1;
+        if self.remaining() == 0 {
+            self.clear();
+        }
+        Ok(Some(value))
+    }
+
+    pub(in crate::operator) fn next<E: From<Error>>(
+        &mut self,
+        child: &mut ColumnPull<'_, E>,
+        layout: &RowLayout,
+        max: NonZeroUsize,
+    ) -> Result<Option<Vec<ScalarValue>>, E> {
+        self.read(child, max, |chunk, position| {
+            let mut row = Vec::with_capacity(layout.len());
+            chunk.row(layout, position, &mut row)?;
             Ok(row)
         })
-        .collect::<Result<Vec<_>, E>>();
-    output.clear();
-    result.map(Some)
+    }
+
+    pub(in crate::operator) fn next_into<E: From<Error>>(
+        &mut self,
+        child: &mut ColumnPull<'_, E>,
+        layout: &RowLayout,
+        max: NonZeroUsize,
+        row: &mut Vec<ScalarValue>,
+    ) -> Result<bool, E> {
+        row.clear();
+        self.read(child, max, |chunk, position| {
+            Ok(chunk.row(layout, position, row)?)
+        })
+        .map(|value| value.is_some())
+    }
+
+    pub(in crate::operator) fn next_value<E: From<Error>>(
+        &mut self,
+        child: &mut ColumnPull<'_, E>,
+        layout: &RowLayout,
+        max: NonZeroUsize,
+        slot: usize,
+    ) -> Result<Option<ScalarValue>, E> {
+        self.read(child, max, |chunk, position| {
+            let declaration = &layout.column(slot).ok_or(Error::MissingInput)?.sql_type;
+            Ok(chunk
+                .columns()
+                .get(slot)
+                .ok_or(Error::MissingInput)?
+                .read(declaration, position)?)
+        })
+    }
 }
 
 /// Open column buffers only after the first row. A miss, empty source or
@@ -98,6 +164,14 @@ impl<'a> Columns<'a> {
         }
     }
 
+    pub(in crate::operator) fn len(&self) -> usize {
+        self.count
+    }
+
+    pub(in crate::operator) fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
     /// A completed group may have fewer rows left than the caller requested.
     /// Apply its bound only once a row actually passes the window conditions.
     pub(in crate::operator) fn append_group(
@@ -122,7 +196,8 @@ impl<'a> Columns<'a> {
                     .iter()
                     .map(|&slot| {
                         let desc = columns.get(slot).ok_or(Error::MissingInput)?;
-                        ColumnWriter::new(&desc.sql_type, self.capacity, self.cache).map_err(Error::from)
+                        ColumnWriter::new(&desc.sql_type, self.capacity, self.cache)
+                            .map_err(Error::from)
                     })
                     .collect::<Result<Vec<_>, _>>()?,
                 None => columns
@@ -180,101 +255,6 @@ impl<'a> Columns<'a> {
     }
 }
 
-/// Local to a row-oriented kernel. The next operator always receives a
-/// caller-owned column batch. A byte-limited delivery may leave a tail
-/// already produced by the kernel, which must not be evaluated again.
-pub(super) struct Remainder {
-    rows: std::vec::IntoIter<super::Row>,
-    charge: crate::operator::Reservation,
-}
-
-impl Remainder {
-    fn deliver(
-        &mut self,
-        layout: &RowLayout,
-        cache: &VectorCache,
-        max: usize,
-        output: &mut DataChunk,
-    ) -> Result<bool, Error> {
-        let mut columns = Columns::new(layout, cache, max.min(self.rows.len()));
-        for row in self.rows.by_ref() {
-            let more = columns.append(&row)?;
-            self.charge.release(row_bytes(&row));
-            if !more {
-                break;
-            }
-        }
-        columns.finish(output)
-    }
-}
-
-fn pack<E: From<Error> + From<MemoryLimit>>(
-    layout: &RowLayout,
-    cache: &VectorCache,
-    memory: &super::MemoryBudget,
-    handoff: &super::RowHandoff,
-    rows: Vec<super::Row>,
-    max: usize,
-    output: &mut DataChunk,
-) -> Result<Option<Remainder>, E> {
-    if rows.is_empty() || rows.len() > max {
-        return Err(Error::InvalidRow.into());
-    }
-    let mut columns = Columns::new(layout, cache, rows.len());
-    let slots = rows.capacity() * size_of::<super::Row>();
-    let mut rows = rows.into_iter();
-    let mut pending = handoff.take();
-    for row in rows.by_ref() {
-        let more = columns.append(&row)?;
-        drop(row);
-        if let Some(pending) = &mut pending {
-            pending.copied(columns.count);
-        }
-        if !more {
-            break;
-        }
-    }
-    columns.finish(output)?;
-    if rows.len() == 0 {
-        return Ok(None);
-    }
-    // Preserve the charge for any unread rows and resize it to include
-    // their actual retained payloads and slots.
-    let bytes = rows.as_slice().iter().try_fold(slots, |bytes, row| {
-        bytes.checked_add(row_bytes(row)).ok_or(MemoryLimit)
-    })?;
-    let mut charge = pending.map_or_else(|| memory.reserve(), |held| held.into_charge());
-    charge.resize(bytes)?;
-    Ok(Some(Remainder { rows, charge }))
-}
-
-pub(in crate::operator) fn from_rows<E: From<Error> + From<MemoryLimit>>(
-    layout: &RowLayout,
-    cache: &VectorCache,
-    memory: &super::MemoryBudget,
-    handoff: &super::RowHandoff,
-    rows: &mut Pull<'_, E>,
-    run: &mut super::ColumnRun<'_, E>,
-) -> Result<(), E> {
-    let mut tail: Option<Remainder> = None;
-    run(&mut |limit, output| {
-        output.clear();
-        let max = limit.min(NonZeroUsize::new(MAX_ROWS).unwrap());
-        if let Some(saved) = tail.as_mut() {
-            saved.deliver(layout, cache, max.get(), output)?;
-            if saved.rows.len() == 0 {
-                tail = None;
-            }
-        } else {
-            let Some(batch) = rows(max)? else {
-                return Ok(PullResult::End);
-            };
-            tail = pack::<E>(layout, cache, memory, handoff, batch, max.get(), output)?;
-        }
-        Ok(PullResult::Data)
-    })
-}
-
 pub(super) fn prepare_locks<R: StatementReader>(
     node: &Operator<R::Table, R::Index>,
     reader: &R,
@@ -294,12 +274,12 @@ pub(super) fn prepare_locks<R: StatementReader>(
 
 // RowSet can fail while allocating a sparse selection. Keep storage
 // diagnostics intact when locking the same positions.
-enum LockFailure<E> {
+pub(super) enum FilterFailure<E> {
     Row(E),
     Selection(column_batch::BatchError),
 }
 
-impl<E> From<column_batch::BatchError> for LockFailure<E> {
+impl<E> From<column_batch::BatchError> for FilterFailure<E> {
     fn from(error: column_batch::BatchError) -> Self {
         Self::Selection(error)
     }
@@ -327,9 +307,12 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
         };
         let arguments = match (child.take(), input) {
             (Some(mut child), Some(plan)) => Some(
-                child
-                    .read_rows(plan, ctx, measurements, stream, NonZeroUsize::MIN)?
-                    .and_then(|mut rows| rows.pop())
+                ChunkCursor::default()
+                    .next(
+                        &mut |max, chunk| child.next(plan, ctx, measurements, stream, max, chunk),
+                        &plan.output,
+                        NonZeroUsize::MIN,
+                    )?
                     .ok_or(Error::MissingInput)?,
             ),
             (None, None) => None,
@@ -363,6 +346,12 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
         let eval = ctx.eval;
         let params = ctx.inputs.parameters;
         let layout = &node.output;
+        if matches!(
+            node.kind,
+            OperatorKind::SubqueryFilter { .. } | OperatorKind::Join { .. }
+        ) {
+            self.open_outer(node, ctx, measurements, stream)?;
+        }
         match (self, node) {
             (Self::Gather(state), _) => state.next(node, ctx, measurements, limit, output),
             (Self::Apply(child, cache), _) => {
@@ -395,44 +384,27 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                 result
             }
             (
-                Self::Window(child, state),
+                Self::Subquery(child, Some(state)),
                 Operator {
-                    kind:
-                        OperatorKind::WindowAggregates {
-                            input, conditions, ..
-                        },
+                    kind: OperatorKind::SubqueryFilter { outer, .. },
                     ..
                 },
+            ) => state.next(
+                node,
+                ctx,
+                &mut |max, batch| child.next(outer, ctx, measurements, stream, max, batch),
+                &outer.output,
+                limit,
+                output,
+            ),
+            (
+                Self::Scan {
+                    source,
+                    target_rows,
+                    slots,
+                },
+                _,
             ) => {
-                if state.is_none() {
-                    *state = Some(Box::new(crate::operator::groups::WindowStream::open::<
-                        _,
-                        _,
-                        E,
-                    >(
-                        &node.kind, ctx.memory, eval
-                    )?));
-                }
-                let window = state.as_mut().unwrap();
-                let before = window.removed();
-                let mut columns = Columns::new(layout, cache, max);
-                window.write_aggregates(
-                    &node.kind,
-                    &mut |request| child.read_rows(input, ctx, measurements, stream, request),
-                    eval,
-                    ctx.memory,
-                    &|| ctx.control.check().map_err(E::from),
-                    limit,
-                    &mut columns,
-                )?;
-                if !conditions.pass_through && !conditions.recheck.is_empty() {
-                    if let Some(metrics) = ctx.control.metrics {
-                        metrics.record_filter(node, window.removed() - before);
-                    }
-                }
-                columns.finish(output).map_err(E::from)
-            }
-            (Self::Scan { source, target_rows, slots }, _) => {
                 let request = NonZeroUsize::new(max.min(*target_rows)).unwrap();
                 let mut columns = Columns::new(layout, cache, request.get());
                 columns.slots = slots.as_deref().filter(|slots| slots.len() < layout.len());
@@ -484,7 +456,9 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                 loop {
                     ctx.control.check()?;
                     if let Some((expansion, _)) = active {
-                        if let Some(row) = expansion.advance(targets, params, eval)? {
+                        if let Some(row) =
+                            expansion.advance(targets, params, eval.at(columns.count, cache))?
+                        {
                             let forwarded = targets
                                 .iter()
                                 .zip(&row)
@@ -517,7 +491,13 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                     let mut charge = ctx.memory.reserve();
                     charge.grow(row_bytes(&row))?;
                     *active = Some((
-                        project_set::Expansion::new(row, targets, params, eval, ctx.memory)?,
+                        project_set::Expansion::new(
+                            row,
+                            targets,
+                            params,
+                            eval.at(position, cache),
+                            ctx.memory,
+                        )?,
                         charge,
                     ));
                 }
@@ -534,8 +514,13 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                     Columns::new(layout, cache, max.min(rows.len().saturating_sub(*index)));
                 while let Some(row) = rows.get(*index) {
                     ctx.control.check()?;
-                    let values =
-                        row.evaluate_values(params, eval.at(columns.count, cache), workspace)?;
+                    let mut values = Vec::with_capacity(row.len());
+                    workspace
+                        .values(&[], params, eval.at(columns.count, cache))?
+                        .project(row.iter().map(AsRef::as_ref), |_, value| {
+                            values.push(value);
+                            Ok(())
+                        })?;
                     *index += 1;
                     if !columns.append(&values)? {
                         break;
@@ -663,7 +648,7 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                             stream,
                             limit,
                             output,
-                        )? == PullResult::Data)
+                        )? == PullResult::Data);
                     }
                     FilterState::Reject => return Ok(false),
                     FilterState::Check {
@@ -684,36 +669,19 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                         metrics.record_recheck(node, 0);
                     }
                 }
-                let mut row = Vec::new();
                 while child.next(child_plan, ctx, measurements, stream, limit, input)?
                     == PullResult::Data
                 {
                     let physical_len = input.physical_len();
                     let mut rechecked = 0;
-                    let rows = if predicates.iter().all(|expr| expr.independent()) {
-                        workspace.batch(input, params, eval, cache)?.select(
-                            predicates.as_slice(),
-                            |slot, count| {
-                                if recheck == Some(slot) {
-                                    rechecked += count as u64;
-                                }
-                            },
-                        )?
-                    } else {
-                        input.rows().filter(physical_len, cache, |index| {
-                            eval.check_iteration(index)?;
-                            input.row(&child_plan.output, index, &mut row)?;
-                            predicates.matches_observed(
-                                &row,
-                                params,
-                                eval.at(index, cache),
-                                workspace,
-                                &mut |slot| {
-                                    rechecked += u64::from(recheck == Some(slot));
-                                },
-                            )
-                        })?
-                    };
+                    let rows = workspace.batch(input, params, eval, cache)?.select(
+                        predicates.as_slice(),
+                        |slot, count| {
+                            if recheck == Some(slot) {
+                                rechecked += count as u64;
+                            }
+                        },
+                    )?;
                     let selected = rows.len(physical_len);
                     if let Some(metrics) = ctx.control.metrics {
                         metrics.record_filter(node, (input.logical_len() - selected) as u64);
@@ -806,10 +774,16 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                 while child.next(input, ctx, measurements, stream, limit, output)?
                     == PullResult::Data
                 {
-                    if output.logical_len() > 1 && matches!(policy, physical_plan::LockPolicy::Wait) {
+                    if output.logical_len() > 1 && matches!(policy, physical_plan::LockPolicy::Wait)
+                    {
                         if let [(table, slots)] = targets.as_slice() {
                             ctx.control.check()?;
-                            if ctx.reader.try_lock_group(table, output, &input.output, slots.clone())? {
+                            if ctx.reader.try_lock_group(
+                                table,
+                                output,
+                                &input.output,
+                                slots.clone(),
+                            )? {
                                 return Ok(true);
                             }
                         }
@@ -819,20 +793,20 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                         .filter(output.physical_len(), cache, |position| {
                             ctx.control
                                 .check()
-                                .map_err(|error| LockFailure::Row(E::from(error)))?;
+                                .map_err(|error| FilterFailure::Row(E::from(error)))?;
                             for (table, slots) in &targets {
                                 key.clear();
                                 for slot in slots.clone() {
                                     let column = output
                                         .columns()
                                         .get(slot)
-                                        .ok_or_else(|| LockFailure::Row(R::invalid_row()))?;
+                                        .ok_or_else(|| FilterFailure::Row(R::invalid_row()))?;
                                     let field = input
                                         .output
                                         .column(slot)
-                                        .ok_or_else(|| LockFailure::Row(R::invalid_row()))?;
+                                        .ok_or_else(|| FilterFailure::Row(R::invalid_row()))?;
                                     let value = column.read(&field.sql_type, position).map_err(
-                                        |error| LockFailure::Row(E::from(Error::from(error))),
+                                        |error| FilterFailure::Row(E::from(Error::from(error))),
                                     )?;
                                     key.push(value);
                                 }
@@ -840,7 +814,7 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                                 if !ctx
                                     .reader
                                     .lock_row(table, &key, *policy)
-                                    .map_err(LockFailure::Row)?
+                                    .map_err(FilterFailure::Row)?
                                 {
                                     return Ok(false);
                                 }
@@ -848,8 +822,8 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                             Ok(true)
                         })
                         .map_err(|failure| match failure {
-                            LockFailure::Row(error) => error,
-                            LockFailure::Selection(error) => E::from(Error::from(error)),
+                            FilterFailure::Row(error) => error,
+                            FilterFailure::Selection(error) => E::from(Error::from(error)),
                         })?;
                     let count = rows.len(output.physical_len());
                     if let Some(metrics) = ctx.control.metrics {
@@ -885,7 +859,7 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                 {
                     return Ok(false);
                 }
-                project.deliver(expressions, &child_plan.output, layout, ctx, max, output)?;
+                project.deliver(expressions, layout, ctx, max, output)?;
                 Ok(true)
             }
             (
@@ -949,11 +923,7 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                 } else {
                     crate::operator::projection::ordered_stream(child)
                 };
-                let request = if ordered {
-                    NonZeroUsize::MIN
-                } else {
-                    limit
-                };
+                let request = if ordered { NonZeroUsize::MIN } else { limit };
                 // Skipped arms and siblings past a LIMIT never need a workspace.
                 let branch = active.get_or_insert_with(|| Self::start(child, ctx.memory));
                 let branch_ctx = Context { inputs, ..*ctx };
@@ -978,30 +948,9 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                 Ok(stream.as_mut().ok_or_else(R::invalid_row)?(limit, output)? == PullResult::Data)
             }
             (state, _) => {
-                if let Self::Buffered { tail, .. } = state {
-                    let delivered = tail.deliver(layout, cache, max, output)?;
-                    if tail.rows.len() == 0 {
-                        let Self::Buffered { source, .. } = std::mem::replace(state, Self::Empty)
-                        else {
-                            unreachable!()
-                        };
-                        *state = *source;
-                    }
-                    return Ok(delivered);
-                }
-                let handoff = super::RowHandoff::default();
-                let Some(rows) =
-                    state.produce_rows(node, ctx, measurements, stream, limit, &handoff)?
-                else {
-                    return Ok(false);
-                };
-                if let Some(tail) =
-                    pack::<E>(layout, cache, ctx.memory, &handoff, rows, max, output)?
-                {
-                    let source = Box::new(std::mem::replace(state, Self::Empty));
-                    *state = Self::Buffered { source, tail };
-                }
-                Ok(true)
+                let mut columns = Columns::new(layout, cache, max);
+                state.write_columns(node, ctx, measurements, stream, limit, &mut columns)?;
+                columns.finish(output).map_err(E::from)
             }
         }
     }

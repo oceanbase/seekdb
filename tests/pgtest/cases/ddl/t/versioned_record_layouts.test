@@ -78,6 +78,12 @@ CREATE TABLE vr_target(c vr_item);
 --error 22P07
 SELECT c FROM vr_stale;
 --error 22P07
+DELETE FROM vr_stale RETURNING c;
+SELECT count(*) AS retained_row FROM vr_stale;
+BEGIN;
+DELETE FROM vr_stale RETURNING CASE WHEN FALSE THEN c END AS unused_row;
+ROLLBACK;
+--error 22P07
 SELECT num_nonnulls(c) FROM vr_stale;
 --error 22P07
 SELECT NULL::vr_item *< c FROM vr_stale;
@@ -114,6 +120,9 @@ END $$//
 --delimiter ;
 --error 22P07
 SELECT c FROM vr_stale_a;
+--error 22P07
+DELETE FROM vr_stale_a RETURNING c;
+SELECT count(*) AS retained_array FROM vr_stale_a;
 --error 22P07
 SELECT num_nonnulls(c) FROM vr_stale_a;
 --error 22P07

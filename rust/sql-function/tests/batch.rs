@@ -38,6 +38,12 @@ fn a_shared_blob_is_decoded_once_per_declaration_and_position() {
         let input = FunctionInput::new(&views, &rows, 2, &cache).unwrap();
         let mut output = ColumnWriter::for_rows(&result, 2, RowSet::All, &cache).unwrap();
         with_standalone_context(|context| {
+            let retained = input.read(1, context.control)?;
+            let shared = retained[1].as_bytes()?.unwrap();
+            assert_eq!(shared[0], 2);
+            for argument in &retained[2..] {
+                assert!(std::ptr::eq(argument.as_bytes()?.unwrap(), shared));
+            }
             input.for_each_row(context.control, &mut output, |position, arguments| {
                 let first = arguments[1].as_bytes()?.unwrap();
                 assert_eq!(first[0] as usize, position + 1);
@@ -71,6 +77,10 @@ fn an_alias_with_a_narrower_declaration_must_still_validate_the_bytes() {
         let input = FunctionInput::new(&views, &rows, 1, &cache).unwrap();
         let mut output = ColumnWriter::for_rows(&result, 1, RowSet::All, &cache).unwrap();
         let error = with_standalone_context(|context| {
+            assert!(matches!(
+                input.read(0, context.control),
+                Err(sql_function::FunctionError::TypeMismatch)
+            ));
             input.for_each_row(context.control, &mut output, |_, _| {
                 panic!("invalid argument reached the function body")
             })
@@ -119,4 +129,115 @@ fn independently_resolved_domains_share_a_decoded_payload() {
             .unwrap(),
         Some(7)
     );
+}
+
+#[test]
+fn strict_addition_skips_inactive_and_null_inputs() {
+    use column_batch::Vector;
+    use sql_function::{execute, CallDescription, FunctionManager};
+    use sql_types::postgres::{builtins::procedure, routines::NullBehavior};
+
+    let cache = VectorCache::new(4096);
+    let declaration = Oid::INT4.sql_type();
+    let add = FunctionManager::prepare(CallDescription {
+        function_oid: procedure::INT4PL,
+        operator_oid: None,
+        variadic_array: false,
+        argument_types: Box::new([declaration.clone(), declaration.clone()]),
+        return_type: declaration.clone(),
+        input_collation: None,
+        null_behavior: NullBehavior::Strict,
+    })
+    .unwrap();
+    let mut writer = ColumnWriter::new(&declaration, 4, &cache).unwrap();
+    for input in [Some(6), Some(i32::MAX), None, Some(-3)] {
+        writer
+            .append(&input.map_or(ScalarValue::NULL, ScalarValue::integer))
+            .unwrap();
+    }
+    let left = writer.seal().unwrap();
+    let right = Vector::Constant(ScalarValue::integer(1));
+    with_standalone_context(|context| {
+        let run = |rows| {
+            execute(
+                &add,
+                &context,
+                &[(&left, &declaration), (&right, &declaration)],
+                &declaration,
+                &rows,
+                4,
+                &cache,
+            )
+        };
+        let output = run(RowSet::Selection(vec![0, 2, 3].into())).unwrap();
+        for (position, expected) in [Some(7), None, None, Some(-2)].into_iter().enumerate() {
+            assert_eq!(
+                output
+                    .read(&declaration, position)
+                    .unwrap()
+                    .as_i64()
+                    .unwrap(),
+                expected
+            );
+        }
+        assert!(run(RowSet::All).is_err());
+    });
+}
+
+#[test]
+fn strict_aggregate_transitions_seed_from_the_first_non_null_and_share_the_batch_cache() {
+    use sql_function::{FunctionContext, FunctionManager};
+    use sql_types::postgres::{builtins::procedure::*, routines::AggregateDefinition};
+
+    let cache = VectorCache::new(4096);
+    with_standalone_context(|context| {
+        let reduce = |transition, state_type, first: ScalarValue, second: ScalarValue| {
+            let aggregate = FunctionManager::prepare_aggregate(
+                AggregateDefinition {
+                    transition,
+                    transition_strict: true,
+                    final_function: Oid::INVALID,
+                    state_type,
+                    result_type: state_type,
+                    initial_value: None,
+                },
+                true,
+            )
+            .unwrap();
+            let mut state = aggregate.initial.clone();
+            for (position, value) in [ScalarValue::NULL, first, ScalarValue::NULL, second]
+                .iter()
+                .enumerate()
+            {
+                let context = FunctionContext {
+                    batch_row: Some((position, &cache)),
+                    ..context
+                };
+                state = aggregate.advance_inputs(state, Some(value), None, Some(&context))?;
+            }
+            aggregate.finish(state)
+        };
+        for (transition, expected) in [(INT4PL, 17), (INT4AND, 2), (INT4OR, 15), (INT4XOR, 13)] {
+            let result = reduce(
+                transition,
+                Oid::INT4,
+                ScalarValue::integer(11),
+                ScalarValue::integer(6),
+            );
+            assert_eq!(result.unwrap().as_i64().unwrap(), Some(expected));
+        }
+        assert!(reduce(
+            INT4PL,
+            Oid::INT4,
+            ScalarValue::integer(i32::MAX),
+            ScalarValue::integer(1)
+        )
+        .is_err());
+        let bits = |bytes: &[u8]| ScalarValue::binary(bytes.into());
+        for (transition, expected) in [(BITAND, b"0010"), (BITOR, b"1111"), (BITXOR, b"1101")] {
+            let result = reduce(transition, Oid::BIT, bits(b"1011"), bits(b"0110"));
+            assert_eq!(result.unwrap().as_bytes().unwrap().unwrap(), expected);
+        }
+        assert_eq!(cache.stats().active_bytes, 0);
+    });
 }

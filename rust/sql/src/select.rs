@@ -336,6 +336,10 @@ impl<T, I> CompiledQuery<T, I> {
         &self.columns
     }
 
+    pub(crate) fn output_layout(&self) -> &sql_types::RowLayout {
+        &self.plan.output
+    }
+
     pub(crate) fn into_parameter_types(self) -> BTreeMap<usize, SqlType> {
         self.parameter_types
     }
@@ -1177,7 +1181,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
                 Some(s) if state.oid() == Oid::RECORD_ARRAY => physical_expr::record::anonymous_array_input(&s)?,
                 Some(s) if state.record_element().is_some() || state.is_composite() => {
                     let expr = binding::aggregate_seed(&binder, s, state)?;
-                    plan_builder::build_row_expression(&expr, &[])?.evaluate(&[])?
+                    let seed = plan_builder::build_row_expression(&expr, &[])?;
+                    physical_expr::with_standalone_context(|eval| {
+                        physical_expr::ColumnEvaluation::values(&[], &[], eval).value(&seed)
+                    })?
                 }
                 Some(s) => crate::postgres_input(s, state.oid(), -1)?,
                 None => values::ScalarValue::NULL,

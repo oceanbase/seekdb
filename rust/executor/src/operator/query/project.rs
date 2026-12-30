@@ -14,11 +14,11 @@
 
 //! A projection keeps its unread input and completed guest outputs
 //! together. A short SQL payload batch must never replay a guest call.
-use super::{columnar::SCAN_BYTES, Context, StatementReader};
+use super::{Context, StatementReader, columnar::SCAN_BYTES};
 use crate::operator::projection::ProjectionExt;
 use column_batch::{BatchError, ColumnWriter, DataChunk, Vector};
 use physical_expr::{Error, ExpressionWorkspace};
-use physical_plan::{validate_projection_result, Projection, ProjectionItem};
+use physical_plan::{Projection, ProjectionItem, validate_projection_result};
 use sql_types::RowLayout;
 
 pub(super) struct Project {
@@ -62,11 +62,10 @@ impl Project {
 
         state.expanding = computations().any(|expr| !expr.calls_wasm() && expr.produces_payload());
         let mut nested = std::collections::HashSet::new();
-        if state.independent
-            && state.expanding
+        if (!state.independent || state.expanding)
             && computations().any(|expr| expr.projection_slot().is_some())
         {
-            for expr in computations().filter(|expr| !expr.calls_wasm()) {
+            for expr in computations().filter(|expr| !state.independent || !expr.calls_wasm()) {
                 expr.visit_nested_projection_slots(&mut |slot| {
                     nested.insert(slot);
                 });
@@ -99,13 +98,12 @@ impl Project {
     pub(super) fn deliver<R: StatementReader>(
         &mut self,
         projection: &Projection,
-        input_layout: &RowLayout,
         output_layout: &RowLayout,
         ctx: &Context<'_, R>,
         max: usize,
         output: &mut DataChunk,
     ) -> Result<(), Error> {
-        self.evaluate(projection, input_layout, output_layout, ctx, max, output)?;
+        self.evaluate(projection, output_layout, ctx, max, output)?;
         let consumed = output.logical_len();
         if consumed == self.input.logical_len() {
             self.input.clear();
@@ -124,7 +122,6 @@ impl Project {
     fn evaluate<R: StatementReader>(
         &mut self,
         projection: &Projection,
-        input_layout: &RowLayout,
         output_layout: &RowLayout,
         ctx: &Context<'_, R>,
         max: usize,
@@ -168,11 +165,8 @@ impl Project {
             return Ok(());
         }
 
-        let mut evaluation = self
-            .independent
-            .then(|| workspace.batch(input, params, eval, cache))
-            .transpose()?;
-        if let Some(batch) = evaluation.as_ref().filter(|_| self.completed.is_empty()) {
+        let mut batch = workspace.batch(input, params, eval, cache)?;
+        if self.independent && self.completed.is_empty() {
             // Complete eligible guest calls on the original domain, including
             // any SQL roots that they evaluated for the same selected rows.
             for (slot, item) in items.iter().enumerate() {
@@ -231,8 +225,8 @@ impl Project {
                     }
                 }
                 // Drop the full-domain scratch before starting any row.
-                drop(evaluation.take());
-                evaluation = Some(workspace.batch(input, params, eval, cache)?);
+                drop(batch);
+                batch = workspace.batch(input, params, eval, cache)?;
             }
         }
         let pending = |slot: usize| {
@@ -248,54 +242,31 @@ impl Project {
                 _ => Ok(None),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let mut row = Vec::new();
         let mut count = 0;
         for index in rows.iter(physical_len).take(max) {
             eval.check_iteration(index)?;
-            if let Some(batch) = &mut evaluation {
-                let roots = items
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(slot, item)| match item {
-                        ProjectionItem::Compute { expr, .. } if pending(slot) => {
-                            Some((slot, expr.as_ref(), self.nested[slot]))
-                        }
-                        _ => None,
-                    });
-                batch.evaluate_position(index, roots, |slot, value| {
-                    writers[slot]
-                        .as_mut()
-                        .ok_or(Error::InvalidProgram)?
-                        .append_at(index, &value)?;
-                    Ok(())
-                })?;
-            } else {
-                input.row(input_layout, index, &mut row)?;
-                workspace.evaluate_projection_with_values_into(
-                    items.iter().filter_map(|item| match item {
-                        ProjectionItem::Compute { expr, .. } => Some(expr.as_ref()),
-                        _ => None,
-                    }),
-                    |slot| row.get(slot.0).ok_or(Error::MissingInput),
-                    params,
-                    eval.at(index, cache),
-                    |slot, value| {
-                        let Some(ProjectionItem::Compute { expr, result_type }) = items.get(slot)
-                        else {
-                            return Err(Error::InvalidProgram);
-                        };
-                        validate_projection_result(&value, expr.result_type(), result_type)?;
-                        if aliases[slot].is_some() {
-                            return Ok(());
-                        }
-                        writers[slot]
-                            .as_mut()
-                            .ok_or(Error::InvalidProgram)?
-                            .append_at(index, &value)?;
-                        Ok(())
-                    },
-                )?;
-            }
+            let roots = items
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, item)| match item {
+                    ProjectionItem::Compute { expr, .. } if pending(slot) => {
+                        Some((slot, expr.as_ref(), self.nested[slot]))
+                    }
+                    _ => None,
+                });
+            batch.evaluate_position(index, roots, |slot, value| {
+                let ProjectionItem::Compute { expr, result_type } = &items[slot] else {
+                    return Err(Error::InvalidProgram);
+                };
+                if expr.result_type() != result_type {
+                    validate_projection_result(&value, expr.result_type(), result_type)?;
+                }
+                writers[slot]
+                    .as_mut()
+                    .ok_or(Error::InvalidProgram)?
+                    .append_at(index, &value)?;
+                Ok(())
+            })?;
             count += 1;
             if writers
                 .iter()

@@ -198,6 +198,17 @@ impl DataChunk {
         }
     }
 
+    /// Additional storage held when a consumer queues this chunk. The
+    /// vector cache already accounts for Arrow data and selection buffers.
+    pub fn retained_metadata_bytes(&self) -> usize {
+        let slots = self.columns.capacity().saturating_mul(size_of::<Vector>())
+            .saturating_add(self.aliases.capacity().saturating_mul(size_of::<usize>()));
+        self.columns.iter().fold(slots, |bytes, vector| match vector {
+            Vector::Constant(value) => bytes.saturating_add(value.retained_payload_bytes()),
+            Vector::Array(_) => bytes,
+        })
+    }
+
     /// Physical payload for this batch. Repeated projection slots
     /// referencing the same array contribute just once.
     pub fn buffer_bytes(&self) -> usize {
@@ -280,6 +291,7 @@ impl DataChunk {
             return Err(Error::InvalidRow);
         }
         output.clear();
+        output.reserve_exact(self.columns.len());
         for (slot, (column, vector)) in layout.columns().iter().zip(&self.columns).enumerate() {
             let value = match self.alias(layout, slot) {
                 Some(owner) => output[owner].clone(),

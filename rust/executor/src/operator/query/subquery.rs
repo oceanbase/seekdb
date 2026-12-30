@@ -16,6 +16,8 @@
 //! independent inner can be buffered. The outer always honors demand.
 use super::*;
 use crate::operator::memory::Reservation;
+use columnar::FilterFailure;
+use physical_expr::{ColumnEvaluation, ExpressionWorkspace, InputSlot};
 use physical_plan::{Inner, SubqueryTest};
 
 enum Index {
@@ -26,6 +28,105 @@ enum Index {
     Pair(pair_keys::Index),
 }
 
+impl Index {
+    // Read only the probe columns. Preserve the physical position for any
+    // functions evaluated against a sparse outer selection.
+    fn accepts<R: StatementReader>(
+        &self,
+        test: &SubqueryTest,
+        chunk: &DataChunk,
+        layout: &RowLayout,
+        position: usize,
+        ctx: &Context<'_, R>,
+        workspace: &ExpressionWorkspace,
+    ) -> Result<bool, Error> {
+        let integer = |slot: InputSlot| -> Result<_, Error> {
+            let column = chunk.columns().get(slot.0).ok_or(Error::MissingInput)?;
+            let field = layout.column(slot.0).ok_or(Error::MissingInput)?;
+            Ok(column.read(&field.sql_type, position)?.as_i64()?)
+        };
+        let evaluate = || {
+            workspace.position(
+                chunk,
+                position,
+                ctx.inputs.parameters,
+                ctx.eval,
+                ctx.inputs.cache,
+            )
+        };
+        match (self, test) {
+            (
+                Self::Floating(set),
+                SubqueryTest::Quantified {
+                    floating: Some((expr, _)),
+                    ..
+                },
+            ) => Ok(evaluate()?
+                .value(expr)?
+                .as_float()?
+                .is_some_and(|v| set.contains(inner::float_key(v)))),
+            (
+                Self::Text(set),
+                SubqueryTest::Quantified {
+                    text: Some(probe), ..
+                },
+            ) => {
+                if set.keys.is_empty() {
+                    return Ok(false);
+                }
+                // Every conjunct must match the same inner text value.
+                let mut key: Option<ScalarValue> = None;
+                let evaluation = evaluate()?;
+                for (expr, _) in &probe.keys {
+                    let value = evaluation.value(expr)?;
+                    let Some(bytes) = value.as_bytes()? else {
+                        return Ok(false);
+                    };
+                    if let Some(first) = &key {
+                        if first.as_bytes()? != Some(bytes) {
+                            return Ok(false);
+                        }
+                    } else if set.keys.contains(bytes) {
+                        key = Some(value);
+                    } else {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            (
+                Self::Pair(index),
+                SubqueryTest::Quantified {
+                    pair: Some([(a, _), (b, _)]),
+                    any,
+                    ..
+                },
+            ) => Ok(index.accepts(integer(*a)?, integer(*b)?, *any)),
+            (
+                Self::Integer(set),
+                SubqueryTest::Quantified {
+                    membership: Some((slot, _)),
+                    ..
+                }
+                | SubqueryTest::Exists {
+                    membership: Some((slot, _)),
+                    ..
+                },
+            ) => {
+                let key = integer(*slot)?;
+                Ok(match test {
+                    SubqueryTest::Quantified { any: false, .. } => set.excludes(key),
+                    _ => {
+                        key.is_some_and(|k| set.contains(k))
+                            != matches!(test, SubqueryTest::Exists { negated: true, .. })
+                    }
+                })
+            }
+            _ => Err(Error::InvalidProgram),
+        }
+    }
+}
+
 // A borrowed storage handle cannot outlive a FETCH. A prepared query
 // already owns its input rows, while a table can reopen on the snapshot.
 enum Input {
@@ -34,11 +135,54 @@ enum Input {
     Query(Vec<Row>, Reservation),
 }
 
+impl Input {
+    fn retain<S>(storage: inner::Prepared<'_, S>) -> Result<Self, Error> {
+        Ok(match storage {
+            inner::Prepared::Table(..) => Input::Table,
+            inner::Prepared::Rows {
+                values, _memory, ..
+            } => Input::Query(values, _memory),
+            inner::Prepared::Buffered {
+                layout,
+                values,
+                _memory,
+            } => Input::Buffered(layout, values, _memory),
+            _ => return Err(Error::InvalidRow),
+        })
+    }
+
+    fn resume<'plan, R: StatementReader>(
+        &mut self,
+        inner: &'plan Inner<R::Table, R::Index>,
+        node: &Operator<R::Table, R::Index>,
+        ctx: &Context<'_, R>,
+    ) -> Result<inner::Prepared<'plan, R::Storage>, R::Error> {
+        Ok(match (std::mem::replace(self, Self::Table), inner) {
+            (Self::Table, Inner::Table(table)) => inner::Prepared::Table(
+                ctx.reader.prepare(table)?,
+                ctx.control.metrics.map(|metrics| metrics.scan_owner(node)),
+            ),
+            (Self::Buffered(layout, values, _memory), _) => inner::Prepared::Buffered {
+                layout,
+                values,
+                _memory,
+            },
+            (Self::Query(values, _memory), Inner::Query(plan)) => inner::Prepared::Rows {
+                layout: &plan.output,
+                values,
+                _memory,
+            },
+            _ => return Err(R::invalid_row()),
+        })
+    }
+}
+
 pub(super) struct Filter {
     input: Input,
     reusable: bool,
     ordered: bool,
     index: Option<Index>,
+    workspace: ExpressionWorkspace,
     decision: Option<bool>,
 }
 
@@ -46,7 +190,7 @@ impl Filter {
     pub(super) fn open<R: StatementReader>(
         node: &Operator<R::Table, R::Index>,
         ctx: &Context<'_, R>,
-    ) -> Result<(Self, Option<R::Storage>), R::Error> {
+    ) -> Result<Self, R::Error> {
         let OperatorKind::SubqueryFilter {
             outer,
             inner,
@@ -99,20 +243,18 @@ impl Filter {
                         *read += 1;
                     }
                     for &i in local {
-                        let value = predicates[i].evaluate_with_borrowed_input(
-                            |slot, declaration| {
+                        let value = ColumnEvaluation::borrowed(
+                            &|slot, _| {
                                 let index = slot
                                     .0
                                     .checked_sub(*outer_width)
                                     .ok_or(Error::MissingInput)?;
-                                Ok(row
-                                    .get(index)
-                                    .ok_or(Error::MissingInput)?
-                                    .view(declaration)?)
+                                row.get(index).cloned().ok_or(Error::MissingInput)
                             },
                             params,
                             eval,
-                        )?;
+                        )
+                        .value(&predicates[i])?;
                         if value.truth()? != values::Truth::True {
                             return Ok(false);
                         }
@@ -132,34 +274,16 @@ impl Filter {
                 metrics.record_build(node, read, kept);
             }
         }
-        // A normal scan keeps its prepared handle (including any catalog
-        // replay) for the entire callback. A portal drops it on suspension.
-        let mut active = None;
-        let input = match storage {
-            inner::Prepared::Table(table, _) => {
-                active = Some(table);
-                Input::Table
-            }
-            inner::Prepared::Rows {
-                values, _memory, ..
-            } => Input::Query(values, _memory),
-            inner::Prepared::Buffered {
-                layout,
-                values,
-                _memory,
-            } => Input::Buffered(layout, values, _memory),
-            _ => return Err(R::invalid_row()),
-        };
-        Ok((
-            Self {
-                input,
-                reusable,
-                ordered: !reusable || crate::operator::projection::ordered_probe(outer, predicates, test),
-                index: None,
-                decision: None,
-            },
-            active,
-        ))
+        let input = Input::retain(storage)?;
+        Ok(Self {
+            input,
+            reusable,
+            ordered: !reusable
+                || crate::operator::projection::ordered_probe(outer, predicates, test),
+            index: None,
+            workspace: ExpressionWorkspace::default(),
+            decision: None,
+        })
     }
 
     // Build once, and only after the first outer row exists. A failed
@@ -183,7 +307,7 @@ impl Filter {
                 ..
             } => {
                 let declaration = &storage
-                    .layout::<R>()
+                    .layout::<R>()?
                     .column(slot.0)
                     .ok_or_else(R::invalid_row)?
                     .sql_type;
@@ -225,14 +349,80 @@ impl Filter {
         Ok(index.unwrap_or(Index::Scan))
     }
 
+    fn probe<R: StatementReader>(
+        storage: &inner::Prepared<'_, R::Storage>,
+        ctx: &Context<'_, R>,
+        predicates: &physical_expr::ExpressionGroup,
+        test: &SubqueryTest,
+        position: usize,
+        left: &[ScalarValue],
+        probes: &mut Option<crate::operator::ProbeStats>,
+    ) -> Result<bool, R::Error> {
+        let mut rows = storage.scan(ctx.reader)?;
+        if let Some(p) = probes.as_mut() {
+            p.loops += 1;
+        }
+        Ok('probe: loop {
+            ctx.control.check()?;
+            let Some(right) = rows.advance()? else {
+                break match test {
+                    SubqueryTest::Exists { negated, .. } => *negated,
+                    SubqueryTest::Quantified { any, .. } => !*any,
+                };
+            };
+            if let Some(p) = probes.as_mut() {
+                p.rows += 1;
+            }
+            let matches = |expr: &physical_expr::PhysicalExpr| -> Result<bool, Error> {
+                let value = ColumnEvaluation::borrowed(
+                    &|slot, declaration| {
+                        if let Some(value) = left.get(slot.0) {
+                            Ok(value.clone())
+                        } else {
+                            Ok(right.owned_value(slot.0 - left.len(), declaration)?)
+                        }
+                    },
+                    ctx.inputs.parameters,
+                    ctx.eval.at(position, ctx.inputs.cache),
+                )
+                .value(expr)?;
+                Ok(value.truth()? == values::Truth::True)
+            };
+            for (index, predicate) in predicates.iter().enumerate() {
+                if matches!(storage, inner::Prepared::Buffered { .. })
+                    && matches!(test, SubqueryTest::Exists { local, .. } if local.contains(&index))
+                {
+                    continue;
+                }
+                if !matches(predicate)? {
+                    continue 'probe;
+                }
+            }
+            match test {
+                SubqueryTest::Exists { negated, .. } => break !*negated,
+                SubqueryTest::Quantified {
+                    comparison, any, ..
+                } => {
+                    // WHERE treats UNKNOWN as a failed test. ANY continues,
+                    // whereas ALL can already reject the outer row.
+                    let pass = matches(comparison)?;
+                    if pass == *any {
+                        break pass;
+                    }
+                }
+            }
+        })
+    }
+
     pub(super) fn next<R: StatementReader>(
         &mut self,
         node: &Operator<R::Table, R::Index>,
         ctx: &Context<'_, R>,
-        active: &mut Option<R::Storage>,
-        child: &mut Pull<'_, R::Error>,
+        child: &mut ColumnPull<'_, R::Error>,
+        child_layout: &RowLayout,
         max: NonZeroUsize,
-    ) -> Batch<R::Error> {
+        output: &mut DataChunk,
+    ) -> Result<bool, R::Error> {
         let OperatorKind::SubqueryFilter {
             inner,
             predicates,
@@ -242,274 +432,90 @@ impl Filter {
         else {
             return Err(R::invalid_row());
         };
-        let Context {
-            reader,
-            control,
-            eval,
-            inputs,
-            ..
-        } = *ctx;
-        let params = inputs.parameters;
-        let check = || control.check().map_err(R::Error::from);
+        let control = ctx.control;
+        let cache = ctx.inputs.cache;
         let mut probes = control
             .metrics
             .map(|_| crate::operator::ProbeStats::default());
         let mut removed = 0;
         let mut storage = None;
-        let result = collect_rows(max, |request| {
-            let request = if self.ordered {
-                NonZeroUsize::MIN
-            } else {
-                request
-            };
-            let Some(batch) = child(request)? else {
-                return Ok(None);
-            };
-            let candidates = batch.len();
-            let mut selected = Vec::new();
-            for left in batch {
-                if let Some(accept) = self.decision {
-                    if accept {
-                        selected.push(left);
-                    }
-                    continue;
-                }
-                if self.index.is_none() || matches!(self.index, Some(Index::Scan)) {
-                    if storage.is_none() {
-                        storage = Some(
-                            match (std::mem::replace(&mut self.input, Input::Table), inner) {
-                                (Input::Table, Inner::Table(table)) => inner::Prepared::Table(
-                                    match active.take() {
-                                        Some(table) => table,
-                                        None => reader.prepare(table)?,
-                                    },
-                                    control.metrics.map(|metrics| metrics.scan_owner(node)),
-                                ),
-                                (Input::Buffered(layout, values, _memory), _) => {
-                                    inner::Prepared::Buffered {
-                                        layout,
-                                        values,
-                                        _memory,
-                                    }
-                                }
-                                (Input::Query(values, _memory), Inner::Query(plan)) => {
-                                    inner::Prepared::Rows {
-                                        layout: &plan.output,
-                                        values,
-                                        _memory,
-                                    }
-                                }
-                                _ => return Err(R::invalid_row()),
-                            },
-                        );
-                    }
+        let request = if self.ordered { NonZeroUsize::MIN } else { max };
+        let mut left = Vec::new();
+        let result = (|| {
+            while child(request, output)? == PullResult::Data {
+                if self.decision.is_none()
+                    && storage.is_none()
+                    && matches!(self.index, None | Some(Index::Scan))
+                {
+                    let source = self.input.resume(inner, node, ctx)?;
                     if self.index.is_none() {
                         self.index = Some(if self.reusable {
-                            Self::build(
-                                node,
-                                ctx,
-                                test,
-                                storage.as_ref().ok_or_else(R::invalid_row)?,
-                            )?
+                            Self::build(node, ctx, test, &source)?
                         } else {
                             Index::Scan
                         });
                     }
-                }
-                let index = self.index.as_ref().ok_or_else(R::invalid_row)?;
-                if let (
-                    Index::Floating(set),
-                    SubqueryTest::Quantified {
-                        floating: Some((expr, _)),
-                        ..
-                    },
-                ) = (index, test)
-                {
-                    let value = expr.evaluate_with_values(&left, params, eval)?;
-                    if value
-                        .as_float()
-                        .map_err(Error::from)?
-                        .is_some_and(|v| set.contains(inner::float_key(v)))
-                    {
-                        selected.push(left);
+                    // A successful key build no longer needs its source.
+                    if matches!(self.index, Some(Index::Scan)) {
+                        storage = Some(source);
                     }
-                    continue;
                 }
-                if let (
-                    Index::Text(set),
-                    SubqueryTest::Quantified {
-                        text: Some(probe), ..
-                    },
-                ) = (index, test)
-                {
-                    // The conjuncts must match the same inner row.
-                    // Separate successful lookups of distinct keys
-                    // would incorrectly implement two ANY tests.
-                    let mut key: Option<ScalarValue> = None;
-                    let mut matched = !set.keys.is_empty();
-                    if matched {
-                        for (expr, _) in &probe.keys {
-                            let value = expr.evaluate_with_values(&left, params, eval)?;
-                            let Some(bytes) = value.as_bytes().map_err(Error::from)? else {
-                                matched = false;
-                                break;
-                            };
-                            if let Some(first) = &key {
-                                if first.as_bytes().map_err(Error::from)? != Some(bytes) {
-                                    matched = false;
-                                    break;
-                                }
-                            } else if set.keys.contains(bytes) {
-                                key = Some(value);
-                            } else {
-                                matched = false;
-                                break;
-                            }
-                        }
+                let mut accept = |position: usize| -> Result<bool, R::Error> {
+                    if let Some(accept) = self.decision {
+                        return Ok(accept);
                     }
-                    if matched {
-                        selected.push(left);
+                    let index = self.index.as_ref().ok_or_else(R::invalid_row)?;
+                    if !matches!(index, Index::Scan) {
+                        return Ok(index.accepts(
+                            test,
+                            output,
+                            child_layout,
+                            position,
+                            ctx,
+                            &self.workspace,
+                        )?);
                     }
-                    continue;
-                }
-                if let (
-                    Index::Pair(index),
-                    SubqueryTest::Quantified {
-                        pair: Some([(a, _), (b, _)]),
-                        ..
-                    },
-                ) = (index, test)
-                {
-                    let x = left
-                        .get(a.0)
-                        .ok_or(Error::MissingInput)?
-                        .as_i64()
+                    output
+                        .row(child_layout, position, &mut left)
                         .map_err(Error::from)?;
-                    let y = left
-                        .get(b.0)
-                        .ok_or(Error::MissingInput)?
-                        .as_i64()
-                        .map_err(Error::from)?;
-                    if index.accepts(
-                        x,
-                        y,
-                        matches!(test, SubqueryTest::Quantified { any: true, .. }),
-                    ) {
-                        selected.push(left);
-                    }
-                    continue;
-                }
-                if let (
-                    Index::Integer(set),
-                    SubqueryTest::Quantified {
-                        membership: Some((slot, _)),
-                        ..
-                    }
-                    | SubqueryTest::Exists {
-                        membership: Some((slot, _)),
-                        ..
-                    },
-                ) = (index, test)
-                {
-                    let key = left
-                        .get(slot.0)
-                        .ok_or(Error::MissingInput)?
-                        .as_i64()
-                        .map_err(Error::from)?;
-                    let accept = match test {
-                        SubqueryTest::Quantified { any: false, .. } => set.excludes(key),
-                        _ => {
-                            key.is_some_and(|k| set.contains(k))
-                                != matches!(test, SubqueryTest::Exists { negated: true, .. })
+                    let storage = storage.as_ref().ok_or_else(R::invalid_row)?;
+                    let accept =
+                        Self::probe(storage, ctx, predicates, test, position, &left, &mut probes)?;
+                    if matches!(test, SubqueryTest::Exists { .. }) {
+                        let mut independent = true;
+                        for p in predicates {
+                            p.visit_inputs(&mut |slot| independent &= slot.0 >= left.len());
                         }
-                    };
-                    if accept {
-                        selected.push(left);
-                    }
-                    continue;
-                }
-                let storage = storage.as_ref().ok_or_else(R::invalid_row)?;
-                let mut rows = storage.scan(reader, ScanBounds::Full, None)?;
-                if let Some(p) = &mut probes {
-                    p.loops += 1;
-                }
-                let accept = 'probe: loop {
-                    check()?;
-                    let Some(right) = rows.advance()? else {
-                        break match test {
-                            SubqueryTest::Exists { negated, .. } => *negated,
-                            SubqueryTest::Quantified { any, .. } => !*any,
-                        };
-                    };
-                    if let Some(p) = &mut probes {
-                        p.rows += 1;
-                    }
-                    let matches = |expr: &physical_expr::PhysicalExpr| -> Result<bool, Error> {
-                        let value = expr.evaluate_with_borrowed_input(
-                            |slot, declaration| {
-                                if let Some(value) = left.get(slot.0) {
-                                    Ok(value.view(declaration)?)
-                                } else {
-                                    Ok(right.value(slot.0 - left.len(), declaration)?)
-                                }
-                            },
-                            params,
-                            eval,
-                        )?;
-                        Ok(value.truth()? == values::Truth::True)
-                    };
-                    for (index, predicate) in predicates.iter().enumerate() {
-                        if matches!(storage, inner::Prepared::Buffered { .. })
-                            && matches!(test, SubqueryTest::Exists { local, .. } if local.contains(&index))
-                        {
-                            continue;
-                        }
-                        if !matches(predicate)? {
-                            continue 'probe;
+                        if independent {
+                            self.decision = Some(accept);
                         }
                     }
-                    match test {
-                        SubqueryTest::Exists { negated, .. } => break !*negated,
-                        SubqueryTest::Quantified {
-                            comparison, any, ..
-                        } => {
-                            // WHERE treats UNKNOWN as a failed test. ANY continues,
-                            // whereas ALL can already reject the outer row.
-                            let pass = matches(comparison)?;
-                            if pass == *any {
-                                break pass;
-                            }
-                        }
-                    }
+                    Ok(accept)
                 };
-                if matches!(test, SubqueryTest::Exists { .. }) {
-                    let mut independent = true;
-                    for p in predicates {
-                        p.visit_inputs(&mut |slot| independent &= slot.0 >= left.len());
+                let physical = output.physical_len();
+                let rows = output
+                    .rows()
+                    .filter(physical, cache, |position| {
+                        accept(position).map_err(FilterFailure::Row)
+                    })
+                    .map_err(|error| match error {
+                        FilterFailure::Row(error) => error,
+                        FilterFailure::Selection(error) => R::Error::from(Error::from(error)),
+                    })?;
+                let selected = rows.len(physical);
+                removed += (output.logical_len() - selected) as u64;
+                if selected != 0 {
+                    if selected != output.logical_len() {
+                        output.select(rows).map_err(Error::from)?;
                     }
-                    if independent {
-                        self.decision = Some(accept);
-                    }
-                }
-                if accept {
-                    selected.push(left);
+                    return Ok(true);
                 }
             }
-            removed += (candidates - selected.len()) as u64;
-            Ok(Some(selected))
-        });
-        if matches!(self.index, None | Some(Index::Scan)) && self.decision.is_none() {
-            match storage {
-                Some(inner::Prepared::Table(table, _)) => *active = Some(table),
-                Some(inner::Prepared::Buffered {
-                    layout,
-                    values,
-                    _memory,
-                }) => self.input = Input::Buffered(layout, values, _memory),
-                Some(inner::Prepared::Rows {
-                    values, _memory, ..
-                }) => self.input = Input::Query(values, _memory),
-                _ => {}
+            Ok(false)
+        })();
+        if self.decision.is_none() {
+            if let Some(storage) = storage {
+                self.input = Input::retain(storage)?;
             }
         }
         if let (Some(metrics), Some(probes)) = (control.metrics, probes) {

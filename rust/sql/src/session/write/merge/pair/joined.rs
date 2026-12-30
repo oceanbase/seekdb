@@ -203,8 +203,10 @@ impl Joined {
         let mut rows = Vec::new();
         self.read
             .execute(params, access, control, eval, |mut batches| {
-                while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
-                    for row in batch {
+                let mut chunk = column_batch::DataChunk::default();
+                while batches.next(NonZeroUsize::new(64).unwrap(), &mut chunk)? {
+                    for row in crate::session::owned_rows(&chunk, batches.layout()) {
+                        let row = row?;
                         control.check()?;
                         let key = row
                             .get(key)

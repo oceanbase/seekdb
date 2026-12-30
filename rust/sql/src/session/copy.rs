@@ -131,7 +131,7 @@ impl TableCopy {
             let (_, written) = executor::execute_insert(std::slice::from_ref(&row), &workspace, values, writer, target, eval, control,
                 |writer, row| {
                     if let Some(predicate) = &self.predicate {
-                        let test = predicate.evaluate_with_values(row, &[], eval)?;
+                        let test = physical_expr::ColumnEvaluation::values(row, &[], eval).value(predicate)?;
                         if test.as_i64().map_err(physical_expr::Error::from)? != Some(1) {
                             progress.advance(0, 0, 1, 0);
                             return Ok(false);
@@ -492,8 +492,10 @@ impl Session {
                     && !value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
                 {
                     let site = physical_expr::AssignmentSite { column: col.id, row: 1 };
-                    physical_expr::with_standalone_context(|eval| program.evaluate_without_row(&[],
-                        physical_expr::EvalContext { assignment_site: Some(site), ..eval }))
+                    physical_expr::with_standalone_context(|eval| {
+                        let context = physical_expr::EvalContext { assignment_site: Some(site), ..eval };
+                        physical_expr::ColumnEvaluation::values(&[], &[], context).value(program)
+                    })
                         .map_err(|err| crate::diagnostic::with_assignment_columns(
                             err.into(), target.name(), target.columns()))?;
                 }
@@ -640,7 +642,7 @@ impl Session {
         let mut count = 0;
         let mut bytes = Vec::new();
         let mut writer = CopyWriter::start(sink, &copy.options, &progress)?;
-        let mut emit = |columns: &[crate::SelectColumn], rows: Vec<Vec<values::ScalarValue>>, names: super::ObjectNames<'_>| {
+        let mut emit = |columns: &[crate::SelectColumn], row: Option<&[values::ScalarValue]>, names: super::ObjectNames<'_>| {
             let output = &mut bytes;
             if fields.is_none() {
                 let mut schema = Vec::with_capacity(columns.len());
@@ -659,10 +661,10 @@ impl Session {
                 fields = Some(schema);
             }
             let schema = fields.as_deref().ok_or_else(sql_error::invalid_row)?;
-            for row in rows {
+            if let Some(row) = row {
                 if copy.options.force_array { output.push(if count == 0 { b' ' } else { b',' }); }
                 if copy.options.binary {
-                    binary::write_row(schema, copy.options.encoding, &row, output)?;
+                    binary::write_row(schema, copy.options.encoding, row, output)?;
                 } else if copy.options.json {
                     let access = match names.labels {
                         Some(super::Labels::Live(access)) => Some(access),
@@ -678,7 +680,7 @@ impl Session {
                     }
                     output.extend_from_slice(b"}\n");
                 } else {
-                    text::write_row(schema, &copy.options, &row, output)?;
+                    text::write_row(schema, &copy.options, row, output)?;
                 }
                 writer.record(output, true)?;
                 output.clear();

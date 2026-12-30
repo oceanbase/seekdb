@@ -38,7 +38,7 @@ impl IntegerMembership {
     pub fn prepare(equality: Oid, members: &[Arc<PhysicalExpr>]) -> Option<Arc<Self>> {
         let mut index = Self { equality, buckets: Default::default(), null: None };
         for (i, member) in members.iter().enumerate() {
-            match member.evaluate(&[]).ok()?.as_i64().ok()? {
+            match crate::with_standalone_context(|context| crate::ColumnEvaluation::values(&[], &[], context).value(member)).ok()?.as_i64().ok()? {
                 None => index.null = Some(i),
                 Some(word) => {
                     let hash = sql_types::postgres::hash_int4(i32::try_from(word).ok()?);
@@ -157,7 +157,6 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Call {
         function: Arc<FunctionInfo>,
         arguments: Box<[T]>,
-        site: usize,
         volatility: sql_types::postgres::routines::Volatility,
     },
     /// Only for comparisons without a pg_operator (e.g. NULL-safe equality).
@@ -307,8 +306,8 @@ impl<T> PhysicalExprKind<T> {
                 array: map(array)?, key: map(key)?, ty, membership,
             },
             Self::Constant(value) => PhysicalExprKind::Constant(value),
-            Self::Call { function, arguments, site, volatility } => PhysicalExprKind::Call {
-                function, site, volatility, arguments: arguments.into_vec().into_iter().map(&mut map).collect::<Result<_,_>>()?,
+            Self::Call { function, arguments, volatility } => PhysicalExprKind::Call {
+                function, volatility, arguments: arguments.into_vec().into_iter().map(&mut map).collect::<Result<_,_>>()?,
             },
             Self::NativeCompare(operation, collation, left, right) =>
                 PhysicalExprKind::NativeCompare(operation, collation, map(left)?, map(right)?),
@@ -685,7 +684,7 @@ impl PhysicalExpr {
         });
     }
 
-    /// Position in the per-row projection memo, if shared by several expressions.
+    /// Position in the batch projection memo, if shared by several expressions.
     pub fn projection_slot(&self) -> Option<usize> {
         self.projection_slot
     }

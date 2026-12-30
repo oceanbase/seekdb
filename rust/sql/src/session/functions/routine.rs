@@ -88,7 +88,8 @@ impl Calls<'_> {
                     let assign = physical_expr::PhysicalExpr::try_new(kind, ty.clone())?;
                     self.evaluate(|eval| {
                         for row in &mut rows {
-                            row[index] = assign.evaluate_with_values(row, &[], eval)?;
+                            let value = physical_expr::ColumnEvaluation::values(row, &[], eval).value(&assign)?;
+                            row[index] = value;
                         }
                         Ok(())
                     })?;

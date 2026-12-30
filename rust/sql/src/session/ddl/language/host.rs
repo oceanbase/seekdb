@@ -105,8 +105,8 @@ impl Host for Invocation<'_, '_> {
         let checks = RefCell::default();
         let calls = functions::Calls::new(self.session, &access).with_checks(&checks);
         for check in access.resolver()?.domain_input_checks(domain)? {
-            check.verify_with_calls("", std::slice::from_ref(value), None, &|f, args| {
-                calls.invoke(f, args)
+            calls.evaluate(|context| {
+                check.verify_in("", std::slice::from_ref(value), None, &crate::CheckContext(context))
             })?;
         }
         if let Some(pending) = self.pending.borrow_mut().as_deref_mut() {

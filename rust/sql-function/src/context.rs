@@ -22,6 +22,8 @@ use values::ScalarValue;
 
 #[derive(Clone, Copy)]
 pub struct FunctionContext<'execution> {
+    /// A stored check can name its relation before catalog lookup is available.
+    pub relation: Option<(Oid, &'execution str)>,
     /// Present when an internal service is entered from a batch position.
     pub batch_row: Option<(usize, &'execution column_batch::VectorCache)>,
     pub session: &'execution sql_session::StatementSession<'execution>,
@@ -30,9 +32,19 @@ pub struct FunctionContext<'execution> {
 }
 
 impl FunctionContext<'_> {
-    /// Service callbacks are internal to scalar bodies and stored checks.
+    pub(crate) fn relation_reference(&self, value: &ScalarValue) -> Result<ScalarValue, FunctionError> {
+        if let Some((id, name)) = self.relation {
+            if value.as_i64().ok().flatten() == Some(id.into()) {
+                let label = sql_types::postgres::identifier::quote(name.to_owned());
+                return Ok(ScalarValue::binary(label.into_bytes().into()));
+            }
+        }
+        self.services.relation_reference(value)
+    }
+
+    /// Native helpers for casts and session settings inside function bodies.
     pub fn call_service(&self, function: SessionFunction, arguments: &[ScalarValue]) -> Result<ScalarValue, FunctionError> {
-        self.services.invoke_row(function, arguments, Some(self))
+        self.services.session_value(function, arguments, self).unwrap_or(Err(FunctionError::MissingInput))
     }
 }
 
@@ -48,48 +60,35 @@ pub trait ExecutionServices {
         column_batch::VectorCache::new(0)
     }
     fn mark_sleeping(&self, _sleeping: bool) {}
-    /// A SQL session may own settings in the server variable store.
+    /// Internal native helpers may need session state. SQL expressions,
+    /// including stored checks, dispatch bound functions through execute.
     fn session_value(
         &self,
         _function: SessionFunction,
         _arguments: &[ScalarValue],
+        _caller: &FunctionContext<'_>,
     ) -> Option<Result<ScalarValue, FunctionError>> {
         None
     }
-    fn invoke_row(
-        &self,
-        _function: SessionFunction,
-        _arguments: &[ScalarValue],
-        _caller: Option<&FunctionContext<'_>>,
-    ) -> Result<ScalarValue, FunctionError> {
-        Err(FunctionError::MissingInput)
+    fn execute(
+        &self, function: SessionFunction, context: &FunctionContext<'_>,
+        input: crate::FunctionInput<'_>, output: &mut column_batch::ColumnWriter<'_>,
+    ) -> Result<(), FunctionError> {
+        input.for_each_row(context.control, output, |position, row| {
+            let caller = FunctionContext { batch_row: Some((position, input.cache())), ..*context };
+            self.session_value(function, row, &caller).unwrap_or(Err(FunctionError::MissingInput))
+        })
     }
+
     fn call_set(
         &self,
         _function: SessionFunction,
         _arguments: &[ScalarValue],
-    ) -> Result<crate::SetRows, FunctionError> {
-        Err(FunctionError::MissingInput)
-    }
-    fn execute(
-        &self, function: SessionFunction, control: &dyn ExecutionControl,
-        input: crate::FunctionInput<'_>, output: &mut column_batch::ColumnWriter<'_>,
-    ) -> Result<(), FunctionError> {
-        input.for_each_row(control, output, |_, row| self.invoke_row(function, row, None))
-    }
-    fn call_set_typed(&self, function: SessionFunction, arguments: &[ScalarValue], _result: &sql_types::SqlType)
-        -> Result<crate::SetRows, FunctionError> {
-        self.call_set(function, arguments)
-    }
-    fn call_set_in(
-        &self,
-        function: SessionFunction,
-        arguments: &[ScalarValue],
-        result: &sql_types::SqlType,
+        _result: &sql_types::SqlType,
         _fields: &[(String, Oid)],
         _memory: &dyn column_batch::MemoryAccount,
     ) -> Result<crate::SetRows, FunctionError> {
-        self.call_set_typed(function, arguments, result)
+        Err(FunctionError::MissingInput)
     }
     /// Live, non-dropped fields of a named row type in the execution snapshot.
     fn composite_types(&self, _oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {
@@ -174,14 +173,10 @@ pub trait ExecutionControl {
     fn check(&self) -> Result<(), FunctionError>;
 }
 
-type SessionCall<'a> = dyn Fn(SessionFunction, &[ScalarValue]) -> Result<ScalarValue, FunctionError> + 'a;
-
 struct Standalone<'a> {
     transaction_micros: Option<i64>,
     date_order: sql_types::postgres::DateOrder,
     zone: Option<&'a dyn values::TimestampTimeZone>,
-    calls: Option<&'a SessionCall<'a>>,
-    relation: Option<(Oid, &'a str)>,
 }
 
 impl ExecutionServices for Standalone<'_> {
@@ -189,23 +184,16 @@ impl ExecutionServices for Standalone<'_> {
     fn time_zone(&self) -> Option<&dyn values::TimestampTimeZone> { self.zone }
     fn transaction_micros(&self) -> Option<i64> { self.transaction_micros }
 
-    fn invoke_row(&self, function: SessionFunction, arguments: &[ScalarValue], _caller: Option<&FunctionContext<'_>>) -> Result<ScalarValue, FunctionError> {
-        if let (SessionFunction::CurrentSetting, [name]) = (function, arguments) {
-            if name.as_bytes()?.is_some_and(|n| n.eq_ignore_ascii_case(b"search_path")) {
+    fn session_value(
+        &self, function: SessionFunction, arguments: &[ScalarValue], _caller: &FunctionContext<'_>,
+    ) -> Option<Result<ScalarValue, FunctionError>> {
+        if let (SessionFunction::CurrentSetting, [name, ..]) = (function, arguments) {
+            if name.as_bytes().ok().flatten().is_some_and(|key| key.eq_ignore_ascii_case(b"search_path")) {
                 let path = sql_types::postgres::MAINTENANCE_SEARCH_PATH;
-                return Ok(ScalarValue::binary(path.as_bytes().to_vec().into()));
+                return Some(Ok(ScalarValue::binary(path.as_bytes().to_vec().into())));
             }
         }
-        self.calls.ok_or(FunctionError::MissingInput)?(function, arguments)
-    }
-
-    fn relation_reference(&self, value: &ScalarValue) -> Result<ScalarValue, FunctionError> {
-        let (id, name) = self.relation.ok_or(FunctionError::MissingInput)?;
-        if value.as_i64().ok().flatten() != Some(id.into()) {
-            return Err(FunctionError::MissingInput);
-        }
-        let label = sql_types::postgres::identifier::quote(name.to_owned());
-        Ok(ScalarValue::binary(label.into_bytes().into()))
+        None
     }
 
     fn creation_namespace(&self) -> Result<Option<&str>, FunctionError> {
@@ -227,13 +215,7 @@ impl ExecutionControl for Standalone<'_> {
 
 /// Session-independent expressions, such as stored row checks.
 pub fn with_standalone_context<T>(run: impl FnOnce(FunctionContext<'_>) -> T) -> T {
-    with_relation_context(None, None, run)
-}
-
-pub fn with_relation_context<T>(
-    relation: Option<(Oid, &str)>, calls: Option<&SessionCall<'_>>, run: impl FnOnce(FunctionContext<'_>) -> T,
-) -> T {
-    Standalone { relation, calls, transaction_micros: None, date_order: sql_types::postgres::DateOrder::Mdy, zone: None }.run(run)
+    Standalone { transaction_micros: None, date_order: sql_types::postgres::DateOrder::Mdy, zone: None }.run(run)
 }
 
 /// Evaluate immutable expressions against the statement's input conventions.
@@ -242,13 +224,13 @@ pub fn with_input_context<T>(
     date_order: sql_types::postgres::DateOrder, zone: &dyn values::TimestampTimeZone,
     transaction_micros: Option<i64>, run: impl FnOnce(FunctionContext<'_>) -> T,
 ) -> T {
-    Standalone { relation: None, calls: None, transaction_micros, date_order, zone: Some(zone) }.run(run)
+    Standalone { transaction_micros, date_order, zone: Some(zone) }.run(run)
 }
 
 impl Standalone<'_> {
     fn run<T>(&self, run: impl FnOnce(FunctionContext<'_>) -> T) -> T {
         let state = sql_session::SessionState::new(0);
         let session = state.begin_statement();
-        run(FunctionContext { batch_row: None, session: &session, services: self, control: self })
+        run(FunctionContext { relation: None, batch_row: None, session: &session, services: self, control: self })
     }
 }

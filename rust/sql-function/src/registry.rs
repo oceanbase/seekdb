@@ -19,7 +19,7 @@ use crate::builtins::{
     self,
     aggregate::{self, Finalize, Transition, Window},
 };
-use crate::{PrepareError, RowFunction};
+use crate::{BatchFunction, PrepareError};
 use sql_types::{
     postgres::{builtins::procedure, routines::Routine},
     Oid,
@@ -28,21 +28,31 @@ use sql_types::{
 #[derive(Clone, Copy)]
 pub(crate) struct ScalarEntry {
     pub(crate) signature: Routine,
-    pub(crate) function: RowFunction,
+    pub(crate) function: BatchFunction,
 }
 
 // Only the calling convention is tagged, not the individual function.
 #[derive(Clone, Copy)]
 enum Entry {
-    Scalar(RowFunction),
+    Scalar(BatchFunction),
     Transition(Transition),
     IntegerTransition(Transition),
     Finalize(Finalize),
     Window(Window),
 }
 
+// Bind one batch entry point at catalog lookup. Existing value operations
+// run inside the shared argument decoder, including variadic expansion.
+macro_rules! batch_entry {
+    ($handler:ident) => {
+        |info, context, input, output| {
+            crate::call::apply_rows(info, context, input, output, builtins::$handler)
+        }
+    };
+}
+
 macro_rules! emit_registry {
-    (@entry scalar($handler:ident)) => { Some(Entry::Scalar(builtins::$handler)) };
+    (@entry scalar($handler:ident)) => { Some(Entry::Scalar(batch_entry!($handler))) };
     (@entry integer_transition($handler:ident)) => {
         Some(Entry::IntegerTransition(aggregate::$handler))
     };
@@ -79,13 +89,15 @@ impl FunctionRegistry {
         let i = procedure::index(oid).ok_or(PrepareError::NoScalarEntry(oid))?;
         // The two arrays share declaration order. Build the bound descriptor
         // once per call site, keeping only the typed handler in the table.
-        let function: RowFunction = match ENTRIES[i] {
+        let function: BatchFunction = match ENTRIES[i] {
             Some(Entry::Scalar(function)) => function,
-            Some(Entry::IntegerTransition(_)) => builtins::integer_step,
+            Some(Entry::IntegerTransition(_)) => batch_entry!(integer_step),
             _ => return Err(PrepareError::NoScalarEntry(oid)),
         };
         Ok(ScalarEntry {
-            signature: procedure::PROCEDURES[i].routine().ok_or(PrepareError::NoScalarEntry(oid))?,
+            signature: procedure::PROCEDURES[i]
+                .routine()
+                .ok_or(PrepareError::NoScalarEntry(oid))?,
             function,
         })
     }

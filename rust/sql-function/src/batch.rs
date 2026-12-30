@@ -16,7 +16,7 @@
 
 use crate::{ExecutionControl, FunctionContext, FunctionError, FunctionInfo};
 use column_batch::{ColumnWriter, RowSet, Vector, VectorCache, VectorRef, MAX_ROWS};
-use sql_types::postgres::routines::SessionFunction;
+use sql_types::{postgres::routines::SessionFunction, SqlType};
 use values::ScalarValue;
 
 /// Argument positions are independent. The source mapping identifies the
@@ -65,16 +65,10 @@ impl<'a> FunctionInput<'a> {
         self.source.position(row, self.physical_len)
     }
 
-    pub fn for_each_row(
+    fn argument_sources(
         self,
         control: &dyn ExecutionControl,
-        output: &mut ColumnWriter<'_>,
-        mut body: impl FnMut(usize, &[ScalarValue]) -> Result<ScalarValue, FunctionError>,
-    ) -> Result<(), FunctionError> {
-        let mut slots: Vec<ScalarValue> = Vec::new();
-        slots
-            .try_reserve_exact(self.arguments.len())
-            .map_err(|_| column_batch::BatchError::MemoryLimit)?;
+    ) -> Result<Vec<Option<usize>>, FunctionError> {
         // Repeated references to a wide column must not materialize an
         // independent copy of its payload for every argument slot.
         let mut sources = Vec::new();
@@ -108,23 +102,115 @@ impl<'a> FunctionInput<'a> {
             };
             sources.push(prior);
         }
+        Ok(sources)
+    }
+
+    fn read_into(
+        self,
+        row: usize,
+        sources: &[Option<usize>],
+        slots: &mut Vec<ScalarValue>,
+    ) -> Result<(), FunctionError> {
+        slots.clear();
+        slots
+            .try_reserve_exact(self.arguments.len())
+            .map_err(|_| column_batch::BatchError::MemoryLimit)?;
+        for (argument, source) in self.arguments.iter().zip(sources) {
+            slots.push(match source {
+                Some(index) => slots[*index].clone(),
+                None => argument.read(row)?,
+            });
+        }
+        Ok(())
+    }
+
+    /// Materialize parameters retained by an SQL body or set iterator,
+    /// sharing repeated inputs just as the built-in function kernels do.
+    pub fn read(
+        self,
+        row: usize,
+        control: &dyn ExecutionControl,
+    ) -> Result<Vec<ScalarValue>, FunctionError> {
+        if row >= self.row_count() {
+            return Err(FunctionError::InvalidRow);
+        }
+        let mut slots = Vec::new();
+        self.read_into(row, &self.argument_sources(control)?, &mut slots)?;
+        Ok(slots)
+    }
+
+    pub fn for_each_row(
+        self,
+        control: &dyn ExecutionControl,
+        output: &mut ColumnWriter<'_>,
+        mut body: impl FnMut(usize, &[ScalarValue]) -> Result<ScalarValue, FunctionError>,
+    ) -> Result<(), FunctionError> {
+        let sources = self.argument_sources(control)?;
+        let mut slots = Vec::new();
         for row in 0..self.row_count() {
             control.check()?;
-            for (argument, source) in self.arguments.iter().zip(&sources) {
-                slots.push(match source {
-                    Some(index) => slots[*index].clone(),
-                    None => argument.read(row)?,
-                });
-            }
+            self.read_into(row, &sources, &mut slots)?;
             let value = body(self.position(row).ok_or(FunctionError::InvalidRow)?, &slots)?;
             output.append(&value)?;
-            slots.clear();
         }
         Ok(())
     }
 }
 
+/// Run a prepared scalar over the selected input. All argument expressions
+/// have finished before strictness removes positions containing SQL NULL.
+/// A dense singleton can retain its original source index for diagnostics.
+pub fn execute(
+    function: &dyn ScalarFunction,
+    context: &FunctionContext<'_>,
+    arguments: &[(&Vector, &SqlType)],
+    result: &SqlType,
+    rows: &RowSet,
+    physical_len: usize,
+    cache: &VectorCache,
+) -> Result<Vector, FunctionError> {
+    context.control.check()?;
+    if !rows.is_valid(physical_len) {
+        return Err(FunctionError::InvalidRow);
+    }
+    let selected = if function.strict() {
+        rows.filter(physical_len, cache, |position| {
+            for (argument, _) in arguments {
+                if argument.is_null(position)? {
+                    return Ok::<_, FunctionError>(false);
+                }
+            }
+            Ok(true)
+        })?
+    } else {
+        rows.clone()
+    };
+    if selected.len(physical_len) == 0 {
+        return Ok(Vector::Constant(ScalarValue::NULL));
+    }
+    let views = arguments
+        .iter()
+        .map(|(column, declaration)| VectorRef::new(column, declaration, &selected, physical_len))
+        .collect::<Result<Vec<_>, _>>()?;
+    let original;
+    let input = match context.batch_row {
+        Some((position, _)) => {
+            if physical_len != 1 || position >= MAX_ROWS {
+                return Err(FunctionError::InvalidRow);
+            }
+            original = RowSet::Range(position..position + 1);
+            FunctionInput::new(&views, &original, position + 1, cache)?
+        }
+        None => FunctionInput::new(&views, &selected, physical_len, cache)?,
+    };
+    let mut output = ColumnWriter::for_rows(result, physical_len, selected.clone(), cache)?;
+    function.execute(context, input, &mut output)?;
+    Ok(output.seal()?)
+}
+
 pub trait ScalarFunction {
+    fn strict(&self) -> bool;
+
     fn execute(
         &self,
         context: &FunctionContext<'_>,
@@ -134,6 +220,10 @@ pub trait ScalarFunction {
 }
 
 impl ScalarFunction for FunctionInfo {
+    fn strict(&self) -> bool {
+        self.is_strict()
+    }
+
     fn execute(
         &self,
         context: &FunctionContext<'_>,
@@ -143,19 +233,15 @@ impl ScalarFunction for FunctionInfo {
         if self.description.argument_types.len() != input.arguments().len() {
             return Err(FunctionError::InvalidProgram);
         }
-        input.for_each_row(context.control, output, |position, values| {
-            self.invoke(
-                values,
-                &FunctionContext {
-                    batch_row: Some((position, input.cache())),
-                    ..*context
-                },
-            )
-        })
+        (self.entry)(self, context, input, output)
     }
 }
 
 impl ScalarFunction for SessionFunction {
+    fn strict(&self) -> bool {
+        SessionFunction::strict(*self)
+    }
+
     fn execute(
         &self,
         context: &FunctionContext<'_>,
@@ -168,47 +254,7 @@ impl ScalarFunction for SessionFunction {
         context.control.check()?;
         context
             .services
-            .execute(*self, context.control, input, output)?;
+            .execute(*self, context, input, output)?;
         context.control.check()
     }
-}
-
-/// Row-oriented consumers, including stored CHECK expressions, use exactly
-/// the same function entry as a projection. The caller can supply its worker
-/// and original position even when the result itself is dense.
-pub fn execute_one<'a>(
-    function: &impl ScalarFunction,
-    arguments: impl ExactSizeIterator<Item = &'a sql_types::SqlType>,
-    values: &[ScalarValue],
-    result: &sql_types::SqlType,
-    context: &FunctionContext<'_>,
-    batch_row: Option<(usize, &VectorCache)>,
-) -> Result<ScalarValue, FunctionError> {
-    if arguments.len() != values.len() {
-        return Err(FunctionError::InvalidProgram);
-    }
-    let cache;
-    let (position, storage) = match batch_row {
-        Some((position, cache)) if position < MAX_ROWS => (position, cache),
-        Some(_) => return Err(FunctionError::InvalidRow),
-        None => {
-            cache = context.services.column_cache();
-            (0, &cache)
-        }
-    };
-    let source = RowSet::Range(position..position + 1);
-    let constants = values
-        .iter()
-        .cloned()
-        .map(Vector::Constant)
-        .collect::<Vec<_>>();
-    let views = constants
-        .iter()
-        .zip(arguments)
-        .map(|(constant, declaration)| VectorRef::new(constant, declaration, &RowSet::All, 1))
-        .collect::<Result<Vec<_>, _>>()?;
-    let input = FunctionInput::new(&views, &source, position + 1, storage)?;
-    let mut output = ColumnWriter::for_rows(result, 1, RowSet::All, storage)?;
-    function.execute(context, input, &mut output)?;
-    Ok(output.seal()?.read(result, 0)?)
 }

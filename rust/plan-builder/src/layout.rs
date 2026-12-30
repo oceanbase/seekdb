@@ -374,10 +374,16 @@ impl<T> Binder<'_, T> {
                 self.node(input, None, None)?;
                 node.output.clone()
             }
-            Filter { input, .. }
-            | Limit { input, .. }
-            | Gather { input, .. }
-            | LockRows { input, .. } => self.node(input, expected.clone(), slots)?,
+            Filter { input, .. } | Limit { input, .. } | LockRows { input, .. } => {
+                self.node(input, expected.clone(), slots)?
+            }
+            Gather { input, .. } => {
+                // Workers and suspended branches each start a new scan selection.
+                // A surrounding join may have cleared its own selection, which
+                // would add unused system columns to the bound scan layout.
+                let selected = physical_plan::scan_slots(input);
+                self.node(input, expected.clone(), selected.as_deref())?
+            }
             Sample { input, .. } => self.node(input, expected.clone(), None)?,
             BindOuter { input } => {
                 let input = self.node(input, None, slots)?;

@@ -16,7 +16,7 @@ use physical_plan::write::{Assignment, WriteOperation, WriteRows, WriteValue};
 use crate::operator::{ExecContext, ReadInterruption, ScanBounds};
 use values::{Row, RowAccess, ScalarValue};
 use sql_types::RowLayout;
-use physical_expr::{AssignmentSite, Error, EvalContext};
+use physical_expr::{AssignmentSite, Error, EvalContext, ExpressionWorkspace};
 
 /// Writes through a statement-owned snapshot and savepoint.
 pub trait StatementWriter {
@@ -83,15 +83,11 @@ fn evaluate_assignment<W: StatementWriter>(
     before: Option<&Row>,
     parameters: &[ScalarValue],
     context: EvalContext<'_>,
-    expressions: &physical_expr::ExpressionRow<'_>,
+    workspace: &ExpressionWorkspace,
 ) -> Result<ScalarValue, W::Error> {
     let evaluate = |expr: &physical_expr::PhysicalExpr| {
-        let (slot, value) = expressions.evaluate_output_with_values(
-            expr,
-            |input| before.and_then(|row| row.values().get(input.0)).ok_or(Error::MissingInput),
-            parameters,
-            context,
-        )?;
+        let (slot, value) = workspace.values(before.map_or(&[], Row::values), parameters, context)?
+            .output(expr)?;
         if slot != assignment.slot.0 {
             return Err(Error::InvalidProgram);
         }
@@ -195,11 +191,10 @@ impl<W: StatementWriter> WriteState<'_, W> {
                 for (index, before) in rows.into_iter().enumerate() {
                     control.check()?;
                     if !before_update(writer, &before)? { continue; }
-                    let expressions = workspace.row();
                     let mut after = before.clone();
                     for (assignment, &column) in assignments.iter().zip(&columns) {
                         let assignment_site = Some(AssignmentSite { column, row: (offset + index) as u64 + 1 });
-                        let value = evaluate_assignment(writer, storage, assignment, Some(&before), parameters, EvalContext { assignment_site, ..eval }, &expressions)?;
+                        let value = evaluate_assignment(writer, storage, assignment, Some(&before), parameters, EvalContext { assignment_site, ..eval }, &workspace)?;
                         after.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
                     }
                     let (before, after) = (before.values(), after.values());
@@ -217,7 +212,7 @@ impl<W: StatementWriter> WriteState<'_, W> {
 /// Evaluate VALUES and defaults exactly once before choosing a conflict action.
 pub fn execute_insert<W: StatementWriter>(
     rows: &[Vec<Assignment>],
-    workspace: &physical_expr::ExpressionWorkspace,
+    workspace: &ExpressionWorkspace,
     parameters: &[ScalarValue],
     writer: &mut W,
     storage: &W::Storage,
@@ -229,7 +224,7 @@ pub fn execute_insert<W: StatementWriter>(
 }
 
 fn insert_rows<W: StatementWriter>(
-    rows: &[Vec<Assignment>], workspace: &physical_expr::ExpressionWorkspace, offset: usize, parameters: &[ScalarValue],
+    rows: &[Vec<Assignment>], workspace: &ExpressionWorkspace, offset: usize, parameters: &[ScalarValue],
     writer: &mut W, storage: &W::Storage, eval: EvalContext<'_>, control: ExecContext<'_>,
     mut consume: impl FnMut(&mut W, &[ScalarValue]) -> Result<bool, W::Error>,
 ) -> Result<(u64, u64), W::Error> {
@@ -240,11 +235,10 @@ fn insert_rows<W: StatementWriter>(
     writer.prepare_insert(storage, rows.len())?;
     for (index, assignments) in rows.iter().enumerate() {
         control.check()?;
-        let expressions = workspace.row();
         let mut row = Row::nulls(layout);
         for assignment in assignments {
             let assignment_site = Some(AssignmentSite { column: W::column_id(storage, assignment.slot.0), row: (offset + index) as u64 + 1 });
-            let value = evaluate_assignment(writer, storage, assignment, None, parameters, EvalContext { assignment_site, ..eval }, &expressions)?;
+            let value = evaluate_assignment(writer, storage, assignment, None, parameters, EvalContext { assignment_site, ..eval }, workspace)?;
             row.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
         }
         count += u64::from(consume(writer, row.values())?);
@@ -282,10 +276,9 @@ pub fn read_images<W: StatementWriter>(
     };
     let mut accept = |row: W::Row<'_>| {
         control.check()?;
-        let matched = condition.matches_with_input(
-            |slot, declaration| Ok(row.value(slot.0, declaration)?),
-            parameters, eval, &workspace,
-        )?;
+        let matched = workspace
+            .borrowed(&|slot, declaration| Ok(row.owned_value(slot.0, declaration)?), parameters, eval)?
+            .matches(&condition, |_| {})?;
         if matched {
             rows.push(Row::materialize(W::layout(storage), &row).map_err(Error::from)?);
         }

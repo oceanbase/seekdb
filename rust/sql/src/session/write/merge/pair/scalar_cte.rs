@@ -230,10 +230,8 @@ impl Probe {
                 if result.is_some() {
                     return Err(physical_expr::Error::SubqueryCardinality.into());
                 }
-                result = Some(
-                    self.value
-                        .evaluate_row_with_parameters(&input, params, eval)?,
-                );
+                let evaluation = physical_expr::ColumnEvaluation::values(input.values(), params, eval);
+                result = Some(evaluation.value(&self.value)?);
             }
         }
         if let Some(stats) = stats {

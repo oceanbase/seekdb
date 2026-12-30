@@ -47,6 +47,12 @@ pub(super) fn ordered_consumer<T, I>(node: &physical_plan::Operator<T, I>) -> bo
     check_stages(node, true, Consumer::Write, true)
 }
 
+/// A blocking sort separates row delivery, but effects below it still
+/// have to run before the other side of a join can observe them.
+pub(super) fn ordered_join_input<T, I>(node: &physical_plan::Operator<T, I>) -> bool {
+    check_stages(node, true, Consumer::Join, true)
+}
+
 /// A procedural callback can keep a successful row when it catches
 /// the next error, or exit before that next row should be evaluated.
 pub(super) fn ordered_callback<T, I>(node: &physical_plan::Operator<T, I>) -> bool {
@@ -108,6 +114,7 @@ enum Consumer {
     Query,
     Stream,
     Write,
+    Join,
     Aggregate,
 }
 
@@ -144,7 +151,7 @@ fn check_stages<T, I>(mut node: &physical_plan::Operator<T, I>, mut earlier: boo
                 items.iter().any(|item| matches!(item, ProjectionItem::Compute { expr, .. }
                     if !silent_conversion(expr) && match consumer {
                         Consumer::Write => !independent_projection(expr),
-                        Consumer::Aggregate => !expr.independent(),
+                        Consumer::Aggregate | Consumer::Join => !expr.independent(),
                         Consumer::Query | Consumer::Stream => true,
                     }))
             }
@@ -179,7 +186,7 @@ fn check_stages<T, I>(mut node: &physical_plan::Operator<T, I>, mut earlier: boo
             }
             physical_plan::Operator { kind: OperatorKind::ScalarApply { outer, probes }, .. } => {
                 // A seemingly pure input slot can force a lazy subquery.
-                if matches!(consumer, Consumer::Write | Consumer::Aggregate) && !probes.is_empty() { return true; }
+                if matches!(consumer, Consumer::Write | Consumer::Join | Consumer::Aggregate) && !probes.is_empty() { return true; }
                 input = Some(outer);
                 !probes.is_empty()
             }
@@ -296,6 +303,7 @@ fn check_stages<T, I>(mut node: &physical_plan::Operator<T, I>, mut earlier: boo
                 };
             }
             physical_plan::Operator { kind: OperatorKind::Projection { .. }, .. } | physical_plan::Operator { kind: OperatorKind::BindOuter { .. }, .. } | physical_plan::Operator { kind: OperatorKind::Limit { .. }, .. } | physical_plan::Operator { kind: OperatorKind::Page { .. }, .. } => false,
+            physical_plan::Operator { kind: OperatorKind::Sort { .. }, .. } if consumer == Consumer::Join => false,
             _ => {
                 earlier = false;
                 observable = false;
@@ -323,10 +331,6 @@ use physical_plan::simple_predicate;
 pub(crate) trait ProjectionExt {
     fn workspace(&self) -> ExpressionWorkspace;
 
-    fn project(
-        &self, rows: Vec<Vec<ScalarValue>>, params: &[ScalarValue], eval: EvalContext<'_>,
-        workspace: &ExpressionWorkspace,
-    ) -> Result<Vec<Vec<ScalarValue>>, Error>;
 }
 
 impl ProjectionExt for Projection {
@@ -337,24 +341,6 @@ impl ProjectionExt for Projection {
         }
     }
 
-    fn project(
-        &self, mut rows: Vec<Vec<ScalarValue>>, params: &[ScalarValue], eval: EvalContext<'_>,
-        workspace: &ExpressionWorkspace,
-    ) -> Result<Vec<Vec<ScalarValue>>, Error> {
-        let prefix = self.prefix_width();
-        for (index, row) in rows.iter_mut().enumerate() {
-            eval.check_iteration(index)?;
-            if let Some(width) = prefix {
-                if width > row.len() {
-                    return Err(Error::InvalidRow);
-                }
-                row.truncate(width);
-            } else {
-                *row = project_slots(self, |slot| row.get(slot).ok_or(Error::MissingInput), params, eval, workspace)?;
-            }
-        }
-        Ok(rows)
-    }
 }
 
 pub(super) fn project_slots<'v>(
@@ -376,14 +362,11 @@ pub(super) fn project_slots<'v>(
             ProjectionItem::Compute { .. } => ScalarValue::NULL,
         });
     }
-    workspace.evaluate_projection_with_values_into(
+    workspace.borrowed(&|slot, _| get(slot.0).cloned(), params, eval)?.project(
         items.iter().filter_map(|item| match item {
             ProjectionItem::Compute { expr, .. } => Some(expr.as_ref()),
             _ => None,
         }),
-        |slot| get(slot.0),
-        params,
-        eval,
         |slot, value| {
             let Some(ProjectionItem::Compute { expr, result_type }) = items.get(slot) else {
                 return Err(Error::InvalidProgram);
@@ -394,24 +377,4 @@ pub(super) fn project_slots<'v>(
         },
     )?;
     Ok(result)
-}
-
-pub(super) fn filter(
-    mut rows: Vec<Vec<ScalarValue>>,
-    predicates: &ExpressionGroup,
-    params: &[ScalarValue],
-    eval: EvalContext<'_>,
-    workspace: &ExpressionWorkspace,
-    mut rejected: impl FnMut(usize),
-) -> Result<Vec<Vec<ScalarValue>>, Error> {
-    let mut selected = 0;
-    for index in 0..rows.len() {
-        eval.check_iteration(index)?;
-        if predicates.matches_observed(&rows[index], params, eval, workspace, &mut rejected)? {
-            rows.swap(selected, index);
-            selected += 1;
-        }
-    }
-    rows.truncate(selected);
-    Ok(rows)
 }

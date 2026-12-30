@@ -12,14 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{FunctionContext, FunctionError, FunctionInfo};
+use crate::{FunctionContext, FunctionError, FunctionInfo, FunctionInput};
+use column_batch::ColumnWriter;
 use charset::{EncodingError, TextCollation};
-use sql_types::{postgres::routines::NullBehavior, Oid, SqlType};
+use sql_types::{Oid, SqlType};
 use std::borrow::Cow;
 use values::{ScalarValue, ScalarValueView};
 
-/// The evaluator owns the argument slots and finishes evaluating *all* of
-/// them before invoke applies pg_proc's NULL policy.
+/// The decoded arguments are borrowed for the duration of one value operation.
 pub(crate) struct FunctionCall<'call> {
     pub(crate) info: &'call FunctionInfo,
     element: Option<&'call SqlType>,
@@ -27,34 +27,34 @@ pub(crate) struct FunctionCall<'call> {
     context: &'call FunctionContext<'call>,
 }
 
-impl FunctionInfo {
-    pub fn invoke(
-        &self,
-        arguments: &[ScalarValue],
-        context: &FunctionContext<'_>,
-    ) -> Result<ScalarValue, FunctionError> {
-        if arguments.len() != self.description.argument_types.len() {
-            return Err(FunctionError::InvalidProgram);
-        }
-        if self.description.null_behavior == NullBehavior::Strict
-            && arguments.iter().any(ScalarValue::is_null)
-        {
-            return Ok(ScalarValue::NULL);
-        }
-        if !self.description.variadic_array {
-            return (self.entry)(&FunctionCall { info: self, element: None, arguments, context });
+/// Catalog adapters pass a value operation only for this invocation. The
+/// bound function stores the batch entry point and no scalar alternative.
+pub(crate) fn apply_rows(
+    info: &FunctionInfo,
+    context: &FunctionContext<'_>,
+    input: FunctionInput<'_>,
+    output: &mut ColumnWriter<'_>,
+    body: fn(&FunctionCall<'_>) -> Result<ScalarValue, FunctionError>,
+) -> Result<(), FunctionError> {
+    input.for_each_row(context.control, output, |position, arguments| {
+        let context = &FunctionContext {
+            batch_row: Some((position, input.cache())),
+            ..*context
+        };
+        if !info.description.variadic_array {
+            return body(&FunctionCall { info, element: None, arguments, context });
         }
         let (array, fixed) = arguments.split_last().ok_or(FunctionError::InvalidProgram)?;
-        let ty = self.description.argument_types[fixed.len()].base_type().oid();
+        let ty = info.description.argument_types[fixed.len()].base_type().oid();
         let element = ty.array_element().ok_or(FunctionError::InvalidProgram)?.sql_type();
         let mut expanded = fixed.to_vec();
         if array.is_null() {
             // format() treats a NULL array as zero supplied parameters.
             use sql_types::postgres::routines::{Implementation, SessionFunction};
-            if matches!(self.implementation, Implementation::Session(SessionFunction::HashPartition { .. })) {
+            if matches!(info.implementation, Implementation::Session(SessionFunction::HashPartition { .. })) {
                 return Ok(ScalarValue::boolean(false));
             }
-            if self.implementation != Implementation::Session(SessionFunction::Format) {
+            if info.implementation != Implementation::Session(SessionFunction::Format) {
                 return Ok(ScalarValue::NULL);
             }
         } else {
@@ -70,8 +70,8 @@ impl FunctionInfo {
                 });
             }
         }
-        (self.entry)(&FunctionCall { info: self, element: Some(&element), arguments: &expanded, context })
-    }
+        body(&FunctionCall { info, element: Some(&element), arguments: &expanded, context })
+    })
 }
 
 impl<'call> FunctionCall<'call> {

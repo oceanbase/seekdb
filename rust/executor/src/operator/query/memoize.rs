@@ -14,10 +14,10 @@
 
 //! A lateral scan may replay only a complete, successfully read result.
 //! The cache and its memory charges are local to a nested-loop invocation.
-use physical_plan::OperatorKind;
 use super::*;
 use crate::operator::memory::Reservation;
 use physical_plan::InnerReuse;
+use physical_plan::OperatorKind;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -90,8 +90,9 @@ impl Cache {
     }
 
     fn rows(&self, outer: &[ScalarValue], memory: &MemoryBudget) -> Result<Rows, Error> {
-        let read =
-            |slot: physical_expr::InputSlot| Key::read(outer.get(slot.0).ok_or(Error::MissingInput)?);
+        let read = |slot: physical_expr::InputSlot| {
+            Key::read(outer.get(slot.0).ok_or(Error::MissingInput)?)
+        };
         let key = match self.strategy {
             InnerReuse::Memoize { slot, .. } => {
                 // Lookup results depend on equality of the search values.
@@ -229,14 +230,20 @@ impl<
         &mut self,
         node: &'a Operator<R::Table, R::Index>,
         ctx: &Context<'_, R>,
-        child: &mut Pull<'_, E>,
+        child: &mut ColumnPull<'_, E>,
+        child_layout: &RowLayout,
         measurements: &mut Option<state::Measurements<'a, R::Table, R::Index>>,
-    ) -> super::Batch<E> {
-        let Operator { kind: OperatorKind::Join {
-            inner: physical_plan::Inner::Query(plan),
-            condition,
+        columns: &mut columnar::Columns<'_>,
+    ) -> Result<(), E> {
+        let Operator {
+            kind:
+                OperatorKind::Join {
+                    inner: physical_plan::Inner::Query(plan),
+                    condition,
+                    ..
+                },
             ..
-        }, .. } = node
+        } = node
         else {
             return Err(R::invalid_row());
         };
@@ -258,6 +265,7 @@ impl<
             .map(|_| crate::operator::ProbeStats::default());
         let result = active.pull_with(
             child,
+            child_layout,
             None,
             samples.as_mut(),
             |left, _| {
@@ -280,9 +288,9 @@ impl<
                     prefixed,
                 })
             },
-            |probe, left, _| {
+            |probe, left| {
                 control.check()?;
-                let row = probe.rows.next(cache, || {
+                probe.rows.next(cache, || {
                     let inner = probe.inner.get_or_insert_with(|| {
                         if let Some(samples) = measurements {
                             samples.restart();
@@ -303,27 +311,29 @@ impl<
                         control,
                         memory,
                     };
-                    let Some(mut batch) = inner.read_rows(
-                        &plan.root,
-                        &context,
-                        measurements,
-                        &mut None,
+                    // Read exactly the row being probed. Stopping after a match
+                    // must not run expressions for another inner row.
+                    columnar::ChunkCursor::default().next(
+                        &mut |request, output| {
+                            inner.next(
+                                &plan.root,
+                                &context,
+                                measurements,
+                                &mut None,
+                                request,
+                                output,
+                            )
+                        },
+                        &plan.output,
                         NonZeroUsize::MIN,
-                    )?
-                    else {
-                        return Ok(None);
-                    };
-                    if batch.len() != 1 {
-                        return Err(R::invalid_row());
-                    }
-                    Ok(batch.pop())
-                })?;
-                Ok(row.map(|row| vec![row]))
+                    )
+                })
             },
             condition.output,
             |row| qualify(row, condition, inputs, eval, reader, control, memory, tests),
             // The parent may report a diagnostic or stop after this match.
             NonZeroUsize::MIN,
+            columns,
         );
         tests.record_pull(control, node, samples);
         if let Some(metrics) = control.metrics {

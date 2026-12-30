@@ -16,7 +16,6 @@
 
 use physical_plan::{AnnSearch, FulltextSearch};
 use sql_types::RowLayout;
-use std::ops::RangeInclusive;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use values::{RowAccess, ScalarValue};
@@ -550,42 +549,20 @@ pub trait ScanReader: ReadTypes {
     }
 }
 
-/// Lookup returns candidate primary keys. SQL fetches base rows from the
-/// same snapshot and rechecks the index predicate or join conditions.
+/// Bind the index to its base table on the statement snapshot. The
+/// resumable reader owns the index and bitmap scan iterators.
 pub trait IndexReader: ScanReader {
     type Index;
     type Probe;
-    type Locator: AsRef<[u8]>;
     fn invalid_row() -> Self::Error;
 
     /// Bind once for the scan or the entire inner side of an index join.
     fn prepare_index(&self, base: &Self::Storage, index: &Self::Index) -> Result<Self::Probe, Self::Error>;
 
-    /// Clustered indexes already yield base rows. Open that cursor once
-    /// instead of scanning locators and fetching each row again.
-    fn clustered_scan<'a>(
-        &'a self, _base: &'a Self::Storage, _probe: &Self::Probe, _key: &physical_plan::IndexSearch,
-    ) -> Result<Option<Self::Cursor<'a>>, Self::Error> {
-        Ok(None)
-    }
-
     fn index_endpoint(&self, _base: &Self::Storage, _probe: &Self::Probe, _bounds: &physical_plan::IndexEndpoint)
         -> Result<Option<i64>, Self::Error> {
         Err(Self::invalid_row())
     }
-
-    fn tuple_rows<'a>(
-        &'a self, _base: &'a Self::Storage, _searches: &[(&'a Self::Probe, &physical_plan::TupleSearch)],
-        _bitmap_rows: Option<&mut Option<u64>>,
-        _inputs: Option<&mut [ProbeStats]>,
-        _check: &'a mut dyn FnMut() -> Result<(), Self::Error>,
-    ) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Self::Error>> + 'a>, Self::Error> {
-        Err(Self::invalid_row())
-    }
-
-    fn lookup<'a>(
-        &self, base: &'a Self::Storage, probe: &Self::Probe, key: &physical_plan::IndexSearch,
-    ) -> Result<impl Iterator<Item = Result<Self::Locator, Self::Error>> + use<'a, Self>, Self::Error>;
 }
 
 pub trait AnnReader: ReadTypes {
@@ -603,25 +580,12 @@ pub trait FulltextReader: ReadTypes {
     ) -> Result<impl FulltextSource<Error = Self::Error> + Send + 'static, Self::Error>;
 }
 
-/// A worker opens, uses and drops its own cursor on the captured snapshot.
-pub trait PartitionReader: Sync {
-    type Error;
-    fn ordered(&self, range: RangeInclusive<i64>) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Self::Error>> + '_>, Self::Error>;
-    fn open(
-        &self, keys: RangeInclusive<i64>,
-    ) -> Result<impl Cursor<Error = Self::Error> + '_, Self::Error>;
-}
-
 pub trait PartitionedReader: IndexReader {
     fn worker_unavailable() -> Self::Error;
     /// Construct a worker-local reader on the calling statement's snapshot.
     fn worker_reader(&self) -> Option<impl FnOnce() -> Self + Send> where Self: Sized {
         None::<fn() -> Self>
     }
-    fn snapshot<'a>(
-        &'a self, table: &'a Self::Storage,
-        index: Option<(&'a Self::Probe, &'a physical_plan::TupleSearch)>,
-    ) -> Result<impl PartitionReader<Error = Self::Error> + 'a, Self::Error>;
 }
 
 /// The SQL dispatcher can instantiate any access path supported by a plan.

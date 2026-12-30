@@ -130,21 +130,19 @@ fn format_values(pattern: &ScalarValue, values: &[ScalarValue]) -> error::Result
 pub(crate) struct StoredCalls<'a>(pub Option<&'a str>);
 
 impl ExecutionServices for StoredCalls<'_> {
-    fn session_value(&self, function: SessionFunction, args: &[ScalarValue])
+    fn session_value(&self, function: SessionFunction, args: &[ScalarValue], _caller: &FunctionContext<'_>)
         -> Option<Result<ScalarValue, FunctionError>> {
-        Some(self.invoke_row(function, args, None))
-    }
-
-    fn invoke_row(&self, function: SessionFunction, args: &[ScalarValue], _caller: Option<&FunctionContext<'_>>) -> Result<ScalarValue, FunctionError> {
-        match (function, args) {
+        Some(match (function, args) {
             (SessionFunction::User, []) => self.0.map(system_view::text).ok_or(FunctionError::MissingInput),
-            (SessionFunction::CurrentSetting, [name])
-                if name.as_bytes()?.is_some_and(|key| key.eq_ignore_ascii_case(b"search_path")) =>
-                Ok(system_view::text(sql_types::postgres::MAINTENANCE_SEARCH_PATH)),
+            (SessionFunction::CurrentSetting, [name, ..]) => name.as_bytes()
+                .map_err(FunctionError::from)
+                .and_then(|key| key.filter(|key| key.eq_ignore_ascii_case(b"search_path"))
+                    .map(|_| system_view::text(sql_types::postgres::MAINTENANCE_SEARCH_PATH))
+                    .ok_or(FunctionError::MissingInput)),
             (SessionFunction::Format, [pattern, values @ ..]) =>
                 format_values(pattern, values).map_err(|_| FunctionError::InvalidText),
             _ => Err(FunctionError::MissingInput),
-        }
+        })
     }
 
     fn creation_namespace(&self) -> Result<Option<&str>, FunctionError> {
@@ -335,16 +333,16 @@ impl<'a> Calls<'a> {
         parameters: &[ScalarValue],
         control: ExecContext<'_>,
         mode: super::parallel::Mode,
-        mut deliver: impl FnMut(Vec<Vec<ScalarValue>>) -> error::Result<()>,
+        mut deliver: impl FnMut(&column_batch::DataChunk) -> error::Result<()>,
     ) -> error::Result<Option<u64>> {
         use super::parallel::Mode;
 
         let limit = super::OUTPUT_BATCH_ROWS;
         if let Mode::SingleCopy = mode {
-            if let Some((batch, reads)) =
+            if let Some((chunk, reads)) =
                 self.session.gather(self.access, plan, parameters, control)?
             {
-                deliver(batch)?;
+                deliver(&chunk)?;
                 return Ok(Some(reads));
             }
         }
@@ -363,8 +361,9 @@ impl<'a> Calls<'a> {
                         && !items.iter().any(|item| matches!(item, ProjectionItem::Compute { expr, .. } if expr.calls_wasm()
                             || (matches!(input.kind, OperatorKind::Scan { .. }) && !expr.independent()))));
                 let mut demand = if stream_first { std::num::NonZeroUsize::MIN } else { limit };
-                while let Some(batch) = batches.next_batch(demand)? {
-                    deliver(batch)?;
+                let mut chunk = column_batch::DataChunk::default();
+                while batches.next(demand, &mut chunk)? {
+                    deliver(&chunk)?;
                     demand = limit;
                 }
                 Ok(())
@@ -398,6 +397,7 @@ impl<'a> Calls<'a> {
 
     fn context(&self) -> EvalContext<'_> {
         let functions = FunctionContext {
+            relation: None,
             batch_row: None,
             session: &self.statement,
             services: self,
@@ -448,28 +448,32 @@ impl<'a> Calls<'a> {
 
     /// Only a non-null regproc value sent in this batch needs display names.
     /// The prepared metadata and reusable plan columns never retain the map.
-    pub(crate) fn output_columns<'columns>(
+    pub(super) fn output_columns<'columns, 'value, I>(
         &self,
         columns: &'columns [SelectColumn],
-        batch: &[Vec<ScalarValue>],
-    ) -> error::Result<Cow<'columns, [SelectColumn]>> {
+        values: impl Fn(usize) -> I,
+    ) -> error::Result<Cow<'columns, [SelectColumn]>>
+    where
+        I: Iterator<Item = Result<Cow<'value, ScalarValue>, physical_expr::Error>>,
+    {
         self.returned_records.borrow().validate_live(self.access)?;
         let mut output = Cow::Borrowed(columns);
         for (index, column) in columns.iter().enumerate() {
             let ty = column.descriptor.sql_type.base_type();
             if ty.is_composite() || ty.record_element().is_some() {
-                for row in batch {
-                    if let Some(bytes) = row[index].as_bytes().map_err(physical_expr::Error::from)? {
+                for value in values(index) {
+                    if let Some(bytes) = value?.as_bytes().map_err(physical_expr::Error::from)? {
                         physical_expr::record::check_stored(bytes)?;
                     }
                 }
             }
-            if column.descriptor.sql_type.oid() == Oid::REGPROC
-                && batch
-                    .iter()
-                    .any(|row| row.get(index).is_some_and(|value| !value.is_null()))
-            {
-                output.to_mut()[index].procedure_labels = Some(self.procedure_labels()?.into_owned());
+            if column.descriptor.sql_type.oid() == Oid::REGPROC {
+                for value in values(index) {
+                    if !value?.is_null() {
+                        output.to_mut()[index].procedure_labels = Some(self.procedure_labels()?.into_owned());
+                        break;
+                    }
+                }
             }
         }
         Ok(output)
@@ -492,8 +496,9 @@ impl<'a> Calls<'a> {
         system_view::text(key.show(&value))
     }
 
-    pub(super) fn invoke(&self, function: SessionFunction, arguments: &[ScalarValue]) -> error::Result<ScalarValue> {
-        self.invoke_at(function, arguments, &self.control, None)
+    pub(super) fn check_domain(&self, domain: Oid, value: &ScalarValue) -> error::Result<()> {
+        self.invoke_at(SessionFunction::DomainInput(domain, None), std::slice::from_ref(value), &self.control, None)?;
+        Ok(())
     }
 
     fn invoke_at(
@@ -708,7 +713,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 };
                 let mut found = false;
                 self.evaluate(|eval| read.execute(args, self.access, control, eval, |mut batches| {
-                    found = batches.next_batch(std::num::NonZeroUsize::MIN)?.is_some();
+                    found = batches.next(std::num::NonZeroUsize::MIN, &mut column_batch::DataChunk::default())?;
                     Ok(())
                 }))?;
                 Ok(ScalarValue::boolean(found))
@@ -736,22 +741,11 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                     self.comparisons.borrow_mut().insert(oid, program.clone());
                     program
                 };
-                self.evaluate(|ctx| Ok(program.evaluate_with_context(args, ctx)?))
-            }
-            (Wasm { oid, .. }, args) => {
-                if args.iter().any(ScalarValue::is_null) {
-                    return Ok(ScalarValue::NULL);
-                }
-                // Stored row checks route through a RowCall and do not keep
-                // their expression tree here. Use the resolved signature.
-                let definition = self.access.resolver()?.block_function(oid)?.definition;
-                let query::FunctionBody::Wasm { result, .. } = definition.body else {
-                    return Err(sql_error::invalid_row());
-                };
-                sql_function::execute_one(
-                    &function, definition.args.iter(), args, &result.sql_type(),
-                    &FunctionContext { control, ..self.context().functions }, batch_row,
-                ).map_err(|failure| self.execution_error(physical_expr::Error::from(failure).into()))
+                self.evaluate(|ctx| {
+                    let functions = FunctionContext { control, batch_row, ..ctx.functions };
+                    let evaluation = physical_expr::ColumnEvaluation::values(args, &[], EvalContext { functions, ..ctx });
+                    Ok(evaluation.value(&program)?)
+                })
             }
             (Stored(call), args) => self.invoke_routine(call, args),
             (ToJsonb(Some(ty)), [value]) => {
@@ -1177,7 +1171,13 @@ Ok(self.access.resolver()?.constraint_definition(
                 let checks = std::sync::Arc::clone(checks);
                 drop(cache);
                 for check in checks.iter() {
-                    if let Err(error) = check.verify_with_calls("", arguments, None, &|f, args| self.invoke_at(f, args, control, batch_row)) {
+                    let context = self.context();
+                    let functions = FunctionContext { control, batch_row, ..context.functions };
+                    let checks = crate::CheckContext(EvalContext { functions, ..context });
+                    if let Err(error) = check.verify_in("", arguments, None, &checks) {
+                        // SQL return domains and soft input checks may consume the
+                        // error here, before the outer execution boundary.
+                        let error = self.execution_error(error);
                         if let Some(offset) = position {
                             if matches!(error.downcast_ref::<catalog::Error>(),
                                 Some(catalog::Error::DomainNull { .. } | catalog::Error::DomainCheckViolation { .. }))
@@ -1520,14 +1520,6 @@ impl Calls<'_> {
         arguments: &[ScalarValue],
     ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, physical_expr::Error> {
         match (function, arguments) {
-            (SessionFunction::JsonPopulate { mode, target, .. }, args) => {
-                let rows = self.type_input().populate_rows(target, mode, args, None).map_err(function_error)?;
-                Ok(Box::new(rows.into_iter()))
-            }
-            (SessionFunction::StringToTable, [input, delimiter, rest @ ..]) => {
-                let rows = split_text(input, delimiter, rest, None).map_err(function_error)?;
-                Ok(Box::new(rows.map(|part| vec![part.map_or(ScalarValue::NULL, system_view::text)])))
-            }
             (SessionFunction::RegexpSplitTable, [input, pattern, flags @ ..]) => {
                 let rows = (|| -> error::Result<_> {
                     let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
@@ -1725,23 +1717,18 @@ impl ExecutionServices for Calls<'_> {
         }
     }
 
-    fn session_value(&self, function: SessionFunction, arguments: &[ScalarValue]) -> Option<Result<ScalarValue, FunctionError>> {
-        Some(self.invoke_row(function, arguments, None))
-    }
-
-    fn invoke_row(
-        &self, function: SessionFunction, arguments: &[ScalarValue], caller: Option<&FunctionContext<'_>>,
-    ) -> Result<ScalarValue, FunctionError> {
-        match caller {
-            Some(context) => self.invoke_at(function, arguments, context.control, context.batch_row),
-            None => self.invoke(function, arguments),
-        }.map_err(|error| self.service_failure(error))
+    fn session_value(
+        &self, function: SessionFunction, arguments: &[ScalarValue], caller: &FunctionContext<'_>,
+    ) -> Option<Result<ScalarValue, FunctionError>> {
+        Some(self.invoke_at(function, arguments, caller.control, caller.batch_row)
+            .map_err(|error| self.service_failure(error)))
     }
 
     fn execute(
-        &self, function: SessionFunction, control: &dyn sql_function::ExecutionControl,
+        &self, function: SessionFunction, context: &FunctionContext<'_>,
         input: sql_function::FunctionInput<'_>, output: &mut column_batch::ColumnWriter<'_>,
     ) -> Result<(), FunctionError> {
+        let control = context.control;
         if let SessionFunction::Wasm { oid, .. } = function {
             return self.execute_wasm(oid, control, input, output).map_err(|error| self.service_failure(error));
         }
@@ -1771,7 +1758,7 @@ impl ExecutionServices for Calls<'_> {
         })
     }
 
-    fn call_set_in(&self, function: SessionFunction, arguments: &[ScalarValue], result: &sql_types::SqlType,
+    fn call_set(&self, function: SessionFunction, arguments: &[ScalarValue], result: &sql_types::SqlType,
         fields: &[(String, Oid)], memory: &dyn column_batch::MemoryAccount) -> Result<sql_function::SetRows, FunctionError> {
         if let SessionFunction::Stored(call) = function {
             let mut charge = memory.reserve_bytes(0)?;
@@ -1816,12 +1803,7 @@ impl ExecutionServices for Calls<'_> {
                 .map_err(|error| self.service_failure(error))?;
             return Ok(Box::new(rows.map(|part| Ok(vec![part.map_or(ScalarValue::NULL, system_view::text)]))));
         }
-        self.call_set_typed(function, arguments, result)
-    }
-
-    fn call_set_typed(&self, function: SessionFunction, args: &[ScalarValue], result: &sql_types::SqlType)
-        -> Result<sql_function::SetRows, FunctionError> {
-        if let (SessionFunction::Unnest(oid), [raw]) = (function, args) {
+        if let (SessionFunction::Unnest(oid), [raw]) = (function, arguments) {
             if !oid.is_builtin() || oid == Oid::RECORD_ARRAY {
                 let input = text_arg(raw).map_err(|e| self.service_failure(e))?;
                 let array = sql_types::postgres::Array::parse(input, Oid::TEXT_ARRAY)
@@ -1843,10 +1825,18 @@ impl ExecutionServices for Calls<'_> {
             }
         }
         if let SessionFunction::JsonPopulate { mode, target, .. } = function {
-            let rows = self.type_input().populate_rows(target, mode, args, Some(result)).map_err(|e| self.service_failure(e))?;
+            let rows = self.type_input().populate_rows(target, mode, arguments, result).map_err(|e| self.service_failure(e))?;
             return Ok(Box::new(rows.into_iter().map(Ok)));
         }
-        self.call_set(function, args)
+        if let SessionFunction::NumericSeries = function {
+            return sql_function::numeric_series(arguments);
+        }
+        if let SessionFunction::TimestampSeries { zoned } = function {
+            let clock = zoned.then(|| Box::new(self.clock.clone()) as Box<dyn values::TimestampTimeZone>);
+            return sql_function::timestamp_series(arguments, clock);
+        }
+        let rows = self.invoke_set(function, arguments).map_err(|error| self.service_failure(error.into()))?;
+        Ok(Box::new(rows.map(Ok)))
     }
 
     fn composite_types(&self, oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {
@@ -1863,19 +1853,6 @@ impl ExecutionServices for Calls<'_> {
             })
             .map_err(|err| self.service_failure(err))?;
         Ok(fields.into_iter().map(|(_, ty)| ty).collect())
-    }
-
-    fn call_set(&self, function: SessionFunction, arguments: &[ScalarValue])
-        -> Result<sql_function::SetRows, FunctionError> {
-        if let SessionFunction::NumericSeries = function {
-            return sql_function::numeric_series(arguments);
-        }
-        if let SessionFunction::TimestampSeries { zoned } = function {
-            let clock = zoned.then(|| Box::new(self.clock.clone()) as Box<dyn values::TimestampTimeZone>);
-            return sql_function::timestamp_series(arguments, clock);
-        }
-        let rows = self.invoke_set(function, arguments).map_err(|error| self.service_failure(error.into()))?;
-        Ok(Box::new(rows.map(Ok)))
     }
 
     fn transaction_micros(&self) -> Option<i64> {

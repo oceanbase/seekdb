@@ -562,7 +562,7 @@ impl Session {
         max_rows: i32,
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
-            Vec<Vec<ScalarValue>>,
+            Option<&[ScalarValue]>,
             ObjectNames<'_>,
         ) -> error::Result<()>,
     ) -> error::Result<(u64, bool)> {
@@ -634,7 +634,7 @@ impl Session {
 
     pub(super) fn cursor(
         &mut self, command: &Node, source: &[u8],
-        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let name = std::str::from_utf8(command.as_text())?;
         if let Some(node) = command.cursor_query() {
@@ -687,7 +687,7 @@ impl Session {
         backward: bool,
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
-            Vec<Vec<ScalarValue>>,
+            Option<&[ScalarValue]>,
             ObjectNames<'_>,
         ) -> error::Result<()>,
     ) -> error::Result<u64> {
@@ -712,20 +712,17 @@ impl Session {
         if !span.is_empty() {
             cursor.validate_records(&self.read_access()?, false)?;
         }
-        let mut rows = span.map(|index| {
-            let mut row = cursor.row(index)?;
-            row.truncate(cursor.columns.len());
-            Ok(row)
-        }).collect::<error::Result<Vec<_>>>()?;
-        if backward {
-            rows.reverse();
+        let names = ObjectNames { binary_cursor: cursor.binary, ..ObjectNames::new(None) };
+        let count = span.len() as u64;
+        if span.is_empty() {
+            emit(&cursor.columns, None, names)?;
         }
-        let count = rows.len() as u64;
-        emit(
-            &cursor.columns,
-            rows,
-            ObjectNames { binary_cursor: cursor.binary, ..ObjectNames::new(None) },
-        )?;
+        let mut span = span;
+        while let Some(index) = if backward { span.next_back() } else { span.next() } {
+            let row = cursor.row(index)?;
+            let values = row.get(..cursor.columns.len()).ok_or_else(sql_error::invalid_row)?;
+            emit(&cursor.columns, Some(values), names)?;
+        }
         Ok(count)
     }
 
@@ -843,11 +840,7 @@ impl Session {
             self.finish_command(checks.into_inner());
             None
         } else if locking {
-            self.locking_read(&mut |fields, batch, _| {
-                if columns.is_empty() { columns.extend_from_slice(fields); }
-                rows.extend(batch);
-                Ok(())
-            }, |access, _| {
+            ((columns, rows), _) = self.locking_rows(|access, _| {
                 let mut plan = super::compile_read(access, query, super::Parameters::Simple)?;
                 eager_casts = Some(super::record::RecordCasts::capture(access.resolver()?, &plan, true)?);
                 lock_scan = LockScan::retain(&mut plan, access)?;

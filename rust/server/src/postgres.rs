@@ -535,8 +535,8 @@ impl QueryHandler {
         output.set_format(&session);
         let mut execute = |session: &mut Session, values: &[ScalarValue]| {
             let parameters = prepared.map(|portal| (&portal.statement.statement.metadata, values));
-            session.query(sql.as_bytes(), parameters, failed, |columns, batch, names| {
-                output.write(columns, batch, names)
+            session.query(sql.as_bytes(), parameters, failed, |columns, row, names| {
+                output.write(columns, row, names)
             })
         };
         let reply = match prepared {
@@ -615,8 +615,8 @@ impl QueryHandler {
         };
         let mut output = output::Rows::new(&self.output, &format, Some(&columns));
         output.set_format(&session);
-        let reply = session.execute_cursor_portal(portal, max_rows, &mut |cols, batch, names| {
-            output.write(cols, batch, names)
+        let reply = session.execute_cursor_portal(portal, max_rows, &mut |cols, row, names| {
+            output.write(cols, row, names)
         });
         for name in session.take_closed_portals() {
             store.rm_portal(if name.is_empty() { DEFAULT_NAME } else { &name });

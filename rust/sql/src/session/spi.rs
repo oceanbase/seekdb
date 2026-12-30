@@ -211,7 +211,7 @@ pub(super) fn assignment(
     let program = plan_builder::build_row_assignment(&assigned, &[], target.sql_type())?;
     let functions = Calls::new(session, access);
     let result = functions.evaluate(|ctx| {
-        Ok(program.evaluate_with_values(&[], std::slice::from_ref(value), ctx)?)
+        Ok(physical_expr::ColumnEvaluation::values(&[], std::slice::from_ref(value), ctx).value(&program)?)
     })?;
     if functions.changes().is_some() {
         return Err(sql_error::unsupported());
@@ -247,13 +247,14 @@ pub(in crate::session) fn read(
     };
     spi.query(plan, parameters, |mut batches| {
         let mut request = limit;
-        while let Some(batch) = batches.next_batch(request)? {
-            rows.processed += batch.len() as u64;
+        let mut chunk = column_batch::DataChunk::default();
+        while batches.next(request, &mut chunk)? {
+            rows.processed += chunk.logical_len() as u64;
             if matches!(demand, Demand::Discard) {
                 continue;
             }
             if rows.first.is_none() {
-                rows.first = batch.into_iter().next();
+                rows.first = super::owned_rows(&chunk, batches.layout()).next().transpose()?;
             }
             if matches!(demand, Demand::All) {
                 continue;

@@ -65,3 +65,8 @@ Result (actual rows=6.00 loops=1)
           SubPlan Build Fallbacks: 1 (rescan)
           ->  Seq Scan on pg_temp.lk i (actual rows=715.86 loops=7)
                 Output: i.k, i.v
+matched
+t
+t
+calls
+1

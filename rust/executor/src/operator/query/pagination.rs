@@ -20,13 +20,47 @@ use super::{
 };
 use crate::operator::{memory::Reservation, MemoryLimit};
 use column_batch::DataChunk;
+use physical_expr::{compare_for_ordering, ColumnEvaluation};
+use physical_plan::{BoundSortKey, SortKey};
 use std::num::NonZeroUsize;
-use values::ScalarValue;
+use values::{NullOrder, ScalarValue};
 
 pub(super) struct Page {
     skip: u64,
     remaining: u64,
     boundary: Option<(Vec<ScalarValue>, Reservation)>,
+}
+
+fn key_value(
+    input: &DataChunk,
+    position: usize,
+    key: &BoundSortKey<'_>,
+) -> Result<ScalarValue, Error> {
+    let column = input
+        .columns()
+        .get(key.key.slot.0)
+        .ok_or(Error::MissingInput)?;
+    Ok(column.read(key.declaration, position)?)
+}
+
+fn is_peer(
+    input: &DataChunk,
+    position: usize,
+    previous: &[ScalarValue],
+    keys: &[BoundSortKey<'_>],
+) -> Result<bool, Error> {
+    for (value, key) in previous.iter().zip(keys) {
+        let next = key_value(input, position, key)?;
+        let order = compare_for_ordering(
+            value.view(key.declaration)?,
+            next.view(key.declaration)?,
+            NullOrder::First,
+        )?;
+        if !order.is_eq() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 impl Page {
@@ -57,9 +91,11 @@ impl Page {
                         RowBound::Parameter(slot) => {
                             params.get(*slot).ok_or(Error::MissingInput)?.as_i64()?
                         }
-                        RowBound::Expression(expr) => expr
-                            .evaluate_with_values(eval.outer.unwrap_or_default(), params, eval)?
-                            .as_i64()?,
+                        RowBound::Expression(expr) => {
+                            ColumnEvaluation::values(eval.outer.unwrap_or_default(), params, eval)
+                                .value(expr)?
+                                .as_i64()?
+                        }
                     };
                     match value {
                         None => Ok(default),
@@ -127,16 +163,15 @@ impl Page {
                 return Ok(false);
             }
             let (layout, order) = ties.ok_or(Error::InvalidProgram)?;
-            let bound = physical_plan::SortKey::bind_all(order, layout)?;
+            let bound = SortKey::bind_all(order, layout)?;
             let position = output
                 .rows()
                 .position(0, output.physical_len())
                 .ok_or(Error::InvalidRow)?;
-            let mut row = Vec::new();
-            output
-                .row(layout, position, &mut row)
-                .map_err(Error::from)?;
-            return Ok(crate::operator::groups::same_group(keys, &row, &bound)?);
+            if output.columns().len() != layout.len() {
+                return Err(Error::InvalidRow.into());
+            }
+            return Ok(is_peer(output, position, keys, &bound)?);
         }
         if self.done() {
             return Ok(false);
@@ -159,15 +194,9 @@ impl Page {
                 .iter(output.physical_len())
                 .last()
                 .ok_or(Error::InvalidRow)?;
-            let keys = physical_plan::SortKey::bind_all(order, layout)?
-                .into_iter()
-                .map(|key| {
-                    let column = output
-                        .columns()
-                        .get(key.key.slot.0)
-                        .ok_or(Error::MissingInput)?;
-                    column.read(key.declaration, last).map_err(Error::from)
-                })
+            let keys = SortKey::bind_all(order, layout)?
+                .iter()
+                .map(|key| key_value(output, last, key))
                 .collect::<Result<Vec<_>, _>>()?;
             let mut charge = ctx.memory.reserve();
             charge.grow(row_bytes(&keys))?;

@@ -144,8 +144,8 @@ impl Exists {
                     .as_deref()
                     .map_or(control, |m| control.with_metrics(m));
                 let mut found = false;
-                read.execute(values, access, control, eval, |mut rows| {
-                    found = rows.next_batch(std::num::NonZeroUsize::MIN)?.is_some();
+                read.execute(values, access, control, eval, |mut batches| {
+                    found = batches.next(std::num::NonZeroUsize::MIN, &mut column_batch::DataChunk::default())?;
                     Ok(())
                 })?;
                 Ok(found)
