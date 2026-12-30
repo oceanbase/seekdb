@@ -33,3 +33,20 @@ INSERT INTO tags VALUES('Ab',1) ON CONFLICT(lower(label),lower(label)) DO NOTHIN
 INSERT INTO tags VALUES('aB',2) ON CONFLICT(lower(label)||'') DO NOTHING;
 INSERT INTO tags VALUES('aB',3) ON CONFLICT((lower(label))) DO UPDATE SET n=EXCLUDED.n RETURNING label,n;
 DROP TABLE tags;
+
+-- Infer the expression index by the bound date, not the input spelling.
+SET DateStyle = 'ISO, DMY';
+CREATE TABLE visit_days(d date, n int);
+CREATE UNIQUE INDEX visit_offset ON visit_days ((d - DATE '01/02/2024'));
+INSERT INTO visit_days VALUES ('2024-02-03',1);
+INSERT INTO visit_days VALUES ('2024-02-03',2)
+  ON CONFLICT ((d - DATE '01/02/2024')) DO NOTHING RETURNING n;
+SET DateStyle = 'ISO, MDY';
+--error 42P10
+INSERT INTO visit_days VALUES ('2024-02-03',3)
+  ON CONFLICT ((d - DATE '01/02/2024')) DO UPDATE SET n=excluded.n;
+INSERT INTO visit_days VALUES ('2024-02-03',4)
+  ON CONFLICT ((d - DATE '2024-02-01')) DO UPDATE SET n=excluded.n RETURNING d,n;
+SELECT d,n FROM visit_days;
+DROP TABLE visit_days;
+RESET DateStyle;

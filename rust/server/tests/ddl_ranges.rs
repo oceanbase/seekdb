@@ -68,4 +68,31 @@ fn ddl_ranges_keep_the_definition_zone_across_writes() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0][0].truth().unwrap(), Truth::True);
     assert_eq!(rows[1][0].truth().unwrap(), Truth::False);
+
+    // Reuse the partial index across equivalent local and UTC spellings.
+    let skipped = run("INSERT INTO visits VALUES (1, '2023-12-31 16:40+00')
+        ON CONFLICT (id) WHERE ts <@ '[2023-12-31 16:00,2023-12-31 17:00)'::tstzrange
+        DO NOTHING RETURNING id")
+    .unwrap();
+    assert!(skipped.is_empty());
+    let updated = run("INSERT INTO visits VALUES (1, '2023-12-31 16:50+00')
+        ON CONFLICT (id) WHERE ts <@ '[2024-01-01 00:00+08,2024-01-01 01:00+08)'::tstzrange
+        DO UPDATE SET id = 2 RETURNING id")
+    .unwrap();
+    assert_eq!(updated.len(), 1);
+    assert_eq!(updated[0][0].as_i64().unwrap(), Some(2));
+
+    run("CREATE TABLE days (d date, n int)").unwrap();
+    run("CREATE UNIQUE INDEX day_offset ON days ((d - DATE '2024-01-01'))").unwrap();
+    run("INSERT INTO days VALUES ('2024-01-02', 1)").unwrap();
+    let skipped = run("INSERT INTO days VALUES ('2024-01-02', 2)
+        ON CONFLICT ((d - DATE '2024-01-01')) DO NOTHING RETURNING n")
+    .unwrap();
+    assert!(skipped.is_empty());
+    run("INSERT INTO days VALUES ('2024-01-02', 3)
+        ON CONFLICT ((d - DATE '2024-01-01')) DO UPDATE SET n = days.n + excluded.n")
+    .unwrap();
+    let rows = run("SELECT n FROM days").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0].as_i64().unwrap(), Some(4));
 }

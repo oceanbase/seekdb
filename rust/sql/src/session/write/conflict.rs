@@ -14,6 +14,7 @@
 
 use super::{Access, ExecContext};
 use crate::rows::BindingId;
+use binding::state::Parameters;
 use catalog::Relation;
 use parser::query::ConflictSelect;
 use sql_error::{Diagnostic, SqlState};
@@ -230,10 +231,18 @@ impl Conflict {
                     return Err(report.at_offset(write.node.conflict_clause().ok_or_else(sql_error::syntax)?.span().start).into());
                 }
                 let resolver = access.resolver()?;
-                let lookup = binding::state::Binder::simple(resolver);
+                // Infer both keys and predicates with the literal settings used at Parse.
+                let mut context = write.settings.binding(table.schema_name.as_bytes(), false);
+                let current;
+                if let Parameters::Bound(_, input) = types {
+                    context.temporal_converter = Some(input);
+                } else if let (Some((_, settings)), Some(timestamp)) = (access.settings, access.transaction_micros) {
+                    current = crate::temporal::Input::new(settings, timestamp);
+                    context.temporal_converter = Some(&current);
+                }
+                let lookup = binding::state::Binder::simple(resolver).with_temporal_input(context.temporal_converter);
                 let bind = |node: &parser::Node| binding::bind_table_expression(
-                    node, table.metadata(), table.name.as_bytes(),
-                    write.settings.binding(table.schema_name.as_bytes(), false), &lookup,
+                    node, table.metadata(), table.name.as_bytes(), context, &lookup,
                 );
                 let mut required = Vec::new();
                 for node in names {
@@ -295,8 +304,7 @@ impl Conflict {
                 let inference = write.node.conflict_predicate().map(|node| {
                     binding::bind_row_expression(
                         node, table.metadata(), write.node.insert_target_alias().unwrap_or(table.name.as_bytes()),
-                        write.settings.binding(table.schema_name.as_bytes(), false), &lookup,
-                        query::RowExpressionKind::Filter,
+                        context, &lookup, query::RowExpressionKind::Filter,
                     )
                 }).transpose()?;
                 if table.is_partitioned() {
@@ -484,8 +492,14 @@ impl Conflict {
                         node = assignments;
                     }
                 }
+                // The action rebinds the index expressions and partial predicate to find
+                // the conflicting row. Only its parameter slots differ from the INSERT.
+                let action_types = match types {
+                    Parameters::Bound(_, input) => Parameters::Bound(&params, input),
+                    _ => Parameters::Prepared(&params),
+                };
                 let compile = |source| crate::write::prepare_action(
-                    access.resolver()?, source, binding::state::Parameters::Prepared(&params),
+                    access.resolver()?, source, action_types,
                     |name, kind| match select_lock {
                         Some(lock) => access.conflict_read(name, lock != ConflictSelect::Unlocked),
                         None => access.action_target(name, kind, crate::write::ViewCommand::Conflict),
