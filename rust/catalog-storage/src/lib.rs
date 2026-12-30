@@ -222,23 +222,12 @@ pub struct IndexSource {
     pub online: Option<OnlineIndex>,
 }
 
-/// Prepare entries from the initial snapshot. The storage engine retains
-/// ownership of all writes and final concurrent-build validation.
-pub trait IndexScan {
-    fn scan(
-        &self,
-        rows: impl Iterator<Item = error::Result<ScannedRow>>,
-        insert: impl FnMut(&[u8], &[u8], storage_row::IndexRows) -> error::Result<()>,
-    ) -> error::Result<()>;
-}
-
 /// A newly allocated index with no prior baseline.
 pub trait NewIndex {
     fn backfill(
         self,
         source: IndexSource,
         unique: bool,
-        scan: Option<impl IndexScan>,
         project: impl FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows>,
         duplicate: impl Fn(TabletId, &[u8], &[u8], error::Error) -> error::Result<()>,
     ) -> error::Result<()>;

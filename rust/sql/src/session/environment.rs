@@ -385,11 +385,9 @@ impl Session {
             if tx.is_read_only() {
                 return Err(error::transaction::Failure::ReadOnly.into());
             }
-            session.with_ddl_context(tx, |ddl| {
-                command.execute(ddl, |name| {
-                    session.execution_settings().superuser()
-                        || Key::named(name.as_bytes()).is_some_and(|key| !key.superuser_only())
-                })
+            command.execute(&session.ddl_context(tx)?, |name| {
+                session.execution_settings().superuser()
+                    || Key::named(name.as_bytes()).is_some_and(|key| !key.superuser_only())
             })
         })
     }

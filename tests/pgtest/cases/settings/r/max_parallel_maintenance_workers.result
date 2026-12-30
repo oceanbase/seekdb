@@ -26,6 +26,8 @@ count
 2
 count
 20002
+max_parallel_maintenance_workers
+4
 count	sum
 77	771771
 k

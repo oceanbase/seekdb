@@ -388,19 +388,22 @@ impl SchemaChange for CatalogTransaction<'_> {
 // A locked index must describe both the transaction's fixed view and
 // the table being published. Compare ordered streams through the last
 // row, including inserts and deletes at either end.
-fn index_rows(
-    mut rows: crate::TabletScan, mut fixed: Option<crate::TabletScan>,
-) -> impl Iterator<Item = error::Result<ScannedRow>> {
-    let mut next = move || -> error::Result<_> {
-        let row = rows.next().transpose()?;
-        if let Some(fixed) = &mut fixed {
-            if fixed.next().transpose()? != row {
-                return Err(error::transaction::Failure::StaleWrite.into());
-            }
-        }
-        Ok(row.map(|(key, row)| (key, row.value)))
+fn visit_index_rows(
+    mut rows: crate::TabletScan,
+    fixed: Option<crate::TabletScan>,
+    mut visit: impl FnMut(&[u8], &[u8]) -> error::Result<()>,
+) -> error::Result<()> {
+    let Some(mut fixed) = fixed else {
+        return rows.try_for_each_row(|primary, _, row| visit(primary, row));
     };
-    std::iter::from_fn(move || next().transpose())
+    loop {
+        let row = rows.next().transpose()?;
+        if fixed.next().transpose()? != row {
+            return Err(error::transaction::Failure::StaleWrite.into());
+        }
+        let Some((primary, row)) = row else { return Ok(()) };
+        visit(&primary, &row.value)?;
+    }
 }
 
 impl NewIndex for StagedTablet<'_> {
@@ -408,7 +411,6 @@ impl NewIndex for StagedTablet<'_> {
         self,
         source: catalog_storage::IndexSource,
         unique: bool,
-        scan: Option<impl catalog_storage::IndexScan>,
         mut project: impl FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows>,
         duplicate: impl Fn(TabletId, &[u8], &[u8], error::Error) -> error::Result<()>,
     ) -> error::Result<()> {
@@ -449,12 +451,8 @@ impl NewIndex for StagedTablet<'_> {
         } else {
             None
         };
-        let rows = initial.scan(all())?;
-
-        // Parallel preparation changes only how the initial keys are
-        // produced. Both paths append in scan order to the same index runs.
-        let mut append = |primary: &[u8], row: &[u8], entries: storage_row::IndexRows| {
-            for entry in entries {
+        visit_index_rows(initial.scan(all())?, fixed, |primary, row| {
+            for entry in project(primary, row)? {
                 if let Err(error) = runs.append(&entry.key, entry.value_or(primary), unique) {
                     let error = error::Error::from(error);
                     if matches!(crate::transaction_failure(&error), Some(error::transaction::Failure::DuplicateKey { .. })) {
@@ -465,17 +463,7 @@ impl NewIndex for StagedTablet<'_> {
                 crate::catalog_step("backfill");
             }
             Ok(())
-        };
-        if let Some(scan) = scan {
-            scan.scan(index_rows(rows, fixed), append)?;
-        } else if fixed.is_some() {
-            for row in index_rows(rows, fixed) {
-                let (primary, row) = row?;
-                append(&primary, &row, project(&primary, &row)?)?;
-            }
-        } else {
-            rows.try_for_each_row(|primary, _, row| append(primary, row, project(primary, row)?))?;
-        }
+        })?;
         drop(initial);
         let Some(online) = online else { return runs.finish() };
         let finish = || {

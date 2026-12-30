@@ -15,7 +15,6 @@
 //! Build a physical or partitioned index from its SQL definition.
 pub(crate) mod storage;
 pub(crate) mod backfill;
-pub(crate) mod scan;
 
 use crate::host::{Execution, StatementAccess};
 use crate::notices::relation_exists;

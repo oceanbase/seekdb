@@ -204,13 +204,6 @@ impl SessionSettings {
         matches!(self.get(Key::ComputeQueryId), Some(Value::Text(mode)) if mode == "on")
     }
 
-    pub fn max_parallel_maintenance_workers(&self) -> usize {
-        let Some(Value::Integer(workers)) = self.get(Key::MaxParallelMaintenanceWorkers) else {
-            unreachable!()
-        };
-        usize::try_from(*workers).expect("validated max_parallel_maintenance_workers")
-    }
-
     pub fn max_parallel_workers(&self) -> usize {
         let Some(Value::Integer(workers)) = self.get(Key::MaxParallelWorkers) else {
             unreachable!()

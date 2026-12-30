@@ -28,6 +28,7 @@ SET LOCAL max_parallel_maintenance_workers=0;
 CREATE INDEX mi_single ON mi_work(k,i);
 SELECT count(*),sum(i) FROM mi_work WHERE k=0;
 DROP INDEX mi_single;
+-- A nonzero maintenance setting must preserve the same index contents.
 SET LOCAL max_parallel_workers=1;
 SET LOCAL max_parallel_maintenance_workers=4;
 CREATE INDEX mi_pair ON mi_work(k,i);
@@ -42,11 +43,12 @@ ROLLBACK TO before_duplicate;
 SELECT count(*) FROM mi_work;
 REINDEX INDEX mi_pair;
 REINDEX INDEX mi_unique;
+SHOW max_parallel_maintenance_workers;
 SELECT count(*),sum(i) FROM mi_work WHERE k=0;
 ROLLBACK;
 
--- Concurrent builds feed more than one preparation batch into the same
--- storage runs. Check publication and duplicate detection across batches.
+-- An online index still needs to publish all keys and reject duplicates
+-- even when the matching rows are far apart in the source table.
 SET max_parallel_maintenance_workers=2;
 CREATE TABLE mi_online (i int, k int);
 INSERT INTO mi_online SELECT g,g%9000 FROM generate_series(1,10000) g;

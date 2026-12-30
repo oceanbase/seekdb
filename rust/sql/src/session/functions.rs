@@ -1044,7 +1044,7 @@ Ok(self.access.resolver()?.constraint_definition(
                         let namespace = self.session.temporary.get_or_init(Default::default);
                         if resolver.namespace_oid(namespace.name())?.is_none() {
                             let tx = self.access.owner.ok_or_else(sql_error::unsupported)?;
-                            self.session.with_ddl_context(tx, |ddl| ddl.ensure_temporary_namespace(namespace))?;
+                            self.session.ddl_context(tx)?.ensure_temporary_namespace(namespace)?;
                             namespace.record_access();
                         }
                         schema = Some(namespace.name());
