@@ -148,7 +148,15 @@ fn calendar_range_probes_compare_session_input_with_stored_bounds() {
         ] {
             let ty = oid.sql_type();
             let bound = input_value(Some(&ctx), local.into(), &ty).unwrap();
-            let probe = RangeProbe::new(procedure::RANGE_OVERLAPS, oid, &bound).unwrap();
+            // The planner must pass the bound value to the probe without parsing it again.
+            let literal = query::Expr::Literal(Box::new(query::Literal {
+                bytes: bound.as_bytes().unwrap().unwrap().into(),
+                return_type: ty.clone(),
+                form: query::LiteralForm::Temporal,
+            }));
+            let planned = optimizer::query_optimizer::constant_value(&literal).unwrap();
+            assert_eq!(planned.as_bytes().unwrap(), bound.as_bytes().unwrap());
+            let probe = RangeProbe::new(procedure::RANGE_OVERLAPS, oid, &planned).unwrap();
             for (raw, expected) in [(inside, true), (outside, false)] {
                 let stored = input_value(None, raw.into(), &ty).unwrap();
                 assert_eq!(probe.matches(&stored).unwrap(), expected, "{raw}");
@@ -192,6 +200,13 @@ fn timestamp_range_text_round_trips_in_the_session_zone() {
                     sql_types::SqlType::named_array(Oid(80001), Oid(80000), Some(oid)).unwrap();
                 let via_domain = convert_value(&ctx, value.clone(), &domain_array, &text).unwrap();
                 assert_eq!(via_domain.as_bytes().unwrap(), output.as_bytes().unwrap());
+                let stored = std::str::from_utf8(value.as_bytes().unwrap().unwrap()).unwrap();
+                let array = sql_types::postgres::Array::parse(stored, oid).unwrap();
+                let element = domain_array.array_storage_element().unwrap();
+                let first = sql::array_element(array.elements[0].as_deref().unwrap(), element).unwrap();
+                let local = convert_value(&ctx, first, &element.sql_type(), &text).unwrap();
+                let start = std::str::from_utf8(local.as_bytes().unwrap().unwrap()).unwrap();
+                assert!(start.contains("2024-01-01 08:00:00+08"), "{start}");
                 assert_eq!(domain_array.array_element_oid(), Some(Oid(80000)));
             }
             let restored = convert_value(&ctx, output, &text, &ty).unwrap();

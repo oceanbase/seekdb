@@ -103,7 +103,7 @@ pub(crate) fn calendar_item(
     }
 }
 
-pub(crate) fn calendar_range(
+pub fn calendar_range(
     raw: &str,
     oid: Oid,
     style: DateStyle,

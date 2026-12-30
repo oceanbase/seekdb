@@ -173,11 +173,13 @@ impl TemporalConverter for Input {
         use sql_types::Oid;
         let oid = target.oid();
         let element = oid.array_element().unwrap_or(oid);
-        if !matches!(element, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::TIME | Oid::TIME_WITH_TIME_ZONE) {
+        if !element.is_calendar_scalar() && !element.is_calendar_range()
+            && !matches!(element, Oid::TIME | Oid::TIME_WITH_TIME_ZONE)
+        {
             return Ok(None);
         }
         let value = self.parse(text, target).map_err(physical_expr::Error::from)?;
-        let bytes = if oid.is_true_array() || matches!(oid, Oid::TIME | Oid::TIME_WITH_TIME_ZONE) {
+        let bytes = if !oid.is_calendar_scalar() {
             value.as_bytes().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?.into()
         } else {
             value.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?.to_le_bytes().into()

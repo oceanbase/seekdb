@@ -55,6 +55,8 @@ declared_type	spans
 meeting_span[]	{"[\"2024-01-01 08:00:00+08\",\"2024-01-02 08:00:00+08\")",NULL,empty}
 same_span	same_slots	same_field
 t	t	t
+expanded	nonnull	empty_count	expanded_start
+3	2	1	2024-01-01 08:00:00+08
 stable_output	local_input	same_spans	same_slots
 t	t	t	t
 utc_start	utc_end

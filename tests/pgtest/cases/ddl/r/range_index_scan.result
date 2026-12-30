@@ -42,10 +42,18 @@ overlap
 1
 QUERY PLAN
 Index Scan using calendar_during on calendar_slots
-  Index Cond: (during && '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange)
+  Index Cond: (during && '["2024-01-20 00:00:00+08","2024-01-20 02:00:00+08")'::tstzrange)
 indexed
 1
 updated
 1
 utc_match
 2
+prepared_match
+2
+prepared_update
+2
+prepared_date
+2024-02-01
+runtime_match
+1

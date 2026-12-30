@@ -541,6 +541,11 @@ pub fn parse_boolean(input: &str) -> Option<bool> {
 }
 
 impl Oid {
+    /// Dates and timestamps use integer days or microseconds in bound literals.
+    pub const fn is_calendar_scalar(self) -> bool {
+        matches!(self, Self::DATE | Self::TIMESTAMP | Self::TIMESTAMPTZ)
+    }
+
     pub const fn is_calendar_array(self) -> bool {
         matches!(self, Self::DATE_ARRAY | Self::TIMESTAMP_ARRAY | Self::TIMESTAMPTZ_ARRAY)
     }

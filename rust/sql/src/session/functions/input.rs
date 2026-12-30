@@ -27,6 +27,7 @@ impl Calls<'_> {
         let array = sql_types::postgres::Array::parse(text_arg(raw)?,Oid::TEXT_ARRAY)
             .ok_or_else(sql_error::invalid_row)?;
         let fields = result.record_fields();
+        let base = result.base_type().oid();
         let mut rows = Vec::with_capacity(array.elements.len());
         for item in array.elements {
             let Some(s) = item else {
@@ -34,7 +35,13 @@ impl Calls<'_> {
                 continue;
             };
             let Some(fields) = fields else {
-                rows.push(vec![self.read_input(&text(s),result)?]);
+                // A stored range already has UTC bounds, just like a subscripted element.
+                let value = if base.is_calendar_range() {
+                    physical_expr::array_element(&s, base)?
+                } else {
+                    self.read_input(&text(s), result)?
+                };
+                rows.push(vec![value]);
                 continue;
             };
             let types = fields.iter().map(|(_, ty)| ty.clone()).collect();

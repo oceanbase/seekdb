@@ -90,6 +90,15 @@ select r = (array[r::meeting_span]::text::tstzrange[])[1] as same_span,
        row(array[r::meeting_span])::text = row(array[r])::text as same_field
 from meeting_ranges;
 
+-- Expanding a domain array must preserve the instant even after insertion.
+create table expanded_spans (r tstzrange);
+insert into expanded_spans
+select v::tstzrange from unnest(array['[2024-01-01 08:00+08,2024-01-02 08:00+08)'::meeting_span,
+                                    null::meeting_span, 'empty'::meeting_span]) as u(v);
+select count(*) as expanded, count(r) as nonnull, count(*) filter (where isempty(r)) as empty_count,
+       min(lower(r)) as expanded_start from expanded_spans;
+drop table expanded_spans;
+
 -- A textual record must be decoded before its fields are stored or rendered again.
 create type meeting_packet as (spans meeting_span[], slots meeting_slots[]);
 create table meeting_packets (p meeting_packet);

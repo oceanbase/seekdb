@@ -2231,7 +2231,11 @@ fn temporal(literal: &query::Literal, resolver: Resolver<'_, '_>) -> Result<Stri
     let oid = literal.return_type.oid();
     let zone_at = |seconds| resolver.literal_output.and_then(|output| output.zone_at(seconds))
         .or_else(|| Some((0, "UTC".into())));
-    if oid.is_calendar_array() {
+    if oid.is_calendar_range() {
+        return values::text_output::calendar_range(utf8(&literal.bytes)?, oid, resolver.date_style, zone_at)
+            .ok_or(Error::InvalidCatalog);
+    }
+    if oid.is_calendar_array() || oid.is_calendar_range_or_array() {
         return values::array::calendar_text(utf8(&literal.bytes)?, oid, resolver.date_style, zone_at)
             .ok_or(Error::InvalidCatalog);
     }

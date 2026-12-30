@@ -80,6 +80,25 @@ where at_time <@ '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange returning id a
 set time zone 'UTC';
 select id as utc_match from calendar_slots
 where at_time <@ '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange;
+-- Literals keep the settings at PREPARE. Text parameters use EXECUTE's settings.
+prepare match_slot as select id as prepared_match from calendar_slots
+where during && '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange;
+prepare mark_slot as update calendar_slots set day_value = date '2024-04-01'
+where during && '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange returning id as prepared_update;
+prepare slot_date as select lower('[01/02/2024,03/04/2024)'::daterange) as prepared_date;
+prepare slot_param(text) as select id as runtime_match from calendar_slots where during && $1::tstzrange;
+set time zone 'Asia/Shanghai';
+set datestyle = 'ISO, MDY';
+set enable_seqscan = off;
+execute match_slot;
+execute mark_slot;
+execute slot_date;
+execute slot_param('[2024-01-20 00:00,2024-01-20 02:00)');
+reset enable_seqscan;
+deallocate match_slot;
+deallocate mark_slot;
+deallocate slot_date;
+deallocate slot_param;
 drop table calendar_slots;
 reset datestyle;
 reset timezone;
