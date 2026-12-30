@@ -1,0 +1,54 @@
+QUERY PLAN
+HashAggregate (actual rows=0.00 loops=1)
+  Group Key: c
+  ->  Result (actual rows=0.00 loops=1)
+        Replaces: Scan on parts
+        One-Time Filter: false
+QUERY PLAN
+GroupAggregate
+  Output: parts.c, sum(parts.a)
+  Group Key: parts.c
+  ->  Result
+        Output: parts.c, parts.a
+        Replaces: Scan on parts
+        One-Time Filter: false
+QUERY PLAN
+GroupAggregate
+  Output: l.x, l.y, count(*)
+  Group Key: l.y
+  ->  Sort
+        Output: l.x, l.y
+        Sort Key: l.y
+        ->  Result
+              Output: l.x, l.y
+              Replaces: Join on l, b
+              One-Time Filter: false
+QUERY PLAN
+Sort
+  Sort Key: a
+  ->  GroupAggregate
+        Group Key: a
+        Filter: (sum(b) IS NOT NULL)
+        ->  Result
+              Replaces: Scan on parts
+              One-Time Filter: false
+c	sum
+c	sum
+x	y	count
+count	sum	min
+0	NULL	NULL
+c	sum
+abc	3
+x	y	count
+1	1	2
+x	y	count
+1	1	0
+12	1	0
+13	3	0
+x	y	count
+1	1	1
+12	1	1
+13	3	1
+a	sum
+a	c	sum
+NULL	NULL	NULL

@@ -228,6 +228,7 @@ impl SqlType {
         Self(Repr::shared(info))
     }
 
+    #[inline]
     pub fn type_info(&self) -> Option<&TypeInfo> {
         self.0.definition()
     }
@@ -273,6 +274,31 @@ impl SqlType {
             Some(TypeInfo::AnonymousRecord(fields)) => Some(fields),
             _ => None,
         }
+    }
+
+    /// Heap storage for a runtime record descriptor. Count a nested layout
+    /// shared by multiple fields only once within a retained record.
+    pub fn record_heap_bytes(&self) -> usize {
+        use std::collections::HashSet;
+
+        fn charge(ty: &SqlType, seen: &mut HashSet<*const TypeInfo>) -> usize {
+            let Some(TypeInfo::AnonymousRecord(fields)) = ty.type_info() else {
+                return 0;
+            };
+            let entries = fields.capacity().saturating_mul(size_of::<(String, SqlType)>());
+            fields.iter().fold(Repr::SHARED_BYTES.saturating_add(entries), |bytes, (name, field)| {
+                let bytes = bytes.saturating_add(name.capacity());
+                // Flat rows need no auxiliary allocation.
+                match field.type_info() {
+                    Some(info @ TypeInfo::AnonymousRecord(_)) if seen.insert(std::ptr::from_ref(info)) => {
+                        bytes.saturating_add(charge(field, seen))
+                    }
+                    _ => bytes,
+                }
+            })
+        }
+
+        charge(self, &mut HashSet::new())
     }
 
     pub fn composite(oid: Oid) -> Option<Self> {
@@ -380,6 +406,7 @@ impl SqlType {
         matches!(self.type_info(), Some(TypeInfo::Domain { .. }))
     }
 
+    #[inline]
     pub fn base_type(&self) -> &Self {
         match self.type_info() {
             Some(TypeInfo::Domain { base, .. }) => base,

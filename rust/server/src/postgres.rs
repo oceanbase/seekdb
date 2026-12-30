@@ -110,7 +110,8 @@ impl Server {
                         .is_some_and(|rx| !matches!(rx.try_recv(), Ok(None)))
             },
             id,
-        );
+        )
+        .with_row_serializer(output::row_serializer);
         let query = Arc::new(QueryHandler {
             input: Mutex::default(),
             cancellations: Arc::clone(&self.cancellations),

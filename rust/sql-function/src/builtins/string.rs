@@ -138,7 +138,7 @@ pub(crate) fn concat_values(call: &FunctionCall<'_>) -> Result<ScalarValue, Func
         append_output(
             call.context(),
             &mut result,
-            argument.view(source)?,
+            argument.output_view(source)?,
             source.oid(),
         )?;
         if result.len() > i32::MAX as usize {

@@ -28,10 +28,10 @@ pub(super) type Compare<'a> =
 
 pub(super) fn with_context<T>(
     control: ExecContext<'_>,
+    budget: Option<MemoryBudget>,
     run: impl FnOnce(physical_expr::EvalContext<'_>, &MemoryBudget) -> T,
 ) -> T {
-    let mut memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
-    memory.sort_target = control.sort_target;
+    let memory = budget.unwrap_or_else(|| MemoryBudget::from_context(control));
     physical_expr::with_standalone_context(|eval| {
         let execution = control.execution();
         run(eval.with_control(&execution), &memory)

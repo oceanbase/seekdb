@@ -1,0 +1,102 @@
+QUERY PLAN
+Seq Scan on null_inputs
+  Filter: (COALESCE(b, a) > 1)
+QUERY PLAN
+Seq Scan on null_inputs
+  Filter: (COALESCE(b, a) > 1)
+QUERY PLAN
+Seq Scan on null_inputs
+  Filter: (a > 1)
+a
+1
+2
+3
+a
+2
+3
+4
+a
+2
+3
+4
+a
+1
+2
+3
+4
+QUERY PLAN
+Result
+  Replaces: Scan on null_inputs
+  One-Time Filter: false
+QUERY PLAN
+Result
+  Replaces: Scan on null_inputs
+  One-Time Filter: false
+QUERY PLAN
+Seq Scan on null_inputs
+QUERY PLAN
+Result
+  Replaces: Scan on null_inputs
+  One-Time Filter: false
+QUERY PLAN
+Result
+  Replaces: Scan on null_inputs
+  One-Time Filter: false
+QUERY PLAN
+Result
+  Replaces: Scan on null_inputs
+  One-Time Filter: false
+QUERY PLAN
+Result
+  Replaces: Scan on null_inputs
+  One-Time Filter: false
+QUERY PLAN
+Result
+  Replaces: Scan on null_inputs
+  One-Time Filter: false
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0.0,"Node Type":"Result","One-Time Filter":"false","Replaces":"Scan on null_inputs"}}]
+QUERY PLAN
+Seq Scan on null_inputs
+  Filter: ((b * c) > 0)
+a
+3
+a
+3
+a
+2
+a
+3
+4
+a	array
+2	{NULL}
+3	{NULL}
+a
+2
+3
+a
+4
+a
+4
+a
+1
+3
+4
+a
+calls
+2
+a
+calls
+6
+a
+4
+calls
+6
+a
+2
+3
+4
+a
+2
+3
+4

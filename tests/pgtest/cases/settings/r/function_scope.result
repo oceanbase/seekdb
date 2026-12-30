@@ -18,3 +18,9 @@ outside_limit	outside_role
 8MB	scope_reader
 rolled_back_limit	rolled_back_role
 6MB	scope_reader
+resumed
+middle
+seen	outside
+inner	outer
+kept	restored
+1	outer

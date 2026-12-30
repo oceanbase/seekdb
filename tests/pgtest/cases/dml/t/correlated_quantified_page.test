@@ -1,0 +1,71 @@
+--disable_query_log
+CREATE TEMP TABLE requests (id int, wanted int, bound int);
+CREATE TEMP TABLE offers (k int, value bigint);
+INSERT INTO requests VALUES (1,7,3),(2,8,3),(3,7,2),(4,8,2),(5,8,1),(6,7,4),(7,NULL,3),(8,NULL,NULL);
+INSERT INTO offers VALUES (2,7),(1,8),(3,NULL);
+
+-- The same wanted value can pass for one bound and fail for another.
+SELECT id FROM requests r WHERE wanted = ANY
+  (SELECT value FROM offers WHERE k < r.bound ORDER BY k DESC LIMIT 1) ORDER BY id;
+SELECT id FROM requests r WHERE wanted IN
+  (SELECT value FROM offers WHERE k < r.bound ORDER BY k DESC OFFSET 1) ORDER BY id;
+SELECT id FROM requests r WHERE (wanted, true) = ANY
+  (SELECT value, k > 0 FROM offers WHERE k < r.bound ORDER BY k) ORDER BY id;
+SELECT id FROM requests r WHERE (wanted, bound) IN
+  (SELECT value, k + 1 FROM offers WHERE k < r.bound ORDER BY k DESC LIMIT 1) ORDER BY id;
+SELECT id FROM requests r WHERE wanted IN
+  (SELECT value FROM offers WHERE value = r.wanted LIMIT 1) ORDER BY id;
+SELECT id FROM requests r WHERE wanted IN
+  (SELECT value FROM offers WHERE k < r.bound OFFSET 0) ORDER BY id;
+
+-- Unknown excludes the row from NOT IN. Empty input accepts even NULL.
+SELECT id FROM requests r WHERE wanted NOT IN
+  (SELECT value FROM offers WHERE k < r.bound ORDER BY k DESC LIMIT 1) ORDER BY id;
+SELECT id FROM requests r WHERE (wanted, true) <> ALL
+  (SELECT value, k > 0 FROM offers WHERE k < r.bound ORDER BY k DESC LIMIT 1) ORDER BY id;
+SELECT id FROM requests r WHERE wanted NOT IN
+  (SELECT value FROM offers WHERE k < r.bound LIMIT 0) ORDER BY id;
+
+-- A NULL first comparison need not decide ANY.
+SELECT id FROM requests r WHERE wanted = ANY
+  (SELECT value FROM offers WHERE k < r.bound ORDER BY k DESC LIMIT 2) ORDER BY id;
+SELECT id FROM requests r WHERE wanted < ANY
+  (SELECT value FROM offers WHERE k < r.bound ORDER BY k LIMIT 1) ORDER BY id;
+SELECT id FROM requests r WHERE (wanted, bound) > ANY
+  (SELECT value, k FROM offers WHERE k < r.bound ORDER BY k DESC LIMIT 1) ORDER BY id;
+
+-- NOT and the complementary ALL must both reject UNKNOWN and accept empty input.
+SELECT id FROM requests r WHERE NOT (wanted, bound) > ANY
+  (SELECT value, k FROM offers WHERE k < r.bound ORDER BY k DESC LIMIT 1) ORDER BY id;
+SELECT id FROM requests r WHERE (wanted, bound) <= ALL
+  (SELECT value, k FROM offers WHERE k < r.bound ORDER BY k DESC LIMIT 1) ORDER BY id;
+SELECT id FROM requests r WHERE (wanted, bound) > ANY
+  (SELECT value, k FROM offers WHERE k < r.bound ORDER BY k DESC LIMIT 1) IS UNKNOWN ORDER BY id;
+SELECT id FROM requests r WHERE (wanted, bound) > ANY
+  (SELECT value, k FROM offers WHERE k < r.bound ORDER BY k DESC LIMIT 1) OR id=8 ORDER BY id;
+
+-- Correlation can use the nullable side of an outer join.
+SELECT r.id FROM requests r LEFT JOIN offers o ON o.k=r.id
+WHERE (o.value, true) = ANY
+  (SELECT value, k IS NOT NULL FROM offers WHERE k <= o.k ORDER BY k DESC, value LIMIT 1)
+ORDER BY r.id;
+
+-- An implicit cast on the child output belongs to the comparison.
+SELECT id FROM requests r WHERE wanted::numeric = ANY
+  (SELECT value FROM offers WHERE k < r.bound ORDER BY k DESC LIMIT 1) ORDER BY id;
+
+-- The sort key itself can reference the current row.
+SELECT id FROM requests r WHERE wanted IN
+  (SELECT value FROM offers ORDER BY abs(k-r.bound), k LIMIT 1) ORDER BY id;
+
+PREPARE slice_offers (bigint, bigint) AS
+SELECT id FROM requests r WHERE wanted IN
+  (SELECT value FROM offers WHERE k < r.bound ORDER BY k DESC LIMIT $1 OFFSET $2) ORDER BY id;
+EXECUTE slice_offers(1,0);
+EXECUTE slice_offers(1,1);
+EXECUTE slice_offers(NULL,NULL);
+--error 2201W
+EXECUTE slice_offers(-1,0);
+--error 2201X
+EXECUTE slice_offers(1,-1);
+DEALLOCATE slice_offers;

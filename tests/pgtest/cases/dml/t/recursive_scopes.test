@@ -1,5 +1,31 @@
 --disable_query_log
 SET statement_timeout=3000;
+WITH RECURSIVE w1(c1) AS (
+ WITH w2(c2) AS (
+  WITH w3(c3) AS (
+   WITH w4(c4) AS (
+    WITH w5(c5) AS (
+     WITH RECURSIVE w6(c6) AS (
+      WITH w6(c6) AS (
+       WITH w8(c8) AS (SELECT 1)
+       SELECT * FROM w8
+      ) SELECT * FROM w6
+     ) SELECT * FROM w6
+    ) SELECT * FROM w5
+   ) SELECT * FROM w4
+  ) SELECT * FROM w3
+ ) SELECT * FROM w2
+) SELECT * FROM w1;
+-- The outer query and its 31 nested definitions fill the query depth budget.
+--let $nested = SELECT 31
+--let $depth = 1
+while ($depth <= 31) {
+  --let $nested = WITH w$depth(c) AS ($nested) SELECT * FROM w$depth
+  --inc $depth
+}
+--eval $nested
+--error 0A000
+--eval WITH w32(c) AS ($nested) SELECT * FROM w32
 WITH RECURSIVE alias1(i) AS (
  WITH alias1(x) AS (SELECT 7) SELECT * FROM alias1
 ) SELECT * FROM alias1;

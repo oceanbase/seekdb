@@ -93,8 +93,13 @@ impl PreparedComparison {
                     });
                 }
                 let ordering = if let Some(fields) = left_type.record_fields() {
-                    record::anonymous_order(left.as_bytes()?.ok_or(Error::TypeMismatch)?,
-                        right.as_bytes()?.ok_or(Error::TypeMismatch)?, fields)?
+                    record::anonymous_order(
+                        left.as_bytes()?.ok_or(Error::TypeMismatch)?,
+                        right.as_bytes()?.ok_or(Error::TypeMismatch)?,
+                        fields,
+                        left.nested_records(),
+                        right.nested_records(),
+                    )?
                 } else if left_type.is_composite() && right_type.is_composite() {
                     let types = context.functions.services.composite_types(left_type.oid())?;
                     if left_type.oid() != right_type.oid() {
@@ -360,6 +365,23 @@ impl EvalValue<'_> {
         })
     }
 
+    pub(super) fn nested_records(&self) -> &[values::record::FieldDescriptor] {
+        match self {
+            Self::Borrowed(_) => &[],
+            Self::Shared(value, _) => value.nested_records(),
+            Self::Owned(value, _) => value.nested_records(),
+        }
+    }
+
+    pub(super) fn check_record_output(&self) -> Result<(), Error> {
+        match self {
+            Self::Borrowed(_) => {}
+            Self::Shared(value, _) => value.check_record_output()?,
+            Self::Owned(value, _) => value.check_record_output()?,
+        }
+        Ok(())
+    }
+
     fn record_array_key(&self) -> Result<(&ScalarValue, &[SqlType]), Error> {
         let value = match self {
             Self::Owned(value, _) => Some(value),
@@ -566,7 +588,12 @@ impl PhysicalExpr {
             let row = vec![ScalarValue::NULL; width];
             return Ok(Box::new(std::iter::once(Ok(row))));
         }
-        let rows = context.functions.services.call_set_in(function, &args, self.result_type(), sql_function::SetContext { fields, reserve })?;
+        let set = sql_function::SetContext {
+            fields,
+            argument_type: &|index| arguments[index].result_type().base_type().oid(),
+            reserve,
+        };
+        let rows = context.functions.services.call_set_in(function, &args, self.result_type(), set)?;
         Ok(Box::new(rows.map(|row| row.map_err(Error::from))))
     }
 
@@ -1005,8 +1032,20 @@ impl PhysicalExpr {
                     Truth::Unknown
                 }.into())
             }
-            PhysicalExprKind::In { index, operator, input, members, all } => {
+            PhysicalExprKind::In { index, evaluate_list, operator, input, members, all } => {
                 let value = child(input)?;
+                // A multi-value CASE branch uses IN. The comparisons can stop
+                // early, but each expression forming the array runs exactly once.
+                let mut evaluated = if *evaluate_list {
+                    let mut values = Vec::with_capacity(members.len());
+                    for (offset, member) in members.iter().enumerate() {
+                        context.check_iteration(offset)?;
+                        values.push(child(member)?);
+                    }
+                    Some(values.into_iter())
+                } else {
+                    None
+                };
                 // User operators need not be strict. Let the resolved
                 // function decide which null arguments it accepts.
                 if value.is_null() && !matches!(operator, PreparedComparison::UserComparison(_)) {
@@ -1030,8 +1069,12 @@ impl PhysicalExpr {
                 for (step, offset) in candidates.enumerate() {
                     context.check_iteration(step)?;
                     let member = &members[offset];
+                    let item = match &mut evaluated {
+                        Some(items) => items.next().ok_or(Error::InvalidProgram)?,
+                        None => child(member)?,
+                    };
                     let test = |op: &PreparedComparison| op.test(
-                        &value, child(member)?, input.result_type(), member.result_type(), context);
+                        &value, item, input.result_type(), member.result_type(), context);
                     let matched = if let Some(table) = index {
                         let equal = test(&PreparedComparison::UserComparison(table.equality))?;
                         if *all { equal.negated() } else { equal }

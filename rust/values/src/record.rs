@@ -68,6 +68,17 @@ pub struct Descriptor {
     pub slots: std::sync::Arc<[Option<(String, sql_types::SqlType)>]>,
 }
 
+/// Original descriptor for a value nested under a sequence of ROW fields.
+/// Two fields can refer to different versions of the same named row type.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldDescriptor {
+    pub path: Vec<usize>,
+    pub descriptor: Descriptor,
+    /// A non-NULL child failed its version check. The record may still
+    /// be forwarded or tested for NULL until a consumer requests output.
+    pub version_mismatch: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayoutChange {
     pub record: sql_types::Oid,

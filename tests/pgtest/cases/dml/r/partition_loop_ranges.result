@@ -1,0 +1,89 @@
+QUERY PLAN
+Nested Loop (actual rows=3.00 loops=1)
+  Join Filter: (d.n = t.k)
+  Rows Removed by Join Filter: 3
+  ->  Seq Scan on drivers d (actual rows=5.00 loops=1)
+  ->  Append (actual rows=1.20 loops=5)
+        ->  Seq Scan on low t_1 (actual rows=2.00 loops=1)
+        ->  Seq Scan on middle t_2 (actual rows=2.00 loops=2)
+        ->  Seq Scan on high t_3 (never executed)
+QUERY PLAN
+Nested Loop (actual rows=7.00 loops=1)
+  Join Filter: (d.n > t.k)
+  Rows Removed by Join Filter: 1
+  ->  Seq Scan on drivers d (actual rows=5.00 loops=1)
+  ->  Append (actual rows=1.60 loops=5)
+        ->  Seq Scan on low t_1 (actual rows=2.00 loops=4)
+        ->  Seq Scan on middle t_2 (never executed)
+        ->  Seq Scan on high t_3 (never executed)
+QUERY PLAN
+Nested Loop (actual rows=10.00 loops=1)
+  Join Filter: (t.k <= d.n)
+  Rows Removed by Join Filter: 2
+  ->  Seq Scan on drivers d (actual rows=5.00 loops=1)
+  ->  Append (actual rows=2.40 loops=5)
+        ->  Seq Scan on low t_1 (actual rows=2.00 loops=4)
+        ->  Seq Scan on middle t_2 (actual rows=2.00 loops=2)
+        ->  Seq Scan on high t_3 (never executed)
+id	label
+1	last
+2	NULL
+3	hit
+4	hit
+5	NULL
+id	k
+1	5
+1	9
+1	10
+2	5
+2	9
+2	10
+3	9
+3	10
+4	9
+4	10
+id	k
+1	-1
+1	5
+1	9
+1	10
+2	5
+2	9
+2	10
+3	5
+3	9
+3	10
+4	5
+4	9
+4	10
+k	label
+5	hit
+k	label
+k	label
+-1	last
+k	label
+QUERY PLAN
+Nested Loop (actual rows=3.00 loops=1)
+  Join Filter: (d.n = t.k)
+  Rows Removed by Join Filter: 22
+  ->  Seq Scan on drivers d (actual rows=5.00 loops=1)
+  ->  Append (actual rows=5.00 loops=5)
+        ->  Seq Scan on low t_1 (actual rows=2.00 loops=5)
+        ->  Seq Scan on middle t_2 (actual rows=2.00 loops=5)
+        ->  Seq Scan on high t_3 (actual rows=1.00 loops=5)
+id	label
+1	last
+2	gap
+3	hit
+4	hit
+5	NULL
+id	label
+1	last
+1	unknown
+2	gap
+2	unknown
+3	hit
+3	unknown
+4	hit
+4	unknown
+5	unknown

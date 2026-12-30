@@ -332,6 +332,7 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
     eval: physical_expr::EvalContext<'_>,
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
+    mut storage: Option<&mut crate::operator::WindowStats>,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     let pass = if conditions.pass_through {
@@ -405,6 +406,10 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                 rows.push(pending.next().unwrap());
             }
             key_memory.resize(0)?;
+            if let Some(storage) = &mut storage {
+                // The unread tail may already contain other partitions.
+                storage.observe(rows.iter().map(bytes).sum::<usize>() as u64, false);
+            }
             non_nulls.rebuild(&rows, eval, &mut index_memory).map_err(GroupError::into_operator::<E>)?;
         }
         if rows.is_empty() {

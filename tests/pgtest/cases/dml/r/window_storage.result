@@ -1,0 +1,41 @@
+QUERY PLAN
+WindowAgg
+  Window: w1 AS ()
+  ->  Function Scan on generate_series a
+QUERY PLAN
+Limit (actual rows=0.00 loops=1)
+  ->  WindowAgg (never executed)
+        Window: w1 AS ()
+        ->  Function Scan on generate_series a (never executed)
+QUERY PLAN
+Limit (actual rows=1.00 loops=1)
+  ->  WindowAgg (actual rows=1.00 loops=1)
+        Window: w1 AS ()
+        Storage: Disk  Maximum Storage: NkB
+        ->  Function Scan on generate_series a (actual rows=9000.00 loops=1)
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":10.0,"Maximum Storage":N,"Node Type":"WindowAgg","Plans":[{"Actual Loops":1,"Actual Rows":10.0,"Alias":"a","Function Name":"generate_series","Node Type":"Function Scan","Parent Relationship":"Outer"}],"Storage":"Memory","Window":"w1 AS ()"}}]
+v	total
+-905	-7400568
+NULL	-7400568
+-903	-7400568
+-902	-7400568
+m	count	count	sum	min	max
+f	8192	8191	-7400568	-7400568	-7400568
+t	3	3	9582	9582	9582
+QUERY PLAN
+WindowAgg (actual rows=512.00 loops=1)
+  Window: w1 AS ()
+  Storage: Memory  Maximum Storage: NkB
+  ->  Result (actual rows=512.00 loops=1)
+        ->  Function Scan on generate_series a (actual rows=512.00 loops=1)
+positive	grows
+t	t
+medium	peak_before_flush
+Disk	t
+disk_first	disk_last
+Disk	Disk
+peak_not_total
+t
+larger_budget
+Memory

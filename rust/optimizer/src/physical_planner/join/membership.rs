@@ -127,6 +127,7 @@ pub fn plan<T: Copy>(
                 membership: Some((left, right)),
                 ..
             },
+        ..
     } = node
     else {
         return None;

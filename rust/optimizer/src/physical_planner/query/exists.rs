@@ -86,6 +86,7 @@ pub(super) fn estimate<C: PlanCatalog>(
     };
     let mut calls = f64::from(left);
     let mut bitmap = None;
+    let random_page_cost = catalog.random_page_cost();
     use super::scan_cost::{heap_pages, index_pages_cost};
     for p in filters {
         let Predicate::Compare {
@@ -107,16 +108,16 @@ pub(super) fn estimate<C: PlanCatalog>(
             continue;
         };
         calls = (calls / f64::from(groups).max(1.)).max(1.);
-        if 4. * (1. + calls) < heap_pages(f64::from(left), catalog.estimated_payload(lhs)?) {
+        if random_page_cost * (1. + calls) < heap_pages(f64::from(left), catalog.estimated_payload(lhs)?) {
             bitmap = Some((id.0, *value));
         }
         break;
     }
     let rows = f64::from(right);
     let heap = heap_pages(rows, catalog.estimated_payload(rhs)?);
-    let covering = index_pages_cost(rows, 8);
+    let covering = index_pages_cost(rows, 8, random_page_cost);
     let build = heap.min(covering) + rows * 0.0125;
-    let point = calls * (4. + 0.0025 * rows.max(1.).log2()) < build;
+    let point = calls * (random_page_cost + 0.0025 * rows.max(1.).log2()) < build;
     Ok(Some(Choice {
         probe: *id,
         key,

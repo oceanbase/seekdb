@@ -41,7 +41,8 @@ impl Session {
             } => {
                 let id = portals.id(name)?;
                 let probe = self.cancellation_probe();
-                let control = self.read_control(&probe);
+                let active_workers = self.instance.active_workers.clone();
+                let control = self.read_control(&probe, &active_workers);
                 let settings = crate::session::functions::AttemptSettings::default();
                 let run = crate::session::spi::Run { control, settings: &settings };
                 let mut checks = crate::rows::DeferredChecks::default();

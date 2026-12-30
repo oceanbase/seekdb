@@ -48,3 +48,42 @@ RESET ROLE;
 DROP ROLE scope_reader;
 DROP FUNCTION assigned_by_owner();
 RESET work_mem;
+
+-- A configured SQL function and its row trigger share the inner setting.
+-- Returning to PL/pgSQL and then to the caller restores one level at a time.
+SET application_name = 'outer';
+CREATE TABLE scope_log(seen text);
+--delimiter //
+CREATE FUNCTION stamp_setting() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.seen := current_setting('application_name');
+  RETURN NEW;
+END $$//
+CREATE TRIGGER stamp_scope BEFORE INSERT ON scope_log FOR EACH ROW EXECUTE FUNCTION stamp_setting()//
+CREATE FUNCTION write_setting() RETURNS int LANGUAGE sql SET application_name = 'inner' AS $$
+  INSERT INTO scope_log VALUES ('unset');
+  SELECT 1
+$$//
+CREATE FUNCTION call_setting(fail bool) RETURNS text LANGUAGE plpgsql SET application_name = 'middle' AS $$
+BEGIN
+  PERFORM write_setting();
+  IF fail THEN
+    SET application_name = 'aborted';
+    RAISE EXCEPTION 'stop';
+  END IF;
+  RETURN current_setting('application_name');
+END $$//
+--delimiter ;
+BEGIN;
+SELECT call_setting(false) AS resumed;
+SELECT seen, current_setting('application_name') AS outside FROM scope_log;
+SAVEPOINT before_call;
+--error P0001
+SELECT call_setting(true);
+ROLLBACK TO before_call;
+SELECT count(*) AS kept, current_setting('application_name') AS restored FROM scope_log;
+COMMIT;
+DROP FUNCTION call_setting(bool), write_setting();
+DROP TABLE scope_log;
+DROP FUNCTION stamp_setting();
+RESET application_name;

@@ -1,0 +1,58 @@
+--disable_query_log
+CREATE TABLE partial_read (u int, k int, tag name);
+INSERT INTO partial_read
+ SELECT i,i+1,CASE WHEN i%100=10 THEN 'A' ELSE 'B' END FROM generate_series(1,10000) g(i);
+CREATE INDEX read_k ON partial_read(k) WHERE tag < 'B';
+ANALYZE partial_read;
+INSERT INTO partial_read VALUES (0,99,'C'),(-1,11,'B'),(-2,11,NULL),(-3,NULL,'A');
+-- Either clause order must preserve the key restriction.
+EXPLAIN (COSTS OFF) SELECT * FROM partial_read WHERE k=11 AND tag < 'B';
+SELECT * FROM partial_read WHERE k=11 AND tag < 'B';
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+ SELECT k FROM partial_read WHERE tag < 'B' AND k=11;
+SELECT k FROM partial_read WHERE tag < 'B' AND k=11;
+-- The returned tuple can change while waiting for a row lock.
+EXPLAIN (COSTS OFF) SELECT k FROM partial_read WHERE k=11 AND tag < 'B' FOR UPDATE;
+SELECT k FROM partial_read WHERE k=11 AND tag < 'B' FOR UPDATE;
+-- Keep non-key columns needed by residuals and sorting.
+EXPLAIN (COSTS OFF) SELECT k FROM partial_read WHERE k=11 AND tag < 'B' AND u<0;
+SELECT k FROM partial_read WHERE k=11 AND tag < 'B' AND u<0;
+EXPLAIN (COSTS OFF) SELECT k FROM partial_read WHERE k=11 AND tag < 'B' ORDER BY u;
+-- A narrower condition implies the index, but still needs rechecking.
+EXPLAIN (COSTS OFF) SELECT k FROM partial_read WHERE k=11 AND tag = 'AA';
+SELECT k FROM partial_read WHERE k=11 AND tag = 'AA';
+SELECT u FROM partial_read WHERE k=11 AND tag < 'C' ORDER BY u;
+SET enable_indexonlyscan TO off;
+EXPLAIN (COSTS OFF) SELECT k FROM partial_read WHERE k=11 AND tag < 'B';
+RESET enable_indexonlyscan;
+-- A full index competes with an unbounded partial walk. Keep the NULL key.
+CREATE INDEX read_full ON partial_read(tag,k);
+EXPLAIN (COSTS OFF) SELECT k FROM partial_read WHERE tag < 'B';
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+ SELECT k FROM partial_read WHERE tag < 'B'::name;
+SELECT count(*),count(k),min(k),max(k) FROM partial_read WHERE tag < 'B'::name;
+-- A change to the predicate column can remove the only matching key.
+BEGIN;
+UPDATE partial_read SET tag='D' WHERE u=10;
+SELECT k FROM partial_read WHERE tag < 'B' AND k=11;
+ROLLBACK;
+SELECT k FROM partial_read WHERE tag < 'B' AND k=11;
+DROP TABLE partial_read;
+
+-- Match a name literal only when both typed comparisons have the same boundary.
+CREATE TABLE named_bound(k int, tag name);
+INSERT INTO named_bound VALUES (1, 'A'), (1,'B'), (1,'b'), (1,NULL);
+CREATE INDEX named_subset ON named_bound(k) WHERE tag < 'B';
+SET enable_seqscan TO off;
+EXPLAIN (COSTS OFF) SELECT k FROM named_bound WHERE k=1 AND tag < 'B'::name;
+SELECT k FROM named_bound WHERE k=1 AND tag < 'B'::name;
+EXPLAIN (COSTS OFF) SELECT k FROM named_bound WHERE k=1 AND tag COLLATE "POSIX" < 'B';
+SELECT k FROM named_bound WHERE k=1 AND tag COLLATE "POSIX" < 'B';
+EXPLAIN (COSTS OFF) SELECT k FROM named_bound WHERE k=1 AND lower(tag::text) < 'B';
+SELECT k FROM named_bound WHERE k=1 AND lower(tag::text) < 'B';
+EXPLAIN (COSTS OFF) SELECT k FROM named_bound WHERE k=1 AND tag::text < 'B';
+SELECT k FROM named_bound WHERE k=1 AND tag::text < 'B';
+EXPLAIN (COSTS OFF) SELECT k FROM named_bound WHERE k=1 AND tag < 'CA'::char(1)::name;
+SELECT k FROM named_bound WHERE k=1 AND tag < 'CA'::char(1)::name;
+RESET enable_seqscan;
+DROP TABLE named_bound;

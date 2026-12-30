@@ -1,0 +1,16 @@
+QUERY PLAN
+Insert on guard_stock
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: guard_key
+  Conflict Filter: EXISTS(SubPlan exists_1)
+  ->  Result
+  SubPlan exists_1
+    ->  Bitmap Heap Scan on guard_stock s
+          Recheck Cond: (id = excluded.price)
+          ->  Bitmap Index Scan on guard_key
+                Index Cond: (id = excluded.price)
+id	price
+2	7
+id	price
+1	1
+2	7

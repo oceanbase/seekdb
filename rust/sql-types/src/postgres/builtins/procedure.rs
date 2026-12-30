@@ -1404,7 +1404,7 @@ macro_rules! builtin_procedures {
             ERFC = 6220: erfc(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(float_math);
             GAMMA = 6383: gamma(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(float_math);
             LGAMMA = 6384: lgamma(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(float_math);
-            PI = 1610: pi() -> FLOAT8, null Strict, Immutable, Propagate, scalar(float_math);
+            PI = 1610: pi() -> FLOAT8, null Strict, Immutable, Never, scalar(float_math);
             SIN_FLOAT8 = 1604: sin(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(sine);
             COS_FLOAT8 = 1605: cos(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(cosine);
             INT2ABS = 1253: int2abs(INT2) -> INT2, null Strict, Immutable, Propagate, scalar(abs), operator 682 "@";

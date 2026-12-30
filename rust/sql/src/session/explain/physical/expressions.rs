@@ -584,13 +584,18 @@ pub(super) fn constant(
     } else if oid == Oid::BOOL {
         Label::Literal((value.truth().ok()? == values::Truth::True).to_string())
     } else {
-        let text = if ty.is_composite() || oid.is_true_array() {
+        let base = ty.base_type();
+        let text = if base.is_composite() || base.oid().is_true_array() {
             quoted(value)?
         } else {
-            let text = if matches!(oid, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) || oid.is_calendar_range() {
-                calendar_label(access, value, ty)?
+            // Enum values carry member OIDs. Only the bound declaration
+            // knows the label, while the cast retains the declared type.
+            let text = if base.is_named_enum() {
+                value.view(base).ok()?.named_enum_label().ok()?.to_owned()
+            } else if matches!(base.oid(), Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) || base.oid().is_calendar_range() {
+                calendar_label(access, value, base)?
             } else {
-                physical_expr::postgres_text(value, oid).ok()?
+                physical_expr::postgres_text(value, base.builtin()?).ok()?
             };
             format!("'{}'", text.replace('\'', "''"))
         };
@@ -607,6 +612,19 @@ fn quoted(value: &values::ScalarValue) -> Option<String> {
         "'{}'",
         std::str::from_utf8(bytes).ok()?.replace('\'', "''")
     ))
+}
+
+fn cast_target(access: &Access<'_>, ty: &sql_types::SqlType) -> Option<String> {
+    let typmod = ty.typmod();
+    if ty.oid() == sql_types::Oid::BPCHAR && typmod < 0 {
+        // Unconstrained bpchar differs from the SQL spelling CHAR(1).
+        return Some("bpchar".to_owned());
+    }
+    access
+        .resolver()
+        .ok()?
+        .format_type(ty.oid(), (typmod >= 0).then_some(typmod))
+        .ok()
 }
 
 fn json_operand(expr: &PhysicalExpr) -> Option<&PhysicalExpr> {
@@ -856,6 +874,37 @@ pub(super) fn term(
                 op.name.symbol()
             ))
         }
+        Expr::Collate { input, target } => {
+            // PostgreSQL folds COLLATE into a constant's type. Other
+            // expressions retain a relabel only if the collation changes.
+            let collation = target.collation_oid();
+            let literal = match input.kind() {
+                Expr::Constant(_) => true,
+                Expr::Convert { input } | Expr::BinaryCast { input } => {
+                    matches!(input.kind(), Expr::Constant(_))
+                }
+                _ => false,
+            };
+            if literal {
+                let value = if input.result_type().is_null() {
+                    format!("NULL::{}", cast_target(access, target)?)
+                } else {
+                    child(input)?
+                };
+                if collation == target.oid().default_collation() {
+                    return Some(value);
+                }
+                let &(_, name, _) = sql_types::postgres::COLLATIONS
+                    .iter()
+                    .find(|entry| entry.0 == collation)?;
+                Some(format!("{value} COLLATE {}", quote(name.to_owned())))
+            } else if collation == input.result_type().collation_oid() {
+                child(input)
+            } else {
+                let name = cast_target(access, target)?;
+                Some(format!("({})::{name}", child(input)?))
+            }
+        }
         Expr::Convert { input } | Expr::BinaryCast { input } => {
             let ty = expr.result_type();
             if ty.oid() == sql_types::Oid::TEXT
@@ -864,17 +913,7 @@ pub(super) fn term(
             {
                 return child(input);
             }
-            let typmod = ty.typmod();
-            let target = if ty.oid() == sql_types::Oid::BPCHAR && typmod < 0 {
-                // Unconstrained bpchar differs from the SQL spelling CHAR(1).
-                "bpchar".to_owned()
-            } else {
-                access
-                    .resolver()
-                    .ok()?
-                    .format_type(ty.oid(), (typmod >= 0).then_some(typmod))
-                    .ok()?
-            };
+            let target = cast_target(access, ty)?;
             if let Expr::Constant(value) = input.kind() {
                 if value.is_null() {
                     return Some(format!("NULL::{target}"));
@@ -901,6 +940,10 @@ pub(super) fn term(
                             let raw = std::str::from_utf8(value.as_bytes().ok()??).ok()?;
                             let input = physical_expr::postgres_input(raw.to_owned(), ty.oid(), -1).ok()?;
                             physical_expr::postgres_text(&input, ty.oid()).ok()
+                        }
+                        sql_types::Oid::INT4_RANGE => {
+                            sql_types::postgres::Int4Range::from_bytes(value.as_bytes().ok()??)
+                                .map(|range| range.to_string())
                         }
                         sql_types::Oid::JSONPATH => json::postgres::jsonpath::normalize(
                             std::str::from_utf8(value.as_bytes().ok()??).ok()?,
@@ -1173,7 +1216,7 @@ pub(super) fn term(
             let name = match function {
                 GenerateSeries | NumericSeries | TimestampSeries { .. } => "generate_series",
                 ExpandArray(_) => "information_schema._pg_expandarray",
-                Unnest(_) => "unnest",
+                Unnest(_) | UnnestArrays => "unnest",
                 GenerateSubscripts(_) => "generate_subscripts",
                 JsonEach => "json_each",
                 JsonEachText => "json_each_text",

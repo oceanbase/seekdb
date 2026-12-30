@@ -1,0 +1,55 @@
+QUERY PLAN
+Index Scan using small_key on key_expr (actual rows=4.00 loops=1)
+  Index Cond: ((a < 5) = true)
+a
+1
+2
+3
+4
+QUERY PLAN
+Index Scan using small_key on key_expr
+  Index Cond: ((a < 5) = true)
+QUERY PLAN
+Index Scan using required_key on key_expr (actual rows=2.00 loops=1)
+  Index Cond: (a <= 2)
+a
+1
+2
+QUERY PLAN
+Seq Scan on key_expr
+  Disabled: true
+  Filter: (a < 3)
+a
+0
+1
+2
+a
+0
+1
+2
+3
+4
+a
+1
+2
+3
+4
+QUERY PLAN
+Index Scan using key_nn on bool_key
+  Index Cond: (flag_nn = true)
+id
+1
+QUERY PLAN
+Index Scan using key_nn on bool_key
+  Index Cond: (flag_nn = false)
+id
+2
+3
+id
+1
+2
+id
+2
+3
+id
+3

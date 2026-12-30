@@ -1,0 +1,37 @@
+--disable_query_log
+SET enable_hashagg TO off;
+CREATE TABLE extreme_values(k int, v int);
+CREATE INDEX extreme_k ON extreme_values(k);
+-- Empty input and all-NULL input still produce a single NULL.
+SELECT min(k) AS empty_result FROM extreme_values GROUP BY ();
+INSERT INTO extreme_values VALUES (NULL,1),(NULL,2);
+SELECT max(k) AS null_result FROM extreme_values GROUP BY ();
+INSERT INTO extreme_values VALUES (-4,2),(3,1),(12,2),(12,1);
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+    SELECT min(k) FROM extreme_values GROUP BY ();
+SELECT min(k) FROM extreme_values GROUP BY ();
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+    SELECT max(k) FROM extreme_values GROUP BY ();
+SELECT max(k) FROM extreme_values GROUP BY ();
+SELECT min(k) FROM extreme_values WHERE k > 12 GROUP BY ();
+SELECT max(k) FROM extreme_values WHERE k < 12 GROUP BY ();
+-- Multiple empty sets, real grouping keys and HAVING still need their grouping semantics.
+SELECT min(k) FROM extreme_values GROUP BY GROUPING SETS ((), ());
+SELECT v, min(k) FROM extreme_values GROUP BY v ORDER BY v;
+SELECT min(k) FROM extreme_values GROUP BY () HAVING min(k) > 0;
+SELECT min(k) FILTER (WHERE v = 1) FROM extreme_values GROUP BY ();
+SET enable_indexscan TO off;
+EXPLAIN (COSTS OFF) SELECT min(k) FROM extreme_values GROUP BY ();
+RESET enable_indexscan;
+RESET enable_hashagg;
+DROP TABLE extreme_values;
+-- No index can be opened once all leaves are excluded.
+CREATE TABLE excluded(k int CHECK (k <= 0));
+INSERT INTO excluded VALUES (-1);
+CREATE INDEX excluded_k ON excluded(k);
+SET constraint_exclusion TO on;
+SELECT min(k) FROM excluded WHERE k > 0 GROUP BY ();
+SELECT max(k) FROM excluded WHERE k > 0 GROUP BY ();
+SELECT min(k) FROM excluded WHERE k > 0;
+RESET constraint_exclusion;
+DROP TABLE excluded;

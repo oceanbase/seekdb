@@ -1,0 +1,68 @@
+QUERY PLAN
+Nested Loop (actual rows=4.00 loops=1)
+  Join Filter: (a.k > b.v)
+  Rows Removed by Join Filter: 12
+  ->  Seq Scan on range_outer a (actual rows=4.00 loops=1)
+  ->  Materialize (actual rows=4.00 loops=4)
+        ->  Seq Scan on range_inner b (actual rows=4.00 loops=1)
+QUERY PLAN
+Nested Loop (actual rows=4.00 loops=1)
+  Join Filter: (a.k > range_inner.v)
+  Rows Removed by Join Filter: 12
+  ->  Seq Scan on range_outer a (actual rows=4.00 loops=1)
+  ->  Materialize (actual rows=4.00 loops=4)
+        ->  Seq Scan on range_inner (actual rows=4.00 loops=1)
+id	x	v
+10	10	1
+10	10	1
+40	40	1
+40	40	1
+id	x	v
+10	10	1
+10	10	1
+20	NULL	NULL
+30	NULL	NULL
+40	40	1
+40	40	1
+id	x	v
+10	10	1
+10	10	1
+20	NULL	NULL
+30	NULL	NULL
+40	40	1
+40	40	1
+id	x	v
+10	10	2
+20	20	2
+30	30	2
+40	40	2
+QUERY PLAN
+Nested Loop (actual rows=4.00 loops=1)
+  Filter: (a.k > b.v)
+  Rows Removed by Filter: 12
+  ->  Seq Scan on range_outer a (actual rows=4.00 loops=1)
+  ->  Seq Scan on range_inner b (actual rows=4.00 loops=4)
+QUERY PLAN
+Limit (actual rows=1.00 loops=1)
+  ->  Nested Loop (actual rows=1.00 loops=1)
+        Join Filter: (l.k > r.v)
+        ->  Seq Scan on l (actual rows=1.00 loops=1)
+        ->  Seq Scan on r (actual rows=1.00 loops=1)
+QUERY PLAN
+Limit (actual rows=2.00 loops=1)
+  ->  Nested Loop (actual rows=2.00 loops=1)
+        Filter: (l.k > r.v)
+        ->  Seq Scan on l (actual rows=1.00 loops=1)
+        ->  Seq Scan on r (actual rows=2.00 loops=1)
+QUERY PLAN
+Limit (actual rows=1.00 loops=1)
+  ->  Nested Loop (actual rows=2.00 loops=1)
+        Filter: (l.k > r.v)
+        ->  Seq Scan on l (actual rows=1.00 loops=1)
+        ->  Seq Scan on r (actual rows=2.00 loops=1)
+QUERY PLAN
+Limit (actual rows=1.00 loops=1)
+  ->  Nested Loop (actual rows=1.00 loops=1)
+        Filter: (l.k > r.v)
+        ->  Seq Scan on l (actual rows=1.00 loops=1)
+        ->  Seq Scan on r (actual rows=1.00 loops=1)

@@ -1,0 +1,28 @@
+QUERY PLAN
+Result
+  Replaces: Aggregate
+  One-Time Filter: false
+QUERY PLAN
+Result (actual rows=0.00 loops=1)
+  Output: 1, 2
+  Replaces: Aggregate
+  One-Time Filter: false
+a	b
+QUERY PLAN
+Result
+  Replaces: Aggregate
+  One-Time Filter: false
+v
+4
+n
+0
+v
+5
+5
+v
+6
+v
+v
+8
+n
+2

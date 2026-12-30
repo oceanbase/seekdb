@@ -128,24 +128,36 @@ select count(*) from
 select count(*) from
   ( select unique1 from tenk1 union select fivethous from tenk1 ) ss;
 
+SELECT plan ~ 'Aggregate.*HashSetOp Intersect' AS hashed_intersect,
+       plan ~ 'Seq Scan on tenk1.*Index Only Scan using tenk1_unique1' AS both_inputs
+FROM (SELECT core_plan($plan$
 explain (costs off)
 select count(*) from
-  ( select unique1 from tenk1 intersect select fivethous from tenk1 ) ss;
+  ( select unique1 from tenk1 intersect select fivethous from tenk1 ) ss
+$plan$) AS plan) p;
 select count(*) from
   ( select unique1 from tenk1 intersect select fivethous from tenk1 ) ss;
 
 -- this query will prefer a sorted setop unless we force it.
 set enable_indexscan to off;
 
+SELECT plan ~ 'HashSetOp Except.*Seq Scan on tenk1.*Seq Scan on tenk1' AS hashed_except,
+       plan ~ 'Filter: [(]unique2 <> 10[)]' AS excludes_ten
+FROM (SELECT core_plan($plan$
 explain (costs off)
-select unique1 from tenk1 except select unique2 from tenk1 where unique2 != 10;
+select unique1 from tenk1 except select unique2 from tenk1 where unique2 != 10
+$plan$) AS plan) p;
 select unique1 from tenk1 except select unique2 from tenk1 where unique2 != 10;
 
 reset enable_indexscan;
 
 -- the hashed implementation is sensitive to child plans' tuple slot types
+SELECT plan ~ 'Sort Key: int8_tbl.q1, int8_tbl.q2' AS ordered_keys,
+       plan ~ 'HashSetOp Intersect.*Seq Scan on int8_tbl.*Seq Scan on int8_tbl' AS hashed_intersect
+FROM (SELECT core_plan($plan$
 explain (costs off)
-select * from int8_tbl intersect select q2, q1 from int8_tbl order by 1, 2;
+select * from int8_tbl intersect select q2, q1 from int8_tbl order by 1, 2
+$plan$) AS plan) p;
 select * from int8_tbl intersect select q2, q1 from int8_tbl order by 1, 2;
 select q2, q1 from int8_tbl intersect select * from int8_tbl order by 1, 2;
 
@@ -157,14 +169,22 @@ select count(*) from
 select count(*) from
   ( select unique1 from tenk1 union select fivethous from tenk1 ) ss;
 
+SELECT plan ~ 'Aggregate.*->  *SetOp Intersect' AS sorted_intersect,
+       plan ~ 'Sort Key: tenk1.fivethous.*Seq Scan on tenk1.*Index Only Scan using tenk1_unique1' AS both_inputs
+FROM (SELECT core_plan($plan$
 explain (costs off)
 select count(*) from
-  ( select unique1 from tenk1 intersect select fivethous from tenk1 ) ss;
+  ( select unique1 from tenk1 intersect select fivethous from tenk1 ) ss
+$plan$) AS plan) p;
 select count(*) from
   ( select unique1 from tenk1 intersect select fivethous from tenk1 ) ss;
 
+SELECT plan ~ '^SetOp Except.*tenk1_unique1.*tenk1_unique2.*Filter: [(]unique2 <> 10' AS ordered_except,
+       plan !~ '-> +Sort' AS no_sort
+FROM (SELECT core_plan($plan$
 explain (costs off)
-select unique1 from tenk1 except select unique2 from tenk1 where unique2 != 10;
+select unique1 from tenk1 except select unique2 from tenk1 where unique2 != 10
+$plan$) AS plan) p;
 select unique1 from tenk1 except select unique2 from tenk1 where unique2 != 10;
 
 explain (costs off)
@@ -192,11 +212,15 @@ set enable_hashagg to on;
 explain (costs off)
 select x from (values (array[1, 2]), (array[1, 3])) _(x) union select x from (values (array[1, 2]), (array[1, 4])) _(x);
 select x from (values (array[1, 2]), (array[1, 3])) _(x) union select x from (values (array[1, 2]), (array[1, 4])) _(x);
+SELECT core_plan($plan$
 explain (costs off)
+select x from (values (array[1, 2]), (array[1, 3])) _(x) intersect select x from (values (array[1, 2]), (array[1, 4])) _(x)
+$plan$) ~ '^HashSetOp Intersect.*Values Scan.*Values Scan' AS hashed_intersect;
 select x from (values (array[1, 2]), (array[1, 3])) _(x) intersect select x from (values (array[1, 2]), (array[1, 4])) _(x);
-select x from (values (array[1, 2]), (array[1, 3])) _(x) intersect select x from (values (array[1, 2]), (array[1, 4])) _(x);
+SELECT core_plan($plan$
 explain (costs off)
-select x from (values (array[1, 2]), (array[1, 3])) _(x) except select x from (values (array[1, 2]), (array[1, 4])) _(x);
+select x from (values (array[1, 2]), (array[1, 3])) _(x) except select x from (values (array[1, 2]), (array[1, 4])) _(x)
+$plan$) ~ '^HashSetOp Except.*Values Scan.*Values Scan' AS hashed_except;
 select x from (values (array[1, 2]), (array[1, 3])) _(x) except select x from (values (array[1, 2]), (array[1, 4])) _(x);
 
 -- non-hashable type
@@ -209,11 +233,15 @@ set enable_hashagg to off;
 explain (costs off)
 select x from (values (array[1, 2]), (array[1, 3])) _(x) union select x from (values (array[1, 2]), (array[1, 4])) _(x);
 select x from (values (array[1, 2]), (array[1, 3])) _(x) union select x from (values (array[1, 2]), (array[1, 4])) _(x);
+SELECT core_plan($plan$
 explain (costs off)
+select x from (values (array[1, 2]), (array[1, 3])) _(x) intersect select x from (values (array[1, 2]), (array[1, 4])) _(x)
+$plan$) ~ '^SetOp Intersect.*Sort Key: .*column1.*Values Scan.*Sort Key: .*column1.*Values Scan' AS ordered_intersect;
 select x from (values (array[1, 2]), (array[1, 3])) _(x) intersect select x from (values (array[1, 2]), (array[1, 4])) _(x);
-select x from (values (array[1, 2]), (array[1, 3])) _(x) intersect select x from (values (array[1, 2]), (array[1, 4])) _(x);
+SELECT core_plan($plan$
 explain (costs off)
-select x from (values (array[1, 2]), (array[1, 3])) _(x) except select x from (values (array[1, 2]), (array[1, 4])) _(x);
+select x from (values (array[1, 2]), (array[1, 3])) _(x) except select x from (values (array[1, 2]), (array[1, 4])) _(x)
+$plan$) ~ '^SetOp Except.*Sort Key: .*column1.*Values Scan.*Sort Key: .*column1.*Values Scan' AS ordered_except;
 select x from (values (array[1, 2]), (array[1, 3])) _(x) except select x from (values (array[1, 2]), (array[1, 4])) _(x);
 
 reset enable_hashagg;
@@ -224,11 +252,15 @@ set enable_hashagg to on;
 explain (costs off)
 select x from (values (row(1, 2)), (row(1, 3))) _(x) union select x from (values (row(1, 2)), (row(1, 4))) _(x);
 select x from (values (row(1, 2)), (row(1, 3))) _(x) union select x from (values (row(1, 2)), (row(1, 4))) _(x);
+SELECT core_plan($plan$
 explain (costs off)
+select x from (values (row(1, 2)), (row(1, 3))) _(x) intersect select x from (values (row(1, 2)), (row(1, 4))) _(x)
+$plan$) ~ '^SetOp Intersect.*Sort Key: .*column1.*Values Scan.*Sort Key: .*column1.*Values Scan' AS ordered_intersect;
 select x from (values (row(1, 2)), (row(1, 3))) _(x) intersect select x from (values (row(1, 2)), (row(1, 4))) _(x);
-select x from (values (row(1, 2)), (row(1, 3))) _(x) intersect select x from (values (row(1, 2)), (row(1, 4))) _(x);
+SELECT core_plan($plan$
 explain (costs off)
-select x from (values (row(1, 2)), (row(1, 3))) _(x) except select x from (values (row(1, 2)), (row(1, 4))) _(x);
+select x from (values (row(1, 2)), (row(1, 3))) _(x) except select x from (values (row(1, 2)), (row(1, 4))) _(x)
+$plan$) ~ '^SetOp Except.*Sort Key: .*column1.*Values Scan.*Sort Key: .*column1.*Values Scan' AS ordered_except;
 select x from (values (row(1, 2)), (row(1, 3))) _(x) except select x from (values (row(1, 2)), (row(1, 4))) _(x);
 
 -- non-hashable type
@@ -252,11 +284,15 @@ set enable_hashagg to off;
 explain (costs off)
 select x from (values (row(1, 2)), (row(1, 3))) _(x) union select x from (values (row(1, 2)), (row(1, 4))) _(x);
 select x from (values (row(1, 2)), (row(1, 3))) _(x) union select x from (values (row(1, 2)), (row(1, 4))) _(x);
+SELECT core_plan($plan$
 explain (costs off)
+select x from (values (row(1, 2)), (row(1, 3))) _(x) intersect select x from (values (row(1, 2)), (row(1, 4))) _(x)
+$plan$) ~ '^SetOp Intersect.*Sort Key: .*column1.*Values Scan.*Sort Key: .*column1.*Values Scan' AS ordered_intersect;
 select x from (values (row(1, 2)), (row(1, 3))) _(x) intersect select x from (values (row(1, 2)), (row(1, 4))) _(x);
-select x from (values (row(1, 2)), (row(1, 3))) _(x) intersect select x from (values (row(1, 2)), (row(1, 4))) _(x);
+SELECT core_plan($plan$
 explain (costs off)
-select x from (values (row(1, 2)), (row(1, 3))) _(x) except select x from (values (row(1, 2)), (row(1, 4))) _(x);
+select x from (values (row(1, 2)), (row(1, 3))) _(x) except select x from (values (row(1, 2)), (row(1, 4))) _(x)
+$plan$) ~ '^SetOp Except.*Sort Key: .*column1.*Values Scan.*Sort Key: .*column1.*Values Scan' AS ordered_except;
 select x from (values (row(1, 2)), (row(1, 3))) _(x) except select x from (values (row(1, 2)), (row(1, 4))) _(x);
 
 -- non-sortable type
@@ -319,15 +355,19 @@ select union select;
 select intersect select;
 select except select;
 
--- check hashed implementation
+-- Empty pathkeys require no sort even when hashing is enabled.
 set enable_hashagg = true;
 set enable_sort = false;
 
 -- We've no way to check hashed UNION as the empty pathkeys in the Append are
 -- fine to make use of Unique, which is cheaper than HashAggregate and we've
 -- no means to disable Unique.
+SELECT plan ~ '^SetOp Intersect.*Function Scan on generate_series.*Function Scan on generate_series' AS zero_keys,
+       plan !~ 'Sort Key:' AS no_sort_key
+FROM (SELECT core_plan($plan$
 explain (costs off)
-select from generate_series(1,5) intersect select from generate_series(1,3);
+select from generate_series(1,5) intersect select from generate_series(1,3)
+$plan$) AS plan) p;
 
 select from generate_series(1,5) union all select from generate_series(1,3);
 select from generate_series(1,5) intersect select from generate_series(1,3);
@@ -335,14 +375,28 @@ select from generate_series(1,5) intersect all select from generate_series(1,3);
 select from generate_series(1,5) except select from generate_series(1,3);
 select from generate_series(1,5) except all select from generate_series(1,3);
 
+-- A single repeated key allows hashing. It has the same multiplicities
+-- as a zero-column intersection, even with an empty right input.
+SELECT core_plan($plan$
+EXPLAIN (COSTS OFF)
+SELECT i%1 FROM generate_series(1,5) i INTERSECT ALL SELECT j%1 FROM generate_series(1,3) j
+$plan$) ~ 'HashSetOp Intersect All' AS hashed_one_key;
+SELECT i%1 FROM generate_series(1,5) i INTERSECT ALL SELECT j%1 FROM generate_series(1,3) j;
+SELECT FROM generate_series(1,5) INTERSECT ALL SELECT FROM generate_series(1,0);
+SELECT FROM generate_series(1,0) EXCEPT ALL SELECT FROM generate_series(1,5);
+
 -- check sorted implementation
 set enable_hashagg = false;
 set enable_sort = true;
 
 explain (costs off)
 select from generate_series(1,5) union select from generate_series(1,3);
+SELECT plan ~ '^SetOp Intersect.*Function Scan on generate_series.*Function Scan on generate_series' AS zero_keys,
+       plan !~ 'Sort Key:' AS no_sort_key
+FROM (SELECT core_plan($plan$
 explain (costs off)
-select from generate_series(1,5) intersect select from generate_series(1,3);
+select from generate_series(1,5) intersect select from generate_series(1,3)
+$plan$) AS plan) p;
 
 select from generate_series(1,5) union select from generate_series(1,3);
 select from generate_series(1,5) union all select from generate_series(1,3);
@@ -395,15 +449,35 @@ set enable_indexscan = on;
 set enable_bitmapscan = off;
 set enable_sort = off;
 
+SELECT plan ~ '^Append' AS combines_inputs,
+       plan ~ 't1_ab_idx.*Index Cond: .*a [|][|] b[)] = ''ab''' AS expression_index,
+       plan ~ 't2_pkey.*Index Cond: [(]ab = ''ab''' AS primary_key
+FROM (SELECT core_plan($plan$
 explain (costs off)
  SELECT * FROM
  (SELECT a || b AS ab FROM t1
   UNION ALL
   SELECT * FROM t2) t
+ WHERE ab = 'ab'
+$plan$) AS plan) p;
+SELECT * FROM
+ (SELECT a || b AS ab FROM t1
+  UNION ALL
+  SELECT * FROM t2) t
  WHERE ab = 'ab';
 
+SELECT plan ~ 'HashAggregate.*Group Key: .*t1.a [|][|] t1.b.*Append' AS combines_inputs,
+       plan ~ 't1_ab_idx.*Index Cond: .*a [|][|] b[)] = ''ab''' AS expression_index,
+       plan ~ 't2_pkey.*Index Cond: [(]ab = ''ab''' AS primary_key
+FROM (SELECT core_plan($plan$
 explain (costs off)
  SELECT * FROM
+ (SELECT a || b AS ab FROM t1
+  UNION
+  SELECT * FROM t2) t
+ WHERE ab = 'ab'
+$plan$) AS plan) p;
+SELECT * FROM
  (SELECT a || b AS ab FROM t1
   UNION
   SELECT * FROM t2) t
@@ -424,12 +498,17 @@ CREATE INDEX t1c_ab_idx on t1c ((a || b));
 set enable_seqscan = on;
 set enable_indexonlyscan = off;
 
+SELECT plan ~ 'Limit.*Merge Append.*Sort Key: .*t1.a [|][|] t1.b' AS merges_ab,
+       plan ~ 't1_ab_idx.*t1c_ab_idx.*t2_pkey.*t2c_pkey' AS ordered_scans,
+       plan !~ '-> +Sort' AS no_resort
+FROM (SELECT core_plan($plan$
 explain (costs off)
   SELECT * FROM
   (SELECT a || b AS ab FROM t1
    UNION ALL
    SELECT ab FROM t2) t
-  ORDER BY 1 LIMIT 8;
+  ORDER BY 1 LIMIT 8
+$plan$) AS plan) p;
 
   SELECT * FROM
   (SELECT a || b AS ab FROM t1
@@ -448,7 +527,19 @@ create table events (event_id int primary key);
 create table other_events (event_id int primary key);
 create table events_child () inherits (events);
 
+SELECT plan ~ '^Merge Append.*Sort Key: .*event_id.*events_pkey.*->  *Sort.*events_child.*other_events_pkey' AS merges_ids,
+       plan !~ '-> +Sort.*-> +Sort' AS no_second_sort
+FROM (SELECT core_plan($plan$
 explain (costs off)
+select event_id
+ from (select event_id from events
+       union all
+       select event_id from other_events) ss
+ order by event_id
+$plan$) AS plan) p;
+INSERT INTO events VALUES (2), (6);
+INSERT INTO events_child VALUES (4), (1);
+INSERT INTO other_events VALUES (1), (3);
 select event_id
  from (select event_id from events
        union all
@@ -479,42 +570,99 @@ ORDER BY 1;
 
 -- All UNION inputs are proven empty.  Ensure the planner provides a
 -- const-false Result node
+SELECT plan ~ 'Result.*Output: (unnamed_subquery[.])?two.*One-Time Filter: false' AS pruned,
+       plan !~ 'Scan on .*tenk1' AS no_scan
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF, VERBOSE)
 SELECT two FROM tenk1 WHERE 1=2
 UNION
 SELECT four FROM tenk1 WHERE 1=2
 UNION
 SELECT ten FROM tenk1 WHERE 1=2
-ORDER BY 1;
+ORDER BY 1
+$plan$) AS plan) p;
+SELECT pg_typeof(max(two)) AS output_type, count(*) AS rows_returned
+FROM (
+SELECT two FROM tenk1 WHERE 1=2
+UNION
+SELECT four FROM tenk1 WHERE 1=2
+UNION
+SELECT ten FROM tenk1 WHERE 1=2
+ORDER BY 1
+) empty_set;
 
 -- Ensure the planner provides a const-false Result node
+SELECT plan ~ 'Result.*Output: (unnamed_subquery[.])?two.*One-Time Filter: false' AS pruned,
+       plan !~ 'Scan on .*tenk1' AS no_scan
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF, VERBOSE)
 SELECT two FROM tenk1 WHERE 1=2
 INTERSECT
 SELECT four FROM tenk1
-ORDER BY 1;
+ORDER BY 1
+$plan$) AS plan) p;
+SELECT pg_typeof(max(two)) AS output_type, count(*) AS rows_returned
+FROM (
+SELECT two FROM tenk1 WHERE 1=2
+INTERSECT
+SELECT four FROM tenk1
+ORDER BY 1
+) empty_set;
 
 -- As above, with the inputs swapped
+SELECT plan ~ 'Result.*Output: (unnamed_subquery[.])?four.*One-Time Filter: false' AS pruned,
+       plan !~ 'Scan on .*tenk1' AS no_scan
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF, VERBOSE)
 SELECT four FROM tenk1
 INTERSECT
 SELECT two FROM tenk1 WHERE 1=2
-ORDER BY 1;
+ORDER BY 1
+$plan$) AS plan) p;
+SELECT pg_typeof(max(four)) AS output_type, count(*) AS rows_returned
+FROM (
+SELECT four FROM tenk1
+INTERSECT
+SELECT two FROM tenk1 WHERE 1=2
+ORDER BY 1
+) empty_set;
 
 -- Try with both inputs dummy
+SELECT plan ~ 'Result.*Output: (unnamed_subquery[.])?four.*One-Time Filter: false' AS pruned,
+       plan !~ 'Scan on .*tenk1' AS no_scan
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF, VERBOSE)
 SELECT four FROM tenk1 WHERE 1=2
 INTERSECT
 SELECT two FROM tenk1 WHERE 1=2
-ORDER BY 1;
+ORDER BY 1
+$plan$) AS plan) p;
+SELECT pg_typeof(max(four)) AS output_type, count(*) AS rows_returned
+FROM (
+SELECT four FROM tenk1 WHERE 1=2
+INTERSECT
+SELECT two FROM tenk1 WHERE 1=2
+ORDER BY 1
+) empty_set;
 
 -- Ensure the planner provides a const-false Result node when the left input
 -- is empty
+SELECT plan ~ 'Result.*Output: (unnamed_subquery[.])?two.*One-Time Filter: false' AS pruned,
+       plan !~ 'Scan on .*tenk1' AS no_scan
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF, VERBOSE)
 SELECT two FROM tenk1 WHERE 1=2
 EXCEPT
 SELECT four FROM tenk1
-ORDER BY 1;
+ORDER BY 1
+$plan$) AS plan) p;
+SELECT pg_typeof(max(two)) AS output_type, count(*) AS rows_returned
+FROM (
+SELECT two FROM tenk1 WHERE 1=2
+EXCEPT
+SELECT four FROM tenk1
+ORDER BY 1
+) empty_set;
 
 -- Ensure the planner only scans the left input when right input is empty
 EXPLAIN (COSTS OFF, VERBOSE)
@@ -524,14 +672,35 @@ SELECT four FROM tenk1 WHERE 1=2
 ORDER BY 1;
 
 -- Try mixed setop cases.  Ensure the right-hand UNION child gets removed.
+SELECT plan ~ 'HashSetOp Except.*Output: t1.two' AS left_output,
+       plan ~ 'Scan on public.tenk1 t1.*Output: t1.two' AS reads_left,
+       plan ~ 'Scan on public.tenk1 t2.*Output: t2.four' AS reads_right,
+       plan !~ 'dummy' AS dummy_pruned
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF, VERBOSE)
+SELECT two FROM tenk1 t1
+EXCEPT
+SELECT four FROM tenk1 t2
+UNION
+SELECT ten FROM tenk1 dummy WHERE 1=2
+$plan$) AS plan) p;
 SELECT two FROM tenk1 t1
 EXCEPT
 SELECT four FROM tenk1 t2
 UNION
 SELECT ten FROM tenk1 dummy WHERE 1=2;
 
+SELECT plan ~ 'HashAggregate.*HashSetOp Intersect All' AS set_operation,
+       plan ~ 'Filter: [(]t1.two = 1[)].*Filter: [(]t2.four = 1[)]' AS filters_both,
+       plan !~ 'dummy|Except' AS dummy_pruned
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF, VERBOSE)
+SELECT two FROM tenk1 t1 WHERE two = 1
+INTERSECT ALL
+SELECT four FROM tenk1 t2 WHERE four = 1
+UNION
+SELECT ten FROM tenk1 dummy WHERE 1=2
+$plan$) AS plan) p;
 SELECT two FROM tenk1 t1 WHERE two = 1
 INTERSECT ALL
 SELECT four FROM tenk1 t2 WHERE four = 1
@@ -541,7 +710,17 @@ SELECT ten FROM tenk1 dummy WHERE 1=2;
 -- As above, but with sorting: ensure we do not get confused by child pathkeys
 SET enable_hashagg = off;
 
+SELECT plan ~ 'Unique.*->  *SetOp Intersect All' AS set_operation,
+       plan ~ 'Filter: [(]t1.two = 1[)].*Filter: [(]t2.four = 1[)]' AS filters_both,
+       plan !~ 'dummy|Except' AS dummy_pruned
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF, VERBOSE)
+SELECT two FROM tenk1 t1 WHERE two = 1
+INTERSECT ALL
+SELECT four FROM tenk1 t2 WHERE four = 1
+UNION
+SELECT ten FROM tenk1 dummy WHERE 1=2
+$plan$) AS plan) p;
 SELECT two FROM tenk1 t1 WHERE two = 1
 INTERSECT ALL
 SELECT four FROM tenk1 t2 WHERE four = 1
@@ -549,7 +728,17 @@ UNION
 SELECT ten FROM tenk1 dummy WHERE 1=2;
 
 -- also check case where the upper op is EXCEPT
+SELECT plan ~ '^SetOp Intersect' AS set_operation,
+       plan ~ 'Filter: [(]t1.two = 1[)].*Filter: [(]t2.four = 1[)]' AS filters_both,
+       plan !~ 'dummy|Except' AS dummy_pruned
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF, VERBOSE)
+(SELECT two FROM tenk1 t1 WHERE two = 1
+ INTERSECT
+ SELECT four FROM tenk1 t2 WHERE four = 1)
+EXCEPT ALL
+SELECT ten FROM tenk1 dummy WHERE 1=2
+$plan$) AS plan) p;
 (SELECT two FROM tenk1 t1 WHERE two = 1
  INTERSECT
  SELECT four FROM tenk1 t2 WHERE four = 1)
@@ -560,12 +749,24 @@ RESET enable_hashagg;
 
 -- Ensure EXPLAIN can show a dummy set operation whose output is coerced
 -- to another type by the parent set operation.
+SELECT plan ~ 'HashSetOp Except.*t1.two[)]::numeric' AS numeric_except,
+       plan ~ 'Seq Scan on public.tenk1 t1' AS left_input,
+       plan !~ 'Scan on public.tenk1 (dummy|t2)' AS right_pruned
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF, VERBOSE)
 SELECT two::numeric FROM tenk1 t1
 EXCEPT
 (SELECT four FROM tenk1 dummy WHERE 1=2
  EXCEPT ALL
- SELECT ten FROM tenk1 t2);
+ SELECT ten FROM tenk1 t2)
+$plan$) AS plan) p;
+SELECT two, pg_typeof(two) AS output_type FROM (
+SELECT two::numeric FROM tenk1 t1
+EXCEPT
+(SELECT four FROM tenk1 dummy WHERE 1=2
+ EXCEPT ALL
+ SELECT ten FROM tenk1 t2)
+) s ORDER BY two;
 
 -- Test constraint exclusion of UNION ALL subqueries
 explain (costs off)
@@ -576,7 +777,16 @@ explain (costs off)
  WHERE t = 2;
 
 -- Test that we push quals into UNION sub-selects only when it's safe
+SELECT core_plan($plan$
 explain (costs off)
+SELECT * FROM
+  (SELECT 1 AS t, 2 AS x
+   UNION
+   SELECT 2 AS t, 4 AS x) ss
+WHERE x < 4
+ORDER BY x
+$plan$) ~ 'Unique.*Append.*Result.*Result.*One-Time Filter: false' AS prunes_second;
+
 SELECT * FROM
   (SELECT 1 AS t, 2 AS x
    UNION
@@ -584,14 +794,18 @@ SELECT * FROM
 WHERE x < 4
 ORDER BY x;
 
+SELECT plan ~ 'HashAggregate.*Group Key: .*generate_series.*Append.*ProjectSet' AS expand_then_deduplicate,
+       plan ~ 'Filter: .* < 4' AS keeps_bound
+FROM (SELECT core_plan($plan$
+explain (costs off)
 SELECT * FROM
-  (SELECT 1 AS t, 2 AS x
+  (SELECT 1 AS t, generate_series(1,10) AS x
    UNION
    SELECT 2 AS t, 4 AS x) ss
 WHERE x < 4
-ORDER BY x;
+ORDER BY x
+$plan$) AS plan) p;
 
-explain (costs off)
 SELECT * FROM
   (SELECT 1 AS t, generate_series(1,10) AS x
    UNION
@@ -599,20 +813,17 @@ SELECT * FROM
 WHERE x < 4
 ORDER BY x;
 
-SELECT * FROM
-  (SELECT 1 AS t, generate_series(1,10) AS x
-   UNION
-   SELECT 2 AS t, 4 AS x) ss
-WHERE x < 4
-ORDER BY x;
-
+SELECT plan ~ 'Filter: [(]ss.x > 3[)].*Unique.*Append.*Result.*Result' AS filters_after_union,
+       plan !~ 'Filter: [(]random' AS no_random_filter
+FROM (SELECT core_plan($plan$
 explain (costs off)
 SELECT * FROM
   (SELECT 1 AS t, (random()*3)::int AS x
    UNION
    SELECT 2 AS t, 4 AS x) ss
 WHERE x > 3
-ORDER BY x;
+ORDER BY x
+$plan$) AS plan) p;
 
 SELECT * FROM
   (SELECT 1 AS t, (random()*3)::int AS x
@@ -620,6 +831,16 @@ SELECT * FROM
    SELECT 2 AS t, 4 AS x) ss
 WHERE x > 3
 ORDER BY x;
+
+-- Force the volatile branch to pass the filter and count evaluations.
+CREATE TEMP SEQUENCE union_calls START 5;
+SELECT * FROM
+  (SELECT 1 AS t, nextval('union_calls') AS x
+   UNION
+   SELECT 2, 4) ss
+WHERE x > 3 ORDER BY x;
+SELECT currval('union_calls');
+DROP SEQUENCE union_calls;
 
 -- Test cases where the native ordering of a sub-select has more pathkeys
 -- than the outer query cares about
@@ -702,5 +923,10 @@ left join lateral
 on true limit 1;
 
 -- Test handling of Vars with varno 0 in estimate_array_length
+SELECT core_plan($plan$
 explain (verbose, costs off)
-select null::int[] union all select null::int[] union all select null::bigint[];
+select null::int[] union all select null::int[] union all select null::bigint[]
+$plan$) ~ 'Append.*Append.*Output: NULL::integer\[\].*Output: NULL::integer\[\].*Output: NULL::bigint\[\]' AS array_types;
+SELECT pg_typeof(a), count(*), count(a)
+FROM (SELECT NULL::int[] UNION ALL SELECT NULL::int[] UNION ALL SELECT NULL::bigint[]) t(a)
+GROUP BY pg_typeof(a);

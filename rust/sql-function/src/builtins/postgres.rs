@@ -107,7 +107,7 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         append_output(
             call.context(),
             &mut output,
-            value.view(source)?,
+            value.output_view(source)?,
             source.base_type().oid(),
         )?;
         *value = text(output);

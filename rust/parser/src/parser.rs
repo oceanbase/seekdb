@@ -362,6 +362,7 @@ impl Parsed {
         if matches!(
             self.root.kind,
             Kind::Select | Kind::Returning | Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge | Kind::Explain
+            | Kind::PgCall | Kind::PgDeclareCursor
         ) {
             bind(&mut self.root, mode, &mut lookup, &mut used, false)?;
         }

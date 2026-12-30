@@ -33,7 +33,7 @@ pub enum ViewError {
 pub fn expand_views<E>(
     query: &mut Query<'_>,
     root_views: Option<&BTreeSet<Oid>>,
-    mut resolve: impl FnMut(&RelationRef<'_>, Option<Oid>) -> Result<Option<Box<Query<'static>>>, E>,
+    mut resolve: impl FnMut(&mut RelationRef<'_>, Option<Oid>) -> Result<Option<Box<Query<'static>>>, E>,
     fail: impl Fn(ViewError) -> E,
 ) -> Result<(), E> {
     let mut visited = 0;
@@ -56,13 +56,13 @@ pub fn expand_views<E>(
 fn expand_block<E>(
     block: QueryBlock<'_, '_>,
     path: &mut Vec<Oid>,
-    resolve: &mut impl FnMut(&RelationRef<'_>, &[Oid]) -> Result<Option<Box<Query<'static>>>, E>,
+    resolve: &mut impl FnMut(&mut RelationRef<'_>, &[Oid]) -> Result<Option<Box<Query<'static>>>, E>,
 ) -> Result<(), E> {
     use query::RangeTableEntry as Entry;
     for mut entry in std::mem::take(block.relations) {
         match entry {
-            Entry::Table(table) => {
-                entry = if let Some(mut child) = resolve(&table, path)? {
+            Entry::Table(mut table) => {
+                entry = if let Some(mut child) = resolve(&mut table, path)? {
                     path.push(table.id);
                     expand_block(child.block_mut(), path, resolve)?;
                     path.pop();

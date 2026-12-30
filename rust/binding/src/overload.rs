@@ -91,6 +91,10 @@ fn resolution_error(
     let (state, reason) = match error {
         ResolutionError::Catalog(error) => return error,
         ResolutionError::Unsupported => return sql_error::unsupported(),
+        ResolutionError::UnknownPolymorphicType => return Diagnostic::error(
+            SqlState::DATATYPE_MISMATCH,
+            "could not determine polymorphic type because input has type unknown",
+        ).into(),
         ResolutionError::Undefined => (SqlState::UNDEFINED_FUNCTION, "does not exist"),
         ResolutionError::Ambiguous => (SqlState::AMBIGUOUS_FUNCTION, "is not unique"),
     };
@@ -181,7 +185,7 @@ pub(crate) fn null_if(catalog: &dyn Builtins, mut values: Vec<Expr>) -> error::R
         return Err(sql_error::unsupported());
     };
     let op = match exact_comparison(catalog, query::Comparison::Eq, left, right)? {
-        Some(def) => query::ComparisonOperator::UserComparison(def.oid),
+        Some(def) => query::ComparisonOperator::UserComparison(def.comparison_procedure()),
         None => bind_comparison(catalog, query::Comparison::Eq, left, right, false)?,
     };
     let result = left.sql_type().ok_or_else(sql_error::unsupported)?;
@@ -695,6 +699,16 @@ pub(crate) fn coerce(
                 return_type: target,
             })));
         }
+        // A typed value needs an assignment cast. Only unknown strings
+        // may be interpreted directly as labels of the target enum.
+        if context == Coercion::Assignment && path.is_none() {
+            if let Some(from) = value.sql_type().filter(|ty| ty.base_type().oid() != target.oid()) {
+                return Err(Diagnostic::error(
+                    SqlState::DATATYPE_MISMATCH,
+                    format!("cannot cast type {} to {}", catalog.type_label(from.oid())?, catalog.type_label(target.oid())?),
+                ).into());
+            }
+        }
         if let Some(source) = value.try_return_type().filter(|ty| ty.is_named_enum()) {
             return Err(Diagnostic::error(SqlState::CANNOT_COERCE,
                 format!("cannot cast type {} to {}", catalog.type_label(source.oid())?, catalog.type_label(target.oid())?)).into());
@@ -1006,10 +1020,10 @@ pub(crate) fn membership(
             if let Some((equality, hash)) = catalog.int4_membership(def.args[0].oid(), def.oid, negated)? {
                 catalog.require_execute(equality)?;
                 catalog.require_execute(hash)?;
-                return Ok(Some(query::ComparisonOperator::HashedMembership { comparison: def.oid, equality, hash }));
+                return Ok(Some(query::ComparisonOperator::HashedMembership { comparison: def.comparison_procedure(), equality, hash }));
             }
         }
-        return Ok(Some(query::ComparisonOperator::UserComparison(def.oid)));
+        return Ok(Some(query::ComparisonOperator::UserComparison(def.comparison_procedure())));
     }
     let source = Some(column.sql_type.base_type().oid());
     let selected = comparison_candidate(catalog, operator, [source; 2])?;
@@ -1149,7 +1163,7 @@ fn bind_comparison(
                 if let Some((_, Candidate::Sql(def))) = catalog.operator_function(None, operator.symbol(), a.oid(), b.oid())? {
                     if !def.returns_set && def.result.oid() == Oid::BOOL {
                         catalog.require_execute(def.oid)?;
-                        return Ok(query::ComparisonOperator::UserComparison(def.oid));
+                        return Ok(query::ComparisonOperator::UserComparison(def.comparison_procedure()));
                     }
                 }
             }
@@ -1174,7 +1188,7 @@ pub(super) fn subject_comparison(
     crate::type_rules::explicit_collation([subject, other])?;
     if operator == query::Comparison::Eq {
         if let Some(def) = exact_comparison(catalog, operator, subject, other)? {
-            return Ok(query::ComparisonOperator::UserComparison(def.oid).into());
+            return Ok(query::ComparisonOperator::UserComparison(def.comparison_procedure()).into());
         }
     }
     let selected = comparison_operands(catalog, operator, subject, other, true)?;

@@ -16,3 +16,13 @@ EXPLAIN (COSTS OFF) SELECT k FROM sorted_input ORDER BY length(val);
 EXPLAIN (ANALYZE, TIMING OFF, COSTS OFF, BUFFERS OFF, SUMMARY OFF) SELECT * FROM (SELECT k FROM sort_labels ORDER BY length(val)) d LIMIT 0;
 DROP VIEW sorted_input;
 DROP TABLE sort_labels;
+
+-- A trailing space is significant in varchar, including during sorted DISTINCT.
+BEGIN;
+SET LOCAL enable_hashagg = off;
+CREATE TEMP TABLE sort_words(k smallint, v varchar(4));
+INSERT INTO sort_words VALUES (1,'a '),(1,'a'),(1,'a '),(-2,''),(-2,NULL),(NULL,'z'),(NULL,'z');
+SELECT k, length(v) AS n FROM (
+    SELECT DISTINCT k, v FROM sort_words ORDER BY k DESC NULLS LAST, v NULLS FIRST
+) d;
+ROLLBACK;

@@ -1,0 +1,79 @@
+QUERY PLAN
+Index Scan using read_k on partial_read
+  Index Cond: (k = 11)
+u	k	tag
+10	11	A
+QUERY PLAN
+Index Only Scan using read_k on partial_read (actual rows=1.00 loops=1)
+  Index Cond: (k = 11)
+k
+11
+QUERY PLAN
+LockRows
+  Row Marks: partial_read
+  Lock Mode: Update
+  Wait Policy: Wait
+  ->  Index Scan using read_k on partial_read
+        Index Cond: (k = 11)
+        Filter: (tag < 'B'::text)
+k
+11
+QUERY PLAN
+Index Scan using read_k on partial_read
+  Index Cond: (k = 11)
+  Filter: (u < 0)
+k
+QUERY PLAN
+Sort
+  Sort Key: u
+  ->  Index Scan using read_k on partial_read
+        Index Cond: (k = 11)
+QUERY PLAN
+Index Scan using read_k on partial_read
+  Index Cond: (k = 11)
+  Filter: (tag = 'AA'::text)
+k
+u
+-1
+10
+QUERY PLAN
+Index Scan using read_k on partial_read
+  Index Cond: (k = 11)
+QUERY PLAN
+Index Only Scan using read_k on partial_read
+QUERY PLAN
+Index Only Scan using read_k on partial_read (actual rows=101.00 loops=1)
+count	count	min	max
+101	100	11	9911
+k
+k
+11
+QUERY PLAN
+Index Only Scan using named_subset on named_bound
+  Index Cond: (k = 1)
+k
+1
+QUERY PLAN
+Seq Scan on named_bound
+  Disabled: true
+  Filter: ((k = 1) AND ((tag)::name < 'B'::text))
+k
+1
+QUERY PLAN
+Seq Scan on named_bound
+  Disabled: true
+  Filter: ((k = 1) AND (lower(text(tag)) < 'B'::text))
+k
+QUERY PLAN
+Seq Scan on named_bound
+  Disabled: true
+  Filter: ((k = 1) AND (text(tag) < 'B'::text))
+k
+1
+QUERY PLAN
+Seq Scan on named_bound
+  Disabled: true
+  Filter: ((k = 1) AND (tag < name(bpchar('CA'::bpchar, 5, true))))
+k
+1
+1

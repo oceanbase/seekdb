@@ -1,0 +1,59 @@
+QUERY PLAN
+Seq Scan on required_values
+QUERY PLAN
+Result
+  Replaces: Scan on required_values
+  One-Time Filter: false
+QUERY PLAN
+Seq Scan on required_values
+  Filter: (b IS NULL)
+QUERY PLAN
+Result
+  Replaces: Scan on required_values
+  One-Time Filter: false
+QUERY PLAN
+Seq Scan on required_values
+  Filter: (NOT flag)
+a
+1
+a
+1
+a
+2
+a
+2
+a
+1
+QUERY PLAN
+Index Scan using required_values_a on required_values
+  Index Cond: (a = 1)
+a	flag
+1	t
+QUERY PLAN
+Hash Join
+  Hash Cond: (l.a = r.a)
+  ->  Seq Scan on required_values l
+  ->  Hash
+        ->  Seq Scan on required_values r
+a
+1
+2
+a	unmatched
+1	t
+2	t
+a
+1
+2
+a	a
+1	1
+2	1
+count
+1
+count
+0
+count
+1
+count
+1
+count
+1

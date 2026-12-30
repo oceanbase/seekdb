@@ -92,13 +92,17 @@ pub(in crate::session::write) fn inline_values(
         }
         *right = cell.clone();
     }
-    let Predicate::Compare { left, .. } = terms.first()? else {
+    let Predicate::Compare { left: Expr::Column(key), .. } = terms.first()? else {
         return None;
     };
     // Every match has a non-NULL key. Only the null-extended row can
     // trigger WHEN NOT MATCHED, even if several targets match the key.
     *kind = JoinKind::Left;
-    q.filter.insert(0, Predicate::NullTest { row_width: None, operand: left.clone(), negated: false });
+    // The ON expression is bound below the join. Its copy in WHERE
+    // references the nullable output of the newly created left join.
+    let mut output = key.clone();
+    output.extend_null();
+    q.filter.insert(0, Predicate::NullTest { row_width: None, operand: Expr::Column(output), negated: false });
     *conditions = terms;
     Some(())
 }

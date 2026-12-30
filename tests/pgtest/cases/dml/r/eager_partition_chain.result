@@ -1,0 +1,134 @@
+QUERY PLAN
+Sort (actual rows=4.00 loops=1)
+  Sort Key: a.k
+  Sort Method: heapsort  Memory: 1kB
+  ->  Append (actual rows=4.00 loops=1)
+        ->  Finalize HashAggregate (actual rows=2.00 loops=1)
+              Group Key: a.k
+              ->  Hash Join (actual rows=41.00 loops=1)
+                    Hash Cond: (a.k = b.k)
+                    ->  Seq Scan on ep1 a (actual rows=41.00 loops=1)
+                    ->  Hash (actual rows=2.00 loops=1)
+                          ->  Partial HashAggregate (actual rows=2.00 loops=1)
+                                Group Key: b.k
+                                ->  Result (actual rows=841.00 loops=1)
+                                      ->  Hash Join (actual rows=841.00 loops=1)
+                                            Hash Cond: (b.k = c.k)
+                                            ->  Seq Scan on ep1 b (actual rows=41.00 loops=1)
+                                            ->  Hash (actual rows=41.00 loops=1)
+                                                  ->  Seq Scan on ep1 c (actual rows=41.00 loops=1)
+        ->  Finalize HashAggregate (actual rows=1.00 loops=1)
+              Group Key: a_1.k
+              ->  Hash Join (actual rows=22.00 loops=1)
+                    Hash Cond: (a_1.k = b_1.k)
+                    ->  Seq Scan on ep21 a_1 (actual rows=22.00 loops=1)
+                    ->  Hash (actual rows=1.00 loops=1)
+                          ->  Partial HashAggregate (actual rows=1.00 loops=1)
+                                Group Key: b_1.k
+                                ->  Result (actual rows=484.00 loops=1)
+                                      ->  Hash Join (actual rows=484.00 loops=1)
+                                            Hash Cond: (b_1.k = c_1.k)
+                                            ->  Seq Scan on ep21 b_1 (actual rows=22.00 loops=1)
+                                            ->  Hash (actual rows=22.00 loops=1)
+                                                  ->  Seq Scan on ep21 c_1 (actual rows=22.00 loops=1)
+        ->  Finalize HashAggregate (actual rows=1.00 loops=1)
+              Group Key: a_2.k
+              ->  Hash Join (actual rows=20.00 loops=1)
+                    Hash Cond: (a_2.k = b_2.k)
+                    ->  Seq Scan on ep22 a_2 (actual rows=20.00 loops=1)
+                    ->  Hash (actual rows=1.00 loops=1)
+                          ->  Partial HashAggregate (actual rows=1.00 loops=1)
+                                Group Key: b_2.k
+                                ->  Result (actual rows=400.00 loops=1)
+                                      ->  Hash Join (actual rows=400.00 loops=1)
+                                            Hash Cond: (b_2.k = c_2.k)
+                                            ->  Seq Scan on ep22 b_2 (actual rows=20.00 loops=1)
+                                            ->  Hash (actual rows=20.00 loops=1)
+                                                  ->  Seq Scan on ep22 c_2 (actual rows=20.00 loops=1)
+k	sum	count	count
+0	16800	8000	8000
+1	17640	8400	9261
+2	20328	10648	10648
+3	NULL	0	8000
+QUERY PLAN
+Finalize GroupAggregate
+  Group Key: c.v
+  ->  Sort
+        Sort Key: c.v
+        ->  Append
+              ->  Hash Join
+                    Hash Cond: (a.k = b.k)
+                    ->  Seq Scan on ep1 a
+                    ->  Hash
+                          ->  Partial GroupAggregate
+                                Group Key: b.k, c.v
+                                ->  Sort
+                                      Sort Key: b.k, c.v
+                                      ->  Result
+                                            ->  Hash Join
+                                                  Hash Cond: (b.k = c.k)
+                                                  ->  Seq Scan on ep1 b
+                                                  ->  Hash
+                                                        ->  Seq Scan on ep1 c
+              ->  Hash Join
+                    Hash Cond: (a_1.k = b_1.k)
+                    ->  Seq Scan on ep21 a_1
+                    ->  Hash
+                          ->  Partial GroupAggregate
+                                Group Key: b_1.k, c_1.v
+                                ->  Sort
+                                      Sort Key: b_1.k, c_1.v
+                                      ->  Result
+                                            ->  Hash Join
+                                                  Hash Cond: (b_1.k = c_1.k)
+                                                  ->  Seq Scan on ep21 b_1
+                                                  ->  Hash
+                                                        ->  Seq Scan on ep21 c_1
+              ->  Hash Join
+                    Hash Cond: (a_2.k = b_2.k)
+                    ->  Seq Scan on ep22 a_2
+                    ->  Hash
+                          ->  Partial GroupAggregate
+                                Group Key: b_2.k, c_2.v
+                                ->  Sort
+                                      Sort Key: b_2.k, c_2.v
+                                      ->  Result
+                                            ->  Hash Join
+                                                  Hash Cond: (b_2.k = c_2.k)
+                                                  ->  Seq Scan on ep22 b_2
+                                                  ->  Hash
+                                                        ->  Seq Scan on ep22 c_2
+v	sum	count
+0	8862	8918
+1	18389	9275
+2	27517	9275
+NULL	NULL	8441
+v	sum	count
+0	8862	8918
+1	18389	9275
+2	27517	9275
+NULL	NULL	8441
+k	sum	count	count
+0	16800	8000	8000
+1	17640	8400	9261
+2	20328	10648	10648
+3	NULL	0	8000
+v	sum	count
+0	8862	8918
+1	18389	9275
+2	27517	9275
+NULL	NULL	8441
+k	sum
+0	8820
+1	9261
+2	9702
+3	NULL
+k	sum
+0	10
+1	10
+2	10
+3	NULL
+k	sum
+0	16800
+1	17640
+2	20328

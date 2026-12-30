@@ -6,6 +6,12 @@ interval	array
 {00:00:00,00:00:00}	{01:00:00,00:00:02}
 interval	array
 {"@ 0","@ 0"}	{"@ 1 hour","@ 2 secs"}
+instant_match	local_match	date_match
+t	t	t
+instant_match	local_match	date_match
+f	f	NULL
+local_midnight	same_day	empty_array
+t	t	f
 array
 {"2024-03-05 08:00:00+08","2000-01-01 09:01:01+08"}
 interval

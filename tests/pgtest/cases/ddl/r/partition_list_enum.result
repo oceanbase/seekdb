@@ -1,0 +1,29 @@
+i	part	color
+1	cold	blue
+2	warm	amber
+3	warm	red
+4	other	violet
+5	missing	NULL
+i
+2
+i
+1
+i
+i	part	color
+1	cold	blue
+2	warm	amber
+3	cold	blue
+4	other	violet
+5	missing	NULL
+i	part	color
+1	cold	navy
+3	cold	navy
+i	part	color
+6	other	yellow
+bound
+FOR VALUES IN ('navy')
+i	part	color
+7	other	blue
+QUERY PLAN
+Seq Scan on pinks quoted_colors
+  Filter: (k = 'p''ink'::"Paint Color")

@@ -10,5 +10,17 @@ select (select sum(s.n) from gates) from scores s where n>20;
 select (select count(s.n) from gates) from scores s where n>20;
 select (select max(g.k) from gates g) from scores s;
 insert into gates values (2);
+select (select sum(s.n) from gates limit 1)
+ from (select (select scores.n) as n from scores) s right join gates g on true;
+select (select sum(s.n) from gates where k=1)
+ from (select (select scores.n) as n from scores) s right join gates g on true;
+select (select sum(s.n) from (select * from gates where k=1) t)
+ from (select (select scores.n) as n from scores) s right join gates g on true;
+select (select count(s.n) from gates where k=3) from scores s;
+select (select count(s.n) from gates where k=1) from scores s where n>20;
+select (select sum(s.n) from gates limit 0) from scores s;
+select (select sum(s.n) from gates limit 1 offset 2) from scores s;
+--error 21000
+select (select sum(s.n) from gates where k>0 limit 2) from scores s;
 --error 21000
 select (select sum(s.n) from gates) from scores s;

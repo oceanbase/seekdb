@@ -14,9 +14,11 @@
 
 //! Describe a complete supported tree before execution. Slots are consumed
 //! bottom-up, while the physical plan remains borrowed for measurement.
+use crate::select::PlanningMemory;
 use super::mutation::{extend_fields, row_identity};
 mod aggregate;
 mod details;
+mod estimate;
 mod expressions;
 mod format;
 mod function;
@@ -149,6 +151,7 @@ impl Operator {
 // the exact gate so nested empty inputs cannot inherit the root's targets.
 struct Rejected {
     gate: std::sync::Weak<physical_expr::PhysicalExpr>,
+    aggregate: bool,
     ranges: Vec<String>,
     slots: Slots,
 }
@@ -163,6 +166,7 @@ struct Eliminated {
 pub(in crate::session) struct Origins {
     targets: aggregate::Origins,
     empty_joins: Vec<Eliminated>,
+    empty_groups: Vec<aggregate::EmptyGroup>,
     rejected: Option<Rejected>,
     functions: Vec<function::Origin>,
     work_tables: Vec<recursive::Origin>,
@@ -359,6 +363,7 @@ impl Origins {
         Self {
             targets: Default::default(),
             empty_joins: Vec::new(),
+            empty_groups: Vec::new(),
             rejected: None,
             functions: Vec::new(),
             work_tables: Vec::new(),
@@ -521,6 +526,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
             .collect();
         self.rejected = Some(Rejected {
             gate: std::sync::Arc::downgrade(gate),
+            aggregate: !query.having.is_empty(),
             ranges,
             slots,
         });
@@ -542,6 +548,12 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
                 slots,
                 lateral: lateral.cloned(),
             });
+        }
+    }
+
+    fn empty_group(&mut self, layout: &std::sync::Arc<sql_types::RowLayout>, input: &Node) {
+        if let Some(group) = aggregate::EmptyGroup::capture(self, layout, input) {
+            self.empty_groups.push(group);
         }
     }
 
@@ -742,6 +754,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
 enum Algorithm {
     Merge(Vec<String>),
     Hash(Vec<String>),
+    ParallelHash(Vec<String>),
     NestedLoop { ordered_lookup: Option<String> },
 }
 
@@ -790,7 +803,7 @@ pub(super) struct Action {
     pub alias: Option<String>,
     pub targets: Vec<Leaf>,
     pub tuples: Option<[u64; 4]>,
-    pub reads: Option<u64>,
+    pub reads: Option<super::BufferReads>,
     pub details: Vec<ActionDetail>,
 }
 
@@ -869,7 +882,7 @@ enum Operator {
         launched: Option<usize>,
     },
     Function {
-        name: String,
+        name: Option<String>,
         schema: Option<String>,
         alias: String,
         call: Option<String>,
@@ -899,6 +912,7 @@ enum Operator {
         prefilter: Option<Id>,
     },
     Window {
+        storage: Option<executor::WindowStats>,
         definition: String,
         run: Vec<String>,
         pass: bool,
@@ -906,6 +920,7 @@ enum Operator {
     ReplacedAggregate(&'static str),
     Gate(String),
     Unique,
+    EmptyAggregate,
     EmptyScan(String),
     EmptyJoin(String),
     Subquery(String),
@@ -930,6 +945,7 @@ enum Operator {
         sets: Vec<Grouping>,
     },
     Hash,
+    ParallelHash,
     Materialize,
     Probe {
         kind: &'static str,
@@ -985,6 +1001,10 @@ pub(super) enum Runtime<T = u64> {
 }
 
 impl Runtime {
+    fn from_stats(stats: executor::NodeStats, removed: Option<u64>) -> Self {
+        Self::observed(stats.loops, stats.rows, removed).with_time(stats.elapsed().map(Into::into))
+    }
+
     pub(super) fn nanos([startup, total]: [std::time::Duration; 2]) -> Option<[u64; 2]> {
         Some([
             startup.as_nanos().try_into().ok()?,
@@ -1068,11 +1088,20 @@ struct Evidence<'a> {
     filtered_by: Option<&'a Node>,
 }
 
+struct WorkerRun {
+    number: usize,
+    runtime: Runtime,
+    sort: Option<SortRun>,
+}
+
 struct Step {
     op: Operator,
     children: Vec<Edge>,
     filter: Vec<String>,
     output: Vec<String>,
+    estimate: Option<estimate::Estimate>,
+    memory: PlanningMemory,
+    workers: Vec<WorkerRun>,
     runtime: Runtime,
     fallbacks: u64,
 }
@@ -1082,6 +1111,13 @@ pub(in crate::session) struct Plan {
 }
 
 impl Description<'_> {
+    pub(in crate::session) fn track_memory(&mut self, plan: &ReadPlan, enabled: bool) {
+        if let Some(root) = self.steps.last_mut().filter(|_| enabled) {
+            // Charge the compiled input once. It may supply many execution loops.
+            root.memory += plan.planning_memory();
+        }
+    }
+
     // A session worker executes the whole scalar plan. The Gather owns
     // the delivery count even when worker launch falls back to the leader.
     pub(super) fn finish_read(
@@ -1130,6 +1166,30 @@ impl Description<'_> {
 }
 
 impl Plan {
+    pub(in crate::session) fn add_memory(&mut self, memory: PlanningMemory) {
+        if let Some(root) = self.steps.last_mut() {
+            root.memory += memory;
+        }
+    }
+
+    pub(super) fn memory_kb(&self) -> (usize, usize) {
+        let mut memory = PlanningMemory::default();
+        for step in &self.steps {
+            memory += step.memory;
+        }
+        // Some auxiliary commands build the operator tree directly, without
+        // a CompiledQuery. Count its actual node and edge storage in that case.
+        if memory.allocated_bytes == 0 {
+            memory.used_bytes = std::mem::size_of_val(self.steps.as_slice());
+            memory.allocated_bytes = self.steps.capacity() * std::mem::size_of::<Step>();
+            for step in &self.steps {
+                memory.used_bytes += std::mem::size_of_val(step.children.as_slice());
+                memory.allocated_bytes += step.children.capacity() * std::mem::size_of::<Edge>();
+            }
+        }
+        (memory.used_bytes.div_ceil(1024), memory.allocated_bytes.div_ceil(1024))
+    }
+
     fn step(
         &mut self,
         op: Operator,
@@ -1142,6 +1202,9 @@ impl Plan {
             op,
             children,
             output,
+            estimate: None,
+            memory: Default::default(),
+            workers: Vec::new(),
             runtime,
             filter: Vec::new(),
             fallbacks: 0,
@@ -1188,9 +1251,11 @@ impl Plan {
                 role,
             })
             .collect();
+        let mut projection_memory = PlanningMemory::default();
         if let Some(returning) = returning {
             returning.append(&mut plan.steps);
             let projection = plan.steps.pop().expect("RETURNING projection");
+            projection_memory = projection.memory;
             output = projection.output;
             children.extend(projection.children);
         }
@@ -1200,6 +1265,7 @@ impl Plan {
             output,
             runtime,
         );
+        plan.add_memory(projection_memory);
         plan
     }
 
@@ -1497,6 +1563,45 @@ fn sort_key(k: &physical_plan::SortKey, mut label: String) -> Option<String> {
     Some(label)
 }
 
+impl Evidence<'_> {
+    fn workers(&self, metrics: &executor::PlanMetrics, step: &Step) -> Vec<WorkerRun> {
+        let owner = match self.source {
+            Source::Node(node) | Source::InnerBuild(node) | Source::FilteredBuild(node)
+            | Source::Hash(node) | Source::Probes(node) => node,
+            _ => return Vec::new(),
+        };
+        // A folded filter owns the output count.
+        let output = self.filtered_by.unwrap_or(owner);
+        let mut runs = Vec::new();
+        for (number, stats) in metrics.workers(output) {
+            let runtime = match self.source {
+                Source::Node(_) if stats.loops > 0 => {
+                    Runtime::from_stats(stats, stats.rows_removed.filter(|_| !step.filter.is_empty()))
+                }
+                Source::InnerBuild(_) | Source::FilteredBuild(_) | Source::Hash(_) => {
+                    let Some(build) = stats.build.filter(|b| b.attempts > 0 && b.fallbacks == 0) else { continue };
+                    let rows = if matches!(self.source, Source::InnerBuild(_)) {
+                        build.build_rows
+                    } else {
+                        build.stored_rows
+                    };
+                    let removed = matches!(self.source, Source::FilteredBuild(_))
+                        .then(|| build.build_rows - build.stored_rows);
+                    Runtime::measured(rows, build.attempts, removed)
+                }
+                Source::Probes(_) => {
+                    let Some(probes) = stats.probes.filter(|p| p.loops > 0) else { continue };
+                    Runtime::measured(probes.rows, probes.loops, None)
+                }
+                _ => continue,
+            };
+            let sort = stats.sort.map(SortRun::from);
+            runs.push(WorkerRun { number, runtime, sort });
+        }
+        runs
+    }
+}
+
 impl<'a> Description<'a> {
     // Every supported explicit node is instrumented by instantiate.
     // Implicit operations must provide their own evidence of execution.
@@ -1512,6 +1617,7 @@ impl<'a> Description<'a> {
             {
                 *cache = metrics.get(owner).and_then(|s| s.cache);
             }
+            step.workers = evidence.workers(metrics, step);
             step.runtime = match evidence.source {
                 // The initial comparison can reject an invocation before
                 // it opens the scan. Count only tuples actually scanned.
@@ -1602,6 +1708,12 @@ impl<'a> Description<'a> {
                                     filtered.then(|| h.build_rows - h.stored_rows),
                                 )
                             }
+                            None if (matches!(evidence.source, Source::FilteredBuild(_))
+                                || matches!(owner, Node::Join { method: JoinMethod::ParameterizedHash { .. }, .. }))
+                                && s.probes.is_some_and(|p| p.loops == 0) =>
+                            {
+                                Runtime::NeverExecuted
+                            }
                             None if matches!(
                                 owner,
                                 Node::SubqueryFilter { .. } | Node::Scan { .. }
@@ -1680,6 +1792,9 @@ impl<'a> Description<'a> {
                             if let Operator::LockRows { skipped, .. } = &mut step.op {
                                 *skipped = s.rows_removed.map(|n| n as f64 / s.loops as f64);
                             }
+                            if let Operator::Window { storage, .. } = &mut step.op {
+                                *storage = s.window;
+                            }
                             if let Operator::Sort { stats, .. } = &mut step.op {
                                 *stats = s.sort.map(SortRun::from);
                             }
@@ -1695,12 +1810,7 @@ impl<'a> Description<'a> {
                                         removed.and_then(|n| n.checked_sub(s.recheck_removed?));
                                 }
                             }
-                            Runtime::Measured {
-                                rows: s.rows,
-                                loops: s.loops,
-                                removed: removed.filter(|_| !step.filter.is_empty()),
-                                timing: s.elapsed().and_then(|times| Runtime::nanos(times.into())),
-                            }
+                            Runtime::from_stats(s, removed.filter(|_| !step.filter.is_empty()))
                         }
                         Some(_) => Runtime::NeverExecuted,
                         None => Runtime::NeverExecuted,
@@ -1787,6 +1897,9 @@ impl<'a> Description<'a> {
             children,
             filter: Vec::new(),
             output: Vec::new(),
+            estimate: None,
+            memory: Default::default(),
+            workers: Vec::new(),
             runtime: Runtime::NotRequested,
             fallbacks: 0,
         });
@@ -1838,7 +1951,7 @@ impl<'a> Description<'a> {
         let mut inputs: Vec<Input> = Vec::new();
         let mut scopes: Vec<Slots> = Vec::new();
         // Range workers share the plan but open a separate scan cursor.
-        // The parallel executor accepts a unary pipeline over this scan.
+        // A range worker can also probe shared hash keys above the scan.
         let mut range_worker = false;
         use PhysicalOperator::*;
         while let Some(task) = todo.pop() {
@@ -1936,7 +2049,7 @@ impl<'a> Description<'a> {
                         todo.push(Task::Finish(node));
                         todo.push(Task::Visit(input));
                     }
-                    Join { .. } | IndexNestedLoopJoin(_) if range_worker => return None,
+                    IndexNestedLoopJoin(_) if range_worker => return None,
                     BindOuter { input } => {
                         todo.push(Task::BindOuter(scopes.last()?.len()));
                         todo.push(Task::Visit(input));
@@ -1977,9 +2090,14 @@ impl<'a> Description<'a> {
                         inputs.push(scan);
                     }
                     Values { rows } if rows.is_empty() => {
+                        let group = todo.last().and_then(Task::input_layout).and_then(|layout| {
+                            origins.empty_groups.iter().find(|g| g.matches(layout))
+                        });
                         // A pruned set keeps no row expressions. Only a
                         // forwarding path can use the final output names.
-                        let slots = if todo.iter().all(|task| {
+                        let (op, slots) = if let Some(group) = group {
+                            group.describe(origins, access, verbose, scopes.last())?
+                        } else if todo.iter().all(|task| {
                             matches!(
                                 task,
                                 Task::Finish(
@@ -1987,22 +2105,18 @@ impl<'a> Description<'a> {
                                 )
                             )
                         }) {
-                            plan.columns()
+                            let slots = plan.columns()
                                 .iter()
                                 .map(|column| {
                                     let name = String::from_utf8(column.name.clone()).ok()?;
                                     Some(Label::Plain(sql_types::postgres::identifier::quote(name)))
                                 })
-                                .collect()
+                                .collect();
+                            (Operator::Gate("false".into()), slots)
                         } else {
-                            vec![]
+                            (Operator::Gate("false".into()), vec![])
                         };
-                        let input = result.push(
-                            Operator::Gate("false".into()),
-                            Source::Node(node),
-                            vec![],
-                            slots,
-                        );
+                        let input = result.push(op, Source::Node(node), vec![], slots);
                         if verbose {
                             result.describe_output(input.id, &input.slots);
                         }
@@ -2082,6 +2196,17 @@ impl<'a> Description<'a> {
                         method,
                         condition,
                     } => {
+                        // Range workers can probe a counted build below a
+                        // partial aggregate, or a direct single-key semi join.
+                        if range_worker && node.counted_scans().is_none() && !(matches!(todo.last(),
+                            Some(Task::Finish(Gather { keys, .. })) if keys.is_empty())
+                            && matches!(inner, Inner::Table(_))
+                            && matches!(method, JoinMethod::Hash { outer, .. } if outer.len() == 1)
+                            && condition.output == JoinOutput::Semi
+                            && condition.predicates.is_empty() && condition.on_probes.is_empty())
+                        {
+                            return None;
+                        }
                         if let Inner::Query(query) = inner {
                             // A qualification above a lateral LIMIT still
                             // sees the derived row, including its aliases.
@@ -2115,13 +2240,18 @@ impl<'a> Description<'a> {
                             (method, InnerReuse::Scan) if join::is_merge(method) => {
                                 Source::Probes(node)
                             }
-                            (JoinMethod::Hash { .. } | JoinMethod::RecordHash { .. }, InnerReuse::Scan) => Source::InnerBuild(node),
+                            (JoinMethod::Hash { .. }, InnerReuse::EagerAggregate) => Source::InnerBuild(node),
+                            (JoinMethod::Hash { .. } | JoinMethod::ParameterizedHash { .. } | JoinMethod::RecordHash { .. }, InnerReuse::Scan) => Source::InnerBuild(node),
+                            (JoinMethod::CountedHash { .. }, InnerReuse::Scan)
+                                if matches!(inner, Inner::Query(_)) => Source::InnerBuild(node),
                             (
                                 JoinMethod::HashPairs {
                                     build_left: true, ..
                                 },
                                 InnerReuse::Scan,
                             ) => Source::Probes(node),
+                            (JoinMethod::HashPairs { build_left: false, .. }, InnerReuse::ScalarHash)
+                                if matches!(inner, Inner::Query(_)) => Source::InnerBuild(node),
                             (
                                 JoinMethod::HashPairs {
                                     build_left: false, ..
@@ -2129,16 +2259,21 @@ impl<'a> Description<'a> {
                                 | JoinMethod::HashRightSemi { .. },
                                 InnerReuse::Scan,
                             ) => Source::InnerBuild(node),
+                            (JoinMethod::NestedLoop { probe: Some(_) }, InnerReuse::Scan)
+                                if condition.left_nulls.is_none() && matches!(inner, Inner::Table(_)) =>
+                            {
+                                Source::Probes(node)
+                            }
                             (JoinMethod::NestedLoop { probe: None }, InnerReuse::Scan)
                                 if condition.left_nulls.is_some() =>
                             {
                                 Source::InnerBuild(node)
                             }
-                            (JoinMethod::NestedLoop { probe: None }, reuse)
+                            (JoinMethod::NestedLoop { probe: None } | JoinMethod::PartitionLoop { .. }, reuse)
                                 if condition.left_nulls.is_none() =>
                             {
                                 match reuse {
-                                    InnerReuse::Scan | InnerReuse::Empty => Source::Probes(node),
+                                    InnerReuse::Scan | InnerReuse::Rescan | InnerReuse::Empty => Source::Probes(node),
                                     InnerReuse::Materialize => Source::InnerBuild(node),
                                     InnerReuse::Filtered { .. }
                                         if matches!(inner, Inner::Table(_)) =>
@@ -2235,6 +2370,7 @@ impl<'a> Description<'a> {
                             &mut inputs,
                             scopes.last(),
                             Task::consumer(&todo, plan.columns()),
+                            range_worker,
                         )?,
                         _ => result.unary(
                             access,
@@ -2491,8 +2627,12 @@ impl<'a> Description<'a> {
                     } else {
                         &relation.columns
                     };
-                    let (index, child) =
+                    let (mut index, child) =
                         self.bitmap(access, owner, first, relation, labels, outer)?;
+                    if let Some(slot) = owner.bitmap_recheck() {
+                        index.condition_slot = Some(slot);
+                        index.condition = Some(expressions::term(access, tests.get(slot)?, labels, outer, 0)?);
+                    }
                     children.push(child);
                     Some(index)
                 }
@@ -2546,6 +2686,15 @@ impl<'a> Description<'a> {
             );
         }
         let mut slots = slots;
+        // The shared hash builder requests only its key from the snapshot.
+        // Retain the physical offset while hiding columns it never reads.
+        if parallel {
+            if let Source::InnerBuild(Node::Join { method: JoinMethod::Hash { inner, .. }, .. }) = source {
+                for (index, slot) in slots.iter_mut().enumerate() {
+                    if index != inner.0 { *slot = None; }
+                }
+            }
+        }
         let endpoint = index.as_ref().and_then(|index| index.endpoint_slot);
         if let Some(position) = endpoint {
             // Retain table offsets for the column privilege check below.
@@ -3051,9 +3200,13 @@ impl<'a> Description<'a> {
                             if verbose {
                                 step.output = expressions::output(&input.slots)?;
                             }
-                            step.op = Operator::replacement(
-                                replaced.map_or(&root.ranges, |origin| &origin.names),
-                            );
+                            step.op = if root.aggregate {
+                                Operator::EmptyAggregate
+                            } else {
+                                Operator::replacement(
+                                    replaced.map_or(&root.ranges, |origin| &origin.names),
+                                )
+                            };
                             return Some(input);
                         }
                         if let Some(origin) = replaced {
@@ -3354,7 +3507,8 @@ impl<'a> Description<'a> {
                 } else {
                     labels(keys)?
                 };
-                let hash_sets = physical_plan::hash_group_keys(sets, input_layout, expressions);
+                let hash_sets = (*hashed && !sets.is_empty())
+                    || physical_plan::hash_group_keys(sets, input_layout, expressions);
                 let mut grouping = Vec::new();
                 if sets.len() > 1 || (!sets.is_empty() && !hash_sets) {
                     for set in sets {

@@ -1,0 +1,46 @@
+QUERY PLAN
+WindowAgg
+  Output: sum(win.a) OVER w1, sum(win.b) OVER w2, sum(win.c) OVER w3
+  Window: w1 AS (PARTITION BY win.g)
+  ->  WindowAgg
+        Output: sum(win.b) OVER w2, sum(win.c) OVER w3, win.g, win.k, win.b, '10'::bigint, win.c, win.a
+        Window: w3 AS (PARTITION BY win.g ORDER BY win.k ROWS BETWEEN '10'::bigint PRECEDING AND CURRENT ROW)
+        ->  WindowAgg
+              Output: sum(win.b) OVER w2, win.g, win.k, win.b, '10'::bigint, win.c, win.a
+              Window: w2 AS (PARTITION BY win.g ORDER BY win.k)
+              ->  Sort
+                    Output: win.g, win.k, win.b, '10'::bigint, win.c, win.a
+                    Sort Key: win.g, win.k
+                    ->  Result
+                          Output: win.g, win.k, win.b, '10'::bigint, win.c, win.a
+                          ->  Seq Scan on pg_temp.win
+                                Output: g, k, a, b, c
+QUERY PLAN
+WindowAgg
+  Output: sum(win.a) OVER w2, sum(win.b) OVER w1, sum(win.c) OVER w3
+  Window: w2 AS (PARTITION BY win.g)
+  ->  WindowAgg
+        Output: sum(win.b) OVER w1, sum(win.c) OVER w3, win.g, win.k, win.b, '10'::bigint, win.c, win.a
+        Window: w3 AS (PARTITION BY win.g ORDER BY win.k ROWS BETWEEN '10'::bigint PRECEDING AND CURRENT ROW)
+        ->  WindowAgg
+              Output: sum(win.b) OVER w1, win.g, win.k, win.b, '10'::bigint, win.c, win.a
+              Window: w1 AS (PARTITION BY win.g ORDER BY win.k)
+              ->  Sort
+                    Output: win.g, win.k, win.b, '10'::bigint, win.c, win.a
+                    Sort Key: win.g, win.k
+                    ->  Result
+                          Output: win.g, win.k, win.b, '10'::bigint, win.c, win.a
+                          ->  Seq Scan on pg_temp.win
+                                Output: g, k, a, b, c
+QUERY PLAN
+WindowAgg
+  Output: sum(win.a) OVER "W1", sum(win.b) OVER w1
+  Window: "W1" AS (PARTITION BY win.g)
+  ->  WindowAgg
+        Output: sum(win.b) OVER w1, win.g, win.k, win.b, win.a
+        Window: w1 AS (PARTITION BY win.g ORDER BY win.k)
+        ->  Sort
+              Output: win.g, win.k, win.b, win.a
+              Sort Key: win.g, win.k
+              ->  Seq Scan on pg_temp.win
+                    Output: win.g, win.k, win.b, win.a

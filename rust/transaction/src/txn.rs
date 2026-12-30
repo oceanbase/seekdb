@@ -655,6 +655,18 @@ impl Snapshot {
         self.owns_new_tablet(tablet, false)
     }
 
+    /// Check the live owner's effects, including savepoint rollback. A
+    /// snapshot without that owner must not inherit a private storage view.
+    pub fn owns_storage_effect(&self, effect: StorageEffect<&[u8]>) -> bool {
+        let Some(own) = self.view.transaction else { return false };
+        let state = self.handles.reader.state.read().unwrap();
+        state.transactions.get(&own.tx).is_some_and(|entry| {
+            entry.outcome() == Outcome::Active && entry.workspace().effects.as_ref().is_some_and(|effects| {
+                effects.iter().any(|item| item.kind == effect.kind && item.payload.as_ref() == effect.payload)
+            })
+        })
+    }
+
     /// A named savepoint starts a SQL subtransaction. Internal statement
     /// boundaries do not change ownership. Rolling back trims the effects,
     /// and releasing the savepoint transfers its creations to the parent.

@@ -1,0 +1,166 @@
+a	b	mask	vals
+1	1	0	{2,7}
+1	2	0	{3}
+2	2	0	{5}
+NULL	2	0	{1}
+1	NULL	1	{2,3,7}
+2	NULL	1	{5}
+NULL	NULL	1	{1}
+NULL	1	2	{2,7}
+NULL	2	2	{1,3,5}
+NULL	NULL	3	{1,2,3,5,7}
+a	b	v	mask	count
+1	1	2	0	1
+1	1	7	0	1
+1	2	3	0	1
+2	2	5	0	1
+NULL	2	1	0	1
+1	1	NULL	1	2
+1	2	NULL	1	1
+2	2	NULL	1	1
+NULL	2	NULL	1	1
+NULL	NULL	1	6	1
+NULL	NULL	2	6	1
+NULL	NULL	3	6	1
+NULL	NULL	5	6	1
+NULL	NULL	7	6	1
+NULL	NULL	NULL	7	5
+sum
+1
+1
+1
+3
+3
+5
+5
+5
+9
+9
+9
+9
+12
+18
+18
+18
+a	b	mask	sum
+1	1	0	9
+1	1	0	9
+1	2	0	3
+1	2	0	3
+2	2	0	5
+2	2	0	5
+NULL	2	0	1
+NULL	2	0	1
+1	NULL	1	12
+1	NULL	1	12
+2	NULL	1	5
+2	NULL	1	5
+NULL	NULL	1	1
+NULL	NULL	1	1
+a	b	mask	sum
+1	1	0	9
+1	2	0	3
+2	2	0	5
+NULL	2	0	1
+1	NULL	1	12
+2	NULL	1	5
+NULL	NULL	1	1
+a	b	sum	running_sum
+1	1	9	9
+1	2	3	12
+1	NULL	12	24
+2	2	5	29
+2	NULL	5	34
+NULL	1	9	43
+NULL	2	1	53
+NULL	2	9	53
+NULL	NULL	1	72
+NULL	NULL	18	72
+count
+0
+0
+k	count
+4	1
+4	1
+9	1
+9	1
+14	1
+14	1
+20	1
+20	1
+NULL	1
+NULL	1
+x	y
+1	1
+1	NULL
+2	2
+2	NULL
+x	y
+1	1
+1	NULL
+2	2
+2	NULL
+x	y	n
+1	1	2
+1	NULL	2
+2	2	2
+2	NULL	2
+x	y	n
+1	1	4
+1	NULL	4
+2	2	4
+2	NULL	4
+g	g
+1	1
+1	1
+2	2
+2	2
+count
+24
+count
+24
+a	b	s
+count
+4096
+x	mask
+1	0
+2	0
+x	y	mask
+1	1	0
+2	2	0
+NULL	1	0
+NULL	2	0
+x	y
+1	1
+1	NULL
+2	2
+2	NULL
+x
+2
+3
+count
+0
+r	count
+(1,1)	1
+(,)	1
+NULL	2
+x	y	z	s	mask
+1	1	2	3	0
+2	2	3	3	0
+NULL	1	NULL	3	0
+NULL	2	NULL	3	0
+x	y	z	v	mask
+1	1	1	1	0
+1	NULL	1	1	1
+2	2	2	2	0
+2	NULL	2	2	1
+NULL	1	NULL	10	0
+NULL	2	NULL	10	0
+NULL	NULL	NULL	10	1
+x	y	mask
+NULL	1	0
+NULL	2	0
+NULL	NULL	1
+x	y	mask
+NULL	1	0
+NULL	2	0

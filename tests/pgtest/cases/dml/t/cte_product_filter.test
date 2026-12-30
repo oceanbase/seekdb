@@ -8,3 +8,66 @@ with entries as not materialized (select now() t,k,v from gate_data) select l.v,
 create temp sequence hits;
 select * from gate_data a, (select nextval('hits') as n from gate_data) b where now() <> now();
 select is_called from hits;
+--delimiter //
+create function cte_scans(command text) returns int language plpgsql as $$
+declare
+  line text;
+  scans int := 0;
+begin
+  for line in execute command loop
+    if line like '%CTE Scan on entries%' then
+      scans := scans + 1;
+    end if;
+  end loop;
+  return scans;
+end;
+$$//
+create function cte_value() returns int language plpgsql as $$
+declare answer int;
+begin
+  execute 'with entries as not materialized (select k,12/k as q from (values(0),(2),(3)) v(k))
+           select l.q+r.q from entries l,entries r where l.k=2 and r.k=3' into answer;
+  return answer;
+end;
+$$//
+--delimiter ;
+select cte_scans('explain (costs off) with entries as not materialized (select k,now() t from gate_data) select * from entries l,entries r where l.t=r.t') as inlined;
+select cte_scans('explain (costs off) with entries as (select k,now() t from gate_data) select * from entries l,entries r where l.t=r.t') as shared;
+select cte_scans('explain (costs off) with entries as not materialized (select k,nextval(''hits'') t from gate_data) select * from entries l,entries r where l.t=r.t') as volatile_scans;
+select cte_value();
+drop function cte_value();
+drop function cte_scans(text);
+-- Simple CASE stores the equality procedure separately from its arguments.
+-- Both readers must see the result of the same single comparison.
+begin;
+create domain itemno as int;
+create sequence case_hits;
+--delimiter //
+create function flip(itemno,itemno) returns bool language plpgsql volatile as $$
+begin return nextval('case_hits') % 2 = 1; end
+$$//
+create function same_readers(command text) returns bool language plpgsql as $$
+declare answer bool;
+begin execute command into answer; return answer; end
+$$//
+--delimiter ;
+create operator = (procedure=flip,leftarg=itemno,rightarg=itemno);
+with q as not materialized (select case 1::itemno when 2::itemno then true else false end v)
+select a.v=b.v as same_value from q a,q b;
+select currval('case_hits');
+select same_readers('with q as not materialized (select case 1::itemno when 2::itemno then true else false end v)
+                     select a.v=b.v from q a,q b');
+select currval('case_hits');
+-- A new immutable declaration permits inlining. Materializing all rows
+-- would evaluate the quotient on the excluded zero key.
+--delimiter //
+create or replace function flip(itemno,itemno) returns bool language plpgsql immutable as $$
+begin return true; end
+$$//
+--delimiter ;
+with q as not materialized (
+  select k, 12/k as quotient, case 1::itemno when 2::itemno then true else false end v
+  from (values(0),(2),(3)) s(k))
+select a.quotient+b.quotient as total, a.v as first_value, b.v as second_value
+from q a,q b where a.k=2 and b.k=3;
+rollback;

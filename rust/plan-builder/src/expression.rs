@@ -35,7 +35,16 @@ pub fn build_default_assignment(
     expr: &Expr,
     target: SqlType,
 ) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
-    PhysicalExprBuilder::new(&[]).assignment(expr, target)
+    build_session_assignment(expr, &[], target)
+}
+
+/// Compile an assignment whose expression may invoke the session's language handler.
+pub fn build_session_assignment(
+    expr: &Expr,
+    columns: &[u64],
+    target: SqlType,
+) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
+    PhysicalExprBuilder::new(columns).assignment(expr, target)
 }
 
 /// Use the same destination assignment as INSERT and UPDATE during a rewrite.

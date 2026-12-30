@@ -204,6 +204,9 @@ pub(crate) struct CompiledWrite<T> {
     pub table: ModifyTarget<T>,
     pub kind: WriteKind,
     pub(crate) operation: WriteOperation,
+    /// OLD rows may come from a subset of the target. Keep every leaf
+    /// available to route NEW rows after assignments and BEFORE triggers.
+    pub(crate) scan_slots: Option<Vec<usize>>,
     pub(crate) delete_key: Option<PrimaryKeyLookup>,
     pub(crate) checks: Vec<ViewCheck>,
     pub(crate) visibility: Vec<ViewCheck>,
@@ -344,7 +347,7 @@ pub(crate) fn lower_action<T>(
             return Err(sql_error::unsupported());
         };
         if assignments.iter().any(|a| !table.catalog.columns.iter().any(|c|
-            c.id == a.column.0 && c.name == b"reltuples")) {
+            c.id == a.column.0 && matches!(c.name.as_slice(), b"reltuples" | b"relpages"))) {
             return Err(sql_error::unsupported());
         }
     }
@@ -383,6 +386,7 @@ pub(crate) fn lower_action<T>(
     check_default_privileges(resolver, &table.columns)?;
     Ok(CompiledWrite {
         terms,
+        scan_slots: None,
         delete_key,
         visibility: ViewCheck::compile(visibility, &table.columns, &table.virtuals, resolver)?,
         checks,
@@ -511,6 +515,7 @@ impl<T> CompiledWrite<T> {
         eval: physical_expr::EvalContext<'w>,
     ) -> crate::rows::write::StatementRows<'w, 'a> {
         let mut rows = writer.statement(&self.checks, eval);
+        rows.scan_slots = self.scan_slots.as_deref();
         rows.terms = self.terms.as_deref();
         rows.delete_key = self.delete_key;
         rows

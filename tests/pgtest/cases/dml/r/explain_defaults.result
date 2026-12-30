@@ -1,0 +1,37 @@
+QUERY PLAN
+Result  (cost=0.00..0.01 rows=1 width=4)
+explain_filter
+Seq Scan on int8_tbl i8  (cost=N.N..N.N rows=N width=N)
+explain_filter
+Seq Scan on public.int8_tbl i8  (cost=N.N..N.N rows=N width=N) (actual time=N.N..N.N rows=N.N loops=N)
+  Output: i8.q1, i8.q2
+Planning Time: N.N ms
+Execution Time: N.N ms
+explain_filter
+Seq Scan on int8_tbl i8  (cost=N.N..N.N rows=N width=N) (actual rows=N.N loops=N)
+explain_filter
+Seq Scan on int8_tbl i8  (cost=N.N..N.N rows=N width=N)
+explain_filter
+Seq Scan on public.int8_tbl  (cost=N.N..N.N rows=N width=N)
+  Output: int8_tbl.q1, int8_tbl.q2
+explain_filter
+Result  (cost=N.N..N.N rows=N width=N)
+  Output: N
+QUERY PLAN
+Insert on int8_tbl
+  ->  Result
+count
+5
+QUERY PLAN
+Insert on int8_tbl (actual rows=0.00 loops=1)
+  ->  Result (actual rows=1.00 loops=1)
+count
+6
+explain_filter
+Seq Scan on int8_tbl (actual rows=N.N loops=N)
+count
+6
+QUERY PLAN
+[{"Plan":{"Node Type":"Result"}}]
+QUERY PLAN
+Result  (cost=0.00..0.01 rows=1 width=4)

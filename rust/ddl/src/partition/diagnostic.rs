@@ -17,14 +17,22 @@ use catalog::{partition::{Conflict, Datum, PartitionMap}, Resolver};
 use parser::{Node, PartitionBoundSyntax};
 use sql_error::{Diagnostic, SqlState};
 
-pub(super) fn cast(error: error::Error, map: &PartitionMap, i: usize, item: &Node) -> error::Error {
+pub(super) fn cast(
+    error: error::Error, resolver: Resolver<'_, '_>, map: &PartitionMap, i: usize, item: &Node,
+) -> error::Error {
     if !error
         .downcast_ref::<Diagnostic>()
         .is_some_and(|d| d.state == SqlState::DATATYPE_MISMATCH)
     {
         return error;
     }
-    let target = map.types()[i].display_name();
+    let ty = map.key_type(i);
+    let target = if ty.is_named_enum() {
+        let Ok(name) = resolver.format_type(ty.oid(), None) else { return error };
+        name
+    } else {
+        map.types()[i].display_name().to_owned()
+    };
     let key = map.column_name(i).map_or_else(
         || format!("partition key expression {}", i + 1),
         |name| format!("column \"{name}\""),

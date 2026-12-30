@@ -254,29 +254,42 @@ impl Request {
                 let Some((first, second)) = sources(prefix, x, y) else {
                     return Ok(());
                 };
+                // Join search can already have placed the aligned inputs first.
+                // Keep each table's key and layout together when changing the order.
                 let all = i64::MIN..=i64::MAX;
-                if !catalog
-                    .aligned_partitions([first, second], [a, b], all.clone())?
-                    .is_empty()
-                {
-                    return Ok(());
-                }
-                let Some((other, rows)) = append(catalog, second, first)? else {
+                let mut pairs = catalog.aligned_partitions([first, second], [a, b], all.clone())?;
+                let swap = pairs.is_empty();
+                let middle = (second, middle, j);
+                let last = (right, last, k);
+                let ((peer, peer_columns, peer_key), (remaining, columns, key)) = if swap {
+                    pairs = catalog.aligned_partitions([first, right], [a, c], all)?;
+                    (last, middle)
+                } else {
+                    (middle, last)
+                };
+                let Some((other, rows)) = append(catalog, remaining, first)? else {
                     return Ok(());
                 };
-                let pairs = catalog.aligned_partitions([first, right], [a, c], all)?;
+                let width = x + peer_columns.len();
                 let (local, estimate) = if pairs.is_empty() {
-                    let (Some((l, n)), Some((r, m))) = (
-                        append(catalog, first, right)?,
-                        append(catalog, right, first)?,
-                    ) else {
+                    let (Some((l, n)), Some((r, m))) =
+                        (append(catalog, first, peer)?, append(catalog, peer, first)?)
+                    else {
                         return Ok(());
                     };
                     if rows < m {
                         return Ok(());
                     }
                     (
-                        computed::chain::hash(l, r, last, x, (i, k), n < m, JoinKind::Inner),
+                        computed::chain::hash(
+                            l,
+                            r,
+                            peer_columns,
+                            x,
+                            (i, peer_key),
+                            n < m,
+                            JoinKind::Inner,
+                        ),
                         n.min(m),
                     )
                 } else {
@@ -288,9 +301,9 @@ impl Request {
                             computed::chain::hash(
                                 outer_node(Inner::Table(l)),
                                 outer_node(Inner::Table(r)),
-                                last.clone(),
+                                peer_columns.clone(),
                                 x,
-                                (i, k),
+                                (i, peer_key),
                                 n < m,
                                 JoinKind::Inner,
                             )
@@ -301,20 +314,24 @@ impl Request {
                 let join = computed::chain::hash(
                     local,
                     other,
-                    middle,
-                    x + z,
-                    (i, j),
+                    columns,
+                    width,
+                    (i, key),
                     estimate <= rows,
                     JoinKind::Inner,
                 );
-                let items = (0..x)
-                    .chain(x + z..x + z + y)
-                    .chain(x..x + z)
-                    .map(|s| ProjectionItem::Forward(InputSlot(s)))
-                    .collect();
-                *root = Node::Projection {
-                    input: Box::new(join),
-                    expressions: Projection::from_items(items, 0),
+                *root = if swap {
+                    let items = (0..x)
+                        .chain(x + z..x + z + y)
+                        .chain(x..x + z)
+                        .map(|s| ProjectionItem::Forward(InputSlot(s)))
+                        .collect();
+                    Node::Projection {
+                        input: Box::new(join),
+                        expressions: Projection::from_items(items, 0),
+                    }
+                } else {
+                    join
                 };
                 spec.filter.clear();
             }

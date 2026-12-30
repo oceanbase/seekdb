@@ -1,0 +1,53 @@
+--disable_query_log
+SHOW enable_parallel_hash;
+SET enable_parallel_hash = off;
+EXPLAIN (SETTINGS, COSTS OFF) SELECT 1;
+BEGIN;
+SET LOCAL enable_parallel_hash = on;
+SELECT current_setting('enable_parallel_hash') AS active_setting;
+SAVEPOINT local_value;
+SELECT set_config('enable_parallel_hash', 'off', true) AS changed;
+ROLLBACK TO local_value;
+SHOW enable_parallel_hash;
+COMMIT;
+SHOW enable_parallel_hash;
+--error 22023
+SET enable_parallel_hash = 'bogus';
+SHOW enable_parallel_hash;
+RESET enable_parallel_hash;
+SHOW enable_parallel_hash;
+BEGIN;
+CREATE TABLE ps_candidate(a int,b int);
+CREATE TABLE ps_member(k int);
+INSERT INTO ps_candidate SELECT i%100,i FROM generate_series(1,10000) i;
+INSERT INTO ps_member SELECT 2*(i%50) FROM generate_series(1,10000) i;
+INSERT INTO ps_candidate VALUES (NULL,1),(0,1),(500,1);
+INSERT INTO ps_member VALUES (NULL),(500);
+ANALYZE ps_candidate;
+ANALYZE ps_member;
+SET LOCAL max_parallel_workers_per_gather = 2;
+SET LOCAL parallel_tuple_cost = 0;
+SET LOCAL parallel_setup_cost = 0;
+SET LOCAL min_parallel_table_scan_size = 0;
+SET LOCAL enable_parallel_hash = on;
+EXPLAIN (COSTS OFF) SELECT count(*) FROM ps_candidate c WHERE c.b < 10001 AND EXISTS (SELECT 1 FROM ps_member m WHERE m.k=c.a);
+SELECT count(*) FROM ps_candidate c WHERE c.b < 10001 AND EXISTS (SELECT 1 FROM ps_member m WHERE m.k=c.a);
+SET LOCAL enable_parallel_hash = off;
+EXPLAIN (COSTS OFF) SELECT count(*) FROM ps_candidate c WHERE c.b < 10001 AND EXISTS (SELECT 1 FROM ps_member m WHERE m.k=c.a);
+SELECT count(*) FROM ps_candidate c WHERE c.b < 10001 AND EXISTS (SELECT 1 FROM ps_member m WHERE m.k=c.a);
+SET LOCAL enable_parallel_hash = on;
+SET LOCAL plan_cache_mode = force_custom_plan;
+--delimiter //
+CREATE FUNCTION ps_disable_hash() RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  SET LOCAL enable_parallel_hash = off;
+  SET LOCAL plan_cache_mode = force_generic_plan;
+  RETURN 1;
+END $$//
+--delimiter ;
+PREPARE ps_source(int) AS SELECT count(*) FROM ps_candidate c
+  WHERE c.b < 10001 AND EXISTS (SELECT 1 FROM ps_member m WHERE m.k=c.a);
+EXPLAIN (COSTS OFF) CREATE TABLE ps_output AS EXECUTE ps_source(ps_disable_hash());
+SELECT generic_plans, custom_plans FROM pg_prepared_statements WHERE name = 'ps_source';
+DEALLOCATE ps_source;
+ROLLBACK;

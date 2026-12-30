@@ -72,7 +72,7 @@ impl JoinPrefix {
     }
 }
 
-fn references_prefix(expr: &query::Expr, end: usize) -> bool {
+pub(in crate::physical_planner) fn references_prefix(expr: &query::Expr, end: usize) -> bool {
     matches!(expr, query::Expr::Column(query::ColumnRef::Column(v)) if v.relation.0 < end)
         || expr.any_child(|e| references_prefix(e, end))
 }

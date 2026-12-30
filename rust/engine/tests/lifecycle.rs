@@ -117,6 +117,38 @@ fn reject_missing(root: &Path, relative: &str) {
 }
 
 #[test]
+fn planning_row_bound_counts_history_without_changing_visible_scans() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let tx = begin(&db);
+    write_rows(&db, &tx, id, [Mutation::put(b"a", b"one"), Mutation::put(b"b", b"two")]);
+    let private = db.read(id, &db.snapshot(Some(&tx)).unwrap(), None).unwrap();
+    assert!(!private.rows_at_most(1).unwrap());
+    assert!(private.rows_at_most(2).unwrap());
+    drop(private);
+    db.commit(&tx).unwrap();
+
+    let evict = test_support::flush_before_eviction(&db, id);
+    let original = db.snapshot(None).unwrap();
+    // The same two keys are still resident as well as on disk.
+    assert!(db.read(id, &original, None).unwrap().rows_at_most(2).unwrap());
+    evict(NonZeroUsize::MAX);
+    let tx = begin(&db);
+    write_rows(&db, &tx, id, [
+        Mutation::delete_row(b"a", Some(b"a"), b"one"),
+        Mutation::put(b"b", b"new"),
+    ]);
+    db.commit(&tx).unwrap();
+    flush(&db, id);
+    let read = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    assert_eq!(read.count_rows(1).unwrap(), Some(1));
+    assert!(!read.rows_at_most(2).unwrap());
+    assert!(read.rows_at_most(4).unwrap());
+    assert_eq!(db.read(id, &original, None).unwrap().count_rows(2).unwrap(), Some(2));
+}
+
+#[test]
 fn a_logical_snapshot_can_use_published_history_after_resident_eviction() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);

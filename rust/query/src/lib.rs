@@ -133,7 +133,7 @@ pub struct PartitionJoinBounds {
     pub interval: Option<(i64, i64)>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct Sources<Predicate> {
     pub nodes: Vec<(SourceId, Source<Predicate>)>,
     pub roots: Vec<SourceId>,
@@ -159,7 +159,7 @@ impl<P> Sources<P> {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
 pub enum Source<Predicate> {
     Table(RelationIndex),
     Join {
@@ -173,13 +173,13 @@ pub enum Source<Predicate> {
     },
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct JoinKey {
     pub name: Vec<u8>,
     pub coalesced: Option<CoalescedColumn>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct CoalescedColumn {
     pub index: usize,
     pub left: ColumnRef,
@@ -211,7 +211,7 @@ pub use sql_type::common as common_result_type;
 
 mod function;
 pub use function::{
-    input_collation, AtomicInsert, AtomicSelect, AtomicUpdate, Candidate, ComparisonOperator,
+    input_collation, AtomicInsert, AtomicSelect, AtomicUpdate, Candidate, ComparisonOperator, ComparisonProcedure,
     Function, FunctionAssertion, FunctionBody, FunctionNotice, ParallelSafety, PlOutput,
     ProcedureRef, SqlFunction, SubjectComparison,
 };

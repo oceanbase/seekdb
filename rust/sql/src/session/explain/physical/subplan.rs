@@ -482,15 +482,16 @@ impl<'a> Description<'a> {
             inner,
             predicates,
             test,
+            materialize,
             ..
         } = node
         else {
             return None;
         };
         let keys = test.builds_keys();
-        let buffered = matches!(inner, Inner::Table(_)) && test.materializes(predicates.len());
+        let buffered = *materialize && matches!(inner, Inner::Table(_));
         let mut child = right.id;
-        if matches!(inner, Inner::Query(_)) {
+        if *materialize && matches!(inner, Inner::Query(_)) {
             // prepare() drains the query before reading the driver. The
             // materialized cursor can be reopened without rerunning it.
             child = self.step(
