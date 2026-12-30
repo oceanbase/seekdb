@@ -279,6 +279,7 @@ impl<'a> LeafCursor<'a> {
 // request. SQL decoding, predicates and projections remain demand driven.
 #[derive(Clone)]
 struct Resumable {
+    max_batch: usize,
     memory: executor::MemoryBudget,
     engine: std::sync::Arc<engine::DatabaseStore>,
     snapshot: engine::Snapshot,
@@ -289,6 +290,7 @@ struct Resumable {
 impl Resumable {
     fn new(memory: &executor::MemoryBudget, access: &Access<'_>, read: &TabletRead, tablet: engine::TabletId) -> Self {
         Self {
+            max_batch: 64,
             memory: memory.clone(),
             engine: access.instance.engine().clone(),
             snapshot: access.snapshot.clone(),
@@ -363,7 +365,7 @@ impl storage_row::RowRead for Resumable {
             let bound = if reverse { &mut upper } else { &mut lower };
             *bound = Excluded(last.0.clone());
             remaining -= buffer.len() + 1;
-            width = (width * 4).min(64);
+            width = (width * 4).min(read.max_batch);
             page = buffer.into_iter();
             charge = Some(reserved);
             Some(Ok(first))
@@ -633,9 +635,9 @@ impl executor::ResumableReader for Access<'_> {
             move |codec| keys.next_locator(codec)))
     }
 
-    fn resume_scan(
+    fn resume_scan_batched(
         &self, memory: &executor::MemoryBudget, version: &BindingId,
-        slots: Option<&[usize]>, bounds: ScanBounds<'_>,
+        slots: Option<&[usize]>, bounds: ScanBounds<'_>, max_batch: std::num::NonZeroUsize,
     ) -> error::Result<executor::OwnedScan<error::Error>> {
         let base = self.open_base(version, slots, bounds)?;
         match base {
@@ -649,7 +651,8 @@ impl executor::ResumableReader for Access<'_> {
                     let table = table.clone();
                     let extended = extended.clone();
                     let leaf = &table.leaves()[index];
-                    let read = Resumable::new(memory, self, &read, leaf.leaf()?.base.tablet);
+                    let mut read = Resumable::new(memory, self, &read, leaf.leaf()?.base.tablet);
+                    read.max_batch = read.max_batch.min(max_batch.get());
                     let (first, last) = match bounds {
                         ScanBounds::Full | ScanBounds::Leaves { .. } => (None, None),
                         ScanBounds::PrimaryKey(key) => {
@@ -1414,7 +1417,6 @@ impl PartitionedReader for Access<'_> {
         let memory = self.memory;
         Some(move || Access {
             memory,
-            snapshot_dependent: None,
             instance, path, snapshot, bindings: std::cell::RefCell::new(bindings),
             transaction_micros: None,
             statement_settings: None, prepared: None, cursors: None,

@@ -154,7 +154,6 @@ impl Rows {
             statement_settings: Some(run.settings),
             settings: Some((session.config.as_ref(), settings)),
             path: session.path_for(settings),
-            snapshot_dependent: None,
             bindings: RefCell::new(std::mem::take(&mut query.bindings)),
             instance: &session.instance,
             reads: None,

@@ -1773,6 +1773,7 @@ impl Drop for StopWorkers<'_> {
 mod inner;
 mod subquery;
 mod eager;
+mod left_membership;
 mod partition_workers;
 mod single_copy;
 mod pair_keys;

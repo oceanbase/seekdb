@@ -43,3 +43,26 @@ CLOSE full_resume;
 COMMIT;
 DROP TABLE demand_l,demand_r;
 DROP SEQUENCE demand_ticks;
+-- A one-row FETCH must not buffer the million-row join result.
+BEGIN;
+CREATE TEMP TABLE demand_owner(k int);
+CREATE TEMP TABLE demand_offer(v int);
+CREATE TEMP TABLE demand_pair(k int, v int);
+INSERT INTO demand_owner SELECT 7 FROM generate_series(1,1024);
+INSERT INTO demand_offer SELECT 3 FROM generate_series(1,1024);
+INSERT INTO demand_pair VALUES (7,3);
+ANALYZE demand_owner;
+ANALYZE demand_offer;
+ANALYZE demand_pair;
+--delimiter //
+DO $$
+DECLARE c refcursor := 'demand_membership';
+BEGIN
+  OPEN c NO SCROLL FOR SELECT a.k, b.v FROM demand_owner a
+    LEFT JOIN demand_offer b ON a.k IN (SELECT p.k FROM demand_pair p WHERE p.v=b.v);
+END $$//
+--delimiter ;
+FETCH NEXT FROM demand_membership;
+FETCH NEXT FROM demand_membership;
+CLOSE demand_membership;
+ROLLBACK;

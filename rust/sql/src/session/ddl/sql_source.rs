@@ -53,7 +53,6 @@ impl Session {
             settings: Some((self.config.as_ref(), self.execution_settings())),
             transaction_micros: Some(self.transaction_timestamp),
             statement_settings: None,
-            snapshot_dependent: None,
             bindings: Default::default(),
             common: &[],
             transition_tables: &[],

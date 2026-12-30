@@ -389,6 +389,9 @@ pub enum InnerReuse {
     EagerAggregate,
     /// Build directly from total scalar probes or rescan them per outer row.
     ScalarHash,
+    /// Preserve the owner of a correlated IN. Both builds can be
+    /// abandoned before probing and the original left join rescanned.
+    LeftMembership,
     /// Reopen an independent query per outer row, without binding that row
     /// as a parameter or retaining results between probes.
     Rescan,
