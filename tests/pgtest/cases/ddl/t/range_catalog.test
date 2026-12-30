@@ -3,6 +3,8 @@
 --let $before = $catalog_state
 CREATE SCHEMA aux;
 CREATE TYPE score_range AS RANGE (SUBTYPE = int4);
+SELECT '[1,2)'::score_range AS bounded, 'empty'::score_range AS empty_range,
+       '(,2]'::score_range AS no_lower, '[1,)'::score_range AS no_upper;
 CREATE TYPE bands AS RANGE (MULTIRANGE_TYPE_NAME = aux.regions, SUBTYPE = text,
     COLLATION = "C", SUBTYPE_OPCLASS = pg_catalog.text_pattern_ops);
 SELECT t.typname, b.typname AS base_type, m.typname AS companion, r.rngcollation, o.opcname

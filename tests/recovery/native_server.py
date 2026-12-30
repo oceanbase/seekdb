@@ -1967,19 +1967,62 @@ def check_record_array_formats(client):
             got = exchange(sock, reader, bind_frame(b'', outputs=[1, 0]), execute_frame(), frame(b'S'))
             assert got == [(b'2', b''), (b'D', wire_values([struct.pack('!i', 7), b'{(1)}'])),
                            (b'C', b'SELECT 1\0'), (b'Z', b'I')], got
+    check_binary_cursor_guard(client, "SELECT ARRAY[ROW(1)]")
+
+
+def check_binary_cursor_guard(client, query):
+    pg = client.pgconn
     for describe in (True, False):
         client.execute("BEGIN")
-        client.execute("DECLARE record_guard BINARY CURSOR FOR SELECT ARRAY[ROW(1)]")
+        client.execute("DECLARE binary_guard BINARY CURSOR FOR " + query)
         if describe:
-            result = pg.describe_portal(b'record_guard')
+            result = pg.describe_portal(b'binary_guard')
         else:
-            result = pg.exec_(b'FETCH ALL FROM record_guard')
+            result = pg.exec_(b'FETCH ALL FROM binary_guard')
         assert result.error_field(DiagnosticField.SQLSTATE) == b'0A000', result.error_message
         client.execute("ROLLBACK")
 
 
+def check_dynamic_range_formats(client):
+    client.execute("CREATE TYPE rr AS RANGE (subtype=int4, multirange_type_name=mm)")
+    pg = client.pgconn
+    query = b"SELECT '[1,2)'::rr"
+    mixed = b"SELECT 1, '[1,2)'::rr"
+    text = pg.exec_params(query, [], result_format=0)
+    assert text.status == ExecStatus.TUPLES_OK and text.fformat(0) == 0 and text.get_value(0, 0) == b'[1,2)'
+    binary = bytes.fromhex('0200000004000000010000000400000002')
+    check_payload(pg, 3904, b'[1,2)', binary)
+    row = pg.exec_params(b"SELECT '[1,2)'::int4range", [], result_format=1)
+    assert row.status == ExecStatus.TUPLES_OK and (row.ftype(0), row.fformat(0), row.get_value(0, 0)) == (3904, 1, binary)
+    with socket.socket(fileno=os.dup(pg.socket)) as sock:
+        sock.settimeout(10)
+        with sock.makefile('rb') as reader:
+            sync = frame(b'S')
+            idle, failed = (b'Z', b'I'), (b'Z', b'E')
+            for sql, formats in ((query, [1]), (b'SELECT NULL::rr', [1]), (query + b' WHERE false', [1]), (mixed, [0, 1])):
+                got = exchange(sock, reader, parse_frame(b'', sql), bind_frame(b'', b'guard', outputs=formats), sync)
+                assert got == [(b'1', b''), (b'E', b'0A000'), idle], (sql, got)
+                got = exchange(sock, reader, frame(b'D', b'Pguard\0'), sync)
+                assert got == [(b'E', b'34000'), idle], got
+            got = exchange(sock, reader, bind_frame(b'', outputs=[1, 0]), execute_frame(), sync)
+            assert got == [(b'2', b''), (b'D', wire_values([struct.pack('!i', 1), b'[1,2)'])),
+                           (b'C', b'SELECT 1\0'), idle], got
+            got = exchange(sock, reader, frame(b'Q', b'BEGIN\0'))
+            assert got == [(b'C', b'BEGIN\0'), (b'Z', b'T')], got
+            got = exchange(sock, reader, parse_frame(b'', query), bind_frame(b'', outputs=[1]), execute_frame(), sync)
+            assert got == [(b'1', b''), (b'E', b'0A000'), failed], got
+            got = exchange(sock, reader, parse_frame(b'', b'SELECT 1'), sync)
+            assert got == [(b'E', b'25P02'), failed], got
+            got = exchange(sock, reader, frame(b'Q', b'ROLLBACK\0'))
+            assert got == [(b'C', b'ROLLBACK\0'), idle], got
+    assert client.execute("SELECT 1").fetchone() == (1,)
+    check_binary_cursor_guard(client, query.decode())
+    client.execute("DROP TYPE rr")
+
+
 def check_extended_protocol(client):
     check_record_array_formats(client)
+    check_dynamic_range_formats(client)
     check_enum_protocol(client)
     check_named_time_zones(client)
     check_object_portal(client)

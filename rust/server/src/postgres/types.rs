@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 use super::errors::error;
-use super::scalar::{Output, Scalar};
+use super::scalar::{is_dynamic_range, Output, Scalar};
 use super::Prepared;
 use ::sql_types::{Oid, SqlType};
 use bytes::{BufMut, BytesMut};
@@ -67,7 +67,7 @@ fn output_type(ty: &SqlType) -> error::Result<(Type, i16)> {
     if ty.is_domain() {
         return output_type(ty.base_type());
     }
-    if ty.range_subtype().is_some() {
+    if is_dynamic_range(ty) {
         return Ok((
             Type::new("range".into(), ty.oid().0, Kind::Simple, String::new()),
             -1,
@@ -115,7 +115,8 @@ pub(super) fn check_formats(columns: &[SelectColumn], format: &Format) -> error:
         return Err(sql_error::invalid_parameters());
     }
     if columns.iter().enumerate().any(|(i, column)| {
-        format.format_for(i) == FieldFormat::Binary && column.descriptor.sql_type.base_type().oid() == Oid::RECORD_ARRAY
+        let ty = column.descriptor.sql_type.base_type();
+        format.format_for(i) == FieldFormat::Binary && (ty.oid() == Oid::RECORD_ARRAY || is_dynamic_range(ty))
     }) {
         return Err(sql_error::unsupported());
     }

@@ -1,3 +1,5 @@
+bounded	empty_range	no_lower	no_upper
+[1,2)	empty	(,2]	[1,)
 typname	base_type	companion	rngcollation	opcname
 bands	text	regions	950	text_pattern_ops
 score_range	int4	score_multirange	0	int4_ops

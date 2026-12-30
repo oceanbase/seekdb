@@ -44,6 +44,10 @@ pub(super) struct Scalar {
     pg: Type,
 }
 
+pub(super) fn is_dynamic_range(ty: &SqlType) -> bool {
+    ty.builtin().is_none() && ty.range_subtype().is_some()
+}
+
 pub(super) fn short() -> PgWireError {
     error(
         SqlState::PROTOCOL_VIOLATION,
@@ -337,6 +341,7 @@ impl Scalar {
                 | Oid::TSQUERY
                 | Oid::CIRCLE
                 | Oid::NUM_RANGE => return Err(sql_error::unsupported()),
+                _ if is_dynamic_range(self.ty.base_type()) => return Err(sql_error::unsupported()),
                 _ => {}
             }
         }
