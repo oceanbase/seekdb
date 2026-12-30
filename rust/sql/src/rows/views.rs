@@ -60,6 +60,13 @@ impl Access<'_> {
         let oid = view.oid();
         let _guard = VisitGuard(visiting, oid);
         let visiting = &mut *_guard.0;
+        if visiting.len() > rewrite::MAX_VIEW_DEPTH {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
+                "view nesting limit exceeded",
+            )
+            .into());
+        }
         let denied = |why| WriteView::denied(view.name().table, kind, why, command);
         let event = match kind {
             WriteKind::Insert => catalog::TriggerEvent::Insert,

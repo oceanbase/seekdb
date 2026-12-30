@@ -1,5 +1,6 @@
 --disable_query_log
--- 1. Cyclic view metadata must not fail information_schema scans; DML returns 42P17.
+-- 1. Cyclic view metadata must not fail information_schema scans;
+--    SELECT, INSERT, UPDATE, and DELETE must all return PG19 42P17.
 CREATE TABLE v_cyc_base (a int);
 CREATE VIEW v_cyc1 AS SELECT a FROM v_cyc_base;
 CREATE VIEW v_cyc2 AS SELECT a FROM v_cyc1;
@@ -14,13 +15,20 @@ WHERE table_name IN ('v_cyc1', 'v_cyc2')
 ORDER BY table_name, column_name;
 
 --error 42P17
+SELECT * FROM v_cyc1;
+--error 42P17
 INSERT INTO v_cyc1 VALUES (1);
+--error 42P17
+UPDATE v_cyc1 SET a = 2;
+--error 42P17
+DELETE FROM v_cyc1;
 
 DROP VIEW v_cyc1, v_cyc2;
 DROP TABLE v_cyc_base;
 
 -- 2. Deep non-cyclic view chains (64 and 70 layers) stay updatable and consistent
---    between fresh pg_relation_is_updatable, information_schema.columns, and DML.
+--    across fresh pg_relation_is_updatable, information_schema.columns, SELECT,
+--    plain DML, and RETURNING.
 CREATE TABLE v_deep_base (a int);
 CREATE VIEW v_deep_1 AS SELECT a FROM v_deep_base;
 --delimiter //
@@ -48,8 +56,13 @@ ORDER BY table_name;
 
 INSERT INTO v_deep_64 VALUES (10);
 INSERT INTO v_deep_70 VALUES (20);
+SELECT a FROM v_deep_64 ORDER BY a;
+SELECT a FROM v_deep_70 ORDER BY a;
 UPDATE v_deep_64 SET a = 11 WHERE a = 10;
 DELETE FROM v_deep_70 WHERE a = 20;
+INSERT INTO v_deep_70 VALUES (6) RETURNING a;
+UPDATE v_deep_70 SET a = a + 1 WHERE a = 6 RETURNING a;
+DELETE FROM v_deep_70 WHERE a = 7 RETURNING a;
 SELECT a FROM v_deep_base ORDER BY a;
 
 --delimiter //

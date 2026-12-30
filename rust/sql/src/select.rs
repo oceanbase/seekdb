@@ -905,9 +905,9 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
             |failure| {
                 use sql_error::{Diagnostic, SqlState};
                 match failure {
-                    rewrite::ViewError::Recursion => Diagnostic::error(
-                        SqlState::INVALID_RECURSION,
-                        "infinite recursion detected in rules for relation",
+                    rewrite::ViewError::Recursion(name) => Diagnostic::error(
+                        SqlState::INVALID_OBJECT_DEFINITION,
+                        format!(r#"infinite recursion detected in rules for relation "{name}""#),
                     ),
                     rewrite::ViewError::Limit => {
                         Diagnostic::error(SqlState::PROGRAM_LIMIT_EXCEEDED, "view nesting limit exceeded")
@@ -983,7 +983,21 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
         storage.bindings.discard(&source)?;
     }
     let rules = if has_write_target { &WRITE_OPTIMIZER } else { &OPTIMIZER };
-    let mut optimized = optimizer::optimize(bound, &mut storage, parallel, rules)?;
+    let mut optimized = if expanded {
+        #[cfg(debug_assertions)]
+        const VIEW_PLAN_RED_ZONE: usize = 10 * 1024 * 1024;
+        #[cfg(not(debug_assertions))]
+        const VIEW_PLAN_RED_ZONE: usize = 2 * 1024 * 1024;
+        #[cfg(debug_assertions)]
+        const VIEW_PLAN_STACK_SIZE: usize = 12 * 1024 * 1024;
+        #[cfg(not(debug_assertions))]
+        const VIEW_PLAN_STACK_SIZE: usize = 4 * 1024 * 1024;
+        stacker::maybe_grow(VIEW_PLAN_RED_ZONE, VIEW_PLAN_STACK_SIZE, || {
+            optimizer::optimize(bound, &mut storage, parallel, rules)
+        })?
+    } else {
+        optimizer::optimize(bound, &mut storage, parallel, rules)?
+    };
     storage.bindings.finish()?;
     optimizer::physical_planner::finish_statement(
         &mut optimized, &mut storage, reject,

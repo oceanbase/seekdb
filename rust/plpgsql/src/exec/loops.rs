@@ -40,7 +40,15 @@ impl Execution<'_> {
         match &spec.kind {
             LoopKind::Cursor(target, open) => self.with_cursor(open, stmt, Some((spec, target))),
             LoopKind::Query(target, query) => {
-                stacker::maybe_grow(1024 * 1024, 2 * 1024 * 1024, || {
+                #[cfg(debug_assertions)]
+                const LOOP_RED_ZONE: usize = 4 * 1024 * 1024;
+                #[cfg(not(debug_assertions))]
+                const LOOP_RED_ZONE: usize = 1024 * 1024;
+                #[cfg(debug_assertions)]
+                const LOOP_STACK_SIZE: usize = 12 * 1024 * 1024;
+                #[cfg(not(debug_assertions))]
+                const LOOP_STACK_SIZE: usize = 4 * 1024 * 1024;
+                stacker::maybe_grow(LOOP_RED_ZONE, LOOP_STACK_SIZE, || {
                     self.for_query(spec, stmt, target, query)
                 })
             }

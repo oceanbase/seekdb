@@ -34,9 +34,9 @@ use instance::{Instance, InstanceLock};
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 const MAX_CONNECTIONS: usize = 128;
-// Debug frames in optimizer::physical_planner::query::build_source measured
-// ~276 KiB per nested CTE level; 12 MiB covers the binder's 32-level cap in
-// debug builds while release matches the 4 MiB worker stack convention.
+// Release matches the 4 MiB worker stack convention across executor/sql.
+// Debug builds retain ~71 KiB/level across physical_planner::query after
+// extracting build_source arms (up to 128 views ~= 9.1 MiB).
 #[cfg(debug_assertions)]
 const CLIENT_STACK_SIZE: usize = 12 * 1024 * 1024;
 #[cfg(not(debug_assertions))]
