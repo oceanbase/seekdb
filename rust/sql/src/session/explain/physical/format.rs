@@ -65,16 +65,6 @@ impl super::SortRun {
 }
 
 impl Step {
-    // EXPLAIN IO describes read streams only. BUFFERS can also time
-    // reads from index lookups and range scans without a prefetch stream.
-    fn stream_io(&self, options: PgExplainOptions) -> Option<executor::ScanIo> {
-        self.io.filter(|_| options.io && match &self.op {
-            Operator::Scan { index: Some(key), .. } => key.bitmap,
-            Operator::Scan { path: TablePath::Sequential, index: None, .. } => true,
-            _ => false,
-        })
-    }
-
     fn label(&self) -> &'static str {
         match self.op {
             Operator::Modification(_) => "ModifyTable",
@@ -186,34 +176,21 @@ impl Role {
 }
 
 impl Plan {
-    // Steps are stored children first. A scan owns the reads on its cursor.
-    // An action or statement counter already includes all of its inputs.
-    fn buffer_reads(&self, options: PgExplainOptions, statement: Option<BufferReads>) -> Vec<Option<BufferReads>> {
+    // A statement includes its inputs. A nested write can also report
+    // the block count of its own action.
+    fn buffer_reads(
+        &self, options: PgExplainOptions, statement: Option<BufferReads>, index: usize,
+    ) -> Option<BufferReads> {
         if !options.buffers || !options.analyze {
-            return Vec::new();
+            return None;
         }
-        let timed = engine::io_timing_enabled();
-        let mut samples: Vec<Option<BufferReads>> = Vec::with_capacity(self.steps.len());
-        for step in &self.steps {
-            let action = match &step.op {
-                Operator::Modification(action) => action.reads,
-                _ => None,
-            };
-            let reads = action.or_else(|| timed.then(|| {
-                let mut reads = step.io.map(BufferReads::from).unwrap_or_default();
-                for edge in &step.children {
-                    if let Some(child) = samples[edge.child.0] {
-                        reads += child;
-                    }
-                }
-                reads
-            }));
-            samples.push(reads);
+        if index + 1 == self.steps.len() && statement.is_some() {
+            return statement;
         }
-        if let (Some(root), Some(reads)) = (samples.last_mut(), statement) {
-            *root = Some(reads);
+        match &self.steps[index].op {
+            Operator::Modification(action) => action.reads,
+            _ => None,
         }
-        samples
     }
 
     pub(in crate::session) fn text_with_costs(
@@ -221,7 +198,6 @@ impl Plan {
         options: PgExplainOptions,
         reads: Option<BufferReads>,
     ) -> Vec<String> {
-        let buffers = self.buffer_reads(options, reads);
         let mut todo = vec![(Id(self.steps.len() - 1), 0usize, &Role::Outer)];
         let mut lines = Vec::new();
         while let Some((id, mut indent, role)) = todo.pop() {
@@ -459,18 +435,7 @@ impl Plan {
             if let Some(n) = rejected {
                 lines.push(format!("{detail}Rows Removed by Filter: {n:.0}"));
             }
-            if let Some(io) = step.stream_io(options) {
-                // The synchronous reader has no prefetch queue. One block
-                // request at a time waits for completion on the calling worker.
-                lines.push(format!("{detail}Prefetch: avg=0.00 max=0 capacity=0"));
-                if io.requests != 0 {
-                    lines.push(format!(
-                        "{detail}I/O: count={} waits={} size={:.2} in-progress=1.00",
-                        io.requests, io.requests, io.blocks as f64 / io.requests as f64,
-                    ));
-                }
-            }
-            if let Some(Some(reads)) = buffers.get(id.0) {
+            if let Some(reads) = self.buffer_reads(options, reads, id.0) {
                 reads.text(&detail, |line| lines.push(line));
             }
             todo.extend(
@@ -484,22 +449,12 @@ impl Plan {
     }
 
     pub(in crate::session) fn json_with_costs(&self, options: PgExplainOptions, reads: Option<BufferReads>) -> Value {
-        let buffers = self.buffer_reads(options, reads);
         let steps = &self.steps;
         let mut plans: Vec<Value> = Vec::with_capacity(steps.len());
         for (index, step) in steps.iter().enumerate() {
             let mut plan = json!({});
-            if let Some(Some(reads)) = buffers.get(index) {
+            if let Some(reads) = self.buffer_reads(options, reads, index) {
                 reads.json(&mut plan);
-            }
-            if let Some(io) = step.stream_io(options) {
-                plan["Average Prefetch Distance"] = json!(0.0);
-                plan["Max Prefetch Distance"] = json!(0);
-                plan["Prefetch Capacity"] = json!(0);
-                plan["I/O Count"] = json!(io.requests);
-                plan["I/O Waits"] = json!(io.requests);
-                plan["Average I/O Size"] = json!(io.blocks as f64 / io.requests.max(1) as f64);
-                plan["Average I/Os In Progress"] = json!(if io.requests == 0 { 0.0 } else { 1.0 });
             }
             step.details(|field| {
                 use Detail::*;
@@ -711,9 +666,6 @@ impl Plan {
                     run.runtime.json(&mut worker, false);
                     if let Some(sort) = &run.sort {
                         sort.json(&mut worker);
-                    }
-                    if options.buffers {
-                        run.reads.json(&mut worker);
                     }
                     worker
                 }).collect());

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::references::WrittenRow;
-use super::scan::{scan, CursorIo};
+use super::scan::scan;
 use catalog::Relation;
 use executor::{ScanBounds, StatementWriter};
 use sql_types::RowLayout;
@@ -422,7 +422,6 @@ pub(crate) fn scan_leaves<'a>(
 /// actions must never inherit checks from the caller's view chain.
 pub(crate) struct StatementRows<'w, 'a> {
     pub(crate) terms: Option<&'w crate::write::WriteTerms>,
-    input_io: Option<&'w crate::write::ImageIo>,
     pub(crate) probing_conflict: bool,
     pub(crate) scan_slots: Option<&'w [usize]>,
     pub(crate) source_leaf: Option<catalog::Oid>,
@@ -441,14 +440,7 @@ impl<'a> Writer<'a> {
     }
 
     pub(crate) fn direct(&mut self) -> StatementRows<'_, 'a> {
-        StatementRows { writer: self, terms: None, input_io: None, probing_conflict: false, scan_slots: None, source_leaf: None, delete_key: None, statement_checks: None }
-    }
-
-    /// A view input has its own scan and must not inherit the outer write's terms.
-    pub(crate) fn direct_input<'w>(
-        &'w mut self, io: Option<&'w crate::write::ImageIo>,
-    ) -> StatementRows<'w, 'a> {
-        StatementRows { input_io: io, ..self.direct() }
+        StatementRows { writer: self, terms: None, probing_conflict: false, scan_slots: None, source_leaf: None, delete_key: None, statement_checks: None }
     }
 }
 
@@ -644,18 +636,10 @@ impl StatementWriter for StatementRows<'_, '_> {
         } else {
             self.writer.snapshot
         };
-        let io = self.input_io.or_else(|| self.terms?.scan_io.as_ref());
         let probe_bound = |probe: &row_store::UniqueProbe, value: i64| -> error::Result<Option<row_store::RowKey>> {
-            // A miss ends this scan before it opens a row cursor. Account for
-            // the probe separately so it is counted even when no row matches.
-            let mut probe_io = CursorIo::start(io.is_some());
             let index = self.writer.engine.read(probe.tablet, snapshot, None)?;
             let value = probe.key(&[ScalarValue::bigint(value)])?;
-            let row = probe_io.advance(|| index.get_many(&[&value]).map(|mut rows| rows.pop().flatten()))?;
-            if let (Some(io), Some(sample)) = (io, probe_io.finish()) {
-                io.record(0, sample);
-            }
-            let Some(row) = row else { return Ok(None) };
+            let Some(row) = index.get_many(&[&value])?.pop().flatten() else { return Ok(None) };
             let locator = probe.locator(storage.leaf()?.base.tablet, &value, &row.value)?;
             Ok(Some(row_store::RowKey::from_slice(locator)))
         };
@@ -688,16 +672,15 @@ impl StatementWriter for StatementRows<'_, '_> {
             let timing = clocks.map(|(counts, times)| {
                 (counts, times, probe_start.take().unwrap_or_else(Interval::start))
             });
-            let cursor_io = CursorIo::start(io.is_some());
             let read = self.writer
                 .engine
                 .read(leaf.leaf()?.base.tablet, snapshot, None)?;
             let rows = scan(storage, leaf, &read, selection)?;
             let start = sample.filter(|_| storage.is_partitioned()).map(|s| (s, s.get()));
-            let reads = if let Some((counts, times, mut scan)) = timing {
+            if let Some((counts, times, mut scan)) = timing {
                 let before = counts.get().rows;
                 let mut pending = true;
-                let reads = rows.visit(self.probing_conflict, cursor_io, |row| {
+                rows.visit(self.probing_conflict, |row| {
                     consume(row)?;
                     // Filtering precedes delivery of the first qualifying image.
                     if pending && counts.get().rows != before {
@@ -713,12 +696,8 @@ impl StatementWriter for StatementRows<'_, '_> {
                 let mut times = times.borrow_mut();
                 times.leaves.resize_with(leaf_count, Default::default);
                 times.leaves[slot].record(elapsed);
-                reads
             } else {
-                rows.visit(self.probing_conflict, cursor_io, &mut consume)?
-            };
-            if let (Some(io), Some(reads)) = (io, reads) {
-                io.record(slot, reads);
+                rows.visit(self.probing_conflict, &mut consume)?;
             }
             if let (Some((counts, before)), Some(terms)) = (start, self.terms) {
                 let mut members = terms.leaf_images.borrow_mut();

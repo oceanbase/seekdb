@@ -40,11 +40,10 @@ pub(in crate::session) fn observed_write(
     access: &Access<'_>, mut query: QuerySource<'_>, types: Parameters<'_>, options: PgExplainOptions,
     run: Option<&mut explain::Analysis<'_>>, writes: Option<&mut Writes<'_, '_>>,
 ) -> error::Result<(Plan, QueryRows)> {
-    // Measure the producer's own scans. Serialization belongs to the final receiver.
+    // Serialization belongs to the final receiver.
     query.settings.explain_write = Some(PgExplainOptions {
         verbose: options.verbose,
         memory: options.memory,
-        io: options.io,
         analyze: run.is_some(),
         ..Default::default()
     });

@@ -4,5 +4,5 @@ all_phases	no_timing
 t	t
 compact_default	disabled
 t	t
-with_timing	disabled
+planning	no_timings
 t	t

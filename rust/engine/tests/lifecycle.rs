@@ -98,7 +98,7 @@ fn flush(db: &DatabaseStore, id: TabletId) {
 }
 
 #[test]
-fn read_requests_count_nonempty_transfers_separately_from_pages() {
+fn buffer_reads_include_worker_pages_only_after_join() {
     use storage::io::{BlockConfig, FileSize, GrowthPolicy, UnmarkedBlockFile};
     let dir = tempdir().unwrap();
     let config = BlockConfig {
@@ -115,16 +115,22 @@ fn read_requests_count_nonempty_transfers_separately_from_pages() {
     let (id, _hold) = file.allocate_owned(policy, Default::default()).unwrap();
     let region = file.region(id, 0..config.block_size).unwrap();
     let offset = 8191 - id.offset() % 8192;
-    let requests = engine::thread_read_requests();
     let blocks = engine::thread_block_reads();
     region.write_at(b"ab", offset).result.unwrap();
     assert!(region.read_at(&mut [0], config.block_size).result.is_err());
     region.read_at(&mut [], offset).result.unwrap();
-    assert_eq!(engine::thread_read_requests(), requests);
-    let mut bytes = [0; 2];
-    region.read_at(&mut bytes, offset).result.unwrap();
-    assert_eq!(&bytes, b"ab");
-    assert_eq!(engine::thread_read_requests() - requests, 1);
+    assert_eq!(engine::thread_block_reads(), blocks);
+    let workers = engine::WorkerIo::new();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let _reads = workers.enter();
+            let mut bytes = [0; 2];
+            region.read_at(&mut bytes, offset).result.unwrap();
+            assert_eq!(&bytes, b"ab");
+        });
+    });
+    assert_eq!(engine::thread_block_reads(), blocks);
+    drop(workers);
     assert_eq!(engine::thread_block_reads() - blocks, 2);
 }
 

@@ -47,7 +47,6 @@ pub struct PgExplainOptions {
     pub memory: bool,
     pub costs: bool,
     pub buffers: bool,
-    pub io: bool,
     pub serialize: Option<PgSerialize>,
     pub timing: bool,
     pub summary: bool,

@@ -27,7 +27,6 @@ mod exclusion;
 mod partition;
 mod scan;
 mod single_copy;
-pub(crate) use scan::CursorIo;
 mod tuple;
 pub(crate) mod write;
 mod views;

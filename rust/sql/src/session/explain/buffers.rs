@@ -12,80 +12,38 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Keep block counts and their elapsed read time on the same measurement boundary.
+//! Measure completed block reads over a statement or one of its phases.
 use serde_json::{json, Value};
-use std::time::Duration;
 
 #[derive(Clone, Copy, Default)]
-pub(in crate::session) struct BufferReads {
-    blocks: u64,
-    time: Duration,
-}
+pub(in crate::session) struct BufferReads(u64);
 
 impl BufferReads {
     pub(in crate::session) fn snapshot() -> Self {
-        Self {
-            blocks: engine::thread_block_reads(),
-            time: if engine::io_timing_enabled() {
-                engine::thread_block_read_time()
-            } else {
-                Duration::ZERO
-            },
-        }
+        Self(engine::thread_block_reads())
     }
 
     pub(in crate::session) fn elapsed(self) -> Self {
-        let now = Self::snapshot();
-        Self {
-            blocks: now.blocks.wrapping_sub(self.blocks),
-            time: now.time.saturating_sub(self.time),
-        }
+        Self(engine::thread_block_reads().wrapping_sub(self.0))
     }
 
     pub(super) fn is_empty(self) -> bool {
-        self.blocks == 0 && self.time.is_zero()
+        self.0 == 0
     }
 
     pub(super) fn text(self, indent: &str, mut emit: impl FnMut(String)) {
-        if self.blocks != 0 {
-            emit(format!("{indent}Buffers: shared read={}", self.blocks));
-        }
-        if engine::io_timing_enabled() && !self.time.is_zero() {
-            emit(format!(
-                "{indent}I/O Timings: shared read={:.3}",
-                self.time.as_secs_f64() * 1000.0
-            ));
+        if !self.is_empty() {
+            emit(format!("{indent}Buffers: shared read={}", self.0));
         }
     }
 
     pub(super) fn json(self, object: &mut Value) {
-        object["Shared Read Blocks"] = json!(self.blocks);
-        if engine::io_timing_enabled() {
-            // SSTable reads use shared storage. There are no backend writes
-            // or separate local and temporary buffer pools in these counters.
-            object["Shared I/O Read Time"] =
-                json!((self.time.as_secs_f64() * 1e6).round() / 1000.0);
-            object["Shared I/O Write Time"] = json!(0.0);
-            object["Local I/O Read Time"] = json!(0.0);
-            object["Local I/O Write Time"] = json!(0.0);
-            object["Temp I/O Read Time"] = json!(0.0);
-            object["Temp I/O Write Time"] = json!(0.0);
-        }
-    }
-}
-
-impl From<executor::ScanIo> for BufferReads {
-    fn from(scan: executor::ScanIo) -> Self {
-        Self {
-            blocks: scan.blocks,
-            time: scan.read_time,
-        }
+        object["Shared Read Blocks"] = json!(self.0);
     }
 }
 
 impl std::ops::AddAssign for BufferReads {
     fn add_assign(&mut self, other: Self) {
-        self.blocks += other.blocks;
-        self.time += other.time;
+        self.0 += other.0;
     }
 }

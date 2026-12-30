@@ -16,8 +16,10 @@ final_only
 1
 prepared_kb
 14
-measured_io
-t
+first_value
+1
+untouched
+2
 io_off
 t
 mode
@@ -39,25 +41,28 @@ Insert on ser (actual rows=1.00 loops=1)
 Serialization: output=3kB  format=text
 count
 4
-update_io
+update_blocks
 t
-producer_io
+producer_blocks
 t
-delete_io
+delete_blocks
 t
-lateral_io
+lateral_blocks
 t
-recursive_io
+recursive_blocks
 t
-rescan_io
+rescan_blocks
 t
-unused_io
-f
-conflict_io
+unused_blocks
 t
-skipped_io
-f
-exists_io
+conflict_blocks
 t
-view_io
+skipped_blocks
+t
+k	v
+1	42
+2	0
+exists_blocks
+t
+view_blocks
 t

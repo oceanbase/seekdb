@@ -374,8 +374,6 @@ impl<'a> NestedSql<'a> {
                 Session::force_generic_plan_for(settings), options)
         }).transpose()?;
         let (result, checks) = self.statement(|access, checks| {
-            let _timing = engine::track_io_timing(options.buffers
-                && access.settings.is_some_and(|(_, settings)| settings.track_io_timing()));
             self.check_parallel_query(access, query, params.0, options.analyze)?;
             let output = explain::PlanOutput::new(access, query.node, options);
             let rewritten = if read && metadata.is_none() {
@@ -498,9 +496,7 @@ impl<'a> NestedSql<'a> {
                 return Err(error::transaction::Failure::StaleWrite.into());
             }
             let (plan, origins) = plan?;
-            let metrics = observe.map(|options| {
-                executor::PlanMetrics::default().with_io(options.io || engine::io_timing_enabled())
-            });
+            let metrics = observe.map(|_| executor::PlanMetrics::default());
             let control = self.statement_control(access);
             let control = metrics
                 .as_ref()

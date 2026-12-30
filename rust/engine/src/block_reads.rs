@@ -12,37 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Per-thread read metrics for EXPLAIN. Storage owns the counters and the
-//! thread-local timing state. Only their values and scoped guards cross the
-//! engine boundary.
+//! Merge worker block counts only after the leader has joined every worker.
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::MutexGuard;
 
-use std::time::Duration;
-
-pub fn thread_block_reads() -> u64 {
-    storage::io::thread_block_reads()
-}
-
-pub fn thread_read_requests() -> u64 {
-    storage::io::thread_read_requests()
-}
-
-pub fn thread_block_read_time() -> Duration {
-    storage::io::thread_block_read_time()
-}
-
-pub fn io_timing_enabled() -> bool {
-    storage::io::io_timing_enabled()
-}
-
-#[must_use]
-pub fn track_io_timing(enabled: bool) -> impl Drop {
-    storage::io::track_io_timing(enabled)
-}
-
-/// Borrowed by workers, then dropped on the leader to merge their reads.
 #[must_use]
 #[derive(Default)]
-pub struct WorkerIo(storage::io::WorkerIo);
+pub struct WorkerIo {
+    blocks: AtomicU64,
+    // Only the leader may update its thread-local counter on drop.
+    leader: PhantomData<MutexGuard<'static, ()>>,
+}
 
 impl WorkerIo {
     pub fn new() -> Self {
@@ -51,6 +32,25 @@ impl WorkerIo {
 
     #[must_use]
     pub fn enter(&self) -> impl Drop + '_ {
-        self.0.enter()
+        WorkerReads { blocks: &self.blocks, start: super::thread_block_reads(), thread: PhantomData }
+    }
+}
+
+struct WorkerReads<'a> {
+    blocks: &'a AtomicU64,
+    start: u64,
+    thread: PhantomData<*mut ()>,
+}
+
+impl Drop for WorkerReads<'_> {
+    fn drop(&mut self) {
+        let reads = super::thread_block_reads().wrapping_sub(self.start);
+        self.blocks.fetch_add(reads, Ordering::Relaxed);
+    }
+}
+
+impl Drop for WorkerIo {
+    fn drop(&mut self) {
+        storage::io::merge_worker_reads(*self.blocks.get_mut());
     }
 }

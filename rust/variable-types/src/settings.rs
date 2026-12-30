@@ -176,7 +176,7 @@ settings! {
     SyslogLevel => syslog_level: Dynamic, Text(Cow::Borrowed("INFO")), "server log level";
     TimeZone => timezone: SessionDefault, TimeZone(TimeZone::DEFAULT), "session time zone (name, hours east or POSIX offset)", report = true;
     TrackActivities => track_activities: SessionDefault, Bool(true), "report backend query activity";
-    TrackIoTiming => track_io_timing: SessionDefault, Bool(false), "Collects timing statistics for database I/O activity.";
+    TrackIoTiming => track_io_timing: SessionDefault, Bool(false), "Stores the PostgreSQL I/O timing setting for compatibility. I/O timing is not collected.";
     TransactionIsolation => transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "transaction isolation level";
     TransactionReadOnly => transaction_read_only: SessionDefault, Bool(false), "start transactions in read-only mode";
     TransactionTimeout => transaction_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, unit: Unit::Milliseconds }, "maximum duration of a transaction";

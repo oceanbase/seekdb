@@ -128,8 +128,6 @@ impl QueryPlan for Plan<'_> {
         let metrics = display.analyze.then(|| explain::metrics(display));
         let execution = explain::Summary::start(summary);
         Ok(move |target: Option<catalog::TableName<'_>>| {
-            let _timing = engine::track_io_timing(display.buffers
-                && access.settings.is_some_and(|(_, settings)| settings.track_io_timing()));
             let start = (display.analyze && display.buffers).then(explain::BufferReads::snapshot);
             let count = if let Some(target) = target {
                 let tx = access.owner.ok_or_else(sql_error::invalid_row)?;

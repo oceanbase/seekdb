@@ -35,9 +35,17 @@ SELECT volume('execute take_rows(1024)', 'binary') AS prepared_kb;
 DEALLOCATE take_rows;
 CREATE TEMP TABLE ser(i int);
 INSERT INTO ser VALUES(1),(2);
-SELECT measured('explain (analyze, io, buffers off, format json) select * from ser', 'Plan', 'I/O Count')::int >= 0 AS measured_io;
+-- Sequence increments survive a failed statement, unlike the deleted rows.
+CREATE SEQUENCE io_probe;
+--error 0A000
+EXPLAIN (ANALYZE, IO, FORMAT JSON) DELETE FROM ser WHERE nextval('io_probe') > 0;
+--error 0A000
+SELECT measured('explain (analyze, io, format json) delete from ser where nextval(''io_probe'') > 0', 'Plan', 'Actual Rows');
+SELECT nextval('io_probe') AS first_value;
+DROP SEQUENCE io_probe;
+SELECT count(*) AS untouched FROM ser;
 SELECT measured('explain (analyze, io off, format json) select * from ser', 'Plan', 'I/O Count') IS NULL AS io_off;
-SELECT measured('explain (analyze, serialize binary, io, format json) select * from ser', 'Serialization', 'Format') AS mode;
+SELECT measured('explain (analyze, serialize binary, format json) select * from ser', 'Serialization', 'Format') AS mode;
 SELECT measured('explain (analyze, serialize, timing off, format json) select * from ser', 'Serialization', 'Time') IS NULL AS no_timing;
 EXPLAIN (ANALYZE, SERIALIZE, TIMING OFF, COSTS OFF, BUFFERS OFF, SUMMARY OFF) CREATE TEMP TABLE copied AS SELECT * FROM ser;
 SELECT count(*) FROM copied;
@@ -45,47 +53,48 @@ EXPLAIN (ANALYZE, SERIALIZE, TIMING OFF, COSTS OFF, BUFFERS OFF, SUMMARY OFF) IN
 EXPLAIN (ANALYZE, SERIALIZE, TIMING OFF, COSTS OFF, BUFFERS OFF, SUMMARY OFF) INSERT INTO ser VALUES (4) RETURNING repeat('x', 2048);
 SELECT count(*) FROM ser;
 --delimiter //
-CREATE FUNCTION scan_measured(cmd text) RETURNS boolean LANGUAGE plpgsql AS $$
-DECLARE doc text;
+CREATE FUNCTION measured_blocks(cmd text) RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE doc jsonb;
 BEGIN
-  FOR doc IN EXECUTE 'explain (analyze, io, timing off, costs off, buffers off, summary off, format json) ' || cmd LOOP
-    RETURN doc ~ '"I/O Count"';
+  FOR doc IN EXECUTE 'explain (analyze, timing off, costs off, buffers on, summary off, format json) ' || cmd LOOP
+    RETURN (doc #>> '{0,Plan,Shared Read Blocks}') ~ '^[0-9]+$';
   END LOOP;
 END;
 $$//
 --delimiter ;
-SELECT scan_measured('update ser set i=i+1') AS update_io;
-SELECT scan_measured('with recursive r(n) as (values(1) union all select n+1 from r where n<2),
-  u as (update ser set i=i+1 returning i) select * from u') AS producer_io;
-SELECT scan_measured('delete from ser') AS delete_io;
+SELECT measured_blocks('update ser set i=i+1') AS update_blocks;
+SELECT measured_blocks('with recursive r(n) as (values(1) union all select n+1 from r where n<2),
+  u as (update ser set i=i+1 returning i) select * from u') AS producer_blocks;
+SELECT measured_blocks('delete from ser') AS delete_blocks;
 create temp table edges(k int,v int);
 insert into edges values(1,2),(2,3),(2,4),(null,42);
-SELECT scan_measured('select s.k,t.n from (values (1),(2)) s(k) cross join lateral
-  (select e.v as n from edges e where e.k=s.k limit 1) t') AS lateral_io;
-SELECT scan_measured('select s.k,t.n from (values (1),(2)) s(k) cross join lateral (with recursive r(n) as (select s.k union all select e.v from r w join edges e on w.n=e.k where e.v<4) select * from r) t order by 1,2') AS recursive_io;
+SELECT measured_blocks('select s.k,t.n from (values (1),(2)) s(k) cross join lateral
+  (select e.v as n from edges e where e.k=s.k limit 1) t') AS lateral_blocks;
+SELECT measured_blocks('select s.k,t.n from (values (1),(2)) s(k) cross join lateral (with recursive r(n) as (select s.k union all select e.v from r w join edges e on w.n=e.k where e.v<4) select * from r) t order by 1,2') AS recursive_blocks;
 set enable_mergejoin=off;
-SELECT scan_measured('select s.k,t.n from (values (1),(2)) s(k) cross join lateral (with recursive r(n) as (select s.k union all select e.v from edges e join r w on w.n=e.k where e.v<4) select * from r) t order by 1,2') AS rescan_io;
+SELECT measured_blocks('select s.k,t.n from (values (1),(2)) s(k) cross join lateral (with recursive r(n) as (select s.k union all select e.v from edges e join r w on w.n=e.k where e.v<4) select * from r) t order by 1,2') AS rescan_blocks;
 reset enable_mergejoin;
-SELECT scan_measured('select s.k,t.n from (values (1),(2)) s(k) cross join lateral (with recursive r(n) as (select s.k union all select e.v from r w join edges e on w.n=e.k where e.v<4) select * from r) t order by 1,2 limit 0') AS unused_io;
+SELECT measured_blocks('select s.k,t.n from (values (1),(2)) s(k) cross join lateral (with recursive r(n) as (select s.k union all select e.v from r w join edges e on w.n=e.k where e.v<4) select * from r) t order by 1,2 limit 0') AS unused_blocks;
 DROP TABLE edges;
 CREATE TEMP TABLE io_box(k int primary key, v int);
 CREATE TEMP TABLE io_weights(k int, d int);
 INSERT INTO io_box VALUES(1,10);
 INSERT INTO io_weights VALUES(1,42);
-SELECT scan_measured('insert into io_box values(1,0) on conflict(k)
-  do update set v=(select d from io_weights where k=io_box.k)') AS conflict_io;
-SELECT scan_measured('insert into io_box values(2,0) on conflict(k)
-  do update set v=(select d from io_weights where k=io_box.k)') AS skipped_io;
-SELECT scan_measured('insert into io_box values(1,1) on conflict(k)
-  do update set v=excluded.v where exists(select 1 from io_weights where k=excluded.v)') AS exists_io;
+SELECT measured_blocks('insert into io_box values(1,0) on conflict(k)
+  do update set v=(select d from io_weights where k=io_box.k)') AS conflict_blocks;
+SELECT measured_blocks('insert into io_box values(2,0) on conflict(k)
+  do update set v=(select d from io_weights where k=io_box.k)') AS skipped_blocks;
+SELECT k, v FROM io_box ORDER BY k;
+SELECT measured_blocks('insert into io_box values(1,1) on conflict(k)
+  do update set v=excluded.v where exists(select 1 from io_weights where k=excluded.v)') AS exists_blocks;
 DROP TABLE io_weights, io_box;
 CREATE TEMP TABLE stocks(code int, qty int, label text);
 INSERT INTO stocks VALUES (5,3,'a');
 CREATE TEMP VIEW tagged AS SELECT * FROM stocks;
-SELECT scan_measured('update tagged set qty=qty+3 where code=5 returning old.*,new.*,*') AS view_io;
+SELECT measured_blocks('update tagged set qty=qty+3 where code=5 returning old.*,new.*,*') AS view_blocks;
 DROP VIEW tagged;
 DROP TABLE stocks;
-DROP FUNCTION scan_measured(text);
+DROP FUNCTION measured_blocks(text);
 DROP TABLE ser, copied;
 DROP FUNCTION volume(text,text);
 DROP FUNCTION measured(text,text,text);

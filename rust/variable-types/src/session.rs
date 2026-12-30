@@ -211,10 +211,6 @@ impl SessionSettings {
         usize::try_from(*concurrency).expect("validated effective_io_concurrency")
     }
 
-    pub fn track_io_timing(&self) -> bool {
-        self.boolean(Key::TrackIoTiming)
-    }
-
     pub fn max_parallel_maintenance_workers(&self) -> usize {
         let Some(Value::Integer(workers)) = self.get(Key::MaxParallelMaintenanceWorkers) else {
             unreachable!()

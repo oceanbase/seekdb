@@ -1381,7 +1381,14 @@ impl BlockRegion {
 
     pub fn read_at(&self, bytes: &mut [u8], offset: u64) -> Transfer {
         match self.offset(offset, bytes.len()) {
-            Ok(offset) => super::block_reads::read_at(&self.lease.inner().file, bytes, offset),
+            Ok(offset) => {
+                let transfer = self.lease.inner().file.read_up_to_at(bytes, offset);
+                if transfer.bytes != 0 {
+                    let pages = ((offset % 8192) + transfer.bytes as u64).div_ceil(8192);
+                    BLOCK_READS.with(|n| n.set(n.get().wrapping_add(pages)));
+                }
+                transfer
+            }
             Err(error) => Transfer {
                 bytes: 0,
                 result: Err(error),
@@ -1398,6 +1405,22 @@ impl BlockRegion {
             },
         }
     }
+}
+
+thread_local! {
+    static BLOCK_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Cumulative 8 KiB page accesses through block regions on the calling
+/// thread and its joined workers. Subtract statement snapshots to exclude
+/// concurrent requests, writes, and maintenance work.
+pub fn thread_block_reads() -> u64 {
+    BLOCK_READS.with(std::cell::Cell::get)
+}
+
+/// Include completed worker scans in the statement's block count.
+pub fn merge_worker_reads(blocks: u64) {
+    BLOCK_READS.with(|n| n.set(n.get().wrapping_add(blocks)));
 }
 
 impl Drop for RegionLease {

@@ -397,10 +397,6 @@ impl Iterations {
             a.op.add_iteration(b.op);
             a.runtime = a.runtime.combine(b.runtime);
             a.fallbacks += b.fallbacks;
-            if let Some(sample) = b.io {
-                let total = a.io.get_or_insert_default();
-                *total += sample;
-            }
         }
     }
     pub(in crate::session::explain) fn finish(
@@ -445,7 +441,6 @@ impl Iterations {
             children,
             estimate: None,
             memory: Default::default(),
-            io: None,
             workers: Vec::new(),
             runtime,
             filter: vec![],

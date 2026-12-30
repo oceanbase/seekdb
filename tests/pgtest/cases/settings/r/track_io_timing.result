@@ -18,11 +18,5 @@ track_io_timing
 on
 track_io_timing
 off
-disabled
-f
-enabled
-t
-no_buffers
-f
 setconfig
 {track_io_timing=on}

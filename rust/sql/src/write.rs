@@ -146,25 +146,6 @@ pub(crate) struct ImageClocks {
     pub append: ImageTiming,
 }
 
-/// Each physical input keeps its own totals across cursor reopens.
-#[derive(Default)]
-pub(crate) struct ImageIo(std::cell::RefCell<Vec<Option<executor::ScanIo>>>);
-
-impl ImageIo {
-    pub(crate) fn record(&self, slot: usize, sample: executor::ScanIo) {
-        let mut inputs = self.0.borrow_mut();
-        if inputs.len() <= slot {
-            inputs.resize(slot + 1, None);
-        }
-        let total = inputs[slot].get_or_insert_default();
-        *total += sample;
-    }
-
-    pub(crate) fn get(&self, slot: usize) -> Option<executor::ScanIo> {
-        self.0.borrow().get(slot).copied().flatten()
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct ImageTiming {
     loops: u64,
@@ -197,7 +178,6 @@ pub(crate) struct WriteTerms {
     pub timing: Option<Box<WriteTiming>>,
     pub images: std::cell::Cell<executor::ImageStats>,
     pub scan_times: Option<std::cell::RefCell<ImageClocks>>,
-    pub scan_io: Option<ImageIo>,
     pub leaf_images: std::cell::RefCell<Vec<executor::ImageStats>>,
     pub source: Option<Box<crate::session::WriteSourcePlan>>,
     pub view_filters: Option<std::rc::Rc<crate::session::ViewFilters>>,
@@ -321,7 +301,6 @@ pub(crate) fn lower_action<T>(
     let WriteSource { node, settings, .. } = statement;
     let mut terms = settings.explain_write.map(|options| Box::new(WriteTerms {
         scan_times: (options.analyze && options.timing).then(Default::default),
-        scan_io: (options.analyze && (options.io || engine::io_timing_enabled())).then(Default::default),
         ..Default::default()
     }));
     if let Some(terms) = &mut terms {

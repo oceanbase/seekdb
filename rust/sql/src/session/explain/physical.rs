@@ -1092,7 +1092,6 @@ struct WorkerRun {
     number: usize,
     runtime: Runtime,
     sort: Option<SortRun>,
-    reads: super::BufferReads,
 }
 
 struct Step {
@@ -1102,7 +1101,6 @@ struct Step {
     output: Vec<String>,
     estimate: Option<estimate::Estimate>,
     memory: PlanningMemory,
-    io: Option<executor::ScanIo>,
     workers: Vec<WorkerRun>,
     runtime: Runtime,
     fallbacks: u64,
@@ -1206,7 +1204,6 @@ impl Plan {
             output,
             estimate: None,
             memory: Default::default(),
-            io: None,
             workers: Vec::new(),
             runtime,
             filter: Vec::new(),
@@ -1567,13 +1564,13 @@ fn sort_key(k: &physical_plan::SortKey, mut label: String) -> Option<String> {
 }
 
 impl Evidence<'_> {
-    fn workers(&self, metrics: &executor::PlanMetrics, step: &Step, inputs: &[Step]) -> Vec<WorkerRun> {
+    fn workers(&self, metrics: &executor::PlanMetrics, step: &Step) -> Vec<WorkerRun> {
         let owner = match self.source {
             Source::Node(node) | Source::InnerBuild(node) | Source::FilteredBuild(node)
             | Source::Hash(node) | Source::Probes(node) => node,
             _ => return Vec::new(),
         };
-        // A folded filter owns the output count. Its scan still owns the I/O.
+        // A folded filter owns the output count.
         let output = self.filtered_by.unwrap_or(owner);
         let mut runs = Vec::new();
         for (number, stats) in metrics.workers(output) {
@@ -1598,19 +1595,8 @@ impl Evidence<'_> {
                 }
                 _ => continue,
             };
-            let mut reads = super::BufferReads::default();
-            if matches!(step.op, Operator::Scan { .. }) {
-                if let Some(io) = metrics.worker_scan_io(owner, 0, number) {
-                    reads += io.into();
-                }
-            }
-            for edge in &step.children {
-                if let Some(child) = inputs[edge.child.0].workers.iter().find(|run| run.number == number) {
-                    reads += child.reads;
-                }
-            }
             let sort = stats.sort.map(SortRun::from);
-            runs.push(WorkerRun { number, runtime, sort, reads });
+            runs.push(WorkerRun { number, runtime, sort });
         }
         runs
     }
@@ -1631,28 +1617,7 @@ impl<'a> Description<'a> {
             {
                 *cache = metrics.get(owner).and_then(|s| s.cache);
             }
-            if matches!(step.op, Operator::BitmapIndex { .. }) {
-                // The index builds the bitmap. Heap fetches belong to its
-                // parent and are the only part that uses an I/O stream.
-                step.io = match evidence.source {
-                    Source::Probes(owner) => metrics.bitmap_index_io(owner, 0),
-                    Source::ScanInput(owner, ordinal) => metrics.bitmap_index_io(owner, ordinal),
-                    _ => None,
-                };
-            } else if matches!(step.op, Operator::Scan { .. }) {
-                step.io = match evidence.source {
-                    Source::ScanInput(owner, ordinal) => metrics.scan_io(owner, ordinal),
-                    Source::Recursive(owner, recursive::Part::Base) => metrics.scan_io(owner, 0),
-                    Source::GuardedScan { scan, .. } => metrics.scan_io(scan, 0),
-                    Source::Node(owner)
-                    | Source::InnerBuild(owner)
-                    | Source::FilteredBuild(owner)
-                    | Source::Probes(owner)
-                    | Source::MembershipRead(owner) => metrics.scan_io(owner, 0),
-                    _ => None,
-                };
-            }
-            step.workers = evidence.workers(metrics, step, inputs);
+            step.workers = evidence.workers(metrics, step);
             step.runtime = match evidence.source {
                 // The initial comparison can reject an invocation before
                 // it opens the scan. Count only tuples actually scanned.
@@ -1934,7 +1899,6 @@ impl<'a> Description<'a> {
             output: Vec::new(),
             estimate: None,
             memory: Default::default(),
-            io: None,
             workers: Vec::new(),
             runtime: Runtime::NotRequested,
             fallbacks: 0,

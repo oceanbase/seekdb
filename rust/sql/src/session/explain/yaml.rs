@@ -69,10 +69,6 @@ pub(super) fn rows(document: &Value) -> error::Result<QueryRows> {
             Value::Array(items) if !items.is_empty() => {
                 pending.extend(items.iter().rev().map(|item| (indent + 2, None, item)));
             }
-            Value::Number(time) if matches!(label, Some(key) if key.ends_with("I/O Read Time") || key.ends_with("I/O Write Time")) => {
-                let ms = time.as_f64().ok_or_else(sql_error::invalid_row)?;
-                write!(output, " {ms:.3}").expect("writing to a String cannot fail");
-            }
             // Spell out empty collections so a YAML reader does not see null.
             scalar => {
                 output.push(' ');
@@ -126,21 +122,11 @@ fn field_order(key: Option<&str>) -> u8 {
         Some("Actual Loops") => 17,
         Some("Disabled") => 18,
         Some("Output") => 19,
-        Some("Time" | "Average Prefetch Distance") => 21,
-        Some("Output Volume" | "Max Prefetch Distance") => 22,
-        Some("Format" | "Prefetch Capacity") => 23,
-        Some("I/O Count") => 24,
-        Some("I/O Waits") => 25,
-        Some("Average I/O Size") => 26,
-        Some("Average I/Os In Progress") => 27,
-        Some("Shared Read Blocks") => 28,
-        Some("Shared I/O Read Time") => 29,
-        Some("Shared I/O Write Time") => 30,
-        Some("Local I/O Read Time") => 31,
-        Some("Local I/O Write Time") => 32,
-        Some("Temp I/O Read Time") => 33,
-        Some("Temp I/O Write Time") => 34,
-        Some("Plans" | "Execution Time") => 35,
+        Some("Time") => 21,
+        Some("Output Volume") => 22,
+        Some("Format") => 23,
+        Some("Shared Read Blocks") => 24,
+        Some("Plans" | "Execution Time") => 25,
         _ => 20,
     }
 }

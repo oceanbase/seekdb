@@ -13,7 +13,6 @@
 // limitations under the License.
 
 mod block_file;
-mod block_reads;
 mod index_budget;
 pub use index_budget::IndexCharge;
 pub(crate) use index_budget::IndexVictim;
@@ -34,11 +33,8 @@ pub use startup_layout::{StartupLayout, StartupMode, inspect_startup_layout};
 pub mod statistics;
 pub mod tmp_file;
 
-pub use block_reads::{
-    io_timing_enabled, thread_block_read_time, thread_block_reads, thread_read_requests,
-    track_io_timing, WorkerIo,
-};
 pub use block_file::{
+    merge_worker_reads, thread_block_reads,
     BlockConfig, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion,
     BlockSnapshot, CacheUsage, SpaceBudget, UnmarkedBlockFile,
 };

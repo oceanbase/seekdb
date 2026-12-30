@@ -28,6 +28,7 @@ pub enum ExplainOptionError<'a> {
     UnsupportedFormat,
     TimingRequiresAnalyze,
     IoRequiresAnalyze,
+    UnsupportedIo,
     SerializeRequiresAnalyze,
     AnalyzeGenericPlan,
 }
@@ -155,8 +156,15 @@ impl Node {
             return Err(ExplainOptionError::UnsupportedFormat);
         }
         let analyze = Analyze.get(self).unwrap_or(false);
-        // Preserve compact JSON defaults unless extra instrumentation was requested.
-        let compact = output == PgExplainOutput::Json && serialize.is_none() && !io;
+        if io {
+            return Err(if analyze {
+                ExplainOptionError::UnsupportedIo
+            } else {
+                ExplainOptionError::IoRequiresAnalyze
+            });
+        }
+        // Preserve compact JSON defaults unless serialization was requested.
+        let compact = output == PgExplainOutput::Json && serialize.is_none();
         let statistics = analyze && !compact;
         Ok(PgExplainOptions {
             verbose: Verbose.get(self).unwrap_or(false),
@@ -166,7 +174,6 @@ impl Node {
             memory: Memory.get(self).unwrap_or(false),
             costs: costs.unwrap_or(!compact),
             buffers: Buffers.get(self).unwrap_or(statistics),
-            io,
             serialize,
             output,
             timing: Timing.get(self).unwrap_or(statistics),
@@ -189,9 +196,6 @@ impl Node {
         };
         if !options.analyze && options.timing {
             return Some(ExplainOptionError::TimingRequiresAnalyze);
-        }
-        if !options.analyze && options.io {
-            return Some(ExplainOptionError::IoRequiresAnalyze);
         }
         if !options.analyze && options.serialize.is_some() {
             return Some(ExplainOptionError::SerializeRequiresAnalyze);

@@ -77,7 +77,6 @@ pub trait ResumableReader: IndexReader {
         table: &Self::Table,
         slots: Option<&[usize]>,
         bounds: ScanBounds,
-        owner: Option<crate::operator::ScanOwner<'_>>,
     ) -> Result<OwnedScan<Self::Error>, Self::Error>;
 }
 
@@ -102,7 +101,6 @@ impl<E> Source<E> {
         table: &R::Table,
         access: &ScanAccess<R::Index>,
         ctx: &Context<'_, R>,
-        owner: Option<crate::operator::ScanOwner<'_>>,
         max: NonZeroUsize,
     ) -> Batch<E>
     where
@@ -120,7 +118,7 @@ impl<E> Source<E> {
                         else {
                             return Ok(None);
                         };
-                        ScanRows::Visible(reader.resume_scan(ctx.memory, table, slots, bounds, owner)?)
+                        ScanRows::Visible(reader.resume_scan(ctx.memory, table, slots, bounds)?)
                     }
                     ScanAccess::BitmapProbes { .. } | ScanAccess::BitmapOr(_) => {
                         return Err(R::invalid_row());
@@ -131,7 +129,7 @@ impl<E> Source<E> {
                         else {
                             return Ok(None);
                         };
-                        ScanRows::Visible(reader.resume_scan(ctx.memory, table, slots, bounds, owner)?)
+                        ScanRows::Visible(reader.resume_scan(ctx.memory, table, slots, bounds)?)
                     }
                     ScanAccess::Table(PrimaryScan::ParallelRanges(ranges)) => {
                         let Some(range) = ranges.get(self.range) else {
@@ -145,7 +143,6 @@ impl<E> Source<E> {
                                 first: *range.start(),
                                 last: *range.end(),
                             },
-                            owner,
                         )?)
                     }
                     ScanAccess::Secondary { index, key } => {

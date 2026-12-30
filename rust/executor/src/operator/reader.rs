@@ -72,23 +72,10 @@ impl Drop for WorkerReservation<'_> {
 }
 
 #[derive(Default)]
-struct Samples<T> {
-    total: T,
-    workers: BTreeMap<usize, T>,
+struct NodeSamples {
+    total: NodeStats,
+    workers: BTreeMap<usize, NodeStats>,
 }
-
-impl<T: Default> Samples<T> {
-    // A leader contributes to the total only. A worker can reopen a node
-    // or participate in separate build and probe thread scopes.
-    fn update(&mut self, worker: Option<usize>, mut record: impl FnMut(&mut T)) {
-        record(&mut self.total);
-        if let Some(number) = worker {
-            record(self.workers.entry(number).or_default());
-        }
-    }
-}
-
-type ScanReads = Mutex<HashMap<(usize, usize), Samples<ScanIo>>>;
 
 /// Measurements are scoped to one physical plan, which stays borrowed from
 /// execution through rendering. Node addresses are keys, never dereferenced.
@@ -98,13 +85,11 @@ pub struct PlanMetrics {
     collect_workers: bool,
     worker: Option<usize>,
     counters: Arc<Counters>,
-    // Keyed by the owning node and the selected storage cursor ordinal.
-    scan_io: Option<Arc<ScanReads>>,
 }
 
 #[derive(Default)]
 struct Counters {
-    nodes: Mutex<HashMap<usize, Samples<NodeStats>>>,
+    nodes: Mutex<HashMap<usize, NodeSamples>>,
     // Ordinals follow the scan's selected storage cursors or bitmap
     // inputs. A cursor can be opened but never pulled.
     scan_inputs: Mutex<HashMap<usize, Vec<ProbeStats>>>,
@@ -187,23 +172,6 @@ pub struct ProbeStats {
     pub rows: u64,
 }
 
-/// Aggregate before taking averages so workers and rescans are weighted
-/// by their actual request counts.
-#[derive(Clone, Copy, Default)]
-pub struct ScanIo {
-    pub requests: u64,
-    pub blocks: u64,
-    pub read_time: Duration,
-}
-
-impl std::ops::AddAssign for ScanIo {
-    fn add_assign(&mut self, sample: Self) {
-        self.requests += sample.requests;
-        self.blocks += sample.blocks;
-        self.read_time += sample.read_time;
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 pub struct SortStats {
     pub bounded: bool,
@@ -234,44 +202,9 @@ pub struct ScanOwner<'a> {
     key: usize,
 }
 
-/// A suspended cursor keeps the I/O counters for its leaf without
-/// retaining a reference to the execution context that opened it.
-pub struct ScanIoRecorder {
-    scans: Option<Arc<ScanReads>>,
-    worker: Option<usize>,
-    key: (usize, usize),
-}
-
-impl ScanIoRecorder {
-    pub fn record(&self, sample: ScanIo) {
-        if let Some(scans) = &self.scans {
-            scans.lock().unwrap().entry(self.key).or_default()
-                .update(self.worker, |reads| *reads += sample);
-        }
-    }
-}
-
 impl ScanOwner<'_> {
     pub fn record(self, sample: Vec<ProbeStats>) {
         self.metrics.record_inputs(self.key, sample);
-    }
-
-    pub fn tracks_io(self) -> bool {
-        self.metrics.scan_io.is_some()
-    }
-
-    pub fn io_recorder(self, ordinal: usize) -> ScanIoRecorder {
-        ScanIoRecorder { scans: self.metrics.scan_io.clone(), worker: self.metrics.worker, key: (self.key, ordinal) }
-    }
-
-    pub fn record_io(self, ordinal: usize, sample: ScanIo) {
-        self.io_recorder(ordinal).record(sample);
-    }
-
-    /// A bitmap scan owns a single heap cursor at slot zero. Its indexes
-    /// follow in the same order as the bitmap's probe statistics.
-    pub fn record_bitmap_index_io(self, ordinal: usize, sample: ScanIo) {
-        self.record_io(ordinal + 1, sample);
     }
 }
 
@@ -355,31 +288,15 @@ impl PlanMetrics {
         self
     }
 
-    pub fn with_io(mut self, enabled: bool) -> Self {
-        self.scan_io = enabled.then(Default::default);
-        self
-    }
-
-    /// None if the scan never visited data, even when its cursor was opened.
-    pub fn scan_io<T, I>(&self, node: &physical_plan::Operator<T, I>, ordinal: usize) -> Option<ScanIo> {
-        let key = (std::ptr::from_ref(node).addr(), ordinal);
-        Some(self.scan_io.as_ref()?.lock().unwrap().get(&key)?.total)
-    }
-
-    pub fn worker_scan_io<T, I>(
-        &self, node: &physical_plan::Operator<T, I>, ordinal: usize, worker: usize,
-    ) -> Option<ScanIo> {
-        let key = (std::ptr::from_ref(node).addr(), ordinal);
-        self.scan_io.as_ref()?.lock().unwrap().get(&key)?.workers.get(&worker).copied()
-    }
-
-    pub fn bitmap_index_io<T, I>(&self, node: &physical_plan::Operator<T, I>, ordinal: usize) -> Option<ScanIo> {
-        self.scan_io(node, ordinal + 1)
-    }
-
-    fn update<T, I>(&self, node: &physical_plan::Operator<T, I>, f: impl FnMut(&mut NodeStats)) {
+    fn update<T, I>(&self, node: &physical_plan::Operator<T, I>, mut record: impl FnMut(&mut NodeStats)) {
         let mut nodes = self.counters.nodes.lock().unwrap();
-        nodes.entry(std::ptr::from_ref(node).addr()).or_default().update(self.worker, f);
+        let samples = nodes.entry(std::ptr::from_ref(node).addr()).or_default();
+        // A leader contributes to the total only. A worker can reopen a node
+        // or participate in separate build and probe thread scopes.
+        record(&mut samples.total);
+        if let Some(number) = self.worker {
+            record(samples.workers.entry(number).or_default());
+        }
     }
 
     pub(crate) fn record_build<T, I>(&self, node: &physical_plan::Operator<T, I>, rows: u64, stored: Option<usize>) {
@@ -540,7 +457,6 @@ impl<'a> ExecContext<'a> {
             collect_workers: true,
             timing: metrics.timing,
             counters: metrics.counters.clone(),
-            scan_io: metrics.scan_io.clone(),
         })
     }
 
@@ -576,10 +492,6 @@ impl<'a> ExecContext<'a> {
 
     pub fn with_metrics(self, metrics: &'a PlanMetrics) -> Self {
         Self { metrics: Some(metrics), ..self }
-    }
-
-    pub(crate) fn io_owner<T, I>(self, node: &physical_plan::Operator<T, I>) -> Option<ScanOwner<'a>> {
-        self.metrics.map(|metrics| metrics.scan_owner(node)).filter(|owner| owner.tracks_io())
     }
 
     pub fn new(deadline: Instant, cancelled: Option<&'a AtomicBool>) -> Self {
@@ -712,24 +624,12 @@ pub trait ScanReader: ReadTypes {
     fn scan<'a>(
         &'a self, table: &'a Self::Storage, bounds: ScanBounds,
     ) -> Result<Self::Cursor<'a>, Self::Error>;
-    /// Readers that concatenate storage cursors can expose their individual
-    /// reads. Only an instrumented scan requests this cursor.
+    /// Readers that concatenate storage cursors can report rows and loops
+    /// for each input of an instrumented scan.
     fn measured_scan<'a>(
         &'a self, table: &'a Self::Storage, bounds: ScanBounds, _owner: ScanOwner<'a>,
     ) -> Result<Self::Cursor<'a>, Self::Error> {
         self.scan(table, bounds)
-    }
-}
-
-/// Charge only the work of opening an index or pulling its next row.
-/// Consumers may run other scans between two calls.
-pub trait IndexIo {
-    fn read<T>(&mut self, read: impl FnOnce() -> T) -> T;
-}
-
-impl IndexIo for () {
-    fn read<T>(&mut self, read: impl FnOnce() -> T) -> T {
-        read()
     }
 }
 
@@ -740,7 +640,6 @@ pub trait IndexReader: ScanReader {
     type Probe;
     type Locator: AsRef<[u8]>;
     fn invalid_row() -> Self::Error;
-    fn index_io(_owner: Option<ScanOwner<'_>>) -> impl IndexIo + '_ {}
 
     /// Bind once for the scan or the entire inner side of an index join.
     fn prepare_index(&self, base: &Self::Storage, index: &Self::Index) -> Result<Self::Probe, Self::Error>;
@@ -762,7 +661,6 @@ pub trait IndexReader: ScanReader {
         &'a self, _base: &'a Self::Storage, _searches: &[(&'a Self::Probe, &physical_plan::TupleSearch)],
         _bitmap_rows: Option<&mut Option<u64>>,
         _inputs: Option<&mut [ProbeStats]>,
-        _bitmap_io: Option<ScanOwner<'a>>,
         _check: &'a mut dyn FnMut() -> Result<(), Self::Error>,
     ) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Self::Error>> + 'a>, Self::Error> {
         Err(Self::invalid_row())
@@ -792,9 +690,7 @@ pub trait FulltextReader: ReadTypes {
 pub trait PartitionReader: Sync {
     type Error;
     fn ordered(&self, range: RangeInclusive<i64>) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Self::Error>> + '_>, Self::Error>;
-    fn open<'a>(
-        &'a self, keys: RangeInclusive<i64>, owner: Option<ScanOwner<'a>>,
-    ) -> Result<impl Cursor<Error = Self::Error> + 'a, Self::Error>;
+    fn open(&self, keys: RangeInclusive<i64>) -> Result<impl Cursor<Error = Self::Error> + '_, Self::Error>;
 }
 
 /// The reader owns the thread-local counters. Keep the collector on the

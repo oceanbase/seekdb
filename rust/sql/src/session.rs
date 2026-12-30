@@ -1360,7 +1360,6 @@ impl Session {
                 reply => Ok(reply),
             },
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::Postgres(options)) } if options.analyze => {
-                let _timing = engine::track_io_timing(options.buffers && self.execution_settings().track_io_timing());
                 let output = explain::PlanOutput::identified(options, query_id);
                 if query.node.as_query().is_none() {
                     self.mode_fixed = true;
@@ -1372,7 +1371,6 @@ impl Session {
                 }
             }
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::Postgres(options)) } => {
-                let _timing = engine::track_io_timing(options.buffers && self.execution_settings().track_io_timing());
                 if prepared.is_none() && !options.generic_plan {
                     parsed.check_parameters(0)?;
                 }
@@ -1412,9 +1410,6 @@ impl Session {
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let parsed = statement.parse(self.compile_settings())?;
-        let _timing = explain.map(|options| {
-            engine::track_io_timing(options.buffers && self.execution_settings().track_io_timing())
-        });
         // EXPLAIN EXECUTE describes the prepared statement before argument substitution.
         let explain = explain.zip(parsed.syntax_root()).map(|(options, node)| {
             explain::PlanOutput::for_session(Some(&self.settings), node, options)

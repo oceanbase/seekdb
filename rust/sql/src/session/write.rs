@@ -710,7 +710,7 @@ impl WritePlan {
         {
             if view.join.is_some() && options.analyze {
                 let terms = plan.target.terms.as_mut().ok_or_else(sql_error::invalid_row)?;
-                terms.view_join = Some(Box::new(std::cell::RefCell::new(ViewJoinMetrics::new(options.io || engine::io_timing_enabled()))));
+                terms.view_join = Some(Default::default());
             } else if view.join.is_none() && !matches!(plan.target.kind, crate::WriteKind::Insert) {
                 let terms = plan.target.terms.as_mut().ok_or_else(sql_error::invalid_row)?;
                 terms.view_input = Some(Box::new(super::ViewInput::bind(access, view.metadata.id, options)?));
@@ -1690,7 +1690,7 @@ impl Session {
             let functions = super::functions::Calls::new(self, access);
             let parameters = crate::relation_names::bind(access, types, parameters)?;
             let start = output.is_some_and(|o| o.options.buffers).then(BufferReads::snapshot);
-            if let Some(output) = output { pair.observe(output.options.timing, output.options.io); }
+            if let Some(output) = output { pair.observe(output.options.timing); }
             Summary::planned(&mut summary, planning);
             let timing = output.is_some_and(|o| o.options.timing);
             let execution = (timing || summary.is_some()).then(Instant::now);
@@ -1820,7 +1820,7 @@ impl Session {
         let options = write.settings.explain_write.ok_or_else(sql_error::invalid_row)?;
         let merge_memory = plan.pair.as_ref().map(|pair| Modification::merge_memory(pair, Some(plan), options.memory));
         let action = if let Some(pair) = &mut plan.pair {
-            pair.observe(options.timing, options.io);
+            pair.observe(options.timing);
             None
         } else {
             Some(Modification::direct(access, plan, options, display)?)

@@ -402,6 +402,9 @@ impl ParsedStatement<'_> {
                 ExplainOptionError::TimingRequiresAnalyze => Diagnostic::error(
                     SqlState::INVALID_PARAMETER_VALUE, "EXPLAIN option TIMING requires ANALYZE",
                 ).into(),
+                ExplainOptionError::UnsupportedIo => Diagnostic::error(
+                    SqlState::FEATURE_NOT_SUPPORTED, "EXPLAIN option IO is not supported",
+                ).into(),
                 ExplainOptionError::IoRequiresAnalyze => Diagnostic::error(
                     SqlState::INVALID_PARAMETER_VALUE, "EXPLAIN option IO requires ANALYZE",
                 ).into(),

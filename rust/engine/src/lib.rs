@@ -29,10 +29,12 @@ pub use access::{
     Statement, StatementLocks, StatementWrites, Transaction, WriteError, WritePosition,
 };
 mod block_reads;
-pub use block_reads::{
-    io_timing_enabled, thread_block_read_time, thread_block_reads, thread_read_requests,
-    track_io_timing, WorkerIo,
-};
+pub use block_reads::WorkerIo;
+
+/// Number of blocks read by the calling thread and its joined workers.
+pub fn thread_block_reads() -> u64 {
+    storage::io::thread_block_reads()
+}
 pub use storage_row::{Mutation, ScanRange, TabletId, WriteTarget};
 
 use kv_api as kv;

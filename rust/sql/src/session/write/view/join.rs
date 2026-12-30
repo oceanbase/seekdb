@@ -15,7 +15,6 @@
 //! Read matching view rows for INSTEAD OF triggers.
 use super::{ExecContext, Row, ScalarValue, ScanBounds, StatementWriter, Writer};
 use crate::rows::JoinedView;
-use crate::write::ImageIo;
 use error::Result;
 use std::collections::HashMap;
 
@@ -29,18 +28,6 @@ pub(crate) struct JoinMetrics {
     pub removed: u64,
     pub hashed: u64,
     pub probes: u64,
-    pub left_io: Option<ImageIo>,
-    pub right_io: Option<ImageIo>,
-}
-
-impl JoinMetrics {
-    pub(in crate::session) fn new(io: bool) -> Self {
-        Self {
-            left_io: io.then(ImageIo::default),
-            right_io: io.then(ImageIo::default),
-            ..Self::default()
-        }
-    }
 }
 
 fn hash_left<const OBSERVE: bool>(
@@ -55,7 +42,7 @@ fn hash_left<const OBSERVE: bool>(
         stats.loops += 1;
     }
     let mut rows = Matches::new();
-    writer.direct_input(stats.left_io.as_ref()).visit(&join.left, ScanBounds::Full, |row| {
+    writer.direct().visit(&join.left, ScanBounds::Full, |row| {
         control.check()?;
         if OBSERVE {
             stats.read += 1;
@@ -109,7 +96,7 @@ pub(super) fn visit<const OBSERVE: bool>(
         join.filter.as_deref().map(|f| (f, eval)),
     )?;
     writer
-        .direct_input(stats.right_io.as_ref())
+        .direct()
         .visit(&join.right, ScanBounds::Full, |right| {
             control.check()?;
             if OBSERVE {

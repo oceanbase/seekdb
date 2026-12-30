@@ -124,7 +124,6 @@ impl Plan {
                 runtime: rows.map_or(Runtime::NotRequested, |n| Runtime::measured(n, 1, None)),
                 estimate: None,
                 memory: Default::default(),
-                io: None,
                 workers: Vec::new(),
                 fallbacks: 0,
             });
@@ -258,7 +257,6 @@ impl Plan {
                         children: vec![],
                         estimate: None,
                         memory: Default::default(),
-                        io: None,
                         workers: Vec::new(),
                         fallbacks: 0,
                     }],
@@ -274,7 +272,6 @@ impl Plan {
         output: Vec<String>,
         filter: Vec<String>,
         runtime: Runtime,
-        io: Option<executor::ScanIo>,
     ) -> Self {
         let op = Operator::Scan {
             path: TablePath::Sequential,
@@ -300,7 +297,6 @@ impl Plan {
                 runtime,
                 estimate: None,
                 memory: Default::default(),
-                io,
                 workers: Vec::new(),
                 fallbacks: 0,
             }],
@@ -449,7 +445,6 @@ impl Plan {
             }],
             estimate: None,
             memory: Default::default(),
-            io: None,
             workers: Vec::new(),
             fallbacks: 0,
         });
@@ -509,7 +504,6 @@ impl Plan {
                 runtime: Runtime::NotRequested,
                 estimate: None,
                 memory: Default::default(),
-                io: None,
                 workers: Vec::new(),
                 fallbacks: 0,
             });
@@ -609,7 +603,6 @@ impl Plan {
             runtime: Runtime::NotRequested,
             estimate: None,
             memory: Default::default(),
-            io: None,
             workers: Vec::new(),
             fallbacks: 0,
         })
@@ -642,9 +635,8 @@ impl Plan {
         let mut aligned = true;
         let mut append = None;
         let mut rows = 0;
-        let mut measure = |stats: executor::ImageStats, clock: Option<&crate::write::ImageTiming>, io: Option<executor::ScanIo>| -> error::Result<()> {
+        let mut measure = |stats: executor::ImageStats, clock: Option<&crate::write::ImageTiming>| -> error::Result<()> {
             let scan = scans.next().ok_or_else(sql_error::invalid_row)?;
-            scan.attach_write_io(io);
             scan.runtime = if stats.loops == 0 {
                 Runtime::NeverExecuted
             } else {
@@ -664,17 +656,16 @@ impl Plan {
             aligned &= images.loops == loops;
             let leaves = terms.leaf_images.borrow();
             let times = terms.scan_times.as_ref().map(|times| times.borrow());
-            let io = |slot| terms.scan_io.as_ref().and_then(|samples| samples.get(slot));
             // Inheritance executes separate writes. Only a partition cursor
             // has one interval spanning the entire set of scan members.
             if plan.children.is_empty() {
                 append = times.as_ref().and_then(|t| t.append.elapsed(loops));
             }
             if leaves.is_empty() {
-                measure(images, times.as_ref().and_then(|t| t.leaves.first()), io(0))?;
+                measure(images, times.as_ref().and_then(|t| t.leaves.first()))?;
             } else {
                 for (slot, stats) in leaves.iter().enumerate() {
-                    measure(*stats, times.as_ref().and_then(|t| t.leaves.get(slot)), io(slot))?;
+                    measure(*stats, times.as_ref().and_then(|t| t.leaves.get(slot)))?;
                 }
             }
         }
@@ -688,14 +679,6 @@ impl Plan {
             };
         }
         Ok(())
-    }
-}
-
-impl Step {
-    pub(super) fn attach_write_io(&mut self, sample: Option<executor::ScanIo>) {
-        if matches!(self.op, Operator::Scan { .. }) {
-            self.io = sample;
-        }
     }
 }
 

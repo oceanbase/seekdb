@@ -17,12 +17,14 @@ SELECT doc LIKE '%"Planning":{"Shared Read Blocks":%' AS planning,
        doc NOT LIKE '%I/O Read Time%' AS no_timing,
        doc NOT LIKE '%Cost%' AS compact
   FROM (SELECT buffer_plan('buffers, format json') AS doc) q;
-SELECT doc LIKE '%Prefetch Capacity:%I/O Count:%Shared Read Blocks:%Planning:%Shared Read Blocks:%Serialization:%Format: "text"%Shared Read Blocks:%' AS all_phases,
+SELECT doc LIKE '%Shared Read Blocks:%Planning:%Shared Read Blocks:%Serialization:%Format: "text"%Shared Read Blocks:%' AS all_phases,
        doc NOT LIKE '%I/O Read Time%' AS no_timing
-  FROM (SELECT buffer_plan('analyze, serialize, buffers, io, format yaml') AS doc) q;
+  FROM (SELECT buffer_plan('analyze, serialize, buffers, format yaml') AS doc) q;
 SELECT buffer_plan('format json') NOT LIKE '%Shared Read Blocks%' AS compact_default,
        buffer_plan('analyze, buffers off, serialize, format yaml') NOT LIKE '%Shared Read Blocks%' AS disabled;
+-- The setting round-trips. Only measured block counts are reported.
 SET LOCAL track_io_timing = on;
-SELECT buffer_plan('buffers, format json') LIKE '%"Planning":%Shared I/O Read Time%Shared Read Blocks%' AS with_timing,
-       buffer_plan('buffers off, format json') NOT LIKE '%I/O Read Time%' AS disabled;
+SELECT doc LIKE '%"Planning":{"Shared Read Blocks":%' AS planning,
+       doc NOT LIKE '%I/O Read Time%' AND doc NOT LIKE '%I/O Write Time%' AS no_timings
+  FROM (SELECT buffer_plan('analyze, buffers, format json') AS doc) q;
 ROLLBACK;

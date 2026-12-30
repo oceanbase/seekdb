@@ -25,7 +25,7 @@ use values::{RowAccess, ScalarValue};
 
 type Row = Vec<ScalarValue>;
 
-use crate::operator::reader::{IndexIo, Invocation, WorkerIo};
+use crate::operator::reader::{Invocation, WorkerIo};
 
 /// Combine adjacent planned ranges when fewer workers are available.
 /// Keep both unbounded tails and use exactly the same split for every scan.
@@ -237,8 +237,7 @@ pub(super) fn gather<R: StatementReader>(
                 ScanAccess::Secondary { index, key }
                     if matches!(key, IndexSearch::Tuple(_) | IndexSearch::SignedRange { .. })
                         && (splits.is_empty() || keys.is_empty()) => {
-                    let mut io = R::index_io(control.io_owner(scan));
-                    probe = Some((io.read(|| reader.prepare_index(&storage, index))?, key));
+                    probe = Some((reader.prepare_index(&storage, index)?, key));
                 }
                 _ => return Err(Error::MissingInput.into()),
             }
@@ -276,21 +275,18 @@ pub(super) fn gather<R: StatementReader>(
         let stop = &stop;
         let mut active = None;
         let mut index = if ordered {
-            let mut io = R::index_io(control.io_owner(scan));
-            let rows = io.read(|| branches[0].0.ordered(range.clone()))?;
-            Some((rows, io))
+            Some(branches[0].0.ordered(range.clone())?)
         } else { None };
         Ok::<_, R::Error>(move || -> Result<Option<Row>, R::Error> {
             if stop.load(Ordering::Acquire) { return Ok(None); }
             control.check()?;
-            if let Some((rows, io)) = &mut index {
-                return io.read(|| rows.next().transpose());
+            if let Some(rows) = &mut index {
+                return rows.next().transpose();
             }
             loop {
                 if active.is_none() {
                     let Some((snapshot, layout, mapping)) = arms.next() else { return Ok(None) };
-                    let source = mapping.as_ref().and_then(|(_, branch)| branch.unary_input()).unwrap_or(scan);
-                    let cursor = snapshot.open(range.clone(), control.io_owner(source))?;
+                    let cursor = snapshot.open(range.clone())?;
                     let mapped = mapping.map(|(columns, branch)| {
                         let read = control.metrics.and_then(|metrics| {
                             // forwarded_scan validated Projection -> Scan.
@@ -400,7 +396,7 @@ fn build_keys<R: StatementReader, V: Default + Send>(
             _ => None,
         };
         let mut sample = control.metrics.and_then(|metrics| Some(Invocation::new(metrics, source?)));
-        let mut cursor = snapshot.open(range, control.io_owner(source.unwrap_or(owner)))?;
+        let mut cursor = snapshot.open(range)?;
         let (mut read, mut inserted) = (0, 0);
         while let Some(row) = Invocation::row(&mut sample, || cursor.advance())? {
             control.check()?;

@@ -74,9 +74,9 @@ select explain_filter('explain (analyze, buffers, format text) select * from int
 select explain_filter('explain (buffers, format text) select * from int8_tbl i8');
 
 -- Extract each flat YAML mapping by indentation.  Keep the original
--- numeric values and distinguish scan, planning and serialization I/O.
+-- numeric block counts for the scan, planning and serialization phases.
 with measured as (
-  select core_plan('explain (analyze, serialize, buffers, io, format yaml) select * from int8_tbl i8') as report
+  select core_plan('explain (analyze, serialize, buffers, format yaml) select * from int8_tbl i8') as report
 ), sections as (
   select report,
          substring(report from '^- Plan: *\n((?:    [^\n]+\n)+)') as scan,
@@ -89,11 +89,6 @@ select scan ~ 'Node Type: "Seq Scan"' and scan ~ 'Relation Name: "int8_tbl"' as 
        scan ~ 'Shared Read Blocks: [0-9]+\n' as scan_reads,
        planning ~ 'Shared Read Blocks: [0-9]+\n' as planning_reads,
        serialization ~ 'Shared Read Blocks: [0-9]+\n' as serialization_reads,
-       scan ~ 'Average Prefetch Distance: [0-9]+\.[0-9]+\n' and
-         scan ~ 'Max Prefetch Distance: [0-9]+\n' and scan ~ 'Prefetch Capacity: [0-9]+\n' as prefetch,
-       scan ~ 'I/O Count: [0-9]+\n' and scan ~ 'I/O Waits: [0-9]+\n'
-         and scan ~ 'Average I/O Size: [0-9]+\.[0-9]+\n'
-         and scan ~ 'Average I/Os In Progress: [0-9]+\.[0-9]+\n' as io,
        serialization ~ 'Format: "text"' and serialization ~ 'Output Volume: [1-9][0-9]*\n'
          and serialization ~ 'Time: [0-9]+\.[0-9]+\n' as serialized,
        report !~ 'I/O (Read|Write) Time' as no_io_timing
@@ -134,9 +129,7 @@ select report ~ 'Output: sum\((tenk1\.)?unique1\) OVER w1, \(?sum\((tenk1\.)?uni
        regexp_count(report, 'Window: ') as definitions
 from windows;
 
--- Check output including I/O timings.  These fields are conditional
--- but always set in JSON format, so check them only in this case.
-set track_io_timing = on;
+-- Check JSON block counts for both phases independently of I/O timing.
 with measured as (
   select core_plan('explain (analyze, buffers, format json) select * from int8_tbl i8')::jsonb -> 0 as report
 )
@@ -145,15 +138,9 @@ select report #>> '{Plan,Relation Name}' as relation,
        (report #>> '{Plan,Actual Loops}')::integer as loops,
        section,
        jsonb_typeof(report -> section -> 'Shared Read Blocks') = 'number'
-         and (report -> section ->> 'Shared Read Blocks') ~ '^[0-9]+$' as reads,
-       count(*) filter (where jsonb_typeof(report -> section -> field) = 'number'
-                         and (report -> section ->> field)::numeric >= 0) as valid_timings
+         and (report -> section ->> 'Shared Read Blocks') ~ '^[0-9]+$' as reads
 from measured cross join (values ('Plan'), ('Planning')) as stages(section)
-cross join (values ('Shared I/O Read Time'), ('Shared I/O Write Time'),
-                   ('Local I/O Read Time'), ('Local I/O Write Time'),
-                   ('Temp I/O Read Time'), ('Temp I/O Write Time')) as timings(field)
-group by report, section order by section;
-set track_io_timing = off;
+order by section;
 
 -- SETTINGS option
 -- We have to ignore other settings that might be imposed by the environment,

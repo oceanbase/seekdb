@@ -104,10 +104,9 @@ impl Suspended {
     pub(super) fn probe<R: ResumableReader>(
         &self, reader: &R, table: &R::Table, bounds: ScanBounds<'_>,
         memory: &MemoryBudget, left: &[ScalarValue], slots: &[physical_expr::InputSlot],
-        owner: Option<crate::operator::ScanOwner<'_>>,
     ) -> Result<OwnedScan<R::Error>, R::Error> {
         match self {
-            Self::Rescan => reader.resume_scan(memory, table, None, bounds, owner),
+            Self::Rescan => reader.resume_scan(memory, table, None, bounds),
             Self::Buffer(rows, _held) => {
                 let rows = rows.clone();
                 Ok(Box::new((0..rows.len()).map(move |i| Ok(rows[i].clone()))))

@@ -16,7 +16,7 @@
 //! on the ON key excludes both rows from the unmatched arms even when no
 //! WHEN predicate succeeds.
 use super::{Access, Candidate, ExecContext, ScalarValue};
-use crate::rows::{BindingId, CursorIo};
+use crate::rows::BindingId;
 use crate::select::{PlanStorage, PlanningMemory};
 use crate::{write::{Interval, ModifyTarget}, CompiledWrite, WriteKind};
 use catalog::Relation;
@@ -447,18 +447,11 @@ pub(in crate::session) struct JoinTimes {
     pub join: Option<[Duration; 2]>,
 }
 
-pub(in crate::session) struct LeafStats {
-    pub rows: u64,
-    pub removed: u64,
-    pub io: Option<executor::ScanIo>,
-}
-
 #[derive(Default)]
 pub(in crate::session) struct JoinStats {
     pub times: Option<Box<JoinTimes>>,
     pub inputs: [Option<(usize, usize)>; 2],
-    pub leaves: [Vec<LeafStats>; 2],
-    track_io: bool,
+    pub leaves: [Vec<(u64, u64)>; 2],
     pub read: executor::PlanMetrics,
     pub sorted: [usize; 2],
     pub joined: u64,
@@ -511,12 +504,10 @@ impl PairJoin {
         storage.totals
     }
 
-    pub(in crate::session::write) fn observe(&mut self, timing: bool, io: bool) {
-        let io = io || engine::io_timing_enabled();
+    pub(in crate::session::write) fn observe(&mut self, timing: bool) {
         self.stats = Some(Box::new(JoinStats {
             times: timing.then(Default::default),
-            track_io: io,
-            read: executor::PlanMetrics::with_timing(timing).with_io(io),
+            read: executor::PlanMetrics::with_timing(timing),
             ..Default::default()
         }));
     }
@@ -763,14 +754,12 @@ impl PairJoin {
             let start = retained;
             let mut input = Vec::new();
             let leaves = side.table.leaves();
-            let track_io = self.stats.as_ref().is_some_and(|s| s.track_io);
             let mut projection = times.as_ref().filter(|_| !side.projection.is_empty()).map(|_| Interval::start());
             let mut append = times.as_ref().filter(|_| leaves.len() > 1).map(|_| Interval::start());
             for leaf in leaves {
                 let mut clock = times.as_ref().map(|_| Interval::start());
                 let start_rows = input.len();
                 let mut removed = self.stats.as_ref().map(|_| 0u64);
-                let mut io = CursorIo::start(track_io);
                 let read = access.instance.engine().read(
                     leaf.leaf()?.base.tablet,
                     &access.snapshot,
@@ -778,7 +767,7 @@ impl PairJoin {
                 )?;
                 let mut rows = row_store::scan(leaf.codec(), &read, None, None)?;
                 let mut next = || -> Result<Option<values::Row>> {
-                    while let Some(row) = io.advance(|| rows.advance())? {
+                    while let Some(row) = rows.advance()? {
                         control.check()?;
                         let row = if leaf.converts_partition_row() {
                             values::Row::from_values(
@@ -844,11 +833,7 @@ impl PairJoin {
                     times.leaves[index].push(clock.finish());
                 }
                 if let (Some(stats), Some(rejected)) = (&mut self.stats, removed) {
-                    stats.leaves[index].push(LeafStats {
-                        rows: (input.len() - start_rows) as u64,
-                        removed: rejected,
-                        io: io.finish(),
-                    });
+                    stats.leaves[index].push(((input.len() - start_rows) as u64, rejected));
                 }
             }
             if let Some(times) = &mut times {

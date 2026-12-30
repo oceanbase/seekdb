@@ -180,7 +180,7 @@ use crate::operator::sort::Sort;
 use crate::operator::projection::filter;
 use crate::operator::retrieval::{AnnScan, FulltextScan};
 use crate::operator::{
-    with_partitions, BatchSource, Cursor, ExecContext, IndexIo, IndexReader, PartitionReader, ReadInterruption, Scan,
+    with_partitions, BatchSource, Cursor, ExecContext, IndexReader, PartitionReader, ReadInterruption, Scan,
     ScanBounds, StatementReader, WorkerIo,
 };
 
@@ -377,8 +377,8 @@ fn append_scans<R: StatementReader>(
             None => reader.prepare(table)?,
         });
         let sample = control.metrics.map(|metrics| Invocation::new(metrics, child));
-        let cursor = match control.io_owner(child) {
-            Some(owner) => reader.measured_scan(store, bounds, owner)?,
+        let cursor = match control.metrics {
+            Some(metrics) => reader.measured_scan(store, bounds, metrics.scan_owner(child))?,
             None => reader.scan(store, bounds)?,
         };
         active = Some((cursor, R::layout(store), sample));
@@ -536,8 +536,7 @@ fn instantiate_node<R: StatementReader>(
             instantiate(input, inputs.subquery(), reader, control, eval, memory, &mut |child| {
                 let mut stats = control.metrics.map(|_| crate::operator::RecursiveStats::default());
                 recursive::iterate(child, reader, *lookup, traversal.as_deref(), joined.as_ref(),
-                    *distinct, predicates, expressions, params, eval, memory, &check, stats.as_mut(),
-                    control.io_owner(node), run)?;
+                    *distinct, predicates, expressions, params, eval, memory, &check, stats.as_mut(), run)?;
                 if let (Some(metrics), Some(sample)) = (control.metrics, stats) {
                     metrics.record_recursive(node, sample);
                 }
@@ -983,7 +982,7 @@ fn instantiate_node<R: StatementReader>(
         Operator::Scan { .. } => scan(node, inputs, reader, control, eval.outer, run),
         Operator::IndexNestedLoopJoin(join) => {
             let mut probes = control.metrics.map(|_| crate::operator::ProbeStats::default());
-            let state = join_rows(join, inputs, reader, control, eval, memory, run, probes.as_mut(), control.io_owner(node))?;
+            let state = join_rows(join, inputs, reader, control, eval, memory, run, probes.as_mut())?;
             state.record(control, node);
             if let (Some(metrics), Some(probes)) = (control.metrics, probes) {
                 metrics.record_probes(node, probes);
@@ -1297,19 +1296,18 @@ fn index_rows<'a, R: IndexReader>(
     index: &'a R::Probe,
     key: &IndexSearch,
     control: ExecContext<'a>,
-    mut io: impl IndexIo + 'a,
 ) -> Result<impl BatchSource<Row = Vec<ScalarValue>, Error = R::Error> + 'a, R::Error> {
     control.check()?;
     let (mut direct, mut keys) = match key {
         IndexSearch::Point(v) if v.is_null() => (None, None),
         IndexSearch::SignedRange { lower, upper } if lower > upper => (None, None),
-        _ => match io.read(|| reader.clustered_scan(table, index, key))? {
+        _ => match reader.clustered_scan(table, index, key)? {
             Some(cursor) => (Some(cursor), None),
-            None => (None, Some(io.read(|| reader.lookup(table, index, key))?)),
+            None => (None, Some(reader.lookup(table, index, key)?)),
         },
     };
     let layout = R::layout(table);
-    Ok(Scan(move || io.read(|| loop {
+    Ok(Scan(move || loop {
         control.check()?;
         if let Some(cursor) = &mut direct {
             return next_index_row(cursor, layout);
@@ -1321,7 +1319,7 @@ fn index_rows<'a, R: IndexReader>(
         if let Some(row) = next_index_row(&mut point, layout)? {
             return Ok(Some(row));
         }
-    })))
+    }))
 }
 
 fn counted_probe_input<R: StatementReader>(
@@ -1346,7 +1344,7 @@ fn counted_probe_input<R: StatementReader>(
     };
     let layout = R::layout(&storage);
     let snapshot = reader.snapshot(&storage, None)?;
-    let mut cursor = snapshot.open(range, control.io_owner(outer))?;
+    let mut cursor = snapshot.open(range)?;
     send_rows(Scan(|| {
         control.check()?;
         next_index_row(&mut cursor, layout)
@@ -1443,7 +1441,7 @@ fn scan<R: StatementReader>(
             let mut inputs = control.metrics.map(|_| vec![crate::operator::ProbeStats::default(); searches.len()]);
             let sample = control.metrics.map(|_| &mut merged);
             let mut rows = reader.tuple_rows(
-                &storage, &searches, sample, inputs.as_deref_mut(), control.io_owner(owner), &mut check,
+                &storage, &searches, sample, inputs.as_deref_mut(), &mut check,
             )?;
             if let (Some(metrics), Some(inputs), Some(rows)) = (control.metrics, inputs, merged) {
                 metrics.record_probes(owner, crate::operator::ProbeStats { loops: 1, rows });
@@ -1455,13 +1453,8 @@ fn scan<R: StatementReader>(
             }), run)
         }
         ScanAccess::Secondary { index, key } => {
-            // tuple_rows measures the bitmap inputs separately from heap visits.
-            let bitmap = matches!(key, IndexSearch::OuterBitmap(_) | IndexSearch::OuterBitmapKeys(_)
-                | IndexSearch::ParameterPrefix { bitmap: true, .. }
-                | IndexSearch::Tuple(physical_plan::TupleSearch { bitmap: true, .. }));
-            let mut io = R::index_io(control.io_owner(owner).filter(|_| !bitmap));
-            let storage = io.read(prepare)?;
-            let probe = io.read(|| reader.prepare_index(&storage, index))?;
+            let storage = prepare()?;
+            let probe = reader.prepare_index(&storage, index)?;
             if let IndexSearch::Endpoint(bounds) = key {
                 control.check()?;
                 let mut resolved;
@@ -1476,7 +1469,7 @@ fn scan<R: StatementReader>(
                 } else {
                     bounds
                 };
-                let mut first = io.read(|| reader.index_endpoint(&storage, &probe, bounds))?;
+                let mut first = reader.index_endpoint(&storage, &probe, bounds)?;
                 return send_rows(Scan(move || Ok(first.take().map(|n| vec![ScalarValue::bigint(n)]))), run);
             }
             let bound;
@@ -1523,12 +1516,12 @@ fn scan<R: StatementReader>(
                         comparison: sql_types::postgres::Comparison::Eq,
                         bitmap: false,
                     };
-                    ranges.push(io.read(|| reader.tuple_rows(&storage, &[(&probe, &bounds)], None, None, None, check))?);
+                    ranges.push(reader.tuple_rows(&storage, &[(&probe, &bounds)], None, None, check)?);
                 }
                 let mut rows = ranges.into_iter().flatten();
                 return send_rows(Scan(move || {
                     control.check()?;
-                    io.read(|| rows.next().transpose())
+                    rows.next().transpose()
                 }), run);
             } else if let IndexSearch::OuterCoalesce(slots) = key {
                 let row = outer.ok_or(Error::MissingInput)?;
@@ -1633,17 +1626,16 @@ fn scan<R: StatementReader>(
                 let mut check = || Ok(control.check()?);
                 let mut locators = None;
                 let sample = control.metrics.filter(|_| bounds.bitmap).map(|_| &mut locators);
-                let bitmap_io = control.io_owner(owner).filter(|_| bounds.bitmap);
-                let mut rows = io.read(|| reader.tuple_rows(&storage, &[(&probe, bounds)], sample, None, bitmap_io, &mut check))?;
+                let mut rows = reader.tuple_rows(&storage, &[(&probe, bounds)], sample, None, &mut check)?;
                 if let (Some(metrics), Some(rows)) = (control.metrics, locators) {
                     metrics.record_probes(owner, crate::operator::ProbeStats { loops: 1, rows });
                 }
                 return send_rows(Scan(move || {
                     control.check()?;
-                    io.read(|| rows.next().transpose())
+                    rows.next().transpose()
                 }), run);
             }
-            let source = index_rows(reader, &storage, &probe, key, control, io)?;
+            let source = index_rows(reader, &storage, &probe, key, control)?;
             send_rows(source, run)
         }
         ScanAccess::Table(PrimaryScan::Serial(_) | PrimaryScan::Point(_)) => unreachable!(),
@@ -1654,7 +1646,7 @@ fn scan<R: StatementReader>(
             let workers = control.reserve_workers(partitions.len());
             let open = |range, cancelled: std::sync::Arc<AtomicBool>| {
                 control.check()?;
-                let mut cursor = snapshot.open(range, control.io_owner(owner))?;
+                let mut cursor = snapshot.open(range)?;
                 Ok(Scan(move || {
                     if cancelled.load(Ordering::Acquire) {
                         return Ok(None);
@@ -1710,18 +1702,16 @@ fn join_rows<'a, R: StatementReader>(
     memory: &'a MemoryBudget,
     run: &mut Run<'_, R::Error>,
     mut probes: Option<&mut crate::operator::ProbeStats>,
-    owner: Option<crate::operator::ScanOwner<'_>>,
 ) -> Result<JoinState, R::Error> {
     let mut state = JoinState::new(&join.condition, control);
     instantiate(&join.outer, inputs, reader, control, eval, memory, &mut |outer| {
-        let mut io = R::index_io(owner);
-        let inner = io.read(|| reader.prepare(&join.inner.table))?;
+        let inner = reader.prepare(&join.inner.table)?;
         if join.condition.reuse == physical_plan::InnerReuse::CheckNonEmpty
-            && io.read(|| empty_index_input(reader, &inner, control))?
+            && empty_index_input(reader, &inner, control)?
         {
             return run(&mut |_| Ok(None));
         }
-        let index = io.read(|| reader.prepare_index(&inner, &join.inner.index))?;
+        let index = reader.prepare_index(&inner, &join.inner.index)?;
         crate::operator::nested_loop::join_where(
             outer,
             Some(join.outer_slot),
@@ -1735,7 +1725,7 @@ fn join_rows<'a, R: StatementReader>(
                     }),
                     _ => IndexSearch::Point(value),
                 };
-                index_rows(reader, &inner, &index, &search, control, R::index_io(owner))
+                index_rows(reader, &inner, &index, &search, control)
             },
             memory,
             run,

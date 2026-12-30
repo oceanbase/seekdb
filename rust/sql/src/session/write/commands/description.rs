@@ -84,7 +84,7 @@ impl<'a> Observation<'a> {
         if let Some(pair) = &plan.pair {
             let memory = Modification::merge_memory(pair, Some(plan), self.options.memory);
             if let Some(pair) = plan.pair.as_mut().filter(|_| self.options.analyze) {
-                pair.observe(self.options.timing, self.options.io);
+                pair.observe(self.options.timing);
             }
             self.parts.push(Part::Pair(memory));
             return Ok(());
