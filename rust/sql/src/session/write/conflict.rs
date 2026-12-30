@@ -233,12 +233,8 @@ impl Conflict {
                 let resolver = access.resolver()?;
                 // Infer both keys and predicates with the literal settings used at Parse.
                 let mut context = write.settings.binding(table.schema_name.as_bytes(), false);
-                let current;
                 if let Parameters::Bound(_, input) = types {
                     context.temporal_converter = Some(input);
-                } else if let (Some((_, settings)), Some(timestamp)) = (access.settings, access.transaction_micros) {
-                    current = crate::temporal::Input::new(settings, timestamp);
-                    context.temporal_converter = Some(&current);
                 }
                 let lookup = binding::state::Binder::simple(resolver).with_temporal_input(context.temporal_converter);
                 let bind = |node: &parser::Node| binding::bind_table_expression(

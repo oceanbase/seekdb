@@ -1035,18 +1035,26 @@ Ok(self.access.resolver()?.constraint_definition(
             }
             (RangeConstructor(oid), args) => {
                 let resolver = self.access.resolver()?;
-                let range = resolver.multirange_owner(oid)?.unwrap_or(oid);
-                let order = resolver.function_type(range)?.range_order().ok_or_else(sql_error::invalid_row)?;
-                if range == oid && args.len() != 1 {
-                    return Ok(sql_function::construct_range(oid, order, args).map_err(physical_expr::Error::from)?);
+                let ty = resolver.function_type(oid)?;
+                let order = ty.range_order().ok_or_else(sql_error::invalid_row)?;
+                let owner = ty.multirange_owner();
+                // Only an external literal needs session input. A multirange constructor
+                // receives already stored ranges, even when there is just one member.
+                if let [arg] = args {
+                    if !arg.is_null() {
+                        let raw = text_arg(arg)?;
+                        if owner.is_none() || raw.trim_start().starts_with('{') {
+                            let value = sql_function::range_input(Some(&self.context().functions),
+                                owner.unwrap_or(oid), order, owner.is_some(), raw);
+                            return Ok(system_view::text(value.map_err(physical_expr::Error::from)?));
+                        }
+                    }
                 }
-                if args.iter().any(ScalarValue::is_null) {return Ok(ScalarValue::NULL)}
-                let items=args.iter().map(text_arg).collect::<error::Result<Vec<_>>>()?;
-                let raw = if range==oid || matches!(&items[..],[s] if s.trim_start().starts_with('{')){
-                    items[0].to_owned()
-                } else {format!("{{{}}}",items.join(","))};
-                Ok(system_view::text(sql_function::range_input(Some(&self.context().functions),range,order,range!=oid,&raw)
-                    .map_err(physical_expr::Error::from)?))
+                let result = match owner {
+                    Some(range) => sql_function::construct_multirange(range, order, args),
+                    None => sql_function::construct_range(oid, order, args),
+                };
+                Ok(result.map_err(physical_expr::Error::from)?)
             }
             (RangeBound { upper, subtype }, [value]) => range::bound(text_arg(value)?, upper, subtype),
             (DomainInput(oid, position), [value]) => {

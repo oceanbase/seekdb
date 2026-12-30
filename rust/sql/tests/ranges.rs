@@ -350,7 +350,7 @@ fn sort_uses_the_bound_layout_for_named_ranges() {
 
     let sort = |order: RangeOrder, left: &[ScalarValue], right: &[ScalarValue]| {
         let oid = Oid(80001);
-        let ty = SqlType::resolved_range(oid, Oid(80000), order).unwrap();
+        let ty = SqlType::resolved_range(oid, Oid(80000), order, None).unwrap();
         let make =
             |args| sql_function::construct_range(oid, ty.range_order().unwrap(), args).unwrap();
         let (a, b) = (make(left), make(right));

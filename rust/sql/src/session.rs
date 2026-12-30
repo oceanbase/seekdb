@@ -197,7 +197,7 @@ pub struct PreparedMetadata {
 impl PreparedMetadata {
     fn binding_parameters(&self) -> Parameters<'_> {
         match &self.input {
-            Some(input) => Parameters::Bound(&self.parameters, input.as_ref()),
+            Some(input) => Parameters::Bound(Some(&self.parameters), input.as_ref()),
             None => Parameters::Prepared(&self.parameters),
         }
     }

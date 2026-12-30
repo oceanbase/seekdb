@@ -186,5 +186,33 @@ SELECT lower(span) AS start_at FROM booking_window_view;
 DEALLOCATE contains_booking;
 DEALLOCATE contains_multi;
 DROP VIEW booking_window_view;
+SET TIME ZONE 'Asia/Shanghai';
+CREATE TABLE booked_slots(id int PRIMARY KEY, r booking_span, m booking_spans);
+INSERT INTO booked_slots VALUES (1, '[2024-01-01 08:00,2024-01-01 09:00)', NULL);
+INSERT INTO booked_slots SELECT 2, r, booking_spans(r) FROM booked_slots WHERE id=1;
+SELECT r, m, r::text AS span_text FROM booked_slots WHERE id=2;
+SET TIME ZONE 'UTC';
+SELECT lower(r) AS start_at, lower(m) AS multi_start,
+       '2024-01-01 00:15+00'::timestamptz <@ m AS included
+FROM booked_slots WHERE id=2;
+DROP TABLE booked_slots;
 DROP TYPE booking_span;
 RESET TIME ZONE;
+
+-- A custom date range keeps its original bounds under the statement DateStyle.
+SET DateStyle = 'ISO, DMY';
+CREATE TYPE visit_window AS RANGE (subtype = date);
+CREATE TABLE visit_windows(id int PRIMARY KEY, r visit_window);
+INSERT INTO visit_windows VALUES (1,'(20/02/2024,21/02/2024]'::visit_window)
+  RETURNING lower(r) AS first_day, lower_inc(r) AS closed;
+UPDATE visit_windows SET r='[21/02/2024,22/02/2024)' WHERE id=1 RETURNING lower(r) AS updated;
+PREPARE add_window AS INSERT INTO visit_windows VALUES(2,'[22/02/2024,23/02/2024)'::visit_window);
+INSERT INTO visit_windows VALUES (1,NULL)
+  ON CONFLICT(id) DO UPDATE SET r='[23/02/2024,24/02/2024)'::visit_window;
+SET DateStyle = 'ISO, MDY';
+EXECUTE add_window;
+SELECT id,lower(r) AS first_day FROM visit_windows ORDER BY id;
+DEALLOCATE add_window;
+DROP TABLE visit_windows;
+DROP TYPE visit_window;
+RESET DateStyle;

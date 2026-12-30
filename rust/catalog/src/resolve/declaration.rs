@@ -164,10 +164,10 @@ impl Resolver<'_, '_> {
             }
         } else if matches!(row.typtype.as_str(), "r" | "m") {
             let owner = if row.typtype == "m" {
-                self.multirange_owner(oid)?.ok_or(Error::InvalidCatalog)?
-            } else { oid };
-            let subtype = self.reader.require::<RangeDefinition>(owner)?.rngsubtype;
-            SqlType::resolved_range(oid, subtype, self.range_order(subtype, &mut Vec::new())?)
+                Some(self.multirange_owner(oid)?.ok_or(Error::InvalidCatalog)?)
+            } else { None };
+            let subtype = self.reader.require::<RangeDefinition>(owner.unwrap_or(oid))?.rngsubtype;
+            SqlType::resolved_range(oid, subtype, self.range_order(subtype, &mut Vec::new())?, owner)
         } else if row.typtype == "e" {
             if typmod != -1 {
                 return Err(Error::InvalidCatalog);

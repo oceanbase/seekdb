@@ -193,7 +193,7 @@ impl EnumMembers {
 #[derive(Debug, Eq, PartialEq, Hash)]
 pub enum TypeInfo {
     AnonymousRecord(Vec<(String, SqlType)>),
-    Range { oid: Oid, subtype: Oid, order: RangeOrder },
+    Range { oid: Oid, subtype: Oid, order: RangeOrder, owner: Option<Oid> },
     Composite {
         oid: Oid,
     },
@@ -232,13 +232,18 @@ impl SqlType {
         self.0.definition()
     }
 
-    pub fn range(oid: Oid, subtype: Oid) -> Option<Self> {
-        Self::resolved_range(oid, subtype, subtype.into())
+    pub fn resolved_range(oid: Oid, subtype: Oid, order: RangeOrder, owner: Option<Oid>) -> Option<Self> {
+        (user_defined(oid) && subtype != Oid::INVALID && oid != subtype
+            && owner.is_none_or(|range| user_defined(range) && range != oid))
+            .then(|| Self::shared(TypeInfo::Range { oid, subtype, order, owner }))
     }
 
-    pub fn resolved_range(oid: Oid, subtype: Oid, order: RangeOrder) -> Option<Self> {
-        (user_defined(oid) && subtype != Oid::INVALID && oid != subtype)
-            .then(|| Self::shared(TypeInfo::Range { oid, subtype, order }))
+    /// The range type of a multirange, as resolved from pg_range.
+    pub fn multirange_owner(&self) -> Option<Oid> {
+        match self.type_info() {
+            Some(TypeInfo::Range { owner, .. }) => *owner,
+            _ => self.oid().range_family().filter(|f| f.multi == self.oid()).map(|f| f.range),
+        }
     }
 
     pub fn range_order(&self) -> Option<RangeOrder> {
@@ -325,10 +330,15 @@ impl SqlType {
         }
     }
 
-    /// Domain elements inherit the range output function. Select the
-    /// calendar codec without changing the array's declared type or OID.
+    /// Select the calendar formatter without changing the declared type or its input rules.
     pub fn text_output_oid(&self) -> Oid {
         let base = self.base_type();
+        if let Some(TypeInfo::Range { order: RangeOrder::Scalar(subtype), owner, .. }) = base.type_info() {
+            if !subtype.is_calendar_scalar() { return base.oid(); }
+            if let Some(family) = crate::postgres::range::BUILTINS.iter().find(|f| f.subtype == *subtype) {
+                return if owner.is_some() { family.multi } else { family.range };
+            }
+        }
         base.domain_array_storage()
             .filter(|oid| oid.is_calendar_range_or_array())
             .unwrap_or(base.oid())

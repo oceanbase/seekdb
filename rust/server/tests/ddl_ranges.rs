@@ -97,7 +97,7 @@ fn ddl_ranges_keep_the_definition_zone_across_writes() {
     assert_eq!(rows[0][0].as_i64().unwrap(), Some(4));
 
     run("SET TIME ZONE 'Asia/Shanghai'").unwrap();
-    run("CREATE TYPE visit_span AS RANGE (subtype = timestamptz)").unwrap();
+    run("CREATE TYPE visit_span AS RANGE (subtype = timestamptz, multirange_type_name = visit_spans)").unwrap();
     run("PREPARE visit_start AS SELECT lower('[2024-01-01 08:00,)'::visit_span)
          = '2024-01-01 00:00+00'::timestamptz").unwrap();
     run("PREPARE adjust AS INSERT INTO days VALUES ('2024-01-02', 5)
@@ -113,4 +113,24 @@ fn ddl_ranges_keep_the_definition_zone_across_writes() {
     let rows = run("EXECUTE visit_start").unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0][0].truth().unwrap(), Truth::True);
+
+    run("SET TIME ZONE 'Asia/Shanghai'").unwrap();
+    run("CREATE TABLE booked (r visit_span)").unwrap();
+    run("INSERT INTO booked VALUES ('[2024-01-01 08:00,2024-01-01 09:00)')").unwrap();
+    let rows = run("SELECT r::text, lower(r) = lower(visit_spans(r)) FROM booked").unwrap();
+    assert_eq!(rows[0][1].truth().unwrap(), Truth::True);
+    let text = std::str::from_utf8(rows[0][0].as_bytes().unwrap().unwrap()).unwrap();
+    run(&format!("INSERT INTO booked VALUES ('{text}')")).unwrap();
+    let rows = run("SELECT lower(r) = TIMESTAMPTZ '2024-01-01 00:00+00' FROM booked").unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row[0].truth().unwrap() == Truth::True));
+
+    run("SET DateStyle = 'ISO, DMY'").unwrap();
+    run("PREPARE add_slot AS INSERT INTO booked VALUES
+         ('[20/02/2024 08:00,21/02/2024 09:00)'::visit_span) RETURNING lower(r)").unwrap();
+    run("SET DateStyle = 'ISO, MDY'").unwrap();
+    run("SET TIME ZONE 'UTC'").unwrap();
+    let inserted = run("EXECUTE add_slot").unwrap();
+    let expected = run("SELECT TIMESTAMPTZ '2024-02-20 00:00+00'").unwrap();
+    assert_eq!(inserted[0][0].as_i64().unwrap(), expected[0][0].as_i64().unwrap());
 }

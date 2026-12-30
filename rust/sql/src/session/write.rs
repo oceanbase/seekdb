@@ -680,6 +680,12 @@ impl WritePlan {
         access: &Access<'_>, write: crate::WriteSource<'_>, types: binding::state::Parameters<'_>,
         ranges: &[String],
     ) -> error::Result<Self> {
+        use crate::ReadCatalog;
+        let input = access.statement_input(types);
+        let types = match &input {
+            Some(input) => binding::state::Parameters::Bound(types.types(), input),
+            None => types,
+        };
         if let Some((first, rest)) = write.node.merge_actions() {
             let mut plan = Self::compile_merge(access, write, types, first, rest).map_err(|error|
                 hidden_reference(error, write.node, write.node.merge_names().iter().map(parser::Node::as_text)))?;
@@ -851,7 +857,7 @@ impl WritePlan {
         Self::projected(access, input, types, 0, None, returning, false, capture, |inputs| {
             let node = write.node.insert_parameter_row(inputs.len()).ok_or_else(sql_error::unsupported)?;
             let row = crate::WriteSource { node: &node, ..write };
-            let params = binding::state::Parameters::Prepared(inputs);
+            let params = types.with_types(inputs);
             if write.node.is_merge_action() {
                 crate::prepare_write(access.resolver()?, row, params, |table, kind|
                     access.action_target(table, kind, crate::write::ViewCommand::Merge))
@@ -960,7 +966,7 @@ impl WritePlan {
         let mut children = Vec::new();
         let mut plan = Self::projected(access, input, types, key.len(), locator.map(|c| (c, inherited || partitioned)), returning, write.node.missing_merge_source(), capture, |inputs| {
             let source = crate::WriteSource { node: &mutation, ..write };
-            let types = binding::state::Parameters::Prepared(inputs);
+            let types = types.with_types(inputs);
             let root = crate::prepare_write(access.resolver()?, source, types, |_, _| Ok(table))?;
             children = Self::compile_children(access, &root, family, source, types, true)?;
             Ok(root)

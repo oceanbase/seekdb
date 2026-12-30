@@ -25,15 +25,15 @@ use sql_types::{SqlType, Oid};
 pub enum Parameters<'a> {
     Simple,
     Prepared(&'a [Option<SqlType>]),
-    /// Rebind under fresh catalog locks while keeping the input context of Parse.
-    Bound(&'a [Option<SqlType>], &'a dyn crate::TemporalConverter),
+    /// Keep literal input across rewrites and rebinds. None still forbids placeholders.
+    Bound(Option<&'a [Option<SqlType>]>, &'a dyn crate::TemporalConverter),
 }
 
 impl<'a> Parameters<'a> {
     /// A rewritten statement has new parameter slots but keeps the input settings of Parse.
     pub fn with_types(self, types: &'a [Option<SqlType>]) -> Self {
         match self {
-            Self::Bound(_, input) => Self::Bound(types, input),
+            Self::Bound(_, input) => Self::Bound(Some(types), input),
             _ => Self::Prepared(types),
         }
     }
@@ -41,7 +41,8 @@ impl<'a> Parameters<'a> {
     pub fn types(self) -> Option<&'a [Option<SqlType>]> {
         match self {
             Self::Simple => None,
-            Self::Prepared(types) | Self::Bound(types, _) => Some(types),
+            Self::Prepared(types) => Some(types),
+            Self::Bound(types, _) => types,
         }
     }
 }

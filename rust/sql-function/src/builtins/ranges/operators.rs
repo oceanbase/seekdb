@@ -260,27 +260,15 @@ fn combine(oid: Oid, mut a: Spans, b: Spans) -> Result<ScalarValue> {
     Ok(super::super::cast::text(hull(&result).to_string()))
 }
 
-fn construct(call: &FunctionCall<'_>) -> Result<ScalarValue> {
-    let family = call
-        .return_type()
-        .oid()
-        .range_family()
-        .ok_or(Error::TypeMismatch)?;
-    // FunctionInfo expands VARIADIC arrays before dispatch.
-    let mut spans = Vec::with_capacity(call.arguments().len());
-    for (i, member) in call.arguments().iter().enumerate() {
-        if member.is_null() {
-            return Err(Error::Function(Box::new(Diagnostic::error(
-                SqlState::NULL_VALUE_NOT_ALLOWED,
-                "multirange values cannot contain null members",
-            ))));
-        }
-        spans.extend(stored(
-            family.range,
-            &family.subtype.into(),
-            false,
-            &call.text(i)?,
-        )?);
+/// Constructor arguments are typed ranges with canonical ISO/UTC bounds.
+pub fn construct_multirange(oid: Oid, order: RangeOrder, args: &[ScalarValue]) -> Result<ScalarValue> {
+    let mut spans = Vec::with_capacity(args.len());
+    for member in args {
+        let bytes = member.as_bytes()?.ok_or_else(|| Error::Function(Box::new(Diagnostic::error(
+            SqlState::NULL_VALUE_NOT_ALLOWED,
+            "multirange values cannot contain null members",
+        ))))?;
+        spans.extend(stored(oid, &order, false, postgres_utf8(bytes)?)?);
     }
     Ok(super::super::cast::text(list(&Range::normalize(spans))))
 }
@@ -293,7 +281,8 @@ pub(crate) fn range_op(call: &FunctionCall<'_>) -> Result<ScalarValue> {
         return super::construct_range(family.range, family.subtype, call.arguments());
     }
     if def.result.is_multirange() || oid == MULTIRANGE_FROM_RANGE {
-        return construct(call);
+        let family = call.return_type().oid().range_family().ok_or(Error::TypeMismatch)?;
+        return construct_multirange(family.range, family.subtype.into(), call.arguments());
     }
     let args = def.args();
     let pos = usize::from(args[0] == Oid::ANYELEMENT);

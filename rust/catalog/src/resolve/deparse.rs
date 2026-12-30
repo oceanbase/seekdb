@@ -2228,18 +2228,7 @@ fn date_literal(style: super::DateStyle, bytes: &[u8]) -> Option<String> {
 
 fn temporal(literal: &query::Literal, resolver: Resolver<'_, '_>) -> Result<String> {
     use sql_types::postgres::DateValue;
-    // Only the output codec is shared. The cast still names the declared range.
-    let oid = literal.return_type.oid();
-    let oid = if oid.is_builtin() {
-        oid
-    } else {
-        use sql_types::postgres::range::{RangeOrder, BUILTINS};
-        let Some(RangeOrder::Scalar(base)) = literal.return_type.range_order() else {
-            return Err(Error::InvalidCatalog);
-        };
-        let family = BUILTINS.iter().find(|f| f.subtype == base).ok_or(Error::InvalidCatalog)?;
-        if resolver.multirange_owner(oid)?.is_some() { family.multi } else { family.range }
-    };
+    let oid = literal.return_type.text_output_oid();
     let zone_at = |seconds| resolver.literal_output.and_then(|output| output.zone_at(seconds))
         .or_else(|| Some((0, "UTC".into())));
     if oid.is_calendar_range() {

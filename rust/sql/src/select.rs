@@ -105,6 +105,12 @@ pub(crate) enum ScanParameters<'a> {
 pub(crate) trait ReadCatalog {
     fn transaction_micros(&self) -> Option<i64> { None }
     fn input_settings(&self) -> Option<&variables::SessionSettings> { None }
+
+    /// Capture settings only on first analysis, never when rebinding a prepared statement.
+    fn statement_input(&self, parameters: binding::state::Parameters<'_>) -> Option<crate::temporal::Input> {
+        if matches!(parameters, binding::state::Parameters::Bound(..)) { return None; }
+        Some(crate::temporal::Input::new(self.input_settings()?, self.transaction_micros()?))
+    }
     fn languages(&self) -> crate::LanguageRegistry { Default::default() }
     type Metadata;
     type Table;
@@ -596,11 +602,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         }
     };
     let catalog = catalog()?;
-    let input = match parameters {
-        binding::state::Parameters::Bound(_, _) => None,
-        _ => catalog.input_settings().zip(catalog.transaction_micros())
-            .map(|(settings, transaction)| crate::temporal::Input::new(settings, transaction)),
-    };
+    let input = catalog.statement_input(parameters);
     let languages = catalog.languages();
     let statement = SelectCatalog {
         binder: Binder::new(resolver, parameters)

@@ -28,7 +28,7 @@ use info::ScalarFunction;
 use registry::FunctionRegistry;
 
 pub use builtins::ranges::{
-    Accumulator as RangeAccumulator, RangeProbe, construct_range, range_input, range_rows,
+    Accumulator as RangeAccumulator, RangeProbe, construct_multirange, construct_range, range_input, range_rows,
 };
 pub use builtins::comparison::compare_postgres;
 pub use builtins::aggregate::{AggregateInfo, AggregateState, WindowInfo};

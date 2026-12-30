@@ -19,7 +19,7 @@ use super::cast::{input_value, range_error, render};
 use crate::call::postgres_utf8;
 use crate::{FunctionContext, FunctionError as Error};
 pub(crate) use operators::range_op;
-pub use operators::RangeProbe;
+pub use operators::{construct_multirange, RangeProbe};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::{
     postgres::{

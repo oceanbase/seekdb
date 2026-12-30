@@ -167,7 +167,7 @@ impl TemporalConverter for Input {
         converter(self.order, self.has_zone_history()).convert(kind, text)
     }
 
-    fn input(&self, text: &str, target: &sql_types::SqlType, multirange_owner: Option<sql_types::Oid>)
+    fn input(&self, text: &str, target: &sql_types::SqlType)
         -> error::Result<Option<Box<[u8]>>>
     {
         use sql_types::Oid;
@@ -178,6 +178,7 @@ impl TemporalConverter for Input {
                 return Ok(None);
             };
             if !base.is_calendar_scalar() { return Ok(None); }
+            let multirange_owner = target.multirange_owner();
             let value = sql_function::with_input_context(self.order, &self.clock, Some(self.transaction), |ctx|
                 sql_function::range_input(Some(&ctx), multirange_owner.unwrap_or(oid), base,
                     multirange_owner.is_some(), text)).map_err(physical_expr::Error::from)?;
