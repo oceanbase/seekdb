@@ -102,3 +102,28 @@ deallocate slot_param;
 drop table calendar_slots;
 reset datestyle;
 reset timezone;
+
+-- DDL range bounds use the time zone and date order at definition time.
+set time zone 'Asia/Shanghai';
+set datestyle = 'ISO, DMY';
+create table range_bookings (
+  id int, starts_at timestamptz,
+  early boolean generated always as
+    (starts_at <@ '[01/02/2024 00:00,01/02/2024 01:00)'::tstzrange) stored
+);
+alter table range_bookings add constraint booking_day
+  check (starts_at <@ '[01/02/2024 00:00,02/02/2024 00:00)'::tstzrange);
+create unique index one_early_booking on range_bookings(id)
+  where starts_at <@ '[01/02/2024 00:00,01/02/2024 01:00)'::tstzrange;
+set time zone 'UTC';
+set datestyle = 'ISO, MDY';
+insert into range_bookings values (1, '2024-01-31 16:30+00');
+--error 23514
+insert into range_bookings values (2, '2024-01-02 00:30+00');
+--error 23505
+insert into range_bookings values (1, '2024-01-31 16:45+00');
+insert into range_bookings values (1, '2024-01-31 17:00+00');
+select id, starts_at, early from range_bookings order by starts_at;
+drop table range_bookings;
+reset datestyle;
+reset timezone;
