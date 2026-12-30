@@ -13,6 +13,7 @@ float8
 bit
 numeric
 txid
+uuid
 enum
 money
 pg_lsn
@@ -78,6 +79,7 @@ write_parallel
 portals_p2
 portals_inflight
 dependency
+guc
 combocid
 window
 functional_deps

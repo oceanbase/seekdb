@@ -906,9 +906,10 @@ pub(super) fn term(
                     input.result_type().oid(),
                     sql_types::Oid::TEXT | sql_types::Oid::VARCHAR
                 ) {
+                    let bytes = value.as_bytes().ok()??;
                     let normalized = match ty.oid() {
                         sql_types::Oid::DATE => values::Temporal::parse_canonical_literal(
-                            value.as_bytes().ok()??,
+                            bytes,
                             sql_types::TemporalType::Date,
                             values::DateRepresentation::Epoch,
                             values::FractionalSecondsMode::Truncate,
@@ -916,18 +917,25 @@ pub(super) fn term(
                         .and_then(|v| v.iso_text())
                         .map(|day| date_label(access, day)),
                         sql_types::Oid::INT4_RANGE => {
-                            sql_types::postgres::Int4Range::from_bytes(value.as_bytes().ok()??)
+                            sql_types::postgres::Int4Range::from_bytes(bytes)
                                 .map(|range| range.to_string())
                         }
                         sql_types::Oid::JSONPATH => json::postgres::jsonpath::normalize(
-                            std::str::from_utf8(value.as_bytes().ok()??).ok()?,
+                            std::str::from_utf8(bytes).ok()?,
                         )
                         .ok(),
                         sql_types::Oid::JSONB => json::postgres::normalize(
-                            std::str::from_utf8(value.as_bytes().ok()??).ok()?,
+                            std::str::from_utf8(bytes).ok()?,
                         )
                         .ok(),
-                        _ => None,
+                        _ => std::str::from_utf8(bytes).ok().and_then(|text| {
+                            catalog::ILiteralOutput::literal_output(
+                                &**access,
+                                ty.oid(),
+                                ty.typmod(),
+                                text,
+                            )
+                        }),
                     };
                     if let Some(text) = normalized {
                         return Some(format!(
