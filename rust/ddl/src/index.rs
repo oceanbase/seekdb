@@ -116,15 +116,11 @@ pub(crate) fn simplify_predicate(
     Ok(())
 }
 
-pub(crate) fn check_width(method: IndexMethod, keys: usize, included: usize) -> error::Result<()> {
+pub(crate) fn check_width(keys: usize, included: usize) -> error::Result<()> {
     use catalog::MAX_RELATION_ATTRIBUTES;
-    use sql_types::postgres::{ExclusionOps, MAX_INDEX_KEYS};
-    let max_keys = match method {
-        IndexMethod::Gist => ExclusionOps::MAX_KEYS,
-        _ => MAX_INDEX_KEYS,
-    };
-    let message = if keys > max_keys {
-        format!("cannot use more than {max_keys} keys in an index")
+    use sql_types::postgres::MAX_INDEX_KEYS;
+    let message = if keys > MAX_INDEX_KEYS {
+        format!("cannot use more than {MAX_INDEX_KEYS} keys in an index")
     } else if keys + included > MAX_RELATION_ATTRIBUTES {
         format!("indexes can have at most {MAX_RELATION_ATTRIBUTES} columns")
     } else {
@@ -141,7 +137,7 @@ pub(crate) fn create(
 ) -> error::Result<Option<storage::IndexBuild>> {
     let access = binding.access()?;
     let table = &access.table(index.target)?;
-    check_width(index.method, index.keys.len(), index.include.len())?;
+    check_width(index.keys.len(), index.include.len())?;
     let kind = index.kind;
     let unique = kind != IndexKind::Ordinary;
     let nulls_not_distinct = kind == IndexKind::UniqueNullsNotDistinct;

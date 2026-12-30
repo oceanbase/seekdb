@@ -35,7 +35,7 @@ pub enum NoticeArgument<T> {
 }
 
 /// The user index limit counts key columns and expressions. INCLUDE columns are payload.
-pub const MAX_INDEX_KEYS: usize = 64;
+pub const MAX_INDEX_KEYS: usize = 32;
 
 pub const MAINTENANCE_SEARCH_PATH: &str = "pg_catalog, pg_temp";
 

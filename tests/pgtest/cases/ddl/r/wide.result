@@ -5,10 +5,10 @@ indnatts	indnkeyatts
 c1600
 100
 max_index_keys
-64
+32
 indnatts	indnkeyatts
-64	64
-65	64
-65	64
-c64
-64
+32	32
+33	32
+33	32
+c32
+32

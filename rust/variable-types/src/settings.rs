@@ -86,7 +86,7 @@ const fn validate(entries: &[Definition]) {
     }
 }
 
-const MAX_INDEX_KEYS: u64 = 64;
+const MAX_INDEX_KEYS: u64 = 32;
 
 settings! {
     ApplicationName => application_name: SessionDefault, Text(Cow::Borrowed("")), "application name", report = true;

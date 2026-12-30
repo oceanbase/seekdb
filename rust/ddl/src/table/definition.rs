@@ -285,7 +285,7 @@ fn check_column_clauses(table: &[u8], node: &Node) -> error::Result<()> {
 }
 
 pub(crate) fn primary(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>) -> error::Result<InlineIndex> {
-    crate::index::check_width(IndexMethod::Default, columns.len(), include.len())?;
+    crate::index::check_width(columns.len(), include.len())?;
     Ok(InlineIndex {
         timing: Default::default(),
         only: false,
@@ -300,7 +300,7 @@ pub(crate) fn primary(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>
 }
 
 pub(crate) fn unique(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>, nulls_not_distinct: bool) -> error::Result<InlineIndex> {
-    crate::index::check_width(IndexMethod::Default, columns.len(), include.len())?;
+    crate::index::check_width(columns.len(), include.len())?;
     let name = match explicit {
         Some(name) => name.to_vec(),
         None => {
