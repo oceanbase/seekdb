@@ -129,7 +129,6 @@ pub(crate) trait ReadCatalog {
     fn authorize_select(&mut self, _metadata: &Self::Metadata) -> error::Result<()> { Ok(()) }
     fn is_working_table(&self, _: &Self::Table) -> bool { false }
     fn can_reorder_scan(&self, _: &Self::Metadata) -> bool { false }
-    fn rows_at_most(&self, _: &RelationRef<'_>, _: usize) -> error::Result<bool> { Ok(false) }
     fn can_prefilter_scan(&self, _: &Self::Table) -> error::Result<bool> { Ok(false) }
 
     fn prepare_scan(&mut self, metadata: Self::Metadata, instance: query::ScanSlot, only: bool,
@@ -1199,14 +1198,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
 
     fn can_reorder_scan(&self, source: &RelationRef<'_>) -> bool {
         self.bindings.metadata(source, self.catalog).is_some_and(|metadata| metadata.reorderable)
-    }
-
-    fn rows_at_most(&self, source: &RelationRef<'_>, limit: usize) -> bool {
-        // Describe does not execute the plan. A failed optional check should
-        // leave the original plan available, including for plain EXPLAIN.
-        self.bindings.executing()
-            && self.can_reorder_scan(source)
-            && self.catalog.rows_at_most(source, limit).unwrap_or(false)
     }
 
     fn scan_slot(&self, source: &RelationRef<'_>, column: u64) -> Option<usize> {

@@ -740,7 +740,6 @@ pub(super) fn split_left<C: PlanCatalog>(
     ) else {
         return Ok(None);
     };
-    // Cap the key-only checks below, even with unusually high work_mem.
     const MAX_CHECK_ROWS: f32 = 16_384.0;
     let (rows, pairs) = (rows.ceil(), pairs.ceil());
     if super::scan_cost::cheap_rescan(rows * candidates)
@@ -784,13 +783,7 @@ pub(super) fn split_left<C: PlanCatalog>(
     let retained = catalog.single_key_build_bytes(rows as usize)
         + f64::from(rows) * (width.saturating_sub(1) as f64 * scalar as f64 + payload as f64);
     let limit = InnerReuse::buffer_limit(sql_function::DEFAULT_MEMORY_BUDGET_BYTES) as f64;
-    // Both builds are non-spilling. Check live cardinalities only after
-    // the cheaper cost and layout checks have accepted the candidate.
-    if grouped > limit
-        || pair_hash + retained > limit
-        || !catalog.rows_at_most(left, rows as usize)
-        || !catalog.rows_at_most(table, pairs as usize)
-    {
+    if grouped > limit || pair_hash + retained > limit {
         return Ok(None);
     }
     Ok(Some(Split {
