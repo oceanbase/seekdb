@@ -266,7 +266,29 @@ impl Session {
     fn bind_read(&mut self, statement: &PreparedStatement, parameters: &[ScalarValue]) -> error::Result<Plan> {
         use Strategy::{Command, Locked, Store};
         let metadata = &statement.metadata;
-        let parsed = parse(statement.sql.as_bytes(), self.compile_settings())?;
+        let source = statement.sql.as_bytes();
+        let settings = self.compile_settings();
+        let types = metadata.binding_parameters();
+        let Some(variables::Value::Text(mode)) = self.settings.get(variables::Key::PlanCacheMode) else {
+            return Err(sql_error::invalid_row());
+        };
+        let custom = mode == "force_custom_plan";
+        let generic = mode == "force_generic_plan";
+        if generic || (mode == "auto" && metadata.usage.sampled_custom_plans()) {
+            if let Some(value) = metadata.point_parameter(source, parameters) {
+                return self.bind_stream(metadata, generic, |access, cache| {
+                    cache.generic(access, source, settings, metadata, value, || {
+                        let parsed = parse(source, settings)?;
+                        let Statement::Select { query, explain: None } = parsed.classify()? else {
+                            return Err(sql_error::invalid_row());
+                        };
+                        plan_read(access, query, types, ScanParameters::Execute(parameters))
+                            .map_err(|err| parsed.locate(err))
+                    })
+                });
+            }
+        }
+        let parsed = parse(source, settings)?;
         let mut query = match parsed.classify()? {
             Statement::Select { query, explain: None } => query,
             Statement::Session(SessionCommand::ShowParameter(_)) => return Ok(Plan::Deferred(Store("SHOW"))),
@@ -283,7 +305,6 @@ impl Session {
             Statement::Ddl(_) if !metadata.columns.is_empty() => return Ok(Plan::Deferred(Store("EXPLAIN"))),
             _ => return Ok(Plan::Deferred(Command)),
         };
-        let types = metadata.binding_parameters();
         let rewritten = self.read_cte_policy(query, types)?;
         if let Some(node) = &rewritten {
             query.node = node;
@@ -295,52 +316,54 @@ impl Session {
         if materialized && query.node.materialized_with_clause().definitions().any(|d| d.query.as_query().is_none()) {
             return Ok(Plan::Deferred(Store("SELECT")));
         }
-        self.ensure_extended_transaction()?;
-        self.mode_fixed = true;
-        self.reset_wait_limits();
-        let active_workers = self.instance.active_workers.clone();
-        let probe = self.cancellation_probe();
-        let control = self.read_control(&probe, &active_workers).with_sort_target(self.sort_target());
         if materialized {
+            self.begin_wire_read()?;
             let access = self.read_access()?;
             metadata.records.validate(access.resolver()?, true)?;
             self.function_definitions(&access, query, types, None)?;
             return Ok(Plan::Deferred(Strategy::Common(Box::new(access.snapshot))));
         }
-        let Some(variables::Value::Text(mode)) = self.settings.get(variables::Key::PlanCacheMode) else {
-            return Err(sql_error::invalid_row());
-        };
-        let custom = mode == "force_custom_plan";
-        let generic = mode == "force_generic_plan";
-        let point = if generic || (mode == "auto" && metadata.usage.sampled_custom_plans()) {
-            metadata.point_parameter(query.source, parameters)
-        } else { None };
-        self
-            .with_read_access(
-                |access, cache| {
-                    metadata.records.validate(access.resolver()?, true)?;
-                    if let Some(value) = point {
-                        return cache.generic(access, query, metadata, value);
-                    }
-                    let mut plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;
-                    metadata.validate_result(plan.columns())?;
-                    if custom && !parameters.is_empty() {
-                        plan.specialize_primary_key(parameters);
-                    }
-                    Ok(ReadExecution::Ordinary(plan, parameters.to_vec()))
-                },
-                |session, access, execution| {
-                    if execution.parts().0.locks_rows {
-                        return Ok(Plan::Deferred(Locked));
-                    }
-                    let relations = access.bindings.borrow().iter().map(|b| b.table.oid()).collect();
-                    let shared = matches!(execution, ReadExecution::Point(..));
-                    let (query, batch) = session.start_wire_read(access, execution, control)?;
-                    metadata.usage.record(metadata.parameters.is_empty() || generic || shared);
-                    Ok(Plan::Read(Stream::query(query, batch), relations))
-                },
-            )
-            .map_err(|err| parsed.locate(err))
+        self.bind_stream(metadata, generic, |access, _| {
+            let mut plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;
+            metadata.validate_result(plan.columns())?;
+            if custom && !parameters.is_empty() {
+                plan.specialize_primary_key(parameters);
+            }
+            Ok(ReadExecution::Ordinary(plan, parameters.to_vec()))
+        }).map_err(|err| parsed.locate(err))
+    }
+
+    fn begin_wire_read(&mut self) -> error::Result<()> {
+        self.ensure_extended_transaction()?;
+        self.mode_fixed = true;
+        self.reset_wait_limits();
+        Ok(())
+    }
+
+    fn bind_stream(
+        &mut self, metadata: &crate::PreparedMetadata, generic: bool,
+        compile: impl Fn(&crate::rows::Access<'_>, &mut crate::session::PointReads) -> error::Result<ReadExecution>,
+    ) -> error::Result<Plan> {
+        self.begin_wire_read()?;
+        let active_workers = self.instance.active_workers.clone();
+        let probe = self.cancellation_probe();
+        let control = self.read_control(&probe, &active_workers).with_sort_target(self.sort_target());
+        self.with_read_access(
+            |access, cache| {
+                metadata.records.validate(access.resolver()?, true)?;
+                compile(access, cache)
+            },
+            |session, access, execution| {
+                if execution.parts().0.locks_rows {
+                    return Ok(Plan::Deferred(Strategy::Locked));
+                }
+                let relations = access.bindings.borrow().iter().map(|b| b.table.oid()).collect();
+                let shared = matches!(execution, ReadExecution::Point(..));
+                let (query, batch) = session.start_wire_read(access, execution, control)?;
+                metadata.usage.record(metadata.parameters.is_empty() || generic || shared);
+                Ok(Plan::Read(Stream::query(query, batch), relations))
+            },
+        )
     }
 
     fn start_wire_read(

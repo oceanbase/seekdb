@@ -1591,7 +1591,9 @@ impl Session {
             }
             if let Some((metadata, values)) = prepared.filter(|_| generic) {
                 if let Some(value) = metadata.point_parameter(query.source, values) {
-                    return cache.generic(access, query, metadata, value);
+                    return cache.generic(access, query.source, query.settings, metadata, value, || {
+                        plan_read(access, query, types, ScanParameters::Execute(parameters))
+                    });
                 }
             }
             let mut plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;

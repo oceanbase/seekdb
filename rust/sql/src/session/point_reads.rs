@@ -91,20 +91,19 @@ impl PointReads {
     // the table revision. Other statements still plan from type hints
     // alone, but must bind their relations again on each snapshot.
     pub(super) fn generic(
-        &mut self, access: &Access<'_>, query: QuerySource<'_>,
+        &mut self, access: &Access<'_>, source: &[u8], settings: CompileSettings,
         metadata: &super::PreparedMetadata, value: &values::ScalarValue,
+        compile: impl FnOnce() -> error::Result<ReadPlan>,
     ) -> error::Result<ReadExecution> {
         let [Some(ty)] = metadata.parameters.as_slice() else { return Err(sql_error::invalid_parameters()) };
-        let compile = || super::plan_read(access, query, metadata.binding_parameters(),
-            super::ScanParameters::Execute(std::slice::from_ref(value)));
         if !self.current(access) {
             let plan = compile()?;
             metadata.validate_result(plan.columns())?;
             return Ok(ReadExecution::Ordinary(plan, vec![value.clone()]));
         }
         if let Some(index) = self.entries.iter().position(|entry| {
-            matches!(&entry.shape, Shape::Prepared(sql) if sql == query.source)
-                && entry.settings == query.settings && entry.plan.parameter_type(0) == Some(ty)
+            matches!(&entry.shape, Shape::Prepared(sql) if sql == source)
+                && entry.settings == settings && entry.plan.parameter_type(0) == Some(ty)
         }) {
             let entry = &self.entries[index];
             if entry.rebind(access)? {
@@ -124,7 +123,7 @@ impl PointReads {
             }
             let plan = Arc::new(plan);
             self.insert(Entry {
-                shape: Shape::Prepared(query.source.to_vec()), settings: query.settings,
+                shape: Shape::Prepared(source.to_vec()), settings,
                 table_name: table.name.clone(), plan: Arc::clone(&plan),
             });
             return Ok(ReadExecution::Point(plan, value.clone()));
