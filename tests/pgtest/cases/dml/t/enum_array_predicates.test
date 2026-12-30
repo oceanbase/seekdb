@@ -36,6 +36,17 @@ DEALLOCATE match_any;
 PREPARE match_one AS SELECT id FROM jobs WHERE p = ANY(ARRAY[$1]::priority[]) ORDER BY id;
 EXECUTE match_one('medium');
 DEALLOCATE match_one;
+PREPARE via_text(text[]) AS SELECT 'low'::priority = ANY($1::priority[]) AS hit,
+       'low'::priority <> ALL($1::priority[]) AS miss;
+EXECUTE via_text('{low,NULL}');
+EXECUTE via_text('{high,NULL}');
+EXECUTE via_text('{}');
+--error 22P02
+EXECUTE via_text('{bad}');
+DEALLOCATE via_text;
+SELECT unnest('{low,NULL,high}'::priority[]) AS p;
+--error 42846
+SELECT 1::priority;
 CREATE VIEW chosen AS SELECT id FROM jobs WHERE p = ANY(ARRAY['low'::priority,'high']);
 SELECT * FROM chosen ORDER BY id;
 DROP VIEW chosen;

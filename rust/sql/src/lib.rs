@@ -54,7 +54,7 @@ fn row_transform<'a>(program: std::sync::Arc<physical_expr::PhysicalExpr>, conte
 
 mod select;
 mod session;
-pub use session::{LoginRole, ScramVerifier};
+pub use session::{LoginRole, ScramVerifier, WireInput};
 mod relation_names;
 mod evaluation;
 pub use relation_names::RelationNames;

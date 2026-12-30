@@ -29,7 +29,7 @@ use sql_error::{Diagnostic, SqlState};
 use sql_types::{Oid, SqlType};
 use values::{ScalarValue, ScalarValueView};
 
-pub(super) type Temporal<'a> = dyn Fn(&str, &SqlType) -> PgWireResult<ScalarValue> + 'a;
+pub(super) type ParameterInput<'a> = dyn Fn(&str, &SqlType) -> PgWireResult<ScalarValue> + 'a;
 
 #[derive(Clone, Copy)]
 pub(super) struct Output<'a> {
@@ -42,6 +42,10 @@ pub(super) struct Output<'a> {
 pub(super) struct Scalar {
     pub ty: SqlType,
     pg: Type,
+}
+
+pub(super) fn is_dynamic_range(ty: &SqlType) -> bool {
+    ty.builtin().is_none() && ty.range_subtype().is_some()
 }
 
 pub(super) fn short() -> PgWireError {
@@ -112,16 +116,19 @@ impl Scalar {
         &self,
         bytes: &[u8],
         format: FieldFormat,
-        temporal: &Temporal<'_>,
+        input: &ParameterInput<'_>,
     ) -> PgWireResult<ScalarValue> {
         self.check_input(format)?;
+        if self.ty.is_named_enum() {
+            return input(utf8(bytes)?, &self.ty);
+        }
         match format {
-            FieldFormat::Text => self.in_text(utf8(bytes)?, temporal),
+            FieldFormat::Text => self.in_text(utf8(bytes)?, input),
             FieldFormat::Binary => self.in_binary(bytes),
         }
     }
 
-    pub fn in_text(&self, raw: &str, temporal: &Temporal<'_>) -> PgWireResult<ScalarValue> {
+    pub fn in_text(&self, raw: &str, input: &ParameterInput<'_>) -> PgWireResult<ScalarValue> {
         let oid = self.ty.oid();
         if let Some(number) = values::array::signed_value(raw, oid) {
             return Ok(number);
@@ -131,7 +138,7 @@ impl Scalar {
             | Oid::TIMESTAMP
             | Oid::TIMESTAMPTZ
             | Oid::TIME
-            | Oid::TIME_WITH_TIME_ZONE => temporal(raw, &self.ty),
+            | Oid::TIME_WITH_TIME_ZONE => input(raw, &self.ty),
             oid if oid.is_reg_type() => Ok(match raw.trim().parse::<u32>() {
                 Ok(id) => ScalarValue::bigint(id.into()),
                 Err(_) => ScalarValue::binary(raw.as_bytes().into()),
@@ -296,14 +303,17 @@ impl Scalar {
         Ok(value)
     }
 
-    pub fn text_item(&self, raw: &str, temporal: &Temporal<'_>) -> PgWireResult<String> {
+    pub fn text_item(&self, raw: &str, input: &ParameterInput<'_>) -> PgWireResult<String> {
         if matches!(self.ty.oid(), Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR) {
             return Ok(raw.to_owned());
         }
-        self.storage(&self.in_text(raw, temporal)?)
+        self.storage(&self.read(raw.as_bytes(), FieldFormat::Text, input)?)
     }
 
     pub fn storage(&self, value: &ScalarValue) -> PgWireResult<String> {
+        if let Some(member) = value.enum_member() {
+            return Ok(member.0.to_string());
+        }
         let oid = self.ty.oid();
         if oid.is_reg_type() {
             if let Ok(Some(raw)) = value.as_bytes() {
@@ -331,6 +341,7 @@ impl Scalar {
                 | Oid::TSQUERY
                 | Oid::CIRCLE
                 | Oid::NUM_RANGE => return Err(sql_error::unsupported()),
+                _ if is_dynamic_range(self.ty.base_type()) => return Err(sql_error::unsupported()),
                 _ => {}
             }
         }
@@ -364,7 +375,7 @@ impl Scalar {
                 | Oid::BOX
                 | Oid::INT2_VECTOR
                 | Oid::OID_VECTOR
-        ) || self.ty.base_type().is_named_enum()
+        )
     }
 
     pub fn write_item(
@@ -374,8 +385,13 @@ impl Scalar {
         cx: &Output<'_>,
         out: &mut BytesMut,
     ) -> error::Result<()> {
-        if self.ty.base_type().is_named_enum()
-            || matches!(
+        if let Some(members) = self.ty.base_type().enum_members() {
+            let id = Oid(raw.parse().map_err(|_| sql_error::invalid_row())?);
+            let label = members.label(id).ok_or_else(sql_error::invalid_row)?;
+            out.extend_from_slice(label.as_bytes());
+            return Ok(());
+        }
+        if matches!(
                 self.ty.oid(),
                 Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::NAME | Oid::JSON | Oid::JSONB
             )

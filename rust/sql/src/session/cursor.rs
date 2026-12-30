@@ -462,16 +462,9 @@ impl Session {
         &mut self,
         name: &str,
         statement: Option<&super::PreparedStatement>,
-        mut parameters: Vec<ScalarValue>,
+        parameters: Vec<ScalarValue>,
     ) -> error::Result<()> {
         let sql = statement.map_or(&[][..], |stmt| stmt.sql.as_bytes());
-        if let Some(stmt) = statement {
-            let types = stmt.metadata.binding_parameters();
-            if crate::relation_names::has_names(types, &parameters) {
-                let access = self.read_access()?;
-                parameters = crate::relation_names::bind(&access, types, &parameters)?.into_owned();
-            }
-        }
         if name.is_empty() { self.forget_portal(name); }
         self.reserve_portal(name, sql)?;
         self.activity
@@ -753,7 +746,7 @@ impl Session {
         let mut eager_casts = None;
         let pending = if !locking && node.requires_cte_materialization() {
             let mut casts = super::record::RecordCasts::default();
-            self.describe_writable_query(query, super::Parameters::Simple, 0, &mut Vec::new(), &mut casts)?;
+            Self::describe_writable_query(&self.read_access()?, query, super::Parameters::Simple, 0, &mut Vec::new(), &mut casts)?;
             eager_casts = Some(casts);
             let probe = self.cancellation_probe();
             let control = self

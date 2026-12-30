@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 use super::errors::error;
-use super::scalar::{Output, Scalar};
+use super::scalar::{is_dynamic_range, Output, Scalar};
 use super::Prepared;
 use ::sql_types::{Oid, SqlType};
 use bytes::{BufMut, BytesMut};
@@ -25,29 +25,6 @@ use postgres_types::Kind;
 use sql::SelectColumn;
 use sql_error::SqlState;
 use values::ScalarValue;
-
-// Resolve Parse hints here so types newer than postgres-types are not
-// silently treated as untyped parameters. Only OID zero requests inference.
-pub(super) fn check_parameter_oids(oids: &[u32]) -> PgWireResult<Vec<Option<Type>>> {
-    oids.iter()
-        .map(|&oid| {
-            if oid == 0 {
-                return Ok(None);
-            }
-            Oid(oid)
-                .as_builtin()
-                .filter(|ty| !ty.pseudo() && ty.sql_type().supports_value())
-                .and_then(|ty| wire_type(ty).ok())
-                .map(Some)
-                .ok_or_else(|| {
-                    error(
-                        SqlState::FEATURE_NOT_SUPPORTED,
-                        format!("unsupported PostgreSQL parameter type OID {oid}"),
-                    )
-                })
-        })
-        .collect()
-}
 
 pub(super) fn wire_type(ty: Oid) -> error::Result<Type> {
     if let Some(pg) = Type::from_oid(ty.0) {
@@ -67,10 +44,10 @@ pub(super) fn parameter_type(ty: Option<&SqlType>) -> PgWireResult<Type> {
     let Some(ty) = ty else {
         return Ok(Type::TEXT);
     };
-    ty.builtin()
-        .ok_or_else(sql_error::unsupported)
-        .and_then(wire_type)
-        .map_err(super::errors::query_error)
+    if ty.builtin().is_none() && !ty.is_named_enum() && !ty.enum_element().is_some_and(SqlType::is_named_enum) {
+        return Err(super::errors::query_error(sql_error::unsupported()));
+    }
+    output_type(ty).map(|(ty, _)| ty).map_err(super::errors::query_error)
 }
 
 fn output_type(ty: &SqlType) -> error::Result<(Type, i16)> {
@@ -90,7 +67,7 @@ fn output_type(ty: &SqlType) -> error::Result<(Type, i16)> {
     if ty.is_domain() {
         return output_type(ty.base_type());
     }
-    if ty.range_subtype().is_some() {
+    if is_dynamic_range(ty) {
         return Ok((
             Type::new("range".into(), ty.oid().0, Kind::Simple, String::new()),
             -1,
@@ -129,7 +106,7 @@ fn output_type(ty: &SqlType) -> error::Result<(Type, i16)> {
     Err(sql_error::unsupported())
 }
 
-pub(super) fn fields(columns: &[SelectColumn], format: &Format) -> error::Result<Vec<FieldInfo>> {
+pub(super) fn check_formats(columns: &[SelectColumn], format: &Format) -> error::Result<()> {
     if columns.len() > i16::MAX as usize {
         return Err(sql_error::unsupported());
     }
@@ -137,6 +114,17 @@ pub(super) fn fields(columns: &[SelectColumn], format: &Format) -> error::Result
     {
         return Err(sql_error::invalid_parameters());
     }
+    if columns.iter().enumerate().any(|(i, column)| {
+        let ty = column.descriptor.sql_type.base_type();
+        format.format_for(i) == FieldFormat::Binary && (ty.oid() == Oid::RECORD_ARRAY || is_dynamic_range(ty))
+    }) {
+        return Err(sql_error::unsupported());
+    }
+    Ok(())
+}
+
+pub(super) fn fields(columns: &[SelectColumn], format: &Format) -> error::Result<Vec<FieldInfo>> {
+    check_formats(columns, format)?;
     columns
         .iter()
         .enumerate()
@@ -216,14 +204,7 @@ impl ColumnEncoding {
             return Ok(());
         }
         if ty.enum_element().is_some() || (ty.oid().is_true_array() && !ty.oid().pseudo()) {
-            let raw = stored_text(value)?;
-            let labels;
-            let text = if ty.enum_element().is_some() {
-                labels = ty.enum_array_text(raw).ok_or_else(sql_error::invalid_row)?;
-                &labels
-            } else {
-                raw
-            };
+            let text = stored_text(value)?;
             return super::array::encode(text, ty.oid(), &self.scalar, format, context, out);
         }
         self.scalar.write(value, format, context, out)
@@ -325,10 +306,9 @@ fn record_text<'a>(
 
 pub(super) fn parameters(
     portal: &Portal<Prepared>,
-    temporal_input: impl Fn(&str, &SqlType) -> PgWireResult<ScalarValue>,
+    expected: &[Option<SqlType>],
+    input: impl Fn(&str, &SqlType) -> PgWireResult<ScalarValue>,
 ) -> PgWireResult<Vec<ScalarValue>> {
-    let statement = &portal.statement.statement;
-    let expected = &statement.metadata.parameters;
     if expected.len() != portal.parameter_len()
         || matches!(&portal.parameter_format, Format::Individual(codes) if codes.len() != expected.len() || codes.iter().any(|c| !matches!(c, 0 | 1)))
     {
@@ -351,7 +331,10 @@ pub(super) fn parameters(
             };
             let format = portal.parameter_format.format_for(i);
             let oid = ty.oid();
-            let value = if oid.is_true_array() {
+            let value = if let Some(element) = ty.enum_element() {
+                let scalar = Scalar::new(element.clone(), parameter_type(Some(element))?);
+                super::array::decode(bytes, format, &scalar, &input)?
+            } else if oid.is_true_array() {
                 let element = oid
                     .array_element()
                     .ok_or_else(|| error(SqlState::DATATYPE_MISMATCH, "expected array"))?;
@@ -359,9 +342,9 @@ pub(super) fn parameters(
                     element.sql_type(),
                     wire_type(element).map_err(super::errors::query_error)?,
                 );
-                super::array::decode(bytes, format, &scalar, &temporal_input)?
+                super::array::decode(bytes, format, &scalar, &input)?
             } else {
-                Scalar::new(oid.sql_type(), pg_type).read(bytes, format, &temporal_input)?
+                Scalar::new(ty.clone(), pg_type).read(bytes, format, &input)?
             };
             if oid.is_reg_type() && value.as_bytes().is_ok() {
                 return Ok(value);

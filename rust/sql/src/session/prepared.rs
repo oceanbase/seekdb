@@ -212,21 +212,29 @@ impl Session {
         query: &[u8],
         types: &[parser::Node],
     ) -> error::Result<()> {
+        self.reset_wait_limits();
+        let view = self.wire_input();
         let declared = {
-            let access = self.read_access()?;
-            let resolver = access.resolver()?;
+            let resolver = view.access()?.resolver()?;
             types
                 .iter()
                 .map(|ty| {
-                    if binding::declaration::declared_type_oid(resolver, ty)? == Some(catalog::Oid::UNKNOWN) {
-                        Ok(None)
-                    } else {
-                        binding::declaration::signature_type(resolver, ty).map(Some)
+                    match binding::declaration::declared_type_oid(resolver, ty)? {
+                        Some(catalog::Oid::UNKNOWN) => return Ok(None),
+                        Some(oid) if !oid.is_builtin() && ty.collection_children().is_some() => {
+                            let array = resolver.function_type(oid)?;
+                            if array.enum_element().is_some_and(|element| element.is_named_enum()) {
+                                return Ok(Some(array));
+                            }
+                        }
+                        _ => {}
                     }
+                    binding::declaration::signature_type(resolver, ty).map(Some)
                 })
                 .collect::<error::Result<Vec<_>>>()?
         };
-        let mut metadata = self.describe_prepared(query, &declared)?.ok_or_else(sql_error::syntax)?;
+        let mut metadata = self.describe_in(query, &declared, &view)?.ok_or_else(sql_error::syntax)?;
+        drop(view);
         // Declared but unused trailing parameters still belong to the signature.
         metadata
             .parameters
@@ -351,12 +359,16 @@ impl PreparedStatement {
 
 impl PreparedMetadata {
     pub(super) fn validate_result(&self, columns: &[crate::SelectColumn]) -> error::Result<()> {
-        if self
-            .columns
-            .iter()
-            .map(|c| &c.descriptor.sql_type)
-            .ne(columns.iter().map(|c| &c.descriptor.sql_type))
-        {
+        Self::check_signature(&self.columns, columns)
+    }
+
+    pub fn check_signature(expected: &[crate::SelectColumn], columns: &[crate::SelectColumn]) -> error::Result<()> {
+        if expected.len() != columns.len() || expected.iter().zip(columns).any(|(a, b)| {
+            let left = &a.descriptor.sql_type;
+            let right = &b.descriptor.sql_type;
+            a.name != b.name || left.oid() != right.oid() || left.typmod() != right.typmod()
+                || left.collation_oid() != right.collation_oid()
+        }) {
             return Err(Diagnostic::error(
                 SqlState::FEATURE_NOT_SUPPORTED,
                 "cached plan must not change result type",

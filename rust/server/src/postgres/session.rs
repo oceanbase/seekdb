@@ -16,13 +16,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use pgwire::api::portal::Format;
-use pgwire::api::results::FieldInfo;
+use pgwire::api::results::{DescribePortalResponse, FieldInfo};
 use pgwire::api::stmt::QueryParser;
 use pgwire::api::{ClientInfo, Type};
 use pgwire::error::PgWireResult;
 use sql::{PreparedStatement, Session};
 use sql_error::SqlState;
-use sql_types::Oid;
 
 use super::{errors, types};
 
@@ -40,6 +39,57 @@ impl ProtocolSession {
     pub(super) fn lock(&self) -> MutexGuard<'_, Session> {
         self.0.lock().expect("SQL session lock poisoned")
     }
+
+    pub(super) fn prepare(
+        &self, client: &impl ClientInfo, sql: &str, supplied: &[u32],
+    ) -> PgWireResult<Option<Prepared>> {
+        let database = client.metadata().get("database").map(String::as_str);
+        let mut session = self.lock();
+        if client.transaction_status() == pgwire::messages::response::TransactionStatus::Error {
+            session.check_transaction_exit(sql.as_bytes(), true).map_err(errors::query_error)?;
+            if !supplied.is_empty() {
+                return Err(errors::error(SqlState::IN_FAILED_SQL_TRANSACTION, "current transaction is aborted"));
+            }
+        } else {
+            session.start(database).map_err(errors::query_error)?;
+        }
+        if sql.contains(';')
+            && session
+                .simple_batch(sql)
+                .map_err(errors::query_error)?
+                .is_some_and(|batch| batch.len() > 1)
+        {
+            return Err(errors::error(
+                SqlState::SYNTAX_ERROR,
+                "cannot insert multiple commands into a prepared statement",
+            ));
+        }
+        let Some(metadata) = session
+            .prepare_wire(sql.as_bytes(), supplied)
+            .map_err(errors::query_error)?
+        else {
+            return Ok(None);
+        };
+        if supplied.len() > metadata.parameters.len() {
+            return Err(errors::error(
+                SqlState::PROTOCOL_VIOLATION,
+                "too many parameter types",
+            ));
+        }
+        Ok(Some(Arc::new(PreparedStatement::protocol(
+            sql.to_owned(),
+            metadata,
+        ))))
+    }
+
+    pub(super) fn describe(&self, statement: &PreparedStatement) -> PgWireResult<DescribePortalResponse> {
+        let session = self.lock();
+        let view = session.wire_input();
+        let metadata = view.refresh(&statement.metadata).map_err(errors::query_error)?;
+        view.validate(statement.sql.as_bytes(), &metadata).map_err(errors::query_error)?;
+        let fields = types::fields(&metadata.columns, &Format::UnifiedText).map_err(errors::query_error)?;
+        Ok(DescribePortalResponse::new(fields))
+    }
 }
 
 #[async_trait]
@@ -55,44 +105,8 @@ impl QueryParser for ProtocolSession {
     where
         C: ClientInfo + Unpin + Send + Sync,
     {
-        let database = client.metadata().get("database").map(String::as_str);
-        let mut session = self.lock();
-        session.start(database).map_err(errors::query_error)?;
-        if sql.contains(';')
-            && session
-                .simple_batch(sql)
-                .map_err(errors::query_error)?
-                .is_some_and(|batch| batch.len() > 1)
-        {
-            return Err(errors::error(
-                SqlState::SYNTAX_ERROR,
-                "cannot insert multiple commands into a prepared statement",
-            ));
-        }
-        let hints = supplied
-            .iter()
-            .map(|ty| {
-                ty.as_ref()
-                    .and_then(|ty| Oid(ty.oid()).as_builtin())
-                    .map(Oid::sql_type)
-            })
-            .collect::<Vec<_>>();
-        let Some(metadata) = session
-            .describe_prepared(sql.as_bytes(), &hints)
-            .map_err(errors::query_error)?
-        else {
-            return Ok(None);
-        };
-        if supplied.len() > metadata.parameters.len() {
-            return Err(errors::error(
-                SqlState::PROTOCOL_VIOLATION,
-                "too many parameter types",
-            ));
-        }
-        Ok(Some(Arc::new(PreparedStatement::protocol(
-            sql.to_owned(),
-            metadata,
-        ))))
+        let oids = supplied.iter().map(|ty| ty.as_ref().map_or(0, Type::oid)).collect::<Vec<_>>();
+        self.prepare(client, sql, &oids)
     }
 
     fn get_parameter_types(&self, statement: &Prepared) -> PgWireResult<Vec<Type>> {

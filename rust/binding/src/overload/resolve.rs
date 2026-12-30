@@ -291,7 +291,9 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                             let Some(proc) = routine.builtin() else { continue 'candidate };
                             let supported = if target == Oid::ANYCOMPATIBLEARRAY {
                                 proc.is_array_position() || matches!(proc.oid, ARRAY_APPEND | ARRAY_PREPEND)
-                            } else if proc.renders_array(&array_type) {
+                            } else if proc.renders_array(&array_type)
+                                || (proc.oid == UNNEST && array_type.enum_element().is_some_and(|ty| ty.is_named_enum()))
+                            {
                                 true
                             } else if array_type.record_element().is_some() {
                                 proc.oid == UNNEST

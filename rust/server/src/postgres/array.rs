@@ -14,7 +14,7 @@
 
 use super::{
     errors::{error, query_error},
-    scalar::{self, Output, Scalar, Temporal},
+    scalar::{self, Output, Scalar, ParameterInput},
     types::sized,
 };
 use bytes::{BufMut, BytesMut};
@@ -27,7 +27,7 @@ pub(super) fn decode(
     bytes: &[u8],
     format: FieldFormat,
     element: &Scalar,
-    temporal: &Temporal<'_>,
+    input: &ParameterInput<'_>,
 ) -> PgWireResult<ScalarValue> {
     let array = match format {
         FieldFormat::Text => {
@@ -36,7 +36,7 @@ pub(super) fn decode(
             let mut elements = Vec::new();
             let dimensions = Array::visit_with(text, element.ty.oid().typdelim(), |item| {
                 elements.push(
-                    item.map(|raw| element.text_item(raw, temporal))
+                    item.map(|raw| element.text_item(raw, input))
                         .transpose()?,
                 );
                 Ok(())
@@ -50,12 +50,12 @@ pub(super) fn decode(
                 elements,
             }
         }
-        FieldFormat::Binary => receive(bytes, element)?,
+        FieldFormat::Binary => receive(bytes, element, input)?,
     };
     Ok(ScalarValue::binary(array.to_string().into_bytes().into()))
 }
 
-fn receive(mut bytes: &[u8], element: &Scalar) -> PgWireResult<Array> {
+fn receive(mut bytes: &[u8], element: &Scalar, input: &ParameterInput<'_>) -> PgWireResult<Array> {
     let invalid = || {
         error(
             SqlState::INVALID_BINARY_REPRESENTATION,
@@ -110,7 +110,7 @@ fn receive(mut bytes: &[u8], element: &Scalar) -> PgWireResult<Array> {
         } else {
             let len = usize::try_from(length).map_err(|_| invalid())?;
             let raw = bytes.split_off(..len).ok_or_else(invalid)?;
-            Some(element.storage(&element.in_binary(raw)?)?)
+            Some(element.storage(&element.read(raw, FieldFormat::Binary, input)?)?)
         });
     }
     if !bytes.is_empty() {

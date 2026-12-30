@@ -37,6 +37,7 @@ use pgwire::api::portal::{Format, Portal, PortalExecutionState};
 use pgwire::api::query::{ExtendedQueryHandler, SimpleQueryHandler};
 use pgwire::api::results::{DescribePortalResponse, Response, Tag};
 use pgwire::api::stmt::{QueryParser, StoredStatement};
+use pgwire::messages::data::ParameterDescription;
 use pgwire::api::store::{Entry, PortalStore};
 use pgwire::api::{
     ClientInfo, ClientPortalStore, ConnectionGuard, ConnectionHandle, ConnectionManager,
@@ -535,7 +536,10 @@ impl QueryHandler {
         session.start(database).map_err(errors::query_error)?;
         output.set_format(&session);
         let mut execute = |session: &mut Session, values: &[ScalarValue]| {
-            let parameters = prepared.map(|portal| (&portal.statement.statement.metadata, values));
+            let current = prepared.filter(|_| !failed)
+                .map(|portal| session.wire_input().refresh(&portal.statement.statement.metadata))
+                .transpose()?;
+            let parameters = current.as_deref().map(|metadata| (metadata, values));
             session.query(sql.as_bytes(), parameters, failed, |columns, batch, names| {
                 output.write(columns, batch, names)
             })
@@ -740,16 +744,11 @@ impl ExtendedQueryHandler for QueryHandler {
         PgWireError: From<C::Error>,
     {
         self.start_query(client).await;
-        let supplied = types::check_parameter_oids(&message.type_oids)?;
-        if client.transaction_status() == TransactionStatus::Error {
-            self.session.lock().check_transaction_exit(message.query.as_bytes(), true)
-                .map_err(errors::query_error)?;
-        }
-        let parsed = self.session.parse_sql(client, &message.query, &supplied).await?
+        let parsed = self.session.prepare(client, &message.query, &message.type_oids)?
             .map(|statement| StoredStatement::new(
                 message.name.clone().unwrap_or_else(|| DEFAULT_NAME.to_owned()),
                 statement,
-                supplied,
+                Vec::new(),
             ));
         if let Some(name) = &message.name {
             self.session.lock().register_statement(name,
@@ -777,6 +776,30 @@ impl ExtendedQueryHandler for QueryHandler {
         let name = message.name.as_deref().unwrap_or(DEFAULT_NAME);
         if message.target_type == TARGET_TYPE_BYTE_STATEMENT {
             self.publish_named(client.portal_store(), message.name.as_deref());
+            if let Some(Entry::Value(stmt)) = client.portal_store().get_statement(name) {
+                if stmt.statement.metadata.columns.is_empty() {
+                    return self._on_describe(client, message).await;
+                }
+                if client.transaction_status() == TransactionStatus::Error {
+                    self.session.lock().check_transaction_exit(stmt.statement.sql.as_bytes(), true)
+                        .map_err(errors::query_error)?;
+                }
+                let params = self.session.get_parameter_types(&stmt.statement)?;
+                client.send(PgWireBackendMessage::ParameterDescription(ParameterDescription::new(
+                    params.iter().map(|ty| ty.oid()).collect(),
+                ))).await?;
+                let response = self.session.describe(&stmt.statement)?;
+                return pgwire::api::query::send_describe_response(client, &response).await;
+            }
+        } else if client.transaction_status() == TransactionStatus::Error
+            && message.target_type == TARGET_TYPE_BYTE_PORTAL
+        {
+            if let Some(Entry::Value(portal)) = client.portal_store().get_portal(name) {
+                if !portal.statement.statement.metadata.columns.is_empty() {
+                    self.session.lock().check_transaction_exit(portal.statement.statement.sql.as_bytes(), true)
+                        .map_err(errors::query_error)?;
+                }
+            }
         } else if message.target_type == TARGET_TYPE_BYTE_PORTAL
             && client.portal_store().get_portal(name).is_none()
         {
@@ -843,8 +866,16 @@ impl ExtendedQueryHandler for QueryHandler {
             Entry::Value(statement) => {
                 let mut portal = Portal::try_new(&message, statement)?;
                 let mut session = self.session.lock();
-                let values = types::parameters(&portal, |text, ty|
-                    session.parse_temporal_parameter(text, ty).map_err(errors::diagnostic))?;
+                let view = session.wire_input();
+                let stmt = &portal.statement.statement;
+                let metadata = view.refresh(&stmt.metadata).map_err(errors::query_error)?;
+                let values = types::parameters(&portal, &metadata.parameters, |text, ty| {
+                    view.input(text, ty).map_err(errors::query_error)
+                })?;
+                let values = view.bind_names(&metadata, values).map_err(errors::query_error)?;
+                view.validate(stmt.sql.as_bytes(), &metadata).map_err(errors::query_error)?;
+                types::check_formats(&metadata.columns, &portal.result_column_format).map_err(errors::query_error)?;
+                drop(view);
                 session.bind_portal(portal_name(&portal.name), Some(&portal.statement.statement), values)
                     .map_err(errors::query_error)?;
                 portal.parameters = Vec::new();

@@ -217,7 +217,7 @@ impl Session {
     }
 
     pub(in crate::session) fn describe_writable_query(
-        &self,
+        access: &Access<'_>,
         query: QuerySource<'_>,
         hints: Parameters<'_>,
         count: usize,
@@ -225,7 +225,7 @@ impl Session {
         records: &mut crate::session::record::RecordCasts,
     ) -> error::Result<(Vec<Option<sql_types::SqlType>>, Vec<crate::SelectColumn>)> {
         let mut types = vec![None; count];
-        let (columns, _) = walk_query(&self.read_access()?, query, hints, |scope, part| {
+        let (columns, _) = walk_query(access, query, hints, |scope, part| {
             let (inputs, output) = if part.node.as_query().is_some() {
                 let plan = compile_read(scope, part, hints)?;
                 records.include(scope.resolver()?, &plan, true)?;

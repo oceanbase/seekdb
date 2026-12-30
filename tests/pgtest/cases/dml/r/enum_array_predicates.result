@@ -24,6 +24,16 @@ id
 id
 id
 2
+hit	miss
+t	f
+hit	miss
+NULL	NULL
+hit	miss
+f	t
+p
+low
+NULL
+high
 id
 1
 3

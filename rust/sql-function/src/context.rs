@@ -51,6 +51,11 @@ pub trait ExecutionServices {
     ) -> Result<ScalarValue, FunctionError> {
         Err(FunctionError::MissingInput)
     }
+    fn enum_array_input(
+        &self, _element: &sql_types::SqlType, _array: &mut sql_types::postgres::Array,
+    ) -> Result<(), FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
     fn call_set(
         &self,
         _function: SessionFunction,

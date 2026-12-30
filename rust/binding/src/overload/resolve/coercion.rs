@@ -50,6 +50,13 @@ pub(in crate::overload) fn conversion_path<C: FunctionCatalog + ?Sized>(
     if from == Oid::INT2_VECTOR && to == Oid::INT2_ARRAY {
         return Ok(Some(ConversionPath::Relabel));
     }
+    if context == Coercion::Explicit && !to.is_builtin() && from.is_true_array() {
+        if let (Some(src), Some(dst)) = (from.array_element(), catalog.executable_array(to)?) {
+            if let Some(element) = dst.enum_element().filter(|ty| ty.is_named_enum()) {
+                return Ok(conversion_path(catalog, src, element.oid(), context)?.map(|_| ConversionPath::Array));
+            }
+        }
+    }
     // The array kernel accepts canonical element text for these destinations.
     // Vector types have a distinct external representation.
     let array = (from.is_calendar_array() && (to.is_calendar_array() || to == Oid::TIME_ARRAY))
