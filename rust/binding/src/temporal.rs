@@ -28,7 +28,7 @@ pub enum TemporalValue {
 /// Converts wall-clock SQL literals using the mode of the current statement.
 pub trait TemporalConverter {
     /// Convert an untyped literal once, with the statement's input settings.
-    fn input(&self, _text: &str, _target: &sql_types::SqlType)
+    fn input(&self, _text: &str, _target: &sql_types::SqlType, _multirange_owner: Option<sql_types::Oid>)
         -> error::Result<Option<Box<[u8]>>> { Ok(None) }
 
     fn has_zone_history(&self) -> bool;

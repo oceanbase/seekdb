@@ -95,4 +95,22 @@ fn ddl_ranges_keep_the_definition_zone_across_writes() {
     let rows = run("SELECT n FROM days").unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0][0].as_i64().unwrap(), Some(4));
+
+    run("SET TIME ZONE 'Asia/Shanghai'").unwrap();
+    run("CREATE TYPE visit_span AS RANGE (subtype = timestamptz)").unwrap();
+    run("PREPARE visit_start AS SELECT lower('[2024-01-01 08:00,)'::visit_span)
+         = '2024-01-01 00:00+00'::timestamptz").unwrap();
+    run("PREPARE adjust AS INSERT INTO days VALUES ('2024-01-02', 5)
+         ON CONFLICT ((d - DATE '2024-01-01'))
+         DO UPDATE SET n = (SELECT CASE WHEN TIMESTAMPTZ '2024-01-01 08:00'
+             = TIMESTAMPTZ '2024-01-01 00:00+00' THEN 5 ELSE 6 END)
+         WHERE EXISTS (SELECT 1 WHERE TIMESTAMPTZ '2024-01-01 08:00'
+             = TIMESTAMPTZ '2024-01-01 00:00+00') RETURNING n").unwrap();
+    run("SET TIME ZONE 'UTC'").unwrap();
+    let rows = run("EXECUTE adjust").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0].as_i64().unwrap(), Some(5));
+    let rows = run("EXECUTE visit_start").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0].truth().unwrap(), Truth::True);
 }

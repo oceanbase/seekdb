@@ -48,5 +48,12 @@ INSERT INTO visit_days VALUES ('2024-02-03',3)
 INSERT INTO visit_days VALUES ('2024-02-03',4)
   ON CONFLICT ((d - DATE '2024-02-01')) DO UPDATE SET n=excluded.n RETURNING d,n;
 SELECT d,n FROM visit_days;
+SET DateStyle = 'ISO, DMY';
+PREPARE guard_visit AS INSERT INTO visit_days VALUES ('2024-02-03',5)
+  ON CONFLICT ((d - DATE '01/02/2024')) DO UPDATE SET n=excluded.n
+  WHERE (SELECT DATE '01/02/2024') = DATE '2024-02-01' RETURNING n;
+SET DateStyle = 'ISO, MDY';
+EXECUTE guard_visit;
+DEALLOCATE guard_visit;
 DROP TABLE visit_days;
 RESET DateStyle;

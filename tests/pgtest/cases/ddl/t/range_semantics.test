@@ -167,3 +167,24 @@ create table range_dst(v int);
 insert into range_dst select 1 where null::int <@ int4range(null,null);
 select count(*) as inserted from range_dst;
 drop table range_dst;
+
+-- A custom range retains its own type and the zone used to read its bounds.
+SET TIME ZONE 'Asia/Shanghai';
+CREATE TYPE booking_span AS RANGE (subtype = timestamptz, multirange_type_name = booking_spans);
+CREATE VIEW booking_window_view AS SELECT '[2024-01-01 08:00,2024-01-01 09:00)'::booking_span AS span;
+PREPARE contains_multi AS SELECT '2024-01-01 00:20+00'::timestamptz <@
+  '{[2024-01-01 08:00,2024-01-01 09:00)}'::booking_spans AS inside;
+PREPARE contains_booking(timestamptz) AS
+  SELECT $1 <@ '[2024-01-01 08:00,2024-01-01 09:00)'::booking_span AS inside;
+EXECUTE contains_booking('2024-01-01 00:00+00');
+SET TIME ZONE 'UTC';
+EXECUTE contains_booking('2024-01-01 00:00+00');
+EXECUTE contains_booking('2024-01-01 01:00+00');
+SELECT '2024-01-01 00:00+00'::timestamptz <@ '[2024-01-01 08:00,2024-01-01 09:00)'::booking_span AS fresh;
+EXECUTE contains_multi;
+SELECT lower(span) AS start_at FROM booking_window_view;
+DEALLOCATE contains_booking;
+DEALLOCATE contains_multi;
+DROP VIEW booking_window_view;
+DROP TYPE booking_span;
+RESET TIME ZONE;

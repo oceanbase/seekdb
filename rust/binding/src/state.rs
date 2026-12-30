@@ -30,6 +30,14 @@ pub enum Parameters<'a> {
 }
 
 impl<'a> Parameters<'a> {
+    /// A rewritten statement has new parameter slots but keeps the input settings of Parse.
+    pub fn with_types(self, types: &'a [Option<SqlType>]) -> Self {
+        match self {
+            Self::Bound(_, input) => Self::Bound(types, input),
+            _ => Self::Prepared(types),
+        }
+    }
+
     pub fn types(self) -> Option<&'a [Option<SqlType>]> {
         match self {
             Self::Simple => None,

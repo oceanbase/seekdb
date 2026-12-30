@@ -565,11 +565,17 @@ pub(crate) fn coerce(
             value = *inner;
         }
     }
+    let custom_range = target.builtin().is_none() && target.range_subtype().is_some();
+    let owner = if target.oid().is_multirange() || custom_range {
+        catalog.multirange_owner(target.oid())?
+    } else {
+        None
+    };
     // PostgreSQL resolves unknown strings with the target input routine
     // during analysis. Explicit text casts and parameters remain executable.
     if let (Some(converter), InputType::String(bytes)) = (catalog.temporal_input(), InputType::of(&value)) {
         let text = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
-        if let Some(bytes) = converter.input(text, &target)? {
+        if let Some(bytes) = converter.input(text, &target, owner)? {
             return Ok(Expr::Literal(Box::new(query::Literal {
                 bytes, return_type: target, form: LiteralForm::Temporal,
             })));
@@ -598,12 +604,6 @@ pub(crate) fn coerce(
         }
         return Err(sql_error::unsupported());
     }
-    let custom_range = target.builtin().is_none() && target.range_subtype().is_some();
-    let owner = if target.oid().is_multirange() || custom_range {
-        catalog.multirange_owner(target.oid())?
-    } else {
-        None
-    };
     if owner.is_some() && input(&value) == owner {
         return call(Function::RangeConstructor(target.oid()), vec![value], target);
     }

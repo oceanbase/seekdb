@@ -438,7 +438,7 @@ impl Conflict {
                 {
                     exists = Some(Box::new(super::exists::Exists::compile(access,
                         crate::QuerySource { node: inner, source: write.source, settings: write.settings },
-                        binding::state::Parameters::Prepared(&params))?));
+                        types.with_types(&params))?));
                     condition = None;
                 }
                 let guard_probe = condition.as_ref().and_then(|action|
@@ -461,7 +461,7 @@ impl Conflict {
                     let bind = |node: &parser::Node, slots| -> error::Result<_> {
                         let resolver = access.resolver()?;
                         let query = crate::QuerySource { node, source: write.source, settings: write.settings };
-                        let types = binding::state::Parameters::Prepared(&hints);
+                        let types = types.with_types(&hints);
                         let analyzed = crate::select::analyze_select(resolver, b"", query,
                             crate::select::SelectPurpose::Execute(types), || Ok(access))?;
                         let (read, origins) = crate::session::explain::Origins::nested(
@@ -492,14 +492,8 @@ impl Conflict {
                         node = assignments;
                     }
                 }
-                // The action rebinds the index expressions and partial predicate to find
-                // the conflicting row. Only its parameter slots differ from the INSERT.
-                let action_types = match types {
-                    Parameters::Bound(_, input) => Parameters::Bound(&params, input),
-                    _ => Parameters::Prepared(&params),
-                };
                 let compile = |source| crate::write::prepare_action(
-                    access.resolver()?, source, action_types,
+                    access.resolver()?, source, types.with_types(&params),
                     |name, kind| match select_lock {
                         Some(lock) => access.conflict_read(name, lock != ConflictSelect::Unlocked),
                         None => access.action_target(name, kind, crate::write::ViewCommand::Conflict),

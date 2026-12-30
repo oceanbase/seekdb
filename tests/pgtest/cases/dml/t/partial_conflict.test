@@ -37,5 +37,21 @@ INSERT INTO booking_upsert VALUES (1,'2024-01-01 01:00+00',5)
   ON CONFLICT (id) WHERE starts_at <@ '[2024-01-01 00:00,2024-01-01 01:00)'::tstzrange
   DO NOTHING;
 SELECT id,n FROM booking_upsert ORDER BY n;
+-- The guard and assignment keep the same literal settings as the arbiter.
+SET TIME ZONE 'Asia/Shanghai';
+PREPARE guard_booking(int) AS INSERT INTO booking_upsert VALUES (1,'2024-01-01 08:30+08',$1)
+  ON CONFLICT (id) WHERE starts_at <@ '[2024-01-01 08:00,2024-01-01 09:00)'::tstzrange
+  DO UPDATE SET n=excluded.n WHERE EXISTS
+    (SELECT 1 WHERE '2024-01-01 00:15+00'::timestamptz <@ '[2024-01-01 08:00,2024-01-01 09:00)'::tstzrange)
+  RETURNING n;
+PREPARE project_booking AS INSERT INTO booking_upsert VALUES (1,'2024-01-01 08:30+08',7)
+  ON CONFLICT (id) WHERE starts_at <@ '[2024-01-01 08:00,2024-01-01 09:00)'::tstzrange
+  DO UPDATE SET n=(SELECT CASE WHEN '2024-01-01 00:15+00'::timestamptz <@
+    '[2024-01-01 08:00,2024-01-01 09:00)'::tstzrange THEN 7 ELSE 8 END) RETURNING n;
+SET TIME ZONE 'UTC';
+EXECUTE guard_booking(6);
+EXECUTE project_booking;
+DEALLOCATE guard_booking;
+DEALLOCATE project_booking;
 DROP TABLE booking_upsert;
 RESET TIME ZONE;

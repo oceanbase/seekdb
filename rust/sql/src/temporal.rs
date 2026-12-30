@@ -167,11 +167,22 @@ impl TemporalConverter for Input {
         converter(self.order, self.has_zone_history()).convert(kind, text)
     }
 
-    fn input(&self, text: &str, target: &sql_types::SqlType)
+    fn input(&self, text: &str, target: &sql_types::SqlType, multirange_owner: Option<sql_types::Oid>)
         -> error::Result<Option<Box<[u8]>>>
     {
         use sql_types::Oid;
         let oid = target.oid();
+        if !oid.is_builtin() {
+            // Keep the declared range OID: a custom date range need not canonicalize its bounds.
+            let Some(sql_types::postgres::range::RangeOrder::Scalar(base)) = target.range_order() else {
+                return Ok(None);
+            };
+            if !base.is_calendar_scalar() { return Ok(None); }
+            let value = sql_function::with_input_context(self.order, &self.clock, Some(self.transaction), |ctx|
+                sql_function::range_input(Some(&ctx), multirange_owner.unwrap_or(oid), base,
+                    multirange_owner.is_some(), text)).map_err(physical_expr::Error::from)?;
+            return Ok(Some(value.into_bytes().into_boxed_slice()));
+        }
         let element = oid.array_element().unwrap_or(oid);
         if !element.is_calendar_scalar() && !element.is_calendar_range()
             && !matches!(element, Oid::TIME | Oid::TIME_WITH_TIME_ZONE)
