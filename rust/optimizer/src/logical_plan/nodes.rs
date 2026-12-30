@@ -76,6 +76,7 @@ pub struct RecursiveAnchor<'sql> {
 pub enum JoinScope {
     Fixed,
     Comma(usize),
+    OrderedComma(usize),
     Explicit(usize),
 }
 
@@ -84,14 +85,18 @@ impl JoinScope {
         if q.relations.len() < 2 || q.lock.is_some() || !q.subqueries.is_empty()
             || !q.common_tables.is_empty() || !q.hints.items.is_empty()
             || !q.named_window_columns.is_empty() || q.limit.is_some()
-            || !q.order.is_empty() || q.options.distinct || q.set.is_some()
+            || q.options.distinct || q.set.is_some()
         {
             return Self::Fixed;
         }
         if q.sources.roots.len() == q.relations.len() {
-            return Self::Comma(q.relations.len());
+            return if q.order.is_empty() {
+                Self::Comma(q.relations.len())
+            } else {
+                Self::OrderedComma(q.relations.len())
+            };
         }
-        if q.sources.roots.len() == 1 && q.sources.nodes.iter().all(|(_, source)| match source {
+        if q.order.is_empty() && q.sources.roots.len() == 1 && q.sources.nodes.iter().all(|(_, source)| match source {
             query::Source::Table(_) => true,
             query::Source::Join { keys, using_alias, .. } => keys.is_empty() && using_alias.is_none(),
         }) {

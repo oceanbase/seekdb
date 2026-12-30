@@ -1,0 +1,22 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE columns_demo (rel int, num int, label text);
+INSERT INTO columns_demo SELECT 1, i, 'p'||i FROM generate_series(1, 8) i;
+INSERT INTO columns_demo SELECT 2, i, 'c'||i FROM generate_series(1, 8) i;
+CREATE TEMP TABLE links_demo (p int, c int, pk int[], fk int[]);
+INSERT INTO links_demo VALUES (1, 2, '{7,NULL,1,5}', '{3,8,4,NULL}');
+ANALYZE columns_demo;
+ANALYZE links_demo;
+-- Each lookup needs the link, the position and just one of the two column tables.
+--let $sources = columns_demo a, columns_demo b, links_demo l, generate_series(1, 32) pos(n)
+--let $filters = a.rel = l.p AND b.rel = l.c AND a.num = l.pk[pos.n] AND l.fk[pos.n] = b.num
+--let $query = SELECT pos.n, a.label AS parent, b.label AS child FROM $sources WHERE $filters ORDER BY pos.n DESC
+--eval EXPLAIN (COSTS OFF) $query
+--eval $query
+-- Both the CASE arms and the hidden sort keys must follow the permutation.
+--eval SELECT CASE WHEN a.num = 1 THEN b.label ELSE a.label END AS name FROM $sources WHERE $filters ORDER BY b.num DESC, a.num
+-- The same statement can choose a different order when the link table grows.
+INSERT INTO links_demo SELECT 1, 2, '{2}', '{6}' FROM generate_series(1, 200);
+ANALYZE links_demo;
+--eval EXPLAIN (COSTS OFF) $query
+ROLLBACK;

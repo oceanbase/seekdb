@@ -23,7 +23,7 @@ use query::{ColumnRef, Expr, Function, JoinKind, Predicate};
 use sql_types::{postgres::builtins::procedure::*, RowLayout, SqlType};
 use std::collections::BTreeMap;
 
-fn cardinality(node: &LogicalPlan<'_>) -> Option<u64> {
+pub(in crate::physical_planner) fn cardinality(node: &LogicalPlan<'_>) -> Option<u64> {
     let LogicalPlan::FunctionScan {
         argument,
         ordinality: false,

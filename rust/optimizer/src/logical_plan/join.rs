@@ -23,7 +23,15 @@ pub(crate) struct Spine<'a, 'sql> {
 }
 
 impl<'a, 'sql> Spine<'a, 'sql> {
-    pub(crate) fn borrow(mut node: &'a mut LogicalPlan<'sql>, n: usize) -> Option<Self> {
+    pub(crate) fn borrow(node: &'a mut LogicalPlan<'sql>, n: usize) -> Option<Self> {
+        Self::borrow_with(node, n, |_| false)
+    }
+
+    pub(crate) fn borrow_with(
+        mut node: &'a mut LogicalPlan<'sql>,
+        n: usize,
+        independent: impl Fn(&LogicalPlan<'_>) -> bool,
+    ) -> Option<Self> {
         if n < 2 {
             return None;
         }
@@ -44,11 +52,11 @@ impl<'a, 'sql> Spine<'a, 'sql> {
             if !on_probes.is_empty() {
                 return None;
             }
-            tables.push(scan(right, slot)?);
+            tables.push(scan(right, slot, &independent)?);
             joins.push(conditions);
             node = left;
         }
-        tables.push(scan(node, 0)?);
+        tables.push(scan(node, 0, &independent)?);
         tables.reverse();
         joins.reverse();
         Some(Self { tables, joins })
@@ -58,12 +66,13 @@ impl<'a, 'sql> Spine<'a, 'sql> {
 fn scan<'a, 'sql>(
     node: &'a mut LogicalPlan<'sql>,
     slot: usize,
+    independent: &impl Fn(&LogicalPlan<'_>) -> bool,
 ) -> Option<&'a mut LogicalPlan<'sql>> {
     let leaf = match &*node {
         LogicalPlan::Filter { input, .. } => input.as_ref(),
         input => input,
     };
-    plain_scan(leaf, slot).then_some(node)
+    (plain_scan(leaf, slot) || independent(node)).then_some(node)
 }
 
 pub(crate) fn plain_scan(node: &LogicalPlan<'_>, slot: usize) -> bool {

@@ -15,6 +15,7 @@
 //! Search flat inner joins using a shared cost model. Score left-deep orders
 //! by estimated intermediate sizes and hash build work. Keep SQL order
 //! among ties. The selected layout is bound only after search completes.
+mod computed;
 pub mod membership;
 mod pair;
 pub mod partition_exists;
@@ -42,8 +43,9 @@ struct Path {
 
 struct Graph {
     rows: Vec<f64>,
-    // A comparison becomes available as soon as both endpoints are joined.
-    edges: Vec<Vec<(usize, f64)>>,
+    // Each input lists the other relations needed to evaluate a comparison.
+    edges: Vec<Vec<(u64, f64)>>,
+    probes: Vec<u64>,
 }
 
 impl Graph {
@@ -57,16 +59,25 @@ impl Graph {
             };
         }
         let mut rows = path.rows * n;
-        for &(j, selectivity) in &self.edges[i] {
-            if seen & (1 << j) != 0 {
+        let mut work = 0.;
+        for &(required, selectivity) in &self.edges[i] {
+            if seen & required == required {
+                // Computed predicates run on candidates after the simple join keys.
+                if required.count_ones() > 1 {
+                    work += rows;
+                }
                 rows *= selectivity;
             }
         }
         let rows = rows.max(1.);
+        // An indexed equality can probe the inner side once per outer row
+        // instead of reading it twice for a hash build.
+        let mut inner = 2. * n;
+        if self.probes[i] & seen != 0 {
+            inner = inner.min(path.rows * (1. + n).log2());
+        }
         Path {
-            // Charge both inputs and the output, plus one extra pass
-            // over the build side for hash table construction.
-            cost: path.cost + path.rows + 2. * n + rows,
+            cost: path.cost + path.rows + inner + rows + work,
             rows,
             last: i,
         }
@@ -82,8 +93,8 @@ impl Graph {
         path.cost
     }
 
-    /// Keep one left-deep prefix per subset. Skip Cartesian steps and
-    /// retain the written order if the graph is disconnected or tied.
+    /// Keep one left-deep prefix per subset. Allow partial matches of a
+    /// multi-input expression, but only charge it once all inputs are bound.
     fn dynamic(&self) -> Option<Vec<usize>> {
         let n = self.rows.len();
         let full = (1usize << n) - 1;
@@ -94,7 +105,10 @@ impl Graph {
             for i in 0..n {
                 let bit = 1 << i;
                 if mask & bit != 0
-                    || (mask != 0 && !self.edges[i].iter().any(|&(j, _)| mask & (1 << j) != 0))
+                    || (mask != 0
+                        && !self.edges[i]
+                            .iter()
+                            .any(|&(deps, _)| mask as u64 & deps != 0))
                 {
                     continue;
                 }
@@ -169,12 +183,12 @@ impl Graph {
 pub(super) fn reorder<C: PlanCatalog>(catalog: &C, block: &mut Block<'_>) -> Result<(), C::Error> {
     let n = match block.join_scope {
         JoinScope::Fixed => return Ok(()),
-        JoinScope::Comma(n) | JoinScope::Explicit(n) => n,
+        JoinScope::Comma(n) | JoinScope::OrderedComma(n) | JoinScope::Explicit(n) => n,
     };
     let Some(search) = catalog.join_search() else {
         return Ok(());
     };
-    if !(2..=64).contains(&n) || !plain_projection(&block.projection, n) {
+    if !(2..=64).contains(&n) {
         return Ok(());
     }
     let mut empty = Vec::new();
@@ -182,6 +196,15 @@ pub(super) fn reorder<C: PlanCatalog>(catalog: &C, block: &mut Block<'_>) -> Res
         LogicalPlan::Filter { input, predicates } => (input.as_mut(), predicates),
         input => (input, &mut empty),
     };
+    let genetic = search.geqo_threshold.is_some_and(|min| min <= n);
+    let multi_input = !matches!(block.join_scope, JoinScope::Explicit(_))
+        && computed::eligible(n, &block.projection, &block.order, filters);
+    if !multi_input
+        && (matches!(block.join_scope, JoinScope::OrderedComma(_))
+            || !plain_projection(&block.projection, n))
+    {
+        return Ok(());
+    }
     if block.join_scope == JoinScope::Comma(2) && search.collapse_limit >= 2 && !filters.is_empty()
     {
         if let LogicalPlan::Join {
@@ -198,27 +221,35 @@ pub(super) fn reorder<C: PlanCatalog>(catalog: &C, block: &mut Block<'_>) -> Res
             }
         }
     }
-    let genetic = search.geqo_threshold.is_some_and(|min| min <= n);
     // GEQO may search a comma list even when explicit joins cannot be flattened.
-    if (!genetic && !(3..=DP_LIMIT).contains(&n))
-        || (n > search.collapse_limit
-            && (!genetic || matches!(block.join_scope, JoinScope::Explicit(_))))
-    {
-        return Ok(());
+    if !multi_input {
+        let explicit = matches!(block.join_scope, JoinScope::Explicit(_));
+        if (!genetic && !(3..=DP_LIMIT).contains(&n))
+            || (n > search.collapse_limit && (!genetic || explicit))
+        {
+            return Ok(());
+        }
     }
-    let Some(spine) = Spine::borrow(node, n) else {
+    let independent = |leaf: &LogicalPlan<'_>| multi_input && computed::cardinality(leaf).is_some();
+    let Some(mut spine) = Spine::borrow_with(node, n, independent) else {
         return Ok(());
     };
-    let Some(graph) = spine.graph(catalog, filters, genetic)? else {
-        return Ok(());
+    let graph = if multi_input {
+        computed::graph(catalog, &spine, filters)?
+    } else {
+        spine.graph(catalog, filters, genetic)?
     };
+    let Some(graph) = graph else { return Ok(()) };
     let order = if genetic {
         graph.genetic()
     } else {
         graph.dynamic()
     };
     if let Some(order) = order {
-        spine.apply(&order, &mut block.projection, filters);
+        spine.apply(&order, &mut block.projection, filters, &mut block.order);
+    }
+    if multi_input {
+        computed::place(&mut spine, filters);
     }
     Ok(())
 }
@@ -237,6 +268,7 @@ impl Spine<'_, '_> {
         let mut graph = Graph {
             rows: Vec::with_capacity(n),
             edges: vec![vec![]; n],
+            probes: vec![0; n],
         };
         for leaf in &self.tables {
             let (table, local) = scan_parts(leaf);
@@ -307,22 +339,20 @@ impl Spine<'_, '_> {
                 Some(Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge) => 1. / 3.,
                 _ => return Ok(None),
             };
-            graph.edges[i].push((j, selectivity));
-            graph.edges[j].push((i, selectivity));
+            graph.edges[i].push((1 << j, selectivity));
+            graph.edges[j].push((1 << i, selectivity));
         }
         Ok(Some(graph))
     }
 
     fn apply(
-        self,
+        &mut self,
         order: &[usize],
         columns: &mut [query::TargetEntry<'_>],
         filters: &mut [Predicate],
+        keys: &mut [query::SortKey],
     ) {
-        let Self {
-            mut tables,
-            mut joins,
-        } = self;
+        let Self { tables, joins } = self;
         let n = tables.len();
         let mut positions = vec![0; n];
         for (i, &id) in order.iter().enumerate() {
@@ -335,12 +365,15 @@ impl Spine<'_, '_> {
         for target in columns {
             target.expression.substitute_columns(&mut remap);
         }
+        for key in keys {
+            key.expression.substitute_columns(&mut remap);
+        }
         for test in filters {
             test.substitute_columns(&mut remap);
         }
         // Install each ON term on the first prefix containing both inputs.
         let mut moved = Vec::new();
-        for conditions in &mut joins {
+        for conditions in joins.iter_mut() {
             moved.append(conditions);
         }
         for mut test in moved {
@@ -356,7 +389,7 @@ impl Spine<'_, '_> {
             joins[a.relation.0.max(b.relation.0) - 1].push(test);
         }
         // Each leaf carries its own filters through the permutation.
-        for node in &mut tables {
+        for node in tables.iter_mut() {
             let scan = match &mut **node {
                 LogicalPlan::Filter { input, predicates } => {
                     for predicate in predicates {
@@ -366,10 +399,9 @@ impl Spine<'_, '_> {
                 }
                 scan => scan,
             };
-            let LogicalPlan::Scan { relation, .. } = scan else {
-                unreachable!()
-            };
-            relation.0 = positions[relation.0];
+            if let LogicalPlan::Scan { relation, .. } = scan {
+                relation.0 = positions[relation.0];
+            }
         }
         // Slots stay fixed. Move the authorized table references and aliases
         // by permutation cycles, without cloning a scan or an expression tree.

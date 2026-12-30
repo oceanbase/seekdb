@@ -15,7 +15,7 @@
 //! Build a physical tree with the statement's authorized storage handles.
 
 use super::shape;
-mod product;
+pub(super) mod product;
 mod series_order;
 mod empty_project_set;
 mod dimensions;

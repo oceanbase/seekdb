@@ -39,6 +39,10 @@ impl<'sql> Block<'sql> {
     pub fn split(mut node: LogicalPlan<'sql>, hash_enabled: bool) -> Result<Self, Unsupported> {
         let join_scope = match &node {
             LogicalPlan::Project { semantics, .. } => semantics.joins,
+            LogicalPlan::Order { input, .. } => match input.as_ref() {
+                LogicalPlan::Project { semantics, .. } => semantics.joins,
+                _ => crate::JoinScope::Fixed,
+            },
             _ => crate::JoinScope::Fixed,
         };
         let mut limit = RowLimit::default();

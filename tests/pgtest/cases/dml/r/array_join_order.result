@@ -1,0 +1,44 @@
+QUERY PLAN
+Sort
+  Sort Key: pos.n DESC
+  ->  Hash Join
+        Hash Cond: (l.c = b.rel)
+        Join Filter: ((l.fk)[pos.n] = b.num)
+        Filter: (b.rel = l.c)
+        ->  Nested Loop
+              Join Filter: (a.num = (l.pk)[pos.n])
+              ->  Hash Join
+                    Hash Cond: (a.rel = l.p)
+                    Filter: (a.rel = l.p)
+                    ->  Seq Scan on columns_demo a
+                    ->  Hash
+                          ->  Seq Scan on links_demo l
+              ->  Materialize
+                    ->  Function Scan on generate_series pos
+        ->  Hash
+              ->  Seq Scan on columns_demo b
+n	parent	child
+3	p1	c4
+1	p7	c3
+name
+c4
+p7
+QUERY PLAN
+Sort
+  Sort Key: pos.n DESC
+  ->  Hash Join
+        Hash Cond: (l.c = b.rel)
+        Join Filter: ((l.fk)[pos.n] = b.num)
+        Filter: (b.rel = l.c)
+        ->  Hash Join
+              Hash Cond: (a.rel = l.p)
+              Join Filter: (a.num = (l.pk)[pos.n])
+              Filter: (a.rel = l.p)
+              ->  Nested Loop
+                    ->  Function Scan on generate_series pos
+                    ->  Materialize
+                          ->  Seq Scan on columns_demo a
+              ->  Hash
+                    ->  Seq Scan on links_demo l
+        ->  Hash
+              ->  Seq Scan on columns_demo b
