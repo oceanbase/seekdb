@@ -999,9 +999,7 @@ fn convert_representation(
             Ok(ScalarValue::bigint(oid.into()))
         }
         Oid::JSONPATH if source == Oid::JSONPATH => Ok(value),
-        Oid::JSONPATH => json::postgres::jsonpath::normalize(&render(context, view, source)?)
-            .map(text)
-            .map_err(|_| FunctionError::InvalidText),
+        Oid::JSONPATH => super::jsonpath::input(&render(context, view, source)?).map(text),
         Oid::TSQUERY if source == Oid::TSQUERY => Ok(value),
         Oid::TSQUERY => super::search::query_input(&render(context, view, source)?).map(text),
         Oid::TSVECTOR if source == Oid::TSVECTOR => Ok(value),

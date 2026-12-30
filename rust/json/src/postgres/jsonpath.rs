@@ -12,183 +12,134 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! PostgreSQL SQL/JSON paths. Canonical output is also the stored text form.
-use super::{containment::Item, Error};
-use crate::path::ArrayIndex;
-use crate::sql_path::{
-    parse_postgres, ArraySelector, Comparison, Expression, FilterExpr as Predicate,
-    FilterLiteral as Literal, ItemMethod, Operand, PathRoot, SqlPath, SqlPathStep as Step,
-};
+//! PostgreSQL JSONPath syntax shared by type input, GIN and execution.
+mod lexer;
+mod parser;
+mod render;
+pub use parser::parse;
 
-mod evaluate;
-
-fn literal(value: &Literal) -> Result<String, Error> {
-    Ok(match value {
-        Literal::String(value) => serde_json::to_string(value)?,
-        Literal::Number(number) => super::normalize(number)?,
-        Literal::Boolean(value) => value.to_string(),
-        Literal::Null => "null".into(),
-    })
+#[derive(Debug)]
+pub enum ParseError {
+    Syntax(String),
+    Numeric(String),
+    Invalid,
+    Escape(String),
+    Null,
+    HighSurrogate,
+    LowSurrogate,
+    Unterminated,
+    Range,
+    Depth,
+    Last,
+    Current,
+    Flag(String),
+    Expanded,
 }
 
-fn method_name(method: ItemMethod) -> Result<&'static str, Error> {
-    Ok(match method {
-        ItemMethod::Double => "double",
-        ItemMethod::Size => "size",
-        ItemMethod::Type => "type",
-        ItemMethod::Abs => "abs",
-        ItemMethod::Floor => "floor",
-        ItemMethod::Ceiling => "ceiling",
-        _ => return Err(Error::Syntax),
-    })
+type Result<T> = std::result::Result<T, ParseError>;
+
+#[derive(Debug)]
+pub struct Path {
+    pub lax: bool,
+    pub expr: Expr,
+    pub needs_ids: bool,
 }
 
-fn index_text(index: ArrayIndex) -> String {
-    match (index.from_end, index.value) {
-        (false, n) => n.to_string(),
-        (true, 0) => "last".into(),
-        (true, n) => format!("last - {n}"),
+#[derive(Debug)]
+pub enum Expr {
+    Root,
+    Current,
+    Last,
+    Variable(String),
+    // JSON spelling preserves exact numeric scale and quoted strings.
+    Literal(String),
+    Chain(Box<Expr>, Vec<Step>),
+    Unary(&'static str, Box<Expr>),
+    Binary(&'static str, Box<Expr>, Box<Expr>),
+    Regex(Box<Expr>, String, String),
+}
+
+#[derive(Debug)]
+pub enum Step {
+    Field(String),
+    Fields,
+    Elements,
+    Index(Vec<(Expr, Option<Expr>)>),
+    Descend(u32, u32),
+    Filter(Expr),
+    Method(&'static str, Vec<String>),
+}
+
+impl Expr {
+    pub fn predicate(&self) -> bool {
+        matches!(
+            self,
+            Self::Binary(
+                "&&" | "||" | "==" | "!=" | ">" | "<" | ">=" | "<=" | "starts with",
+                ..
+            ) | Self::Regex(..)
+                | Self::Unary("!" | "exists" | "is unknown", _)
+        )
     }
 }
 
-fn path_text(path: &SqlPath, in_filter: bool) -> Result<String, Error> {
-    let mut out = match path.root() {
-        PathRoot::Root => "$".to_owned(),
-        PathRoot::Current if in_filter => "@".to_owned(),
-        PathRoot::Current => return Err(Error::Syntax),
-    };
-    for step in path.steps() {
-        match step {
-            Step::Member(key) => {
-                out.push('.');
-                super::quoted(key, &mut out)?;
-            }
-            Step::MemberWildcard => out.push_str(".*"),
-            Step::Descendant => out.push_str(".**"),
-            Step::ArrayWildcard => out.push_str("[*]"),
-            Step::Array(selectors) => {
-                out.push('[');
-                for (i, selector) in selectors.iter().enumerate() {
-                    if i != 0 {
-                        out.push(',');
-                    }
-                    match *selector {
-                        ArraySelector::Cell(index) => out.push_str(&index_text(index)),
-                        ArraySelector::Range(lo, hi) => {
-                            out.push_str(&format!("{} to {}", index_text(lo), index_text(hi)));
-                        }
-                    }
-                }
-                out.push(']');
-            }
-            Step::Method(method) => out.push_str(&format!(".{}()", method_name(*method)?)),
-            Step::Filter(test) => out.push_str(&format!("?({})", predicate_text(test, true, 1)?)),
-        }
-    }
-    Ok(out)
+pub fn normalize(input: &str) -> Result<String> {
+    parse(input).map(|p| p.to_string())
 }
 
-fn operand_text(op: &Operand, in_filter: bool) -> Result<String, Error> {
-    match op {
-        Operand::Path(path) => path_text(path, in_filter),
-        Operand::Literal(value) => literal(value),
-        Operand::Method(value, method) => {
-            Ok(format!("{}.{}()", literal(value)?, method_name(*method)?))
-        }
-        Operand::Variable(name) => Ok(format!("${}", serde_json::to_string(name)?)),
-    }
-}
-
-fn predicate_text(test: &Predicate, in_filter: bool, parent: u8) -> Result<String, Error> {
-    let (level, text) = match test {
-        Predicate::Or(left, right) | Predicate::And(left, right) => {
-            let (level, op) = if matches!(test, Predicate::Or(..)) {
-                (1, "||")
-            } else {
-                (2, "&&")
-            };
-            let left = predicate_text(left, in_filter, level)?;
-            let right = predicate_text(right, in_filter, level)?;
-            (level, format!("{left} {op} {right}"))
-        }
-        Predicate::Not(test) => (4, format!("!({})", predicate_text(test, in_filter, 1)?)),
-        Predicate::Exists(path, negate) => {
-            let expr = format!("exists ({})", path_text(path, in_filter)?);
-            (4, if *negate { format!("!({expr})") } else { expr })
-        }
-        Predicate::Compare(op, left, right) => {
-            let symbol = match op {
-                Comparison::Equal => "==",
-                Comparison::NotEqual => "!=",
-                Comparison::Less => "<",
-                Comparison::LessEqual => "<=",
-                Comparison::Greater => ">",
-                Comparison::GreaterEqual => ">=",
-                Comparison::StartsWith => "starts with",
-                _ => return Err(Error::Syntax),
-            };
-            let left = operand_text(left, in_filter)?;
-            let right = operand_text(right, in_filter)?;
-            (3, format!("{left} {symbol} {right}"))
-        }
-    };
-    Ok(if level < parent {
-        format!("({text})")
-    } else {
-        text
-    })
-}
-
-pub fn normalize(input: &str) -> Result<String, Error> {
-    let (lax, expression) = parse_postgres(input.as_bytes()).map_err(|_| Error::Syntax)?;
-    let text = match expression {
-        Expression::Path(path) => path_text(&path, false)?,
-        Expression::Predicate(test) => predicate_text(&test, false, 4)?,
-    };
-    Ok(if lax { text } else { format!("strict {text}") })
-}
-pub use evaluate::{evaluate, query_array, EvaluationError};
-
-/// Extract a necessary scalar equality for a lossy GIN probe. The document
-/// is only used to build index keys. Neither opclass indexes array positions.
+/// GIN can only require equalities that must hold for a match. In particular
+/// @? also matches a predicate returning false, and a disjunction needs a
+/// candidate from either branch. Leave both to the heap recheck.
 pub fn required_document(input: &str, exists: bool) -> Option<String> {
-    let (_, expression) = parse_postgres(input.as_bytes()).ok()?;
-    match expression {
-        Expression::Path(path) => path_equality(&path, &[], None),
-        // @? tests whether there is a result, including a false predicate.
-        Expression::Predicate(_) if exists => None,
-        Expression::Predicate(test) => equality(&test, &[]),
+    let path = parse(input).ok()?;
+    if exists && path.expr.predicate() {
+        return None;
     }
+    extract(&path.expr, &[], None)
 }
 
-fn equality(test: &Predicate, prefix: &[String]) -> Option<String> {
-    match test {
-        Predicate::And(a, b) => equality(a, prefix).or_else(|| equality(b, prefix)),
-        Predicate::Exists(path, false) => path_equality(path, prefix, None),
-        Predicate::Compare(Comparison::Equal, Operand::Path(path), Operand::Literal(value))
-        | Predicate::Compare(Comparison::Equal, Operand::Literal(value), Operand::Path(path)) => {
-            path_equality(path, prefix, Some(value))
+fn extract<'a>(expr: &'a Expr, prefix: &[&'a str], literal: Option<&str>) -> Option<String> {
+    match expr {
+        Expr::Binary("&&", left, right) => {
+            extract(left, prefix, None).or_else(|| extract(right, prefix, None))
         }
+        Expr::Unary("exists", path) => extract(path, prefix, None),
+        Expr::Binary("==", a, b) => match (&**a, &**b) {
+            (Expr::Literal(value), path) | (path, Expr::Literal(value)) => {
+                extract(path, prefix, Some(value))
+            }
+            _ => None,
+        },
+        Expr::Chain(base, steps) => {
+            let mut keys = match **base {
+                Expr::Root => Vec::new(),
+                Expr::Current => prefix.to_vec(),
+                _ => return None,
+            };
+            for step in steps {
+                match step {
+                    Step::Field(k) => keys.push(k),
+                    Step::Elements | Step::Index(_) => {}
+                    Step::Filter(predicate) => return extract(predicate, &keys, None),
+                    _ => return None,
+                }
+            }
+            document(&keys, literal?)
+        }
+        Expr::Current => document(prefix, literal?),
+        Expr::Root => Some(literal?.into()),
         _ => None,
     }
 }
 
-fn path_equality(path: &SqlPath, prefix: &[String], value: Option<&Literal>) -> Option<String> {
-    let mut keys = match path.root() {
-        PathRoot::Current => prefix.to_vec(),
-        PathRoot::Root => Vec::new(),
-    };
-    for step in path.steps() {
-        match step {
-            Step::Member(key) => keys.push(key.clone()),
-            Step::Array(_) | Step::ArrayWildcard => {}
-            Step::Filter(test) => return equality(test, &keys),
-            _ => return None,
-        }
+fn document(keys: &[&str], value: &str) -> Option<String> {
+    let mut result = String::new();
+    for key in keys {
+        result.push('{');
+        super::quoted(key, &mut result).ok()?;
+        result.push(':');
     }
-    let mut doc = literal(value?).ok()?;
-    for key in keys.iter().rev() {
-        doc = format!("{{{}:{doc}}}", serde_json::to_string(key).ok()?);
-    }
-    Some(doc)
+    result.push_str(value);
+    result.extend(std::iter::repeat_n('}', keys.len()));
+    Some(result)
 }

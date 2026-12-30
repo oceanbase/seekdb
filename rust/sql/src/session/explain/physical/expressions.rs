@@ -1195,6 +1195,8 @@ pub(super) fn term(
                 JsonbEachText => "jsonb_each_text",
                 JsonArrayElements => "json_array_elements",
                 JsonArrayElementsText => "json_array_elements_text",
+                JsonbPathQuery { tz: false } => "jsonb_path_query",
+                JsonbPathQuery { tz: true } => "jsonb_path_query_tz",
                 JsonbArrayElements => "jsonb_array_elements",
                 JsonbArrayElementsText => "jsonb_array_elements_text",
                 JsonObjectKeys => "json_object_keys",

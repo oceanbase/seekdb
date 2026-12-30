@@ -1,0 +1,402 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! PostgreSQL item sequences. An empty sequence, a JSON null and a
+//! suppressed error have distinct SQL results.
+use super::extended::stored_text;
+use crate::{FunctionCall, FunctionContext, FunctionError as Error, SetRows};
+use json::postgres::{
+    self as pg,
+    jsonpath::{self, Expr, ParseError, Step},
+};
+use sql_error::{Diagnostic, SqlState};
+use sql_types::{postgres::builtins::procedure::*, Oid};
+use std::{borrow::Cow, cell::Cell};
+use values::{Decimal, ScalarValue};
+
+mod datetime;
+mod methods;
+mod predicate;
+mod walk;
+
+type Result<T> = std::result::Result<T, Error>;
+type Emit<'a, 'd> = dyn FnMut(Item<'d>) -> Result<bool> + 'a;
+
+fn fail(code: SqlState, message: impl Into<String>) -> Error {
+    Error::Function(Box::new(Diagnostic::error(code, message.into())))
+}
+fn soft(e: &Error) -> bool {
+    matches!(e, Error::DivisionByZero)
+        || matches!(e, Error::Function(d) if d.state.code().starts_with("22"))
+}
+fn quote(s: &str) -> String {
+    serde_json::to_string(s).expect("JSON string")
+}
+fn decode(s: &str) -> Result<String> {
+    serde_json::from_str(s).map_err(|_| Error::InvalidText)
+}
+
+fn input_detail(code: SqlState, message: &str, detail: impl Into<String>) -> Error {
+    let mut d = Diagnostic::error(code, message);
+    d.detail = Some(detail.into());
+    Error::Function(Box::new(d))
+}
+
+fn parsed(raw: &str) -> Result<jsonpath::Path> {
+    jsonpath::parse(raw).map_err(|e| {
+        use ParseError::*;
+        match e {
+            Syntax(s) if s.is_empty() => fail(
+                SqlState::SYNTAX_ERROR,
+                "syntax error at end of jsonpath input",
+            ),
+            Syntax(s) => fail(
+                SqlState::SYNTAX_ERROR,
+                format!(r#"syntax error at or near "{s}" of jsonpath input"#),
+            ),
+            Numeric(s) => fail(
+                SqlState::SYNTAX_ERROR,
+                format!(
+                    r#"trailing junk after numeric literal at or near "{s}" of jsonpath input"#
+                ),
+            ),
+            Last => fail(
+                SqlState::SYNTAX_ERROR,
+                "LAST is allowed only in array subscripts",
+            ),
+            Current => fail(
+                SqlState::SYNTAX_ERROR,
+                "@ is not allowed in root expressions",
+            ),
+            Invalid => Error::InvalidText,
+            Range => fail(
+                SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+                "value overflows numeric format",
+            ),
+            Depth => Error::ProgramLimit,
+            Null => input_detail(
+                SqlState::UNTRANSLATABLE_CHARACTER,
+                "unsupported Unicode escape sequence",
+                r"\u0000 cannot be converted to text.",
+            ),
+            HighSurrogate | LowSurrogate => input_detail(
+                SqlState::INVALID_TEXT_REPRESENTATION,
+                "invalid input syntax for type jsonpath",
+                if matches!(e, HighSurrogate) {
+                    "Unicode high surrogate must not follow a high surrogate."
+                } else {
+                    "Unicode low surrogate must follow a high surrogate."
+                },
+            ),
+            Escape(token) => fail(
+                SqlState::SYNTAX_ERROR,
+                format!(
+                    r#"invalid Unicode escape sequence at or near "{token}" of jsonpath input"#
+                ),
+            ),
+            Unterminated => fail(
+                SqlState::SYNTAX_ERROR,
+                "unterminated quoted string at end of jsonpath input",
+            ),
+            Flag(c) => input_detail(
+                SqlState::SYNTAX_ERROR,
+                "invalid input syntax for type jsonpath",
+                format!(r#"Unrecognized flag character "{c}" in LIKE_REGEX predicate."#),
+            ),
+            Expanded => fail(
+                SqlState::FEATURE_NOT_SUPPORTED,
+                "XQuery \"x\" flag (expanded regular expressions) is not implemented",
+            ),
+        }
+    })
+}
+
+pub(super) fn input(raw: &str) -> Result<String> {
+    let path = parsed(raw)?;
+    predicate::validate(&path.expr)?;
+    Ok(path.to_string())
+}
+
+#[derive(Clone)]
+struct Item<'d> {
+    raw: Cow<'d, str>,
+    id: usize,
+    date: Option<datetime::Temporal>,
+}
+impl<'d> Item<'d> {
+    fn new(raw: impl Into<Cow<'d, str>>) -> Self {
+        Self {
+            raw: raw.into(),
+            id: 0,
+            date: None,
+        }
+    }
+    fn kind(&self) -> &'static str {
+        match self.raw.as_bytes()[0] {
+            b'[' => "array",
+            b'{' => "object",
+            b'"' => "string",
+            b'n' => "null",
+            b't' | b'f' => "boolean",
+            _ => "number",
+        }
+    }
+    fn number(&self) -> Option<Decimal> {
+        if self.kind() == "number" {
+            Decimal::postgres_input(&self.raw).ok()
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Scope<'a, 'd> {
+    current: Option<&'a Item<'d>>,
+    last: Option<i64>,
+}
+
+struct Execution<'a> {
+    context: FunctionContext<'a>,
+    root: &'a str,
+    vars: &'a str,
+    lax: bool,
+    tz: bool,
+    ids: bool,
+    next_id: Cell<usize>,
+    available: Cell<usize>,
+    ticks: Cell<usize>,
+    depth: Cell<usize>,
+}
+
+// Nested filters and recursive descent can compound even with a short path.
+// Count active calls, not the number of siblings or additions to the result.
+struct Frame<'a>(&'a Cell<usize>);
+
+impl Drop for Frame<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
+}
+
+struct Reservation<'a> {
+    available: &'a Cell<usize>,
+    held: usize,
+}
+impl Reservation<'_> {
+    fn add(&mut self, bytes: usize) -> Result<()> {
+        let free = self
+            .available
+            .get()
+            .checked_sub(bytes)
+            .ok_or_else(|| fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"))?;
+        self.available.set(free);
+        self.held += bytes;
+        Ok(())
+    }
+}
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.available.set(self.available.get() + self.held);
+    }
+}
+
+impl Execution<'_> {
+    fn reserve(&self, n: usize) -> Result<Reservation<'_>> {
+        let mut r = Reservation {
+            available: &self.available,
+            held: 0,
+        };
+        r.add(n)?;
+        Ok(r)
+    }
+    fn enter(&self) -> Result<Frame<'_>> {
+        self.check()?;
+        if self.depth.get() >= 128 {
+            return Err(Error::ProgramLimit);
+        }
+        self.depth.set(self.depth.get() + 1);
+        Ok(Frame(&self.depth))
+    }
+
+    fn check(&self) -> Result<()> {
+        let tick = self.ticks.get().wrapping_add(1);
+        self.ticks.set(tick);
+        if tick % 64 == 0 {
+            self.context.control.check()?
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Exists,
+    Match,
+    First,
+    Array,
+    Rows,
+}
+
+fn output(raw: &str) -> Result<ScalarValue> {
+    Ok(ScalarValue::from_bytes(
+        &Oid::JSONB.sql_type(),
+        raw.as_bytes(),
+    )?)
+}
+
+fn run(
+    args: &[ScalarValue],
+    context: FunctionContext<'_>,
+    mode: Mode,
+    tz: bool,
+) -> Result<Vec<ScalarValue>> {
+    context.control.check()?;
+    let (doc, path, vars, silent) = match args {
+        [doc, path] => (doc, path, "{}", true),
+        [doc, path, vars, silent] => (doc, path, stored_text(vars)?, silent.as_i64()? == Some(1)),
+        _ => return Err(Error::InvalidProgram),
+    };
+    if !vars.starts_with('{') {
+        return Err(input_detail(
+            SqlState::INVALID_PARAMETER_VALUE,
+            r#""vars" argument is not an object"#,
+            r#"Jsonpath parameters should be encoded as key-value pairs of "vars" object."#,
+        ));
+    }
+    let source = stored_text(path)?;
+    let budget = context.control.memory_budget_bytes();
+    if source.len().saturating_mul(2) > budget {
+        return Err(fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
+    }
+    let path = parsed(source)?;
+    let exec = Execution {
+        context,
+        root: stored_text(doc)?,
+        vars,
+        lax: path.lax,
+        tz,
+        ids: path.needs_ids,
+        next_id: Cell::new(1),
+        available: Cell::new(budget - source.len() * 2),
+        ticks: Cell::new(0),
+        depth: Cell::new(0),
+    };
+    if exec.ids {
+        exec.next_id.set(1 + exec.child_count(vars)?);
+    }
+    if mode == Mode::Exists {
+        return match exec.exists(&path.expr, Scope::default()) {
+            Ok(found) => Ok(vec![ScalarValue::boolean(found)]),
+            Err(e) if silent && soft(&e) => Ok(vec![ScalarValue::NULL]),
+            Err(e) => Err(e),
+        };
+    }
+    let mut held = exec.reserve(0)?;
+    let mut count = 0usize;
+    let mut first = ScalarValue::NULL;
+    let mut rows = Vec::new();
+    let mut array = String::new();
+    if mode == Mode::Array {
+        array.push('[')
+    }
+    let outcome = exec.visit(&path.expr, Scope::default(), &mut |value| {
+        count += 1;
+        match mode {
+            Mode::Match if count == 1 => {
+                first = match &*value.raw {
+                    "true" => ScalarValue::boolean(true),
+                    "false" => ScalarValue::boolean(false),
+                    "null" => ScalarValue::NULL,
+                    _ => {
+                        count = 2;
+                        ScalarValue::NULL
+                    }
+                }
+            }
+            Mode::First if count == 1 => {
+                held.add(value.raw.len())?;
+                first = output(&value.raw)?;
+            }
+            Mode::Array => {
+                held.add(value.raw.len() + 2)?;
+                if count != 1 {
+                    array.push_str(", ")
+                }
+                array.push_str(&value.raw);
+            }
+            Mode::Rows => {
+                held.add(size_of::<ScalarValue>() + value.raw.len())?;
+                rows.push(output(&value.raw)?);
+            }
+            _ => {}
+        }
+        Ok(false)
+    });
+    context.control.check()?;
+    if let Err(e) = outcome {
+        if !silent || !soft(&e) {
+            return Err(e);
+        }
+    }
+    let value = match mode {
+        Mode::Rows => return Ok(rows),
+        Mode::Array => {
+            array.push(']');
+            output(&array)?
+        }
+        Mode::Exists => unreachable!(),
+        Mode::Match if count != 1 => {
+            if !silent {
+                return Err(fail(
+                    SqlState::SINGLETON_SQL_JSON_ITEM_REQUIRED,
+                    "single boolean result is expected",
+                ));
+            }
+            ScalarValue::NULL
+        }
+        Mode::Match | Mode::First => first,
+    };
+    Ok(vec![value])
+}
+
+pub(crate) fn jsonb_path_operator(call: &FunctionCall<'_>) -> Result<ScalarValue> {
+    let oid = call.info.description.function_oid;
+    let mode = match oid {
+        JSONB_PATH_EXISTS | JSONB_PATH_EXISTS_TZ | JSONB_PATH_EXISTS_OPR => Mode::Exists,
+        JSONB_PATH_MATCH | JSONB_PATH_MATCH_TZ | JSONB_PATH_MATCH_OPR => Mode::Match,
+        JSONB_PATH_QUERY_ARRAY | JSONB_PATH_QUERY_ARRAY_TZ => Mode::Array,
+        JSONB_PATH_QUERY_FIRST | JSONB_PATH_QUERY_FIRST_TZ => Mode::First,
+        _ => return Err(Error::InvalidProgram),
+    };
+    let tz = matches!(
+        oid,
+        JSONB_PATH_EXISTS_TZ
+            | JSONB_PATH_MATCH_TZ
+            | JSONB_PATH_QUERY_FIRST_TZ
+            | JSONB_PATH_QUERY_ARRAY_TZ
+    );
+    run(call.arguments(), *call.context(), mode, tz)?
+        .pop()
+        .ok_or(Error::InvalidProgram)
+}
+
+pub fn jsonb_path_rows(
+    args: &[ScalarValue],
+    tz: bool,
+    context: FunctionContext<'_>,
+) -> Result<SetRows> {
+    let rows = run(args, context, Mode::Rows, tz)?;
+    Ok(Box::new(rows.into_iter().map(|v| Ok(vec![v]))))
+}

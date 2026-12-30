@@ -411,7 +411,7 @@ pub fn binary_size(input: &str) -> Result<usize, Error> {
     end_offset(raw, start, 0)
 }
 
-fn end_offset(value: &RawValue, offset: usize, depth: u32) -> Result<usize, Error> {
+pub fn end_offset(value: &RawValue, offset: usize, depth: u32) -> Result<usize, Error> {
     if depth > super::DEFAULT_MAX_DEPTH {
         return Err(Error::Depth);
     }

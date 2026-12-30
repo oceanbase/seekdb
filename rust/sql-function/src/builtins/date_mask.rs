@@ -21,19 +21,19 @@ use sql_types::postgres::Date;
 use values::ScalarValue;
 
 pub(crate) fn to_date(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let (date, _) = parse(&call.text(0)?, &call.text(1)?).map_err(|e| FunctionError::Function(Box::new(e)))?;
+    let (date, _, _) = parse(&call.text(0)?, &call.text(1)?, false).map_err(|e| FunctionError::Function(Box::new(e)))?;
     Ok(ScalarValue::bigint(i64::from(date.days())))
 }
 
 pub(crate) fn to_timestamp(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let raw = call.text(0)?;
-    let (date, clock) = parse(&raw, &call.text(1)?).map_err(|e| FunctionError::Function(Box::new(e)))?;
+    let (date, clock, _) = parse(&raw, &call.text(1)?, false).map_err(|e| FunctionError::Function(Box::new(e)))?;
     clock.timestamp(date, &raw, call.context().services.time_zone()).map(ScalarValue::bigint)
 }
 
 fn invalid(message: impl Into<String>, detail: impl Into<String>) -> Diagnostic {
     let mut error = Diagnostic::error(SqlState::INVALID_DATETIME_FORMAT, message.into());
-    error.detail = Some(detail.into());
+    error.detail = Some(detail.into()).filter(|s| !s.is_empty());
     error
 }
 
@@ -250,18 +250,47 @@ fn take_name(input: &mut &str, name: &str, names: &[&str], short: bool) -> Resul
     ))
 }
 
-fn parse(raw: &str, format: &str) -> Result<(Date, Clock), Diagnostic> {
+pub(super) fn json_datetime(raw: &str, format: &str)
+    -> Result<(Option<Date>, Option<i64>, Option<i32>), FunctionError> {
+    let (date, clock, dated) = parse(raw, format, true)
+        .map_err(|d| FunctionError::Function(Box::new(d)))?;
+    let timed = clock.has_time();
+    let (time, zone) = clock.parts(raw)?;
+    let east = match zone {
+        None => None,
+        Some(super::timestamp_input::Zone::Fixed(value)) => Some(value),
+        _ => return Err(FunctionError::InvalidTemporal),
+    };
+    if !timed && (!dated || east.is_some()) {
+        return Err(FunctionError::InvalidTemporal);
+    }
+    Ok((dated.then_some(date), timed.then_some(time), east))
+}
+
+fn parse(raw: &str, format: &str, strict: bool) -> Result<(Date, Clock, bool), Diagnostic> {
+    let mut dated = false;
     let mut clock = Clock::default();
     let mut extra = 0isize;
     let upper = format.to_ascii_uppercase();
     let mut mask = upper.as_str();
     let mut input = raw;
     let mut fields = Fields::default();
-    let mut exact = false;
+    let mut exact = strict;
     let mut fill = false;
     let mut quoted = false;
     let mut after_field = false;
-    while !mask.is_empty() && !input.is_empty() {
+    while !mask.is_empty() && (!input.is_empty() || strict) {
+        if strict && mask.starts_with('"') {
+            let tail = &format[format.len() - mask.len() + 1..];
+            let (literal, rest) = tail.split_once('"').ok_or_else(|| invalid("unterminated quoted string", ""))?;
+            input = input.strip_prefix(literal).ok_or_else(|| invalid(
+                format!("unmatched format character \"{}\"", literal.chars().next().unwrap_or('"')), ""))?;
+            mask = &upper[upper.len() - rest.len()..];
+            continue;
+        }
+        if input.is_empty() {
+            return Err(invalid("input string is too short for datetime format", ""));
+        }
         if std::mem::take(&mut after_field) && !exact {
             let trimmed = input.trim_start();
             extra = (input.len() - trimmed.len()) as isize;
@@ -279,9 +308,15 @@ fn parse(raw: &str, format: &str) -> Result<(Date, Clock), Diagnostic> {
             continue;
         }
         let Some(field) = token(mask).filter(|_| !quoted) else {
-            let ch = mask.chars().next().unwrap();
+            let ch = format[format.len() - mask.len()..].chars().next().unwrap();
             mask = &mask[ch.len_utf8()..];
-            if !exact && !quoted && !ch.is_alphanumeric() {
+            if strict {
+                if !"-./,';: ".contains(ch) {
+                    return Err(invalid(format!("invalid datetime format separator: \"{ch}\""), ""));
+                }
+                input = input.strip_prefix(ch).ok_or_else(|| invalid(
+                    format!("unmatched format separator \"{ch}\""), ""))?;
+            } else if !exact && !quoted && !ch.is_alphanumeric() {
                 extra -= 1;
                 if let Some(c) = input.chars().next().filter(|c| !c.is_alphanumeric()) {
                     input = &input[c.len_utf8()..];
@@ -320,6 +355,7 @@ fn parse(raw: &str, format: &str) -> Result<(Date, Clock), Diagnostic> {
         if clock.consume(field, name, &mut input, fixed, minus)? {
             continue;
         }
+        dated = true;
         match field {
             "IYYY" | "IYY" | "IY" | "I" | "IDDD" | "IW" | "ID" => fields.calendar(true)?,
             "YYYY" | "YYY" | "YY" | "Y" | "MM" | "MON" | "MONTH" | "DD" | "DDD" | "W" | "WW" => {
@@ -412,5 +448,8 @@ fn parse(raw: &str, format: &str) -> Result<(Date, Clock), Diagnostic> {
             _ => unreachable!(),
         }
     }
-    Ok((fields.resolve(raw)?, clock))
+    if strict && !input.is_empty() {
+        return Err(invalid("trailing characters remain in input string after datetime format", ""));
+    }
+    Ok((fields.resolve(raw)?, clock, dated))
 }

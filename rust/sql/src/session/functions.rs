@@ -748,14 +748,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                     return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
                         "field position must not be zero").into());
                 }
-                if delimiter.is_empty() {
-                    return Ok(text(if field.abs() == 1 { input } else { "" }));
-                }
-                // Count from the left even for a negative field. Reversing
-                // the search changes which overlapping delimiters match.
-                let mut parts = input.split(delimiter);
-                let index = if field < 0 { parts.clone().count() as i64 + field } else { field - 1 };
-                Ok(text(usize::try_from(index).ok().and_then(|i| parts.nth(i)).unwrap_or("")))
+                Ok(text(sql_function::split_field(input, delimiter, field)))
             }
             (StartsWith, [input, prefix]) =>{let input=input.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;let prefix=prefix.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
@@ -764,7 +757,7 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
 
                 let decode = |v| std::str::from_utf8(v).map_err(|_| sql_error::invalid_row());
                 let (input, from, to) = (decode(input)?, decode(from)?, decode(to)?);
-                Ok(text(if from.is_empty() { input.to_owned() } else { input.replace(from, to) }))
+                Ok(text(sql_function::replace_text(input, from, to)))
 
             }
             (FunctionDefinition, [id]) => Ok(self.access.resolver()?
@@ -1606,6 +1599,10 @@ impl Calls<'_> {
 }
 
 impl ExecutionServices for Calls<'_> {
+    fn warning(&self, state: SqlState, message: String) {
+        self.session.notices.borrow_mut().push(super::Notice::new("WARNING", state, message));
+    }
+
     fn mark_sleeping(&self, sleeping: bool) {
         if let Some(activity) = self.session.backend_activity.as_ref() {
             activity.sleeping.store(sleeping, std::sync::atomic::Ordering::Relaxed);
@@ -1644,6 +1641,9 @@ impl ExecutionServices for Calls<'_> {
 
     fn call_set_in(&self, function: SessionFunction, arguments: &[ScalarValue], result: &sql_types::SqlType,
         set: sql_function::SetContext<'_>) -> Result<sql_function::SetRows, FunctionError> {
+        if let SessionFunction::JsonbPathQuery { tz } = function {
+            return sql_function::jsonb_path_rows(arguments, tz, self.context().functions);
+        }
         if let SessionFunction::Stored(call) = function {
             let rows = self
                 .invoke_routine_set(call, arguments, set, result)

@@ -182,6 +182,7 @@ pub enum SessionFunction {
     JsonEach,
     JsonEachText,
     JsonObjectKeys,
+    JsonbPathQuery { tz: bool },
     JsonbArrayElementsText,
     JsonbArrayElements,
     JsonbEach,
@@ -468,6 +469,7 @@ impl SessionFunction {
                 | Self::JsonEach
                 | Self::JsonEachText
                 | Self::JsonObjectKeys
+                | Self::JsonbPathQuery { .. }
                 | Self::JsonbArrayElementsText
                 | Self::JsonbArrayElements
                 | Self::JsonbEach
@@ -614,11 +616,24 @@ pub enum ArgumentDefault {
     Text(&'static str),
 }
 
+pub const JSONB_PATH_FUNCTIONS: &[Oid] = &[
+    procedure::JSONB_PATH_EXISTS,
+    procedure::JSONB_PATH_MATCH,
+    procedure::JSONB_PATH_QUERY,
+    procedure::JSONB_PATH_QUERY_ARRAY,
+    procedure::JSONB_PATH_QUERY_FIRST,
+    procedure::JSONB_PATH_EXISTS_TZ,
+    procedure::JSONB_PATH_MATCH_TZ,
+    procedure::JSONB_PATH_QUERY_TZ,
+    procedure::JSONB_PATH_QUERY_ARRAY_TZ,
+    procedure::JSONB_PATH_QUERY_FIRST_TZ,
+];
+
 pub fn trailing_defaults(oid: Oid) -> &'static [ArgumentDefault] {
     use ArgumentDefault::{Boolean, Text};
     match oid {
         procedure::RANDOM_NORMAL => &[ArgumentDefault::Double("0"), ArgumentDefault::Double("1")],
-        procedure::JSONB_PATH_QUERY_ARRAY => &[ArgumentDefault::Jsonb("{}"), Boolean(false)],
+        oid if JSONB_PATH_FUNCTIONS.contains(&oid) => &[ArgumentDefault::Jsonb("{}"), Boolean(false)],
         procedure::PARSE_IDENT | procedure::JSONB_SET => &[Boolean(true)],
         procedure::JSONB_SET_LAX => &[Boolean(true), Text("use_json_null")],
         procedure::JSONB_INSERT | procedure::JSON_STRIP_NULLS | procedure::JSONB_STRIP_NULLS
@@ -636,7 +651,7 @@ pub fn argument_names(oid: Oid) -> Option<&'static [&'static str]> {
         | procedure::RANDOM_DATE_DATE
         | procedure::RANDOM_TIMESTAMP_TIMESTAMP
         | procedure::RANDOM_TIMESTAMPTZ_TIMESTAMPTZ => Some(&["min", "max"]),
-        procedure::JSONB_PATH_QUERY_ARRAY => Some(&["target", "path", "vars", "silent"]),
+        oid if JSONB_PATH_FUNCTIONS.contains(&oid) => Some(&["target", "path", "vars", "silent"]),
         procedure::JSONB_SET => Some(&["jsonb_in", "path", "replacement", "create_if_missing"]),
         procedure::JSONB_SET_LAX => Some(&["jsonb_in", "path", "replacement", "create_if_missing", "null_value_treatment"]),
         procedure::JSONB_INSERT => Some(&["jsonb_in", "path", "replacement", "insert_after"]),

@@ -1,0 +1,33 @@
+json	jsonb
+{"x":1, "x":2}	{"x": 2}
+jsonb_path_query_array
+[9007199254740993]
+jsonb_path_query_array
+[3, 1, 1, 2.00]
+json_null	missing
+f	t
+has_item	matched
+t	f
+jsonb_path_exists	jsonb_path_exists
+t	NULL
+jsonb_path_query
+2
+3
+jsonb_path_match
+t
+jsonb_path_query_array
+["甲", "b"]
+jsonb_path_query_first
+"2026-12-31T15:04:05.123"
+jsonb_path_query_array
+[]
+jsonb_path_exists_tz
+t
+jsonb_path_match_tz
+t
+jsonb_path_query_tz
+"2026-12-31T00:00:00+00:00"
+jsonb_path_query_first_tz
+"2026-12-31T00:00:00+00:00"
+jsonb_path_query_array_tz
+["2026-12-31T00:00:00+00:00"]

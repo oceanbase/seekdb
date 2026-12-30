@@ -29,7 +29,7 @@ use registry::FunctionRegistry;
 
 pub use builtins::aggregate::{AggregateInfo, AggregateState, WindowInfo};
 pub use builtins::cast::literal_output;
-pub use builtins::Moments;
+pub use builtins::{Moments, split_field, replace_text};
 pub use builtins::{record_image_order, record_mismatch};
 pub use context::{
     with_input_context, with_relation_context, with_standalone_context, ExecutionControl, ExecutionServices,
@@ -51,6 +51,7 @@ pub mod conversion {
 pub type SetRows = Box<dyn Iterator<Item = Result<Vec<values::ScalarValue>, FunctionError>> + Send>;
 pub use builtins::extended::time_zone::time_zone_names;
 pub use builtins::extended::{interval, make_interval, regexp_replace};
+pub use builtins::jsonpath::jsonb_path_rows;
 pub use builtins::numeric::numeric_series;
 pub use builtins::range_bound::RangeBound;
 pub use builtins::like::match_like;

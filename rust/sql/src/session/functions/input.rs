@@ -122,7 +122,8 @@ impl Calls<'_> {
             Err(error) => {
                 let report = crate::into_diagnostic(error)?;
                 let code = report.state.code();
-                if code.starts_with("22")
+                if (oid == Oid::JSONPATH && report.state == SqlState::SYNTAX_ERROR)
+                    || code.starts_with("22")
                     || code.starts_with("23")
                     || matches!(
                         report.state,

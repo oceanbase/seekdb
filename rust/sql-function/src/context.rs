@@ -35,6 +35,7 @@ pub struct SetContext<'a> {
 }
 
 pub trait ExecutionServices {
+    fn warning(&self, _state: sql_error::SqlState, _message: String) {}
     fn mark_sleeping(&self, _sleeping: bool) {}
     /// A SQL session may own settings in the server variable store.
     fn session_value(

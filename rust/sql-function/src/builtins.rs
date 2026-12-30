@@ -68,6 +68,7 @@ pub(crate) mod regexp;
 pub(crate) use regexp::{regexp_like, regexp_count, regexp_search, replace_at, split_array, similar_substring, similar_to_escape};
 mod statistics;
 mod string;
+pub use string::{split_field, replace_text};
 mod system;
 pub(crate) use postgres::*;
 
@@ -83,4 +84,5 @@ pub(crate) use system::*;
 mod search;
 pub(crate) use search::{document_vector, headline};
 pub(crate) mod extended;
+pub(crate) mod jsonpath;
 pub(crate) use extended::*;

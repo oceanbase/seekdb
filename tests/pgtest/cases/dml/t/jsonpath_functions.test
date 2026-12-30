@@ -1,0 +1,22 @@
+--disable_query_log
+SET TIME ZONE 'UTC';
+SELECT '{"x":1, "x":2}'::json, '{"x":1, "x":2}'::jsonb;
+SELECT jsonb_path_query_array('[9007199254740992,9007199254740993]', '$[*] ? (@ == 9007199254740993)');
+SELECT jsonb_path_query_array('[1,2.00,3]', '$[last,0,0,1]');
+SELECT jsonb_path_query_first('{"x":null}', '$.x') IS NULL AS json_null,
+       jsonb_path_query_first('{}', '$.x') IS NULL AS missing;
+SELECT '1'::jsonb @? '$ == 2' AS has_item, '1'::jsonb @@ '$ == 2' AS matched;
+SELECT jsonb_path_exists('[{"n":3},{}]', '$[*].n'),
+       jsonb_path_exists('[{"n":3},{}]', 'strict $[*].n', silent => true);
+--error 2203A
+SELECT jsonb_path_exists('[{"n":3},{}]', 'strict $[*].n', silent => false);
+SELECT jsonb_path_query('[1,2,3]', '$[*] ? (@ > $min)', vars => '{"min":1}');
+SELECT jsonb_path_match('{"amount":3}', '$.amount + 2 == 5');
+SELECT jsonb_path_query_array('["a","b"]', '$[*].replace("a","甲")');
+SELECT jsonb_path_query_first('"2026-12-31 15:04:05.123"', '$.datetime("YYYY-MM-DD HH24:MI:SS.MS")');
+SELECT jsonb_path_query_array('"未知"', '$.datetime("YYYY-MM-DD")', silent => true);
+SELECT jsonb_path_exists_tz('["2026-12-31"]', '$[*] ? (@.datetime() < "2027-01-01 00:00:00+00".datetime())');
+SELECT jsonb_path_match_tz('"2026-12-31"', '$.datetime() < "2027-01-01 00:00:00+00".datetime()');
+SELECT jsonb_path_query_tz('"2026-12-31"', '$.timestamp_tz()');
+SELECT jsonb_path_query_first_tz('"2026-12-31"', '$.timestamp_tz()');
+SELECT jsonb_path_query_array_tz('"2026-12-31"', '$.timestamp_tz()');
