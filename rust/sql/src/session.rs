@@ -826,18 +826,28 @@ impl Session {
     /// it to an explicit transaction, and COMMIT or ROLLBACK ends either kind.
     pub fn start_simple_statement(&mut self, sql: &str, implicit: bool) -> error::Result<()> {
         let parsed = parse(sql.as_bytes(), self.compile_settings())?;
-        match parsed.classify().map_err(|e| parsed.locate(e))? {
-            Statement::Session(SessionCommand::Savepoint(point)) if implicit => {
-                return Err(point.outside_transaction());
-            }
-            Statement::Transaction(TransactionCommand::Chain { commit }) if implicit =>
-                return Err(chain_outside_transaction(commit)),
-            Statement::Transaction(_) => return Ok(()),
-            _ => {}
-        }
+        let statement = parsed.classify().map_err(|e| parsed.locate(e))?;
+        if implicit { Self::check_implicit_command(&statement)?; }
+        if matches!(statement, Statement::Transaction(_)) { return Ok(()); }
         if implicit && self.active.is_none() {
             self.set_transaction_timestamp()?;
             self.begin()?;
+            self.implicit_block = true;
+        }
+        Ok(())
+    }
+
+    fn check_implicit_command(statement: &Statement<'_>) -> error::Result<()> {
+        match statement {
+            Statement::Session(SessionCommand::Savepoint(point)) => Err(point.outside_transaction()),
+            Statement::Transaction(TransactionCommand::Chain { commit }) => Err(chain_outside_transaction(*commit)),
+            _ => Ok(()),
+        }
+    }
+
+    fn ensure_extended_transaction(&mut self) -> error::Result<()> {
+        if self.active.is_none() {
+            self.active = Some(self.begin_transaction(false)?);
             self.implicit_block = true;
         }
         Ok(())
@@ -1038,6 +1048,25 @@ impl Session {
             Some(Setting::Text(mode)) if mode == "force_generic_plan")
     }
 
+    fn start_activity(&self, query: &[u8]) -> (Option<crate::system_view::QueryActivity>, bool) {
+        let track = self.settings.boolean(Key::TrackActivities);
+        let activity = self.backend_activity.as_ref().map(|backend| backend.start(query, track));
+        let identify = track && activity.is_some() && self.settings.compute_query_id();
+        (activity, identify)
+    }
+
+    fn identify_activity(
+        &self, activity: Option<&crate::system_view::QueryActivity>, identify: bool,
+        parsed: &crate::statement::ParsedStatement<'_>, statement: &Statement<'_>, verbose: bool,
+    ) -> Option<i64> {
+        let query_id = (identify || (verbose && self.settings.compute_query_id()))
+            .then(|| parsed.query_id(statement));
+        if let (Some(activity), Some(id)) = (activity.filter(|_| identify), query_id) {
+            activity.identify(id);
+        }
+        query_id
+    }
+
     pub fn query(
         &mut self,
         query: &[u8],
@@ -1045,9 +1074,7 @@ impl Session {
         failed_transaction: bool,
         mut emit: impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
-        let track = self.settings.boolean(Key::TrackActivities);
-        let activity = self.backend_activity.as_ref().map(|backend| backend.start(query, track));
-        let identify = track && activity.is_some() && self.settings.compute_query_id();
+        let (activity, identify) = self.start_activity(query);
         self.notices.get_mut().clear();
         if self.active.is_none() { self.portals.clear(); }
         // NOW and LOCALTIMESTAMP see the first command's time, including
@@ -1094,11 +1121,8 @@ impl Session {
         let verbose = matches!(&statement,
             Statement::Select { explain: Some(parser::query::ExplainFormat::Postgres(options)), .. }
             if options.verbose);
-        let query_id = (identify || (verbose && self.settings.compute_query_id()))
-            .then(|| parsed.query_id(&statement));
-        if let (Some(activity), Some(id)) = (activity.as_ref().filter(|_| identify), query_id) {
-            activity.identify(id);
-        }
+        let query_id = self.identify_activity(activity.as_ref(), identify, &parsed, &statement, verbose);
+        if self.implicit_block { Self::check_implicit_command(&statement)?; }
         if failed_transaction {
             check_transaction_exit(&statement)?;
         }
@@ -1726,9 +1750,10 @@ impl Session {
         mut run: impl FnMut(&Session, &Access<'_>, P) -> error::Result<T>,
         attempt: Option<(&RefCell<crate::rows::DeferredChecks>, &AttemptSettings)>,
     ) -> error::Result<T> {
+        if self.extended { self.ensure_extended_transaction()?; }
         let temporary = self.active.is_none();
-        if self.active.is_none() {
-            self.active = Some(self.begin_transaction(!temporary)?);
+        if temporary {
+            self.active = Some(self.begin_transaction(false)?);
         }
         let result = (|| {
             let snapshot_dependent = std::cell::Cell::new(false);
@@ -2140,17 +2165,17 @@ impl Session {
     }
 
     fn transaction(&mut self, command: TransactionCommand) -> error::Result<()> {
+        if let TransactionCommand::Begin(settings) | TransactionCommand::Start(settings) = command {
+            if self.active.is_none() || self.implicit_block {
+                if let Some(settings) = settings { self.set_transaction(settings)?; }
+                if self.active.is_none() { self.begin()?; }
+            }
+            self.implicit_block = false;
+            self.extended = false;
+            return Ok(());
+        }
         self.implicit_block = false;
         self.extended = false;
-        if let TransactionCommand::Begin(settings) | TransactionCommand::Start(settings) = command {
-            if self.active.is_some() {
-                return Ok(());
-            }
-            if let Some(settings) = settings {
-                self.set_transaction(settings)?;
-            }
-            return self.begin();
-        }
         if self.active.is_none() { self.clear_bound_portals(); }
         if self.active.is_some() && matches!(command, TransactionCommand::Commit) {
             if let Err(error) = self.prepare_held_cursors() {

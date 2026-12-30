@@ -47,6 +47,7 @@ pub(crate) struct Writer<'a> {
     pub(crate) return_old_xmin: bool,
     pub(crate) return_xids: bool,
     pub(crate) returned: Option<Vec<ReturnedRow>>,
+    pub(crate) return_columns: Vec<bool>,
     pub(crate) image_memory: executor::Reservation,
 }
 
@@ -61,8 +62,11 @@ pub(crate) struct ReturnedRow {
 }
 
 pub(crate) fn reserve_image(
-    memory: &mut executor::Reservation, rows: &mut Vec<ReturnedRow>, values: &[ScalarValue],
+    memory: &mut executor::Reservation, rows: &mut Vec<ReturnedRow>, values: &mut [ScalarValue], columns: &[bool],
 ) -> error::Result<()> {
+    for (value, used) in values.iter_mut().zip(columns) {
+        if !used { *value = ScalarValue::NULL; }
+    }
     memory.reserve_slot(rows)?;
     memory.grow(size_of_val(values))?;
     for value in values { memory.grow(value.retained_payload_bytes())?; }
@@ -248,6 +252,7 @@ impl Writer<'_> {
             after_rows: Vec::new(),
             transitions: Default::default(),
             merge: false,
+            return_columns: Vec::new(),
             image_memory: self.session.memory.reserve(),
             returned: None, return_old_xmin: false, return_xids: false, return_images: false,
             snapshot: self.snapshot,
@@ -550,7 +555,7 @@ impl StatementRows<'_, '_> {
                 values.resize(2 * width, ScalarValue::NULL);
                 values.extend_from_within(..width);
             }
-            reserve_image(&mut self.writer.image_memory, rows, &values)?;
+            reserve_image(&mut self.writer.image_memory, rows, &mut values, &self.writer.return_columns)?;
             rows.push(ReturnedRow {
                 row: Row::from_values(values), event: catalog::TriggerEvent::Insert,
                 old_table: storage.oid(), old_xmin: None, table: storage.oid(),
@@ -804,7 +809,7 @@ impl StatementWriter for StatementRows<'_, '_> {
                 values.extend_from_slice(row);
                 values.resize(3 * row.len(), ScalarValue::NULL);
             }
-            reserve_image(&mut self.writer.image_memory, rows, &values)?;
+            reserve_image(&mut self.writer.image_memory, rows, &mut values, &self.writer.return_columns)?;
             rows.push(ReturnedRow {
                 row: Row::from_values(values), event: catalog::TriggerEvent::Delete,
                 old_table: storage.oid(), old_xmin, table: storage.oid(),
@@ -956,7 +961,7 @@ impl StatementWriter for StatementRows<'_, '_> {
                 values.extend_from_slice(old);
                 values.extend_from_within(..width);
             }
-            reserve_image(&mut self.writer.image_memory, rows, &values)?;
+            reserve_image(&mut self.writer.image_memory, rows, &mut values, &self.writer.return_columns)?;
             rows.push(ReturnedRow {
                 row: Row::from_values(values), event: catalog::TriggerEvent::Update,
                 old_table: source.oid(), old_xmin: None, table: dest.oid(),

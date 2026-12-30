@@ -238,10 +238,6 @@ func (r *interpreter) openDefault(ctx context.Context) error {
 }
 
 func (r *interpreter) closeSessions() {
-	if r.wire != nil {
-		_ = r.wire.Close()
-		r.wire = nil
-	}
 	for _, s := range r.sessions {
 		if r.pending[s] != nil {
 			_ = s.abort()

@@ -1535,6 +1535,7 @@ impl Session {
             after_rows: Vec::new(),
             merge: false,
             returned: None,
+            return_columns: Vec::new(),
             image_memory: access.memory.reserve(),
             return_old_xmin: false,
             return_xids: false,
@@ -1950,6 +1951,17 @@ impl Session {
         writer.return_old_xmin = plan.returning.as_ref().is_some_and(|output| output.needs_xmin);
         let destination = plan.target.table.destination(relation)?;
         let width = destination.columns().len();
+        writer.return_columns.clear();
+        if plan.children.is_empty() && !writer.return_images {
+            if let Some(ReturningProjection::Row { expressions, .. }) = plan.returning.as_ref().map(|r| &r.projection) {
+                writer.return_columns.resize(width, false);
+                for expr in expressions {
+                    expr.visit_inputs(&mut |slot| {
+                        if let Some(used) = writer.return_columns.get_mut(slot.0) { *used = true; }
+                    });
+                }
+            }
+        }
         writer.details = plan.target.details.clone();
         let event = plan.event();
         let tag = match plan.target.kind {

@@ -19,7 +19,7 @@ use crate::session::{
     portal::{self, Query, Stored},
     prepared,
     record::RecordCasts,
-    ReadExecution, ScanParameters,
+    ReadExecution, ReadPlan, ScanParameters,
 };
 use crate::{PreparedStatement, SelectColumn, SessionCommand, Statement};
 use parser::CursorMotion as Motion;
@@ -181,6 +181,7 @@ impl Session {
 
 pub(super) enum Strategy {
     Command,
+    Common(Box<engine::Snapshot>),
     Locked,
     Store(&'static str),
 }
@@ -204,6 +205,12 @@ pub(super) struct Stream {
 }
 
 impl Stream {
+    fn query(query: Query, batch: NonZeroUsize) -> Box<Self> {
+        Box::new(Self {
+            source: Some(Source::Query(Box::new(query))), batch, position: 0, tag: "SELECT", counted: true,
+        })
+    }
+
     fn fetch(
         &mut self,
         session: &mut Session,
@@ -284,17 +291,22 @@ impl Session {
         if query.node.contains_query_lock() {
             return Ok(Plan::Deferred(Locked));
         }
-        if query.node.requires_cte_materialization() {
+        let materialized = query.node.requires_cte_materialization();
+        if materialized && query.node.materialized_with_clause().definitions().any(|d| d.query.as_query().is_none()) {
             return Ok(Plan::Deferred(Store("SELECT")));
         }
-        if self.active.is_none() {
-            self.active = Some(self.begin_transaction(false)?);
-            self.implicit_block = true;
-        }
+        self.ensure_extended_transaction()?;
         self.mode_fixed = true;
         self.reset_wait_limits();
+        let active_workers = self.instance.active_workers.clone();
         let probe = self.cancellation_probe();
-        let control = self.read_control(&probe).with_sort_target(self.sort_target());
+        let control = self.read_control(&probe, &active_workers).with_sort_target(self.sort_target());
+        if materialized {
+            let access = self.read_access()?;
+            metadata.records.validate(access.resolver()?, true)?;
+            self.function_definitions(&access, query, types, None)?;
+            return Ok(Plan::Deferred(Strategy::Common(Box::new(access.snapshot))));
+        }
         let custom = matches!(self.settings.get(variables::Key::PlanCacheMode),
             Some(variables::Value::Text(mode)) if mode == "force_custom_plan");
         let bound = self
@@ -312,24 +324,9 @@ impl Session {
                     if plan.locks_rows {
                         return Ok(Plan::Deferred(Locked));
                     }
-                    let casts = RecordCasts::capture(access.resolver()?, &plan, false)?;
-                    let functions = Calls::new(session, access);
-                    let mut execution = ReadExecution::Ordinary(plan, parameters.to_vec());
-                    prepared::keys::initialize(&mut execution, access, &functions)?;
-                    let ReadExecution::Ordinary(plan, values) = execution else { unreachable!() };
                     let relations = access.bindings.borrow().iter().map(|b| b.table.oid()).collect();
-                    let batch = output_batch_size(&plan, access)?;
-                    let query = Query::start(plan, values, access, casts, control);
-                    Ok(Plan::Read(
-                        Box::new(Stream {
-                            source: Some(Source::Query(Box::new(query))),
-                            batch,
-                            position: 0,
-                            tag: "SELECT",
-                            counted: true,
-                        }),
-                        relations,
-                    ))
+                    let (query, batch) = session.start_wire_read(access, plan, parameters.to_vec(), control)?;
+                    Ok(Plan::Read(Stream::query(query, batch), relations))
                 },
             )
             .map_err(|err| parsed.locate(err))?;
@@ -337,6 +334,19 @@ impl Session {
             metadata.usage.record(metadata.parameters.is_empty() || self.force_generic_plan());
         }
         Ok(bound)
+    }
+
+    fn start_wire_read(
+        &self, access: &crate::rows::Access<'_>, plan: ReadPlan, parameters: Vec<ScalarValue>,
+        control: executor::ExecContext<'_>,
+    ) -> error::Result<(Query, NonZeroUsize)> {
+        let casts = RecordCasts::capture(access.resolver()?, &plan, false)?;
+        let functions = Calls::new(self, access);
+        let mut execution = ReadExecution::Ordinary(plan, parameters);
+        prepared::keys::initialize(&mut execution, access, &functions)?;
+        let ReadExecution::Ordinary(plan, values) = execution else { unreachable!() };
+        let batch = output_batch_size(&plan, access)?;
+        Ok((Query::start(plan, values, access, casts, control), batch))
     }
 
     fn with_wire<T>(
@@ -368,9 +378,34 @@ impl Session {
     }
 
     fn materialize_wire(&mut self, state: &mut State, statement: &PreparedStatement) -> error::Result<()> {
+        if let State::Bound(values, Strategy::Common(snapshot)) = state {
+            let metadata = &statement.metadata;
+            let types = metadata.binding_parameters();
+            let parsed = parse(statement.sql.as_bytes(), self.compile_settings())?;
+            let Statement::Select { mut query, .. } = parsed.classify()? else { return Err(sql_error::invalid_row()) };
+            let rewritten = self.read_cte_policy(query, types)?;
+            if let Some(node) = &rewritten { query.node = node; }
+            let mut access = self.read_access()?;
+            access.snapshot = (**snapshot).clone();
+            let probe = self.cancellation_probe();
+            let control = self.read_control(&probe, &self.instance.active_workers).with_sort_target(self.sort_target());
+            let common = self.function_definitions(&access, query, types, Some((values, control)))?;
+            let scope = access.with_common(&common);
+            let body = query.node.without_with_clause();
+            query.node = &body;
+            let plan = plan_read(&scope, query, types, ScanParameters::Execute(values))?;
+            metadata.validate_result(plan.columns())?;
+            let (mut execution, batch) = self.start_wire_read(&scope, plan, std::mem::take(values), control)?;
+            drop(scope);
+            execution.retain_common(common)?;
+            metadata.usage.record(metadata.parameters.is_empty() || self.force_generic_plan());
+            *state = State::Stream(Stream::query(execution, batch));
+            return Ok(());
+        }
         let State::Bound(values, Strategy::Store(default_tag)) = state else { return Ok(()) };
+        let active_workers = self.instance.active_workers.clone();
         let probe = self.cancellation_probe();
-        let mut stored = Stored::new(self.memory.for_execution(self.read_control(&probe)));
+        let mut stored = Stored::new(self.memory.for_execution(self.read_control(&probe, &active_workers)));
         let reply = self.query(
             statement.sql.as_bytes(),
             Some((&statement.metadata, values)),
@@ -442,9 +477,18 @@ impl Session {
             return Ok(Some(Reply::Empty));
         }
         self.with_wire(name, |session, state, statement| {
+            let _activity = if matches!(state, State::Stream(_) | State::Bound(_, Strategy::Common(_))) {
+                let sql = statement.sql.as_bytes();
+                let (activity, identify) = session.start_activity(sql);
+                if identify {
+                    let parsed = parse(sql, session.compile_settings())?;
+                    session.identify_activity(activity.as_ref(), identify, &parsed, &parsed.classify()?, false);
+                }
+                session.reset_wait_limits();
+                activity
+            } else { None };
             session.materialize_wire(state, statement)?;
             if let State::Stream(stream) = state {
-                session.reset_wait_limits();
                 let n = stream.fetch(session, &statement.metadata.columns, motion, false, emit)?;
                 return Ok((n != limit || limit == 0)
                     .then_some(Reply::Command(stream.tag, stream.counted.then_some(n as u64))));

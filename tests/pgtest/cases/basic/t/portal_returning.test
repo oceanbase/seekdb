@@ -1,0 +1,12 @@
+--disable_query_log
+BEGIN;
+DECLARE page NO SCROLL CURSOR FOR SELECT generate_series(1,4) AS i;
+FETCH NEXT FROM page;
+MOVE FORWARD 1 FROM page;
+FETCH ALL FROM page;
+CLOSE page;
+COMMIT;
+CREATE TABLE portal_wide(i int, payload text);
+INSERT INTO portal_wide SELECT i, repeat('x',1048576) FROM generate_series(1,70) g(i) RETURNING i;
+SELECT count(*) AS stored FROM portal_wide;
+DROP TABLE portal_wide;

@@ -700,7 +700,7 @@ impl Conflict {
                     values.extend_from_within(..width);
                 }
                 let rows = writer.writer.returned.as_mut().ok_or_else(sql_error::unsupported)?;
-                crate::rows::write::reserve_image(&mut writer.writer.image_memory, rows, &values)?;
+                crate::rows::write::reserve_image(&mut writer.writer.image_memory, rows, &mut values, &writer.writer.return_columns)?;
                 rows.push(crate::rows::write::ReturnedRow {
                     row: values::Row::from_values(values), event: catalog::TriggerEvent::Update, old_xmin: None, old_table: leaf, table: leaf,
                 });

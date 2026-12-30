@@ -32,6 +32,8 @@ pub(in crate::session) struct QueryPlan<'a> {
 
 pub(in crate::session) struct Query {
     execution: QueryExecution<BindingId, catalog::Oid, error::Error>,
+    common: Vec<crate::rows::CommonRows>,
+    common_memory: executor::Reservation,
     bindings: Vec<Binding>,
     snapshot: engine::Snapshot,
     casts: crate::session::record::RecordCasts,
@@ -163,10 +165,20 @@ impl Query {
     ) -> Self {
         Self {
             execution: QueryExecution::start(plan.into_physical(), parameters, &access.memory.for_execution(control)),
+            common: Vec::new(),
+            common_memory: access.memory.for_execution(control).reserve(),
             bindings: access.bindings.take(),
             snapshot: access.snapshot.clone(),
             casts,
         }
+    }
+
+    pub(in crate::session) fn retain_common(&mut self, common: Vec<crate::rows::CommonRows>) -> error::Result<()> {
+        for input in &common {
+            for row in input.rows.iter() { self.common_memory.grow(super::row_bytes(row))?; }
+        }
+        self.common = common;
+        Ok(())
     }
 
     fn access<'a>(
@@ -200,9 +212,11 @@ impl Query {
         mut emit: impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, crate::ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<usize> {
         let probe = session.cancellation_probe();
-        let control = session.read_control(&probe).with_sort_target(session.sort_target());
+        let active_workers = session.instance.active_workers.clone();
+        let control = session.read_control(&probe, &active_workers).with_sort_target(session.sort_target());
         let checks = RefCell::default();
-        let access = self.access(session, session.active.as_ref(), &session.settings, None)?;
+        let mut access = self.access(session, session.active.as_ref(), &session.settings, None)?;
+        access.common = &self.common;
         let functions = crate::session::functions::Calls::new(session, &access).with_checks(&checks);
         let count = functions.evaluate(|eval| {
             let mut count = 0;
